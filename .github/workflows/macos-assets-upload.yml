@@ -20,12 +20,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/MiHomeHub-Setup-1.0.3-osx-x64.dmg 'https://aka.doubaocdn.com/s/SYEV84cGzj'
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/MiHomeHub-Setup-1.0.3-osx-arm64.dmg 'https://aka.doubaocdn.com/s/XQsEcQUary'
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/update-macos-osx-x64.json 'https://aka.doubaocdn.com/s/WLImvhYSVB'
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/update-macos-osx-arm64.json 'https://aka.doubaocdn.com/s/YsKVqvVRxT'
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/SHA256SUMS-macos-osx-x64.txt 'https://aka.doubaocdn.com/s/MiZwxxF9JM'
-          curl -L --fail --retry 4 --retry-delay 3 -o dist/SHA256SUMS-macos-osx-arm64.txt 'https://aka.doubaocdn.com/s/mgsvJXqzn2'
+          for spec in \
+            'MiHomeHub-Setup-1.0.3-osx-x64.dmg https://aka.doubaocdn.com/s/SYEV84cGzj' \
+            'MiHomeHub-Setup-1.0.3-osx-arm64.dmg https://aka.doubaocdn.com/s/XQsEcQUary' \
+            'update-macos-osx-x64.json https://aka.doubaocdn.com/s/WLImvhYSVB' \
+            'update-macos-osx-arm64.json https://aka.doubaocdn.com/s/YsKVqvVRxT' \
+            'SHA256SUMS-macos-osx-x64.txt https://aka.doubaocdn.com/s/MiZwxxF9JM' \
+            'SHA256SUMS-macos-osx-arm64.txt https://aka.doubaocdn.com/s/mgsvJXqzn2'; do
+            name="${spec%% *}"
+            url="${spec#* }"
+            curl -k -L --fail --retry 4 --retry-delay 3 -A 'Mozilla/5.0' -o "dist/$name" "$url"
+          done
 
       - name: Verify files
         shell: bash
