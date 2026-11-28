@@ -23,7 +23,8 @@ public static class StartupRegistration
     private const int ErrorSuccess = 0;
     private const int ErrorFileNotFound = 2;
 
-    private static string? Command => Environment.ProcessPath is { } exe ? $"\"{exe}\"" : null;
+    /// <summary>注册到 Run 键的命令行：带 --autostart，进程据此知道自己是被开机自启拉起的，直接进托盘。</summary>
+    private static string? Command => Environment.ProcessPath is { } exe ? $"\"{exe}\" --autostart" : null;
 
     public static bool IsEnabled() =>
         Command is { } cmd && string.Equals(Read(), cmd, StringComparison.OrdinalIgnoreCase);

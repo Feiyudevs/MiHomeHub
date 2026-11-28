@@ -25,25 +25,202 @@
                      CardMaxHeight="640"
                      ContentMargin="28,18,6,0">
         <StackPanel Classes="SetArea">
-            <!-- 顶部 Tab 导航 -->
+            <!-- 顶部分栏：按「改的是什么」分，不按「出现在哪个页面」分
+                 通用 = 行为与文件落点 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / 账户 = 身份 / 关于 = 版本、更新与隐私 -->
             <Border Classes="TabBar" Margin="0,0,0,18">
                 <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding SettingsTab}" Spacing="4">
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
                             Tag="0" Click="OnTabClick" Content="通用" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=1}"
-                            Tag="1" Click="OnTabClick" Content="桌面组件" />
+                            Tag="1" Click="OnTabClick" Content="设备" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=2}"
-                            Tag="2" Click="OnTabClick" Content="账户" />
+                            Tag="2" Click="OnTabClick" Content="外观" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
-                            Tag="3" Click="OnTabClick" Content="关于" />
+                            Tag="3" Click="OnTabClick" Content="桌面组件" />
+                    <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}"
+                            Tag="4" Click="OnTabClick" Content="账户" />
+                    <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=5}"
+                            Tag="5" Click="OnTabClick" Content="关于" />
                 </ctl:SlidingTabPanel>
             </Border>
 
-            <!-- 通用 -->
+            <!-- 通用：只放应用自身怎么跑，界面长相交给「外观」，设备与摄像头交给「设备」 -->
             <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=0}">
                 <Border Classes="Card">
                     <StackPanel Spacing="20">
-                        <TextBlock Text="外观" FontSize="14.5" FontWeight="SemiBold"
+                        <TextBlock Text="启动与窗口" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoPower}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="开机启动" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="登录 Windows 后自动启动应用" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding AutoStart}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoMax}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="开机启动后显示主界面" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="关掉后开机时直接进后台托盘，需要时点托盘图标打开；手动打开仍显示主界面" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding ShowOnAutostart}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoTray}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="关闭后进托盘" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="关掉这项后点关闭直接退出应用" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding CloseToTray}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <Border Classes="Card">
+                    <StackPanel Spacing="20">
+                        <TextBlock Text="首页" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoGrid}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="数据看板" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="关掉后首页整块隐藏；重新打开会把卡片恢复显示"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding DataBoardVisible, Mode=TwoWay}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 设备：怎么刷新、哪些设备不显示、语音落到哪台音箱，以及摄像头截图录像的落点 -->
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                <Border Classes="Card">
+                    <StackPanel Spacing="20">
+                        <TextBlock Text="设备" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoRefresh}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="重新拉取" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="从米家云端刷新设备列表与开关状态" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Button Grid.Column="2" Classes="BtnGhost" Content="刷新" VerticalAlignment="Center"
+                                    Command="{Binding LoadDevicesCommand}" IsEnabled="{Binding !IsLoading}" />
+                        </Grid>
+                        <!-- 隐藏开关：打开后墙壁开关 / 场景按键整类不上设备列表 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoKeycap}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="隐藏开关设备" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="打开后，设备列表不再出现墙壁开关与场景按键"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding HideSwitches}" />
+                        </Grid>
+                        <!-- 默认音箱：小爱语音指令的落点，只在有音箱时出现 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasSpeaker}">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}"
+                                              Data="M12,3 C10,3 8,5 8,7 V12 C8,14 10,16 12,16 C14,16 16,14 16,12 V7 C16,5 14,3 12,3 Z M5,11 C5,15 8,18 12,18 C16,18 19,15 19,11 M12,18 V21 M8,21 H16" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="默认音箱" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="语音指令下发到这台小爱音箱" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
+                                              Options="{Binding SpeakerOptions}"
+                                              SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <Border Classes="Card">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="摄像头" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoCamera}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="截图与录像保存位置" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="{Binding CameraCaptureDirDisplay}"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="更改" Click="OnPickCameraCaptureDir" />
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="恢复默认" IsVisible="{Binding HasCustomCameraCaptureDir}"
+                                        Click="OnResetCameraCaptureDir" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 外观：所有「长得怎么样」的开关集中一页，主题与分区底色不用再两头跑 -->
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
+                <Border Classes="Card">
+                    <StackPanel Spacing="20">
+                        <TextBlock Text="界面" FontSize="14.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" />
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
@@ -114,61 +291,77 @@
                         </Grid>
                     </StackPanel>
                 </Border>
-                <Border Classes="Card">
-                    <StackPanel Spacing="20">
-                        <TextBlock Text="首页" FontSize="14.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoGrid}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="数据看板" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="关掉后首页整块隐藏；重新打开会把卡片恢复显示"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
-                                          IsChecked="{Binding DataBoardVisible, Mode=TwoWay}" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
-                <Border Classes="Card">
-                    <StackPanel Spacing="12">
-                        <TextBlock Text="摄像头" FontSize="14.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoCamera}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="截图与录像保存位置" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="{Binding CameraCaptureDirDisplay}"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                        Content="更改" Click="OnPickCameraCaptureDir" />
-                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                        Content="恢复默认" IsVisible="{Binding HasCustomCameraCaptureDir}"
-                                        Click="OnResetCameraCaptureDir" />
-                            </StackPanel>
-                        </Grid>
-                    </StackPanel>
-                </Border>
-                            </StackPanel>
 
-            <!-- 桌面组件 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                <!-- 分区外观：和上面四项同属视觉，直接内联，不再弹独立窗口 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="16">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="分区外观" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="11.5"
+                                    Content="恢复默认" Command="{Binding DesktopAppearance.RestoreDefaultCommand}" />
+                        </Grid>
+
+                        <!-- 背景色 -->
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="背景" FontSize="13" FontWeight="Normal"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="7" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ColorSwatch">
+                                            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnSwatchClick"
+                                                    ToolTip.Tip="{Binding Hex}">
+                                                <Panel>
+                                                    <Border Width="20" Height="20" CornerRadius="10"
+                                                            Background="{Binding Brush}"
+                                                            BorderThickness="1" BorderBrush="#33FFFFFF" />
+                                                    <Border Width="26" Height="26" CornerRadius="13"
+                                                            BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}"
+                                                            IsVisible="{Binding IsSelected}" />
+                                                </Panel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Button Classes="ColorOrb"
+                                        Classes.on="{Binding DesktopAppearance.IsCustomColorSelected}"
+                                        Background="{Binding DesktopAppearance.CustomColorBrush}"
+                                        Click="OnCustomColorClick"
+                                        ToolTip.Tip="自定义颜色（打开调色盘）" />
+                            </StackPanel>
+                            <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
+                                       IsVisible="{Binding DesktopAppearance.FollowTheme}" />
+                        </StackPanel>
+
+                        <!-- 背景浓度 -->
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="背景浓度" FontSize="13" FontWeight="Normal"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <TextBlock Grid.Column="1" Text="{Binding DesktopAppearance.OpacityText}"
+                                           FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
+                            </Grid>
+                            <Slider Classes="DrSlider"
+                                    Minimum="{x:Static vm:DesktopAppearanceVm.MinOpacityPercent}"
+                                    Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}"
+                                    TickFrequency="1"
+                                    Value="{Binding DesktopAppearance.OpacityPercent, Mode=TwoWay}" />
+                            <TextBlock Classes="Hint"
+                                       Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色、100% 最沉。" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 桌面组件：只管「桌面上有什么、怎么排、怎么点」，外观交给「外观」栏 -->
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=3}">
                 <!-- 总开关：一块窗全开全关，分区自己的开关留在下面 -->
                 <Border Classes="Card">
                     <Grid ColumnDefinitions="Auto,*,Auto">
@@ -238,7 +431,7 @@
                             </Grid>
                         </Border>
 
-                        <!-- 监控分区：摄像头多于一台时，选哪一台就收在卡里 -->
+                        <!-- 监控分区 -->
                         <Border Classes="CompTile" Grid.Row="2" Grid.Column="0">
                             <StackPanel Spacing="9">
                                 <Grid ColumnDefinitions="Auto,*,Auto">
@@ -372,77 +565,10 @@
                         </Border>
                     </Grid>
                 </StackPanel>
-
-                <!-- 分区外观：直接内联，不再弹独立窗口 -->
-                <Border Classes="Card">
-                    <StackPanel Spacing="16">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="分区外观" FontSize="14.5" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                            <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="11.5"
-                                    Content="恢复默认" Command="{Binding DesktopAppearance.RestoreDefaultCommand}" />
-                        </Grid>
-
-                        <!-- 背景色 -->
-                        <StackPanel Spacing="10">
-                            <TextBlock Text="背景" FontSize="13" FontWeight="Normal"
-                                       Foreground="{DynamicResource Text2Brush}" />
-                            <StackPanel Orientation="Horizontal" Spacing="7">
-                                <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" Spacing="7" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ColorSwatch">
-                                            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnSwatchClick"
-                                                    ToolTip.Tip="{Binding Hex}">
-                                                <Panel>
-                                                    <Border Width="20" Height="20" CornerRadius="10"
-                                                            Background="{Binding Brush}"
-                                                            BorderThickness="1" BorderBrush="#33FFFFFF" />
-                                                    <Border Width="26" Height="26" CornerRadius="13"
-                                                            BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}"
-                                                            IsVisible="{Binding IsSelected}" />
-                                                </Panel>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <Button Classes="ColorOrb"
-                                        Classes.on="{Binding DesktopAppearance.IsCustomColorSelected}"
-                                        Background="{Binding DesktopAppearance.CustomColorBrush}"
-                                        Click="OnCustomColorClick"
-                                        ToolTip.Tip="自定义颜色（打开调色盘）" />
-                            </StackPanel>
-                            <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
-                                       IsVisible="{Binding DesktopAppearance.FollowTheme}" />
-                        </StackPanel>
-
-                        <!-- 背景浓度 -->
-                        <StackPanel Spacing="8">
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="背景浓度" FontSize="13" FontWeight="Normal"
-                                           Foreground="{DynamicResource Text2Brush}" />
-                                <TextBlock Grid.Column="1" Text="{Binding DesktopAppearance.OpacityText}"
-                                           FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Center" />
-                            </Grid>
-                            <Slider Classes="DrSlider"
-                                    Minimum="{x:Static vm:DesktopAppearanceVm.MinOpacityPercent}"
-                                    Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}"
-                                    TickFrequency="1"
-                                    Value="{Binding DesktopAppearance.OpacityPercent, Mode=TwoWay}" />
-                            <TextBlock Classes="Hint"
-                                       Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色、100% 最沉。" />
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
             </StackPanel>
 
-            <!-- 账户 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
+            <!-- 账户：只留身份本身，设备行为已挪到「设备」栏 -->
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}">
                 <Border Classes="Card">
                     <StackPanel Spacing="20">
                         <TextBlock Text="账户" FontSize="14.5" FontWeight="SemiBold"
@@ -474,69 +600,10 @@
                         </Grid>
                     </StackPanel>
                 </Border>
-                <Border Classes="Card">
-                    <StackPanel Spacing="20">
-                        <TextBlock Text="设备与场景" FontSize="14.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoRefresh}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="重新拉取" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="从米家云端刷新设备列表与开关状态" Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <Button Grid.Column="2" Classes="BtnGhost" Content="刷新" VerticalAlignment="Center"
-                                    Command="{Binding LoadDevicesCommand}" IsEnabled="{Binding !IsLoading}" />
-                        </Grid>
-                        <!-- 隐藏开关：打开后墙壁开关 / 场景按键整类不上设备列表 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoKeycap}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="隐藏开关设备" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="打开后，设备列表不再出现墙壁开关与场景按键"
-                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
-                                          IsChecked="{Binding HideSwitches}" />
-                        </Grid>
-                        <!-- 默认音箱：小爱语音指令的落点，只在有音箱时出现 -->
-                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasSpeaker}">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}"
-                                              Data="M12,3 C10,3 8,5 8,7 V12 C8,14 10,16 12,16 C14,16 16,14 16,12 V7 C16,5 14,3 12,3 Z M5,11 C5,15 8,18 12,18 C16,18 19,15 19,11 M12,18 V21 M8,21 H16" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="默认音箱" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="语音指令下发到这台小爱音箱" Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
-                                              Options="{Binding SpeakerOptions}"
-                                              SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
             </StackPanel>
 
             <!-- 关于 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=3}">
+            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=5}">
                 <Border Classes="Card">
                     <StackPanel Spacing="20">
                         <TextBlock Text="关于" FontSize="14.5" FontWeight="SemiBold"
