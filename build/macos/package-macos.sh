@@ -251,17 +251,52 @@ cp -R "$APP_DIR" "$DMG_STAGE/"
 # 给用户一个直观的拖拽目标：直接把 MiHomeHub 拖到“应用程序”。
 # 少了这个软链接，用户容易在挂载的 DMG 里直接双击运行，应用不会进入启动台。
 ln -s /Applications "$DMG_STAGE/Applications"
-cat > "$DMG_STAGE/安装说明.txt" <<'EOF'
-安装 MiHomeHub
 
-1. 把左侧的 MiHomeHub 拖到右侧的「应用程序」文件夹。
-2. 第一次打开：在「应用程序」里右键 MiHomeHub，选择「打开」。
-3. 之后就可以从启动台或「应用程序」打开。
+# DMG 的 Finder 外观：背景图 + 图标位置。用可写临时映像设置 .DS_Store，
+# 再转换成压缩的正式 DMG；直接 -srcfolder 生成 UDZO 不会保留窗口布局。
+BG_SOURCE="$ROOT_DIR/build/macos/dmg-background.png"
+[[ -f "$BG_SOURCE" ]] || fail "缺少 DMG 背景图：$BG_SOURCE"
+mkdir -p "$DMG_STAGE/.background"
+cp "$BG_SOURCE" "$DMG_STAGE/.background/background.png"
 
-如果系统提示未公证，这是正常的；右键打开即可，不需要关闭系统安全设置。
-EOF
-rm -f "$DMG_PATH"
-hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+DMG_VOL="$APP_NAME $VERSION"
+DMG_RW="$STAGE_DIR/$DMG_NAME-rw.dmg"
+rm -f "$DMG_PATH" "$DMG_RW"
+hdiutil create -volname "$DMG_VOL" -srcfolder "$DMG_STAGE" -ov -format UDRW "$DMG_RW" >/dev/null
+[[ -f "$DMG_RW" ]] || fail "临时 DMG 没有产出：$DMG_RW"
+
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$DMG_RW")"
+MOUNT_DIR="$(printf '%s\n' "$ATTACH_OUT" | awk -F '\t' '/\/Volumes\// {print $NF}' | tail -n 1)"
+[[ -d "$MOUNT_DIR" ]] || fail "临时 DMG 挂载失败"
+MOUNT_VOL="$(basename "$MOUNT_DIR")"
+
+osascript <<APPLESCRIPT
+tell application "Finder"
+	tell disk "$MOUNT_VOL"
+		open
+		set current view of container window to icon view
+		set toolbar visible of container window to false
+		set statusbar visible of container window to false
+		set the bounds of container window to {100, 100, 820, 622}
+		set theViewOptions to the icon view options of container window
+		set arrangement of theViewOptions to not arranged
+		set icon size of theViewOptions to 128
+		set background picture of theViewOptions to file ".background:background.png"
+		set position of item "MiHomeHub.app" of container window to {190, 260}
+		set position of item "Applications" of container window to {530, 260}
+		close
+		open
+		update without registering applications
+		delay 1
+		close
+	end tell
+end tell
+APPLESCRIPT
+
+sync
+hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || hdiutil detach -force "$MOUNT_DIR" >/dev/null 2>&1 || fail "临时 DMG 卸载失败"
+hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" >/dev/null
+rm -f "$DMG_RW"
 [[ -f "$DMG_PATH" ]] || fail "DMG 没有产出：$DMG_PATH"
 
 # 公证必须分两步：.app 先公证并 staple，DMG 生成后单独公证并 staple
