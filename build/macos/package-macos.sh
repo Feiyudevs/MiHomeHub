@@ -251,6 +251,15 @@ cp -R "$APP_DIR" "$DMG_STAGE/"
 # 给用户一个直观的拖拽目标：直接把 MiHomeHub 拖到“应用程序”。
 # 少了这个软链接，用户容易在挂载的 DMG 里直接双击运行，应用不会进入启动台。
 ln -s /Applications "$DMG_STAGE/Applications"
+cat > "$DMG_STAGE/安装说明.txt" <<'EOF'
+安装 MiHomeHub
+
+1. 把左侧的 MiHomeHub 拖到右侧的「应用程序」文件夹。
+2. 第一次打开：在「应用程序」里右键 MiHomeHub，选择「打开」。
+3. 之后就可以从启动台或「应用程序」打开。
+
+如果系统提示未公证，这是正常的；右键打开即可，不需要关闭系统安全设置。
+EOF
 rm -f "$DMG_PATH"
 hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 [[ -f "$DMG_PATH" ]] || fail "DMG 没有产出：$DMG_PATH"
