@@ -9,13 +9,20 @@ using System.Net.Http;
 namespace MiHomeHub.Services.CameraMedia;
 
 /// <summary>
-/// 把内置画面源吐出的实时 fMP4（HEVC）在线拆开：先拿到 hvcC 参数集，之后一帧一个采样。
+/// 把内置画面源吐出的实时 fMP4（HEVC / H.264）在线拆开：先拿到 hvcC / avcC 参数集，
+/// 之后一帧一个采样。
 /// 之所以自己拆而不是交给 Media Foundation 的 SourceReader：MF 读实时 HTTP fMP4 会卡住，
 /// 字节在流、帧却迟迟不来（实测解码 0.3fps 且画面错乱）。自己拆只依赖 HTTP 流本身。
 /// </summary>
 public sealed class Fmp4LiveSource : IDisposable
 {
-    public readonly record struct Packet(byte[] Data, long Dts, long Duration, bool Key);
+    public enum VideoCodec
+    {
+        Hevc,
+        Avc,
+    }
+
+    public readonly record struct Packet(byte[] Data, long Dts, long Duration, bool Key, int Cto = 0);
 
     private const int MaxBox = 32 * 1024 * 1024;
 
@@ -31,16 +38,24 @@ public sealed class Fmp4LiveSource : IDisposable
     private int _boxCount;
 
     private readonly List<Packet> _queue = new();
-    private (long start, List<(long off, int size, bool key, long dur)> items)? _pending;
+    private (long start, List<(long off, int size, bool key, long dur, int cto)> items)? _pending;
 
     private readonly List<int> _frameSampleSizes = new();
 
     public byte[]? Extradata { get; private set; }
+    public VideoCodec Codec { get; private set; } = VideoCodec.Hevc;
     public int NalLengthSize { get; private set; } = 4;
     public byte[] ParameterSets { get; private set; } = Array.Empty<byte>();
     public int Timescale { get; private set; } = 90000;
     public int Width { get; private set; }
     public int Height { get; private set; }
+
+    /// <summary>
+    /// 每个采样在转 Annex B 之前原样抛一份（长度前缀的原始字节 + 解码时间戳 + 时长 + 是否关键帧 + 合成偏移）。
+    /// 录像直接拿它封装 MP4，不用再解一遍，也不用重编码。
+    /// </summary>
+    public event Action<byte[], long, int, bool, int>? SampleCaptured;
+
 
     public bool Open(string url, out string error)
     {
@@ -62,8 +77,16 @@ public sealed class Fmp4LiveSource : IDisposable
         }
 
         // 读到 moov 为止，此前的 styp/sidx/ftyp 直接跳过。
+        // 给一个总时限：遇到不认识的编码（没有 hvcC / avcC）时不会在直播流上无限读下去。
+        var deadline = Environment.TickCount64 + 12_000;
         while (Extradata == null)
         {
+            if (Environment.TickCount64 > deadline)
+            {
+                error = "12 秒内没拿到视频参数集，可能是暂不支持的编码";
+                return false;
+            }
+
             if (!NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
             {
                 error = "画面源提前结束，没拿到参数集";
@@ -251,17 +274,29 @@ public sealed class Fmp4LiveSource : IDisposable
             var entrySize = (int)ReadU32(p);
             if (entrySize < 8 || p + entrySize > end) return;
 
-            // 视觉采样条目固定字段有 78 字节，子 box 位置不固定，直接在条目里扫 hvcC
+            // 视觉采样条目固定字段有 78 字节，子 box 位置不固定，直接在条目里扫参数集
+            // HEVC -> hvcC；H.264 -> avcC（智能家庭屏这类摄像头就是 AVC）
             for (var q = p + 8; q + 8 <= p + entrySize; q++)
             {
-                if (Ascii(q + 4, 4) != "hvcC") continue;
+                var box = Ascii(q + 4, 4);
+                if (box != "hvcC" && box != "avcC") continue;
                 var cfgSize = (int)ReadU32(q);
                 if (cfgSize < 8 || q + cfgSize > p + entrySize) continue;
 
                 Extradata = new byte[cfgSize - 8];
                 Buffer.BlockCopy(_buf, q + 8, Extradata, 0, cfgSize - 8);
-                ParseHvcC(Extradata);
-                if (Debug) Console.WriteLine($"[src] extradata hvcC {Extradata.Length}B nal={NalLengthSize} 参数集={ParameterSets.Length}B");
+                if (box == "hvcC")
+                {
+                    Codec = VideoCodec.Hevc;
+                    ParseHvcC(Extradata);
+                }
+                else
+                {
+                    Codec = VideoCodec.Avc;
+                    ParseAvcC(Extradata);
+                }
+                if (Debug)
+                    Console.WriteLine($"[src] extradata {box} {Extradata.Length}B nal={NalLengthSize} 参数集={ParameterSets.Length}B");
                 return;
             }
 
@@ -271,7 +306,7 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private void ParseMoof(long moofStart, int payload, int size)
     {
-        var items = new List<(long off, int size, bool key, long dur)>();
+        var items = new List<(long off, int size, bool key, long dur, int cto)>();
         long baseData = moofStart;
         var defaultDur = 0;
         var defaultSize = 0;
@@ -282,7 +317,7 @@ public sealed class Fmp4LiveSource : IDisposable
             if (type != "traf") continue;
 
             long trafBase = baseData;
-            var samples = new List<(int size, bool key, long dur)>();
+            var samples = new List<(int size, bool key, long dur, int cto)>();
             int? dataOffset = null;
 
             foreach (var (t2, p2, s2) in Children(ps, ps + psize))
@@ -304,6 +339,7 @@ public sealed class Fmp4LiveSource : IDisposable
                     }
                     case "trun":
                     {
+                        var version = _buf[p2];
                         var flags = ReadFlags(p2);
                         var count = (int)ReadU32(p2 + 4);
                         var q = p2 + 8;
@@ -315,11 +351,17 @@ public sealed class Fmp4LiveSource : IDisposable
                             var dur = defaultDur;
                             var sz = defaultSize;
                             var fl = defaultFlags;
+                            var cto = 0;
                             if ((flags & 0x100) != 0) { dur = (int)ReadU32(q); q += 4; }
                             if ((flags & 0x200) != 0) { sz = (int)ReadU32(q); q += 4; }
                             if ((flags & 0x400) != 0) { fl = (int)ReadU32(q); q += 4; }
-                            if ((flags & 0x800) != 0) q += 4;
-                            samples.Add((sz, (fl & 0x00010000) == 0, dur));
+                            if ((flags & 0x800) != 0)
+                            {
+                                // version 1 是有符号偏移，转成 int 后负值也成立
+                                cto = version == 1 ? unchecked((int)ReadU32(q)) : (int)ReadU32(q);
+                                q += 4;
+                            }
+                            samples.Add((sz, (fl & 0x00010000) == 0, dur, cto));
                         }
                         break;
                     }
@@ -336,9 +378,9 @@ public sealed class Fmp4LiveSource : IDisposable
             if (samples.Count == 0) continue;
             var dataStart = trafBase + (dataOffset ?? 0);
             var cursor = dataStart;
-            foreach (var (sz, key, dur) in samples)
+            foreach (var (sz, key, dur, cto) in samples)
             {
-                items.Add((cursor, sz, key, dur));
+                items.Add((cursor, sz, key, dur, cto));
                 cursor += sz;
             }
         }
@@ -352,7 +394,7 @@ public sealed class Fmp4LiveSource : IDisposable
         var (_, items) = _pending.Value;
         _pending = null;
 
-        foreach (var (off, sz, key, dur) in items)
+        foreach (var (off, sz, key, dur, cto) in items)
         {
             var index = off - _base;
             if (index < 0 || index + sz > _len) continue;
@@ -360,8 +402,9 @@ public sealed class Fmp4LiveSource : IDisposable
 
             var data = new byte[sz];
             Buffer.BlockCopy(_buf, (int)index, data, 0, sz);
+            SampleCaptured?.Invoke(data, _dts, dur > 0 ? (int)Math.Min(dur, int.MaxValue) : 0, key, cto);
             var annexB = ToAnnexB(data, key);
-            _queue.Add(new Packet(annexB, _dts, dur > 0 ? dur : 0, key));
+            _queue.Add(new Packet(annexB, _dts, dur > 0 ? dur : 0, key, cto));
             _dts += dur > 0 ? dur : 0;
             if (_dts == 0) _dts = 1;
         }
@@ -420,6 +463,50 @@ public sealed class Fmp4LiveSource : IDisposable
                     p += len;
                 }
             }
+            ParameterSets = sets.ToArray();
+        }
+        catch
+        {
+            // 参数集不规范就当没有，关键帧前面不补
+        }
+    }
+
+    /// <summary>从 avcC 里取 NAL 长度字节数与 SPS/PPS，拼成可前置的 Annex B 段。</summary>
+    private void ParseAvcC(byte[] avcC)
+    {
+        try
+        {
+            if (avcC.Length < 7) return;
+            NalLengthSize = (avcC[4] & 0x03) + 1;
+
+            var p = 6;
+            var sets = new List<byte>();
+
+            // SPS
+            var spsCount = avcC[5] & 0x1F;
+            for (var i = 0; i < spsCount; i++)
+            {
+                if (p + 2 > avcC.Length) return;
+                var len = (avcC[p] << 8) | avcC[p + 1]; p += 2;
+                if (len <= 0 || p + len > avcC.Length) return;
+                sets.AddRange(StartCode);
+                for (var k = 0; k < len; k++) sets.Add(avcC[p + k]);
+                p += len;
+            }
+
+            // PPS
+            if (p >= avcC.Length) return;
+            var ppsCount = avcC[p++];
+            for (var i = 0; i < ppsCount; i++)
+            {
+                if (p + 2 > avcC.Length) return;
+                var len = (avcC[p] << 8) | avcC[p + 1]; p += 2;
+                if (len <= 0 || p + len > avcC.Length) return;
+                sets.AddRange(StartCode);
+                for (var k = 0; k < len; k++) sets.Add(avcC[p + k]);
+                p += len;
+            }
+
             ParameterSets = sets.ToArray();
         }
         catch

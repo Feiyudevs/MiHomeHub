@@ -9,9 +9,10 @@
                      Title="登录"
                      IsOpen="{Binding IsLoginOpen}"
                      CloseCommand="{Binding CloseOverlaysCommand}">
-        <StackPanel>
+        <!-- 整列锁成二维码卡片的宽度（228 图 + 左右 24 内距 = 276），
+             下方两个按钮与提示文字都按这个宽度对齐，不会比卡片宽出一条 -->
+        <StackPanel Width="276" HorizontalAlignment="Center">
             <Border CornerRadius="16" Background="{DynamicResource CardBrush}" Padding="24"
-                    HorizontalAlignment="Center"
                     IsVisible="{Binding QrImage, Converter={x:Static ObjectConverters.IsNotNull}}">
                 <StackPanel Spacing="18">
                     <Image Source="{Binding QrImage}" Width="228" Height="228" />
@@ -20,7 +21,6 @@
                 </StackPanel>
             </Border>
             <Border CornerRadius="16" Background="{DynamicResource CardBrush}" Padding="24"
-                    HorizontalAlignment="Center"
                     IsVisible="{Binding QrImage, Converter={x:Static ObjectConverters.IsNull}}">
                 <StackPanel Spacing="18">
                     <Border Width="228" Height="228" Background="{DynamicResource SurfaceBrush}"

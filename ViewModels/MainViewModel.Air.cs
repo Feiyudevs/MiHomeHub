@@ -72,6 +72,8 @@ public partial class MainViewModel
 
         var shown = AirCardItems.Count(item => item.IsOn);
         if (AirCardCount != shown) AirCardCount = shown;
+        // 预览说明弹窗与标题标记看的是「有没有铺着的预览卡」，空气小卡也算一份
+        OnPropertyChanged(nameof(HasVisibleTrendPreview));
     }
 
     /// <summary>

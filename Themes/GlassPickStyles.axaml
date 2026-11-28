@@ -1,0 +1,117 @@
+<!-- ======== 桌面组件上的下拉列表（墨色玻璃档） ========
+     与数据卡角上那枚玻璃下拉（Controls/OptionPicker.axaml 的 Glass 档）同一套视觉：
+     面板 #B80F1422 半透明压深、1px #40FFFFFF 淡白描边、12 圆角、5 内距，投影比菜单更厚一档，
+     入场从触发按钮那侧放大 10px 落位（0.16s 淡入 + 0.22s 缩放）。
+
+     行：32 高、8 圆角、10 内距；文字近纯白，房间标注走淡紫小胶囊。
+     悬停 / 当前都叠白色带透明度（静息底是零透明白，淡入只动透明度，不会先闪一层紫）：
+     悬停 #1FFFFFFF，当前 #33FFFFFF 且名称加粗。
+     颜色全部写死，不跟卡片深浅主题来回翻 —— 这一套压在任何颜色的彩色卡面上都读得清。 -->
+
+<Styles
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Style Selector="Border.GlassPanel">
+        <Setter Property="Background" Value="#B80F1422" />
+        <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="5" />
+        <Setter Property="MaxHeight" Value="300" />
+        <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
+        <Setter Property="RenderTransform" Value="scale(0.94) translate(0px,-6px)" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseOut" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.GlassPanel.open">
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="RenderTransform" Value="scale(1) translate(0px,0px)" />
+    </Style>
+
+    <!-- 一行一台设备：整行可点 -->
+    <Style Selector="Button.GItem">
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Background" Value="#00FFFFFF" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="12.5" />
+    </Style>
+    <!-- 悬停底只让背景淡：过渡挂在真正画底的 ContentPresenter 上，文字 / 图标颜色硬切 -->
+    <Style Selector="Button.GItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.14" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Button.GItem TextBlock.GLbl">
+        <Setter Property="Foreground" Value="#CCFFFFFF" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- 房间标注：淡紫小胶囊，只做定位提示，不抢设备名 -->
+    <Style Selector="Border.GRoom">
+        <Setter Property="Background" Value="#2E8B7CFF" />
+        <Setter Property="CornerRadius" Value="5" />
+        <Setter Property="Padding" Value="5,1.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.GItem TextBlock.GMeta">
+        <Setter Property="Foreground" Value="#AAA0E6" />
+        <Setter Property="FontSize" Value="10.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.GItem Path.GIc">
+        <Setter Property="Stroke" Value="#8FFFFFFF" />
+        <Setter Property="StrokeThickness" Value="1.2" />
+        <Setter Property="StrokeLineCap" Value="Round" />
+        <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <!-- 悬停：叠一层白，整行文字与图标亮一档（不回到刺眼纯白） -->
+    <Style Selector="Button.GItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#1FFFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#29FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem:pointerover TextBlock">
+        <Setter Property="Foreground" Value="#F0FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem:pointerover Path.GIc">
+        <Setter Property="Stroke" Value="#E0FFFFFF" />
+    </Style>
+    <!-- 当前在用的那台：白底再叠一档，名称加粗 -->
+    <Style Selector="Button.GItem.current /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#33FFFFFF" />
+    </Style>
+    <!-- 悬停已选中的那行：保持当前档，不被更淡的悬停底盖过去 -->
+    <Style Selector="Button.GItem.current:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#33FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem.current:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#47FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem.current TextBlock">
+        <Setter Property="Foreground" Value="#F0FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem.current Path.GIc">
+        <Setter Property="Stroke" Value="#F0FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem.current TextBlock.GLbl">
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+</Styles>

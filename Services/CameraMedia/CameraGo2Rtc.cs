@@ -49,10 +49,14 @@ public static class CameraGo2Rtc
     {
         public string Model { get; init; } = "";
         public string Ip { get; init; } = "";
+        /// <summary>摄像头只有视频轨（大多数触屏音箱），配置里要带 audio=0。</summary>
+        public bool VideoOnly { get; init; }
+        /// <summary>家庭屏 6 这类设备：画面源要先主动发 cmdAudioStart，音轨才会出来。</summary>
+        public bool StartAudio { get; init; }
     }
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
-    private const string Version = "1.9.15";
+    private const string Version = "1.9.15-x6a-audio1";
 
     public static string BaseUrl
     {
@@ -89,7 +93,13 @@ public static class CameraGo2Rtc
             foreach (var c in cameras)
             {
                 if (string.IsNullOrEmpty(c.Did) || string.IsNullOrEmpty(c.LocalIp)) continue;
-                Streams[c.Did] = new StreamEntry { Model = c.Model, Ip = c.LocalIp };
+                Streams[c.Did] = new StreamEntry
+                {
+                    Model = c.Model,
+                    Ip = c.LocalIp,
+                    VideoOnly = c.IsCameraVideoOnly,
+                    StartAudio = c.IsCameraAudioStart,
+                };
             }
         }
     }
@@ -117,7 +127,13 @@ public static class CameraGo2Rtc
 
         lock (Gate)
         {
-            Streams[device.Did] = new StreamEntry { Model = device.Model, Ip = ip };
+            Streams[device.Did] = new StreamEntry
+            {
+                Model = device.Model,
+                Ip = ip,
+                VideoOnly = device.IsCameraVideoOnly,
+                StartAudio = device.IsCameraAudioStart,
+            };
 
             bool alive;
             try { alive = _process is { HasExited: false }; }
@@ -223,7 +239,12 @@ public static class CameraGo2Rtc
                 yaml.Append("  ").Append(did).Append(": \"xiaomi://")
                     .Append(uid).Append(":cn@").Append(entry.Ip)
                     .Append("?did=").Append(did)
-                    .Append("&model=").Append(entry.Model).Append("\"\n");
+                    .Append("&model=").Append(entry.Model);
+                // 触屏音箱的摄像头只有视频轨：不关音频，画面源会一直等一条不存在的音轨而超时
+                if (entry.VideoOnly) yaml.Append("&audio=0");
+                // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
+                else if (entry.StartAudio) yaml.Append("&startaudio=1");
+                yaml.Append("\"\n");
                 Configured.Add(did);
             }
         }
@@ -424,7 +445,7 @@ internal static class HevcSupportProbe
     {
         // Windows 上的 HEVC 解码能力来自那个系统组件（OEM 机器常预装，零售机要装一次）。
         // 显卡支持硬解只影响快慢，不构成「能解」：组件没装时 SourceReader 直接找不到解码器。
-        return CameraHevcDecoder.CanUseSoftwareMft();
+        return CameraVideoDecoder.CanUseSoftwareMft();
     }
 }
 

@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -147,6 +148,11 @@ public partial class DesktopGroupView : UserControl
             return;
         }
         if (ZoneContentHost.Child is not null) return;
+
+        // 监控卡：内容铺满整块高度（画面随卡片四角拉大而变大）；其它分区仍按内容自然高度顶对齐
+        ZoneContentHost.VerticalAlignment = activeZone.IsCamera
+            ? Avalonia.Layout.VerticalAlignment.Stretch
+            : Avalonia.Layout.VerticalAlignment.Top;
 
         Control? content = activeZone switch
         {
@@ -462,14 +468,41 @@ public partial class DesktopGroupView : UserControl
 
     private void OnBodyPressed(object? sender, PointerPressedEventArgs e)
     {
+        var point = e.GetCurrentPoint(this);
+
+        // 分区、媒体、空调、监控和数据卡一样：整块组件的空白处都能右键开自己的菜单。
+        // 只避开按钮 / 开关 / 滑杆这类真正有自身右键语义的控件；设备卡上的「从分区移除」
+        // 还是走它自己的 ContextMenu，不抢。
+        if (point.Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
+        {
+            if (DataContext is DesktopZoneVm zone && !IsInteractiveSource(e.Source as Visual))
+            {
+                e.Handled = true;
+                if (DesktopNative.GetCursorPos(out var p))
+                    DesktopHost.OpenGroupMenu(zone, new PixelRect(p.X, p.Y, 1, 1));
+            }
+            return;
+        }
+
+        if (!point.Properties.IsLeftButtonPressed) return;
         if (DataContext is not DesktopZoneVm vm || (!vm.IsMedia && !vm.IsAc && !vm.IsCamera)) return;
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (IsOnHeaderButton(e.Source)) return;
 
         _bodyPressed = true;
         _bodyMoved = false;
         _bodyPoint = e.GetPosition(this);
         e.Handled = true;
+    }
+
+    /// <summary>右键落在按钮 / 开关 / 滑杆 / 输入框上时交给控件自己处理，空白处才开分区菜单。</summary>
+    internal static bool IsInteractiveSource(Visual? source)
+    {
+        for (var visual = source; visual is not null; visual = visual.GetVisualParent())
+        {
+            if (visual is Button or ToggleButton or Slider or TextBox or OptionPicker) return true;
+            if (visual is DesktopGroupView) break;
+        }
+        return false;
     }
 
     private void OnBodyMoved(object? sender, PointerEventArgs e)
@@ -659,6 +692,34 @@ public partial class DesktopGroupView : UserControl
     }
 
     private void OnResizeLeftCaptureLost(object? sender, PointerCaptureLostEventArgs e) => Host?.EndResize();
+
+    // ================= 四角拉伸（宽高一起改，无固定比例） =================
+
+    private void OnCornerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control c) return;
+        var tag = c.Tag as string ?? "";
+        Host?.BeginCornerResize(fromLeft: tag.StartsWith('L'), fromTop: tag.StartsWith('T'));
+        e.Pointer.Capture(c);
+        e.Handled = true;
+    }
+
+    private void OnCornerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        Host?.UpdateCornerResize();
+        e.Handled = true;
+    }
+
+    private void OnCornerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        Host?.EndCornerResize();
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void OnCornerCaptureLost(object? sender, PointerCaptureLostEventArgs e) => Host?.EndCornerResize();
 
     // ================= 分区菜单 =================
 

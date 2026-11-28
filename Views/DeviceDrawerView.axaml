@@ -60,7 +60,9 @@
                                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ResetDrawerDeviceIconCommand}" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
-                                <Panel Width="72" Height="72">
+                                <!-- 图标格：鼠标进到图标上时右下角浮出铅笔圆章（缓入缓出），
+                                     提示点一下即可换成自己的图 -->
+                                <Panel Classes="IconEditHost" Background="Transparent" Width="72" Height="72">
                                     <Panel IsVisible="{Binding !DrawerDevice.HasCustomIcon}">
                                         <Border CornerRadius="21"
                                                 IsVisible="{Binding DrawerDevice.Icon, Converter={x:Static ObjectConverters.IsNull}}">
@@ -79,6 +81,17 @@
                                                       IsHitTestVisible="False"
                                                       IsVisible="{Binding DrawerDevice.HasCustomIcon}"
                                                       Source="{Binding DrawerDevice.CustomIcon.Image}" />
+                                    <!-- 铅笔角标：完全收在 72 方框以内（不再向外溢），任何圆角裁剪都裁不到它；
+                                         只做可见提示，不参与命中 -->
+                                    <Border Classes="IconEditBadge" Width="16" Height="16" CornerRadius="8"
+                                            HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                            Margin="0,0,5,5">
+                                        <Path Width="8" Height="8" Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Stroke="White" StrokeThickness="1.5"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                                    </Border>
                                 </Panel>
                             </Button>
                             <!-- 标题区：名称、房间、两颗操作胶囊上下三行，统一靠左起排。

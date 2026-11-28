@@ -7,6 +7,8 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
@@ -65,6 +67,21 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private double _heightElapsed;
     private int _heightRequest;
 
+    /// <summary>高度上限（DIP）：拖到屏幕外也没有意义。</summary>
+    private const double MaxExpandedHeight = 1000;
+
+    /// <summary>
+    /// 展开态的高度下限（DIP）：监控卡要留得下画面 + 身份行 + 控制行，
+    /// 别的分区留得下一行设备卡就够。只约束手势，不碰自然高度。
+    /// </summary>
+    private double MinExpandedHeight => _vm.IsCamera ? 250 : _vm.IsMedia ? 242 : 140;
+
+    /// <summary>
+    /// 这块分区是否接受用户定高。监控卡例外：画面固定 16:9，高度由宽度推出来，
+    /// 再拖高只会多出一块空卡，所以它的高永远跟着内容走。
+    /// </summary>
+    private bool SupportsCustomHeight => !_vm.Model.IsData && !_vm.IsCamera;
+
     // 拖动 / 拉伸状态
     private bool _dragging;
     private bool _resizing;
@@ -73,6 +90,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private double _resizeStartWidth;
     private int _resizeStartX;
     private bool _resizeFromLeft;
+
+    // 四角拉伸：宽高一起改（无固定比例），高度落盘进模型的 Height
+    private bool _cornerResize;
+    private double _resizeStartHeight;
+    private int _resizeStartY;
+    private bool _resizeFromTop;
 
     public DesktopGroupWindow(DesktopZoneVm vm)
     {
@@ -84,8 +107,19 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _group = vm as DesktopGroupVm;
         DataContext = vm;
         Width = vm.Width;
+        // 用户四角拉过这块分区：高度按存档值定死，不再由内容撑（没拉过就仍随内容长高）。
+        // 折叠态不套用：收起时只该剩一条标题栏，等展开动画落定后 Height 自会接管。
+        if (SupportsCustomHeight && _vm.Model.Height > 1 && !_vm.Collapsed)
+        {
+            SizeToContent = SizeToContent.Manual;
+            Height = Math.Max(MinExpandedHeight, _vm.Model.Height);
+        }
         // 空调分区按内容高自适应（与媒体分区一致），不参与「加一列就加宽」那套推算
         Root.Host = this;
+
+        // 卡面之外的透明投影边也算这块组件的空白：右键同样开分区菜单。
+        // 卡面内部由 DesktopGroupView.OnBodyPressed 先吃掉，不会重复弹。
+        AddHandler(PointerPressedEvent, OnWindowRightClick, RoutingStrategies.Bubble);
 
         vm.PropertyChanged += OnVmPropertyChanged;
         if (_group != null)
@@ -497,6 +531,16 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _wndProcDelegate = null;
     }
 
+    /// <summary>窗口透明投影边上的右键：开当前这块分区的菜单；按在控件上仍交给控件。</summary>
+    private void OnWindowRightClick(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
+        if (DesktopGroupView.IsInteractiveSource(e.Source as Visual)) return;
+        e.Handled = true;
+        if (DesktopNative.GetCursorPos(out var p))
+            DesktopHost.OpenGroupMenu(_vm, new PixelRect(p.X, p.Y, 1, 1));
+    }
+
     private void OnClosed(object? sender, EventArgs e)
     {
         _vm.PropertyChanged -= OnVmPropertyChanged;
@@ -544,6 +588,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private void FitIntoDesktop(int newDevices, int newScenes, int oldDevices, int oldScenes)
     {
         if (newDevices + newScenes <= 0 || _vm.Collapsed) return;
+        // 手拉过高度的分区：高度是用户定的，不再为了「放下新内容」去自作主张加宽
+        if (SupportsCustomHeight && _vm.Model.Height > 1) return;
 
         var grid = Root.DeviceGrid;
         var minItem = grid?.MinItemWidth ?? DesktopGroupView.CardMinWidth;
@@ -645,13 +691,19 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             Dispatcher.UIThread.Post(() =>
             {
                 if (request != _heightRequest || _vm.Collapsed) return;
-                StartHeightTween(MeasureNaturalHeight());
+                StartHeightTween(ExpandTargetHeight());
             }, DispatcherPriority.Loaded);
             return;
         }
 
         StartHeightTween(CollapsedChromeHeight);
     }
+
+    /// <summary>展开后该到多高：手拉过就是存档高度，没拉过按内容自然高。</summary>
+    private double ExpandTargetHeight()
+        => SupportsCustomHeight && _vm.Model.Height > 1
+            ? Math.Max(MinExpandedHeight, _vm.Model.Height)
+            : MeasureNaturalHeight();
 
     /// <summary>
     /// 量出展开后的自然高度：给根视图无限高度，Grid 里的星号行在无限约束下按 Auto 处理，
@@ -702,10 +754,24 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
         // 展开落定后交回自动高度，之后往分区里加设备仍能随内容长高；
         // 折叠保持 Manual，等 VM 卸载内容时不会先弹回全高。
+        // 手拉过高度的分区继续锁在存档高度，不再交回自动高度。
         if (!_vm.Collapsed)
         {
-            SizeToContent = SizeToContent.Height;
-            Height = double.NaN;
+            if (SupportsCustomHeight && _vm.Model.Height > 1)
+            {
+                SizeToContent = SizeToContent.Manual;
+                Height = Math.Max(MinExpandedHeight, _vm.Model.Height);
+            }
+            else
+            {
+                SizeToContent = SizeToContent.Height;
+                Height = double.NaN;
+            }
+
+            // 展开落定后再调层级：这时候窗口已经是全高，能准确找出和自己叠在一起的组件，
+            // 把它们按到自己下面，展开出来的内容不会被旁边的分区压住。
+            if (!_vm.IsTopmost)
+                Dispatcher.UIThread.Post(() => DesktopHost.RaiseAboveOverlaps(this), DispatcherPriority.Render);
         }
 
         ScheduleChrome();
@@ -813,6 +879,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         if (!DesktopNative.GetCursorPos(out var p)) return;
         _resizing = true;
+        _cornerResize = false;
         _resizeFromLeft = fromLeft;
         _dragCursor = (p.X, p.Y);
         _resizeStartWidth = Width;
@@ -850,12 +917,138 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void EndResize()
     {
-        if (!_resizing) return;
+        if (!_resizing || _cornerResize) return;
         _resizing = false;
         _vm.Width = Math.Round(Width);
         _frame.EndDragLite();
         ApplyChrome();
         SavePosition();
+    }
+
+    // ================= 四角自由拉伸 =================
+    // 左上 / 右上 / 左下 / 右下四个角都能拖：拉左边改 X、拉上边改 Y，
+    // 宽高各按各自的手势连续变化（不吸附格点、不归一形状）。
+    // 高度一旦被手拖过就写进模型的 Height，之后窗口不再由内容撑高。
+    // 例外是监控卡：画面必须保持 16:9，高度由宽度推出来（多出来的高度只会是一片空卡），
+    // 所以它只认宽度，四角拉的是宽，高自动跟着宽走。
+
+    public void BeginCornerResize(bool fromLeft, bool fromTop)
+    {
+        if (_vm.Collapsed) return;
+        if (!DesktopNative.GetCursorPos(out var p)) return;
+
+        _resizing = true;
+        _cornerResize = true;
+        _resizeFromLeft = fromLeft;
+        // 监控卡不认高度：上边也当左右缘拖，不挪 Y
+        _resizeFromTop = fromTop && SupportsCustomHeight;
+        _dragCursor = (p.X, p.Y);
+        _resizeStartWidth = Width;
+        _resizeStartX = Position.X;
+        _resizeStartY = Position.Y;
+
+        // SizeToContent=Height 时 Height 是 NaN：先把眼下真实高度接过来，再切成手控。
+        // 监控卡保持自动高度（16:9），不切。
+        if (SupportsCustomHeight)
+        {
+            var scale = RenderScaling > 0 ? RenderScaling : 1;
+            var current = Bounds.Height > 1 ? Bounds.Height / scale : HeightDip();
+            SizeToContent = SizeToContent.Manual;
+            Height = Math.Max(MinExpandedHeight, current);
+            _resizeStartHeight = Height;
+        }
+        _frame.BeginDragLite();
+    }
+
+    public void UpdateCornerResize()
+    {
+        if (!_resizing || !_cornerResize || !DesktopNative.GetCursorPos(out var p)) return;
+        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        var dx = (p.X - _dragCursor.X) / scale;
+        var dy = (p.Y - _dragCursor.Y) / scale;
+        var (vx, vy, _, _) = DesktopEmbed.VirtualScreen();
+
+        double width;
+        var x = _resizeStartX;
+
+        if (_resizeFromLeft)
+        {
+            // 右缘钉住：宽度变化反推 X，左缘不许拖出虚拟桌面
+            var maxWidth = Math.Max(Models.DesktopGroupModel.MinWidth,
+                Math.Min(Models.DesktopGroupModel.MaxWidth,
+                         _resizeStartWidth + (_resizeStartX - vx) / scale));
+            width = Math.Clamp(_resizeStartWidth - dx, Models.DesktopGroupModel.MinWidth, maxWidth);
+            x = _resizeStartX + (int)Math.Round((_resizeStartWidth - width) * scale);
+        }
+        else
+        {
+            width = Math.Clamp(_resizeStartWidth + dx,
+                Models.DesktopGroupModel.MinWidth, Models.DesktopGroupModel.MaxWidth);
+        }
+
+        if (Math.Abs(Width - width) >= 0.5) Width = width;
+        if (x != Position.X) Position = new PixelPoint(x, Position.Y);
+
+        if (!SupportsCustomHeight) return;
+
+        double height;
+        var y = _resizeStartY;
+        if (_resizeFromTop)
+        {
+            var maxHeight = Math.Max(MinExpandedHeight,
+                Math.Min(MaxExpandedHeight,
+                         _resizeStartHeight + (_resizeStartY - vy) / scale));
+            height = Math.Clamp(_resizeStartHeight - dy, MinExpandedHeight, maxHeight);
+            y = _resizeStartY + (int)Math.Round((_resizeStartHeight - height) * scale);
+        }
+        else
+        {
+            height = Math.Clamp(_resizeStartHeight + dy, MinExpandedHeight, MaxExpandedHeight);
+        }
+
+        if (Math.Abs(Height - height) >= 0.5) Height = height;
+        if (y != Position.Y) Position = new PixelPoint(Position.X, y);
+    }
+
+    public void EndCornerResize()
+    {
+        if (!_resizing || !_cornerResize) return;
+        _resizing = false;
+        _cornerResize = false;
+
+        _vm.Width = Math.Round(Width);
+        if (SupportsCustomHeight)
+            _vm.Model.Height = Math.Round(Height);
+        else if (_vm.IsCamera && _vm.Model.Height > 0)
+            _vm.Model.Height = 0;   // 监控卡永远按 16:9 内容高，清掉以前存过的定高
+        _frame.EndDragLite();
+        ApplyChrome();
+        SavePosition();
+    }
+
+    /// <summary>
+    /// 右键菜单「恢复默认大小」：窗口宽度跟回模型里的默认档（<see cref="DesktopZoneVm.DefaultWidthDip"/>），
+    /// 手拉过的定高一律交回内容自适应（模型里 Height 已被 DesktopHost 清成 0）。
+    /// 收起状态只改宽度、不动高度 —— 这时窗口本来就只剩一条标题栏，
+    /// 展开动画落定时会按 <see cref="ExpandTargetHeight"/> 重新量内容高度。
+    /// </summary>
+    public void ResetToDefaultSize()
+    {
+        if (Math.Abs(Width - _vm.Width) > 0.5) Width = _vm.Width;
+
+        if (SupportsCustomHeight && !_vm.Collapsed)
+        {
+            // 与 FinishHeightAnimation 同一套：先交回 SizeToContent，Height 置 NaN 表示由内容量出
+            SizeToContent = SizeToContent.Height;
+            Height = double.NaN;
+        }
+
+        // 尺寸真的变了才会有 OnSizeChanged → ScheduleChrome；这里再补一次，
+        // 保证「刚好宽度没变、只把定高交回内容」这种情况圆角/磨砂也重对账一遍
+        ApplyChrome();
+        ScheduleChrome();
+        DesktopLog.Write($"[desktop-zone] 恢复默认大小 id={_vm.Model.Id} w={_vm.Width:0} " +
+                         $"customH={SupportsCustomHeight}");
     }
 
     private void SavePosition()

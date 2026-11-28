@@ -25,6 +25,7 @@ public sealed class CameraAudioSource : IDisposable
     private Thread? _reader;
     private volatile bool _running;
     private string _session = "";
+    private int _payloadType = -1;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
 
     /// <summary>解好的 PCM（16k / 16bit / 单声道小端）从这里出来。</summary>
@@ -71,7 +72,12 @@ public sealed class CameraAudioSource : IDisposable
                 if (value.Length > 0 && value != "*") control = value;
             }
 
-            if (Debug) Console.WriteLine($"[aud] control={control} sdp<<{sdp.Replace("\r", " ").Replace("\n", " | ")}>>");
+            // 音频不一定排在第二条：门锁这条流会把 audio 放在 m=audio 第一位，
+            // RTP 负载类型也会从 97 变成 96。按 SDP 里协商到的 PCMA 负载类型收，
+            // 不能写死 97，否则包收到了也会被当成无关数据丢掉。
+            _payloadType = FindPcmaPayloadType(sdp, audioIndex);
+
+            if (Debug) Console.WriteLine($"[aud] control={control} pt={_payloadType} sdp<<{sdp.Replace("\r", " ").Replace("\n", " | ")}>>");
             Thread.Sleep(120);
             var audioUri = uri + "/" + control;
             if (Debug) Console.WriteLine($"[aud] SETUP {audioUri}");
@@ -117,6 +123,30 @@ public sealed class CameraAudioSource : IDisposable
         }
     }
 
+    /// <summary>从 SDP 的 audio 段找 PCMA 的 RTP 负载类型；找不到再退回 m=audio 第一个。</summary>
+    private static int FindPcmaPayloadType(string sdp, int audioIndex)
+    {
+        var end = sdp.IndexOf("\nm=", audioIndex + 1, StringComparison.Ordinal);
+        if (end < 0) end = sdp.Length;
+        var section = sdp[audioIndex..end];
+
+        foreach (var raw in section.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith("a=rtpmap:", StringComparison.OrdinalIgnoreCase)) continue;
+            var value = line["a=rtpmap:".Length..].Trim();
+            var parts = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && parts[1].StartsWith("PCMA", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(parts[0], out var pt))
+                return pt;
+        }
+
+        var media = section.Split('\n')[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (media.Length >= 4 && int.TryParse(media[3], out var first) && (first == 97 || first == 8))
+            return first;
+        return -1;
+    }
+
     /// <summary>收 RTP 交织包：'$' + 通道 + 2 字节长度 + 数据；只认 PCMA 的载荷。</summary>
     private void ReadLoop(string sessionId)
     {
@@ -143,7 +173,7 @@ public sealed class CameraAudioSource : IDisposable
 
                 if (length >= 12)
                 {
-                    var payload = DecodeRtp(buf, 4, length);
+                    var payload = DecodeRtp(buf, 4, length, _payloadType);
                     if (payload != null) Pcm?.Invoke(payload);
                 }
 
@@ -156,7 +186,7 @@ public sealed class CameraAudioSource : IDisposable
         }
     }
 
-    private static byte[]? DecodeRtp(byte[] buf, int offset, int length)
+    private static byte[]? DecodeRtp(byte[] buf, int offset, int length, int expectedPayloadType)
     {
         var version = buf[offset] >> 6;
         if (version != 2) return null;
@@ -165,7 +195,14 @@ public sealed class CameraAudioSource : IDisposable
         var extension = (buf[offset] & 0x10) != 0;
         var csrcCount = buf[offset] & 0x0F;
         var payloadType = buf[offset + 1] & 0x7F;
-        if (payloadType != 97 && payloadType != 8) return null; // 97 = PCMA/16000，8 = PCMA/8000
+        if (expectedPayloadType >= 0)
+        {
+            if (payloadType != expectedPayloadType) return null;
+        }
+        else if (payloadType != 97 && payloadType != 8)
+        {
+            return null; // 没拿到 SDP 时才退回常见的 PCMA 97 / 8
+        }
 
         var header = 12 + csrcCount * 4;
         if (extension)

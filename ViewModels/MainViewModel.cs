@@ -665,6 +665,14 @@ public partial class MainViewModel : ObservableObject
         _pollTimer.Tick += (_, _) => _ = PollTickAsync();
         _pollTimer.Start();
 
+        // 曲目信息：播放中 6 秒一拍，暂停/空闲也照这个节奏轻量刷新；进度条单独每秒走。
+        _mediaTrackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        _mediaTrackTimer.Tick += (_, _) => _ = PollMediaTrackAsync(false);
+        _mediaProgressTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _mediaProgressTimer.Tick += (_, _) => TickMediaProgress();
+        MediaTrack.PropertyChanged += OnMediaTrackChanged;
+        RestartMediaTrackPolling();
+
         // 全局快捷键：装载 hotkeys.json、安装键盘钩子（窗口收起进托盘也常驻）
         InitHotkeys();
 
@@ -691,10 +699,17 @@ public partial class MainViewModel : ObservableObject
             if (!_pollTimer.IsEnabled) _pollTimer.Start();
             if (!_backgroundPolling) Log("主窗口已收起，桌面组件仍在桌面上：状态轮询降频到 30 秒");
             _backgroundPolling = true;
+            if (!DesktopMediaZone)
+            {
+                _mediaTrackTimer?.Stop();
+                _mediaProgressTimer?.Stop();
+            }
             return;
         }
         _backgroundPolling = false;
         _pollTimer.Stop();
+        _mediaTrackTimer?.Stop();
+        _mediaProgressTimer?.Stop();
     }
 
     /// <summary>硬停轮询（退出登录等场景）：不看桌面组件，直接停。</summary>
@@ -703,6 +718,8 @@ public partial class MainViewModel : ObservableObject
         _backgroundPolling = false;
         _fastPollUntil = 0;
         _pollTimer?.Stop();
+        _mediaTrackTimer?.Stop();
+        _mediaProgressTimer?.Stop();
     }
 
     /// <summary>
@@ -715,6 +732,8 @@ public partial class MainViewModel : ObservableObject
         if (DesktopHost.Enabled && DesktopHost.GroupCount > 0) return;
         _backgroundPolling = false;
         _pollTimer?.Stop();
+        _mediaTrackTimer?.Stop();
+        _mediaProgressTimer?.Stop();
     }
 
     /// <summary>恢复状态轮询（窗口从托盘/最小化恢复时调用）。</summary>
@@ -728,6 +747,7 @@ public partial class MainViewModel : ObservableObject
         if (!_pollTimer.IsEnabled) _pollTimer.Start();
         // 后台期间手机端可能改过启停，回到前台立刻对齐一次
         _ = SyncSceneEnableStatesAsync(force: true);
+        RestartMediaTrackPolling();
     }
 
     /// <summary>轮询一拍：在途请求未回时直接跳过，避免网络抖动时请求叠加。</summary>
@@ -1014,6 +1034,25 @@ public partial class MainViewModel : ObservableObject
         _client?.Dispose();
         _client = new MijiaClient(_auth);
         await LoadDevicesAsync();
+
+        // 退出登录后又登录：桌面分区窗在退出时被整批收起，登录成功后按原布局放回；
+        // 状态轮询与曲目轮询也一并重新跑起来（退出时 StopPolling 把三只 timer 都停了，
+        // 重新登录没有别的地方会再把它们拉起来，桌面上的开关和读数就会一直定格）
+        if (_desktopRestorePending)
+        {
+            _desktopRestorePending = false;
+            // 开窗、起 timer 都必须在 UI 线程：网络请求回来时可能已经在线程池上
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                DesktopHost.RestoreAfterLogin();
+                if (_pollTimer is not null)
+                {
+                    _pollTimer.Interval = TimeSpan.FromSeconds(PollSeconds);
+                    if (!_pollTimer.IsEnabled) _pollTimer.Start();
+                }
+                RestartMediaTrackPolling();
+            });
+        }
     }
 
     /// <summary>读 %APPDATA% 下的设备缓存直接上屏；没有缓存则静默跳过。</summary>

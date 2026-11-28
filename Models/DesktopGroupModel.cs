@@ -13,10 +13,13 @@ namespace MiHomeHub.Models;
 /// </summary>
 public sealed class DesktopGroupModel
 {
-    public const double DefaultWidth = 320;
-    /// <summary>最窄也要放得下一整张设备卡（图标 + 名称 + 开关），否则文字会挤成省略号。</summary>
-    public const double MinWidth = 260;
-    public const double MaxWidth = 640;
+    /// <summary>
+    /// 分区统一宽度（DIP）：与数据大卡同一档 400（见 <see cref="DesktopCardSize.BigWidth"/>）。
+    /// 上下限同值 = 宽度锁死，桌面上不再出现 300 / 320 / 400 混排；高度仍按内容各自决定。
+    /// </summary>
+    public const double DefaultWidth = DesktopCardSize.BigWidth;
+    public const double MinWidth = DesktopCardSize.BigWidth;
+    public const double MaxWidth = DesktopCardSize.BigWidth;
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
 
@@ -35,8 +38,8 @@ public sealed class DesktopGroupModel
     public double Width { get; set; } = DefaultWidth;
 
     /// <summary>
-    /// 卡片高度（DIP）。设备 / 媒体 / 空调分区由内容撑高，只有数据卡用这个字段；
-    /// 为了不改动老分区窗的 SizeToContent 逻辑，默认 0 = 不参与高度计算。
+    /// 卡片高度（DIP）。0 = 由内容撑高；被用户四角拉过就记住这个高度，之后不再随内容变化。
+    /// 设备 / 媒体 / 空调 / 监控分区与数据卡共用这个规则。
     /// </summary>
     public double Height { get; set; }
 
@@ -60,6 +63,12 @@ public sealed class DesktopGroupModel
     /// <summary>数据卡的指标 key（temp/hum/power/.../co2）；只有 <see cref="IsData"/> 时有意义。</summary>
     public string Metric { get; set; } = "";
 
+    /// <summary>
+    /// 监控分区钉住的摄像头 did（多块监控卡同时看不同摄像头用）。
+    /// 留空 = 主监控卡，跟随「设置 → 桌面组件」里选中的那台；填了 = 这块卡只看这台。
+    /// </summary>
+    public string CameraDid { get; set; } = "";
+
     /// <summary>分区里的设备 did，顺序即显示顺序。</summary>
     public List<string> Dids { get; set; } = new();
 
@@ -75,7 +84,7 @@ public sealed class DesktopGroupModel
     [JsonIgnore]
     public bool IsData => string.Equals(Kind, ZoneData, StringComparison.Ordinal);
 
-    /// <summary>监控分区：一张 16:9 的实时画面 + 身份行，绑定设置里选中的那台摄像头。</summary>
+    /// <summary>监控分区：一张 16:9 的实时画面 + 身份行；<see cref="CameraDid"/> 决定看哪一台（留空跟随设置）。</summary>
     [JsonIgnore]
     public bool IsCamera => string.Equals(Kind, ZoneCamera, StringComparison.Ordinal);
 
@@ -99,6 +108,9 @@ public sealed class ZoneSpot
 
     public double Width { get; set; } = DesktopGroupModel.DefaultWidth;
 
+    /// <summary>落位时的高度（DIP）：0 = 由内容撑高（没被四角拉过）。</summary>
+    public double Height { get; set; }
+
     /// <summary>落位时所在显示器的签名；那块屏回来时按它落回同一块屏。</summary>
     public string ScreenSig { get; set; } = "";
 
@@ -107,6 +119,7 @@ public sealed class ZoneSpot
         X = model.X,
         Y = model.Y,
         Width = model.Width,
+        Height = model.Height,
         ScreenSig = model.ScreenSig
     };
 }
@@ -167,6 +180,13 @@ public sealed class DesktopLayout
     /// 0 = 没有该字段的老数据。
     /// </summary>
     public int AppearanceVersion { get; set; }
+
+    /// <summary>
+    /// 布局迁移版本。尺寸 / 排布规则变档时 +1：
+    /// 迁移只跑一次，否则用户手动拖过的位置会在每次启动被改写。
+    /// 0 = 没有该字段的老数据。
+    /// </summary>
+    public int LayoutVersion { get; set; }
 
     [JsonIgnore]
     public bool HasGroups => Groups.Count > 0;

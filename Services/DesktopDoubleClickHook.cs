@@ -10,8 +10,11 @@ namespace MiHomeHub.Services;
 
 /// <summary>
 /// 全局鼠标钩子：识别「双击桌面空白处」，用来显示 / 隐藏所有桌面分区卡片。
-/// 钩子回调里只做命中判定，真正的显隐切换 Post 回 UI 线程执行；
-/// 判定为桌面图标（SysListView32 命中到条目）或本程序桌面卡片时不触发。
+///
+/// 钩子回调必须尽快返回：低层鼠标钩子会把**全系统**的每一次鼠标输入都先交给本线程处理，
+/// 回调里只要做一次窗口枚举 / 跨进程 SendMessage，整台电脑的鼠标就会跟着一起等。
+/// 所以这里只判断双击的时间与位置，真正的「是不是桌面空白处」判定（含 Explorer 的
+/// LVM_HITTEST 跨进程查询）全部投递到 UI 线程再做。
 /// </summary>
 internal static class DesktopDoubleClickHook
 {
@@ -54,36 +57,31 @@ internal static class DesktopDoubleClickHook
                 var msg = (int)wParam;
                 if (msg == DesktopNative.WM_LBUTTONDBLCLK)
                 {
-                    if (IsDesktopBlank(data.pt)) TryFire();
+                    QueueToggle(data.pt);
                     _lastDownMs = 0;
                 }
                 else if (msg == DesktopNative.WM_LBUTTONDOWN)
                 {
-                    if (IsDesktopBlank(data.pt))
+                    // 只看时序，不碰任何窗口：第二下先记下来，命中判定交给 UI 线程
+                    long now = Environment.TickCount64;
+                    uint maxMs = DesktopNative.GetDoubleClickTime();
+                    if (maxMs == 0) maxMs = 500;
+                    int rx = Math.Max(DesktopNative.GetSystemMetrics(DesktopNative.SM_CXDOUBLECLK), 32);
+                    int ry = Math.Max(DesktopNative.GetSystemMetrics(DesktopNative.SM_CYDOUBLECLK), 32);
+                    bool second = _lastDownMs != 0
+                                  && now - _lastDownMs <= maxMs
+                                  && Math.Abs(data.pt.X - _lastDownX) <= rx
+                                  && Math.Abs(data.pt.Y - _lastDownY) <= ry;
+                    if (second)
                     {
-                        long now = Environment.TickCount64;
-                        uint maxMs = DesktopNative.GetDoubleClickTime();
-                        if (maxMs == 0) maxMs = 500;
-                        int rx = Math.Max(DesktopNative.GetSystemMetrics(DesktopNative.SM_CXDOUBLECLK), 32);
-                        int ry = Math.Max(DesktopNative.GetSystemMetrics(DesktopNative.SM_CYDOUBLECLK), 32);
-                        bool second = _lastDownMs != 0
-                                      && now - _lastDownMs <= maxMs
-                                      && Math.Abs(data.pt.X - _lastDownX) <= rx
-                                      && Math.Abs(data.pt.Y - _lastDownY) <= ry;
-                        if (second)
-                        {
-                            TryFire();
-                        }
-                        else
-                        {
-                            _lastDownMs = now;
-                            _lastDownX = data.pt.X;
-                            _lastDownY = data.pt.Y;
-                        }
+                        QueueToggle(data.pt);
+                        _lastDownMs = 0;
                     }
                     else
                     {
-                        _lastDownMs = 0;
+                        _lastDownMs = now;
+                        _lastDownX = data.pt.X;
+                        _lastDownY = data.pt.Y;
                     }
                 }
             }
@@ -96,14 +94,19 @@ internal static class DesktopDoubleClickHook
         return DesktopNative.CallNextHookEx(_hook, nCode, wParam, lParam);
     }
 
-    /// <summary>系统 DBLCLK 与第二次 DOWN 可能同时到达，350ms 内只切一次。</summary>
-    private static void TryFire()
+    /// <summary>系统 DBLCLK 与第二次 DOWN 可能同时到达，350ms 内只排队一次。</summary>
+    private static void QueueToggle(DesktopNative.POINT pt)
     {
         long now = Environment.TickCount64;
         if (now - _lastFireMs < 350) return;
         _lastFireMs = now;
         _lastDownMs = 0;
-        Dispatcher.UIThread.Post(DesktopHost.ToggleVisibilityFromDesktop, DispatcherPriority.Input);
+        var point = new DesktopNative.POINT { X = pt.X, Y = pt.Y };
+        Dispatcher.UIThread.Post(() =>
+        {
+            // 判定放这里：现在是 UI 线程，慢一点只影响这一次双击，不会卡住全系统的鼠标
+            if (IsDesktopBlank(point)) DesktopHost.ToggleVisibilityFromDesktop();
+        }, DispatcherPriority.Input);
     }
 
     /// <summary>光标是否落在真正的桌面空白处（排除本程序卡片、桌面图标和其它软件的窗口）。</summary>

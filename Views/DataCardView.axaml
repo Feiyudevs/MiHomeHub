@@ -40,7 +40,7 @@
         <Style Selector="Button.CardMore:pressed">
             <Setter Property="Opacity" Value="0.75" />
         </Style>
-        <!-- 小卡是 200×100：菜单键跟着收一档，别把标题行顶高 -->
+        <!-- 小卡是 194×100：菜单键跟着收一档，别把标题行顶高 -->
         <Style Selector="Button.CardMore.sm">
             <Setter Property="Width" Value="20" />
             <Setter Property="Height" Value="20" />
@@ -67,6 +67,12 @@
                         CornerRadius="9" Padding="7,2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding DeltaText}" FontSize="10"
                                Foreground="{DynamicResource DskText2Brush}" />
+                </Border>
+                <!-- 这张卡铺的是示例数据：和首页一样平时收起，鼠标移入卡片才浮出「预览」小标（悬停规则见 DataCardWindow） -->
+                <Border Classes="CardPreviewTag" IsVisible="{Binding ShowPreviewTag}"
+                        ToolTip.Tip="预览数据 · 接入设备后自动显示真实读数">
+                    <TextBlock Text="预览" FontSize="10"
+                               Foreground="{DynamicResource AmberTextBrush}" />
                 </Border>
             </StackPanel>
             <!-- 和首页同一个 OptionPicker：选项 / 选中值都直接借看板字段，两边改的是同一份设置 -->
@@ -109,8 +115,8 @@
             <TextBlock Grid.Column="1" Text="{Binding UnitText}" FontSize="11" Margin="2,0,0,3"
                        VerticalAlignment="Bottom" Foreground="{DynamicResource DskText2Brush}"
                        IsVisible="{Binding HasValue}" />
-            <!-- 右侧两行小字平时藏着（Opacity 0），鼠标压到整张卡或展开下拉时才淡入；
-                 显隐不参与布局，读数行不会因为小字进出而跳动 -->
+            <!-- 右侧两行小字（舒适度 / 最低最高、水温 / 进水这类）：款式与首页同款，
+                 但在桌面卡上默认收起，指针压到卡面才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管） -->
             <StackPanel Grid.Column="2" Classes="TrendAside"
                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
                         Spacing="2" Margin="0,0,0,5" IsVisible="{Binding HasValue}">
@@ -155,8 +161,9 @@
         </Panel>
     </Grid>
 
-    <!-- 小卡：200×100（也用于空气卡）。标题 / 主数值 / 一行脚注，没有曲线。 -->
-    <Grid RowDefinitions="Auto,Auto,Auto" Margin="12,10,12,9" IsVisible="{Binding !IsFull}">
+    <!-- 小卡：194×100（也用于空气卡）。宽度比大卡对折再少 6，两张并排正好 400；
+         内距从 12 收到 10，文字区宽度与原来持平。标题 / 主数值 / 一行脚注，没有曲线。 -->
+    <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
         <Grid ColumnDefinitions="Auto,*,Auto">
             <Border Width="6" Height="6" CornerRadius="3" Background="{Binding AccentBrush}"
                     VerticalAlignment="Center" />
@@ -193,6 +200,15 @@
             <TextBlock Grid.Column="2" Text="{Binding EmptyText}" FontSize="12"
                        Foreground="{DynamicResource DskText2Brush}" TextWrapping="Wrap" MaxLines="2"
                        VerticalAlignment="Center" Margin="4,0,0,0" IsVisible="{Binding ShowEmptyState}" />
+            <!-- 示例数据不挂档位胶囊；「预览」小标浮在读数右侧的空白里，不单独占一列，
+                 平时收起也就不会在卡上留一块空白。 -->
+            <Border Grid.Column="2" Classes="CardPreviewTag" IsVisible="{Binding ShowPreviewTag}"
+                    HorizontalAlignment="Right" VerticalAlignment="Center"
+                    CornerRadius="5" Padding="5,1.5"
+                    ToolTip.Tip="预览数据 · 接入设备后自动显示真实读数">
+                <TextBlock Text="预览" FontSize="9.5"
+                           Foreground="{DynamicResource AmberTextBrush}" />
+            </Border>
             <Border Grid.Column="3" IsVisible="{Binding ShowGrade}" Background="{Binding HoverBrush}"
                     CornerRadius="5" Padding="5,1.5" VerticalAlignment="Center">
                 <TextBlock Text="{Binding GradeText}" FontSize="9.5" Foreground="{Binding GradeBrush}" />

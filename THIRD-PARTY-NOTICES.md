@@ -32,6 +32,24 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
 - Inno Setup 6：仅用于生成安装包，不随本项目源码分发
 - GitHub Actions / setup-dotnet：仅 CI 使用
 
+## 内置摄像头画面源与解码器（随程序内嵌）
+
+| 组件 | 版本 | 用途 | 许可证 |
+| --- | --- | --- | --- |
+| go2rtc | 1.9.15（内置构建含本地补丁） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
+| libde265 | 1.0.15 | HEVC 软解 | LGPL-2.1 |
+| OpenH264 | 2.4.1（Cisco win64 二进制） | H.264 软解 | BSD-2-Clause |
+| MinGW 运行库（libgcc / libstdc++ / libwinpthread） | — | libde265 的 Windows 运行依赖 | GPL-3.0 with GCC exception / BSD 类 |
+
+参考链接：
+
+- go2rtc：https://github.com/AlexxIT/go2rtc
+  本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，并为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风）；改动仍按 MIT 许可随本程序分发。
+- libde265：https://github.com/strukturag/libde265
+- OpenH264：https://github.com/cisco/openh264
+
+OpenH264 使用 Cisco 官方发布的 win64 二进制，按其二进制分发政策使用；源码许可为 BSD-2-Clause。
+
 ## 协议与算法参考（非 NuGet 依赖）
 
 米家云端登录、签名与 MIoT 规格相关实现参考了 mijia-api 等开源项目，

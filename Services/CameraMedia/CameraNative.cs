@@ -10,8 +10,9 @@ using System.Runtime.InteropServices;
 namespace MiHomeHub.Services.CameraMedia;
 
 /// <summary>
-/// 内置解码库的落盘与加载：libde265（LGPL）与它的三个 MinGW 运行时随程序内嵌，
-/// 首次用到时解到数据目录，按全路径加载，机器上不需要任何解码组件或外部 exe。
+/// 内置解码库的落盘与加载：libde265（HEVC，LGPL）、OpenH264（H.264，BSD）
+/// 与 libde265 的三个 MinGW 运行时随程序内嵌，首次用到时解到数据目录，
+/// 按全路径加载，机器上不需要任何解码组件或外部 exe。
 /// </summary>
 internal static class CameraNative
 {
@@ -21,9 +22,10 @@ internal static class CameraNative
         "libgcc_s_seh-1.dll",
         "libstdc++-6.dll",
         "libwinpthread-1.dll",
+        "openh264.dll",
     };
 
-    private const string Stamp = "libde265-1.0.15";
+    private const string Stamp = "libde265-1.0.15+openh264-2.4.1";
 
     private static bool _ready;
 
@@ -64,7 +66,8 @@ internal static class CameraNative
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        if (!name.StartsWith("libde265", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
+        if (!name.StartsWith("libde265", StringComparison.OrdinalIgnoreCase) &&
+            !name.StartsWith("openh264", StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
         var path = Path.Combine(Dir, name + ".dll");
         return File.Exists(path) ? NativeLibrary.Load(path) : IntPtr.Zero;
     }

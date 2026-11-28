@@ -315,12 +315,28 @@ public partial class DataCardVm : DesktopZoneVm
 
     /// <summary>这张卡的设计尺寸（DIP），重建窗、重置大小都用它。</summary>
     public Size DesignSize => new(_def.DefaultWidth, _def.DefaultHeight);
+    /// <summary>默认宽度 = 指标档位宽度（大卡 400、空气小卡 194）。</summary>
+    public override double DefaultWidthDip => DesignSize.Width;
 
-    /// <summary>右下角缩放下限：大卡半档 200×100，空气小卡本来就是 200×100、不再缩。</summary>
-    public Size MinCells => new(4, 2);
+    /// <summary>默认高度 = 指标档位高度（大卡 200、空气小卡 100）。</summary>
+    public override double DefaultHeightDip => DesignSize.Height;
 
-    protected override double MinWidthDip => 200;
-    protected override double MaxWidthDip => _def.Compact ? 400 : 800;
+    /// <summary>数据卡的宽高都能拖，上下限由右下角把手按设计档位夹住。</summary>
+    public override bool AcceptsCustomHeight => true;
+
+    /// <summary>
+    /// 尺寸偏离指标档位（<c>400×200</c> / <c>194×100</c>）：右键菜单「恢复默认大小」的启用条件。
+    /// 只有拖动右下角把手或点「切换大小」才会偏离，平时是禁用态。
+    /// </summary>
+    public override bool HasCustomSize
+        => Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5;
+
+    /// <summary>右下角缩放的下限格数：宽 4 格（200，宽度已锁死、用不到）、高 4 格 = 200，只允许往上加高。</summary>
+    public Size MinCells => new(4, 4);
+
+    /// <summary>宽度与其它大卡统一 400 并锁死，不允许把卡片拖窄拖宽。</summary>
+    protected override double MinWidthDip => _def.Compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
+    protected override double MaxWidthDip => MinWidthDip;
 
     /// <summary>大卡在当前高度下显示曲线；空气小卡永远只报读数。</summary>
     public bool IsFull => !_def.Compact && Height >= 150;
@@ -328,7 +344,7 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>空气卡只有一档，右键菜单不显示「切换大小」。</summary>
     public bool CanChangeSize => !_def.Compact;
 
-    public string SizeActionText => IsFull ? "切换小卡 200×100" : "切换大卡 400×200";
+    public string SizeActionText => IsFull ? "切换小卡 194×100" : "切换大卡 400×200";
 
     public override bool ShowCount => false;
 
@@ -364,6 +380,25 @@ public partial class DataCardVm : DesktopZoneVm
     [ObservableProperty] private string _emptyText = "接入设备后显示";
 
     [ObservableProperty] private bool _hasValue = true;
+
+    /// <summary>
+    /// 这张卡现在铺的是不是示例预览数据：家里没有能报这个指标的设备时为真；
+    /// 首页双击标题切到整段演示时桌面卡不铺数据、只留一句说明，这种不算预览。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPreviewTag))]
+    private bool _isPreview;
+
+    /// <summary>指针是否压在卡片上：由 DataCardWindow 按原生光标位置算出来，不读可能失真的 :pointerover。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowPreviewTag))]
+    private bool _isHovered;
+
+    /// <summary>
+    /// 「预览」小标只在鼠标移入卡片时露面；平时直接收起、不参与布局，
+    /// 免得卡片上平白多出一块空白，右键又会落到这块空白上、照样弹出卡片菜单。
+    /// </summary>
+    public bool ShowPreviewTag => IsPreview && IsHovered;
 
     /// <summary>曲线区是否真的画图（大卡 + 有真实序列 + 不在攒数据阶段）。</summary>
     [ObservableProperty] private bool _chartReady;
@@ -508,6 +543,22 @@ public partial class DataCardVm : DesktopZoneVm
                or "IsTempPreview" or "IsHumPreview" or "IsPowerPreview" or "IsWaterPreview"
                or "IsGasPreview" or "IsQualityPreview" or "IsScalePreview";
 
+    /// <summary>
+    /// 大卡对应的指标家里有没有真设备：缺设备时首页铺示例数据，桌面这张也铺同一份，
+    /// 悬停浮出的「预览」小标据此决定亮不亮（整段演示不铺数据，在 <see cref="Refresh"/> 里单独排除）。
+    /// </summary>
+    private bool IsBigCardPreview(MainViewModel m) => _def.Key switch
+    {
+        DataCardCatalog.Temp => m.IsTempPreview,
+        DataCardCatalog.Hum => m.IsHumPreview,
+        DataCardCatalog.Power => m.IsPowerPreview,
+        DataCardCatalog.Water => m.IsWaterPreview,
+        DataCardCatalog.Gas => m.IsGasPreview,
+        DataCardCatalog.Tds => m.IsQualityPreview,
+        DataCardCatalog.Scale => m.IsScalePreview,
+        _ => false,
+    };
+
     /// <summary>按当前首页数据重铺整张卡；卡窗显示前也会先调一次，避免看到空壳。</summary>
     public void Refresh()
     {
@@ -535,6 +586,8 @@ public partial class DataCardVm : DesktopZoneVm
             SetUnavailable("演示中 · 不显示示例数据");
             return;
         }
+
+        IsPreview = IsBigCardPreview(m);
 
         switch (_def.Key)
         {
@@ -670,11 +723,14 @@ public partial class DataCardVm : DesktopZoneVm
             return;
         }
 
+        IsPreview = _air.IsPreview;
         HasValue = true;
         ValueText = _air.ValueText;
         UnitText = _air.UnitText;
         GradeText = _air.GradeText;
-        ShowGrade = _air.GradeText.Length > 0;
+        // 示例数据不挂档位胶囊：那份读数只是演示，按它判「优 / 超标」会误导；
+        // 预览态改由悬停浮出的「预览」小标说明。
+        ShowGrade = !IsPreview && _air.GradeText.Length > 0;
         GradeBrush = ResolveGrade(_air.IsPoor, _air.IsMild, DesktopPalette.IsLight(DesktopHost.Look));
         SourceText = _air.SourceText;
         TipText = _air.TipText;
@@ -684,6 +740,7 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>没有真实读数：清空数值、曲线和脚注，只留一句可执行的空态。</summary>
     private void SetUnavailable(string text)
     {
+        IsPreview = false;
         HasValue = false;
         EmptyText = text;
         ValueText = "—";

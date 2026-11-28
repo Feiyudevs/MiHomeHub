@@ -66,6 +66,8 @@
                     <SolidColorBrush x:Key="CamPlayGlyphBrush" Color="#EDEEF4"/>
                     <SolidColorBrush x:Key="CamIdleTextBrush" Color="#8A8D9A"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#1FFFFFFF"/>
+                    <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
                     <!-- 卡片：不另设色值，改用原卡色带一点透明度（82%），透出下层底色后
                          自然沉一档，也能吃到底下的色温；色相在中性灰与冷蓝灰之间取中 -->
@@ -270,6 +272,13 @@
                     <SolidColorBrush x:Key="SurfaceBrush" Color="#0DFFFFFF"/>
                     <SolidColorBrush x:Key="Surface4Brush" Color="#0FFFFFFF"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#14FFFFFF"/>
+                    <!-- 房间页统计卡：底色再收到很薄一层，只当卡面标识；总数用主色系，开启/离线各用绿与琥珀 -->
+                    <SolidColorBrush x:Key="StatTileBgBrush" Color="#168B7CFF"/>
+                    <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="StatTileGreenBgBrush" Color="#1136E884"/>
+                    <SolidColorBrush x:Key="StatTileGreenLineBrush" Color="#2E2FD573"/>
+                    <SolidColorBrush x:Key="StatTileAmberBgBrush" Color="#14FFC868"/>
+                    <SolidColorBrush x:Key="StatTileAmberLineBrush" Color="#2EFFC868"/>
                     <SolidColorBrush x:Key="TrackBrush" Color="#2A3040"/>
                     <SolidColorBrush x:Key="ThumbBrush" Color="#8E96A8"/>
                     <!-- 开关关闭态：深色沿用原来的 #2A3040，不描边、滑块也不描边，观感保持不变 -->
@@ -344,6 +353,11 @@
                     <!-- 分区里的电源键：底也是半透明白，不能压住磨砂 -->
                     <SolidColorBrush x:Key="DskSwitchBrush" Color="#33FFFFFF"/>
                     <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#9984ECFF"/>
+                    <!-- 监控卡「未打开画面」的屏底与播放键：只要一丝白，压过 DskSwitchBrush 会显灰白 -->
+                    <SolidColorBrush x:Key="DskCamStageBrush" Color="#12FFFFFF"/>
+                    <SolidColorBrush x:Key="DskCamPlayBrush" Color="#1FFFFFFF"/>
+                    <!-- 桌面空调卡温度环的进度弧：暖橙，压在深色卡面上比冷调更亮眼 -->
+                    <SolidColorBrush x:Key="DskRingBrush" Color="#FF9D5C"/>
                     <LinearGradientBrush x:Key="PrimaryBtnBrush" StartPoint="0,0" EndPoint="1,1">
                         <GradientStop Color="#7C5CFC" Offset="0"/>
                         <GradientStop Color="#8B7CFF" Offset="1"/>
@@ -418,6 +432,8 @@
                     <SolidColorBrush x:Key="CamPlayGlyphBrush" Color="#39415A"/>
                     <SolidColorBrush x:Key="CamIdleTextBrush" Color="#6B7385"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#140B1220"/>
+                    <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#F0F3F8"/>
@@ -601,6 +617,13 @@
                     <SolidColorBrush x:Key="SurfaceBrush" Color="#0D0F172A"/>
                     <SolidColorBrush x:Key="Surface4Brush" Color="#120F172A"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#140F172A"/>
+                    <!-- 浅色下的统计卡：白底上只铺一层极淡的同色，亮而不艳 -->
+                    <SolidColorBrush x:Key="StatTileBgBrush" Color="#127B69EA"/>
+                    <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2A7B69EA"/>
+                    <SolidColorBrush x:Key="StatTileGreenBgBrush" Color="#0F16A34A"/>
+                    <SolidColorBrush x:Key="StatTileGreenLineBrush" Color="#2916A34A"/>
+                    <SolidColorBrush x:Key="StatTileAmberBgBrush" Color="#12E9A05C"/>
+                    <SolidColorBrush x:Key="StatTileAmberLineBrush" Color="#29E9A05C"/>
                     <SolidColorBrush x:Key="TrackBrush" Color="#E7EBF3"/>
                     <SolidColorBrush x:Key="ThumbBrush" Color="#FFFFFF"/>
                     <!-- 开关关闭态的轨道：原来直接借 TrackBrush 的 #E7EBF3，压在 #FFFFFF / #F6F8FC 的卡片上
@@ -671,6 +694,11 @@
                     <SolidColorBrush x:Key="DskCardBrush" Color="#E6E9EDF4"/>
                     <SolidColorBrush x:Key="DskSwitchBrush" Color="#B3E7EBF3"/>
                     <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#CC8E83F0"/>
+                    <!-- 浅色下屏底改成一点淡墨，而不是往上加白：白底上再加白会发灰发漂 -->
+                    <SolidColorBrush x:Key="DskCamStageBrush" Color="#0D0B1220"/>
+                    <SolidColorBrush x:Key="DskCamPlayBrush" Color="#140B1220"/>
+                    <!-- 纸白卡面下同色相压深一档，暖橙仍然看得清 -->
+                    <SolidColorBrush x:Key="DskRingBrush" Color="#F0793A"/>
                     <LinearGradientBrush x:Key="PrimaryBtnBrush" StartPoint="0,0" EndPoint="1,1">
                         <GradientStop Color="#6D5BE3" Offset="0"/>
                         <GradientStop Color="#8B7CFF" Offset="1"/>

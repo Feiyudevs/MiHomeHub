@@ -43,6 +43,16 @@ public partial class TrayMenuWindow : Window
     // 点托盘图标时窗口会先失活隐藏，紧接着才收到 Clicked；用时间戳区分「关闭」和「重新打开」
     private long _hiddenAt;
 
+    // Win10（部分 Win11 机器也一样）右击托盘后，shell 会把前台抢回去，菜单刚 Show 出来就收到
+    // Deactivated。那条消息不是「用户点了别处」，当成关闭就会闪一下、根本点不上；
+    // 所以刚打开的一小段里先不当真，改由前台看门狗按「前台是不是真的换了窗口」决定关不关。
+    private const long DeactivateGraceMs = 400;
+
+    private long _openedAt;
+    private nint _hwnd;
+    private nint _openForeground;
+    private DispatcherTimer? _foregroundWatch;
+
     public event Action? ShowMainRequested;
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? ToggleThemeRequested;
@@ -73,7 +83,7 @@ public partial class TrayMenuWindow : Window
             new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease }
         };
         Card.Opacity = 0;
-        Deactivated += (_, _) => Dismiss();
+        Deactivated += OnDeactivated;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
     }
 
@@ -121,9 +131,62 @@ public partial class TrayMenuWindow : Window
         RefreshThemeEntry();
         RefreshDesktopEntry();
         PlaceNear(screen, anchor);
+        // 打开前的那个前台窗口：之后前台若还是它（或根本没人抢），就说明用户还没点别处
+        _openForeground = GetForegroundWindow();
+        _openedAt = Environment.TickCount64;
         Show();
+        _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         Activate();
+        ArmForegroundWatch();
         AnimateIn();
+    }
+
+    /// <summary>失活：刚打开的一小段里只补一次前台，不当成关闭；过了宽限期才是真的离开。</summary>
+    private void OnDeactivated(object? sender, EventArgs e)
+    {
+        if (!IsVisible) return;
+        if (Environment.TickCount64 - _openedAt < DeactivateGraceMs)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsVisible && !IsActive) Activate();
+            }, DispatcherPriority.Input);
+            return;
+        }
+        Dismiss();
+    }
+
+    /// <summary>
+    /// 前台看门狗：某些系统上壳层会一直攥着前台、菜单根本抢不过来，这时 Deactivated 永远不会再来，
+    /// 菜单就会赖在桌面上。这里每 250ms 看一眼「前台有没有换成别的程序的窗口」，
+    /// 换了就关；还是打不开菜单的那层壳（或本进程自己的下拉）就不动。
+    /// </summary>
+    private void ArmForegroundWatch()
+    {
+        _foregroundWatch ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _foregroundWatch.Tick -= OnForegroundWatchTick;
+        _foregroundWatch.Tick += OnForegroundWatchTick;
+        _foregroundWatch.Start();
+    }
+
+    private void DisarmForegroundWatch() => _foregroundWatch?.Stop();
+
+    private void OnForegroundWatchTick(object? sender, EventArgs e)
+    {
+        if (!IsVisible)
+        {
+            DisarmForegroundWatch();
+            return;
+        }
+        if (Environment.TickCount64 - _openedAt < DeactivateGraceMs) return;
+
+        var foreground = GetForegroundWindow();
+        if (foreground == nint.Zero) return;
+        if (foreground == _hwnd || foreground == _openForeground) return;
+        GetWindowThreadProcessId(foreground, out var pid);
+        // 下拉 / 浮层是独立顶层窗，但还在本进程里，点它们不该把菜单收掉
+        if (pid == (uint)Environment.ProcessId) return;
+        Dismiss();
     }
 
     private void RefreshThemeEntry()
@@ -158,6 +221,7 @@ public partial class TrayMenuWindow : Window
     private void Dismiss()
     {
         if (!IsVisible) return;
+        DisarmForegroundWatch();
         // 窗口 Hide 不会带走 Popup：下拉开着时先把它一起收起，否则会留在桌面上
         SpeakerPicker.CloseDropDown();
         Hide();
@@ -266,4 +330,10 @@ public partial class TrayMenuWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint processId);
 }

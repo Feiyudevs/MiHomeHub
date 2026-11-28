@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -47,5 +48,33 @@ public partial class SettingsDialogView : UserControl
             : appearance.ColorHex;
         var picked = await ColorPickerWindow.PickAsync(owner, initial);
         if (!string.IsNullOrWhiteSpace(picked)) appearance.PickColorCommand.Execute(picked);
+    }
+
+    /// <summary>摄像头截图 / 录像的自定义保存目录：选中后立即生效，不用重启。</summary>
+    private async void OnPickCameraCaptureDir(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return;
+
+        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "选择摄像头截图与录像的保存位置",
+            AllowMultiple = false,
+        });
+        if (folders.Count == 0) return;
+
+        var path = folders[0].TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            vm.Log("摄像头保存位置只支持本机文件夹");
+            return;
+        }
+        vm.SetCameraCaptureDir(path);
+    }
+
+    private void OnResetCameraCaptureDir(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.ResetCameraCaptureDir();
     }
 }

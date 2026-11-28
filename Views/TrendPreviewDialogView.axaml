@@ -18,14 +18,30 @@
                 </StackPanel>
             </Border>
         </ctl:DialogPopup.Footer>
-        <StackPanel Spacing="14">
+        <StackPanel Spacing="12">
             <Border Classes="TrendBadge" HorizontalAlignment="Left" Padding="9,3">
                 <TextBlock Text="预览 · 演示数据" FontSize="10.5"
                            Foreground="{DynamicResource AmberTextBrush}" />
             </Border>
-            <TextBlock Text="{Binding TrendPreviewNoticeBody}" FontSize="13.5" FontWeight="Normal"
-                       Foreground="{DynamicResource Text2Brush}" TextWrapping="Wrap"
-                       LineHeight="23" />
+            <StackPanel Spacing="8">
+                <TextBlock Text="以下卡片暂时没读到真实读数，先展示一份示例数据：" Classes="Hint Sub"
+                           TextWrapping="Wrap" />
+                <ItemsControl ItemsSource="{Binding TrendPreviewNoticeCards}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Classes="TrendChip" Padding="9,3" Margin="0,0,6,6">
+                                <TextBlock Text="{Binding}" FontSize="11.5"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
             <TextBlock Text="接入设备并同步后会自动切换，不需要任何设置；暂时不需要的卡片可以在「编辑」里关掉。"
                        Classes="Hint Sub" TextWrapping="Wrap" />
         </StackPanel>

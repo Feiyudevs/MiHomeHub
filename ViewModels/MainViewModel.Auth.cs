@@ -47,6 +47,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>登录/扫码进行中：拦重复点，避免二次请求把抽屉状态打乱。</summary>
     private bool _authBusy;
 
+    /// <summary>
+    /// 退出登录时桌面分区窗被整批收起（<see cref="DesktopHost.HideAll"/>），
+    /// 这个标记留给下次登录成功后把它们按原布局放回桌面。
+    /// </summary>
+    private bool _desktopRestorePending;
+
     /// <summary>取消在途的扫码长轮询 / 换 token；关掉登录抽屉时打断，避免命令一直占着。</summary>
     private CancellationTokenSource? _authCts;
 
@@ -279,6 +285,7 @@ public partial class MainViewModel : ObservableObject
         if (_authBusy) return;
         _auth.Logout();
         DeviceCacheStore.Clear();
+        _desktopRestorePending = true;
         ResetSessionUi();
         CanQuickLogin = _auth.CanQuickLogin();
         IsLoggedIn = false;
@@ -300,6 +307,16 @@ public partial class MainViewModel : ObservableObject
         _client = null;
         // 退出登录时硬停轮询（不要走桌面容错的降频路径），避免 _client=null 后 timer 仍空转唤醒
         StopPolling();
+        _mediaTrackTimer?.Stop();
+        _mediaProgressTimer?.Stop();
+        _mediaTrackPolling = false;
+        _mediaTrackBackoffUntil = 0;
+        _mediaTrackLastOkAt = 0;
+        _mina?.Dispose();
+        _mina = null;
+        MinaClient.DeleteCache();
+        _mediaSpeakerDid = "";
+        MediaTrack.ClearFor(null);
         // 退出登录时释放跨会话常驻缓存：Skia 原生像素不计入托管堆，不 Dispose 会一直占内存
         MijiaIconService.Reset();
         DeviceSpecService.Clear();

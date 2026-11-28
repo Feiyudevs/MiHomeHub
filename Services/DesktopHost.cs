@@ -33,6 +33,12 @@ public static class DesktopHost
     /// </summary>
     private static bool _hiddenByUser;
 
+    /// <summary>
+    /// 批量改尺寸（「重置所有卡片大小」）期间为 true：逐块重置时内部的 <see cref="Save"/>
+    /// 一律让路，最后统一落盘一次，避免十几次异步写互相覆盖。
+    /// </summary>
+    private static bool _bulkSize;
+
     private static TargetPickerWindow? _picker;
     private static DesktopGroupPickWindow? _groupPicker;
     private static DesktopAppearanceWindow? _appearance;
@@ -40,9 +46,11 @@ public static class DesktopHost
     private static DeviceControlWindow? _deviceWindow;
     private static DesktopMenuWindow? _groupMenu;
     private static DesktopVolumeWindow? _volume;
+    private static DesktopQueueWindow? _queue;
     private static DesktopSpeakerPickWindow? _speakerPicker;
     private static DesktopRenameWindow? _rename;
     private static DesktopAcPickWindow? _acPicker;
+    private static DesktopCameraPickWindow? _cameraPicker;
     private static CardMenuWindow? _cardMenu;
 
     public static DesktopLayout Layout => _layout;
@@ -59,6 +67,9 @@ public static class DesktopHost
 
     public static int GroupCount => Groups.Count;
 
+    /// <summary>桌面上可参与「一键智能排序」的组件数量：菜单据此决定这一项亮不亮。</summary>
+    public static int SortableCount => Groups.Count;
+
     public static IReadOnlyList<DesktopZoneVm> GroupList => Groups;
 
     /// <summary>
@@ -74,6 +85,7 @@ public static class DesktopHost
         _initialized = true;
         _main = main;
         _layout = DesktopGroupStore.Load();
+        NormalizeLayoutOnce();
         main.DevicesReloaded += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
@@ -201,11 +213,11 @@ public static class DesktopHost
     }
 
     /// <summary>空白分区尺寸未知，按一列卡片的典型大小参与占位判断（DIP）。</summary>
-    private const double BlankZoneGuessW = 320;
+    private const double BlankZoneGuessW = DesktopCardSize.BigWidth;
     private const double BlankZoneGuessH = 240;
 
     /// <summary>分区之间的最小间距（DIP），避免贴死互相压住边框。</summary>
-    private const double GroupGapDip = 12;
+    private const double GroupGapDip = DesktopCardSize.Gap;
 
     /// <summary>整屏找空位时的搜索步长（物理像素）。</summary>
     private const double SpotStepPx = 20;
@@ -389,6 +401,18 @@ public static class DesktopHost
         NotifyGroupsChanged();
     }
 
+    /// <summary>
+    /// 退出登录会把分区窗全部收起（见 <see cref="HideAll"/>），重新登录后按原布局整批放回桌面。
+    /// 总开关关着、或用户双击桌面临时收起时保持收起——那种收起是运行期状态，不该被一次登录顶回来。
+    /// 设备分区的内容会由主视图模型在设备到手后经 <see cref="SyncDevices"/> 重绑。
+    /// </summary>
+    public static void RestoreAfterLogin()
+    {
+        if (_main == null || !WidgetsVisible) return;
+        ShowAll();
+        NotifyGroupsChanged();
+    }
+
     /// <summary>总开关：关掉只收起窗口，配置与分区内容保留。</summary>
     public static void SetEnabled(bool on)
     {
@@ -516,9 +540,10 @@ public static class DesktopHost
         {
             Kind = DesktopGroupModel.ZoneMedia,
             Name = "媒体",
-            X = spot.X,
+            X = FitZoneX(spot.X, SpotWidth(spot.Width)),
             Y = spot.Y,
             Width = SpotWidth(spot.Width),
+            Height = SpotHeight(spot.Height),
             ScreenSig = spot.ScreenSig ?? "",
         };
     }
@@ -532,9 +557,10 @@ public static class DesktopHost
         {
             Kind = DesktopGroupModel.ZoneAc,
             Name = "空调",
-            X = spot.X,
+            X = FitZoneX(spot.X, SpotWidth(spot.Width)),
             Y = spot.Y,
             Width = SpotWidth(spot.Width),
+            Height = SpotHeight(spot.Height),
             ScreenSig = spot.ScreenSig ?? "",
         };
     }
@@ -544,11 +570,154 @@ public static class DesktopHost
         => width <= 0 ? DesktopGroupModel.DefaultWidth
         : Math.Clamp(width, DesktopGroupModel.MinWidth, DesktopGroupModel.MaxWidth);
 
+    /// <summary>
+    /// 宽度统一到 400 后，老坐标是给 300 / 320 宽算的：贴着右缘的分区会探出屏外。
+    /// 还原落位时把 X 夹回虚拟桌面内，让它整块都看得见；Y 不动。
+    /// </summary>
+    private static double FitZoneX(double x, double width)
+    {
+        var (vx, _, vw, _) = DesktopEmbed.VirtualScreen();
+        var max = Math.Max(vx + 8, vx + vw - width - 8);
+        return Math.Round(Math.Clamp(x, vx + 8, max));
+    }
+
+    /// <summary>
+    /// 首次升级到统一宽度时把老摆法归一（只跑一次，靠 <see cref="DesktopLayout.LayoutVersion"/> 记住）：
+    /// 1) 老配置里 300 / 320 / 336 这类宽度收到统一档（大卡 400、空气小卡 194×100）；
+    /// 2) 两张空气小卡原本同列一上一下紧挨的，改成并排一行（194 + 12 + 194 = 400），右边被占就整对另找空位。
+    /// 只认「严丝合缝」的自动排法，用户自己拖开的其它摆法不动。
+    /// </summary>
+    private static void NormalizeLayoutOnce()
+    {
+        if (_layout.LayoutVersion >= 2) return;
+        _layout.LayoutVersion = 2;
+
+        foreach (var g in _layout.Groups)
+        {
+            if (g.IsData)
+            {
+                var def = DataCardCatalog.Find(g.Metric);
+                if (def is { Compact: true })
+                {
+                    g.Width = DesktopCardSize.SmallWidth;
+                    g.Height = DesktopCardSize.SmallHeight;
+                }
+                else if (Math.Abs(g.Width - DesktopCardSize.SmallWidth) > 0.5)
+                {
+                    // 大卡被人手动切成小卡的（宽度已经是 194）保持原样，别顶回 400
+                    g.Width = DesktopCardSize.BigWidth;
+                }
+            }
+            else
+            {
+                g.Width = DesktopCardSize.BigWidth;
+            }
+        }
+
+        NormalizeAirPairOnce();
+        Save();
+    }
+
+    /// <summary>
+    /// 把「两张空气小卡同列上下叠放」改成并排：优先用右边半格，被别的组件占了就整对找最近的 400 宽空位。
+    /// </summary>
+    private static void NormalizeAirPairOnce()
+    {
+        var airs = _layout.Groups
+            .Where(g => g.IsData && DataCardCatalog.IsAir(g.Metric) && g.Shown)
+            .ToList();
+        if (airs.Count < 2) return;
+
+        foreach (var below in airs)
+        {
+            var above = airs.FirstOrDefault(o =>
+                !ReferenceEquals(o, below)
+                && Math.Abs(o.X - below.X) < 1
+                && Math.Abs(below.Y - (o.Y + o.Height + DesktopCardSize.Gap)) < 1);
+            if (above == null) continue;
+
+            var x = above.X + DesktopCardSize.SmallWidth + DesktopCardSize.Gap;
+            if (IsRectFreeExcept(x, above.Y, DesktopCardSize.SmallWidth, DesktopCardSize.SmallHeight, above, below)
+                && x + DesktopCardSize.SmallWidth <= (MonitorLayout.Fallback() is { } fm
+                        ? (fm.WorkArea.X + fm.WorkArea.Width) / Math.Max(fm.Scaling, 0.1)
+                        : 2552) - 8)
+            {
+                below.X = x;
+                below.Y = above.Y;
+                continue;
+            }
+
+            // 右边半格被监控卡之类占住：整对挪到最近的一块 400 宽空位，保证还是并排
+            var (px, py) = NearestFreePairSpot(above, below);
+            if (px < 0) continue;
+
+            above.X = px;
+            above.Y = py;
+            below.X = px + DesktopCardSize.SmallWidth + DesktopCardSize.Gap;
+            below.Y = py;
+        }
+    }
+
+    /// <summary>找离原位最近、整行 400 宽放得下两张小卡的空位；找不到返回 (-1, -1)。</summary>
+    private static (double X, double Y) NearestFreePairSpot(DesktopGroupModel a, DesktopGroupModel b)
+    {
+        const double margin = 24;
+        const double step = 16;
+        var monitor = MonitorLayout.Fallback();
+        var scale = monitor is { } m && m.Scaling > 0 ? m.Scaling : 1;
+        var area = monitor?.WorkArea ?? new PixelRect(0, 0, 1920, 1080);
+        var left = area.X / scale + margin;
+        var top = area.Y / scale + margin;
+        var right = (area.X + area.Width) / scale - margin;
+        var bottom = (area.Y + area.Height) / scale - margin;
+        var w = DesktopCardSize.BigWidth;
+        var h = DesktopCardSize.SmallHeight;
+
+        var found = false;
+        double bestD = double.MaxValue, bestX = 0, bestY = 0;
+        for (var y = top; y + h <= bottom; y += step)
+        {
+            for (var x = left; x + w <= right; x += step)
+            {
+                if (!IsRectFreeExcept(x, y, w, h, a, b)) continue;
+                var d = Math.Abs(x - a.X) + Math.Abs(y - a.Y);
+                if (d >= bestD) continue;
+                bestD = d;
+                bestX = x;
+                bestY = y;
+                found = true;
+            }
+        }
+
+        return found ? (bestX, bestY) : (-1, -1);
+    }
+
+    /// <summary>除 <paramref name="a"/> / <paramref name="b"/> 两张卡之外，这块矩形是否没人占（带卡间距）。</summary>
+    private static bool IsRectFreeExcept(double x, double y, double w, double h,
+        DesktopGroupModel a, DesktopGroupModel b)
+    {
+        const double gap = DesktopCardSize.Gap;
+        foreach (var g in _layout.Groups)
+        {
+            if (ReferenceEquals(g, a) || ReferenceEquals(g, b)) continue;
+            var (gx, gy, gw, gh) = OccupiedRect(g);
+            if (x < gx + gw + gap && gx < x + w + gap &&
+                y < gy + gh + gap && gy < y + h + gap)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>记下来的高度：0 / 缺失 = 由内容撑高，其余夹回合法范围。</summary>
+    private static double SpotHeight(double height)
+        => height <= 1 ? 0 : Math.Clamp(height, 140, 1000);
+
     /// <summary>空调分区默认落在媒体分区下方；被占了就往下/左挪。</summary>
     private static DesktopGroupModel NewAcModel()
     {
-        const double width = 320;
-        const double height = 260;
+        // 宽度与其它大卡统一 400；高度按内容（约 335）估一个占位值，实际仍由内容撑高
+        const double width = DesktopCardSize.BigWidth;
+        const double height = DesktopCardSize.AcSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
         var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
@@ -620,7 +789,8 @@ public static class DesktopHost
     /// <summary>媒体分区默认落右上角，被占了就往左挪一列。</summary>
     private static DesktopGroupModel NewMediaModel()
     {
-        const double width = 300;
+        // 与其它大卡统一 400 宽；高度由内容（约 250）自己撑
+        const double width = DesktopCardSize.BigWidth;
         const double margin = 24;
         var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
         var x = vx + vw - width - margin;
@@ -689,7 +859,7 @@ public static class DesktopHost
         {
             Kind = DesktopGroupModel.ZoneCamera,
             Name = "监控",
-            X = spot.X,
+            X = FitZoneX(spot.X, SpotWidth(spot.Width)),
             Y = spot.Y,
             Width = SpotWidth(spot.Width),
             ScreenSig = spot.ScreenSig ?? "",
@@ -699,8 +869,8 @@ public static class DesktopHost
     /// <summary>监控分区第一次出现：跟媒体分区同列，从这列顶端往下找第一块没被占的位置。</summary>
     private static DesktopGroupModel NewCameraModel()
     {
-        const double width = 320;
-        const double height = 250;
+        const double width = DesktopCardSize.BigWidth;
+        const double height = DesktopCardSize.CameraSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
         var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
@@ -752,34 +922,88 @@ public static class DesktopHost
         return true;
     }
 
-    /// <summary>桌面菜单里的「关闭监控分区」：收掉窗口并停流，记住不再自动放回。</summary>
-    public static void HideCamera()
+    /// <summary>桌面菜单里的「关闭监控分区」：收掉这一块卡并停流。</summary>
+    /// <param name="zone">要关的那块卡；null = 设置页的总开关，所有监控卡一起收掉。</param>
+    public static void HideCamera(DesktopCameraVm? zone = null)
     {
-        // 模型随关闭被移出清单，眼下在哪儿得先单独记一份：重新打开时回原位
         CaptureZoneSpots();
-        _layout.CameraHidden = true;
-        var vm = Groups.FirstOrDefault(g => g.IsCamera);
-        if (vm != null) RemoveGroup(vm);
-        else
+
+        if (zone != null)
         {
-            // 总开关关着时 VM 已被清空，但模型还留在配置里：一并删掉，
-            // 否则下次启动 ShowAll 会把这块分区复活，设置开关却显示「关」
-            _layout.Groups.RemoveAll(g => g.IsCamera);
+            RemoveGroup(zone);
+            // 桌子上一块监控卡都不剩了，等于整个功能被关掉（设置页开关跟着回到关）
+            if (!Groups.Any(g => g.IsCamera) && !_layout.Groups.Any(g => g.IsCamera))
+                _layout.CameraHidden = true;
             Save();
+            return;
         }
+
+        _layout.CameraHidden = true;
+        foreach (var g in Groups.OfType<DesktopCameraVm>().ToList()) RemoveGroup(g);
+        _layout.Groups.RemoveAll(g => g.IsCamera);
+        Save();
     }
 
-    /// <summary>设置页重新打开监控分区。</summary>
+    /// <summary>
+    /// 分区菜单里的「添加监控分区」：在 <paramref name="near"/> 旁边再摆一块监控卡。
+    /// 优先挑一台还没被桌面监控卡占用的摄像头（这样才能「同时工作」）；
+    /// 摄像头全都已经摆出来了就复用第一台，卡面照样能单独播 / 停。
+    /// </summary>
+    public static DesktopCameraVm? CreateCameraZone(DesktopZoneVm near)
+    {
+        if (_main == null) return null;
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var g in Groups.OfType<DesktopCameraVm>())
+        {
+            // 主监控卡没有钉 did，它眼下跟随设置那台也算「已占用」
+            var occupied = string.IsNullOrEmpty(g.Model.CameraDid) ? g.Camera?.Did ?? "" : g.Model.CameraDid;
+            if (!string.IsNullOrEmpty(occupied)) used.Add(occupied);
+        }
+        foreach (var m in _layout.Groups)
+            if (m.IsCamera && !string.IsNullOrEmpty(m.CameraDid)) used.Add(m.CameraDid);
+
+        var cameras = _main.CameraDids;
+        var did = cameras.FirstOrDefault(d => !used.Contains(d)) ?? cameras.FirstOrDefault() ?? "";
+
+        var (x, y) = NextSpotNear(near.Model);
+        var model = new DesktopGroupModel
+        {
+            Kind = DesktopGroupModel.ZoneCamera,
+            Name = "监控",
+            X = x,
+            Y = y,
+            Width = DesktopCardSize.BigWidth,
+            CameraDid = did,
+        };
+
+        _layout.Groups.Add(model);
+        _layout.CameraHidden = false;
+        Save();
+
+        var vm = new DesktopCameraVm(_main, model);
+        Groups.Add(vm);
+        EnsureEnabled();
+        OpenWindow(vm);
+        _main.AppendLog(did.Length > 0
+            ? $"已添加一块监控分区（{vm.CameraName}）"
+            : "已添加一块监控分区");
+        return vm;
+    }
+
+    /// <summary>设置页重新打开监控分区：主监控卡（跟随设置里选中的那台摄像头）。</summary>
     public static DesktopCameraVm? ShowCamera()
     {
         if (_main == null) return null;
-        var existing = Groups.FirstOrDefault(g => g.IsCamera);
+        var existing = Groups.OfType<DesktopCameraVm>()
+            .FirstOrDefault(g => string.IsNullOrEmpty(g.Model.CameraDid));
         if (existing != null)
         {
             OpenWindow(existing);
-            return existing as DesktopCameraVm;
+            return existing;
         }
-        var model = _layout.Groups.FirstOrDefault(g => g.IsCamera) ?? RestoredCameraModel();
+        var model = _layout.Groups.FirstOrDefault(g => g.IsCamera && string.IsNullOrEmpty(g.CameraDid))
+                    ?? RestoredCameraModel();
         if (!_layout.Groups.Contains(model)) _layout.Groups.Add(model);
         _layout.CameraHidden = false;
         Save();
@@ -916,19 +1140,75 @@ public static class DesktopHost
         NotifyDataCardStateChanged();
     }
 
-    /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 400×200，小卡 200×100）。</summary>
+    /// <summary>桌面上是否还有组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。</summary>
+    public static bool AnyCustomSize => Groups.Any(g => g.HasCustomSize);
+
+    /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 400×200，空气小卡 194×100）。</summary>
     public static void ResetDataCardSize(DataCardVm vm)
     {
-        vm.Width = vm.Definition.DefaultWidth;
-        vm.Height = vm.Definition.DefaultHeight;
+        ApplyDefaultSize(vm);
         Save();
+        _main?.AppendLog($"桌面数据卡「{vm.Definition.Title}」已恢复默认大小");
     }
 
-    /// <summary>右键菜单直接把卡片切到大 / 小档；尺寸变化由卡窗自己同步到窗口。</summary>
+    /// <summary>
+    /// 分区右键菜单里的「恢复默认大小」：宽度回统一档 400
+    /// （设备 / 媒体 / 空调 / 监控全都一样），手拉过的定高清成 0（交回内容自适应，监控卡本来就只认宽度）。
+    /// 尺寸变化照常由分区窗自己跟，这里只负责把高度切回自动这一下。
+    /// </summary>
+    public static void ResetZoneSize(DesktopZoneVm vm)
+    {
+        ApplyDefaultSize(vm);
+        PersistGroup(vm);
+        _main?.AppendLog($"分区「{vm.Name}」已恢复默认大小");
+    }
+
+    /// <summary>把一块组件改回自己的默认尺寸（只动内存，落盘由调用方决定）。</summary>
+    private static void ApplyDefaultSize(DesktopZoneVm vm)
+    {
+        if (vm is DataCardVm card)
+        {
+            card.Width = card.Definition.DefaultWidth;
+            card.Height = card.Definition.DefaultHeight;
+            return;
+        }
+
+        // 先清定高：宽度 setter 里会顺带 Save 一次（批量重置时由 _bulkSize 拦下），
+        // 顺序反了可能把旧高度再写回配置
+        vm.Model.Height = 0;
+        vm.Width = vm.DefaultWidthDip;
+        if (Windows.TryGetValue(vm.Model.Id, out var win) && win.Window is DesktopGroupWindow group)
+            group.ResetToDefaultSize();
+    }
+
+    /// <summary>
+    /// 「重置所有卡片大小」：桌面上改过尺寸的组件（分区与数据卡）一并回自己的默认档。
+    /// 内部落盘由 <see cref="_bulkSize"/> 压住，最后统一写一次。
+    /// </summary>
+    public static void ResetAllSizes()
+    {
+        var changed = Groups.Where(g => g.HasCustomSize).ToList();
+        if (changed.Count == 0) return;
+
+        _bulkSize = true;
+        try
+        {
+            foreach (var vm in changed) ApplyDefaultSize(vm);
+        }
+        finally
+        {
+            _bulkSize = false;
+        }
+
+        Save();
+        _main?.AppendLog($"已把 {changed.Count} 块桌面组件恢复到默认大小");
+    }
+
+    /// <summary>右键菜单直接把卡片切到大 / 小档；宽度也是统一档（大卡 400、小卡 194），尺寸变化由卡窗自己同步到窗口。</summary>
     public static void SetDataCardSize(DataCardVm vm, bool compact)
     {
-        vm.Width = compact ? 200 : 400;
-        vm.Height = compact ? 100 : 200;
+        vm.Width = compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
+        vm.Height = compact ? DesktopCardSize.SmallHeight : DesktopCardSize.BigHeight;
         Save();
     }
 
@@ -966,8 +1246,24 @@ public static class DesktopHost
         var w = def.DefaultWidth * scale;
         var h = def.DefaultHeight * scale;
         var gap = GroupGapDip * scale;
-        var x = area.Right - w - margin;
 
+        // 空气小卡两两横排：按一个大卡宽的列来放，先左半格、再右半格。
+        // 194 + 12 + 194 = 400，正好和上下的大卡同宽，不会在右侧排成一长条竖列。
+        if (def.Compact)
+        {
+            var left = area.Right - DesktopCardSize.BigWidth * scale - margin;
+            var right = left + w + gap;
+            for (var y = area.Y + margin; y + h <= area.Bottom - margin; y += h + gap)
+            {
+                if (IsSpotFree(left, y, w, h, gap)) return (left / scale, y / scale);
+                if (IsSpotFree(right, y, w, h, gap)) return (right / scale, y / scale);
+            }
+
+            return NearestFreeSpotOfSize(w, h,
+                (area.Right - DesktopCardSize.BigWidth * scale, area.Y + margin), scale, area);
+        }
+
+        var x = area.Right - w - margin;
         for (var y = area.Y + margin; y + h <= area.Bottom - margin; y += h + gap)
         {
             if (IsSpotFree(x, y, w, h, gap)) return (x / scale, y / scale);
@@ -1043,20 +1339,25 @@ public static class DesktopHost
 
     public static void Save()
     {
+        // 批量改尺寸期间不落盘：每块组件都会触发一次 Save，排十几次异步写容易让旧尺寸盖掉新值，
+        // 由 ResetAllSizes 在收尾统一写一次
+        if (_bulkSize) return;
+
         // 每次落盘顺手刷新媒体 / 空调分区的「上次落位」：等它们被关掉时模型已不在清单里，
         // 那时再读就晚了（拖动、拉伸结束都由调用方走到这里）
         CaptureZoneSpots();
         DesktopGroupStore.Save(_layout);
     }
 
-    /// <summary>把清单里还开着的媒体 / 空调分区的落位记进配置，供隐藏后重新打开时复原。</summary>
+    /// <summary>把清单里还开着的媒体 / 空调 / 主监控分区的落位记进配置，供隐藏后重新打开时复原。</summary>
     private static void CaptureZoneSpots()
     {
         foreach (var g in _layout.Groups)
         {
             if (g.IsMedia) _layout.MediaSpot = ZoneSpot.From(g);
             else if (g.IsAc) _layout.AcSpot = ZoneSpot.From(g);
-            else if (g.IsCamera) _layout.CameraSpot = ZoneSpot.From(g);
+            // 附加监控卡各钉一台，位置各自记在模型里；这里只记主卡（留空 did）的落位
+            else if (g.IsCamera && string.IsNullOrEmpty(g.CameraDid)) _layout.CameraSpot = ZoneSpot.From(g);
         }
     }
 
@@ -1087,12 +1388,566 @@ public static class DesktopHost
         foreach (var win in Windows.Values) win.ReapplyAppearance();
     }
 
+    /// <summary>
+    /// 展开分区时把它抬到桌面上其它组件之上：不改变整体层级（仍在桌面层、不进 topmost），
+    /// 只把与它相交的组件依次按到它下面 —— 否则相邻分区先占住了那块位置，展开出来会被压掉一角。
+    /// </summary>
+    public static void RaiseAboveOverlaps(IDesktopWindow win)
+    {
+        var h = win.Handle;
+        if (h == nint.Zero || !DesktopNative.IsWindow(h)) return;
+        if (!DesktopNative.GetWindowRect(h, out var mine)) return;
+
+        foreach (var other in Windows.Values)
+        {
+            if (ReferenceEquals(other, win)) continue;
+            var oh = other.Handle;
+            if (oh == nint.Zero || !DesktopNative.IsWindow(oh)) continue;
+            // 用户自己钉了置顶的组件不动它（topmost 不能压到普通层里）
+            if (((uint)DesktopNative.GetWindowLongPtr(oh, DesktopNative.GWL_EXSTYLE)
+                 & DesktopNative.WS_EX_TOPMOST) != 0) continue;
+            if (!DesktopNative.GetWindowRect(oh, out var r)) continue;
+            // 只处理屏幕上真的叠在一起的，其余窗口顺序不动
+            if (r.Right <= mine.Left || r.Left >= mine.Right || r.Bottom <= mine.Top || r.Top >= mine.Bottom) continue;
+            DesktopEmbed.PlaceBelow(oh, h);
+        }
+    }
+
     /// <summary>分区位置/尺寸变化后落盘（拖动、缩放结束时调用）。</summary>
     public static void PersistGroup(DesktopZoneVm vm)
     {
         vm.Model.X = Math.Round(vm.Model.X);
         vm.Model.Y = Math.Round(vm.Model.Y);
         Save();
+    }
+
+    // ================= 一键智能排序 =================
+
+    /// <summary>智能排序时离工作区边缘的留白（DIP）。</summary>
+    private const double SortMarginDip = 24;
+
+    /// <summary>智能排序的列间距档位（DIP）：标准间距排不下时逐档收紧，尽量让整组都留在屏内。</summary>
+    private static readonly double[] SortGapDips = { 12, 8, 5, 3, 2 };
+
+    /// <summary>一块等待排序的组件：视图模型 + 已上屏的窗口（没开窗时为 null）+ 实测尺寸（DIP）。</summary>
+    private sealed class SortItem
+    {
+        public SortItem(DesktopZoneVm vm, IDesktopWindow? win, double widthDip, double heightDip)
+        {
+            Vm = vm;
+            Win = win;
+            WidthDip = widthDip;
+            HeightDip = heightDip;
+        }
+
+        public DesktopZoneVm Vm { get; }
+
+        public IDesktopWindow? Win { get; }
+
+        /// <summary>布局类型：device / data / camera / media / ac，同类型的一串排在一起。</summary>
+        public string Kind => Vm.Model.Kind;
+
+        public double WidthDip { get; }
+
+        public double HeightDip { get; }
+
+        public double Area => WidthDip * HeightDip;
+    }
+
+    /// <summary>
+    /// 量一遍全部组件，并记住它们眼下各在哪块屏：选目标屏、按屏分组都要用。
+    /// 枚举不到显示器也照样往下走：按虚拟桌面铺，至少不会什么都不动。
+    /// </summary>
+    private static (List<SortItem> Items, Dictionary<SortItem, MonitorInfo> Screens, List<MonitorInfo> Monitors)
+        MeasureSortItems()
+    {
+        var monitors = MonitorLayout.All();
+        if (monitors.Count == 0)
+        {
+            var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
+            var rect = new PixelRect(vx, vy, vw, vh);
+            monitors.Add(new MonitorInfo("", rect, rect, true, 1));
+        }
+
+        var items = new List<SortItem>(Groups.Count);
+        var itemScreen = new Dictionary<SortItem, MonitorInfo>();
+        foreach (var vm in Groups)
+        {
+            Windows.TryGetValue(vm.Model.Id, out var win);
+            var (width, height) = SortSizeOf(vm, win);
+            var item = new SortItem(vm, win, width, height);
+            items.Add(item);
+            itemScreen[item] = SortMonitorOf(vm, win, width, height) ?? monitors[0];
+        }
+
+        return (items, itemScreen, monitors);
+    }
+
+    /// <summary>
+    /// 「一键智能排序」：把桌面上的组件重新摆一遍。
+    /// 设置里指定了优先屏时，先试着把整组排到那块屏上，排不下才按候选屏顺序一屏一屏往外扩散；
+    /// 没指定优先屏则沿用自动规则——当前点开菜单的那块屏最先考虑，其次是已经有组件的屏，
+    /// 只有整组都放得下才搬过去；一块屏都装不下时退回「各屏各自整理」。
+    /// 同一块屏内，同类型的分区先聚成一串（设备、数据卡、监控、媒体、空调），
+    /// 串与串之间大的在前，串内也是大的在前；按设置里的排列方向，从工作区右缘起自上而下排满一列再向左另起一列
+    /// （从左到右则从左缘起向右），列与列、块与块之间留统一间距。
+    /// </summary>
+    public static void SmartSort(DesktopZoneVm? origin = null)
+    {
+        if (_main == null) return;
+        if (Groups.Count == 0) return;
+        // 只有一块、又没钉住优先屏时排了也不会动；钉了优先屏则照样把它搬到那块屏
+        if (Groups.Count == 1 && AppSettingsStore.ArrangeScreenSig.Length == 0)
+        {
+            _main.AppendLog("桌面上只有一块组件，不需要排序");
+            return;
+        }
+
+        var (items, itemScreen, monitors) = MeasureSortItems();
+
+        // 每块屏上已有几块组件；候选屏按「优先屏 → 当前操作的屏 → 有组件的屏（多的优先）→ 空屏」排
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pair in itemScreen)
+        {
+            var key = ScreenKey(pair.Value);
+            counts[key] = (counts.TryGetValue(key, out var n) ? n : 0) + 1;
+        }
+
+        MonitorInfo? originScreen = null;
+        if (origin != null)
+        {
+            foreach (var pair in itemScreen)
+            {
+                if (!ReferenceEquals(pair.Key.Vm, origin)) continue;
+                originScreen = pair.Value;
+                break;
+            }
+        }
+
+        // 设置里钉住的优先屏：认不出来（拔掉了 / 换了分辨率认不出）就当没设置，回到自动规则
+        var preferred = PreferredSortMonitor(monitors);
+
+        var candidates = new List<MonitorInfo>();
+        if (preferred is { } pref) candidates.Add(pref);
+        if (originScreen is { } originAt)
+        {
+            var match = monitors.FirstOrDefault(m => ScreenKey(m) == ScreenKey(originAt));
+            if (match.Bounds.Width > 0 && !candidates.Any(c => ScreenKey(c) == ScreenKey(match)))
+                candidates.Add(match);
+        }
+        foreach (var monitor in monitors
+                     .OrderByDescending(m => counts.TryGetValue(ScreenKey(m), out var n) ? n : 0)
+                     .ThenByDescending(m => m.IsPrimary)
+                     .ThenByDescending(m => (long)m.WorkArea.Width * m.WorkArea.Height))
+        {
+            if (!candidates.Any(c => ScreenKey(c) == ScreenKey(monitor)))
+                candidates.Add(monitor);
+        }
+
+        var ordered = SortOrder(items);
+        var leftToRight = AppSettingsStore.ArrangeLeftToRight;
+
+        // 整组放得下就集中到第一块候选屏：设了优先屏就是那块，没设则优先当前操作的那块
+        var placements = PackSorted(candidates[0], ordered, leftToRight, out var squeezed);
+        if (squeezed == 0)
+        {
+            ApplySorted(candidates[0], placements);
+            Save();
+            _main.AppendLog(preferred != null
+                ? $"已把 {placements.Count} 块桌面组件集中到优先屏"
+                : $"已重新排列 {placements.Count} 块桌面组件");
+            return;
+        }
+
+        // 设了优先屏：这块排不下整组才向其它屏扩散，一屏填满再接着下一块
+        if (preferred != null)
+        {
+            var plans = PackAcross(candidates, ordered, leftToRight, out var overflow);
+            var moved = 0;
+            foreach (var plan in plans)
+            {
+                ApplySorted(plan.Monitor, plan.Placements);
+                moved += plan.Placements.Count;
+            }
+
+            Save();
+            var screens = plans.Count(p => p.Placements.Count > 0);
+            if (screens <= 1)
+            {
+                _main.AppendLog(overflow > 0
+                    ? $"屏幕放不下整组，已在本屏整理 {moved} 块组件；有 {overflow} 块排到了边缘，可再手动拖回"
+                    : $"已在本屏重新排列 {moved} 块桌面组件");
+                return;
+            }
+
+            _main.AppendLog(overflow > 0
+                ? $"优先屏放不下整组，已扩散到 {screens} 块屏、排好 {moved} 块；有 {overflow} 块实在放不下，贴在屏边，可再手动拖回"
+                : $"优先屏放不下整组，已向 {screens} 块屏扩散，共排好 {moved} 块桌面组件");
+            return;
+        }
+
+        // 没设优先屏：换一块整屏再试，都装不下就退回各屏各自整理
+        foreach (var monitor in candidates.Skip(1))
+        {
+            placements = PackSorted(monitor, ordered, leftToRight, out squeezed);
+            if (squeezed > 0) continue;
+
+            ApplySorted(monitor, placements);
+            Save();
+            _main.AppendLog($"已重新排列 {placements.Count} 块桌面组件");
+            return;
+        }
+
+        // 一块屏都装不下整组（组件实在太多）：保持各自屏幕，只在本屏内整理
+        var movedCount = 0;
+        var overflowCount = 0;
+        foreach (var group in items.GroupBy(i => ScreenKey(itemScreen[i])))
+        {
+            var monitor = itemScreen[group.First()];
+            placements = PackSorted(monitor, SortOrder(group.ToList()), leftToRight, out squeezed);
+            overflowCount += squeezed;
+            ApplySorted(monitor, placements);
+            movedCount += placements.Count;
+        }
+
+        Save();
+        _main.AppendLog(overflowCount > 0
+            ? $"屏幕放不下整组，已在本屏整理 {movedCount} 块组件；有 {overflowCount} 块排到了边缘，可再手动拖回"
+            : $"已在本屏重新排列 {movedCount} 块桌面组件");
+    }
+
+    /// <summary>
+    /// 只在各屏内按当前排列方向重新铺一遍，不跨屏搬组件。
+    /// 设置里改「排列方向」、或把优先屏放回「自动」时用它，桌面立刻跟着变又不会把卡片集中到别的屏。
+    /// </summary>
+    public static void RearrangeOnCurrentScreens()
+    {
+        if (_main == null) return;
+        if (Groups.Count < 2)
+        {
+            _main.AppendLog("桌面上只有一块组件，不需要重排");
+            return;
+        }
+
+        var (items, itemScreen, _) = MeasureSortItems();
+        var leftToRight = AppSettingsStore.ArrangeLeftToRight;
+
+        var moved = 0;
+        var overflow = 0;
+        foreach (var group in items.GroupBy(i => ScreenKey(itemScreen[i])))
+        {
+            var monitor = itemScreen[group.First()];
+            var placements = PackSorted(monitor, SortOrder(group.ToList()), leftToRight, out var squeezed);
+            overflow += squeezed;
+            ApplySorted(monitor, placements);
+            moved += placements.Count;
+        }
+
+        Save();
+        _main.AppendLog(overflow > 0
+            ? $"已按当前排列规则整理 {moved} 块组件；有 {overflow} 块排到了边缘，可再手动拖回"
+            : $"已按当前排列规则整理 {moved} 块桌面组件");
+    }
+
+    /// <summary>设置里钉住的优先屏：签名对不上就按设备名 / 边界再认一次，还是认不出就当没设置。</summary>
+    private static MonitorInfo? PreferredSortMonitor(List<MonitorInfo> monitors)
+    {
+        var signature = AppSettingsStore.ArrangeScreenSig;
+        if (signature.Length == 0) return null;
+
+        var found = MonitorLayout.FindBySignature(signature);
+        if (found is not { } monitor) return null;
+
+        foreach (var m in monitors)
+            if (m.Signature == monitor.Signature) return m;
+        return null;
+    }
+
+    /// <summary>一块组件落在哪块屏的稳定标识；枚举不到屏时统一叫 virtual。</summary>
+    private static string ScreenKey(MonitorInfo monitor)
+        => monitor.Signature.Length > 0 ? monitor.Signature : "virtual";
+
+    /// <summary>把落点写回模型并让窗口按新坐标落位（模型全部改完后再统一推窗口）。</summary>
+    private static void ApplySorted(MonitorInfo monitor, List<(SortItem Item, int X, int Y)> placements)
+    {
+        foreach (var (item, x, y) in placements)
+        {
+            item.Vm.Model.X = x;
+            item.Vm.Model.Y = y;
+            // 排到这块屏上就是它新的家：多屏临时借位过的也一并认下来
+            item.Vm.Model.ScreenSig = monitor.Signature;
+        }
+
+        foreach (var (item, _, _) in placements)
+            item.Win?.ReapplyPlacement();
+    }
+
+    /// <summary>排序前的整体次序：先按类型聚串，串按最大的一块从大到小，串内也按面积从大到小。</summary>
+    private static List<SortItem> SortOrder(IReadOnlyList<SortItem> items)
+    {
+        var clusters = items
+            .GroupBy(i => i.Kind, StringComparer.Ordinal)
+            .Select(g => new
+            {
+                Items = g.OrderByDescending(i => i.Area)
+                           .ThenByDescending(i => i.HeightDip)
+                           .ThenByDescending(i => i.WidthDip)
+                           .ThenBy(i => i.Vm.Name, StringComparer.CurrentCulture)
+                           .ToList(),
+                MaxArea = g.Max(i => i.Area),
+                TotalArea = g.Sum(i => i.Area),
+                Rank = SortKindRank(g.Key),
+            })
+            .OrderByDescending(c => c.MaxArea)
+            .ThenByDescending(c => c.TotalArea)
+            .ThenBy(c => c.Rank)
+            .ToList();
+
+        var ordered = new List<SortItem>(items.Count);
+        foreach (var cluster in clusters) ordered.AddRange(cluster.Items);
+        return ordered;
+    }
+
+    /// <summary>面积相同时的类型次序：设备、数据卡、监控、媒体、空调（只影响并列时的先后）。</summary>
+    private static int SortKindRank(string kind) => kind switch
+    {
+        DesktopGroupModel.ZoneDevice => 0,
+        DesktopGroupModel.ZoneData => 1,
+        DesktopGroupModel.ZoneCamera => 2,
+        DesktopGroupModel.ZoneMedia => 3,
+        DesktopGroupModel.ZoneAc => 4,
+        _ => 5,
+    };
+
+    /// <summary>参与排序的实测尺寸（DIP）：优先量已经上屏的窗口，量不到再按模型 / 内容估。</summary>
+    private static (double Width, double Height) SortSizeOf(DesktopZoneVm vm, IDesktopWindow? win)
+    {
+        var width = 0.0;
+        var height = 0.0;
+
+        if (win != null)
+        {
+            var bounds = win.Window.Bounds;
+            if (bounds.Width > 1) width = bounds.Width;
+            if (bounds.Height > 1) height = bounds.Height;
+            if (width <= 1 && win.Width > 1) width = win.Width;
+            if (height <= 1 && win.Height > 1) height = win.Height;
+        }
+
+        if (width <= 1) width = vm.Width > 1 ? vm.Width : vm.DefaultWidthDip;
+
+        if (height <= 1)
+        {
+            if (vm is DataCardVm card && card.Height > 1) height = card.Height;
+            else if (!vm.Collapsed && vm.Model.Height > 1) height = vm.Model.Height;
+            else if (vm.Collapsed) height = 46;
+            else height = vm.IsCamera ? Math.Max(200, width * 9 / 16 + 42) : 240;
+        }
+
+        return (Math.Max(80, width), Math.Max(40, height));
+    }
+
+    /// <summary>这块组件眼下落在哪块屏：先认窗口中心，再看它记的家屏，最后回主屏。</summary>
+    private static MonitorInfo? SortMonitorOf(
+        DesktopZoneVm vm, IDesktopWindow? win, double widthDip, double heightDip)
+    {
+        if (win != null)
+        {
+            var live = MonitorLayout.Holding(win.Window.Position, widthDip, heightDip);
+            if (live is { } l) return l;
+        }
+
+        var home = MonitorLayout.FindBySignature(vm.Model.ScreenSig);
+        if (home is { } h) return h;
+
+        var saved = new PixelPoint((int)Math.Round(vm.Model.X), (int)Math.Round(vm.Model.Y));
+        return MonitorLayout.Holding(saved, widthDip, heightDip) ?? MonitorLayout.Fallback();
+    }
+
+    /// <summary>排布单位：普通组件自己一块；相邻两张空气小卡合成一块（194 + 12 + 194 = 400，与大卡同宽）。</summary>
+    private sealed class SortBlock
+    {
+        public SortBlock(IReadOnlyList<SortItem> items, double widthDip, double heightDip, double[] offsetsDip)
+        {
+            Items = items;
+            WidthDip = widthDip;
+            HeightDip = heightDip;
+            OffsetsDip = offsetsDip;
+        }
+
+        public IReadOnlyList<SortItem> Items { get; }
+
+        public double WidthDip { get; }
+
+        public double HeightDip { get; }
+
+        /// <summary>块内每张卡相对块左缘的偏移（DIP）。</summary>
+        public double[] OffsetsDip { get; }
+    }
+
+    /// <summary>两张空气小卡并成 400 宽的一行，其余组件各占一块；小卡为单数时最后一张自己占一块。</summary>
+    private static List<SortBlock> SortBlocks(IReadOnlyList<SortItem> ordered)
+    {
+        var blocks = new List<SortBlock>(ordered.Count);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var item = ordered[i];
+            if (IsCompactSortItem(item) && i + 1 < ordered.Count && IsCompactSortItem(ordered[i + 1]))
+            {
+                var next = ordered[i + 1];
+                blocks.Add(new SortBlock(
+                    new[] { item, next },
+                    DesktopCardSize.BigWidth,
+                    Math.Max(item.HeightDip, next.HeightDip),
+                    new[] { 0.0, DesktopCardSize.SmallWidth + DesktopCardSize.Gap }));
+                i++;
+                continue;
+            }
+
+            blocks.Add(new SortBlock(new[] { item }, item.WidthDip, item.HeightDip, new[] { 0.0 }));
+        }
+
+        return blocks;
+    }
+
+    private static bool IsCompactSortItem(SortItem item)
+        => item.Vm.Model.IsData
+           && DataCardCatalog.Find(item.Vm.Model.Metric) is { Compact: true };
+
+    /// <summary>
+    /// 把排好序的组件在一块屏上装成一列列：每列自上而下排，一列排不下就按排列方向另起一列
+    /// （从右到左：右缘起、向左长；从左到右：左缘起、向右长）。返回每块的落点（物理像素）。
+    /// 整组排不下时 <paramref name="overflow"/> 记下有几块只能贴在边缘落下。
+    /// </summary>
+    private static List<(SortItem Item, int X, int Y)> PackSorted(
+        MonitorInfo monitor, List<SortItem> ordered, bool leftToRight, out int overflow)
+    {
+        var blocks = SortBlocks(ordered);
+
+        // 先按标准间距试；装不下就逐档收紧间距，尽量让整组都留在屏内
+        foreach (var gapDip in SortGapDips)
+        {
+            var index = 0;
+            overflow = 0;
+            var placements = PackBlocks(monitor, blocks, ref index, gapDip, leftToRight, false, ref overflow);
+            if (index >= blocks.Count) return placements;
+        }
+
+        // 连最紧的间距也横向排不下（组件实在太多）：按最紧间距能排的先排，
+        // 剩下的贴反方向的边缘继续往下接；可能超出屏幕，但每块都还在，用户能拖回来
+        var tightIndex = 0;
+        overflow = 0;
+        return PackBlocks(monitor, blocks, ref tightIndex, SortGapDips[^1], leftToRight, true, ref overflow);
+    }
+
+    /// <summary>
+    /// 优先屏放不下整组时，按候选屏次序一屏一屏接着排：一块屏排满再起下一块；
+    /// 最后一块仍排不完时才贴在它的边缘落下（计入 <paramref name="overflow"/>）。
+    /// </summary>
+    private static List<(MonitorInfo Monitor, List<(SortItem Item, int X, int Y)> Placements)> PackAcross(
+        List<MonitorInfo> candidates, List<SortItem> ordered, bool leftToRight, out int overflow)
+    {
+        var blocks = SortBlocks(ordered);
+
+        // 先按标准间距试：整组能分散排进所有屏就用这一版；逐档收紧间距，尽量让整组都留在屏上
+        foreach (var gapDip in SortGapDips)
+        {
+            var plans = new List<(MonitorInfo Monitor, List<(SortItem Item, int X, int Y)> Placements)>(candidates.Count);
+            var cursor = 0;
+            foreach (var monitor in candidates)
+            {
+                if (cursor >= blocks.Count) break;
+                var index = cursor;
+                var ignored = 0;
+                plans.Add((monitor, PackBlocks(monitor, blocks, ref index, gapDip, leftToRight, false, ref ignored)));
+                cursor = index;
+            }
+
+            if (cursor >= blocks.Count)
+            {
+                overflow = 0;
+                return plans;
+            }
+        }
+
+        // 一块屏都排不完（有屏比一张卡还小，或者组件实在太多）：最后一块接着排、贴边落下
+        var last = new List<(MonitorInfo Monitor, List<(SortItem Item, int X, int Y)> Placements)>(candidates.Count);
+        var at = 0;
+        overflow = 0;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            if (at >= blocks.Count) break;
+            var index = at;
+            last.Add((candidates[i], PackBlocks(candidates[i], blocks, ref index, SortGapDips[^1],
+                leftToRight, i == candidates.Count - 1, ref overflow)));
+            at = index;
+        }
+
+        return last;
+    }
+
+    /// <summary>
+    /// 从第 <paramref name="index"/> 块起往一块屏上排，排到横向放不下就停，停下时的位置留在 <paramref name="index"/> 里。
+    /// <paramref name="allowOverflow"/> = true 时横向放不下的块不中断，而是贴在反方向的边缘落下并计入 <paramref name="overflow"/>。
+    /// </summary>
+    private static List<(SortItem Item, int X, int Y)> PackBlocks(
+        MonitorInfo monitor, List<SortBlock> blocks, ref int index, double gapDip, bool leftToRight,
+        bool allowOverflow, ref int overflow)
+    {
+        var area = monitor.WorkArea;
+        var scale = monitor.Scaling > 0 ? monitor.Scaling : 1;
+        var margin = SortMarginDip * scale;
+        var gap = gapDip * scale;
+
+        var placements = new List<(SortItem, int, int)>(blocks.Count);
+        // 当前列的起排边：从右到左是列的右缘（每块按 x = edge - w 贴着它），从左到右是列的左缘
+        var edge = leftToRight ? area.X + margin : area.Right - margin;
+        var y = area.Y + margin;
+        var columnWidth = 0.0;
+        var columnHasItems = false;
+
+        while (index < blocks.Count)
+        {
+            var block = blocks[index];
+            var w = block.WidthDip * scale;
+            var h = block.HeightDip * scale;
+
+            if (columnHasItems && y + h > area.Bottom - margin)
+            {
+                edge += leftToRight ? columnWidth + gap : -(columnWidth + gap);
+                y = area.Y + margin;
+                columnWidth = 0;
+                columnHasItems = false;
+            }
+
+            var x = leftToRight ? edge : edge - w;
+            var fitsHorizontally = leftToRight
+                ? x + w <= area.Right - margin + 0.5
+                : x >= area.X + margin - 0.5;
+
+            if (!fitsHorizontally)
+            {
+                if (!allowOverflow) break;
+
+                // 反方向的那条边缘：至少整块还在屏上，超出去的部分能拖回来
+                x = leftToRight ? area.Right - margin - w : area.X + margin;
+                overflow += block.Items.Count;
+            }
+
+            for (var k = 0; k < block.Items.Count; k++)
+            {
+                placements.Add((block.Items[k],
+                    (int)Math.Round(x + block.OffsetsDip[k] * scale),
+                    (int)Math.Round(y)));
+            }
+
+            columnWidth = Math.Max(columnWidth, w);
+            y += h + gap;
+            columnHasItems = true;
+            index++;
+        }
+
+        return placements;
     }
 
     /// <summary>
@@ -1324,6 +2179,36 @@ public static class DesktopHost
         win.Show();
     }
 
+    /// <summary>队列图标：弹一枚贴着右下角的队列窗，点条目切歌（桌面窗不能挂 Popup）。</summary>
+    public static void OpenQueueWindow(DesktopMediaVm vm, PixelRect anchor)
+        => OpenQueueWindow(vm.Track, vm.Main, anchor, vm);
+
+    /// <summary>主界面与桌面共用同一枚队列窗；target 只用于桌面分区收窗时配对。</summary>
+    public static void OpenQueueWindow(MediaTrackInfo track, MainViewModel main, PixelRect anchor, object? target)
+    {
+        if (_queue is { IsVisible: true } open && ReferenceEquals(open.Target, target))
+        {
+            open.Close();
+            return;
+        }
+        _queue?.Close();
+
+        var win = new DesktopQueueWindow();
+        _queue = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_queue, win)) _queue = null;
+        };
+        win.Bind(track, main, anchor, target);
+        win.Show();
+    }
+
+    /// <summary>主界面收起时按 target=null 收掉自己的队列窗，不误伤桌面分区那枚。</summary>
+    public static void CloseQueueWindowFor(object? target)
+    {
+        if (_queue is { IsVisible: true } open && ReferenceEquals(open.Target, target)) open.Close();
+    }
+
     /// <summary>音箱名：弹一个贴着的音箱选择窗，选完即写回全局默认音箱。</summary>
     public static void OpenSpeakerPicker(DesktopMediaVm vm, PixelRect anchor)
     {
@@ -1364,15 +2249,44 @@ public static class DesktopHost
         win.Show();
     }
 
+    /// <summary>监控卡身份行：弹一个贴着的摄像头选择窗，选完只换这块卡。</summary>
+    public static void OpenCameraPicker(DesktopCameraVm vm, PixelRect anchor)
+    {
+        if (_cameraPicker is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
+        {
+            open.Close();
+            return;
+        }
+        _cameraPicker?.Close();
+
+        var win = new DesktopCameraPickWindow();
+        _cameraPicker = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_cameraPicker, win)) _cameraPicker = null;
+        };
+        win.Bind(vm, anchor);
+        win.Show();
+    }
+
     private static void CloseGroupDialogs(DesktopZoneVm vm)
     {
         if (_picker is { IsVisible: true } p && ReferenceEquals(p.Target, vm)) p.Close();
         if (_groupMenu is { IsVisible: true } m && ReferenceEquals(m.Target, vm)) m.Close();
         if (_volume is { IsVisible: true } v && ReferenceEquals(v.Target, vm)) v.Close();
+        if (_queue is { IsVisible: true } q && ReferenceEquals(q.Target, vm)) q.Close();
         if (_speakerPicker is { IsVisible: true } s && ReferenceEquals(s.Target, vm)) s.Close();
         if (_acPicker is { IsVisible: true } a && ReferenceEquals(a.Target, vm)) a.Close();
+        if (_cameraPicker is { IsVisible: true } cp && ReferenceEquals(cp.Target, vm)) cp.Close();
         if (_rename is { IsVisible: true } r && ReferenceEquals(r.Target, vm)) r.Close();
         if (_cardMenu is { IsVisible: true } c && ReferenceEquals(c.Target, vm)) c.Close();
+    }
+
+    /// <summary>退出程序前把桌面监控卡上正在录的 MP4 / WAV 收尾，别留打不开的半截文件。</summary>
+    public static void StopAllCameraRecordings()
+    {
+        foreach (var vm in Groups.OfType<DesktopCameraVm>())
+            vm.StopRecordingForShutdown();
     }
 
     /// <summary>切换主题后，分区底色要跟着主题卡片色重算。</summary>

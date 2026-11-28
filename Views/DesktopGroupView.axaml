@@ -11,18 +11,20 @@
              取不到视图内局部样式，公共按钮样式只能放全局。 -->
         <!-- 内容区边距必须写在样式里、不能写在元素上：元素上的 Margin 是本地值，优先级高于
              样式 Setter，会让下面 .media 这条永远不生效（之前「改了没反应」就是这个原因）。
-             设备分区有 44 高标题栏，内容顶部只用 8；媒体分区没有标题栏，四边统一 12。 -->
-        <Style Selector="StackPanel.ZoneBody">
+             设备分区有 44 高标题栏，内容顶部只用 8；媒体分区没有标题栏，四边统一 12。
+             用 Panel 而不是 StackPanel：监控卡要把画面吃满整块高度（四角拉大时画面跟着变大），
+             需要一个能让子元素纵向拉伸的容器。 -->
+        <Style Selector="Panel.ZoneBody">
             <Setter Property="Margin" Value="12,8,12,12" />
         </Style>
-        <Style Selector="StackPanel.ZoneBody.media">
+        <Style Selector="Panel.ZoneBody.media">
             <Setter Property="Margin" Value="12" />
         </Style>
-        <Style Selector="StackPanel.ZoneBody.ac">
+        <Style Selector="Panel.ZoneBody.ac">
             <Setter Property="Margin" Value="12" />
         </Style>
         <!-- 监控分区也没有标题栏，四边统一 12，与画面黑底的外框对齐 -->
-        <Style Selector="StackPanel.ZoneBody.camera">
+        <Style Selector="Panel.ZoneBody.camera">
             <Setter Property="Margin" Value="12" />
         </Style>
         <!-- 这里刻意不给 TextBlock 加轮廓阴影（试过，已撤）：Avalonia 的 DropShadowEffect
@@ -149,18 +151,19 @@
 
                 <!-- ===== 内容区：展开时才创建设备/场景宫格或媒体卡，淡出完成后卸载整棵子树 =====
                      边距由上面 ZoneBody / ZoneBody.media 两条样式控制（媒体分区四边 12，与标题栏留白对齐） -->
-                <StackPanel Grid.Row="1" Classes="ZoneBody" Classes.media="{Binding IsMedia}" Classes.ac="{Binding IsAc}"
-                            Classes.camera="{Binding IsCamera}"
-                            IsVisible="{Binding ContentVisible}"
-                            Opacity="{Binding ContentOpacity}">
-                    <StackPanel.Transitions>
+                <Panel Grid.Row="1" Classes="ZoneBody" Classes.media="{Binding IsMedia}" Classes.ac="{Binding IsAc}"
+                       Classes.camera="{Binding IsCamera}"
+                       IsVisible="{Binding ContentVisible}"
+                       Opacity="{Binding ContentOpacity}">
+                    <Panel.Transitions>
                         <Transitions>
                             <DoubleTransition Property="Opacity" Duration="0:0:0.08" />
                         </Transitions>
-                    </StackPanel.Transitions>
-                    <!-- 不使用 ContentControl 的模板回收缓存；Child=null 即解除对内容树的引用。 -->
+                    </Panel.Transitions>
+                    <!-- 不使用 ContentControl 的模板回收缓存；Child=null 即解除对内容树的引用。
+                         监控卡的内容要铺满整高，VerticalAlignment 在 UpdateZoneContent 里按分区类型切换。 -->
                     <Border Name="ZoneContentHost" HorizontalAlignment="Stretch" VerticalAlignment="Top" />
-                </StackPanel>
+                </Panel>
             </Grid>
         </Border>
 
@@ -178,5 +181,41 @@
                 PointerMoved="OnResizeMoved"
                 PointerReleased="OnResizeReleased"
                 PointerCaptureLost="OnResizeCaptureLost" />
+
+        <!-- 四角拉伸：宽高一起跟着手走，没有任何固定比例。
+             热区往内让 3px（卡片圆角 20，贴角那一小块点在圆角外收不到事件）。
+             这些条排在左右缘之后，因此角上的命中归四角。 -->
+        <Border Name="CornerGripTL" Tag="TL" Width="14" Height="14" Margin="3,3,0,0"
+                IsVisible="{Binding !Collapsed}"
+                HorizontalAlignment="Left" VerticalAlignment="Top"
+                Background="Transparent" Cursor="TopLeftCorner"
+                PointerPressed="OnCornerPressed"
+                PointerMoved="OnCornerMoved"
+                PointerReleased="OnCornerReleased"
+                PointerCaptureLost="OnCornerCaptureLost" />
+        <Border Name="CornerGripTR" Tag="TR" Width="14" Height="14" Margin="0,3,3,0"
+                IsVisible="{Binding !Collapsed}"
+                HorizontalAlignment="Right" VerticalAlignment="Top"
+                Background="Transparent" Cursor="TopRightCorner"
+                PointerPressed="OnCornerPressed"
+                PointerMoved="OnCornerMoved"
+                PointerReleased="OnCornerReleased"
+                PointerCaptureLost="OnCornerCaptureLost" />
+        <Border Name="CornerGripBL" Tag="BL" Width="14" Height="14" Margin="3,0,0,3"
+                IsVisible="{Binding !Collapsed}"
+                HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomLeftCorner"
+                PointerPressed="OnCornerPressed"
+                PointerMoved="OnCornerMoved"
+                PointerReleased="OnCornerReleased"
+                PointerCaptureLost="OnCornerCaptureLost" />
+        <Border Name="CornerGripBR" Tag="BR" Width="14" Height="14" Margin="0,0,3,3"
+                IsVisible="{Binding !Collapsed}"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Background="Transparent" Cursor="BottomRightCorner"
+                PointerPressed="OnCornerPressed"
+                PointerMoved="OnCornerMoved"
+                PointerReleased="OnCornerReleased"
+                PointerCaptureLost="OnCornerCaptureLost" />
     </Panel>
 </UserControl>

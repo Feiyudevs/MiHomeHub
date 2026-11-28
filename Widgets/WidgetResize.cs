@@ -135,29 +135,38 @@ internal static class WidgetResize
         var want = new Size(
             Parse(options, KeyWidth, design.Width),
             Parse(options, KeyHeight, design.Height));
-        var snapped = ClampDesign(want, design, minCells);
-        // 智能布局补过宽的实例：宽度保留布局算出来的非格点值（高度仍按格点归一）
-        if (options.TryGetValue(KeyFillWidth, out var fill) && fill == "1")
-        {
-            double maxW = design.Width * WidgetGrid.MaxScale;
-            snapped = new Size(Math.Clamp(want.Width, WidgetGrid.Unit, maxW), snapped.Height);
-        }
-        return ToActual(snapped);
+        return ToActual(ClampDesign(want, design, minCells));
     }
 
     /// <summary>
-    /// 把任意尺寸归一化到合法形状（1:1 / 2:1 / 1:2）与合法范围（设计格数 ×[0.5, 3]，格数只取 2 的幂）。
-    /// ⭐ 尺寸规范全部收在 <see cref="WidgetGrid.Fit"/>：拖把手、松手落盘、读档回放走同一份，
-    /// 所以界面上的组件尺寸永远只在这三种形状里，智能布局装出来才是整齐的倍数关系。
+    /// 把任意尺寸夹进该组件允许的范围（设计尺寸 ×[0.5, 3]，<paramref name="minCells"/> 可单独放宽下限）。
+    /// 宽高各自连续变化，**不吸附格点、不归一成 1:1 / 2:1 / 1:2** —— 桌面组件拖拽起来是无极的。
     /// ⚠️ <paramref name="want"/> 与 <paramref name="design"/> 必须同处**实际空间**（窗口 DIP）。
-    /// <paramref name="minCells"/> 是逐组件的缩放下限（格数），默认 null = 「设计 × 0.5」。
     /// </summary>
     public static Size Clamp(Size want, Size design, Size? minCells = null)
-        => ToActual(WidgetGrid.Fit(ToDesign(want), ToDesign(design), minCells));
+        => ToActual(ClampDesign(ToDesign(want), ToDesign(design), minCells));
 
-    /// <summary>设计空间的归一化（<see cref="WidgetGrid.Unit"/> 原格点）：读档回放 / 落盘前用。</summary>
+    /// <summary>设计空间的连续钳制（读档回放 / 落盘前用）。</summary>
     internal static Size ClampDesign(Size want, Size design, Size? minCells = null)
-        => WidgetGrid.Fit(want, design, minCells);
+    {
+        if (design.Width < 1 || design.Height < 1) return want;
+
+        var minW = minCells is { Width: > 0 } c1 ? c1.Width * WidgetGrid.Unit : design.Width * WidgetGrid.MinScale;
+        var minH = minCells is { Height: > 0 } c2 ? c2.Height * WidgetGrid.Unit : design.Height * WidgetGrid.MinScale;
+        minW = Math.Min(minW, design.Width);
+        minH = Math.Min(minH, design.Height);
+
+        var maxW = design.Width * WidgetGrid.MaxScale;
+        var maxH = design.Height * WidgetGrid.MaxScale;
+
+        var w = double.IsFinite(want.Width) && want.Width > 0
+            ? Math.Clamp(want.Width, minW, maxW)
+            : design.Width;
+        var h = double.IsFinite(want.Height) && want.Height > 0
+            ? Math.Clamp(want.Height, minH, maxH)
+            : design.Height;
+        return new Size(w, h);
+    }
 
     private static double Parse(IReadOnlyDictionary<string, string> options, string key, double fallback)
     {
@@ -396,6 +405,7 @@ internal sealed class WidgetResizeSession
     private readonly Size _design;
     private readonly Size? _minCells;
     private readonly Action _live;
+    private readonly bool _lockWidth;
     private readonly PixelPoint _startMouse;
     private readonly double _startW;
     private readonly double _startH;
@@ -403,12 +413,13 @@ internal sealed class WidgetResizeSession
 
     private Size _size;
 
-    private WidgetResizeSession(Window win, Size design, Action live, Size? minCells)
+    private WidgetResizeSession(Window win, Size design, Action live, Size? minCells, bool lockWidth)
     {
         _win = win;
         _design = design;
         _minCells = minCells;
         _live = live;
+        _lockWidth = lockWidth;
         _startMouse = Win32.GetCursorPos(out var cp) ? new PixelPoint(cp.X, cp.Y) : default;
         // 窗口与拖拽全程在**实际空间**（设计 × UiScale 因子）进行
         var designActual = WidgetResize.ToActual(design);
@@ -420,8 +431,10 @@ internal sealed class WidgetResizeSession
         WidgetResize.BeginSession();
     }
 
-    public static WidgetResizeSession Begin(Window win, Size design, Action live, Size? minCells = null)
-        => new(win, design, live, minCells);
+    /// <param name="lockWidth">宽度锁死：横向位移不参与缩放，只让高度跟着手走（桌面卡宽度统一那一档用）。</param>
+    public static WidgetResizeSession Begin(Window win, Size design, Action live, Size? minCells = null,
+        bool lockWidth = false)
+        => new(win, design, live, minCells, lockWidth);
 
     /// <summary>当前尺寸（DIP），松手时落盘用。</summary>
     public Size Size => _size;
@@ -431,9 +444,9 @@ internal sealed class WidgetResizeSession
     {
         if (!Win32.GetCursorPos(out var cp)) return;
 
-        double wantW = _startW + (cp.X - _startMouse.X) / _scale;
+        double wantW = _lockWidth ? _startW : _startW + (cp.X - _startMouse.X) / _scale;
         double wantH = _startH + (cp.Y - _startMouse.Y) / _scale;
-        // 只吸附格点 + 归一形状（1:1 / 2:1 / 1:2）；不再吸附邻边，避免出现格点之外的尺寸
+        // 连续跟随手势，只夹范围：不吸附格点、不锁形状
         var next = WidgetResize.Clamp(new Size(wantW, wantH), WidgetResize.ToActual(_design), _minCells);
 
         if (Math.Abs(next.Width - _size.Width) < 0.5 && Math.Abs(next.Height - _size.Height) < 0.5) return;
@@ -449,12 +462,15 @@ internal sealed class WidgetResizeSession
     {
         // 手动拖出来的尺寸一律回格点：上一轮智能布局补宽的非格点宽度到此作废
         options.Remove(WidgetResize.KeyFillWidth);
-        // 实际空间 → 设计空间再归一落盘：widgets.json 里永远是 Unit 格点 + 1:1 / 2:1 / 1:2 的设计值
+        // 实际空间 → 设计空间再夹范围后落盘（尺寸是连续的，不再归一成格点 / 固定形状）
         var designSize = WidgetResize.ClampDesign(WidgetResize.ToDesign(_size), _design, _minCells);
 
         // 缩回设计尺寸就把键摘掉：存档里不留「等于默认值」的冗余项
-        if (Math.Abs(designSize.Width - _design.Width) < 0.5) options.Remove(WidgetResize.KeyWidth);
-        else options[WidgetResize.KeyWidth] = ((int)Math.Round(designSize.Width)).ToString();
+        if (!_lockWidth)
+        {
+            if (Math.Abs(designSize.Width - _design.Width) < 0.5) options.Remove(WidgetResize.KeyWidth);
+            else options[WidgetResize.KeyWidth] = ((int)Math.Round(designSize.Width)).ToString();
+        }
 
         if (Math.Abs(designSize.Height - _design.Height) < 0.5) options.Remove(WidgetResize.KeyHeight);
         else options[WidgetResize.KeyHeight] = ((int)Math.Round(designSize.Height)).ToString();

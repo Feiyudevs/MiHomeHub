@@ -1,0 +1,141 @@
+<!-- ======== 桌面组件菜单（数据卡菜单 / 分区「⋯」菜单）的玻璃样式 ========
+     与下拉弹层同一套观感：面板半透明 + 一块抓屏模糊的底（由代码铺，见 Services/WindowFrostBackdrop.cs），
+     1px #40FFFFFF 淡白描边、12 圆角、6 内距；行高 28、圆角 7、字号 11.5、左侧 13px 线性图标。
+     底色只留一层很淡的深蓝，压深交给抓屏那一步（菜单这边按 0.26 压）：背景要看得见模糊画面，不能糊成一块黑。
+     这一档的颜色全部写死：卡片底是抓来的画面，跟着深浅主题翻色只会翻出一块灰。
+
+     悬停契约（与全应用一致）：只有背景在淡，文字与图标硬切 ——
+     过渡挂在真正画底的 ContentPresenter 上；静息底一律是悬停色的零透明版本，
+     淡入淡出只动透明度，中途不会闪一层别色。 -->
+
+<Styles
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 菜单卡片：入场从按钮那侧放大 8px 落位；开关由代码在首帧后加 .open 触发 -->
+    <Style Selector="Border.PopupCard">
+        <Setter Property="Background" Value="#A6121826" />
+        <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="6" />
+        <!-- 投影全落在窗口四周那圈透明留白里，别贴到窗口边上：贴边就会被窗口裁平，底边看着像直角 -->
+        <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
+        <Setter Property="RenderTransform" Value="scale(0.94) translate(0px,-6px)" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseOut" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.PopupCard.open">
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="RenderTransform" Value="scale(1) translate(0px,0px)" />
+    </Style>
+
+    <!-- 菜单项：整行可点，左侧图标固定 13 -->
+    <Style Selector="Button.MItem">
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Background" Value="#00FFFFFF" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="11.5" />
+    </Style>
+    <Style Selector="Button.MItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.14" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <!-- 文字与图标逐条写在行内控件上：Control.Foreground 不会沿可视树继承到内容里的 TextBlock。
+         底子现在是模糊画面（亮起来了），字与图标都比纯白收一档，压在亮块上不刺眼 -->
+    <Style Selector="Button.MItem TextBlock">
+        <Setter Property="Foreground" Value="#CCFFFFFF" />
+    </Style>
+    <!-- 图标：几何按 24 网格画、外面套 13px 的 Viewbox（放大 13/24），
+         所以这里的线宽写 2.4，落到屏幕上还是 1.3px -->
+    <Style Selector="Button.MItem Path.MIc">
+        <Setter Property="Stroke" Value="#8FFFFFFF" />
+        <Setter Property="StrokeThickness" Value="2.4" />
+        <Setter Property="StrokeLineCap" Value="Round" />
+        <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <Style Selector="Button.MItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#1FFFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#29FFFFFF" />
+    </Style>
+    <!-- 悬停时提亮但不回到刺眼的纯白：整行一起亮一档就够 -->
+    <Style Selector="Button.MItem:pointerover TextBlock">
+        <Setter Property="Foreground" Value="#F0FFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:pointerover Path.MIc">
+        <Setter Property="Stroke" Value="#E0FFFFFF" />
+    </Style>
+    <!-- 行尾房间标注：弱一档的淡紫，悬停跟着整行走 -->
+    <Style Selector="Button.MItem TextBlock.MItemRoom">
+        <Setter Property="FontSize" Value="10.5" />
+        <Setter Property="Foreground" Value="#AAA0E6" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.MItem:pointerover TextBlock.MItemRoom">
+        <Setter Property="Foreground" Value="#E0FFFFFF" />
+    </Style>
+    <!-- 危险项：静息底是悬停红的零透明版（只透明位不同），淡入不偏色 -->
+    <Style Selector="Button.MItem.danger">
+        <Setter Property="Background" Value="#00D92D20" />
+    </Style>
+    <Style Selector="Button.MItem.danger TextBlock">
+        <Setter Property="Foreground" Value="#D6746B" />
+    </Style>
+    <Style Selector="Button.MItem.danger Path.MIc">
+        <Setter Property="Stroke" Value="#D6746B" />
+    </Style>
+    <Style Selector="Button.MItem.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#33D92D20" />
+    </Style>
+    <Style Selector="Button.MItem.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#47D92D20" />
+    </Style>
+    <Style Selector="Button.MItem.danger:pointerover TextBlock">
+        <Setter Property="Foreground" Value="#E2ACA6" />
+    </Style>
+    <Style Selector="Button.MItem.danger:pointerover Path.MIc">
+        <Setter Property="Stroke" Value="#E2ACA6" />
+    </Style>
+    <!-- 禁用态（尺寸没改过 / 桌面上没有改过尺寸的组件）：不留底色，文字与图标退到 36% 白 -->
+    <Style Selector="Button.MItem:disabled">
+        <Setter Property="Cursor" Value="Arrow" />
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.MItem:disabled TextBlock">
+        <Setter Property="Foreground" Value="#5CFFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:disabled Path.MIc">
+        <Setter Property="Stroke" Value="#5CFFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.MItem:disabled:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.MItem:disabled:pointerover TextBlock">
+        <Setter Property="Foreground" Value="#5CFFFFFF" />
+    </Style>
+    <Style Selector="Button.MItem:disabled:pointerover Path.MIc">
+        <Setter Property="Stroke" Value="#5CFFFFFF" />
+    </Style>
+
+</Styles>

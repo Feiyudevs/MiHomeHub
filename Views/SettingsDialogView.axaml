@@ -137,6 +137,34 @@
                         </Grid>
                     </StackPanel>
                 </Border>
+                <Border Classes="Card">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="摄像头" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoCamera}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="截图与录像保存位置" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="{Binding CameraCaptureDirDisplay}"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="更改" Click="OnPickCameraCaptureDir" />
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="恢复默认" IsVisible="{Binding HasCustomCameraCaptureDir}"
+                                        Click="OnResetCameraCaptureDir" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
                             </StackPanel>
 
             <!-- 桌面组件 -->
@@ -229,43 +257,76 @@
                                     <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                                   IsChecked="{Binding DesktopCameraZone}" />
                                 </Grid>
-                                <!-- 摄像头多于一台才给下拉：只有一台时没什么好选的，这一行不占位置 -->
-                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowCameraPicker}">
-                                    <TextBlock Text="显示画面" FontSize="12" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Text2Brush}" />
-                                    <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center" MaxWidth="150"
-                                                      Options="{Binding CameraOptions}"
-                                                      SelectedValue="{Binding SelectedCameraValue, Mode=TwoWay}" />
-                                </Grid>
                             </StackPanel>
                         </Border>
 
                         <!-- 桌面数据卡：逐张开关收在首页「数据看板」的编辑弹窗里，这里只留已投数量和入口 -->
                         <Border Classes="CompTile" Grid.Row="2" Grid.Column="2">
-                            <StackPanel Spacing="8">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
-                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                            <Panel Width="24" Height="24">
-                                                <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoDashboard}" />
-                                            </Panel>
-                                        </Viewbox>
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock Text="桌面数据卡" FontSize="13.5" FontWeight="Normal"
-                                                   Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="{Binding DesktopDataCards.SummaryText}" Classes="Hint Sub" />
-                                    </StackPanel>
-                                    <Button Grid.Column="2" Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                            Content="管理" VerticalAlignment="Center"
-                                            Command="{Binding ManageDesktopDataCardsCommand}"
-                                            ToolTip.Tip="打开首页「数据看板」的编辑弹窗，和首页显隐一起逐张勾选" />
-                                </Grid>
-                                <TextBlock Text="逐张开关在首页「数据看板」的编辑里，和首页显隐放在同一行"
-                                           Classes="Hint" TextWrapping="Wrap" />
-                            </StackPanel>
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoDashboard}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="桌面数据卡" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="{Binding DesktopDataCards.SummaryText}" Classes="Hint Sub" />
+                                </StackPanel>
+                                <Button Grid.Column="2" Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="管理" VerticalAlignment="Center"
+                                        Command="{Binding ManageDesktopDataCardsCommand}"
+                                        ToolTip.Tip="打开首页「数据看板」的编辑弹窗，和首页显隐一起逐张勾选" />
+                            </Grid>
                         </Border>
                     </Grid>
+                </StackPanel>
+
+                <!-- 排列规则：一键智能排序按哪块屏起排、列往哪一边铺 -->
+                <StackPanel Spacing="10">
+                    <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="排列规则" />
+                    <Border Classes="Card">
+                        <StackPanel Spacing="16">
+                            <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding ShowArrangeScreenPicker}">
+                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoMax}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="优先屏幕" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="指定这块屏后立即重排，放不下才向其它屏扩散"
+                                               Classes="Hint Sub" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="190"
+                                                  Options="{Binding ArrangeScreenOptions}"
+                                                  SelectedValue="{Binding ArrangeScreenValue, Mode=TwoWay}" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoArrow}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="排列方向" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="选完立即按这个方向重铺，第一列贴哪一侧起排"
+                                               Classes="Hint Sub" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="190"
+                                                  Options="{Binding ArrangeDirectionOptions}"
+                                                  SelectedValue="{Binding ArrangeDirection, Mode=TwoWay}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
 
                 <!-- 桌面交互：管的是鼠标怎么用桌面组件，和上面的分区显隐分开成一节 -->

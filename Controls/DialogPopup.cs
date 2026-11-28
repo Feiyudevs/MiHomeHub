@@ -181,6 +181,24 @@ public class DialogPopup : ContentControl
             header.PointerCaptureLost += OnHeaderCaptureLost;
             UpdateHeaderCursor();
         }
+
+        ApplyCardMaxHeight();
+    }
+
+    /// <summary>
+    /// 卡片最高高度：取 CardMaxHeight，但不超过宿主高度（上下各留 12 给投影和呼吸）。
+    /// 正文按内容撑开，窗口够高时不必再压一条滚动条；窗口被拖小时卡片跟着收，
+    /// 不会上下两头被裁掉、标题栏和按钮跑出可视区。
+    /// </summary>
+    private void ApplyCardMaxHeight()
+    {
+        if (_card is null) return;
+
+        var max = CardMaxHeight;
+        if (Bounds.Height > 0)
+            max = Math.Min(max, Math.Max(240, Bounds.Height - 24));
+
+        _card.MaxHeight = max;
     }
 
     private void UpdateHeaderCursor()
@@ -267,11 +285,19 @@ public class DialogPopup : ContentControl
             // 关掉就把位移清掉，下次打开仍是居中的位置
             ResetCardOffset();
         }
-        else if (change.Property == BoundsProperty && _card is not null && CurrentCardOffset() != default)
+        else if (change.Property == BoundsProperty && _card is not null)
         {
-            // 窗口被改尺寸时把卡片收回到弹窗范围内
-            var offset = ClampCardOffset(CurrentCardOffset());
-            _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
+            // 宿主尺寸变了：卡片的上限跟着收放，挪过的卡片也收回弹窗范围内
+            ApplyCardMaxHeight();
+            if (CurrentCardOffset() != default)
+            {
+                var offset = ClampCardOffset(CurrentCardOffset());
+                _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
+            }
+        }
+        else if (change.Property == CardMaxHeightProperty)
+        {
+            ApplyCardMaxHeight();
         }
     }
 

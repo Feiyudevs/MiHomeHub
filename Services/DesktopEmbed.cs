@@ -85,6 +85,21 @@ internal static class DesktopEmbed
                 | DesktopNative.SWP_NOOWNERZORDER);
     }
 
+    /// <summary>
+    /// 把 <paramref name="hwnd"/> 放到 <paramref name="above"/> 的正下方 —— 只在桌面层内部调顺序。
+    /// 不摘 Progman 从属、不进 topmost、不激活：不会浮到普通软件之上，只是让被压在下面的组件翻上来。
+    /// 分区展开时用来把挡路的其它组件按到自己下面。
+    /// </summary>
+    public static void PlaceBelow(nint hwnd, nint above)
+    {
+        if (hwnd == nint.Zero || above == nint.Zero) return;
+        if (!DesktopNative.IsWindow(hwnd) || !DesktopNative.IsWindow(above)) return;
+        using (AllowZOrderChange())
+            DesktopNative.SetWindowPos(hwnd, above, 0, 0, 0, 0,
+                DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+                | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
+    }
+
     /// <summary>确保 WS_EX_NOACTIVATE 在位（Avalonia 合成时会重置 ExStyle）。返回是否真的改过。</summary>
     public static bool EnsureNoActivate(nint hwnd)
     {

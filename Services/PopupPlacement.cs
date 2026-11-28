@@ -30,8 +30,12 @@ internal static class PopupPlacement
     /// 把浮层贴到触发按钮的矩形下方：下方放不下才翻到上方，水平默认右缘对齐按钮右缘（菜单从按钮左侧展开）。
     /// 贴桌面的分区窗是 HWND_BOTTOM + NOACTIVATE，Avalonia 的 Flyout / Popup 会被压到普通窗口之下，
     /// 所以菜单、音量条、选音箱都只能各开一个独立小窗，落点统一走这里。
+    /// <para>
+    /// <paramref name="insetDip"/>：窗口四周留给投影 / 圆角的透明边。卡片本体比窗口小一圈，
+    /// 贴边与夹边都按卡片算，再把窗口按同样的量往外推 —— 否则卡片会被窗口边裁成直角、落点也会偏一圈。
+    /// </para>
     /// </summary>
-    public static void AnchorTo(Window win, PixelRect anchor, bool rightAligned = true)
+    public static void AnchorTo(Window win, PixelRect anchor, bool rightAligned = true, double insetDip = 0)
     {
         // SizeToContent 的窗口在布局跑完前 ClientSize 还是 0，算出来的高度没有意义
         win.UpdateLayout();
@@ -42,6 +46,11 @@ internal static class PopupPlacement
         var w = (int)Math.Ceiling(Math.Max(1, dipW) * scale);
         var h = (int)Math.Ceiling(Math.Max(1, dipH) * scale);
 
+        // 窗口里那圈透明边的物理宽度，以及卡片本体的尺寸
+        var inset = (int)Math.Round(Math.Max(0, insetDip) * scale);
+        var cw = Math.Max(1, w - inset * 2);
+        var ch = Math.Max(1, h - inset * 2);
+
         var screens = ScreensOf(win);
         var screen = screens?.ScreenFromPoint(anchor.TopLeft)
                      ?? screens?.ScreenFromPoint(anchor.BottomRight)
@@ -50,20 +59,21 @@ internal static class PopupPlacement
         var gap = (int)Math.Round(AnchorGapDip * scale);
         var edge = (int)Math.Round(EdgeDip * scale);
 
-        // 垂直：默认下方，下方放不下翻到上方，两边都放不下就夹在工作区里
+        // 垂直：默认下方，下方放不下翻到上方，两边都放不下就夹在工作区里（夹的是卡片，不是窗口）
         var below = anchor.Bottom + gap;
-        var above = anchor.Y - h - gap;
-        int y;
-        if (below + h <= wa.Bottom - edge) y = below;
-        else if (above >= wa.Y + edge) y = above;
-        else y = Math.Clamp(below, wa.Y + edge, Math.Max(wa.Y + edge, wa.Bottom - h - edge));
+        var above = anchor.Y - gap - ch;
+        int cardTop;
+        if (below + ch <= wa.Bottom - edge) cardTop = below;
+        else if (above >= wa.Y + edge) cardTop = above;
+        else cardTop = Math.Clamp(below, wa.Y + edge, Math.Max(wa.Y + edge, wa.Bottom - ch - edge));
 
         // 水平：右缘对齐（音量条与菜单都是靠左展开的窄条），再夹进工作区
-        var x = rightAligned ? anchor.Right - w : anchor.X;
-        x = Math.Clamp(x, wa.X + edge, Math.Max(wa.X + edge, wa.Right - w - edge));
+        var cardLeft = rightAligned ? anchor.Right - cw : anchor.X;
+        cardLeft = Math.Clamp(cardLeft, wa.X + edge, Math.Max(wa.X + edge, wa.Right - cw - edge));
 
-        win.Position = new PixelPoint(x, y);
-        DesktopLog.Write($"[popup] {win.GetType().Name} anchor={anchor} size={w}x{h} scale={scale:F2} wa={wa} → ({x},{y})");
+        win.Position = new PixelPoint(cardLeft - inset, cardTop - inset);
+        DesktopLog.Write($"[popup] {win.GetType().Name} anchor={anchor} window={w}x{h} card={cw}x{ch} inset={inset} " +
+                         $"scale={scale:F2} wa={wa} → ({win.Position.X},{win.Position.Y})");
     }
 
     /// <summary>

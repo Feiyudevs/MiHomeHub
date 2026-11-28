@@ -5,6 +5,52 @@
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
              x:Class="MiHomeHub.Views.MusicPanelView"
              x:DataType="vm:MainViewModel">
+    <UserControl.Styles>
+        <Style Selector="Border.TrackCard">
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBlock.TrackTitle">
+            <Setter Property="FontSize" Value="14.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="TextBlock.TrackSub">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="Button.QueueIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+        </Style>
+        <Style Selector="Button.QueueIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="ProgressBar.TrackBar">
+            <Setter Property="Height" Value="3" />
+            <Setter Property="MinHeight" Value="3" />
+            <Setter Property="CornerRadius" Value="1.5" />
+            <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="TextBlock.TimeTx">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+    </UserControl.Styles>
+
     <Border x:Name="MusicPanel" Classes="MusicPanel" Width="344"
             HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,2,0,0"
             Opacity="0" IsVisible="False">
@@ -41,10 +87,78 @@
                                   Options="{Binding SpeakerOptions}"
                                   SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />
             </Grid>
-            <!-- 播放控制与音量同一行：三键整组贴左，音量贴右（这台音箱没有音量属性时音量组与分隔线一起消失） -->
-            <Grid ColumnDefinitions="Auto,*,Auto">
+
+            <!-- 曲目卡：封面 + 歌名 + 歌手·专辑；没有曲目时保留占位，不让布局塌下去 -->
+            <Border Classes="TrackCard">
+                <Grid ColumnDefinitions="Auto,*">
+                    <Border Width="64" Height="64" CornerRadius="12"
+                            ClipToBounds="True"
+                            Background="{DynamicResource AccentSoftBrush}">
+                        <Panel>
+                            <Viewbox Width="28" Height="28"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !MediaTrack.HasCover}">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="{StaticResource GeoMusic}" />
+                                </Panel>
+                            </Viewbox>
+                            <Image Source="{Binding MediaTrack.Cover}"
+                                   Stretch="UniformToFill"
+                                   IsVisible="{Binding MediaTrack.HasCover}" />
+                        </Panel>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="4"
+                                VerticalAlignment="Center">
+                        <TextBlock Classes="TrackTitle"
+                                   Text="{Binding MediaTrack.Title}"
+                                   MaxLines="2" TextWrapping="Wrap" />
+                        <TextBlock Classes="TrackSub"
+                                   Text="{Binding MediaTrack.Subtitle}"
+                                   MaxLines="1" />
+                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                    IsVisible="{Binding MediaTrack.HasTrack}">
+                            <TextBlock Text="{Binding MediaTrack.StatusText}"
+                                       FontSize="9.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Accent2Brush}" />
+                            <TextBlock Text="·" FontSize="9.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}"
+                                       IsVisible="{Binding MediaTrack.HasSource}" />
+                            <TextBlock Text="{Binding MediaTrack.SourceText}"
+                                       FontSize="9.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}"
+                                       IsVisible="{Binding MediaTrack.HasSource}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 播放队列改为右下角图标：点开才弹框，条目只显示歌名与歌手 -->
+
+            <!-- 进度：拿不到时长时整行收起；拿到后左右两端是已播 / 总长。
+                 按住整条进度条时条跟着指针走，但不跟本地播放计时往前滚；松手才跳到松手的位置 -->
+            <StackPanel Spacing="4" IsVisible="{Binding MediaTrack.HasProgress}">
+                <Grid Height="24">
+                    <Slider x:Name="SeekSlider" Classes="TrackSeek"
+                            Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
+                            IsEnabled="{Binding MediaTrack.CanSeek}"
+                            IsHitTestVisible="False"
+                            Value="{Binding MediaTrack.Progress, Mode=OneWay}" />
+                    <Border x:Name="SeekHit" Background="Transparent" Cursor="Hand"
+                            IsEnabled="{Binding MediaTrack.CanSeek}"
+                            ToolTip.Tip="拖动调整播放进度" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Classes="TimeTx" Text="{Binding MediaTrack.PositionText}" />
+                    <TextBlock Grid.Column="2" Classes="TimeTx" Text="{Binding MediaTrack.DurationText}" />
+                </Grid>
+            </StackPanel>
+
+            <!-- 播放控制、音量、队列图标同一行：三键贴左，音量居中偏右，队列图标固定在右下角 -->
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                 <!-- 主键是这块唯一的强色块，两侧键让位给它 -->
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
                     <Button Classes="MusicStep" ToolTip.Tip="上一曲"
                             Command="{Binding MediaPreviousCommand}">
                         <Viewbox Width="15" Height="15">
@@ -57,9 +171,9 @@
                             Command="{Binding MediaTogglePlayCommand}">
                         <Viewbox Width="18" Height="18">
                             <Panel Width="24" Height="24">
-                                <Path Fill="White" IsVisible="{Binding !MediaSpeaker.IsPlaying}"
+                                <Path Fill="White" IsVisible="{Binding !MediaIsPlaying}"
                                       Data="{StaticResource GeoPlay}" />
-                                <Path Fill="White" IsVisible="{Binding MediaSpeaker.IsPlaying}"
+                                <Path Fill="White" IsVisible="{Binding MediaIsPlaying}"
                                       Data="{StaticResource GeoPauseIc}" />
                             </Panel>
                         </Viewbox>
@@ -73,11 +187,11 @@
                         </Viewbox>
                     </Button>
                 </StackPanel>
-                <Border Grid.Column="1" Width="1" Height="22" Margin="0,0,12,0"
+                <Border Grid.Column="1" Width="1" Height="22" Margin="0,0,8,0"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
                         Background="{DynamicResource LineBrush}"
                         IsVisible="{Binding MediaHasVolume}" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center"
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center"
                             IsVisible="{Binding MediaHasVolume}">
                     <Viewbox Width="15" Height="15" VerticalAlignment="Center">
                         <Panel Width="24" Height="24">
@@ -86,15 +200,33 @@
                                   Data="{StaticResource GeoVolume}" />
                         </Panel>
                     </Viewbox>
-                    <Slider x:Name="VolSlider" Width="104" Classes="DrSlider"
+                    <Slider x:Name="VolSlider" Width="84" Classes="DrSlider"
                             Minimum="0" Maximum="100" TickFrequency="1" VerticalAlignment="Center"
                             IsEnabled="{Binding MediaSpeaker.IsOnline}"
                             Value="{Binding MediaSpeaker.SpeakerVolume, Mode=TwoWay}" />
-                    <TextBlock FontSize="11.5" FontWeight="SemiBold" MinWidth="32"
+                    <TextBlock FontSize="11.5" FontWeight="SemiBold" MinWidth="28"
                                TextAlignment="Right" VerticalAlignment="Center"
                                Foreground="{DynamicResource Text2Brush}"
                                Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
                 </StackPanel>
+                <Button x:Name="QueueButton" Grid.Column="3" Classes="QueueIcon"
+                        Margin="8,0,0,0" VerticalAlignment="Center"
+                        IsVisible="{Binding MediaTrack.HasQueue}"
+                        ToolTip.Tip="播放列表" Click="OnQueueClick">
+                    <Viewbox Width="16" Height="16" Stretch="Uniform">
+                        <Panel Width="24" Height="24">
+                            <Path Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.7"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  Data="M4,7 L16,7 M4,12 L16,12 M4,17 L16,17" />
+                            <Ellipse Width="2" Height="2" Fill="{DynamicResource Text2Brush}"
+                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,2,0" />
+                            <Ellipse Width="2" Height="2" Fill="{DynamicResource Text2Brush}"
+                                     HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0" />
+                            <Ellipse Width="2" Height="2" Fill="{DynamicResource Text2Brush}"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,5" />
+                        </Panel>
+                    </Viewbox>
+                </Button>
             </Grid>
         </StackPanel>
     </Border>
