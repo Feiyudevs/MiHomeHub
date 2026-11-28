@@ -248,6 +248,9 @@ DMG_STAGE="$STAGE_DIR/dmg"
 rm -rf "$DMG_STAGE"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_DIR" "$DMG_STAGE/"
+# 给用户一个直观的拖拽目标：直接把 MiHomeHub 拖到“应用程序”。
+# 少了这个软链接，用户容易在挂载的 DMG 里直接双击运行，应用不会进入启动台。
+ln -s /Applications "$DMG_STAGE/Applications"
 rm -f "$DMG_PATH"
 hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
 [[ -f "$DMG_PATH" ]] || fail "DMG 没有产出：$DMG_PATH"
