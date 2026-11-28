@@ -288,6 +288,10 @@ internal sealed class MacOsHotkeyService : IHotkeyBackend
         HotkeyBinding? binding;
         lock (Gate)
         {
+            // 正在录制新组合时不能执行已有绑定：Carbon 是系统级热键，
+            // 用户为了录制按下某个已绑定的组合，不应该顺手把设备/桌面切一下。
+            // Windows 的 tap 后端在录制期间会吞键，这里也要对齐。
+            if (_capturing) return;
             if (!_carbonBindings.TryGetValue(comboId, out binding)) return;
         }
 

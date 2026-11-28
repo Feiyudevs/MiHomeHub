@@ -17,7 +17,8 @@
     <Company>Feiyu</Company>
     <Description>MiHomeHub — 米家桌面控制台</Description>
     <!-- 图标：Windows 用 .ico（写进 exe 资源）；macOS 的 .icns 由 build/macos/make-icon.sh
-         从 Assets/logo-256.png 生成后注入 .app bundle 的 Resources，非 Windows 构建不设本项。 -->
+         从 Assets/logo-macos-1024.png（按 macOS 规范留边距的版本）生成后注入 .app bundle 的
+         Resources，非 Windows 构建不设本项。 -->
     <ApplicationIcon Condition="'$(OS)' == 'Windows_NT'">Assets\logo.ico</ApplicationIcon>
     <!-- 编译绑定：XAML 绑定错误编译期暴露，运行时零反射查找（Zonex 经验 P0）。
          View 需有 x:DataType；个别无法类型化的路径可显式 {ReflectionBinding}。 -->

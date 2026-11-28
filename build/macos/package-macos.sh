@@ -13,7 +13,8 @@
 #   --channel <name>            更新清单通道（默认 stable，与 update.json 一致）
 #   --notarize                  开启公证（需要 --notary-profile，且 .app 与 .dmg 分别公证+staple）
 #   --notary-profile <profile>  xcrun notarytool 使用的钥匙串配置名
-#   --with-local-settings       把 MiHomeHub.settings.local.json 一起打进包（可能含密钥，仅限本机联调）
+#   --public-build              纯开源包：清空包内后台地址与 app_id，也不带本机覆盖（无后台、无统计）
+#   --with-local-settings       兼容旧写法，现在等同默认行为
 #   --skip-publish              复用已有的 publish 产物，不重新 dotnet publish
 #   -h|--help                   显示本说明
 #
@@ -29,7 +30,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 APP_NAME="MiHomeHub"
 BUNDLE_ID="com.feiyu.mihomehub"
-MIN_MACOS="14.0"
+MIN_MACOS="12.0"
 ICON_NAME="MiHomeHub.icns"
 
 RID="osx-arm64"
@@ -40,10 +41,10 @@ CONFIGURATION="Release"
 CHANNEL="stable"
 NOTARIZE=0
 NOTARY_PROFILE=""
-WITH_LOCAL_SETTINGS=0
+PUBLIC_BUILD=0
 SKIP_PUBLISH=0
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,27p' "${BASH_SOURCE[0]}"; }
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -55,7 +56,8 @@ while [[ $# -gt 0 ]]; do
 		--channel)        CHANNEL="${2:?--channel 需要一个值}"; shift 2 ;;
 		--notary-profile) NOTARY_PROFILE="${2:?--notary-profile 需要一个钥匙串配置名}"; shift 2 ;;
 		--notarize)       NOTARIZE=1; shift ;;
-		--with-local-settings) WITH_LOCAL_SETTINGS=1; shift ;;
+		--public-build)   PUBLIC_BUILD=1; shift ;;
+		--with-local-settings) shift ;;  # 现在默认就带，留着兼容旧命令
 		--skip-publish)   SKIP_PUBLISH=1; shift ;;
 		-h|--help)        usage; exit 0 ;;
 		*) echo "未知参数：$1" >&2; usage >&2; exit 2 ;;
@@ -124,7 +126,7 @@ echo "  版本           $VERSION"
 echo "  配置           $CONFIGURATION"
 echo "  签名身份       $SIGN_IDENTITY"
 echo "  公证           $([[ "$NOTARIZE" -eq 1 ]] && echo "开启（profile=${NOTARY_PROFILE}）" || echo "关闭")"
-echo "  本地设置覆盖   $([[ "$WITH_LOCAL_SETTINGS" -eq 1 ]] && echo "包含" || echo "排除")"
+echo "  本地设置覆盖   $([[ "$PUBLIC_BUILD" -eq 1 ]] && echo "排除" || echo "包含")"
 echo "  输出目录       $OUT_DIR"
 
 # ---------------------------------------------------------------- 发布
@@ -176,16 +178,20 @@ done < <(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -print0)
 cp -f "$ROOT_DIR/$APP_NAME.settings.json" "$APP_DIR/Contents/Resources/$APP_NAME.settings.json"
 ln -sfn "../Resources/$APP_NAME.settings.json" "$APP_DIR/Contents/MacOS/$APP_NAME.settings.json"
 
-# 本地覆盖设置默认不进包：它是 gitignore 的私有后台地址，可能含密钥
+# 后台地址与 app_id 写在随包的 $APP_NAME.settings.json 里（仓库内维护，官方包默认走它）；
+# 仓库根的 $APP_NAME.settings.local.json 只是本机覆盖，有就一起带上。
+# 要出完全不带后台的包用 --public-build：包内配置清空，本机覆盖也不带。
 rm -f "$APP_DIR/Contents/Resources/$APP_NAME.settings.local.json" \
       "$APP_DIR/Contents/MacOS/$APP_NAME.settings.local.json"
-if [[ "$WITH_LOCAL_SETTINGS" -eq 1 ]]; then
-	if [[ -f "$ROOT_DIR/$APP_NAME.settings.local.json" ]]; then
-		cp -f "$ROOT_DIR/$APP_NAME.settings.local.json" "$APP_DIR/Contents/Resources/$APP_NAME.settings.local.json"
-		ln -sfn "../Resources/$APP_NAME.settings.local.json" "$APP_DIR/Contents/MacOS/$APP_NAME.settings.local.json"
-	else
-		echo "提示：--with-local-settings 给了，但仓库里没有 $APP_NAME.settings.local.json，跳过。"
-	fi
+if [[ "$PUBLIC_BUILD" -eq 1 ]]; then
+	printf '{\n  "endpoint": "",\n  "appId": 0\n}\n' > "$APP_DIR/Contents/Resources/$APP_NAME.settings.json"
+	info "纯开源包：后台地址与 app_id 已清空，不带本机覆盖"
+elif [[ -f "$ROOT_DIR/$APP_NAME.settings.local.json" ]]; then
+	cp -f "$ROOT_DIR/$APP_NAME.settings.local.json" "$APP_DIR/Contents/Resources/$APP_NAME.settings.local.json"
+	ln -sfn "../Resources/$APP_NAME.settings.local.json" "$APP_DIR/Contents/MacOS/$APP_NAME.settings.local.json"
+	info "已带上本机覆盖 $APP_NAME.settings.local.json"
+else
+	info "按包内 $APP_NAME.settings.json 的默认后台配置走"
 fi
 
 # GPL-3.0-only：源码与版权声明随包分发
@@ -196,7 +202,7 @@ done
 
 # 图标
 info "生成图标"
-bash "$SCRIPT_DIR/make-icon.sh" --input "$ROOT_DIR/Assets/logo-256.png" --output "$APP_DIR/Contents/Resources/$ICON_NAME"
+bash "$SCRIPT_DIR/make-icon.sh" --input "$ROOT_DIR/Assets/logo-macos-1024.png" --output "$APP_DIR/Contents/Resources/$ICON_NAME"
 
 # ---------------------------------------------------------------- Info.plist
 info "渲染 Info.plist"

@@ -371,8 +371,15 @@ public static class DesktopHost
         {
             if (model.IsMedia && _layout.MediaHidden) continue;
             if (model.IsAc && _layout.AcHidden) continue;
+            // macOS 这一版没有监控分区（解码链与玻璃宿主都是 Windows 实现）。
+            // 配置从 Windows 同步过来的机器上 CameraHidden 可能仍是 false，
+            // 这里必须直接跳过，否则会建出一块没有画面的空分区。
+            if (OperatingSystem.IsMacOS() && model.IsCamera) continue;
             // 监控分区默认关着，只有用户在设置里打开过才上桌面
             if (model.IsCamera && _layout.CameraHidden) continue;
+            // 数据卡依赖 Windows 的 SetParent/分层窗口；macOS 上不建窗口，
+            // 也不要把 DataCardVm 塞进 Groups 当幽灵对象（配置仍保留，换回 Windows 还能用）。
+            if (OperatingSystem.IsMacOS() && model.IsData) continue;
             // 数据卡关闭只收起窗口、保留配置；下次启动也不该自己冒出来
             if (model.IsData && !model.Shown) continue;
             if (Groups.Any(g => g.Model.Id == model.Id)) continue;
@@ -789,6 +796,16 @@ public static class DesktopHost
     /// <summary>桌面菜单里的「关闭监控分区」：收掉窗口并停流，记住不再自动放回。</summary>
     public static void HideCamera()
     {
+        // macOS 没有监控分区：这里只关显示开关，绝不删配置里的摄像头模型。
+        // 否则在 Mac 上点一下「关闭」，回到 Windows 后摄像头分区和选中的设备就都没了。
+        if (OperatingSystem.IsMacOS())
+        {
+            _layout.CameraHidden = true;
+            Save();
+            DesktopLog.Write("[camera] macOS 关闭监控分区：仅隐藏，保留配置");
+            return;
+        }
+
         // 模型随关闭被移出清单，眼下在哪儿得先单独记一份：重新打开时回原位
         CaptureZoneSpots();
         _layout.CameraHidden = true;
@@ -928,9 +945,21 @@ public static class DesktopHost
     /// <summary>设置页开关：true = 重新显示（没有就新建），false = 收起。</summary>
     public static void SetDataCardShown(string key, bool on)
     {
-        // macOS：桌面数据卡这一版没适配（见 OpenWindow 的说明），开关一律不生效
+        // macOS 这一版没有桌面数据卡（见 OpenWindow 的说明）。
+        // 打开开关不生效；但必须允许「关」：Windows 同步过来的配置里 Shown 可能是 true，
+        // 否则用户会看到一个永远关不掉、也没有卡片的幽灵开关。
         if (OperatingSystem.IsMacOS())
         {
+            if (!on)
+            {
+                var macModel = _layout.Groups.FirstOrDefault(g => g.IsData && g.Metric == key);
+                if (macModel is { Shown: true })
+                {
+                    macModel.Shown = false;
+                    Save();
+                    NotifyDataCardStateChanged();
+                }
+            }
             DesktopLog.Write($"[data-card] macOS 暂不支持桌面数据卡，忽略显隐 key={key} on={on}");
             return;
         }
@@ -1037,9 +1066,23 @@ public static class DesktopHost
         var counts = new int[monitors.Count];
         foreach (var win in Windows.Values)
         {
-            var h = win.Handle;
-            if (h == nint.Zero || !DesktopNative.GetWindowRect(h, out var rect)) continue;
-            var center = new PixelPoint((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+            PixelPoint center;
+            if (OperatingSystem.IsWindows())
+            {
+                var h = win.Handle;
+                if (h == nint.Zero || !DesktopNative.GetWindowRect(h, out var rect)) continue;
+                center = new PixelPoint((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+            }
+            else
+            {
+                // macOS 没有 GetWindowRect；Window.Position 和 MonitorInfo.Bounds 都是逻辑点，
+                // 直接用「位置 + 客户区一半」算中心即可。别在这里碰 DesktopNative：那是 user32，
+                // mac 上一调就是 DllNotFoundException（数据卡以后在 mac 上启用时会踩到）。
+                center = new PixelPoint(
+                    (int)Math.Round(win.Window.Position.X + win.Window.ClientSize.Width / 2),
+                    (int)Math.Round(win.Window.Position.Y + win.Window.ClientSize.Height / 2));
+            }
+
             for (var i = 0; i < monitors.Count; i++)
             {
                 if (!monitors[i].Bounds.Contains(center)) continue;

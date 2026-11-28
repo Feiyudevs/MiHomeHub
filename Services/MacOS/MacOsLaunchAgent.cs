@@ -120,9 +120,20 @@ internal static class MacOsLaunchAgent
     {
         if (!OperatingSystem.IsMacOS()) return;
         if (string.IsNullOrEmpty(executablePath)) return;
+
         if (!enabled)
         {
             Delete();
+            return;
+        }
+
+        // 直接在 DMG / 下载目录的 AppTranslocation 里运行：这个路径是临时的，
+        // 写进 LaunchAgent 后重启登录就找不到可执行文件，开机自启永远失败。
+        // 先让用户把 app 拖进「应用程序」，下次启动再同步。
+        if (IsTransientRunPath(executablePath))
+        {
+            LastError = "请先把 MiHomeHub 拖进「应用程序」文件夹，再开启开机启动";
+            DesktopLog.Write($"[launchagent] 跳过临时运行路径：{executablePath}");
             return;
         }
 
@@ -202,7 +213,10 @@ internal static class MacOsLaunchAgent
         try
         {
             var path = PlistPath();
-            // 先从 launchd 里摘掉：光删文件的话，已经加载的 agent 还会留着
+            // 先从 launchd 里摘掉：光删文件的话，已经加载的 agent 还会留着。
+            // 但自己就是 launchd 拉起的那个副本时不能 bootout——那会把当前进程一起杀掉，
+            // 表现就是「在设置里关掉开机启动，应用当场消失」。此时只删 plist：
+            // 已加载的 job 没有 KeepAlive，进程退出后不会复活，下次登录也不会再加载。
             UnloadAgent();
             if (!File.Exists(path)) return true; // 本来就没有也算成功
             File.Delete(path);
@@ -212,6 +226,15 @@ internal static class MacOsLaunchAgent
         {
             return false;
         }
+    }
+
+    private static bool IsTransientRunPath(string executablePath)
+    {
+        // Gatekeeper 的随机只读路径；卸载 DMG 后整个目录消失
+        if (executablePath.Contains("/AppTranslocation/", StringComparison.Ordinal)) return true;
+        // 直接挂载的 DMG / 外接只读卷；重启后不保证还在
+        if (executablePath.StartsWith("/Volumes/", StringComparison.Ordinal)) return true;
+        return false;
     }
 
     private static string PlistPath() => Path.Combine(
@@ -328,6 +351,13 @@ internal static class MacOsLaunchAgent
     /// <summary>把 agent 从 launchd 里摘掉（关掉开机自启时用）。</summary>
     private static void UnloadAgent()
     {
+        // bootout 会终止这个 job 名下的**所有**进程，包括当前正在运行的这个副本。
+        // 关掉开机自启时如果恰好是开机自启拉起来的，bootout 就等于让应用自杀。
+        if (LaunchedByLaunchd || RunningInsideAgentJob())
+        {
+            DesktopLog.Write("[launchagent] 当前进程就是 launchd job，跳过 bootout（只删 plist，下次登录不再启动）");
+            return;
+        }
         RunLaunchctl($"bootout gui/{CurrentUserId()}/{Label}");
     }
 

@@ -242,20 +242,30 @@ internal sealed class Program
         // Avalonia.Native 的渲染计时器（CVDisplayLink）建不起来，平台初始化会直接抛
         // “Avalonia.Native was not able to start the RenderTimer”（-6661），
         // 应用在窗口创建之前就退出——用户看到的就是「双击 app 什么都没有」。
-        var displayWake = MacOsDisplayWake.BeginStartupWake();
-        try
+        MacOsDisplayWake.BeginStartupWake();
+
+        // 必须在这里就排释放线程，不能放在 StartWithClassicDesktopLifetime 的 finally：
+        // 那个调用会一直阻塞到应用退出，finally 里的释放等于永远不执行，
+        // 实测断言会挂满整个运行期，屏幕不再休眠。
+        // 用独立后台线程而不是 Task.Delay 续延：启动阶段原生 RunLoop 占着主线程，
+        // Task 续延同样没有按预期执行。
+        // 没拿到断言时 EndStartupWake 是空操作；进程提前退出则由 OS 回收。
+        var releaseThread = new Thread(() =>
         {
-            StartAvaloniaWithRenderTimerRetry(args);
-        }
-        finally
-        {
-            if (displayWake)
+            try
             {
-                // 唤醒断言留到首帧之后再放：唤醒生效有延迟，立刻释放可能赶不上。
-                _ = Task.Delay(TimeSpan.FromSeconds(12))
-                    .ContinueWith(_ => MacOsDisplayWake.EndStartupWake(), TaskScheduler.Default);
+                Thread.Sleep(12_000);
+                MacOsDisplayWake.EndStartupWake();
             }
-        }
+            catch
+            {
+                // 进程退出/线程被中断：OS 会随进程回收断言
+            }
+        })
+        { IsBackground = true, Name = "MacOsDisplayWakeRelease" };
+        releaseThread.Start();
+
+        StartAvaloniaWithRenderTimerRetry(args);
     }
 
     /// <summary>

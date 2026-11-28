@@ -209,7 +209,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>已发现的新版本清单（点「立即更新」时用）。</summary>
     private UpdateManifest? _pendingUpdate;
 
-    // ── 匿名使用统计（可选，默认关闭；只报事件，不报账号与设备名） ──
+    // ── 匿名使用统计（Windows 安装默认开、macOS 首次运行默认开；只报事件，不报账号与设备名） ──
     [ObservableProperty] private bool _telemetryEnabled = TelemetryService.IsEnabled;
     // 状态与「不含隐私信息」并成一行，设置页只占两行（标题 + 这一行）
     [ObservableProperty] private string _telemetryHint = TelemetryService.StatusText + TelemetryPrivacySuffix;
@@ -241,20 +241,41 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     [ObservableProperty] private string _desktopToggleHotkey = AppSettingsStore.DesktopToggleHotkey;
 
-    /// <summary>设置页里可选的快捷键组合（macOS 用 Carbon 注册，只需要系统级全局热键，不需要辅助功能权限）。</summary>
-    public IReadOnlyList<string> DesktopToggleHotkeyOptions { get; } = new[]
+    /// <summary>
+    /// 设置页里可选的快捷键组合（macOS 用 Carbon 注册，只需要系统级全局热键，不需要辅助功能权限）。
+    /// 直接给 <see cref="OptionItem"/>：设置页和别处下拉共用同一个 OptionPicker。
+    /// </summary>
+    public IReadOnlyList<OptionItem> DesktopToggleHotkeyOptions { get; } = BuildDesktopToggleHotkeyOptions();
+
+    /// <summary>候选组合锁死 4 个：够用，也免得下拉太长。</summary>
+    private static readonly string[] DesktopToggleHotkeyPresets =
     {
         "Alt+Cmd+D",
         "Alt+Cmd+H",
         "Ctrl+Alt+D",
-        "Ctrl+Alt+H",
-        "Alt+Cmd+1",
-        "Alt+Cmd+2",
-        "Ctrl+Shift+F12"
+        "Ctrl+Alt+H"
     };
+
+    private static IReadOnlyList<OptionItem> BuildDesktopToggleHotkeyOptions()
+    {
+        var list = DesktopToggleHotkeyPresets
+            .Select(combo => new OptionItem { Label = combo, Value = combo })
+            .ToList();
+
+        // 旧版本存下的组合可能不在预设里：补进列表，别让下拉显示「选择」看不出现在用的是哪个
+        var saved = AppSettingsStore.DesktopToggleHotkey;
+        if (!string.IsNullOrWhiteSpace(saved) && !list.Any(o => Equals(o.Value, saved)))
+            list.Add(new OptionItem { Label = saved, Value = saved });
+
+        list.Add(new OptionItem { Label = "无快捷键", Value = "" });
+        return list;
+    }
 
     /// <summary>是否 macOS（桌面双击要辅助功能权限，macOS 上换成全局快捷键）。</summary>
     public bool IsMacOsPlatform => OperatingSystem.IsMacOS();
+
+    /// <summary>桌面「双击隐藏组件」只在 Windows 上提供：macOS 换成 <see cref="DesktopToggleHotkey"/>。</summary>
+    public bool SupportsDoubleClickDesktop => !OperatingSystem.IsMacOS();
 
     /// <summary>鼠标移入折叠的桌面分区时自动展开。</summary>
     [ObservableProperty] private bool _hoverExpand = AppSettingsStore.HoverExpandEnabled;
@@ -899,11 +920,15 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnDesktopToggleHotkeyChanged(string value)
     {
-        // 下拉框在当前值不在候选里时会回写空串：这时候保持原样，别把用户的组合抹掉
+        // 空串 = 下拉里选了「无快捷键」：明确取消绑定，把已注册的组合注销掉
         if (string.IsNullOrWhiteSpace(value))
         {
-            var current = AppSettingsStore.DesktopToggleHotkey;
-            if (!string.IsNullOrEmpty(current)) DesktopToggleHotkey = current;
+            AppSettingsStore.ClearDesktopToggleHotkey();
+            if (OperatingSystem.IsMacOS())
+            {
+                Services.MacOS.MacOsCarbonHotkey.TryRegister("");
+                Log("已关闭桌面组件快捷键");
+            }
             return;
         }
 
@@ -5151,11 +5176,9 @@ public partial class MainViewModel : ObservableObject
     public string AppVersionText { get; } =
         $"版本 {typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"} · by Feiyu";
 
-    /// <summary>关于页「开源仓库」链接：Windows 版指向上游仓库；macOS 版指到承载该二进制的 fork
-    /// （GPL-3.0 第 6 节要求能拿到与二进制对应的完整源码，macOS 代码只存在于 fork 的移植分支上）。</summary>
-    public string RepoUrl { get; } = OperatingSystem.IsMacOS()
-        ? "https://github.com/woaiCarlos/MiHomeHub"
-        : "https://github.com/Feiyudevs/MiHomeHub";
+    /// <summary>关于页「开源仓库」链接：两个平台都指向本仓库
+    /// （GPL-3.0 第 6 节要求能拿到与二进制对应的完整源码，macOS 移植分支也在本仓库）。</summary>
+    public string RepoUrl { get; } = "https://github.com/Feiyudevs/MiHomeHub";
 
     /// <summary>关于页「作者网站」链接。</summary>
     public string AuthorUrl { get; } = "https://feiyux.cn/";

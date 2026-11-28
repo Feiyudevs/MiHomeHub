@@ -525,7 +525,16 @@
                 BorderBrush="{DynamicResource WindowLineBrush}"
                 BorderThickness="1">
             <Border x:Name="SurfaceClip" CornerRadius="19" ClipToBounds="True">
-                <ContentControl x:Name="SurfaceContentHost" />
+                <!-- 小屏自适应缩放层（UiMetrics）：内容始终按「设计坐标」排版，画布尺寸 = 窗口 ÷ 缩放因子，
+                     再由这一层等比缩放到实际尺寸。因子 1.0 时是恒等变换，和原来完全一致。
+                     LayoutTransformControl 是 Avalonia 里唯一等效 WPF LayoutTransform 的手段：
+                     它参与测量 / 排布，命中测试与打字光标不会错位（RenderTransform 不参与排布，容易留坑）。
+                     画布尺寸由 MainWindow.SyncScaleCanvas 按窗口尺寸同步，这里不写死。 -->
+                <LayoutTransformControl x:Name="UiScaleHost">
+                    <Panel x:Name="UiScaleCanvas" Width="1280" Height="800">
+                        <ContentControl x:Name="SurfaceContentHost" />
+                    </Panel>
+                </LayoutTransformControl>
             </Border>
         </Border>
     </Grid>

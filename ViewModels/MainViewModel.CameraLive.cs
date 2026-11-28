@@ -14,6 +14,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
 
@@ -51,6 +52,14 @@ public partial class MainViewModel
     [ObservableProperty] private bool _cameraNeedHevc;
     /// <summary>每换一帧加一，给画面控件发重绘信号（同一个位图赋值不会自己触发重绘）。</summary>
     [ObservableProperty] private int _cameraFrameVersion;
+
+    /// <summary>
+    /// 详情页「实时画面」入口是否显示。macOS 的内置画面源、HEVC 解码和音频仍是 Windows 资产，
+    /// 先隐藏入口，避免用户点进去走到必然失败的路径；Windows 行为不变。
+    /// </summary>
+    public bool ShowCameraPanel => DrawerDevice is { IsCamera: true } && SupportsWindowsOnlyDesktopFeatures;
+
+    partial void OnDrawerDeviceChanged(MijiaDevice? value) => OnPropertyChanged(nameof(ShowCameraPanel));
 
     private CameraHevcDecoder? _cameraDecoder;
     private CameraAudioSource? _cameraAudio;

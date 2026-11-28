@@ -333,7 +333,9 @@
                 <StackPanel Spacing="10">
                     <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="桌面交互" />
                     <Grid ColumnDefinitions="*,12,*">
-                        <Border Classes="CompTile" Grid.Column="0">
+                        <!-- 双击桌面：只有 Windows 有这套全局鼠标钩子（macOS 没有等价手势），默认开 -->
+                        <Border Classes="CompTile" Grid.Column="0"
+                                IsVisible="{Binding SupportsDoubleClickDesktop}">
                             <Grid ColumnDefinitions="Auto,*,Auto">
                                 <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -349,6 +351,29 @@
                                 </StackPanel>
                                 <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                               IsChecked="{Binding DoubleClickDesktopToggles}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- macOS：没有「双击桌面」手势（CGEventTap 要辅助功能授权，自签分发会被系统重置），
+                             显隐改成 Carbon 全局快捷键；这一版默认关闭双击，只把快捷键挑好 -->
+                        <Border Classes="CompTile" Grid.Column="0" IsVisible="{Binding IsMacOsPlatform}">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoMax}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="桌面组件隐藏快捷键" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="按下即收起 / 恢复所有卡片" Classes="Hint Sub" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" Compact="True" Pill="True" MaxWidth="118"
+                                                  VerticalAlignment="Center"
+                                                  Options="{Binding DesktopToggleHotkeyOptions}"
+                                                  SelectedValue="{Binding DesktopToggleHotkey, Mode=TwoWay}" />
                             </Grid>
                         </Border>
 
@@ -613,7 +638,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 匿名使用统计：默认关闭，用户自己决定是否上报；只报事件，不报账号与设备名 -->
+                <!-- 匿名使用统计：默认开启，可随时关掉；只报事件，不报账号与设备名 -->
                 <Border Classes="Card">
                     <StackPanel Spacing="16">
                         <TextBlock Text="隐私" FontSize="14.5" FontWeight="SemiBold"

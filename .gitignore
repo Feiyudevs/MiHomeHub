@@ -94,3 +94,4 @@ desktop.ini
 
 # 本机私有配置（后台地址/app_id，不进仓库）
 MiHomeHub.settings.local.json
+output/macos-build-next/

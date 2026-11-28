@@ -105,6 +105,17 @@ internal static class MacOsCarbonHotkey
     /// <summary>组合号 → 组合字符串（给界面显示用）。</summary>
     private static readonly Dictionary<int, string> Combos = new();
 
+    /// <summary>
+    /// 组合号 → 上次触发时刻（TickCount64）。
+    /// Carbon 在按住快捷键时会像键盘自动重复一样持续投递 kEventHotKeyPressed；
+    /// 不做去重，长按一次开关类动作会被连续触发几十次（主界面闪个不停）。
+    /// Windows 版的低层键盘钩子有同样的 1.2 秒去重窗口，这里保持一致。
+    /// </summary>
+    private static readonly Dictionary<int, long> LastPressedAt = new();
+
+    /// <summary>长按自动重复的判定窗口：同一组合号在这段时间内再次按下视为系统重复，不再触发。</summary>
+    private const long RepeatWindowMs = 1200;
+
     /// <summary>快捷键被按下（已在 UI 线程上投递）。参数是组合字符串——只有 <see cref="LegacyComboId"/> 会走这里。</summary>
     public static event Action<string>? Pressed;
 
@@ -226,6 +237,7 @@ internal static class MacOsCarbonHotkey
             }
 
             Combos.Remove(comboId);
+            LastPressedAt.Remove(comboId);
         }
     }
 
@@ -241,6 +253,7 @@ internal static class MacOsCarbonHotkey
 
             HotKeyRefs.Clear();
             Combos.Clear();
+            LastPressedAt.Clear();
 
             if (_handlerRef != nint.Zero)
             {
@@ -268,6 +281,13 @@ internal static class MacOsCarbonHotkey
             lock (Gate)
             {
                 if (!Combos.TryGetValue(comboId, out combo!)) return 0;
+
+                // 按住不放时 Carbon 会持续发 kEventHotKeyPressed（键重复）。只认第一下，
+                // 否则「显示/隐藏桌面组件」这类开关会被连续来回切。
+                var now = Environment.TickCount64;
+                if (LastPressedAt.TryGetValue(comboId, out var last) && now - last < RepeatWindowMs)
+                    return 0;
+                LastPressedAt[comboId] = now;
             }
 
             // Carbon 回调跑在主线程的事件循环上，界面动作一律 Post 回 UI 线程再做。

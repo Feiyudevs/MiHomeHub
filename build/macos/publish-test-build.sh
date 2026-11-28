@@ -85,7 +85,10 @@ for rid in "${RIDS[@]}"; do
     echo "缺少程序集：$DLL" >&2
     exit 1
   fi
-  FOUND="$(strings -a "$DLL" | grep -oE "[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9a-f]{40}" | head -1 || true)"
+  # 直接在原始字节里找版本戳。不用 strings：它来自 Command Line Tools，
+  # 没装 CLT 的机器上 /usr/bin/strings 只是个会调用 xcrun 的壳，直接报错退出，
+  # 断言就会误判成「没找到版本戳」。grep -a 是系统自带的，行为一致。
+  FOUND="$(LC_ALL=C grep -a -oE "[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?\+[0-9a-f]{40}" "$DLL" | head -1 || true)"
   EXPECTED="$VERSION+$HEAD_SHA"
   if [[ "$FOUND" != "$EXPECTED" ]]; then
     echo "" >&2

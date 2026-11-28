@@ -9,7 +9,7 @@
 | --- | --- |
 | `publish-test-build.sh` | **唯一入口**：调 `package-macos.sh` 打包 → 校验包内版本戳与 HEAD 一致 → 把 `.app` 覆盖到 `output/macos-build-next/<rid>/` → 同步 dmg / 清单 / 校验和 |
 | `package-macos.sh` | 底层打包脚本：publish → 组装 `.app` → 签名 →（可选）公证 → 打 `.dmg` → 写清单与校验和。`publish-test-build.sh` 调它；需要自己传签名/公证参数时也直接用它 |
-| `make-icon.sh` | `Assets/logo-256.png` → `MiHomeHub.icns`（`sips` 缩放 + `iconutil` 打包） |
+| `make-icon.sh` | `Assets/logo-macos-1024.png` → `MiHomeHub.icns`（`sips` 缩放 + `iconutil` 打包）。源图按 macOS 规范做好了边距：1024 画布、图形 824x824 居中、圆角 185，Dock 里才和系统图标一样大 |
 | `Info.plist.in` | `Contents/Info.plist` 模板，`@@TOKEN@@` 由脚本替换 |
 | `entitlements.plist` | Hardened Runtime 所需的 entitlements（.NET 的 JIT 与库校验豁免是硬性要求） |
 
@@ -50,8 +50,9 @@ bash build/macos/package-macos.sh \
 `--notary-profile` 对应 `xcrun notarytool store-credentials <profile>` 存的那份钥匙串配置。
 公证前先在钥匙串里建好 Apple ID 应用专用密码。
 
-其它选项：`--configuration Release|Debug`、`--channel stable|test`、`--with-local-settings`
-（把本机私有覆盖一起打进包，**仅限本机联调，别用于分发**）、`--skip-publish`（复用已有 publish 产物）。
+其它选项：`--configuration Release|Debug`、`--channel stable|test`、`--public-build`
+（纯开源包，清空后台地址）、`--skip-publish`（复用已有 publish 产物）。
+后台地址与 app_id 写在仓库根的 `MiHomeHub.settings.json` 里随包分发；缺了不会导致打包失败，只是更新回落 GitHub、匿名统计不发送。
 
 ## 产物
 
@@ -88,11 +89,13 @@ macOS **不做单文件自解包**（`PublishSingleFile` / `EnableCompressionInS
   `Contents/Resources/`，原位留一个软链接——应用照旧能在 `AppContext.BaseDirectory` 找到它们。
 - **`-p:ApplicationIcon=` 是必须的**。`MiHomeHub.csproj` 里的 `<ApplicationIcon>Assets\logo.ico</ApplicationIcon>`
   是 Windows 专用的，macOS 发布时用空值覆盖，图标由 `Info.plist` 的 `CFBundleIconFile` 指向 `.icns`。
-- **`MiHomeHub.settings.local.json` 默认不进包**。它是 `.gitignore` 的本机覆盖文件，可能含私有后台地址，
-  只有显式加 `--with-local-settings` 才打进去；打包后请确认分发件里没有它。
+- **后台配置写在随包的 `MiHomeHub.settings.json` 里**（endpoint + app_id，官方包默认带着，更新检查与
+  匿名统计都走它）。`MiHomeHub.settings.local.json` 是 `.gitignore` 的本机覆盖，有就一起带上，适合临时换后台；
+  纯开源包用 `--public-build`。CI 的 bundle 校验发现后台配置缺失或不可用时只打警告，不中止发布。
 - **bundle 被签名后再改里面的文件会破坏签名**。想改后台地址优先用环境变量
   `MIHOMEHUB_API_BASE` / `MIHOMEHUB_APP_ID`，别直接改包内的文件；非要改就得重新 `codesign`。
-- **最低系统版本 14.0**（`LSMinimumSystemVersion`），改这个值要同步改本目录里的模板与 CI。
+- **最低系统版本 12.0**（`LSMinimumSystemVersion`），改这个值要同步改本目录里的模板与 CI。
+  .NET 10 的 apphost/libcoreclr 本身最低也是 macOS 12.0；写更低只会让 Finder 放行、运行时仍然加载失败。
 - **`.dmg` 要单独公证**。`.app` 公证 + staple 之后才生成 `.dmg`，此时 `.dmg` 是新的产物，
   还得再走一遍 `notarytool submit` + `stapler staple`，脚本已经按这个顺序处理。
 - **`iconutil` 要求 iconset 文件名严格匹配**（`icon_16x16.png`、`icon_32x32@2x.png` …），

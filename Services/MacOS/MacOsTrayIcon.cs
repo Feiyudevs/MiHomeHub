@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
-using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
+using Avalonia.Threading;
 
 namespace MiHomeHub.Services.MacOS;
 
@@ -21,13 +22,14 @@ namespace MiHomeHub.Services.MacOS;
 /// 菜单项点击会正常回调到托管的 NativeMenuItem.Click。
 /// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 显示-隐藏桌面组件 / 切换主题 / 设置 / 重新启动 / 退出。
 ///
-/// 图标用 PNG（logo-256.png）而不是 .ico：macOS 的 Skia 解 ICO 不稳。
+/// 图标用 PNG（logo-256.png 是满画布的 Windows 版，塞进 22pt 的状态栏会比旁边的系统图标大一圈；
+/// 改用按 macOS 规范留了 100/1024 边距的 logo-macos-1024.png）。.ico 在 macOS 上解不稳。
 /// 托盘图标必须在 Avalonia 应用初始化之后创建；建不出来时上层（TrayIconHost）静默降级。
 /// </summary>
 internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
 {
-    /// <summary>状态栏图标用 PNG；.ico 在 macOS 上解不稳。</summary>
-    private const string IconUri = "avares://MiHomeHub/Assets/logo-256.png";
+    /// <summary>状态栏图标用带规范留白的 PNG；.ico 在 macOS 上解不稳。</summary>
+    private const string IconUri = "avares://MiHomeHub/Assets/logo-macos-1024.png";
 
     private readonly TrayIcon _tray;
     private bool _disposed;
@@ -38,8 +40,8 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
     /// <summary>macOS 上左键直接弹原生菜单，不回调；保留事件只为接口一致。</summary>
     public event Action? RightClicked { add { } remove { } }
 
-    /// <summary>macOS 没有托盘气泡，不回调；保留事件只为接口一致。</summary>
-    public event Action? BalloonClicked { add { } remove { } }
+    /// <summary>macOS 通知被点击：由 NSUserNotificationCenter 的 delegate 回调。</summary>
+    public event Action? BalloonClicked;
 
     /// <summary>菜单「显示主界面」。</summary>
     public event Action? ShowMainRequested;
@@ -113,24 +115,33 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
     }
 
     /// <summary>
-    /// macOS 没有 Shell_NotifyIcon 的气泡，这里用 osascript 发一条通知中心横幅；
-    /// 发不出去（未授权、脚本受限）就只记一行日志，不影响主流程。
+    /// macOS 的通知：用 NSUserNotificationCenter 投递，点击时走 delegate 回到 BalloonClicked。
+    /// 不再用 osascript —— 它只能弹横幅，点不了，而且 WaitForExit 会阻塞调用线程。
+    /// 通知中心未授权/被系统关掉时 deliver 不会抛异常，只记日志。
     /// </summary>
     public void Notify(string title, string text)
     {
         try
         {
-            var script = $"display notification \"{Escape(text)}\" with title \"{Escape(title)}\"";
-            var startInfo = new ProcessStartInfo("/usr/bin/osascript")
+            EnsureNotificationDelegate();
+            var notificationClass = objc_getClass("NSUserNotification");
+            var centerClass = objc_getClass("NSUserNotificationCenter");
+            if (notificationClass == IntPtr.Zero || centerClass == IntPtr.Zero || _notificationDelegate == IntPtr.Zero)
             {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            startInfo.ArgumentList.Add("-e");
-            startInfo.ArgumentList.Add(script);
+                DesktopLog.Write("macOS notify unavailable: NSUserNotification classes not found");
+                return;
+            }
 
-            using var process = Process.Start(startInfo);
-            process?.WaitForExit(3000);
+            var notification = Send(Send(notificationClass, sel_registerName("alloc")), sel_registerName("init"));
+            if (notification == IntPtr.Zero) return;
+            SendVoid(notification, sel_registerName("setTitle:"), MakeString(title));
+            SendVoid(notification, sel_registerName("setInformativeText:"), MakeString(text));
+
+            var center = Send(centerClass, sel_registerName("defaultUserNotificationCenter"));
+            if (center == IntPtr.Zero) return;
+            SendVoid(center, sel_registerName("setDelegate:"), _notificationDelegate);
+            _notificationOwner = this;
+            SendVoid(center, sel_registerName("deliverNotification:"), notification);
         }
         catch (Exception ex)
         {
@@ -138,15 +149,75 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         }
     }
 
-    private static string Escape(string? value)
+    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+
+    [DllImport(ObjC)]
+    private static extern IntPtr objc_getClass(string name);
+
+    [DllImport(ObjC)]
+    private static extern IntPtr sel_registerName(string name);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern IntPtr Send(IntPtr receiver, IntPtr selector);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr arg);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void SendVoid(IntPtr receiver, IntPtr selector, IntPtr arg);
+
+    [DllImport(ObjC)]
+    private static extern IntPtr objc_allocateClassPair(IntPtr superclass, string name, nuint extraBytes);
+
+    [DllImport(ObjC)]
+    private static extern bool class_addMethod(IntPtr cls, IntPtr sel, IntPtr imp, string types);
+
+    [DllImport(ObjC)]
+    private static extern void objc_registerClassPair(IntPtr cls);
+
+    private delegate void NotificationActivated(IntPtr self, IntPtr cmd, IntPtr center, IntPtr notification);
+
+    private static readonly NotificationActivated NotificationActivatedCallback = OnNotificationActivated;
+    private static IntPtr _notificationDelegate;
+    private static MacOsTrayIcon? _notificationOwner;
+
+    /// <summary>延迟建 delegate 类：只有真的要发通知时才碰 Objective-C 运行时。</summary>
+    private static void EnsureNotificationDelegate()
     {
-        if (string.IsNullOrEmpty(value)) return "";
-        // AppleScript 字符串里不能有裸换行，否则整条脚本语法错误
-        return value
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"")
-            .Replace("\r", " ")
-            .Replace("\n", " ");
+        if (_notificationDelegate != IntPtr.Zero) return;
+
+        var cls = objc_getClass("MiHomeHubNotificationDelegate");
+        if (cls == IntPtr.Zero)
+        {
+            cls = objc_allocateClassPair(objc_getClass("NSObject"), "MiHomeHubNotificationDelegate", 0);
+            if (cls == IntPtr.Zero) return;
+            var selector = sel_registerName("userNotificationCenter:didActivateNotification:");
+            class_addMethod(cls, selector, Marshal.GetFunctionPointerForDelegate(NotificationActivatedCallback), "v@:@@");
+            objc_registerClassPair(cls);
+        }
+
+        var delegateObject = Send(Send(cls, sel_registerName("alloc")), sel_registerName("init"));
+        if (delegateObject != IntPtr.Zero) _notificationDelegate = delegateObject;
+    }
+
+    private static void OnNotificationActivated(IntPtr self, IntPtr cmd, IntPtr center, IntPtr notification)
+    {
+        var owner = _notificationOwner;
+        if (owner is null) return;
+        Dispatcher.UIThread.Post(() => owner.BalloonClicked?.Invoke());
+    }
+
+    private static IntPtr MakeString(string? value)
+    {
+        var utf8 = Marshal.StringToCoTaskMemUTF8(value ?? "");
+        try
+        {
+            return Send(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), utf8);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(utf8);
+        }
     }
 
     /// <summary>macOS 没有公开 API 拿状态栏图标的位置；菜单由系统弹出，App 也不需要锚点。</summary>
@@ -156,6 +227,7 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
     {
         if (_disposed) return;
         _disposed = true;
+        if (_notificationOwner == this) _notificationOwner = null;
         try
         {
             _tray.IsVisible = false;

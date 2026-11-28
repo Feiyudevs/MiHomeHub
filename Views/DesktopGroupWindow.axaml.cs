@@ -333,7 +333,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// 插在 contentView 最底层，卡片底色叠在模糊上 —— 和 Windows 版 DWM 亚克力的关系一致。</item>
     /// <item>浅色底色预设时整块分区切浅色主题，否则白底上仍是近白字。</item>
     /// </list>
-    /// 圆角不在这里处理：macOS 上由 contentView 的图层裁剪收口（对应 Windows 的 DWM 圆角），
+    /// 圆角不在这里处理：macOS 上由 contentView 与效果层各自的图层裁剪收口（对应 Windows 的 DWM 圆角），
     /// 阴影仍由 XAML 的 BoxShadow 画。
     /// </summary>
     private void ApplyChromeMac()
@@ -343,6 +343,10 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 底色是浅色（白色预设）时整块切浅色主题：文字、图标、描边全跟着主题资源走深色版
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        // 卡面圆角只认 MacCorner 这一个来源：XAML 里写的是 20，效果层与 contentView 的裁剪也按 20，
+        // 三者必须同值 —— 差一档就会在四个角露出毛玻璃层的方形边，看着像卡里多套了一圈细框。
+        Root.CardSurface.CornerRadius = new CornerRadius(MacCorner);
 
         // 窗口本身保持透明：底色交给 XAML 的 CardBrush，模糊交给下面自建的效果层。
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
@@ -376,8 +380,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         DesktopEmbed.ForcePresent(h);
     }
 
-    /// <summary>macOS 卡片圆角（DIP）。Windows 那套 20px 大圆角由玻璃宿主负责，macOS 自绘收口用 8。</summary>
-    private const int MacCorner = 8;
+    /// <summary>
+    /// macOS 卡片圆角（DIP），必须与卡面 Border 的 CornerRadius 一致：卡面、毛玻璃效果层、
+    /// contentView 裁剪三处同值，四角才是同一条弧。之前裁剪写 8、卡面写 20，效果层在角上多出
+    /// 一块方形边（没有磨砂时尤其明显，看着像卡片内部叠了一圈多余的细框）。
+    /// </summary>
+    private const int MacCorner = 20;
 
     private static readonly bool DebugMode =
         Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
@@ -940,7 +948,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginDrag()
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        // 跨平台取光标：Windows 走 user32.GetCursorPos，macOS 走 CoreGraphics 事件源，
+        // 直接调 DesktopNative 在 macOS 上会 DllNotFound 把进程 abort 掉。
+        if (!CursorPosition.TryGet(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
@@ -950,7 +960,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void UpdateDrag()
     {
-        if (!_dragging || !DesktopNative.GetCursorPos(out var p)) return;
+        if (!_dragging || !CursorPosition.TryGet(out var p)) return;
         Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
     }
@@ -965,7 +975,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginResize(bool fromLeft = false)
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
         _resizing = true;
         _resizeFromLeft = fromLeft;
         _dragCursor = (p.X, p.Y);

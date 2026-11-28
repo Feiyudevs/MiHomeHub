@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -44,8 +45,12 @@ public static class AppSettingsStore
     /// </summary>
     public static bool UseGpu { get; private set; } = true;
 
-    /// <summary>双击桌面空白处：显示 / 隐藏所有桌面分区卡片（运行期状态，不写回分区总开关）。</summary>
-    public static bool DoubleClickDesktopToggles { get; private set; } = true;
+    /// <summary>
+    /// 双击桌面空白处：显示 / 隐藏所有桌面分区卡片（运行期状态，不写回分区总开关）。
+    /// 默认只在 Windows 打开：macOS 没有「双击桌面」这套手势（CGEventTap 要辅助功能授权，
+    /// 自签分发每次重编译都会被系统重置授权），那一版改用全局快捷键，这里默认关掉。
+    /// </summary>
+    public static bool DoubleClickDesktopToggles { get; private set; } = !OperatingSystem.IsMacOS();
 
     /// <summary>
     /// 桌面分区卡片「显示 / 隐藏」的全局快捷键组合（macOS 用 Carbon 注册，免辅助功能权限）。
@@ -114,6 +119,12 @@ public static class AppSettingsStore
     /// <summary>「预览数据」说明弹窗是否已经自动提示过：只自动弹一次，之后点卡片上的「预览」标识再看。</summary>
     public static bool TrendPreviewNoticeSeen { get; private set; }
 
+    /// <summary>
+    /// 界面缩放：<c>auto</c> = 按当前屏幕工作区自动挑档；也可以写死成 1 / 0.95 / 0.9 / 0.85 / 0.8。
+    /// 只影响主窗口的缩放基准，改完下次启动生效。
+    /// </summary>
+    public static string UiScale { get; private set; } = "auto";
+
     /// <summary>每盏灯自定义的色温区间：key = 设备 did，value = [最小K, 最大K]；没设过的灯按设备规格量程。</summary>
     private static Dictionary<string, int[]> _lightRanges = new(StringComparer.Ordinal);
 
@@ -141,11 +152,11 @@ public static class AppSettingsStore
             if (root.TryGetProperty("useGpu", out var ug))
                 UseGpu = ug.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("doubleClickDesktopToggles", out var dc))
-                DoubleClickDesktopToggles = dc.ValueKind != JsonValueKind.False;
+                DoubleClickDesktopToggles = dc.ValueKind != JsonValueKind.False && !OperatingSystem.IsMacOS();
             if (root.TryGetProperty("desktopToggleHotkey", out var dk) && dk.ValueKind == JsonValueKind.String)
             {
-                var combo = dk.GetString();
-                DesktopToggleHotkey = string.IsNullOrWhiteSpace(combo) ? DefaultDesktopToggleHotkey : combo.Trim();
+                // 空串是用户在设置页选的「无快捷键」，要原样保留；只有键缺失时才回落默认组合
+                DesktopToggleHotkey = dk.GetString()?.Trim() ?? DefaultDesktopToggleHotkey;
             }
             if (root.TryGetProperty("hoverExpand", out var he))
                 HoverExpandEnabled = he.ValueKind != JsonValueKind.False;
@@ -214,6 +225,14 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("trendPreviewNoticeSeen", out var tpn))
                 TrendPreviewNoticeSeen = tpn.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("uiScale", out var uis))
+            {
+                // 数字与字符串两种写法都收：写成 0.9 或 "0.9" / "auto" 都算
+                var raw = uis.ValueKind == JsonValueKind.Number
+                    ? uis.GetDouble().ToString(CultureInfo.InvariantCulture)
+                    : uis.ValueKind == JsonValueKind.String ? uis.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(raw)) UiScale = raw.Trim();
+            }
             if (root.TryGetProperty("roomOrder", out var ro) && ro.ValueKind == JsonValueKind.Array)
             {
                 var order = new List<string>();
@@ -245,6 +264,15 @@ public static class AppSettingsStore
     public static void SetAutoStart(bool on)
     {
         AutoStart = on;
+        Save();
+    }
+
+    /// <summary>界面缩放：<c>auto</c> 或 1 / 0.95 / 0.9 / 0.85 / 0.8（下次启动生效）。</summary>
+    public static void SetUiScale(string value)
+    {
+        var v = string.IsNullOrWhiteSpace(value) ? "auto" : value.Trim();
+        if (v.Equals(UiScale, StringComparison.Ordinal)) return;
+        UiScale = v;
         Save();
     }
 
@@ -299,7 +327,9 @@ public static class AppSettingsStore
 
     public static void SetDoubleClickDesktopToggles(bool on)
     {
-        DoubleClickDesktopToggles = on;
+        // macOS 上双击桌面这条路径不存在（见 DesktopDoubleClickHook.InstallMacOs），
+        // 开关只可能来自别处回写，这里一律落成关闭，免得配置文件里留个假开启。
+        DoubleClickDesktopToggles = on && !OperatingSystem.IsMacOS();
         Save();
     }
 
@@ -588,6 +618,7 @@ public static class AppSettingsStore
             dataBoardHidden = DataBoardHidden,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
+            uiScale = UiScale,
             lightRanges = _lightRanges
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受

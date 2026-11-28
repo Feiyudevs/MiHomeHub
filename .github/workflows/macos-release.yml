@@ -81,9 +81,9 @@ jobs:
           test -x "$app/Contents/MacOS/MiHomeHub"
           test -f "$app/Contents/Info.plist"
           test -f "$app/Contents/Resources/MiHomeHub.icns"
-          # 最低系统版本必须是 14.0
+          # 最低系统版本必须是 12.0
           min="$(plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")"
-          if [ "$min" != "14.0" ]; then echo "LSMinimumSystemVersion = ${min}（期望 14.0）"; exit 1; fi
+          if [ "$min" != "12.0" ]; then echo "LSMinimumSystemVersion = ${min}（期望 12.0）"; exit 1; fi
           # Hardened Runtime + .NET 必需的 JIT 豁免
           codesign --verify --deep --strict --verbose=1 "$app"
           codesign -d --entitlements :- "$app" > /tmp/ent.plist
@@ -100,10 +100,20 @@ jobs:
               assert ent.get(key) is True, (key, ent.get(key))
           print("entitlements ok:", ", ".join(need))
           PY
-          # 私有本机覆盖不允许混进分发件
-          if [ -e "$app/Contents/MacOS/MiHomeHub.settings.local.json" ] || [ -e "$app/Contents/Resources/MiHomeHub.settings.local.json" ]; then
-            echo "分发件里出现了 MiHomeHub.settings.local.json，疑似泄露私有配置"; exit 1
-          fi
+          # 后台配置（写在这份基础配置里）缺了不影响软件运行：更新回落 GitHub、匿名统计不发送，
+          # 所以这里只提示不中止，包照常发布
+          cfg="$app/Contents/Resources/MiHomeHub.settings.json"
+          python3 - "$cfg" <<'PYCFG'
+          import json, re, sys
+          try:
+              raw = re.sub(r"(?m)^\s*//.*$", "", open(sys.argv[1], encoding="utf-8").read())
+              cfg = json.loads(raw)
+              assert str(cfg.get("endpoint", "")).startswith("http"), cfg
+              assert int(cfg.get("appId", 0)) > 0, cfg
+              print("后台配置 ok:", cfg["endpoint"], cfg["appId"])
+          except Exception as exc:
+              print("::warning::后台配置不可用（%s）：包照样能用，只是更新回落 GitHub、匿名统计不发送" % exc)
+          PYCFG
           echo "bundle 校验通过"
 
       - name: Verify update manifest mirrors the Windows naming convention

@@ -307,6 +307,29 @@ internal static class MacOsWindowInterop
     }
 
     /// <summary>
+    /// 给效果层自己的 CALayer 切圆角（形状与卡片一致）。
+    /// <para>
+    /// 父层 contentView 的 masksToBounds 不一定能裁到这个图层背衬的 NSVisualEffectView，
+    /// 它自己不做圆角时就是一块方边，压在 20px 圆角的卡片下面会在四个角显形。
+    /// </para>
+    /// </summary>
+    private static void RoundLayer(nint view, double radius)
+    {
+        try
+        {
+            objc_msgSend_bool(view, sel_registerName("setWantsLayer:"), 1);
+            var layer = objc_msgSend_ptr(view, sel_registerName("layer"));
+            if (layer == nint.Zero) return;
+            objc_msgSend_double(layer, sel_registerName("setCornerRadius:"), radius);
+            objc_msgSend_bool(layer, sel_registerName("setMasksToBounds:"), 1);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] RoundLayer 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 系统双击间隔（毫秒）：macOS 对应 <c>[NSEvent doubleClickInterval]</c>。
     /// Windows 版用 <c>GetDoubleClickTime()</c>，两端读的都是系统设置里的那一个值。
     /// </summary>
@@ -399,14 +422,29 @@ internal static class MacOsWindowInterop
                 var renderView = FindRenderView(content);
                 if (renderView != nint.Zero)
                     objc_msgSend_obj(content, sel_registerName("addSubview:"), renderView);
+                else
+                {
+                    // 找不到 Avalonia 的绘制视图时，effect view 会盖在内容上面、把点击全吃掉。
+                    // 宁可这一次没有磨砂，也不能让卡片点不动：把刚加的效果层摘掉。
+                    objc_msgSend_void(view, sel_registerName("removeFromSuperview"));
+                    return false;
+                }
             }
 
             objc_msgSend_long(view, sel_registerName("setBlendingMode:"), 0);   // BehindWindow
-            objc_msgSend_long(view, sel_registerName("setMaterial:"), 11);      // HUDWindow
+            // NSVisualEffectMaterial 的原始值：11 是 Sheet，HUDWindow 是 13。
+            // 之前写成 11（注释还标着 HUDWindow），卡片实际用的是浅色「表单纸」材质，磨砂偏差明显。
+            objc_msgSend_long(view, sel_registerName("setMaterial:"), 13);      // HUDWindow
             objc_msgSend_long(view, sel_registerName("setState:"), 1);          // Active（窗口不激活也要有磨砂）
             objc_msgSend_size(view, sel_registerName("setFrameSize:"), new NSSize { Width = width, Height = height });
             objc_msgSend_long(view, sel_registerName("setAutoresizingMask:"), 2 | 16); // 宽高自适应
             objc_msgSend_bool(view, sel_registerName("setHidden:"), 0);
+
+            // 效果层自己也要切圆角。只靠 contentView 的 masksToBounds 收不住它：
+            // NSVisualEffectView 是独立图层背衬的视图，父层的圆角掩码不一定跟着它走，
+            // 效果层于是露出一块方形边角。卡片是 20px 圆角、它却是方的，四个角就像卡片里
+            // 又套了一圈细框（关掉磨砂回落成实心背景时最扎眼）。这里让它和卡面同一条弧。
+            RoundLayer(view, radius);
 
             RoundContentCorners(top, radius);
             return true;

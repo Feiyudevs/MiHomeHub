@@ -5,7 +5,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Threading.Tasks;
 
 namespace MiHomeHub.Services.MacOS;
 
@@ -82,15 +82,19 @@ internal static class MacOsUpdater
 
             // 正在运行的 app 不能就地覆盖（可执行文件被占用），先把旧的挪开再放新的。
             var backup = bundle + ".old-" + DateTime.Now.ToString("yyyyMMddHHmmss");
-            if (string.IsNullOrEmpty(Run("/bin/mv", Quote(bundle) + " " + Quote(backup))))
+            if (!Run("/bin/mv", bundle, backup))
             {
                 OpenDmg(dmgPath);
                 return "替换旧版本失败，已打开镜像，请手动把 MiHomeHub 拖进「应用程序」";
             }
 
-            if (string.IsNullOrEmpty(Run("/usr/bin/ditto", Quote(newApp) + " " + Quote(bundle))))
+            if (!Run("/usr/bin/ditto", newApp, bundle))
             {
-                Run("/bin/mv", Quote(backup) + " " + Quote(bundle));   // 回滚到旧版本
+                // ditto 失败可能已经建出半个 bundle：必须先清掉，否则下面的 mv
+                // 会把旧版本塞进这个残缺目录里（变成 bundle/MiHomeHub.app.old-*），
+                // 用户看到的是一个坏掉的 app，回滚等于没做。
+                Run("/bin/rm", "-rf", bundle);
+                Run("/bin/mv", backup, bundle);   // 回滚到旧版本
                 OpenDmg(dmgPath);
                 return "写入新版本失败，已回滚到旧版本；镜像已打开，请手动安装";
             }
@@ -107,23 +111,54 @@ internal static class MacOsUpdater
 
     // ─────────────────────────────── 内部实现 ───────────────────────────────
 
+    /// <summary>
+    /// 挂载到自己的临时目录，而不是让 hdiutil 自动挑 /Volumes：
+    /// 自动挂载点通常带空格，从输出里反解路径并不可靠；固定 mountpoint 后路径就是已知值。
+    /// 注意 hdiutil 的 <c>-mountrandom</c> 也必须带一个目录参数，原来的单参数写法会把 dmg 路径当成目录、直接失败。
+    /// </summary>
     private static string? MountDmg(string dmgPath)
     {
-        var output = Run("/usr/bin/hdiutil", "attach -nobrowse -readonly -mountrandom " + Quote(dmgPath));
-        foreach (var raw in output.Split('\n'))
+        var mount = Path.Combine(Path.GetTempPath(), "MiHomeHub-dmg-" + Guid.NewGuid().ToString("N"));
+        try
         {
-            var line = raw.Trim();
-            if (line.Length == 0) continue;
-            var last = line.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
-            if (last is not null && last.StartsWith("/Volumes/", StringComparison.Ordinal))
-                return last;
+            Directory.CreateDirectory(mount);
         }
-        return null;
+        catch
+        {
+            return null;
+        }
+
+        if (!Run("/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmgPath))
+        {
+            TryDeleteDirectory(mount);
+            return null;
+        }
+
+        return mount;
     }
 
-    private static void Detach(string mount) => Run("/usr/bin/hdiutil", "detach " + Quote(mount));
+    private static void Detach(string mount)
+    {
+        // 正常卸载；失败（比如镜像里的 app 还被占用）再用 -force 兜底。
+        if (!Run("/usr/bin/hdiutil", "detach", mount))
+            Run("/usr/bin/hdiutil", "detach", "-force", mount);
+        TryDeleteDirectory(mount);
+    }
 
-    private static void OpenDmg(string dmgPath) => Run("/usr/bin/open", Quote(dmgPath));
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch
+        {
+            // 临时目录删不掉不影响升级，系统重启会清理 /tmp
+        }
+    }
+
+    /// <summary>打开镜像，交给用户手动拖拽（兜底路径，失败也不抛）。</summary>
+    private static void OpenDmg(string dmgPath) => Spawn("/usr/bin/open", dmgPath);
 
     /// <summary>目录是否可写（能创建临时文件才算）。</summary>
     private static bool IsWritable(string directory)
@@ -144,28 +179,34 @@ internal static class MacOsUpdater
     /// <summary>旧副本延后删除：正在运行的进程还占着里面的可执行文件。</summary>
     private static void ScheduleCleanup(string backup)
     {
-        Spawn("/bin/sh", "-c " + Quote("/bin/sleep 60; /bin/rm -rf " + Quote(backup)));
+        Spawn("/bin/sh", "-c", "/bin/sleep 60; /bin/rm -rf " + Quote(backup));
     }
 
     /// <summary>等旧进程退出后再拉起新版本（替换时旧进程还在跑）。</summary>
     private static void ScheduleRelaunch(string bundle)
     {
         var pid = Environment.ProcessId;
-        var script = $"/bin/sh -c {Quote($@"while /bin/kill -0 {pid} 2>/dev/null; do /bin/sleep 0.5; done; /usr/bin/open {Quote(bundle)}")}";
-        Spawn("/bin/sh", script);
+        var script = $"while /bin/kill -0 {pid} 2>/dev/null; do /bin/sleep 0.5; done; /usr/bin/open {Quote(bundle)}";
+        Spawn("/bin/sh", "-c", script);
     }
 
-    private static void Spawn(string file, string args)
+    /// <summary>
+    /// 用 ArgumentList 逐项传参，不拼 Arguments 字符串：
+    /// .NET 在 macOS 上不会解析单引号，拼进 Arguments 的引号会原样传给子进程（路径变成 <c>'/Applications/…'</c>），
+    /// mv / ditto / open 全部找不到文件。
+    /// </summary>
+    private static void Spawn(string file, params string[] args)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
                 FileName = file,
-                Arguments = args,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-            });
+            };
+            foreach (var arg in args) psi.ArgumentList.Add(arg);
+            using var p = Process.Start(psi);
             p?.Dispose();
         }
         catch
@@ -174,33 +215,42 @@ internal static class MacOsUpdater
         }
     }
 
-    /// <summary>执行外部命令；成功返回 stdout，失败返回空串。</summary>
-    private static string Run(string file, string args)
+    /// <summary>执行外部命令；成功返回 true。</summary>
+    private static bool Run(string file, params string[] args)
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo
+            var psi = new ProcessStartInfo
             {
                 FileName = file,
-                Arguments = args,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true,
-            });
-            if (p is null) return "";
+            };
+            foreach (var arg in args) psi.ArgumentList.Add(arg);
 
-            var stdout = p.StandardOutput.ReadToEnd();
-            p.StandardError.ReadToEnd();
-            if (!p.WaitForExit(180_000)) return "";
-            return p.ExitCode == 0 ? stdout : "";
+            using var p = Process.Start(psi);
+            if (p is null) return false;
+
+            // 两边都异步读干净：只读 stdout 再读 stderr 时，子进程把 stderr 缓冲写满就会卡住，
+            // 这里的 ReadToEnd 永远等不到退出；也没有超时兜底。
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
+            var exited = p.WaitForExit(180_000);
+            if (!exited)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { /* 已经退出/无权限 */ }
+            }
+            try { Task.WaitAll(new[] { stdoutTask, stderrTask }, TimeSpan.FromSeconds(5)); } catch { }
+            return exited && p.ExitCode == 0;
         }
         catch
         {
-            return "";
+            return false;
         }
     }
 
-    /// <summary>shell 引号：路径里有空格/引号时不至于把命令拆坏。</summary>
+    /// <summary>只给 shell 脚本正文用的引号（不是 ProcessStartInfo 参数引号）。</summary>
     private static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
 }

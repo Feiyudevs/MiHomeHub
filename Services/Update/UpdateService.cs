@@ -78,13 +78,11 @@ internal sealed record UpdateCheckResult(UpdateState State, UpdateManifest? Mani
 /// </summary>
 internal static class UpdateService
 {
-    private const string RepoBase = "https://github.com/Feiyudevs/MiHomeHub";
-
     /// <summary>
-    /// macOS 版产物发布在 fork（上游仓库尚未合并 macOS 流水线）。
+    /// 两个平台的更新清单都从本仓库的 Release 取（macOS 产物与 Windows 产物发在同一个仓库）。
     /// 可用环境变量 <c>MIHOMEHUB_UPDATE_REPO</c> 覆盖，方便内网/私有仓库。
     /// </summary>
-    private const string MacRepoBase = "https://github.com/woaiCarlos/MiHomeHub";
+    private const string RepoBase = "https://github.com/Feiyudevs/MiHomeHub";
 
     private static bool IsMacOs => OperatingSystem.IsMacOS();
 
@@ -101,7 +99,7 @@ internal static class UpdateService
         {
             var env = Environment.GetEnvironmentVariable("MIHOMEHUB_UPDATE_REPO")?.Trim();
             if (!string.IsNullOrEmpty(env)) return env.TrimEnd('/');
-            return IsMacOs ? MacRepoBase : RepoBase;
+            return RepoBase;
         }
     }
 

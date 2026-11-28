@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# 从 Assets/logo-256.png 生成 macOS 的 MiHomeHub.icns（sips 缩放 + iconutil 打包）。
+# 从 Assets/logo-macos-1024.png 生成 macOS 的 MiHomeHub.icns（sips 缩放 + iconutil 打包）。
 #
 # 用法：
 #   bash build/macos/make-icon.sh [--input <png>] [--output <icns>]
 #
-#   --input   源 PNG（默认 <仓库根>/Assets/logo-256.png）
+#   --input   源 PNG（默认 <仓库根>/Assets/logo-macos-1024.png）
 #   --output  输出的 .icns（默认 ${TMPDIR:-/tmp}/MiHomeHub.icns，不污染仓库）
 #
-# 说明：源图只有 256x256，iconset 里 512/1024 两档是放大出来的（sips -z 允许，
-# 画质略有损失但 macOS 接受；换更高分辨率源图即可改善）。
+# 说明：源图按 macOS 图标规范准备——1024 画布，图形内容 824x824 居中（四周各留 100
+# 透明边），圆角半径 185。Dock 里系统的图标统一是「内容占 80%」的视觉尺寸，
+# 用满画布的图形会比旁边的系统图标大一圈，所以这里不能用 Windows 那份满画布的源图。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-INPUT="$ROOT_DIR/Assets/logo-256.png"
+INPUT="$ROOT_DIR/Assets/logo-macos-1024.png"
 OUTPUT="${TMPDIR:-/tmp}/MiHomeHub.icns"
 
 while [[ $# -gt 0 ]]; do

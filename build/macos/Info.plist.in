@@ -33,6 +33,8 @@
 	<string>@@LSMinimumSystemVersion@@</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于在同一局域网内发现并控制米家设备、读取摄像头画面。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>@@NSHumanReadableCopyright@@</string>
 	<key>NSPrincipalClass</key>

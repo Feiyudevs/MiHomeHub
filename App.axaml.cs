@@ -82,6 +82,14 @@ public partial class App : Application
             // 升级/换目录后 Run 键里可能还是旧 exe 路径
             StartupRegistration.Sync();
 
+            // macOS：直接跑 bin 里的可执行文件时没有 bundle，Dock 会显示成通用「exec」图标；
+            // 这里统一把应用图标塞给 NSApplication，双击 .app 和开发直跑看到的图标一致
+            Services.MacOS.MacOsAppIcon.Apply();
+
+            // 可选匿名统计：Windows 由安装界面的勾选决定初始开关（默认开）；macOS 没有安装引导，
+            // 首次运行先补上默认开启再建主界面，设置页里的开关才不会先显示成「已关闭」
+            Services.Telemetry.TelemetryService.ApplyFirstRunDefault();
+
             // 静默启动只创建窗口句柄供托盘使用，不构建完整主界面。
             // --show 是「立即重启」带过来的：主动重启必须看到主界面，否则用户会以为程序没起来。
             var forceShow = Array.Exists(Environment.GetCommandLineArgs(),
@@ -112,7 +120,6 @@ public partial class App : Application
                 // 「关于」页更新要用：安装器替换目录前必须先真正退出本进程
                 mainVm.RequestExit = window.ExitApplication;
             }
-            // 可选匿名统计：默认关闭，只有用户在设置里开启后才会有网络请求
             Services.Telemetry.TelemetryService.Init();
             // 启动期不做阻塞式内存整理：窗口刚打开就做完整压缩 GC + 收缩工作集，页面会被系统
             // 立刻换出，紧接着首帧渲染又全部换入（实测启动后几秒硬缺页 300~700 次/秒），
@@ -332,7 +339,17 @@ public partial class App : Application
                 // 恢复常态属性再收起：之后从托盘打开要正常出现在任务栏、不再透明
                 main.Opacity = 1;
                 main.ShowInTaskbar = true;
-                main.Hide();
+                if (TrayUnavailable)
+                {
+                    // 托盘没建起来：静默启动不能把唯一入口藏掉，否则用户登录后看不到任何东西。
+                    // 保持主窗口可见（不抢焦点由启动参数决定），至少可以正常操作和关窗。
+                    main.Show();
+                    DesktopLog.Write("tray unavailable → keep main window visible after silent startup");
+                }
+                else
+                {
+                    main.Hide();
+                }
                 main.CompleteSilentStartup();
                 // 静默启动即收进托盘：立即回收内存，让开机自启的常驻进程体积最小
                 Services.MemoryTrimmer.TrimReleasedUi();
@@ -381,6 +398,23 @@ public partial class App : Application
     {
         Services.DesktopLog.Write(
             $"[showmain] before visible={main.IsVisible} state={main.WindowState} opacity={main.Opacity} size={main.Width}x{main.Height} pos={main.Position}");
+
+        // 托盘菜单 / 第二实例唤回也走这里。窗口在 macOS 上是「隐藏 + 原生已 miniaturize」时，
+        // 只改 WindowState 不一定能把它从 Dock 里还原（Avalonia 收不到状态回落），
+        // 所以先对 NSWindow 发一次 deminiaturize:，和 Dock 图标的恢复路径保持一致。
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                if (main.WindowState == WindowState.Minimized || Services.MacOS.MacOsWindowInterop.IsMiniaturized(main))
+                    Services.MacOS.MacOsWindowInterop.Deminiaturize(main);
+            }
+            catch (Exception ex)
+            {
+                Services.DesktopLog.Write($"[showmain] deminiaturize 失败: {ex.Message}");
+            }
+        }
+
         if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
         if (!main.IsVisible) main.Show();
         main.Activate();
@@ -454,6 +488,28 @@ public partial class App : Application
     {
         // 先放掉单实例互斥体再拉新进程：否则新进程会判定已有实例在跑、弹一下旧窗口就退出
         Services.SingleInstance.Release();
+
+        // macOS 从 .app 启动时必须走 open 重新拉起整个 bundle：
+        // 直接执行 Contents/MacOS/MiHomeHub 会绕过 Info.plist，Dock 图标/激活策略都会退化。
+        if (OperatingSystem.IsMacOS() && Services.MacOS.MacOsUpdater.TryGetRunningBundle(out var bundle))
+        {
+            try
+            {
+                var startInfo = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                startInfo.ArgumentList.Add("-n");
+                startInfo.ArgumentList.Add(bundle);
+                startInfo.ArgumentList.Add("--args");
+                startInfo.ArgumentList.Add("--show");
+                Process.Start(startInfo);
+                main.ExitApplication();
+                return;
+            }
+            catch (Exception ex)
+            {
+                Services.DesktopLog.Write($"[restart] open bundle 失败，回退直接启动: {ex.Message}");
+            }
+        }
+
         if (Environment.ProcessPath is { } exe)
             Process.Start(new ProcessStartInfo(exe, "--show") { UseShellExecute = true });
         main.ExitApplication();

@@ -2,15 +2,23 @@
 
 ## 本地登录凭证
 
-扫码登录后，凭证以 **Windows DPAPI（当前用户作用域）加密**的形式保存在用户目录：
+扫码登录后，凭证加密保存在用户目录：
 
 ```
-%APPDATA%\Feiyu\MiHomeHub\auth.json
+Windows：%APPDATA%\Feiyu\MiHomeHub\auth.json
+macOS  ：~/Library/Application Support/Feiyu/MiHomeHub/auth.json
 ```
 
-文件内容为 `dpapi:<Base64>`，只有登录该 Windows 账户的用户可解密；复制到其他账户或
-其他机器无法使用。旧版本遗留的明文 `auth.json` 会在首次读取时自动改写为加密形式。
+- Windows 是 `dpapi:<Base64>`，只有登录该 Windows 账户的用户可解密；
+- macOS 是 `mhhenc1:<Base64>`（AES-256-GCM），密钥由本机 IOPlatformUUID 派生：
+  文件被拷到别的机器就解不开；同一台机器上的其他账户读不到这个文件（权限 0600）。
+
+两边都不写系统钥匙串（macOS 版不会再弹「想使用登录钥匙串」的系统密码框）。
+旧版本遗留的明文 `auth.json` 会在首次读取时自动改写为加密形式。
 若需要换机迁移登录态，请在新机器重新扫码，不要拷贝该文件。
+
+macOS 早期版本曾把凭证存进登录钥匙串；检测到只剩 `keychain:` 标记的文件时按未登录处理，
+重新扫码一次即可，旧条目不会再被读取。
 
 解密后的内容包括 `serviceToken`、`passToken`、`ssecurity`、`userId`、`cUserId`、`deviceId`。
 这些字段等同于账号的完整访问权限，**请勿**：
