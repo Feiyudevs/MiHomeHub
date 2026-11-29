@@ -71,12 +71,24 @@ public class MijiaAuth
             if (!File.Exists(AuthPath)) return a;
 
             var text = File.ReadAllText(AuthPath);
+
+            // 旧版（macOS ≤1.0.x）把整份 auth.json 存进登录钥匙串，文件里只剩 "keychain:1"。
+            // 新版彻底不碰钥匙串：读一次就弹一次「想使用登录钥匙串，请输入钥匙串密码」，
+            // 用户看到只会当成可疑软件。这里直接按未登录处理，把这个只剩标记的文件删掉，
+            // 让用户重新扫码一次；钥匙串里那条旧条目留着也无害，新版永远不去读它。
+            if (SecretStore.IsLegacyKeychain(text))
+            {
+                DesktopLog.Write("[auth] 检测到旧版钥匙串凭证，按未登录处理（不再访问钥匙串）");
+                try { File.Delete(AuthPath); } catch { }
+                return a;
+            }
+
             var legacyPlaintext = false;
 
-            if (DpapiStore.IsProtected(text))
+            if (SecretStore.IsProtected(text))
             {
-                // DPAPI 加密文件：解密失败（换 Windows 账户 / 换机）按未登录处理
-                var json = DpapiStore.Unprotect(text);
+                // 本机加密文件 / DPAPI：解密失败（换机器 / 换账户）按未登录处理
+                var json = SecretStore.Unprotect(text);
                 if (json is null) return a;
                 a.Auth = JsonSerializer.Deserialize<AuthData>(json) ?? new AuthData();
             }
@@ -86,7 +98,7 @@ public class MijiaAuth
                 legacyPlaintext = true;
             }
 
-            // 旧版本明文 auth.json：读入后立即改写为 DPAPI 加密，完成一次性迁移
+            // 旧版本明文 auth.json：读入后立即改写为本机加密（DPAPI / AES-GCM），完成一次性迁移
             if (legacyPlaintext
                 && (!string.IsNullOrEmpty(a.Auth.ServiceToken) || !string.IsNullOrEmpty(a.Auth.PassToken)))
                 a.Save();
@@ -123,8 +135,22 @@ public class MijiaAuth
         var dir = Path.GetDirectoryName(AuthPath)!;
         Directory.CreateDirectory(dir);
         var json = JsonSerializer.Serialize(Auth, new JsonSerializerOptions { WriteIndented = true });
-        // DPAPI 加密落盘（仅当前 Windows 用户可解密）；加密不可用时回退明文，保证登录不中断
-        File.WriteAllText(AuthPath, DpapiStore.Protect(json) ?? json);
+
+        // 本机加密落盘（仅当前系统用户 / 当前这台机器可解）。
+        // 加密不可用时宁可这次不落盘（本进程内仍是登录状态），也不把账号权限写成明文。
+        var protectedText = SecretStore.Protect(json);
+        if (protectedText is null)
+        {
+            DesktopLog.Write("[auth] 加密存储不可用，本次不落盘（避免明文保存凭证）");
+            return;
+        }
+
+        File.WriteAllText(AuthPath, protectedText);
+        if (OperatingSystem.IsMacOS())
+        {
+            // 凭证文件只给当前用户读写：同目录下别的账户、访达里其它用户都读不到。
+            try { File.SetUnixFileMode(AuthPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+        }
     }
 
     private string Ua => string.IsNullOrEmpty(Auth.UA)

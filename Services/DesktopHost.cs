@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using MiHomeHub.Models;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 
@@ -85,7 +86,11 @@ public static class DesktopHost
         _initialized = true;
         _main = main;
         _layout = DesktopGroupStore.Load();
+        // 先按当前屏选宽度档（小屏 336 / 宽屏 400），再把旧配置的宽度归到这一档，
+        // 之后建窗、落位、宫格列数全部按同一套尺寸走。
+        ApplyCardSizeForScreen();
         NormalizeLayoutOnce();
+        NormalizeCardWidths();
         main.DevicesReloaded += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
@@ -212,8 +217,8 @@ public static class DesktopHost
         return vm;
     }
 
-    /// <summary>空白分区尺寸未知，按一列卡片的典型大小参与占位判断（DIP）。</summary>
-    private const double BlankZoneGuessW = DesktopCardSize.BigWidth;
+    /// <summary>空白分区尺寸未知，按一列卡片的典型大小参与占位判断（DIP）。跟随当前宽度档。</summary>
+    private static double BlankZoneGuessW => DesktopCardSize.BigWidth;
     private const double BlankZoneGuessH = 240;
 
     /// <summary>分区之间的最小间距（DIP），避免贴死互相压住边框。</summary>
@@ -225,6 +230,10 @@ public static class DesktopHost
     /// <summary>分区所在屏幕的缩放；没开窗时按主屏缩放近似。</summary>
     private static double GroupScale(string id)
     {
+        // macOS 的落位坐标单位是逻辑点（Avalonia 的 Screen.Scaling 恒为 1，Window.Position 也是点），
+        // 1 DIP 就等于 1 点；这里的缩放只用来把 DIP 尺寸换算成落位坐标，
+        // 不能拿窗口的 RenderScaling（Retina 上是 2），否则间距和卡片尺寸会整体放大一倍。
+        if (OperatingSystem.IsMacOS()) return 1;
         if (Windows.TryGetValue(id, out var win) && win.RenderScaling > 0) return win.RenderScaling;
         return MonitorLayout.Fallback()?.Scaling ?? 1;
     }
@@ -454,11 +463,17 @@ public static class DesktopHost
     {
         foreach (var win in Windows.Values)
         {
-            var h = win.Handle;
-            if (h == nint.Zero) continue;
-            if (DesktopNative.GetWindowRect(h, out var rect)
-                && x >= rect.Left && x < rect.Right
-                && y >= rect.Top && y < rect.Bottom)
+            // 用 Avalonia 自己的几何算，不走 Win32：macOS 上没有 HWND，GetWindowRect 不可用。
+            // 坐标一律按逻辑点：Windows 上 Win32 给的是物理像素、要乘 RenderScaling；
+            // macOS 上 Position/Bounds 与光标坐标本来就是逻辑点（Screen.Scaling 恒 1），
+            // 再乘一次 RenderScaling（=2）会把判定范围整整放大一倍。
+            var scale = OperatingSystem.IsMacOS() ? 1d : (win.RenderScaling <= 0 ? 1d : win.RenderScaling);
+            var origin = win.Window.Position;
+            var width = (int)Math.Round(win.Window.Bounds.Width * scale);
+            var height = (int)Math.Round(win.Window.Bounds.Height * scale);
+            if (width <= 0 || height <= 0) continue;
+            if (x >= origin.X && x < origin.X + width
+                && y >= origin.Y && y < origin.Y + height)
                 return true;
         }
         return false;
@@ -569,6 +584,61 @@ public static class DesktopHost
     }
 
     /// <summary>
+    /// 按主屏工作区选桌面卡宽度档：1440 逻辑宽这类小屏切 336（4 列），宽屏保持 400（3 列但更舒展）。
+    /// 启动时算一次即可 —— 桌面卡窗口不随屏幕热插拔重建，运行中改档会让已摆好的卡片坐标全乱。
+    /// </summary>
+    private static void ApplyCardSizeForScreen()
+    {
+        var monitor = MonitorLayout.Fallback();
+        if (monitor is null)
+        {
+            DesktopCardSize.ApplyForWorkArea(0);
+            return;
+        }
+
+        var scaling = monitor.Value.Scaling;
+        if (scaling <= 0) scaling = 1;
+        var workDip = monitor.Value.WorkArea.Width / scaling;
+        DesktopCardSize.ApplyForWorkArea(workDip);
+        DesktopLog.Write($"[desk-size] work={workDip:F0}DIP narrow={DesktopCardSize.IsNarrow} width={DesktopCardSize.BigWidth:F0}");
+    }
+
+    /// <summary>宽度低于它就认为这张数据卡被「切成小卡」了（旧档 194 / 新档 162，都远低于大卡 336/400）。</summary>
+    private const double CompactWidthCeiling = 250;
+
+    /// <summary>
+    /// 每次启动把配置里的卡片宽度夹回合法范围：大卡 200~800，小卡 150~400（见 <see cref="DesktopCardSize"/>）。
+    /// 早就不是「统一锁死」那套了 —— 桌面四周都能拖，用户拖出来的宽度是有效选择，
+    /// 这里只在配置坏了（缺失 / 越界）时收一收，不会再把 600 宽拉回 400。
+    /// 高度不动。
+    /// </summary>
+    private static void NormalizeCardWidths()
+    {
+        var changed = false;
+        foreach (var g in _layout.Groups)
+        {
+            if (!g.IsData) continue;
+
+            // 小卡档 = 空气小卡，或被切成小卡的大卡（高度 100 这一档）
+            var compact = DataCardCatalog.Find(g.Metric) is { Compact: true }
+                          || (g.Height > 0 && g.Height < DesktopCardSize.CardMinHeight);
+
+            var min = compact ? DesktopCardSize.CompactMinWidth : DesktopCardSize.CardMinWidth;
+            var max = compact ? DesktopCardSize.CompactMaxWidth : DesktopCardSize.CardMaxWidth;
+            var fallback = compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
+            var width = Math.Clamp(g.Width > 0 ? g.Width : fallback, min, max);
+
+            if (Math.Abs(g.Width - width) > 0.5)
+            {
+                g.Width = width;
+                changed = true;
+            }
+        }
+
+        if (changed) Save();
+    }
+
+    /// <summary>
     /// 首次升级到统一宽度时把老摆法归一（只跑一次，靠 <see cref="DesktopLayout.LayoutVersion"/> 记住）：
     /// 1) 老配置里 300 / 320 / 336 这类宽度收到统一档（大卡 400、空气小卡 194×100）；
     /// 2) 两张空气小卡原本同列一上一下紧挨的，改成并排一行（194 + 12 + 194 = 400），右边被占就整对另找空位。
@@ -584,14 +654,14 @@ public static class DesktopHost
             if (g.IsData)
             {
                 var def = DataCardCatalog.Find(g.Metric);
-                if (def is { Compact: true })
+                if (def is { Compact: true } || (g.Width > 0 && g.Width < CompactWidthCeiling))
                 {
+                    // 空气小卡、以及被人手动切成小卡的大卡：跟随当前档的小卡宽度
                     g.Width = DesktopCardSize.SmallWidth;
                     g.Height = DesktopCardSize.SmallHeight;
                 }
-                else if (Math.Abs(g.Width - DesktopCardSize.SmallWidth) > 0.5)
+                else
                 {
-                    // 大卡被人手动切成小卡的（宽度已经是 194）保持原样，别顶回 400
                     g.Width = DesktopCardSize.BigWidth;
                 }
             }
@@ -703,11 +773,10 @@ public static class DesktopHost
     private static DesktopGroupModel NewAcModel()
     {
         // 宽度与其它大卡统一 400；高度按内容（约 335）估一个占位值，实际仍由内容撑高
-        const double width = DesktopCardSize.BigWidth;
-        const double height = DesktopCardSize.AcSpotHeight;
+        var width = DesktopCardSize.BigWidth;
+        var height = DesktopCardSize.AcSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
-        var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
         double x, y;
         if (media != null)
         {
@@ -716,8 +785,9 @@ public static class DesktopHost
         }
         else
         {
-            x = vx + vw - width - margin;
-            y = vy + margin;
+            var spot = PrimaryTopRightSpot(width, height);
+            x = spot.X;
+            y = spot.Y;
         }
         for (var i = 0; i < 6; i++)
         {
@@ -734,6 +804,21 @@ public static class DesktopHost
             X = Math.Round(x),
             Y = Math.Round(y),
         };
+    }
+
+    /// <summary>
+    /// 分区默认落点：<b>主屏</b>工作区的右上角。
+    /// <para>
+    /// 原来取的是「虚拟桌面并集」的右上角 —— 多屏时那是第二屏的边角，
+    /// 一半卡片露在屏幕外（用户反馈：分区跑到第二屏、贴边还超出屏幕）。
+    /// </para>
+    /// </summary>
+    private static (double X, double Y) PrimaryTopRightSpot(double width, double height)
+    {
+        const double margin = 24;
+        var monitor = MonitorLayout.Fallback();
+        var area = monitor?.WorkArea ?? new PixelRect(0, 0, 1920, 1080);
+        return (area.Right - width - margin, area.Y + margin);
     }
 
     /// <summary>桌面菜单里的「关闭空调分区」：收掉窗口并记住不再自动放回。</summary>
@@ -773,18 +858,19 @@ public static class DesktopHost
         return vm;
     }
 
-    /// <summary>媒体分区默认落右上角，被占了就往左挪一列。</summary>
+    /// <summary>媒体分区默认落主屏右上角，被占了就往左挪一列。</summary>
     private static DesktopGroupModel NewMediaModel()
     {
         // 与其它大卡统一 400 宽；高度由内容（约 250）自己撑
-        const double width = DesktopCardSize.BigWidth;
+        var width = DesktopCardSize.BigWidth;
         const double margin = 24;
         var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
         var x = vx + vw - width - margin;
+        var y = vy + margin;
         for (var i = 0; i < 6; i++)
         {
             var taken = _layout.Groups.Any(g =>
-                Math.Abs(g.Y - (vy + margin)) < 80 && Math.Abs(g.X - x) < width);
+                Math.Abs(g.Y - y) < 80 && Math.Abs(g.X - x) < width);
             if (!taken) break;
             x -= width + 12;
         }
@@ -794,7 +880,7 @@ public static class DesktopHost
             Name = "媒体",
             Width = width,
             X = Math.Round(x),
-            Y = Math.Round(vy + margin),
+            Y = Math.Round(y),
         };
     }
 
@@ -856,8 +942,8 @@ public static class DesktopHost
     /// <summary>监控分区第一次出现：跟媒体分区同列，从这列顶端往下找第一块没被占的位置。</summary>
     private static DesktopGroupModel NewCameraModel()
     {
-        const double width = DesktopCardSize.BigWidth;
-        const double height = DesktopCardSize.CameraSpotHeight;
+        var width = DesktopCardSize.BigWidth;
+        var height = DesktopCardSize.CameraSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
         var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
@@ -913,6 +999,7 @@ public static class DesktopHost
     /// <param name="zone">要关的那块卡；null = 设置页的总开关，所有监控卡一起收掉。</param>
     public static void HideCamera(DesktopCameraVm? zone = null)
     {
+        // 模型随关闭被移出清单，眼下在哪儿得先单独记一份：重新打开时回原位
         CaptureZoneSpots();
 
         if (zone != null)
@@ -1375,9 +1462,23 @@ public static class DesktopHost
         var counts = new int[monitors.Count];
         foreach (var win in Windows.Values)
         {
-            var h = win.Handle;
-            if (h == nint.Zero || !DesktopNative.GetWindowRect(h, out var rect)) continue;
-            var center = new PixelPoint((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+            PixelPoint center;
+            if (OperatingSystem.IsWindows())
+            {
+                var h = win.Handle;
+                if (h == nint.Zero || !DesktopNative.GetWindowRect(h, out var rect)) continue;
+                center = new PixelPoint((rect.Left + rect.Right) / 2, (rect.Top + rect.Bottom) / 2);
+            }
+            else
+            {
+                // macOS 没有 GetWindowRect；Window.Position 和 MonitorInfo.Bounds 都是逻辑点，
+                // 直接用「位置 + 客户区一半」算中心即可。别在这里碰 DesktopNative：那是 user32，
+                // mac 上一调就是 DllNotFoundException（数据卡以后在 mac 上启用时会踩到）。
+                center = new PixelPoint(
+                    (int)Math.Round(win.Window.Position.X + win.Window.ClientSize.Width / 2),
+                    (int)Math.Round(win.Window.Position.Y + win.Window.ClientSize.Height / 2));
+            }
+
             for (var i = 0; i < monitors.Count; i++)
             {
                 if (!monitors[i].Bounds.Contains(center)) continue;
@@ -1477,6 +1578,10 @@ public static class DesktopHost
     /// </summary>
     public static void RaiseAboveOverlaps(IDesktopWindow win)
     {
+        // 这一段全是 Win32（user32 的 IsWindow / GetWindowRect / SetWindowPos），
+        // macOS / Linux 上句柄不是 HWND，调进去就是 DllNotFoundException，直接跳过。
+        if (!OperatingSystem.IsWindows()) return;
+
         var h = win.Handle;
         if (h == nint.Zero || !DesktopNative.IsWindow(h)) return;
         if (!DesktopNative.GetWindowRect(h, out var mine)) return;
@@ -2258,6 +2363,17 @@ public static class DesktopHost
         => _groupMenu is { IsVisible: true } m && ReferenceEquals(m.Target, vm);
 
     /// <summary>分区「⋯」菜单：贴在按钮下方弹出（下方放不下才翻到上方），再点一次（或失焦）收起。</summary>
+    /// <summary>
+    /// 桌面浮层要压在「钉住的分区卡片」之上（Windows 的 Topmost 语义）：
+    /// macOS 上浮层与钉住卡片都是浮层级（3），同层看激活顺序 → 浮层可能被卡片盖住。
+    /// 这里把浮层抬到 statusPanel 层（20），只影响这几个桌面浮层，不动主窗口。
+    /// </summary>
+    private static void RaisePopup(Window win)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        MacOsWindowInterop.SetLevel(win, MacOsWindowInterop.PopupWindowLevel);
+    }
+
     public static void OpenGroupMenu(DesktopZoneVm vm, PixelRect anchor)
     {
         if (_groupMenu is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
@@ -2276,6 +2392,7 @@ public static class DesktopHost
         };
         menu.Bind(vm, anchor);
         menu.Show();
+        RaisePopup(menu);
         DesktopLog.Write($"[menu] Show anchor={anchor} visible={menu.IsVisible}");
     }
 
@@ -2289,6 +2406,7 @@ public static class DesktopHost
         _appearance.Reload();
         PopupPlacement.CenterOnScreen(_appearance, _appearance.Width, _appearance.Height);
         if (!_appearance.IsVisible) _appearance.Show();
+        RaisePopup(_appearance);
         _appearance.Activate();
     }
 
@@ -2327,6 +2445,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     /// <summary>音量按钮：贴着按钮弹一枚滑条窗（桌面窗是 NOACTIVATE，Avalonia 的 Popup 会被埋，只能独立窗口）。</summary>
@@ -2397,6 +2516,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     /// <summary>空调名：弹一个贴着的空调选择窗，选完即写回全局默认空调。</summary>
@@ -2417,6 +2537,7 @@ public static class DesktopHost
         };
         win.Bind(vm, anchor);
         win.Show();
+        RaisePopup(win);
     }
 
     /// <summary>监控卡身份行：弹一个贴着的摄像头选择窗，选完只换这块卡。</summary>

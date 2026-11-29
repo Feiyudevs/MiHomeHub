@@ -90,6 +90,18 @@
               Background="{DynamicResource BgBrush}" Margin="16,0,12,0"
               PointerPressed="OnTitleBarPressed">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <!-- macOS 红绿灯：原生 mac 应用把关闭/最小化/缩放放在窗口左上角，
+                     颜色与悬停符号也照搬系统样式；Windows 隐藏这一组（用右上角 WinBtn）。 -->
+                <StackPanel x:Name="MacLights" Classes="MacLightsGroup" Orientation="Horizontal"
+                            Spacing="8" Background="Transparent"
+                            VerticalAlignment="Center" IsVisible="False">
+                    <Button x:Name="MacCloseLight" Classes="MacLight close" ToolTip.Tip="关闭"
+                            Click="OnMacCloseClick" />
+                    <Button x:Name="MacMinLight" Classes="MacLight min" ToolTip.Tip="最小化"
+                            Click="OnMacMinClick" />
+                    <Button x:Name="MacZoomLight" Classes="MacLight zoom" ToolTip.Tip="缩放"
+                            Click="OnMacZoomClick" />
+                </StackPanel>
                 <Image Width="22" Height="22" Source="{StaticResource LogoImage}"
                        VerticalAlignment="Center" />
                 <TextBlock Text="MiHomeHub · 控制中心" FontSize="13" FontWeight="SemiBold"
@@ -282,6 +294,8 @@
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"
                           StrokeLineCap="Round" StrokeJoin="Round" Data="{StaticResource GeoCog}" />
                 </Button>
+                <!-- Windows 标题栏按钮：macOS 上隐藏（改用左上角红绿灯） -->
+                <StackPanel x:Name="WinCaptionButtons" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Classes="WinBtn" Click="OnMinClick" ToolTip.Tip="最小化">
                     <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Panel Width="24" Height="24">
@@ -306,6 +320,7 @@
                         </Panel>
                     </Viewbox>
                 </Button>
+                </StackPanel>
             </StackPanel>
         </Grid>
         <!-- ================= 主体：侧栏 + 内容面板 ================= -->
@@ -511,7 +526,16 @@
                 BorderBrush="{DynamicResource WindowLineBrush}"
                 BorderThickness="1">
             <Border x:Name="SurfaceClip" CornerRadius="19" ClipToBounds="True">
-                <ContentControl x:Name="SurfaceContentHost" />
+                <!-- 小屏自适应缩放层（UiMetrics）：内容始终按「设计坐标」排版，画布尺寸 = 窗口 ÷ 缩放因子，
+                     再由这一层等比缩放到实际尺寸。因子 1.0 时是恒等变换，和原来完全一致。
+                     LayoutTransformControl 是 Avalonia 里唯一等效 WPF LayoutTransform 的手段：
+                     它参与测量 / 排布，命中测试与打字光标不会错位（RenderTransform 不参与排布，容易留坑）。
+                     画布尺寸由 MainWindow.SyncScaleCanvas 按窗口尺寸同步，这里不写死。 -->
+                <LayoutTransformControl x:Name="UiScaleHost">
+                    <Panel x:Name="UiScaleCanvas" Width="1280" Height="800">
+                        <ContentControl x:Name="SurfaceContentHost" />
+                    </Panel>
+                </LayoutTransformControl>
             </Border>
         </Border>
     </Grid>

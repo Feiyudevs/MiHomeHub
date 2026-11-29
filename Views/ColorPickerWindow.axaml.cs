@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -56,7 +57,34 @@ public partial class ColorPickerWindow : Window
 
     /// <summary>以模态窗打开，返回确认的颜色；取消返回 null。</summary>
     public static Task<string?> PickAsync(Window owner, string initialHex)
-        => new ColorPickerWindow(initialHex).ShowDialog<string?>(owner);
+    {
+        var window = new ColorPickerWindow(initialHex);
+
+        if (OperatingSystem.IsMacOS())
+        {
+            // 从「桌面组件外观」这类被抬到 20 级的浮层窗里打开时，子窗只带 Topmost（浮动层 3），
+            // macOS 上层级优先于激活顺序 → 子窗永远排在 owner 后面；而 ShowDialog 又把 owner 禁掉，
+            // 结果两层都点不动、Esc 也没人接。打开后把子窗抬到 owner 之上再提到最前。
+            void RaiseAboveOwner()
+            {
+                if (!window.IsVisible) return;
+                MacOsWindowInterop.RaiseDialogAbove(window, owner);
+                DesktopLog.Write($"[dialog] {nameof(ColorPickerWindow)} owner={owner.GetType().Name} " +
+                                 $"ownerLevel={MacOsWindowInterop.GetLevel(owner)} " +
+                                 $"selfLevel={MacOsWindowInterop.GetLevel(window)}");
+            }
+
+            window.Opened += (_, _) =>
+            {
+                RaiseAboveOwner();
+                window.Activate();
+                // Show 的收尾（Topmost 回写等）可能晚一帧，再补一次；重复设置是幂等的
+                Dispatcher.UIThread.Post(RaiseAboveOwner, DispatcherPriority.Loaded);
+            };
+        }
+
+        return window.ShowDialog<string?>(owner);
+    }
 
     private void Load(string initialHex)
     {

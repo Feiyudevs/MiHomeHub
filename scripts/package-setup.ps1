@@ -5,7 +5,7 @@
 #   .\scripts\package-setup.ps1 -SkipMainPublish      # main exe already published by release.ps1
 #   .\scripts\package-setup.ps1 -Version 1.0.1
 #   .\scripts\package-setup.ps1 -Channel test -ExpiresDays 7   # 测试通道清单（不覆盖仓库根 update.json）
-#   .\scripts\package-setup.ps1 -PublicBuild          # 纯开源包：不带 MiHomeHub.settings.local.json（无后台、无统计）
+#   .\scripts\package-setup.ps1 -PublicBuild          # 纯开源包：清空后台地址与 app_id，也不带本机覆盖
 #
 # Output: publish\release\<version>\MiHomeHub-Setup-<version>-win-x64.exe
 param(
@@ -66,10 +66,11 @@ if (-not [regex]::IsMatch($targetVersion, '^\d+\.\d+\.\d+$')) {
 }
 
 # ---- update notes: 未显式传入时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
+# 这个清单是 Windows 的 update.json，只取 Windows + 共用条目，Mac 专属变化不进来。
 if (-not $Notes) {
     $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
     if (Test-Path -LiteralPath $changeScript) {
-        $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
+        $Notes = (@(& $changeScript -Notes -Version $targetVersion -Platform windows) -join "`n")
     }
 }
 
@@ -100,8 +101,8 @@ foreach ($name in $payloadDocs) {
 }
 
 # Any extra runtime file in the publish dir (e.g. native dll) is included, except junk/build leftovers.
-# MiHomeHub.settings.local.json 是后台地址/app_id 的私有覆盖，必须随安装包一起发：更新检查与匿名统计
-# 都靠它，少了它装出来的客户端连不上后台、一条数据也发不出去。纯开源包用 -PublicBuild 明确排除。
+# 后台地址/app_id 写在随包的 MiHomeHub.settings.json 里（官方包默认带着），更新检查与匿名统计都靠它；
+# MiHomeHub.settings.local.json 只是本机覆盖，有就一起带上。纯开源包用 -PublicBuild 清空后台、不带本机覆盖。
 Get-ChildItem -LiteralPath $publishDir -File | Where-Object {
     $_.Name -ne $exeName -and
     $_.Name -notin $payloadDocs -and
@@ -111,6 +112,16 @@ Get-ChildItem -LiteralPath $publishDir -File | Where-Object {
     $_.Extension -in @(".dll", ".json", ".dat", ".bin")
 } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $payloadDir $_.Name) -Force
+}
+
+# -PublicBuild：基础配置里的后台地址也要清空，否则"纯开源包"照样带着私有后台
+if ($PublicBuild) {
+    @'
+{
+  "endpoint": "",
+  "appId": 0
+}
+'@ | Set-Content -LiteralPath (Join-Path $payloadDir "MiHomeHub.settings.json") -Encoding utf8NoBOM
 }
 
 $payloadBytes = (Get-ChildItem -LiteralPath $payloadDir -File | Measure-Object -Property Length -Sum).Sum

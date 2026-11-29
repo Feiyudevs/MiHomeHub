@@ -63,7 +63,8 @@ if (-not $Notes -and -not $NotesFile) {
     if (Test-Path -LiteralPath $changeScript) {
         $tmpNotes = Join-Path ([System.IO.Path]::GetTempPath()) "mihomehub-release-notes-$targetVersion.md"
         if (Test-Path -LiteralPath $tmpNotes) { Remove-Item -LiteralPath $tmpNotes -Force }
-        & $changeScript -Notes -Version $targetVersion -Format md -OutFile $tmpNotes
+        # Release 页面对两个平台都开放，取全部平台、按 Windows / macOS / 共用 分组
+        & $changeScript -Notes -Version $targetVersion -Format md -Platform all -OutFile $tmpNotes
         if (Test-Path -LiteralPath $tmpNotes) { $NotesFile = $tmpNotes }
     }
 }

@@ -9,8 +9,8 @@ namespace MiHomeHub.Services;
 
 /// <summary>
 /// 项目自带的本地配置：仓库根 <c>MiHomeHub.settings.json</c>（随编译复制到 exe 同级目录）。
-/// 里面是**可留空的两个变量字段**：后台地址与 app_id。更新检查与匿名统计共用同一套后台，
-/// 所以只写一份；开源分发留空时应用就只用 GitHub、不上报。私有值写
+/// 里面是两个字段：后台地址与 app_id（官方包默认带着，更新检查与匿名统计共用这一套）。
+/// 留空时应用就只用 GitHub 更新、不上报。要换后台或临时联调，写
 /// <c>MiHomeHub.settings.local.json</c>（已 gitignore，只覆盖非空字段），
 /// 环境变量 <c>MIHOMEHUB_API_BASE</c> / <c>MIHOMEHUB_APP_ID</c> 可临时覆盖。
 /// </summary>

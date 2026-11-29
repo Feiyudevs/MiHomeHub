@@ -33,6 +33,8 @@ internal static class CameraNative
 
     public static bool Ensure()
     {
+        // macOS 上 HEVC / H.264 都交给系统 VideoToolbox，不需要随包的 dll，也没有要落盘的文件。
+        if (OperatingSystem.IsMacOS()) return true;
         if (_ready) return true;
         try
         {

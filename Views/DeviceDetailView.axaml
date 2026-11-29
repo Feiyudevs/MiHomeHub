@@ -623,7 +623,7 @@
                        IsVisible="{Binding DrawerDevice.FanSchema, Converter={x:Static ObjectConverters.IsNull}}" />
         </StackPanel>
         <!-- 摄像头：画面由程序自带的解码链在本机直接解开，不用浏览器、播放器，也不依赖系统 HEVC 组件 -->
-        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsCamera}">
+        <StackPanel Spacing="12" IsVisible="{Binding ShowCameraPanel}">
             <Border Classes="DrCard">
                 <StackPanel Spacing="10">
                     <!-- 标题 + 右边：云台开关，状态，再往右是规格小标（播放时才有），都在这条标题行上 -->

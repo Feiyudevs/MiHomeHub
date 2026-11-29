@@ -7,11 +7,129 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Avalonia.Threading;
 using MiHomeHub.Models;
+using MiHomeHub.Services.MacOS;
 
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 全局快捷键：低层键盘钩子（WH_KEYBOARD_LL）装在专用钩子线程上（见 <see cref="HookPump"/>），
+/// 全局快捷键后端抽象：Windows 走低层键盘钩子（WH_KEYBOARD_LL，装在专用钩子线程上），
+/// macOS 走 Carbon 系统热键（触发）+ CGEventTap（录制）。
+/// </summary>
+internal interface IHotkeyBackend
+{
+    /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
+    event Action<HotkeyBinding>? Triggered;
+
+    /// <summary>录制完成（已在 UI 线程上投递）。</summary>
+    event Action<HotkeyCombo>? Captured;
+
+    /// <summary>录制过程中修饰键变化（已在 UI 线程上投递）：界面据此「按一个显示一个」。</summary>
+    event Action<HotkeyModifier>? CaptureProgress;
+
+    /// <summary>录制被取消（Esc / 超时）。</summary>
+    event Action? CaptureCancelled;
+
+    /// <summary>钩子/tap 是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
+    bool Available { get; }
+
+    /// <summary>
+    /// 最近一次注册失败的原因：macOS 上组合被别的程序占用时最常见，界面据此提示用户换组合。
+    /// 没有失败时为 null。
+    /// </summary>
+    string? LastRegistrationError { get; }
+
+    /// <summary>是否正在录制组合键。</summary>
+    bool Capturing { get; }
+
+    void Initialize(bool enabled, IEnumerable<HotkeyBinding> bindings);
+    void InstallHook();
+    void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings);
+    void SetEnabled(bool enabled);
+    void BeginCapture();
+    void EndCapture();
+
+    /// <summary>
+    /// 为录制准备全局监听：返回 false 表示「全局收不到按键」（比如 macOS 缺辅助功能权限），
+    /// 此时界面应退回窗口内录制，而不是直接拒绝录制。
+    /// </summary>
+    bool EnsureCaptureReady();
+}
+
+/// <summary>
+/// 全局快捷键门面：按平台分派。
+///
+/// Windows：低层键盘钩子（WH_KEYBOARD_LL），装在专用钩子线程上（见 <see cref="HookPump"/>），
+///          命中绑定后把动作 Post 回 UI 线程执行。
+/// macOS：  Carbon 系统热键（触发，免辅助功能权限）+ CGEventTap（录制），回调同样 Post 回 UI 线程。
+///
+/// 门面只负责转发：真正的按键处理在各自的后端里，
+/// 钩子/tap 回调里只做「取键 + 比对修饰键」这一件事，绝不发网络请求、绝不碰控件。
+/// </summary>
+internal static class GlobalHotkeyService
+{
+    private static readonly IHotkeyBackend Backend = CreateBackend();
+
+    /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
+    public static event Action<HotkeyBinding>? Triggered;
+
+    /// <summary>录制完成（已在 UI 线程上投递）。</summary>
+    public static event Action<HotkeyCombo>? Captured;
+
+    /// <summary>录制过程中修饰键变化（已在 UI 线程上投递）：界面据此「按一个显示一个」。</summary>
+    public static event Action<HotkeyModifier>? CaptureProgress;
+
+    /// <summary>录制被取消（Esc / 超时）。</summary>
+    public static event Action? CaptureCancelled;
+
+    static GlobalHotkeyService()
+    {
+        Backend.Triggered += binding => Triggered?.Invoke(binding);
+        Backend.Captured += combo => Captured?.Invoke(combo);
+        Backend.CaptureProgress += modifiers => CaptureProgress?.Invoke(modifiers);
+        Backend.CaptureCancelled += () => CaptureCancelled?.Invoke();
+    }
+
+    /// <summary>钩子/tap 是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
+    public static bool Available => Backend.Available;
+
+    /// <summary>最近一次注册失败的原因（没有失败时为 null）。</summary>
+    public static string? LastRegistrationError => Backend.LastRegistrationError;
+
+    public static bool Capturing => Backend.Capturing;
+
+    /// <summary>启动时装载绑定；钩子由 <see cref="InstallHook"/> 在界面空闲后再装。</summary>
+    public static void Initialize(bool enabled, IEnumerable<HotkeyBinding> bindings)
+        => Backend.Initialize(enabled, bindings);
+
+    /// <summary>
+    /// 安装全局钩子（幂等）。**不要**在启动早期调用：低层钩子的回调是全局同步的，
+    /// 系统会把全系统的按键都投递给它并等它返回；启动那几秒还在建窗口、贴桌面，
+    /// 钩子早挂一时，整机输入就跟着卡一时。App 在 ApplicationIdle 时才调用这里。
+    /// </summary>
+    public static void InstallHook() => Backend.InstallHook();
+
+    public static void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
+        => Backend.SetBindings(enabled, bindings);
+
+    public static void SetEnabled(bool enabled) => Backend.SetEnabled(enabled);
+
+    /// <summary>开始录制：接下来按下的第一个非修饰键就是目标组合键，期间所有按键都不传给系统。</summary>
+    public static void BeginCapture() => Backend.BeginCapture();
+
+    public static void EndCapture() => Backend.EndCapture();
+
+    /// <summary>
+    /// 为录制准备全局监听。返回 false 时（macOS 没有辅助功能权限）仍可录制：
+    /// 界面会退回「窗口内录制」，直接在本窗口按下组合键即可。
+    /// </summary>
+    public static bool EnsureCaptureReady() => Backend.EnsureCaptureReady();
+
+    private static IHotkeyBackend CreateBackend()
+        => OperatingSystem.IsMacOS() ? new MacOsHotkeyService() : new WindowsHotkeyBackend();
+}
+
+/// <summary>
+/// Windows 全局快捷键后端：低层键盘钩子（WH_KEYBOARD_LL）装在专用钩子线程上（见 <see cref="HookPump"/>），
 /// 命中绑定后把动作 Post 回 UI 线程执行。
 ///
 /// 钩子回调是**全局同步**的：系统要等它返回才把按键投递给前台程序。所以这里只做「取键 + 比对修饰键」，
@@ -19,7 +137,7 @@ namespace MiHomeHub.Services;
 /// <see cref="SetBindings"/> / <see cref="BeginCapture"/> 把变更投递过去，回调读到的是一份不可变快照。
 /// 命中时返回 1 把按键吞掉：否则组合键还会落进前台程序（比如 Ctrl+Alt+L 会继续触发表情/输入法）。
 /// </summary>
-internal static class GlobalHotkeyService
+internal sealed class WindowsHotkeyBackend : IHotkeyBackend
 {
     private const int WH_KEYBOARD_LL = 13;
     private const int WM_KEYDOWN = 0x0100;
@@ -34,49 +152,52 @@ internal static class GlobalHotkeyService
     /// <summary>录制超时：误开录制后不至于一直吞掉全系统按键。</summary>
     private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(10);
 
-    private static nint _hook;
-    private static LowLevelKeyboardProc? _proc;
+    private nint _hook;
+    private LowLevelKeyboardProc? _proc;
 
     /// <summary>绑定开关与命中表：只在钩子线程上写，回调读的是引用快照，全程不取锁。</summary>
-    private static volatile bool _enabled = true;
-    private static MatchEntry[] _matchable = Array.Empty<MatchEntry>();
+    private volatile bool _enabled = true;
+    private MatchEntry[] _matchable = Array.Empty<MatchEntry>();
 
-    private static volatile bool _capturing;
+    private volatile bool _capturing;
 
     /// <summary>
     /// 录制期间自己记的修饰键状态。不能靠 GetAsyncKeyState：录制时修饰键的按下也被钩子吞掉了，
     /// 系统那边的异步键状态经常读不到，Ctrl+K 会被误判成单键 K。只在钩子线程上读写。
     /// </summary>
-    private static HotkeyModifier _captureModifiers = HotkeyModifier.None;
+    private HotkeyModifier _captureModifiers = HotkeyModifier.None;
 
     /// <summary>录制超时计时器：只在 UI 线程上创建与释放。</summary>
-    private static IDisposable? _captureTimeout;
+    private IDisposable? _captureTimeout;
 
     /// <summary>同一主键的最近一次 KeyDown 时间；只在钩子线程上读写。</summary>
-    private static readonly Dictionary<int, long> DownAt = new();
+    private readonly Dictionary<int, long> DownAt = new();
 
     /// <summary>已吞掉按下事件的主键：对应的抬键也要吞，避免前台程序只收到半次按键。只在钩子线程上读写。</summary>
-    private static readonly HashSet<int> Swallowed = new();
+    private readonly HashSet<int> Swallowed = new();
 
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
-    public static event Action<HotkeyBinding>? Triggered;
+    public event Action<HotkeyBinding>? Triggered;
 
     /// <summary>录制完成（已在 UI 线程上投递）。</summary>
-    public static event Action<HotkeyCombo>? Captured;
+    public event Action<HotkeyCombo>? Captured;
 
     /// <summary>录制过程中修饰键变化（已在 UI 线程上投递）：界面据此「按一个显示一个」。</summary>
-    public static event Action<HotkeyModifier>? CaptureProgress;
+    public event Action<HotkeyModifier>? CaptureProgress;
 
     /// <summary>录制被取消（Esc / 超时）。</summary>
-    public static event Action? CaptureCancelled;
+    public event Action? CaptureCancelled;
 
     /// <summary>钩子是否装上：装不上时快捷键整体不可用，界面据此给提示。</summary>
-    public static bool Available => _hook != nint.Zero;
+    public bool Available => _hook != nint.Zero;
 
-    public static bool Capturing => _capturing;
+    /// <summary>Windows 这边是低层钩子，绑定不靠注册，不会出现「组合被占用」这种失败。</summary>
+    public string? LastRegistrationError => null;
+
+    public bool Capturing => _capturing;
 
     /// <summary>启动时装载绑定；钩子由 <see cref="InstallHook"/> 在界面空闲后再装。</summary>
-    public static void Initialize(bool enabled, IEnumerable<HotkeyBinding> bindings)
+    public void Initialize(bool enabled, IEnumerable<HotkeyBinding> bindings)
     {
         SetBindings(enabled, bindings);
     }
@@ -85,7 +206,7 @@ internal static class GlobalHotkeyService
     /// 安装低层键盘钩子（幂等）。必须在钩子线程上装：低层钩子的回调只会投递到装它的那条线程，
     /// 挂在 UI 线程上就等于「界面一忙，全系统按键都在排队」。
     /// </summary>
-    public static void InstallHook()
+    public void InstallHook()
     {
         if (_hook != nint.Zero) return;
         if (!HookPump.Running)
@@ -110,7 +231,7 @@ internal static class GlobalHotkeyService
         });
     }
 
-    public static void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
+    public void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
     {
         // 在调用方线程先拷成纯值快照：跨线程只传成品，回调里不再碰界面那边的集合与对象属性
         var entries = bindings
@@ -125,10 +246,10 @@ internal static class GlobalHotkeyService
         });
     }
 
-    public static void SetEnabled(bool enabled) => HookPump.Post(() => _enabled = enabled);
+    public void SetEnabled(bool enabled) => HookPump.Post(() => _enabled = enabled);
 
     /// <summary>开始录制：接下来按下的第一个非修饰键就是目标组合键，期间所有按键都不传给系统。</summary>
-    public static void BeginCapture()
+    public void BeginCapture()
     {
         // 立刻置位：界面读 Capturing 不用等钩子线程跑完
         _capturing = true;
@@ -156,22 +277,32 @@ internal static class GlobalHotkeyService
         }, CaptureTimeout);
     }
 
-    public static void EndCapture()
+    public void EndCapture()
     {
         // 只清标志：集合清理留给下一次 BeginCapture 在钩子线程上做
         _capturing = false;
         ClearCaptureTimer();
     }
 
+    /// <summary>
+    /// 为录制准备低层键盘钩子。Windows 上钩子装完就能收全系统按键，
+    /// 所以这里直接装上（和 InstallHook 一样），返回是否可用。
+    /// </summary>
+    public bool EnsureCaptureReady()
+    {
+        InstallHook();
+        return Available;
+    }
+
     /// <summary>只在 UI 线程调用。</summary>
-    private static void ClearCaptureTimer()
+    private void ClearCaptureTimer()
     {
         _captureTimeout?.Dispose();
         _captureTimeout = null;
     }
 
     /// <summary>钩子回调：跑在钩子线程上，只判断时间/键码，判定结果一律 Post 回 UI。</summary>
-    private static nint OnKeyboard(int nCode, nint wParam, nint lParam)
+    private nint OnKeyboard(int nCode, nint wParam, nint lParam)
     {
         try
         {
@@ -254,7 +385,7 @@ internal static class GlobalHotkeyService
     }
 
     /// <summary>同一主键的连续 KeyDown（系统自动重复）返回 true；正常按下会登记时间戳。</summary>
-    private static bool IsRestarted(int vk)
+    private bool IsRestarted(int vk)
     {
         var now = Environment.TickCount64;
         if (DownAt.TryGetValue(vk, out var last) && now - last < RepeatWindowMs)
@@ -268,7 +399,7 @@ internal static class GlobalHotkeyService
     }
 
     /// <summary>按当前修饰键状态在快照里找一条绑定；没有就返回 null。</summary>
-    private static MatchEntry? TryMatch(int vk)
+    private MatchEntry? TryMatch(int vk)
     {
         var modifiers = (int)CurrentModifiers();
         var all = _matchable;   // 一次取引用：期间被替换也只会读到一整份旧表
@@ -308,7 +439,7 @@ internal static class GlobalHotkeyService
     private static void Post(Action action) => Dispatcher.UIThread.Post(action, DispatcherPriority.Input);
 
     /// <summary>通知界面「现在按着哪些修饰键」：状态在钩子线程上，读一次再投回 UI。</summary>
-    private static void PostCaptureProgress()
+    private void PostCaptureProgress()
     {
         HookPump.Post(() =>
         {

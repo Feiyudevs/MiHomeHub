@@ -61,7 +61,11 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="开机启动" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="登录 Windows 后自动启动应用" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="登录系统后自动启动应用" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="{Binding AutoStartErrorText}"
+                                           Classes="Hint Sub" Margin="0,2,0,0"
+                                           Foreground="{DynamicResource DangerBrush}"
+                                           IsVisible="{Binding AutoStartErrorText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding AutoStart}" />
@@ -431,8 +435,9 @@
                             </Grid>
                         </Border>
 
-                        <!-- 监控分区 -->
-                        <Border Classes="CompTile" Grid.Row="2" Grid.Column="0">
+                        <!-- 监控分区：内置画面源 + 系统解码，macOS 同样可用 -->
+                        <Border Classes="CompTile" Grid.Row="2" Grid.Column="0"
+                                IsVisible="{Binding SupportsCameraLive}">
                             <StackPanel Spacing="9">
                                 <Grid ColumnDefinitions="Auto,*,Auto">
                                     <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
@@ -526,7 +531,9 @@
                 <StackPanel Spacing="10">
                     <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="桌面交互" />
                     <Grid ColumnDefinitions="*,12,*">
-                        <Border Classes="CompTile" Grid.Column="0">
+                        <!-- 双击桌面：只有 Windows 有这套全局鼠标钩子（macOS 没有等价手势），默认开 -->
+                        <Border Classes="CompTile" Grid.Column="0"
+                                IsVisible="{Binding SupportsDoubleClickDesktop}">
                             <Grid ColumnDefinitions="Auto,*,Auto">
                                 <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -542,6 +549,29 @@
                                 </StackPanel>
                                 <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                               IsChecked="{Binding DoubleClickDesktopToggles}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- macOS：没有「双击桌面」手势（CGEventTap 要辅助功能授权，自签分发会被系统重置），
+                             显隐改成 Carbon 全局快捷键 -->
+                        <Border Classes="CompTile" Grid.Column="0" IsVisible="{Binding IsMacOsPlatform}">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoMax}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="桌面组件隐藏快捷键" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="按下即收起 / 恢复所有卡片" Classes="Hint Sub" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" Compact="True" Pill="True" MaxWidth="118"
+                                                  VerticalAlignment="Center"
+                                                  Options="{Binding DesktopToggleHotkeyOptions}"
+                                                  SelectedValue="{Binding DesktopToggleHotkey, Mode=TwoWay}" />
                             </Grid>
                         </Border>
 

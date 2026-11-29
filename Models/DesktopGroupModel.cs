@@ -14,12 +14,16 @@ namespace MiHomeHub.Models;
 public sealed class DesktopGroupModel
 {
     /// <summary>
-    /// 分区统一宽度（DIP）：与数据大卡同一档 400（见 <see cref="DesktopCardSize.BigWidth"/>）。
-    /// 上下限同值 = 宽度锁死，桌面上不再出现 300 / 320 / 400 混排；高度仍按内容各自决定。
+    /// 分区默认宽度（DIP）：与数据大卡同一档（见 <see cref="DesktopCardSize.BigWidth"/>）。
+    /// 这一档只是默认值：左右两条边与四个角都能拖，拖出来的宽度自己记住，
+    /// 点「恢复默认大小」回到这一档。上下限保证宫格还有地方排：
+    /// 260 是一列卡加内距的底线，800 正好够两列大卡并排。
     /// </summary>
-    public const double DefaultWidth = DesktopCardSize.BigWidth;
-    public const double MinWidth = DesktopCardSize.BigWidth;
-    public const double MaxWidth = DesktopCardSize.BigWidth;
+    public static double DefaultWidth => DesktopCardSize.BigWidth;
+
+    public static double MinWidth => 260;
+
+    public static double MaxWidth => 800;
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
 

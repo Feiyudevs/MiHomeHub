@@ -26,10 +26,14 @@ internal sealed class TelemetryEvent
 
 internal sealed class TelemetryConfig
 {
-    /// <summary>用户是否在设置里打开了「匿名使用统计」；默认关闭。</summary>
+    /// <summary>
+    /// 用户是否在设置里打开了「匿名使用统计」。
+    /// Windows 由安装界面的勾选决定（默认开）；macOS 没有安装引导，首次运行默认开启。
+    /// 之后一律跟随设置里的开关。
+    /// </summary>
     public bool Enabled { get; set; }
     /// <summary>
-    /// 开关是否有人明确选择过（用户在设置里拨动、或安装器写入首次默认）。
+    /// 开关是否已经定过（用户在设置里拨动、安装器写入首次默认、或 macOS 首次运行补的默认）。
     /// 缺字段的老文件、以及主程序为了存 deviceId 自动生成的配置都算「没选择过」，
     /// 安装器仍可以按首次安装的默认值覆盖，避免默认勾选被一份自动生成的 false 悄悄吃掉。
     /// </summary>
@@ -51,8 +55,8 @@ internal sealed class TelemetryConfig
 }
 
 /// <summary>
-/// 可选匿名使用统计：默认关闭，只有用户显式开启后才上报。
-/// 只报「发生了什么」（启动、登录、设备规模、控制成败、更新链路），
+/// 可选匿名使用统计：Windows 安装时默认开启、macOS 首次运行默认开启，
+/// 关掉后不再上报；只报「发生了什么」（启动、登录、设备规模、控制成败、更新链路），
 /// 不报账号、家庭/设备名称、令牌、地址等可识别信息。
 /// </summary>
 internal static class TelemetryService
@@ -130,6 +134,16 @@ internal static class TelemetryService
             return false; // 写不进去按默认关闭处理，不影响安装
         }
     }
+
+    /// <summary>
+    /// macOS 调用：首发没有安装引导（.app / .dmg 直接拖进「应用程序」），
+    /// 用户看不到「匿名使用统计」的说明与勾选，所以首次运行在这里补上默认开启。
+    /// 复用了安装器的落盘逻辑：已经定过开关的配置不动，只处理「没定过」的
+    /// （新机器、以及主程序为了存 deviceId 自动生成的那份 false）。
+    /// </summary>
+    /// <returns>是否真的写了配置文件。</returns>
+    public static bool ApplyFirstRunDefault()
+        => OperatingSystem.IsMacOS() && ApplyInstallDefault(enabled: true);
 
     /// <summary>事件是否会被发送：用户开启 + 已配置 app_id + 地址可用。</summary>
     public static bool IsSending => EnsureLoaded().Enabled && _config.AppId > 0 && !string.IsNullOrWhiteSpace(_config.Endpoint);
@@ -356,13 +370,16 @@ internal static class TelemetryService
             _lastFlush = DateTime.UtcNow;
         }
 
+        var isMac = OperatingSystem.IsMacOS();
         var body = new
         {
             app_id = cfg.AppId,
             device_id = cfg.DeviceId,
             app_version = typeof(TelemetryService).Assembly.GetName().Version?.ToString(3) ?? "1.0.0",
-            platform = "Windows",
-            os = "Windows " + Environment.OSVersion.Version.Build,
+            platform = isMac ? "macOS" : "Windows",
+            os = isMac
+                ? "macOS " + Environment.OSVersion.Version
+                : "Windows " + Environment.OSVersion.Version.Build,
             active_ms = activeMs,
             events = batch.Select(e => new
             {
@@ -437,18 +454,25 @@ internal static class TelemetryService
 
     private static bool IsForegroundProcess()
     {
-        if (!OperatingSystem.IsWindows()) return false;
-        try
+        if (OperatingSystem.IsWindows())
         {
-            var hwnd = GetForegroundWindow();
-            if (hwnd == IntPtr.Zero) return false;
-            GetWindowThreadProcessId(hwnd, out var pid);
-            return pid == Environment.ProcessId;
+            try
+            {
+                var hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) return false;
+                GetWindowThreadProcessId(hwnd, out var pid);
+                return pid == Environment.ProcessId;
+            }
+            catch
+            {
+                return false;
+            }
         }
-        catch
-        {
-            return false;
-        }
+
+        // macOS 没有 GetForegroundWindow，用 NSWorkspace.frontmostApplication 对比进程号
+        if (OperatingSystem.IsMacOS()) return MiHomeHub.Services.MacOS.MacOsForeground.IsForegroundProcess();
+
+        return false;
     }
 
     // ─────────────────────────────── 配置 ───────────────────────────────

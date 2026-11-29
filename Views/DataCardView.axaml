@@ -51,7 +51,7 @@
     <Panel>
     <!-- 大卡：400×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
          数值行（大数字 + 单位，右侧两行小字）、曲线吃掉剩余高度。 -->
-    <Grid RowDefinitions="Auto,Auto,*" Margin="16,12,16,0" IsVisible="{Binding IsFull}">
+    <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
         <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" VerticalAlignment="Top">
             <Viewbox Width="13" Height="13" VerticalAlignment="Center">
                 <Panel Width="24" Height="24">
@@ -63,7 +63,7 @@
                         Margin="6,0,6,0" VerticalAlignment="Center">
                 <TextBlock Text="{Binding TitleText}" FontSize="11.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource DskTextBrush}" TextTrimming="CharacterEllipsis" />
-                <Border IsVisible="{Binding HasDelta}" Background="{DynamicResource SurfaceBrush}"
+                <Border IsVisible="{Binding ShowDeltaChip}" Background="{DynamicResource SurfaceBrush}"
                         CornerRadius="9" Padding="7,2" VerticalAlignment="Center">
                     <TextBlock Text="{Binding DeltaText}" FontSize="10"
                                Foreground="{DynamicResource DskText2Brush}" />
@@ -78,7 +78,7 @@
             <!-- 和首页同一个 OptionPicker：选项 / 选中值都直接借看板字段，两边改的是同一份设置 -->
             <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" Glass="True"
                               ShowMeta="False"
-                              MaxWidth="78" Margin="0,0,6,0" VerticalAlignment="Center"
+                              MaxWidth="64" Margin="0,0,6,0" VerticalAlignment="Center"
                               TopmostPopup="True"
                               IsVisible="{Binding CanPickRange}"
                               Options="{Binding RangeOptions}"
@@ -86,7 +86,7 @@
                               ToolTip.Tip="切换时间范围，和首页「数据看板」同步" />
             <ctl:OptionPicker Grid.Column="3" Classes="TrendPick" Compact="True" Pill="True" Glass="True"
                               ShowMeta="{Binding SourceShowMeta}"
-                              MaxWidth="116" VerticalAlignment="Center"
+                              MaxWidth="92" VerticalAlignment="Center"
                               TopmostPopup="True"
                               IsVisible="{Binding CanPickSource}"
                               Options="{Binding SourceOptions}"

@@ -16,11 +16,9 @@ using MiHomeHub.Services.Setup;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 using System.Diagnostics;
-using System.Runtime.Versioning;
 
 namespace MiHomeHub;
 
-[SupportedOSPlatform("windows")]
 public partial class App : Application
 {
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -42,8 +40,32 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         RequestedThemeVariant = ThemeStore.CurrentVariant;
+        // 未处理异常的落盘兜底：没有它，macOS 上一次未捕获异常只会变成一条
+        // 「Abort trap: 6」崩溃报告，栈里全是没符号的托管地址，事后查不出原因。
+        InstallCrashLog();
         // 全局 ToolTip 形状：单行胶囊、换行改小圆角矩形（见 Controls/ToolTipShape.cs）
         Controls.ToolTipShape.Install();
+
+        // 窗口尺寸自检（--self-test）：开一个真窗口跑「放大 / 还原」回归，不进正常启动流程
+        if (Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                var code = 2;
+                try
+                {
+                    code = await Services.WindowSelfTest.RunAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[self-test] EXCEPTION: " + ex);
+                }
+                Environment.Exit(code);
+            }, DispatcherPriority.Background);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
         // 卡片投影偏好可能在启动前就是关闭状态，先落到资源再建窗口，避免首帧闪一下投影
         CardShadowScope.Apply(AppSettingsStore.CardShadow);
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -59,6 +81,14 @@ public partial class App : Application
 
             // 升级/换目录后 Run 键里可能还是旧 exe 路径
             StartupRegistration.Sync();
+
+            // macOS：直接跑 bin 里的可执行文件时没有 bundle，Dock 会显示成通用「exec」图标；
+            // 这里统一把应用图标塞给 NSApplication，双击 .app 和开发直跑看到的图标一致
+            Services.MacOS.MacOsAppIcon.Apply();
+
+            // 可选匿名统计：Windows 由安装界面的勾选决定初始开关（默认开）；macOS 没有安装引导，
+            // 首次运行先补上默认开启再建主界面，设置页里的开关才不会先显示成「已关闭」
+            Services.Telemetry.TelemetryService.ApplyFirstRunDefault();
 
             // 静默启动只创建窗口句柄供托盘使用，不构建完整主界面。
             // 只有「开机自启拉起的实例」才可能静默：手动打开永远给主界面，否则用户点图标像没反应。
@@ -77,6 +107,12 @@ public partial class App : Application
             }
             desktop.MainWindow = window;
 
+            // 系统级退出（macOS：Dock 图标右键 → 退出 / ⌘Q）走的是 lifetime 的 ShutdownRequested，
+            // 随后窗口会被程序化关闭。默认的「关窗收进托盘」会把这次关闭 cancel 掉，
+            // 于是系统收到的是「用户取消」(-128)，表现为点退出毫无反应、只能强杀。
+            // 这里在真正退出前先放行，让关闭流程走完。
+            desktop.ShutdownRequested += (_, _) => window.AllowSystemShutdown();
+
             // 桌面组件：读上次的分区布局，开着的分区直接贴回桌面（主窗口收起进托盘也照样显示）
             Services.DesktopHost.Initialize((MainViewModel)window.DataContext);
             if (window.DataContext is MainViewModel mainVm)
@@ -85,7 +121,6 @@ public partial class App : Application
                 // 「关于」页更新要用：安装器替换目录前必须先真正退出本进程
                 mainVm.RequestExit = window.ExitApplication;
             }
-            // 可选匿名统计：默认关闭，只有用户在设置里开启后才会有网络请求
             Services.Telemetry.TelemetryService.Init();
             // 界面线程看门狗：卡死时把「卡了多久、哪台系统」写进 crash.log，方便回来定位
             Services.RuntimeDiagnostics.AttachUiThread();
@@ -103,10 +138,47 @@ public partial class App : Application
             // 单实例：重复启动的进程会发信号过来，弹出主界面
             Services.SingleInstance.BeginWatch(() => ShowMainWindow(window));
 
+            // macOS：点 Dock 图标要把收进菜单栏的主界面叫回来。
+            // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
+            // 应用被激活而主窗口是收起状态时，把它显示出来。
+            if (OperatingSystem.IsMacOS())
+            {
+                // 先登记主窗口、再接管 AppKit 的 reopen：
+                // 原生回调里直接把它从 Dock 里放出来，不必等 Avalonia 的激活事件。
+                Services.MacOS.MacOsWindowInterop.TrackMainWindow(window);
+                Services.MacOS.MacOsWindowInterop.InstallReopenHandler();
+                StartMacActivationWatch(window);
+            }
+
+            // macOS：点 Dock 图标 = 系统发 reopen 事件（Avalonia 的 lifetime 把它转成
+            // Activated(ActivationKind.Reopen)）。窗口最小化后 IsVisible 仍是 true，
+            // 所以上面那条「前台上升沿」的看门狗看不见它，点了 Dock 没反应就是这个原因。
+            // 这里单独接住 reopen：原生 deminiaturize（窗口隐藏时后端不会推状态给 NSWindow）
+            // + 显示 + 激活。
+            //
+            // 注意：ClassicDesktopStyleApplicationLifetime 并不实现 IActivatableLifetime
+            // （反射实测：它的接口只有 IClassicDesktopStyleApplicationLifetime /
+            // IControlledApplicationLifetime / IApplicationLifetime / IDisposable），
+            // 所以 `desktop is IActivatableLifetime` 永远是 false，订阅从未发生 —— 这就是
+            // 「点 Dock 没反应」的真正原因。承载事件的是 Avalonia.Native 的
+            // MacOSActivatableLifetime，要通过 Application.TryGetFeature 拿。
+            if (OperatingSystem.IsMacOS()
+                && Avalonia.Application.Current?.TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+                activatable.Activated += (_, e) =>
+                {
+                    if (e.Kind != ActivationKind.Reopen) return;
+                    Dispatcher.UIThread.Post(() => RestoreMainWindow(window));
+                };
+
             // 全局低层输入钩子（鼠标双击桌面 / 全局快捷键）装在专用钩子线程上（Services/HookPump）：
             // 低层钩子是全局同步的，挂在 UI 线程上时界面一卡，整台机器的输入都在排队等它。
             // 安装动作仍推迟到界面空闲，只是别和首帧抢资源；--no-hooks / hooks.off 时整套不装。
             Dispatcher.UIThread.Post(() => InstallInputHooks(window), DispatcherPriority.ApplicationIdle);
+
+            // macOS：桌面分区卡片的显隐快捷键（Carbon 注册，不需要辅助功能权限）
+            if (OperatingSystem.IsMacOS())
+                InstallDesktopShortcut();
+
 
             // 预热默认字体：强制创建并缓存 GlyphTypeface，避免运行时每排版一次就新建一份
             // 导致 gen2 老生代累积大量字体对象（实测可达 100 MB+）
@@ -127,11 +199,18 @@ public partial class App : Application
     private TrayIconHost? _trayIcon;
     private TrayMenuWindow? _trayMenu;
 
+    /// <summary>
+    /// 托盘图标没建起来（macOS 上状态栏图标创建失败）。这时「关闭时收进托盘」会把应用
+    /// 藏起来且无处找回，所以关窗按钮改成直接退出。
+    /// </summary>
+    internal static bool TrayUnavailable { get; private set; }
+
     /// <summary>界面空闲后安装两个低层输入钩子，并把真实的安装结果同步给「快捷键」页。</summary>
     private static void InstallInputHooks(MainWindow window)
     {
-        // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）
-        if (!Services.HookPump.Start())
+        // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）。
+        // macOS 没有低层钩子，双击走 CGEventTap、快捷键走 Carbon，这条 Win32 泵不用起。
+        if (OperatingSystem.IsWindows() && !Services.HookPump.Start())
         {
             Services.DesktopLog.Write("input hooks skipped（钩子线程未启动，或已被 --no-hooks / hooks.off 禁用）");
         }
@@ -142,12 +221,118 @@ public partial class App : Application
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
     }
 
+    /// <summary>
+    /// macOS：注册「显示 / 隐藏桌面分区卡片」的全局快捷键。
+    ///
+    /// <para>
+    /// 桌面双击在 macOS 上做不了：监听双击要用 CGEventTap，那需要「辅助功能」授权，
+    /// 而本项目自签分发、每次重编译签名都变 → 系统把新程序当成另一个应用 → 授权被重置。
+    /// 改用 Carbon 的 <c>RegisterEventHotKey</c>：系统级全局热键，<b>不需要任何授权</b>，
+    /// 组合固定（设置页可从预设里挑）。
+    /// </para>
+    /// </summary>
+    private static void InstallDesktopShortcut()
+    {
+        Services.MacOS.MacOsCarbonHotkey.Pressed += combo =>
+        {
+            try
+            {
+                Services.DesktopLog.Write($"macOS 桌面组件快捷键触发 combo={combo}");
+                Services.DesktopHost.ToggleFromTray();
+            }
+            catch (Exception ex)
+            {
+                Services.DesktopLog.Write($"桌面组件快捷键处理失败: {ex.GetType().Name}: {ex.Message}");
+            }
+        };
+
+        var combo = Services.AppSettingsStore.DesktopToggleHotkey;
+        if (string.IsNullOrWhiteSpace(combo)) return;
+        if (!Services.MacOS.MacOsCarbonHotkey.TryRegister(combo))
+            Services.DesktopLog.Write($"桌面组件快捷键注册失败 combo={combo}（可能已被其它程序占用）");
+    }
+
+    /// <summary>托盘菜单打开的时刻：这段时间内不做「激活就弹窗」，免得用户点菜单时窗口自己冒出来。</summary>
+    private static DateTime _trayMenuOpenedAt = DateTime.MinValue;
+
+    /// <summary>
+    /// macOS：应用被激活（点 Dock 图标、切回本应用）时，把收进菜单栏的主界面叫回来。
+    /// Windows 上这一步由系统任务栏负责，macOS 没有等价物，只能自己盯前台应用变化。
+    /// </summary>
+    private static void StartMacActivationWatch(MainWindow window)
+    {
+        // 启动瞬间应用自己就是前台，别把这个当成「用户点了 Dock」
+        var wasFrontmost = true;
+        var startedAt = DateTime.UtcNow;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+        timer.Tick += (_, _) =>
+        {
+            // 点 Dock 图标：原生 reopen 已经被我们接管（MacOsWindowInterop.InstallReopenHandler），
+            // 窗口在原生侧已经放出来了；这里把 Avalonia 的状态对齐，并补一次托盘/侧栏的恢复动作。
+            if (Services.MacOS.MacOsWindowInterop.ConsumeReopenRequests() > 0)
+            {
+                Services.DesktopLog.Write("macOS reopen → restore main window");
+                RestoreMainWindow(window);
+                return;
+            }
+
+            var frontmost = Services.MacOS.MacOsForeground.IsForegroundProcess();
+            var rising = frontmost && !wasFrontmost;
+            wasFrontmost = frontmost;
+
+            // 最小化这一档每拍都对一次账，不等「前台上升沿」：
+            // 窗口最小化时应用本来就在前台，用户再点 Dock 图标不会产生上升沿，
+            // 只等上升沿就永远等不到那次「点 Dock 唤回」。
+            // 判据是原生窗口的状态：AppKit 点 Dock 时会自己 deminiaturize，
+            // 而 Avalonia 的 WindowState 可能还停在 Minimized，两边对不上就恢复不了。
+            if (window.WindowState == WindowState.Minimized)
+            {
+                try
+                {
+                    if (Services.MacOS.MacOsWindowInterop.IsMiniaturized(window))
+                    {
+                        // 原生窗口还收在 Dock 里。只有「应用刚被叫到前台」才动手：
+                        // 用户自己点黄键最小化时应用可能仍是前台，不能跟这一步抢。
+                        if (!rising) return;
+                        Services.DesktopLog.Write("macOS activation → 原生窗口仍在 Dock，主动还原");
+                        Services.MacOS.MacOsWindowInterop.RestoreMainWindow(window);
+                        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                        if (!window.IsVisible) window.Show();
+                        window.Activate();
+                        return;
+                    }
+
+                    window.WindowState = WindowState.Normal;
+                    if (!window.IsVisible) window.Show();
+                    window.Activate();
+                    Services.DesktopLog.Write("macOS activation → 原生窗口已还原，对齐 WindowState");
+                }
+                catch (Exception ex)
+                {
+                    Services.DesktopLog.Write($"[showmain] 还原对账失败: {ex.Message}");
+                }
+                return;
+            }
+
+            if (!rising) return;
+            // 启动后 5 秒内的首次激活是启动本身带起来的，不当作用户操作
+            if (DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(5)) return;
+            // 刚点过托盘菜单：菜单交互也会让应用短暂上前台，这时不要弹窗
+            if (DateTime.UtcNow - _trayMenuOpenedAt < TimeSpan.FromSeconds(3)) return;
+            if (window.IsVisible) return;
+            Services.DesktopLog.Write("macOS activation → show main window");
+            ShowMainWindow(window);
+        };
+        timer.Start();
+    }
+
     private void SetupTray(MainWindow main, IClassicDesktopStyleApplicationLifetime desktop, bool silent)
     {
         _trayMenu = new TrayMenuWindow((MainViewModel)main.DataContext!);
         _trayMenu.ShowMainRequested += () => ShowMainWindow(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
+        _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
         _trayMenu.RestartRequested += () => RestartApplication(main);
         _trayMenu.ExitRequested += main.ExitApplication;
 
@@ -155,16 +340,34 @@ public partial class App : Application
         void Start(object? sender, EventArgs e)
         {
             main.Opened -= Start;
-            _trayIcon = new TrayIconHost(main, "米家 · 控制中心");
-            _trayIcon.LeftClicked += () => ShowMainWindow(main);
-            _trayIcon.RightClicked += () => OpenTrayMenu(main);
-            // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
-            _trayIcon.BalloonClicked += () => ShowMainWindow(main);
+            _trayIcon = TrayIconHost.Create(main, "米家 · 控制中心");
+            if (_trayIcon is null)
+            {
+                // 托盘没建起来（macOS 上状态栏图标创建失败）：绝不能把窗口收进托盘，
+                // 否则应用就藏起来再也找不回来了。改成关窗即退出。
+                TrayUnavailable = true;
+                DesktopLog.Write("tray icon unavailable → close button exits the app");
+            }
+            else
+            {
+                _trayIcon.LeftClicked += () => ShowMainWindow(main);
+                _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
+                _trayIcon.BalloonClicked += () => ShowMainWindow(main);
+
+                // macOS：状态栏图标点开的是原生菜单，交互全走这些命令
+                _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
+                _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
+                _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
+                _trayIcon.OpenSettingsRequested += () => OpenSettings(main);
+                _trayIcon.RestartRequested += () => RestartApplication(main);
+                _trayIcon.ExitRequested += main.ExitApplication;
+            }
 
             // 启动自动检查发现新版本时走托盘气泡，不抢焦点（强制更新另有模态框）
             if (main.DataContext is MainViewModel vm)
             {
-                vm.NotifyUser = (title, text) => _trayIcon.Notify(title, text);
+                vm.NotifyUser = (title, text) => _trayIcon?.Notify(title, text);
                 // 托盘图标刚建好，这时才弹得出来：补提示上次检查缓存的「有新版本」
                 vm.NotifyCachedUpdate();
             }
@@ -174,7 +377,17 @@ public partial class App : Application
                 // 恢复常态属性再收起：之后从托盘打开要正常出现在任务栏、不再透明
                 main.Opacity = 1;
                 main.ShowInTaskbar = true;
-                main.Hide();
+                if (TrayUnavailable)
+                {
+                    // 托盘没建起来：静默启动不能把唯一入口藏掉，否则用户登录后看不到任何东西。
+                    // 保持主窗口可见（不抢焦点由启动参数决定），至少可以正常操作和关窗。
+                    main.Show();
+                    DesktopLog.Write("tray unavailable → keep main window visible after silent startup");
+                }
+                else
+                {
+                    main.Hide();
+                }
                 main.CompleteSilentStartup();
                 // 静默启动即收进托盘：立即回收内存，让开机自启的常驻进程体积最小
                 Services.MemoryTrimmer.TrimReleasedUi();
@@ -195,6 +408,7 @@ public partial class App : Application
     private void OpenTrayMenu(MainWindow main)
     {
         if (_trayMenu is null) return;
+        _trayMenuOpenedAt = DateTime.UtcNow;
         // 按托盘图标的真实位置定位；图标记不到时退回鼠标位置（比如收在溢出区里）
         var cursor = TrayMenuWindow.CursorPosition();
         var anchor = _trayIcon?.IconRect() is { } rect
@@ -204,11 +418,101 @@ public partial class App : Application
         _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
     }
 
+    /// <summary>
+    /// 托盘菜单「设置」：把主窗口叫出来并直接进设置页。
+    /// <para>
+    /// 设置页是主界面内容树里的一个对话框（<c>SettingsDialogView</c>，绑定 <c>IsSettingsOpen</c>），
+    /// 窗口收进托盘时整棵内容树会被拆掉，所以要先切标志位再显示：
+    /// 显示时内容树重建，绑定的 <c>IsSettingsOpen</c> 已经是 true，弹窗直接就在。
+    /// </para>
+    /// </summary>
+    private static void OpenSettings(MainWindow main)
+    {
+        if (main.DataContext is MainViewModel vm) vm.OpenSettingsCommand.Execute(null);
+        ShowMainWindow(main);
+    }
+
     private static void ShowMainWindow(MainWindow main)
     {
+        Services.DesktopLog.Write(
+            $"[showmain] before visible={main.IsVisible} state={main.WindowState} opacity={main.Opacity} size={main.Width}x{main.Height} pos={main.Position}");
+
+        // 托盘菜单 / 第二实例唤回也走这里。窗口在 macOS 上是「隐藏 + 原生已 miniaturize」时，
+        // 只改 WindowState 不一定能把它从 Dock 里还原（Avalonia 收不到状态回落），
+        // 所以先走一遍原生还原：deminiaturize + makeKeyAndOrderFront + 激活应用。
+        if (OperatingSystem.IsMacOS())
+        {
+            // 窗口句柄可能比登记那一刻才刚建好：每次唤回都重新登记一次，原生回调才能拿到它
+            Services.MacOS.MacOsWindowInterop.TrackMainWindow(main);
+            Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
+        }
+
         if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
         if (!main.IsVisible) main.Show();
         main.Activate();
+        Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity} state={main.WindowState}");
+
+        if (OperatingSystem.IsMacOS())
+        {
+            // deminiaturize: 在「空间切换 / Dock 收回动画」期间会被 AppKit 静默吞掉，
+            // 一次没放出来就再也不会有第二次机会（用户看到的就是「点了没反应」）。
+            // 350ms 后复核原生状态，还在 Dock 里就再放一次。
+            var retry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            retry.Tick += (_, _) =>
+            {
+                retry.Stop();
+                try
+                {
+                    if (!Services.MacOS.MacOsWindowInterop.IsMiniaturized(main)) return;
+                    Services.DesktopLog.Write("[showmain] 仍在 Dock，重试原生还原");
+                    Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
+                    if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
+                    main.Activate();
+                }
+                catch (Exception ex)
+                {
+                    Services.DesktopLog.Write($"[showmain] 重试还原失败: {ex.Message}");
+                }
+            };
+            retry.Start();
+        }
+    }
+
+    /// <summary>
+    /// 点 Dock 图标（macOS reopen）后把主窗口叫回来。
+    /// <para>
+    /// 原生侧的还原（deminiaturize + makeKeyAndOrderFront + 激活）由
+    /// <see cref="ShowMainWindow"/> 统一负责，这里只是语义上的入口：
+    /// 无论窗口是收进 Dock、藏在托盘还是被别的窗口盖住，都走同一条恢复链路。
+    /// </para>
+    /// </summary>
+    private static void RestoreMainWindow(MainWindow main) => ShowMainWindow(main);
+
+    private static void InstallCrashLog()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Services.CrashLog.Write("AppDomain", e.ExceptionObject as Exception);
+
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Services.CrashLog.Write("UnobservedTask", e.Exception);
+            e.SetObserved();
+        };
+
+        try
+        {
+            Dispatcher.UIThread.UnhandledException += (_, e) =>
+            {
+                Services.CrashLog.Write("UI", e.Exception);
+                // 兜底：单条 UI 回调抛异常不应该把整个进程带走（macOS 上就是直接 abort，
+                // 系统弹「MiHomeHub 意外退出」）。记完日志继续跑，坏掉的最多是一个组件。
+                e.Handled = true;
+            };
+        }
+        catch
+        {
+            // 老版本 Avalonia 没有这个事件，记 AppDomain 的那份就够了
+        }
     }
 
     private static void ToggleTheme(MainWindow main)
@@ -229,6 +533,28 @@ public partial class App : Application
     {
         // 先放掉单实例互斥体再拉新进程：否则新进程会判定已有实例在跑、弹一下旧窗口就退出
         Services.SingleInstance.Release();
+
+        // macOS 从 .app 启动时必须走 open 重新拉起整个 bundle：
+        // 直接执行 Contents/MacOS/MiHomeHub 会绕过 Info.plist，Dock 图标/激活策略都会退化。
+        if (OperatingSystem.IsMacOS() && Services.MacOS.MacOsUpdater.TryGetRunningBundle(out var bundle))
+        {
+            try
+            {
+                var startInfo = new ProcessStartInfo("/usr/bin/open") { UseShellExecute = false };
+                startInfo.ArgumentList.Add("-n");
+                startInfo.ArgumentList.Add(bundle);
+                startInfo.ArgumentList.Add("--args");
+                startInfo.ArgumentList.Add("--show");
+                Process.Start(startInfo);
+                main.ExitApplication();
+                return;
+            }
+            catch (Exception ex)
+            {
+                Services.DesktopLog.Write($"[restart] open bundle 失败，回退直接启动: {ex.Message}");
+            }
+        }
+
         if (Environment.ProcessPath is { } exe)
             Process.Start(new ProcessStartInfo(exe, "--show") { UseShellExecute = true });
         main.ExitApplication();

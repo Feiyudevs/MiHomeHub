@@ -49,7 +49,7 @@ MiHomeHub 的取舍很明确：视觉不将就，控制不打折。
 ### 控制齐全，不挑型号
 
 - **常用品类做深**：灯的亮度 / 色温 / 模式，空调的模式 / 温度 / 风速 / 摆风，窗帘的开合 / 暂停 / 百分比，**风扇的挡位 / 无级调速 / 摆风 / 模式**，开关插座、传感器、环境读数、耗材寿命。
-- **摄像头**：设备本身照常控制（开关、侦测、耗材读数全走云端属性）；**实时画面**由本地 [go2rtc](https://github.com/AlexxIT/go2rtc) 桥接后在浏览器打开——米家云端接口不含视频流，画面必须走局域网 P2P，配置步骤见 `docs/摄像头与风扇兼容.md`。
+- **摄像头**：设备本身照常控制（开关、侦测、耗材读数全走云端属性）；**实时画面**由程序内置的画面源（[go2rtc](https://github.com/AlexxIT/go2rtc)）在局域网直连摄像机取流，再由程序自己解开铺在详情页 / 桌面监控卡里——不开浏览器、不装播放器、不依赖系统 HEVC 组件（Windows 走随包软解，macOS 走系统 VideoToolbox）。米家云端接口不含视频流，画面必须走局域网 P2P，排查说明见 `docs/摄像头与风扇兼容.md`。
 - **冷门型号也能控**：面板按设备自己的能力自动生成——该出现滑杆就滑杆，该出现下拉就下拉，新买的设备不用等适配，**不为单个型号写死**。
 - **设备组与组内成员**（灯组、开关组）一起开关，组里任何一台状态变了都会同步；单盏灯也能查出它所在灯组的场景和自动化。
 - **小爱音箱**：语音指令下发、音量与播放控制。
@@ -185,18 +185,56 @@ package.cmd -SkipInstaller :: 只出单文件 exe
 
 等价的 PowerShell 入口：`.\scripts\build.ps1 [-NoRun]`、`.\scripts\release.ps1 [-Bump patch] [-SkipInstaller]`。
 
+## macOS 版
+
+同一套 C# / .NET 10 + Avalonia 代码也能编出 macOS 版：设备控制、桌面分区组件、
+全局快捷键、托盘菜单、开机自启、更新检查都可用，Windows 端一行代码不用改。
+macOS 专用的部分收在 `Services/MacOS/`（AppKit / CoreGraphics / Carbon 的薄封装），
+Windows 专用的部分收在 `Services/Setup/` 与 `Services/DesktopEmbed.cs` 等处，
+两边用 `OperatingSystem.IsWindows()` / `IsMacOS()` 分开，不互相牵扯。
+
+自己编一份：
+
+```bash
+git clone https://github.com/Feiyudevs/MiHomeHub.git
+cd MiHomeHub
+bash build/macos/publish-test-build.sh          # 两个架构一起出：osx-arm64 + osx-x64
+bash build/macos/publish-test-build.sh --rid osx-arm64   # 只出 Apple Silicon
+```
+
+脚本会出 `.app` 与 `.dmg`（`output/macos-build-next/<rid>/`），并校验包内版本戳与当前提交一致。
+产物是自签（未公证）的，第一次打开需要放行：右键点 app 或 dmg →「打开」→ 再点「打开」，
+或在「系统设置 → 隐私与安全性」里点「仍要打开」。
+
+macOS 上有几处和 Windows 不一样，都是有意为之：
+
+- **桌面分区组件**贴的是访达桌面那一层（比访达图标层高一层、比普通窗口低），
+  不抢焦点、点它不会把正在用的窗口顶掉；拖动、拉伸、悬停展开的逻辑与 Windows 版一致。
+- **全局快捷键**走系统的 `RegisterEventHotKey`，不需要「辅助功能」权限，可以同时注册多条；
+  录制组合键时才可能用到 `CGEventTap`，没授权也能在设置窗口里直接按键录入。
+- **开机自启**用 `~/Library/LaunchAgents` 下的 launchd 任务；写入失败（比如目录被锁）
+  不会带崩启动，只在设置页写明原因。
+- **更新**读按架构分开的 `update-macos-<rid>.json`，与仓库根目录里给 Windows 用的 `update.json`
+  是两条互不干扰的通道。
+
+这一版还没适配的两项（都依赖 Windows 专属实现）：**监控分区**（摄像头实时预览，
+依赖 Media Foundation / D3D11 解码链）和**桌面数据卡**（依赖 Win32 玻璃宿主）。
+macOS 上这两项的入口不显示（设备详情里的「实时画面」也不会出现），其余功能不受影响。
+
 ## 使用
 
 1. 运行 `publish\sc-win-x64\MiHomeHub.exe`。
 2. 首次在设置 → 账号中点「获取二维码」，用米家 App 扫码登录。
 3. 登录后自动同步家庭、房间、设备与场景；后续启动可一键登录。
 
-登录凭证保存在 `%APPDATA%\Feiyu\MiHomeHub\auth.json`，以 Windows DPAPI 加密（仅当前用户可解密），
-**不要提交或分享**，详见 [SECURITY.md](SECURITY.md)。
+登录凭证保存在 `%APPDATA%\Feiyu\MiHomeHub\auth.json`，以 Windows DPAPI 加密（仅当前用户可解密）；
+macOS 同一份文件在 `~/Library/Application Support/Feiyu/MiHomeHub/`，以本机密钥派生的 AES-256-GCM 加密
+（换机器解不开，也不写系统钥匙串）。**不要提交或分享**，详见 [SECURITY.md](SECURITY.md)。
 
-### 匿名使用统计（默认关闭）
+### 匿名使用统计（默认开启，可关闭）
 
-「设置 → 关于 → 隐私」里的匿名使用统计需要手动打开才会工作，关掉时不会产生任何上报请求。开启后只上报以下事件，用于判断版本分布、控制可靠性与更新链路健康度：
+Windows 在安装界面的「匿名使用统计」勾选决定初始开关（默认勾选）；macOS 没有安装引导，首次运行默认开启。
+开关在「设置 → 隐私」里，随时可以关掉，关掉后不会产生任何上报请求。开启后只上报以下事件，用于判断版本分布、控制可靠性与更新链路健康度：
 
 - `app_launch`：启动（附版本、平台、是否静默启动）
 - `mijia_login`：登录方式（auto / quick / qr）与结果

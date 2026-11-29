@@ -67,19 +67,22 @@ public abstract partial class DesktopZoneVm : ObservableObject
         _isTopmost = model.Topmost;
         _contentVisible = !model.Collapsed;
         // 构造器里不能调虚成员：DataCardVm 的 MaxWidthDip 依赖派生字段 _def，
-        // 那时还没赋值，会直接 NRE。这里先用公共上下限，派生类拿到自己的定义后再按档位夹一次。
-        _width = Math.Clamp(model.Width, DesktopGroupModel.MinWidth, DesktopGroupModel.MaxWidth);
-        // 老配置里的 300 / 320 宽在构造时归到统一档（400）：直接写模型，不触发 Save，
-        // 下一轮落盘自然收敛；数据卡由派生类重新夹一次。
-        model.Width = _width;
+        // 那时还没赋值，会直接 NRE。这里只做「配置坏了就收敛」——配置里没写宽度、或宽度越出
+        // 所有组件共用的那一圈（空气小卡 150 ~ 分区 800），才把模型拉回合法值；
+        // 配置里本来就是有效宽度（例如空气小卡的 162）一个字都不改，
+        // 具体到各自那一档的上下限，由派生类拿到自己的定义后再夹一次（数据卡就是这么做的）。
+        var raw = model.Width > 0 ? model.Width : DesktopGroupModel.DefaultWidth;
+        _width = Math.Clamp(raw, DesktopCardSize.CompactMinWidth, DesktopGroupModel.MaxWidth);
+        // 只有真的越界才写回模型，不触发 Save：下一轮落盘自然收敛。
+        if (Math.Abs(model.Width - raw) > 0.5) model.Width = _width;
         _dissolveLabel = DangerText;
         _sortLabel = SmartSortText;
     }
 
-    /// <summary>宽度下限（DIP）：分区统一 400，空气小卡 194（由派生类覆盖）。</summary>
+    /// <summary>宽度下限（DIP）：分区 260（宫格最少一列的位置），空气小卡 150（由派生类覆盖）。</summary>
     protected virtual double MinWidthDip => DesktopGroupModel.MinWidth;
 
-    /// <summary>宽度上限（DIP）：与下限同值 = 宽度锁死，不再允许把卡片拉宽。</summary>
+    /// <summary>宽度上限（DIP）：分区 800（两列大卡并排），数据卡由派生类覆盖。</summary>
     protected virtual double MaxWidthDip => DesktopGroupModel.MaxWidth;
 
     /// <summary>默认宽度（DIP）：右键菜单「恢复默认大小」回到的这一档。</summary>
@@ -148,6 +151,12 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>内容透明度：展开 1、折叠 0。折叠时内容已被裁掉，纯做淡出。</summary>
     public double ContentOpacity => Collapsed ? 0 : 1;
 
+    /// <summary>
+    /// 上下两条边的高度热区是否显示：折叠时只剩一条标题栏、拖高度没有意义；
+    /// 监控卡的高度由 16:9 画面按宽度推出来，不接受手拉，所以也不显示。
+    /// </summary>
+    public bool ShowHeightGrips => !Collapsed && AcceptsCustomHeight;
+
     /// <summary>折叠箭头角度：折叠时朝下（点了会展开），展开时旋 180° 朝上。</summary>
     public double CollapseArrowAngle => Collapsed ? 0 : 180;
 
@@ -167,6 +176,8 @@ public abstract partial class DesktopZoneVm : ObservableObject
         Model.Collapsed = value;
         OnPropertyChanged(nameof(ContentOpacity));
         OnPropertyChanged(nameof(CollapseArrowAngle));
+        // 折叠 / 展开时上下两条高度热区一起换显隐
+        OnPropertyChanged(nameof(ShowHeightGrips));
         DesktopHost.Save();
 
         _fadeTimer?.Dispose();

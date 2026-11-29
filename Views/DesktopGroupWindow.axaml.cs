@@ -12,6 +12,7 @@ using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Widgets;
 
@@ -48,6 +49,11 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private DispatcherTimer? _chromeTimer;
     private DispatcherTimer? _settleTimer;
     private int _settlePasses;
+
+    // macOS 磨砂巡检：前几拍补打（等 Avalonia 的绘制视图建好），之后低频核对层序
+    private DispatcherTimer? _macBlurTimer;
+    private int _macBlurPasses;
+    private bool _macBlurReported;
 
     // WndProc 子类：压掉一切非本意的 Z 序变化（Avalonia 写位置/尺寸的 SetWindowPos 不带 NOZORDER）
     private DesktopNative.WndProcDelegate? _wndProcDelegate;
@@ -93,6 +99,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     // 四角拉伸：宽高一起改（无固定比例），高度落盘进模型的 Height
     private bool _cornerResize;
+
+    /// <summary>只改高度（拖上 / 下缘）：宽度与 X 一律不动，复用四角那套会话。</summary>
+    private bool _verticalOnly;
     private double _resizeStartHeight;
     private int _resizeStartY;
     private bool _resizeFromTop;
@@ -230,12 +239,20 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     private void AttachDesktop()
     {
+        // macOS 没有 HWND / Progman / DWM 这一套：贴桌面改成 NSWindow 的 level + collectionBehavior，
+        // 整条 Windows 路径（WndProc 子类、cloak、RGN 圆角、玻璃宿主）一概不适用
+        if (OperatingSystem.IsMacOS())
+        {
+            AttachDesktopMac();
+            return;
+        }
+
         _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         if (_hwnd == nint.Zero) return;
 
-        // 调试口子：MIHOMEHUB_DESKTOP_DEBUG=1 时不贴桌面、改为置顶普通窗口，
-        // 方便在其它窗口之上肉眼核对卡片排版/圆角/磨砂（正式运行时环境变量不存在，走正常贴桌面路径）。
-        if (DebugMode)
+        // 显式置顶预览（MIHOMEHUB_DESKTOP_PREVIEW=1）：不贴桌面、改成置顶普通窗口，
+        // 方便在其它窗口之上肉眼核对卡片排版/圆角/磨砂。日志开关不再影响层级。
+        if (DesktopPreview.OnTop)
         {
             Topmost = true;
             DesktopEmbed.KillSystemFrame(_hwnd);
@@ -295,6 +312,156 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         StartMaterialSettle();
     }
 
+    /// <summary>
+    /// macOS 版贴桌面。Windows 那套「owner=Progman + 压底 + NOACTIVATE + DWM 圆角/玻璃宿主」
+    /// 在 macOS 上没有对应物，逐项换成 AppKit 的等价手段：
+    /// <list type="bullet">
+    /// <item><b>不抢焦点</b>：ShowActivated=false + 窗口子类覆写 canBecomeKeyWindow
+    /// （等价 Windows 的 WS_EX_NOACTIVATE）—— 点卡片不会把用户正在用的窗口顶掉。</item>
+    /// <item><b>无边框</b>：SystemDecorations=None（XAML 里已设，这里只兜底）。</item>
+    /// <item><b>磨砂</b>：自建的 NSVisualEffectView（BehindWindow + HUDWindow + Active），
+    /// Avalonia 自带的 AcrylicBlur 在 macOS 上不生效（那层 effect view 恒 hidden=1）。</item>
+    /// <item><b>贴桌面层</b>：NSWindow.setLevel(kCGDesktopIconWindowLevel + 1) ——
+    /// 访达桌面窗铺满整块屏幕且层级更低，卡片停在壁纸层会被它整个盖住，点不动也拖不动。</item>
+    /// <item><b>跟着所有桌面空间、不进 Cmd+Tab</b>：setCollectionBehavior(Stationary|CanJoinAllSpaces|IgnoresCycle)。</item>
+    /// <item><b>标题栏图钉（置顶）</b>：改用 kCGFloatingWindowLevel 抬出桌面卡片层。</item>
+    /// </list>
+    /// 拿不到 NSWindow 指针时 MacOsWindowInterop 内部会安静跳过：卡片退化成普通浮窗，程序不崩。
+    /// </summary>
+    private void AttachDesktopMac()
+    {
+        // 不抢焦点
+        ShowActivated = false;
+
+        // 无边框（XAML 已设时不重复写，省一次属性变更）
+        if (SystemDecorations != Avalonia.Controls.SystemDecorations.None)
+            SystemDecorations = Avalonia.Controls.SystemDecorations.None;
+
+        // 显式置顶预览（MIHOMEHUB_DESKTOP_PREVIEW=1）：只在需要肉眼核对排版时置顶，
+        // 日志开关不参与层级判定 —— 分区任何时候都不该浮到普通窗口之上
+        if (DesktopPreview.OnTop)
+        {
+            Topmost = true;
+            ApplyChromeMac();
+            StartMacBlurWatch();
+            return;
+        }
+
+        // 磨砂 / 主题
+        ApplyChromeMac();
+
+        // 贴桌面 + 桌面空间行为
+        MacOsWindowInterop.SetCollectionBehavior(this);
+        // 抬到桌面卡片层：访达桌面窗（kCGDesktopIconWindowLevel）铺满整块屏幕，
+        // 停在壁纸层会被它整个盖住 → 卡片点不动、拖不动；
+        // 与访达同层也不够 —— 主窗口一最小化，系统激活访达桌面，访达窗口就排到卡片前面。
+        // 卡片层比访达高一层、比普通窗口低，问题彻底消失。
+        MacOsWindowInterop.SetDesktopCardLevel(this);
+        // 原生窗口背景改成透明 + 非不透明，否则自绘圆角四周会露出黑边。
+        MacOsWindowInterop.MakeTransparent(this);
+        // 毛玻璃层 + 圆角裁剪（对应 Windows 的 DWM 圆角 / 亚克力）。
+        RefreshDesktopBlur();
+        // 点卡片不抢焦点（对应 Windows 的 WS_EX_NOACTIVATE）：
+        // ShowActivated=false 只管「显示时不要激活」，点击时照样会把 App 拉到前台。
+        MacOsWindowInterop.MakeNonActivating(this);
+        // 磨砂补打 + 巡检：层序被 Avalonia 改动后没有任何事件可依赖，只能主动核对
+        StartMacBlurWatch();
+
+        // 上次退出前钉住的分区：开机直接回到浮层
+        if (_vm.IsTopmost)
+            MacOsWindowInterop.SetFloatingLevel(this);
+
+        DesktopLog.Write($"[layer] mac group name={_vm.Name} level={MacOsWindowInterop.GetLevel(this)} " +
+                         $"want={(_vm.IsTopmost ? MacOsWindowInterop.FloatingWindowLevel : MacOsWindowInterop.DesktopCardWindowLevel)}");
+        DesktopLog.Write($"[layer] mac group state name={_vm.Name} {MacOsWindowInterop.DescribeWindow(this)}");
+    }
+
+    /// <summary>
+    /// macOS 版外观：
+    /// <list type="bullet">
+    /// <item>磨砂 = 自建的 NSVisualEffectView（BehindWindow + HUDWindow + Active），
+    /// 插在 contentView 最底层，卡片底色叠在模糊上 —— 和 Windows 版 DWM 亚克力的关系一致。</item>
+    /// <item>浅色底色预设时整块分区切浅色主题，否则白底上仍是近白字。</item>
+    /// </list>
+    /// 圆角不在这里处理：macOS 上由 contentView 与效果层各自的图层裁剪收口（对应 Windows 的 DWM 圆角），
+    /// 阴影仍由 XAML 的 BoxShadow 画。
+    /// </summary>
+    private void ApplyChromeMac()
+    {
+        var look = DesktopHost.Look;
+
+        // 底色是浅色（白色预设）时整块切浅色主题：文字、图标、描边全跟着主题资源走深色版
+        var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+        if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        // 卡面圆角只认 MacCorner 这一个来源：XAML 里写的是 20，效果层与 contentView 的裁剪也按 20，
+        // 三者必须同值 —— 差一档就会在四个角露出毛玻璃层的方形边，看着像卡里多套了一圈细框。
+        Root.CardSurface.CornerRadius = new CornerRadius(MacCorner);
+
+        // 窗口本身保持透明：底色交给 XAML 的 CardBrush，模糊交给下面自建的效果层。
+        // 透明档只在 XAML 里声明一次：运行期再赋 TransparencyLevelHint 会让 macOS 后端
+        // 重建渲染 surface，新 surface 按不透明处理，整块分区变成一块实心黑。
+        MacOsWindowInterop.MakeTransparent(this);
+        RefreshDesktopBlur();
+    }
+
+    /// <summary>
+    /// 重新贴一遍毛玻璃效果层（开/关、尺寸变了都要重贴）。
+    /// 尺寸用的是 ClientSize（Avalonia 在 macOS 上给的是「点」，与 NSSize 同单位，不用再乘 RenderScaling）。
+    /// </summary>
+    private void RefreshDesktopBlur()
+    {
+        var look = DesktopHost.Look;
+        // ClientSize 在布局跑完前可能是 0（刚打开时），退回窗口自身的宽高。
+        var size = ClientSize;
+        var width = size.Width > 1 ? size.Width : Width;
+        var height = size.Height > 1 ? size.Height : Height;
+        var ok = MacOsWindowInterop.SetDesktopBlur(this, look.Glass, MacCorner, width, height);
+        DesktopLog.Write($"[chrome] macOS 毛玻璃 glass={look.Glass} ok={ok} size={width:F0}x{height:F0}");
+    }
+
+    /// <summary>
+    /// macOS 磨砂补打 + 巡检。
+    /// <para>
+    /// 上屏头几拍补打：NSVisualEffectView 得等 contentView 里已经有 Avalonia 的绘制视图才摆得进去，
+    /// 刚 attach 时那层可能还没建好（SetDesktopBlur 会返回 false）。
+    /// 之后放慢成一拍一次的低频核对：Avalonia 重排 contentView 子视图（切主题、重设透明度、重上屏）
+    /// 会把磨砂层埋到绘制视图下面，而这件事没有任何回调可听 —— 埋掉之后那块卡就一直是「没有磨砂」的样子，
+    /// 直到用户再动一次外观。这里只读地核对层序，发现被埋了就重贴一次。
+    /// </para>
+    /// </summary>
+    private void StartMacBlurWatch()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+
+        _macBlurTimer?.Stop();
+        _macBlurPasses = 0;
+        _macBlurTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _macBlurTimer.Tick += (_, _) =>
+        {
+            if (_macBlurPasses < 3)
+            {
+                _macBlurPasses++;
+                RefreshDesktopBlur();
+                return;
+            }
+
+            _macBlurTimer!.Interval = TimeSpan.FromSeconds(2);
+            var pinned = MacOsWindowInterop.IsDesktopBlurPinned(this);
+            if (!_macBlurReported)
+            {
+                _macBlurReported = true;
+                DesktopLog.Write($"[chrome] macOS 磨砂巡检初检 pinned={pinned}");
+            }
+            if (!pinned)
+            {
+                DesktopLog.Write("[chrome] macOS 磨砂层序被改动，重贴一次");
+                RefreshDesktopBlur();
+            }
+        };
+        _macBlurTimer.Start();
+    }
+
     /// <summary>「显示桌面」还原后补一次层级与磨砂：DWM 会丢掉内容表面，宿主也要重新贴回卡下。</summary>
     private void OnOwnerRestored()
     {
@@ -306,11 +473,25 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         DesktopEmbed.ForcePresent(h);
     }
 
-    private static readonly bool DebugMode =
-        Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
+    /// <summary>
+    /// macOS 卡片圆角（DIP），必须与卡面 Border 的 CornerRadius 一致：卡面、毛玻璃效果层、
+    /// contentView 裁剪三处同值，四角才是同一条弧。之前裁剪写 8、卡面写 20，效果层在角上多出
+    /// 一块方形边（没有磨砂时尤其明显，看着像卡片内部叠了一圈多余的细框）。
+    /// </summary>
+    private const int MacCorner = 20;
 
-    /// <summary>重打圆角 + 磨砂 + 桌面层级（外观变更、尺寸变化后调用）。和数据卡共用同一套外观。</summary>
-    public void ApplyChrome() => _frame.ApplyChrome();
+    /// <summary>重打圆角 + 磨砂 + 桌面层级（外观变更、尺寸变化后调用）。Windows 走玻璃宿主，macOS 走自建效果层。</summary>
+    public void ApplyChrome()
+    {
+        // macOS：没有 DWM 圆角 / 玻璃宿主那一套，改用自建的 NSVisualEffectView 磨砂层
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            return;
+        }
+
+        _frame.ApplyChrome();
+    }
 
     /// <summary>
     /// 外观（背景浓度 / 毛玻璃 / 底色）改动后立即作用到这块分区：
@@ -322,6 +503,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         InvalidateVisual();
         Root.InvalidateVisual();
+
+        // macOS：磨砂是 NSVisualEffectView 自己跟着内容重算的，没有「快照过期」这回事
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            MacOsWindowInterop.Redraw(this);
+            return;
+        }
 
         var h = Hwnd;
         if (h == nint.Zero || !IsVisible || _dragging || _resizing) return;
@@ -338,6 +527,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     private void RefreshMaterial(string reason)
     {
+        // macOS：重新写一次材质 hint + 让窗口重画就够了
+        if (OperatingSystem.IsMacOS())
+        {
+            ApplyChromeMac();
+            MacOsWindowInterop.Redraw(this);
+            return;
+        }
+
         var h = Hwnd;
         if (h == nint.Zero || !IsVisible || _dragging || _resizing) return;
         ApplyChrome();
@@ -371,6 +568,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     private void StartGuard()
     {
+        // macOS：不用补 ExStyle —— NSWindow 的 level 不会被系统重置，也就没有「掉了又被盖住」的问题
+        if (OperatingSystem.IsMacOS()) return;
+
         _guard?.Stop();
         _guardTicks = 0;
         _guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
@@ -424,6 +624,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     private void InstallWndProc()
     {
+        // macOS 没有 WndProc 可子类化（也没有 user32），这层压 Z 序的机制整块不存在
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd == nint.Zero || _wndProcDelegate != null) return;
 
         _wndProcDelegate = WndProc;
@@ -435,6 +638,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// <summary>Avalonia 若重装过 WndProc，原样接回去继续压 Z 序，避免链到自己无限递归。</summary>
     private void EnsureWndProc()
     {
+        // macOS 没有 WndProc 可子类化（也没有 user32），这层压 Z 序的机制整块不存在
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd == nint.Zero || _wndProcDelegate == null) return;
         var current = DesktopNative.GetWindowLongPtr(_hwnd, DesktopNative.GWL_WNDPROC);
         if (current == _wndProcPtr || current == nint.Zero) return;
@@ -527,6 +733,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     private void RestoreWndProc()
     {
+        // macOS 没有 WndProc 可子类化（也没有 user32），这层压 Z 序的机制整块不存在
+        if (!OperatingSystem.IsWindows()) return;
+
         if (_hwnd != nint.Zero && _originalWndProc != nint.Zero && _wndProcDelegate != null)
         {
             var current = DesktopNative.GetWindowLongPtr(_hwnd, DesktopNative.GWL_WNDPROC);
@@ -544,7 +753,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
         if (DesktopGroupView.IsInteractiveSource(e.Source as Visual)) return;
         e.Handled = true;
-        if (DesktopNative.GetCursorPos(out var p))
+        if (CursorPosition.TryGet(out var p))
             DesktopHost.OpenGroupMenu(_vm, new PixelRect(p.X, p.Y, 1, 1));
     }
 
@@ -561,6 +770,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _guard?.Stop();
         _chromeTimer?.Stop();
         _settleTimer?.Stop();
+        _macBlurTimer?.Stop();
+        _macBlurTimer = null;
         StopHeightAnimation();
         RestoreWndProc();
         try { _frame.Dispose(); } catch { }
@@ -799,6 +1010,15 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     private void ApplyTopmost(bool on)
     {
+        // macOS：置顶 = level 抬到 kCGFloatingWindowLevel，取消钉住回桌面卡片层
+        if (OperatingSystem.IsMacOS())
+        {
+            Topmost = on;
+            if (on) MacOsWindowInterop.SetFloatingLevel(this);
+            else MacOsWindowInterop.SetDesktopCardLevel(this);
+            return;
+        }
+
         var h = Hwnd;
         if (h == nint.Zero) return;
 
@@ -859,7 +1079,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginDrag()
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        // 跨平台取光标：Windows 走 user32.GetCursorPos，macOS 走 CoreGraphics 事件源，
+        // 直接调 DesktopNative 在 macOS 上会 DllNotFound 把进程 abort 掉。
+        if (!CursorPosition.TryGet(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
@@ -869,7 +1091,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void UpdateDrag()
     {
-        if (!_dragging || !DesktopNative.GetCursorPos(out var p)) return;
+        if (!_dragging || !CursorPosition.TryGet(out var p)) return;
         Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
     }
@@ -884,7 +1106,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginResize(bool fromLeft = false)
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
         _resizing = true;
         _cornerResize = false;
         _resizeFromLeft = fromLeft;
@@ -896,8 +1118,10 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void UpdateResize()
     {
-        if (!_resizing || !DesktopNative.GetCursorPos(out var p)) return;
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        if (!_resizing || !CursorPosition.TryGet(out var p)) return;
+        // Windows：光标是物理像素、Width 是 DIP，要除以缩放比；Position 同样是物理像素，所以回写时再乘回去。
+        // macOS：光标（CGEventGetLocation）、Width、Position 全是「点」，同一个单位，换算会把速度搞错一倍。
+        var scale = OperatingSystem.IsMacOS() ? 1 : (RenderScaling <= 0 ? 1 : RenderScaling);
 
         if (!_resizeFromLeft)
         {
@@ -939,14 +1163,15 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     // 例外是监控卡：画面必须保持 16:9，高度由宽度推出来（多出来的高度只会是一片空卡），
     // 所以它只认宽度，四角拉的是宽，高自动跟着宽走。
 
-    public void BeginCornerResize(bool fromLeft, bool fromTop)
+    public void BeginCornerResize(bool fromLeft, bool fromTop, bool verticalOnly = false)
     {
         if (_vm.Collapsed) return;
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
 
         _resizing = true;
         _cornerResize = true;
-        _resizeFromLeft = fromLeft;
+        _verticalOnly = verticalOnly;
+        _resizeFromLeft = verticalOnly ? false : fromLeft;
         // 监控卡不认高度：上边也当左右缘拖，不挪 Y
         _resizeFromTop = fromTop && SupportsCustomHeight;
         _dragCursor = (p.X, p.Y);
@@ -967,10 +1192,21 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _frame.BeginDragLite();
     }
 
+    /// <summary>
+    /// 按住上 / 下缘只改高度：与四角共用同一条会话（<see cref="_verticalOnly"/> 让宽度不动）。
+    /// 监控卡的高度由 16:9 画面推出来，折叠态只有一条标题栏，这两种直接不接手势。
+    /// </summary>
+    public void BeginHeightResize(bool fromTop)
+    {
+        if (!SupportsCustomHeight) return;
+        BeginCornerResize(fromLeft: false, fromTop: fromTop, verticalOnly: true);
+    }
+
     public void UpdateCornerResize()
     {
-        if (!_resizing || !_cornerResize || !DesktopNative.GetCursorPos(out var p)) return;
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        if (!_resizing || !_cornerResize || !CursorPosition.TryGet(out var p)) return;
+        // Windows 的光标是物理像素，除缩放换回 DIP；macOS 的光标本就是逻辑点（系数 1）。
+        var scale = OperatingSystem.IsWindows() && RenderScaling > 0 ? RenderScaling : 1.0;
         var dx = (p.X - _dragCursor.X) / scale;
         var dy = (p.Y - _dragCursor.Y) / scale;
         var (vx, vy, _, _) = DesktopEmbed.VirtualScreen();
@@ -978,7 +1214,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         double width;
         var x = _resizeStartX;
 
-        if (_resizeFromLeft)
+        if (_verticalOnly)
+        {
+            // 只拖上 / 下缘：宽度与 X 一律不动
+            width = _resizeStartWidth;
+        }
+        else if (_resizeFromLeft)
         {
             // 右缘钉住：宽度变化反推 X，左缘不许拖出虚拟桌面
             var maxWidth = Math.Max(Models.DesktopGroupModel.MinWidth,
@@ -1022,6 +1263,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (!_resizing || !_cornerResize) return;
         _resizing = false;
         _cornerResize = false;
+        _verticalOnly = false;
 
         _vm.Width = Math.Round(Width);
         if (SupportsCustomHeight)

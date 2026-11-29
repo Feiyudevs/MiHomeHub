@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 
 namespace MiHomeHub.Views;
 
@@ -17,6 +18,9 @@ public partial class CameraPlayerWindow : Window
     public CameraPlayerWindow()
     {
         InitializeComponent();
+        // mac 上系统红绿灯被 NoChrome 一起藏了，这里亮出自绘那一组并藏掉右上角三键；
+        // Windows 保持原排布（红绿灯隐藏、右上角三键照常）。
+        MacWindowCaption.Apply(MacLights, WinCaptionGroup, WinCaptionDivider);
         // 系统标题栏去掉了，最大化后仍要贴满工作区，并把按钮图标换成「还原」
         PropertyChanged += (_, e) =>
         {
@@ -68,6 +72,14 @@ public partial class CameraPlayerWindow : Window
 
     private void OnClose(object? sender, RoutedEventArgs e) => Close();
 
+    // ---------- macOS 红绿灯（自绘，和主窗同一套 MacLight 样式） ----------
+    // 播放窗的红点就是「关掉这一扇窗」：画面、声音都跟着这一路走，Close 后宿主会回收。
+    private void OnMacCloseClick(object? sender, RoutedEventArgs e) => Close();
+
+    private void OnMacMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    // 绿点沿用窗口自己的最大化 / 还原；mac 上 Avalonia 的 Maximized 就是铺满工作区。 
+    private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
     // ===== 云台方向键：和详情抽屉同一份 CameraPtzPad =====
 
     private void OnStagePointerEntered(object? sender, PointerEventArgs e)

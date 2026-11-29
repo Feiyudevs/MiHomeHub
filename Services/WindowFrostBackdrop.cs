@@ -29,6 +29,14 @@ internal static class WindowFrostBackdrop
     internal static void Apply(Window window, Border card, double widthDip, double reservedHeightDip = 480,
         double dim = 0.42, Color tint = default)
     {
+        // 没有抓屏能力（macOS）就先退回固定底色：面板本身是半透明的，留着只会透出壁纸，没有模糊
+        if (!ScreenFrost.Available)
+        {
+            card.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            DesktopLog.Write("[frost] 当前平台没有抓屏，浮层改用固定底色");
+            return;
+        }
+
         var scale = window.RenderScaling;
         var pad = (int)Math.Round(24 * scale);   // 四周余量：切图时不必正好卡在窗口边上
 
@@ -39,7 +47,12 @@ internal static class WindowFrostBackdrop
             (int)Math.Round(widthDip * scale) + pad * 2,
             (int)Math.Round(reservedHeightDip * scale) + pad * 2));
 
-        if (shot is null) return;
+        if (shot is null)
+        {
+            // 抓不到（远程桌面 / 独占全屏 / 驱动异常）：同样退回实心底，别把半透明面板留成一块透明板
+            card.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            return;
+        }
         SliceWhenReady(shot, card, dim, tint, 0);
     }
 

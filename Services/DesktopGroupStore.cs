@@ -142,10 +142,10 @@ public static class DesktopGroupStore
                 continue;
             }
 
-            var minW = 200d;
-            var maxW = def.Compact ? 400d : 800d;
-            var minH = 100d;
-            var maxH = def.Compact ? 200d : 400d;
+            var minW = def.Compact ? DesktopCardSize.CompactMinWidth : DesktopCardSize.CardMinWidth;
+            var maxW = def.Compact ? DesktopCardSize.CompactMaxWidth : DesktopCardSize.CardMaxWidth;
+            var minH = def.Compact ? DesktopCardSize.CompactMinHeight : DesktopCardSize.CardMinHeight;
+            var maxH = def.Compact ? DesktopCardSize.CompactMaxHeight : DesktopCardSize.CardMaxHeight;
             var w = double.IsFinite(g.Width) && g.Width > 0
                 ? Math.Clamp(g.Width, minW, maxW)
                 : def.DefaultWidth;

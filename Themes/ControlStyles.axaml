@@ -303,6 +303,55 @@
         <Style Selector="Button.WinBtn.close:pointerover">
             <Setter Property="Foreground" Value="White"/>
         </Style>
+        <!-- macOS 红绿灯 12×12 圆点：悬停才显示 ×/−/对角箭头，颜色照搬系统 -->
+        <Style Selector="Button.MacLight">
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Grid>
+                        <Ellipse Name="Dot" Width="12" Height="12" Fill="#FF5F57"/>
+                        <!-- 符号按 12 单位画布原样落点：Stretch=None + 12×12 框，几何坐标 1:1 对上圆点。
+                             Uniform 会把每段几何各自的包围盒拉到 8×8，× 撑到贴边、− 因为包围盒高度为 0
+                             直接不出图、对角箭头被拉成一道斜杠。 -->
+                        <Path Name="Glyph" Width="12" Height="12" Stretch="None"
+                              StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              IsVisible="False"/>
+                    </Grid>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.MacLight.min /template/ Ellipse#Dot">
+            <Setter Property="Fill" Value="#FEBC2E"/>
+        </Style>
+        <Style Selector="Button.MacLight.zoom /template/ Ellipse#Dot">
+            <Setter Property="Fill" Value="#28C840"/>
+        </Style>
+        <Style Selector="Button.MacLight.close /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource MacGlyphClose}"/>
+            <Setter Property="Stroke" Value="#7A0B00"/>
+        </Style>
+        <Style Selector="Button.MacLight.min /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource MacGlyphMin}"/>
+            <Setter Property="Stroke" Value="#7A5200"/>
+        </Style>
+        <Style Selector="Button.MacLight.zoom /template/ Path#Glyph">
+            <Setter Property="Data" Value="{StaticResource MacGlyphZoom}"/>
+            <Setter Property="Stroke" Value="#0B5A1E"/>
+        </Style>
+        <!-- 苹果官方行为：鼠标移进这一组（任意一颗灯，或者灯与灯之间的空隙）时，三颗符号同时浮出；
+             整组移出后一起隐藏。组容器必须铺一层透明底，否则 Panel 不参与命中测试，
+             StackPanel:pointerover 永远不成立。 -->
+        <Style Selector="StackPanel.MacLightsGroup:pointerover Button.MacLight /template/ Path#Glyph">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <!-- 兜底：万一容器悬停没命中（比如以后换了别的容器），单颗灯自己悬停时仍出符号 -->
+        <Style Selector="Button.MacLight:pointerover /template/ Path#Glyph">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
         <!-- 标题栏主题钮 36×36（抽屉关闭钮可覆写 Width/Height/Padding） -->
         <Style Selector="Button.ThemeBtn">
             <Setter Property="Width" Value="36"/>
@@ -1477,7 +1526,7 @@
             <Setter Property="Padding" Value="0"/>
             <Setter Property="IsReadOnly" Value="True"/>
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
-            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontFamily" Value="Consolas, Menlo, Monaco, Courier New"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
             <!-- 只读日志区不摆出「可输入」的样子：没有闪烁光标，鼠标也不变 I 形 -->

@@ -422,13 +422,15 @@ public partial class DesktopCameraVm : DesktopZoneVm
             _cts = cts;
             var token = cts.Token;
 
-            var thread = new Thread(() => DecodeLoop(url, cam.Did, cam.IsCameraVideoOnly, token))
+            var thread = new Thread(() => DecodeLoop(url, cam.Did,
+                cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam), token))
             {
                 IsBackground = true,
                 Name = "CameraZoneDecode",
             };
-            // Media Foundation / 解码调用统一放 MTA 线程，别占主线程的消息泵
-            thread.SetApartmentState(ApartmentState.MTA);
+            // Media Foundation / 解码调用统一放 MTA 线程，别占主线程的消息泵；
+            // macOS 上 SetApartmentState 不支持（PlatformNotSupportedException），普通后台线程即可
+            if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
             Main.AppendLog($"{cam.Name} 桌面画面开始连接");
         }
@@ -792,7 +794,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         _cameraRecorder = recorder;
         // 画面没有音轨的摄像头不建 WAV；有声音的等视频真正开始时再开文件
-        if (!(_camera?.IsCameraVideoOnly ?? false))
+        var videoOnly = _camera != null && (!CameraGo2Rtc.AudioAvailableFor(_camera) || _camera.IsCameraVideoOnly);
+        if (!videoOnly)
             _cameraWavRecorder = new CameraWavRecorder(Path.Combine(dir, stem + ".wav"));
 
         decoder.SampleCaptured += OnSampleCaptured;

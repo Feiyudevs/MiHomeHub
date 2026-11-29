@@ -28,7 +28,23 @@ namespace MiHomeHub.Services.CameraMedia;
 /// </summary>
 public static class CameraGo2Rtc
 {
-    private const string ResourceName = "MiHomeHub.camera.go2rtc.exe";
+    /// <summary>
+    /// 内嵌的画面源资源名：各平台都是带音频补丁的本地构建，macOS 按芯片挑 Intel / Apple 芯片那一份。
+    /// </summary>
+    private static string ResourceName
+    {
+        get
+        {
+            if (!OperatingSystem.IsMacOS()) return "MiHomeHub.camera.go2rtc.exe";
+            return RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? "MiHomeHub.camera.go2rtc.macos-arm64"
+                : "MiHomeHub.camera.go2rtc.macos-amd64";
+        }
+    }
+
+    /// <summary>释放到数据目录的文件名：Windows 要 .exe 后缀，macOS 不能带后缀才能直接执行。</summary>
+    private static string ExeName => OperatingSystem.IsMacOS() ? "go2rtc" : "go2rtc.exe";
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
     private static readonly object Gate = new();
@@ -55,8 +71,22 @@ public static class CameraGo2Rtc
         public bool StartAudio { get; init; }
     }
 
+    /// <summary>
+    /// 这台摄像头的声音在当前机器上能不能接上。
+    /// x6a（家庭屏 6）这类设备要靠画面源主动发 cmdAudioStart 才会出音轨。
+    /// Windows / macOS 两个平台内置的都是打过这条补丁的本地构建（见 Assets/camera），所以都能接。
+    /// </summary>
+    public static bool AudioAvailableFor(MijiaDevice device) => true;
+
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
-    private const string Version = "1.9.15-x6a-audio1-ptz1";
+    private static readonly string Version = OperatingSystem.IsMacOS()
+        ? "1.9.15-x6a-audio2"
+        : "1.9.15-x6a-audio1-ptz1";
+
+    private static string VersionStamp => Version;
+
+    /// <summary>两个平台的内置构建都带「主动开麦」补丁。</summary>
+    private static bool AudioStartSupported => true;
 
     public static string BaseUrl
     {
@@ -220,16 +250,23 @@ public static class CameraGo2Rtc
         Configured.Clear();
     }
 
-    /// <summary>从程序资源里释放 go2rtc.exe，版本变了就覆盖。</summary>
+    /// <summary>从程序资源里释放画面源可执行文件，版本变了就覆盖。</summary>
     private static string EnsureBinary()
     {
         var dir = Path.Combine(AppPaths.Dir, "camera");
         Directory.CreateDirectory(dir);
-        var exe = Path.Combine(dir, "go2rtc.exe");
+        var exe = Path.Combine(dir, ExeName);
         var stamp = Path.Combine(dir, "version.txt");
 
         var built = File.Exists(stamp) ? File.ReadAllText(stamp).Trim() : "";
-        if (File.Exists(exe) && built == Version) return exe;
+        if (File.Exists(exe) && built == VersionStamp)
+        {
+            EnsureExecutable(exe);
+            return exe;
+        }
+
+        // 旧的是另一个平台的可执行文件（比如仓库里带着 Windows 那份），先删掉再写
+        try { if (File.Exists(exe)) File.Delete(exe); } catch { }
 
         var asm = typeof(CameraGo2Rtc).Assembly;
         using var stream = asm.GetManifestResourceStream(ResourceName)
@@ -238,8 +275,25 @@ public static class CameraGo2Rtc
         {
             stream.CopyTo(file);
         }
-        File.WriteAllText(stamp, Version);
+        EnsureExecutable(exe);
+        File.WriteAllText(stamp, VersionStamp);
         return exe;
+    }
+
+    /// <summary>macOS 从资源里写出来的文件默认没有执行位，必须先补上，否则 Process.Start 直接 EACCES。</summary>
+    private static void EnsureExecutable(string path)
+    {
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) return;
+        try
+        {
+            var mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, mode | UnixFileMode.UserExecute | UnixFileMode.GroupExecute
+                                        | UnixFileMode.OtherExecute);
+        }
+        catch
+        {
+            // 权限位改不动时让启动报错，别在这儿吞掉真实原因
+        }
     }
 
     private static void StartProcess(string exe, string uid, string token)
@@ -271,8 +325,9 @@ public static class CameraGo2Rtc
                     .Append(uid).Append(":cn@").Append(entry.Ip)
                     .Append("?did=").Append(did)
                     .Append("&model=").Append(entry.Model);
-                // 触屏音箱的摄像头只有视频轨：不关音频，画面源会一直等一条不存在的音轨而超时
-                if (entry.VideoOnly) yaml.Append("&audio=0");
+                // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
+                // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
+                if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) yaml.Append("&audio=0");
                 // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
                 else if (entry.StartAudio) yaml.Append("&startaudio=1");
                 yaml.Append("\"\n");
@@ -309,7 +364,11 @@ public static class CameraGo2Rtc
         psi.ArgumentList.Add("-config");
         psi.ArgumentList.Add(configPath);
 
+        // macOS 上程序被强杀时子进程会留下来（没有 Job Object 兜底），下次启动先收掉上一份。
+        if (OperatingSystem.IsMacOS()) KillStale(dir);
+
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("启动画面源进程失败");
+        if (OperatingSystem.IsMacOS()) WritePid(dir, proc.Id);
         // 上一个实例可能还没放掉日志文件：写不进去也不能挡住启动
         StreamWriter? log = null;
         try { log = new StreamWriter(logPath, append: true) { AutoFlush = true }; }
@@ -332,27 +391,60 @@ public static class CameraGo2Rtc
         }
 
         // 进程被强杀时 ProcessExit 不会执行，用 Job Object 兜住：句柄一关，子进程跟着结束。
-        try
+        // macOS 没有 Job Object，靠进程组 + 退出时 Stop() 兜底。
+        if (!OperatingSystem.IsMacOS())
         {
-            if (_job == IntPtr.Zero)
+            try
             {
-                _job = CreateJobObject(IntPtr.Zero, null);
-                var info = new JobObjectExtendedLimitInformation();
-                info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
-                SetInformationJobObject(_job, JobObjectExtendedLimitInformationClass, ref info,
-                    (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>());
+                if (_job == IntPtr.Zero)
+                {
+                    _job = CreateJobObject(IntPtr.Zero, null);
+                    var info = new JobObjectExtendedLimitInformation();
+                    info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+                    SetInformationJobObject(_job, JobObjectExtendedLimitInformationClass, ref info,
+                        (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>());
+                }
+                if (_job != IntPtr.Zero) AssignProcessToJobObject(_job, proc.Handle);
             }
-            if (_job != IntPtr.Zero) AssignProcessToJobObject(_job, proc.Handle);
-        }
-        catch
-        {
-            // 加不进 Job 时还有 ProcessExit 兜底，不影响播放
+            catch
+            {
+                // 加不进 Job 时还有 ProcessExit 兜底，不影响播放
+            }
         }
 
         _process = proc;
         _apiPort = api;
         _rtspPort = rtsp;
         _baseUrl = $"http://127.0.0.1:{api}";
+    }
+
+    /// <summary>上次没退干净的实例：按 pid 文件找，活着的直接收掉，免得占着端口和摄像头连接数。</summary>
+    private static void KillStale(string dir)
+    {
+        try
+        {
+            var pidPath = Path.Combine(dir, "go2rtc.pid");
+            if (!File.Exists(pidPath)) return;
+            var text = File.ReadAllText(pidPath).Trim();
+            File.Delete(pidPath);
+            if (!int.TryParse(text, out var pid) || pid <= 1) return;
+            if (pid == Environment.ProcessId) return;
+
+            using var old = Process.GetProcessById(pid);
+            // 只认自己释放出来的那份：同名但别的路径的进程不动
+            if (string.Equals(old.ProcessName, ExeName, StringComparison.OrdinalIgnoreCase))
+                old.Kill(entireProcessTree: true);
+        }
+        catch
+        {
+            // 找不到 / 已经退出 / 没权限，都当没有遗留
+        }
+    }
+
+    private static void WritePid(string dir, int pid)
+    {
+        try { File.WriteAllText(Path.Combine(dir, "go2rtc.pid"), pid.ToString()); }
+        catch { }
     }
 
     private static async Task<bool> WaitReadyAsync(string baseUrl, CancellationToken ct)

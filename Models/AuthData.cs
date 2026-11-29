@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 
 namespace MiHomeHub.Models;
 
-/// <summary>登录凭证，持久化到 %APPDATA%/Feiyu/MiHomeHub/auth.json（DPAPI 加密，仅当前 Windows 用户可解密）</summary>
+/// <summary>登录凭证，持久化到 %APPDATA%/Feiyu/MiHomeHub/auth.json。
+/// Windows 用 DPAPI 加密、macOS 用本机密钥派生的 AES-256-GCM 加密（都不落明文）。</summary>
 public class AuthData
 {
     [JsonPropertyName("ssecurity")] public string SSecurity { get; set; } = "";

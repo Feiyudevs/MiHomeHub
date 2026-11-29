@@ -271,6 +271,13 @@ public partial class OptionPicker : UserControl
         _frostShot = null;
         if (!Glass) return;
 
+        // 没有抓屏能力（macOS）：露面前就把固定实心底铺好，别等布局帧（浮层是半透明面板，等不起）
+        if (!ScreenFrost.Available)
+        {
+            Panel.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            return;
+        }
+
         var top = TopLevel.GetTopLevel(this);
         if (top is null || Trigger.Bounds.Width < 2) return;
 
@@ -297,8 +304,20 @@ public partial class OptionPicker : UserControl
     {
         if (!Glass || Panel.Bounds.Width < 2 || Panel.Bounds.Height < 2) return;
 
+        // 没有抓屏能力（macOS）：玻璃档浮层退回固定实心底，别留一层半透明透出壁纸
+        if (!ScreenFrost.Available)
+        {
+            Panel.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            return;
+        }
+
         var brush = ScreenFrost.Slice(_frostShot, Panel, dim: 0.42, tint: Color.FromRgb(0x0F, 0x14, 0x22));
-        if (brush is null) return;
+        if (brush is null)
+        {
+            // 抓图失败（远程桌面 / 抓取区没覆盖到浮层）：同样退回实心底
+            Panel.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+            return;
+        }
         Panel.Background = brush;
     }
 

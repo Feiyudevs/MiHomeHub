@@ -15,7 +15,10 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
+using MiHomeHub.Widgets;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -33,10 +36,11 @@ public partial class DesktopGroupView : UserControl
     private const double DragThreshold = 4;
 
     /// <summary>
-    /// 分区宫格单卡最小宽度（DIP），与 DesktopGroupView.axaml 里 MinItemWidth="240" 同步改。
+    /// 分区宫格单卡最小宽度（DIP），跟当前宽度档走（<see cref="DesktopCardSize.BigWidth"/>）。
     /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」。
+    /// 实际宫格面板的 MinItemWidth 由 DesktopDevicesPanel 按同一个值设置。
     /// </summary>
-    public const double CardMinWidth = 240;
+    public static double CardMinWidth => DesktopCardSize.BigWidth;
 
     private bool _pressed;
     private bool _moved;
@@ -49,6 +53,9 @@ public partial class DesktopGroupView : UserControl
     private Point _bodyPoint;
 
     private IDisposable? _clickTimer;
+
+    /// <summary>macOS 原生缩放光标是否已经挂到四周热区上（挂一次就够）。</summary>
+    private bool _nativeCursorsHooked;
     private DesktopZoneVm? _zone;
     private bool _contentAttached;
 
@@ -88,6 +95,8 @@ public partial class DesktopGroupView : UserControl
     public DesktopGroupView()
     {
         InitializeComponent();
+        // Loaded 在整棵内容树挂上可视树之后才发，这时按名字找热区才找得到
+        Loaded += (_, _) => EnsureNativeResizeCursors();
         DataContextChanged += (_, _) =>
         {
             if (_contentAttached) BindZone(DataContext as DesktopZoneVm);
@@ -98,7 +107,45 @@ public partial class DesktopGroupView : UserControl
     {
         base.OnAttachedToVisualTree(e);
         _contentAttached = true;
+        EnsureNativeResizeCursors();
         BindZone(DataContext as DesktopZoneVm);
+    }
+
+    /// <summary>
+    /// macOS 上 Avalonia 没有斜向缩放光标（四个角会退回十字 / 加号），
+    /// 这里把分区四周的 8 条热区接管过来：清掉属主光标，指针进哪条就用哪一枚 NSCursor，
+    /// 移出来恢复箭头。Windows 仍由 XAML 里的 <c>Cursor</c> 走 Avalonia 自己那套。
+    /// </summary>
+    private void EnsureNativeResizeCursors()
+    {
+        if (!OperatingSystem.IsMacOS() || _nativeCursorsHooked) return;
+
+        var zones = new (string Name, WidgetResizeZone Zone)[]
+        {
+            ("ResizeGripLeft", WidgetResizeZone.Left),
+            ("ResizeGrip", WidgetResizeZone.Right),
+            ("ResizeGripTop", WidgetResizeZone.Top),
+            ("ResizeGripBottom", WidgetResizeZone.Bottom),
+            ("CornerGripTL", WidgetResizeZone.TopLeft),
+            ("CornerGripTR", WidgetResizeZone.TopRight),
+            ("CornerGripBL", WidgetResizeZone.BottomLeft),
+            ("CornerGripBR", WidgetResizeZone.BottomRight),
+        };
+
+        var hooked = 0;
+        foreach (var (name, zone) in zones)
+        {
+            var grip = this.FindControl<Border>(name);
+            if (grip is null) continue;
+            grip.Cursor = null;
+            grip.PointerEntered += (_, _) => MacOsResizeCursor.Apply(zone);
+            // 移动时再确认一次：Avalonia 的默认光标有可能在进入之后把它盖回去
+            grip.PointerMoved += (_, _) => MacOsResizeCursor.Apply(zone);
+            grip.PointerExited += (_, _) => MacOsResizeCursor.Apply(WidgetResizeZone.None);
+            hooked++;
+        }
+
+        if (hooked == zones.Length) _nativeCursorsHooked = true;
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -159,6 +206,7 @@ public partial class DesktopGroupView : UserControl
             DesktopGroupVm => new DesktopDevicesPanel(),
             DesktopMediaVm => new DesktopMediaPanel(),
             DesktopAcVm => new DesktopAcPanel(),
+            // 监控分区：画面走内置解码（macOS 用 VideoToolbox），两端同一套面板
             DesktopCameraVm => new DesktopCameraPanel(),
             _ => null
         };
@@ -223,13 +271,13 @@ public partial class DesktopGroupView : UserControl
             return;
         }
 
+        // 两端同一套：按下只记起点，过阈值才算拖动（贴桌面的窗不抢焦点，
+        // 按下就 Capture 会让 PointerReleased 收不到，单击折叠就永远不触发）。
         _pressOnName = IsPressOnTitleText(e);
         _pressPoint = e.GetPosition(this);
         _moved = false;
         _pressed = true;
 
-        // 不在按下时抢捕获：贴桌面窗是 NOACTIVATE，按下就 Capture 会让 PointerReleased 收不到，
-        // 单击折叠就永远不触发。等真的拖动（过阈值）再捕获。
         e.Handled = true;
     }
 
@@ -408,9 +456,26 @@ public partial class DesktopGroupView : UserControl
     /// <summary>指针是否落在本分区窗口矩形内（物理像素）。</summary>
     private bool IsCursorInsideZone()
     {
+        // 光标位置跨平台：Windows 走 GetCursorPos，macOS 走 CGEvent（CursorPosition 已封装）
+        if (!CursorPosition.TryGet(out var pt)) return false;
+
+        // macOS：没有 GetWindowRect —— 用宿主窗口的屏幕位置 + 客户区尺寸自己拼出矩形。
+        // 单位统一按逻辑点（DIP）：macOS 上 Window.Position、ClientSize、CursorPosition 都是逻辑点，
+        // 再乘一次 RenderScaling 会把矩形放大一倍（Retina 屏上），光标判定就永远不准。
+        if (OperatingSystem.IsMacOS())
+        {
+            // Position 是 Window 的属性（TopLevel 上没有），这里直接取宿主分区窗
+            if (TopLevel.GetTopLevel(this) is not Window win) return false;
+
+            var size = win.ClientSize;
+            var left = win.Position.X;
+            var upper = win.Position.Y;
+            return pt.X >= left && pt.X < left + (int)Math.Round(size.Width)
+                   && pt.Y >= upper && pt.Y < upper + (int)Math.Round(size.Height);
+        }
+
         var h = Host?.Handle ?? nint.Zero;
         if (h == nint.Zero) return false;
-        if (!DesktopNative.GetCursorPos(out var pt)) return false;
         if (!DesktopNative.GetWindowRect(h, out var rect)) return false;
         return pt.X >= rect.Left && pt.X < rect.Right
                && pt.Y >= rect.Top && pt.Y < rect.Bottom;
@@ -478,7 +543,7 @@ public partial class DesktopGroupView : UserControl
             if (DataContext is DesktopZoneVm zone && !IsInteractiveSource(e.Source as Visual))
             {
                 e.Handled = true;
-                if (DesktopNative.GetCursorPos(out var p))
+                if (CursorPosition.TryGet(out var p))
                     DesktopHost.OpenGroupMenu(zone, new PixelRect(p.X, p.Y, 1, 1));
             }
             return;
@@ -491,6 +556,8 @@ public partial class DesktopGroupView : UserControl
         _bodyPressed = true;
         _bodyMoved = false;
         _bodyPoint = e.GetPosition(this);
+
+        // 和标题栏同一套：过阈值才算拖动
         e.Handled = true;
     }
 
@@ -558,8 +625,12 @@ public partial class DesktopGroupView : UserControl
     private void ScheduleToggle()
     {
         CancelPendingClick();
-        var ms = DesktopNative.GetDoubleClickTime();
-        if (ms == 0) ms = 500;
+        // 两端都读系统设置里的双击间隔：Windows 是 GetDoubleClickTime，
+        // macOS 是 [NSEvent doubleClickInterval]（读不到才退回 500ms）。
+        var ms = OperatingSystem.IsMacOS()
+            ? MacOsWindowInterop.DoubleClickIntervalMs()
+            : (int)DesktopNative.GetDoubleClickTime();
+        if (ms <= 0) ms = 500;
         var target = DataContext as DesktopZoneVm;
         _clickTimer = DispatcherTimer.RunOnce(() =>
         {
@@ -692,6 +763,43 @@ public partial class DesktopGroupView : UserControl
     }
 
     private void OnResizeLeftCaptureLost(object? sender, PointerCaptureLostEventArgs e) => Host?.EndResize();
+
+    // ================= 上下缘高度拉伸 =================
+
+    private void OnHeightTopPressed(object? sender, PointerPressedEventArgs e)
+        => BeginHeightResize(sender, e, fromTop: true);
+
+    private void OnHeightBottomPressed(object? sender, PointerPressedEventArgs e)
+        => BeginHeightResize(sender, e, fromTop: false);
+
+    /// <summary>
+    /// 按住上 / 下缘：只改高度（拖上缘时下缘钉住、窗口 Y 一起挪），宽度不动。
+    /// 监控卡与折叠态没有高度可拖，宿主那边会直接忽略。
+    /// </summary>
+    private void BeginHeightResize(object? sender, PointerPressedEventArgs e, bool fromTop)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control c) return;
+        Host?.BeginHeightResize(fromTop);
+        e.Pointer.Capture(c);
+        e.Handled = true;
+    }
+
+    private void OnHeightMoved(object? sender, PointerEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        Host?.UpdateCornerResize();
+        e.Handled = true;
+    }
+
+    private void OnHeightReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        Host?.EndCornerResize();
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void OnHeightCaptureLost(object? sender, PointerCaptureLostEventArgs e) => Host?.EndCornerResize();
 
     // ================= 四角拉伸（宽高一起改，无固定比例） =================
 

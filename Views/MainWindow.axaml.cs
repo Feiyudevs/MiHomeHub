@@ -40,6 +40,15 @@ public partial class MainWindow : CustomWindow
     private Size _normalSize;
     private bool _hasNormalBounds;
 
+    // 当前生效的 UI 缩放因子（1.0 = 设计尺寸）。窗口尺寸 / 最小尺寸 / 留白都按它换算，
+    // 内容层由 XAML 里那层 LayoutTransformControl 等比缩放，见 Services/UiMetrics.cs。
+    private double _uiScale = 1.0;
+
+    // 因子是否已经按「真实屏幕」校过一次。构造阶段窗口还没显示、平台可能报不出屏幕，
+    // 那时按 1.0 起步；显示后第一次校因子必须按记忆的设计尺寸重新落地，不能按新旧因子同比换算
+    //（换算一次会多缩一轮，窗口越开越小）。
+    private bool _uiScaleReady;
+
     // 是否处于本窗口自己实现的「最大化」（正好铺满屏幕工作区）
     private bool _isMaximized;
     private PixelPoint _maximizedPosition;
@@ -61,9 +70,14 @@ public partial class MainWindow : CustomWindow
     {
         _deferInitialContent = deferInitialContent;
         InitializeComponent();
-        // 窗口矩形包含投影留白，最小尺寸同步加上，保证正文最小可用宽度不缩水
-        MinWidth += ShadowMargin * 2;
-        MinHeight += ShadowMargin * 2;
+
+        // 先挑缩放档：小屏 / 系统放大显示时整窗按档位缩，最小尺寸与默认尺寸都跟这个因子走。
+        // 此刻窗口还没显示，屏幕取「记忆落点所在的屏」，取不到就按 1.0 起步，显示后再校。
+        _savedPlacement = WindowPlacementStore.Load();
+        var startFactor = ResolveStartFactor();
+        ApplyUiScale(startFactor > 0 ? startFactor : 1.0, resize: false, applyDefaultSize: true);
+        _uiScaleReady = startFactor > 0;
+
         RefreshSurfaceGeometry();
         // 任务栏图标要在建任务栏按钮之前就位，否则会永久空白
         WindowIconHelper.Apply(this);
@@ -80,7 +94,12 @@ public partial class MainWindow : CustomWindow
         DataContextChanged += OnDataContextChanged;
 
         PositionChanged += (_, _) => QueueCaptureNormalBounds();
-        SizeChanged += (_, _) => QueueCaptureNormalBounds();
+        SizeChanged += (_, _) =>
+        {
+            EnforceSizeLimits();
+            SyncScaleCanvas();
+            QueueCaptureNormalBounds();
+        };
         Opened += (_, _) => ApplySavedPlacement();
         // 拖动结束的写盘挂在定时器上，关闭时补一次，避免最后一次变化随静默期丢掉
         Closing += OnClosing;
@@ -110,11 +129,30 @@ public partial class MainWindow : CustomWindow
         (DataContext as MainViewModel)?.StopCameraForShutdown();
         DesktopHost.StopAllCameraRecordings();
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
             desktop.Shutdown();
+            // 兜底：万一某个窗口的关闭处理又把退出拦住了，进程也得真的结束，
+            // 否则用户在 Dock 里点「退出」看着像没反应，只能强杀。
+            DispatcherTimer.RunOnce(() => Environment.Exit(0), TimeSpan.FromMilliseconds(2500));
+        }
+    }
+
+    /// <summary>
+    /// 允许系统级退出（macOS Dock 退出 / ⌘Q / lifetime 关闭）把窗口真正关掉。
+    /// 不放行的话，「关窗收进托盘」会把这次程序化关闭 cancel 掉，
+    /// 系统收到「用户取消」(-128)，用户看着像点退出没反应。
+    /// </summary>
+    internal void AllowSystemShutdown()
+    {
+        _allowExit = true;
+        _memoryTrimmersClosed = true;
+        StopAutomaticMemoryTrimmers();
+        _gpuReleaseTimer?.Stop();
     }
 
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        DesktopLog.Write($"[closing] programmatic={e.IsProgrammatic} allowExit={_allowExit}");
         // 去抖中的采集先落地，否则最后 120ms 内的挪动会丢
         _boundsCaptureTimer?.Dispose();
         _boundsCaptureTimer = null;
@@ -127,8 +165,19 @@ public partial class MainWindow : CustomWindow
             _gpuReleaseTimer?.Stop();
             return;
         }
+        // 系统级的「退出」（macOS：Dock 图标右键 → 退出；也包括程序自己 Shutdown）走的是
+        // 程序化关闭，不该被「关窗收进托盘」这条用户交互规则拦下来：
+        // 拦下来等于应用拒绝退出，用户只能强杀进程。
+        if (e.IsProgrammatic)
+        {
+            _allowExit = true;
+            _memoryTrimmersClosed = true;
+            StopAutomaticMemoryTrimmers();
+            _gpuReleaseTimer?.Stop();
+            return;
+        }
         // 关闭即退出：托盘菜单窗口还挂在 lifetime 上，只关主窗不会结束进程，统一走退出
-        if (!AppSettingsStore.CloseToTray)
+        if (!AppSettingsStore.CloseToTray || MiHomeHub.App.TrayUnavailable)
         {
             e.Cancel = true;
             Dispatcher.UIThread.Post(ExitApplication);
@@ -191,11 +240,22 @@ public partial class MainWindow : CustomWindow
     /// <summary>尺寸可在显示前设置；位置需等窗口真正显示后再设，见 <see cref="ApplySavedPlacement"/>。</summary>
     private void RestorePlacement()
     {
-        _savedPlacement = WindowPlacementStore.Load();
-        if (_savedPlacement is not { } saved) return;
+        if (_savedPlacement is null) return;
+        ApplyDesignSize();
+    }
 
-        Width = Math.Max(saved.Width, MinWidth);
-        Height = Math.Max(saved.Height, MinHeight);
+    /// <summary>
+    /// 按记忆里的**设计尺寸**（没有记忆就按默认设计基准）落地窗口尺寸：
+    /// 实际尺寸 = 设计 × 当前因子，再夹进上下限。window.json 存的永远是设计口径，
+    /// 这样换到别的缩放档再换回来也不会一会儿大一会儿小。
+    /// </summary>
+    private void ApplyDesignSize()
+    {
+        var designW = _savedPlacement is { Width: > 0 } p ? p.Width : UiMetrics.DesignWindowWidth;
+        var designH = _savedPlacement is { Height: > 0 } q ? q.Height : UiMetrics.DesignWindowHeight;
+        var f = _uiScale > 0 ? _uiScale : 1.0;
+        Width = WindowSizeLimits.ClampWidth(designW * f, MinWidth);
+        Height = WindowSizeLimits.ClampHeight(designH * f, MinHeight);
         _normalSize = new Size(Width, Height);
     }
 
@@ -212,7 +272,11 @@ public partial class MainWindow : CustomWindow
             _hasHome = true;
         }
 
+        // 窗口真正显示后才拿得到它落在哪块屏：先按那块屏校一次因子，
+        // 再按最终尺寸落位，最后把窗口夹进工作区 —— 顺序反了会用旧尺寸算落点，贴边的窗口会露出屏幕。
+        FitUiToScreen();
         PlaceByHomeScreen();
+        ClampIntoWorkArea();
         CaptureNormalBounds();
     }
 
@@ -252,8 +316,174 @@ public partial class MainWindow : CustomWindow
             MaximizeToWorkArea();
             return;
         }
+        // 从大屏挪到小屏（或反过来）先换缩放档，再按新尺寸落位，否则先落位会被旧尺寸顶出屏幕
+        FitUiToScreen();
         PlaceByHomeScreen();
+        ClampIntoWorkArea();
         Persist();
+    }
+
+    // ======== 小屏自适应缩放（Services/UiMetrics.cs 的落地部分） ========
+
+    /// <summary>构造阶段挑因子：优先记忆落点所在的屏，其次主屏。返回 0 = 平台还没就绪、拿不到屏幕。</summary>
+    private double ResolveStartFactor()
+    {
+        try
+        {
+            var anchor = _savedPlacement is { } p ? new PixelPoint(p.X, p.Y) : default;
+            var screen = (_savedPlacement is not null ? Screens.ScreenFromPoint(anchor) : null)
+                         ?? Screens.Primary;
+            if (screen is null) return 0d;
+            var work = screen.WorkingArea;
+            if (work.Width <= 0 || work.Height <= 0) return 0d;
+            var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+            return UiMetrics.Resolve(work.Width / scaling, work.Height / scaling);
+        }
+        catch
+        {
+            // 构造阶段平台还没就绪：Opened 时 FitUiToScreen 会补上
+            return 0d;
+        }
+    }
+
+    /// <summary>
+    /// 换缩放档：缩放层 + 最小尺寸 + 留白 / 圆角 + 窗口尺寸一起换，四者必须同一因子，否则会互相错位。
+    /// </summary>
+    /// <param name="resize">true = 按新旧因子同比换算当前窗口尺寸（换屏热切换用）。</param>
+    /// <param name="applyDefaultSize">true = 窗口还没落地，先把尺寸设成「设计基准 × 因子」。</param>
+    private void ApplyUiScale(double factor, bool resize, bool applyDefaultSize = false)
+    {
+        factor = UiMetrics.Snap(factor);
+        var old = _uiScale > 0 ? _uiScale : 1.0;
+        _uiScale = factor;
+        UiMetrics.Set(factor);
+
+        // ⚠️ 换**新实例**而不是改 ScaleX：LayoutTransformControl 只监听属性变更，
+        // 直接改 transform 内部字段不会触发重新测量，内容会停在旧大小（Zonex 踩过）。
+        UiScaleHost.LayoutTransform = new ScaleTransform(factor, factor);
+
+        // 留白与圆角按同一因子：投影圈跟着变小，窗口外沿的透明空隙与拖拽命中带才对得上
+        ShadowMargin = UiMetrics.DesignShadowMargin * factor;
+        // macOS 不留白（EffectiveShadowMargin 恒为 0），圆角就是卡片本身的观感，不跟着缩
+        SurfaceCornerRadius = OperatingSystem.IsMacOS()
+            ? UiMetrics.DesignCornerRadius
+            : UiMetrics.DesignCornerRadius * factor;
+
+        // 最小尺寸是「正文」口径：留白按因子补在外面（mac 上没有留白）
+        var pad = OperatingSystem.IsMacOS() ? 0d : ShadowMargin * 2;
+        MinWidth = UiMetrics.DesignMinWidth * factor + pad;
+        MinHeight = UiMetrics.DesignMinHeight * factor + pad;
+        RefreshSurfaceGeometry();
+
+        if (applyDefaultSize)
+        {
+            Width = WindowSizeLimits.ClampWidth(UiMetrics.DesignWindowWidth * factor, MinWidth);
+            Height = WindowSizeLimits.ClampHeight(UiMetrics.DesignWindowHeight * factor, MinHeight);
+            _normalSize = new Size(Width, Height);
+        }
+        else if (resize && Math.Abs(old - factor) > 0.001 && !_isMaximized)
+        {
+            // 窗口尺寸按新旧因子同比换算：设计尺寸不变，所以反复换屏也不会累积漂移
+            var w = WindowSizeLimits.ClampWidth(Width / old * factor, MinWidth);
+            var h = WindowSizeLimits.ClampHeight(Height / old * factor, MinHeight);
+            Width = w;
+            Height = h;
+            _normalSize = new Size(w, h);
+        }
+
+        SyncScaleCanvas();
+    }
+
+    /// <summary>
+    /// 缩放画布尺寸 = 窗口客户区 ÷ 因子。内容永远按设计坐标排版（1280 宽的面板就是 1280），
+    /// 缩放层负责把它落到实际像素；窗口放大多少，设计画布就跟着宽多少，卡片列数照原来的规则重排。
+    /// </summary>
+    private void SyncScaleCanvas()
+    {
+        var f = _uiScale > 0 ? _uiScale : 1.0;
+        var width = Bounds.Width > 1 ? Bounds.Width : Width;
+        var height = Bounds.Height > 1 ? Bounds.Height : Height;
+        var inset = EffectiveShadowMargin;
+        if (width <= inset * 2 + 1 || height <= inset * 2 + 1) return;
+        var canvasWidth = (width - inset * 2) / f;
+        var canvasHeight = (height - inset * 2) / f;
+        if (Math.Abs(UiScaleCanvas.Width - canvasWidth) > 0.5) UiScaleCanvas.Width = canvasWidth;
+        if (Math.Abs(UiScaleCanvas.Height - canvasHeight) > 0.5) UiScaleCanvas.Height = canvasHeight;
+    }
+
+    /// <summary>
+    /// 按当前所在屏重挑缩放档。工作区无效（热插拔瞬态）直接跳过，
+    /// 绝不在这种时候写几何 —— 那会把窗口塌成 0×0。
+    /// </summary>
+    private void FitUiToScreen()
+    {
+        var screen = Screens.ScreenFromWindow(this)
+                     ?? Screens.ScreenFromPoint(Position)
+                     ?? Screens.Primary;
+        if (screen is null) return;
+        var work = screen.WorkingArea;
+        if (work.Width <= 0 || work.Height <= 0) return;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var workWidth = work.Width / scaling;
+        var workHeight = work.Height / scaling;
+
+        var factor = UiMetrics.Resolve(workWidth, workHeight);
+        if (Math.Abs(factor - _uiScale) > 0.001)
+        {
+            if (_uiScaleReady)
+            {
+                // 正常换档：窗口尺寸按新旧因子同比换算，设计尺寸不变
+                ApplyUiScale(factor, resize: true);
+            }
+            else
+            {
+                // 首次拿到真实屏幕：构造时窗口尺寸还是「设计 × 1.0」，不能同比换算（会多缩一轮），
+                // 先换档，再按记忆的设计尺寸重新落地
+                ApplyUiScale(factor, resize: false);
+                ApplyDesignSize();
+            }
+        }
+        _uiScaleReady = true;
+    }
+
+    /// <summary>
+    /// 把窗口夹进当前屏的工作区：放不下时宁可让窗口比设计尺寸矮一点（纵向有滚动兜底），
+    /// 也不能让窗口伸出工作区 —— 伸出去那截会掉到屏幕外，连底部的滚动条都看不见。
+    /// 位置只往上 / 往右拉，保留「贴边探出去一点」的老摆放习惯。
+    /// </summary>
+    private void ClampIntoWorkArea()
+    {
+        if (_isMaximized) return;
+        var screen = Screens.ScreenFromWindow(this)
+                     ?? Screens.ScreenFromPoint(Position)
+                     ?? Screens.Primary;
+        if (screen is null) return;
+        var work = screen.WorkingArea;
+        if (work.Width <= 0 || work.Height <= 0) return;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var workWidth = work.Width / scaling;
+        var workHeight = work.Height / scaling;
+        const double Edge = 8;
+
+        var w = WindowSizeLimits.ClampWidth(Math.Min(Width, workWidth - Edge * 2), MinWidth);
+        var h = WindowSizeLimits.ClampHeight(Math.Min(Height, workHeight - Edge * 2), MinHeight);
+        if (Math.Abs(Width - w) > 0.5 || Math.Abs(Height - h) > 0.5)
+        {
+            Width = w;
+            Height = h;
+            _normalSize = new Size(w, h);
+        }
+
+        // 标题条要够得着：窗口底边掉到工作区下面时整体往上提回来（Position 是物理像素，Height 是 DIP）
+        var heightPx = (int)Math.Round(Height * scaling);
+        var bottomPx = Position.Y + heightPx;
+        var visiblePx = Math.Min(bottomPx, work.Bottom) - Math.Max(Position.Y, work.Y);
+        if (visiblePx < Math.Min(160, heightPx))
+        {
+            var y = work.Bottom - heightPx;
+            if (y < work.Y) y = work.Y;
+            if (y != Position.Y) Position = new PixelPoint(Position.X, y);
+        }
     }
 
     /// <summary>记下落点再改坐标：CaptureNormalBounds 靠这个值区分「程序搬的」和「用户拖的」。</summary>
@@ -275,6 +505,16 @@ public partial class MainWindow : CustomWindow
         if (screen is null) return;
 
         var work = screen.WorkingArea;
+        // 工作区为空（屏幕对象刚失效 / 显示器热插拔的瞬态）时不能往下走：
+        // 一旦把尺寸设成 0，窗口会塌成 0×0，随后平台按最小尺寸回弹，
+        // 每弹一次就把最小尺寸加到窗口上（实测 1668 → 2648 → 3628 … 一路涨到几万），
+        // 最后 backing store 分配失败把进程带走 —— 也就是「点绿键进全屏就闪退」。
+        if (work.Width <= 0 || work.Height <= 0)
+        {
+            CrashLog.Write("window-maximize", new InvalidOperationException(
+                $"工作区无效，已放弃放大：{work}"));
+            return;
+        }
         var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
 
         // 还有没落盘的普通边界就补上，最大化本身不记录；此后到退出最大化前不再写
@@ -285,12 +525,30 @@ public partial class MainWindow : CustomWindow
         // 先撤掉投影留白与圆角，再铺满工作区；否则窗口矩形里会留一圈透明边、四角露出桌面
         SetSurfaceMaximized(true);
         _maximizedPosition = work.Position;
-        _maximizedSize = new Size(work.Width / scaling, work.Height / scaling);
+        var maxW = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+        var maxH = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+        _maximizedSize = new Size(maxW, maxH);
         Position = _maximizedPosition;
         Width = _maximizedSize.Width;
         Height = _maximizedSize.Height;
         // 外层矩形再按物理像素钉死一次：正好铺满工作区，不多不少
         SetSurfaceBounds(work);
+        // 平台把窗口帧读回来时偶尔会把物理像素当逻辑点（尺寸凭空放大）。
+        // 下一拍核对一次，尺寸不对就钉回工作区，避免用户看到「窗口突然撑爆」。
+        Dispatcher.UIThread.Post(ReassertMaximizedBounds, DispatcherPriority.Background);
+    }
+
+    /// <summary>放大后复核尺寸：被平台读歪了就钉回工作区尺寸。</summary>
+    private void ReassertMaximizedBounds()
+    {
+        if (!_isMaximized || _maximizedSize.Width <= 0) return;
+        if (Math.Abs(Width - _maximizedSize.Width) <= 2 && Math.Abs(Height - _maximizedSize.Height) <= 2) return;
+        var w = WindowSizeLimits.ClampWidth(_maximizedSize.Width, MinWidth);
+        var h = WindowSizeLimits.ClampHeight(_maximizedSize.Height, MinHeight);
+        CrashLog.Write("window-maximize", new InvalidOperationException(
+            $"放大后尺寸被读歪，已钉回：{Width}x{Height} → {w}x{h}"));
+        Width = w;
+        Height = h;
     }
 
     /// <summary>
@@ -310,10 +568,16 @@ public partial class MainWindow : CustomWindow
         _isMaximized = false;
         if (_hasNormalBounds)
         {
+            // 还原用的普通边界同样要夹上限：它可能来自当年跑飞的那次拖拽
+            var restoreW = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+            var restoreH = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
             Position = _normalPosition;
-            Width = _normalSize.Width;
-            Height = _normalSize.Height;
-            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling ?? RenderScaling;
+            Width = restoreW;
+            Height = restoreH;
+            // macOS 的落位单位是逻辑点（Screen.Scaling 恒为 1），拿不到屏时也不能退回
+            // 窗口的 RenderScaling（Retina 上是 2），否则尺寸会被放大一倍。
+            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
+                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
             if (scale <= 0) scale = 1;
             SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
                 (int)Math.Round(_normalSize.Width * scale),
@@ -321,6 +585,17 @@ public partial class MainWindow : CustomWindow
         }
         // 尺寸先回到普通边界再放回留白，避免还原瞬间卡片被工作区裁一圈
         SetSurfaceMaximized(false);
+        // 同样复核一次：还原后尺寸被平台读歪的话钉回普通边界
+        if (_hasNormalBounds)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isMaximized) return;
+                        var w = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+                var h = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+                if (Math.Abs(Width - w) <= 2 && Math.Abs(Height - h) <= 2) return;
+                Width = w;
+                Height = h;
+            }, DispatcherPriority.Background);
     }
 
     /// <summary>
@@ -409,6 +684,44 @@ public partial class MainWindow : CustomWindow
             Vm?.ResumePolling();
             if (WindowState != WindowState.Maximized) return;
 
+            if (OperatingSystem.IsMacOS())
+            {
+                // macOS：自己把窗口帧铺到工作区后，系统会认为窗口已经「zoom」，
+                // Avalonia 随即把 WindowState 报成 Maximized。
+                // 这时绝不能反手设回 Normal —— 原生窗口会被 unzoom 成 0×0，
+                // 接着平台按最小尺寸回弹，每回弹一次就把最小尺寸加到窗口上
+                // （实测 1668 → 2648 → 3628 … 一路涨到上万），
+                // 最后 backing store 分配失败，进程直接闪退（用户报「点绿键进全屏就闪退」）。
+                // 这里只认下这个状态：铺满工作区本来就是我们想要的效果。
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (WindowState != WindowState.Maximized) return;
+                    if (!_isMaximized)
+                    {
+                        // 只有当窗口确实铺满了某块屏的工作区时才认下这个「最大化」状态；
+                        // 否则是还原之后平台残留的旧状态，认下会把窗口又拽回去铺满。
+                        var zoomed = false;
+                        foreach (var s in Screens.All)
+                        {
+                            var work = s.WorkingArea;
+                            if (work.Width <= 0 || work.Height <= 0) continue;
+                            if (Math.Abs(Width - work.Width) <= 2 && Math.Abs(Height - work.Height) <= 2)
+                            {
+                                zoomed = true;
+                                break;
+                            }
+                        }
+                        if (!zoomed) return;
+                        CaptureNormalBounds();
+                        _isMaximized = true;
+                        _maximizedPosition = Position;
+                        _maximizedSize = new Size(Width, Height);
+                    }
+                    ReassertMaximizedBounds();
+                }, DispatcherPriority.Background);
+                return;
+            }
+
             Dispatcher.UIThread.Post(() =>
             {
                 if (WindowState != WindowState.Maximized) return;
@@ -416,6 +729,24 @@ public partial class MainWindow : CustomWindow
                 MaximizeToWorkArea();
             }, DispatcherPriority.Background);
         }
+    }
+
+    /// <summary>
+    /// 尺寸的兜底闸门：任何路径（拖边、平台回读、还原）把窗口撑得超过上限时，
+    /// 立刻拉回上限。macOS 上超大的窗口帧会被 AppKit 裁一轮、再被 Avalonia 当成逻辑点读回来，
+    /// 一来一回就放大一轮，最后 backing store 分配失败把进程带走（用户报「点绿键进全屏就闪退」）。
+    /// </summary>
+    private void EnforceSizeLimits()
+    {
+        if (double.IsNaN(Width) || double.IsNaN(Height)) return;
+        if (Width <= WindowSizeLimits.MaxExtent && Height <= WindowSizeLimits.MaxExtent) return;
+
+        var w = WindowSizeLimits.ClampWidth(Width, MinWidth);
+        var h = WindowSizeLimits.ClampHeight(Height, MinHeight);
+        CrashLog.Write("window-size", new InvalidOperationException(
+            $"窗口尺寸超出上限，已拉回：{Width}x{Height} → {w}x{h}"));
+        Width = w;
+        Height = h;
     }
 
     /// <summary>
@@ -440,6 +771,8 @@ public partial class MainWindow : CustomWindow
         if (_isMaximized && IsOnMaximizedBounds()) return;
         _isMaximized = false;
         if (double.IsNaN(Width) || Width <= 0 || double.IsNaN(Height) || Height <= 0) return;
+        // 离谱的尺寸不进「普通边界」：否则它会被还原时原样写回平台，继续滚雪球
+        if (!WindowSizeLimits.IsSane(Width, Height)) return;
         // 借用别的屏期间用户自己挪了窗口 = 重新安家，此后这个位置就是它的家，照旧写盘
         if (_isExiled && Position != _exiledPosition) _isExiled = false;
         _normalPosition = Position;
@@ -470,9 +803,13 @@ public partial class MainWindow : CustomWindow
         _settleTimer?.Dispose();
         _settleTimer = null;
         if (_isMaximized || !_hasNormalBounds) return;
-        // 借用别的屏期间写的仍是家屏坐标，尺寸按当下的记
+        // 因子还没按真实屏幕校过时不落盘：那一刻的尺寸还是「设计 × 1.0」，按设计口径存会把值写歪
+        if (!_uiScaleReady) return;
+        // 借用别的屏期间写的仍是家屏坐标，尺寸按当下的记。
+        // 尺寸按**设计口径**落盘（÷ 缩放因子）：下次换了缩放档，窗口按新档还原，不会越记越小。
+        var f = _uiScale > 0 ? _uiScale : 1.0;
         WindowPlacementStore.Save(_homePosition.X, _homePosition.Y,
-            _normalSize.Width, _normalSize.Height, _homeSig);
+            _normalSize.Width / f, _normalSize.Height / f, _homeSig, f);
     }
 
     private MainViewModel? Vm => DataContext as MainViewModel;
@@ -495,7 +832,36 @@ public partial class MainWindow : CustomWindow
 
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 
-    private void ToggleMaximize()
+    // ---------- macOS 红绿灯 ----------
+    // 红：把窗口收起来但应用继续活着（原生 mac 的语义：点红点只是关掉这一扇窗，
+    // 菜单栏图标还在，程序不退出）。这里直接 Hide + 停轮询，不走 Close：
+    // Close 会触发 OnClosing 的「关闭时收进托盘」分支，行为取决于那个设置；
+    // 而原生红点就是「隐藏这一扇窗」，与设置无关。
+    private void OnMacCloseClick(object? sender, RoutedEventArgs e)
+    {
+        // 托盘没建起来时 Hide 等于把唯一入口藏掉（Dock 图标也找不到窗口）；
+        // 这种降级状态下红点按「关闭应用」处理，Windows 的关闭按钮同样走退出。
+        if (MiHomeHub.App.TrayUnavailable)
+        {
+            ExitApplication();
+            return;
+        }
+        Hide();
+        Vm?.PausePolling();
+        RequestReleasedContentTrim();
+        ScheduleGpuResourceRelease();
+    }
+
+    // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow
+    // 收进 Dock（原生 miniaturize），点 Dock 图标能还原。
+    private void OnMacMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    // 绿：铺满工作区。Avalonia 的 macOS 后端把 WindowState.FullScreen 只当状态位，
+    // 不改窗口尺寸（实测 bounds 不变），所以这里用「铺满工作区」这一档，
+    // 行为上等同原生 mac 里「不支持全屏的窗口按绿键放大」。
+    private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
+
+    internal void ToggleMaximize()
     {
         if (_isMaximized)
         {
