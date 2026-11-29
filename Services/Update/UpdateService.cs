@@ -409,6 +409,15 @@ internal static class UpdateService
 
         // 后台已经发了版本但还没填安装包直链：仍然把版本报给用户，不要偷偷回落 GitHub 假装“已是最新”
         // （下载时会明确提示去后台补 package_url）
+        var diskUrl = root.TryGetProperty("disk_url", out var d) && d.ValueKind == JsonValueKind.String
+            ? d.GetString()
+            : null;
+        // 网盘分享页不是安装包直链：蓝奏云、百度网盘这类地址点开要先过人机页面，
+        // 客户端硬下只会拿到一段 HTML，校验必然失败。这种地址并入「网盘下载」入口，直链另填。
+        var directUrl = IsSharePageUrl(packageUrl) ? null : packageUrl;
+        if (directUrl is null && !string.IsNullOrWhiteSpace(packageUrl) && string.IsNullOrWhiteSpace(diskUrl))
+            diskUrl = packageUrl?.Trim();
+
         var manifest = new UpdateManifest
         {
             Version = latest!,
@@ -416,15 +425,13 @@ internal static class UpdateService
             Source = "backend",
             Kernel = hitKernel ?? PlatformInfo.Kernel,
             Arch = hitArch ?? PlatformInfo.Arch,
-            PackageUrl = string.IsNullOrWhiteSpace(packageUrl) ? null : packageUrl,
+            PackageUrl = string.IsNullOrWhiteSpace(directUrl) ? null : directUrl,
             Force = root.TryGetProperty("force", out var f) && f.ValueKind == JsonValueKind.True,
-            DiskUrl = root.TryGetProperty("disk_url", out var d) && d.ValueKind == JsonValueKind.String
-                ? d.GetString()
-                : null,
+            DiskUrl = string.IsNullOrWhiteSpace(diskUrl) ? null : diskUrl?.Trim(),
             Notes = root.TryGetProperty("release_notes", out var n) && n.ValueKind == JsonValueKind.String
                 ? n.GetString() ?? ""
                 : "",
-            Setup = SetupNameFromUrl(packageUrl, latest),
+            Setup = SetupNameFromUrl(directUrl, latest),
             Sha256 = "",
         };
 
@@ -455,6 +462,25 @@ internal static class UpdateService
             return null;
         }
     }
+
+    /// <summary>
+    /// 网盘分享页（蓝奏云、百度网盘、夸克…）：这些地址返回的是人机校验页而不是文件本身，
+    /// 后台把分享页误填进 <c>package_url</c> 时，客户端不能拿它当安装包直链去下载。
+    /// </summary>
+    private static bool IsSharePageUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        var host = uri.Host.ToLowerInvariant();
+        return NetDiskHosts.Any(h => host.Contains(h, StringComparison.Ordinal));
+    }
+
+    private static readonly string[] NetDiskHosts =
+    {
+        "lanzou", "lanzn", "lanrar", "lanpv", "baidu.com", "aliyundrive", "alipan",
+        "123pan", "123684", "123865", "quark.cn", "caiyun.139", "weiyun.com",
+        "ctfile.com", "cowtransfer.com", "jianguoyun.com", "115.com",
+    };
 
     private static string SetupNameFromUrl(string? packageUrl, string version)
     {
