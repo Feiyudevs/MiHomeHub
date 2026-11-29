@@ -14,6 +14,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
 
@@ -25,9 +26,32 @@ namespace MiHomeHub.ViewModels;
 /// </summary>
 public partial class MainViewModel
 {
-    [ObservableProperty] private bool _isCameraLive;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
+    private bool _isCameraLive;
+
+    /// <summary>
+    /// 放大窗开着：画面交给那扇窗，抽屉里的小画面整块停住（只留一句提示），
+    /// 同一路帧不再画两遍。关窗即停，要接着看再点播放。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
+    [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
+    private bool _isCameraTheater;
+
+    /// <summary>小画面该不该画：播着、且没被放大窗接管。</summary>
+    public bool IsCameraPreviewVisible => IsCameraLive && !IsCameraTheater;
+
+    /// <summary>
+    /// 小画面上的加载动效：放大窗接管时整块停掉，
+    /// 否则点阵和「正在连接摄像机」会压在「画面已在独立窗口播放」上面。
+    /// </summary>
+    public bool ShowCameraLoading => IsCameraConnecting && !IsCameraTheater;
+
     /// <summary>还在等第一帧：界面上转圈，别先给一块黑。</summary>
-    [ObservableProperty] private bool _isCameraConnecting;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
+    private bool _isCameraConnecting;
     [ObservableProperty] private string _cameraWindowTitle = "实时画面";
     /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
     [ObservableProperty]
@@ -58,6 +82,79 @@ public partial class MainViewModel
     [ObservableProperty] private string _cameraRecordLabel = "录像";
     /// <summary>截图 / 录像的落盘结果，几秒后自动消失。</summary>
     [ObservableProperty] private string _cameraCaptureToast = "";
+
+    /// <summary>云台方向键：抽屉、放大窗共用这一份（按住连发、松开停）。</summary>
+    public CameraPtzPad Ptz { get; } = new();
+
+    // ===== 本机电池：实时画面一直在收流、解码，靠电池撑着会很费电 =====
+
+    /// <summary>跑程序的这台机器现在在用电池：监控画面上给一条醒目提示。</summary>
+    [ObservableProperty] private bool _isHostPowerWarning;
+
+    /// <summary>上面那条提示的正文（有电量就一起报剩余百分比）。</summary>
+    [ObservableProperty] private string _hostPowerTip = "";
+
+    private DispatcherTimer? _hostPowerTimer;
+
+    /// <summary>开画面时查一次，之后每 45 秒对一次：插上 / 拔掉电源后提示能自己出现、自己消失。</summary>
+    private void StartHostPowerWatch()
+    {
+        RefreshHostPower();
+        _hostPowerTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
+        _hostPowerTimer.Tick -= OnHostPowerTick;
+        _hostPowerTimer.Tick += OnHostPowerTick;
+        _hostPowerTimer.Start();
+    }
+
+    private void OnHostPowerTick(object? sender, EventArgs e) => RefreshHostPower();
+
+    private void StopHostPowerWatch()
+    {
+        _hostPowerTimer?.Stop();
+        _hostPowerTimer = null;
+    }
+
+    /// <summary>重新读一次电源状态；没电池的台式机永远不提示。</summary>
+    private void RefreshHostPower()
+    {
+        // 先按缓存落一次，再让后台读一遍，读完回 UI 线程刷新（macOS 读 pmset 不能压主线程）
+        ApplyHostPower();
+        HostPower.RefreshAsync(() => Dispatcher.UIThread.Post(ApplyHostPower));
+    }
+
+    private void ApplyHostPower()
+    {
+        IsHostPowerWarning = HostPower.IsPowerWarning;
+        HostPowerTip = IsHostPowerWarning ? HostPower.Tip : "";
+        OnPropertyChanged(nameof(ShowPowerWarn));
+        OnPropertyChanged(nameof(PowerWarnText));
+    }
+
+    /// <summary>
+    /// 详情页 / 独立窗那条耗电提示：先报设备自己的电池（电池摄像机、门铃），
+    /// 设备是插电的才轮到「这台电脑在用电池」。
+    /// </summary>
+    public bool ShowPowerWarn => DrawerDevice?.IsBatteryCamera == true || IsHostPowerWarning;
+
+    public string PowerWarnText => DrawerDevice?.IsBatteryCamera == true
+        ? DrawerDevice.BatteryCameraTip
+        : IsHostPowerWarning ? HostPowerTip : "";
+
+    partial void OnDrawerDeviceChanged(MijiaDevice? value)
+    {
+        OnPropertyChanged(nameof(ShowPowerWarn));
+        OnPropertyChanged(nameof(PowerWarnText));
+    }
+
+    /// <summary>鼠标在监控画面里：云台方向键只在这时浮现。</summary>
+    public bool IsCameraHover
+    {
+        get => Ptz.Hover;
+        set => Ptz.Hover = value;
+    }
+
+    /// <summary>画面播没在播决定方向键有没有会话可用；播起来 / 停下时同步给方向盘。</summary>
+    partial void OnIsCameraLiveChanged(bool value) => Ptz.SetLive(value);
 
     /// <summary>设置页显示的保存位置：没改过就写默认说明，改过就铺完整路径。</summary>
     public string CameraCaptureDirDisplay => string.IsNullOrEmpty(AppSettingsStore.CameraCaptureDir)
@@ -122,6 +219,8 @@ public partial class MainViewModel
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
         CameraLiveHint = "";
+        // 这台电脑要用电池撑一路实时画面：把耗电提示挂上，插拔电源自动跟着变
+        StartHostPowerWatch();
         Log($"{d.Name} 开始连接内置画面");
 
         var ensure = await CameraGo2Rtc.EnsureAsync(d).ConfigureAwait(true);
@@ -135,6 +234,8 @@ public partial class MainViewModel
 
         _cameraStreamDid = d.Did;
         _cameraStreamVideoOnly = d.IsCameraVideoOnly;
+        // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
+        Ptz.Configure(d);
         var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
         _cameraCts = new CancellationTokenSource();
         var token = _cameraCts.Token;
@@ -155,12 +256,22 @@ public partial class MainViewModel
         StopCameraLiveCore("");
     }
 
-    /// <summary>放到独立窗口里看：画面还是这一路，不重新连、不重复解码。</summary>
+    /// <summary>放到独立窗口里看：没在播也先把画面拉起来，再开窗。</summary>
     [RelayCommand]
-    private void OpenCameraPlayerWindow()
+    private async Task OpenCameraPlayerWindow()
     {
-        CameraWindowTitle = DrawerDevice is { IsCamera: true } ? $"{DrawerDevice.Name} · 实时画面" : "实时画面";
+        if (DrawerDevice is not { IsCamera: true } d) return;
+        CameraWindowTitle = $"{d.Name} · 实时画面";
+        // 抽屉里没打开画面也允许放大看：先连上，连不上就不用开一个空窗
+        if (!IsCameraLive && !IsCameraConnecting) await StartCameraLive();
+        if (!IsCameraLive && !IsCameraConnecting) return;
         CameraPlayerHost.Open(this);
+    }
+
+    /// <summary>用户把放大窗关掉：这一路直接停下，抽屉里的小画面不接着播。</summary>
+    public void StopCameraFromPlayerWindow()
+    {
+        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
     }
 
     /// <summary>
@@ -474,6 +585,9 @@ public partial class MainViewModel
 
     private void StopCameraLiveCore(string hint)
     {
+        // 只停动作，不动「这台要不要方向键」的选择：用户下次播放还按他自己的设置来
+        Ptz.Stop();
+        StopHostPowerWatch();
         try { _cameraCts?.Cancel(); } catch { }
         StopCameraRecording(notify: false);
         try { _cameraAudio?.Dispose(); } catch { }

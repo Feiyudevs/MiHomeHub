@@ -60,80 +60,15 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Opacity" Value="0.07" />
         </Style>
-        <!-- 空气小卡的色彩系：左侧色条 / 标题 / 读数同色，一项一个色相，五枚并排不混色；
-             颜色值在 Brushes.axaml 里深浅主题各有一套（AirPm25 / AirPm10 / AirHcho / AirTvoc / AirCo2） -->
+        <!-- 空气小卡的色彩系：左侧色条、淡底与标题按指标各取一个色相，五枚并排不混色；
+             色值在 Brushes.axaml 里深浅主题各有一套（AirPm25 / AirPm10 / AirHcho / AirTvoc / AirCo2）。
+             Avalonia 的样式不分选择器权重、只按定义顺序覆盖，所以这里是「先铺中性底、再按指标与档位上色」——
+             顺序写反了，后面的通用样式会把前面的颜色盖回灰白 -->
         <Style Selector="Border.AirAccent">
             <Setter Property="Background" Value="{DynamicResource Text3Brush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style Selector="Border.AirCard.pm25 Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm25 Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm25 TextBlock.AirLab">
-            <Setter Property="Foreground" Value="{DynamicResource AirPm25Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm25.good TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AirPm25Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm10 Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm10 Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm10 TextBlock.AirLab">
-            <Setter Property="Foreground" Value="{DynamicResource AirPm10Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm10.good TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AirPm10Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.hcho Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.hcho Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.hcho TextBlock.AirLab">
-            <Setter Property="Foreground" Value="{DynamicResource AirHchoBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.hcho.good TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AirHchoBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.tvoc Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.tvoc Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.tvoc TextBlock.AirLab">
-            <Setter Property="Foreground" Value="{DynamicResource AirTvocBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.tvoc.good TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AirTvocBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.co2 Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.co2 Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.co2 TextBlock.AirLab">
-            <Setter Property="Foreground" Value="{DynamicResource AirCo2Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.co2.good TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AirCo2Brush}" />
-        </Style>
-        <!-- 读数的档位色压在色系之上：正常时是这枚卡自己的色相，
-             偏高换琥珀、超标换红，和右上角胶囊同一套判断（同档里写在这一组之后，覆盖上面的色相） -->
-        <Style Selector="Border.AirCard.warn TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.bad TextBlock.AirValue">
-            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
-        </Style>
+        <!-- 卡面文字的中性底：标题、读数、单位、来源先按普通文字色铺好 -->
         <Style Selector="TextBlock.AirLab">
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
@@ -159,6 +94,63 @@
             <Setter Property="Margin" Value="6,0,0,3" />
             <Setter Property="MaxLines" Value="1" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <!-- 指标色：色条、淡底、标题同色，标题只负责说明「这是哪个指标」 -->
+        <Style Selector="Border.AirCard.pm25 Border.AirAccent">
+            <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.pm25 Border.AirWash">
+            <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.pm25 TextBlock.AirLab">
+            <Setter Property="Foreground" Value="{DynamicResource AirPm25Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.pm10 Border.AirAccent">
+            <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.pm10 Border.AirWash">
+            <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.pm10 TextBlock.AirLab">
+            <Setter Property="Foreground" Value="{DynamicResource AirPm10Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.hcho Border.AirAccent">
+            <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.hcho Border.AirWash">
+            <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.hcho TextBlock.AirLab">
+            <Setter Property="Foreground" Value="{DynamicResource AirHchoBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.tvoc Border.AirAccent">
+            <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.tvoc Border.AirWash">
+            <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.tvoc TextBlock.AirLab">
+            <Setter Property="Foreground" Value="{DynamicResource AirTvocBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.co2 Border.AirAccent">
+            <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.co2 Border.AirWash">
+            <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
+        </Style>
+        <Style Selector="Border.AirCard.co2 TextBlock.AirLab">
+            <Setter Property="Foreground" Value="{DynamicResource AirCo2Brush}" />
+        </Style>
+        <!-- 读数只报空气质量，不借指标色相：优 / 达标走绿、偏高走琥珀、超标走红，
+             和右上角胶囊同一套判断。指标那几支是浅色相，压在深底上会显成近白，所以另配档位色 -->
+        <Style Selector="Border.AirCard.good TextBlock.AirValue">
+            <Setter Property="Foreground" Value="{DynamicResource AirGoodTextBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.warn TextBlock.AirValue">
+            <Setter Property="Foreground" Value="{DynamicResource AirMildTextBrush}" />
+        </Style>
+        <Style Selector="Border.AirCard.bad TextBlock.AirValue">
+            <Setter Property="Foreground" Value="{DynamicResource AirBadTextBrush}" />
         </Style>
         <!-- 档位胶囊：绿 / 琥珀 / 红三档互斥，底色与文字都走同一个档位类，主题切换自动跟着换 -->
         <Style Selector="Border.AirGrade">

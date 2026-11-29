@@ -103,10 +103,9 @@ public partial class App : Application
             // 单实例：重复启动的进程会发信号过来，弹出主界面
             Services.SingleInstance.BeginWatch(() => ShowMainWindow(window));
 
-            // 全局低层输入钩子（鼠标双击桌面 / 全局快捷键）推迟到界面彻底空闲再装：
-            // 钩子回调跑在本进程线程，系统会让每一次鼠标、按键都先等它返回；启动那几秒
-            // UI 线程还在建窗口、贴桌面，钩子早挂一秒就等于整机输入卡一秒（用户感受就是
-            // 「一启动电脑就卡一下」）。晚挂的代价只是快捷键在开头一两秒内不响应。
+            // 全局低层输入钩子（鼠标双击桌面 / 全局快捷键）装在专用钩子线程上（Services/HookPump）：
+            // 低层钩子是全局同步的，挂在 UI 线程上时界面一卡，整台机器的输入都在排队等它。
+            // 安装动作仍推迟到界面空闲，只是别和首帧抢资源；--no-hooks / hooks.off 时整套不装。
             Dispatcher.UIThread.Post(() => InstallInputHooks(window), DispatcherPriority.ApplicationIdle);
 
             // 预热默认字体：强制创建并缓存 GlyphTypeface，避免运行时每排版一次就新建一份
@@ -131,7 +130,14 @@ public partial class App : Application
     /// <summary>界面空闲后安装两个低层输入钩子，并把真实的安装结果同步给「快捷键」页。</summary>
     private static void InstallInputHooks(MainWindow window)
     {
-        Services.DesktopDoubleClickHook.Install();
+        // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）
+        if (!Services.HookPump.Start())
+        {
+            Services.DesktopLog.Write("input hooks skipped（钩子线程未启动，或已被 --no-hooks / hooks.off 禁用）");
+        }
+
+        // 桌面分区总开关关着、或「双击桌面切换」关着时，这条钩子不装（Sync 自己按开关判断）
+        Services.DesktopDoubleClickHook.Sync();
         Services.GlobalHotkeyService.InstallHook();
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
     }

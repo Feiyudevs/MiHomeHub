@@ -67,4 +67,26 @@ public partial class CameraPlayerWindow : Window
     private void OnToggleMaximize(object? sender, RoutedEventArgs e) => ToggleMaximize();
 
     private void OnClose(object? sender, RoutedEventArgs e) => Close();
+
+    // ===== 云台方向键：和详情抽屉同一份 CameraPtzPad =====
+
+    private void OnStagePointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is ViewModels.MainViewModel vm) vm.Ptz.Hover = true;
+    }
+
+    private void OnStagePointerExited(object? sender, PointerEventArgs e)
+        => CameraPtzInput.Leave(GetPtz());
+
+    private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
+        => CameraPtzInput.Press(GetPtz(), sender as Border, e);
+
+    private void OnPtzReleased(object? sender, PointerReleasedEventArgs e)
+        => CameraPtzInput.Release(GetPtz(), sender as Border, e);
+
+    private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
+        => CameraPtzInput.CaptureLost(GetPtz(), sender as Border, e);
+
+    private ViewModels.CameraPtzPad? GetPtz()
+        => (DataContext as ViewModels.MainViewModel)?.Ptz;
 }

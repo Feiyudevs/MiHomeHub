@@ -353,14 +353,28 @@ public static class DeviceSpecService
         // 属性描述也可能带括号技术说明和末尾数字，统一清理
         var desc = CleanLabel(rawDesc);
         var rawUnit = ReadText(p, "unit");
-        var unitScale = CounterScale(rawUnit, comment ?? descText, name);
+        var unitScale = CounterScale(rawUnit, comment ?? descText, name,
+            hasRange ? max : 0, hasRange ? step : 0);
+        var isCounter = name is "power-consumption" or "energy-consumption" or "power-consume"
+            or "electricity-consumption";
+        var valueScale = isCounter
+            ? unitScale
+            : UnitValueScale(name, rawUnit) * PowerUnitScale(name, rawUnit, comment ?? descText,
+                hasRange ? max : 0, hasRange ? step : 0);
+
+        // 插座/浴霸等非环境服务里的 temperature 是机身温度，高级设置里别写成「温度」，
+        // 免得和房间温湿度混在一起
+        var displayDesc = name == "temperature" &&
+                          serviceName is "switch" or "on-off-count" or "ptc-bath-heater"
+            ? "设备温度"
+            : desc;
 
         var def = new SpecPropertyDef
         {
             Siid = siid,
             Piid = piid,
             Name = name,
-            Desc = desc,
+            Desc = displayDesc,
             RawDesc = rawDesc,
             ServiceName = serviceName,
             ServiceDesc = serviceDesc,
@@ -369,8 +383,7 @@ public static class DeviceSpecService
             Writable = writable,
             Unit = NormalizeUnit(rawUnit, name),
             UnitScale = unitScale,
-            ValueScale = name is "power-consumption" or "energy-consumption" or "power-consume"
-                or "electricity-consumption" ? unitScale : UnitValueScale(name, rawUnit),
+            ValueScale = valueScale,
             Min = min,
             Max = max,
             Step = step,
@@ -539,11 +552,15 @@ public static class DeviceSpecService
     /// <summary>
     /// 耗电量计数器的单位倍率。MIoT 规格把倍率写进属性描述里（「耗电量（单位:0,01Kwh）」「电量（单位：1Wh）」），
     /// 属性值只是整数计数器：不换算就会把 0.01 度读成 1 度（放 100 倍），把 1Wh 读成 1 度（放 1000 倍）。
+    /// 老款墙壁插座的规格常常 unit=none、注释只写「耗电量」，倍率完全没写；这时按值域判断：
+    /// 上限过百万是三位小数（0.001 度/格），上限几万是标准 0.01 度/格。
     /// 描述在 <see cref="CleanLabel"/> 前取，括号里的单位说明会被清理掉，所以只看原始描述。
     /// </summary>
-    public static double CounterScale(string? unit, string? rawDesc, string name)
+    public static double CounterScale(string? unit, string? rawDesc, string name,
+        double max = 0, double step = 0)
     {
-        if (name is not ("power-consumption" or "energy-consumption" or "power-consume" or "electricity-consumption"))
+        if (name is not ("power-consumption" or "energy-consumption" or "power-consume"
+            or "electricity-consumption"))
             return 1;
 
         var text = $"{unit} {rawDesc}".ToLowerInvariant()
@@ -558,6 +575,32 @@ public static class DeviceSpecService
         }
         // 只写 Wh 没写 kWh 的是瓦时计数器
         if (text.Contains("wh") || text.Contains("瓦时")) return 0.001;
+
+        // 规格一个字都没写：按值域兜底。上限到千万级基本是 0.001 度/格的三位定点数；
+        // 65535 这类是米家标准的 0.01 度/格。
+        if (max >= 1_000_000) return 0.001;
+        if (max >= 10_000) return 0.01;
+        if (step > 0 && step < 1 && max >= 1) return step;
+        return 1;
+    }
+
+    /// <summary>
+    /// 瞬时功率的隐含倍率。老款插座把电功率写成 0.01W 定点数，但 unit 只写 watt、值域上限
+    /// 不一定过百万；注释里写了「0.01w」的优先按注释，没写时才按值域上限兜底。
+    /// </summary>
+    private static double PowerUnitScale(string name, string? unit, string? rawDesc,
+        double max, double step)
+    {
+        if (name is not ("electric-power" or "power" or "surge-power" or "active-power")) return 1;
+
+        var text = $"{unit} {rawDesc}".ToLowerInvariant()
+            .Replace('，', ',').Replace('：', ':').Replace(" ", "");
+        if (text.Contains("0,01w") || text.Contains("0.01w") || text.Contains("0,01瓦")
+            || text.Contains("0.01瓦")) return 0.01;
+        if (text.Contains("0,1w") || text.Contains("0.1w") || text.Contains("0,1瓦")
+            || text.Contains("0.1瓦")) return 0.1;
+        if (max >= 1_000_000) return 0.01;
+        if (step > 0 && step < 1) return step;
         return 1;
     }
 

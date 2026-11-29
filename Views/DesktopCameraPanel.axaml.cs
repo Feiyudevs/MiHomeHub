@@ -4,6 +4,7 @@
 using System;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
@@ -56,6 +57,25 @@ public partial class DesktopCameraPanel : UserControl
     {
         if (DataContext is DesktopCameraVm vm) DesktopCameraPlayerHost.Open(vm);
     }
+
+    // ===== 云台方向键：和详情页同一份 CameraPtzPad / CameraPtzInput =====
+
+    private void OnStagePointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is DesktopCameraVm vm) vm.Ptz.Hover = true;
+    }
+
+    private void OnStagePointerExited(object? sender, PointerEventArgs e)
+        => CameraPtzInput.Leave((DataContext as DesktopCameraVm)?.Ptz);
+
+    private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
+        => CameraPtzInput.Press((DataContext as DesktopCameraVm)?.Ptz, sender as Border, e);
+
+    private void OnPtzReleased(object? sender, PointerReleasedEventArgs e)
+        => CameraPtzInput.Release((DataContext as DesktopCameraVm)?.Ptz, sender as Border, e);
+
+    private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
+        => CameraPtzInput.CaptureLost((DataContext as DesktopCameraVm)?.Ptz, sender as Border, e);
 
     /// <summary>没有标题栏的分区里，⋯ 是唯一的菜单入口（外观设置 / 关闭监控分区）。</summary>
     private void OnMoreClick(object? sender, RoutedEventArgs e)

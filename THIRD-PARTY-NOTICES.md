@@ -36,7 +36,7 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
 
 | 组件 | 版本 | 用途 | 许可证 |
 | --- | --- | --- | --- |
-| go2rtc | 1.9.15（内置构建含本地补丁） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
+| go2rtc | 1.9.15（内置构建含本地补丁：x6a 音频 + 云台转向，见 `Assets/camera/go2rtc-mihomehub.patch`） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
 | libde265 | 1.0.15 | HEVC 软解 | LGPL-2.1 |
 | OpenH264 | 2.4.1（Cisco win64 二进制） | H.264 软解 | BSD-2-Clause |
 | MinGW 运行库（libgcc / libstdc++ / libwinpthread） | — | libde265 的 Windows 运行依赖 | GPL-3.0 with GCC exception / BSD 类 |

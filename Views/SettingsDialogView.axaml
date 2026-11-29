@@ -482,7 +482,7 @@
                     <TextBlock Classes="SecTitle" Margin="2,4,0,0" Text="排列规则" />
                     <Border Classes="Card">
                         <StackPanel Spacing="16">
-                            <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding ShowArrangeScreenPicker}">
+                            <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding DesktopAppearance.ShowArrangeScreenPicker}">
                                 <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Panel Width="24" Height="24">
@@ -497,8 +497,8 @@
                                                Classes="Hint Sub" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="190"
-                                                  Options="{Binding ArrangeScreenOptions}"
-                                                  SelectedValue="{Binding ArrangeScreenValue, Mode=TwoWay}" />
+                                                  Options="{Binding DesktopAppearance.ArrangeScreenOptions}"
+                                                  SelectedValue="{Binding DesktopAppearance.ArrangeScreenValue, Mode=TwoWay}" />
                             </Grid>
                             <Grid ColumnDefinitions="Auto,*,Auto">
                                 <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
@@ -515,8 +515,8 @@
                                                Classes="Hint Sub" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="190"
-                                                  Options="{Binding ArrangeDirectionOptions}"
-                                                  SelectedValue="{Binding ArrangeDirection, Mode=TwoWay}" />
+                                                  Options="{Binding DesktopAppearance.ArrangeDirectionOptions}"
+                                                  SelectedValue="{Binding DesktopAppearance.ArrangeDirection, Mode=TwoWay}" />
                             </Grid>
                         </StackPanel>
                     </Border>

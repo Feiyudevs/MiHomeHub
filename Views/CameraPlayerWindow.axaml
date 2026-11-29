@@ -1,4 +1,4 @@
-﻿<Window xmlns="https://github.com/avaloniaui"
+<Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
@@ -15,6 +15,7 @@
     <!-- 放大看画面的独立窗：和详情抽屉共用同一个视图模型，帧数据是同一份，不在别处再解一路。 -->
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+        <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />
         <!-- 连接中的转圈走共用组件 ctl:CameraLoadingView；顶栏胶囊键与窗口键的样式
              在 ControlStyles 里（Button.PlayerIc / Button.PlayerClose 自带模板，hover 不再闪白）。
              声音键的颜色也走共用那套 Panel.SndIc / TextBlock.SndText。 -->
@@ -62,6 +63,14 @@
                         <TextBlock Text="REC" FontSize="10" FontWeight="SemiBold"
                                    Foreground="#FF8A80" />
                     </Border>
+                    <!-- 云台方向键开关：和详情页同一枚小图标，开了右下角才有方向盘 -->
+                    <Button Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}" VerticalAlignment="Center"
+                            Command="{Binding Ptz.ToggleCommand}" ToolTip.Tip="云台方向键：显示 / 隐藏">
+                        <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                              Width="11" Height="11" Stretch="None"
+                              StrokeThickness="1.15" StrokeLineCap="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock Text="{Binding CameraLiveStatus}" FontSize="12"
@@ -70,6 +79,21 @@
                             VerticalAlignment="Center" Background="{DynamicResource Surface4Brush}">
                         <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11.5"
                                    Foreground="{DynamicResource Text3Brush}" />
+                    </Border>
+                    <!-- 耗电提示压在标题栏里，不进画面：电池摄像机 / 这台电脑在用电池 -->
+                    <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
+                            Padding="7,3" CornerRadius="7" VerticalAlignment="Center">
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5">
+                            <Viewbox Width="11" Height="11" VerticalAlignment="Center">
+                                <Panel Width="14" Height="14">
+                                    <Path Data="M1,3.5 H10 V10.5 H1 Z" StrokeThickness="1.2" Stretch="None" />
+                                    <Path Data="M11,6 H12.6 V8 H11 Z" Stretch="None" />
+                                    <Path Data="M3,6.2 H4.4 V8 H3 Z" Stretch="None" />
+                                </Panel>
+                            </Viewbox>
+                            <TextBlock Grid.Column="1" Text="{Binding PowerWarnText}" FontSize="11"
+                                       LineHeight="14" />
+                        </Grid>
                     </Border>
                 </StackPanel>
             </StackPanel>
@@ -80,8 +104,8 @@
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Panel Width="12" Height="10" VerticalAlignment="Center">
                             <Path Data="M1,0 H11 A1,1 0 0 1 12,1 V9 A1,1 0 0 1 11,10 H1 A1,1 0 0 1 0,9 V1 A1,1 0 0 1 1,0 Z"
-                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1" />
-                            <Ellipse Width="4" Height="4" Fill="{DynamicResource Text2Brush}"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1" />
+                            <Ellipse Width="4" Height="4" Fill="{DynamicResource PlayerIcFgBrush}"
                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Panel>
                         <TextBlock Text="截图" VerticalAlignment="Center" />
@@ -125,7 +149,7 @@
                         IsVisible="{Binding IsCameraLive}" ToolTip.Tip="停止画面">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Path Data="M0,0 L9,0 L9,9 L0,9 Z" Width="9" Height="9"
-                              Fill="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                              Fill="{DynamicResource PlayerIcFgBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="停止" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
@@ -134,7 +158,7 @@
                         IsVisible="{Binding !IsCameraLive}" ToolTip.Tip="打开实时画面">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z" Width="9" Height="11"
-                              Fill="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                              Fill="{DynamicResource PlayerIcFgBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="播放" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
@@ -144,17 +168,17 @@
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <Button Classes="PlayerClose" Click="OnMinimize" ToolTip.Tip="最小化">
                         <Path Data="M0,5 L10,5" Width="10" Height="10" Stretch="None"
-                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                     <Button Classes="PlayerClose" Click="OnToggleMaximize" ToolTip.Tip="最大化">
                         <Path x:Name="MaxGlyph" Data="M0,0 L10,0 L10,10 L0,10 Z" Width="10" Height="10" Stretch="None"
-                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                     <Button Classes="PlayerClose CloseRed" Click="OnClose" ToolTip.Tip="关闭窗口">
                         <Path Data="M0,0 L10,10 M10,0 L0,10" Width="10" Height="10" Stretch="None"
-                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                 </StackPanel>
@@ -163,7 +187,8 @@
 
         <!-- 画面：圆角黑底，16:9 居中，满宽不出黑边 -->
         <Border Grid.Row="1" Margin="20,0,20,18" CornerRadius="16" ClipToBounds="True"
-                Background="{DynamicResource CamStageBrush}" BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+                Background="{DynamicResource CamStageBrush}" BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1"
+                PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
             <Panel>
                 <ctl:AspectRatioBox Ratio="1.7777" VerticalAlignment="Center">
                     <Panel>
@@ -187,6 +212,55 @@
                                     Command="{Binding StartCameraLiveCommand}" />
                         </StackPanel>
 
+                        <!-- 云台方向键：和详情页同一份实现（CameraPtzPad），右下角、鼠标进画面才浮现 -->
+                        <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="14" CornerRadius="14" Padding="6"
+                                Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
+                                IsVisible="{Binding Ptz.Visible}"
+                                Classes.PtzShown="{Binding Ptz.Hover}"
+                                IsHitTestVisible="{Binding Ptz.Hover}">
+                            <Grid ColumnDefinitions="24,24,24" RowDefinitions="24,24,24">
+                                <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey"
+                                        Background="{DynamicResource CamPtzKeyBrush}" Tag="up" Cursor="Hand"
+                                        PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                        PointerCaptureLost="OnPtzCaptureLost">
+                                    <Path Data="M0,4 L4,0 L8,4" Width="9" Height="5.5" Stretch="None"
+                                          Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <Border Grid.Column="0" Grid.Row="1" Classes="CamPtzKey"
+                                        Background="{DynamicResource CamPtzKeyBrush}" Tag="left" Cursor="Hand"
+                                        PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                        PointerCaptureLost="OnPtzCaptureLost">
+                                    <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                                          Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <Ellipse Grid.Column="1" Grid.Row="1" Width="6" Height="6"
+                                         Fill="#33FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         Classes.PtzDotOn="{Binding Ptz.Active, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <Border Grid.Column="2" Grid.Row="1" Classes="CamPtzKey"
+                                        Background="{DynamicResource CamPtzKeyBrush}" Tag="right" Cursor="Hand"
+                                        PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                        PointerCaptureLost="OnPtzCaptureLost">
+                                    <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                                          Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <Border Grid.Column="1" Grid.Row="2" Classes="CamPtzKey"
+                                        Background="{DynamicResource CamPtzKeyBrush}" Tag="down" Cursor="Hand"
+                                        PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                        PointerCaptureLost="OnPtzCaptureLost">
+                                    <Path Data="M0,0 L4,4 L8,0" Width="9" Height="5.5" Stretch="None"
+                                          Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
 
                     </Panel>
                 </ctl:AspectRatioBox>

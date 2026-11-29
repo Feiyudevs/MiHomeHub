@@ -23,6 +23,38 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <!-- 房间行那颗「更改」：比标题小一号的柔紫小胶囊——静息就有一层看得见的底，
+             一眼分得出它是能点的钮；悬停再提亮一档，按下收暗，不当第二个主按钮来抢标题区 -->
+        <Style Selector="Button.RoomEdit">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="11" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          Margin="{TemplateBinding Padding}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.RoomEdit:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.RoomEdit:pressed">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
     </UserControl.Styles>
         <!-- 边距对齐主内容面板（设备列表卡片）外沿：父级主体网格左右下各留 10、上留 0，
              抽屉右/上/下三边因此贴着面板边框铺开，不再四周悬空 5px、右下探出面板。 -->
@@ -102,14 +134,22 @@
                                 <TextBlock Grid.Row="0" Margin="0,0,38,0" Text="{Binding DrawerDevice.Name}"
                                            FontSize="19" FontWeight="Bold" TextWrapping="Wrap"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <!-- 房间名留在第二行左端，与名称同一左沿 -->
-                                <Grid Grid.Row="1" Grid.Column="0" ColumnDefinitions="*,Auto"
-                                      Margin="0,6,38,0" VerticalAlignment="Top">
-                                    <TextBlock Text="{Binding DrawerDevice.RoomName}" Foreground="{DynamicResource Text3Brush}"
+                                <!-- 房间名留在第二行左端，与名称同一左沿；紧跟一颗「更改」小胶囊，
+                                     点它才展开正文顶部那张房间改归卡（默认收起，不占详情版面） -->
+                                <Grid Grid.Row="1" Grid.Column="0" ColumnDefinitions="Auto,Auto,*,Auto"
+                                      ColumnSpacing="6" Margin="0,6,38,0" VerticalAlignment="Top">
+                                    <TextBlock Grid.Column="0" Text="{Binding DrawerDevice.RoomName}" Foreground="{DynamicResource Text3Brush}"
                                                FontSize="12.5" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
+                                               MaxWidth="150" VerticalAlignment="Center"
+                                               ToolTip.Tip="{Binding DrawerDevice.RoomName}" />
+                                    <Button Grid.Column="1" Classes="RoomEdit"
+                                            Command="{Binding ToggleDrawerRoomPanelCommand}"
+                                            ToolTip.Tip="改这台设备在本机归到哪个房间；只改本机显示，不影响米家">
+                                        <TextBlock FontSize="11.5" VerticalAlignment="Center"
+                                                   Text="{Binding IsDrawerRoomPanelOpen, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='收起|更改'}" />
+                                    </Button>
                                     <!-- 仅离线时提示；开/关状态不在此处展示，避免“已关闭”叠在标题区 -->
-                                    <TextBlock Grid.Column="1" Classes="DevStatus" Margin="8,0,0,0"
+                                    <TextBlock Grid.Column="3" Classes="DevStatus" Margin="0,0,0,0"
                                                Classes.is-warn="{Binding !DrawerDevice.IsOnline}"
                                                IsVisible="{Binding !DrawerDevice.IsOnline}"
                                                Text="离线" />
@@ -123,7 +163,7 @@
                                     <Button Classes="IconPill"
                                             Command="{Binding AddToDesktopCommand}"
                                             CommandParameter="{Binding DrawerDevice}"
-                                            ToolTip.Tip="添加到桌面组件">
+                                            ToolTip.Tip="{Binding DrawerDevice.IsCamera, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='添加一张桌面监控卡|添加到桌面组件'}">
                                         <StackPanel Orientation="Horizontal" Spacing="5">
                                             <Viewbox Width="13" Height="13" Stretch="Uniform"
                                                      HorizontalAlignment="Center" VerticalAlignment="Center">

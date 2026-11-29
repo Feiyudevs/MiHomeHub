@@ -148,6 +148,9 @@ public static class CardMetricsCatalog
             if (p.Writable || !p.Readable || !p.IsNumeric || p.Options.Count > 0) continue;
             var standard = StandardName(p.Name);
             if (standard == null) continue;
+            // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数
+            if (standard is "temperature" or "relative-humidity" or "humidity" && !p.IsAmbientService)
+                continue;
             // 同一指标只在读数卡里出现一次（power / electric-power 这类别名并存时不重复铺卡）；
             // 打包属性里的功率/电压共用同一个 siid.piid，但指标不同，都要保留
             if (!seenNames.Add(standard)) continue;
@@ -156,11 +159,15 @@ public static class CardMetricsCatalog
         return list;
     }
 
-    /// <summary>按标准键找属性，先认标准名，再认 `-density` 等厂商别名。</summary>
-    public static SpecPropertyDef? FindSelectedMetric(DeviceSpec spec, string name) =>
-        spec.FindMetric(name) ??
-        spec.Properties.FirstOrDefault(x => x.Readable && !x.Writable && x.IsNumeric &&
-            Aliases.TryGetValue(name, out var aliases) && aliases.Contains(x.Name));
+    /// <summary>按标准键找属性，先认标准名，再认 `-density` 等厂商别名；温度/湿度只认环境服务。</summary>
+    public static SpecPropertyDef? FindSelectedMetric(DeviceSpec spec, string name)
+    {
+        if (name is "temperature" or "relative-humidity" or "humidity")
+            return spec.FindAmbientMetric(name);
+        return spec.FindMetric(name) ??
+            spec.Properties.FirstOrDefault(x => x.Readable && !x.Writable && x.IsNumeric &&
+                Aliases.TryGetValue(name, out var aliases) && aliases.Contains(x.Name));
+    }
 
     /// <summary>把规格短名归一到卡片配置使用的标准键；不在指标表内返回 null。</summary>
     private static string? StandardName(string name)
@@ -226,9 +233,8 @@ public static class CardMetricsCatalog
             case "power":
             case "surge-power":
             {
-                // 个别型号（chuangmi.plug.212a01 等）unit 写 watt，但值域上限到 655 万，
-                // 实际是 0.01W 编码；上限过百万的按百分之一瓦缩回，其余按 W 直读。
-                var watts = p.HasRange && p.Max >= 1_000_000 ? value / 100 : value;
+                // 功率倍率（kW / 0.01W 定点数）已经在 ValueScale 里折算好，这里只负责排版
+                var watts = value;
                 return watts >= 1000 ? $"{watts:0}W" : $"{watts:0.#}W";
             }
             case "power-consumption":

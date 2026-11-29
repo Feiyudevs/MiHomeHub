@@ -11,8 +11,12 @@ using MiHomeHub.Models;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 全局快捷键：低层键盘钩子（WH_KEYBOARD_LL）常驻 UI 线程，命中绑定后把动作 Post 回 UI 线程执行。
-/// 钩子回调里只做「取键 + 比对修饰键」这一件事，绝不发网络请求、绝不碰控件。
+/// 全局快捷键：低层键盘钩子（WH_KEYBOARD_LL）装在专用钩子线程上（见 <see cref="HookPump"/>），
+/// 命中绑定后把动作 Post 回 UI 线程执行。
+///
+/// 钩子回调是**全局同步**的：系统要等它返回才把按键投递给前台程序。所以这里只做「取键 + 比对修饰键」，
+/// 绝不发网络请求、绝不碰控件；回调里也不取任何锁——所有状态都由钩子线程独占，界面只通过
+/// <see cref="SetBindings"/> / <see cref="BeginCapture"/> 把变更投递过去，回调读到的是一份不可变快照。
 /// 命中时返回 1 把按键吞掉：否则组合键还会落进前台程序（比如 Ctrl+Alt+L 会继续触发表情/输入法）。
 /// </summary>
 internal static class GlobalHotkeyService
@@ -32,23 +36,27 @@ internal static class GlobalHotkeyService
 
     private static nint _hook;
     private static LowLevelKeyboardProc? _proc;
-    private static List<HotkeyBinding> _bindings = new();
-    private static bool _enabled = true;
-    private static bool _capturing;
+
+    /// <summary>绑定开关与命中表：只在钩子线程上写，回调读的是引用快照，全程不取锁。</summary>
+    private static volatile bool _enabled = true;
+    private static MatchEntry[] _matchable = Array.Empty<MatchEntry>();
+
+    private static volatile bool _capturing;
 
     /// <summary>
     /// 录制期间自己记的修饰键状态。不能靠 GetAsyncKeyState：录制时修饰键的按下也被钩子吞掉了，
-    /// 系统那边的异步键状态经常读不到，Ctrl+K 会被误判成单键 K。
+    /// 系统那边的异步键状态经常读不到，Ctrl+K 会被误判成单键 K。只在钩子线程上读写。
     /// </summary>
     private static HotkeyModifier _captureModifiers = HotkeyModifier.None;
 
+    /// <summary>录制超时计时器：只在 UI 线程上创建与释放。</summary>
     private static IDisposable? _captureTimeout;
+
+    /// <summary>同一主键的最近一次 KeyDown 时间；只在钩子线程上读写。</summary>
     private static readonly Dictionary<int, long> DownAt = new();
 
-    /// <summary>已吞掉按下事件的主键：对应的抬键也要吞，避免前台程序只收到半次按键。</summary>
+    /// <summary>已吞掉按下事件的主键：对应的抬键也要吞，避免前台程序只收到半次按键。只在钩子线程上读写。</summary>
     private static readonly HashSet<int> Swallowed = new();
-
-    private static readonly object Gate = new();
 
     /// <summary>绑定命中（已在 UI 线程上投递）。</summary>
     public static event Action<HotkeyBinding>? Triggered;
@@ -74,71 +82,95 @@ internal static class GlobalHotkeyService
     }
 
     /// <summary>
-    /// 安装低层键盘钩子（幂等）。**不要**在启动早期调用：WH_KEYBOARD_LL 的回调跑在本进程线程，
-    /// 系统会把全系统的按键都投递给它并等它返回；启动那几秒 UI 线程正忙着建窗口、贴桌面，
-    /// 钩子早挂一时，整机输入就跟着卡一时。App 在 ApplicationIdle 时才调用这里。
+    /// 安装低层键盘钩子（幂等）。必须在钩子线程上装：低层钩子的回调只会投递到装它的那条线程，
+    /// 挂在 UI 线程上就等于「界面一忙，全系统按键都在排队」。
     /// </summary>
     public static void InstallHook()
     {
         if (_hook != nint.Zero) return;
-        try
+        if (!HookPump.Running)
         {
-            _proc = OnKeyboard;
-            _hook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, nint.Zero, 0);
-        }
-        catch
-        {
-            _hook = nint.Zero;
+            DesktopLog.Write("hotkey hook skipped（钩子线程未运行 / 已被 --no-hooks 禁用）");
+            return;
         }
 
-        DesktopLog.Write($"hotkey hook install → {(_hook == nint.Zero ? "failed" : "ok")}");
+        HookPump.Invoke(() =>
+        {
+            try
+            {
+                _proc = OnKeyboard;
+                _hook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, nint.Zero, 0);
+            }
+            catch
+            {
+                _hook = nint.Zero;
+            }
+
+            DesktopLog.Write($"hotkey hook install → {(_hook == nint.Zero ? "failed" : "ok")}");
+        });
     }
 
     public static void SetBindings(bool enabled, IEnumerable<HotkeyBinding> bindings)
     {
-        lock (Gate)
+        // 在调用方线程先拷成纯值快照：跨线程只传成品，回调里不再碰界面那边的集合与对象属性
+        var entries = bindings
+            .Where(b => b.Enabled)
+            .Select(b => new MatchEntry(b.VirtualKey, b.Modifiers, b))
+            .ToArray();
+
+        HookPump.Post(() =>
         {
             _enabled = enabled;
-            _bindings = bindings.ToList();
-        }
+            _matchable = entries;
+        });
     }
 
-    public static void SetEnabled(bool enabled)
-    {
-        lock (Gate) _enabled = enabled;
-    }
+    public static void SetEnabled(bool enabled) => HookPump.Post(() => _enabled = enabled);
 
     /// <summary>开始录制：接下来按下的第一个非修饰键就是目标组合键，期间所有按键都不传给系统。</summary>
     public static void BeginCapture()
     {
-        lock (Gate)
+        // 立刻置位：界面读 Capturing 不用等钩子线程跑完
+        _capturing = true;
+
+        // 清状态必须在钩子线程上做：这几个字段都归它独占
+        HookPump.Post(() =>
         {
-            _capturing = true;
             // 录制开始前就按住的修饰键（比如先按住 Ctrl 再点录制）也要算进去
             _captureModifiers = CurrentModifiers();
             DownAt.Clear();
             Swallowed.Clear();
-        }
+        });
 
-        DesktopLog.Write($"hotkey capture start (mods={_captureModifiers})");
+        DesktopLog.Write($"hotkey capture start (mods≈{CurrentModifiers()})");
         PostCaptureProgress();
 
         _captureTimeout?.Dispose();
         _captureTimeout = DispatcherTimer.RunOnce(() =>
         {
+            _captureTimeout = null;
             if (!_capturing) return;
             _capturing = false;
-            Post(() => CaptureCancelled?.Invoke());
+            DesktopLog.Write("hotkey capture timeout");
+            CaptureCancelled?.Invoke();
         }, CaptureTimeout);
     }
 
     public static void EndCapture()
     {
-        lock (Gate) _capturing = false;
+        // 只清标志：集合清理留给下一次 BeginCapture 在钩子线程上做
+        _capturing = false;
+        ClearCaptureTimer();
+    }
+
+    /// <summary>只在 UI 线程调用。</summary>
+    private static void ClearCaptureTimer()
+    {
         _captureTimeout?.Dispose();
         _captureTimeout = null;
     }
 
+    /// <summary>钩子回调：跑在钩子线程上，只判断时间/键码，判定结果一律 Post 回 UI。</summary>
     private static nint OnKeyboard(int nCode, nint wParam, nint lParam)
     {
         try
@@ -153,40 +185,37 @@ internal static class GlobalHotkeyService
             {
                 if (msg is WM_KEYDOWN or WM_SYSKEYDOWN)
                 {
-                    lock (Gate) Swallowed.Add(vk);
+                    Swallowed.Add(vk);
 
                     var mod = ModifierOf(vk);
                     if (vk == VK_ESCAPE)
                     {
-                        EndCapture();
+                        _capturing = false;
+                        Post(ClearCaptureTimer);
                         DesktopLog.Write("hotkey capture cancelled (Esc)");
                         Post(() => CaptureCancelled?.Invoke());
                     }
                     else if (mod != HotkeyModifier.None)
                     {
                         // 修饰键：记下状态，继续等主键；界面实时把已按下的键显示出来
-                        lock (Gate) _captureModifiers |= mod;
+                        _captureModifiers |= mod;
                         PostCaptureProgress();
                     }
                     else
                     {
-                        HotkeyModifier mods;
-                        lock (Gate) mods = _captureModifiers;
-                        var combo = new HotkeyCombo(mods, vk);
-                        EndCapture();
-                        DesktopLog.Write($"hotkey captured → {HotkeyKeyMap.Describe(combo)} (vk={vk}, mods={mods})");
+                        var combo = new HotkeyCombo(_captureModifiers, vk);
+                        _capturing = false;
+                        Post(ClearCaptureTimer);
+                        DesktopLog.Write($"hotkey captured → {HotkeyKeyMap.Describe(combo)} (vk={vk}, mods={_captureModifiers})");
                         Post(() => Captured?.Invoke(combo));
                     }
                 }
                 else if (msg is WM_KEYUP or WM_SYSKEYUP)
                 {
                     var mod = ModifierOf(vk);
-                    if (mod != HotkeyModifier.None)
-                    {
-                        lock (Gate) _captureModifiers &= ~mod;
-                        PostCaptureProgress();
-                    }
-                    lock (Gate) Swallowed.Remove(vk);
+                    if (mod != HotkeyModifier.None) _captureModifiers &= ~mod;
+                    PostCaptureProgress();
+                    Swallowed.Remove(vk);
                 }
 
                 // 录制期间按键一律吞掉：只吞主键的话，Ctrl / Alt 的按下仍会被系统当前台程序处理
@@ -195,23 +224,20 @@ internal static class GlobalHotkeyService
 
             if (msg is WM_KEYUP or WM_SYSKEYUP)
             {
-                lock (Gate)
-                {
-                    DownAt.Remove(vk);
-                    // 被吞掉的那次按下，抬键也吞掉，前台程序不会收到「只有抬键」的残影
-                    if (Swallowed.Remove(vk)) return 1;
-                }
+                DownAt.Remove(vk);
+                // 被吞掉的那次按下，抬键也吞掉，前台程序不会收到「只有抬键」的残影
+                if (Swallowed.Remove(vk)) return 1;
             }
             else if (msg is WM_KEYDOWN or WM_SYSKEYDOWN)
             {
                 var repeat = IsRestarted(vk);
-                if (TryMatch(vk) is { } binding)
+                if (_enabled && TryMatch(vk) is { } match)
                 {
                     // 长按只吞键、不再重复触发：否则按住组合键会把按键漏进前台程序
                     if (!repeat)
                     {
-                        lock (Gate) Swallowed.Add(vk);
-                        Post(() => Triggered?.Invoke(binding));
+                        Swallowed.Add(vk);
+                        Post(() => Triggered?.Invoke(match.Source));
                     }
 
                     // 吞键：组合键不再传给前台程序 / 输入法
@@ -231,33 +257,26 @@ internal static class GlobalHotkeyService
     private static bool IsRestarted(int vk)
     {
         var now = Environment.TickCount64;
-        lock (Gate)
+        if (DownAt.TryGetValue(vk, out var last) && now - last < RepeatWindowMs)
         {
-            if (DownAt.TryGetValue(vk, out var last) && now - last < RepeatWindowMs)
-            {
-                DownAt[vk] = now;
-                return true;
-            }
-
             DownAt[vk] = now;
-            return false;
+            return true;
         }
+
+        DownAt[vk] = now;
+        return false;
     }
 
-    /// <summary>按当前修饰键状态找一条启用中的绑定；没有就返回 null。</summary>
-    private static HotkeyBinding? TryMatch(int vk)
+    /// <summary>按当前修饰键状态在快照里找一条绑定；没有就返回 null。</summary>
+    private static MatchEntry? TryMatch(int vk)
     {
-        lock (Gate)
+        var modifiers = (int)CurrentModifiers();
+        var all = _matchable;   // 一次取引用：期间被替换也只会读到一整份旧表
+        foreach (var entry in all)
         {
-            if (!_enabled) return null;
-            var modifiers = CurrentModifiers();
-            foreach (var binding in _bindings)
-            {
-                if (!binding.Enabled) continue;
-                if (binding.VirtualKey != vk) continue;
-                if ((HotkeyModifier)binding.Modifiers != modifiers) continue;
-                return binding;
-            }
+            if (entry.VirtualKey != vk) continue;
+            if (entry.Modifiers != modifiers) continue;
+            return entry;
         }
 
         return null;
@@ -288,14 +307,20 @@ internal static class GlobalHotkeyService
 
     private static void Post(Action action) => Dispatcher.UIThread.Post(action, DispatcherPriority.Input);
 
+    /// <summary>通知界面「现在按着哪些修饰键」：状态在钩子线程上，读一次再投回 UI。</summary>
     private static void PostCaptureProgress()
     {
-        HotkeyModifier mods;
-        lock (Gate) mods = _captureModifiers;
-        Post(() => CaptureProgress?.Invoke(mods));
+        HookPump.Post(() =>
+        {
+            var mods = _captureModifiers;
+            Post(() => CaptureProgress?.Invoke(mods));
+        });
     }
 
-    // ===== Win32 =====
+    // ===== 类型 =====
+
+    /// <summary>命中的一条绑定：键码、修饰键都提前拷成值，回调里只做整数比较。</summary>
+    private readonly record struct MatchEntry(int VirtualKey, int Modifiers, HotkeyBinding Source);
 
     private delegate nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam);
 
@@ -308,6 +333,8 @@ internal static class GlobalHotkeyService
         public uint time;
         public nint dwExtraInfo;
     }
+
+    // ===== Win32 =====
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern nint SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, nint hMod, uint dwThreadId);

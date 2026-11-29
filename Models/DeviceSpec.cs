@@ -125,6 +125,17 @@ public sealed class SpecPropertyDef
     }
 
     public bool InSwitchService => ServiceName is "switch" or "outlet";
+
+    /// <summary>
+    /// 环境类服务：只有这里的温度/湿度才是房间环境读数。
+    /// 插座的 temperature 在 switch 服务里、浴霸的在 PTC 服务里，都是机身/进风温度，
+    /// 不能混进全屋环境。
+    /// </summary>
+    public bool IsAmbientService => ServiceName is "environment" or "temperature-humidity-sensor"
+        or "air-quality-monitor" or "air-quality"
+        || ServiceName.Contains("sensor", StringComparison.Ordinal)
+        || ServiceName.Contains("monitor", StringComparison.Ordinal)
+        || ServiceName.Contains("environment", StringComparison.Ordinal);
 }
 
 /// <summary>规格里的一个动作。P0 只展示无入参动作。</summary>
@@ -182,6 +193,13 @@ public sealed class DeviceSpec
     public bool HasCamera =>
         HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera");
 
+    /// <summary>
+    /// 靠电池供电：规格里有 battery 服务，或带 battery-level / charge-progress 这类电量属性。
+    /// 电池摄像机、可视门铃、门锁猫眼都在这里；纯插电的机型规格里没有电量项。
+    /// </summary>
+    public bool HasBattery =>
+        HasService("battery") || Properties.Any(p => p.IsBatteryName);
+
     public bool Valid => Properties.Count > 0 || Actions.Count > 0 || Events.Count > 0;
 
     public SpecPropertyDef? FindProp(int siid, int piid) =>
@@ -205,6 +223,20 @@ public sealed class DeviceSpec
         if (MetricAliases.TryGetValue(name, out var aliases))
             // 别名只认只读读数：插座规格里的「功率阈值」也常叫 power，不能被当成实时功率
             return Properties.FirstOrDefault(x => x.Readable && !x.Writable && aliases.Contains(x.Name));
+        return null;
+    }
+
+    /// <summary>
+    /// 只认环境类服务里的温度/湿度。设备自己的机身温度（插座过温保护、浴霸进风）虽然也叫
+    /// temperature，但属于 switch / ptc-bath-heater 服务，不是房间环境读数。
+    /// </summary>
+    public SpecPropertyDef? FindAmbientMetric(string name)
+    {
+        var p = Properties.FirstOrDefault(x => x.Readable && x.IsAmbientService && x.Name == name);
+        if (p != null) return p;
+        if (MetricAliases.TryGetValue(name, out var aliases))
+            return Properties.FirstOrDefault(x => x.Readable && !x.Writable && x.IsAmbientService &&
+                aliases.Contains(x.Name));
         return null;
     }
 

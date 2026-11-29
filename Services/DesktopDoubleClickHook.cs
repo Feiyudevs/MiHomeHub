@@ -11,10 +11,11 @@ namespace MiHomeHub.Services;
 /// <summary>
 /// 全局鼠标钩子：识别「双击桌面空白处」，用来显示 / 隐藏所有桌面分区卡片。
 ///
-/// 钩子回调必须尽快返回：低层鼠标钩子会把**全系统**的每一次鼠标输入都先交给本线程处理，
+/// 钩子回调必须尽快返回：低层鼠标钩子会把**全系统**的每一次鼠标输入都先交给钩子线程处理，
 /// 回调里只要做一次窗口枚举 / 跨进程 SendMessage，整台电脑的鼠标就会跟着一起等。
-/// 所以这里只判断双击的时间与位置，真正的「是不是桌面空白处」判定（含 Explorer 的
-/// LVM_HITTEST 跨进程查询）全部投递到 UI 线程再做。
+/// 所以这里（1）装在专用钩子线程上，与 UI 线程彻底解耦；（2）只判断双击的时间与位置，
+/// 真正的「是不是桌面空白处」判定（含 Explorer 的 LVM_HITTEST 跨进程查询）全部投递到 UI 线程再做；
+/// （3）鼠标移动这类事件连结构体都不解析，直接放行。
 /// </summary>
 internal static class DesktopDoubleClickHook
 {
@@ -26,35 +27,83 @@ internal static class DesktopDoubleClickHook
     private static long _lastFireMs;
 
     /// <summary>
-    /// 在 UI 线程安装（WH_MOUSE_LL 的回调也投递到这条线程的消息循环）。
-    /// **启动早期不要调用**：低层鼠标钩子会让全系统的鼠标事件先等本进程处理，
-    /// 启动那几秒 UI 线程还没忙完，钩子早挂就等于整机鼠标卡顿；由 App 在界面空闲后调用。
+    /// 在钩子线程上安装（WH_MOUSE_LL 的回调也只会投递到装它的那条线程）。
+    /// 由 App 在界面空闲后调用：钩子线程虽然不再受 UI 卡顿影响，启动那几秒也不必抢资源。
     /// </summary>
     public static void Install()
     {
         if (_hook != nint.Zero) return;
-        try
+        if (!HookPump.Running)
         {
-            _proc = OnMouse;
-            _hook = DesktopNative.SetWindowsHookExW(DesktopNative.WH_MOUSE_LL, _proc, nint.Zero, 0);
-        }
-        catch
-        {
-            // 钩子装不上不影响程序其余功能，只是双击桌面不生效
-            _hook = nint.Zero;
+            DesktopLog.Write("desktop mouse hook skipped（钩子线程未运行 / 已被 --no-hooks 禁用）");
+            return;
         }
 
-        DesktopLog.Write($"desktop mouse hook install → {(_hook == nint.Zero ? "failed" : "ok")}");
+        HookPump.Invoke(() =>
+        {
+            try
+            {
+                _proc = OnMouse;
+                _hook = DesktopNative.SetWindowsHookExW(DesktopNative.WH_MOUSE_LL, _proc, nint.Zero, 0);
+            }
+            catch
+            {
+                // 钩子装不上不影响程序其余功能，只是双击桌面不生效
+                _hook = nint.Zero;
+            }
+
+            DesktopLog.Write($"desktop mouse hook install → {(_hook == nint.Zero ? "failed" : "ok")}");
+        });
+    }
+
+    /// <summary>
+    /// 现在该不该挂着这个钩子：桌面分区总开关开着（桌面上有东西可切）、且没关掉「双击桌面切换」。
+    /// 两条都不成立时钩子纯属空转——它拦的是全系统的鼠标事件，白挂着只会给每一下点击加一层开销。
+    /// </summary>
+    private static bool ShouldRun => DesktopHost.Enabled && AppSettingsStore.DoubleClickDesktopToggles;
+
+    /// <summary>按当前开关状态装 / 卸钩子：总开关和「双击桌面切换」任一关掉就卸掉。</summary>
+    public static void Sync()
+    {
+        if (ShouldRun) Install();
+        else Uninstall();
+    }
+
+    /// <summary>卸掉钩子（可重复调用）。装 / 卸都在钩子线程上做，和回调同一线程。</summary>
+    public static void Uninstall()
+    {
+        if (_hook == nint.Zero) return;
+
+        HookPump.Invoke(() =>
+        {
+            try
+            {
+                if (_hook != nint.Zero) DesktopNative.UnhookWindowsHookEx(_hook);
+            }
+            catch
+            {
+                // 卸不掉也不影响功能，只是这个钩子继续空转到进程退出
+            }
+            _hook = nint.Zero;
+            _lastDownMs = 0;
+            DesktopLog.Write("desktop mouse hook uninstall");
+        });
     }
 
     private static nint OnMouse(int nCode, nint wParam, nint lParam)
     {
+        // 第一件事就是早退：高回报率鼠标每秒送来上千次移动事件，这里一纳秒都不能浪费
+        if (nCode < 0) return DesktopNative.CallNextHookEx(_hook, nCode, wParam, lParam);
+
+        var msg = (int)wParam;
+        if (msg != DesktopNative.WM_LBUTTONDOWN && msg != DesktopNative.WM_LBUTTONDBLCLK)
+            return DesktopNative.CallNextHookEx(_hook, nCode, wParam, lParam);
+
         try
         {
-            if (nCode >= 0 && AppSettingsStore.DoubleClickDesktopToggles)
+            if (AppSettingsStore.DoubleClickDesktopToggles)
             {
                 var data = Marshal.PtrToStructure<DesktopNative.MSLLHOOKSTRUCT>(lParam);
-                var msg = (int)wParam;
                 if (msg == DesktopNative.WM_LBUTTONDBLCLK)
                 {
                     QueueToggle(data.pt);

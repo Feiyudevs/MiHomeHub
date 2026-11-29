@@ -162,135 +162,8 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>分区外观编辑器（背景色 / 浓度 / 毛玻璃），设置页内联复用同一份 VM。</summary>
     public DesktopAppearanceVm DesktopAppearance { get; } = new();
 
-    // ===== 排列规则：一键智能排序按哪块屏起排、列往哪边走 =====
-
-    /// <summary>「优先屏幕」候选：第一项是自动，后面按屏在桌面里的左右次序编号。</summary>
-    public ObservableCollection<OptionItem> ArrangeScreenOptions { get; } = new();
-
-    /// <summary>当前选中的优先屏（值是显示器签名，空串 = 自动）。</summary>
-    [ObservableProperty] private object? _arrangeScreenValue;
-
-    /// <summary>只接着一块屏时「优先屏幕」没得选，这一行先藏起来。</summary>
-    [ObservableProperty] private bool _showArrangeScreenPicker;
-
-    /// <summary>「排列方向」只有两档：从右到左（老行为）与从左到右。</summary>
-    public IReadOnlyList<OptionItem> ArrangeDirectionOptions { get; } =
-    [
-        new() { Label = "从右到左", Value = "rtl" },
-        new() { Label = "从左到右", Value = "ltr" }
-    ];
-
-    [ObservableProperty] private string _arrangeDirection = AppSettingsStore.ArrangeLeftToRight ? "ltr" : "rtl";
-
-    /// <summary>重填候选 / 回填设置时挡住两个下拉的写回与实时重排，免得开一次设置页就动桌面。</summary>
-    private bool _suppressArrange;
-
-    partial void OnArrangeScreenValueChanged(object? value)
-    {
-        if (_suppressArrange) return;
-        var signature = value as string ?? "";
-        AppSettingsStore.SetArrangeScreenSig(signature);
-        Log(signature.Length == 0
-            ? "智能排序的优先屏幕已改为自动"
-            : "智能排序已指定优先屏幕");
-        // 「自动」没有具体的落点，选了不动布局；指定了某块屏才当场把卡片集中过去
-        if (signature.Length > 0) ApplyArrangeLive(consolidateToPreferred: true);
-    }
-
-    partial void OnArrangeDirectionChanged(string value)
-    {
-        if (_suppressArrange) return;
-        AppSettingsStore.SetArrangeLeftToRight(value == "ltr");
-        Log(value == "ltr" ? "排列方向已改为从左到右" : "排列方向已改为从右到左");
-        ApplyArrangeLive(consolidateToPreferred: false);
-    }
-
-    /// <summary>
-    /// 排列规则改完立刻落到桌面上，选完马上就能看到结果，不用再回分区菜单点一次「一键智能排序」：
-    /// 指定了优先屏就按它把组件集中过去（排不下才向其它屏扩散，只有一块也照样搬）；
-    /// 改的是方向就只在各屏内重铺，不跨屏搬卡片。
-    /// 桌面组件收着、或方向没得铺时不动布局，只把设置记住。
-    /// </summary>
-    private void ApplyArrangeLive(bool consolidateToPreferred)
-    {
-        if (!DesktopWidgetsEnabled) return;
-        if (DesktopHost.GroupCount == 0) return;
-        // 只有一块时方向没得铺；但指定了优先屏，这块就该跟着搬过去
-        if (DesktopHost.GroupCount == 1 && !consolidateToPreferred) return;
-
-        // 选中的屏眼下没接上（「已断开的屏」那一项）：排序时本来就按自动走，这里别把卡片乱搬
-        if (consolidateToPreferred
-            && MonitorLayout.FindBySignature(AppSettingsStore.ArrangeScreenSig) == null)
-            return;
-
-        if (consolidateToPreferred) DesktopHost.SmartSort();
-        else DesktopHost.RearrangeOnCurrentScreens();
-    }
-
-    /// <summary>
-    /// 按眼下接着的屏刷新「优先屏幕」候选，并把配置里存的那块屏对上号：
-    /// 签名会跟着分辨率 / 插口变化，认到同一块屏就把存值更新成眼前这份，下次排序仍找得到。
-    /// </summary>
-    private void ReloadArrangeChoices()
-    {
-        var monitors = MonitorLayout.All()
-            .OrderBy(m => m.Bounds.X)
-            .ThenBy(m => m.Bounds.Y)
-            .ToList();
-
-        var stored = AppSettingsStore.ArrangeScreenSig;
-        var matched = stored.Length > 0 ? MonitorLayout.FindBySignature(stored) : null;
-        var matchedSig = "";
-        if (matched is { } home)
-            foreach (var m in monitors)
-                if (m.Signature == home.Signature) matchedSig = m.Signature;
-
-        _suppressArrange = true;
-        try
-        {
-            ArrangeScreenOptions.Clear();
-            ArrangeScreenOptions.Add(new OptionItem
-            {
-                Label = "自动",
-                Value = "",
-                Meta = "跟随当前操作的屏",
-            });
-
-            for (var i = 0; i < monitors.Count; i++)
-            {
-                var m = monitors[i];
-                ArrangeScreenOptions.Add(new OptionItem
-                {
-                    Label = $"屏幕 {i + 1}",
-                    Value = m.Signature,
-                    Meta = (m.IsPrimary ? "主屏 · " : "") + $"{m.Bounds.Width}×{m.Bounds.Height}",
-                });
-            }
-
-            // 存着的那块屏眼下没接上：留一条「已断开的屏」占着选择，
-            // 不偷偷改回自动，屏插回来照样按它排
-            if (stored.Length > 0 && matchedSig.Length == 0)
-            {
-                ArrangeScreenOptions.Add(new OptionItem
-                {
-                    Label = "已断开的屏",
-                    Value = stored,
-                    Meta = "没接上，排序时按自动",
-                });
-            }
-
-            if (matchedSig.Length > 0 && matchedSig != stored)
-                AppSettingsStore.SetArrangeScreenSig(matchedSig);
-
-            ArrangeScreenValue = matchedSig.Length > 0 ? matchedSig : stored;
-            ArrangeDirection = AppSettingsStore.ArrangeLeftToRight ? "ltr" : "rtl";
-            ShowArrangeScreenPicker = monitors.Count > 1;
-        }
-        finally
-        {
-            _suppressArrange = false;
-        }
-    }
+    // 排列规则（优先屏幕 / 排列方向）跟外观一起收在 DesktopAppearance 里：
+    // 设置页与「桌面组件外观」窗共用 DesktopAppearanceVm 那一份实现，这里不再单留一套状态。
 
     /// <summary>设置页「桌面数据卡」摘要：只报已投几张，逐张开关统一在首页看板编辑弹窗里。</summary>
     public DesktopDataCardsVm DesktopDataCards { get; } = new();
@@ -306,7 +179,6 @@ public partial class MainViewModel : IDeviceCardHost
             OnPropertyChanged(nameof(DesktopCameraZone));
             DesktopAppearance.Reload();
             DesktopDataCards.Reload();
-            ReloadArrangeChoices();
         }
     }
 
@@ -315,6 +187,8 @@ public partial class MainViewModel : IDeviceCardHost
     {
         DrawerDevice = device;
         IsDevicePanelOpen = true;
+        RefreshDrawerRoomOptions(device);
+        IsDrawerRoomPanelOpen = false;
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
         AttachDrawerDetail(device);
@@ -331,11 +205,18 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>
     /// 设备卡右上角的「＋」/ 右键「添加到桌面组件」：弹窗选择要加入的分区，或新建分区。
     /// 真正加入/新建后才由 DesktopHost 打开桌面组件总开关。
+    /// 摄像头例外：它进不了普通设备分区（分区卡上只有一排设备小卡，摆不下实时画面），
+    /// 点一下直接摆一块监控卡、钉住这台摄像头。
     /// </summary>
     [RelayCommand]
     private void AddToDesktop(MijiaDevice? device)
     {
         if (device == null) return;
+        if (device.IsCamera)
+        {
+            DesktopHost.AddCameraToDesktop(device);
+            return;
+        }
         DesktopHost.OpenGroupPicker(device);
     }
 

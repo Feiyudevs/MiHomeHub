@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:controls="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.DesktopMediaPanel"
              x:DataType="vm:DesktopMediaVm"
              ClipToBounds="False">
@@ -179,15 +180,16 @@
                             </StackPanel>
                         </Grid>
                     </Border>
-                    <Grid ColumnDefinitions="Auto,*">
-                        <Border Classes="DskSkelPill" Width="70" Height="28" VerticalAlignment="Center" />
-                        <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6"
+                    <Panel>
+                        <Border Classes="DskSkelPill" Width="70" Height="28"
+                                HorizontalAlignment="Left" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" Spacing="6"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
                             <Border Classes="DskSkelPill" Width="40" Height="40" CornerRadius="20" VerticalAlignment="Center" />
                             <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
                         </StackPanel>
-                    </Grid>
+                    </Panel>
                 </StackPanel>
                 <Canvas IsHitTestVisible="False">
                     <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
@@ -285,12 +287,15 @@
                      没进度时条停在 0、时间留白，位置照样给出来。 -->
                 <StackPanel Spacing="3" MinHeight="40">
                     <Grid Height="24">
-                        <Slider x:Name="SeekSlider" Classes="TrackSeek"
-                                Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
-                                IsEnabled="{Binding Track.CanSeek}"
-                                IsHitTestVisible="False"
-                                Background="{DynamicResource DskSwitchBrush}"
-                                Value="{Binding Track.Progress, Mode=OneWay}" />
+                        <controls:SeekBar x:Name="SeekSlider" Height="24"
+                                          Minimum="0" Maximum="1"
+                                          IsEnabled="{Binding Track.CanSeek}"
+                                          IsHitTestVisible="False"
+                                          TrackBrush="{DynamicResource DskSwitchBrush}"
+                                          FillBrush="{DynamicResource Accent2Brush}"
+                                          ThumbBrush="{DynamicResource SliderThumbBackground}"
+                                          ThumbBorderBrush="{DynamicResource LineBrush}"
+                                          Value="{Binding Track.Progress, Mode=OneWay}" />
                         <Border x:Name="SeekHit" Background="Transparent" Cursor="Hand"
                                 IsEnabled="{Binding Track.CanSeek}"
                                 ToolTip.Tip="拖动调整播放进度" />
@@ -304,10 +309,12 @@
                 <!-- ===== 播放控制 + 音量入口 =====
                      三个键都不绑 IsEnabled：忙态由命令里的 d.IsBusy 自己挡，
                      绑上去会让整排键在每次下发瞬间被禁用又放开，看起来就是一排闪白。
-                     菜单已收到卡片右上角，这里只留音量、居中播放控制和右下角队列图标。 -->
-                <Grid ColumnDefinitions="Auto,*,Auto">
+                     菜单已收到卡片右上角。三键单独占一层、横向铺满卡片，所以不管左边音量按钮
+                     多宽、右边队列图标在不在，三键都压在这块卡的中线上；音量贴左、队列贴右。 -->
+                <Panel>
                     <!-- 音量：点击弹一个滑条浮层（贴桌面窗不能用 Popup，浮层是独立小窗） -->
                     <Button Classes="DskVol" VerticalAlignment="Center"
+                            HorizontalAlignment="Left"
                             Click="OnVolumeClick" ToolTip.Tip="音量">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <Viewbox Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center">
@@ -323,7 +330,7 @@
                         </StackPanel>
                     </Button>
 
-                    <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6"
+                    <StackPanel Orientation="Horizontal" Spacing="6"
                                 HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Button Classes="DskIcon DskMedia" Command="{Binding PreviousCommand}"
                                 VerticalAlignment="Center" ToolTip.Tip="上一曲">
@@ -352,7 +359,7 @@
                         </Button>
                     </StackPanel>
 
-                    <Button Grid.Column="2" Classes="DskQueueIcon"
+                    <Button Classes="DskQueueIcon"
                             VerticalAlignment="Center" HorizontalAlignment="Right"
                             IsVisible="{Binding Track.HasQueue}"
                             Click="OnQueueClick" ToolTip.Tip="播放列表">
@@ -370,7 +377,7 @@
                             </Panel>
                         </Viewbox>
                     </Button>
-                </Grid>
+                </Panel>
             </StackPanel>
         </StackPanel>
 

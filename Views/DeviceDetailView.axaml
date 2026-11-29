@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
              xmlns:m="clr-namespace:MiHomeHub.Models"
@@ -110,6 +110,8 @@
         <Style Selector="Button.CamPlay:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource CamPlayRingBrush}" />
         </Style>
+        <!-- 云台方向盘与开关的样式抽到 Themes/CameraPtzStyles：三个画面宿主共用一份 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />
         <Style Selector="Button.DrPlay:pointerover">
             <Setter Property="Opacity" Value="0.9" />
         </Style>
@@ -165,6 +167,23 @@
                            Foreground="{DynamicResource AmberBrush}" VerticalAlignment="Center" />
             </StackPanel>
         </Border>
+        <!-- 房间归属：只改本机显示，不写回米家；灯组/共享设备/个人蓝牙都能在这里归位。
+             抽屉里默认收起（标题区那颗「更改」点开才出现），桌面分区弹窗没有那颗钮，保持常显 -->
+        <Border Classes="DrCard" IsVisible="{Binding IsDrawerRoomPanelVisible}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="房间" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <!-- 单行写完：下拉收到 132，抽屉最窄时这行也还有十几像素富余，不再折成两行 -->
+                    <TextBlock Classes="Hint" Text="只改本机显示，不影响米家"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <ctl:OptionPicker Grid.Column="1" Width="132" VerticalAlignment="Center"
+                                  ShowMeta="False"
+                                  Options="{Binding DrawerRoomOptions}"
+                                  SelectedValue="{Binding DrawerRoom, Mode=TwoWay}" />
+            </Grid>
+        </Border>
         <!-- 详情顶部实时读数：设备规格里有的指标各一枚小卡（功率/电压/电流/温度/湿度/PM2.5/照度等）。
              卡片自己就是「卡片外显」的开关：点亮右上角小房子即为显示在主页设备卡上，不再单独占一块配置区 -->
         <StackPanel Spacing="8" IsVisible="{Binding HasDrawerMetricTiles}">
@@ -201,6 +220,28 @@
                               Command="{Binding ToggleDeviceCommand}"
                               CommandParameter="{Binding DrawerDevice}" />
             </Grid>
+        </Border>
+        <!-- 运行功率：只报累计电量的设备（空调、浴霸）没有瞬时瓦数，
+             点一下按开机时段的电量差折算平均功率，待机与关机的时间不进分母 -->
+        <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasEnergyCounter}">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="运行功率" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Classes="Hint" Text="按开机时段折算，不含待机与关机"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0"
+                            FontSize="11.5" Content="查一下" VerticalAlignment="Center"
+                            Command="{Binding QueryDevicePowerCommand}" />
+                </Grid>
+                <StackPanel Spacing="3" IsVisible="{Binding HasPowerQueryResult}">
+                    <TextBlock Text="{Binding PowerQueryText}" FontSize="15" FontWeight="SemiBold"
+                               Foreground="{DynamicResource Accent2Brush}" />
+                    <TextBlock Classes="Hint" Text="{Binding PowerQueryDetail}" TextWrapping="Wrap" />
+                </StackPanel>
+            </StackPanel>
         </Border>
         <!-- 多路开关：每一路独立一行；单路开关也用这张卡（此时没有整机电源卡） -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
@@ -585,14 +626,24 @@
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsCamera}">
             <Border Classes="DrCard">
                 <StackPanel Spacing="10">
-                    <!-- 标题 + 右边：状态，再往右是规格小标（播放时才有），都在这条标题行上 -->
-                    <Grid ColumnDefinitions="*,Auto,Auto">
+                    <!-- 标题 + 右边：云台开关，状态，再往右是规格小标（播放时才有），都在这条标题行上 -->
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                         <TextBlock Text="实时画面" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" VerticalAlignment="Center" Margin="10,0,0,0"
+                        <!-- 云台开关：一枚小图标，亮着＝方向键会显示。型号认不全，开不开由用户自己定 -->
+                        <Button Grid.Column="1" Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}"
+                                Margin="8,0,0,0" HorizontalAlignment="Right"
+                                Command="{Binding Ptz.ToggleCommand}"
+                                ToolTip.Tip="云台方向键：显示 / 隐藏">
+                            <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                                  Width="11" Height="11" Stretch="None"
+                                  StrokeThickness="1.15" StrokeLineCap="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
+                        <TextBlock Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0"
                                    Text="{Binding CameraLiveStatus}" FontSize="11.5"
                                    Foreground="{DynamicResource Text2Brush}" />
-                        <Border Grid.Column="2" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
+                        <Border Grid.Column="3" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
                                 VerticalAlignment="Center" CornerRadius="6" Padding="7,2"
                                 Background="{DynamicResource Surface4Brush}">
                             <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11"
@@ -604,26 +655,55 @@
                     <Border CornerRadius="14" ClipToBounds="True" BorderThickness="1"
                             BorderBrush="{DynamicResource CamStageLineBrush}"
                             Background="{DynamicResource CamStageBrush}"
-                            DoubleTapped="OnCameraStageDoubleTapped">
+                            DoubleTapped="OnCameraStageDoubleTapped"
+                            PointerEntered="OnCameraStagePointerEntered" PointerExited="OnCameraStagePointerExited">
                         <ctl:AspectRatioBox Ratio="1.7777">
                             <Panel>
                                 <ctl:CameraFrameView Frame="{Binding CameraLiveFrame}"
                                                     FrameVersion="{Binding CameraFrameVersion}"
-                                                    IsVisible="{Binding IsCameraLive}" />
+                                                    IsVisible="{Binding IsCameraPreviewVisible}" />
 
-                                <ctl:CameraLoadingView IsVisible="{Binding IsCameraConnecting}"
+                                <!-- 放大窗开着：这块小画面整块停住（加载动效也不出），只留一句去处 -->
+                                <StackPanel IsVisible="{Binding IsCameraTheater}" Spacing="8" Margin="16"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="画面已在独立窗口播放" FontSize="12.5"
+                                               Foreground="{DynamicResource CamIdleTextBrush}"
+                                               HorizontalAlignment="Center" TextWrapping="Wrap" />
+                                    <TextBlock Text="关掉放大窗后点播放，可回到这里看" FontSize="11"
+                                               Foreground="{DynamicResource CamIdleTextBrush}"
+                                               HorizontalAlignment="Center" />
+                                </StackPanel>
+
+                                <ctl:CameraLoadingView IsVisible="{Binding ShowCameraLoading}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-                                <!-- 录像中：画面上角挂一条红点 + 已录时长，按钮本身只留图标 -->
-                                <Border IsVisible="{Binding IsCameraRecording}" HorizontalAlignment="Right"
-                                        VerticalAlignment="Top" Margin="10" CornerRadius="6" Padding="7,3"
-                                        Background="#CC101116">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Ellipse Width="7" Height="7" Fill="#FF5A4E" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding CameraRecordLabel}" FontSize="10.5"
-                                                   Foreground="#FFB4AB" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Border>
+                                <!-- 画面右上角：耗电提示压在最上，录像红点挂在它下面，两样都不占版面 -->
+                                <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
+                                            Margin="10" Spacing="6">
+                                    <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
+                                            HorizontalAlignment="Right" Padding="8,4" CornerRadius="8">
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                                            <Viewbox Width="12" Height="12" VerticalAlignment="Center">
+                                                <Panel Width="14" Height="14">
+                                                    <Path Data="M1,3.5 H10 V10.5 H1 Z" StrokeThickness="1.2" Stretch="None" />
+                                                    <Path Data="M11,6 H12.6 V8 H11 Z" Stretch="None" />
+                                                    <Path Data="M3,6.2 H4.4 V8 H3 Z" Stretch="None" />
+                                                </Panel>
+                                            </Viewbox>
+                                            <TextBlock Grid.Column="1" Text="{Binding PowerWarnText}"
+                                                       FontSize="11" LineHeight="14" />
+                                        </Grid>
+                                    </Border>
+                                    <!-- 录像中：画面上角挂一条红点 + 已录时长，按钮本身只留图标 -->
+                                    <Border IsVisible="{Binding IsCameraRecording}" HorizontalAlignment="Right"
+                                            CornerRadius="6" Padding="7,3" Background="#CC101116">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Ellipse Width="7" Height="7" Fill="#FF5A4E" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding CameraRecordLabel}" FontSize="10.5"
+                                                       Foreground="#FFB4AB" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
 
                                 <StackPanel IsVisible="{Binding !IsCameraLive}" Spacing="10"
                                             HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -637,13 +717,67 @@
                                                HorizontalAlignment="Center" />
                                 </StackPanel>
 
+                                <!-- 云台方向键：压在画面右下角，鼠标进画面才浮现。固定深底白字——它永远盖在视频上，不跟主题走 -->
+                                <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                        Margin="10" CornerRadius="14" Padding="6"
+                                        Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
+                                        IsVisible="{Binding Ptz.Visible}"
+                                        Classes.PtzShown="{Binding IsCameraHover}"
+                                        IsHitTestVisible="{Binding IsCameraHover}">
+                                    <Grid ColumnDefinitions="24,24,24" RowDefinitions="24,24,24">
+                                        <!-- 上 -->
+                                        <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey" Name="PtzUp"
+                                                Background="{DynamicResource CamPtzKeyBrush}"
+                                                PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                PointerCaptureLost="OnPtzCaptureLost" Tag="up" Cursor="Hand">
+                                            <Path Data="M0,4 L4,0 L8,4" Width="9" Height="5.5" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <!-- 左 -->
+                                        <Border Grid.Column="0" Grid.Row="1" Classes="CamPtzKey" Name="PtzLeft"
+                                                Background="{DynamicResource CamPtzKeyBrush}"
+                                                PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                PointerCaptureLost="OnPtzCaptureLost" Tag="left" Cursor="Hand">
+                                            <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <!-- 中心：按住任一方向时亮一颗小点，知道云台在转 -->
+                                        <Ellipse Grid.Column="1" Grid.Row="1" Width="6" Height="6"
+                                                 Fill="#33FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 Classes.PtzDotOn="{Binding Ptz.Active, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                        <!-- 右 -->
+                                        <Border Grid.Column="2" Grid.Row="1" Classes="CamPtzKey" Name="PtzRight"
+                                                Background="{DynamicResource CamPtzKeyBrush}"
+                                                PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                PointerCaptureLost="OnPtzCaptureLost" Tag="right" Cursor="Hand">
+                                            <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <!-- 下 -->
+                                        <Border Grid.Column="1" Grid.Row="2" Classes="CamPtzKey" Name="PtzDown"
+                                                Background="{DynamicResource CamPtzKeyBrush}"
+                                                PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                PointerCaptureLost="OnPtzCaptureLost" Tag="down" Cursor="Hand">
+                                            <Path Data="M0,0 L4,4 L8,0" Width="9" Height="5.5" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Grid>
+                                </Border>
 
                             </Panel>
                         </ctl:AspectRatioBox>
                     </Border>
 
-                    <!-- 未播放时：主键 + 一颗「打开时静音」的图标键，和下面的三颗胶囊同一套尺寸 -->
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5" IsVisible="{Binding !IsCameraLive}">
+                    <!-- 未播放时：主键 + 「打开时静音」+ 放大，和下面的五颗胶囊同一套尺寸 -->
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5" IsVisible="{Binding !IsCameraLive}">
                         <Button Classes="SegBtn" Height="34" Background="{DynamicResource Surface4Brush}"
                                 Command="{Binding StartCameraLiveCommand}">
                             <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center">
@@ -653,21 +787,33 @@
                                 <TextBlock Text="打开实时画面" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                        <Button Grid.Column="2" Classes="SegBtn" Height="34" Padding="0" HorizontalContentAlignment="Center"
+                                Width="44" Background="{DynamicResource Surface4Brush}"
+                                Command="{Binding OpenCameraPlayerWindowCommand}"
+                                ToolTip.Tip="放大到独立窗口">
+                            <Path Data="M0,3.2 L0,0 L3.2,0 M6.8,0 L10,0 L10,3.2 M10,6.8 L10,10 L6.8,10 M3.2,10 L0,10 L0,6.8"
+                                  Width="10" Height="10" Stretch="None"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.2"
+                                  VerticalAlignment="Center" />
+                        </Button>
                         <Button Grid.Column="1" Classes="SegBtn" Height="34" Width="44" HorizontalContentAlignment="Center"
                                 Background="{DynamicResource Surface4Brush}"
                                 Classes.is-on="{Binding CameraMuteOnOpen}"
                                 IsVisible="{Binding !DrawerDevice.IsCameraVideoOnly}"
                                 Command="{Binding ToggleCameraMuteOnOpenCommand}"
                                 ToolTip.Tip="打开画面时静音">
-                            <Panel Width="15" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Path Data="M0,3.4 L3.4,3.4 L7,0.4 L7,11.6 L3.4,8.6 L0,8.6 Z"
-                                      Fill="{DynamicResource Text2Brush}" />
+                            <!-- 「打开时静音」也按同一套配色：静音＝红喇叭加斜杠，会出声＝绿喇叭加声波 -->
+                            <Panel Width="15" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   Classes="SndIc"
+                                   Classes.SndOn="{Binding !CameraMuteOnOpen}"
+                                   Classes.SndOff="{Binding CameraMuteOnOpen}">
+                                <Path Data="M0,3.4 L3.4,3.4 L7,0.4 L7,11.6 L3.4,8.6 L0,8.6 Z" />
                                 <Path Data="M9.6,3.2 L12.4,8.8 M12.4,3.2 L9.6,8.8"
                                       IsVisible="{Binding CameraMuteOnOpen}"
-                                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.2" />
+                                      StrokeThickness="1.2" />
                                 <Path Data="M9.4,2.6 C10.8,4 10.8,8 9.4,9.4 M11.4,0.9 C13.8,3 13.8,9 11.4,11.1"
                                       IsVisible="{Binding !CameraMuteOnOpen}"
-                                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.2" />
+                                      StrokeThickness="1.2" />
                             </Panel>
                         </Button>
                     </Grid>

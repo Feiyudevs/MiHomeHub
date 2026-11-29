@@ -325,10 +325,16 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         // 坐标照改、层级不动：Avalonia 写位置/尺寸时那次 SetWindowPos 会把卡片顶到桌面带最上面
         if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && lParam != nint.Zero)
         {
-            _frame.FollowOwnerMove(lParam);
+            var wp = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
+
+            // 只改 Z 不改几何（外部置顶 / 最小化前台窗口引起的整条桌面带重排）时不跟随：
+            // 每次跟随都会 SetWindowPos 一次玻璃宿主并逼 DWM 重采背景，N 张卡同时进来就拖住整条消息链
+            var geometryFrozen = (wp.flags & (DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE))
+                                 == (DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE);
+            if (!geometryFrozen) _frame.FollowOwnerMove(lParam);
+
             if (!DesktopEmbed.ZOrderChangeAllowed)
             {
-                var wp = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
                 wp.flags |= DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOOWNERZORDER;
                 Marshal.StructureToPtr(wp, lParam, false);
             }

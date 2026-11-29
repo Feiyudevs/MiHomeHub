@@ -140,11 +140,15 @@
                  按住整条进度条时条跟着指针走，但不跟本地播放计时往前滚；松手才跳到松手的位置 -->
             <StackPanel Spacing="4" IsVisible="{Binding MediaTrack.HasProgress}">
                 <Grid Height="24">
-                    <Slider x:Name="SeekSlider" Classes="TrackSeek"
-                            Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
-                            IsEnabled="{Binding MediaTrack.CanSeek}"
-                            IsHitTestVisible="False"
-                            Value="{Binding MediaTrack.Progress, Mode=OneWay}" />
+                    <ctl:SeekBar x:Name="SeekSlider" Height="24"
+                                 Minimum="0" Maximum="1"
+                                 IsEnabled="{Binding MediaTrack.CanSeek}"
+                                 IsHitTestVisible="False"
+                                 TrackBrush="{DynamicResource TrackBrush}"
+                                 FillBrush="{DynamicResource Accent2Brush}"
+                                 ThumbBrush="{DynamicResource SliderThumbBackground}"
+                                 ThumbBorderBrush="{DynamicResource LineBrush}"
+                                 Value="{Binding MediaTrack.Progress, Mode=OneWay}" />
                     <Border x:Name="SeekHit" Background="Transparent" Cursor="Hand"
                             IsEnabled="{Binding MediaTrack.CanSeek}"
                             ToolTip.Tip="拖动调整播放进度" />
@@ -155,10 +159,32 @@
                 </Grid>
             </StackPanel>
 
-            <!-- 播放控制、音量、队列图标同一行：三键贴左，音量居中偏右，队列图标固定在右下角 -->
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+            <!-- 音量单独一行靠右，不再和三键挤同一行：底部三键要按卡片中线绝对居中 -->
+            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center"
+                        HorizontalAlignment="Right"
+                        IsVisible="{Binding MediaHasVolume}">
+                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                    <Panel Width="24" Height="24">
+                        <Path Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.9"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="{StaticResource GeoVolume}" />
+                    </Panel>
+                </Viewbox>
+                <Slider x:Name="VolSlider" Width="84" Classes="DrSlider"
+                        Minimum="0" Maximum="100" TickFrequency="1" VerticalAlignment="Center"
+                        IsEnabled="{Binding MediaSpeaker.IsOnline}"
+                        Value="{Binding MediaSpeaker.SpeakerVolume, Mode=TwoWay}" />
+                <TextBlock FontSize="11.5" FontWeight="SemiBold" MinWidth="28"
+                           TextAlignment="Right" VerticalAlignment="Center"
+                           Foreground="{DynamicResource Text2Brush}"
+                           Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
+            </StackPanel>
+
+            <!-- 底部控制行：整行铺满，三键按卡片中线绝对居中；队列图标贴右缘，单独一层，不参与三键定位 -->
+            <Panel>
                 <!-- 主键是这块唯一的强色块，两侧键让位给它 -->
-                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="7"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Button Classes="MusicStep" ToolTip.Tip="上一曲"
                             Command="{Binding MediaPreviousCommand}">
                         <Viewbox Width="15" Height="15">
@@ -187,30 +213,8 @@
                         </Viewbox>
                     </Button>
                 </StackPanel>
-                <Border Grid.Column="1" Width="1" Height="22" Margin="0,0,8,0"
+                <Button x:Name="QueueButton" Classes="QueueIcon"
                         HorizontalAlignment="Right" VerticalAlignment="Center"
-                        Background="{DynamicResource LineBrush}"
-                        IsVisible="{Binding MediaHasVolume}" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center"
-                            IsVisible="{Binding MediaHasVolume}">
-                    <Viewbox Width="15" Height="15" VerticalAlignment="Center">
-                        <Panel Width="24" Height="24">
-                            <Path Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.9"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Data="{StaticResource GeoVolume}" />
-                        </Panel>
-                    </Viewbox>
-                    <Slider x:Name="VolSlider" Width="84" Classes="DrSlider"
-                            Minimum="0" Maximum="100" TickFrequency="1" VerticalAlignment="Center"
-                            IsEnabled="{Binding MediaSpeaker.IsOnline}"
-                            Value="{Binding MediaSpeaker.SpeakerVolume, Mode=TwoWay}" />
-                    <TextBlock FontSize="11.5" FontWeight="SemiBold" MinWidth="28"
-                               TextAlignment="Right" VerticalAlignment="Center"
-                               Foreground="{DynamicResource Text2Brush}"
-                               Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
-                </StackPanel>
-                <Button x:Name="QueueButton" Grid.Column="3" Classes="QueueIcon"
-                        Margin="8,0,0,0" VerticalAlignment="Center"
                         IsVisible="{Binding MediaTrack.HasQueue}"
                         ToolTip.Tip="播放列表" Click="OnQueueClick">
                     <Viewbox Width="16" Height="16" Stretch="Uniform">
@@ -227,7 +231,7 @@
                         </Panel>
                     </Viewbox>
                 </Button>
-            </Grid>
+            </Panel>
         </StackPanel>
     </Border>
 </UserControl>

@@ -65,6 +65,11 @@
                     <SolidColorBrush x:Key="CamPlayLineHoverBrush" Color="#44FFFFFF"/>
                     <SolidColorBrush x:Key="CamPlayGlyphBrush" Color="#EDEEF4"/>
                     <SolidColorBrush x:Key="CamIdleTextBrush" Color="#8A8D9A"/>
+                    <!-- 云台方向键：永远盖在视频画面上，两套主题同一组值，不随主题翻 -->
+                    <SolidColorBrush x:Key="CamPtzKeyBrush" Color="#0DFFFFFF"/>
+                    <SolidColorBrush x:Key="CamPtzKeyOnBrush" Color="#E6F3F5FA"/>
+                    <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
+                    <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#1FFFFFFF"/>
                     <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
@@ -113,6 +118,9 @@
                     <SolidColorBrush x:Key="TextBrush" Color="#EEF1F6"/>
                     <SolidColorBrush x:Key="Text2Brush" Color="#99A1B3"/>
                     <SolidColorBrush x:Key="Text3Brush" Color="#646C7E"/>
+                    <!-- 独立画面窗顶栏胶囊键的文字与图标：比次级灰再亮两档，
+                         静态时也要读得出「这是能按的」，别被当成禁用态 -->
+                    <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#D5DBE6"/>
                     <!-- 环境概览胶囊的读数：比主文字弱一档的柔白，压在浅底胶囊上不刺眼，
                          仍要亮于左侧「温度 / 湿度」标签（Text3Brush），读数不能读成注释 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#C9D1DF"/>
@@ -240,6 +248,11 @@
                     <SolidColorBrush x:Key="AirHchoBrush" Color="#FFA2C4"/>
                     <SolidColorBrush x:Key="AirTvocBrush" Color="#C9DE85"/>
                     <SolidColorBrush x:Key="AirCo2Brush" Color="#7DDFE4"/>
+                    <!-- 空气读数的档位色：数值按空气质量上色（优绿 / 偏高琥珀 / 超标红），
+                         深浅主题各一档——深色底要亮得住，浅色底要压得深，不然白底上的亮绿会糊 -->
+                    <SolidColorBrush x:Key="AirGoodTextBrush" Color="#6BE894"/>
+                    <SolidColorBrush x:Key="AirMildTextBrush" Color="#FFD166"/>
+                    <SolidColorBrush x:Key="AirBadTextBrush" Color="#FF6363"/>
                     <LinearGradientBrush x:Key="TrendTempFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#47FFC07A" Offset="0"/>
                         <GradientStop Color="#00FFC07A" Offset="1"/>
@@ -431,6 +444,11 @@
                     <SolidColorBrush x:Key="CamPlayLineHoverBrush" Color="#380B1220"/>
                     <SolidColorBrush x:Key="CamPlayGlyphBrush" Color="#39415A"/>
                     <SolidColorBrush x:Key="CamIdleTextBrush" Color="#6B7385"/>
+                    <!-- 云台方向键：永远盖在视频画面上，两套主题同一组值，不随主题翻 -->
+                    <SolidColorBrush x:Key="CamPtzKeyBrush" Color="#0DFFFFFF"/>
+                    <SolidColorBrush x:Key="CamPtzKeyOnBrush" Color="#E6F3F5FA"/>
+                    <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
+                    <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#140B1220"/>
                     <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
@@ -471,6 +489,8 @@
                     <SolidColorBrush x:Key="TextBrush" Color="#0F172A"/>
                     <SolidColorBrush x:Key="Text2Brush" Color="#5A6478"/>
                     <SolidColorBrush x:Key="Text3Brush" Color="#8A93A6"/>
+                    <!-- 浅底上胶囊键同理：压到务实的中性墨色，不再发灰发淡 -->
+                    <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#3D4759"/>
                     <!-- 浅底上同样把读数往下一档压，比主文字浅、比标签深 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#3D4759"/>
                     <!-- 输入框占位文字：浅底上要压深，同样用带 alpha 的深色而不是半透明灰 -->
@@ -585,6 +605,10 @@
                     <SolidColorBrush x:Key="AirHchoBrush" Color="#CC4E7C"/>
                     <SolidColorBrush x:Key="AirTvocBrush" Color="#7C9728"/>
                     <SolidColorBrush x:Key="AirCo2Brush" Color="#168A96"/>
+                    <!-- 浅色主题的档位色同上，按浅底再压一档 -->
+                    <SolidColorBrush x:Key="AirGoodTextBrush" Color="#12885A"/>
+                    <SolidColorBrush x:Key="AirMildTextBrush" Color="#B0730F"/>
+                    <SolidColorBrush x:Key="AirBadTextBrush" Color="#D0302F"/>
                     <LinearGradientBrush x:Key="TrendTempFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#33D98338" Offset="0"/>
                         <GradientStop Color="#00D98338" Offset="1"/>

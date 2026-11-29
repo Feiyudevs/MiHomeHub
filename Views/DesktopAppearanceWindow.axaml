@@ -5,7 +5,7 @@
         x:Class="MiHomeHub.Views.DesktopAppearanceWindow"
         x:DataType="vm:DesktopAppearanceVm"
         Title="桌面组件外观"
-        Width="588" Height="636"
+        Width="588" Height="716"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"
@@ -43,10 +43,10 @@
     </Window.Styles>
 
     <!-- 卡片高度按「未选色」提示行也在时算：CardMaxHeight 留够，否则一出现提示行正文就滚动 -->
-    <ctl:DialogPopup CardWidth="472" CardMaxHeight="520"
+    <ctl:DialogPopup CardWidth="472" CardMaxHeight="600"
                      CanDrag="True"
                      Title="桌面组件外观"
-                     Subtitle="背景 · 透明度"
+                     Subtitle="背景 · 透明度 · 排列"
                      IsOpen="True" CloseCommand="{Binding CloseCommand}">
         <ctl:DialogPopup.Resources>
             <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
@@ -117,6 +117,39 @@
                             Maximum="{x:Static vm:DesktopAppearanceVm.MaxOpacityPercent}" TickFrequency="1"
                             Value="{Binding OpacityPercent, Mode=TwoWay}" />
                     <TextBlock Classes="Hint" Text="数值是底色自身的不透明度，磨砂染色随之联动：0% 纯磨砂无底色（文字靠抗锯齿保持清晰）、100% 最沉" />
+                </StackPanel>
+            </Border>
+
+            <!-- 排列规则：一键智能排序按哪块屏起排、列往哪一边铺，和设置页同一份配置 -->
+            <Border Classes="Card">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="排列" FontSize="13.5" FontWeight="Normal"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Classes="Hint" Text="改完立即重铺到桌面" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowArrangeScreenPicker}">
+                        <StackPanel Spacing="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <TextBlock Text="优先屏幕" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="指定后立即集中过去，放不下才向外扩散"
+                                       Classes="Hint Sub" />
+                        </StackPanel>
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center" MaxWidth="170"
+                                          Options="{Binding ArrangeScreenOptions}"
+                                          SelectedValue="{Binding ArrangeScreenValue, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <TextBlock Text="排列方向" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="第一列贴哪一侧起排，后面往另一边铺"
+                                       Classes="Hint Sub" />
+                        </StackPanel>
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center" MaxWidth="170"
+                                          Options="{Binding ArrangeDirectionOptions}"
+                                          SelectedValue="{Binding ArrangeDirection, Mode=TwoWay}" />
+                    </Grid>
                 </StackPanel>
             </Border>
         </StackPanel>
