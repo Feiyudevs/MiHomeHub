@@ -249,18 +249,37 @@ internal static class UpdateService
         UpdateManifest? manifest = null;
         var errors = new List<string>();
 
-        // 正式通道先问后台：只有配置了后台、且后台不可用（网络/服务异常/该版本没配安装包）才回落 GitHub。
+        // 正式通道先问后台：只有配置了后台、且后台不可用（网络/服务异常/没有本平台的版本）才回落 GitHub。
         // 测试通道与本地联调源永远不碰后台，避免把内部版本推到灰度桶里。
-        // macOS 也不问后台：后台登记的是 Windows 的 .exe 直链，平台对不上。
-        if (!overridden && !IsMacOs && CurrentChannel == StableChannel && BackendSource is { } backend)
+        // 两个平台都问后台：请求带 platform/kernel/arch，后台只在该平台这条发行线里挑版本，
+        // 没有 macOS 的记录就会抛出去回落 GitHub 清单，不会把 Windows 的 .exe 发给 Mac。
+        UpdateManifest? backendManifest = null;
+        if (!overridden && CurrentChannel == StableChannel && BackendSource is { } backend)
         {
             try
             {
-                manifest = await FetchBackendManifestAsync(backend.BaseUrl, backend.AppId, ct);
+                backendManifest = await FetchBackendManifestAsync(backend.BaseUrl, backend.AppId, ct);
             }
             catch (Exception ex)
             {
                 errors.Add("后台 " + Describe(ex));
+            }
+        }
+
+        if (backendManifest is not null)
+        {
+            // 后台只是「主动推送通道」，允许它落后（登记滞后、灰度没排到）：拿到答复后再对一次仓库清单，
+            // 谁的版本高用谁，免得后台停在上一个版本就把仓库里的新版本挡掉。
+            // 版本相同仍以后台那份为准——灰度比例、强制标记、更新说明都只在这份里。
+            try
+            {
+                var githubManifest = await FetchManifestAsync(StableManifestUrl, ct);
+                manifest = PickNewer(backendManifest, githubManifest);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(Describe(ex));
+                manifest = backendManifest;
             }
         }
 
@@ -285,6 +304,20 @@ internal static class UpdateService
 
         WriteState(manifest);
         return Evaluate(manifest);
+    }
+
+    /// <summary>
+    /// 后台清单与仓库清单对账：版本高的那份说了算。后台比仓库旧时用仓库的，
+    /// 免得用户停在旧版还看到「已是最新」；后台比仓库新（自建 CDN 先发）时继续用后台的直链。
+    /// 版本相同返回后台那份，灰度与强制标记才有意义。
+    /// </summary>
+    private static UpdateManifest PickNewer(UpdateManifest backend, UpdateManifest github)
+    {
+        var backendVersion = SetupFiles.NormalizeVersion(backend.Version);
+        var githubVersion = SetupFiles.NormalizeVersion(github.Version);
+        if (backendVersion is null) return github;
+        if (githubVersion is null) return backend;
+        return SetupFiles.CompareVersions(githubVersion, backendVersion) > 0 ? github : backend;
     }
 
     private static UpdateCheckResult Evaluate(UpdateManifest manifest)

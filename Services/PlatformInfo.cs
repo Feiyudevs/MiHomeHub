@@ -12,8 +12,11 @@ namespace MiHomeHub.Services;
 /// </summary>
 internal static class PlatformInfo
 {
-    /// <summary>运行平台，与后台版本记录的平台字段同一套写法。</summary>
-    public const string Platform = "Windows";
+    /// <summary>
+    /// 运行平台，与后台版本记录的平台字段同一套写法（后台下拉里的 <c>Windows</c> / <c>macOS</c>）。
+    /// 同一份源码两个平台各编一次，所以按运行平台算，不能写死。
+    /// </summary>
+    public static string Platform => OperatingSystem.IsMacOS() ? "macOS" : "Windows";
 
     /// <summary>
     /// 发行线（内核）标识，编译期固定，一个构建只能是一个值。
