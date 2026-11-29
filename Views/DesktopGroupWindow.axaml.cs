@@ -50,6 +50,11 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private DispatcherTimer? _settleTimer;
     private int _settlePasses;
 
+    // macOS 磨砂巡检：前几拍补打（等 Avalonia 的绘制视图建好），之后低频核对层序
+    private DispatcherTimer? _macBlurTimer;
+    private int _macBlurPasses;
+    private bool _macBlurReported;
+
     // WndProc 子类：压掉一切非本意的 Z 序变化（Avalonia 写位置/尺寸的 SetWindowPos 不带 NOZORDER）
     private DesktopNative.WndProcDelegate? _wndProcDelegate;
     private nint _originalWndProc;
@@ -338,6 +343,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         {
             Topmost = true;
             ApplyChromeMac();
+            StartMacBlurWatch();
             return;
         }
 
@@ -358,6 +364,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 点卡片不抢焦点（对应 Windows 的 WS_EX_NOACTIVATE）：
         // ShowActivated=false 只管「显示时不要激活」，点击时照样会把 App 拉到前台。
         MacOsWindowInterop.MakeNonActivating(this);
+        // 磨砂补打 + 巡检：层序被 Avalonia 改动后没有任何事件可依赖，只能主动核对
+        StartMacBlurWatch();
 
         // 上次退出前钉住的分区：开机直接回到浮层
         if (_vm.IsTopmost)
@@ -365,6 +373,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
         DesktopLog.Write($"[layer] mac group name={_vm.Name} level={MacOsWindowInterop.GetLevel(this)} " +
                          $"want={(_vm.IsTopmost ? MacOsWindowInterop.FloatingWindowLevel : MacOsWindowInterop.DesktopCardWindowLevel)}");
+        DesktopLog.Write($"[layer] mac group state name={_vm.Name} {MacOsWindowInterop.DescribeWindow(this)}");
     }
 
     /// <summary>
@@ -390,7 +399,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         Root.CardSurface.CornerRadius = new CornerRadius(MacCorner);
 
         // 窗口本身保持透明：底色交给 XAML 的 CardBrush，模糊交给下面自建的效果层。
-        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        // 透明档只在 XAML 里声明一次：运行期再赋 TransparencyLevelHint 会让 macOS 后端
+        // 重建渲染 surface，新 surface 按不透明处理，整块分区变成一块实心黑。
         MacOsWindowInterop.MakeTransparent(this);
         RefreshDesktopBlur();
     }
@@ -408,6 +418,48 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         var height = size.Height > 1 ? size.Height : Height;
         var ok = MacOsWindowInterop.SetDesktopBlur(this, look.Glass, MacCorner, width, height);
         DesktopLog.Write($"[chrome] macOS 毛玻璃 glass={look.Glass} ok={ok} size={width:F0}x{height:F0}");
+    }
+
+    /// <summary>
+    /// macOS 磨砂补打 + 巡检。
+    /// <para>
+    /// 上屏头几拍补打：NSVisualEffectView 得等 contentView 里已经有 Avalonia 的绘制视图才摆得进去，
+    /// 刚 attach 时那层可能还没建好（SetDesktopBlur 会返回 false）。
+    /// 之后放慢成一拍一次的低频核对：Avalonia 重排 contentView 子视图（切主题、重设透明度、重上屏）
+    /// 会把磨砂层埋到绘制视图下面，而这件事没有任何回调可听 —— 埋掉之后那块卡就一直是「没有磨砂」的样子，
+    /// 直到用户再动一次外观。这里只读地核对层序，发现被埋了就重贴一次。
+    /// </para>
+    /// </summary>
+    private void StartMacBlurWatch()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+
+        _macBlurTimer?.Stop();
+        _macBlurPasses = 0;
+        _macBlurTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _macBlurTimer.Tick += (_, _) =>
+        {
+            if (_macBlurPasses < 3)
+            {
+                _macBlurPasses++;
+                RefreshDesktopBlur();
+                return;
+            }
+
+            _macBlurTimer!.Interval = TimeSpan.FromSeconds(2);
+            var pinned = MacOsWindowInterop.IsDesktopBlurPinned(this);
+            if (!_macBlurReported)
+            {
+                _macBlurReported = true;
+                DesktopLog.Write($"[chrome] macOS 磨砂巡检初检 pinned={pinned}");
+            }
+            if (!pinned)
+            {
+                DesktopLog.Write("[chrome] macOS 磨砂层序被改动，重贴一次");
+                RefreshDesktopBlur();
+            }
+        };
+        _macBlurTimer.Start();
     }
 
     /// <summary>「显示桌面」还原后补一次层级与磨砂：DWM 会丢掉内容表面，宿主也要重新贴回卡下。</summary>
@@ -718,6 +770,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _guard?.Stop();
         _chromeTimer?.Stop();
         _settleTimer?.Stop();
+        _macBlurTimer?.Stop();
+        _macBlurTimer = null;
         StopHeightAnimation();
         RestoreWndProc();
         try { _frame.Dispose(); } catch { }

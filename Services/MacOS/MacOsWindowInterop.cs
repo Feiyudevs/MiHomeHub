@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Avalonia.Controls;
 
 namespace MiHomeHub.Services.MacOS;
@@ -75,6 +77,17 @@ internal static class MacOsWindowInterop
     public const long PopupWindowLevel = 20;
 
     /// <summary>
+    /// 对话框层级：比桌面浮层（20）再高一档。
+    /// <para>
+    /// 从「桌面组件外观」这类被抬到 20 级的窗口里 ShowDialog 时，子窗只带 Topmost，
+    /// Avalonia 给的是浮动层（3）—— 在 macOS 上层级优先于激活顺序，子窗永远排在 owner 后面，
+    /// 而 ShowDialog 又把 owner 禁掉：两个窗都点不动、Esc 也没人接（用户反馈「调色盘遮在后面关不掉」）。
+    /// 子窗必须压到 owner 之上，固定 21。
+    /// </para>
+    /// </summary>
+    public const long DialogWindowLevel = PopupWindowLevel + 1;
+
+    /// <summary>
     /// <c>NSWindowCollectionBehavior</c>：CanJoinAllSpaces(1) | Stationary(16) |
     /// IgnoresCycle(64) | FullScreenAuxiliary(256)。
     /// CanJoinAllSpaces = 所有「桌面空间」都显示（对应 Windows 桌面组件跟着桌面走）；
@@ -107,6 +120,10 @@ internal static class MacOsWindowInterop
     /// <summary>参数为 BOOL（1 字节）的 objc 消息（setIgnoresMouseEvents: / setOpaque:）。</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_bool(nint self, nint sel, byte arg);
+
+    /// <summary>参数为 BOOL（1 字节）、无返回值的 objc 消息（activateIgnoringOtherApps:）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void objc_msgSend_void_bool(nint self, nint sel, byte arg);
 
     /// <summary>返回 BOOL（1 字节）、不带参数的 objc 消息（isMiniaturized）。</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
@@ -152,9 +169,37 @@ internal static class MacOsWindowInterop
     [DllImport(ObjC, EntryPoint = "class_getMethodImplementation")]
     private static extern nint class_getMethodImplementation(nint cls, nint sel);
 
+    /// <summary>取某个方法（class_getInstanceMethod）：用来把原方法的类型编码原样抄过来。</summary>
+    [DllImport(ObjC, EntryPoint = "class_getInstanceMethod")]
+    private static extern nint class_getInstanceMethod(nint cls, nint sel);
+
+    /// <summary>取方法的类型编码 C 字符串（method_getTypeEncoding）。</summary>
+    [DllImport(ObjC, EntryPoint = "method_getTypeEncoding")]
+    private static extern nint method_getTypeEncoding(nint method);
+
     /// <summary>把实例换到另一个类上（子类才允许）。</summary>
     [DllImport(ObjC, EntryPoint = "object_setClass")]
     private static extern nint object_setClass(nint obj, nint cls);
+
+    /// <summary>
+    /// 给对象挂一个关联值（objc_setAssociatedObject）：用它让每块卡「认领」自己那一层磨砂。
+    /// 只按类名在 contentView 的 subviews 里搜是不够的 —— Avalonia 重排子视图后，
+    /// 层可能被埋掉甚至摘掉，而对象自己不会收到任何通知，只有窗口还记得它。
+    /// </summary>
+    [DllImport(ObjC, EntryPoint = "objc_setAssociatedObject")]
+    private static extern void objc_setAssociatedObject(nint obj, nint key, nint value, nint policy);
+
+    /// <summary>取回关联值（objc_getAssociatedObject）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_getAssociatedObject")]
+    private static extern nint objc_getAssociatedObject(nint obj, nint key);
+
+    /// <summary>
+    /// 关联键：objc runtime 只要求「进程内唯一的地址」，用途上等价 ObjC 里的 <c>static char key</c>。
+    /// </summary>
+    private static readonly nint EffectViewKey = Marshal.AllocHGlobal(1);
+
+    /// <summary>OBJC_ASSOCIATION_RETAIN_NONATOMIC：窗口自己持有这层视图，窗口释放时跟着走。</summary>
+    private const nint AssociationRetain = 1;
 
     /// <summary>
     /// 取 TopLevel 对应的 NSWindow 指针。取不到返回 false，调用方走降级路径。
@@ -252,6 +297,34 @@ internal static class MacOsWindowInterop
         }
     }
 
+    /// <summary>
+    /// 让模态子窗浮到 owner 之上：owner 已被抬到浮层以上（菜单 / 外观 / 重命名这些 20 级窗）时，
+    /// 只靠子窗自己的 Topmost（3 级）会被 owner 整个盖住，必须显式改层级并重新提到最前。
+    /// owner 是普通窗口时什么都不做 —— 子窗的 Topmost 已经够，抬到 21 反而会压过其它 App 的正常窗口。
+    /// </summary>
+    public static void RaiseDialogAbove(TopLevel dialog, TopLevel? owner)
+    {
+        if (owner is null) return;
+        if (!TryGetNativeWindow(dialog, out var win)) return;
+
+        var ownerLevel = GetLevel(owner);
+        if (ownerLevel == long.MinValue || ownerLevel < PopupWindowLevel) return;
+
+        var level = Math.Max(DialogWindowLevel, ownerLevel + 1);
+        SetLevel(dialog, level);
+
+        // 只改 level 不会重排已经显示的窗口，再把它提到最前一次。
+        // orderFrontRegardless 不受 App 是否激活影响，正好用于「owner 被模态禁用」的这一刻。
+        try
+        {
+            objc_msgSend_void(win, sel_registerName("orderFrontRegardless"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] orderFrontRegardless 失败: {ex.Message}");
+        }
+    }
+
     /// <summary>贴到壁纸层（kCGDesktopWindowLevel）。</summary>
     public static void SetDesktopLevel(TopLevel top) => SetLevel(top, DesktopWindowLevel);
 
@@ -312,6 +385,8 @@ internal static class MacOsWindowInterop
         {
             var content = objc_msgSend_ptr(win, sel_registerName("contentView"));
             if (content == nint.Zero) return false;
+            // 只读图层，不要为了拿 layer 去 setWantsLayer：contentView 一旦变成 layer-backed，
+            // 里面那层 NSVisualEffectView 的 BehindWindow 底图就没了，磨砂会回落成一块实心黑。
             var layer = objc_msgSend_ptr(content, sel_registerName("layer"));
             if (layer == nint.Zero) return false;
             objc_msgSend_double(layer, sel_registerName("setCornerRadius:"), radius);
@@ -423,7 +498,7 @@ internal static class MacOsWindowInterop
             var content = objc_msgSend_ptr(win, sel_registerName("contentView"));
             if (content == nint.Zero) return false;
 
-            var view = FindEffectView(content);
+            var view = TrackedEffectView(win, content);
             if (!enabled)
             {
                 if (view != nint.Zero) objc_msgSend_bool(view, sel_registerName("setHidden:"), 1);
@@ -435,20 +510,26 @@ internal static class MacOsWindowInterop
             {
                 view = CreateEffectView();
                 if (view == nint.Zero) return false;
-                // 插进去，再把 Avalonia 的绘制视图重新 addSubview 一次挪回最上层：
-                // 效果层于是落在「卡片底色」的下面（BehindWindow 混合 + HUDWindow 材质 = 磨砂玻璃）。
-                objc_msgSend_obj(content, sel_registerName("addSubview:"), view);
-                var renderView = FindRenderView(content);
-                if (renderView != nint.Zero)
-                    objc_msgSend_obj(content, sel_registerName("addSubview:"), renderView);
-                else
-                {
-                    // 找不到 Avalonia 的绘制视图时，effect view 会盖在内容上面、把点击全吃掉。
-                    // 宁可这一次没有磨砂，也不能让卡片点不动：把刚加的效果层摘掉。
-                    objc_msgSend_void(view, sel_registerName("removeFromSuperview"));
-                    return false;
-                }
             }
+
+            // 每次重贴都把层序摆正一遍，而不是只在「第一次建层」时排一次。
+            // Avalonia 会为了透明度/主题重排 contentView 的子视图：磨砂层可能被埋到绘制视图下面，
+            // 也可能被整层摘掉。它不会通知我们，窗口自己也没有别的事件能发现 ——
+            // 结果就是那几块卡「回到没有磨砂」的样子，直到下一次改外观才碰巧恢复。
+            // addSubview: 对已有子视图等价于「移到最上层」，所以顺序固定为：先效果层，再把绘制视图垫回顶上。
+            objc_msgSend_obj(content, sel_registerName("addSubview:"), view);
+            var renderView = FindRenderView(content);
+            if (renderView == nint.Zero)
+            {
+                // 绘制视图还没建好：先藏起来，别让它盖在卡面上把点击全吃掉；
+                // 不摘层 —— 下一次重贴还能接着用，摘掉就得多建一层。
+                objc_msgSend_bool(view, sel_registerName("setHidden:"), 1);
+                return false;
+            }
+
+            objc_msgSend_obj(content, sel_registerName("addSubview:"), renderView);
+            // 认领：把这一层挂到窗口上，后面重排/重贴都按窗口找回同一个实例，不再靠类名撞运气。
+            objc_setAssociatedObject(win, EffectViewKey, view, AssociationRetain);
 
             objc_msgSend_long(view, sel_registerName("setBlendingMode:"), 0);   // BehindWindow
             // NSVisualEffectMaterial 的原始值：11 是 Sheet，HUDWindow 是 13。
@@ -472,6 +553,99 @@ internal static class MacOsWindowInterop
         {
             Debug.WriteLine($"[mac] SetDesktopBlur 失败: {ex.Message}");
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 取这一块窗口自己的磨砂层：优先取关联在 NSWindow 上的那一枚 —— 子视图重排不会影响关联；
+    /// 关联层被摘掉或换了父视图时，再按类名兜底找一次（兼容同一次运行里先前装下的层）。
+    /// </summary>
+    private static nint TrackedEffectView(nint win, nint content)
+    {
+        try
+        {
+            var view = objc_getAssociatedObject(win, EffectViewKey);
+            if (view != nint.Zero)
+            {
+                if (objc_msgSend_ptr(view, sel_registerName("superview")) == content) return view;
+                // 已经被摘出 contentView（比如整块 contentView 换了）：关联作废，重新建
+                objc_setAssociatedObject(win, EffectViewKey, nint.Zero, AssociationRetain);
+            }
+
+            var existing = FindEffectView(content);
+            if (existing != nint.Zero) objc_setAssociatedObject(win, EffectViewKey, existing, AssociationRetain);
+            return existing;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] TrackedEffectView 失败: {ex.Message}");
+            return nint.Zero;
+        }
+    }
+
+    /// <summary>
+    /// 磨砂层是否仍在正确的位置上：还挂着、没被隐藏、且排在 Avalonia 绘制视图下面。
+    /// 只读检查，给窗口的低频巡检用 —— 层序被改动没有任何通知，只能主动问一次。
+    /// </summary>
+    public static bool IsDesktopBlurPinned(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return false;
+        try
+        {
+            var content = objc_msgSend_ptr(win, sel_registerName("contentView"));
+            if (content == nint.Zero) return false;
+
+            var view = objc_getAssociatedObject(win, EffectViewKey);
+            if (view == nint.Zero) return false;
+            if (objc_msgSend_ptr(view, sel_registerName("superview")) != content) return false;
+            if (objc_msgSend_bool0(view, sel_registerName("isHidden")) != 0) return false;
+
+            var subs = objc_msgSend_ptr(content, sel_registerName("subviews"));
+            if (subs == nint.Zero) return false;
+            var count = objc_msgSend_int(subs, sel_registerName("count"));
+            var effectIndex = -1;
+            var renderIndex = -1;
+            for (var i = 0; i < count; i++)
+            {
+                var item = objc_msgSend_ptr_int(subs, sel_registerName("objectAtIndex:"), i);
+                if (item == nint.Zero) continue;
+                if (item == view) { effectIndex = i; continue; }
+                var name = Marshal.PtrToStringAnsi(object_getClassName(object_getClass(item))) ?? string.Empty;
+                if (name.Contains("Avn", StringComparison.Ordinal)) renderIndex = i;
+            }
+
+            return effectIndex >= 0 && renderIndex > effectIndex;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] IsDesktopBlurPinned 失败: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 调试用：把窗口的「透不透」状态拼成一行 —— 毛玻璃不出效果时先看这行，
+    /// 能立刻分清是窗口本身不透明（背景没清掉）、还是效果层没装上/被藏了。
+    /// </summary>
+    public static string DescribeWindow(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return "no-window";
+        try
+        {
+            var opaque = objc_msgSend_bool0(win, sel_registerName("isOpaque"));
+            var winAlpha = objc_msgSend_double_ret(win, sel_registerName("alphaValue"));
+            var bg = objc_msgSend_ptr(win, sel_registerName("backgroundColor"));
+            var bgAlpha = bg == nint.Zero ? -1 : objc_msgSend_double_ret(bg, sel_registerName("alphaComponent"));
+            var content = objc_msgSend_ptr(win, sel_registerName("contentView"));
+            var effect = objc_getAssociatedObject(win, EffectViewKey);
+            var effectHidden = effect == nint.Zero ? -1 : (objc_msgSend_bool0(effect, sel_registerName("isHidden")) != 0 ? 1 : 0);
+            var subs = content == nint.Zero ? -1 : objc_msgSend_int(objc_msgSend_ptr(content, sel_registerName("subviews")), sel_registerName("count"));
+            return $"level={objc_msgSend_long_ret(win, sel_registerName("level"))} opaque={opaque} winAlpha={winAlpha:0.###} " +
+                   $"bgAlpha={bgAlpha:0.###} effectHidden={effectHidden} subviews={subs}";
+        }
+        catch (Exception ex)
+        {
+            return "describe-failed:" + ex.Message;
         }
     }
 
@@ -678,6 +852,157 @@ internal static class MacOsWindowInterop
             Debug.WriteLine($"[mac] isMiniaturized 失败: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>
+    /// 把主窗口真正放回屏幕：<c>unhide → deminiaturize → makeKeyAndOrderFront → 激活应用</c>，
+    /// 并在返回前核实一次原生状态。
+    /// <para>
+    /// 只发 <c>deminiaturize:</c> 不够：窗口被最小化、应用被切走、空间还在切换的那一瞬间，
+    /// AppKit 会把这条消息吞掉（没有报错，也没有通知），Avalonia 那边却以为已经还原了，
+    /// 于是用户点托盘「显示主界面」或再点一次图标，什么都不发生。
+    /// 这里把「显示 + 置顶 + 激活」一整套补齐，调用方再用 <see cref="IsMiniaturized"/> 复核。
+    /// </para>
+    /// </summary>
+    public static bool RestoreMainWindow(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return false;
+        try
+        {
+            var app = objc_msgSend_ptr(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+            if (app != nint.Zero) objc_msgSend_void(app, sel_registerName("unhide:"));
+
+            var miniaturized = objc_msgSend_bool0(win, sel_registerName("isMiniaturized")) != 0;
+            if (miniaturized) objc_msgSend_void(win, sel_registerName("deminiaturize:"));
+            // makeKeyAndOrderFront: 自己也会把最小化的窗放出来，是 deminiaturize 被吞时的第二道保险
+            objc_msgSend_void(win, sel_registerName("makeKeyAndOrderFront:"));
+            if (app != nint.Zero) objc_msgSend_void_bool(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+
+            var stillMiniaturized = objc_msgSend_bool0(win, sel_registerName("isMiniaturized")) != 0;
+            var visible = objc_msgSend_bool0(win, sel_registerName("isVisible")) != 0;
+            DesktopLog.Write($"[mac] restore miniaturized={miniaturized}→{stillMiniaturized} visible={visible}");
+            return !stillMiniaturized && visible;
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[mac] restore 失败: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    // ───────────────────────── 点 Dock 图标（AppKit reopen）─────────────────────────
+
+    /// <summary>主窗口指针。原生回调里不能碰托管对象，只记指针。</summary>
+    private static nint _trackedMainWindow;
+
+    /// <summary>收到过多少次 reopen（原生回调里加，UI 线程取走清零）。</summary>
+    private static int _reopenRequests;
+
+    /// <summary>已经挂上去的 delegate 子类（避免重复包装）。</summary>
+    private static nint _reopenDelegateClass;
+
+    /// <summary>登记主窗口，供原生 reopen 回调直接还原。</summary>
+    public static void TrackMainWindow(TopLevel top)
+    {
+        if (TryGetNativeWindow(top, out var win)) _trackedMainWindow = win;
+    }
+
+    /// <summary>取走「用户点了 Dock 图标」的次数。</summary>
+    public static int ConsumeReopenRequests() => Interlocked.Exchange(ref _reopenRequests, 0);
+
+    /// <summary>
+    /// 接管 AppKit 的 <c>applicationShouldHandleReopen:hasVisibleWindows:</c>。
+    /// <para>
+    /// 两个问题都出在它身上：
+    /// <list type="number">
+    /// <item>桌面分区卡片本身就是一直可见的 NSWindow，AppKit 判 <c>hasVisibleWindows=YES</c> 时
+    ///       Avalonia 不一定会把 reopen 抛上来 —— 表现就是「窗口收进 Dock 后点 Dock 图标没反应」。</item>
+    /// <item>默认实现返回 YES 后，AppKit 会按「重新打开这个 app」处理。开发直跑时进程没有 .app 包，
+    ///       LaunchServices 里这个 app 的 bundle 路径就是那个裸可执行文件，于是它被当成「文件」打开，
+    ///       弹出一个访达窗口停在 <c>bin/Debug/net10.0</c> —— 用户看到的就是「点了图标跳到文件目录」。</item>
+    /// </list>
+    /// 这里统一改成：原生先把主窗口放出来，再返回 NO（我们处理完了，别让系统再 open 一次）。
+    /// </para>
+    /// </summary>
+    public static void InstallReopenHandler()
+    {
+        try
+        {
+            var app = objc_msgSend_ptr(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+            if (app == nint.Zero) return;
+            var del = objc_msgSend_ptr(app, sel_registerName("delegate"));
+            if (del == nint.Zero) return;
+
+            var current = object_getClass(del);
+            var sel = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
+            if (_reopenDelegateClass != nint.Zero && current == _reopenDelegateClass) return;
+
+            var subclass = objc_allocateClassPair(current, "MiHomeHubAppDelegate", nint.Zero);
+            if (subclass == nint.Zero)
+            {
+                // 同名类已经存在（delegate 被换回原类后重装）：直接复用
+                subclass = objc_getClass("MiHomeHubAppDelegate");
+                if (subclass == nint.Zero) return;
+            }
+            else
+            {
+                // 类型编码从原方法原样抄：BOOL 在不同架构上是 'B' 或 'c'，写死会让 ABI 对不上
+                var types = "B@:@B";
+                var existing = class_getInstanceMethod(current, sel);
+                if (existing != nint.Zero && method_getTypeEncoding(existing) is var encoding && encoding != nint.Zero)
+                {
+                    var text = Marshal.PtrToStringAnsi(encoding);
+                    if (!string.IsNullOrEmpty(text)) types = text!;
+                }
+
+                unsafe
+                {
+                    delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte> callback = &OnApplicationShouldHandleReopen;
+                    class_addMethod(subclass, sel, (nint)callback, types);
+                }
+                objc_registerClassPair(subclass);
+            }
+
+            object_setClass(del, subclass);
+            _reopenDelegateClass = subclass;
+            DesktopLog.Write("[mac] reopen handler installed");
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[mac] 安装 reopen handler 失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// AppKit 的 reopen 回调（主线程）。只做原生层面的还原，托管状态留给 UI 线程巡检对齐 ——
+    /// 这里抛出的任何异常都会直接穿过 AppKit 的栈，必须自己吞掉。
+    /// </summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static byte OnApplicationShouldHandleReopen(nint self, nint cmd, nint sender, byte hasVisibleWindows)
+    {
+        try
+        {
+            Interlocked.Increment(ref _reopenRequests);
+            var app = objc_msgSend_ptr(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+            // 应用被 Hide（⌘H / 红点收起后系统隐藏）时，先取消隐藏，否则窗口放出来也看不见
+            if (app != nint.Zero) objc_msgSend_void(app, sel_registerName("unhide:"));
+
+            var win = Volatile.Read(ref _trackedMainWindow);
+            if (win != nint.Zero)
+            {
+                if (objc_msgSend_bool0(win, sel_registerName("isMiniaturized")) != 0)
+                    objc_msgSend_void(win, sel_registerName("deminiaturize:"));
+                objc_msgSend_void(win, sel_registerName("makeKeyAndOrderFront:"));
+            }
+
+            if (app != nint.Zero) objc_msgSend_void_bool(app, sel_registerName("activateIgnoringOtherApps:"), 1);
+        }
+        catch
+        {
+            // 原生回调里绝不把异常抛回 AppKit
+        }
+
+        return 0; // NO：已经自己处理，别让 AppKit 再去 LaunchServices 里「打开」一次
     }
 
     /// <summary>

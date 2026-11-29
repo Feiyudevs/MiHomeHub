@@ -142,7 +142,13 @@ public partial class App : Application
             // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
             // 应用被激活而主窗口是收起状态时，把它显示出来。
             if (OperatingSystem.IsMacOS())
+            {
+                // 先登记主窗口、再接管 AppKit 的 reopen：
+                // 原生回调里直接把它从 Dock 里放出来，不必等 Avalonia 的激活事件。
+                Services.MacOS.MacOsWindowInterop.TrackMainWindow(window);
+                Services.MacOS.MacOsWindowInterop.InstallReopenHandler();
                 StartMacActivationWatch(window);
+            }
 
             // macOS：点 Dock 图标 = 系统发 reopen 事件（Avalonia 的 lifetime 把它转成
             // Activated(ActivationKind.Reopen)）。窗口最小化后 IsVisible 仍是 true，
@@ -261,6 +267,15 @@ public partial class App : Application
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         timer.Tick += (_, _) =>
         {
+            // 点 Dock 图标：原生 reopen 已经被我们接管（MacOsWindowInterop.InstallReopenHandler），
+            // 窗口在原生侧已经放出来了；这里把 Avalonia 的状态对齐，并补一次托盘/侧栏的恢复动作。
+            if (Services.MacOS.MacOsWindowInterop.ConsumeReopenRequests() > 0)
+            {
+                Services.DesktopLog.Write("macOS reopen → restore main window");
+                RestoreMainWindow(window);
+                return;
+            }
+
             var frontmost = Services.MacOS.MacOsForeground.IsForegroundProcess();
             var rising = frontmost && !wasFrontmost;
             wasFrontmost = frontmost;
@@ -274,7 +289,19 @@ public partial class App : Application
             {
                 try
                 {
-                    if (Services.MacOS.MacOsWindowInterop.IsMiniaturized(window)) return;
+                    if (Services.MacOS.MacOsWindowInterop.IsMiniaturized(window))
+                    {
+                        // 原生窗口还收在 Dock 里。只有「应用刚被叫到前台」才动手：
+                        // 用户自己点黄键最小化时应用可能仍是前台，不能跟这一步抢。
+                        if (!rising) return;
+                        Services.DesktopLog.Write("macOS activation → 原生窗口仍在 Dock，主动还原");
+                        Services.MacOS.MacOsWindowInterop.RestoreMainWindow(window);
+                        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                        if (!window.IsVisible) window.Show();
+                        window.Activate();
+                        return;
+                    }
+
                     window.WindowState = WindowState.Normal;
                     if (!window.IsVisible) window.Show();
                     window.Activate();
@@ -412,35 +439,55 @@ public partial class App : Application
 
         // 托盘菜单 / 第二实例唤回也走这里。窗口在 macOS 上是「隐藏 + 原生已 miniaturize」时，
         // 只改 WindowState 不一定能把它从 Dock 里还原（Avalonia 收不到状态回落），
-        // 所以先对 NSWindow 发一次 deminiaturize:，和 Dock 图标的恢复路径保持一致。
+        // 所以先走一遍原生还原：deminiaturize + makeKeyAndOrderFront + 激活应用。
         if (OperatingSystem.IsMacOS())
         {
-            try
-            {
-                if (main.WindowState == WindowState.Minimized || Services.MacOS.MacOsWindowInterop.IsMiniaturized(main))
-                    Services.MacOS.MacOsWindowInterop.Deminiaturize(main);
-            }
-            catch (Exception ex)
-            {
-                Services.DesktopLog.Write($"[showmain] deminiaturize 失败: {ex.Message}");
-            }
+            // 窗口句柄可能比登记那一刻才刚建好：每次唤回都重新登记一次，原生回调才能拿到它
+            Services.MacOS.MacOsWindowInterop.TrackMainWindow(main);
+            Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
         }
 
         if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
         if (!main.IsVisible) main.Show();
         main.Activate();
-        Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity}");
+        Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity} state={main.WindowState}");
+
+        if (OperatingSystem.IsMacOS())
+        {
+            // deminiaturize: 在「空间切换 / Dock 收回动画」期间会被 AppKit 静默吞掉，
+            // 一次没放出来就再也不会有第二次机会（用户看到的就是「点了没反应」）。
+            // 350ms 后复核原生状态，还在 Dock 里就再放一次。
+            var retry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            retry.Tick += (_, _) =>
+            {
+                retry.Stop();
+                try
+                {
+                    if (!Services.MacOS.MacOsWindowInterop.IsMiniaturized(main)) return;
+                    Services.DesktopLog.Write("[showmain] 仍在 Dock，重试原生还原");
+                    Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
+                    if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
+                    main.Activate();
+                }
+                catch (Exception ex)
+                {
+                    Services.DesktopLog.Write($"[showmain] 重试还原失败: {ex.Message}");
+                }
+            };
+            retry.Start();
+        }
     }
 
     /// <summary>
     /// 点 Dock 图标（macOS reopen）后把主窗口叫回来。
     /// <para>
-    /// 比 <see cref="ShowMainWindow"/> 多一步：先对 NSWindow 发原生 <c>deminiaturize:</c>。
-    /// 窗口被收进 Dock 时 NSWindow 已经 miniaturize，而 Avalonia 的 WindowState 只有在后端
-    /// 收到对应通知时才会回落；窗口同时还处于隐藏态时这次回落压根不会发生，
-    /// 于是只改 WindowState 会出现「点了 Dock，窗口闪一下又缩回去」。
+    /// 原生侧的还原（deminiaturize + makeKeyAndOrderFront + 激活）由
+    /// <see cref="ShowMainWindow"/> 统一负责，这里只是语义上的入口：
+    /// 无论窗口是收进 Dock、藏在托盘还是被别的窗口盖住，都走同一条恢复链路。
     /// </para>
     /// </summary>
+    private static void RestoreMainWindow(MainWindow main) => ShowMainWindow(main);
+
     private static void InstallCrashLog()
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -466,24 +513,6 @@ public partial class App : Application
         {
             // 老版本 Avalonia 没有这个事件，记 AppDomain 的那份就够了
         }
-    }
-
-    private static void RestoreMainWindow(MainWindow main)
-    {
-        try
-        {
-            if (OperatingSystem.IsMacOS() && main.WindowState == WindowState.Minimized)
-            {
-                Services.MacOS.MacOsWindowInterop.Deminiaturize(main);
-                main.WindowState = WindowState.Normal;
-            }
-        }
-        catch (Exception ex)
-        {
-            Services.DesktopLog.Write($"[showmain] deminiaturize 失败: {ex.Message}");
-        }
-
-        ShowMainWindow(main);
     }
 
     private static void ToggleTheme(MainWindow main)

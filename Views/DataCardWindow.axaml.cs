@@ -47,6 +47,11 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     private int _guardTicks;
     private bool _closing;
 
+    // macOS 磨砂补打 + 巡检：数据卡上屏后头几拍把效果层摆进去，之后低频核对层序
+    private DispatcherTimer? _macBlurTimer;
+    private int _macBlurPasses;
+    private bool _macBlurReported;
+
     // 指针是否压在卡面上的原生判断：桌面卡贴在最底层，弹窗关掉后 :pointerover 可能停在错误状态，
     // 用光标坐标兜底，保证「移进卡片就露面、移出就收起」不依赖 Avalonia 的悬停链。
     private bool? _pickHover;
@@ -285,6 +290,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             // 显式置顶预览：只在 MIHOMEHUB_DESKTOP_PREVIEW=1 时生效，日志开关不再把卡片顶上去
             Topmost = true;
             ApplyChromeMac();
+            StartMacBlurWatch();
             return;
         }
 
@@ -295,6 +301,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         ApplyDesktopLevelMac();
         DesktopLog.Write($"[data-card] mac attach metric={_vm.MetricKey} pos={Position} size={Width:0}×{Height:0} " +
                          $"level={MacOsWindowInterop.GetLevel(this)} want={(MacOsWindowInterop.DesktopCardWindowLevel)}");
+        DesktopLog.Write($"[data-card] mac attach state metric={_vm.MetricKey} {MacOsWindowInterop.DescribeWindow(this)}");
+        StartMacBlurWatch();
     }
 
     /// <summary>macOS 层级：默认贴桌面卡片层；钉了置顶就抬到浮动层。</summary>
@@ -312,7 +320,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
 
         Card.CornerRadius = new CornerRadius(MacCorner);
-        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        // 透明档只在 XAML 里声明一次：运行期再赋 TransparencyLevelHint 会让 macOS 后端
+        // 重建渲染 surface，新 surface 按不透明处理，整张卡变成一块实心黑。
         MacOsWindowInterop.MakeTransparent(this);
         RefreshDesktopBlurMac();
     }
@@ -326,6 +335,50 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (width <= 0 || height <= 0) return;
         var ok = MacOsWindowInterop.SetDesktopBlur(this, DesktopHost.Look.Glass, MacCorner, width, height);
         DesktopLog.Write($"[data-card] mac blur glass={DesktopHost.Look.Glass} ok={ok} size={width:F0}x{height:F0}");
+    }
+
+    /// <summary>
+    /// macOS 磨砂补打 + 巡检（与设备分区同一套逻辑，见 DesktopGroupWindow.StartMacBlurWatch）：
+    /// 上屏头几拍补打（绘制视图可能还没建好），之后每 2s 只读核对一次层序，
+    /// 发现磨砂层被 Avalonia 重排埋到绘制视图下面就重贴，避免这块卡一直「回到没磨砂」的样子。
+    /// </summary>
+    private void StartMacBlurWatch()
+    {
+        if (!IsMac) return;
+
+        _macBlurTimer?.Stop();
+        _macBlurPasses = 0;
+        _macBlurTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _macBlurTimer.Tick += (_, _) =>
+        {
+            if (_closing)
+            {
+                _macBlurTimer?.Stop();
+                _macBlurTimer = null;
+                return;
+            }
+
+            if (_macBlurPasses < 3)
+            {
+                _macBlurPasses++;
+                RefreshDesktopBlurMac();
+                return;
+            }
+
+            _macBlurTimer!.Interval = TimeSpan.FromSeconds(2);
+            var pinned = MacOsWindowInterop.IsDesktopBlurPinned(this);
+            if (!_macBlurReported)
+            {
+                _macBlurReported = true;
+                DesktopLog.Write($"[data-card] mac 磨砂巡检初检 pinned={pinned} metric={_vm.MetricKey}");
+            }
+            if (!pinned)
+            {
+                DesktopLog.Write($"[data-card] mac 磨砂层序被改动，重贴一次 metric={_vm.MetricKey}");
+                RefreshDesktopBlurMac();
+            }
+        };
+        _macBlurTimer.Start();
     }
 
     /// <summary>重打圆角 / 描边 / 主题与材质：外观设置改动、尺寸变化、系统重合成后都会调用。</summary>
@@ -820,6 +873,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _pickHoverTimer = null;
         _chromeTimer?.Stop();
         _chromeTimer = null;
+        _macBlurTimer?.Stop();
+        _macBlurTimer = null;
 
         // macOS 从未装过 WndProc / 玻璃宿主：这两步只对 Windows 有意义
         if (!IsMac)
