@@ -91,10 +91,11 @@ public partial class App : Application
             Services.Telemetry.TelemetryService.ApplyFirstRunDefault();
 
             // 静默启动只创建窗口句柄供托盘使用，不构建完整主界面。
+            // 只有「开机自启拉起的实例」才可能静默：手动打开永远给主界面，否则用户点图标像没反应。
             // --show 是「立即重启」带过来的：主动重启必须看到主界面，否则用户会以为程序没起来。
             var forceShow = Array.Exists(Environment.GetCommandLineArgs(),
                 argument => string.Equals(argument, "--show", StringComparison.OrdinalIgnoreCase));
-            var silent = !AppSettingsStore.ShowMainWindowOnStartup && !forceShow;
+            var silent = !forceShow && Services.StartupLaunch.Silent;
             var window = new MainWindow(deferInitialContent: silent)
             {
                 DataContext = new MainViewModel()

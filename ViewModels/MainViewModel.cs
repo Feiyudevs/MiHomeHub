@@ -109,7 +109,7 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>开机启动没开上的原因（成功时为空），显示在设置页的「开机启动」下面。</summary>
     [ObservableProperty] private string _autoStartErrorText = StartupRegistration.LastError ?? "";
-    [ObservableProperty] private bool _showMainWindowOnStartup = AppSettingsStore.ShowMainWindowOnStartup;
+    [ObservableProperty] private bool _showOnAutostart = AppSettingsStore.ShowOnAutostart;
     [ObservableProperty] private bool _closeToTray = AppSettingsStore.CloseToTray;
     /// <summary>true = 卡片带投影；false = 扁平无投影。</summary>
     [ObservableProperty] private bool _cardShadow = AppSettingsStore.CardShadow;
@@ -971,10 +971,10 @@ public partial class MainViewModel : ObservableObject
         Log($"开机启动设置失败：{AutoStartErrorText}");
     }
 
-    partial void OnShowMainWindowOnStartupChanged(bool value)
+    partial void OnShowOnAutostartChanged(bool value)
     {
-        AppSettingsStore.SetShowMainWindowOnStartup(value);
-        Log(value ? "下次启动后显示主界面" : "下次启动后静默驻留托盘");
+        AppSettingsStore.SetShowOnAutostart(value);
+        Log(value ? "开机启动后显示主界面" : "开机启动后直接进托盘，手动打开仍显示主界面");
     }
 
     partial void OnCloseToTrayChanged(bool value)

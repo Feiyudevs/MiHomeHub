@@ -22,8 +22,11 @@ public static class AppSettingsStore
     /// <summary>true = 点关闭收进托盘继续运行；false = 直接退出。</summary>
     public static bool CloseToTray { get; private set; } = true;
 
-    /// <summary>false = 启动后直接静默驻留托盘，不弹主界面。</summary>
-    public static bool ShowMainWindowOnStartup { get; private set; }
+    /// <summary>
+    /// true = 开机自启拉起的实例也把主界面显示出来；false = 只在托盘里后台跑（默认）。
+    /// 手动打开（点 Dock / 双击）永远显示主界面。
+    /// </summary>
+    public static bool ShowOnAutostart { get; private set; }
 
     /// <summary>小爱语音指令默认下发的音箱 did；空串表示还没选过。</summary>
     public static string DefaultSpeakerDid { get; private set; } = "";
@@ -139,8 +142,12 @@ public static class AppSettingsStore
                 AutoStart = a.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("closeToTray", out var c))
                 CloseToTray = c.ValueKind != JsonValueKind.False;
-            if (root.TryGetProperty("showMainWindowOnStartup", out var w))
-                ShowMainWindowOnStartup = w.ValueKind == JsonValueKind.True;
+            // 老配置迁移：旧版「启动后显示主界面」选过 true 的人本来就想看到窗口，
+            // 换到开机自启口径后照样给他显示；其余（含没选过的）一律按新默认「开机时进托盘」。
+            if (root.TryGetProperty("showOnAutostart", out var so))
+                ShowOnAutostart = so.ValueKind == JsonValueKind.True;
+            else if (root.TryGetProperty("showMainWindowOnStartup", out var w) && w.ValueKind == JsonValueKind.True)
+                ShowOnAutostart = true;
             if (root.TryGetProperty("defaultSpeakerDid", out var s) && s.ValueKind == JsonValueKind.String)
                 DefaultSpeakerDid = s.GetString() ?? "";
             if (root.TryGetProperty("desktopAcDid", out var ad) && ad.ValueKind == JsonValueKind.String)
@@ -282,9 +289,9 @@ public static class AppSettingsStore
         Save();
     }
 
-    public static void SetShowMainWindowOnStartup(bool on)
+    public static void SetShowOnAutostart(bool on)
     {
-        ShowMainWindowOnStartup = on;
+        ShowOnAutostart = on;
         Save();
     }
 
@@ -595,7 +602,7 @@ public static class AppSettingsStore
         {
             autoStart = AutoStart,
             closeToTray = CloseToTray,
-            showMainWindowOnStartup = ShowMainWindowOnStartup,
+            showOnAutostart = ShowOnAutostart,
             defaultSpeakerDid = DefaultSpeakerDid,
             desktopAcDid = DesktopAcDid,
             cameraDid = CameraDid,

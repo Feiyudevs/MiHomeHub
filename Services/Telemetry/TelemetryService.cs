@@ -200,7 +200,7 @@ internal static class TelemetryService
 
         Track("app_launch", "启动应用", new Dictionary<string, object?>
         {
-            ["silent"] = !AppSettingsStore.ShowMainWindowOnStartup,
+            ["silent"] = StartupLaunch.Silent,
         });
 
         StartTicker();

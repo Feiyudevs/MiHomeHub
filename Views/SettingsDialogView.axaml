@@ -147,12 +147,12 @@
                                 </Viewbox>
                             </Border>
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="启动后显示主界面" FontSize="13.5" FontWeight="Normal"
+                                <TextBlock Text="开机启动后显示主界面" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="关掉后启动直接收进托盘，需要时点托盘图标打开" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="关掉后开机时直接进后台托盘，需要时点托盘图标打开；手动打开仍显示主界面" Classes="Hint Sub" Margin="0,2,0,0" />
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
-                                          IsChecked="{Binding ShowMainWindowOnStartup}" />
+                                          IsChecked="{Binding ShowOnAutostart}" />
                         </Grid>
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
