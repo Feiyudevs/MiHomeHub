@@ -12,7 +12,7 @@
 [![Avalonia](https://img.shields.io/badge/Avalonia-11.3-8B44D0.svg)](https://avaloniaui.net)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D4.svg)](#快速开始)
 [![Build](https://github.com/Feiyudevs/MiHomeHub/actions/workflows/build.yml/badge.svg)](https://github.com/Feiyudevs/MiHomeHub/actions/workflows/build.yml)
-[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ff5e8a)](SPONSOR.md)
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ff5e8a)](docs/SPONSOR.md)
 
 基于 **Avalonia 11 + .NET 10** 原生构建，不是套壳、不是 Web 页面包装——代码一套到底，架构跨平台，当前发布 Windows x64。
 扫码登录即可接管你的全部米家设备——灯、空调、窗帘、开关、传感器、音箱、场景与自动化。
@@ -155,7 +155,7 @@ MiHomeHub/
 ├── Services/        # 登录与加解密、云端 API、规格/图标、缓存、托盘与桌面钩子
 ├── ViewModels/      # MVVM 视图模型（按功能拆分 partial）
 ├── Views/           # AXAML 视图与 code-behind
-├── docs/            # 构建与技术文档、界面截图
+├── docs/            # 构建与技术文档、社区文档、界面截图
 ├── installer/       # Inno Setup 脚本
 ├── scripts/         # 编译、发布、打包与 GitHub Release 脚本
 └── .github/         # CI、issue 模板与赞助入口（FUNDING.yml / sponsor）
@@ -229,7 +229,7 @@ macOS 上这两项的入口不显示（设备详情里的「实时画面」也�
 
 登录凭证保存在 `%APPDATA%\Feiyu\MiHomeHub\auth.json`，以 Windows DPAPI 加密（仅当前用户可解密）；
 macOS 同一份文件在 `~/Library/Application Support/Feiyu/MiHomeHub/`，以本机密钥派生的 AES-256-GCM 加密
-（换机器解不开，也不写系统钥匙串）。**不要提交或分享**，详见 [SECURITY.md](SECURITY.md)。
+（换机器解不开，也不写系统钥匙串）。**不要提交或分享**，详见 [SECURITY.md](docs/SECURITY.md)。
 
 ### 匿名使用统计（默认开启，可关闭）
 
@@ -249,9 +249,9 @@ Windows 在安装界面的「匿名使用统计」勾选决定初始开关（默
 ## 文档
 
 - [构建与打包](docs/一键编译与打包.md)
-- [贡献指南](CONTRIBUTING.md)
-- [贡献者行为准则](CODE_OF_CONDUCT.md)
-- [安全说明](SECURITY.md)
+- [贡献指南](docs/CONTRIBUTING.md)
+- [贡献者行为准则](docs/CODE_OF_CONDUCT.md)
+- [安全说明](docs/SECURITY.md)
 
 ## 支持这个项目
 
@@ -274,7 +274,7 @@ MiHomeHub 是业余时间一台设备一台设备调出来的：没有团队、�
 </table>
 
 一分钱不花也能帮上忙：给仓库点一颗 Star、在 [Issues](https://github.com/Feiyudevs/MiHomeHub/issues) 里报一个能复现的问题、或者推荐给同样在折腾米家的朋友。
-完整说明与其它支持方式见 [赞助页](SPONSOR.md)。
+完整说明与其它支持方式见 [赞助页](docs/SPONSOR.md)。
 
 ## 致谢
 
