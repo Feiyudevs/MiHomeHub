@@ -76,15 +76,19 @@ if (-not (Test-Path -LiteralPath $releaseDir)) {
 }
 
 $setups = @(Get-ChildItem -LiteralPath $releaseDir -Filter "MiHomeHub-Setup-$targetVersion-*.exe" -File -ErrorAction SilentlyContinue)
-$sums = Get-ChildItem -LiteralPath $releaseDir -Filter "SHA256SUMS.txt" -File -ErrorAction SilentlyContinue
-$manifest = Get-ChildItem -LiteralPath $releaseDir -Filter "update.json" -File -ErrorAction SilentlyContinue
+# 校验清单按架构分：x64 是 SHA256SUMS.txt，arm64 是 SHA256SUMS-arm64.txt，两套都要发
+$sums = @(Get-ChildItem -LiteralPath $releaseDir -Filter "SHA256SUMS*.txt" -File -ErrorAction SilentlyContinue)
+# 更新清单：x64 的 update.json 必须有；arm64 的 update-arm64.json 有就一起发
+$manifests = @(Get-ChildItem -LiteralPath $releaseDir -Filter "update*.json" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike "update-macos-*" })
+$manifest = $manifests | Where-Object { $_.Name -eq "update.json" } | Select-Object -First 1
 
 $artifacts = @()
 $artifacts += ($setups | ForEach-Object { $_.FullName })
-if ($sums) { $artifacts += $sums.FullName }
+$artifacts += ($sums | ForEach-Object { $_.FullName })
 # App 的更新源就是这个固定地址：releases/latest/download/update.json，漏传等于自动更新失效
 if (-not $manifest) { throw "update.json missing in $releaseDir (rebuild with .\package.cmd)" }
-$artifacts += $manifest.FullName
+$artifacts += ($manifests | ForEach-Object { $_.FullName })
 if ($artifacts.Count -eq 0) {
     throw "No artifacts (MiHomeHub-Setup-$targetVersion-*.exe / SHA256SUMS.txt / update.json) in $releaseDir"
 }

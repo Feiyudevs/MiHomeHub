@@ -161,8 +161,9 @@ Write-Host "Installer: $setupPath ($sizeMb MB)"
 Write-Host "SHA256:    $hash"
 
 # ---- update manifest: consumed by the in-app updater ----
-# 固定地址：https://github.com/Feiyudevs/MiHomeHub/releases/latest/download/update.json
-# 文件名里带版本号，所以 App 必须靠这份清单知道该下载哪个安装包、校验值是多少。
+# 清单文件名按架构分：win-x64 沿用仓库根的 update.json（兼容已发布的旧版与 jsDelivr 镜像），
+# win-arm64 用 update-arm64.json，App 侧按进程架构选择清单。
+$manifestName = if ($Rid -eq "win-arm64") { "update-arm64.json" } else { "update.json" }
 $manifest = [ordered]@{
     version   = $targetVersion
     setup     = $setupName
@@ -177,15 +178,15 @@ if ($ExpiresDays -gt 0) {
 }
 $json = ($manifest | ConvertTo-Json -Depth 4) + "`n"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $releaseDir "update.json"), $json, $utf8)
+[System.IO.File]::WriteAllText((Join-Path $releaseDir $manifestName), $json, $utf8)
 
-if ($Channel -eq "stable") {
+if ($Channel -eq "stable" -and $manifestName -eq "update.json") {
     # 仓库根再放一份：给 jsDelivr 镜像兜底（GitHub 主站不通时 App 会读它），提交后即生效。
-    # 只有正式通道写这里——测试清单绝不能污染镜像，否则稳定用户会读到测试版本。
+    # 只有正式通道的 x64 清单写这里——测试清单、arm64 清单都不能污染镜像。
     [System.IO.File]::WriteAllText((Join-Path $root "update.json"), $json, $utf8)
-    Write-Host "Manifest:  $(Join-Path $releaseDir 'update.json') (stable + repo mirror)"
+    Write-Host "Manifest:  $(Join-Path $releaseDir $manifestName) (stable + repo mirror)"
 } else {
-    Write-Host "Manifest:  $(Join-Path $releaseDir 'update.json') (channel=$Channel, repo mirror untouched)"
+    Write-Host "Manifest:  $(Join-Path $releaseDir $manifestName) (channel=$Channel, repo mirror untouched)"
 }
 
 # ---- cleanup staging (best effort; never fail the build for a locked temp dir) ----

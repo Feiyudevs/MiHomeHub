@@ -273,7 +273,8 @@ foreach ($file in $artifacts) {
     $hash = Get-Sha256 $file
     $hashLines += ("{0}  {1}" -f $hash, (Split-Path -Leaf $file))
 }
-$sumsPath = Join-Path $releaseDir "SHA256SUMS.txt"
+$sumsName = if ($Rid -eq "win-arm64") { "SHA256SUMS-arm64.txt" } else { "SHA256SUMS.txt" }
+$sumsPath = Join-Path $releaseDir $sumsName
 if ($hashLines.Count -gt 0) {
     [System.IO.File]::WriteAllLines($sumsPath, [string[]]$hashLines,
         (New-Object System.Text.UTF8Encoding($false)))
@@ -297,7 +298,7 @@ foreach ($file in $artifacts) {
     $mb = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB, 2)
     Write-Host ("  {0}  ({1} MB)" -f (Split-Path -Leaf $file), $mb)
 }
-if (Test-Path -LiteralPath $sumsPath) { Write-Host "  SHA256SUMS.txt" }
+if (Test-Path -LiteralPath $sumsPath) { Write-Host "  $sumsName" }
 if (-not $SkipInstaller) {
     Write-Host ""
     if ($Channel -eq "stable") {

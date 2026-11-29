@@ -92,12 +92,20 @@ internal static class UpdateService
 
     private static bool IsMacOs => OperatingSystem.IsMacOS();
 
-    /// <summary>当前架构对应的发布标识：osx-arm64 / osx-x64（Windows 固定 win-x64）。</summary>
-    private static string CurrentRid =>
-        RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
+    private static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
-    /// <summary>清单文件名：Windows 是仓库根的 update.json，macOS 是每个架构一份 update-macos-&lt;rid&gt;.json。</summary>
-    private static string ManifestFileName => IsMacOs ? $"update-macos-{CurrentRid}.json" : "update.json";
+    /// <summary>当前架构对应的发布标识：macOS 是 osx-arm64 / osx-x64，Windows 是 win-arm64 / win-x64。</summary>
+    private static string CurrentRid =>
+        IsMacOs ? (IsArm64 ? "osx-arm64" : "osx-x64")
+                : (IsArm64 ? "win-arm64" : "win-x64");
+
+    /// <summary>
+    /// 清单文件名：macOS 每个架构一份 update-macos-&lt;rid&gt;.json；
+    /// Windows 的 x64 沿用仓库根的 update.json，arm64 用 update-arm64.json。
+    /// </summary>
+    private static string ManifestFileName =>
+        IsMacOs ? $"update-macos-{CurrentRid}.json"
+                : (IsArm64 ? "update-arm64.json" : "update.json");
 
     private static string ReleaseRepoBase
     {
@@ -434,7 +442,7 @@ internal static class UpdateService
     private static string SetupExtension => IsMacOs ? ".dmg" : ".exe";
 
     private static string DefaultSetupName(string version) =>
-        IsMacOs ? $"MiHomeHub-Setup-{version}-{CurrentRid}.dmg" : $"MiHomeHub-Setup-{version}-win-x64.exe";
+        IsMacOs ? $"MiHomeHub-Setup-{version}-{CurrentRid}.dmg" : $"MiHomeHub-Setup-{version}-{CurrentRid}.exe";
 
     /// <summary>
     /// 给清单地址加一个时间戳参数，绕开 CDN/代理对 releases/latest 的 302 短时缓存。
@@ -776,8 +784,8 @@ internal static class UpdateService
             yield break; // 测试通道不做镜像兜底：只认那一个滚动的 pre-release
         }
         yield return StableManifestUrl;
-        // 镜像只有上游仓库根目录那份（Windows 版）update.json，macOS 清单没有对应镜像。
-        if (!IsMacOs) yield return MirrorManifestUrl;
+        // 镜像只有上游仓库根目录那份（Windows x64）update.json，macOS 与 Windows arm64 的清单没有对应镜像。
+        if (!IsMacOs && !IsArm64) yield return MirrorManifestUrl;
     }
 
     /// <summary>本地目录拼文件名；HTTP 基地址拼相对路径。</summary>
