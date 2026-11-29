@@ -109,6 +109,33 @@ public static class AppSettingsStore
 
     private static Dictionary<string, string> _hubIps = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 云台方向的用户选择：key = 摄像头 did，value = 用户明确开关过。
+    /// 缺键表示没选过，按型号默认（已知云台型号打开、其余关闭）；云端规格里没有转向项，
+    /// 型号认不全，所以最终以这里为准——不认识的型号用户自己打开就行。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraPtz = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头的云台选择；null = 用户没选过，调用方按型号默认。</summary>
+    public static bool? GetCameraPtzChoice(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraPtz.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下用户的选择；传 null = 忘掉这个选择，回到型号默认。</summary>
+    public static void SetCameraPtzChoice(string did, bool? enabled)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (enabled == null)
+        {
+            if (!_cameraPtz.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraPtz.TryGetValue(did, out var old) && old == enabled.Value) return;
+            _cameraPtz[did] = enabled.Value;
+        }
+        Save();
+    }
+
     /// <summary>卡片外显参数：key = 设备类型，value = 卡片副标题上要显示的规格属性短名。
     /// 空表示该类型还没调过，按 <see cref="CardMetricsCatalog.Defaults(string)"/> 兜底。</summary>
     public static IReadOnlyDictionary<string, string[]> CardMetrics => _cardMetrics;
@@ -145,6 +172,10 @@ public static class AppSettingsStore
 
     /// <summary>每盏灯自定义的色温区间：key = 设备 did，value = [最小K, 最大K]；没设过的灯按设备规格量程。</summary>
     private static Dictionary<string, int[]> _lightRanges = new(StringComparer.Ordinal);
+
+    /// <summary>本地房间覆盖：key = 设备 did，value = 房间名。
+    /// 只影响本机显示，不写回米家；灯组、共享设备、个人蓝牙设备都能靠它手动归位。</summary>
+    private static Dictionary<string, string> _roomOverrides = new(StringComparer.Ordinal);
 
     static AppSettingsStore()
     {
@@ -198,6 +229,12 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind == JsonValueKind.String &&
                         item.Value.GetString() is { Length: > 0 } ip)
                         _hubIps[item.Name] = ip;
+            }
+            if (root.TryGetProperty("cameraPtz", out var cptz) && cptz.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cptz.EnumerateObject())
+                    if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        _cameraPtz[item.Name] = item.Value.ValueKind == JsonValueKind.True;
             }
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
@@ -281,6 +318,13 @@ public static class AppSettingsStore
                     if (pair.Length == 2 && pair[0] > 0 && pair[1] > pair[0])
                         _lightRanges[item.Name] = pair;
                 }
+            }
+            if (root.TryGetProperty("roomOverrides", out var roomOv) && roomOv.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in roomOv.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.String &&
+                        item.Value.GetString() is { Length: > 0 } room)
+                        _roomOverrides[item.Name] = room;
             }
         }
         catch
@@ -648,6 +692,37 @@ public static class AppSettingsStore
         if (!string.IsNullOrEmpty(did) && _lightRanges.Remove(did)) Save();
     }
 
+    /// <summary>这台设备有没有本地房间覆盖；有则优先于米家 roomlist。</summary>
+    public static bool TryGetRoomOverride(string did, out string room)
+    {
+        room = "";
+        if (string.IsNullOrEmpty(did) || !_roomOverrides.TryGetValue(did, out var found) ||
+            string.IsNullOrEmpty(found)) return false;
+        room = found;
+        return true;
+    }
+
+    /// <summary>记住这台设备显示在哪个房间。只写本机，不调米家接口。</summary>
+    public static void SetRoomOverride(string did, string room)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = (room ?? "").Trim();
+        if (value.Length == 0)
+        {
+            if (_roomOverrides.Remove(did)) Save();
+            return;
+        }
+        if (_roomOverrides.TryGetValue(did, out var old) && old == value) return;
+        _roomOverrides[did] = value;
+        Save();
+    }
+
+    /// <summary>清掉本地覆盖，回到米家下发的房间。</summary>
+    public static void ClearRoomOverride(string did)
+    {
+        if (!string.IsNullOrEmpty(did) && _roomOverrides.Remove(did)) Save();
+    }
+
     private static void Save()
     {
         var payload = JsonSerializer.Serialize(new
@@ -673,6 +748,7 @@ public static class AppSettingsStore
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
             hubIps = _hubIps,
+            cameraPtz = _cameraPtz,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
             trendCards = _trendCards,
@@ -681,7 +757,8 @@ public static class AppSettingsStore
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
             uiScale = UiScale,
-            lightRanges = _lightRanges
+            lightRanges = _lightRanges,
+            roomOverrides = _roomOverrides
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() =>

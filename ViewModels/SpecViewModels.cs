@@ -201,7 +201,18 @@ public sealed partial class MetricTileVm : ObservableObject
 {
     public required SpecPropertyDef Def { get; init; }
 
-    public string Title => Def.Desc;
+    public string Title => TitleOverride ?? Def.Desc;
+
+    /// <summary>标题可以按设备换说法：累计计数器不可信的设备，这张卡改成「日耗电量」。</summary>
+    [ObservableProperty] private string? _titleOverride;
+
+    partial void OnTitleOverrideChanged(string? value) => OnPropertyChanged(nameof(Title));
+
+    /// <summary>
+    /// 这张卡显示的是云端今天用了多少度，而不是设备自带的累计计数器。
+    /// 第三方插座会把计数器清零或干脆不累加，拿它当电表底数会误导。
+    /// </summary>
+    [ObservableProperty] private bool _isDailyEnergy;
 
     /// <summary>归一后的指标标准键，写进 app.json 的 cardMetrics；同一指标的厂商别名共用一项配置。</summary>
     public string Name => CardMetricsCatalog.StandardMetricName(Def.Name) ?? Def.Name;

@@ -134,4 +134,46 @@ public partial class MainViewModel
 
     /// <summary>桌面空调组件首次绑定 / 开机后补一拍状态（模式、温度、风速对齐云端）。</summary>
     internal void MainRequestRefresh() => RequestZoneRefresh(includeMetrics: false);
+
+    // ===== 自动跟随 =====
+
+    /// <summary>设备换代 / 刷新后，是否已经按「家里有没有正在运行的空调」对齐过一次卡片。</summary>
+    private bool _desktopAcFollowSettled;
+
+    /// <summary>
+    /// 桌面空调卡自动跟随：别的那台空调刚开机时，如果卡片现在盯的这台没开（关机 / 离线），
+    /// 就把卡片切到正在运行的那台，省得再点开换空调浮层。
+    /// 只认「另一台刚开」这一件事——自己把卡片上这台关掉不会触发，避免刚按关机卡片就跳走。
+    /// </summary>
+    private void FollowRunningAc(MijiaDevice? running)
+    {
+        if (running is not { IsAc: true, IsOnline: true, IsOn: true }) return;
+        if (DesktopAc is { IsOnline: true, IsOn: true }) return;      // 现在这台正在跑，不抢
+        if (Equals(SelectedDesktopAcValue, running.Did)) return;
+
+        SelectDesktopAc(running.Did);
+        Log($"桌面空调自动切到正在运行的「{running.Name}」");
+    }
+
+    /// <summary>
+    /// 换代后的第一拍状态回读时对齐一次：卡片盯着一台没开的，而家里已有空调在跑，就切过去。
+    /// 之后交给「另一台刚开机」的即时触发，手选一台关着的空调不会被立刻抢走。
+    /// </summary>
+    private void SettleDesktopAcFollow()
+    {
+        if (_desktopAcFollowSettled) return;
+        _desktopAcFollowSettled = true;
+        if (DesktopAc is { IsOnline: true, IsOn: true }) return;
+
+        var running = OrderDevices(_allDevices.Where(d => d.IsAc && d.IsOnline && d.IsOn))
+            .FirstOrDefault(d => !Equals(d.Did, SelectedDesktopAcValue));
+        FollowRunningAc(running);
+    }
+
+    /// <summary>写全局默认空调（与手动换空调同一条路径：落盘 + 重推绑定），候选选中态一并跟上。</summary>
+    private void SelectDesktopAc(string did)
+    {
+        SelectedDesktopAcValue = did;
+        foreach (var o in DesktopAcOptions) o.IsSelected = Equals(o.Value, did);
+    }
 }

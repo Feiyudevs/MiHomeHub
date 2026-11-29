@@ -864,7 +864,7 @@ public partial class MainViewModel
             foreach (var d in targets)
             {
                 DeviceEnergy? energy;
-                try { energy = await EnergyStatsService.FetchTodayAsync(client, d); }
+                try { energy = await EnergyStatsService.FetchTodayAsync(client, d, 365, _envHistory.LatestDevice(d.TargetDid, r => r.EnergyKwh)); }
                 catch { energy = null; }
 
                 if (energy is not null) _cloudEnergy[d.TargetDid] = energy;
@@ -1094,12 +1094,19 @@ public partial class MainViewModel
     /// </summary>
     private void RebuildTrendSources()
     {
-        var tempDevices = SortedSourceDevices(d => !d.IsWaterDevice && d.TemperatureC.HasValue);
-        var humDevices = SortedSourceDevices(d => !d.IsWaterDevice && d.Humidity.HasValue);
-        var powerDevices = SortedSourceDevices(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue);
-        var waterDevices = SortedSourceDevices(d => d.HasWaterMeter);
-        var gasDevices = SortedSourceDevices(d => d.HasGasMeter);
-        var tdsDevices = SortedSourceDevices(d => d.TdsOut.HasValue);
+        // 候选里除了「这一拍有读数的设备」，还要留住用户已经选中的那台：
+        // 各台设备的读数是一拍一拍陆续回来的，先到货的几台会立刻把列表填满，
+        // 这时用户选的那台若还没回包，就会被当成「已经被撤掉」而换掉（重启后两张卡并成同一台就是这么来的）。
+        // 只要这台设备还在当前家庭里，就一直算有效，等它自己的读数回来接着用。
+        var tempDevices = SortedSourceDevices(d =>
+            !d.IsWaterDevice && (d.TemperatureC.HasValue || d.TargetDid == SelectedTempSource));
+        var humDevices = SortedSourceDevices(d =>
+            !d.IsWaterDevice && (d.Humidity.HasValue || d.TargetDid == SelectedHumSource));
+        var powerDevices = SortedSourceDevices(d =>
+            d.PowerWatts.HasValue || d.EnergyKwh.HasValue || d.TargetDid == SelectedPowerSource);
+        var waterDevices = SortedSourceDevices(d => d.HasWaterMeter || d.TargetDid == SelectedWaterSource);
+        var gasDevices = SortedSourceDevices(d => d.HasGasMeter || d.TargetDid == SelectedGasSource);
+        var tdsDevices = SortedSourceDevices(d => d.TdsOut.HasValue || d.TargetDid == SelectedWaterQualitySource);
 
         var signature = string.Join("|",
             string.Join(",", tempDevices.Select(SignatureOf)),
@@ -1113,7 +1120,9 @@ public partial class MainViewModel
         _sourceSignature = signature;
 
         // 选中的设备被撤掉或换了家庭，直接落到当前正在供数的那台（温湿度都不再保留「全屋」项）；
-        // 这一段只写配置，不触发整卡重算
+        // 这一段只写配置，不触发整卡重算。
+        // 注意：候选列表为空（刚启动、设备列表先上屏但状态轮询还没回来）时一律不动用户的选择，
+        // 见 ValidOrDefault / StillThere。
         _resettingSources = true;
         try
         {
@@ -1125,11 +1134,13 @@ public partial class MainViewModel
             // 只有一台设备时没有「全部设备叠加」这一项，直接落到它自己
             if (waterDevices.Count == 1) SelectedWaterSource = waterDevices[0].TargetDid;
             if (gasDevices.Count == 1) SelectedGasSource = gasDevices[0].TargetDid;
-            // 水质没有「全部设备平均」这种口径：没有有效选择时落到第一台净水器
-            SelectedWaterQualitySource = SelectedWaterQualitySource.Length > 0 &&
-                tdsDevices.Any(d => d.TargetDid == SelectedWaterQualitySource)
-                ? SelectedWaterQualitySource
-                : tdsDevices.FirstOrDefault()?.TargetDid ?? "";
+            // 水质没有「全部设备平均」这种口径：没有有效选择时落到第一台净水器；
+            // 一台净水器都还没读数时先留着用户的选择，等读数到货再判定
+            if (tdsDevices.Count > 0)
+                SelectedWaterQualitySource = SelectedWaterQualitySource.Length > 0 &&
+                    tdsDevices.Any(d => d.TargetDid == SelectedWaterQualitySource)
+                    ? SelectedWaterQualitySource
+                    : tdsDevices.FirstOrDefault()?.TargetDid ?? "";
         }
         finally
         {
@@ -1185,23 +1196,33 @@ public partial class MainViewModel
 
     private static string SignatureOf(MijiaDevice d) => $"{d.TargetDid}:{d.RoomName}:{d.Name}";
 
+    /// <summary>
+    /// 一台设备有没有真的撤掉：空串（全屋口径）与「候选还没到货」都原样保留。
+    /// 启动时设备列表先上屏、状态轮询随后才带回读数，这时候候选列表是空的——
+    /// 以前这里会把用户选好的来源清成空串，等于每次启动都丢一遍选择。
+    /// </summary>
     private static string StillThere(string did, IReadOnlyList<MijiaDevice> devices) =>
-        did.Length > 0 && !devices.Any(d => d.TargetDid == did) ? "" : did;
+        did.Length == 0 || devices.Count == 0 || devices.Any(d => d.TargetDid == did) ? did : "";
 
     /// <summary>
-    /// 温湿度卡的来源：选中那台还在就保留，否则落到「现在正在供数的那台」——
-    /// 优先环境概览用的那台（在线、温湿度都有），再退到列表里第一台。
-    /// 这样下拉里没有「全屋默认」这一项时，默认选中的就是卡片当前数字的真实出处。
+    /// 温湿度卡的来源：选中那台还在候选里就保留，设备真的从当前家庭里没了才回落到一台正在供数的。
+    ///
+    /// 以前这里会直接挑「同时有温湿度」的那台设备：启动瞬间设备列表里还没读数、候选是空的，
+    /// 于是 temp / hum 两个选择都被清成空串写回配置；等读数补齐后两张卡又一起落到同一台
+    /// 同温同湿的设备上，用户选的两个房间就这么并成了一个。
+    /// 现在候选列表会把用户选中的那台一起留住（见 <see cref="RebuildTrendSources"/>），
+    /// 候选为空时也一律原样保留，不再动用户的选择。
+    ///
+    /// 回落也按指标各自挑（温度挑一台会报温度的、湿度挑一台会报湿度的），
+    /// 不再让两张卡共用同一台「温湿度都有」的设备，房间选择才相对独立。
     /// </summary>
-    private string ValidOrDefault(string did, IReadOnlyList<MijiaDevice> devices)
+    private static string ValidOrDefault(string did, IReadOnlyList<MijiaDevice> devices)
     {
         if (did.Length > 0 && devices.Any(d => d.TargetDid == did)) return did;
+        // 这一项现在一台设备都没有：先别动用户的选择，等读数到货再判定
+        if (devices.Count == 0) return did;
 
-        var envSource = _allDevices.FirstOrDefault(d => d.IsOnline && d.TemperatureC.HasValue && d.Humidity.HasValue);
-        if (envSource is not null && devices.Any(d => d.TargetDid == envSource.TargetDid))
-            return envSource.TargetDid;
-
-        return devices.FirstOrDefault()?.TargetDid ?? "";
+        return (devices.FirstOrDefault(d => d.IsOnline) ?? devices[0]).TargetDid;
     }
 
     /// <summary>下拉逐台列出设备：房间做行尾弱色，名称做行主文字。</summary>
@@ -2908,7 +2929,7 @@ public partial class MainViewModel
                 foreach (var d in sources)
                 {
                     if (DayKwhOf(d, day, dayEnd) is not { } kwh || kwh <= 0.005) continue;
-                    var fromCloud = !d.PowerWatts.HasValue && CloudDayKwh(d.TargetDid, day) is not null;
+                    var fromCloud = CloudDayKwh(d.TargetDid, day) is not null;
                     parts.Add($"{d.Name}={kwh:0.###}{(fromCloud ? "(云)" : "(本地)")}");
                 }
                 if (parts.Count == 0) continue;

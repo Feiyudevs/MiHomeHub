@@ -62,6 +62,191 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isAdvancedExpanded;
     [ObservableProperty] private bool _hasDrawerMetricTiles;
 
+    // ===== 运行功率「查一下」：只报累计电量的设备（空调、浴霸），点一次算一次，不常驻刷新 =====
+
+    /// <summary>查询出来的主读数（如「≈ 780 W」），没查过是空串。</summary>
+    [ObservableProperty] private string _powerQueryText = "";
+
+    /// <summary>读数后面那句说明：按哪一段算的、用了多少度。</summary>
+    [ObservableProperty] private string _powerQueryDetail = "";
+
+    /// <summary>查过之后才显示结果。</summary>
+    [ObservableProperty] private bool _hasPowerQueryResult;
+
+    [RelayCommand]
+    private void QueryDevicePower()
+    {
+        var d = DrawerDevice;
+        if (d == null || !d.HasEnergyCounter) return;
+
+        var now = DateTime.Now;
+        double? watts = null;
+        var how = "";
+
+        // 1) 正在运行且开得够久：本次开机的电量差 ÷ 开机时长，待机时间不参与
+        if (d.IsOn && d.RunStartedAt is { } started && d.RunStartKwh is { } startKwh
+            && d.EnergyKwh is { } nowKwh)
+        {
+            var hours = (now - started).TotalHours;
+            if (hours >= MinPowerSpanHours && nowKwh > startKwh)
+            {
+                watts = (nowKwh - startKwh) / hours * 1000;
+                how = $"本次开 {SpanText(started, now)}，用电 {nowKwh - startKwh:0.00} 度";
+            }
+        }
+
+        // 2) 已经关机：拿上一次完整运行段结算出来的值（还在运行但刚开机时不能拿旧值顶）
+        if (watts == null && !d.IsOn && d.LastRunWatts is { } last && d.LastRunEnd is { } end
+            && (now - end).TotalHours <= 12)
+        {
+            watts = last;
+            how = $"上次运行 {SpanText(d.LastRunStart, end)}";
+        }
+
+        // 3) 兜底：本地历史里只取「整小时有用电增量」的时段折算，空转的小时整段丢掉
+        if (watts == null && ActiveHourPower(d.TargetDid, now) is { } active)
+        {
+            watts = active.Watts;
+            how = $"最近 24 小时的开机时段（{active.Hours} 个小时），用电 {active.Kwh:0.00} 度";
+        }
+
+        if (watts is not { } value)
+        {
+            PowerQueryText = "没有运行记录";
+            PowerQueryDetail = "最近 24 小时没读到用电增量，可能是关机，或者云端还没回数据";
+            HasPowerQueryResult = true;
+            return;
+        }
+
+        PowerQueryText = $"≈ {WattsText(value)}";
+        PowerQueryDetail = $"{how}；只算开机时段，不含待机与关机";
+        HasPowerQueryResult = true;
+    }
+
+    /// <summary>
+    /// 本地历史里最近 24 小时「整小时有用电增量」的时段折算：整小时都没用电的直接跳过，
+    /// 关机与待机时间因此不进分母。计数器是批量上报的，逐小时取差值比 5 分钟窗口稳得多。
+    /// </summary>
+    private (double Watts, double Kwh, int Hours)? ActiveHourPower(string did, DateTime now)
+    {
+        var from = now.AddHours(-24);
+        var buckets = new Dictionary<DateTime, (DateTime First, DateTime Last, double FirstKwh, double LastKwh)>();
+
+        foreach (var p in _envHistory.Points)
+        {
+            if (p.Time < from || p.Time > now) continue;
+            if (p.ByDevice is not { } map || !map.TryGetValue(did, out var reading)
+                || reading.EnergyKwh is not { } kwh) continue;
+
+            var hour = p.Time.Date.AddHours(p.Time.Hour);
+            if (buckets.TryGetValue(hour, out var b))
+                buckets[hour] = (b.First, p.Time, b.FirstKwh, kwh);
+            else
+                buckets[hour] = (p.Time, p.Time, kwh, kwh);
+        }
+
+        double totalKwh = 0, totalHours = 0;
+        var runHours = 0;
+        foreach (var b in buckets.Values)
+        {
+            var span = (b.Last - b.First).TotalHours;
+            var delta = b.LastKwh - b.FirstKwh;
+            if (span < 0.08 || delta <= 0) continue; // 采样太少或整小时没用电：这一段不算运行
+            totalKwh += delta;
+            totalHours += span;
+            runHours++;
+        }
+
+        if (totalHours <= 0) return null;
+        return (totalKwh / totalHours * 1000, totalKwh, runHours);
+    }
+
+    private static string WattsText(double watts) =>
+        watts >= 1000 ? $"{watts / 1000:0.00} kW" : $"{watts:0} W";
+
+    /// <summary>运行时长的短文案：不足 1 小时写分钟，超过写「X 小时 Y 分」。</summary>
+    private static string SpanText(DateTime? from, DateTime? to)
+    {
+        if (from is not { } start || to is not { } end || end <= start) return "—";
+        var span = end - start;
+        if (span.TotalHours < 1) return $"{Math.Max(1, (int)span.TotalMinutes)} 分钟";
+        return span.Minutes == 0 ? $"{span.Hours} 小时" : $"{span.Hours} 小时 {span.Minutes} 分";
+    }
+
+    /// <summary>详情抽屉里的房间下拉：可选当前家庭所有房间 + 未分配房间，改完存本地。</summary>
+    public ObservableCollection<OptionItem> DrawerRoomOptions { get; } = new();
+
+    [ObservableProperty] private string _drawerRoom = "未分配房间";
+
+    /// <summary>打开抽屉时回填下拉会触发变更，这个标记挡住那次写入。</summary>
+    private bool _syncingDrawerRoom;
+
+    /// <summary>
+    /// 房间改归卡片默认收起：抽屉标题里点「更改」才展开。
+    /// 桌面分区弹窗没有那颗钮（IsDevicePanelOpen 为真），那边保持常显。
+    /// </summary>
+    [ObservableProperty] private bool _isDrawerRoomPanelOpen;
+
+    /// <summary>房间卡是否显示：抽屉里跟着开合状态走，桌面分区弹窗里常显。</summary>
+    public bool IsDrawerRoomPanelVisible => IsDrawerRoomPanelOpen || IsDevicePanelOpen;
+
+    partial void OnIsDrawerRoomPanelOpenChanged(bool value)
+        => OnPropertyChanged(nameof(IsDrawerRoomPanelVisible));
+
+    partial void OnIsDevicePanelOpenChanged(bool value)
+        => OnPropertyChanged(nameof(IsDrawerRoomPanelVisible));
+
+    /// <summary>标题区「更改」：展开 / 收起房间改归卡。</summary>
+    [RelayCommand]
+    private void ToggleDrawerRoomPanel() => IsDrawerRoomPanelOpen = !IsDrawerRoomPanelOpen;
+
+    partial void OnDrawerRoomChanged(string value)
+    {
+        if (_syncingDrawerRoom) return;
+        var device = DrawerDevice;
+        if (device == null || string.IsNullOrWhiteSpace(value)) return;
+        if (string.Equals(device.RoomName, value, StringComparison.Ordinal)) return;
+
+        AppSettingsStore.SetRoomOverride(device.Did, value);
+        device.SetRoomName(value);
+        RebuildRooms();
+        ApplyFilter();
+        RebuildHomeGroups();
+        UpdateStats();
+    }
+
+    /// <summary>刷新房间下拉选项：当前家庭的房间全列出来（哪怕还没设备），再加未分配房间。</summary>
+    private void RefreshDrawerRoomOptions(MijiaDevice device)
+    {
+        var names = new List<string>();
+        if (SelectedHome != null && _client?.FindHome(SelectedHome.Id) is { } home)
+            names.AddRange(home.Rooms.Select(r => r.Name));
+        names.AddRange(_allDevices.Select(d => d.RoomName));
+        names.Add("未分配房间");
+
+        var ordered = names
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(n => n == "未分配房间" ? 1 : 0)
+            .ThenBy(n => n, StringComparer.CurrentCulture)
+            .ToList();
+        // 设备当前房间不在列表里（例如共享设备 / 别的家庭的房间名）也要能显示
+        if (!ordered.Contains(device.RoomName)) ordered.Insert(0, device.RoomName);
+
+        _syncingDrawerRoom = true;
+        try
+        {
+            DrawerRoomOptions.Clear();
+            foreach (var n in ordered)
+                DrawerRoomOptions.Add(new OptionItem { Label = n, Value = n });
+            DrawerRoom = device.RoomName;
+        }
+        finally
+        {
+            _syncingDrawerRoom = false;
+        }
+    }
+
     /// <summary>读数卡下方的说明，带上类型名，提示改动对同类设备一起生效。</summary>
     [ObservableProperty] private string _metricTilesHint = "";
 
@@ -101,6 +286,17 @@ public partial class MainViewModel : ObservableObject
         if (IsCameraLive) StopCameraLiveCore("已停止内置画面");
         DrawerDevice = device;
         IsDrawerOpen = true;
+        // 摄像头抽屉：先读一次电源状态，「这台电脑在用电池」的提示不必等点了播放才出现
+        if (device.IsCamera) RefreshHostPower();
+        // 方向键的按键行按这一台自己的选择来：没选过就按型号默认（不认识的型号默认关，用户可自己开）
+        Ptz.Configure(device);
+        // 换设备后先清掉上一台的功率查询结果，免得张冠李戴
+        HasPowerQueryResult = false;
+        PowerQueryText = "";
+        PowerQueryDetail = "";
+        RefreshDrawerRoomOptions(device);
+        // 换设备后房间卡回到收起态，不继承上一台展开的样子
+        IsDrawerRoomPanelOpen = false;
         // 每次打开都回到默认折叠，不继承上一台设备的展开态
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
@@ -197,6 +393,9 @@ public partial class MainViewModel : ObservableObject
             device.IsBusy = false;
             UpdateStats();
         }
+
+        // 在抽屉里把另一台空调打开了：桌面空调卡若正盯着一台没开的，就跟着切到这台
+        if (device.IsAc) FollowRunningAc(device);
     }
 
     /// <summary>多路开关逐路下发：先翻本地态（按钮 TwoWay 绑定），失败再翻回来。</summary>
@@ -269,6 +468,12 @@ public partial class MainViewModel : ObservableObject
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         _detailHandler = (_, e) =>
         {
+            // 规格到手、电量回填：监控上的耗电提示得跟着换，这段不受下面「正在回填」的拦截
+            if (e.PropertyName is nameof(MijiaDevice.IsBatteryCamera) or nameof(MijiaDevice.BatteryCameraTip))
+            {
+                OnPropertyChanged(nameof(ShowPowerWarn));
+                OnPropertyChanged(nameof(PowerWarnText));
+            }
             if (_loadingDetail || _resyncingLight || _applyingStates) return;
             if (e.PropertyName is nameof(MijiaDevice.Brightness) or nameof(MijiaDevice.ColorTemp))
                 ScheduleLightCommit(device, e.PropertyName);
@@ -530,6 +735,13 @@ public partial class MainViewModel : ObservableObject
             // 拿规格原始短名（pm2.5-density、co2-density……）比会永远对不上：
             // 读数早就在卡片上了，这里却一直显示没点亮
             var tile = new MetricTileVm { Def = p };
+            // 计数器不可信的设备（第三方插座会归零），一打开就按云端今天的电量铺，别先闪一下假底数
+            if (IsCounterMetric(p) && UseDailyEnergy(device))
+            {
+                tile.IsDailyEnergy = true;
+                tile.TitleOverride = "日耗电量";
+                tile.ValueText = FormatDailyKwh(_cloudEnergy[device.TargetDid].TodayKwh);
+            }
             tile.IsShown = selected.Contains(tile.Name);
             DrawerMetricTiles.Add(tile);
         }
@@ -540,6 +752,23 @@ public partial class MainViewModel : ObservableObject
         MetricTilesHintTip = $"改动对{label}类设备一起生效。";
     }
 
+    /// <summary>「耗电量」这类累计电量读数的标准键（energy-consumption 等别名也归到这一个）。</summary>
+    private static bool IsCounterMetric(SpecPropertyDef p) =>
+        CardMetricsCatalog.StandardMetricName(p.Name) == "power-consumption";
+
+    /// <summary>
+    /// 设备自称的累计电量已经小于云端今天的用电量：这个计数器不可能是真的（被清零，或者根本不累加）。
+    /// 这时读数卡改成云端今天的用电，不给用户一个「0.01 度」的假电表底数。
+    /// </summary>
+    private bool UseDailyEnergy(MijiaDevice device) =>
+        _cloudEnergy.TryGetValue(device.TargetDid, out var energy)
+        && energy.HasData
+        && (device.EnergyKwh is not { } counter || energy.TodayKwh > counter + 0.005);
+
+    /// <summary>今日电量文案：超过 100 度不显示小数，小于 100 保留到两位。</summary>
+    private static string FormatDailyKwh(double kwh) =>
+        kwh >= 100 ? $"{kwh:0}度" : $"{kwh:0.##}度";
+
     /// <summary>用本轮读到的原始值刷新读数卡；没读到的保持上一次的值。</summary>
     private void UpdateDrawerMetricTiles(MijiaDevice device,
         Dictionary<(string Did, int Siid, int Piid), object?> map)
@@ -547,6 +776,21 @@ public partial class MainViewModel : ObservableObject
         if (!ReferenceEquals(DrawerDevice, device)) return;
         foreach (var tile in DrawerMetricTiles)
         {
+            // 累计计数器不可信时改走云端今日电量：显示口径和标题一起换，别让「0.01 度」继续挂着
+            if (IsCounterMetric(tile.Def))
+            {
+                var daily = UseDailyEnergy(device);
+                if (tile.IsDailyEnergy != daily)
+                {
+                    tile.IsDailyEnergy = daily;
+                    tile.TitleOverride = daily ? "日耗电量" : null;
+                }
+                if (daily)
+                {
+                    tile.ValueText = FormatDailyKwh(_cloudEnergy[device.TargetDid].TodayKwh);
+                    continue;
+                }
+            }
             if (!map.TryGetValue((device.TargetDid, tile.Def.Siid, tile.Def.Piid), out var raw) || raw == null)
                 continue;
             tile.ValueText = CardMetricsCatalog.FormatValue(tile.Def, ToDouble(raw));

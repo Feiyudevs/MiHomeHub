@@ -80,4 +80,25 @@ public partial class CameraPlayerWindow : Window
 
     // 绿点沿用窗口自己的最大化 / 还原；mac 上 Avalonia 的 Maximized 就是铺满工作区。 
     private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
+    // ===== 云台方向键：和详情抽屉同一份 CameraPtzPad =====
+
+    private void OnStagePointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is ViewModels.MainViewModel vm) vm.Ptz.Hover = true;
+    }
+
+    private void OnStagePointerExited(object? sender, PointerEventArgs e)
+        => CameraPtzInput.Leave(GetPtz());
+
+    private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
+        => CameraPtzInput.Press(GetPtz(), sender as Border, e);
+
+    private void OnPtzReleased(object? sender, PointerReleasedEventArgs e)
+        => CameraPtzInput.Release(GetPtz(), sender as Border, e);
+
+    private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
+        => CameraPtzInput.CaptureLost(GetPtz(), sender as Border, e);
+
+    private ViewModels.CameraPtzPad? GetPtz()
+        => (DataContext as ViewModels.MainViewModel)?.Ptz;
 }

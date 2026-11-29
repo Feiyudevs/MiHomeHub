@@ -612,8 +612,10 @@ public class TrendChart : Control
         // 一天一个点的曲线不磨皮：一天的尖峰会被前后低值平掉一半，最高那天就永远够不到
         // 值域顶端；半小时/5 分钟的密集采样才需要这一步把锯齿抹顺。段与段照样接成一条，
         // 跨断档的那一段仍交给贝塞尔去画
+        // 磨皮半径按像素折算成横轴上一格多少点：窗口宽度、采样密度变了，手感还是同一档
+        var stepPx = plotW / Math.Max(1, values.Count - 1);
         var shape = new List<Point>(values.Count);
-        foreach (var r in runs) shape.AddRange(IsDailyBars ? r : Soften(r));
+        foreach (var r in runs) shape.AddRange(IsDailyBars ? r : Soften(r, stepPx));
 
         if (Fill is { } fill)
         {
@@ -814,18 +816,44 @@ public class TrendChart : Control
         return value;
     }
 
-    /// <summary>1-2-1 权重的轻平滑：只让线条更圆润，起点终点不动，也不改原始数据。</summary>
-    private static List<Point> Soften(IReadOnlyList<Point> pts)
+    /// <summary>
+    /// 曲线的横向磨皮半径（像素）。温湿度这类传感器上报得稀，几分钟一格、值还是一级级跳，
+    /// 只把折角圆一下就还是一段段台阶；按像素定半径能把「不动几格、再跳一级」揉成缓一点的起伏，
+    /// 而且换窗口宽度、换采样密度时手感一致。
+    /// </summary>
+    private const double SoftenSigmaPx = 3.2;
+
+    /// <summary>
+    /// 横向高斯磨皮：半径按像素折算成横轴一格多少点，采样越密磨得越宽、越稀越接近原样。
+    /// 只动 Y、X 原样保留（横轴位置不能错位），两端按边界值延拓，所以起点终点与断档两侧都不被拖走；
+    /// 一段里点很少时自动收窄半径，免得把真实的几个起伏抹成一条直线。
+    /// </summary>
+    private static List<Point> Soften(IReadOnlyList<Point> pts, double stepPx)
     {
-        if (pts.Count < 3) return new List<Point>(pts);
-        var res = new List<Point>(pts.Count) { pts[0] };
-        for (var i = 1; i < pts.Count - 1; i++)
+        var n = pts.Count;
+        if (n < 3) return new List<Point>(pts);
+
+        var sigma = Math.Min(SoftenSigmaPx / Math.Max(stepPx, 0.5), n / 5.0);
+        if (sigma < 0.4) return new List<Point>(pts);
+
+        var radius = (int)Math.Ceiling(sigma * 2.6);
+        var weights = new double[radius + 1];
+        for (var k = 0; k <= radius; k++)
+            weights[k] = Math.Exp(-(k * k) / (2 * sigma * sigma));
+
+        var res = new List<Point>(n);
+        for (var i = 0; i < n; i++)
         {
-            res.Add(new Point(
-                (pts[i - 1].X + 2 * pts[i].X + pts[i + 1].X) / 4,
-                (pts[i - 1].Y + 2 * pts[i].Y + pts[i + 1].Y) / 4));
+            var sum = weights[0] * pts[i].Y;
+            var weight = weights[0];
+            for (var k = 1; k <= radius; k++)
+            {
+                var w = weights[k];
+                sum += w * (pts[Math.Clamp(i - k, 0, n - 1)].Y + pts[Math.Clamp(i + k, 0, n - 1)].Y);
+                weight += 2 * w;
+            }
+            res.Add(new Point(pts[i].X, sum / weight));
         }
-        res.Add(pts[^1]);
         return res;
     }
 

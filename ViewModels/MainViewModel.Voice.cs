@@ -231,6 +231,8 @@ public partial class MainViewModel : ObservableObject
             _suppressAcSelect = false;
         }
 
+        // 换代 / 刷新后重开一次自动跟随：第一拍状态回读时按「有没有正在运行的空调」对齐卡片
+        _desktopAcFollowSettled = false;
         UpdateDesktopAcBinding();
     }
 
@@ -535,6 +537,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         var oldPosition = _mediaSeekOriginalValid ? _mediaSeekOriginalPosition : MediaTrack.PositionMs;
+        var wasPlaying = MediaIsPlaying;
         var target = Math.Clamp(positionMs, 0, MediaTrack.DurationMs);
         MediaTrack.SetPosition(target);
         _mediaPosBaseMs = target;
@@ -554,6 +557,21 @@ public partial class MainViewModel : ObservableObject
             else
             {
                 Log($"{d.Name} → 进度 {target / 1000}s");
+
+                // 小爱收到跳转进度后会直接从新位置接着放：暂停状态下拖完，设备其实已经在唱了。
+                // 以前这里只回读不猜态，回包慢或上一拍轮询还在路上时，按钮就一直停在「已暂停」上；
+                // 现在跟播放 / 暂停键同一套做法，先把本地状态切到播放中，之后那拍回读再校准。
+                if (!wasPlaying)
+                {
+                    d.IsPlaying = true;
+                    d.PlayingState = 1;
+                    MediaTrack.HasStatus = true;
+                    MediaTrack.IsPlaying = true;
+                    MediaTrack.StatusText = "播放中";
+                    if (_mediaTrackTimer is not null)
+                        _mediaTrackTimer.Interval = TimeSpan.FromSeconds(5.5);
+                    AccelerateSpeakerStateSync(d);
+                }
             }
         }
         catch (Exception ex)
@@ -634,6 +652,10 @@ public partial class MainViewModel : ObservableObject
     private async Task RefreshMediaTrackSoonAsync()
     {
         await Task.Delay(TimeSpan.FromSeconds(1.3));
+        // 补这一拍时上一拍可能还在路上：PollMediaTrackAsync 遇到在飞的轮询会直接返回，
+        // 这次校准就被跳过了，状态得等下一个周期（暂停态 12 秒）才回来。先等它落地再发。
+        for (var i = 0; i < 8 && _mediaTrackPolling; i++)
+            await Task.Delay(250);
         await PollMediaTrackAsync(true);
     }
 

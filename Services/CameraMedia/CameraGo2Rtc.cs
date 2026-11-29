@@ -79,7 +79,9 @@ public static class CameraGo2Rtc
     public static bool AudioAvailableFor(MijiaDevice device) => true;
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
-    private const string Version = "1.9.15-x6a-audio2";
+    private static readonly string Version = OperatingSystem.IsMacOS()
+        ? "1.9.15-x6a-audio2"
+        : "1.9.15-x6a-audio1-ptz1";
 
     private static string VersionStamp => Version;
 
@@ -198,6 +200,37 @@ public static class CameraGo2Rtc
     public static void Stop()
     {
         lock (Gate) StopLocked();
+    }
+
+    /// <summary>
+    /// 让云台摄像头走一步（1 左 / 2 右 / 3 上 / 4 下），或停下（-1001）。
+    /// 命令走这一路流已经握住的 P2P 会话：摄像头只认一条会话，画面没在播就转不了。
+    /// 失败原因直接给界面，不抛异常。
+    /// </summary>
+    public static async Task<string?> MoveAsync(string did, int operation, CancellationToken ct = default)
+    {
+        string baseUrl;
+        lock (Gate) baseUrl = _baseUrl;
+        if (baseUrl.Length == 0) return "画面源还没起来";
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post,
+                $"{baseUrl}/api/xiaomi/motor?src={Uri.EscapeDataString(did)}&operation={operation}");
+            // 云台命令是即发即忘的，不需要等设备回 0x113：等了反而把松开时的「停」拖慢
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return body.Trim();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return "画面源没响应";
+        }
+        catch (Exception ex)
+        {
+            return ex.GetBaseException().Message;
+        }
     }
 
     private static void StopLocked()

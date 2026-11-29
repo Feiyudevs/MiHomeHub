@@ -1147,6 +1147,27 @@
             <Setter Property="Fill" Value="{DynamicResource Text2Brush}"/>
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}"/>
         </Style>
+
+        <!-- ======== 监控耗电提示：被看的摄像机靠电池，或跑程序的这台电脑自己在用电池。
+             琥珀底 + 琥珀字，抽屉、独立窗、桌面监控卡共用这一套类名 ======== -->
+        <Style Selector="Border.PowerWarn">
+            <Setter Property="Background" Value="{DynamicResource PillWarnBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AmberSoftBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="9,7"/>
+        </Style>
+        <Style Selector="Border.PowerWarn TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="17"/>
+        </Style>
+        <Style Selector="Border.PowerWarn Path">
+            <Setter Property="Stroke" Value="{DynamicResource AmberTextBrush}"/>
+            <Setter Property="Fill" Value="{DynamicResource AmberTextBrush}"/>
+        </Style>
+
         <Style Selector="Panel.SndIc.SndOn Path">
             <Setter Property="Fill" Value="{DynamicResource GreenBrush}"/>
             <Setter Property="Stroke" Value="{DynamicResource GreenBrush}"/>
@@ -1174,7 +1195,7 @@
             <Setter Property="Padding" Value="12,0"/>
             <Setter Property="CornerRadius" Value="9"/>
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}"/>
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PlayerIcFgBrush}"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="FontSize" Value="12.5"/>
@@ -1208,7 +1229,7 @@
         </Style>
         <Style Selector="Button.PlayerIc:disabled /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}"/>
-            <Setter Property="Opacity" Value="0.45"/>
+            <Setter Property="Opacity" Value="0.55"/>
         </Style>
         <Style Selector="Button.PlayerIc:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}"/>
@@ -2092,71 +2113,10 @@
             <Setter Property="Background" Value="Transparent" />
         </Style>
 
-        <!-- ======== 细进度滑杆（音乐浮层 / 桌面媒体共用） ======== -->
-        <!-- 和 DrSlider 同一套 Track 结构，但整条给到 24 高、轨道 6、圆钮 13，
-             手指按下去有足够的命中区，同时不会把卡片撑得太高。 -->
-        <Style Selector="Slider.TrackSeek">
-            <Setter Property="Height" Value="24" />
-            <Setter Property="MinHeight" Value="24" />
-            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-            <Setter Property="Background" Value="{DynamicResource TrackBrush}" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Template">
-                <ControlTemplate>
-                    <Grid Background="Transparent" VerticalAlignment="Center" Height="24">
-                        <Border Height="6" CornerRadius="3" VerticalAlignment="Center"
-                                HorizontalAlignment="Stretch"
-                                Background="{TemplateBinding Background}" />
-                        <Track Name="PART_Track"
-                               Minimum="{TemplateBinding Minimum}"
-                               Maximum="{TemplateBinding Maximum}"
-                               Value="{TemplateBinding Value, Mode=TwoWay}"
-                               IsDirectionReversed="False"
-                               Orientation="Horizontal"
-                               VerticalAlignment="Center" Height="6">
-                            <Track.DecreaseButton>
-                                <RepeatButton Name="PART_DecreaseButton"
-                                              Background="Transparent" BorderThickness="0" Focusable="False"
-                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                              Padding="0" Margin="0">
-                                    <RepeatButton.Template>
-                                        <ControlTemplate>
-                                            <Border Height="6" CornerRadius="3,0,0,3"
-                                                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
-                                                    Background="{Binding $parent[Slider].Foreground}" />
-                                        </ControlTemplate>
-                                    </RepeatButton.Template>
-                                </RepeatButton>
-                            </Track.DecreaseButton>
-                            <Track.Thumb>
-                                <Thumb Name="PART_Thumb" Width="13" Height="13" Focusable="True">
-                                    <Thumb.Template>
-                                        <ControlTemplate>
-                                            <Border Width="13" Height="13" CornerRadius="6.5"
-                                                    Background="{DynamicResource SliderThumbBackground}"
-                                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                                                    BoxShadow="0 1 4 #28000000" />
-                                        </ControlTemplate>
-                                    </Thumb.Template>
-                                </Thumb>
-                            </Track.Thumb>
-                            <Track.IncreaseButton>
-                                <RepeatButton Name="PART_IncreaseButton"
-                                              Background="Transparent" BorderThickness="0" Focusable="False"
-                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                              Padding="0" Margin="0">
-                                    <RepeatButton.Template>
-                                        <ControlTemplate>
-                                            <Border Background="Transparent" />
-                                        </ControlTemplate>
-                                    </RepeatButton.Template>
-                                </RepeatButton>
-                            </Track.IncreaseButton>
-                        </Track>
-                    </Grid>
-                </ControlTemplate>
-            </Setter>
-        </Style>
+        <!-- ======== 细进度条 ======== -->
+        <!-- 音乐浮层 / 桌面媒体的细进度条已收成一个自绘控件 Controls/SeekBar.cs：
+             整条只画一遍胶囊轮廓，不再由「底轨 + Slider 已填段」两层圆角拼出来，
+             进度很小时左端也不会再多出一小块亮边。外观参数在用法处直接给。 -->
 
         <!-- ======== 胶囊滑杆（灯光亮度 / 色温） ======== -->
         <!-- 一条 12 高的整根胶囊轨道 + 白圆钮，没有「底轨 + 已填段」两段拼接：

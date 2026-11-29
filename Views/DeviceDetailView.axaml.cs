@@ -3,6 +3,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -26,4 +27,23 @@ public partial class DeviceDetailView : UserControl
         if (DataContext is not MainViewModel vm || !vm.IsCameraLive) return;
         vm.OpenCameraPlayerWindowCommand.Execute(null);
     }
+
+    // ===== 云台方向键：指针在哪一格、按下去转哪边，实现在 CameraPtzInput（三个宿主共用）=====
+
+    private void OnCameraStagePointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.Ptz.Hover = true;
+    }
+
+    private void OnCameraStagePointerExited(object? sender, PointerEventArgs e)
+        => CameraPtzInput.Leave((DataContext as MainViewModel)?.Ptz);
+
+    private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
+        => CameraPtzInput.Press((DataContext as MainViewModel)?.Ptz, sender as Border, e);
+
+    private void OnPtzReleased(object? sender, PointerReleasedEventArgs e)
+        => CameraPtzInput.Release((DataContext as MainViewModel)?.Ptz, sender as Border, e);
+
+    private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
+        => CameraPtzInput.CaptureLost((DataContext as MainViewModel)?.Ptz, sender as Border, e);
 }

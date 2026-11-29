@@ -45,6 +45,12 @@ internal sealed class UpdateManifest
     public string[] Mirrors { get; set; } = Array.Empty<string>();
     /// <summary>后台灰度百分比（0~100）；仅用于状态文案。</summary>
     public int? RolloutPercent { get; set; }
+    /// <summary>后台命中的发行线（内核）；用于核对拿到的确实是本构建这条线的包。</summary>
+    [JsonPropertyName("kernel")]
+    public string? Kernel { get; set; }
+    /// <summary>后台命中的架构（x64 / arm64 / universal）。</summary>
+    [JsonPropertyName("arch")]
+    public string? Arch { get; set; }
     /// <summary>后台判定「本机暂未进入灰度」：版本更新，但按灰度策略先不下发。</summary>
     public bool Deferred { get; set; }
 }
@@ -302,8 +308,11 @@ internal static class UpdateService
     /// </summary>
     private static async Task<UpdateManifest> FetchBackendManifestAsync(string baseUrl, int appId, CancellationToken ct)
     {
+        // 按「平台 + 内核 + 架构」报本构建所属的发行线：后台只在这条线里挑版本与灰度，
+        // 不会把 Windows 包发给 macOS、也不会让另一套内核的构建拿到这一套的包。
         var url = $"{baseUrl}/track/check-update" +
-                  $"?app_id={appId}&platform=Windows" +
+                  $"?app_id={appId}&platform={PlatformInfo.Platform}" +
+                  $"&kernel={PlatformInfo.Kernel}&arch={PlatformInfo.Arch}" +
                   $"&app_version={Uri.EscapeDataString(CurrentVersion)}" +
                   $"&device_id={Uri.EscapeDataString(TelemetryService.DeviceId)}";
 
@@ -328,6 +337,12 @@ internal static class UpdateService
             throw new InvalidOperationException("后台还没有发布版本");
 
         var rollout = root.TryGetProperty("rolloutPercent", out var rp) && rp.TryGetInt32(out var rv) ? rv : (int?)null;
+        var hitKernel = root.TryGetProperty("kernel", out var k) && k.ValueKind == JsonValueKind.String
+            ? k.GetString()?.Trim()
+            : null;
+        var hitArch = root.TryGetProperty("arch", out var a) && a.ValueKind == JsonValueKind.String
+            ? a.GetString()?.Trim()
+            : null;
 
         if (!shouldUpdate)
         {
@@ -344,6 +359,13 @@ internal static class UpdateService
             };
         }
 
+        // 后台命中的发行线必须就是本构建这条：内核不符（后台只有别的界面内核的版本）、
+        // 架构给错（arm64 拿到 x64 包）都不装，直接抛出去让外层回落 GitHub 清单。
+        if (!PlatformInfo.MatchesKernel(hitKernel))
+            throw new InvalidOperationException($"后台没有内核 {PlatformInfo.Kernel} 的版本");
+        if (!PlatformInfo.MatchesArch(hitArch))
+            throw new InvalidOperationException($"后台没有 {PlatformInfo.Arch} 架构可用的安装包");
+
         // 后台已经发了版本但还没填安装包直链：仍然把版本报给用户，不要偷偷回落 GitHub 假装“已是最新”
         // （下载时会明确提示去后台补 package_url）
         var manifest = new UpdateManifest
@@ -351,6 +373,8 @@ internal static class UpdateService
             Version = latest!,
             Channel = StableChannel,
             Source = "backend",
+            Kernel = hitKernel ?? PlatformInfo.Kernel,
+            Arch = hitArch ?? PlatformInfo.Arch,
             PackageUrl = string.IsNullOrWhiteSpace(packageUrl) ? null : packageUrl,
             Force = root.TryGetProperty("force", out var f) && f.ValueKind == JsonValueKind.True,
             DiskUrl = root.TryGetProperty("disk_url", out var d) && d.ValueKind == JsonValueKind.String

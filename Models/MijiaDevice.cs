@@ -74,6 +74,17 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonPropertyName("roomName")] public string RoomName { get; set; } = "未分配房间";
 
+    /// <summary>改写房间名并刷新卡片副标题（本地房间覆盖、组房间推断都走这里）。</summary>
+    public void SetRoomName(string? room)
+    {
+        var next = string.IsNullOrWhiteSpace(room) ? "未分配房间" : room.Trim();
+        if (string.Equals(RoomName, next, StringComparison.Ordinal)) return;
+        RoomName = next;
+        OnPropertyChanged(nameof(RoomName));
+        OnPropertyChanged(nameof(CardSubtitle));
+        OnPropertyChanged(nameof(CardSubtitleTooltip));
+    }
+
     /// <summary>控制请求进行中，用于禁用开关避免连点。</summary>
     [property: JsonIgnore] [ObservableProperty] private bool _isBusy;
 
@@ -182,6 +193,30 @@ public partial class MijiaDevice : ObservableObject
     /// 只报累计电量、没有瞬时功率；首页用电卡用相邻两次读数的差值折出这一段用了多少度。</summary>
     [JsonIgnore] public double? EnergyKwh { get; set; }
 
+    /// <summary>规格到位后，「只有累计电量」的判定会跟着变，详情里那张运行功率卡要能当场显隐。</summary>
+    partial void OnSpecChanged(DeviceSpec? value)
+    {
+        OnPropertyChanged(nameof(HasEnergyCounter));
+    }
+
+    /// <summary>只报累计耗电量、没有瞬时功率的设备（空调、浴霸）：详情里给一个「查一下」，
+    /// 按开机时段的电量差折算平均功率，不常驻刷新。</summary>
+    [JsonIgnore]
+    public bool HasEnergyCounter => Spec is { } s
+        && (s.FindMetric("power-consumption") ?? s.FindProp("power-consumption")) is not null
+        && (s.FindMetric("electric-power") ?? s.FindProp("electric-power")) is null;
+
+    /// <summary>本次开机的起点时刻（本地时间）；关机结算后清空。只用来折算运行功率。</summary>
+    [JsonIgnore] public DateTime? RunStartedAt { get; set; }
+
+    /// <summary>本次开机起点那一刻的累计电量（kWh），与 <see cref="RunStartedAt"/> 配对。</summary>
+    [JsonIgnore] public double? RunStartKwh { get; set; }
+
+    /// <summary>上一次完整运行段的平均功率（W）与起止时间，关机时结算写入。</summary>
+    [JsonIgnore] public double? LastRunWatts { get; set; }
+    [JsonIgnore] public DateTime? LastRunStart { get; set; }
+    [JsonIgnore] public DateTime? LastRunEnd { get; set; }
+
     /// <summary>
     /// 最近一次读到的空气读数：标准键（pm2.5 / pm10 / hcho / tvoc / co2）→ 已按展示单位归一的数值。
     /// 跟卡片外显配置无关，也不参与卡片副标题——首页那排空气小卡统一从这里取，
@@ -264,6 +299,10 @@ public partial class MijiaDevice : ObservableObject
     {
         OnPropertyChanged(nameof(HasConsumables));
         OnPropertyChanged(nameof(HasConsumableWarning));
+        // 电量项变了：电池摄像头的当前电量与耗电提示跟着换
+        OnPropertyChanged(nameof(BatteryState));
+        OnPropertyChanged(nameof(BatteryPercent));
+        OnPropertyChanged(nameof(BatteryCameraTip));
     }
 
     // ===== 小爱音箱：音量与播放 =====
@@ -398,6 +437,51 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool IsCameraVideoOnly => CameraDisplayModels.Contains(Model.ToLowerInvariant()) && !IsCameraAudioStart;
+
+    /// <summary>
+    /// 规格里有没有电池：有 battery 服务或电量属性（battery-level / charge-progress …）。
+    /// 规格还没到手时按型号兜底，只认型号里写明 battery 的。
+    /// </summary>
+    [JsonIgnore]
+    public bool HasBattery
+    {
+        get
+        {
+            if (Spec is { } spec) return spec.HasBattery;
+            return Model.Contains("battery", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// 电池供电的摄像头 / 可视门铃 / 门锁猫眼：实时画面是实打实从它电池里取电，
+    /// 界面得给一条醒目提示，别让用户一开就是几个小时。
+    /// </summary>
+    [JsonIgnore] public bool IsBatteryCamera => IsCamera && HasBattery;
+
+    /// <summary>耗材列表里的电量项（门锁干电池、电池摄像机的锂电）；没有就是 null。</summary>
+    [JsonIgnore] public ConsumableState? BatteryState => Consumables.FirstOrDefault(c => c.IsBattery);
+
+    /// <summary>这台电池设备的电量百分比（0–100）；规格里没有百分比电量时是 -1。</summary>
+    [JsonIgnore] public int BatteryPercent => BatteryState is { HasValue: true } c ? c.Percent : -1;
+
+    /// <summary>监控画面上那条耗电提示：一短句，挂在画面角上，别占一整行。</summary>
+    [JsonIgnore]
+    public string BatteryCameraTip => BatteryPercent >= 0
+        ? $"电池供电 · 剩 {BatteryPercent}%，看完请停止"
+        : "电池供电，看完请停止";
+
+    /// <summary>
+    /// 已知带云台的型号：只用来给一个默认值（首次打开方向键），不是准入名单。
+    /// 云端规格里没有转向项，型号认不全，最终以用户的选择为准（<see cref="AppSettingsStore.GetCameraPtzChoice"/>）。
+    /// </summary>
+    private static readonly HashSet<string> PtzCameraModels = new(StringComparer.Ordinal)
+    {
+        "chuangmi.camera.ipc019",  // 米家智能摄像机 云台版 1080P
+    };
+
+    /// <summary>按型号推出的默认：已知型号默认显示方向键，其余默认关。</summary>
+    [JsonIgnore]
+    public bool IsCameraPtzDefault => IsCamera && PtzCameraModels.Contains(Model.ToLowerInvariant());
 
     /// <summary>
     /// 是否中枢网关（xiaomi.gateway.hub1 等）：只有它在局域网里自带「自动化极客版」网页，
@@ -849,10 +933,8 @@ public partial class MijiaDevice : ObservableObject
 
         if (!string.Equals(RoomName, other.RoomName, StringComparison.Ordinal))
         {
-            RoomName = other.RoomName;
-            OnPropertyChanged(nameof(RoomName));
             // 卡片副标题 = 房间 + 读数，房间变了要一起通知，否则卡片文字不刷新
-            OnPropertyChanged(nameof(CardSubtitle));
+            SetRoomName(other.RoomName);
         }
     }
 
@@ -919,6 +1001,12 @@ public partial class MijiaDevice : ObservableObject
         ApplyConsumables(spec);
         // 门锁的猫眼能力写在规格里：规格到手后抽屉/监控候选才知道它是摄像头
         OnPropertyChanged(nameof(IsCamera));
+        // 电池同理：规格到手才知道这台是不是电池摄像机，监控上的耗电提示要跟着换
+        OnPropertyChanged(nameof(HasBattery));
+        OnPropertyChanged(nameof(IsBatteryCamera));
+        OnPropertyChanged(nameof(BatteryState));
+        OnPropertyChanged(nameof(BatteryPercent));
+        OnPropertyChanged(nameof(BatteryCameraTip));
         RaiseControlChanged();
     }
 
@@ -1066,7 +1154,8 @@ public partial class MijiaDevice : ObservableObject
             {
                 Siid = p.Siid,
                 Piid = p.Piid,
-                Desc = seq > 1 ? $"{desc} {seq}" : desc
+                Desc = seq > 1 ? $"{desc} {seq}" : desc,
+                IsBattery = p.IsBatteryName
             });
         }
         RefreshConsumableFlags();
@@ -1153,6 +1242,9 @@ public sealed partial class ConsumableState : ObservableObject
     public int Siid { get; init; }
     public int Piid { get; init; }
     public required string Desc { get; init; }
+
+    /// <summary>这一项是电量（battery-level / charge-progress …），不是滤芯刷头。</summary>
+    public bool IsBattery { get; init; }
 
     [ObservableProperty] private int _percent = -1;
 

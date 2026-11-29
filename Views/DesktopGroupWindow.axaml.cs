@@ -625,10 +625,17 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 坐标照改、层级不动；玻璃宿主同帧跟住卡窗，避免拖动时糊影晚一帧
         if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING)
         {
-            _frame.FollowOwnerMove(lParam);
+            var wp = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
+
+            // 只改 Z 不改几何（外部强制置顶、最小化前台窗口引起的整条桌面带重排）时不必跟随几何：
+            // 这一刻 N 张卡 × 玻璃宿主会同时 SetWindowPos 并逼 DWM 重采一次背景，消息链被拖住，
+            // 整台机器的输入也跟着一起等（2026-11-29 实测成因）。几何没变就没有跟的必要。
+            var geometryFrozen = (wp.flags & (DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE))
+                                 == (DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE);
+            if (!geometryFrozen) _frame.FollowOwnerMove(lParam);
+
             if (!DesktopEmbed.ZOrderChangeAllowed)
             {
-                var wp = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
                 var changed = false;
                 if (_vm.IsTopmost)
                 {

@@ -1,0 +1,203 @@
+diff --git a/internal/streams/producer.go b/internal/streams/producer.go
+index 09e2dcc..3894213 100644
+--- a/internal/streams/producer.go
++++ b/internal/streams/producer.go
+@@ -54,6 +54,15 @@ func (p *Producer) SetSource(s string) {
+ 	}
+ }
+ 
++// Conn returns the live connection behind this producer, or nil when it is
++// not started. Lets modules reach a producer's vendor-specific methods
++// (e.g. Xiaomi pan/tilt) without importing them here.
++func (p *Producer) Conn() core.Producer {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.conn
++}
++
+ func (p *Producer) Dial() error {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+diff --git a/internal/streams/stream.go b/internal/streams/stream.go
+index 984c73e..9764a6f 100644
+--- a/internal/streams/stream.go
++++ b/internal/streams/stream.go
+@@ -61,6 +61,22 @@ func (s *Stream) SetSource(source string) {
+ 	}
+ }
+ 
++// Conns returns the live connections of all producers of this stream.
++func (s *Stream) Conns() []core.Producer {
++	s.mu.Lock()
++	producers := make([]*Producer, len(s.producers))
++	copy(producers, s.producers)
++	s.mu.Unlock()
++
++	var conns []core.Producer
++	for _, prod := range producers {
++		if conn := prod.Conn(); conn != nil {
++			conns = append(conns, conn)
++		}
++	}
++	return conns
++}
++
+ func (s *Stream) RemoveConsumer(cons core.Consumer) {
+ 	_ = cons.Stop()
+ 
+diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
+index 1e57842..7206a88 100644
+--- a/internal/xiaomi/xiaomi.go
++++ b/internal/xiaomi/xiaomi.go
+@@ -7,6 +7,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"net/url"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 
+@@ -48,6 +49,49 @@ func Init() {
+ 	})
+ 
+ 	api.HandleFunc("api/xiaomi", apiXiaomi)
++	api.HandleFunc("api/xiaomi/motor", apiXiaomiMotor)
++}
++
++// Motorer is implemented by producers that can move their camera one step.
++type Motorer interface {
++	Motor(operation int) error
++}
++
++// apiXiaomiMotor: POST /api/xiaomi/motor?src=<stream>&operation=<1-4|-1001>
++// 1 left, 2 right, 3 up, 4 down, -1001 stop. The stream must be playing: the
++// command rides the session the stream already holds.
++func apiXiaomiMotor(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "POST" {
++		http.Error(w, "POST only", http.StatusMethodNotAllowed)
++		return
++	}
++
++	query := r.URL.Query()
++	src := query.Get("src")
++	operation, err := strconv.Atoi(query.Get("operation"))
++	if src == "" || err != nil {
++		http.Error(w, "src and operation required", http.StatusBadRequest)
++		return
++	}
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++
++	for _, conn := range stream.Conns() {
++		if m, ok := conn.(Motorer); ok {
++			if err = m.Motor(operation); err != nil {
++				http.Error(w, err.Error(), http.StatusInternalServerError)
++				return
++			}
++			api.ResponseJSON(w, map[string]any{"operation": operation})
++			return
++		}
++	}
++
++	http.Error(w, "camera is not connected", http.StatusConflict)
+ }
+ 
+ var log zerolog.Logger
+diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
+index 3113632..f412cf8 100644
+--- a/pkg/xiaomi/miss/client.go
++++ b/pkg/xiaomi/miss/client.go
+@@ -203,6 +203,15 @@ func (c *Client) StartAudio() error {
+ 	return c.WriteCommand(data)
+ }
+ 
++// Motor moves the camera one step: 1 left, 2 right, 3 up, 4 down; -1001 stops.
++// Sent over the session the stream already holds: these cameras accept a
++// single P2P session, so dialing a second one for PTZ would kill the video.
++func (c *Client) Motor(operation int) error {
++	data := binary.BigEndian.AppendUint32(nil, cmdMotorReq)
++	data = fmt.Appendf(data, `{"operation":%d}`, operation)
++	return c.WriteCommand(data)
++}
++
+ func (c *Client) StartSpeaker() error {
+ 	data := binary.BigEndian.AppendUint32(nil, cmdSpeakerStartReq)
+ 	return c.WriteCommand(data)
+diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
+index 2c1b395..a01f7a5 100644
+--- a/pkg/xiaomi/miss/cs2/conn.go
++++ b/pkg/xiaomi/miss/cs2/conn.go
+@@ -23,10 +23,15 @@ func Dial(host, transport string) (*Conn, error) {
+ 	c := &Conn{
+ 		Conn:  conn,
+ 		isTCP: isTCP,
++		// [MiHomeHub] channel 3 carries audio from devices that need cmdAudioStart
++		// (xiaomi.wifispeaker.x6a); upstream leaves it nil. Share channel 2's pop
++		// queue so audio packets surface on the same ReadPacket as video.
+ 		channels: [4]*dataChannel{
+ 			newDataChannel(0, 10), nil, newDataChannel(250, 100), nil,
+ 		},
+ 	}
++	c.channels[3] = newDataChannel(50, 0)
++	c.channels[3].popBuf = c.channels[2].popBuf
+ 	go c.worker()
+ 	return c, nil
+ }
+@@ -131,6 +136,13 @@ func (c *Conn) worker() {
+ 		switch buf[1] {
+ 		case msgDrw:
+ 			ch := buf[5]
++			// [MiHomeHub] channel 3 exists only on builds that wire it to channel 2's
++			// output (xiaomi.wifispeaker.x6a audio). If it is nil, upstream would
++			// dereference it and crash. Report instead of dying, same as #2489.
++			if ch >= byte(len(c.channels)) || c.channels[ch] == nil {
++				c.err = fmt.Errorf("cs2: data on unexpected channel %d", ch)
++				return
++			}
+ 			channel := c.channels[ch]
+ 
+ 			if c.isTCP {
+@@ -265,7 +277,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
+ 	c.seqCh3++
+ 	binary.BigEndian.PutUint32(req[8:], n)
+ 	copy(req[offset:], hdr)
+-	copy(req[offset+hdrSize:], hdr)
++	// [MiHomeHub] upstream copied the header a second time instead of the audio
++	// (go2rtc PR #2489): every packet sent to the camera held no sound.
++	copy(req[offset+hdrSize:], payload)
+ 
+ 	_, err := c.Conn.Write(req)
+ 	return err
+diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
+index dcea284..ecdcb43 100644
+--- a/pkg/xiaomi/miss/producer.go
++++ b/pkg/xiaomi/miss/producer.go
+@@ -32,6 +32,12 @@ func Dial(rawURL string) (core.Producer, error) {
+ 		return nil, err
+ 	}
+ 
++	// [MiHomeHub] xiaomi.wifispeaker.x6a only sends audio after an explicit
++	// cmdAudioStart on the same MISS session (enableaudio=1 is not enough).
++	if query.Get("startaudio") == "1" {
++		_ = client.StartAudio()
++	}
++
+ 	medias, err := probe(client, query.Get("audio") != "0")
+ 	if err != nil {
+ 		_ = client.Close()
+@@ -198,6 +204,11 @@ func (p *Producer) Stop() error {
+ 	return p.Connection.Stop()
+ }
+ 
++// Motor moves the camera behind this producer one step over its live session.
++func (p *Producer) Motor(operation int) error {
++	return p.client.Motor(operation)
++}
++
+ // TimeToRTP convert time in milliseconds to RTP time
+ func TimeToRTP(timeMS, clockRate uint64) uint32 {
+ 	return uint32(timeMS * clockRate / 1000)

@@ -373,8 +373,11 @@ public class MijiaClient : IDisposable
     }
 
     /// <summary>
-    /// 共享设备列表：接口把所有「有 owner 的设备」返回来，过滤 owner 为空的条目；
-    /// 归属统一标成 shared，避免被某个家庭的切换误删。
+    /// 共享设备 + 个人蓝牙设备。接口把所有「有 owner 的设备」返回来：
+    /// - owner 非空 → 别人共享给我的设备，标成「共享设备」；
+    /// - owner 为空 → 自家的个人设备（冲牙器、牙刷这类不在家庭 roomlist 里的蓝牙设备），
+    ///   也收进列表并标成「未分配房间」，用户可以在详情里手动归到某个房间。
+    /// 手机 / 手表 / 平板之类不是智能家居设备，按型号排除。
     /// </summary>
     public async Task<List<MijiaDevice>> GetSharedDevicesAsync()
     {
@@ -397,22 +400,42 @@ public class MijiaClient : IDisposable
         var list = new List<MijiaDevice>();
         foreach (var item in arr.EnumerateArray())
         {
-            if (!item.TryGetProperty("owner", out var owner)) continue;
-            var shared = owner.ValueKind switch
+            // 个人设备（我的设备里的冲牙器/牙刷）可能根本没有 owner 字段，
+            // 不能因此直接丢弃；没有 owner 就按「自家设备」处理。
+            var ownerEl = item.TryGetProperty("owner", out var owner) ? owner : default;
+            var shared = ownerEl.ValueKind switch
             {
                 JsonValueKind.Object or JsonValueKind.Array => true,
-                JsonValueKind.String => !string.IsNullOrEmpty(owner.GetString()),
-                JsonValueKind.Number => owner.GetDouble() != 0,
+                JsonValueKind.String => !string.IsNullOrEmpty(ownerEl.GetString()),
+                JsonValueKind.Number => ownerEl.GetDouble() != 0,
                 JsonValueKind.True => true,
                 _ => false
             };
-            if (!shared) continue;
             var d = item.Deserialize<MijiaDevice>();
             if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+
+            if (!shared)
+            {
+                // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
+                // 牙刷、冲牙器这类蓝牙设备有一部分没有下发布 spec_type，只认 blt. 前缀，
+                // 否则会被当成非智能设备直接丢掉、永远进不了列表。
+                var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
+                                  d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
+                var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
+                if (!hasMiotSpec && !isBle) continue;
+                var model = d.Model ?? "";
+                if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
+                    model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
+                    model.Contains("wear", StringComparison.OrdinalIgnoreCase) ||
+                    model.Contains("band", StringComparison.OrdinalIgnoreCase) ||
+                    model.Contains("pad", StringComparison.OrdinalIgnoreCase) ||
+                    model.Contains("tablet", StringComparison.OrdinalIgnoreCase))
+                    continue;
+            }
+
             d.HomeId = "shared";
             d.CustomIconUrl = ExtractDeviceArtwork(item) ?? d.CustomIconUrl;
-            if (string.IsNullOrWhiteSpace(d.RoomName) || d.RoomName == "未分配房间")
-                d.RoomName = "共享设备";
+            d.SetRoomName(shared ? "共享设备" : "未分配房间");
             list.Add(d);
         }
         return list;
@@ -426,28 +449,88 @@ public class MijiaClient : IDisposable
 
     /// <summary>
     /// 房间归属只能从 homelist 的 roomlist[].dids 反查（device_info 的 extra 里没有房间）。
-    /// 两边的 did 都可能带 / 不带 ".s2" 这类拆分后缀，所以完整 did 和去后缀的 base did 都建索引。
+    /// 完整 did 优先；拆分设备（&lt;parent&gt;.sN）才允许退回去后缀的父 did。
+    /// group.xxx / blt.3.x 这类命名空间不能按第一个点截断，否则所有灯组、蓝牙设备会被塞进
+    /// 「第一个有 group / blt 前缀的房间」。灯组的房间再按成员灯的实际房间校正。
     /// </summary>
     private static void AssignRooms(MijiaHome home, List<MijiaDevice> devices)
     {
-        var full = new Dictionary<string, string>();
-        var baseId = new Dictionary<string, string>();
+        var full = new Dictionary<string, string>(StringComparer.Ordinal);
+        var childBase = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var room in home.Rooms)
         {
             var name = string.IsNullOrEmpty(room.Name) ? "未命名房间" : room.Name;
             foreach (var did in room.Dids)
             {
                 full[did] = name;
-                var key = did.Split('.')[0];
-                baseId.TryAdd(key, name);
+                if (SplitBaseDid(did) is { } baseDid)
+                    childBase.TryAdd(baseDid, name);
             }
         }
+
+        var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+        foreach (var d in devices)
+            if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
+
         foreach (var d in devices)
         {
-            if (full.TryGetValue(d.Did, out var n) || baseId.TryGetValue(d.Did.Split('.')[0], out n))
-                d.RoomName = n;
+            string? name = null;
+            if (full.TryGetValue(d.Did, out var exact))
+            {
+                name = exact;
+            }
+            else if (SplitBaseDid(d.Did) is { } baseDid &&
+                     (full.TryGetValue(baseDid, out var parentRoom) ||
+                      childBase.TryGetValue(baseDid, out parentRoom)))
+            {
+                name = parentRoom;
+            }
+            else if (childBase.TryGetValue(d.Did, out var childRoom))
+            {
+                // roomlist 里只有这台的 .sN 子设备，父设备取同一路的房间
+                name = childRoom;
+            }
+
+            if (name != null) d.RoomName = name;
+        }
+
+        // 灯组/设备组是虚拟设备：组自己的 roomlist 条目可能与成员灯不在同一房间
+        // （米家里挪过灯、组条目没跟着更新），此时以成员的实际房间为准，
+        // 否则整组灯会被藏到错误房间，真正的房间里一盏都看不到。
+        foreach (var group in devices.Where(x => x.IsGroup && x.GroupMembers.Count > 0))
+        {
+            var memberRooms = new List<string>();
+            foreach (var memberDid in group.GroupMembers)
+            {
+                var member = byDid.TryGetValue(memberDid, out var found) ? found : null;
+                var roomName = member?.RoomName;
+                if (string.IsNullOrWhiteSpace(roomName) &&
+                    full.TryGetValue(memberDid, out var fromRoomList))
+                    roomName = fromRoomList;
+                if (!string.IsNullOrWhiteSpace(roomName) && roomName != "未分配房间")
+                    memberRooms.Add(roomName);
+            }
+            if (memberRooms.Count == 0) continue;
+            // 成员跨房间时取多数；票数相同按名字定序，避免每次刷新来回跳
+            var best = memberRooms
+                .GroupBy(x => x)
+                .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
+                .First().Key;
+            if (!string.Equals(group.RoomName, best, StringComparison.Ordinal))
+                group.RoomName = best;
         }
     }
+
+    /// <summary>&lt;parent&gt;.sN（N 是纯数字）才返回父 did；group.xxx、blt.3.x 不拆。</summary>
+    private static string? SplitBaseDid(string did)
+    {
+        var dot = did.LastIndexOf(".s", StringComparison.Ordinal);
+        if (dot <= 0) return null;
+        var suffix = did[(dot + 2)..];
+        return int.TryParse(suffix, out var channel) && channel > 0 ? did[..dot] : null;
+    }
+
 
     /// <summary>手动场景列表（所有家庭）。</summary>
     public async Task<List<MijiaScene>> GetScenesAsync()

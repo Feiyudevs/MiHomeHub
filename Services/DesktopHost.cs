@@ -196,14 +196,14 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 分区菜单里的「添加分区」：在 <paramref name="near"/> 附近放一块空白设备分区。
-    /// 优先右→下→左→上逐圈找不与现有分区重叠的落点，都放不下退到整屏里离它最近的空位。
+    /// 分区菜单里的「添加分区」：按一键整理的规则（从右到左一列列找空位）摆一块空白设备分区。
+    /// <paramref name="near"/> 只用来区分是从哪块卡的菜单点的，落点不再贴着它往外扩。
     /// </summary>
     public static DesktopGroupVm? CreateBlankGroup(DesktopZoneVm near)
     {
         if (_main == null) return null;
 
-        var (x, y) = NextSpotNear(near.Model);
+        var (x, y) = NextGroupSpot();
         var model = new DesktopGroupModel { Name = "新分区", X = x, Y = y };
 
         _layout.Groups.Add(model);
@@ -261,41 +261,28 @@ public static class DesktopHost
     private static (double W, double H) NewGroupSize(double scale)
         => (BlankZoneGuessW * scale, BlankZoneGuessH * scale);
 
-    /// <summary>在参考分区附近找空位：右→下→左→上逐圈外扩，都挤不下再在整屏里找离它最近的空位。</summary>
-    private static (double X, double Y) NextSpotNear(DesktopGroupModel refModel)
+    /// <summary>
+    /// 候选落点是否整块落在虚拟桌面以内（四周留一圈边距）：
+    /// 贴边的分区往右 / 往下外扩时，算出来的位置会跑到屏幕外，卡片就成了「点了没反应」。
+    /// </summary>
+    private static bool IsSpotOnScreen(double x, double y, double w, double h)
     {
-        var (rx, ry, rw, rh) = OccupiedRect(refModel);
-        var scale = GroupScale(refModel.Id);
-        var gap = GroupGapDip * scale;
-        var (w, h) = NewGroupSize(scale);
-
-        for (var ring = 1; ring <= 3; ring++)
-        {
-            var candidates = new (double X, double Y)[]
-            {
-                (rx + rw + gap * ring, ry),                   // 右侧
-                (rx, ry + rh + gap * ring),                   // 下方
-                (rx - w - gap * ring, ry),                    // 左侧
-                (rx, ry - h - gap * ring),                    // 上方
-            };
-
-            foreach (var (x, y) in candidates)
-            {
-                if (IsSpotFree(x, y, w, h, gap)) return (x, y);
-            }
-        }
-
-        return NearestFreeSpot((rx + rw / 2, ry + rh / 2));
+        const double margin = 24;
+        var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
+        return x >= vx + margin && y >= vy + margin
+               && x + w <= vx + vw - margin && y + h <= vy + vh - margin;
     }
 
     /// <summary>
     /// 矩形 (x, y, w, h) 与所有现有分区都不相交（四周再留 gap）：
     /// 新分区既不压住别人，也不会被别人盖住。
+    /// <paramref name="skip"/> 指定某一块模型不参与判定（给已经在桌面上的卡重新找位用）。
     /// </summary>
-    private static bool IsSpotFree(double x, double y, double w, double h, double gap)
+    private static bool IsSpotFree(double x, double y, double w, double h, double gap, DesktopGroupModel? skip = null)
     {
         foreach (var g in _layout.Groups)
         {
+            if (skip != null && ReferenceEquals(g, skip)) continue;
             var (gx, gy, gw, gh) = OccupiedRect(g);
             if (x < gx + gw + gap && gx < x + w + gap &&
                 y < gy + gh + gap && gy < y + h + gap)
@@ -381,6 +368,8 @@ public static class DesktopHost
             if (model.IsAc && _layout.AcHidden) continue;
             // 监控分区默认关着，只有用户在设置里打开过才上桌面
             if (model.IsCamera && _layout.CameraHidden) continue;
+            // 换过屏 / 分辨率变小后存到屏幕外的监控卡，上桌前先摆回看得见的范围
+            if (model.IsCamera && EnsureCameraSpotVisible(model)) Save();
             // 数据卡关闭只收起窗口、保留配置；下次启动也不该自己冒出来
             if (model.IsData && !model.Shown) continue;
             if (Groups.Any(g => g.Model.Id == model.Id)) continue;
@@ -432,6 +421,8 @@ public static class DesktopHost
         else HideAll();
         NotifyGroupsChanged();
         Save();
+        // 桌面上没有分区时，那条「双击桌面切换」的全局鼠标钩子没有必要挂着
+        DesktopDoubleClickHook.Sync();
     }
 
     /// <summary>
@@ -457,18 +448,14 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 托盘菜单的「显示 / 隐藏桌面组件」：总开关关着时先把桌面组件打开（托盘本身就是快捷入口），
-    /// 开着则走和双击桌面同一套运行期切换，不写回配置里的总开关。
+    /// 托盘菜单的「显示 / 隐藏桌面组件」：直接拨设置页那枚总开关，隐藏 / 显示都写进 desktop.json，
+    /// 下次启动按这次的选择摆放。托盘是常驻入口，跟着运行期临时状态走的话，重启就会自己冒回来。
+    /// （双击桌面的临时收起仍只改运行期状态，见 <see cref="ToggleVisibilityFromDesktop"/>。）
     /// </summary>
     public static void ToggleFromTray()
     {
         if (_main == null) return;
-        if (!_layout.Enabled)
-        {
-            _main.DesktopWidgetsEnabled = true;
-            return;
-        }
-        ToggleVisibilityFromDesktop();
+        _main.DesktopWidgetsEnabled = !WidgetsVisible;
     }
 
     /// <summary>光标是否落在任意一块桌面分区窗里（双击桌面的空白判定要排除它们）。</summary>
@@ -1032,7 +1019,7 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 分区菜单里的「添加监控分区」：在 <paramref name="near"/> 旁边再摆一块监控卡。
+    /// 分区菜单里的「添加监控分区」：按一键整理的规则找空位再摆一块监控卡。
     /// 优先挑一台还没被桌面监控卡占用的摄像头（这样才能「同时工作」）；
     /// 摄像头全都已经摆出来了就复用第一台，卡面照样能单独播 / 停。
     /// </summary>
@@ -1053,7 +1040,8 @@ public static class DesktopHost
         var cameras = _main.CameraDids;
         var did = cameras.FirstOrDefault(d => !used.Contains(d)) ?? cameras.FirstOrDefault() ?? "";
 
-        var (x, y) = NextSpotNear(near.Model);
+        // 落点按一键整理的规则找空位（从右到左），不再贴着点菜单的那块卡往外扩
+        var (x, y) = ArrangeRuleSpot(DesktopCardSize.BigWidth, CameraSpotHeightDip);
         var model = new DesktopGroupModel
         {
             Kind = DesktopGroupModel.ZoneCamera,
@@ -1078,6 +1066,92 @@ public static class DesktopHost
         return vm;
     }
 
+    /// <summary>
+    /// 摄像头详情 / 设备卡上的「＋ 桌面」：摄像头不进普通设备分区（分区卡只有一排设备小卡，
+    /// 摆不下实时画面），点一下直接摆一块监控卡、钉住这台摄像头，不用再选分区。
+    /// 桌面上已经有这台摄像头的监控卡时不再叠一块，把它翻出来。
+    /// </summary>
+    public static DesktopCameraVm? AddCameraToDesktop(MijiaDevice camera)
+    {
+        if (_main == null || !camera.IsCamera || string.IsNullOrEmpty(camera.Did)) return null;
+
+        var model = _layout.Groups.FirstOrDefault(g => g.IsCamera && g.CameraDid == camera.Did);
+        var isNew = model == null;
+
+        if (model == null)
+        {
+            var (x, y) = ArrangeRuleSpot(DesktopCardSize.BigWidth, CameraSpotHeightDip);
+            model = new DesktopGroupModel
+            {
+                Kind = DesktopGroupModel.ZoneCamera,
+                Name = "监控",
+                X = x,
+                Y = y,
+                Width = DesktopCardSize.BigWidth,
+                CameraDid = camera.Did,
+            };
+            _layout.Groups.Add(model);
+        }
+        else
+        {
+            // 已经在桌面上：先摆到一键整理规则下的第一个空位——点「添加」就是要它在桌面上，
+            // 而不是留在上次那块不合适的位置；换过屏后存到屏幕外的也一并摆回可见范围
+            var (rx, ry) = ArrangeRuleSpot(DesktopCardSize.BigWidth, CameraSpotHeightDip, model);
+            if (Math.Abs(rx - model.X) > 1 || Math.Abs(ry - model.Y) > 1)
+            {
+                model.X = Math.Round(rx);
+                model.Y = Math.Round(ry);
+            }
+            EnsureCameraSpotVisible(model);
+        }
+
+        _layout.CameraHidden = false;
+        Save();
+
+        var vm = Groups.OfType<DesktopCameraVm>().FirstOrDefault(g => ReferenceEquals(g.Model, model));
+        if (vm == null)
+        {
+            vm = new DesktopCameraVm(_main, model);
+            Groups.Add(vm);
+        }
+        EnsureEnabled();
+        OpenWindow(vm);
+
+        // 刚摆过位（新建或重摆）的卡窗按新坐标落位，已经开着的那块也要跟着走
+        if (Windows.TryGetValue(model.Id, out var win))
+        {
+            win.ReapplyPlacement();
+            if (!isNew) win.BringToFrontTemporarily();
+        }
+
+        if (isNew)
+        {
+            _main.AppendLog($"「{camera.Name}」已添加一张桌面监控卡");
+            return vm;
+        }
+
+        _main.AppendLog($"「{camera.Name}」的监控卡已经在桌面上，已摆到第一个空位");
+        return vm;
+    }
+
+    /// <summary>
+    /// 把存到屏幕外的监控卡摆回可见范围：整块落在虚拟桌面以内就保持原位，
+    /// 跑到屏幕外（换过屏、分辨率变小、旧落点贴着边外扩）才在整屏里按最近空位重新落一次。
+    /// 返回是否真的挪过位置。
+    /// </summary>
+    private static bool EnsureCameraSpotVisible(DesktopGroupModel model)
+    {
+        var scale = MonitorLayout.Fallback()?.Scaling ?? 1;
+        var w = (model.Width > 0 ? model.Width : DesktopCardSize.BigWidth) * scale;
+        var h = CameraSpotHeightDip * scale;
+        if (IsSpotOnScreen(model.X, model.Y, w, h)) return false;
+
+        var (x, y) = NearestFreeSpot((model.X, model.Y));
+        model.X = Math.Round(x);
+        model.Y = Math.Round(y);
+        return true;
+    }
+
     /// <summary>设置页重新打开监控分区：主监控卡（跟随设置里选中的那台摄像头）。</summary>
     public static DesktopCameraVm? ShowCamera()
     {
@@ -1092,6 +1166,7 @@ public static class DesktopHost
         var model = _layout.Groups.FirstOrDefault(g => g.IsCamera && string.IsNullOrEmpty(g.CameraDid))
                     ?? RestoredCameraModel();
         if (!_layout.Groups.Contains(model)) _layout.Groups.Add(model);
+        EnsureCameraSpotVisible(model);
         _layout.CameraHidden = false;
         Save();
         var vm = new DesktopCameraVm(_main, model);
@@ -1368,6 +1443,22 @@ public static class DesktopHost
         var monitors = MonitorLayout.All();
         if (monitors.Count == 0) return MonitorLayout.Fallback();
 
+        var counts = WindowCounts(monitors);
+
+        var best = -1;
+        for (var i = 0; i < monitors.Count; i++)
+        {
+            if (counts[i] == 0) continue;
+            // 两块屏一样多时认主屏：更符合「默认落在常用的那块」
+            if (best < 0 || counts[i] > counts[best]
+                || (counts[i] == counts[best] && monitors[i].IsPrimary)) best = i;
+        }
+        return best >= 0 ? monitors[best] : MonitorLayout.Fallback();
+    }
+
+    /// <summary>每块屏上有几个本程序的桌面窗口（按窗口中心落在哪块屏统计）：新落点按它挑屏。</summary>
+    private static int[] WindowCounts(List<MonitorInfo> monitors)
+    {
         var counts = new int[monitors.Count];
         foreach (var win in Windows.Values)
         {
@@ -1396,15 +1487,7 @@ public static class DesktopHost
             }
         }
 
-        var best = -1;
-        for (var i = 0; i < monitors.Count; i++)
-        {
-            if (counts[i] == 0) continue;
-            // 两块屏一样多时认主屏：更符合「默认落在常用的那块」
-            if (best < 0 || counts[i] > counts[best]
-                || (counts[i] == counts[best] && monitors[i].IsPrimary)) best = i;
-        }
-        return best >= 0 ? monitors[best] : MonitorLayout.Fallback();
+        return counts;
     }
 
     /// <summary>在指定屏的工作区里找离参考点最近、且不与任何分区相交的落点（返回 DIP 坐标）。</summary>
@@ -2056,35 +2139,122 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 新建分区的落点：已有分区就贴着最后一个设备分区放（右→下→左→上找空位），
-    /// 一个分区都没有时排到主屏右侧、自上而下。
+    /// 新加的分区按「一键智能排序」的规则找落点：方向跟着设置里的「排列方向」（默认从右到左），
+    /// 先贴起排边那一列自上而下找第一个放得下的空位，这一列放不下才按方向另起一列；
+    /// 落屏优先钉住的优先屏，没设就跟组件最多的那块屏，其它屏依次兜底。
+    /// 返回物理像素落点。
     /// </summary>
-    private static (double X, double Y) NextGroupSpot()
+    private static (double X, double Y) ArrangeRuleSpot(
+        double widthDip, double heightDip, DesktopGroupModel? skip = null)
     {
-        var anchor = _layout.Groups.LastOrDefault(g => !g.IsMedia && !g.IsData)
-                     ?? _layout.Groups.LastOrDefault(g => !g.IsData)
-                     ?? _layout.Groups.LastOrDefault();
-        return anchor != null ? NextSpotNear(anchor) : PrimaryRightColumnSpot();
-    }
+        var monitors = MonitorLayout.All();
+        var leftToRight = AppSettingsStore.ArrangeLeftToRight;
 
-    /// <summary>空桌面：主屏工作区右侧贴边，自上而下找第一处不被占用的位置。</summary>
-    private static (double X, double Y) PrimaryRightColumnSpot()
-    {
-        const double margin = 24;
-        var monitor = MonitorLayout.Fallback();
-        var area = monitor?.WorkArea ?? new PixelRect(0, 0, 1920, 1080);
-        var scale = monitor?.Scaling ?? 1;
-        var gap = GroupGapDip * scale;
-        var (w, h) = NewGroupSize(scale);
-        var x = area.Right - w - margin;
-
-        for (var y = area.Y + margin; y + h <= area.Bottom - margin; y += SpotStepPx)
+        // 落屏次序跟智能排序一致：优先屏 → 组件多的屏（多的优先、并列认主屏）→ 其它屏
+        var candidates = new List<MonitorInfo>(monitors.Count);
+        if (PreferredSortMonitor(monitors) is { } preferred) candidates.Add(preferred);
+        var counts = WindowCounts(monitors);
+        foreach (var monitor in monitors
+                     .OrderByDescending(m => counts[monitors.IndexOf(m)])
+                     .ThenByDescending(m => m.IsPrimary)
+                     .ThenByDescending(m => (long)m.WorkArea.Width * m.WorkArea.Height))
         {
-            if (IsSpotFree(x, y, w, h, gap)) return (x, y);
+            if (!candidates.Contains(monitor)) candidates.Add(monitor);
         }
 
-        return NearestFreeSpot((area.Right - w, area.Y + h));
+        foreach (var monitor in candidates)
+            if (ArrangeSpotOn(monitor, widthDip, heightDip, leftToRight, skip) is { } spot) return spot;
+
+        // 一块屏都塞不下：退回整屏里离主机最近的空位，至少不会叠在别人的卡上
+        var area = (MonitorLayout.Fallback() ?? monitors[0]).WorkArea;
+        return NearestFreeSpot((area.Right - DesktopCardSize.BigWidth, area.Y));
     }
+
+    /// <summary>
+    /// 在一块屏上按排列方向找第一个放得下的空位：从右到左就贴右沿一列列往左试，
+    /// 从左到右就贴左沿往右试；同一列里先按标准间距自上而下试，放不下再收紧间距，
+    /// 这一列实在没位置才挪到下一列。
+    /// </summary>
+    private static (double X, double Y)? ArrangeSpotOn(
+        MonitorInfo monitor, double widthDip, double heightDip, bool leftToRight, DesktopGroupModel? skip)
+    {
+        var area = monitor.WorkArea;
+        var scale = monitor.Scaling > 0 ? monitor.Scaling : 1;
+        var margin = ArrangeMarginDip * scale;
+        var w = widthDip * scale;
+        var h = heightDip * scale;
+
+        if (w + 2 * margin > area.Width || h + 2 * margin > area.Height) return null;
+
+        var baseStep = w + GroupGapDip * scale;
+        var columns = (int)Math.Floor((area.Width - 2 * margin - w) / baseStep) + 1;
+
+        for (var col = 0; col < columns; col++)
+        {
+            var x = leftToRight
+                ? area.X + margin + col * baseStep
+                : area.Right - margin - w - col * baseStep;
+
+            foreach (var gapFactor in ArrangeGapFactors)
+            {
+                var gap = GroupGapDip * scale * gapFactor;
+                foreach (var y in ColumnCandidates(x, w, h, margin, gap, area, skip))
+                {
+                    if (IsSpotFree(x, y, w, h, gap, skip)) return (x, y);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 这一列里值得试的纵向落点，自上而下：起排边距，加上每张和这列横向相交的卡的下沿 + 间距。
+    /// 按这些位置试就能贴着别的卡往下摆，不会被「每 20px 跳一格」跳过刚好放得下的缝。
+    /// </summary>
+    private static List<double> ColumnCandidates(
+        double x, double w, double h, double margin, double gap, PixelRect area, DesktopGroupModel? skip)
+    {
+        var picks = new List<double> { area.Y + margin };
+
+        foreach (var g in _layout.Groups)
+        {
+            if (skip != null && ReferenceEquals(g, skip)) continue;
+            var (gx, gy, gw, gh) = OccupiedRect(g);
+            // 只收和这一列在横向有交集的卡：它们的下沿决定了这列里还能站人的位置
+            if (gx >= x + w + gap || gx + gw + gap <= x) continue;
+            picks.Add(gy + gh + gap);
+        }
+
+        picks.Sort();
+        var usable = new List<double>(picks.Count);
+        foreach (var y in picks)
+        {
+            if (y + h > area.Bottom - margin + 0.5) break;
+            if (usable.Count > 0 && y - usable[^1] < 1) continue;
+            usable.Add(y);
+        }
+        return usable;
+    }
+
+    /// <summary>找位时的间距档：标准 → 半档 → 不留缝，能把卡塞进已有的空隙里。</summary>
+    private static readonly double[] ArrangeGapFactors = [1.0, 0.5, 0.0];
+
+    /// <summary>卡窗边距（DIP）：与智能排序的起排留白同一档。</summary>
+    private const double ArrangeMarginDip = 24;
+
+    /// <summary>
+    /// 监控卡的实际高度（DIP）：16:9 画面加顶上一行身份栏，400 宽时量出来约 277。
+    /// 找位要按这个近似，别按偏大的占位值算，否则差几像素的空隙会被白白判成放不下。
+    /// </summary>
+    private static double CameraSpotHeightDip => DesktopCardSize.BigWidth * 9 / 16 + 52;
+
+    /// <summary>
+    /// 新建分区的落点：按一键整理的规则（从右到左、一列列找空位），
+    /// 不再贴着某一块分区往四周外扩。
+    /// </summary>
+    private static (double X, double Y) NextGroupSpot()
+        => ArrangeRuleSpot(BlankZoneGuessW, BlankZoneGuessH);
 
     /// <summary>整屏扫描：在虚拟桌面里找离参考点最近、且不与任何分区相交的落点。</summary>
     private static (double X, double Y) NearestFreeSpot((double X, double Y) from)

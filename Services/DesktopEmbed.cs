@@ -413,8 +413,19 @@ internal static class DesktopEmbed
         DesktopNative.RedrawWindow(hwnd, nint.Zero, nint.Zero,
             DesktopNative.RDW_INVALIDATE | DesktopNative.RDW_FRAME
             | DesktopNative.RDW_ALLCHILDREN | DesktopNative.RDW_UPDATENOW);
-        try { DesktopNative.DwmFlush(); } catch { }
+
+        // 默认不再 DwmFlush：它会同步等合成器出下一帧，合成器一旦被拖住就变成无界等待，
+        // 而这段代码是在窗口消息触发的路径上跑的（切主题、改外观、推帧都走它）。
+        // 不 flush 只是晚一个刷新周期上屏（约 16ms），不会少画。要复现旧行为设 MIHOMEHUB_DWMFLUSH=1。
+        if (FlushOnPresent)
+        {
+            try { DesktopNative.DwmFlush(); } catch { }
+        }
     }
+
+    /// <summary>是否在推帧后同步等合成器（旧行为）。默认关。</summary>
+    public static readonly bool FlushOnPresent =
+        Environment.GetEnvironmentVariable("MIHOMEHUB_DWMFLUSH") is "1" or "true" or "on";
 
     /// <summary>虚拟桌面矩形（多屏按逻辑坐标拼接）。</summary>
     public static (int X, int Y, int Width, int Height) VirtualScreen()

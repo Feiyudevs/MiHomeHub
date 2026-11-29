@@ -64,6 +64,14 @@ public partial class MainViewModel : ObservableObject
     /// <summary>轮询回填进行中：此时属性变化来自服务端，不应触发反向提交。</summary>
     private bool _applyingStates;
 
+    /// <summary>
+    /// 是否已经拿到过一次云端真实的开关状态（首拍状态回读成功）。
+    /// 开屏先铺本地缓存，缓存里的 IsOn 只是上次运行留下的快照，真实值要等第一拍回读；
+    /// 在这之前侧栏房间的小灯泡与首页「N 盏灯亮着」一律不点亮，
+    /// 免得缓存说「亮着」、真值却是「关着」时，灯泡亮一下又灭。
+    /// </summary>
+    private bool _lightStateKnown;
+
     /// <summary>搜索防抖：连续输入只在静默 250ms 后重滤一次，避免每键全量 Clear+Add。</summary>
     private IDisposable? _searchDebounce;
 
@@ -682,6 +690,9 @@ public partial class MainViewModel : ObservableObject
 
     public MainViewModel()
     {
+        // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
+        DesktopAppearance.Log = Log;
+        Ptz.Log = Log;
         _auth = MijiaAuth.LoadOrEmpty();
         CanQuickLogin = _auth.CanQuickLogin();
         if (_auth.HasValidAuth())
@@ -935,6 +946,8 @@ public partial class MainViewModel : ObservableObject
     partial void OnDoubleClickDesktopTogglesChanged(bool value)
     {
         AppSettingsStore.SetDoubleClickDesktopToggles(value);
+        // 关掉这一项就把那条全局鼠标钩子卸掉，别让它继续拦全系统的点击
+        DesktopDoubleClickHook.Sync();
         Log(value ? "已开启双击桌面隐藏组件" : "已关闭双击桌面隐藏组件");
     }
 
@@ -1134,6 +1147,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>读 %APPDATA% 下的设备缓存直接上屏；没有缓存则静默跳过。</summary>
     private void ApplyCachedDevices()
     {
+        // 缓存里的开关状态只是上次留下的快照，不算确认：铺缓存时收回灯泡，
+        // 等这一轮的真实状态回读回来再按真值点亮。
+        _lightStateKnown = false;
         var cached = DeviceCacheStore.Load();
         if (cached == null) return;
         // 旧版本缓存可能混着多个家庭的设备：只留当前（或上次）家庭 + 共享设备，开屏不混显
@@ -1147,6 +1163,7 @@ public partial class MainViewModel : ObservableObject
         Dispatcher.UIThread.Post(() =>
         {
             _allDevices = cached;
+            ApplyRoomOverrides(_allDevices);
             RebuildVisibleDevices();
             SyncSceneGroups();
             RebuildRooms();
@@ -1257,6 +1274,7 @@ public partial class MainViewModel : ObservableObject
                 HomeName = homeName;
                 // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
                 _allDevices = MergeDevices(_allDevices, fresh);
+                ApplyRoomOverrides(_allDevices);
                 RebuildVisibleDevices();
                 SyncSceneGroups();
                 RebuildRooms();
@@ -1530,9 +1548,11 @@ public partial class MainViewModel : ObservableObject
 
             if (includeMetrics)
             {
-                // 温湿度总是回读，不管设备卡上有没有选它们：环境概览和首页趋势卡都靠这份读数
-                if (d.Spec?.FindMetric("temperature") is { } t) Add((did, t.Siid, t.Piid));
-                var humProp = d.Spec?.FindMetric("relative-humidity") ?? d.Spec?.FindMetric("humidity");
+                // 温湿度总是回读，不管设备卡上有没有选它们：环境概览和首页趋势卡都靠这份读数。
+                // 只认环境类服务，插座的机身温度、浴霸的进风温度不参与全屋环境
+                if (d.Spec?.FindAmbientMetric("temperature") is { } t) Add((did, t.Siid, t.Piid));
+                var humProp = d.Spec?.FindAmbientMetric("relative-humidity")
+                    ?? d.Spec?.FindAmbientMetric("humidity");
                 if (humProp != null) Add((did, humProp.Siid, humProp.Piid));
                 // 空气读数（PM2.5 / PM10 / 甲醛 / TVOC / CO₂）：首页那排空气小卡靠它，
                 // 同样不跟卡片外显配置走——外显里没勾这几项的设备以前一次都没被请求过
@@ -1574,6 +1594,9 @@ public partial class MainViewModel : ObservableObject
         var touched = false;
         var airTouched = false;
         var consumablesTouched = false;
+        // 这一拍真的读到了某盏灯的电源值（不是空回包、不是没回）：灯泡门控只认这个信号
+        var lightConfirmed = false;
+        MijiaDevice? wokeAc = null; // 这一拍里「刚被回读到开机」的另一台空调，回填完交给空调卡跟随
         _applyingStates = true; // 轮询回填期间不把属性变化当成用户拖动，避免滑杆反向下发
         try
         {
@@ -1587,6 +1610,7 @@ public partial class MainViewModel : ObservableObject
                     foreach (var ch in d.Channels)
                     {
                         if (!map.TryGetValue((d.TargetDid, ch.Siid, ch.Piid), out var v)) continue;
+                        if (v != null && !_lightStateKnown && d.IconKey == "light") lightConfirmed = true;
                         var on = v is true;
                         if (ch.IsOn != on)
                         {
@@ -1612,11 +1636,14 @@ public partial class MainViewModel : ObservableObject
                 else if (d.HasPower &&
                          map.TryGetValue((d.TargetDid, d.PowerSiid, d.PowerPiid), out var v))
                 {
+                    if (v != null && !_lightStateKnown && d.IconKey == "light") lightConfirmed = true;
                     var on = v is true;
                     if (d.IsOn != on)
                     {
                         d.IsOn = on;
                         changed = true;
+                        // 另一台空调从关到开：回填完这一拍，桌面空调卡要跟着切过去
+                        if (d.IsAc && on && !Equals(d.Did, SelectedDesktopAcValue)) wokeAc = d;
                     }
                 }
 
@@ -1647,6 +1674,9 @@ public partial class MainViewModel : ObservableObject
                 // 瞬时功率：规格里有 electric-power 的设备（插座、空调、浴霸……）都回读，
                 // 首页用电卡按它求和；跟卡片副标题上勾没勾「功率」无关
                 if (ApplyPowerReading(d, map)) changed = true;
+
+                // 运行时段记账：只按开机那段算功率，待机与关机的时间不进分母
+                TrackEnergySession(d);
 
                 // 用水设备的水表 / 水流量 / 水温 / TDS：首页用水卡靠这份读数攒历史
                 if (ApplyWaterReading(d, map)) changed = true;
@@ -1684,7 +1714,13 @@ public partial class MainViewModel : ObservableObject
                 if (ReferenceEquals(d, DrawerDevice)) ApplySpecValues(d, map);
                 touched |= changed;
             }
+            // 只有这一拍真的读到了灯的开/关值，才认定开关状态可信：
+            // 缓存快照、没回包或兜底 siid 读回空值都不算——否则首拍假值会先把灯泡点亮一次，
+            // 等规格解析后用真 iid 校正再灭，正是要消掉的那一下闪。
+            var armingNow = lightConfirmed && !_lightStateKnown;
+            if (lightConfirmed) _lightStateKnown = true;
             if (touched) UpdateStats();
+            else if (armingNow) SyncRoomLightBulbs();
             // 空气读数在快拍里也能到货：变了就单独刷一次小卡，不用等下一拍慢速重算；
             // 但小卡属于「数据看板」，开了「更新频率」时要跟着看板的节奏走
             if (airTouched && BoardRefreshDue(DateTime.Now)) RefreshAirCards();
@@ -1692,6 +1728,17 @@ public partial class MainViewModel : ObservableObject
             {
                 RecomputeEnvironment();
                 if (consumablesTouched) RebuildConsumables();
+            }
+
+            // 桌面空调卡跟随：另一台刚开机就切过去；换代后第一拍再兜一次「已有空调在跑」的对齐
+            if (wokeAc != null)
+            {
+                _desktopAcFollowSettled = true;
+                FollowRunningAc(wokeAc);
+            }
+            else
+            {
+                SettleDesktopAcFollow();
             }
         }
         finally
@@ -1705,7 +1752,7 @@ public partial class MainViewModel : ObservableObject
     /// 读到新值就更新缓存，再用缓存重新拼副标题——温湿度每 4 拍才读一次，
     /// 靠缓存才能在中间几拍里保留读数而不闪没。
     /// </summary>
-    private static bool ApplyCardMetrics(MijiaDevice d,
+    private bool ApplyCardMetrics(MijiaDevice d,
         Dictionary<(string Did, int Siid, int Piid), object?> map)
     {
         var spec = d.Spec;
@@ -1718,8 +1765,23 @@ public partial class MainViewModel : ObservableObject
             var prop = CardMetricsCatalog.FindSelectedMetric(spec, name);
             if (prop == null) continue;
             var metricKey = CardMetricsCatalog.StandardMetricName(prop.Name) ?? name;
-            if (!map.TryGetValue((d.TargetDid, prop.Siid, prop.Piid), out var raw) || raw == null)
+            var hasRaw = map.TryGetValue((d.TargetDid, prop.Siid, prop.Piid), out var raw) && raw != null;
+
+            // 计数器不可信的设备（第三方插座会归零）：卡片上同样显示今天的电量，
+            // 别在主界面留一个 0.01 度的假底数
+            if (metricKey == "power-consumption" && UseDailyEnergy(d)
+                && _cloudEnergy.TryGetValue(d.TargetDid, out var cloud) && cloud.HasData)
+            {
+                var dailyText = FormatDailyKwh(cloud.TodayKwh);
+                if (!d.CardMetricTexts.TryGetValue(metricKey, out var oldDaily) || oldDaily != dailyText)
+                {
+                    d.CardMetricTexts[metricKey] = dailyText;
+                    changed = true;
+                }
                 continue;
+            }
+
+            if (!hasRaw) continue;
 
             var value = ToDouble(raw);
             var text = CardMetricsCatalog.FormatValue(prop, value);
@@ -1816,7 +1878,7 @@ public partial class MainViewModel : ObservableObject
 
         var changed = false;
 
-        if (spec.FindMetric("temperature") is { } tp &&
+        if (spec.FindAmbientMetric("temperature") is { } tp &&
             map.TryGetValue((d.TargetDid, tp.Siid, tp.Piid), out var tr) && tr != null)
         {
             var t = CardMetricsCatalog.NormalizeTemperature(ToDouble(tr));
@@ -1827,7 +1889,7 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        var hp = spec.FindMetric("relative-humidity") ?? spec.FindMetric("humidity");
+        var hp = spec.FindAmbientMetric("relative-humidity") ?? spec.FindAmbientMetric("humidity");
         if (hp != null &&
             map.TryGetValue((d.TargetDid, hp.Siid, hp.Piid), out var hr) && hr != null)
         {
@@ -1886,10 +1948,9 @@ public partial class MainViewModel : ObservableObject
         if ((spec.FindMetric("electric-power") ?? spec.FindProp("electric-power")) is { } prop &&
             map.TryGetValue((d.TargetDid, prop.Siid, prop.Piid), out var raw) && raw != null)
         {
-            // 与 FormatValue 的口径一致：打包属性先取 bit 段；kW 规格先折回 W；
-            // 上限过百万的型号是 0.01W 编码，按百分之一瓦缩回
+            // 与 FormatValue 的口径一致：打包属性先取 bit 段；kW / 0.01W 的倍率都在 ValueScale 里
             var value = prop.Decode(ToDouble(raw)) * prop.ValueScale;
-            var watts = prop.HasRange && prop.Max >= 1_000_000 ? value / 100 : value;
+            var watts = value;
             if (d.PowerWatts is not { } oldW || Math.Abs(oldW - watts) >= 0.01)
             {
                 d.PowerWatts = watts;
@@ -1912,6 +1973,45 @@ public partial class MainViewModel : ObservableObject
 
         return changed;
     }
+
+    /// <summary>
+    /// 运行时段记账（空调、浴霸这类只有累计电量的设备）：开机那一刻记下起点电量与时刻，
+    /// 关机时结算这一段运行的平均功率。计数器是批量上报的，短段会算出虚高的数，
+    /// 所以详情里「查一下」只用够长的运行段，短段回落到本地逐小时折算。
+    /// </summary>
+    private static void TrackEnergySession(MijiaDevice d)
+    {
+        if (!d.HasEnergyCounter || d.EnergyKwh is not { } kwh) return;
+        var now = DateTime.Now;
+
+        if (!d.IsOn)
+        {
+            if (d.RunStartedAt is { } started)
+            {
+                if (d.RunStartKwh is { } startKwh && kwh > startKwh)
+                {
+                    var hours = (now - started).TotalHours;
+                    if (hours >= MinPowerSpanHours)
+                        d.LastRunWatts = (kwh - startKwh) / hours * 1000;
+                }
+                d.LastRunStart = started;
+                d.LastRunEnd = now;
+                d.RunStartedAt = null;
+                d.RunStartKwh = null;
+            }
+            return;
+        }
+
+        // 开机后的第一拍：把当前读数当起点。这之前的用电不归这一段（应用可能刚启动）
+        if (d.RunStartedAt is null)
+        {
+            d.RunStartedAt = now;
+            d.RunStartKwh = kwh;
+        }
+    }
+
+    /// <summary>折算运行功率的最短运行段：再短的话计数器的一次批量上报就能把数抬到几倍。</summary>
+    private const double MinPowerSpanHours = 0.25;
 
     /// <summary>
     /// 用水/水质读数：热水器的本次用水、单次用水记录、水流量、水温与进水温度；
@@ -2572,10 +2672,13 @@ public partial class MainViewModel : ObservableObject
         var forceExpand = !string.IsNullOrWhiteSpace(SearchText);
         // 房间标题上的灯数按整间房算，不受搜索 / 收起影响：搜到一台设备时也照样知道这屋还有几盏灯亮着
         var litByRoom = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var d in _visibleDevices)
+        if (_lightStateKnown)
         {
-            if (d.IsOnline && d.IsOn && d.IconKey == "light" && !string.IsNullOrEmpty(d.RoomName))
-                litByRoom[d.RoomName] = litByRoom.GetValueOrDefault(d.RoomName) + 1;
+            foreach (var d in _visibleDevices)
+            {
+                if (d.IsOnline && d.IsOn && d.IconKey == "light" && !string.IsNullOrEmpty(d.RoomName))
+                    litByRoom[d.RoomName] = litByRoom.GetValueOrDefault(d.RoomName) + 1;
+            }
         }
 
         var groups = new List<DeviceGroup>();
@@ -2622,6 +2725,14 @@ public partial class MainViewModel : ObservableObject
                 !SameSequence(a[i].Items, b[i].Items))
                 return false;
         return true;
+    }
+
+    /// <summary>设备列表到位后套一层本地房间覆盖：只改本机显示，不碰米家数据。</summary>
+    private static void ApplyRoomOverrides(IEnumerable<MijiaDevice> devices)
+    {
+        foreach (var d in devices)
+            if (AppSettingsStore.TryGetRoomOverride(d.Did, out var room))
+                d.SetRoomName(room);
     }
 
     /// <summary>
@@ -2726,6 +2837,19 @@ public partial class MainViewModel : ObservableObject
     {
         _litRooms.Clear();
         _litLightCounts.Clear();
+
+        // 开屏/换家庭时先铺的是本地缓存，IsOn 只是上次留下的旧快照，云端真值还没回来：
+        // 这一段不点亮灯泡，等第一拍状态回读（ApplyStates）确认后再一起出现，
+        // 不会出现「缓存说亮着 → 真值关着」的亮一下又灭。
+        if (!_lightStateKnown)
+        {
+            foreach (var chip in Rooms)
+                if (chip.HasLightOn) chip.HasLightOn = false;
+            foreach (var group in HomeGroups)
+                if (group.LightOnCount != 0) group.LightOnCount = 0;
+            return;
+        }
+
         foreach (var d in _visibleDevices)
         {
             if (!d.IsOnline || !d.IsOn || d.IconKey != "light" || string.IsNullOrEmpty(d.RoomName)) continue;

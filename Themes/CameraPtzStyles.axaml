@@ -1,0 +1,71 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 云台方向键：详情抽屉、详情页放大窗、桌面监控放大窗三处共用这一份。
+         方向盘永远盖在视频画面上，底色用固定深色半透明 + 白字，不跟卡片深浅主题走；
+         只有标题行那枚开关（CamPtzChip）跟着主题。 -->
+
+    <!-- 标题行那枚开关：没开时压暗，开了亮成主色；不要按钮底色 -->
+    <Style Selector="Button.CamPtzChip">
+        <Setter Property="Width" Value="22" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Opacity" Value="0.4" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Button.CamPtzChip:pointerover">
+        <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+        <Setter Property="Opacity" Value="0.85" />
+    </Style>
+    <Style Selector="Button.CamPtzChip.On">
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.CamPtzChip.On:pointerover">
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Button.CamPtzChip Path">
+        <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+    </Style>
+    <Style Selector="Button.CamPtzChip.On Path">
+        <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+    </Style>
+
+    <!-- 方向盘本体：默认整盘透明、不参与命中，鼠标进画面后 0.18s 淡入，离开淡出 -->
+    <Style Selector="Border.CamPtz">
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.18" Easing="CubicEaseOut" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.CamPtz.PtzShown">
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+    <Style Selector="Border.CamPtzKey">
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Transitions">
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.1" />
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.CamPtzKey.PtzOn">
+        <Setter Property="Background" Value="{DynamicResource CamPtzKeyOnBrush}" />
+    </Style>
+    <Style Selector="Border.CamPtzKey.PtzOn > Path">
+        <Setter Property="Stroke" Value="{DynamicResource CamPtzGlyphOnBrush}" />
+    </Style>
+    <Style Selector="Ellipse.PtzDotOn">
+        <Setter Property="Fill" Value="{DynamicResource AccentBrush}" />
+    </Style>
+</Styles>
