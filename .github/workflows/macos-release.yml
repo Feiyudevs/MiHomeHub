@@ -178,8 +178,19 @@ jobs:
             "$dir/SHA256SUMS-macos-$rid.txt"
           )
           # Release 不存在才创建（Windows 的 build.yml 可能已经建好）；已存在就只挂资产。
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --title "MiHomeHub $tag" --generate-notes \
-            || true
+          # 正文优先用 changelog 生成的全平台说明；没有条目时退回自动生成的提交列表。
+          notes="$dir/RELEASE-NOTES.md"
+          if [[ ! -f "$notes" ]] && command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -File scripts/changelog.ps1 -Notes -Version "$v" -Format md -Platform all -OutFile "$notes" || true
+          fi
+          if [[ -s "$notes" ]]; then
+            gh release view "$tag" >/dev/null 2>&1 \
+              || gh release create "$tag" --title "MiHomeHub $tag" --notes-file "$notes" \
+              || true
+          else
+            gh release view "$tag" >/dev/null 2>&1 \
+              || gh release create "$tag" --title "MiHomeHub $tag" --generate-notes \
+              || true
+          fi
           gh release upload "$tag" "${files[@]}" --clobber
           echo "已挂到 Release ${tag}：${files[*]}"

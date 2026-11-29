@@ -92,7 +92,8 @@
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <!-- macOS 红绿灯：原生 mac 应用把关闭/最小化/缩放放在窗口左上角，
                      颜色与悬停符号也照搬系统样式；Windows 隐藏这一组（用右上角 WinBtn）。 -->
-                <StackPanel x:Name="MacLights" Orientation="Horizontal" Spacing="8"
+                <StackPanel x:Name="MacLights" Classes="MacLightsGroup" Orientation="Horizontal"
+                            Spacing="8" Background="Transparent"
                             VerticalAlignment="Center" IsVisible="False">
                     <Button x:Name="MacCloseLight" Classes="MacLight close" ToolTip.Tip="关闭"
                             Click="OnMacCloseClick" />

@@ -320,15 +320,25 @@ info "写更新清单与校验清单"
 DMG_SHA="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 
 NOTES=""
-# macOS 的更新说明必须来自仓库里 macOS 专属的说明文件：
-# 根目录 update.json 是 Windows 版的清单（里面是 .exe 与 Windows 的更新说明），
-# 拿它的 notes 去填 macOS 清单，用户在 macOS 上会看到 Windows 的变更说明，
-# 而且这段文字只存在于仓库之外 → 下次从分支重建就对不上了。
-MAC_NOTES_FILE="$ROOT_DIR/build/macos/release-notes-macos.md"
-if [[ -f "$MAC_NOTES_FILE" ]]; then
-	NOTES="$(cat "$MAC_NOTES_FILE")"
+# macOS 的更新说明来自 changelog：封存时脚本会写出 build/macos/notes-<version>.txt
+# （只含 macOS + 共用条目）。这台机器和 CI 都不依赖 pwsh，读仓库里的快照即可。
+# 安装说明单独放在 install-note-macos.md，两者拼成最终 notes。
+MAC_CHANGE_FILE="$ROOT_DIR/build/macos/notes-$VERSION.txt"
+MAC_INSTALL_FILE="$ROOT_DIR/build/macos/install-note-macos.md"
+if [[ -f "$MAC_CHANGE_FILE" ]]; then
+	NOTES="$(cat "$MAC_CHANGE_FILE")"
+	if [[ -f "$MAC_INSTALL_FILE" ]]; then
+		NOTES="${NOTES}"$'\n\n'"$(cat "$MAC_INSTALL_FILE")"
+	fi
 else
-	echo "提示：找不到 $MAC_NOTES_FILE，macOS 更新清单的 notes 将留空。"
+	# 回退：老版本（1.0.3 及之前）只有手写说明文件
+	LEGACY_NOTES_FILE="$ROOT_DIR/build/macos/release-notes-macos.md"
+	if [[ -f "$LEGACY_NOTES_FILE" ]]; then
+		echo "提示：没有 build/macos/notes-$VERSION.txt，改用旧的手写说明 $LEGACY_NOTES_FILE"
+		NOTES="$(cat "$LEGACY_NOTES_FILE")"
+	else
+		echo "提示：找不到 build/macos/notes-$VERSION.txt，macOS 更新清单的 notes 将留空。"
+	fi
 fi
 
 # 兼容旧路径：说明文件缺失时退回根清单的 notes（Windows 版行为不变）

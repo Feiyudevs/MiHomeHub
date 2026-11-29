@@ -435,9 +435,9 @@
                             </Grid>
                         </Border>
 
-                        <!-- 监控分区：macOS 没有内置画面源，这块卡不出现 -->
+                        <!-- 监控分区：内置画面源 + 系统解码，macOS 同样可用 -->
                         <Border Classes="CompTile" Grid.Row="2" Grid.Column="0"
-                                IsVisible="{Binding SupportsWindowsOnlyDesktopFeatures}">
+                                IsVisible="{Binding SupportsCameraLive}">
                             <StackPanel Spacing="9">
                                 <Grid ColumnDefinitions="Auto,*,Auto">
                                     <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
@@ -458,10 +458,8 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 桌面数据卡：逐张开关收在首页「数据看板」的编辑弹窗里，这里只留已投数量和入口
-                             macOS 未实现桌面大卡，这块卡暂不出现 -->
-                        <Border Classes="CompTile" Grid.Row="2" Grid.Column="2"
-                                IsVisible="{Binding SupportsWindowsOnlyDesktopFeatures}">
+                        <!-- 桌面数据卡：逐张开关收在首页「数据看板」的编辑弹窗里，这里只留已投数量和入口 -->
+                        <Border Classes="CompTile" Grid.Row="2" Grid.Column="2">
                             <Grid ColumnDefinitions="Auto,*,Auto">
                                 <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">

@@ -331,12 +331,26 @@ public partial class DataCardVm : DesktopZoneVm
     public override bool HasCustomSize
         => Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5;
 
-    /// <summary>右下角缩放的下限格数：宽 4 格（200，宽度已锁死、用不到）、高 4 格 = 200，只允许往上加高。</summary>
-    public Size MinCells => new(4, 4);
+    /// <summary>
+    /// 四周拖拽的尺寸上下限（DIP）：大卡最低 200×150（半宽 = 两列并排的最小单位，
+    /// 高度 150 仍是带曲线的大卡档），最高 800×600；空气小卡按自己那一档 150×90 ~ 400×240。
+    /// 窗口里的缩放会话与这里共用同一份数字（见 <see cref="DesktopCardSize"/>），
+    /// 拖到头就停住，不会出现「拖到 1200 宽、重开又缩回来」。
+    /// </summary>
+    public Size MinSize => _def.Compact
+        ? new Size(DesktopCardSize.CompactMinWidth, DesktopCardSize.CompactMinHeight)
+        : new Size(DesktopCardSize.CardMinWidth, DesktopCardSize.CardMinHeight);
 
-    /// <summary>宽度与其它大卡统一 400 并锁死，不允许把卡片拖窄拖宽。</summary>
-    protected override double MinWidthDip => _def.Compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
-    protected override double MaxWidthDip => MinWidthDip;
+    /// <summary>四周拖拽的尺寸上限（DIP），见 <see cref="MinSize"/>。</summary>
+    public Size MaxSize => _def.Compact
+        ? new Size(DesktopCardSize.CompactMaxWidth, DesktopCardSize.CompactMaxHeight)
+        : new Size(DesktopCardSize.CardMaxWidth, DesktopCardSize.CardMaxHeight);
+
+    /// <summary>宽度下限跟着可拖范围走：模型读档时与窗口缩放同一档（大卡 200、空气小卡 150）。</summary>
+    protected override double MinWidthDip => MinSize.Width;
+
+    /// <summary>宽度上限跟着可拖范围走（大卡 800、空气小卡 400）。</summary>
+    protected override double MaxWidthDip => MaxSize.Width;
 
     /// <summary>大卡在当前高度下显示曲线；空气小卡永远只报读数。</summary>
     public bool IsFull => !_def.Compact && Height >= 150;
@@ -371,6 +385,14 @@ public partial class DataCardVm : DesktopZoneVm
     [ObservableProperty] private string _deltaText = "";
 
     [ObservableProperty] private bool _hasDelta;
+
+    /// <summary>
+    /// 标题行的「较上次 +0.9kg」胶囊是否出现。窄档（小屏 336 宽）标题区只剩九十来像素，
+    /// 再塞一枚胶囊会把标题挤成省略号，所以窄档默认收起；宽屏照旧。
+    /// </summary>
+    public bool ShowDeltaChip => HasDelta && !DesktopCardSize.IsNarrow;
+
+    partial void OnHasDeltaChanged(bool value) => OnPropertyChanged(nameof(ShowDeltaChip));
 
     [ObservableProperty] private string _footLeft = "";
 

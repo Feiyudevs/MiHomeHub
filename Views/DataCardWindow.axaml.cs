@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
 using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Widgets;
 
@@ -30,6 +31,12 @@ namespace MiHomeHub.Views;
 public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 {
     private readonly DataCardVm _vm;
+
+    /// <summary>macOS 走 NSWindow 的层级 + 自建磨砂层，Windows 那套 HWND/WndProc/玻璃宿主一概不用。</summary>
+    private static readonly bool IsMac = OperatingSystem.IsMacOS();
+
+    /// <summary>macOS 卡面圆角（DIP）：必须与 XAML 里 Border 的 CornerRadius 同值，否则四角会露出方形边。</summary>
+    private const int MacCorner = 20;
 
     private nint _hwnd;
     /// <summary>与设备分区共用同一套窗体外观（20px 圆角 + 原生磨砂 + 投影）。</summary>
@@ -49,12 +56,15 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     private nint _originalWndProc;
     private nint _wndProcPtr;
 
-    // 拖动 / 右下角缩放
+    // 拖动 / 四周八向缩放
     private bool _dragging;
     private bool _resizing;
     private PixelPoint _dragOrigin;
     private (int X, int Y) _dragCursor;
     private WidgetResizeSession? _resizeSession;
+
+    // 四周热区：八条透明边条 + 四个角记号，包着卡片放在窗口内容根上
+    private WidgetResizeOverlay? _overlay;
 
     public DataCardWindow(DataCardVm vm)
     {
@@ -68,12 +78,14 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         Width = Math.Max(1, vm.Width);
         Height = Math.Max(1, vm.Height);
 
-        // 先包右下手柄，再挂拖动事件：手柄是纯视觉，命中判定由 WidgetResize 的几何热区负责。
-        // 小卡（194×100）不参与缩放，也就没必要画一个拖不动的手柄。
-        if (vm.IsFull) WidgetResize.AttachGrip(this, Card, vm.DesignSize);
-        Card.AddHandler(PointerPressedEvent, OnSurfacePressed, RoutingStrategies.Tunnel, true);
-        Card.AddHandler(PointerMovedEvent, OnSurfaceMoved, RoutingStrategies.Tunnel, true);
-        Card.AddHandler(PointerReleasedEvent, OnSurfaceReleased, RoutingStrategies.Tunnel, true);
+        // 先把卡片包进「卡片 + 四周八条热区」，再挂拖动事件：
+        // 热区条只负责光标与视觉，命中判定统一由 WidgetResize.HitZone 的几何计算分发。
+        // 小卡（194×100）同样能拉 —— 光标与能力必须一致，否则边上给箭头却拖不动。
+        _overlay = WidgetResize.AttachOverlay(this, Card);
+        var surface = _overlay.Host;
+        surface.AddHandler(PointerPressedEvent, OnSurfacePressed, RoutingStrategies.Tunnel, true);
+        surface.AddHandler(PointerMovedEvent, OnSurfaceMoved, RoutingStrategies.Tunnel, true);
+        surface.AddHandler(PointerReleasedEvent, OnSurfaceReleased, RoutingStrategies.Tunnel, true);
 
         vm.PropertyChanged += OnVmPropertyChanged;
         Closed += OnClosed;
@@ -167,23 +179,31 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         catch (Exception ex)
         {
             DesktopLog.Write($"[data-card] attach failed metric={_vm.MetricKey}：{ex}");
-            try { _frame.FallbackToAcrylic("attach-failed"); } catch { }
+            if (!IsMac) 
+            {
+                try { _frame.FallbackToAcrylic("attach-failed"); } catch { }
+            }
         }
         Dispatcher.UIThread.Post(ReapplyPlacement, DispatcherPriority.Loaded);
     }
 
-    private static readonly bool DebugMode =
-        Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
-
     private void AttachDesktop()
     {
+        // macOS：没有 HWND / Progman / DWM，贴桌面改成 NSWindow 的 level + collectionBehavior
+        if (IsMac)
+        {
+            AttachDesktopMac();
+            return;
+        }
+
         _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         DesktopLog.Write($"[data-card] attach hwnd=0x{_hwnd:X} glassAvail={GlassBackdropHost.Available}");
         if (_hwnd == nint.Zero) return;
 
-        if (DebugMode)
+        if (DesktopPreview.OnTop)
         {
-            // 调试口子：不做桌面层，只把窗置顶，方便核对卡面排版与玻璃（正式运行不走这里）
+            // 显式置顶预览（MIHOMEHUB_DESKTOP_PREVIEW=1）：不做桌面层，只把窗置顶，方便核对卡面排版与玻璃。
+            // 日志开关不再影响层级 —— 桌面卡任何时候都不能浮到普通窗口之上。
             Topmost = true;
             DesktopEmbed.KillSystemFrame(_hwnd);
             _frame.EnsureHost();
@@ -242,12 +262,97 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         StartGuard();
     }
 
+    // ================= macOS 贴桌面 =================
+
+    /// <summary>
+    /// macOS：卡片同样贴在桌面层，但不走 HWND / WndProc / 玻璃宿主那一套。
+    /// <list type="bullet">
+    /// <item>层级 kCGDesktopIconWindowLevel + 1：比访达桌面窗高一层、比普通窗口低；</item>
+    /// <item>跟随所有桌面空间、不进 Cmd+Tab：Stationary | CanJoinAllSpaces | IgnoresCycle；</item>
+    /// <item>磨砂 = 自建 NSVisualEffectView（BehindWindow），圆角与卡面同为 20；</item>
+    /// <item>点击不抢焦点：MakeNonActivating（对应 Windows 的 WS_EX_NOACTIVATE）。</item>
+    /// </list>
+    /// 用户钉了置顶时改用 kCGFloatingWindowLevel 抬出桌面层。
+    /// </summary>
+    private void AttachDesktopMac()
+    {
+        ShowActivated = false;
+        if (SystemDecorations != Avalonia.Controls.SystemDecorations.None)
+            SystemDecorations = Avalonia.Controls.SystemDecorations.None;
+
+        if (DesktopPreview.OnTop)
+        {
+            // 显式置顶预览：只在 MIHOMEHUB_DESKTOP_PREVIEW=1 时生效，日志开关不再把卡片顶上去
+            Topmost = true;
+            ApplyChromeMac();
+            return;
+        }
+
+        ApplyChromeMac();
+        MacOsWindowInterop.SetCollectionBehavior(this);
+        MacOsWindowInterop.MakeTransparent(this);
+        MacOsWindowInterop.MakeNonActivating(this);
+        ApplyDesktopLevelMac();
+        DesktopLog.Write($"[data-card] mac attach metric={_vm.MetricKey} pos={Position} size={Width:0}×{Height:0} " +
+                         $"level={MacOsWindowInterop.GetLevel(this)} want={(MacOsWindowInterop.DesktopCardWindowLevel)}");
+    }
+
+    /// <summary>macOS 层级：默认贴桌面卡片层；钉了置顶就抬到浮动层。</summary>
+    private void ApplyDesktopLevelMac()
+    {
+        if (_vm.IsTopmost) MacOsWindowInterop.SetFloatingLevel(this);
+        else MacOsWindowInterop.SetDesktopCardLevel(this);
+    }
+
+    /// <summary>macOS 卡面外观：主题跟随桌面底色、圆角统一 20、磨砂层按当前尺寸重贴。</summary>
+    private void ApplyChromeMac()
+    {
+        var look = DesktopHost.Look;
+        var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+        if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        Card.CornerRadius = new CornerRadius(MacCorner);
+        TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
+        MacOsWindowInterop.MakeTransparent(this);
+        RefreshDesktopBlurMac();
+    }
+
+    /// <summary>重贴磨砂层（磨砂开关、尺寸变化都要重贴）。尺寸用 ClientSize（点），与 NSSize 同单位。</summary>
+    private void RefreshDesktopBlurMac()
+    {
+        var size = ClientSize;
+        var width = size.Width > 1 ? size.Width : Width;
+        var height = size.Height > 1 ? size.Height : Height;
+        if (width <= 0 || height <= 0) return;
+        var ok = MacOsWindowInterop.SetDesktopBlur(this, DesktopHost.Look.Glass, MacCorner, width, height);
+        DesktopLog.Write($"[data-card] mac blur glass={DesktopHost.Look.Glass} ok={ok} size={width:F0}x{height:F0}");
+    }
+
     /// <summary>重打圆角 / 描边 / 主题与材质：外观设置改动、尺寸变化、系统重合成后都会调用。</summary>
-    public void ApplyChrome() => _frame.ApplyChrome();
+    public void ApplyChrome()
+    {
+        if (IsMac)
+        {
+            ApplyChromeMac();
+            return;
+        }
+
+        _frame.ApplyChrome();
+    }
 
     private void ReapplyMaterial(string reason)
     {
         if (_closing || !IsVisible || _dragging || _resizing) return;
+
+        // macOS：磨砂层自己跟着内容重算，没有「快照过期」这回事，重贴一次再推一帧就够
+        if (IsMac)
+        {
+            ApplyChromeMac();
+            MacOsWindowInterop.Redraw(this);
+            DesktopLog.Write($"[data-card] mac 重打材质 reason={reason}");
+            return;
+        }
+
         ApplyChrome();
         DesktopEmbed.ForcePresent(Hwnd);
         DesktopLog.Write($"[data-card] 重打材质 reason={reason} hwnd={Hwnd}");
@@ -256,6 +361,9 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// <summary>开机/切层后补打一小段时间：NOACTIVATE 与压底可能被 Avalonia 合成重置。</summary>
     private void StartGuard()
     {
+        // macOS：NSWindow 的 level 与 collectionBehavior 不会被系统重置，没有「补压底」这回事
+        if (IsMac) return;
+
         _guard?.Stop();
         _guardTicks = 0;
         _guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
@@ -381,6 +489,23 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
+
+        // macOS：磨砂效果层按新尺寸重贴一次即可，圆角由 XAML 与层裁剪各自收口
+        if (IsMac)
+        {
+            if (_closing) return;
+            _chromeTimer?.Stop();
+            _chromeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+            _chromeTimer.Tick += (_, _) =>
+            {
+                _chromeTimer?.Stop();
+                _chromeTimer = null;
+                RefreshDesktopBlurMac();
+            };
+            _chromeTimer.Start();
+            return;
+        }
+
         _frame.Sync();
 
         // 退回亚克力时圆角 Region 必须随尺寸重裁；原生玻璃只跟随矩形，不必重打
@@ -402,6 +527,14 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     {
         InvalidateVisual();
         Card.InvalidateVisual();
+
+        if (IsMac)
+        {
+            ApplyChromeMac();
+            MacOsWindowInterop.Redraw(this);
+            return;
+        }
+
         ApplyChrome();
         _frame.Sync();
         DesktopEmbed.NudgePresent(Hwnd);
@@ -410,6 +543,13 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// <summary>被再次唤出时轻微推一帧，让用户看到卡片还在；不抢焦点。</summary>
     public void BringToFrontTemporarily()
     {
+        if (IsMac)
+        {
+            ApplyDesktopLevelMac();
+            MacOsWindowInterop.Redraw(this);
+            return;
+        }
+
         var h = Hwnd;
         if (h == nint.Zero) return;
         DesktopEmbed.PinBottom(h);
@@ -422,6 +562,18 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 
     // ================= 拖动 / 缩放 =================
 
+    /// <summary>全局光标位置（物理像素，左上角原点）：Windows 走 user32，macOS 走 CoreGraphics。</summary>
+    private static bool TryCursor(out (int X, int Y) point)
+    {
+        if (CursorPosition.TryGet(out var p))
+        {
+            point = (p.X, p.Y);
+            return true;
+        }
+        point = default;
+        return false;
+    }
+
     private void OnSurfacePressed(object? sender, PointerPressedEventArgs e)
     {
         if (_closing) return;
@@ -429,7 +581,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (point.Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
         {
             e.Handled = true;
-            if (DesktopNative.GetCursorPos(out var p))
+            if (TryCursor(out var p))
                 DesktopHost.OpenCardMenu(_vm, new PixelRect(p.X, p.Y, 1, 1));
             return;
         }
@@ -453,10 +605,10 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         // 卡面上的时间和来源下拉是独立控件：先让它拿到点击，别把整张卡当成拖动面。
         if (IsInteractiveSource(e.Source as Visual)) return;
 
-        if (WidgetResize.IsInGrip(this, e.GetPosition(this)))
-            BeginResize();
-        else
-            BeginDrag();
+        // 贴近窗口外沿的那一圈（四边 6 DIP、四角 16 DIP）一律是缩放：与边上的光标一致
+        var zone = WidgetResize.HitZone(this, e.GetPosition(this));
+        if (zone != WidgetResizeZone.None) BeginResize(zone);
+        else BeginDrag();
 
         e.Pointer.Capture(Card);
         e.Handled = true;
@@ -470,13 +622,26 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         var inside = false;
         if (IsVisible)
         {
-            var h = Hwnd;
-            if (h != nint.Zero
-                && DesktopNative.GetCursorPos(out var cursor)
-                && DesktopNative.GetWindowRect(h, out var rect))
+            if (IsMac)
             {
-                inside = cursor.X >= rect.Left && cursor.X < rect.Right
-                    && cursor.Y >= rect.Top && cursor.Y < rect.Bottom;
+                // macOS 没有 GetWindowRect：窗口位置是像素、尺寸是 DIP，乘回缩放再对账
+                var scale = RenderScaling > 0 ? RenderScaling : 1;
+                var w = (int)Math.Round(Bounds.Width * scale);
+                var h = (int)Math.Round(HeightDip() * scale);
+                if (TryCursor(out var cursor))
+                {
+                    inside = cursor.X >= Position.X && cursor.X < Position.X + w
+                        && cursor.Y >= Position.Y && cursor.Y < Position.Y + h;
+                }
+            }
+            else
+            {
+                var h = Hwnd;
+                if (h != nint.Zero && TryCursor(out var cursor) && DesktopNative.GetWindowRect(h, out var rect))
+                {
+                    inside = cursor.X >= rect.Left && cursor.X < rect.Right
+                        && cursor.Y >= rect.Top && cursor.Y < rect.Bottom;
+                }
             }
         }
 
@@ -551,8 +716,6 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             e.Handled = true;
             return;
         }
-        WidgetResize.UpdateCursor(this, e.GetPosition(this));
-        WidgetResize.SyncHover(this);
     }
 
     private void OnSurfaceReleased(object? sender, PointerReleasedEventArgs e)
@@ -560,22 +723,22 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (_dragging) EndDrag();
         if (_resizing) EndResize();
         e.Pointer.Capture(null);
-        WidgetResize.SyncHover(this);
     }
 
     public void BeginDrag()
     {
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!TryCursor(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
-        // Win10 上先摘掉磨砂/投影，拖动期间只有卡窗跟手（松手在 EndDrag 补回来）
-        _frame.BeginDragLite();
+        // Win10 上先摘掉磨砂/投影，拖动期间只有卡窗跟手（松手在 EndDrag 补回来）；
+        // macOS 的磨砂层跟着窗口走，不用降载
+        if (!IsMac) _frame.BeginDragLite();
     }
 
     public void UpdateDrag()
     {
-        if (!_dragging || !DesktopNative.GetCursorPos(out var p)) return;
+        if (!_dragging || !TryCursor(out var p)) return;
         Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
     }
@@ -584,39 +747,49 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     {
         if (!_dragging) return;
         _dragging = false;
-        _frame.EndDragLite();
+        if (!IsMac) _frame.EndDragLite();
         SavePosition();
+        if (IsMac) MacOsWindowInterop.Redraw(this);
     }
 
-    public void BeginResize()
+    /// <summary>
+    /// 从某条边 / 某个角开始缩放（<see cref="WidgetResizeZone"/> 由 <see cref="WidgetResize.HitZone"/> 判出来）。
+    /// 四个方向都真的改尺寸：拖左缘 / 上缘时窗口位置一起挪，对面那条边钉住。
+    /// </summary>
+    private void BeginResize(WidgetResizeZone zone)
     {
         if (_resizing) return;
-        // 小卡（194×100，含大卡切过去的小档）尺寸是标准的一部分，不参与缩放；
-        // 大卡只允许加高，宽度固定 400（见 DesktopCardSize）。
-        if (!_vm.IsFull) return;
+        if (zone == WidgetResizeZone.None) return;
+
         _resizing = true;
-        _frame.BeginDragLite();
-        _resizeSession = WidgetResizeSession.Begin(this, _vm.DesignSize, () =>
+        if (!IsMac) _frame.BeginDragLite();
+        _resizeSession = WidgetResizeSession.Begin(this, zone, _vm.MinSize, _vm.MaxSize, () =>
         {
             _vm.Width = Width;
             _vm.Height = Height;
-            _frame.Sync();
-        }, _vm.MinCells, lockWidth: true);
+            if (!IsMac) _frame.Sync();
+            else RefreshDesktopBlurMac();
+        });
+
+        if (_resizeSession is null)
+        {
+            // 上下限不合法（配置坏了）就当没按过，别把窗口卡在 _resizing 状态里
+            _resizing = false;
+            if (!IsMac) _frame.EndDragLite();
+        }
     }
 
     public void EndResize()
     {
         if (!_resizing) return;
         _resizing = false;
-
-        // Commit 只负责把手柄会话收尾与尺寸归一化（写进临时字典后丢弃）；
-        // 真值直接落在模型的 Width/Height 上，desktop.json 不引入 widgets.json 那套 w/h 键
-        _resizeSession?.Commit(new Dictionary<string, string>());
         _resizeSession = null;
 
+        // 真值直接落在模型的 Width/Height 上：desktop.json 不引入 widgets.json 那套 w/h 键，
+        // 尺寸与位置一起由 PersistGroup 统一落盘。
         _vm.Width = Math.Round(Width);
         _vm.Height = Math.Round(Height);
-        _frame.EndDragLite();
+        if (!IsMac) _frame.EndDragLite();
         ApplyChrome();
         SavePosition();
     }
@@ -641,11 +814,15 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _pickHoverTimer = null;
         _chromeTimer?.Stop();
         _chromeTimer = null;
-        RestoreWndProc();
 
-        try { _frame.Dispose(); } catch { }
+        // macOS 从未装过 WndProc / 玻璃宿主：这两步只对 Windows 有意义
+        if (!IsMac)
+        {
+            RestoreWndProc();
+            try { _frame.Dispose(); } catch { }
+        }
 
-        if (_hwnd != nint.Zero)
+        if (!IsMac && _hwnd != nint.Zero)
         {
             try { DesktopEmbed.ClearAcrylic(_hwnd); } catch { }
         }

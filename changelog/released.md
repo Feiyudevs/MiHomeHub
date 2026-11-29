@@ -1,7 +1,12 @@
 # 更新日志
 
-面向用户的版本变更记录。日常改动写在同目录的 `unreleased.md`，发版时由
-`scripts/changelog.ps1 -Seal` 整段摘出写进本文件，请勿手工调整版本顺序。
+面向用户的版本变更记录。日常改动写在同目录 `unreleased/` 下的三个文件：
+`windows.md`（Windows 专属，main 上维护）、`macos.md`（macOS 专属，feat/macos 上维护）、
+`shared.md`（两个平台都能感知的改动）。发版时由 `scripts/changelog.ps1 -Seal` 一次封存
+全部平台，按 `Windows / macOS / 共用` 分组写进本文件，请勿手工调整版本顺序。
+
+版本号与 tag 是全平台共享的：一个版本节里同时记录 Windows 与 macOS 的变化，
+更新弹窗按 `-Notes -Platform windows|macos` 各取自己那一份。
 
 此前版本（1.0.0 - 1.0.2）没有留存结构化变更记录。
 

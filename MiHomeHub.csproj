@@ -1,5 +1,14 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- 目标平台归类（提前到最前面，下面的 ItemGroup 条件都依赖它）：
+       摄像头画面源按目标平台挑一份内嵌：Windows 用 go2rtc.exe（本地构建版），
+       macOS 用官方 darwin 版（Intel / Apple 芯片各一份），不把别的平台塞进包里。
+       本地 dotnet run 没有传 RID，用 SDK 的便携 RID 兜底。 -->
+  <PropertyGroup>
+    <CameraAssetRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</CameraAssetRid>
+    <CameraAssetRid Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</CameraAssetRid>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -35,8 +44,11 @@
     <Content Include="MiHomeHub.settings.local.json" Condition="Exists('MiHomeHub.settings.local.json')" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 数据卡的 20px 圆角磨砂 / 投影：Zonex.Glass.dll，源码在 native/Glass.cpp。
          Link 到输出根目录：DllImport("Zonex.Glass.dll") 只在 exe 同级找；
-         单文件发布靠 IncludeNativeLibrariesForSelfExtract 运行时解压。 -->
-    <None Include="native\Zonex.Glass.dll" Link="Zonex.Glass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+         单文件发布靠 IncludeNativeLibrariesForSelfExtract 运行时解压。
+         这是 Windows 的 PE 原生库，只随 Windows 包走；macOS 侧 GlassBackdropHost 解析不到
+         会自动回退到窗口级磨砂。 -->
+    <None Include="native\Zonex.Glass.dll" Link="Zonex.Glass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+          Condition="$(CameraAssetRid.StartsWith('win'))" />
   </ItemGroup>
 
   <!-- Release/分发：自包含单文件 + 压缩。
@@ -65,6 +77,9 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
+    <!-- 摄像头画面源是几十兆的原生可执行文件，只以 EmbeddedResource 内嵌一次；
+         否则 Avalonia 资源清单会再装一份进程序集，安装包白胖一倍。 -->
+    <AvaloniaResource Remove="Assets\camera\**" />
   </ItemGroup>
 
   <!-- 裁剪保护：见 TrimmerRoots.xml -->
@@ -102,17 +117,25 @@
     <!-- 摄像头声音：G.711 解码后的 PCM 直接推给 Windows 音频输出，不依赖系统外置播放器 -->
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
-    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <!-- Vortice 只服务 Windows 的 Direct3D11 / Media Foundation 硬解实现，
+         mac 侧走系统 VideoToolbox，不再把 Windows 的托管程序集塞进 mac 安装包。 -->
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" Condition="$(CameraAssetRid.StartsWith('win'))" />
     <!-- 摄像头画面：Media Foundation 的 SourceReader + D3D11 设备管理器走显卡硬解，
          不用 ffmpeg、不依赖外部播放器。 -->
-    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" Condition="$(CameraAssetRid.StartsWith('win'))" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- 内置画面源（go2rtc，MIT）：只负责小米 P2P 握手与本地转发，
          首用时释放到数据目录，按设备生成配置后以隐藏进程运行。 -->
-    <EmbeddedResource Include="Assets\camera\go2rtc.exe" LogicalName="MiHomeHub.camera.go2rtc.exe" />
-    <EmbeddedResource Include="Assets\camera\native\*.dll" LogicalName="MiHomeHub.camera.native.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\camera\go2rtc.exe" LogicalName="MiHomeHub.camera.go2rtc.exe"
+                      Condition="$(CameraAssetRid.StartsWith('win'))" />
+    <EmbeddedResource Include="Assets\camera\native\*.dll" LogicalName="MiHomeHub.camera.native.%(Filename)%(Extension)"
+                      Condition="$(CameraAssetRid.StartsWith('win'))" />
+    <EmbeddedResource Include="Assets\camera\go2rtc-macos-amd64" LogicalName="MiHomeHub.camera.go2rtc.macos-amd64"
+                      Condition="$(CameraAssetRid.StartsWith('osx')) And !$(CameraAssetRid.StartsWith('osx-arm64'))" />
+    <EmbeddedResource Include="Assets\camera\go2rtc-macos-arm64" LogicalName="MiHomeHub.camera.go2rtc.macos-arm64"
+                      Condition="$(CameraAssetRid.StartsWith('osx-arm64'))" />
     <!-- 传递依赖 Avalonia.Desktop → Tmds.DBus.Protocol 0.21.2 带高危公告
          GHSA-xrw6-gwf8-vvr9（只在 Linux 的 DBus 通路上用得上，这里只把版本抬到已修复的 0.21.3）。 -->
     <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />

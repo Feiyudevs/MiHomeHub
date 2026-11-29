@@ -86,7 +86,11 @@ public static class DesktopHost
         _initialized = true;
         _main = main;
         _layout = DesktopGroupStore.Load();
+        // 先按当前屏选宽度档（小屏 336 / 宽屏 400），再把旧配置的宽度归到这一档，
+        // 之后建窗、落位、宫格列数全部按同一套尺寸走。
+        ApplyCardSizeForScreen();
         NormalizeLayoutOnce();
+        NormalizeCardWidths();
         main.DevicesReloaded += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
@@ -213,8 +217,8 @@ public static class DesktopHost
         return vm;
     }
 
-    /// <summary>空白分区尺寸未知，按一列卡片的典型大小参与占位判断（DIP）。</summary>
-    private const double BlankZoneGuessW = DesktopCardSize.BigWidth;
+    /// <summary>空白分区尺寸未知，按一列卡片的典型大小参与占位判断（DIP）。跟随当前宽度档。</summary>
+    private static double BlankZoneGuessW => DesktopCardSize.BigWidth;
     private const double BlankZoneGuessH = 240;
 
     /// <summary>分区之间的最小间距（DIP），避免贴死互相压住边框。</summary>
@@ -318,14 +322,6 @@ public static class DesktopHost
                          $"shown={vm.Model.Shown} x={vm.Model.X:0} y={vm.Model.Y:0} " +
                          $"w={vm.Model.Width:0} h={vm.Model.Height:0}");
 
-        // macOS：桌面数据卡是 Windows 专属实现（玻璃宿主 + Win32 圆角/置顶），
-        // 这一版 PR 还没给 macOS 做等价物 —— 这里直接不建窗，避免开了个空壳或崩在原生调用上。
-        if (OperatingSystem.IsMacOS() && vm is DataCardVm)
-        {
-            DesktopLog.Write("[data-card] macOS 暂不支持桌面数据卡，已跳过");
-            return;
-        }
-
         IDesktopWindow win;
         try
         {
@@ -383,15 +379,8 @@ public static class DesktopHost
         {
             if (model.IsMedia && _layout.MediaHidden) continue;
             if (model.IsAc && _layout.AcHidden) continue;
-            // macOS 这一版没有监控分区（解码链与玻璃宿主都是 Windows 实现）。
-            // 配置从 Windows 同步过来的机器上 CameraHidden 可能仍是 false，
-            // 这里必须直接跳过，否则会建出一块没有画面的空分区。
-            if (OperatingSystem.IsMacOS() && model.IsCamera) continue;
             // 监控分区默认关着，只有用户在设置里打开过才上桌面
             if (model.IsCamera && _layout.CameraHidden) continue;
-            // 数据卡依赖 Windows 的 SetParent/分层窗口；macOS 上不建窗口，
-            // 也不要把 DataCardVm 塞进 Groups 当幽灵对象（配置仍保留，换回 Windows 还能用）。
-            if (OperatingSystem.IsMacOS() && model.IsData) continue;
             // 数据卡关闭只收起窗口、保留配置；下次启动也不该自己冒出来
             if (model.IsData && !model.Shown) continue;
             if (Groups.Any(g => g.Model.Id == model.Id)) continue;
@@ -608,6 +597,61 @@ public static class DesktopHost
     }
 
     /// <summary>
+    /// 按主屏工作区选桌面卡宽度档：1440 逻辑宽这类小屏切 336（4 列），宽屏保持 400（3 列但更舒展）。
+    /// 启动时算一次即可 —— 桌面卡窗口不随屏幕热插拔重建，运行中改档会让已摆好的卡片坐标全乱。
+    /// </summary>
+    private static void ApplyCardSizeForScreen()
+    {
+        var monitor = MonitorLayout.Fallback();
+        if (monitor is null)
+        {
+            DesktopCardSize.ApplyForWorkArea(0);
+            return;
+        }
+
+        var scaling = monitor.Value.Scaling;
+        if (scaling <= 0) scaling = 1;
+        var workDip = monitor.Value.WorkArea.Width / scaling;
+        DesktopCardSize.ApplyForWorkArea(workDip);
+        DesktopLog.Write($"[desk-size] work={workDip:F0}DIP narrow={DesktopCardSize.IsNarrow} width={DesktopCardSize.BigWidth:F0}");
+    }
+
+    /// <summary>宽度低于它就认为这张数据卡被「切成小卡」了（旧档 194 / 新档 162，都远低于大卡 336/400）。</summary>
+    private const double CompactWidthCeiling = 250;
+
+    /// <summary>
+    /// 每次启动把配置里的卡片宽度夹回合法范围：大卡 200~800，小卡 150~400（见 <see cref="DesktopCardSize"/>）。
+    /// 早就不是「统一锁死」那套了 —— 桌面四周都能拖，用户拖出来的宽度是有效选择，
+    /// 这里只在配置坏了（缺失 / 越界）时收一收，不会再把 600 宽拉回 400。
+    /// 高度不动。
+    /// </summary>
+    private static void NormalizeCardWidths()
+    {
+        var changed = false;
+        foreach (var g in _layout.Groups)
+        {
+            if (!g.IsData) continue;
+
+            // 小卡档 = 空气小卡，或被切成小卡的大卡（高度 100 这一档）
+            var compact = DataCardCatalog.Find(g.Metric) is { Compact: true }
+                          || (g.Height > 0 && g.Height < DesktopCardSize.CardMinHeight);
+
+            var min = compact ? DesktopCardSize.CompactMinWidth : DesktopCardSize.CardMinWidth;
+            var max = compact ? DesktopCardSize.CompactMaxWidth : DesktopCardSize.CardMaxWidth;
+            var fallback = compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
+            var width = Math.Clamp(g.Width > 0 ? g.Width : fallback, min, max);
+
+            if (Math.Abs(g.Width - width) > 0.5)
+            {
+                g.Width = width;
+                changed = true;
+            }
+        }
+
+        if (changed) Save();
+    }
+
+    /// <summary>
     /// 首次升级到统一宽度时把老摆法归一（只跑一次，靠 <see cref="DesktopLayout.LayoutVersion"/> 记住）：
     /// 1) 老配置里 300 / 320 / 336 这类宽度收到统一档（大卡 400、空气小卡 194×100）；
     /// 2) 两张空气小卡原本同列一上一下紧挨的，改成并排一行（194 + 12 + 194 = 400），右边被占就整对另找空位。
@@ -623,14 +667,14 @@ public static class DesktopHost
             if (g.IsData)
             {
                 var def = DataCardCatalog.Find(g.Metric);
-                if (def is { Compact: true })
+                if (def is { Compact: true } || (g.Width > 0 && g.Width < CompactWidthCeiling))
                 {
+                    // 空气小卡、以及被人手动切成小卡的大卡：跟随当前档的小卡宽度
                     g.Width = DesktopCardSize.SmallWidth;
                     g.Height = DesktopCardSize.SmallHeight;
                 }
-                else if (Math.Abs(g.Width - DesktopCardSize.SmallWidth) > 0.5)
+                else
                 {
-                    // 大卡被人手动切成小卡的（宽度已经是 194）保持原样，别顶回 400
                     g.Width = DesktopCardSize.BigWidth;
                 }
             }
@@ -742,8 +786,8 @@ public static class DesktopHost
     private static DesktopGroupModel NewAcModel()
     {
         // 宽度与其它大卡统一 400；高度按内容（约 335）估一个占位值，实际仍由内容撑高
-        const double width = DesktopCardSize.BigWidth;
-        const double height = DesktopCardSize.AcSpotHeight;
+        var width = DesktopCardSize.BigWidth;
+        var height = DesktopCardSize.AcSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
         double x, y;
@@ -831,7 +875,7 @@ public static class DesktopHost
     private static DesktopGroupModel NewMediaModel()
     {
         // 与其它大卡统一 400 宽；高度由内容（约 250）自己撑
-        const double width = DesktopCardSize.BigWidth;
+        var width = DesktopCardSize.BigWidth;
         const double margin = 24;
         var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
         var x = vx + vw - width - margin;
@@ -911,8 +955,8 @@ public static class DesktopHost
     /// <summary>监控分区第一次出现：跟媒体分区同列，从这列顶端往下找第一块没被占的位置。</summary>
     private static DesktopGroupModel NewCameraModel()
     {
-        const double width = DesktopCardSize.BigWidth;
-        const double height = DesktopCardSize.CameraSpotHeight;
+        var width = DesktopCardSize.BigWidth;
+        var height = DesktopCardSize.CameraSpotHeight;
         const double margin = 24;
         var media = _layout.Groups.FirstOrDefault(g => g.IsMedia);
         var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
@@ -968,16 +1012,6 @@ public static class DesktopHost
     /// <param name="zone">要关的那块卡；null = 设置页的总开关，所有监控卡一起收掉。</param>
     public static void HideCamera(DesktopCameraVm? zone = null)
     {
-        // macOS 没有监控分区：这里只关显示开关，绝不删配置里的摄像头模型。
-        // 否则在 Mac 上点一下「关闭」，回到 Windows 后摄像头分区和选中的设备就都没了。
-        if (OperatingSystem.IsMacOS())
-        {
-            _layout.CameraHidden = true;
-            Save();
-            DesktopLog.Write("[camera] macOS 关闭监控分区：仅隐藏，保留配置");
-            return;
-        }
-
         // 模型随关闭被移出清单，眼下在哪儿得先单独记一份：重新打开时回原位
         CaptureZoneSpots();
 
@@ -1047,14 +1081,6 @@ public static class DesktopHost
     /// <summary>设置页重新打开监控分区：主监控卡（跟随设置里选中的那台摄像头）。</summary>
     public static DesktopCameraVm? ShowCamera()
     {
-        // macOS：监控分区（摄像头实时预览）依赖 Media Foundation / D3D11 解码链与 Win32 玻璃宿主，
-        // 这一版 PR 未适配 macOS —— 直接不建，避免拉起一条注定失败的采集链。
-        if (OperatingSystem.IsMacOS())
-        {
-            DesktopLog.Write("[camera] macOS 暂不支持监控分区，已跳过");
-            return null;
-        }
-
         if (_main == null) return null;
         var existing = Groups.OfType<DesktopCameraVm>()
             .FirstOrDefault(g => string.IsNullOrEmpty(g.Model.CameraDid));
@@ -1171,25 +1197,6 @@ public static class DesktopHost
     /// <summary>设置页开关：true = 重新显示（没有就新建），false = 收起。</summary>
     public static void SetDataCardShown(string key, bool on)
     {
-        // macOS 这一版没有桌面数据卡（见 OpenWindow 的说明）。
-        // 打开开关不生效；但必须允许「关」：Windows 同步过来的配置里 Shown 可能是 true，
-        // 否则用户会看到一个永远关不掉、也没有卡片的幽灵开关。
-        if (OperatingSystem.IsMacOS())
-        {
-            if (!on)
-            {
-                var macModel = _layout.Groups.FirstOrDefault(g => g.IsData && g.Metric == key);
-                if (macModel is { Shown: true })
-                {
-                    macModel.Shown = false;
-                    Save();
-                    NotifyDataCardStateChanged();
-                }
-            }
-            DesktopLog.Write($"[data-card] macOS 暂不支持桌面数据卡，忽略显隐 key={key} on={on}");
-            return;
-        }
-
         if (on)
         {
             AddDataCard(key);
@@ -1488,6 +1495,10 @@ public static class DesktopHost
     /// </summary>
     public static void RaiseAboveOverlaps(IDesktopWindow win)
     {
+        // 这一段全是 Win32（user32 的 IsWindow / GetWindowRect / SetWindowPos），
+        // macOS / Linux 上句柄不是 HWND，调进去就是 DllNotFoundException，直接跳过。
+        if (!OperatingSystem.IsWindows()) return;
+
         var h = win.Handle;
         if (h == nint.Zero || !DesktopNative.IsWindow(h)) return;
         if (!DesktopNative.GetWindowRect(h, out var mine)) return;

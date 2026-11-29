@@ -448,7 +448,12 @@ public partial class App : Application
         try
         {
             Dispatcher.UIThread.UnhandledException += (_, e) =>
+            {
                 Services.CrashLog.Write("UI", e.Exception);
+                // 兜底：单条 UI 回调抛异常不应该把整个进程带走（macOS 上就是直接 abort，
+                // 系统弹「MiHomeHub 意外退出」）。记完日志继续跑，坏掉的最多是一个组件。
+                e.Handled = true;
+            };
         }
         catch
         {

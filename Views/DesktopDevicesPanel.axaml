@@ -213,7 +213,7 @@
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <!-- MinItemWidth 与 DesktopGroupView.CardMinWidth 同步改（宿主窗口按它推算加宽一列需要多宽） -->
-                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                        <ctl:AdaptiveGridPanel Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
@@ -231,7 +231,7 @@
                           IsVisible="{Binding HasScenes}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                        <ctl:AdaptiveGridPanel Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>

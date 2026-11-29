@@ -28,6 +28,22 @@ namespace MiHomeHub.Services;
 /// </summary>
 internal static class ScreenFrost
 {
+    /// <summary>
+    /// 当前平台有没有抓屏能力。抓屏走的是 GDI，只有 Windows 有；
+    /// macOS 上 <see cref="Grab"/> 一律返回 null，浮层要退回 <see cref="SolidFallback"/> 的固定底色。
+    /// </summary>
+    internal static bool Available => OperatingSystem.IsWindows();
+
+    /// <summary>
+    /// 抓不到屏时的固定底色：深墨玻璃的不透明等效值。
+    /// <para>
+    /// 浮层原来的底色是一层 65% 半透明压深，故意留出背后抓屏磨砂的画面。没有抓屏时这层半透明
+    /// 只会直接透出壁纸 / 窗口，既没有模糊也压不住文字，看起来就是「一块透明板」；
+    /// 这里给一支实心底，观感和 Windows 上磨砂压深后的成品对齐。
+    /// </para>
+    /// </summary>
+    internal static readonly Color SolidFallback = Color.FromRgb(0x17, 0x1D, 0x2C);
+
     private const uint SrcCopy = 0x00CC0020;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;

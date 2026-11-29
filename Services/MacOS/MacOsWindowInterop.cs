@@ -100,6 +100,10 @@ internal static class MacOsWindowInterop
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_long(nint self, nint sel, long arg);
 
+    /// <summary>返回 64 位整数的无参 objc 消息（level）。</summary>
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern long objc_msgSend_long_ret(nint self, nint sel);
+
     /// <summary>参数为 BOOL（1 字节）的 objc 消息（setIgnoresMouseEvents: / setOpaque:）。</summary>
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void objc_msgSend_bool(nint self, nint sel, byte arg);
@@ -230,6 +234,21 @@ internal static class MacOsWindowInterop
         catch (Exception ex)
         {
             Debug.WriteLine($"[mac] setLevel 失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>读回窗口当前 level：拿不到指针返回 <see cref="long.MinValue"/>，供日志核对层级是否真的落下。</summary>
+    public static long GetLevel(TopLevel top)
+    {
+        if (!TryGetNativeWindow(top, out var win)) return long.MinValue;
+        try
+        {
+            return objc_msgSend_long_ret(win, sel_registerName("level"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] getLevel 失败: {ex.Message}");
+            return long.MinValue;
         }
     }
 

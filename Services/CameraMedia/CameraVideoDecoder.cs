@@ -96,6 +96,7 @@ public sealed class CameraVideoDecoder : IDisposable
     private IntPtr _hevc;
     private IntPtr _avc;
     private AvcDecodeNoDelay? _avcDecode;
+    private VideoToolboxDecoder? _vt;
     private int _width;
     private int _height;
     private bool _eof;
@@ -106,7 +107,14 @@ public sealed class CameraVideoDecoder : IDisposable
 
     public int Width => _width;
     public int Height => _height;
-    public bool IsOpen => _hevc != IntPtr.Zero || _avc != IntPtr.Zero;
+
+    /// <summary>macOS 上系统解最后一帧的状态码（0 = 正常），排查黑屏用。</summary>
+    public int LastDecoderStatus => _vt?.LastStatus ?? 0;
+
+    /// <summary>系统回调次数 / 喂进去的包数，排查「一包多帧」用。</summary>
+    public int VideoToolboxCallbacks => _vt?.CallbackCount ?? 0;
+    public int PacketsFed => _vt?.PacketCount ?? 0;
+    public bool IsOpen => _vt != null || _hevc != IntPtr.Zero || _avc != IntPtr.Zero;
 
     /// <summary>当前流的编码格式与参数集，录像封装 MP4 要用。</summary>
     public Fmp4LiveSource.VideoCodec Codec => _codec;
@@ -116,10 +124,10 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>原始采样（长度前缀、未转 Annex B）与合成偏移从拆包处原样转发，供录像使用。</summary>
     public event Action<byte[], long, int, bool, int>? SampleCaptured;
 
-    /// <summary>当前走内置软解，不依赖显卡。</summary>
-    public static bool CanUseHardware() => false;
+    /// <summary>当前走硬解：macOS 上是系统 VideoToolbox，Windows 上随包软解。</summary>
+    public static bool CanUseHardware() => OperatingSystem.IsMacOS();
 
-    /// <summary>解码能力随包内置，不依赖系统组件。</summary>
+    /// <summary>解码能力随包内置，不依赖系统组件。macOS 上就是系统自带的 VideoToolbox。</summary>
     public static bool CanUseSoftwareMft() => true;
 
     public bool Open(out string error)
@@ -143,6 +151,27 @@ public sealed class CameraVideoDecoder : IDisposable
             _source = source;
             source.SampleCaptured += (data, dts, dur, key, cto) => SampleCaptured?.Invoke(data, dts, dur, key, cto);
             _codec = source.Codec;
+
+            if (OperatingSystem.IsMacOS())
+            {
+                // macOS：HEVC / H.264 都交给系统 VideoToolbox，随包的 dll 在这条路上用不上
+                var macSize = _codec == Fmp4LiveSource.VideoCodec.Hevc
+                    ? HvcC.ReadSize(source.Extradata!)
+                    : AvcC.ReadSize(source.Extradata!);
+                _width = macSize.width;
+                _height = macSize.height;
+
+                _vt = new VideoToolboxDecoder(_codec, source.ParameterSets, source.NalLengthSize, _width, _height);
+                if (!_vt.Open(out var vtError))
+                {
+                    _vt = null;
+                    error = vtError;
+                    return false;
+                }
+                if (Debug)
+                    Console.WriteLine($"[dec] VideoToolbox 就绪 {(_codec == Fmp4LiveSource.VideoCodec.Hevc ? "HEVC" : "H.264")} {_width}x{_height}");
+                return true;
+            }
 
             if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
             {
@@ -246,6 +275,7 @@ public sealed class CameraVideoDecoder : IDisposable
     public unsafe bool TryReadFrame(ref byte[] bgra, CancellationToken ct)
     {
         if (_source == null) return false;
+        if (OperatingSystem.IsMacOS()) return TryReadMacFrame(ref bgra, ct);
         if (_codec == Fmp4LiveSource.VideoCodec.Avc) return TryReadAvcFrame(ref bgra, ct);
         if (_hevc == IntPtr.Zero) return false;
 
@@ -264,6 +294,52 @@ public sealed class CameraVideoDecoder : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>macOS 路径：一帧喂给 VideoToolbox，系统同步解完就把画面交出来。</summary>
+    private bool TryReadMacFrame(ref byte[] bgra, CancellationToken ct)
+    {
+        if (_vt == null) return false;
+
+        while (!ct.IsCancellationRequested)
+        {
+            var buf0 = bgra;
+            if (_vt.TryTakeFrame(ref buf0))
+            {
+                bgra = buf0;
+                SyncMacSize();
+                _frameCount++;
+                return true;
+            }
+            if (_eof) return false;
+
+            if (!_source!.TryReadPacket(out var packet))
+            {
+                _eof = true;
+                continue;
+            }
+
+            _vt.Feed(packet.Data, packet.Dts, packet.Duration, _source.Timescale);
+
+            var buf = bgra;
+            if (_vt.TryTakeFrame(ref buf))
+            {
+                bgra = buf;
+                SyncMacSize();
+                _frameCount++;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>真正解出来的尺寸可能和参数集里写的差几行（1088 → 1080），上层按这个开位图。</summary>
+    private void SyncMacSize()
+    {
+        if (_vt == null) return;
+        _width = _vt.Width;
+        _height = _vt.Height;
     }
 
     /// <summary>H.264 路径：一个采样一次 DecodeFrameNoDelay，有画面就立刻转 BGRA。</summary>
@@ -452,9 +528,11 @@ public sealed class CameraVideoDecoder : IDisposable
     public void Dispose()
     {
         try { _source?.Dispose(); } catch { }
+        try { _vt?.Dispose(); } catch { }
         try { if (_hevc != IntPtr.Zero) de265_free_decoder(_hevc); } catch { }
         try { if (_avc != IntPtr.Zero) WelsDestroyDecoder(_avc); } catch { }
         _source = null;
+        _vt = null;
         _hevc = IntPtr.Zero;
         _avc = IntPtr.Zero;
         _avcDecode = null;

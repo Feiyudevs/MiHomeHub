@@ -66,10 +66,11 @@ if (-not [regex]::IsMatch($targetVersion, '^\d+\.\d+\.\d+$')) {
 }
 
 # ---- update notes: 未显式传入时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
+# 这个清单是 Windows 的 update.json，只取 Windows + 共用条目，Mac 专属变化不进来。
 if (-not $Notes) {
     $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
     if (Test-Path -LiteralPath $changeScript) {
-        $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
+        $Notes = (@(& $changeScript -Notes -Version $targetVersion -Platform windows) -join "`n")
     }
 }
 

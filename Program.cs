@@ -30,6 +30,16 @@ internal sealed class Program
         // 「卡死 / 闪退」，没有现场信息就无从定位。这里尽量早挂上，连启动期异常一起收。
         Services.RuntimeDiagnostics.Install();
 
+        // 多路同时解码自检（只读）：三路一起解，看哪一路黑屏 / 闪黑。
+        var clm = Array.FindIndex(args, a => a.Equals("--camera-live-multi", StringComparison.OrdinalIgnoreCase));
+        if (clm >= 0)
+        {
+            var rest = args.Skip(clm + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var seconds = rest.Length > 0 && int.TryParse(rest[0], out var s) ? s : 10;
+            Services.CameraMedia.CameraLiveProbe.RunMultiAsync(seconds).GetAwaiter().GetResult();
+            return;
+        }
+
         // 内置摄像头画面链路自检（只读）：释放内置画面源、硬解取帧、落一张样张后退出。
         var clp = Array.FindIndex(args, a => a.Equals("--camera-live-probe", StringComparison.OrdinalIgnoreCase));
         if (clp >= 0)
@@ -42,13 +52,15 @@ internal sealed class Program
         }
 
         // 内置摄像头声音自检（只读）：起画面源、走 RTSP 收音频、落一段 WAV 后退出。
-        var cap = Array.FindIndex(args, a => a.Equals("--camera-audio-probe", StringComparison.OrdinalIgnoreCase));
+        var cap = Array.FindIndex(args, a => a.Equals("--camera-audio-probe", StringComparison.OrdinalIgnoreCase)
+            || a.Equals("--camera-audio-play", StringComparison.OrdinalIgnoreCase));
         if (cap >= 0)
         {
+            var play = args[cap].Equals("--camera-audio-play", StringComparison.OrdinalIgnoreCase);
             var rest = args.Skip(cap + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
             var did = rest.Length > 0 ? rest[0] : null;
             var seconds = rest.Length > 1 ? int.TryParse(rest[1], out var s) ? s : 4 : 4;
-            Services.CameraMedia.CameraLiveProbe.RunAudioAsync(did, seconds).GetAwaiter().GetResult();
+            Services.CameraMedia.CameraLiveProbe.RunAudioAsync(did, seconds, play).GetAwaiter().GetResult();
             return;
         }
 

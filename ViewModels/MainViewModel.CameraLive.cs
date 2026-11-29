@@ -54,10 +54,10 @@ public partial class MainViewModel
     [ObservableProperty] private int _cameraFrameVersion;
 
     /// <summary>
-    /// 详情页「实时画面」入口是否显示。macOS 的内置画面源（openh264 解码、MP4 封装）仍是 Windows 资产，
-    /// 先隐藏入口，避免用户点进去走到必然失败的路径；Windows 行为不变。
+    /// 详情页「实时画面」入口是否显示。macOS 走系统 VideoToolbox 解码，和 Windows 一样可用；
+    /// 只有非摄像头设备不显示这个入口。
     /// </summary>
-    public bool ShowCameraPanel => DrawerDevice is { IsCamera: true } && SupportsWindowsOnlyDesktopFeatures;
+    public bool ShowCameraPanel => DrawerDevice is { IsCamera: true } && SupportsCameraLive;
 
     partial void OnDrawerDeviceChanged(MijiaDevice? value) => OnPropertyChanged(nameof(ShowCameraPanel));
 
@@ -143,7 +143,7 @@ public partial class MainViewModel
         }
 
         _cameraStreamDid = d.Did;
-        _cameraStreamVideoOnly = d.IsCameraVideoOnly;
+        _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
         var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
         _cameraCts = new CancellationTokenSource();
         var token = _cameraCts.Token;
@@ -154,7 +154,9 @@ public partial class MainViewModel
             Name = "CameraLiveDecode",
         };
         // Media Foundation 必须在 MTA 线程上跑，主线程是 STA 会卡在消息泵上。
-        thread.SetApartmentState(ApartmentState.MTA);
+        // macOS 没有 COM 公寓模型，调 SetApartmentState 直接抛 PlatformNotSupportedException，
+        // 那里用系统 VideoToolbox 解，普通后台线程就够。
+        if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
 

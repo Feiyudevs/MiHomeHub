@@ -191,6 +191,23 @@
                 PointerReleased="OnResizeReleased"
                 PointerCaptureLost="OnResizeCaptureLost" />
 
+        <!-- 高度拖拽条：上下缘各一条，光标是竖向双箭头。
+             监控卡的高度由 16:9 画面推出来、不接受手拉，折叠态只剩标题栏，两种都由 ShowHeightGrips 决定。 -->
+        <Border Name="ResizeGripTop" Classes="HeightGrip" Height="7" VerticalAlignment="Top"
+                IsVisible="{Binding ShowHeightGrips}"
+                Background="Transparent" Cursor="SizeNorthSouth"
+                PointerPressed="OnHeightTopPressed"
+                PointerMoved="OnHeightMoved"
+                PointerReleased="OnHeightReleased"
+                PointerCaptureLost="OnHeightCaptureLost" />
+        <Border Name="ResizeGripBottom" Classes="HeightGrip" Height="7" VerticalAlignment="Bottom"
+                IsVisible="{Binding ShowHeightGrips}"
+                Background="Transparent" Cursor="SizeNorthSouth"
+                PointerPressed="OnHeightBottomPressed"
+                PointerMoved="OnHeightMoved"
+                PointerReleased="OnHeightReleased"
+                PointerCaptureLost="OnHeightCaptureLost" />
+
         <!-- 四角拉伸：宽高一起跟着手走，没有任何固定比例。
              热区往内让 3px（卡片圆角 20，贴角那一小块点在圆角外收不到事件）。
              这些条排在左右缘之后，因此角上的命中归四角。 -->

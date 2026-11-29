@@ -36,15 +36,16 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
 
 | 组件 | 版本 | 用途 | 许可证 |
 | --- | --- | --- | --- |
-| go2rtc | 1.9.15（内置构建含本地补丁） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
-| libde265 | 1.0.15 | HEVC 软解 | LGPL-2.1 |
-| OpenH264 | 2.4.1（Cisco win64 二进制） | H.264 软解 | BSD-2-Clause |
+| go2rtc | 1.9.15（各平台内置构建均含本地补丁） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
+| VideoToolbox | 系统框架（macOS 10.13+） | macOS 上的 HEVC / H.264 内置解码 | 随系统提供 |
+| libde265 | 1.0.15 | Windows 上的 HEVC 软解 | LGPL-2.1 |
+| OpenH264 | 2.4.1（Cisco win64 二进制） | Windows 上的 H.264 软解 | BSD-2-Clause |
 | MinGW 运行库（libgcc / libstdc++ / libwinpthread） | — | libde265 的 Windows 运行依赖 | GPL-3.0 with GCC exception / BSD 类 |
 
 参考链接：
 
 - go2rtc：https://github.com/AlexxIT/go2rtc
-  本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，并为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风）；改动仍按 MIT 许可随本程序分发。
+  本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，并为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风）。Windows 与 macOS 的内置构建都编译自同一份打了补丁的源码（macOS 为 amd64 / arm64 两份），改动仍按 MIT 许可随本程序分发。
 - libde265：https://github.com/strukturag/libde265
 - OpenH264：https://github.com/cisco/openh264
 

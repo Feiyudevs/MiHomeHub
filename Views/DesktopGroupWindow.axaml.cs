@@ -94,6 +94,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     // 四角拉伸：宽高一起改（无固定比例），高度落盘进模型的 Height
     private bool _cornerResize;
+
+    /// <summary>只改高度（拖上 / 下缘）：宽度与 X 一律不动，复用四角那套会话。</summary>
+    private bool _verticalOnly;
     private double _resizeStartHeight;
     private int _resizeStartY;
     private bool _resizeFromTop;
@@ -242,9 +245,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
         if (_hwnd == nint.Zero) return;
 
-        // 调试口子：MIHOMEHUB_DESKTOP_DEBUG=1 时不贴桌面、改为置顶普通窗口，
-        // 方便在其它窗口之上肉眼核对卡片排版/圆角/磨砂（正式运行时环境变量不存在，走正常贴桌面路径）。
-        if (DebugMode)
+        // 显式置顶预览（MIHOMEHUB_DESKTOP_PREVIEW=1）：不贴桌面、改成置顶普通窗口，
+        // 方便在其它窗口之上肉眼核对卡片排版/圆角/磨砂。日志开关不再影响层级。
+        if (DesktopPreview.OnTop)
         {
             Topmost = true;
             DesktopEmbed.KillSystemFrame(_hwnd);
@@ -329,8 +332,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (SystemDecorations != Avalonia.Controls.SystemDecorations.None)
             SystemDecorations = Avalonia.Controls.SystemDecorations.None;
 
-        // 调试口子：macOS 上也允许「不贴桌面、置顶普通窗口」，方便肉眼核对排版
-        if (DebugMode)
+        // 显式置顶预览（MIHOMEHUB_DESKTOP_PREVIEW=1）：只在需要肉眼核对排版时置顶，
+        // 日志开关不参与层级判定 —— 分区任何时候都不该浮到普通窗口之上
+        if (DesktopPreview.OnTop)
         {
             Topmost = true;
             ApplyChromeMac();
@@ -358,6 +362,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 上次退出前钉住的分区：开机直接回到浮层
         if (_vm.IsTopmost)
             MacOsWindowInterop.SetFloatingLevel(this);
+
+        DesktopLog.Write($"[layer] mac group name={_vm.Name} level={MacOsWindowInterop.GetLevel(this)} " +
+                         $"want={(_vm.IsTopmost ? MacOsWindowInterop.FloatingWindowLevel : MacOsWindowInterop.DesktopCardWindowLevel)}");
     }
 
     /// <summary>
@@ -420,9 +427,6 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// 一块方形边（没有磨砂时尤其明显，看着像卡片内部叠了一圈多余的细框）。
     /// </summary>
     private const int MacCorner = 20;
-
-    private static readonly bool DebugMode =
-        Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
 
     /// <summary>重打圆角 + 磨砂 + 桌面层级（外观变更、尺寸变化后调用）。Windows 走玻璃宿主，macOS 走自建效果层。</summary>
     public void ApplyChrome()
@@ -690,7 +694,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
         if (DesktopGroupView.IsInteractiveSource(e.Source as Visual)) return;
         e.Handled = true;
-        if (DesktopNative.GetCursorPos(out var p))
+        if (CursorPosition.TryGet(out var p))
             DesktopHost.OpenGroupMenu(_vm, new PixelRect(p.X, p.Y, 1, 1));
     }
 
@@ -1098,14 +1102,15 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     // 例外是监控卡：画面必须保持 16:9，高度由宽度推出来（多出来的高度只会是一片空卡），
     // 所以它只认宽度，四角拉的是宽，高自动跟着宽走。
 
-    public void BeginCornerResize(bool fromLeft, bool fromTop)
+    public void BeginCornerResize(bool fromLeft, bool fromTop, bool verticalOnly = false)
     {
         if (_vm.Collapsed) return;
-        if (!DesktopNative.GetCursorPos(out var p)) return;
+        if (!CursorPosition.TryGet(out var p)) return;
 
         _resizing = true;
         _cornerResize = true;
-        _resizeFromLeft = fromLeft;
+        _verticalOnly = verticalOnly;
+        _resizeFromLeft = verticalOnly ? false : fromLeft;
         // 监控卡不认高度：上边也当左右缘拖，不挪 Y
         _resizeFromTop = fromTop && SupportsCustomHeight;
         _dragCursor = (p.X, p.Y);
@@ -1126,10 +1131,21 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _frame.BeginDragLite();
     }
 
+    /// <summary>
+    /// 按住上 / 下缘只改高度：与四角共用同一条会话（<see cref="_verticalOnly"/> 让宽度不动）。
+    /// 监控卡的高度由 16:9 画面推出来，折叠态只有一条标题栏，这两种直接不接手势。
+    /// </summary>
+    public void BeginHeightResize(bool fromTop)
+    {
+        if (!SupportsCustomHeight) return;
+        BeginCornerResize(fromLeft: false, fromTop: fromTop, verticalOnly: true);
+    }
+
     public void UpdateCornerResize()
     {
-        if (!_resizing || !_cornerResize || !DesktopNative.GetCursorPos(out var p)) return;
-        var scale = RenderScaling <= 0 ? 1 : RenderScaling;
+        if (!_resizing || !_cornerResize || !CursorPosition.TryGet(out var p)) return;
+        // Windows 的光标是物理像素，除缩放换回 DIP；macOS 的光标本就是逻辑点（系数 1）。
+        var scale = OperatingSystem.IsWindows() && RenderScaling > 0 ? RenderScaling : 1.0;
         var dx = (p.X - _dragCursor.X) / scale;
         var dy = (p.Y - _dragCursor.Y) / scale;
         var (vx, vy, _, _) = DesktopEmbed.VirtualScreen();
@@ -1137,7 +1153,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         double width;
         var x = _resizeStartX;
 
-        if (_resizeFromLeft)
+        if (_verticalOnly)
+        {
+            // 只拖上 / 下缘：宽度与 X 一律不动
+            width = _resizeStartWidth;
+        }
+        else if (_resizeFromLeft)
         {
             // 右缘钉住：宽度变化反推 X，左缘不许拖出虚拟桌面
             var maxWidth = Math.Max(Models.DesktopGroupModel.MinWidth,
@@ -1181,6 +1202,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (!_resizing || !_cornerResize) return;
         _resizing = false;
         _cornerResize = false;
+        _verticalOnly = false;
 
         _vm.Width = Math.Round(Width);
         if (SupportsCustomHeight)

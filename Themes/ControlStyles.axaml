@@ -342,6 +342,13 @@
             <Setter Property="Data" Value="{StaticResource MacGlyphZoom}"/>
             <Setter Property="Stroke" Value="#0B5A1E"/>
         </Style>
+        <!-- 苹果官方行为：鼠标移进这一组（任意一颗灯，或者灯与灯之间的空隙）时，三颗符号同时浮出；
+             整组移出后一起隐藏。组容器必须铺一层透明底，否则 Panel 不参与命中测试，
+             StackPanel:pointerover 永远不成立。 -->
+        <Style Selector="StackPanel.MacLightsGroup:pointerover Button.MacLight /template/ Path#Glyph">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
+        <!-- 兜底：万一容器悬停没命中（比如以后换了别的容器），单颗灯自己悬停时仍出符号 -->
         <Style Selector="Button.MacLight:pointerover /template/ Path#Glyph">
             <Setter Property="IsVisible" Value="True"/>
         </Style>

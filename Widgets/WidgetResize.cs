@@ -1,34 +1,78 @@
+﻿// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
-using Avalonia.Layout;
 using Avalonia.Input;
 using Avalonia.Media;
-using MiHomeHub.Widgets;
-using MiHomeHub.Widgets;
+using MiHomeHub.Services;
+using MiHomeHub.Services.MacOS;
+using Path = Avalonia.Controls.Shapes.Path;
 
 namespace MiHomeHub.Widgets;
 
 /// <summary>
-/// 桌面组件「右下角拖拽改尺寸」的唯一实现（移动窗口仍在各组件自己的
-/// <c>OnSurfacePressed/Moved/Released</c> 里，因为那段要跟对齐辅助线耦合）。
+/// 桌面组件四周的八个缩放热区。命名与窗口边框的八向缩放一致：
+/// 四条边各一个、四个角各一个；角压在边上（和系统窗口一样，角优先）。
+/// </summary>
+internal enum WidgetResizeZone
+{
+    None = 0,
+
+    Left,
+    Right,
+    Top,
+    Bottom,
+
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// <summary>热区方向的判定（枚举本体不能带成员，放成扩展方法）。</summary>
+internal static class WidgetResizeZoneExtensions
+{
+    /// <summary>这次拖拽改不改宽度（左右两条边与四个角都改）。</summary>
+    public static bool ChangesWidth(this WidgetResizeZone zone)
+        => zone is WidgetResizeZone.Left or WidgetResizeZone.Right or WidgetResizeZone.TopLeft
+            or WidgetResizeZone.TopRight or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight;
+
+    /// <summary>这次拖拽改不改高度（上下两条边与四个角都改）。</summary>
+    public static bool ChangesHeight(this WidgetResizeZone zone)
+        => zone is WidgetResizeZone.Top or WidgetResizeZone.Bottom or WidgetResizeZone.TopLeft
+            or WidgetResizeZone.TopRight or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight;
+
+    /// <summary>右缘钉住：拖左缘 / 左上角 / 左下角时，窗口的 X 跟着手走。</summary>
+    public static bool KeepsRightEdge(this WidgetResizeZone zone)
+        => zone is WidgetResizeZone.Left or WidgetResizeZone.TopLeft or WidgetResizeZone.BottomLeft;
+
+    /// <summary>下缘钉住：拖上缘 / 左上角 / 右上角时，窗口的 Y 跟着手走。</summary>
+    public static bool KeepsBottomEdge(this WidgetResizeZone zone)
+        => zone is WidgetResizeZone.Top or WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight;
+
+    /// <summary>是不是四个角（角上给斜向光标，边上给单向光标）。</summary>
+    public static bool IsCorner(this WidgetResizeZone zone)
+        => zone is WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight
+            or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight;
+}
+
+/// <summary>
+/// 桌面组件「四周拖拽改尺寸」的唯一实现。
 ///
 /// 约定：
-/// ① 热区 = 卡片右下角 <see cref="GripDip"/>×<see cref="GripDip"/> 的方块，几何判定、
-///    不依赖任何子控件 —— 组件内部怎么排都不能把这个角挡住；
-/// ② 尺寸存**实例 options** 的 <c>w</c>/<c>h</c>（DIP），随 widgets.json 一起落盘，
-///    绝不写类型默认值（否则缩放一个实例会改掉整个类型的默认尺寸）；
-/// ③ 缩放全程只改 <see cref="Window.Width"/>/<c>Height</c>；玻璃宿主由卡片 WndProc 的
-///    <c>WM_WINDOWPOSCHANGING</c> 同帧跟随（不重采），松手后再做一次 <c>SyncGlass</c> 对账；
-/// ④ 尺寸规范见 <see cref="WidgetGrid"/>：宽高只允许 1:1 / 2:1 / 1:2 三种形状，
-///    格数只取 2 的幂（2/4/8/16），且落在基准格 <see cref="WidgetGrid.Unit"/>（50 DIP）的整数倍上；
-///    范围锁在「设计格数 ×[0.5, 3]」（实际有效档位就是减半 / 加倍，最小 2 格 = 100 DIP；
-///    个别组件可在 <see cref="WidgetGrid.Fit"/> 里传自己的 minCells 单独放宽到 1 格 = 50 DIP），
-///    缩到画不下内容之前就停住，避免出现裁切一半的卡片。拖把手时**实时**归一化到合法形状，
-///    松手落盘与读档回放走同一个 <see cref="WidgetGrid.Fit"/>，不会出现三种形状以外的尺寸。
+/// ① 热区 = 贴着窗口外沿的一圈：四条边各 <see cref="EdgeBandDip"/>、四个角各
+///    <see cref="CornerDip"/>×<see cref="CornerDip"/>，与肉眼看到的窗口边框完全重合 ——
+///    macOS 与 Windows 的系统窗口都是这个布局，用户把指针放到边上就知道能拉；
+/// ② 光标由热区条自己带（<see cref="Cursor"/>），按下与移动仍由窗口的 tunnel 处理器统一分发，
+///    命中判定走 <see cref="HitZone"/> 的几何计算 —— 组件内部怎么排都不能把边吞掉；
+/// ③ 缩放全程只改 <see cref="Window.Width"/>/<c>Height</c>（拖左缘 / 上缘时连同
+///    <see cref="Window.Position"/> 一起挪，视觉上就是对面那条边钉住）；
+/// ④ 尺寸存实例 options 的 <c>w</c>/<c>h</c>（DIP），随 widgets.json 一起落盘，
+///    绝不写类型默认值（否则缩放一个实例会改掉整个类型的默认尺寸）。
 /// </summary>
 internal static class WidgetResize
 {
@@ -42,17 +86,18 @@ internal static class WidgetResize
     /// 「智能布局补宽」标记（<c>wf=1</c>）：宽度是列内左右对齐算出来的，比格点宽出不超过一个呼吸位
     /// （见 <c>WidgetSmartLayout</c> 的 ②″）。读档时不能再被 <see cref="WidgetGrid.Fit"/> 拉回格点，
     /// 否则上面宽卡的宽度一重启就缩回去，又和下面并排的两张窄卡错开。
-    /// 用户手动拖右下角缩放、或「重置组件大小」都会清掉这个标记（拖出来的尺寸本来就在格点上）。
+    /// 用户手动拖任意一条边缩放、或「重置组件大小」都会清掉这个标记（拖出来的尺寸本来就在格点上）。
     /// </summary>
     public const string KeyFillWidth = "wf";
 
     /// <summary>
-    /// 右下角热区边长（DIP）。
-    /// ⚠️ 热区**不能贴着窗口直角**：卡片圆角由 Border 的 <c>ICustomHitTest</c> 参与命中判定，
-    /// 圆角弧线外面那一小块（默认 20 半径时最外侧约 6~9 DIP）点了 Avalonia 收不到事件，
-    /// 把手贴在角上就会「看得见、拖不动」。所以整个热区往内让 <see cref="GripInsetDip"/>，见 <see cref="IsInGrip"/>。
+    /// 四条边的热区宽度（DIP）。取 6 与系统窗口自带的缩放边同一档：
+    /// 再宽就会把卡面贴边的按钮盖住，再窄就得瞄准着找。
     /// </summary>
-    public const double GripDip = 20;
+    public const double EdgeBandDip = 6;
+
+    /// <summary>四个角的热区边长（DIP）：比边厚一截，转角处好抓。</summary>
+    public const double CornerDip = 16;
 
     // ───────────────── UiScale 空间转换 ─────────────────
     // 语义约定：options（widgets.json）里永远是**设计空间**的 DIP 值；
@@ -69,31 +114,7 @@ internal static class WidgetResize
             ? new Size(actual.Width / UiScale.Factor, actual.Height / UiScale.Factor)
             : actual;
 
-    private static Cursor? _gripCursor;
-    private static Cursor? _arrowCursor;
-
-    /// <summary>把手常态浓度（鼠标在卡片上，但没压到右下角热区）。</summary>
-    private static readonly IBrush GripIdleBrush = new SolidColorBrush(Colors.White, 0.30);
-
-    /// <summary>把手加亮浓度（鼠标压在热区里 = 「这里可以拖」）。</summary>
-    private static readonly IBrush GripHotBrush = new SolidColorBrush(Colors.White, 0.85);
-
-    /// <summary>正在进行中的缩放会话数：>0 时指针离开了卡片也不收把手（按着拖过界时会闪）。</summary>
-    private static int _activeSessions;
-
-    private static bool IsInteracting => _activeSessions > 0;
-
-    /// <summary>缩放会话开始 / 结束（由 <see cref="WidgetResizeSession"/> 调用）。</summary>
-    internal static void BeginSession() => _activeSessions++;
-
-    /// <summary>缩放会话收尾：次数归零后按真实光标位置把把手显隐对账一次（拖过界松手时收起）。</summary>
-    internal static void EndSession(Window win)
-    {
-        _activeSessions = Math.Max(0, _activeSessions - 1);
-        SyncHover(win);
-    }
-
-    /// <summary>该实例的尺寸是否被右下角把手改过（右键菜单「重置组件大小」只在此时出现）。</summary>
+    /// <summary>该实例的尺寸是否被四周的手柄改过（右键菜单「重置组件大小」只在此时出现）。</summary>
     /// <remarks>
     /// 只被智能布局补过宽（<c>wf=1</c>、且没改高度）不算「用户改过尺寸」：那是布局为了列内边缘对齐
     /// 自己算出来的，菜单里不该冒出一个「重置组件大小」让用户去手动收拾。
@@ -179,309 +200,340 @@ internal static class WidgetResize
     }
 
     /// <summary>
-    /// 点是否落在右下角热区（<paramref name="p"/> 是相对窗口的 DIP 坐标）。
-    ///
-    /// 热区 = 距右边、下边各 <c>GripInsetDip</c> 起、边长 <see cref="GripDip"/> 的方块。
-    /// inset 取卡片圆角半径的 0.34 倍（下限 7）：可命中区域的外角点 (w-i, h-i) 到圆心的距离
-    /// (r-i)·√2 ≤ r，恒落在圆角内部（半径 20 时 18.7 &lt; 20），所以热区可以贴得很近 ——
-    /// 这里的 inset 只用来「避开圆角外的死区」，不再额外多让，把手因此看起来就在右下角上。
+    /// 点落在哪个缩放热区（<paramref name="p"/> 是相对窗口的 DIP 坐标）。
+    /// 四角优先于四边，和系统窗口边框的优先级一致。
     /// </summary>
-    public static bool IsInGrip(Window win, Point p)
+    public static WidgetResizeZone HitZone(Window win, Point p)
     {
         double w = win.Bounds.Width, h = win.Bounds.Height;
-        if (w <= 1 || h <= 1) return false;
+        if (w <= 1 || h <= 1) return WidgetResizeZone.None;
+        if (p.X < 0 || p.Y < 0 || p.X > w || p.Y > h) return WidgetResizeZone.None;
 
-        double inset = GripInsetDip;
-        double right = w - inset, bottom = h - inset;
-        return p.X <= right && p.X >= right - GripDip
-            && p.Y <= bottom && p.Y >= bottom - GripDip;
+        bool nearLeft = p.X <= CornerDip;
+        bool nearRight = p.X >= w - CornerDip;
+        bool nearTop = p.Y <= CornerDip;
+        bool nearBottom = p.Y >= h - CornerDip;
+
+        if (nearLeft || nearRight)
+        {
+            if (nearTop) return nearLeft ? WidgetResizeZone.TopLeft : WidgetResizeZone.TopRight;
+            if (nearBottom) return nearLeft ? WidgetResizeZone.BottomLeft : WidgetResizeZone.BottomRight;
+        }
+
+        if (p.X <= EdgeBandDip) return WidgetResizeZone.Left;
+        if (p.X >= w - EdgeBandDip) return WidgetResizeZone.Right;
+        if (p.Y <= EdgeBandDip) return WidgetResizeZone.Top;
+        if (p.Y >= h - EdgeBandDip) return WidgetResizeZone.Bottom;
+        return WidgetResizeZone.None;
     }
 
-    /// <summary>热区内缩量（DIP）：卡片圆角越大越往里让，保证热区整个落在可命中区域里。</summary>
-    private static double GripInsetDip => Math.Max(7, GlassStyleService.WidgetCornerRadius * 0.34);
+    /// <summary>热区对应的系统光标：边是单向双箭头，角是斜向双箭头。</summary>
+    public static StandardCursorType CursorOf(WidgetResizeZone zone) => zone switch
+    {
+        WidgetResizeZone.Left or WidgetResizeZone.Right => StandardCursorType.SizeWestEast,
+        WidgetResizeZone.Top or WidgetResizeZone.Bottom => StandardCursorType.SizeNorthSouth,
+        WidgetResizeZone.TopLeft => StandardCursorType.TopLeftCorner,
+        WidgetResizeZone.TopRight => StandardCursorType.TopRightCorner,
+        WidgetResizeZone.BottomLeft => StandardCursorType.BottomLeftCorner,
+        WidgetResizeZone.BottomRight => StandardCursorType.BottomRightCorner,
+        _ => StandardCursorType.Arrow,
+    };
 
     /// <summary>
-    /// 悬停反馈（只在非拖拽态调用）：
-    /// ① 光标 —— 热区里给「右下角斜箭头」，其它地方恢复普通箭头；
-    /// ② 把手 —— 鼠标在卡片上才显示（默认藏着，不抢内容视觉），压进热区时加亮。
-    /// 拖拽中改光标会让光标在缩放/移动之间闪，所以这段只在悬停路径里走。
-    /// </summary>
-    public static void UpdateCursor(Window win, Point p)
-    {
-        bool grip = IsInGrip(win, p);
-        var want = grip
-            ? _gripCursor ??= new Cursor(StandardCursorType.BottomRightCorner)
-            : _arrowCursor ??= new Cursor(StandardCursorType.Arrow);
-        if (!ReferenceEquals(win.Cursor, want)) win.Cursor = want;
-
-        if (GripOf(win) is { } marker)
-        {
-            if (!marker.IsVisible) marker.IsVisible = true;
-            var brush = grip ? GripHotBrush : GripIdleBrush;
-            if (!ReferenceEquals(marker.Stroke, brush)) marker.Stroke = brush;
-        }
-    }
-
-    /// <summary>
-    /// 按真实光标位置对账把手显隐：松手时指针可能已经在卡片外（拖过界），
-    /// 这时不该留一个把手在屏上。缩放会话收尾时调用。
-    /// </summary>
-    public static void SyncHover(Window win)
-    {
-        if (IsInteracting) return;
-        if (GripOf(win) is not { } marker) return;
-        marker.IsVisible = IsCursorInside(win);
-        if (!ReferenceEquals(marker.Stroke, GripIdleBrush)) marker.Stroke = GripIdleBrush;
-    }
-
-    /// <summary>屏幕光标是否落在本窗矩形内（物理像素，和 GetWindowRect 同系）。</summary>
-    private static bool IsCursorInside(Window win)
-    {
-        var hwnd = win.TryGetPlatformHandle()?.Handle ?? nint.Zero;
-        if (hwnd == nint.Zero) return false;
-        if (!Win32.GetCursorPos(out var cp)) return false;
-        if (!Win32.GetWindowRect(hwnd, out var r)) return false;
-        return cp.X >= r.Left && cp.X < r.Right && cp.Y >= r.Top && cp.Y < r.Bottom;
-    }
-
-    /// <summary>从窗口内容里取回把手（<see cref="AttachGrip"/> 把它包在 <c>Border.Child</c> 的 Panel 里）。</summary>
-    private static Avalonia.Controls.Shapes.Path? GripOf(Window win)
-        => win.Content is Border { Child: Panel { Tag: GripTag } host }
-            ? host.Children.OfType<Avalonia.Controls.Shapes.Path>().LastOrDefault()
-            : null;
-
-    /// <summary>
-    /// 在卡片内容之上叠一个右下角把手（三条斜线）：纯视觉提示，<c>IsHitTestVisible=false</c>，
-    /// 命中判定始终走 <see cref="IsInGrip"/> 的几何判定，免得被某个子控件把点击吃掉。
+    /// 把卡片包进「卡片 + 八条热区 + 四角记号」的面板，作为窗口新的 <c>Content</c>。
     ///
-    /// 做法是把 <c>Border.Child</c> 包进一个 Panel（原内容 + 把手），不改任何 XAML：
-    /// 组件窗口结构各不相同，逐个改 XAML 容易漏，包一层对所有组件一致。
-    ///
-    /// 这里是**缩放语义的唯一分发点**（<see cref="IWidgetWindow.ResizeMode"/>）：
-    /// · <see cref="WidgetResizeMode.Reflow"/>（默认）→ 原样挂把手，窗口变大 = 画布变大、显示更多内容；
-    /// · <see cref="WidgetResizeMode.Scale"/> → 额外把内容钉进「设计尺寸画布」并套
-    ///   <c>Viewbox</c>，窗口变大 = 整块 UI（字号/间距/图标）同比放大。
-    ///
-    /// ⭐ 默认<b>隐藏</b>，鼠标移入卡片才显示、移出即收 —— 常驻显示会让每个组件角落都多三道线，
-    /// 静态观感太吵；用户去抓右下角时它自己会出来（压进热区还会加亮）。
+    /// 为什么热区是**独立控件**而不是几何判定：
+    /// ① 光标形状由 Avalonia 按「指针下面的控件」自动切换，热区条自带 Cursor，边角光标就跟着走了，
+    ///    不用在每个 PointerMoved 里手算一遍；
+    /// ② 卡片 Border 的圆角会吃掉最外侧一小块命中（点下去收不到事件），热区条挂在卡片外面、
+    ///    是窗口内容树的兄弟节点，圆角外的那一小块也能抓到 —— 这正是「贴角上看不见、拖不动」的由来。
+    /// 按下仍由窗口的 tunnel 处理器统一分发（先让下拉 / 按钮拿到，再判热区）。
     /// </summary>
-    /// <param name="win">组件窗口（用来读 <see cref="IWidgetWindow.ResizeMode"/>）。</param>
-    /// <param name="card">卡片根 Border（<c>win.Content</c>）。</param>
-    /// <param name="design">组件设计尺寸（DIP）：Scale 语义下作为「设计画布」的固定大小。</param>
-    public static void AttachGrip(Window win, Border card, Size design)
+    public static WidgetResizeOverlay AttachOverlay(Window win, Border card)
     {
-        if (card.Child is null || card.Child is Panel { Tag: GripTag }) return;
+        if (win.Content is Panel { Tag: WidgetResizeOverlay existing })
+            return existing;
 
-        Control content = card.Child;
-
-        // ① 缩放语义 = Scale：内容钉死在设计画布上，再由 Viewbox 整体等比缩放。
-        //    ⚠️ 必须先 card.Child = null 再建画布：内容还挂在 Border 上时直接
-        //    new Grid { Children = { content } } 会抛 "The Control already has a parent."
-        if (win is IWidgetWindow { ResizeMode: WidgetResizeMode.Scale })
-        {
-            card.Child = null;
-            content = new Viewbox
-            {
-                Stretch = Stretch.Uniform,
-                StretchDirection = StretchDirection.Both,
-                Child = new Grid
-                {
-                    Width = design.Width,
-                    Height = design.Height,
-                    Children = { content },
-                },
-            };
-        }
-
-        // ② UiScale：内容再包一层 LayoutTransformControl（等比放大，Avalonia 无 WPF 式 LayoutTransform 属性）。
-        // 卡片本体（win.Content 的 Border）不动 —— GripOf / IsInGrip 的窗口空间几何判定不受影响；
-        // 把手在 transform 外，保持设计尺寸的视觉。
-        if (UiScale.Active)
-        {
-            // ⚠️ 必须先 card.Child = null 再包：原内容还挂在 Border 上时直接
-            //    new LayoutTransformControl { Child = content } 会抛
-            //    "The Control already has a parent."，组件恢复整批失败。
-            card.Child = null;
-            content = new Avalonia.Controls.LayoutTransformControl
-            {
-                LayoutTransform = new ScaleTransform(UiScale.Factor, UiScale.Factor),
-                Child = content,
-            };
-        }
-
-        var grip = new Avalonia.Controls.Shapes.Path
-        {
-            Data = Geometry.Parse("M 0,9 L 9,0 M 0,5 L 5,0 M 0,1 L 1,0"),
-            Stroke = GripIdleBrush,
-            StrokeThickness = 1.2,
-            StrokeLineCap = PenLineCap.Round,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, GripInsetDip - 1, GripInsetDip - 1),
-            IsHitTestVisible = false,
-            IsVisible = false,
-        };
-
-        var content2 = content;
-        card.Child = null;
-        card.Child = new Panel { Tag = GripTag, Children = { content2, grip } };
-
-        card.PointerEntered += (_, _) => grip.IsVisible = true;
-        card.PointerExited += (_, _) =>
-        {
-            // 按着拖过界时指针已经在卡片外了，但把手要留着（否则拖一半就闪没了）
-            if (IsInteracting) return;
-            grip.IsVisible = false;
-        };
+        // 先摘父级再挂：card 还挂在窗口上时直接塞进 Panel 会抛 "The Control already has a parent."
+        win.Content = null;
+        var overlay = new WidgetResizeOverlay(card);
+        win.Content = overlay.Host;
+        return overlay;
     }
-
-    /// <summary>
-    /// 界面缩放热切换（不重启）：把**已经建好**的组件窗口换到新因子。
-    ///
-    /// 两件事：
-    /// ① 内容缩放层 —— 建窗时因子 = 1 的实例根本没有 LayoutTransformControl，
-    ///    这里现场补一层（先把内容从 Panel 里摘出来再挂，绝不「已有父级还认父」）；
-    /// ② 窗口尺寸 —— 窗口里存的是**实际值**，先 ÷ 旧因子还原设计值，再 × 新因子。
-    ///    设计值不变，所以 widgets.json 不用改，换回来也不会漂移。
-    /// </summary>
-    /// <returns>确实动过这个窗口（调用方还要做落位钳制 / 玻璃对账）</returns>
-    public static bool ApplyUiScale(Window win, double oldFactor, double newFactor)
-    {
-        if (win.Content is not Border card || card.Child is not Panel { Tag: GripTag } host)
-            return false;
-        if (oldFactor <= 0 || newFactor <= 0) return false;
-
-        var scale = new ScaleTransform(newFactor, newFactor);
-        var ltc = host.Children.OfType<LayoutTransformControl>().FirstOrDefault();
-        if (ltc != null)
-        {
-            // 换**新实例**而不是改 ScaleX：LayoutTransformControl 只监听属性变更，
-            // 直接改 transform 内部字段不会触发重新测量（内容会保持旧大小）。
-            ltc.LayoutTransform = scale;
-        }
-        else if (Math.Abs(newFactor - 1.0) >= 0.001 && host.Children.Count > 0)
-        {
-            // 建窗时因子 = 1 → 没有缩放层。先摘父级（Panel.Children.Remove）再挂，否则抛
-            // "The Control already has a parent."（这正是「改分辨率后组件全没」的老坑）。
-            var content = host.Children[0];
-            host.Children.RemoveAt(0);
-            host.Children.Insert(0, new LayoutTransformControl
-            {
-                LayoutTransform = scale,
-                Child = content,
-            });
-        }
-
-        double w = win.Width > 1 ? win.Width : 0;
-        double h = win.Height > 1 ? win.Height : 0;
-        if (w <= 1 || h <= 1) return ltc != null;
-        double designW = w / oldFactor;
-        double designH = h / oldFactor;
-        double actualW = designW * newFactor;
-        double actualH = designH * newFactor;
-        if (Math.Abs(win.Width - actualW) > 0.5) win.Width = actualW;
-        if (Math.Abs(win.Height - actualH) > 0.5) win.Height = actualH;
-        return true;
-    }
-
-    private const string GripTag = "widget-grip";
 }
 
 /// <summary>
-/// 一次右下角缩放的会话：按下时记「起始鼠标位置 + 起始尺寸」，移动时按光标位移换算 DIP 尺寸，
-/// 松手时交给调用方落盘。与拖拽移动互斥（按下时二选一）。
+/// 窗口四周的八条热区 + 四个角的记号。
+/// 热区条本身透明、不带事件处理器：按下 / 拖动由窗口的 tunnel 处理器统一分发，
+/// 这里只负责「光标形状」和「指针压到哪条边就把它淡淡点亮」的视觉反馈。
+/// </summary>
+internal sealed class WidgetResizeOverlay
+{
+    private static readonly IBrush EdgeIdleBrush = Brushes.Transparent;
+    private static readonly IBrush EdgeHotBrush = new SolidColorBrush(Colors.White, 0.12);
+
+    /// <summary>角记号常态浓度：指针在卡片上时露出来，告诉用户这里有四个角可以拉。</summary>
+    private static readonly IBrush MarkIdleBrush = new SolidColorBrush(Colors.White, 0.32);
+
+    /// <summary>角记号加亮浓度：指针压进这个角 = 「这里可以拖」。</summary>
+    private static readonly IBrush MarkHotBrush = new SolidColorBrush(Colors.White, 0.92);
+
+
+    /// <summary>窗口新的内容根：卡片 + 八条热区（四角在最后，所以角上的命中归角）。</summary>
+    public Panel Host { get; }
+
+    internal WidgetResizeOverlay(Border card)
+    {
+        Host = new Panel
+        {
+            // 透明底才会参与命中：窗口矩形内、圆角外的四个小三角也归窗口，不然那几像素会漏给桌面
+            Background = Brushes.Transparent,
+            Children = { card },
+        };
+
+        foreach (var zone in new[]
+                 {
+                     WidgetResizeZone.Left, WidgetResizeZone.Right,
+                     WidgetResizeZone.Top, WidgetResizeZone.Bottom,
+                 })
+            Host.Children.Add(CreateStrip(zone));
+
+        foreach (var zone in new[]
+                 {
+                     WidgetResizeZone.TopLeft, WidgetResizeZone.TopRight,
+                     WidgetResizeZone.BottomLeft, WidgetResizeZone.BottomRight,
+                 })
+        {
+            var strip = CreateStrip(zone);
+            strip.Child = CreateMark(zone);
+            Host.Children.Add(strip);
+        }
+    }
+
+    private static Border CreateStrip(WidgetResizeZone zone)
+    {
+        var strip = new Border
+        {
+            Background = Brushes.Transparent,
+            // macOS 上 Avalonia 没有斜向缩放光标，会回退成十字（加号）：那边清掉属主光标，
+            // 由 PointerEntered / PointerExited 直接调 NSCursor（见 MacOsResizeCursor）。
+            Cursor = OperatingSystem.IsMacOS() ? null : new Cursor(WidgetResize.CursorOf(zone)),
+            Tag = zone,
+            // 热区条只做光标与视觉：按下事件由窗口的 tunnel 处理器接（先让下拉 / 按钮拿到）
+            IsHitTestVisible = true,
+        };
+
+        switch (zone)
+        {
+            case WidgetResizeZone.Left:
+                strip.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
+                strip.Width = WidgetResize.EdgeBandDip;
+                break;
+            case WidgetResizeZone.Right:
+                strip.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right;
+                strip.Width = WidgetResize.EdgeBandDip;
+                break;
+            case WidgetResizeZone.Top:
+                strip.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+                strip.Height = WidgetResize.EdgeBandDip;
+                break;
+            case WidgetResizeZone.Bottom:
+                strip.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom;
+                strip.Height = WidgetResize.EdgeBandDip;
+                break;
+            default:
+                strip.Width = WidgetResize.CornerDip;
+                strip.Height = WidgetResize.CornerDip;
+                strip.HorizontalAlignment = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.BottomLeft
+                    ? Avalonia.Layout.HorizontalAlignment.Left
+                    : Avalonia.Layout.HorizontalAlignment.Right;
+                strip.VerticalAlignment = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight
+                    ? Avalonia.Layout.VerticalAlignment.Top
+                    : Avalonia.Layout.VerticalAlignment.Bottom;
+                break;
+        }
+
+        // 悬停反馈：边条淡淡铺一层白（看得出这条边能拉）；
+        // 角记号只在指针真的压进这个角时才亮，其余三个角始终不显示 —— 四个角同时冒出来太吵。
+        // 记号是在 CreateStrip 返回之后才挂上的，这里按热区判断，不能看 Child
+        var isCorner = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight
+            or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight;
+        strip.PointerEntered += (_, _) =>
+        {
+            if (isCorner)
+            {
+                if (strip.Child is Path corner)
+                {
+                    corner.Opacity = 1;
+                    corner.Stroke = MarkHotBrush;
+                }
+            }
+            else
+            {
+                strip.Background = EdgeHotBrush;
+            }
+
+            MacOsResizeCursor.Apply(zone);
+        };
+        // 移动时再确认一次：Avalonia 的默认光标有可能在进入之后把它盖回去
+        strip.PointerMoved += (_, _) => MacOsResizeCursor.Apply(zone);
+        strip.PointerExited += (_, _) =>
+        {
+            if (isCorner)
+            {
+                if (strip.Child is Path corner)
+                {
+                    corner.Opacity = 0;
+                    corner.Stroke = MarkIdleBrush;
+                }
+            }
+            else
+            {
+                strip.Background = EdgeIdleBrush;
+            }
+
+            MacOsResizeCursor.Apply(WidgetResizeZone.None);
+        };
+
+        return strip;
+    }
+
+    /// <summary>角记号：两条短线拼成的「L」，朝窗口内侧收口（与系统窗口角的选中记号同一画法）。</summary>
+    private static Path CreateMark(WidgetResizeZone zone)
+    {
+        var data = zone switch
+        {
+            WidgetResizeZone.TopLeft => "M 1,11 L 1,1 L 11,1",
+            WidgetResizeZone.TopRight => "M 1,1 L 11,1 L 11,11",
+            WidgetResizeZone.BottomLeft => "M 1,1 L 1,11 L 11,11",
+            _ => "M 11,1 L 11,11 L 1,11",
+        };
+
+        var isLeft = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.BottomLeft;
+        var isTop = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight;
+
+        return new Path
+        {
+            Data = Geometry.Parse(data),
+            Stroke = MarkIdleBrush,
+            StrokeThickness = 1.4,
+            StrokeLineCap = PenLineCap.Round,
+            Width = 12,
+            Height = 12,
+            Margin = isLeft
+                ? (isTop ? new Thickness(4, 4, 0, 0) : new Thickness(4, 0, 0, 4))
+                : (isTop ? new Thickness(0, 4, 4, 0) : new Thickness(0, 0, 4, 4)),
+            HorizontalAlignment = isLeft
+                ? Avalonia.Layout.HorizontalAlignment.Left
+                : Avalonia.Layout.HorizontalAlignment.Right,
+            VerticalAlignment = isTop
+                ? Avalonia.Layout.VerticalAlignment.Top
+                : Avalonia.Layout.VerticalAlignment.Bottom,
+            // 纯视觉：命中由外层热区条负责，别让记号自己再挡一层
+            IsHitTestVisible = false,
+            Opacity = 0,
+        };
+    }
+}
+
+/// <summary>
+/// 一次八向缩放的会话：按下时记「起始鼠标位置 + 起始尺寸 + 起始窗口位置」，
+/// 移动时按光标位移换算 DIP 尺寸，拖左 / 上边时把窗口位置一起挪（对面那条边钉住），
+/// 松手时交给调用方落盘。
 ///
-/// ⭐ 缩放**不再**吸附其它组件的邻边：宽高只吸附到基准格点并按
-/// 1:1 / 2:1 / 1:2 归一（<see cref="WidgetGrid.Fit"/>）。邻边吸附会让尺寸落成
-/// 「62 的倍数之外」的值，破坏倍数关系 —— 整齐优先。左上角被把手锁住，所以只可能改宽高。
-///
-/// ⭐ 尺寸写的是 <see cref="Window.Width"/>/<c>Height</c>（DIP），Windows 侧是 SetWindowPos，
-/// 卡片 WndProc 在 <c>WM_WINDOWPOSCHANGING</c> 里已经把新矩形同帧推给玻璃宿主，
-/// 所以拖动过程中不会出现「卡片变大、玻璃还停在旧矩形」的错位。
+/// ⭐ 尺寸写的是 <see cref="Window.Width"/>/<c>Height</c>（DIP），拖左 / 上边时同步写
+/// <see cref="Window.Position"/>；Windows 侧卡片 WndProc 在 <c>WM_WINDOWPOSCHANGING</c> 里
+/// 已经把新矩形同帧推给玻璃宿主，所以拖动过程中不会出现「卡片变大、玻璃还停在旧矩形」的错位。
 /// </summary>
 internal sealed class WidgetResizeSession
 {
     private readonly Window _win;
-    private readonly Size _design;
-    private readonly Size? _minCells;
+    private readonly WidgetResizeZone _zone;
     private readonly Action _live;
-    private readonly bool _lockWidth;
     private readonly PixelPoint _startMouse;
+    private readonly PixelPoint _startPos;
     private readonly double _startW;
     private readonly double _startH;
     private readonly double _scale;
+    private readonly Size _min;
+    private readonly Size _max;
 
-    private Size _size;
+    private double _w;
+    private double _h;
 
-    private WidgetResizeSession(Window win, Size design, Action live, Size? minCells, bool lockWidth)
+    private WidgetResizeSession(Window win, WidgetResizeZone zone, Size min, Size max, Action live)
     {
         _win = win;
-        _design = design;
-        _minCells = minCells;
+        _zone = zone;
+        _min = min;
+        _max = max;
         _live = live;
-        _lockWidth = lockWidth;
-        _startMouse = Win32.GetCursorPos(out var cp) ? new PixelPoint(cp.X, cp.Y) : default;
-        // 窗口与拖拽全程在**实际空间**（设计 × UiScale 因子）进行
-        var designActual = WidgetResize.ToActual(design);
-        _startW = win.Width > 1 ? win.Width : designActual.Width;
-        _startH = win.Height > 1 ? win.Height : designActual.Height;
-        _size = new Size(_startW, _startH);
-        double scale = win.RenderScaling;
-        _scale = scale > 0 ? scale : 1.0;
-        WidgetResize.BeginSession();
+        _startMouse = CursorPosition.TryGet(out var cp) ? cp : default;
+        _startPos = win.Position;
+
+        // 窗口与拖拽全程在**实际空间**（DIP）
+        _startW = win.Width > 1 ? win.Width : min.Width;
+        _startH = win.Height > 1 ? win.Height : min.Height;
+        _w = _startW;
+        _h = _startH;
+
+        // 单位换算：Windows 的光标与窗口位置都是物理像素、尺寸是 DIP，要除以 DPI 缩放；
+        // macOS 三者全是「点」，系数为 1（乘除会把速度搞错一倍）。
+        double scaling = win.RenderScaling > 0 ? win.RenderScaling : 1.0;
+        _scale = OperatingSystem.IsWindows() ? scaling : 1.0;
     }
 
-    /// <param name="lockWidth">宽度锁死：横向位移不参与缩放，只让高度跟着手走（桌面卡宽度统一那一档用）。</param>
-    public static WidgetResizeSession Begin(Window win, Size design, Action live, Size? minCells = null,
-        bool lockWidth = false)
-        => new(win, design, live, minCells, lockWidth);
+    /// <summary>开始一次缩放；热区为空或上下限不合法时返回 null（调用方按「拖整卡」处理）。</summary>
+    public static WidgetResizeSession? Begin(Window win, WidgetResizeZone zone, Size min, Size max,
+        Action live)
+    {
+        if (zone == WidgetResizeZone.None) return null;
+        if (min.Width < 1 || min.Height < 1) return null;
+        if (max.Width < min.Width || max.Height < min.Height) return null;
+        return new WidgetResizeSession(win, zone, min, max, live);
+    }
 
     /// <summary>当前尺寸（DIP），松手时落盘用。</summary>
-    public Size Size => _size;
+    public Size Size => new(_w, _h);
 
-    /// <summary>指针移动：按光标位移改窗口尺寸（物理像素位移 ÷ DPI 缩放 = DIP 位移，实际空间）。</summary>
+    /// <summary>
+    /// 指针移动：按光标位移改窗口尺寸。拖左 / 上边时右缘 / 下缘钉住，
+    /// 宽度（高度）的变化量反推新的窗口位置。
+    /// </summary>
     public void Apply()
     {
-        if (!Win32.GetCursorPos(out var cp)) return;
+        if (!CursorPosition.TryGet(out var cp)) return;
 
-        double wantW = _lockWidth ? _startW : _startW + (cp.X - _startMouse.X) / _scale;
-        double wantH = _startH + (cp.Y - _startMouse.Y) / _scale;
-        // 连续跟随手势，只夹范围：不吸附格点、不锁形状
-        var next = WidgetResize.Clamp(new Size(wantW, wantH), WidgetResize.ToActual(_design), _minCells);
+        double dx = (cp.X - _startMouse.X) / _scale;
+        double dy = (cp.Y - _startMouse.Y) / _scale;
 
-        if (Math.Abs(next.Width - _size.Width) < 0.5 && Math.Abs(next.Height - _size.Height) < 0.5) return;
+        double w = _zone.ChangesWidth()
+            ? (_zone.KeepsRightEdge() ? _startW - dx : _startW + dx)
+            : _startW;
+        double h = _zone.ChangesHeight()
+            ? (_zone.KeepsBottomEdge() ? _startH - dy : _startH + dy)
+            : _startH;
 
-        _size = next;
-        if (Math.Abs(_win.Width - next.Width) > 0.5) _win.Width = next.Width;
-        if (Math.Abs(_win.Height - next.Height) > 0.5) _win.Height = next.Height;
+        w = Math.Clamp(w, _min.Width, _max.Width);
+        h = Math.Clamp(h, _min.Height, _max.Height);
+
+        int x = _startPos.X;
+        int y = _startPos.Y;
+        if (_zone.KeepsRightEdge()) x = _startPos.X + (int)Math.Round((_startW - w) * _scale);
+        if (_zone.KeepsBottomEdge()) y = _startPos.Y + (int)Math.Round((_startH - h) * _scale);
+
+        bool sizeChanged = Math.Abs(w - _w) > 0.5 || Math.Abs(h - _h) > 0.5;
+        var pos = new PixelPoint(x, y);
+        bool posChanged = _win.Position != pos;
+
+        _w = w;
+        _h = h;
+
+        if (Math.Abs(_win.Width - w) > 0.5) _win.Width = w;
+        if (Math.Abs(_win.Height - h) > 0.5) _win.Height = h;
+        if (posChanged) _win.Position = pos;
+
+        if (!sizeChanged && !posChanged) return;
         try { _live(); } catch { }
     }
-
-    /// <summary>把最终尺寸写进实例 options（落盘由 WidgetManager.ScheduleSave 统一做）。</summary>
-    public void Commit(IDictionary<string, string> options)
-    {
-        // 手动拖出来的尺寸一律回格点：上一轮智能布局补宽的非格点宽度到此作废
-        options.Remove(WidgetResize.KeyFillWidth);
-        // 实际空间 → 设计空间再夹范围后落盘（尺寸是连续的，不再归一成格点 / 固定形状）
-        var designSize = WidgetResize.ClampDesign(WidgetResize.ToDesign(_size), _design, _minCells);
-
-        // 缩回设计尺寸就把键摘掉：存档里不留「等于默认值」的冗余项
-        if (!_lockWidth)
-        {
-            if (Math.Abs(designSize.Width - _design.Width) < 0.5) options.Remove(WidgetResize.KeyWidth);
-            else options[WidgetResize.KeyWidth] = ((int)Math.Round(designSize.Width)).ToString();
-        }
-
-        if (Math.Abs(designSize.Height - _design.Height) < 0.5) options.Remove(WidgetResize.KeyHeight);
-        else options[WidgetResize.KeyHeight] = ((int)Math.Round(designSize.Height)).ToString();
-
-        AppLog.Info("widget",
-            $"[WidgetResize] 尺寸 {_size.Width:0}×{_size.Height:0}（设计 {designSize.Width:0}×{designSize.Height:0}）");
-
-        // 收尾：拖拽期间可能残留的辅助线 / 会话状态清干净，再按真实光标位置对账把手显隐
-        WidgetAlignGuide.End();
-        // 松手时光标可能已经在卡片外（拖过界）：按真实位置对账，别留一个把手在屏上
-        WidgetResize.EndSession(_win);
-    }
 }
-
