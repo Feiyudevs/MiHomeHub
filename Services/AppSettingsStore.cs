@@ -24,7 +24,7 @@ public static class AppSettingsStore
 
     /// <summary>
     /// true = 开机自启拉起的实例也把主界面显示出来；false = 只在托盘里后台跑（默认）。
-    /// 手动打开（点 Dock / 双击）永远显示主界面。
+    /// 手动打开（双击图标、Dock 或开始菜单）永远显示主界面。
     /// </summary>
     public static bool ShowOnAutostart { get; private set; }
 
@@ -71,6 +71,15 @@ public static class AppSettingsStore
     /// <summary>鼠标移入折叠的桌面分区时自动展开；移出后自动收起。</summary>
     public static bool HoverExpandEnabled { get; private set; } = true;
 
+    /// <summary>
+    /// 「一键智能排序」优先排在哪块屏：存那块屏的签名（设备名 + 边界）。
+    /// 空 = 自动，仍按「当前操作的那块屏」起排。
+    /// </summary>
+    public static string ArrangeScreenSig { get; private set; } = "";
+
+    /// <summary>「一键智能排序」的排列方向：false = 从右到左（默认，和原来一致），true = 从左到右。</summary>
+    public static bool ArrangeLeftToRight { get; private set; }
+
     /// <summary>上次选中的家庭 id；空 = 用米家返回的第一个家庭。</summary>
     public static string HomeId { get; private set; } = "";
 
@@ -87,6 +96,12 @@ public static class AppSettingsStore
     public static bool CameraMuteOnOpen { get; private set; } = true;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
+
+    /// <summary>
+    /// 摄像头截图 / 录像的自定义保存目录；空 = 默认的「图片\MiHomeHub」与「视频\MiHomeHub」。
+    /// 设置后两类文件都写进这一个目录。
+    /// </summary>
+    public static string CameraCaptureDir { get; private set; } = "";
 
     /// <summary>中枢网关「自动化极客版」的地址缓存：key = 网关 did，value = 局域网 IP。
     /// 云端设备列表带 localip 时优先用云端的；没带或换了网段时用这里记下的手动值。</summary>
@@ -167,10 +182,16 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("hoverExpand", out var he))
                 HoverExpandEnabled = he.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("arrangeScreenSig", out var asg) && asg.ValueKind == JsonValueKind.String)
+                ArrangeScreenSig = asg.GetString() ?? "";
+            if (root.TryGetProperty("arrangeLeftToRight", out var alr))
+                ArrangeLeftToRight = alr.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraMuteOnOpen", out var muteOnOpen)) 
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
+            if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
+                CameraCaptureDir = ccd.GetString() ?? "";
             if (root.TryGetProperty("hubIps", out var hi) && hi.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in hi.EnumerateObject())
@@ -366,6 +387,23 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>记住「一键智能排序」优先排在哪块屏；写空 = 回到自动（当前操作的那块屏优先）。</summary>
+    public static void SetArrangeScreenSig(string? signature)
+    {
+        var raw = (signature ?? "").Trim();
+        if (ArrangeScreenSig == raw) return;
+        ArrangeScreenSig = raw;
+        Save();
+    }
+
+    /// <summary>记住排列方向：true = 从左到右，false = 从右到左。</summary>
+    public static void SetArrangeLeftToRight(bool on)
+    {
+        if (ArrangeLeftToRight == on) return;
+        ArrangeLeftToRight = on;
+        Save();
+    }
+
     /// <summary>隐藏墙壁开关 / 场景按键类设备。</summary>
     public static void SetHideSwitches(bool on)
     {
@@ -406,6 +444,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>截图 / 录像的保存目录；空 = 回到图片 / 视频文件夹各自的 MiHomeHub。</summary>
+    public static void SetCameraCaptureDir(string? dir)
+    {
+        var raw = (dir ?? "").Trim();
+        CameraCaptureDir = raw;
+        Save();
+    }
+
     /// <summary>中枢网关极客版用的 IP；写空 = 删掉这个网关的记录（下次重开抽屉按云端 localip 兜底）。</summary>
     public static void SetHubIp(string did, string? ip)
     {
@@ -431,6 +477,9 @@ public static class AppSettingsStore
     /// <summary>趋势卡选中的数据来源；<paramref name="key"/> 取 temp / hum / power / water / gas / tds。</summary>
     public static string GetTrendSource(string key) =>
         _trendSources.TryGetValue(key, out var did) ? did : "";
+
+    /// <summary>这张卡的时间范围用户自己选过没有：没选过（缺键）就在首次打开时按家里现有的数据挑一个默认跨度。</summary>
+    public static bool HasTrendRange(string key) => GetTrendSource(key).Length > 0;
 
     /// <summary>记住趋势卡用哪台设备的值；写空表示回到全屋口径。</summary>
     public static void SetTrendSource(string key, string? did)
@@ -523,7 +572,8 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>用电卡选中的范围：0 = 今日逐小时，7 / 30 / 180 / 365 = 近几天逐日；没选过默认近 30 天。</summary>
+    /// <summary>用电卡选中的范围：0 = 今日逐小时，7 / 30 / 180 / 365 = 近几天逐日；没选过先按近 30 天，
+    /// 首次打开时界面会按家里现有的用电记录再挑一个最合适的跨度。</summary>
     public static int GetPowerRange()
     {
         var raw = GetTrendSource("powerRange");
@@ -534,7 +584,8 @@ public static class AppSettingsStore
     public static void SetPowerRange(int days) =>
         SetTrendSource("powerRange", (days is 7 or 30 or 180 or 365 ? days : 0).ToString());
 
-    /// <summary>用水卡选中的范围：0 = 今日逐小时，7 / 30 / 180 = 近几天逐日，month = 本月；没选过默认今天。</summary>
+    /// <summary>用水卡选中的范围：0 = 今日逐小时，7 / 30 / 180 = 近几天逐日，month = 本月；没选过先按今天，
+    /// 首次打开时家里有近几天的用水记录就换成 7 天 / 30 天。</summary>
     public static string GetWaterRange()
     {
         var raw = GetTrendSource("waterRange");
@@ -545,7 +596,8 @@ public static class AppSettingsStore
     public static void SetWaterRange(string range) =>
         SetTrendSource("waterRange", range is "7" or "30" or "180" or "month" ? range : "0");
 
-    /// <summary>用气卡选中的范围：0 = 今日逐小时，7 / 30 / 180 = 近几天逐日，month = 本月；没选过默认今天。</summary>
+    /// <summary>用气卡选中的范围：0 = 今日逐小时，7 / 30 / 180 = 近几天逐日，month = 本月；没选过先按今天，
+    /// 首次打开时家里有近几天的用气记录就换成 7 天 / 30 天。</summary>
     public static string GetGasRange()
     {
         var raw = GetTrendSource("gasRange");
@@ -611,11 +663,14 @@ public static class AppSettingsStore
             doubleClickDesktopToggles = DoubleClickDesktopToggles,
             desktopToggleHotkey = DesktopToggleHotkey,
             hoverExpand = HoverExpandEnabled,
+            arrangeScreenSig = ArrangeScreenSig,
+            arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
             go2rtcBase = Go2rtcBase,
+            cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
             hubIps = _hubIps,
             cardMetrics = _cardMetrics,

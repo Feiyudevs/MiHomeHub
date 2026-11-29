@@ -22,6 +22,12 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     public DesktopGroupModel Model { get; }
 
+    /// <summary>「一键智能排序」的静息文案。</summary>
+    private const string SmartSortText = "一键智能排序";
+
+    /// <summary>「一键智能排序」的确认文案：先说清楚会动布局，再让用户点第二下。</summary>
+    private const string SmartSortConfirmText = "确认重排？会更改当前布局";
+
     [ObservableProperty] private string _name = "新分区";
     [ObservableProperty] private bool _collapsed;
 
@@ -45,7 +51,11 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>危险操作按钮当前文案：第一次点只改文案，再点一次才真执行。</summary>
     [ObservableProperty] private string _dissolveLabel = "";
 
+    /// <summary>「一键智能排序」当前文案：第一次点只改文案，再点一次才真正重排。</summary>
+    [ObservableProperty] private string _sortLabel = "";
+
     private IDisposable? _dissolveTimer;
+    private IDisposable? _sortConfirmTimer;
     private IDisposable? _fadeTimer;
 
     protected DesktopZoneVm(MainViewModel main, DesktopGroupModel model)
@@ -59,14 +69,50 @@ public abstract partial class DesktopZoneVm : ObservableObject
         // 构造器里不能调虚成员：DataCardVm 的 MaxWidthDip 依赖派生字段 _def，
         // 那时还没赋值，会直接 NRE。这里先用公共上下限，派生类拿到自己的定义后再按档位夹一次。
         _width = Math.Clamp(model.Width, DesktopGroupModel.MinWidth, DesktopGroupModel.MaxWidth);
+        // 老配置里的 300 / 320 宽在构造时归到统一档（400）：直接写模型，不触发 Save，
+        // 下一轮落盘自然收敛；数据卡由派生类重新夹一次。
+        model.Width = _width;
         _dissolveLabel = DangerText;
+        _sortLabel = SmartSortText;
     }
 
-    /// <summary>宽度下限（DIP）：数据卡的窄档只有 200，普通分区要放得下一整张设备卡。</summary>
+    /// <summary>宽度下限（DIP）：分区统一 400，空气小卡 194（由派生类覆盖）。</summary>
     protected virtual double MinWidthDip => DesktopGroupModel.MinWidth;
 
-    /// <summary>宽度上限（DIP）：数据卡可拉到 800，普通分区仍按 640。</summary>
+    /// <summary>宽度上限（DIP）：与下限同值 = 宽度锁死，不再允许把卡片拉宽。</summary>
     protected virtual double MaxWidthDip => DesktopGroupModel.MaxWidth;
+
+    /// <summary>默认宽度（DIP）：右键菜单「恢复默认大小」回到的这一档。</summary>
+    public virtual double DefaultWidthDip => DesktopGroupModel.DefaultWidth;
+
+    /// <summary>
+    /// 默认高度（DIP）：0 = 由内容撑高。设备 / 媒体 / 空调 / 监控分区都是这个语义
+    /// （用户四角拉过才会在模型里留一个定高）；数据卡另按指标档位覆盖。
+    /// </summary>
+    public virtual double DefaultHeightDip => 0;
+
+    /// <summary>是否接受用户定高：监控卡画面固定 16:9，高度永远由宽度推出来。</summary>
+    public virtual bool AcceptsCustomHeight => !IsCamera;
+
+    /// <summary>
+    /// 尺寸是否已经不是默认档：右键菜单里的「恢复默认大小」始终列着，
+    /// 只有真的拖过把手 / 四个角（或用了「切换大小」）才点亮，没改过就是禁用态。
+    /// </summary>
+    public virtual bool HasCustomSize
+        => Math.Abs(Width - DefaultWidthDip) > 0.5
+           || (AcceptsCustomHeight && Model.Height > 1);
+
+    /// <summary>
+    /// 桌面上是否还有（任何一块）组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。
+    /// 全都本来就默认时这一项也照旧列着，只是灰着点不动。
+    /// </summary>
+    public bool HasAnyCustomSize => DesktopHost.AnyCustomSize;
+
+    /// <summary>
+    /// 桌面上至少有两块组件时，「一键智能排序」才可点：只有一块时排了也不会动。
+    /// 与 <see cref="HasAnyCustomSize"/> 一样，菜单打开时读一次即可。
+    /// </summary>
+    public bool CanSmartSort => DesktopHost.SortableCount > 1;
 
     /// <summary>这块分区是不是媒体（音响播放）分区。</summary>
     public bool IsMedia => Model.IsMedia;
@@ -95,6 +141,9 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     /// <summary>危险操作是否已进入「再点一次确认」态：菜单据此决定是留着还是关掉。</summary>
     public bool IsAwaitingDangerConfirm => DissolveLabel == DangerConfirmText;
+
+    /// <summary>一键智能排序是否已进入「再点一次确认」态：菜单据此决定是留着还是关掉。</summary>
+    public bool IsAwaitingSmartSortConfirm => SortLabel == SmartSortConfirmText;
 
     /// <summary>内容透明度：展开 1、折叠 0。折叠时内容已被裁掉，纯做淡出。</summary>
     public double ContentOpacity => Collapsed ? 0 : 1;
@@ -192,6 +241,28 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     [RelayCommand]
     private void Rename() => DesktopHost.RequestRename(this);
+
+    /// <summary>一键智能排序：首次点击只进入确认态（3 秒后自动撤回），再点才真正改动布局。</summary>
+    [RelayCommand]
+    private void SmartSort()
+    {
+        if (SortLabel != SmartSortText)
+        {
+            _sortConfirmTimer?.Dispose();
+            _sortConfirmTimer = null;
+            SortLabel = SmartSortText;
+            DesktopHost.SmartSort(this);
+            return;
+        }
+
+        SortLabel = SmartSortConfirmText;
+        _sortConfirmTimer?.Dispose();
+        _sortConfirmTimer = Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+        {
+            _sortConfirmTimer = null;
+            SortLabel = SmartSortText;
+        }, TimeSpan.FromSeconds(3));
+    }
 
     /// <summary>危险操作：首次点击只进入确认态（3 秒后自动撤回），再点才真正移除。</summary>
     [RelayCommand]

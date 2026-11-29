@@ -68,8 +68,9 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         Width = Math.Max(1, vm.Width);
         Height = Math.Max(1, vm.Height);
 
-        // 先包右下手柄，再挂拖动事件：手柄是纯视觉，命中判定由 WidgetResize 的几何热区负责
-        WidgetResize.AttachGrip(this, Card, vm.DesignSize);
+        // 先包右下手柄，再挂拖动事件：手柄是纯视觉，命中判定由 WidgetResize 的几何热区负责。
+        // 小卡（194×100）不参与缩放，也就没必要画一个拖不动的手柄。
+        if (vm.IsFull) WidgetResize.AttachGrip(this, Card, vm.DesignSize);
         Card.AddHandler(PointerPressedEvent, OnSurfacePressed, RoutingStrategies.Tunnel, true);
         Card.AddHandler(PointerMovedEvent, OnSurfaceMoved, RoutingStrategies.Tunnel, true);
         Card.AddHandler(PointerReleasedEvent, OnSurfaceReleased, RoutingStrategies.Tunnel, true);
@@ -482,6 +483,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (_pickHover == inside) return;
         _pickHover = inside;
         Card.Classes.Set("pick-hover", inside);
+        // 预览小标也跟着这张卡的实际悬停走：平时不占位，鼠标压到卡上才露出来。
+        _vm.IsHovered = inside;
     }
 
     /// <summary>卡面坐标命中的下拉：按每个下拉的可见矩形算，不依赖 PointerEvent.Source。
@@ -588,6 +591,9 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     public void BeginResize()
     {
         if (_resizing) return;
+        // 小卡（194×100，含大卡切过去的小档）尺寸是标准的一部分，不参与缩放；
+        // 大卡只允许加高，宽度固定 400（见 DesktopCardSize）。
+        if (!_vm.IsFull) return;
         _resizing = true;
         _frame.BeginDragLite();
         _resizeSession = WidgetResizeSession.Begin(this, _vm.DesignSize, () =>
@@ -595,7 +601,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             _vm.Width = Width;
             _vm.Height = Height;
             _frame.Sync();
-        }, _vm.MinCells);
+        }, _vm.MinCells, lockWidth: true);
     }
 
     public void EndResize()

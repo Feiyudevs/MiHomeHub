@@ -6,8 +6,8 @@
              ClipToBounds="False">
 
     <UserControl.Styles>
-        <!-- 音箱那一行：整行可点（点它换音箱）。它本身就是卡里唯一的「实体」，
-             所以给一层 DskCard 底 + 极淡描边，悬停只提亮底色，不再加第二层边框 -->
+        <!-- 音箱那一行：一行胶囊（房间 + 名称 + 下拉箭头），点它换音箱；
+             卡片本身是玻璃底，这里只做一层同档玻璃底与极淡描边，悬停仅提亮 -->
         <Style Selector="Button.DskPick">
             <Setter Property="Padding" Value="0" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -89,12 +89,6 @@
         <!-- 加载骨架的占位块：卡面是半透明玻璃，全局那套深色 SkelBar 压上去会成一块黑板，
              这里改用与控件常驻底同档的主题自适应色（DskSwitchBrush），浅/深两套都读得出。
              扫光带复用全局 Border.SkelShine，run 类跟骨架同开关 —— 收起时动画必须一起停，否则合成器满帧空转 -->
-        <Style Selector="Border.DskSkelIc">
-            <Setter Property="Width" Value="34" />
-            <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="11" />
-            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
-        </Style>
         <Style Selector="Border.DskSkelBar">
             <Setter Property="Height" Value="11" />
             <Setter Property="CornerRadius" Value="5" />
@@ -104,39 +98,64 @@
             <Setter Property="CornerRadius" Value="14" />
             <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
         </Style>
+
+        <!-- 曲目卡：封面 + 歌名 + 歌手·专辑，和音箱行同一层玻璃底 -->
+        <Style Selector="Border.DskTrack">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource DskCardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBlock.DskTrackTitle">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="TextBlock.DskTrackSub">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <!-- 播放队列入口：右下角一枚列表图标，点开由桌面宿主弹独立队列小窗 -->
+        <Style Selector="Button.DskQueueIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.DskQueueIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#26FFFFFF" />
+        </Style>
+        <Style Selector="ProgressBar.DskTrackBar">
+            <Setter Property="Height" Value="3" />
+            <Setter Property="MinHeight" Value="3" />
+            <Setter Property="CornerRadius" Value="1.5" />
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="TextBlock.DskTime">
+            <Setter Property="FontSize" Value="9.5" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
+        </Style>
     </UserControl.Styles>
 
     <Panel>
         <StackPanel Spacing="10">
             <!-- ===== 加载骨架：首拉还没结束、音箱还没认出来时占住这块卡，
-                   形状与真内容一一对应（音箱行 + 控制行），数据到手整块换掉 ===== -->
+                   形状与真内容一一对应（一行音箱胶囊 + 曲目块 + 控制行），数据到手整块换掉 ===== -->
             <Panel IsVisible="{Binding IsLoading}" ClipToBounds="True">
                 <StackPanel Spacing="10">
-                    <Border CornerRadius="12" Padding="9,8"
-                            Background="{DynamicResource DskCardBrush}"
-                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="DskSkelIc" VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="7"
-                                        Margin="10,0,6,0">
-                                <Border Classes="DskSkelBar" Width="112" />
-                                <Border Classes="DskSkelBar" Width="64" Height="9" />
-                            </StackPanel>
-                            <Border Grid.Column="2" Classes="DskSkelBar" Width="12" Height="12"
-                                    CornerRadius="4" VerticalAlignment="Center" />
-                        </Grid>
-                    </Border>
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Border Classes="DskSkelPill" Width="70" Height="28" VerticalAlignment="Center" />
-                        <StackPanel Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="6"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
-                            <Border Classes="DskSkelPill" Width="40" Height="40" CornerRadius="20" VerticalAlignment="Center" />
-                            <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
-                        </StackPanel>
-                        <!-- 加载期也要能关掉这块分区：菜单键落在真内容同一个位置（控制行最右） -->
+                    <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
+                        <Border Classes="DskSkelPill" Width="156" Height="28" HorizontalAlignment="Left" />
+                        <!-- 加载期也要能关掉这块分区：菜单键落在真内容同一个位置（右上角） -->
                         <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
-                                VerticalAlignment="Center" HorizontalAlignment="Right"
+                                VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,1,0,0"
                                 Click="OnMoreClick" ToolTip.Tip="分区菜单">
                             <StackPanel Orientation="Horizontal" Spacing="2.4"
                                         HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -148,6 +167,26 @@
                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                             </StackPanel>
                         </Button>
+                    </Grid>
+                    <Border Classes="DskTrack">
+                        <Grid ColumnDefinitions="Auto,*">
+                            <Border Width="48" Height="48" CornerRadius="10"
+                                    Background="{DynamicResource DskSwitchBrush}" />
+                            <StackPanel Grid.Column="1" Margin="9,0,0,0" Spacing="5"
+                                        VerticalAlignment="Center">
+                                <Border Classes="DskSkelBar" Width="122" />
+                                <Border Classes="DskSkelBar" Width="78" Height="9" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Classes="DskSkelPill" Width="70" Height="28" VerticalAlignment="Center" />
+                        <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
+                            <Border Classes="DskSkelPill" Width="40" Height="40" CornerRadius="20" VerticalAlignment="Center" />
+                            <Border Classes="DskSkelPill" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center" />
+                        </StackPanel>
                     </Grid>
                 </StackPanel>
                 <Canvas IsHitTestVisible="False">
@@ -162,59 +201,110 @@
                        IsVisible="{Binding IsEmpty}" />
 
             <StackPanel Spacing="10" IsVisible="{Binding ShowControls}">
-                <!-- ===== 音响：这台分区控制的音箱（点整行换一个），副标题带真实播放状态 ===== -->
-                <Button Classes="DskPick" Click="OnSpeakerClick" ToolTip.Tip="更换控制的音箱">
-                    <Border Name="Pk" CornerRadius="12" Padding="9,8"
-                            Background="{DynamicResource DskCardBrush}"
-                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Width="34" Height="34" CornerRadius="11" VerticalAlignment="Center"
-                                    Background="#33FFFFFF">
-                                <Viewbox Width="18" Height="18" Stretch="Uniform"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                <!-- ===== 音响：一行胶囊，只留房间、名称和下拉箭头；菜单收进卡片右上角 ===== -->
+                <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
+                    <Button Classes="DskPick" Click="OnSpeakerClick" ToolTip.Tip="更换控制的音箱"
+                            HorizontalAlignment="Left" MaxWidth="260">
+                        <Border Name="Pk" CornerRadius="14" Height="28" Padding="9,0,8,0"
+                                Background="{DynamicResource DskCardBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal" Spacing="6"
+                                        VerticalAlignment="Center">
+                                <!-- 房间标在名称左边，未分配房间时整块不占位 -->
+                                <Border Classes="RoomTag"
+                                        IsVisible="{Binding SpeakerRoom, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                    <TextBlock Text="{Binding SpeakerRoom}" FontSize="10.5"
+                                               MaxWidth="52" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource DskText2Brush}" />
+                                </Border>
+                                <TextBlock Text="{Binding SpeakerName}" FontSize="12.5"
+                                           MaxWidth="150" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource DskTextBrush}" />
+                                <!-- 下拉箭头：这一行是「换音箱」的入口 -->
+                                <Viewbox Width="12" Height="12" Stretch="Uniform"
+                                         VerticalAlignment="Center">
                                     <Panel Width="24" Height="24">
                                         <Path StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                              Stroke="{DynamicResource Accent2Brush}"
-                                              Data="{StaticResource GeoSpeaker}" />
+                                              Stroke="{DynamicResource DskText2Brush}"
+                                              Data="{StaticResource GeoChevron}" />
                                     </Panel>
                                 </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2.5"
-                                        Margin="10,0,6,0">
-                                <!-- 房间标在名称左边（与各处音箱下拉同一规则），未分配房间时整块不占位。
-                                     文字用 DskText2：半透明玻璃卡面上 DskText3 偏闷，提亮一档才读得清 -->
-                                <Grid ColumnDefinitions="Auto,*">
-                                    <Border Classes="RoomTag" Margin="0,0,6,0"
-                                            IsVisible="{Binding SpeakerRoom, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                                        <TextBlock Text="{Binding SpeakerRoom}" FontSize="10.5"
-                                                   Foreground="{DynamicResource DskText2Brush}" />
-                                    </Border>
-                                    <TextBlock Grid.Column="1" Text="{Binding SpeakerName}" FontSize="13"
-                                               FontWeight="Normal" TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center"
-                                               Foreground="{DynamicResource DskTextBrush}" />
-                                </Grid>
-                                <TextBlock Text="{Binding SpeakerMeta}" FontSize="11"
-                                           TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource DskText2Brush}" />
                             </StackPanel>
-                            <!-- 下拉箭头：这一行是「换音箱」的入口，箭头让它看起来可点 -->
-                            <Viewbox Grid.Column="2" Width="13" Height="13" Stretch="Uniform"
-                                     VerticalAlignment="Center">
-                                <Panel Width="24" Height="24">
-                                    <Path StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                          Stroke="{DynamicResource DskText2Brush}"
-                                          Data="{StaticResource GeoChevron}" />
-                                </Panel>
-                            </Viewbox>
-                        </Grid>
-                    </Border>
-                </Button>
+                        </Border>
+                    </Button>
+                    <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
+                            VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,1,0,0"
+                            Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                        <StackPanel Orientation="Horizontal" Spacing="2.4"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- ===== 当前曲目：封面 + 歌名 + 歌手·专辑；拿不到曲目时保留占位 ===== -->
+                <Border Classes="DskTrack">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Width="48" Height="48" CornerRadius="10"
+                                ClipToBounds="True" Background="#33FFFFFF">
+                            <Panel>
+                                <Viewbox Width="22" Height="22" Stretch="Uniform"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         IsVisible="{Binding !Track.HasCover}">
+                                    <Panel Width="24" Height="24">
+                                        <Path StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Stroke="{DynamicResource DskText2Brush}"
+                                              Data="{StaticResource GeoMusic}" />
+                                    </Panel>
+                                </Viewbox>
+                                <Image Source="{Binding Track.Cover}"
+                                       Stretch="UniformToFill"
+                                       IsVisible="{Binding Track.HasCover}" />
+                            </Panel>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="9,0,0,0" Spacing="3"
+                                    VerticalAlignment="Center">
+                            <TextBlock Classes="DskTrackTitle" Text="{Binding Track.Title}"
+                                       MaxLines="2" TextWrapping="Wrap" />
+                            <TextBlock Classes="DskTrackSub" Text="{Binding Track.Subtitle}"
+                                       MaxLines="1" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 播放队列入口收到控制行右下角，不再在曲目卡下面占一行 -->
+
+                <!-- 进度：不管拿没拿到时长都占住这一块（24 的条 + 3 + 一行时间），
+                     否则同一张卡在有 / 没有进度时高度会差 40，桌面上一排媒体卡高低不齐。
+                     没进度时条停在 0、时间留白，位置照样给出来。 -->
+                <StackPanel Spacing="3" MinHeight="40">
+                    <Grid Height="24">
+                        <Slider x:Name="SeekSlider" Classes="TrackSeek"
+                                Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1"
+                                IsEnabled="{Binding Track.CanSeek}"
+                                IsHitTestVisible="False"
+                                Background="{DynamicResource DskSwitchBrush}"
+                                Value="{Binding Track.Progress, Mode=OneWay}" />
+                        <Border x:Name="SeekHit" Background="Transparent" Cursor="Hand"
+                                IsEnabled="{Binding Track.CanSeek}"
+                                ToolTip.Tip="拖动调整播放进度" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <TextBlock Classes="DskTime" Text="{Binding Track.PositionText}" />
+                        <TextBlock Grid.Column="2" Classes="DskTime" Text="{Binding Track.DurationText}" />
+                    </Grid>
+                </StackPanel>
 
                 <!-- ===== 播放控制 + 音量入口 =====
                      三个键都不绑 IsEnabled：忙态由命令里的 d.IsBusy 自己挡，
                      绑上去会让整排键在每次下发瞬间被禁用又放开，看起来就是一排闪白。
-                     音量贴左、⋯ 贴右，播放控制整组横跨三列做真居中（不随两侧宽度偏移）。 -->
+                     菜单已收到卡片右上角，这里只留音量、居中播放控制和右下角队列图标。 -->
                 <Grid ColumnDefinitions="Auto,*,Auto">
                     <!-- 音量：点击弹一个滑条浮层（贴桌面窗不能用 Popup，浮层是独立小窗） -->
                     <Button Classes="DskVol" VerticalAlignment="Center"
@@ -233,7 +323,7 @@
                         </StackPanel>
                     </Button>
 
-                    <StackPanel Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="6"
+                    <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6"
                                 HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Button Classes="DskIcon DskMedia" Command="{Binding PreviousCommand}"
                                 VerticalAlignment="Center" ToolTip.Tip="上一曲">
@@ -262,19 +352,23 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- 分区菜单：媒体卡没有标题栏，⋯ 落在控制行最右（外观设置 / 关闭媒体分区） -->
-                    <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
+                    <Button Grid.Column="2" Classes="DskQueueIcon"
                             VerticalAlignment="Center" HorizontalAlignment="Right"
-                            Click="OnMoreClick" ToolTip.Tip="分区菜单">
-                        <StackPanel Orientation="Horizontal" Spacing="2.4"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </StackPanel>
+                            IsVisible="{Binding Track.HasQueue}"
+                            Click="OnQueueClick" ToolTip.Tip="播放列表">
+                        <Viewbox Width="16" Height="16" Stretch="Uniform">
+                            <Panel Width="24" Height="24">
+                                <Path Stroke="{DynamicResource DskText2Brush}" StrokeThickness="1.7"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="M4,7 L16,7 M4,12 L16,12 M4,17 L16,17" />
+                                <Ellipse Width="2" Height="2" Fill="{DynamicResource DskText2Brush}"
+                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,2,0" />
+                                <Ellipse Width="2" Height="2" Fill="{DynamicResource DskText2Brush}"
+                                         HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0" />
+                                <Ellipse Width="2" Height="2" Fill="{DynamicResource DskText2Brush}"
+                                         HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,5" />
+                            </Panel>
+                        </Viewbox>
                     </Button>
                 </Grid>
             </StackPanel>

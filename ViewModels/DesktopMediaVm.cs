@@ -25,6 +25,7 @@ public partial class DesktopMediaVm : DesktopZoneVm
         : base(main, model)
     {
         main.PropertyChanged += OnMainChanged;
+        main.MediaTrack.PropertyChanged += OnTrackChanged;
         LoadDevices();
         RefreshAppearance();
     }
@@ -32,6 +33,9 @@ public partial class DesktopMediaVm : DesktopZoneVm
     protected override string DangerText => "关闭媒体分区";
 
     protected override string DangerConfirmText => "确认关闭？";
+
+    /// <summary>媒体分区与设备 / 空调 / 监控统一 400 宽（<see cref="DesktopCardSize.BigWidth"/>），高度按内容自适应。</summary>
+    public override double DefaultWidthDip => DesktopCardSize.BigWidth;
 
     public override string EmptyHint => "家里没有可控制的小爱音箱";
 
@@ -60,8 +64,13 @@ public partial class DesktopMediaVm : DesktopZoneVm
         ? d.RoomName
         : null;
 
-    /// <summary>副标题只报真实播放状态：房间已经标在名称左边，不再重复一遍。规格里取不到歌名，所以不假装是曲目。</summary>
-    public string SpeakerMeta => _speaker is { } d ? StateWord(d) : "先到首页选一台音箱";
+    /// <summary>曲目信息；没有曲目时退回 MIoT 的播放状态，不空着。</summary>
+    public MediaTrackInfo Track => Main.MediaTrack;
+
+    /// <summary>副标题优先报曲目状态（播放中 / 已暂停），拿不到曲目再退回 MIoT 状态。</summary>
+    public string SpeakerMeta => _speaker is { } d
+        ? (Track.HasTrack ? Track.StatusText : StateWord(d))
+        : "先到首页选一台音箱";
 
     private static string StateWord(MijiaDevice d) => d switch
     {
@@ -72,7 +81,7 @@ public partial class DesktopMediaVm : DesktopZoneVm
         _ => "未在播放"
     };
 
-    public bool IsPlaying => _speaker?.IsPlaying ?? false;
+    public bool IsPlaying => Main.MediaIsPlaying;
 
     public int VolumePercent => _speaker?.SpeakerVolume ?? 0;
 
@@ -124,6 +133,7 @@ public partial class DesktopMediaVm : DesktopZoneVm
                 break;
             case nameof(MijiaDevice.IsOnline):
                 OnPropertyChanged(nameof(SpeakerMeta));
+                OnPropertyChanged(nameof(IsPlaying));
                 break;
             case nameof(MijiaDevice.SpeakerVolume):
                 OnPropertyChanged(nameof(VolumePercent));
@@ -138,11 +148,23 @@ public partial class DesktopMediaVm : DesktopZoneVm
         }
     }
 
+    private void OnTrackChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MediaTrackInfo.HasTrack)
+            or nameof(MediaTrackInfo.HasStatus)
+            or nameof(MediaTrackInfo.StatusText)
+            or nameof(MediaTrackInfo.IsPlaying))
+        {
+            OnPropertyChanged(nameof(SpeakerMeta));
+            OnPropertyChanged(nameof(IsPlaying));
+        }
+    }
+
     private void RaiseAll()
     {
         foreach (var name in new[]
                  {
-                     nameof(Speaker), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
+                     nameof(Track), nameof(Speaker), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
                      nameof(ShowCornerMenu),
                      nameof(SpeakerName), nameof(SpeakerRoom), nameof(SpeakerMeta), nameof(IsPlaying),
                      nameof(VolumePercent), nameof(VolumeBadgeText)
@@ -168,6 +190,9 @@ public partial class DesktopMediaVm : DesktopZoneVm
 
     /// <summary>音量浮层的落点矩形由 View 换算后传进来。</summary>
     public void OpenVolume(PixelRect anchor) => DesktopHost.OpenVolumeMenu(this, anchor);
+
+    /// <summary>播放队列弹窗：与音量同一套独立小窗，落点由 View 换算。</summary>
+    public void OpenQueue(PixelRect anchor) => DesktopHost.OpenQueueWindow(this, anchor);
 
     // ===== 换音箱浮层 =====
 
@@ -200,12 +225,13 @@ public partial class DesktopMediaVm : DesktopZoneVm
         ReloadSpeakerPicks();
     }
 
-    protected override void RemoveZone() => DesktopHost.HideMedia();
+    protected override void RemoveZone() => Main.DesktopMediaZone = false;
 
     /// <summary>分区被随总开关收起时断开订阅，避免旧实例上的事件挂着。</summary>
     public void Detach()
     {
         Main.PropertyChanged -= OnMainChanged;
+        Main.MediaTrack.PropertyChanged -= OnTrackChanged;
         if (_subscribed != null) _subscribed.PropertyChanged -= OnSpeakerChanged;
         _subscribed = null;
     }

@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
@@ -46,8 +47,13 @@ public partial class DesktopAcPickWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
 
-        PopupPlacement.AnchorTo(this, _anchor, rightAligned: false);
+        // insetDip 16：窗口四周留着画投影的透明边，贴边对齐的是面板而不是窗口
+        PopupPlacement.AnchorTo(this, _anchor, rightAligned: false, insetDip: 16);
         Activate();
+
+        // 抓屏磨砂：这一刻窗口还全透明、面板停在收起态，抓到的就是它将要盖住的那块画面；
+        // 窗口高度自适应、这里还量不到，切图与铺底交给它等渲染帧布局
+        WindowFrostBackdrop.Apply(this, Card, Width);
 
         // 首帧先画在「收起」状态，等渲染循环跑起来再加 .open，过渡才有起点
         Dispatcher.UIThread.Post(() => Card.Classes.Add("open"), DispatcherPriority.Render);

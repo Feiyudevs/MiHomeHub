@@ -1,0 +1,18 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Controls.CameraLoadingView"
+             x:Name="Root"
+             IsHitTestVisible="False">
+    <!-- 摄像头连接中的加载态：星点阵列 + 可换文案。
+         每列一个色相，按「行 + 列」拉开时间差，亮光斜着扫过整片点阵。
+         抽屉详情、独立播放窗、桌面卡片共用这一份。
+         点阵由 ctl:CameraLoadingDots 自己按时间画（见类注释），不在 XAML 里挂一堆关键帧动画。 -->
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+        <ctl:CameraLoadingDots Width="112" Height="66" HorizontalAlignment="Center" />
+        <TextBlock Text="{Binding #Root.Label}"
+                   FontSize="12.5" Foreground="{DynamicResource CamLoadTextBrush}"
+                   HorizontalAlignment="Center" TextAlignment="Center"
+                   TextWrapping="Wrap" MaxWidth="230" />
+    </StackPanel>
+</UserControl>

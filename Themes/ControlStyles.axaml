@@ -587,6 +587,28 @@
         <Style Selector="ctl|DevicePowerButton.Power:disabled">
             <Setter Property="Opacity" Value="0.4"/>
         </Style>
+        <!-- ======== 可换图标的「铅笔角标」（悬停浮现） ======== -->
+        <!-- 图标右下角一枚小圆章：平时透明、缩到 0.82 且不参与命中；宿主（Panel.IconEditHost）鼠标移入时
+             淡入并回到 1.0，移出再原路缓出。两层都走 0.22s CubicEaseInOut —— 够慢能看清、
+             够快不拖沓，用户一眼就知道这枚图标能改。侧栏导航行不放这枚印章：那里一行只有 17px 图标，
+             压上去反而显得碎，换图标仍走右键菜单。 -->
+        <Style Selector="Border.IconEditBadge">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="RenderTransformOrigin" Value="100%,100%"/>
+            <Setter Property="RenderTransform" Value="scale(0.82)"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.22" Easing="CubicEaseInOut"/>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseInOut"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Panel.IconEditHost:pointerover > Border.IconEditBadge">
+            <Setter Property="Opacity" Value="1"/>
+            <Setter Property="RenderTransform" Value="scale(1)"/>
+        </Style>
         <!-- ======== 侧栏导航 ======== -->
         <Style Selector="Button.NavRow">
             <Setter Property="Padding" Value="0"/>
@@ -1111,6 +1133,114 @@
         </Style>
         <Style Selector="Ellipse.StatusDot.is-warn">
             <Setter Property="Fill" Value="{DynamicResource AmberBrush}"/>
+        </Style>
+        <!-- ======== 摄像头声音键：开着是绿色，静音 / 本机没有声音通路时为红色 + 删除线。
+             抽屉详情、放大窗、桌面监控卡三处共用同一套类名，不再各写一份配色 ======== -->
+        <Style Selector="Panel.SndIc Path">
+            <Setter Property="Fill" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}"/>
+        </Style>
+        <Style Selector="Panel.SndIc.SndOn Path">
+            <Setter Property="Fill" Value="{DynamicResource GreenBrush}"/>
+            <Setter Property="Stroke" Value="{DynamicResource GreenBrush}"/>
+        </Style>
+        <Style Selector="Panel.SndIc.SndOff Path">
+            <Setter Property="Fill" Value="{DynamicResource DangerBrush}"/>
+            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}"/>
+        </Style>
+        <Style Selector="TextBlock.SndText">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+        </Style>
+        <Style Selector="TextBlock.SndText.SndOn">
+            <Setter Property="Foreground" Value="{DynamicResource GreenBrush}"/>
+        </Style>
+        <Style Selector="TextBlock.SndText.SndOff">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+            <Setter Property="TextDecorations" Value="Strikethrough"/>
+        </Style>
+
+        <!-- ======== 独立画面窗顶栏：胶囊键与最小化 / 最大化 / 关闭键。
+             两处都自带控模板 —— 用 Fluent 默认模板时，hover 会由主题铺一层偏白的底，
+             在深色窗头上看着就是「闪一下白」；这里自己画 Border#Bd，hover 只加一层很淡的白 ======== -->
+        <Style Selector="Button.PlayerIc">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerIc /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14"/>
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerIc:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}"/>
+            <Setter Property="BorderBrush" Value="#1FFFFFFF"/>
+        </Style>
+        <Style Selector="Button.PlayerIc:disabled /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}"/>
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
+        <Style Selector="Button.PlayerIc:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}"/>
+        </Style>
+
+        <Style Selector="Button.PlayerClose">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerClose /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerClose:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#10FFFFFF"/>
+        </Style>
+        <Style Selector="Button.PlayerClose.CloseRed:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#26E5484D"/>
+        </Style>
+        <Style Selector="Button.PlayerClose.CloseRed:pointerover Path">
+            <Setter Property="Stroke" Value="#FF7B80"/>
         </Style>
         <!-- ======== 场景卡（§8.8：彩色渐变 + 光晕，无边框） ======== -->
         <Style Selector="Button.SceneMini">
@@ -1953,6 +2083,72 @@
         </Style>
         <Style Selector="Slider.DrSlider /template/ RepeatButton#PART_IncreaseButton:pressed">
             <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <!-- ======== 细进度滑杆（音乐浮层 / 桌面媒体共用） ======== -->
+        <!-- 和 DrSlider 同一套 Track 结构，但整条给到 24 高、轨道 6、圆钮 13，
+             手指按下去有足够的命中区，同时不会把卡片撑得太高。 -->
+        <Style Selector="Slider.TrackSeek">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="Background" Value="{DynamicResource TrackBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Grid Background="Transparent" VerticalAlignment="Center" Height="24">
+                        <Border Height="6" CornerRadius="3" VerticalAlignment="Center"
+                                HorizontalAlignment="Stretch"
+                                Background="{TemplateBinding Background}" />
+                        <Track Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               IsDirectionReversed="False"
+                               Orientation="Horizontal"
+                               VerticalAlignment="Center" Height="6">
+                            <Track.DecreaseButton>
+                                <RepeatButton Name="PART_DecreaseButton"
+                                              Background="Transparent" BorderThickness="0" Focusable="False"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                              Padding="0" Margin="0">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate>
+                                            <Border Height="6" CornerRadius="3,0,0,3"
+                                                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                                    Background="{Binding $parent[Slider].Foreground}" />
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseButton>
+                            <Track.Thumb>
+                                <Thumb Name="PART_Thumb" Width="13" Height="13" Focusable="True">
+                                    <Thumb.Template>
+                                        <ControlTemplate>
+                                            <Border Width="13" Height="13" CornerRadius="6.5"
+                                                    Background="{DynamicResource SliderThumbBackground}"
+                                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                                    BoxShadow="0 1 4 #28000000" />
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseButton>
+                                <RepeatButton Name="PART_IncreaseButton"
+                                              Background="Transparent" BorderThickness="0" Focusable="False"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                              Padding="0" Margin="0">
+                                    <RepeatButton.Template>
+                                        <ControlTemplate>
+                                            <Border Background="Transparent" />
+                                        </ControlTemplate>
+                                    </RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.IncreaseButton>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter>
         </Style>
 
         <!-- ======== 胶囊滑杆（灯光亮度 / 色温） ======== -->

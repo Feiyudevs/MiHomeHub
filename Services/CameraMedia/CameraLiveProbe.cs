@@ -32,7 +32,7 @@ public static class CameraLiveProbe
         }
 
         Console.WriteLine($"设备：{device.Name} / {device.Model} / {device.LocalIp}");
-        Console.WriteLine($"显卡 HEVC 硬解：{(CameraHevcDecoder.CanUseHardware() ? "支持" : "不支持")}；HEVC 组件：{(CameraHevcDecoder.CanUseSoftwareMft() ? "已装" : "未装")}");
+        Console.WriteLine($"内置软解：HEVC + H.264（不依赖系统组件 / ffmpeg）");
 
         var warmUrl = Environment.GetEnvironmentVariable("CAM_PROBE_URL");
         if (!string.IsNullOrEmpty(warmUrl))
@@ -57,7 +57,7 @@ public static class CameraLiveProbe
 
     private static void DecodeOnMta(string url, string did, int frames)
     {
-        using var decoder = new CameraHevcDecoder(url);
+        using var decoder = new CameraVideoDecoder(url);
         if (!decoder.Open(out var openError))
         {
             Console.WriteLine($"打开解码失败：{openError}");
@@ -79,10 +79,13 @@ public static class CameraLiveProbe
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(frames, 10) / 2.0 + 10));
         while (got < frames && !cts.IsCancellationRequested)
         {
-            if (!decoder.TryReadFrame(bgra, cts.Token)) break;
+            if (!decoder.TryReadFrame(ref bgra, cts.Token)) break;
             got++;
             if (got == 3 || saved == null && got >= frames / 2)
             {
+                // 首帧尺寸可能和参数集不一致：落样张时按解码器最新尺寸写
+                w = decoder.Width;
+                h = decoder.Height;
                 saved = WriteBmp(outPath, w, h, bgra);
             }
         }
@@ -131,7 +134,7 @@ public static class CameraLiveProbe
         {
             feeder = Task.Run(() =>
             {
-                using var dec = new CameraHevcDecoder(mp4Url);
+                using var dec = new CameraVideoDecoder(mp4Url);
                 if (!dec.Open(out var err))
                 {
                     Console.WriteLine($"视频没起来：{err}");
@@ -140,7 +143,7 @@ public static class CameraLiveProbe
                 var buf = new byte[dec.Width * dec.Height * 4];
                 while (!videoCts.IsCancellationRequested)
                 {
-                    if (!dec.TryReadFrame(buf, videoCts.Token)) break;
+                    if (!dec.TryReadFrame(ref buf, videoCts.Token)) break;
                 }
             });
             videoReady.Wait(TimeSpan.FromSeconds(45));

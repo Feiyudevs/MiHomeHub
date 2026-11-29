@@ -36,8 +36,9 @@
         <Style Selector="Border.TrendCard.pick-hover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <!-- 右上角那两行小字（体感 / 水温这些）平时不露面：鼠标压到整张卡才淡进来，
-             浮层展开期间也留住，指针进了菜单不会提前收回去。显隐走 Opacity，卡片不会重排。 -->
+        <!-- 大卡右侧那两行小字（体感、水温 / 进水、最低 / 最高这类）平时不铺在卡上：
+             桌面卡常驻桌面，先只留标题、读数和曲线，指针压到卡面才淡入；
+             用透明度而不是隐藏，位置一直占着，进出不会带着版式跳一下。 -->
         <Style Selector="Border.TrendCard StackPanel.TrendAside">
             <Setter Property="Opacity" Value="0" />
             <Setter Property="Transitions">
@@ -48,6 +49,26 @@
         </Style>
         <Style Selector="Border.TrendCard.pick-hover StackPanel.TrendAside, Border.TrendCard.pick-open StackPanel.TrendAside">
             <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- 预览标识：和首页「数据看板」同款的琥珀小胶囊，铺示例数据时才有；平时收起，
+             鼠标移入整张卡才浮出。桌面卡贴在最底层，悬停仍按窗口算出的 .pick-hover 判定，
+             不读可能失真的 :pointerover；下拉展开时也保持可见，不会因为指针进了菜单就闪掉。 -->
+        <Style Selector="Border.CardPreviewTag">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="6,1.5" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrendCard.pick-hover Border.CardPreviewTag, Border.TrendCard.pick-open Border.CardPreviewTag">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
     </Window.Styles>
 

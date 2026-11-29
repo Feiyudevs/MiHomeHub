@@ -26,6 +26,10 @@ internal sealed class Program
         // 品牌改名后首次启动：把旧 MiHome 目录的登录态/缓存/偏好搬到 MiHomeHub（仅迁移一次）
         AppPaths.TryMigrateLegacy();
 
+        // 崩溃与「界面卡死」都落到 crash.log：常驻托盘的应用出问题时，用户只能描述
+        // 「卡死 / 闪退」，没有现场信息就无从定位。这里尽量早挂上，连启动期异常一起收。
+        Services.RuntimeDiagnostics.Install();
+
         // 内置摄像头画面链路自检（只读）：释放内置画面源、硬解取帧、落一张样张后退出。
         var clp = Array.FindIndex(args, a => a.Equals("--camera-live-probe", StringComparison.OrdinalIgnoreCase));
         if (clp >= 0)
@@ -222,6 +226,25 @@ internal sealed class Program
         // 窗口尺寸自检（--self-test）：要开真窗口做回归，但不碰单实例互斥体，
         // 否则用户正开着应用时自检会被顶掉、只留下一个唤起信号。
         var isSelfTest = args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase));
+
+        // 曲目信息只读探针：换小爱服务令牌，打印正在播放的歌名 / 歌手 / 专辑 / 封面 / 进度。
+        var mp = Array.FindIndex(args, a => string.Equals(a, "--media-probe", StringComparison.OrdinalIgnoreCase));
+        if (mp >= 0)
+        {
+            var did = mp + 1 < args.Length && !args[mp + 1].StartsWith("--", StringComparison.Ordinal) ? args[mp + 1] : null;
+            var seekArg = Array.Find(args, a => a.StartsWith("--seek=", StringComparison.OrdinalIgnoreCase));
+            long? seekMs = long.TryParse(seekArg?["--seek=".Length..], out var parsedSeek) ? parsedSeek : null;
+            var seekMediaArg = Array.Find(args, a => a.StartsWith("--seek-media=", StringComparison.OrdinalIgnoreCase));
+            var seekMedia = seekMediaArg?["--seek-media=".Length..];
+            var playFirst = args.Any(a => string.Equals(a, "--play", StringComparison.OrdinalIgnoreCase));
+            var playlist = args.Any(a => string.Equals(a, "--playlist", StringComparison.OrdinalIgnoreCase));
+            var playIndexArg = Array.Find(args, a => a.StartsWith("--play-index=", StringComparison.OrdinalIgnoreCase));
+            int? playIndex = int.TryParse(playIndexArg?["--play-index=".Length..], out var parsedIndex) ? parsedIndex : null;
+            var actArg = Array.Find(args, a => a.StartsWith("--media-act=", StringComparison.OrdinalIgnoreCase));
+            var act = actArg?["--media-act=".Length..];
+            MediaProbe.RunAsync(did, seekMs, seekMedia, playFirst, playlist, playIndex, act).GetAwaiter().GetResult();
+            return;
+        }
 
         // 单实例：已有常驻进程时唤起它的主界面，自己直接退出
         // 安装界面是独立任务，不抢主程序互斥体（否则托盘实例会把它顶回去）

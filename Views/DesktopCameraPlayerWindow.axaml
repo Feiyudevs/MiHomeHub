@@ -1,0 +1,209 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        x:Class="MiHomeHub.Views.DesktopCameraPlayerWindow"
+        x:DataType="vm:DesktopCameraVm"
+        Title="实时画面"
+        Width="960" Height="620"
+        MinWidth="640" MinHeight="420"
+        Background="{DynamicResource BgBrush}"
+        WindowStartupLocation="Manual"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1">
+    <!-- 桌面监控卡的「放大」落到这里：和卡片共用同一个视图模型，帧还是那一份，不重复去连摄像头。
+         顶栏胶囊键 / 窗口键的样式在 ControlStyles（Button.PlayerIc / Button.PlayerClose）。 -->
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+        <Style Selector="Button.PlayerIc.SndProminent /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+        </Style>
+        <!-- 录像中：顶栏那颗键换成红色底，和详情页放大窗是同一套观感 -->
+        <Style Selector="Button.PlayerIc.RecOn /template/ Border#Bd">
+            <Setter Property="Background" Value="#26E2483D" />
+            <Setter Property="BorderBrush" Value="#40FF5A4E" />
+        </Style>
+        <Style Selector="Button.PlayerIc.RecOn:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#33E2483D" />
+            <Setter Property="BorderBrush" Value="#66FF5A4E" />
+        </Style>
+        <Style Selector="Button.PlayerIc.RecOn">
+            <Setter Property="Foreground" Value="#FFB4AB" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBrush}">
+        <!-- 顶部：设备身份 + 状态，右侧是声音 / 播放停止 / 最小化最大化关闭 -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10" Background="Transparent"
+              PointerPressed="OnTitleBarPressed" DoubleTapped="OnTitleBarDoubleTapped">
+            <Border Width="36" Height="36" CornerRadius="10" VerticalAlignment="Center"
+                    Background="{DynamicResource Surface4Brush}">
+                <Path Data="M2,6 L2,4 L4,4 M10,4 L12,4 L12,6 M12,10 L12,12 L10,12 M4,12 L2,12 L2,10"
+                      Width="14" Height="14" Stretch="None" Stroke="{DynamicResource Text2Brush}"
+                      StrokeThickness="1.3" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+
+            <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="3" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="{Binding CameraName}" FontSize="15.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <Border IsVisible="{Binding IsLive}" CornerRadius="5" Padding="6,1"
+                            Background="#1AA855F7" VerticalAlignment="Center">
+                        <TextBlock Text="LIVE" FontSize="10" FontWeight="SemiBold"
+                                   Foreground="#7BA9FF" />
+                    </Border>
+                    <Border IsVisible="{Binding IsCameraRecording}" CornerRadius="5" Padding="6,1"
+                            Background="#26E2483D" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Ellipse Width="6" Height="6" Fill="#FF5A4E" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding CameraRecordLabel}" FontSize="10" FontWeight="SemiBold"
+                                       Foreground="#FFB4AB" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="{Binding LiveStatus}" FontSize="12"
+                           Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Classes="PlayerIc" Command="{Binding TakeSnapshotCommand}"
+                        IsEnabled="{Binding IsLive}" ToolTip.Tip="保存当前画面为 PNG">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <Panel Width="12" Height="10" VerticalAlignment="Center">
+                            <Path Data="M1,0 H11 A1,1 0 0 1 12,1 V9 A1,1 0 0 1 11,10 H1 A1,1 0 0 1 0,9 V1 A1,1 0 0 1 1,0 Z"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1" />
+                            <Ellipse Width="4" Height="4" Fill="{DynamicResource Text2Brush}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
+                        <TextBlock Text="截图" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button Classes="PlayerIc" Classes.RecOn="{Binding IsCameraRecording}"
+                        Command="{Binding ToggleRecordingCommand}"
+                        IsEnabled="{Binding IsLive}" ToolTip.Tip="开始 / 停止录像">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <Ellipse Width="9" Height="9" Fill="#FF5A4E" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding CameraRecordLabel}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button Classes="PlayerIc" Command="{Binding ToggleSoundCommand}"
+                        IsEnabled="{Binding SoundAvailable}"
+                        Classes.SndProminent="{Binding SoundOn}"
+                        ToolTip.Tip="声音开关">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <Panel Width="13" Height="11" VerticalAlignment="Center"
+                               Classes="SndIc"
+                               Classes.SndOn="{Binding SoundOn}"
+                               Classes.SndOff="{Binding !SoundOn}">
+                            <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
+                            <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8" IsVisible="{Binding SoundOn}"
+                                  StrokeThickness="1.1" />
+                            <Path Data="M9.9,0.7 C12.2,2.8 12.2,8.4 9.9,10.5" IsVisible="{Binding SoundOn}"
+                                  StrokeThickness="1.1" />
+                            <Path Data="M8.4,1.6 L11.4,9.6 M11.4,1.6 L8.4,9.6" IsVisible="{Binding !SoundOn}"
+                                  StrokeThickness="1.1" />
+                        </Panel>
+                        <TextBlock Text="{Binding SoundLabel}" VerticalAlignment="Center"
+                                   Classes="SndText"
+                                   Classes.SndOn="{Binding SoundOn}"
+                                   Classes.SndOff="{Binding !SoundOn}" />
+                    </StackPanel>
+                </Button>
+
+                <Button Classes="PlayerIc" Command="{Binding TogglePlayCommand}" ToolTip.Tip="播放 / 停止画面">
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <Path Data="M0,0 L9,0 L9,9 L0,9 Z" Width="9" Height="9"
+                              Fill="{DynamicResource Text2Brush}" VerticalAlignment="Center"
+                              IsVisible="{Binding IsLive}" />
+                        <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
+                              Width="9" Height="11" Fill="{DynamicResource Text2Brush}"
+                              VerticalAlignment="Center" IsVisible="{Binding !IsLive}" />
+                        <TextBlock Text="{Binding PlayButtonLabel}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button Classes="PlayerClose" Click="OnMinimize" ToolTip.Tip="最小化">
+                    <Path Data="M0,5 L10,5" Width="10" Height="10" Stretch="None"
+                          Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+                <Button Classes="PlayerClose" Click="OnToggleMaximize" ToolTip.Tip="最大化">
+                    <Path x:Name="MaxGlyph" Data="M0,0 L10,0 L10,10 L0,10 Z" Width="10" Height="10" Stretch="None"
+                          Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+                <Button Classes="PlayerClose CloseRed" Click="OnClose" ToolTip.Tip="关闭窗口">
+                    <Path Data="M0,0 L10,10 M10,0 L0,10" Width="10" Height="10" Stretch="None"
+                          Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.3"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 画面：圆角黑底，16:9 居中 -->
+        <Border Grid.Row="1" Margin="20,0,20,18" CornerRadius="16" ClipToBounds="True"
+                Background="{DynamicResource CamStageBrush}" BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+            <Panel>
+                <ctl:AspectRatioBox Ratio="1.7777" VerticalAlignment="Center">
+                    <Panel>
+                        <ctl:CameraFrameView Frame="{Binding LiveFrame}"
+                                            FrameVersion="{Binding FrameVersion}"
+                                            IsVisible="{Binding IsLive}" />
+
+                        <ctl:CameraLoadingView IsVisible="{Binding IsConnecting}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                        <StackPanel IsVisible="{Binding ShowPlayPrompt}" Spacing="14"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Width="54" Height="54" CornerRadius="27"
+                                    Background="{DynamicResource CamPlayRingBrush}"
+                                    BorderBrush="{DynamicResource CamPlayLineBrush}" BorderThickness="1"
+                                    HorizontalAlignment="Center">
+                                <Path Data="M0,3 Q0,0 2.56,1.56 L11.44,6.94 Q14,8.5 11.44,10.06 L2.56,15.44 Q0,17 0,14 Z"
+                                      Width="14" Height="17" Fill="{DynamicResource CamPlayGlyphBrush}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="{Binding PlayPrompt}" FontSize="13"
+                                       Foreground="{DynamicResource CamIdleTextBrush}"
+                                       HorizontalAlignment="Center" />
+                            <Button Classes="SegBtn" Content="打开实时画面" HorizontalAlignment="Center"
+                                    Command="{Binding TogglePlayCommand}" />
+                        </StackPanel>
+
+                        <StackPanel IsVisible="{Binding ShowFailure}" Spacing="12" Margin="16,0"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Border Width="48" Height="48" CornerRadius="24" Background="#14FFFFFF"
+                                    BorderBrush="#26FFFFFF" BorderThickness="1" HorizontalAlignment="Center">
+                                <Path Data="M2,6 L2,4 L4,4 M10,4 L12,4 L12,6 M12,10 L12,12 L10,12 M4,12 L2,12 L2,10"
+                                      Width="14" Height="14" Stretch="None" Stroke="{DynamicResource Text3Brush}"
+                                      StrokeThickness="1.3" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="{Binding LiveHint}" FontSize="12.5"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       TextWrapping="Wrap" TextAlignment="Center" MaxWidth="300" />
+                            <Button Classes="SegBtn" Content="重试" HorizontalAlignment="Center"
+                                    Command="{Binding RetryCommand}" />
+                        </StackPanel>
+
+                        <Border IsVisible="{Binding IsLive}" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                Margin="12" CornerRadius="6" Padding="6,2" Background="#B0000000">
+                            <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold" Foreground="#7BA9FF" />
+                        </Border>
+                    </Panel>
+                </ctl:AspectRatioBox>
+
+                <!-- 截图 / 录像的落盘结果：左下角浮一条，几秒后自动消失 -->
+                <Border IsVisible="{Binding CameraCaptureToast, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                        HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14"
+                        CornerRadius="8" Padding="10,6" Background="#CC101116" MaxWidth="600">
+                    <TextBlock Text="{Binding CameraCaptureToast}" FontSize="11.5"
+                               Foreground="#D7D9E0" TextWrapping="Wrap" />
+                </Border>
+            </Panel>
+        </Border>
+    </Grid>
+</Window>

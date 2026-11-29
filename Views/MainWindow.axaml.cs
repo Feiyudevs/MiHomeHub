@@ -125,6 +125,9 @@ public partial class MainWindow : CustomWindow
     public void ExitApplication()
     {
         _allowExit = true;
+        // 录像还要补 moov：退出前先把抽屉与桌面监控卡上的录像一起收尾
+        (DataContext as MainViewModel)?.StopCameraForShutdown();
+        DesktopHost.StopAllCameraRecordings();
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.Shutdown();

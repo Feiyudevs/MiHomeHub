@@ -4,124 +4,116 @@
         x:Class="MiHomeHub.Views.CardMenuWindow"
         x:DataType="vm:DataCardVm"
         Title="数据卡菜单"
-        SizeToContent="WidthAndHeight" MinWidth="136"
+        SizeToContent="WidthAndHeight" MinWidth="140"
         SystemDecorations="None" CanResize="False"
         ShowInTaskbar="False" Topmost="True"
         WindowStartupLocation="Manual"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         RenderOptions.TextRenderingMode="Antialias"
-        RequestedThemeVariant="Light">
+        RequestedThemeVariant="Dark">
 
     <Window.Styles>
-        <Style Selector="Button.MItem">
-            <Setter Property="Height" Value="28" />
-            <Setter Property="Padding" Value="8,0" />
-            <Setter Property="CornerRadius" Value="7" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="Background" Value="{DynamicResource SelBgFromBrush}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.1" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="Button.MItem TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-        </Style>
-        <Style Selector="Button.MItem Path.MIc">
-            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
-            <Setter Property="StrokeThickness" Value="1.2" />
-            <Setter Property="StrokeLineCap" Value="Round" />
-            <Setter Property="StrokeJoin" Value="Round" />
-        </Style>
-        <Style Selector="Button.MItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
-        </Style>
-        <Style Selector="Button.MItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SelBgPressBrush}" />
-        </Style>
-        <Style Selector="Button.MItem:pointerover TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
-        </Style>
-        <Style Selector="Button.MItem:pointerover Path.MIc">
-            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
-        </Style>
-        <Style Selector="Button.MItem.danger TextBlock">
-            <Setter Property="Foreground" Value="#D92D20" />
-        </Style>
-        <Style Selector="Button.MItem.danger Path.MIc">
-            <Setter Property="Stroke" Value="#D92D20" />
-        </Style>
-        <Style Selector="Button.MItem.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#1FD92D20" />
-        </Style>
-        <Style Selector="Button.MItem.danger:pointerover TextBlock">
-            <Setter Property="Foreground" Value="#B42318" />
-        </Style>
-        <Style Selector="Button.MItem.danger:pointerover Path.MIc">
-            <Setter Property="Stroke" Value="#B42318" />
-        </Style>
-        <Style Selector="Border.PopupCard">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
-            <Setter Property="RenderTransform" Value="scale(0.94) translate(0px,8px)" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut" />
-                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="Border.PopupCard.open">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="RenderTransform" Value="scale(1) translate(0px,0px)" />
-        </Style>
+        <!-- 桌面浮层菜单共用这一套（形状 / 行高 / 悬停淡入 / 入场都在 Themes/MenuPopupStyles.axaml）：
+             数据卡菜单是基准，分区菜单、空调选择、音箱选择都引用同一份，不再各写一套 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/MenuPopupStyles.axaml" />
     </Window.Styles>
 
-    <Border x:Name="Card" Classes="PopupCard"
-            Background="{DynamicResource DrawerBgBrush}"
-            BorderBrush="{DynamicResource LineBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
-            Padding="6"
-            BoxShadow="0 2 6 0 #140F172A, 0 12 28 0 #1F0F172A">
+    <!-- 图标一律按 24 网格画好，再交给 13×13 的 Viewbox 包住 24×24 的 Panel 统一缩放，
+         逐行刻度与视觉中心跟分区菜单同一套（原因见 DesktopMenuWindow） -->
+    <!-- 窗口四周留一圈透明：卡片不贴窗口边，圆角、1px 描边和投影才画得完整（贴边会被裁成直角） -->
+    <Border Padding="16" Background="Transparent">
+    <Border x:Name="Card" Classes="PopupCard" VerticalAlignment="Top" HorizontalAlignment="Right">
         <StackPanel>
             <Button Classes="MItem" Tag="size" Click="OnItemClick" IsVisible="{Binding CanChangeSize}">
-                <Grid ColumnDefinitions="12,*">
-                    <Path Classes="MIc" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
-                          Data="M4,4 H20 V20 H4 Z M9,9 H15 V15 H9 Z" />
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None" Data="M4,4 H20 V20 H4 Z M9,9 H15 V15 H9 Z" />
+                        </Panel>
+                    </Viewbox>
                     <TextBlock Grid.Column="1" Text="{Binding SizeActionText}" Margin="8,0,0,0"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
+            <!-- 始终列着：改过尺寸（拖过右下角把手 / 切过大小）才点亮，没改过就是禁用态 -->
+            <Button Classes="MItem" Tag="resetsize" Click="OnItemClick" IsEnabled="{Binding HasCustomSize}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M3,9 V3 H9 M21,15 V21 H15 M6.5,6.5 L12.5,12.5 M12.5,12.5 H8.5 M12.5,12.5 V8.5" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="恢复默认大小" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
+            <!-- 一键把桌面上所有组件（分区与数据卡）都回默认档；全都本来就默认时同样灰着 -->
+            <Button Classes="MItem" Tag="resetall" Click="OnItemClick" IsEnabled="{Binding HasAnyCustomSize}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M12,3 L21,7.5 L12,12 L3,7.5 Z M3,12 L12,16.5 L21,12 M3,16.5 L12,21 L21,16.5" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="重置所有卡片大小" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
+            <!-- 一键把桌面上的分区与数据卡重新摆整齐：同类型聚在一串、大的在前，
+                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动 -->
+            <Button Classes="MItem" Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M14,4 H20 V20 H14 Z M3,4 H12 V11 H3 Z M3,13 H12 V20 H3 Z" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
             <Button Classes="MItem" Tag="appearance" Click="OnItemClick">
-                <Grid ColumnDefinitions="12,*">
-                    <Path Classes="MIc" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
-                          Data="M12,8 A4,4 0 1 0 12,16 A4,4 0 1 0 12,8 Z M12,2.5 V5 M12,19 V21.5 M2.5,12 H5 M19,12 H21.5" />
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M12,8 A4,4 0 1 0 12,16 A4,4 0 1 0 12,8 Z M12,2 V4.5 M12,19.5 V22 M2,12 H4.5 M19.5,12 H22 M4.6,4.6 L6.2,6.2 M17.8,17.8 L19.4,19.4 M19.4,4.6 L17.8,6.2 M6.2,17.8 L4.6,19.4" />
+                        </Panel>
+                    </Viewbox>
                     <TextBlock Grid.Column="1" Text="外观设置" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
-            <Border Height="1" Background="{DynamicResource LineBrush}" Margin="8,4" />
+            <Border Height="1" Background="#24FFFFFF" Margin="8,4" />
             <Button Classes="MItem" Tag="close" Click="OnItemClick">
-                <Grid ColumnDefinitions="12,*">
-                    <Path Classes="MIc" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
-                          Data="M5,5 L19,19 M19,5 L5,19" />
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None" Data="M6,6 L18,18 M18,6 L6,18" />
+                        </Panel>
+                    </Viewbox>
                     <TextBlock Grid.Column="1" Text="关闭卡片" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
             <Button Classes="MItem danger" Tag="remove" Click="OnItemClick">
-                <Grid ColumnDefinitions="12,*">
-                    <Path Classes="MIc" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
-                          Data="M5,6 H19 M8,6 V4 H16 V6 M6,6 L7,19 Q7.2,20.5 8.5,20.5 H15.5 Q16.8,20.5 17,19 L18,6 M10,9.5 V16.5 M14,9.5 V16.5" />
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M4,7 H20 M9,7 V4 H15 V7 M6,7 L7.2,20 A1.6,1.6 0 0 0 8.8,21.4 H15.2 A1.6,1.6 0 0 0 16.8,20 L18,7 M10,11 V17 M14,11 V17" />
+                        </Panel>
+                    </Viewbox>
                     <TextBlock Grid.Column="1" Text="移除数据卡" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
         </StackPanel>
+    </Border>
     </Border>
 </Window>

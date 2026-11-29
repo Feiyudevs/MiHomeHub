@@ -355,8 +355,27 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
-    /// 是否摄像头 / 可视门铃：抽屉里给「监控画面」入口。
-    /// 米家云端接口不提供画面（画面要本地 P2P 拉流），入口接的是本地 go2rtc 桥接，见 CameraBridge。
+    /// 带摄像头的触屏音箱 / 智能家庭屏：规格里没有 camera 服务，只能按型号认。
+    /// 家庭屏 6 的麦克风要在画面源里显式下发 cmdAudioStart 才会出音频，
+    /// 其余几款目前仍按「只有画面轨」处理，避免画面源等一条不存在的音轨超时。
+    /// </summary>
+    private static readonly HashSet<string> CameraDisplayModels = new(StringComparer.Ordinal)
+    {
+        "xiaomi.wifispeaker.x6a",   // Xiaomi 智能家庭屏 6
+        "xiaomi.wifispeaker.x10a",  // Xiaomi 智能家庭屏 10
+        "xiaomi.wifispeaker.x08c",  // Redmi 小爱触屏音箱 8
+        "xiaomi.wifispeaker.x08e",  // Redmi 小爱触屏音箱 Pro 8
+    };
+
+    /// <summary>
+    /// 家庭屏 6 的画面源要主动发一条开音频命令，麦克风才会开始出 PCMA 包。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCameraAudioStart => Model.Equals("xiaomi.wifispeaker.x6a", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 是否摄像头 / 可视门铃 / 门锁猫眼：抽屉里给「监控画面」入口。
+    /// 米家云端接口不提供画面（画面要本地 P2P 拉流），入口接的是内置 go2rtc，见 CameraGo2Rtc。
     /// </summary>
     [JsonIgnore]
     public bool IsCamera
@@ -365,9 +384,20 @@ public partial class MijiaDevice : ObservableObject
         {
             if (Category.Contains("camera", StringComparison.Ordinal)) return true;
             var m = Model.ToLowerInvariant();
-            return m.Contains(".camera.") || m.Contains(".ipc") || m.Contains(".doorbell");
+            if (m.Contains(".camera.") || m.Contains(".ipc") || m.Contains(".doorbell")) return true;
+            // 门锁/门铃猫眼：规格里声明 p2p-stream / video-doorbell（如 loock.lock.t3pmax）
+            if (Spec?.HasCamera == true) return true;
+            return CameraDisplayModels.Contains(m);
         }
     }
+
+    /// <summary>
+    /// 摄像头只出画面、没有音频轨（触屏音箱这类给视频通话用的摄像头）。
+    /// 画面源要显式关掉音频通道，否则它会一直等一条根本不存在的音轨。
+    /// 家庭屏 6 例外：它能出麦克风音频，只需额外开音频命令。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCameraVideoOnly => CameraDisplayModels.Contains(Model.ToLowerInvariant()) && !IsCameraAudioStart;
 
     /// <summary>
     /// 是否中枢网关（xiaomi.gateway.hub1 等）：只有它在局域网里自带「自动化极客版」网页，
@@ -887,6 +917,8 @@ public partial class MijiaDevice : ObservableObject
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
         ApplyConsumables(spec);
+        // 门锁的猫眼能力写在规格里：规格到手后抽屉/监控候选才知道它是摄像头
+        OnPropertyChanged(nameof(IsCamera));
         RaiseControlChanged();
     }
 

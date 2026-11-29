@@ -480,15 +480,34 @@
         </Style>
         <!-- 滑杆样式（Slider.DrSlider）已上移到 Themes/ControlStyles.axaml：
              抽屉、外观窗、桌面分区的音量浮层都是不同 Window，共用一份才不会漂出两种滑杆。 -->
+        <!-- 房间横幅右侧的统计卡：一块很薄的同色底 + 大号数字；三张卡各带一层自己的颜色，
+             不再有一张是灰色，颜色也只留在卡面上、不抢数字 -->
+        <Style Selector="Border.RbCard">
+            <Setter Property="Background" Value="{DynamicResource StatTileBgBrush}" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Padding" Value="16,11" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource StatTileBgLineBrush}" />
+        </Style>
+        <Style Selector="Border.RbCardOn">
+            <Setter Property="Background" Value="{DynamicResource StatTileGreenBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource StatTileGreenLineBrush}" />
+        </Style>
+        <Style Selector="Border.RbCardOff">
+            <Setter Property="Background" Value="{DynamicResource StatTileAmberBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource StatTileAmberLineBrush}" />
+        </Style>
         <Style Selector="TextBlock.RbNum">
-            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontSize" Value="26" />
             <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
         </Style>
         <Style Selector="TextBlock.RbLab">
-            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
-            <Setter Property="Margin" Value="0,2,0,0" />
+            <Setter Property="Margin" Value="0,4,0,0" />
         </Style>
         <!-- 设置页信息行 -->
         <Style Selector="Border.SetIc">
@@ -737,17 +756,34 @@
             <Setter Property="Margin" Value="2,0,0,3" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
         </Style>
-        <!-- 右侧那句舒适度：只做解释，往右贴到底，不跟大数字抢位 -->
+        <!-- 右侧那句舒适度：只做解释，往右贴到底，不跟大数字抢位。
+             和桌面数据卡同一套：平时收起，指针压到卡片才淡入（位置一直占着，进出不带版式跳）。 -->
         <Style Selector="TextBlock.TrendNote">
             <Setter Property="FontSize" Value="10.5" />
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
             <Setter Property="HorizontalAlignment" Value="Right" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
             <Setter Property="Margin" Value="0,0,0,4" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
         </Style>
         <Style Selector="TextBlock.TrendFoot">
             <Setter Property="FontSize" Value="10" />
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <!-- 指针压在卡片上、或卡上的下拉正展开时，两行小字才一起浮出来 -->
+        <Style Selector="Border.TrendCard:pointerover TextBlock.TrendNote, Border.TrendCard:pointerover TextBlock.TrendFoot, Border.TrendCard.pick-open TextBlock.TrendNote, Border.TrendCard.pick-open TextBlock.TrendFoot">
+            <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="TextBlock.TrendFootVal">
             <Setter Property="FontSize" Value="10" />

@@ -1,0 +1,54 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        x:Class="MiHomeHub.Views.DesktopCameraPickWindow"
+        x:DataType="vm:DesktopCameraVm"
+        Title="选择摄像头"
+        Width="292" SizeToContent="Height"
+        SystemDecorations="None" CanResize="False"
+        ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias"
+        RequestedThemeVariant="Light">
+
+    <Window.Styles>
+        <!-- 与数据卡角上那枚玻璃下拉同一套（面板 / 行 / 悬停 / 当前项 / 入场都在 Themes/GlassPickStyles.axaml），
+             本窗不再另写样式；「当前这台」由行上的 .current 类标记 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/GlassPickStyles.axaml" />
+    </Window.Styles>
+
+    <!-- 窗口四周留 16 的透明：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
+    <Border Padding="16" Background="Transparent">
+    <Border x:Name="Card" Classes="GlassPanel" VerticalAlignment="Top" HorizontalAlignment="Left">
+        <ScrollViewer MaxHeight="280" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding CameraPicks}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="2" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:CameraPickItem">
+                        <Button Classes="GItem" Classes.current="{Binding IsCurrent}"
+                                Tag="{Binding Did}" Click="OnPick">
+                            <Grid ColumnDefinitions="12,*,Auto">
+                                <Path Classes="GIc" Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                                      Data="{StaticResource GeoCamera}" />
+                                <TextBlock Classes="GLbl" Grid.Column="1" Text="{Binding Label}" Margin="8,0,0,0"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Border Classes="GRoom" Grid.Column="2" Margin="8,0,0,0"
+                                        IsVisible="{Binding Meta, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                    <TextBlock Classes="GMeta" Text="{Binding Meta}" />
+                                </Border>
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Border>
+    </Border>
+</Window>

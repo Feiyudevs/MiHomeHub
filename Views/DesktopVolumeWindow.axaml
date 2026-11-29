@@ -4,7 +4,7 @@
         x:Class="MiHomeHub.Views.DesktopVolumeWindow"
         x:DataType="m:MijiaDevice"
         Title="音量"
-        Width="238" SizeToContent="Height"
+        Width="270" SizeToContent="Height"
         SystemDecorations="None" CanResize="False"
         ShowInTaskbar="False" Topmost="True"
         WindowStartupLocation="Manual"
@@ -13,25 +13,38 @@
         RenderOptions.TextRenderingMode="Antialias"
         RequestedThemeVariant="Light">
 
-    <Border Background="{DynamicResource DrawerBgBrush}"
-            BorderBrush="{DynamicResource LineBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
-            Padding="13,10,13,8"
-            BoxShadow="0 2 6 0 #140F172A, 0 12 28 0 #1F0F172A">
+    <Window.Styles>
+        <!-- 面板与入场动效跟空调 / 音箱选择浮层同一套（Themes/GlassPickStyles.axaml），
+             本窗只改内距；滑杆沿用抽屉那条 DrSlider，颜色在这里按深底压一档 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/GlassPickStyles.axaml" />
+        <!-- 深色面板上把滑杆调成白/淡紫：浅色主题的 TrackBrush 在这里太亮、会抢读数 -->
+        <Style Selector="Slider.DrSlider">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="Foreground" Value="#C7BCFF" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 窗口四周留 16 的透明：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
+    <Border Padding="16" Background="Transparent">
+    <Border x:Name="Card" Classes="GlassPanel" VerticalAlignment="Top" HorizontalAlignment="Left"
+            Padding="13,10,12,8">
         <StackPanel Spacing="2">
             <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding Name}" FontSize="11.5" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"
-                           Foreground="{DynamicResource DskText2Brush}" />
-                <!-- 数值用同样式上色，选中时只显示数字本身，不额外加边框 -->
-                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Accent2Brush}"
-                           Text="{Binding SpeakerVolume, StringFormat='{}{0}%'}" />
+                           Foreground="#E6FFFFFF" />
+                <!-- 数值装进淡紫胶囊：既和名字之间划出间距，也是这一行的焦点读数 -->
+                <Border Grid.Column="1" Margin="10,0,0,0" Background="#2E8B7CFF"
+                        CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
+                    <TextBlock FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                               Foreground="#D8CEFF"
+                               Text="{Binding SpeakerVolume, StringFormat='{}{0}%'}" />
+                </Border>
             </Grid>
             <Slider Name="VolSlider" Classes="DrSlider" Minimum="0" Maximum="100" TickFrequency="1"
                     Value="{Binding SpeakerVolume, Mode=TwoWay}"
                     IsEnabled="{Binding IsOnline}" />
         </StackPanel>
+    </Border>
     </Border>
 </Window>

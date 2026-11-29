@@ -92,12 +92,13 @@ public partial class MainViewModel
         IsTempPreview || IsHumPreview || IsPowerPreview || IsWaterPreview
         || IsGasPreview || IsQualityPreview || IsScalePreview;
 
-    /// <summary>铺出来的卡里有没有预览卡：用户把预览卡全关掉时，标题旁不再挂标记。</summary>
+    /// <summary>铺出来的卡里有没有预览卡（大卡与空气小卡都算）：全被关掉时，标题旁不再挂标记、也不再自动弹说明。</summary>
     public bool HasVisibleTrendPreview =>
         (IsTempPreview && TempCardShown) || (IsHumPreview && HumCardShown)
         || (IsPowerPreview && PowerCardShown) || (IsWaterPreview && WaterCardShown)
         || (IsGasPreview && GasCardShown) || (IsQualityPreview && QualityCardShown)
-        || (IsScalePreview && ScaleCardShown);
+        || (IsScalePreview && ScaleCardShown)
+        || AirCardItems.Any(i => i.IsOn && i.IsPreview);
 
     // 范围下拉在预览态也要能用：换范围会把示例数据换一种口径重画，卡片的交互和真数据一致
     public bool CanPickPowerRange => HasMetering || IsPowerPreview;
@@ -493,9 +494,10 @@ public partial class MainViewModel
     /// <summary>预览数据说明弹窗：首次出现缺设备的预览卡时自动弹一次，之后点卡上的「预览」标识也能再看。</summary>
     [ObservableProperty] private bool _isTrendPreviewNoticeOpen;
     [ObservableProperty] private string _trendPreviewNoticeSubtitle = "";
-    [ObservableProperty] private string _trendPreviewNoticeBody = "";
+    /// <summary>弹窗顶部那排标签：当前铺着示例数据、又没有对应可用设备的卡片名。</summary>
+    [ObservableProperty] private IReadOnlyList<string> _trendPreviewNoticeCards = Array.Empty<string>();
 
-    /// <summary>点卡片上的「预览」标识 / 首次自动提示：说明这张卡为什么是示例数据。</summary>
+    /// <summary>点卡片上的「预览」标识 / 首次自动提示：直接点名哪些卡没有对应设备。</summary>
     [RelayCommand]
     private void OpenTrendPreviewNotice(string? key)
     {
@@ -511,30 +513,39 @@ public partial class MainViewModel
             _ when AirMetrics.ByKey(key) is { } air => $"「{air.Title}」卡片",
             _ => "数据看板"
         };
-        TrendPreviewNoticeBody = key switch
-        {
-            "temp" => "这张卡暂时没有能报温度的传感器，先展示一份示例数据：曲线、舒适度和全天高低值都是演示内容。接入支持温度读数的设备并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "hum" => "这张卡暂时没有能报湿度的设备，先展示一份示例数据：曲线和舒适度都是演示内容。接入支持湿度读数的设备并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "power" => "这张卡暂时没有能回读用电的设备（插座报功率、空调报累计电量的才会有），先展示一份按典型家庭作息生成的示例数据。接入这类设备并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "water" => "这张卡暂时没有能回读用水量的设备（燃气热水器、净水器才会报），先展示一份示例数据。接入这类设备并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "gas" => "这张卡暂时没有能回读用气量的燃气热水器，先展示一份示例数据。接入燃气热水器并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "tds" => "这张卡暂时没有能回读出水和进水 TDS 数值的净水器，先展示一份示例数据。接入净水器并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            "scale" => "这张卡暂时没有体脂秤，先展示一份示例数据：最近一次称重和体重曲线都是演示内容。接入体脂秤并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            _ when AirMetrics.ByKey(key) is { } air =>
-                $"这张卡暂时没有能检测{air.Subject}的设备，先展示一份示例数据。接入能报{air.Subject}的设备并同步后，卡片会自动换成真实读数；也可以在「编辑」里先关掉这张卡。",
-            _ => "这些卡片暂时没有对应的可用设备，先展示一份示例数据，方便你了解每张卡长什么样、能看哪些读数。接入对应设备并同步后，卡片会自动换成真实读数；暂时不需要的卡片可以在「编辑」里关掉。"
-        };
+        TrendPreviewNoticeCards = CollectTrendPreviewCards();
         IsTrendPreviewNoticeOpen = true;
+    }
+
+    /// <summary>当前铺出来、又没有对应设备的卡片名：按首页顺序排，弹窗里一枚一枚列出来。</summary>
+    private IReadOnlyList<string> CollectTrendPreviewCards()
+    {
+        var names = new List<string>();
+        if (IsTempPreview && TempCardShown) names.Add("温度");
+        if (IsHumPreview && HumCardShown) names.Add("湿度");
+        if (IsPowerPreview && PowerCardShown) names.Add("用电");
+        if (IsWaterPreview && WaterCardShown) names.Add("用水");
+        if (IsGasPreview && GasCardShown) names.Add("用气");
+        if (IsQualityPreview && QualityCardShown) names.Add("水质");
+        if (IsScalePreview && ScaleCardShown) names.Add("体重");
+        foreach (var item in AirCardItems)
+        {
+            if (item.IsOn && item.IsPreview) names.Add(item.Title);
+        }
+        return names;
     }
 
     [RelayCommand]
     private void CloseTrendPreviewNotice() => IsTrendPreviewNoticeOpen = false;
 
-    /// <summary>首次遇到预览卡时自动说明一次，之后只在用户点「预览」标识时再出现。</summary>
+    /// <summary>首次遇到预览卡时自动说明一次，之后只在用户点「预览」标识时再出现。
+    /// 要等开屏首拉（含规格解析与第一轮温湿度读数）收尾后再判断：那之前读数还没回来，
+    /// 会把「还没读到」误当成「没有设备」，弹出来的标签就不准了。</summary>
     private void OfferTrendPreviewNoticeOnce()
     {
         if (IsTrendPreview || IsTrendPreviewNoticeOpen) return;
-        if (!HasVisibleTrendPreview || !IsLoggedIn) return;
+        if (IsInitialSync || !IsLoggedIn) return;
+        if (!HasVisibleTrendPreview) return;
         if (AppSettingsStore.TrendPreviewNoticeSeen) return;
         AppSettingsStore.SetTrendPreviewNoticeSeen();
         OpenTrendPreviewNotice(null);
@@ -919,6 +930,15 @@ public partial class MainViewModel
         // 空气小卡与上面这些大卡同一拍刷新：整段演示时也铺示例数据，卡片样式和真实态一致
         RefreshAirCards();
 
+        // 说明弹窗开着时，顶部标签跟着每一拍重算：读数到货的卡自动从列表里消失，
+        // 全部读到真数据就收起弹窗，不把「启动那会儿的空读数」留在屏幕上误导人。
+        if (IsTrendPreviewNoticeOpen)
+        {
+            var previewCards = CollectTrendPreviewCards();
+            TrendPreviewNoticeCards = previewCards;
+            if (previewCards.Count == 0) IsTrendPreviewNoticeOpen = false;
+        }
+
         ShowEnvTrend = DataBoardVisible;
 
         if (IsTrendPreview)
@@ -935,6 +955,8 @@ public partial class MainViewModel
         }
 
         RebuildTrendSources();
+        // 首次打开：用户还没选过时间范围的用电 / 用水 / 用气卡，按家里现有的历史挑一个不空的默认跨度
+        SeedFirstRunRanges(now);
         // 体脂秤记录走云端 eco 接口，半小时补拉一次；拉到后由 ApplyScaleData 回填卡片
         if (!IsScalePreview) _ = EnsureScaleHistoryAsync();
 
@@ -1902,10 +1924,142 @@ public partial class MainViewModel
         return (new DateTime(now.Year, now.Month, 1), now.Day);
     }
 
+    // ===== 首次打开时的默认跨度 =====
+
+    /// <summary>正在按数据挑默认跨度：这时改 SelectedXxxRange 只换本次启动的显示口径，不写盘。</summary>
+    private bool _seedingRange;
+
+    /// <summary>这张卡这次启动已经按数据挑过没有；挑出「今日」不算，等真有历史再来。</summary>
+    private bool _powerRangeSeeded, _waterRangeSeeded, _gasRangeSeeded;
+
+    /// <summary>
+    /// 第一次打开数据卡（用户还没自己点过时间范围）时，别让它停在空空的「今日」：
+    /// 按家里已经攒下的历史挑一个默认跨度——30 天里够十来天有数就直接铺 30 天，
+    /// 只有最近几天有数就先看 7 天，哪天都没记录才留在今日逐小时、等有了再挑。
+    /// 挑到 30 天就记进设置（以后一直按 30 天看）；只挑到 7 天的先当本次启动的默认，
+    /// 没选过的下次启动还会按那时的数据重新挑，攒够一个月后自动升到 30 天。
+    /// 用户一旦自己点过下拉，就永远以他的选择为准。
+    /// </summary>
+    private void SeedFirstRunRanges(DateTime now)
+    {
+        var today = now.Date;
+
+        if (!_powerRangeSeeded)
+        {
+            if (AppSettingsStore.HasTrendRange("powerRange"))
+            {
+                _powerRangeSeeded = true;
+            }
+            else
+            {
+                // 和 RefreshPower 同一套「谁能报电」的口径：插座报功率、空调报云端累计电量
+                var metered = _allDevices
+                    .Where(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue
+                        || _cloudEnergy.ContainsKey(d.TargetDid))
+                    .ToList();
+                if (metered.Count > 0)
+                {
+                    var span = PickFirstRunSpan(s => CountPowerDays(metered, now, today, s));
+                    if (span > 0)
+                    {
+                        _powerRangeSeeded = true;
+                        ApplySeededRange(span.ToString(), SelectedPowerRange, v => SelectedPowerRange = v);
+                        if (span == 30) AppSettingsStore.SetPowerRange(30);
+                    }
+                }
+            }
+        }
+
+        if (!_waterRangeSeeded)
+        {
+            if (AppSettingsStore.HasTrendRange("waterRange"))
+            {
+                _waterRangeSeeded = true;
+            }
+            else
+            {
+                // 只有能报「每次用水」的热水器才有逐日口径；净水器只留 7 天本地采样，仍按今日看
+                var heaters = UsageHeaters();
+                var picked = SelectedWaterSource.Length == 0
+                    ? heaters
+                    : heaters.Where(d => d.TargetDid == SelectedWaterSource).ToList();
+                if (picked.Count > 0)
+                {
+                    var days = UsageDataDays(picked, _waterDayStats,
+                        picked.SelectMany(d => UsageRecordStore.Cached(d.TargetDid)).ToList(), water: true);
+                    var span = PickFirstRunSpan(s => CountUsageDays(days, today, s));
+                    if (span > 0)
+                    {
+                        _waterRangeSeeded = true;
+                        ApplySeededRange(span.ToString(), SelectedWaterRange, v => SelectedWaterRange = v);
+                        if (span == 30) AppSettingsStore.SetWaterRange("30");
+                    }
+                }
+            }
+        }
+
+        if (!_gasRangeSeeded)
+        {
+            if (AppSettingsStore.HasTrendRange("gasRange"))
+            {
+                _gasRangeSeeded = true;
+            }
+            else
+            {
+                var meters = _allDevices.Where(d => d.HasGasMeter).ToList();
+                var picked = SelectedGasSource.Length == 0
+                    ? meters
+                    : meters.Where(d => d.TargetDid == SelectedGasSource).ToList();
+                if (picked.Count > 0)
+                {
+                    var days = UsageDataDays(picked, _gasDayStats,
+                        picked.SelectMany(d => UsageRecordStore.Cached(d.TargetDid)).ToList(), water: false);
+                    var span = PickFirstRunSpan(s => CountUsageDays(days, today, s));
+                    if (span > 0)
+                    {
+                        _gasRangeSeeded = true;
+                        ApplySeededRange(span.ToString(), SelectedGasRange, v => SelectedGasRange = v);
+                        if (span == 30) AppSettingsStore.SetGasRange("30");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 默认跨度：30 天里攒够 12 天有数就用 30 天；只有最近几天有数就退到 7 天；
+    /// 最近没怎么用、但 30 天里还有几笔的仍走 30 天（窗口会整体后推到最后一笔）。
+    /// 一个都没有就返回 0：留在今日逐小时，等有了记录再挑。
+    /// </summary>
+    private static int PickFirstRunSpan(Func<int, int> countDays)
+    {
+        if (countDays(30) >= 12) return 30;
+        if (countDays(7) >= 4) return 7;
+        if (countDays(30) >= 4) return 30;
+        return 0;
+    }
+
+    /// <summary>写自动挑的跨度；走一遍正常的属性赋值，卡片和桌面数据卡才会跟着换口径。
+    /// 赋值期间打上 <see cref="_seedingRange"/>，下拉的变更处理不会把它当用户选择写盘。</summary>
+    private void ApplySeededRange(string value, string current, Action<string> set)
+    {
+        if (current == value) return;
+        _seedingRange = true;
+        try
+        {
+            set(value);
+        }
+        finally
+        {
+            _seedingRange = false;
+        }
+    }
+
     partial void OnSelectedWaterRangeChanged(string value)
     {
-        AppSettingsStore.SetWaterRange(SelectedWaterRange);
-        if (_resettingSources) return;
+        // 自动挑的默认不写盘：没选过的下次启动还会按那时的数据重新挑
+        if (!_seedingRange) AppSettingsStore.SetWaterRange(SelectedWaterRange);
+        if (_seedingRange || _resettingSources) return;
         // 换到 30 天 / 本月时缓存可能还没覆盖那么早，别等十分钟的刷新窗口
         _usageFetchAt = DateTime.MinValue;
         RefreshTrendCards();
@@ -2375,8 +2529,8 @@ public partial class MainViewModel
 
     partial void OnSelectedGasRangeChanged(string value)
     {
-        AppSettingsStore.SetGasRange(SelectedGasRange);
-        if (_resettingSources) return;
+        if (!_seedingRange) AppSettingsStore.SetGasRange(SelectedGasRange);
+        if (_seedingRange || _resettingSources) return;
         // 换到 30 天 / 本月时缓存可能还没覆盖那么早，别等十分钟的刷新窗口
         _usageFetchAt = DateTime.MinValue;
         RefreshTrendCards();
@@ -2648,8 +2802,8 @@ public partial class MainViewModel
 
     partial void OnSelectedPowerRangeChanged(string value)
     {
-        AppSettingsStore.SetPowerRange(PowerRangeDays);
-        if (_resettingSources) return;
+        if (!_seedingRange) AppSettingsStore.SetPowerRange(PowerRangeDays);
+        if (_seedingRange || _resettingSources) return;
         RefreshTrendCards();
         _ = RefreshEnergyStatsAsync(); // 换范围时顺手补一次云端历史（有节流，不会每次切换都打请求）
     }

@@ -175,6 +175,13 @@ public sealed class DeviceSpec
 
     public bool HasService(string name) => Services.Contains(name);
 
+    /// <summary>
+    /// 设备带摄像头：摄像机/可视门铃会声明 p2p-stream，门锁猫眼还会带 video-doorbell；
+    /// 少数机型用 camera 服务名。规格里没有这些服务的（如触屏音箱）只能按型号认。
+    /// </summary>
+    public bool HasCamera =>
+        HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera");
+
     public bool Valid => Properties.Count > 0 || Actions.Count > 0 || Events.Count > 0;
 
     public SpecPropertyDef? FindProp(int siid, int piid) =>

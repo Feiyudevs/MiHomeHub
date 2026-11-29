@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -42,12 +43,6 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _hasDesktopCamera;
 
     /// <summary>
-    /// 摄像头多于一台时才给下拉：只有一台就没什么好选的，设置页那一行直接藏起来。
-    /// （三台以上也包括在内，多的那几台都靠这个下拉切换。）
-    /// </summary>
-    public bool ShowCameraPicker => CameraOptions.Count > 1;
-
-    /// <summary>
     /// 托盘菜单是否需要媒体区（含加载占位）：设备表还没到、音箱未知时也要留出高度，
     /// 否则首次打开先按窄版定位，数据到达后媒体块被挤在窗口外。
     /// </summary>
@@ -73,6 +68,16 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>桌面监控分区是否有可看的摄像头（加载期由 SyncPending 兜底显示骨架）。</summary>
     public bool DesktopCameraReady => DesktopCamera != null;
+
+    /// <summary>按 did 取一台摄像头（多块监控卡各自钉一台时用）；did 失效返回 null。</summary>
+    public MijiaDevice? CameraByDid(string did)
+        => string.IsNullOrEmpty(did)
+            ? null
+            : _allDevices.FirstOrDefault(d => d.IsCamera && d.Did == did);
+
+    /// <summary>当前家庭所有摄像头的 did（新加一块监控卡时挑一台还没被占用的）。</summary>
+    public IReadOnlyList<string> CameraDids
+        => CameraOptions.Select(o => o.Value as string ?? "").Where(d => d.Length > 0).ToList();
 
     partial void OnHasSpeakerChanged(bool value)
     {
@@ -123,6 +128,7 @@ public partial class MainViewModel : ObservableObject
             IsVoiceOpen = false;
             IsHomeOpen = false;
         }
+        RestartMediaTrackPolling();
     }
 
     partial void OnIsHomeOpenChanged(bool value)
@@ -267,7 +273,6 @@ public partial class MainViewModel : ObservableObject
 
         CameraGo2Rtc.Prime(cameras);
         UpdateDesktopCameraBinding();
-        OnPropertyChanged(nameof(ShowCameraPicker));
     }
 
     /// <summary>候选/选中项变化后重推监控分区绑定面，让桌面卡换到新的那台摄像头。</summary>
@@ -286,9 +291,21 @@ public partial class MainViewModel : ObservableObject
     private void UpdateDefaultSpeakerName()
     {
         var d = DefaultSpeaker;
+        var did = d?.Did ?? "";
+        if (!string.Equals(did, _mediaSpeakerDid, StringComparison.Ordinal))
+        {
+            _mediaSpeakerDid = did;
+            _mediaTrackLastOkAt = 0;
+            _mediaTrackBackoffUntil = 0;
+            _mediaQueueKey = "";
+            _mediaQueueToken++;
+            MediaTrack.ClearFor(d);
+        }
         DefaultSpeakerName = d?.Name ?? (HasSpeaker ? "未选择音箱" : "");
         OnPropertyChanged(nameof(MediaSpeaker));
         OnPropertyChanged(nameof(MediaHasVolume));
+        OnPropertyChanged(nameof(MediaIsPlaying));
+        RestartMediaTrackPolling();
     }
 
     [RelayCommand]
@@ -393,8 +410,40 @@ public partial class MainViewModel : ObservableObject
 
     // ===== 标题栏「音乐」浮层：控制所选音箱（DefaultSpeaker），与音箱下拉同源 =====
 
+    private MinaClient? _mina;
+    // 空队列时的兜底电台：央广音乐之声（HLS，音箱自带播放器可直接拉流）。
+    private const string RadioStreamUrl = "http://ngcdn003.cnr.cn/live/yyzs/index.m3u8";
+    private const string RadioTitle = "音乐之声";
+    private const string RadioStation = "中央广播电视总台 · 音乐之声";
+    private DispatcherTimer? _mediaTrackTimer;
+    private DispatcherTimer? _mediaProgressTimer;
+    private bool _mediaTrackPolling;
+    private bool _mediaSeeking;
+    private bool _mediaSelecting;
+    private bool _mediaSeekOriginalValid;
+    private long _mediaSeekOriginalPosition;
+    private long _mediaTrackBackoffUntil;
+    private long _mediaTrackLastOkAt;
+    private long _mediaPosBaseMs;
+    private long _mediaPosAtTicks;
+    private long _lastMediaErrorLogAt;
+    private string _mediaSpeakerDid = "";
+    private string _mediaQueueKey = "";
+    private int _mediaQueueToken;
+
+    /// <summary>主界面音乐浮层与桌面媒体分区共用的当前曲目。</summary>
+    public MediaTrackInfo MediaTrack { get; } = new();
+
     /// <summary>媒体区当前控制的音箱：跟随音箱下拉选择。</summary>
     public MijiaDevice? MediaSpeaker => DefaultSpeaker;
+
+    /// <summary>
+    /// 播放状态优先用曲目接口的 status；拿不到曲目时回落到 MIoT 的 playing-state。
+    /// 只影响按钮图标与标题栏胶囊，不回写 MijiaDevice.PlayingState，避免和 MIoT 轮询互相覆盖。
+    /// </summary>
+    public bool MediaIsPlaying => MediaTrack.HasStatus
+        ? MediaTrack.IsPlaying
+        : (MediaSpeaker?.IsPlaying ?? false);
 
     /// <summary>这台音箱有没有可拖的音量属性；没有就整行藏掉，不给一条拖不动的滑条。</summary>
     public bool MediaHasVolume => MediaSpeaker is { SpeakerVolumeSiid: > 0 };
@@ -403,31 +452,382 @@ public partial class MainViewModel : ObservableObject
     private async Task MediaTogglePlayAsync()
     {
         if (DefaultSpeaker is not { } d) return;
-        var play = !d.IsPlaying;
+        var play = !MediaIsPlaying;
         if (d.PlaySiid > 0 || d.TogglePlaySiid > 0 || d.HasTextDirective)
         {
             var sent = await RunSpeakerPowerAsync(d, play);
             if (!sent) return;
             d.IsPlaying = play;
             d.PlayingState = play ? 1 : 2;   // 先按指令猜一态，下一拍 playing-state 回读会纠正
+            MediaTrack.HasStatus = true;
+            MediaTrack.IsPlaying = play;
+            MediaTrack.StatusText = play ? "播放中" : "已暂停";
+            if (_mediaTrackTimer is not null)
+                _mediaTrackTimer.Interval = TimeSpan.FromSeconds(play ? 5.5 : 12);
             AccelerateSpeakerStateSync(d);
             Log($"{d.Name} → {(play ? "播放" : "暂停")}");
+            _ = RefreshMediaTrackSoonAsync();
         }
         else Log($"{d.Name} 不支持播放控制");
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task MediaPreviousAsync()
+    private async Task MediaPreviousAsync()
     {
         var d = DefaultSpeaker;
-        return SendSpeakerActionAsync(d, "上一首", d?.PreviousSiid ?? 0, d?.PreviousAiid ?? 0);
+        await SendSpeakerActionAsync(d, "上一首", d?.PreviousSiid ?? 0, d?.PreviousAiid ?? 0, "previous");
+        _ = RefreshMediaTrackSoonAsync();
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task MediaNextAsync()
+    private async Task MediaNextAsync()
     {
         var d = DefaultSpeaker;
-        return SendSpeakerActionAsync(d, "下一首", d?.NextSiid ?? 0, d?.NextAiid ?? 0);
+        await SendSpeakerActionAsync(d, "下一首", d?.NextSiid ?? 0, d?.NextAiid ?? 0, "next");
+        _ = RefreshMediaTrackSoonAsync();
+    }
+
+    /// <summary>进度条按住期间暂停本地推进，避免手指还按着、数字却自己往前跑。</summary>
+    public void BeginMediaSeek()
+    {
+        if (_mediaSeeking) return;
+        _mediaSeeking = true;
+        _mediaSeekOriginalPosition = MediaTrack.PositionMs;
+        _mediaSeekOriginalValid = true;
+    }
+
+    public void EndMediaSeek() => _mediaSeeking = false;
+
+    /// <summary>拖动时只预览曲目位置：条和时间跟着手指，但不跑自动计时，也不发请求。</summary>
+    public void PreviewMediaSeek(long positionMs)
+    {
+        if (!_mediaSeeking || !MediaTrack.HasProgress) return;
+        var target = Math.Clamp(positionMs, 0, MediaTrack.DurationMs);
+        MediaTrack.SetPosition(target);
+        _mediaPosBaseMs = target;
+        _mediaPosAtTicks = Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>拖动被系统打断：把预览的位置退回按下时的真实位置。</summary>
+    public void CancelMediaSeek()
+    {
+        if (_mediaSeeking && _mediaSeekOriginalValid)
+        {
+            MediaTrack.SetPosition(_mediaSeekOriginalPosition);
+            _mediaPosBaseMs = _mediaSeekOriginalPosition;
+            _mediaPosAtTicks = Stopwatch.GetTimestamp();
+        }
+        _mediaSeekOriginalValid = false;
+        EndMediaSeek();
+    }
+
+    /// <summary>
+    /// 拖动进度条：先乐观改本地位置，再调小爱隐藏的 player_set_positon。
+    /// 不支持 seek 的设备会回旧位置，不阻塞界面；成功后 1.3 秒补一拍校准。
+    /// </summary>
+    public async Task SeekMediaAsync(long positionMs)
+    {
+        var d = MediaSpeaker;
+        if (d is null || !MediaTrack.HasProgress)
+        {
+            CancelMediaSeek();
+            return;
+        }
+
+        var oldPosition = _mediaSeekOriginalValid ? _mediaSeekOriginalPosition : MediaTrack.PositionMs;
+        var target = Math.Clamp(positionMs, 0, MediaTrack.DurationMs);
+        MediaTrack.SetPosition(target);
+        _mediaPosBaseMs = target;
+        _mediaPosAtTicks = Stopwatch.GetTimestamp();
+
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            var ok = await _mina.SetPositionAsync(d.Did, target);
+            if (!ok)
+            {
+                MediaTrack.SetPosition(oldPosition);
+                _mediaPosBaseMs = oldPosition;
+                _mediaPosAtTicks = Stopwatch.GetTimestamp();
+                Log($"跳转进度失败：{_mina.LastError ?? "未知原因"}");
+            }
+            else
+            {
+                Log($"{d.Name} → 进度 {target / 1000}s");
+            }
+        }
+        catch (Exception ex)
+        {
+            MediaTrack.SetPosition(oldPosition);
+            _mediaPosBaseMs = oldPosition;
+            _mediaPosAtTicks = Stopwatch.GetTimestamp();
+            Log($"跳转进度失败：{ex.Message}");
+        }
+        finally
+        {
+            _mediaSeekOriginalValid = false;
+            EndMediaSeek();
+            _ = RefreshMediaTrackSoonAsync();
+        }
+    }
+
+    /// <summary>
+    /// 点播放队列里的某一首：调小爱隐藏的 player_play_index（0-based），
+    /// 先把卡片乐观切到这首，1.5 秒后再回读设备状态校准。
+    /// </summary>
+    public async Task PlayMediaQueueItemAsync(MediaQueueItem item)
+    {
+        var d = MediaSpeaker;
+        if (d is null || !d.IsOnline || !MediaTrack.HasQueue) return;
+        if (item.IsCurrent)
+        {
+            MediaTrack.IsQueueOpen = false;
+            return;
+        }
+
+        _mediaSelecting = true;
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            bool ok;
+            if (item.Index == 1)
+            {
+                // 固件对 index=0 直接回 101：先选第 2 首，再用 previous 退回首首
+                ok = await _mina.PlayIndexAsync(d.Did, 1);
+                if (ok)
+                {
+                    await Task.Delay(350);
+                    await _mina.PlayOperationAsync(d.Did, "previous");
+                }
+            }
+            else
+            {
+                ok = await _mina.PlayIndexAsync(d.Did, item.Index - 1);
+            }
+            if (ok)
+            {
+                // 部分固件只把 index 记成「待播位置」，要再补一拍 play 才真正切过去
+                await Task.Delay(250);
+                await _mina.PlayOperationAsync(d.Did, "play");
+                MediaTrack.PreviewQueueSelection(item);
+                MediaTrack.IsQueueOpen = false;
+                Log($"{d.Name} → 第 {item.Index} 首《{item.Title}》");
+            }
+            else
+            {
+                Log($"切换歌曲失败：{_mina.LastError ?? "未知原因"}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"切换歌曲异常：{ex.Message}");
+        }
+        finally
+        {
+            _mediaSelecting = false;
+        }
+
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        await PollMediaTrackAsync(true);
+    }
+
+    private async Task RefreshMediaTrackSoonAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(1.3));
+        await PollMediaTrackAsync(true);
+    }
+
+    private void OnMediaTrackChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MediaTrackInfo.IsPlaying) or nameof(MediaTrackInfo.HasStatus))
+            OnPropertyChanged(nameof(MediaIsPlaying));
+    }
+
+    /// <summary>
+    /// 只有主界面音乐浮层开着、或桌面上摆着媒体分区时才轮询曲目；
+    /// 两处都收起就停，避免在后台一直请求小爱云。
+    /// </summary>
+    private void RestartMediaTrackPolling()
+    {
+        if (_mediaTrackTimer is null || _mediaProgressTimer is null) return;
+
+        var visible = IsMusicOpen || (DesktopWidgetsEnabled && DesktopMediaZone);
+        if (!visible || MediaSpeaker is null)
+        {
+            _mediaTrackTimer.Stop();
+            _mediaProgressTimer.Stop();
+            return;
+        }
+
+        if (!_mediaTrackTimer.IsEnabled) _mediaTrackTimer.Start();
+        if (!_mediaProgressTimer.IsEnabled) _mediaProgressTimer.Start();
+        _ = PollMediaTrackAsync(true);
+    }
+
+    private async Task PollMediaTrackAsync(bool force)
+    {
+        if (_mediaSeeking || _mediaSelecting || _mediaTrackPolling || !IsLoggedIn) return;
+
+        var now = Environment.TickCount64;
+        if (!force && now < _mediaTrackBackoffUntil) return;
+
+        var d = MediaSpeaker;
+        if (d is null)
+        {
+            MediaTrack.ClearFor(null);
+            return;
+        }
+        if (!d.IsOnline)
+        {
+            MediaTrack.ClearFor(d);
+            _mediaTrackBackoffUntil = now + 30_000;
+            return;
+        }
+
+        _mediaTrackPolling = true;
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            var status = await _mina.GetPlayStatusAsync(d.Did);
+            // 手指还按在进度条上时，这一拍可能在按下前就发出去了；
+            // 回来时不要再把旧位置写回界面，等松手后统一校准。
+            if (_mediaSeeking) return;
+            if (status is not null)
+            {
+                MediaTrack.Apply(status, d);
+                _ = RefreshMediaQueueAsync(d, status);
+                if (_mediaTrackTimer is not null)
+                    _mediaTrackTimer.Interval = TimeSpan.FromSeconds(status.Status == 1 ? 5.5 : 12);
+                _mediaTrackLastOkAt = Environment.TickCount64;
+                _mediaTrackBackoffUntil = 0;
+                _mediaPosBaseMs = status.PositionMs;
+                _mediaPosAtTicks = Stopwatch.GetTimestamp();
+            }
+            else
+            {
+                var failedAt = Environment.TickCount64;
+                if (failedAt - _lastMediaErrorLogAt > 60_000)
+                {
+                    _lastMediaErrorLogAt = failedAt;
+                    Log($"读取曲目信息失败：{_mina.LastError ?? "未知原因"}");
+                }
+                _mediaTrackBackoffUntil = failedAt + 30_000;
+                if (_mediaTrackLastOkAt == 0 || failedAt - _mediaTrackLastOkAt > 60_000)
+                    MediaTrack.ClearFor(d);
+            }
+        }
+        catch (Exception ex)
+        {
+            var failedAt = Environment.TickCount64;
+            _mediaTrackBackoffUntil = failedAt + 30_000;
+            if (failedAt - _lastMediaErrorLogAt > 60_000)
+            {
+                _lastMediaErrorLogAt = failedAt;
+                Log($"读取曲目信息异常：{ex.Message}");
+            }
+        }
+        finally
+        {
+            _mediaTrackPolling = false;
+        }
+    }
+
+    /// <summary>
+    /// 当前播放队列：track_list 只有 audio_id，批量反查 song_info 后填歌名与歌手。
+    /// 队列属于设备端的一次窗口，不是完整歌单；查不到就整块收起，不铺一排「未知曲目」。
+    /// </summary>
+    private async Task RefreshMediaQueueAsync(MijiaDevice device, MinaPlayStatus status)
+    {
+        var ids = status.TrackIds;
+        if (ids.Count < 2)
+        {
+            _mediaQueueKey = "";
+            MediaTrack.ClearQueue();
+            return;
+        }
+
+        var key = device.Did + "|" + status.AudioId + "|" + string.Join(",", ids);
+        if (string.Equals(key, _mediaQueueKey, StringComparison.Ordinal)) return;
+        _mediaQueueKey = key;
+        var token = ++_mediaQueueToken;
+        MediaTrack.IsQueueLoading = true;
+
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            var songs = await _mina.GetSongInfosAsync(device.Did, ids);
+            if (token != _mediaQueueToken
+                || !string.Equals(device.Did, MediaSpeaker?.Did, StringComparison.Ordinal))
+            {
+                return;
+            }
+            if (songs.Count == 0)
+            {
+                _mediaQueueKey = "";
+                MediaTrack.ClearQueue();
+                return;
+            }
+
+            var items = new List<MediaQueueItem>(ids.Count);
+            for (var i = 0; i < ids.Count; i++)
+            {
+                var id = ids[i];
+                var info = songs.GetValueOrDefault(id);
+                var isCurrent = string.Equals(id, status.AudioId, StringComparison.Ordinal);
+
+                var title = info?.Title ?? "";
+                var artist = info?.Artist ?? "";
+                var album = info?.Album ?? "";
+                var cover = info?.CoverUrl ?? "";
+                var duration = info?.DurationMs ?? 0;
+                var origin = info?.CpOrigin ?? "";
+                if (isCurrent)
+                {
+                    if (string.IsNullOrWhiteSpace(title)) title = status.Title;
+                    if (string.IsNullOrWhiteSpace(artist)) artist = status.Artist;
+                    if (string.IsNullOrWhiteSpace(album)) album = status.Album;
+                    if (string.IsNullOrWhiteSpace(cover)) cover = status.CoverUrl;
+                    if (duration <= 0) duration = status.DurationMs;
+                    if (string.IsNullOrWhiteSpace(origin)) origin = status.CpOrigin;
+                }
+                if (string.IsNullOrWhiteSpace(title)) title = "未知曲目";
+
+                items.Add(new MediaQueueItem
+                {
+                    Index = i + 1,
+                    AudioId = id,
+                    Title = title,
+                    Artist = artist,
+                    Album = album,
+                    CoverUrl = cover,
+                    DurationMs = duration,
+                    SourceOrigin = origin,
+                    IsCurrent = isCurrent
+                });
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (token != _mediaQueueToken) return;
+                MediaTrack.ApplyQueue(items);
+                MediaTrack.IsQueueLoading = false;
+            });
+        }
+        catch (Exception ex)
+        {
+            _mediaQueueKey = "";
+            if (token == _mediaQueueToken) MediaTrack.IsQueueLoading = false;
+            Log($"读取播放队列失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>播放中每秒把进度条往前推；暂停时由下一次状态回包纠位。</summary>
+    private void TickMediaProgress()
+    {
+        if (_mediaSeeking || _mediaSelecting) return;
+        if (!MediaTrack.HasProgress || !MediaTrack.IsPlaying || _mediaPosAtTicks == 0) return;
+        var elapsed = (Stopwatch.GetTimestamp() - _mediaPosAtTicks) * 1000.0 / Stopwatch.Frequency;
+        MediaTrack.SetPosition(_mediaPosBaseMs + (long)elapsed);
     }
 
     /// <summary>抽屉里的上一曲/下一曲：优先规格动作，缺失时退化成文本指令。</summary>
@@ -437,11 +837,12 @@ public partial class MainViewModel : ObservableObject
         await SendSpeakerActionAsync(d,
             next ? "下一首" : "上一首",
             next ? d?.NextSiid ?? 0 : d?.PreviousSiid ?? 0,
-            next ? d?.NextAiid ?? 0 : d?.PreviousAiid ?? 0);
+            next ? d?.NextAiid ?? 0 : d?.PreviousAiid ?? 0,
+            next ? "next" : "previous");
     }
 
     /// <summary>带播放控制卡片的动作下发：统一处理离线/忙/异常，返回是否真的发给了设备。</summary>
-    private async Task SendSpeakerActionAsync(MijiaDevice? device, string label, int siid, int aiid)
+    private async Task SendSpeakerActionAsync(MijiaDevice? device, string label, int siid, int aiid, string? mediaOp = null)
     {
         if (_client is not { } client || device is not { IsSpeaker: true } d) return;
         if (!d.IsOnline)
@@ -455,20 +856,49 @@ public partial class MainViewModel : ObservableObject
         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            if (siid > 0) await client.RunActionAsync(d.TargetDid, siid, aiid);
-            else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label);
-            else
+            var sent = false;
+            var viaMina = false;
+            if (siid > 0)
+            {
+                try
+                {
+                    await client.RunActionAsync(d.TargetDid, siid, aiid);
+                    sent = true;
+                }
+                catch (Exception ex)
+                {
+                    // 小爱音箱固件经常对 MIoT 动作回 -6（filter request error），
+                    // 但同一台设备的小爱播放器通道仍然能切歌，这里继续往下降级。
+                    Log($"{d.Name} MIoT {label}失败：{ex.Message}");
+                }
+            }
+            else if (d.HasTextDirective)
+            {
+                try
+                {
+                    await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label);
+                    sent = true;
+                }
+                catch (Exception ex)
+                {
+                    Log($"{d.Name} 文本指令{label}失败：{ex.Message}");
+                }
+            }
+
+            if (!sent && mediaOp != null)
+            {
+                sent = await TryMinaPlayOperationAsync(d, mediaOp);
+                viaMina = sent;
+            }
+
+            if (!sent)
             {
                 Log($"{d.Name} 不支持{label}");
                 return;
             }
-            Log($"{d.Name} → {label}");
+            Log($"{d.Name} → {label}" + (viaMina ? "（小爱通道）" : ""));
             // 切歌可能让状态在 0/1/2 之间跳，跟着加速拉齐
             AccelerateSpeakerStateSync(d);
-        }
-        catch (Exception ex)
-        {
-            Log($"{d.Name} {label}失败：{ex.Message}");
         }
         finally
         {
@@ -476,7 +906,25 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>播放/暂停动作下发，失败时保持本地状态不变。</summary>
+    /// <summary>MIoT 动作被固件拒绝时的兜底：小爱播放器 ubus 通道。</summary>
+    private async Task<bool> TryMinaPlayOperationAsync(MijiaDevice d, string operation)
+    {
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            var ok = await _mina.PlayOperationAsync(d.Did, operation);
+            if (!ok)
+                Log($"{d.Name} 小爱通道 {operation} 失败：{_mina.LastError ?? "未知原因"}");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            Log($"{d.Name} 小爱通道 {operation} 异常：{ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>播放/暂停动作下发，失败时保持本地状态不变；MIoT 被固件拒绝时退回小爱播放器通道。</summary>
     private async Task<bool> RunSpeakerPowerAsync(MijiaDevice d, bool play)
     {
         if (_client is not { } client) return false;
@@ -491,30 +939,104 @@ public partial class MainViewModel : ObservableObject
         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
+            // 空队列先按用户要求直接给小爱下发“播放音乐”文本指令；
+            // 文本指令被云端拦下时再退回播放器拉流，避免点了播放没反应。
+            if (play && !MediaTrack.HasQueue && !MediaTrack.IsPlaying &&
+                (!MediaTrack.HasTrack || MediaTrack.IsRadio))
+            {
+                if (d.HasTextDirective)
+                {
+                    try
+                    {
+                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "播放音乐");
+                        d.IsPlaying = true;
+                        d.PlayingState = 1;
+                        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+                        Log($"{d.Name} 空队列，已发送「播放音乐」");
+                        AccelerateSpeakerStateSync(d);
+                        _ = PollMediaTrackAsync(true);
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"{d.Name} 「播放音乐」指令失败：{ex.Message}");
+                    }
+                }
+                if (await TryStartRadioAsync(d)) return true;
+            }
+
+            // 电台是实时流，pause 指令对它无效，必须用 stop 才会静音。
+            if (!play && MediaTrack.IsRadio)
+            {
+                _mina ??= new MinaClient(_auth);
+                if (await _mina.PlayOperationAsync(d.Did, "stop"))
+                {
+                    d.IsPlaying = false;
+                    d.PlayingState = 2;
+                    Log($"{d.Name} 已停止电台");
+                    _ = PollMediaTrackAsync(true);
+                    return true;
+                }
+                Log($"{d.Name} 停止电台失败：{_mina.LastError ?? "未知原因"}");
+            }
+
             if (play)
             {
                 if (d.PlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.PlaySiid, d.PlayAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
                 else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "继续播放");
-                else return false;
+                else return await TryMinaPlayOperationAsync(d, "play");
             }
             else
             {
                 if (d.PauseSiid > 0) await client.RunActionAsync(d.TargetDid, d.PauseSiid, d.PauseAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
                 else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "暂停播放");
-                else return false;
+                else return await TryMinaPlayOperationAsync(d, "pause");
             }
             return true;
         }
         catch (Exception ex)
         {
             Log($"{d.Name} 播放控制失败：{ex.Message}");
-            return false;
+            // 小爱音箱的 MIoT 动作经常回 -6，但播放器 ubus 仍能执行；这里兜底，不再静默失败
+            var ok = await TryMinaPlayOperationAsync(d, play ? "play" : "pause");
+            if (ok) Log($"{d.Name} 已改用小爱通道{(play ? "播放" : "暂停")}");
+            return ok;
         }
         finally
         {
             d.IsBusy = false;
+        }
+    }
+
+    /// <summary>空队列时直接拉电台流；成功则把卡片标成正在播放电台，不伪造曲目。</summary>
+    private async Task<bool> TryStartRadioAsync(MijiaDevice d)
+    {
+        try
+        {
+            _mina ??= new MinaClient(_auth);
+            var ok = d.Model == "xiaomi.wifispeaker.x6a"
+                ? await _mina.PlayMusicUrlAsync(d.Did, RadioStreamUrl)
+                : await _mina.PlayUrlAsync(d.Did, RadioStreamUrl);
+            if (!ok)
+            {
+                Log($"{d.Name} 电台启动失败：{_mina.LastError ?? "未知原因"}");
+                return false;
+            }
+            MediaTrack.MarkRadioPlaying(RadioTitle, RadioStation);
+            d.IsPlaying = true;
+            d.PlayingState = 1;
+            d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+            Log($"{d.Name} 空队列，开始播放电台「{RadioTitle}」");
+            AccelerateSpeakerStateSync(d);
+            _ = PollMediaTrackAsync(true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"{d.Name} 电台启动失败：{ex.Message}");
+            return false;
         }
     }
 
@@ -544,7 +1066,19 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            Log($"{device.Name} 音量设置失败：{ex.Message}");
+            Log($"{device.Name} 音量设置失败：{ex.Message}，改用小爱通道");
+            try
+            {
+                _mina ??= new MinaClient(_auth);
+                if (await _mina.SetVolumeAsync(device.Did, volume))
+                    Log($"{device.Name} 音量 {volume}%（小爱通道）");
+                else
+                    Log($"{device.Name} 音量设置失败：{_mina.LastError ?? "未知原因"}");
+            }
+            catch (Exception fallbackEx)
+            {
+                Log($"{device.Name} 音量设置失败：{fallbackEx.Message}");
+            }
         }
     }
 }

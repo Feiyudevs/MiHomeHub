@@ -54,17 +54,56 @@ public partial class MainViewModel
     [ObservableProperty] private int _cameraFrameVersion;
 
     /// <summary>
-    /// 详情页「实时画面」入口是否显示。macOS 的内置画面源、HEVC 解码和音频仍是 Windows 资产，
+    /// 详情页「实时画面」入口是否显示。macOS 的内置画面源（openh264 解码、MP4 封装）仍是 Windows 资产，
     /// 先隐藏入口，避免用户点进去走到必然失败的路径；Windows 行为不变。
     /// </summary>
     public bool ShowCameraPanel => DrawerDevice is { IsCamera: true } && SupportsWindowsOnlyDesktopFeatures;
 
     partial void OnDrawerDeviceChanged(MijiaDevice? value) => OnPropertyChanged(nameof(ShowCameraPanel));
 
-    private CameraHevcDecoder? _cameraDecoder;
+    /// <summary>正在录像：按钮变红并走秒，顶栏同时亮 REC。</summary>
+    [ObservableProperty] private bool _isCameraRecording;
+    /// <summary>录像按钮上的字：没录是「录像」，录起来是已录时长；等关键帧时是「等待」。</summary>
+    [ObservableProperty] private string _cameraRecordLabel = "录像";
+    /// <summary>截图 / 录像的落盘结果，几秒后自动消失。</summary>
+    [ObservableProperty] private string _cameraCaptureToast = "";
+
+    /// <summary>设置页显示的保存位置：没改过就写默认说明，改过就铺完整路径。</summary>
+    public string CameraCaptureDirDisplay => string.IsNullOrEmpty(AppSettingsStore.CameraCaptureDir)
+        ? "默认：截图进「图片\\MiHomeHub」，录像进「视频\\MiHomeHub」"
+        : AppSettingsStore.CameraCaptureDir;
+
+    public bool HasCustomCameraCaptureDir => !string.IsNullOrEmpty(AppSettingsStore.CameraCaptureDir);
+
+    /// <summary>设置里选了新目录：截图和录像都改存这里，下一次落盘立即生效。</summary>
+    public void SetCameraCaptureDir(string dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir)) return;
+        AppSettingsStore.SetCameraCaptureDir(dir);
+        OnPropertyChanged(nameof(CameraCaptureDirDisplay));
+        OnPropertyChanged(nameof(HasCustomCameraCaptureDir));
+        Log($"摄像头截图 / 录像保存位置：{dir}");
+    }
+
+    /// <summary>恢复默认：截图回图片文件夹、录像回视频文件夹。</summary>
+    public void ResetCameraCaptureDir()
+    {
+        AppSettingsStore.SetCameraCaptureDir("");
+        OnPropertyChanged(nameof(CameraCaptureDirDisplay));
+        OnPropertyChanged(nameof(HasCustomCameraCaptureDir));
+        Log("摄像头截图 / 录像保存位置已恢复默认");
+    }
+
+    private CameraVideoDecoder? _cameraDecoder;
     private CameraAudioSource? _cameraAudio;
     private CameraAudioPlayer? _audioPlayer;
+    private CameraMp4Recorder? _cameraRecorder;
+    private CameraWavRecorder? _cameraWavRecorder;
+    private DispatcherTimer? _cameraRecordTimer;
+    private DispatcherTimer? _cameraToastTimer;
     private string _cameraStreamDid = "";
+    /// <summary>这一路有没有音轨：触屏音箱的摄像头只有画面，别去接声音空转重试。</summary>
+    private bool _cameraStreamVideoOnly;
     private CancellationTokenSource? _cameraCts;
     private WriteableBitmap? _cameraBitmap;
     private int _cameraBitmapWidth;
@@ -104,6 +143,7 @@ public partial class MainViewModel
         }
 
         _cameraStreamDid = d.Did;
+        _cameraStreamVideoOnly = d.IsCameraVideoOnly;
         var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
         _cameraCts = new CancellationTokenSource();
         var token = _cameraCts.Token;
@@ -138,6 +178,7 @@ public partial class MainViewModel
     /// </summary>
     private void StartCameraAudio()
     {
+        if (_cameraStreamVideoOnly) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
         var name = _cameraStreamDid;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
@@ -162,6 +203,7 @@ public partial class MainViewModel
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
                 silentSamples += pcm.Length / 2;
                 for (var i = 0; i + 1 < pcm.Length; i += 2)
@@ -223,6 +265,196 @@ public partial class MainViewModel
         Log(CameraSoundOn ? "摄像机声音：开" : "摄像机声音：静音");
     }
 
+    /// <summary>截图：直接把界面上正在显示的那一帧存成 PNG，不重新取流。</summary>
+    [RelayCommand]
+    private void TakeCameraSnapshot()
+    {
+        if (!IsCameraLive) return;
+        if (_cameraBitmap == null || _cameraBitmapWidth <= 0 || _cameraBitmapHeight <= 0)
+        {
+            ShowCameraCaptureToast("画面还没出来，等一两秒再截");
+            return;
+        }
+
+        var dir = CameraPicturesDir();
+        var file = Path.Combine(dir, $"{CameraFileStem()}_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            _cameraBitmap.Save(file);
+            ShowCameraCaptureToast("截图已保存：" + ShortenCapturePath(file));
+            Log($"截图已保存：{file}");
+        }
+        catch (Exception ex)
+        {
+            ShowCameraCaptureToast("截图失败：" + ex.GetBaseException().Message);
+            Log($"截图失败：{ex.GetBaseException().Message}");
+        }
+    }
+
+    /// <summary>录像开关：开是把实时流里已经拆好的采样原样封成 MP4，关就收尾落盘。</summary>
+    [RelayCommand]
+    private void ToggleCameraRecording()
+    {
+        if (IsCameraRecording)
+        {
+            StopCameraRecording(notify: true);
+            return;
+        }
+        StartCameraRecording();
+    }
+
+    private void StartCameraRecording()
+    {
+        if (!IsCameraLive)
+        {
+            ShowCameraCaptureToast("先打开实时画面，再开始录像");
+            return;
+        }
+        if (_cameraRecorder != null) return;
+
+        var decoder = _cameraDecoder;
+        if (decoder == null)
+        {
+            ShowCameraCaptureToast("画面还在连接，稍等一下再录");
+            return;
+        }
+
+        var w = _cameraBitmapWidth > 0 ? _cameraBitmapWidth : decoder.Width;
+        var h = _cameraBitmapHeight > 0 ? _cameraBitmapHeight : decoder.Height;
+        var dir = CameraVideosDir();
+        var stem = $"{CameraFileStem()}_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+        var file = Path.Combine(dir, stem + ".mp4");
+
+        var recorder = new CameraMp4Recorder();
+        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, out var error))
+        {
+            recorder.Dispose();
+            ShowCameraCaptureToast("录像没打开：" + error);
+            Log($"录像没打开：{error}");
+            return;
+        }
+
+        _cameraRecorder = recorder;
+        // 画面没有音轨的摄像头不建 WAV；有声音的等视频真正开始时再开文件
+        if (!_cameraStreamVideoOnly)
+            _cameraWavRecorder = new CameraWavRecorder(Path.Combine(dir, stem + ".wav"));
+        decoder.SampleCaptured += OnCameraSampleCaptured;
+        IsCameraRecording = true;
+        CameraRecordLabel = "等待";
+        _cameraRecordTimer?.Stop();
+        _cameraRecordTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, (_, _) => UpdateCameraRecordLabel());
+        _cameraRecordTimer.Start();
+        ShowCameraCaptureToast("开始录像，正在等关键帧");
+        Log($"开始录像：{file}");
+    }
+
+    private void OnCameraSampleCaptured(byte[] data, long dts, int dur, bool key, int cto)
+    {
+        var recorder = _cameraRecorder;
+        if (recorder == null) return;
+        recorder.AddSample(data, dts, dur, key, cto);
+        // 视频真正落盘之后才开 WAV：两边都从同一个关键帧起算，不会差出一截
+        if (recorder.HasData) _cameraWavRecorder?.EnsureStarted();
+    }
+
+    private void UpdateCameraRecordLabel()
+    {
+        if (!IsCameraRecording) return;
+        var started = _cameraRecorder?.StartedAtUtc;
+        if (started == null)
+        {
+            CameraRecordLabel = "等待";
+            return;
+        }
+
+        var span = DateTime.UtcNow - started.Value;
+        CameraRecordLabel = span.TotalHours >= 1
+            ? $"{(int)span.TotalHours}:{span.Minutes:00}"
+            : $"{span.Minutes:00}:{span.Seconds:00}";
+    }
+
+    /// <summary>停止并收尾。停实时画面时静默收尾，不弹「没录到画面」。</summary>
+    private void StopCameraRecording(bool notify)
+    {
+        _cameraRecordTimer?.Stop();
+        _cameraRecordTimer = null;
+        IsCameraRecording = false;
+        CameraRecordLabel = "录像";
+
+        var decoder = _cameraDecoder;
+        if (decoder != null) decoder.SampleCaptured -= OnCameraSampleCaptured;
+
+        var recorder = _cameraRecorder;
+        _cameraRecorder = null;
+        var wav = _cameraWavRecorder;
+        _cameraWavRecorder = null;
+
+        if (recorder == null)
+        {
+            wav?.Dispose();
+            return;
+        }
+
+        var path = "";
+        try { path = recorder.Finish(); }
+        catch (Exception ex) { Log($"录像收尾失败：{ex.GetBaseException().Message}"); }
+        var error = recorder.LastError;
+        recorder.Dispose();
+
+        var wavPath = "";
+        if (wav != null)
+        {
+            try { wavPath = wav.Finish(); }
+            catch (Exception ex) { Log($"音频收尾失败：{ex.GetBaseException().Message}"); }
+            if (!string.IsNullOrEmpty(wav.LastError)) Log(wav.LastError);
+            wav.Dispose();
+        }
+
+        if (!string.IsNullOrEmpty(path))
+        {
+            var extra = string.IsNullOrEmpty(wavPath) ? "" : "（同名 .wav）";
+            ShowCameraCaptureToast("录像已保存：" + ShortenCapturePath(path) + extra);
+            Log($"录像已保存：{path}");
+            if (!string.IsNullOrEmpty(wavPath)) Log($"音频已保存：{wavPath}");
+        }
+        else
+        {
+            // 视频没成，音频也别留成孤儿
+            if (!string.IsNullOrEmpty(wavPath)) { try { File.Delete(wavPath); } catch { } }
+            if (notify)
+            {
+                ShowCameraCaptureToast(string.IsNullOrEmpty(error)
+                    ? "这次没录到画面：还没等到关键帧就停了"
+                    : "录像失败：" + error);
+            }
+        }
+    }
+
+    /// <summary>落盘提示：抽屉与放大窗共用一条，4 秒后自动收掉。</summary>
+    private void ShowCameraCaptureToast(string text)
+    {
+        CameraCaptureToast = text;
+        _cameraToastTimer?.Stop();
+        _cameraToastTimer = new DispatcherTimer(TimeSpan.FromSeconds(4), DispatcherPriority.Normal, (_, _) =>
+        {
+            _cameraToastTimer?.Stop();
+            CameraCaptureToast = "";
+        });
+        _cameraToastTimer.Start();
+    }
+
+    /// <summary>文件名用设备名，但 Windows 不认的字符统一换掉。</summary>
+    private string CameraFileStem()
+        => CameraCapturePaths.FileStem(DrawerDevice?.Name);
+
+    private static string CameraPicturesDir() => CameraCapturePaths.PicturesDir();
+
+    private static string CameraVideosDir() => CameraCapturePaths.VideosDir();
+
+    /// <summary>提示里不铺全路径，系统文件夹换成「图片 / 视频」开头。</summary>
+    private static string ShortenCapturePath(string path) => CameraCapturePaths.Shorten(path);
+
     /// <summary>缺组件时把用户带到商店那一页，装完回来自动按新状态重新连。</summary>
     [RelayCommand]
     private void OpenCameraHevcInstall()
@@ -243,13 +475,21 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>退出程序前收尾：正录着的文件要补 moov，否则成片打不开。</summary>
+    public void StopCameraForShutdown()
+    {
+        if (IsCameraLive) StopCameraLiveCore("已停止内置画面");
+    }
+
     private void StopCameraLiveCore(string hint)
     {
         try { _cameraCts?.Cancel(); } catch { }
+        StopCameraRecording(notify: false);
         try { _cameraAudio?.Dispose(); } catch { }
         try { _audioPlayer?.Dispose(); } catch { }
         _cameraAudio = null;
         _audioPlayer = null;
+        _cameraStreamVideoOnly = false;
         CameraSoundAvailable = false;
         CameraSoundOn = false;
         CameraSoundSilent = false;
@@ -280,7 +520,7 @@ public partial class MainViewModel
     /// </summary>
     private void DecodeLoop(string url, CancellationToken token)
     {
-        var decoder = new CameraHevcDecoder(url);
+        var decoder = new CameraVideoDecoder(url);
         if (!decoder.Open(out var error))
         {
             Dispatcher.UIThread.Post(() =>
@@ -304,7 +544,7 @@ public partial class MainViewModel
 
         while (!token.IsCancellationRequested)
         {
-            if (!decoder.TryReadFrame(bgra, token)) break;
+            if (!decoder.TryReadFrame(ref bgra, token)) break;
 
             // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
             if (!audioStarted) { audioStarted = true; StartCameraAudio(); }
@@ -356,6 +596,7 @@ public partial class MainViewModel
             }
             else
             {
+                StopCameraRecording(notify: true);
                 CameraLiveHint = "画面中断：摄像机可能离线或网络断开。";
                 IsCameraLive = false;
                 _uiTimer?.Stop();

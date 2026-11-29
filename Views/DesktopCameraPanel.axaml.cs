@@ -11,8 +11,9 @@ using MiHomeHub.ViewModels;
 namespace MiHomeHub.Views;
 
 /// <summary>
-/// 桌面监控分区的内容：一张 16:9 实时画面 + 身份行（这台分区看的是哪台摄像头）。
+/// 桌面监控分区的内容：一张 16:9 实时画面 + 身份行（这块分区看的是哪台摄像头）。
 /// 这块分区没有标题栏，整张卡当拖动面，菜单入口在身份行最右那枚 ⋯。
+/// 身份行点开是换摄像头下拉（只有一台时进详情），放大键也进详情。
 /// 取流跟着可视树走：挂上就开、卸掉（折叠 / 收起）就停，看不见的卡片不占解码线程。
 /// </summary>
 public partial class DesktopCameraPanel : UserControl
@@ -34,10 +35,26 @@ public partial class DesktopCameraPanel : UserControl
         base.OnDetachedFromVisualTree(e);
     }
 
-    /// <summary>点画面 / 身份行：打开这台摄像头的详情（声音、大画面都在那边）。</summary>
+    /// <summary>
+    /// 点身份行：有多台摄像头时开切换下拉；只有一台时没有可换的，仍然打开详情。
+    /// 详情也可以走右侧的放大键。
+    /// </summary>
+    private void OnCameraPickClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not DesktopCameraVm vm) return;
+        if (!vm.ShowCameraPicker)
+        {
+            vm.OpenPanelCommand.Execute(null);
+            return;
+        }
+        if (sender is not Control anchor) return;
+        DesktopHost.OpenCameraPicker(vm, ScreenRect(anchor));
+    }
+
+    /// <summary>点放大键：和详情抽屉里那颗「放大」一样，开一个独立的实时画面窗（画面还是这一路）。</summary>
     private void OnOpenClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is DesktopCameraVm vm) vm.OpenPanelCommand.Execute(null);
+        if (DataContext is DesktopCameraVm vm) DesktopCameraPlayerHost.Open(vm);
     }
 
     /// <summary>没有标题栏的分区里，⋯ 是唯一的菜单入口（外观设置 / 关闭监控分区）。</summary>

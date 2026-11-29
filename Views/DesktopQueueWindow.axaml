@@ -1,0 +1,139 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        x:Class="MiHomeHub.Views.DesktopQueueWindow"
+        x:DataType="vm:MediaTrackInfo"
+        Title="播放列表"
+        Width="306" SizeToContent="Height"
+        SystemDecorations="None" CanResize="False"
+        ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias"
+        RequestedThemeVariant="Dark">
+
+    <Window.Styles>
+        <!-- 与菜单同一档：很淡的深蓝玻璃 + 抓屏磨砂垫底，背景要透出模糊画面 -->
+        <Style Selector="Border.QPanel">
+            <Setter Property="Background" Value="#A6121826" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="7" />
+            <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="RenderTransformOrigin" Value="50%, 100%" />
+            <Setter Property="RenderTransform" Value="scale(0.95) translate(0px,6px)" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.QPanel.open">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="RenderTransform" Value="scale(1) translate(0px,0px)" />
+        </Style>
+        <Style Selector="Button.QRow">
+            <Setter Property="Padding" Value="7,5" />
+            <Setter Property="Height" Value="42" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Background" Value="#00FFFFFF" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.QRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Button.QRow:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#29FFFFFF" />
+        </Style>
+        <Style Selector="Button.QRow.current /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#33FFFFFF" />
+        </Style>
+        <Style Selector="Button.QRow.current:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#33FFFFFF" />
+        </Style>
+        <Style Selector="Button.QRow TextBlock.QIndex">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="#8FFFFFFF" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.QRow TextBlock.QTitle">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#CCFFFFFF" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="Button.QRow TextBlock.QArtist">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="#9FFFFFFF" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="Button.QRow TextBlock.QNow">
+            <Setter Property="FontSize" Value="9.5" />
+            <Setter Property="Foreground" Value="#B9A8FF" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.QRow:pointerover TextBlock.QTitle">
+            <Setter Property="Foreground" Value="#F0FFFFFF" />
+        </Style>
+        <Style Selector="TextBlock.QHead">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#E6FFFFFF" />
+        </Style>
+        <Style Selector="TextBlock.QMeta">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="#AAA0E6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 窗口四周留 16 的透明：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
+    <Border Padding="16" Background="Transparent">
+        <Border x:Name="Card" Classes="QPanel" VerticalAlignment="Top" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,Auto" Margin="5,4,5,5">
+                    <StackPanel Spacing="1">
+                        <TextBlock Classes="QHead" Text="{Binding QueueSummary}" />
+                        <TextBlock Text="点歌名切换到这一首" FontSize="9.5"
+                                   Foreground="#8FFFFFFF" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Classes="QMeta"
+                               Text="{Binding QueuePositionText}" />
+                </Grid>
+                <ScrollViewer MaxHeight="300" HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Queue}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:MediaQueueItem">
+                                <Button Classes="QRow" Classes.current="{Binding IsCurrent}"
+                                        Tag="{Binding Index}" Click="OnPick">
+                                    <Grid ColumnDefinitions="22,*,Auto">
+                                        <TextBlock Classes="QIndex"
+                                                   Text="{Binding Index, StringFormat='{}{0:00}'}" />
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                            <TextBlock Classes="QTitle" Text="{Binding Title}"
+                                                       MaxLines="1" TextWrapping="NoWrap" />
+                                            <TextBlock Classes="QArtist" Text="{Binding Artist}"
+                                                       MaxLines="1" IsVisible="{Binding HasArtist}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Classes="QNow" Text="当前"
+                                                   Margin="8,0,2,0" IsVisible="{Binding IsCurrent}" />
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+    </Border>
+</Window>

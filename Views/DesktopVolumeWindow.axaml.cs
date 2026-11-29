@@ -5,6 +5,8 @@ using System;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Threading;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
@@ -52,8 +54,16 @@ public partial class DesktopVolumeWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
 
-        PopupPlacement.AnchorTo(this, _anchor);
+        // insetDip 16：窗口那圈透明边只用来放投影，贴边对齐的是卡片
+        PopupPlacement.AnchorTo(this, _anchor, insetDip: 16);
         Activate();
+
+        // 抓屏磨砂：这一刻窗口还全透明、面板停在收起态，抓到的就是它将要盖住的画面；
+        // 面板只有一行读数加一条滑杆，预留 180 高足够，切图与铺底交给它等渲染帧布局
+        WindowFrostBackdrop.Apply(this, Card, Width, 180, dim: 0.26, tint: Color.FromRgb(0x18, 0x22, 0x38));
+
+        // 首帧先画在「收起」状态，等渲染循环跑起来再加 .open，过渡才有起点
+        Dispatcher.UIThread.Post(() => Card.Classes.Add("open"), DispatcherPriority.Render);
 
         if (_device != null && _main != null)
         {

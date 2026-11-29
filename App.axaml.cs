@@ -122,6 +122,9 @@ public partial class App : Application
                 mainVm.RequestExit = window.ExitApplication;
             }
             Services.Telemetry.TelemetryService.Init();
+            // 界面线程看门狗：卡死时把「卡了多久、哪台系统」写进 crash.log，方便回来定位
+            Services.RuntimeDiagnostics.AttachUiThread();
+            Services.RuntimeDiagnostics.StartHangWatch();
             // 启动期不做阻塞式内存整理：窗口刚打开就做完整压缩 GC + 收缩工作集，页面会被系统
             // 立刻换出，紧接着首帧渲染又全部换入（实测启动后几秒硬缺页 300~700 次/秒），
             // 这段时间整机跟着发虚。延后到首屏稳定再回收，占用峰值只高一小会儿。

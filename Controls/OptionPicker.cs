@@ -13,10 +13,12 @@ using Avalonia.Controls.Primitives.PopupPositioning;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Controls;
 
@@ -119,6 +121,14 @@ public partial class OptionPicker : UserControl
             | PopupPositionerConstraintAdjustment.FlipY;
         Trigger.Click += (_, _) => Pop.IsOpen = !Pop.IsOpen;
 
+        // 抓屏磨砂的原料必须在浮层露面之前抓好：浮层一显示，那块画面就被它自己盖住了
+        // （重复打开时窗口缓冲里还留着上一帧的浮层），照出来就是「浮层糊浮层」。
+        Pop.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Popup.IsOpenProperty) return;
+            if (e.NewValue is true) GrabFrostBackdrop();
+        };
+
         Pop.Opened += (_, _) =>
         {
             // 上一轮关浮层后可能还替触发器占着「露面」状态，浮层重新打开就先把这个占位收回，
@@ -132,9 +142,11 @@ public partial class OptionPicker : UserControl
             AttachWheelForwarder();
             AttachPressProbe();
             Diag($"open op={Opacity:F2}");
-            // 先让浮层以闭合态挂上树，下一帧再翻到展开态，过渡才有得播
+            // 先让浮层以闭合态挂上树，下一帧再翻到展开态，过渡才有得播；
+            // 翻展开之前先把抓来的屏幕切一块铺成底，露面那一刻就已经是磨砂，不会先闪一帧实心色
             Dispatcher.UIThread.Post(() =>
             {
+                ApplyFrostBackdrop();
                 Panel.Classes.Add("open");
                 UpdateScrollPadding();
                 WriteLayoutDiag();
@@ -144,6 +156,9 @@ public partial class OptionPicker : UserControl
         {
             Trigger.Classes.Remove("open");
             Panel.Classes.Remove("open");
+            // 本地画刷压着样式里的玻璃底：收起就交还，下一次打开重新抓、重新铺
+            Panel.ClearValue(Border.BackgroundProperty);
+            _frostShot = null;
             DetachWheelForwarder();
             DetachPressProbe();
             HoldRevealUntilPointerLeaves();
@@ -239,6 +254,52 @@ public partial class OptionPicker : UserControl
     {
         Trigger.Classes.Set("glass", Glass);
         Panel.Classes.Set("glass", Glass);
+    }
+
+    // ---------- 抓屏磨砂：玻璃档浮层的底不是一层固定色，而是「它盖住的那块画面」糊出来的 ----------
+
+    /// <summary>浮层露面之前抓到的那一块屏幕像素（物理像素，未模糊）。</summary>
+    private ScreenFrost.Shot? _frostShot;
+
+    /// <summary>
+    /// 抓一块「浮层将要盖住」的屏幕底图。范围以触发器为中心上下各留 380 DIP：
+    /// 浮层默认贴下方展开、贴屏幕底部时向上翻，两种落点都要包进来。
+    /// 抓不到就正常返回，浮层退回样式里的那层半透明玻璃底 —— 不留空白，也不影响开合。
+    /// </summary>
+    private void GrabFrostBackdrop()
+    {
+        _frostShot = null;
+        if (!Glass) return;
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null || Trigger.Bounds.Width < 2) return;
+
+        var scale = top.RenderScaling;
+        var origin = Trigger.PointToScreen(new Point(0, 0));
+        // 横向：浮层右缘对齐触发器，但宽度随内容长出来（长设备名反向往左扩），所以左侧要多留
+        const double padLeft = 280;
+        const double padRight = 40;
+        // 纵向：浮层最高 300 DIP（mini 188），上下各 380 覆盖「往下展开」与「贴底向上翻」
+        const double verticalSpan = 380;
+
+        _frostShot = ScreenFrost.Grab(new PixelRect(
+            (int)Math.Round(origin.X - padLeft * scale),
+            (int)Math.Round(origin.Y - verticalSpan * scale),
+            (int)Math.Round((Trigger.Bounds.Width + padLeft + padRight) * scale),
+            (int)Math.Round((Trigger.Bounds.Height + verticalSpan * 2) * scale)));
+    }
+
+    /// <summary>
+    /// 从抓好的像素里切出浮层那一块，模糊 + 压暗后铺成底。
+    /// 浮层落到抓取范围之外、或抓图整个失败时什么都不做，保留原来的玻璃底。
+    /// </summary>
+    private void ApplyFrostBackdrop()
+    {
+        if (!Glass || Panel.Bounds.Width < 2 || Panel.Bounds.Height < 2) return;
+
+        var brush = ScreenFrost.Slice(_frostShot, Panel, dim: 0.42, tint: Color.FromRgb(0x0F, 0x14, 0x22));
+        if (brush is null) return;
+        Panel.Background = brush;
     }
 
     private void SyncTheme()

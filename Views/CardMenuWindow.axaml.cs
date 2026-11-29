@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
@@ -16,6 +17,12 @@ public partial class CardMenuWindow : Window
 {
     private PixelRect _anchor;
     private DateTime _openedAt;
+
+    /// <summary>尺寸变化引起的重新定位已排队，避免同一次布局连发多次。</summary>
+    private bool _reanchorQueued;
+
+    /// <summary>窗口四周留给投影 / 圆角的透明边（和 XAML 里外层那个 Border 的 Padding 一致）。</summary>
+    private const double CardInset = 16;
 
     public CardMenuWindow()
     {
@@ -43,9 +50,42 @@ public partial class CardMenuWindow : Window
     {
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
-        PopupPlacement.AnchorTo(this, _anchor);
+        PopupPlacement.AnchorTo(this, _anchor, insetDip: CardInset);
         Activate();
-        Dispatcher.UIThread.Post(() => Card.Classes.Add("open"), DispatcherPriority.Render);
+        var posed = ClientSize;
+
+        // 抓屏磨砂：这一刻窗口还全透明、卡片停在收起态，抓到的就是它将要盖住的那块画面；
+        // 卡片宽度随菜单项自适应、这里还量不到，先按预留范围抓，切图交给它等渲染帧布局。
+        // 压深只给 0.26：底是模糊后的真实画面，压太狠就成了一块黑（与分区菜单同一档）
+        WindowFrostBackdrop.Apply(this, Card, 360, dim: 0.26, tint: Color.FromRgb(0x18, 0x22, 0x38));
+
+        // 首帧先画在「收起」状态，等渲染循环跑起来再加 .open，过渡才有起点；
+        // 同一帧再核一次尺寸：菜单项是绑在数据上的，开窗时可能还有几项没显形，窗口随后被撑高会把卡片顶出落点
+        Dispatcher.UIThread.Post(() =>
+        {
+            var size = ClientSize;
+            if (Math.Abs(size.Width - posed.Width) > 0.5 || Math.Abs(size.Height - posed.Height) > 0.5)
+                PopupPlacement.AnchorTo(this, _anchor, insetDip: CardInset);
+            Card.Classes.Add("open");
+        }, DispatcherPriority.Render);
+    }
+
+    /// <summary>
+    /// 菜单项文案切到二次确认时会把卡片撑宽；等布局稳定后重新贴回触发按钮，
+    /// 否则窗口只往右长，卡片右缘会离开按钮、被屏幕边缘吃掉。
+    /// </summary>
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (_openedAt == default || !IsVisible || _reanchorQueued) return;
+        if ((DateTime.UtcNow - _openedAt).TotalMilliseconds < 300) return;
+
+        _reanchorQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _reanchorQueued = false;
+            if (IsVisible) PopupPlacement.AnchorTo(this, _anchor, insetDip: CardInset);
+        }, DispatcherPriority.Render);
     }
 
     private void OnItemClick(object? sender, RoutedEventArgs e)
@@ -57,6 +97,20 @@ public partial class CardMenuWindow : Window
             case "size":
                 Close();
                 DesktopHost.SetDataCardSize(vm, vm.IsFull);
+                break;
+            case "resetsize":
+                Close();
+                DesktopHost.ResetDataCardSize(vm);
+                break;
+            case "resetall":
+                Close();
+                DesktopHost.ResetAllSizes();
+                break;
+            case "smartsort":
+                vm.SmartSortCommand.Execute(null);
+                // 第一次点只是进入确认态（文案变成「确认重排？」），菜单留着让用户再点一次；
+                // 真正重排后才关掉。
+                if (!vm.IsAwaitingSmartSortConfirm) Close();
                 break;
             case "appearance":
                 Close();

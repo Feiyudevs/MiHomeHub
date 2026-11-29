@@ -25,58 +25,11 @@
     <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20">
     <!-- 房间横幅：不铺底色，标题与统计直接落在页面背景上（不再用 BannerBrush） -->
     <Border CornerRadius="20" Padding="22,20" Margin="0,0,0,18">
-        <Grid ColumnDefinitions="*,Auto">
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="{Binding BannerTitle}" FontSize="19" FontWeight="Bold"
-                           Foreground="{DynamicResource TextBrush}" />
-                <TextBlock Text="{Binding BannerDesc}" FontSize="12.5" Margin="0,6,0,0"
-                           Foreground="{DynamicResource Text2Brush}" />
-                <StackPanel Orientation="Horizontal" Spacing="24" Margin="0,14,0,0">
-                    <StackPanel>
-                        <TextBlock Classes="RbNum" Text="{Binding BannerTotal}" />
-                        <TextBlock Classes="RbLab" Text="设备总数" />
-                    </StackPanel>
-                    <StackPanel>
-                        <TextBlock Classes="RbNum" Text="{Binding BannerOn}"
-                                   Foreground="{DynamicResource GreenBrush}" />
-                        <TextBlock Classes="RbLab" Text="当前开启" />
-                    </StackPanel>
-                    <StackPanel>
-                        <TextBlock Classes="RbNum" Text="{Binding BannerOffline}"
-                                   Foreground="{DynamicResource AmberBrush}" />
-                        <TextBlock Classes="RbLab" Text="离线" />
-                    </StackPanel>
-                    <!-- 这个房间还有灯开着：数量 + 一键全关，跟三个数值排同一行，不额外占一行高度；
-                         「全部」时统计全屋 -->
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
-                                IsVisible="{Binding HasBannerLightOn}">
-                        <Border Classes="RoomLightPill">
-                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                <Panel Width="14" Height="14" VerticalAlignment="Center">
-                                    <Ellipse Width="18" Height="18" Fill="{DynamicResource LampGlowBrush}" />
-                                    <Viewbox Width="14" Height="14"
-                                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Fill="{DynamicResource LampBulbBrush}"
-                                                  Data="{StaticResource GeoBulbGlass}" />
-                                            <Path Stroke="{DynamicResource LampBulbBaseBrush}" StrokeThickness="2"
-                                                  StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Panel>
-                                <TextBlock Text="{Binding BannerLightText}" />
-                            </StackPanel>
-                        </Border>
-                        <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
-                                Content="一键全关"
-                                Command="{Binding TurnOffSelectedRoomLightsCommand}"
-                                ToolTip.Tip="关闭当前房间（全部时为全屋）里所有开着的灯" />
-                    </StackPanel>
-                </StackPanel>
-            </StackPanel>
-            <!-- 图标兼作入口：点一下就给当前房间换自定义图（弹窗里可贴 SVG、导 SVG 文件或选 PNG） -->
-            <Button Grid.Column="1" Classes="IconPick" Width="120" Height="120"
-                    VerticalAlignment="Center"
+        <Grid ColumnDefinitions="Auto,*,Auto">
+            <!-- 图标兼作入口：点一下就给当前房间换自定义图（弹窗里可贴 SVG、导 SVG 文件或选 PNG）。
+                 放在最左边当房间的头像，右侧整块留给标题与统计卡 -->
+            <Button Grid.Column="0" Classes="IconPick" Width="112" Height="112"
+                    VerticalAlignment="Center" Margin="0,0,20,0"
                     Command="{Binding EditSelectedRoomIconCommand}"
                     ToolTip.Tip="点击自定义这个房间的图标；右键可恢复默认">
                 <Button.ContextMenu>
@@ -90,18 +43,20 @@
                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ResetSelectedRoomIconCommand}" />
                     </ContextMenu>
                 </Button.ContextMenu>
-                <Border Width="120" Height="120" CornerRadius="30"
+                <Border Width="112" Height="112" CornerRadius="28"
                         Background="{DynamicResource Surface4Brush}">
-                    <Panel>
+                    <!-- 图标格自带悬停提示：鼠标进到图标上，右下角浮出一枚铅笔圆章（缓入缓出），
+                         说明这颗图标点一下就能换成自己的图 -->
+                    <Panel Classes="IconEditHost" Background="Transparent">
                         <!-- 与侧栏房间图标共用同一套 key 和两种画法：玻璃模式取多色 SVG，细线模式取线稿；
                              用户设过自定义图时这两套一起隐到透明 -->
-                        <Image Width="76" Height="76" Stretch="Uniform"
+                        <Image Width="72" Height="72" Stretch="Uniform"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                RenderOptions.BitmapInterpolationMode="MediumQuality"
                                Opacity="{Binding BannerDefaultIconOpacity}"
                                IsVisible="{Binding IconGlass}"
                                Source="{Binding BannerIconKey, Converter={StaticResource NavSvg}}" />
-                        <Viewbox Width="76" Height="76" Stretch="Uniform"
+                        <Viewbox Width="72" Height="72" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"
                                  Opacity="{Binding BannerDefaultIconOpacity}"
                                  IsVisible="{Binding !IconGlass}">
@@ -112,14 +67,82 @@
                                       Data="{Binding BannerIconKey, Converter={StaticResource NavLine}}" />
                             </Panel>
                         </Viewbox>
-                        <!-- 自定义图铺满 120 大圆角框，不再缩在中间露一圈底色 -->
-                        <ctl:RoundedImage CornerRadius="30"
+                        <!-- 自定义图铺满 112 大圆角框，不再缩在中间露一圈底色 -->
+                        <ctl:RoundedImage CornerRadius="28"
                                           IsHitTestVisible="False"
                                           IsVisible="{Binding BannerHasCustomIcon}"
                                           Source="{Binding BannerCustomIcon.Image}" />
+                        <!-- 铅笔圆章：只做可见提示，不参与命中 -->
+                        <Border Classes="IconEditBadge" Width="28" Height="28" CornerRadius="14"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="0,0,10,10">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Stroke="White" StrokeThickness="1.6"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                        </Border>
                     </Panel>
                 </Border>
             </Button>
+            <!-- 标题块：房间名放大、副标题紧跟其下，成一组；灯况与「一键全关」压在副标题下一行，
+                 右侧留给三张统计卡 -->
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="{Binding BannerTitle}" FontSize="27" FontWeight="Bold"
+                           Foreground="{DynamicResource TextBrush}" />
+                <TextBlock Text="{Binding BannerDesc}" FontSize="13.5" Margin="0,7,0,0"
+                           Foreground="{DynamicResource Text2Brush}" TextWrapping="Wrap" />
+                <!-- 这个房间还有灯开着：数量 + 一键全关；「全部」时统计全屋 -->
+                <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,14,0,0"
+                            IsVisible="{Binding HasBannerLightOn}">
+                    <Border Classes="RoomLightPill">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Panel Width="14" Height="14" VerticalAlignment="Center">
+                                <Ellipse Width="18" Height="18" Fill="{DynamicResource LampGlowBrush}" />
+                                <Viewbox Width="14" Height="14"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Fill="{DynamicResource LampBulbBrush}"
+                                              Data="{StaticResource GeoBulbGlass}" />
+                                        <Path Stroke="{DynamicResource LampBulbBaseBrush}" StrokeThickness="2"
+                                              StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Panel>
+                            <TextBlock Text="{Binding BannerLightText}" />
+                        </StackPanel>
+                    </Border>
+                    <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                            Content="一键全关"
+                            Command="{Binding TurnOffSelectedRoomLightsCommand}"
+                            ToolTip.Tip="关闭当前房间（全部时为全屋）里所有开着的灯" />
+                </StackPanel>
+            </StackPanel>
+            <!-- 统计卡：每项独立成卡，大号数字 + 小标签；开启/离线各配一层同色淡底 -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10"
+                        VerticalAlignment="Center" Margin="24,0,0,0">
+                <Border Classes="RbCard" MinWidth="92">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Classes="RbNum" Text="{Binding BannerTotal}"
+                                   Foreground="{DynamicResource Accent2Brush}" />
+                        <TextBlock Classes="RbLab" Text="设备总数" />
+                    </StackPanel>
+                </Border>
+                <Border Classes="RbCard RbCardOn" MinWidth="92">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Classes="RbNum" Text="{Binding BannerOn}"
+                                   Foreground="{DynamicResource GreenBrush}" />
+                        <TextBlock Classes="RbLab" Text="当前开启" />
+                    </StackPanel>
+                </Border>
+                <Border Classes="RbCard RbCardOff" MinWidth="92">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Classes="RbNum" Text="{Binding BannerOffline}"
+                                   Foreground="{DynamicResource AmberBrush}" />
+                        <TextBlock Classes="RbLab" Text="离线" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </Grid>
     </Border>
     <ItemsControl ItemsSource="{Binding SkeletonSlots}"

@@ -77,6 +77,19 @@
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
         </Style>
 
+        <!-- ===== 温度环前景弧：关机时走中性灰，开机才点亮成暖色 ===== -->
+        <Style Selector="Path.Ring">
+            <Setter Property="Stroke" Value="{DynamicResource DskText3Brush}" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Stroke" Duration="0:0:0.22" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Path.Ring.on">
+            <Setter Property="Stroke" Value="{DynamicResource DskRingBrush}" />
+        </Style>
+
         <!-- ===== 分段轨道：一条浅色内槽，选项在槽里等宽铺开 ===== -->
         <Style Selector="Border.AcSegTrack">
             <Setter Property="CornerRadius" Value="10" />
@@ -206,8 +219,9 @@
 
             <StackPanel Spacing="13" IsVisible="{Binding ShowControls}">
                 <!-- ===== 身份行：一枚紧凑胶囊（点它换空调）+ 独立的分区菜单 ===== -->
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                    <Button Classes="DskPick" Grid.Column="0" Click="OnAcClick" ToolTip.Tip="更换控制的空调">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                    <Button Classes="DskPick" Grid.Column="0" Click="OnAcClick" ToolTip.Tip="更换控制的空调"
+                            HorizontalAlignment="Left" MaxWidth="220">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7">
                             <Border Classes="RoomTag" VerticalAlignment="Center"
                                     IsVisible="{Binding AcRoom, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -236,7 +250,7 @@
                         </Grid>
                     </Button>
 
-                    <Button Grid.Column="1" Classes="DskIcon" Width="26" Height="26"
+                    <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
                             VerticalAlignment="Center" HorizontalAlignment="Right"
                             Click="OnMoreClick" ToolTip.Tip="分区菜单">
                         <StackPanel Orientation="Horizontal" Spacing="2.4"
@@ -260,8 +274,8 @@
                         <Panel Width="124" Height="124">
                             <Ellipse Width="124" Height="124" Stroke="{DynamicResource DskSwitchBrush}"
                                      StrokeThickness="9" Fill="Transparent" />
-                            <Path x:Name="RingArc" Width="124" Height="124"
-                                  Stroke="{DynamicResource Accent2Brush}"
+                            <Path x:Name="RingArc" Classes="Ring" Classes.on="{Binding IsOn}"
+                                  Width="124" Height="124"
                                   StrokeThickness="9" StrokeLineCap="Round" Fill="Transparent" />
                             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="7">
                                 <!-- 数值和 ℃ 同一行：单位跟在数字后面当后缀，读数整体上移 -->

@@ -25,12 +25,10 @@
         <Style Selector="Border.TrendCard:pointerover ctl|OptionPicker.TrendPick, Border.TrendCard.pick-open ctl|OptionPicker.TrendPick">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <!-- 卡片角上的下拉只是辅助入口：触发器文字和箭头压到第三档灰，浮层展开时才不抢读数 -->
+        <!-- 卡片角上的下拉只是辅助入口：触发器文字压到第三档灰，浮层展开时才不抢读数；
+             箭头颜色在控件里直接绑名称文字的前景色，这里改字色箭头就跟着一起退灰 -->
         <Style Selector="Border.TrendCard ctl|OptionPicker.TrendPick TextBlock.Cur">
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
-        </Style>
-        <Style Selector="Border.TrendCard ctl|OptionPicker.TrendPick Path#Chev">
-            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
         </Style>
         <!-- 「数据看板」「快捷场景」段落标题前的小图标：24 网格塞进 Viewbox 再缩到 15，
              这样坐标空间不被压扁、字形始终位于方框正中，和标题的中线对齐；

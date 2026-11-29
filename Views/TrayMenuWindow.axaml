@@ -177,7 +177,7 @@
         <Border x:Name="Card" CornerRadius="16"
                 Background="{DynamicResource CardSolidBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                BoxShadow="0 8 20 0 #59000000">
+                BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
             <StackPanel Margin="7" Spacing="1">
                 <TextBlock x:Name="MenuTitle" Text="米家控制中心" Height="26" Margin="10,4,10,0"
                            FontSize="12.5" LetterSpacing="0.4"
