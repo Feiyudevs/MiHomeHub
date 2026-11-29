@@ -61,6 +61,10 @@ internal sealed class UpdateCacheState
     public DateTime CheckedAt { get; set; }
     /// <summary>缓存属于哪个通道：切换通道后旧缓存立即作废，避免拿稳定通道的清单去比测试版本。</summary>
     public string Channel { get; set; } = "stable";
+    /// <summary>缓存是哪一份构建写的（版本 + 平台 + 架构）：换了构建就重查，免得新版本复用旧结论。</summary>
+    public string? AppVersion { get; set; }
+    public string? Platform { get; set; }
+    public string? Arch { get; set; }
     public UpdateManifest Manifest { get; set; } = new();
 }
 
@@ -236,6 +240,7 @@ internal static class UpdateService
         var cachedChannel = state.Channel?.Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(cachedChannel)) cachedChannel = StableChannel;
         if (cachedChannel != CurrentChannel) return null;
+        if (!BelongsToThisBuild(state)) return null;
         return Evaluate(state.Manifest);
     }
 
@@ -805,7 +810,22 @@ internal static class UpdateService
         var cachedChannel = state.Channel?.Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(cachedChannel)) cachedChannel = StableChannel;
         if (cachedChannel != CurrentChannel) return false;
+        if (!BelongsToThisBuild(state)) return false;
         return DateTime.UtcNow - state.CheckedAt < CheckInterval;
+    }
+
+    /// <summary>
+    /// 缓存是不是当前这份构建写的。老版本只按通道缓存，升级后新构建会直接读到旧结论
+    /// （比如旧构建只问 GitHub 判了「已是最新」，换上有后台通道的新构建后 24 小时内还是同一句），
+    /// 所以版本 / 平台 / 架构任何一项对不上就当没有缓存，重查一次。
+    /// 老缓存没有这几个字段，读出来是空，自然判定为失效。
+    /// </summary>
+    private static bool BelongsToThisBuild(UpdateCacheState state)
+    {
+        if (!string.Equals(state.AppVersion?.Trim(), CurrentVersion, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(state.Platform?.Trim(), PlatformInfo.Platform, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.Equals(state.Arch?.Trim(), PlatformInfo.Arch, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
     }
 
     private static void WriteState(UpdateManifest manifest)
@@ -817,6 +837,9 @@ internal static class UpdateService
             {
                 CheckedAt = DateTime.UtcNow,
                 Channel = ManifestChannel(manifest),
+                AppVersion = CurrentVersion,
+                Platform = PlatformInfo.Platform,
+                Arch = PlatformInfo.Arch,
                 Manifest = manifest,
             };
             File.WriteAllText(StateFile, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
