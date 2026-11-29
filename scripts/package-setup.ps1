@@ -65,7 +65,26 @@ if (-not [regex]::IsMatch($targetVersion, '^\d+\.\d+\.\d+$')) {
     throw "Invalid version '$targetVersion' (expected major.minor.patch)"
 }
 
-# ---- update notes: 未显式传入时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
+# ---- update notes: 优先用版本目录里的 RELEASE-NOTES.md（与 release.ps1 同一套口径） ----
+# 这份文件随仓库提交，CI 打包时也能拿到手写的对外说明，不会退回整段 changelog。
+$notesFile = Join-Path $root "publish\release\$targetVersion\RELEASE-NOTES.md"
+if (-not $Notes -and (Test-Path -LiteralPath $notesFile)) {
+    $lines = New-Object System.Collections.ArrayList
+    $inComment = $false
+    foreach ($raw in [System.IO.File]::ReadAllLines($notesFile)) {
+        $t = $raw.Trim()
+        if ($inComment) { if ($t.Contains("-->")) { $inComment = $false }; continue }
+        if ($t.StartsWith("<!--")) { if (-not $t.Contains("-->")) { $inComment = $true }; continue }
+        if (-not $t) { continue }
+        if ($t -match "^#+\s") { continue }
+        if ($t -match "^[*-]\s+(.+)$") { $t = $Matches[1].Trim() }
+        elseif ($t -match "^\d+\.\s+(.+)$") { $t = $Matches[1].Trim() }
+        if ($t) { [void]$lines.Add($t) }
+    }
+    $Notes = ($lines -join "`n")
+}
+
+# ---- update notes: 没有手写说明时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
 # 这个清单是 Windows 的 update.json，只取 Windows + 共用条目，Mac 专属变化不进来。
 if (-not $Notes) {
     $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
