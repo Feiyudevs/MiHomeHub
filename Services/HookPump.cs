@@ -58,6 +58,14 @@ internal static class HookPump
     /// </summary>
     public static bool Start()
     {
+        // 整套泵都建在 Win32 消息循环上（GetCurrentThreadId / PostThreadMessageW），
+        // macOS 没有低层钩子这回事：那边走 CGEventTap / Carbon 热键，不需要这条线程。
+        if (!OperatingSystem.IsWindows())
+        {
+            DesktopLog.Write("hook pump skipped（非 Windows：由平台自己的输入后端接管）");
+            return false;
+        }
+
         if (!_gateChecked) EvaluateGate();
         if (_disabled)
         {

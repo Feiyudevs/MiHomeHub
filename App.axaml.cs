@@ -202,8 +202,9 @@ public partial class App : Application
     /// <summary>界面空闲后安装两个低层输入钩子，并把真实的安装结果同步给「快捷键」页。</summary>
     private static void InstallInputHooks(MainWindow window)
     {
-        // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）
-        if (!Services.HookPump.Start())
+        // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）。
+        // macOS 没有低层钩子，双击走 CGEventTap、快捷键走 Carbon，这条 Win32 泵不用起。
+        if (OperatingSystem.IsWindows() && !Services.HookPump.Start())
         {
             Services.DesktopLog.Write("input hooks skipped（钩子线程未启动，或已被 --no-hooks / hooks.off 禁用）");
         }
