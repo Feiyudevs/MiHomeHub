@@ -64,6 +64,13 @@ internal sealed class Program
             return;
         }
 
+        // 2.5D 户型离屏样张（只读）：不启窗口，直接把当前样张渲染成 PNG，方便检查布局。
+        if (args.Any(a => string.Equals(a, "--floorplan-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            FloorPlanProbe.Run(args);
+            return;
+        }
+
         // 隐藏诊断口：把场景/自动化候选接口全打一遍，原始响应落盘后退出，不启界面。
         // 见 Services/SceneProbe.cs；服务端结构确认后可连同该文件一起删掉。
         if (args.Any(a => string.Equals(a, "--scene-probe", StringComparison.OrdinalIgnoreCase)))

@@ -77,4 +77,10 @@ public partial class SettingsDialogView : UserControl
     {
         if (DataContext is MainViewModel vm) vm.ResetCameraCaptureDir();
     }
+
+    /// <summary>试验入口：打开 2.5D 一居室全屋样张。</summary>
+    private void OnOpenFloorPlanDemo(object? sender, RoutedEventArgs e)
+    {
+        FloorPlanDemoWindow.ShowDemo(TopLevel.GetTopLevel(this) as Window);
+    }
 }

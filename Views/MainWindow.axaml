@@ -273,6 +273,12 @@
                 </StackPanel>
             </Border>
             <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Classes="ThemeBtn" Margin="0,0,6,0" Click="OnOpenFloorPlan" ToolTip.Tip="户型总览">
+                    <Path Width="15" Height="15" Stretch="Uniform"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round"
+                          Data="M3,10 L12,3.5 L21,10 M4.5,9 V20.5 H19.5 V9 M9.5,20.5 V14 H14.5 V20.5" />
+                </Button>
                 <Button Classes="ThemeBtn" Margin="0,0,6,0" Command="{Binding OpenLogCommand}" ToolTip.Tip="操作日志">
                     <Path Width="15" Height="15" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"

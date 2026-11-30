@@ -892,6 +892,11 @@ public partial class MainWindow : CustomWindow
         Vm?.OpenSettingsCommand.Execute(null);
     }
 
+    private void OnOpenFloorPlan(object? sender, RoutedEventArgs e)
+    {
+        FloorPlanDemoWindow.ShowDemo(this);
+    }
+
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
         if (Vm != null) Vm.SelectedNavIndex = 1;

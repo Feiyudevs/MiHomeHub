@@ -1,0 +1,324 @@
+using System;
+using System.Collections.Generic;
+using SkiaSharp;
+
+namespace MiHomeHub.FloorPlan;
+
+/// <summary>
+/// 一套户型场景的轻量数据。单位统一为米，坐标原点在户型左上角（屏幕上方）。
+/// 该模型只服务 2.5D 试验样张，后续接真实图纸时可把房间/墙体/家具/设备逐项填进来。
+/// </summary>
+public sealed class FloorPlanScene
+{
+    public string Name { get; init; } = "一居室";
+    public string Subtitle { get; init; } = "46㎡";
+    public double MinX { get; init; }
+    public double MinY { get; init; }
+    public double Width { get; init; } = 6.4;
+    public double Depth { get; init; } = 5.0;
+    public double WallHeight { get; init; } = 2.7;
+
+    /// <summary>大面积户型用一张缓存磨砂底图，避免每面玻璃都做一次全屏模糊。</summary>
+    public bool FastGlass { get; init; }
+
+    public List<RoomSpec> Rooms { get; } = new();
+    public List<WallSpec> Walls { get; } = new();
+    public List<FurnitureSpec> Furniture { get; } = new();
+    public List<DeviceSpec> Devices { get; } = new();
+}
+
+public readonly record struct Point2(double X, double Y);
+
+public enum FloorPattern
+{
+    Wood,
+    Tile,
+    Carpet
+}
+
+public sealed record RoomSpec(
+    string Id,
+    string Name,
+    Point2[] Polygon,
+    SKColor FloorColor,
+    FloorPattern Pattern,
+    bool ShowLabel = true);
+
+public enum WallMaterial
+{
+    Glass,
+    Solid
+}
+
+public enum OpeningKind
+{
+    Door,
+    Window,
+    Passage
+}
+
+public sealed record OpeningSpec(
+    double From,
+    double To,
+    double Sill,
+    double Top,
+    OpeningKind Kind);
+
+public sealed record WallSpec(
+    bool AlongX,
+    double At,
+    double From,
+    double To,
+    double Thickness,
+    double Height,
+    WallMaterial Material,
+    OpeningSpec[]? Openings = null)
+{
+    public IReadOnlyList<OpeningSpec> OpeningList => Openings ?? Array.Empty<OpeningSpec>();
+}
+
+public enum FurnitureKind
+{
+    Bed,
+    Nightstand,
+    Dresser,
+    Sofa,
+    CoffeeTable,
+    TvCabinet,
+    Tv,
+    Rug,
+    DiningTable,
+    Stool,
+    Chair,
+    KitchenCounter,
+    Fridge,
+    Toilet,
+    Vanity,
+    Mirror,
+    Shower,
+    WashingMachine,
+    Desk,
+    Monitor,
+    Bookshelf,
+    Plant,
+    FloorLamp,
+    TableLamp,
+    PendantLamp,
+    AirConditioner,
+    Shelf,
+    WallArt,
+    Curtain
+}
+
+public sealed record FurnitureSpec(
+    FurnitureKind Kind,
+    double X,
+    double Y,
+    double W,
+    double D,
+    double H,
+    double Z = 0,
+    SKColor? Color = null,
+    double Rotation = 0);
+
+public enum DeviceIconKind
+{
+    Light,
+    Ac,
+    Curtain,
+    Camera,
+    BathHeater
+}
+
+public sealed class DeviceSpec
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public DeviceIconKind Icon { get; init; }
+    public double X { get; init; }
+    public double Y { get; init; }
+    public double Z { get; init; }
+    public string RoomId { get; init; } = "";
+    public bool IsOn { get; set; }
+}
+
+/// <summary>
+/// 最小一居室样张：约 6.4m x 5.0m，卧室 / 卫生间 / 书房 / 客厅 / 餐厨。
+/// 墙体全部做成磨砂玻璃，近侧用 0.45m 矮玻璃栏板，保证能看进去。
+/// </summary>
+public static partial class FloorPlanSamples
+{
+    public static FloorPlanScene CreateOneBedroom()
+    {
+        var scene = new FloorPlanScene
+        {
+            Name = "一居室",
+            Width = 6.4,
+            Depth = 5.0,
+            WallHeight = 2.7
+        };
+
+        // ---------- 房间 ----------
+        scene.Rooms.Add(new RoomSpec(
+            "bedroom", "卧室",
+            Rect(0.15, 0.15, 3.20, 2.60),
+            C(0xC7B49A), FloorPattern.Wood));
+
+        scene.Rooms.Add(new RoomSpec(
+            "bath", "卫生间",
+            Rect(3.36, 0.15, 5.00, 2.60),
+            C(0xAAB7BD), FloorPattern.Tile));
+
+        scene.Rooms.Add(new RoomSpec(
+            "study", "书房",
+            Rect(5.16, 0.15, 6.25, 2.60),
+            C(0xBFAD94), FloorPattern.Wood));
+
+        scene.Rooms.Add(new RoomSpec(
+            "living", "客厅",
+            Rect(0.15, 2.76, 3.50, 4.85),
+            C(0xCBB89C), FloorPattern.Wood));
+
+        scene.Rooms.Add(new RoomSpec(
+            "kitchen", "餐厨",
+            Rect(3.66, 2.76, 6.25, 4.85),
+            C(0xB2C0C0), FloorPattern.Tile));
+
+        // ---------- 墙体 ----------
+        // 远端两面全高玻璃墙
+        scene.Walls.Add(new WallSpec(true, 0.15, 0.15, 6.25, 0.12, 2.70, WallMaterial.Glass));
+        scene.Walls.Add(new WallSpec(false, 0.15, 0.15, 4.85, 0.12, 2.70, WallMaterial.Glass));
+
+        // 右后侧全高玻璃，右前侧做矮栏板，把餐厨打开
+        scene.Walls.Add(new WallSpec(false, 6.25, 0.15, 2.60, 0.12, 2.70, WallMaterial.Glass));
+        scene.Walls.Add(new WallSpec(false, 6.25, 2.76, 4.85, 0.12, 0.45, WallMaterial.Glass));
+
+        // 近侧整条 0.45m 矮玻璃栏板
+        scene.Walls.Add(new WallSpec(true, 4.85, 0.15, 6.25, 0.12, 0.45, WallMaterial.Glass));
+
+        // 卧室/卫生间/书房 与 客厅/餐厨 之间的主角磨砂玻璃隔断
+        scene.Walls.Add(new WallSpec(true, 2.68, 0.15, 6.25, 0.08, 2.70, WallMaterial.Glass, new[]
+        {
+            new OpeningSpec(2.45, 3.15, 0, 2.10, OpeningKind.Door),
+            new OpeningSpec(3.55, 4.25, 0, 2.10, OpeningKind.Door),
+            new OpeningSpec(5.35, 6.10, 0, 2.10, OpeningKind.Door)
+        }));
+
+        // 卧室/卫生间、卫生间/书房之间的玻璃隔断
+        scene.Walls.Add(new WallSpec(false, 3.28, 0.15, 2.60, 0.08, 2.70, WallMaterial.Glass));
+        scene.Walls.Add(new WallSpec(false, 5.08, 0.15, 2.60, 0.08, 2.70, WallMaterial.Glass));
+
+        // 客厅/餐厨之间的矮玻璃隔断，中间留过道
+        scene.Walls.Add(new WallSpec(false, 3.58, 2.76, 3.20, 0.08, 0.90, WallMaterial.Glass));
+        scene.Walls.Add(new WallSpec(false, 3.58, 4.35, 4.85, 0.08, 0.90, WallMaterial.Glass));
+
+        // ---------- 家具 ----------
+        // 卧室
+        F(scene, FurnitureKind.Rug, 0.45, 0.90, 2.45, 1.55, 0.01, color: C(0x8B7A66));
+        F(scene, FurnitureKind.Bed, 0.95, 0.30, 1.45, 1.95, 0.55, color: C(0x8B6B4F));
+        F(scene, FurnitureKind.Nightstand, 0.50, 0.35, 0.38, 0.38, 0.50, color: C(0x8E6E50));
+        F(scene, FurnitureKind.Nightstand, 2.45, 0.35, 0.38, 0.38, 0.50, color: C(0x8E6E50));
+        F(scene, FurnitureKind.TableLamp, 0.62, 0.48, 0.16, 0.16, 0.30, 0.54, C(0xC9A46A));
+        F(scene, FurnitureKind.Dresser, 0.25, 1.35, 0.50, 1.00, 0.80, color: C(0x9A7A5A));
+        F(scene, FurnitureKind.WallArt, 1.25, 0.215, 0.90, 0.04, 0.60, 1.45, C(0xC9A46A));
+        F(scene, FurnitureKind.Curtain, 0.85, 0.22, 0.18, 0.06, 2.15, 0.20, C(0xE8DFD0));
+        F(scene, FurnitureKind.Curtain, 2.35, 0.22, 0.18, 0.06, 2.15, 0.20, C(0xE8DFD0));
+        F(scene, FurnitureKind.PendantLamp, 1.67, 1.28, 0.36, 0.36, 0.18, 2.35, C(0x2B2E33));
+
+        // 卫生间
+        F(scene, FurnitureKind.Toilet, 3.50, 0.30, 0.42, 0.62, 0.72, color: C(0xE4E6E4));
+        F(scene, FurnitureKind.Vanity, 4.35, 0.30, 0.60, 0.50, 0.82, color: C(0xE4E6E4));
+        F(scene, FurnitureKind.Mirror, 4.40, 0.215, 0.50, 0.05, 0.90, 1.15, C(0x9FC4D6));
+        F(scene, FurnitureKind.Shower, 3.45, 1.55, 0.85, 0.90, 0.06, color: C(0xDDE2E2));
+        F(scene, FurnitureKind.WashingMachine, 4.45, 1.30, 0.50, 0.55, 0.85, color: C(0xD7D9D6));
+        F(scene, FurnitureKind.PendantLamp, 4.10, 1.20, 0.32, 0.32, 0.16, 2.35, C(0x2B2E33));
+
+        // 书房
+        F(scene, FurnitureKind.Desk, 5.30, 0.30, 0.85, 0.55, 0.74, color: C(0x8A6748));
+        F(scene, FurnitureKind.Monitor, 5.42, 0.42, 0.50, 0.05, 0.38, 0.74, C(0x1D2126));
+        F(scene, FurnitureKind.Chair, 5.55, 1.00, 0.42, 0.42, 0.48, color: C(0x5E5F5A));
+        F(scene, FurnitureKind.Bookshelf, 5.18, 1.35, 0.32, 1.10, 2.10, color: C(0x7A5C44));
+        F(scene, FurnitureKind.TableLamp, 5.95, 0.55, 0.14, 0.14, 0.30, 0.74, C(0xC9A46A));
+        F(scene, FurnitureKind.PendantLamp, 5.65, 1.20, 0.30, 0.30, 0.15, 2.35, C(0x2B2E33));
+
+        // 客厅
+        F(scene, FurnitureKind.Rug, 1.00, 2.95, 2.30, 1.75, 0.01, color: C(0x8D7C68));
+        F(scene, FurnitureKind.Sofa, 1.30, 4.00, 1.80, 0.82, 0.78, color: C(0x8C8F86));
+        F(scene, FurnitureKind.CoffeeTable, 1.85, 3.25, 0.95, 0.55, 0.38, color: C(0x7A5C44));
+        F(scene, FurnitureKind.TvCabinet, 0.45, 2.80, 1.45, 0.35, 0.45, color: C(0x6E523C));
+        F(scene, FurnitureKind.Tv, 0.60, 2.73, 1.10, 0.05, 0.62, 1.15, C(0x1A1D22));
+        F(scene, FurnitureKind.FloorLamp, 0.45, 4.45, 0.30, 0.30, 1.55, color: C(0x2B2E33));
+        F(scene, FurnitureKind.AirConditioner, 2.55, 2.72, 0.80, 0.18, 0.28, 2.25, C(0xE5E7E5));
+        F(scene, FurnitureKind.PendantLamp, 2.15, 3.55, 0.36, 0.36, 0.18, 2.35, C(0x2B2E33));
+
+        // 餐厨
+        F(scene, FurnitureKind.KitchenCounter, 3.85, 2.80, 1.75, 0.55, 0.90, color: C(0xB9B3A6));
+        F(scene, FurnitureKind.Shelf, 3.90, 2.79, 1.50, 0.22, 0.04, 1.62, C(0x7A5C44));
+        F(scene, FurnitureKind.Fridge, 5.70, 2.80, 0.50, 0.60, 1.75, color: C(0xD7D9D6));
+        F(scene, FurnitureKind.DiningTable, 4.30, 3.55, 1.00, 0.70, 0.74, color: C(0x8A6748));
+        F(scene, FurnitureKind.Stool, 3.95, 3.70, 0.38, 0.38, 0.45, color: C(0x6F523A));
+        F(scene, FurnitureKind.Stool, 5.35, 3.70, 0.38, 0.38, 0.45, color: C(0x6F523A));
+        F(scene, FurnitureKind.PendantLamp, 4.80, 3.90, 0.34, 0.34, 0.17, 2.35, C(0x2B2E33));
+
+        // ---------- 设备标记 ----------
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "living_light", Name = "客厅灯", Icon = DeviceIconKind.Light,
+            X = 2.15, Y = 3.55, Z = 2.42, RoomId = "living", IsOn = true
+        });
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "bed_light", Name = "卧室灯", Icon = DeviceIconKind.Light,
+            X = 1.67, Y = 1.28, Z = 2.42, RoomId = "bedroom", IsOn = true
+        });
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "kitchen_light", Name = "餐厨灯", Icon = DeviceIconKind.Light,
+            X = 4.80, Y = 3.90, Z = 2.42, RoomId = "kitchen", IsOn = true
+        });
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "living_ac", Name = "客厅空调", Icon = DeviceIconKind.Ac,
+            X = 2.55, Y = 2.82, Z = 2.35, RoomId = "living", IsOn = false
+        });
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "bed_curtain", Name = "卧室窗帘", Icon = DeviceIconKind.Curtain,
+            X = 1.00, Y = 0.30, Z = 1.90, RoomId = "bedroom", IsOn = true
+        });
+        scene.Devices.Add(new DeviceSpec
+        {
+            Id = "living_camera", Name = "客厅摄像头", Icon = DeviceIconKind.Camera,
+            X = 3.30, Y = 4.60, Z = 2.25, RoomId = "living", IsOn = true
+        });
+
+        return scene;
+    }
+
+    private static void F(
+        FloorPlanScene scene,
+        FurnitureKind kind,
+        double x,
+        double y,
+        double w,
+        double d,
+        double h,
+        double z = 0,
+        SKColor? color = null,
+        double rotation = 0)
+    {
+        scene.Furniture.Add(new FurnitureSpec(kind, x, y, w, d, h, z, color, rotation));
+    }
+
+    private static Point2[] Rect(double x0, double y0, double x1, double y1) =>
+        new[]
+        {
+            new Point2(x0, y0),
+            new Point2(x1, y0),
+            new Point2(x1, y1),
+            new Point2(x0, y1)
+        };
+
+    private static SKColor C(uint rgb) =>
+        new((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+}

@@ -1,0 +1,268 @@
+<ctl:CustomWindow
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+    x:Class="MiHomeHub.Views.FloorPlanDemoWindow"
+    Title="户型总览 · 试验"
+    Width="1280"
+    Height="820"
+    MinWidth="980"
+    MinHeight="640"
+    WindowStartupLocation="CenterOwner"
+    SurfaceCornerRadius="24"
+    ShadowMargin="28">
+
+    <Window.Styles>
+        <Style Selector="Border.GlassBtn">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="#1AFFFFFF" />
+            <Setter Property="BorderBrush" Value="#2EFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.GlassBtn:pointerover">
+            <Setter Property="Background" Value="#38FFFFFF" />
+            <Setter Property="BorderBrush" Value="#55FFFFFF" />
+        </Style>
+        <Style Selector="Border.GlassBtn.on">
+            <Setter Property="Background" Value="#4DFFC46B" />
+            <Setter Property="BorderBrush" Value="#88FFC46B" />
+        </Style>
+        <Style Selector="Border.GlassBtn Path">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.Marker">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Background" Value="#66101824" />
+            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.Marker:pointerover">
+            <Setter Property="BorderBrush" Value="#AAFFFFFF" />
+        </Style>
+    </Window.Styles>
+
+    <Grid x:Name="SurfaceHost">
+        <Border x:Name="SurfaceShadow"
+                Margin="28"
+                CornerRadius="24"
+                IsHitTestVisible="False"
+                BoxShadow="0 14 40 0 #70030810" />
+
+        <Border x:Name="RootSurface"
+                Margin="28"
+                CornerRadius="24"
+                Background="#080D14"
+                BorderBrush="#1AFFFFFF"
+                BorderThickness="1">
+            <Border x:Name="SurfaceClip" CornerRadius="23" ClipToBounds="True">
+                <Grid x:Name="SceneHost">
+                    <Image x:Name="SceneImage" Stretch="Fill" />
+
+                    <Border Height="136" VerticalAlignment="Top" IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#B3070B12" Offset="0" />
+                                <GradientStop Color="#00070B12" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+
+                    <Border Height="112" VerticalAlignment="Bottom" IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00070B12" Offset="0" />
+                                <GradientStop Color="#B8070B12" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+
+                    <Border x:Name="DragBar"
+                            Height="60"
+                            VerticalAlignment="Top"
+                            Background="Transparent"
+                            PointerPressed="OnDragBarPressed" />
+
+                    <Canvas x:Name="GlowCanvas" IsHitTestVisible="False" />
+                    <Canvas x:Name="OverlayCanvas" />
+
+                    <StackPanel Margin="28,20,0,0"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top"
+                                Spacing="5"
+                                IsHitTestVisible="False">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="SMART HOME"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#E6FFFFFF" />
+                            <Border Width="4"
+                                    Height="4"
+                                    CornerRadius="2"
+                                    Background="#FFC46B"
+                                    VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="SubtitleText"
+                                   Text="夜间 · 紫荆国际 C2 · 116㎡ · 23°"
+                                   FontSize="11.5"
+                                   Foreground="#99FFFFFF" />
+                    </StackPanel>
+
+                    <StackPanel HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Margin="0,18,18,0"
+                                Orientation="Horizontal"
+                                Spacing="8">
+                        <Border x:Name="DevicesToggleBtn" Classes="GlassBtn on" ToolTip.Tip="显示设备控制" PointerPressed="OnToggleDevicesPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M12,3 A6,6 0 0 0 8,14 L8,16 H16 L16,14 A6,6 0 0 0 12,3 Z M9,19 H15 M10,21 H14" />
+                        </Border>
+                        <Border x:Name="LabelsToggleBtn" Classes="GlassBtn on" ToolTip.Tip="显示房间标识" PointerPressed="OnToggleLabelsPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M4,4 H11 L20,13 L13,20 L4,11 Z M8.2,8.2 H8.3" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="换个角度看全屋" PointerPressed="OnOrientPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M4,12 A8,8 0 0 1 12,4 L16,4 M16,4 L13,1 M16,4 L13,7" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="拉近" PointerPressed="OnZoomInPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  Data="M11,4 A7,7 0 1 0 11.01,4 M16,16 L20,20 M8,11 H14 M11,8 V14" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="拉远" PointerPressed="OnZoomOutPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  Data="M11,4 A7,7 0 1 0 11.01,4 M16,16 L20,20 M8,11 H14" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="白天 / 夜晚" PointerPressed="OnThemePressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M12,7 A5,5 0 1 0 12.01,7 M12,2 V4 M12,20 V22 M2,12 H4 M20,12 H22 M4.9,4.9 L6.3,6.3 M17.7,17.7 L19.1,19.1 M19.1,4.9 L17.7,6.3 M6.3,17.7 L4.9,19.1" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="全屋灯光" PointerPressed="OnLightsPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M12,3 A6,6 0 0 0 8,14 L8,16 H16 L16,14 A6,6 0 0 0 12,3 Z M9,19 H15 M10,21 H14" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="最小化" PointerPressed="OnMinPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  Data="M6,12 H18" />
+                        </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="关闭" PointerPressed="OnClosePressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  Data="M7,7 L17,17 M17,7 L7,17" />
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Margin="0,0,20,0"
+                                Spacing="12"
+                                IsHitTestVisible="False">
+                        <TextBlock Text="C2"
+                                   FontSize="10"
+                                   Foreground="#33FFFFFF"
+                                   HorizontalAlignment="Center" />
+                        <StackPanel Spacing="4" HorizontalAlignment="Center">
+                            <TextBlock Text="1F"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="#E6FFFFFF"
+                                       HorizontalAlignment="Center" />
+                            <Border Width="16"
+                                    Height="2"
+                                    CornerRadius="1"
+                                    Background="#FFC46B"
+                                    HorizontalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Text="116㎡"
+                                   FontSize="10"
+                                   Foreground="#33FFFFFF"
+                                   HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <Border VerticalAlignment="Bottom"
+                            HorizontalAlignment="Center"
+                            Margin="0,0,0,18"
+                            Background="#66101824"
+                            BorderBrush="#26FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Padding="14,8">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <TextBlock x:Name="StatusText"
+                                       Text="5 盏灯亮着 · 空调关 · 窗帘开"
+                                       FontSize="11.5"
+                                       Foreground="#E6FFFFFF" />
+                            <TextBlock Text="·" FontSize="11" Foreground="#4DFFFFFF" />
+                            <TextBlock Text="点房间聚焦视角 · 点圆点控制设备"
+                                       FontSize="11"
+                                       Foreground="#80FFFFFF" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="2.5D"
+                               FontSize="10"
+                               Foreground="#33FFFFFF"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Bottom"
+                               Margin="0,0,22,20"
+                               IsHitTestVisible="False" />
+                </Grid>
+            </Border>
+        </Border>
+    </Grid>
+</ctl:CustomWindow>
