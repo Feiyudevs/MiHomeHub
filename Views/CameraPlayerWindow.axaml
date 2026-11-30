@@ -3,7 +3,7 @@
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
         x:Class="MiHomeHub.Views.CameraPlayerWindow"
-        x:DataType="vm:MainViewModel"
+        x:DataType="vm:CameraPlayerVm"
         Title="实时画面"
         Width="1040" Height="660"
         MinWidth="760" MinHeight="500"
@@ -12,7 +12,8 @@
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         ExtendClientAreaTitleBarHeightHint="-1">
-    <!-- 放大看画面的独立窗：和详情抽屉共用同一个视图模型，帧数据是同一份，不在别处再解一路。 -->
+    <!-- 看画面的独立窗：一台摄像头一扇，窗里是自己那一路流（CameraPlayerVm），
+         跟详情抽屉、桌面监控卡都不共用；可以同时开好几扇，关掉详情也不影响它。 -->
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
         <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />

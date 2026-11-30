@@ -27,12 +27,12 @@ public partial class DesktopCameraPanel : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        if (DataContext is DesktopCameraVm vm) vm.AttachLive();
+        if (DataContext is DesktopCameraVm vm) vm.AttachToTree();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        if (DataContext is DesktopCameraVm vm) vm.StopLive();
+        if (DataContext is DesktopCameraVm vm) vm.DetachFromTree();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -52,10 +52,14 @@ public partial class DesktopCameraPanel : UserControl
         DesktopHost.OpenCameraPicker(vm, ScreenRect(anchor));
     }
 
-    /// <summary>点放大键：和详情抽屉里那颗「放大」一样，开一个独立的实时画面窗（画面还是这一路）。</summary>
+    /// <summary>
+    /// 点放大键：和详情抽屉里那颗「放大」一样，给这台摄像头开一扇独立的实时画面窗
+    /// （按设备去重，同一台已经开着就唤起它）。窗开起来后卡片自己让位，不停两张一样的画面。
+    /// </summary>
     private void OnOpenClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is DesktopCameraVm vm) DesktopCameraPlayerHost.Open(vm);
+        if (DataContext is not DesktopCameraVm { Camera: { } camera } vm) return;
+        CameraPlayerHost.Open(vm.Main, camera);
     }
 
     // ===== 云台方向键：和详情页同一份 CameraPtzPad / CameraPtzInput =====

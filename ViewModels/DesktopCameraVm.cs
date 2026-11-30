@@ -86,12 +86,16 @@ public partial class DesktopCameraVm : DesktopZoneVm
     {
         Ptz.Log = main.Log;
         main.PropertyChanged += OnMainChanged;
+        // 同一个摄像头的独立窗开 / 关都要回到这张卡：开了就让位，关了接着播
+        CameraPlayerHost.Changed += OnPlayerWindowChanged;
         LoadDevices();
         RefreshAppearance();
         // 还没点过播放时，声音键先按「打开时静音」这个全局偏好落一次，让卡上看到的就是下次开播的样子
         SoundOn = !main.CameraMuteOnOpen;
         // 卡还没点播放也先把电源状态摸一次：这台电脑在用电池时，展开卡就该看到提示
         RefreshHostPower();
+        // 刚建卡时这台可能已经有窗开着（比如先在详情里点过放大）
+        SyncWithPlayerWindow();
     }
 
     protected override string DangerText => "关闭监控分区";
@@ -302,7 +306,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     // ===== 取流 =====
 
-    /// <summary>放大窗接管：卡片上的小画面停住，同一路帧不再画两遍。</summary>
+    /// <summary>
+    /// 这台摄像头已经在独立窗里看：卡片上的小画面停住，这一路也交给窗去解，
+    /// 同一个摄像头不解两路。窗关掉后卡片自己接着播。
+    /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsPreviewVisible))]
     [NotifyPropertyChangedFor(nameof(ShowLoading))]
@@ -311,23 +318,35 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>卡片上那块小画面该不该画。</summary>
     public bool IsPreviewVisible => IsLive && !IsTheater;
 
-    /// <summary>卡片上的加载动效：放大窗接管时不出，免得点阵压在「已在独立窗口播放」上。</summary>
+    /// <summary>卡片上的加载动效：独立窗接管时不出，免得点阵压在「已在独立窗口播放」上。</summary>
     public bool ShowLoading => IsConnecting && !IsTheater;
 
-    /// <summary>放大窗要接着看：把「用户想播」置上，之后 AttachLive 会按需拉流。</summary>
-    public void PrepareForWindow() => _wantLive = true;
+    /// <summary>卡片本体在不在可视树上（折叠 / 收起分区时会卸掉）。</summary>
+    private bool _panelInTree;
 
     /// <summary>面板挂上可视树（展开）时：只在用户点过播放的前提下才接着取流。</summary>
+    public void AttachToTree()
+    {
+        _panelInTree = true;
+        AttachLive();
+    }
+
+    /// <summary>面板离开可视树（折叠 / 关闭 / 总开关收起）时停流。</summary>
+    public void DetachFromTree()
+    {
+        _panelInTree = false;
+        StopLive();
+    }
+
     public void AttachLive()
     {
         _attachHolders++;
         _attached = true;
         if (_camera == null || !_wantLive) return;
-        if (IsLive || IsConnecting) return;      // 放大窗和卡片同时在看，别重复起一路
+        if (IsLive || IsConnecting) return;      // 同一个摄像头别重复起一路
         _ = StartLiveAsync();
     }
 
-    /// <summary>面板离开可视树（折叠 / 关闭 / 总开关收起）时停流；放大窗还开着就先留着。</summary>
     public void StopLive()
     {
         _attachHolders = Math.Max(0, _attachHolders - 1);
@@ -337,19 +356,35 @@ public partial class DesktopCameraVm : DesktopZoneVm
     }
 
     /// <summary>
-    /// 用户把放大窗关掉：这一路直接停，卡片上不接着播；
-    /// 窗自己那一份「持有」也一并作废，收展卡片不会再自动拉起来。
+    /// 和独立窗对齐：这台有窗开着，卡片就不解自己那一路（画面让给窗）；
+    /// 窗关掉了、卡片还在桌面上，就把这一路接回来。
     /// </summary>
-    public void StopFromPlayerWindow()
+    private void SyncWithPlayerWindow()
     {
-        _wantLive = false;
-        _attachHolders = Math.Max(0, _attachHolders - 1);
-        StopLiveCore("已暂停");
+        var open = CameraPlayerHost.IsOpenFor(_camera?.Did);
+        if (open == IsTheater) return;
+        IsTheater = open;
+        if (!_panelInTree) return;
+        if (open) StopLive();
+        else AttachLive();
+    }
+
+    private void OnPlayerWindowChanged()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(SyncWithPlayerWindow);
+            return;
+        }
+        SyncWithPlayerWindow();
     }
 
     /// <summary>画面上的「重试」：清掉上一路，重新连一次。</summary>
     [RelayCommand]
-    private void Retry()    {
+    private void Retry()
+    {
+        // 这台在独立窗里播着：卡片上再点重试就是重复解一路，不作数
+        if (IsTheater) return;
         _attached = true;
         _wantLive = true;
         _ = StartLiveAsync();
@@ -362,6 +397,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
     [RelayCommand]
     private void TogglePlay()
     {
+        if (IsTheater) return;
         if (IsLive || IsConnecting)
         {
             _wantLive = false;
@@ -1004,7 +1040,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
         // 换成另一台摄像头（设置里改了选中项）或这台没了：正在播就按新的那台重连 / 停流
         if (changedDevice)
         {
-            if (_camera == null) StopLiveCore("已暂停");
+            // 换到的这台可能已经有独立窗开着：那就不用卡片再解一路，把旧那台也停掉
+            var open = CameraPlayerHost.IsOpenFor(_camera?.Did);
+            IsTheater = open;
+            if (_camera == null || open) StopLiveCore("已暂停");
             else if (_attached && _wantLive) _ = StartLiveAsync();
         }
     }

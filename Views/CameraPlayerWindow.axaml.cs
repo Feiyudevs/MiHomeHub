@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -9,7 +11,11 @@ using MiHomeHub.Services.MacOS;
 
 namespace MiHomeHub.Views;
 
-/// <summary>放大看画面的独立窗：只负责摆放和打开，帧与解码都还在主视图模型里。</summary>
+/// <summary>
+/// 看画面的独立窗：只负责摆放和窗上那几颗键，帧与解码都在它自己的
+/// <see cref="ViewModels.CameraPlayerVm"/> 里。一台摄像头一扇，可以同时开好几扇，
+/// 关掉详情或桌面卡都不会把这扇窗带走。
+/// </summary>
 public partial class CameraPlayerWindow : Window
 {
     private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
@@ -29,17 +35,28 @@ public partial class CameraPlayerWindow : Window
         };
     }
 
-    public void ShowCentered()
+    /// <summary>
+    /// 摆出来（或在已经开着的时候叫到前面）。
+    /// <paramref name="cascadeDip"/>：多开的窗往后错开一点，免得几扇正好叠死在同一处。
+    /// </summary>
+    public void ShowCentered(double cascadeDip = 0)
     {
         if (!IsVisible)
         {
             PopupPlacement.CenterOnScreen(this, Width, Height);
+            if (cascadeDip > 0)
+            {
+                var scale = RenderScaling > 0 ? RenderScaling : 1;
+                var shift = (int)Math.Round(cascadeDip * scale);
+                Position = new PixelPoint(Position.X + shift, Position.Y + shift);
+            }
             Show();
+            return;
         }
-        else
-        {
-            Activate();
-        }
+
+        // 最小化过的窗在 Avalonia 里 IsVisible 仍是 true：点「放大」要把它从任务栏叫回来
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
     }
 
     private void UpdateMaxGlyph()
@@ -73,18 +90,18 @@ public partial class CameraPlayerWindow : Window
     private void OnClose(object? sender, RoutedEventArgs e) => Close();
 
     // ---------- macOS 红绿灯（自绘，和主窗同一套 MacLight 样式） ----------
-    // 播放窗的红点就是「关掉这一扇窗」：画面、声音都跟着这一路走，Close 后宿主会回收。
+    // 播放窗的红点就是「关掉这一扇窗」：画面、声音都跟着这一路走，Close 由宿主回收。
     private void OnMacCloseClick(object? sender, RoutedEventArgs e) => Close();
 
     private void OnMacMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
-    // 绿点沿用窗口自己的最大化 / 还原；mac 上 Avalonia 的 Maximized 就是铺满工作区。 
+    // 绿点沿用窗口自己的最大化 / 还原；mac 上 Avalonia 的 Maximized 就是铺满工作区。
     private void OnMacZoomClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
     // ===== 云台方向键：和详情抽屉同一份 CameraPtzPad =====
 
     private void OnStagePointerEntered(object? sender, PointerEventArgs e)
     {
-        if (DataContext is ViewModels.MainViewModel vm) vm.Ptz.Hover = true;
+        if (DataContext is ViewModels.CameraPlayerVm vm) vm.Ptz.Hover = true;
     }
 
     private void OnStagePointerExited(object? sender, PointerEventArgs e)
@@ -100,5 +117,5 @@ public partial class CameraPlayerWindow : Window
         => CameraPtzInput.CaptureLost(GetPtz(), sender as Border, e);
 
     private ViewModels.CameraPtzPad? GetPtz()
-        => (DataContext as ViewModels.MainViewModel)?.Ptz;
+        => (DataContext as ViewModels.CameraPlayerVm)?.Ptz;
 }

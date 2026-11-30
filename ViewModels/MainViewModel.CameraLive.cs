@@ -31,19 +31,20 @@ public partial class MainViewModel
     private bool _isCameraLive;
 
     /// <summary>
-    /// 放大窗开着：画面交给那扇窗，抽屉里的小画面整块停住（只留一句提示），
-    /// 同一路帧不再画两遍。关窗即停，要接着看再点播放。
+    /// 这台摄像头已经在独立窗里看：抽屉里的小画面整块停住（只留一句去处），
+    /// 同一个摄像头不解两路。窗是常驻的，抽屉收起、换设备都不影响它；
+    /// 窗自己关掉后这里会回落到 false，点播放就能回到抽屉里接着看。
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
     [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
     private bool _isCameraTheater;
 
-    /// <summary>小画面该不该画：播着、且没被放大窗接管。</summary>
+    /// <summary>小画面该不该画：播着、且这台没被独立窗接管。</summary>
     public bool IsCameraPreviewVisible => IsCameraLive && !IsCameraTheater;
 
     /// <summary>
-    /// 小画面上的加载动效：放大窗接管时整块停掉，
+    /// 小画面上的加载动效：独立窗接管时整块停掉，
     /// 否则点阵和「正在连接摄像机」会压在「画面已在独立窗口播放」上面。
     /// </summary>
     public bool ShowCameraLoading => IsCameraConnecting && !IsCameraTheater;
@@ -52,7 +53,6 @@ public partial class MainViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
     private bool _isCameraConnecting;
-    [ObservableProperty] private string _cameraWindowTitle = "实时画面";
     /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
@@ -152,6 +152,19 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ShowCameraPanel));
         OnPropertyChanged(nameof(ShowPowerWarn));
         OnPropertyChanged(nameof(PowerWarnText));
+        // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位
+        HookCameraWindowHost();
+        RefreshCameraTheater();
+    }
+
+    private bool _cameraHostHooked;
+
+    /// <summary>独立窗的开关变化（关掉一扇）要回到抽屉：关的是当前这台就让位的事作废。</summary>
+    private void HookCameraWindowHost()
+    {
+        if (_cameraHostHooked) return;
+        _cameraHostHooked = true;
+        CameraPlayerHost.Changed += () => Dispatcher.UIThread.Post(RefreshCameraTheater);
     }
 
     /// <summary>鼠标在监控画面里：云台方向键只在这时浮现。</summary>
@@ -266,23 +279,26 @@ public partial class MainViewModel
         StopCameraLiveCore("");
     }
 
-    /// <summary>放到独立窗口里看：没在播也先把画面拉起来，再开窗。</summary>
+    /// <summary>
+    /// 放到独立窗口里看：这台摄像头已经有窗就唤起它，没有就开一扇新的。
+    /// 窗自己取流，抽屉里的小画面先停掉、让位（同一个摄像头不解两路）；
+    /// 反过来，抽屉收起或换设备都不会把这扇窗带走。
+    /// </summary>
     [RelayCommand]
-    private async Task OpenCameraPlayerWindow()
+    private void OpenCameraPlayerWindow()
     {
         if (DrawerDevice is not { IsCamera: true } d) return;
-        CameraWindowTitle = $"{d.Name} · 实时画面";
-        // 抽屉里没打开画面也允许放大看：先连上，连不上就不用开一个空窗
-        if (!IsCameraLive && !IsCameraConnecting) await StartCameraLive();
-        if (!IsCameraLive && !IsCameraConnecting) return;
-        CameraPlayerHost.Open(this);
+
+        HookCameraWindowHost();
+        // 小画面正在播就先停：窗里马上会自己连上，抽屉那块只留一句去处
+        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("画面已在独立窗口播放");
+
+        CameraPlayerHost.Open(this, d);
+        RefreshCameraTheater();
     }
 
-    /// <summary>用户把放大窗关掉：这一路直接停下，抽屉里的小画面不接着播。</summary>
-    public void StopCameraFromPlayerWindow()
-    {
-        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
-    }
+    /// <summary>抽屉这块小画面该不该让位：这台摄像头已经有独立窗开着。</summary>
+    public void RefreshCameraTheater() => IsCameraTheater = CameraPlayerHost.IsOpenFor(DrawerDevice?.Did);
 
     /// <summary>
     /// 声音单独走内置画面源的 RTSP：mp4 里只有视频，音频是那条 PCMA/16000 轨。
@@ -617,7 +633,7 @@ public partial class MainViewModel
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
         CameraLiveFrame = null;
-        CameraPlayerHost.Close();
+        // 独立窗是它自己的：抽屉这条流停下来（收起抽屉 / 换设备 / 点停止）都不去关别人的窗
         _cameraBitmap = null;
         _cameraBitmapWidth = 0;
         _cameraBitmapHeight = 0;

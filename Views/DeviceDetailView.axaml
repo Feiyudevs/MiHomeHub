@@ -663,15 +663,16 @@
                                                     FrameVersion="{Binding CameraFrameVersion}"
                                                     IsVisible="{Binding IsCameraPreviewVisible}" />
 
-                                <!-- 放大窗开着：这块小画面整块停住（加载动效也不出），只留一句去处 -->
+                                <!-- 这台已经在独立窗里看：这块小画面整块停住（加载动效也不出），只留一句去处。
+                                     窗是常驻的，抽屉收起也不影响它；想回到这里看，关掉窗再点播放。 -->
                                 <StackPanel IsVisible="{Binding IsCameraTheater}" Spacing="8" Margin="16"
                                             HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <TextBlock Text="画面已在独立窗口播放" FontSize="12.5"
                                                Foreground="{DynamicResource CamIdleTextBrush}"
                                                HorizontalAlignment="Center" TextWrapping="Wrap" />
-                                    <TextBlock Text="关掉放大窗后点播放，可回到这里看" FontSize="11"
+                                    <TextBlock Text="窗口会一直留着；关掉窗口后点播放，回到这里接着看" FontSize="11"
                                                Foreground="{DynamicResource CamIdleTextBrush}"
-                                               HorizontalAlignment="Center" />
+                                               HorizontalAlignment="Center" TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <ctl:CameraLoadingView IsVisible="{Binding ShowCameraLoading}"

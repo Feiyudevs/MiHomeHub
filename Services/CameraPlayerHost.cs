@@ -1,45 +1,85 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
+using System.Collections.Generic;
+using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 摄像头放大窗的宿主：全局只留一个，关掉就丢掉；和详情抽屉共用同一个视图模型，
-/// 所以放大窗里看到的就是抽屉里那一帧，不会重复去连摄像头。
+/// 实时画面独立窗的宿主：<b>一台摄像头一扇窗</b>，按 did 登记，可以同时开好几扇。
+/// <para>
+/// 每扇窗自己有 <see cref="CameraPlayerVm"/>（自己取流、解码、出声、录像），
+/// 所以关掉详情抽屉、换设备、折叠桌面监控卡都不会把这扇窗带走；
+/// 窗关掉也只停它自己那一台，别的窗和抽屉里的画面不受影响。
+/// 同一个摄像头在哪儿点「放大」都回到同一扇已开的窗，不会重复解一路。
+/// </para>
 /// </summary>
 public static class CameraPlayerHost
 {
-    private static CameraPlayerWindow? _window;
+    private static readonly Dictionary<string, CameraPlayerWindow> Windows = new(StringComparer.Ordinal);
 
-    /// <summary>放大窗开着：这时候收起抽屉也不再单独停一路，画面交给窗。</summary>
-    public static bool IsOpen => _window is { IsVisible: true };
+    /// <summary>窗口集合变了（开了 / 关了）：抽屉与桌面卡据此决定小画面要不要让位。</summary>
+    public static event Action? Changed;
 
-    public static void Open(MainViewModel vm)
+    public static bool IsOpenFor(string? did) => did is { Length: > 0 } && Windows.ContainsKey(did);
+
+    public static int Count => Windows.Count;
+
+    /// <summary>
+    /// 打开（或唤起）这台摄像头的窗。已经在开着就只激活、不重开。
+    /// 调用方负责把自己那边的小画面停掉，避免同一个摄像头解两路。
+    /// </summary>
+    public static void Open(MainViewModel main, MijiaDevice device)
     {
-        if (_window == null)
+        if (string.IsNullOrEmpty(device.Did)) return;
+
+        if (Windows.TryGetValue(device.Did, out var existing))
         {
-            _window = new CameraPlayerWindow { DataContext = vm };
-            _window.Closed += (_, _) =>
-            {
-                _window = null;
-                // 放大窗关掉：这一路直接停，抽屉里的小画面不接着播
-                vm.IsCameraTheater = false;
-                vm.StopCameraFromPlayerWindow();
-            };
+            existing.ShowCentered();
+            return;
         }
 
-        // 放大窗接管：小画面停住，只留一句「在独立窗口播放」
-        vm.IsCameraTheater = true;
-        _window.ShowCentered();
+        var did = device.Did;
+        var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen);
+        var window = new CameraPlayerWindow { DataContext = vm };
+        Windows[did] = window;
+
+        window.Closed += (_, _) =>
+        {
+            if (Windows.TryGetValue(did, out var current) && ReferenceEquals(current, window))
+                Windows.Remove(did);
+            // 窗关掉：这一路自己的解码、声音、录像一起收掉（录到一半的先落盘）
+            vm.Dispose();
+            Changed?.Invoke();
+        };
+
+        // 开第二扇往后错一点落位，多开的窗不会正好叠死在同一处
+        window.ShowCentered((Windows.Count - 1) * 28);
+        // 先把「让位」通知出去（详情 / 桌面卡停掉自己那一路），窗再开始取流，同一台只解一路
+        Changed?.Invoke();
+        _ = vm.StartCameraLive();
     }
 
-    public static void Close()
+    /// <summary>按设备关窗。</summary>
+    public static void CloseFor(string? did)
     {
-        var window = _window;
-        _window = null;
-        window?.Close();
+        if (did is not { Length: > 0 }) return;
+        if (Windows.TryGetValue(did, out var window)) window.Close();
+    }
+
+    /// <summary>退出程序前收尾：先把每扇窗里正录着的那一段补完 moov，再统一关窗。</summary>
+    public static void StopAllForShutdown()
+    {
+        foreach (var window in Windows.Values)
+        {
+            if (window.DataContext is CameraPlayerVm vm) vm.StopForShutdown();
+        }
+
+        foreach (var window in new List<CameraPlayerWindow>(Windows.Values)) window.Close();
+        Windows.Clear();
     }
 }
