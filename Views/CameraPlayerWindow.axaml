@@ -19,7 +19,7 @@
         <!-- 连接中的转圈走共用组件 ctl:CameraLoadingView；顶栏胶囊键与窗口键的样式
              在 ControlStyles 里（Button.PlayerIc / Button.PlayerClose 自带模板，hover 不再闪白）。
              声音键的颜色也走共用那套 Panel.SndIc / TextBlock.SndText。 -->
-        <!-- 声音开着时胶囊底压一层亮，和绿色图标一起看 -->
+        <!-- 真在出声时才给胶囊压一层亮底，跟绿色图标一起看 -->
         <Style Selector="Button.PlayerIc.SndProminent /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
             <Setter Property="BorderBrush" Value="#1FFFFFFF" />
@@ -135,13 +135,12 @@
 
                 <Button Classes="PlayerIc" Command="{Binding ToggleCameraSoundCommand}"
                         IsEnabled="{Binding CameraSoundAvailable}"
-                        Classes.SndProminent="{Binding CameraSoundOn}"
+                        Classes.SndProminent="{Binding CameraSoundAudible}"
                         ToolTip.Tip="声音开关">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Panel Width="13" Height="11" VerticalAlignment="Center"
                                Classes="SndIc"
-                               Classes.SndOn="{Binding CameraSoundOn}"
-                               Classes.SndOff="{Binding !CameraSoundOn}">
+                               Classes.SndOn="{Binding CameraSoundAudible}">
                             <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
                             <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8" IsVisible="{Binding CameraSoundOn}"
                                   StrokeThickness="1.1" />
@@ -152,8 +151,7 @@
                         </Panel>
                         <TextBlock Text="{Binding CameraSoundLabel}" VerticalAlignment="Center"
                                    Classes="SndText"
-                                   Classes.SndOn="{Binding CameraSoundOn}"
-                                   Classes.SndOff="{Binding !CameraSoundOn}" />
+                                   Classes.SndOn="{Binding CameraSoundAudible}" />
                     </StackPanel>
                 </Button>
 

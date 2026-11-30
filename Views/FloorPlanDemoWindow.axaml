@@ -187,6 +187,16 @@
                                   StrokeJoin="Round"
                                   Data="M12,3 A6,6 0 0 0 8,14 L8,16 H16 L16,14 A6,6 0 0 0 12,3 Z M9,19 H15 M10,21 H14" />
                         </Border>
+                        <Border Classes="GlassBtn" ToolTip.Tip="编辑户型" PointerPressed="OnEditPressed">
+                            <Path Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  Stroke="#E6FFFFFF"
+                                  StrokeThickness="1.5"
+                                  StrokeLineCap="Round"
+                                  StrokeJoin="Round"
+                                  Data="M4,20 L4,16 L15,5 L19,9 L8,20 Z M13,7 L17,11" />
+                        </Border>
                         <Border Classes="GlassBtn" ToolTip.Tip="最小化" PointerPressed="OnMinPressed">
                             <Path Width="15"
                                   Height="15"

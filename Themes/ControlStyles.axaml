@@ -1141,7 +1141,9 @@
         <Style Selector="Ellipse.StatusDot.is-warn">
             <Setter Property="Fill" Value="{DynamicResource AmberBrush}"/>
         </Style>
-        <!-- ======== 摄像头声音键：开着是绿色，静音 / 本机没有声音通路时为红色 + 删除线。
+        <!-- ======== 摄像头声音键：默认就是普通图标色，只有真在出声（画面播着、没静音、
+             音轨在送数据）才是绿色。静音不另配色——喇叭上的斜杠已经说明状态，
+             一进来就红一片反倒像是出错了。
              抽屉详情、放大窗、桌面监控卡三处共用同一套类名，不再各写一份配色 ======== -->
         <Style Selector="Panel.SndIc Path">
             <Setter Property="Fill" Value="{DynamicResource Text2Brush}"/>
@@ -1172,19 +1174,11 @@
             <Setter Property="Fill" Value="{DynamicResource GreenBrush}"/>
             <Setter Property="Stroke" Value="{DynamicResource GreenBrush}"/>
         </Style>
-        <Style Selector="Panel.SndIc.SndOff Path">
-            <Setter Property="Fill" Value="{DynamicResource DangerBrush}"/>
-            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}"/>
-        </Style>
         <Style Selector="TextBlock.SndText">
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
         </Style>
         <Style Selector="TextBlock.SndText.SndOn">
             <Setter Property="Foreground" Value="{DynamicResource GreenBrush}"/>
-        </Style>
-        <Style Selector="TextBlock.SndText.SndOff">
-            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
-            <Setter Property="TextDecorations" Value="Strikethrough"/>
         </Style>
 
         <!-- ======== 独立画面窗顶栏：胶囊键与最小化 / 最大化 / 关闭键。

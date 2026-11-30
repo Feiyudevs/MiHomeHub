@@ -20,7 +20,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
-using MiHomeHub.Services.Telemetry;
 using QRCoder;
 
 namespace MiHomeHub.ViewModels;
@@ -111,7 +110,7 @@ public partial class MainViewModel : ObservableObject
         {
             if (await _auth.RefreshServiceTokenAsync(ct))
             {
-                FinishLogin("auto");
+                FinishLogin();
                 Log("自动登录成功");
                 await InitClientAsync(refreshToken: false);
                 return;
@@ -165,7 +164,7 @@ public partial class MainViewModel : ObservableObject
                 return;
             }
 
-            FinishLogin("quick");
+            FinishLogin();
             Log("一键登录成功");
             await InitClientAsync();
         }
@@ -231,7 +230,7 @@ public partial class MainViewModel : ObservableObject
             }
             if (ok)
             {
-                FinishLogin("qr");
+                FinishLogin();
                 Log("登录成功");
                 await InitClientAsync();
             }
@@ -258,7 +257,7 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    private void FinishLogin(string mode)
+    private void FinishLogin()
     {
         CancelAuth();
         CanQuickLogin = _auth.CanQuickLogin();
@@ -267,12 +266,6 @@ public partial class MainViewModel : ObservableObject
         QrHint = "登录成功";
         ClearQrImage();
         IsLoginOpen = false;
-        // 只记登录方式与结果，不记账号/昵称/家庭
-        TelemetryService.Track("mijia_login", "米家登录", new Dictionary<string, object?>
-        {
-            ["mode"] = mode,
-            ["ok"] = true,
-        });
     }
 
     /// <summary>

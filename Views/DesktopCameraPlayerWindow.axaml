@@ -17,6 +17,7 @@
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
         <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />
+        <!-- 真在出声时才给胶囊压一层亮底，跟绿色喇叭一起看；只是「会出声」的预置不着色 -->
         <Style Selector="Button.PlayerIc.SndProminent /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
             <Setter Property="BorderBrush" Value="#1FFFFFFF" />
@@ -130,13 +131,12 @@
 
                 <Button Classes="PlayerIc" Command="{Binding ToggleSoundCommand}"
                         IsEnabled="{Binding CanToggleSound}"
-                        Classes.SndProminent="{Binding SoundOn}"
+                        Classes.SndProminent="{Binding SoundLive}"
                         ToolTip.Tip="{Binding SoundTip}">
                     <StackPanel Orientation="Horizontal" Spacing="7">
                         <Panel Width="13" Height="11" VerticalAlignment="Center"
                                Classes="SndIc"
-                               Classes.SndOn="{Binding SoundOn}"
-                               Classes.SndOff="{Binding !SoundOn}">
+                               Classes.SndOn="{Binding SoundLive}">
                             <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
                             <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8" IsVisible="{Binding SoundOn}"
                                   StrokeThickness="1.1" />
@@ -147,8 +147,7 @@
                         </Panel>
                         <TextBlock Text="{Binding SoundLabel}" VerticalAlignment="Center"
                                    Classes="SndText"
-                                   Classes.SndOn="{Binding SoundOn}"
-                                   Classes.SndOff="{Binding !SoundOn}" />
+                                   Classes.SndOn="{Binding SoundLive}" />
                     </StackPanel>
                 </Button>
 

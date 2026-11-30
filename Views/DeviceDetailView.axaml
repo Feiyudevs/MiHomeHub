@@ -802,11 +802,10 @@
                                 IsVisible="{Binding !DrawerDevice.IsCameraVideoOnly}"
                                 Command="{Binding ToggleCameraMuteOnOpenCommand}"
                                 ToolTip.Tip="打开画面时静音">
-                            <!-- 「打开时静音」也按同一套配色：静音＝红喇叭加斜杠，会出声＝绿喇叭加声波 -->
+                            <!-- 这是「打开画面时静音」的预置，不是此刻正在出声：图标只靠斜杠 / 声波
+                                 表示选择，颜色保持普通图标色，别用绿色冒充「正在响」 -->
                             <Panel Width="15" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   Classes="SndIc"
-                                   Classes.SndOn="{Binding !CameraMuteOnOpen}"
-                                   Classes.SndOff="{Binding CameraMuteOnOpen}">
+                                   Classes="SndIc">
                                 <Path Data="M0,3.4 L3.4,3.4 L7,0.4 L7,11.6 L3.4,8.6 L0,8.6 Z" />
                                 <Path Data="M9.6,3.2 L12.4,8.8 M12.4,3.2 L9.6,8.8"
                                       IsVisible="{Binding CameraMuteOnOpen}"
@@ -850,8 +849,7 @@
                                 Command="{Binding ToggleCameraSoundCommand}">
                             <Panel Width="13" Height="11" VerticalAlignment="Center"
                                    Classes="SndIc"
-                                   Classes.SndOn="{Binding CameraSoundOn}"
-                                   Classes.SndOff="{Binding !CameraSoundOn}">
+                                   Classes.SndOn="{Binding CameraSoundAudible}">
                                 <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
                                 <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8"
                                       IsVisible="{Binding CameraSoundOn}" StrokeThickness="1.1" />

@@ -1,0 +1,425 @@
+<ctl:CustomWindow
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+    x:Class="MiHomeHub.Views.FloorPlanEditorWindow"
+    Title="户型编辑器"
+    Width="1400"
+    Height="900"
+    MinWidth="1060"
+    MinHeight="680"
+    WindowStartupLocation="CenterOwner"
+    SurfaceCornerRadius="24"
+    ShadowMargin="28">
+
+    <Window.Styles>
+        <Style Selector="TextBlock.PanelLabel">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Margin" Value="2,0,0,0" />
+        </Style>
+        <Style Selector="Border.ToolBtn">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="12,0" />
+        </Style>
+        <Style Selector="Border.ToolBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.ToolBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.ActBtn">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="14,0" />
+        </Style>
+        <Style Selector="Border.ActBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.ActBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="16,0" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Border.GlassBtn">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.GlassBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.GlassBtn Path">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="ComboBox">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="TextBox">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="NumericUpDown">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Border.Tile">
+            <Setter Property="Width" Value="64" />
+            <Setter Property="Height" Value="64" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Margin" Value="0,0,4,4" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.Tile:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.Tile.on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.Tile TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.Tile.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.BarBtn">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.BarBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.BarBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Border.SectionCard">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="6" />
+        </Style>
+        <Style Selector="Border.Swatch">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,0,7,0" />
+        </Style>
+        <Style Selector="Border.Swatch.sel">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+        </Style>
+    </Window.Styles>
+
+    <Grid x:Name="SurfaceHost">
+        <Border x:Name="SurfaceShadow"
+                Margin="28"
+                CornerRadius="24"
+                IsHitTestVisible="False"
+                BoxShadow="0 14 40 0 #60030810" />
+
+        <Border x:Name="RootSurface"
+                Margin="28"
+                CornerRadius="24"
+                Background="{DynamicResource PanelBrush}"
+                BorderBrush="{DynamicResource WindowLineBrush}"
+                BorderThickness="1">
+            <Border x:Name="SurfaceClip" CornerRadius="23" ClipToBounds="True">
+                <Grid ColumnDefinitions="252,*" RowDefinitions="56,*">
+
+                    <!-- ============ 顶栏（可拖动） ============ -->
+                    <Border Grid.Column="0" Grid.ColumnSpan="2" Grid.Row="0"
+                            Background="Transparent" PointerPressed="OnTitleBarPressed">
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" Margin="20,0,0,0"
+                                        VerticalAlignment="Center" IsHitTestVisible="False">
+                                <Border Width="26" Height="26" CornerRadius="13"
+                                        Background="{DynamicResource AccentSoftBrush}"
+                                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
+                                    <Path Width="12" Height="12" Stretch="Uniform"
+                                          Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M4,20 L4,16 L15,5 L19,9 L8,20 Z"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock Text="户型编辑器" FontSize="15" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border CornerRadius="18" Background="{DynamicResource FieldBgBrush}"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="1">
+                                        <Border Classes="BarBtn" ToolTip.Tip="撤销（Ctrl+Z）" PointerPressed="OnUndo">
+                                            <TextBlock Text="↩ 撤销" />
+                                        </Border>
+                                        <Border Classes="BarBtn" ToolTip.Tip="重做（Ctrl+Y）" PointerPressed="OnRedo">
+                                            <TextBlock Text="↪ 重做" />
+                                        </Border>
+                                        <Border Width="1" Height="18" Margin="5,6" Background="{DynamicResource LineBrush}" />
+                                        <Border Classes="BarBtn" PointerPressed="OnNewBlank">
+                                            <TextBlock Text="新建" />
+                                        </Border>
+                                        <Border Classes="BarBtn" PointerPressed="OnOpenFile">
+                                            <TextBlock Text="打开" />
+                                        </Border>
+                                        <Border Classes="BarBtn" PointerPressed="OnSave">
+                                            <TextBlock Text="保存" />
+                                        </Border>
+                                        <Border Classes="BarBtn" PointerPressed="OnSaveAs">
+                                            <TextBlock Text="另存为" />
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                                <Border Classes="PrimaryBtn" PointerPressed="OnPreviewScene">
+                                    <TextBlock Text="2.5D 预览" />
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0"
+                                        VerticalAlignment="Center">
+                                <Border Classes="GlassBtn" ToolTip.Tip="最小化" PointerPressed="OnMinPressed">
+                                    <Path Width="14" Height="14" Stretch="Uniform" StrokeThickness="1.4"
+                                          Data="M6,12 H18" />
+                                </Border>
+                                <Border Classes="GlassBtn" ToolTip.Tip="关闭" PointerPressed="OnClosePressed">
+                                    <Path Width="14" Height="14" Stretch="Uniform" StrokeThickness="1.4"
+                                          Data="M7,7 L17,17 M17,7 L7,17" />
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- ============ 左侧工具栏 ============ -->
+                    <Border Grid.Column="0" Grid.Row="1" Background="{DynamicResource CardBrush}"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,1,0">
+                        <ScrollViewer Padding="16,14,16,16" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Spacing="12">
+
+                                <TextBlock Classes="PanelLabel" Text="工具" />
+                                <StackPanel Spacing="6">
+                                    <Border Classes="ToolBtn on" x:Name="ToolSelect" PointerPressed="OnToolSelect">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="↖" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentBrush}" />
+                                            <TextBlock Text="选择 / 移动" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolRoom" PointerPressed="OnToolRoom">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="▭" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="画房间" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolWall" PointerPressed="OnToolWall">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="╱" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="画墙体" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolFurniture" PointerPressed="OnToolFurniture">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="▣" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="放家具" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolDevice" PointerPressed="OnToolDevice">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="◉" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="放设备" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolDoor" PointerPressed="OnToolDoor">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="⌷" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="放门" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Classes="ToolBtn" x:Name="ToolErase" PointerPressed="OnToolErase">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="✕" FontSize="14" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text2Brush}" />
+                                            <TextBlock Text="删除" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <StackPanel x:Name="DoorKindPanel" Spacing="6" IsVisible="False">
+                                    <TextBlock Classes="PanelLabel" Text="门类型" />
+                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                        <Border Grid.Column="0" Classes="ToolBtn on" x:Name="DoorMain" PointerPressed="OnDoorMain">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="▤" FontSize="13" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource AccentBrush}" />
+                                                <TextBlock Text="大门" />
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Grid.Column="1" Classes="ToolBtn" x:Name="DoorInner" PointerPressed="OnDoorInner">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="▥" FontSize="13" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource Text2Brush}" />
+                                                <TextBlock Text="室内门" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </StackPanel>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,2" />
+
+                                <TextBlock Classes="PanelLabel" Text="家具类型 · 点一个到画布放下" />
+                                <Border Classes="SectionCard">
+                                    <WrapPanel x:Name="FurnitureGrid" Orientation="Horizontal" />
+                                </Border>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,2" />
+
+                                <TextBlock Classes="PanelLabel" Text="设备类型 · 点一个到画布放下" />
+                                <Border Classes="SectionCard">
+                                    <WrapPanel x:Name="DeviceGrid" Orientation="Horizontal" />
+                                </Border>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,2" />
+
+                                <TextBlock Classes="PanelLabel" Text="描图底图" />
+                                <Border Classes="ActBtn" PointerPressed="OnImportBaseImage">
+                                    <TextBlock Text="导入底图…" HorizontalAlignment="Center" />
+                                </Border>
+                                <TextBlock Classes="PanelLabel" x:Name="BaseOpacityLabel" Text="底图透明度 45%" />
+                                <Slider x:Name="BaseOpacitySlider" Minimum="0.1" Maximum="1" Value="0.45" />
+                                <CheckBox x:Name="GridCheck" Content="显示网格" IsChecked="True" />
+                                <Border Classes="ActBtn" PointerPressed="OnClearBaseImage">
+                                    <TextBlock Text="清除底图" HorizontalAlignment="Center" />
+                                </Border>
+
+                                <Border Height="1" Background="{DynamicResource LineBrush}" Margin="0,2" />
+
+                                <TextBlock Classes="PanelLabel" Text="我的方案" />
+                                <StackPanel x:Name="PlanList" Spacing="4" />
+
+                                <Border Classes="ActBtn" PointerPressed="OnSaveAs">
+                                    <TextBlock Text="另存为新方案…" HorizontalAlignment="Center" />
+                                </Border>
+
+                                <Border Classes="ActBtn" PointerPressed="OnSceneSettings">
+                                    <TextBlock Text="户型尺寸与标题…" HorizontalAlignment="Center" />
+                                </Border>
+
+                                <TextBlock Classes="PanelLabel" Text="操作提示" />
+                                <TextBlock Foreground="{DynamicResource Text3Brush}" FontSize="11.5"
+                                           TextWrapping="Wrap" LineHeight="17"
+                                           Text="滚轮缩放 · 右键拖拽平移 · Delete 删除选中 · Ctrl+Z 撤销 / Ctrl+Y 重做。单位为米，绘制自动吸附 0.1m。" />
+
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- ============ 画布 ============ -->
+                    <Grid Grid.Column="1" Grid.Row="1">
+                        <Border x:Name="CanvasHost" Background="Transparent" ClipToBounds="True"
+                                PointerPressed="OnCanvasPressed" PointerMoved="OnCanvasMoved"
+                                PointerReleased="OnCanvasReleased" PointerWheelChanged="OnCanvasWheel"
+                                PointerExited="OnCanvasLeave">
+                            <Image x:Name="EditorImage" Stretch="Fill" IsHitTestVisible="False" />
+                        </Border>
+
+                        <Border x:Name="PropsPanel" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="14,14,14,0" Width="248" CornerRadius="14"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                Padding="14" IsVisible="False">
+                            <ScrollViewer MaxHeight="520" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="PropsStack" Spacing="10" />
+                            </ScrollViewer>
+                        </Border>
+
+                        <Border HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                Margin="0,0,0,14" CornerRadius="16"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="14,7">
+                            <TextBlock x:Name="StatusText" Foreground="{DynamicResource Text2Brush}" FontSize="12.5" />
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Border>
+    </Grid>
+</ctl:CustomWindow>

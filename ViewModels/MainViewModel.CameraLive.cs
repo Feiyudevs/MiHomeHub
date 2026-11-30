@@ -28,6 +28,7 @@ public partial class MainViewModel
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
+    [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _isCameraLive;
 
     /// <summary>
@@ -56,15 +57,25 @@ public partial class MainViewModel
     /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
+    [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _cameraSoundAvailable;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
+    [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _cameraSoundOn;
 
     /// <summary>声音接上了，但采到的几乎全是静音（多半是摄像机麦克风没开）。</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraSoundAudible))]
     private bool _cameraSoundSilent;
+
+    /// <summary>
+    /// 声音真的在出：画面播着、没静音、音轨接上了、采到的也不是一整片静音。
+    /// 声音键只有这时候亮绿；「打开时就静音」的预置、音轨还没接上都只是普通图标色。
+    /// </summary>
+    public bool CameraSoundAudible =>
+        IsCameraLive && CameraSoundOn && CameraSoundAvailable && !CameraSoundSilent;
 
     /// <summary>声音按钮上的字：接上了显示开 / 静音，没接上就还是「声音」。</summary>
     public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";

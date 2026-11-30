@@ -255,13 +255,9 @@ macOS 同一份文件在 `~/Library/Application Support/Feiyu/MiHomeHub/`，以�
 ### 匿名使用统计（默认开启，可关闭）
 
 Windows 在安装界面的「匿名使用统计」勾选决定初始开关（默认勾选）；macOS 没有安装引导，首次运行默认开启。
-开关在「设置 → 隐私」里，随时可以关掉，关掉后不会产生任何上报请求。开启后只上报以下事件，用于判断版本分布、控制可靠性与更新链路健康度：
+开关在「设置 → 隐私」里，随时可以关掉，关掉后不会产生任何上报请求。开启后只上报以下事件，用于判断版本分布与更新链路健康度：
 
 - `app_launch`：启动（附版本、平台、是否静默启动）
-- `mijia_login`：登录方式（auto / quick / qr）与结果
-- `devices_loaded`：设备数量区间（0 / 1-5 / 6-20 / 20+）与加载耗时
-- `device_control`：控制设备类别（light / air-conditioner / curtain …）与成败、耗时；成功的那几次按会话合批上报（一条事件里的 `_merge_n` 就是实际操作次数），失败逐条上报
-- `scene_run`：执行场景的成败与耗时
 - `update_check` / `update_download` / `update_install`：更新通道、结果
 
 **不会上报**：账号、昵称、家庭与设备名称、设备 did、令牌、米家服务器地址、IP 之外的地理位置。

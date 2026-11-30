@@ -75,6 +75,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>用户在这张卡上点声音键定下的意愿；null＝还没点过，开播时按设置里的「打开时静音」来。</summary>
     private bool? _soundWanted;
 
+    /// <summary>最近一次收到音频包的时刻（Environment.TickCount64），用来判断声音是不是真的在出。</summary>
+    private long _lastAudioTick;
+
     // ===== 截图 / 录像（与详情页共用同一套 PNG、MP4、WAV 落盘组件）=====
     private CameraMp4Recorder? _cameraRecorder;
     private CameraWavRecorder? _cameraWavRecorder;
@@ -227,6 +230,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private bool _soundOn;
 
     /// <summary>
+    /// 声音真的在出：画面播着、没静音、音轨还在一包包送数据。
+    /// 声音键只有这时候才亮绿——「下次开播要出声」的预置、静音、音轨还没接上都只是普通图标色。
+    /// </summary>
+    [ObservableProperty] private bool _soundLive;
+
+    /// <summary>
     /// 声音键永远能点，只按设备有没有声音通路决定：家庭屏这类没有音频回传的才置灰，
     /// 跟画面开没开、音轨接没接上无关——不开播时点的就是下次开播的选择。
     /// </summary>
@@ -276,6 +285,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     partial void OnIsLiveChanged(bool value)
     {
+        // 画面一断就没有「正在出声」这回事：喇叭键立刻回到普通图标色，别留着一颗绿键
+        if (!value) SoundLive = false;
         NotifyPlaceholder();
         Ptz.SetLive(value);
         OnPropertyChanged(nameof(IsPreviewVisible));
@@ -462,7 +473,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
         try { _audioPlayer?.Dispose(); } catch { }
         _audioSource = null;
         _audioPlayer = null;
+        Volatile.Write(ref _lastAudioTick, 0);
         SoundAvailable = false;
+        SoundLive = false;
         // SoundOn 不跟着清零：没播的时候它记的是「下次开播要不要出声」，用户定过就别丢
 
         _uiTimer?.Stop();
@@ -583,6 +596,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     private void PumpFrame()
     {
+        RefreshSoundLive();
         if (!IsLive && !IsConnecting) return;
         lock (_frameLock)
         {
@@ -596,6 +610,17 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 LiveStatus = "播放中";
             }
         }
+    }
+
+    /// <summary>
+    /// 顺手对一次「声音是不是真在出」：跟着刷新帧的节奏走（40ms 一次），不另起定时器。
+    /// 音轨断了 1.5 秒还没新数据就算没在出声——喇叭键随即回到普通图标色。
+    /// </summary>
+    private void RefreshSoundLive()
+    {
+        var flowing = IsLive && SoundOn && _audioPlayer != null
+                      && Environment.TickCount64 - Volatile.Read(ref _lastAudioTick) < 1500;
+        if (SoundLive != flowing) SoundLive = flowing;
     }
 
     /// <summary>把一帧 BGRA 写进复用的 WriteableBitmap，再抖给画面控件重绘。</summary>
@@ -657,6 +682,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                Volatile.Write(ref _lastAudioTick, Environment.TickCount64);
                 _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
             };
@@ -711,6 +737,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         if (_audioPlayer != null)
         {
             _audioPlayer.Muted = !SoundOn;
+            RefreshSoundLive();
             return;
         }
 

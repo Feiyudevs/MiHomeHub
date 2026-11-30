@@ -1,0 +1,803 @@
+
+    private static Bitmap? CreateBitmapFast(SKSurface surface, int pixelWidth, int pixelHeight)
+    {
+        try
+        {
+            using var pixmap = surface.PeekPixels();
+            if (pixmap is null || pixmap.BytesPerPixel != 4 || pixmap.ColorType != SKColorType.Bgra8888)
+                return null;
+            var writeable = new WriteableBitmap(
+                new PixelSize(pixelWidth, pixelHeight),
+                new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888,
+                Avalonia.Platform.AlphaFormat.Premul);
+            using var frame = writeable.Lock();
+            if (frame.RowBytes != pixmap.RowBytes)
+            {
+                writeable.Dispose();
+                return null;
+            }
+            var byteCount = (long)pixmap.RowBytes * pixelHeight;
+            var buffer = new byte[byteCount];
+            Marshal.Copy(pixmap.GetPixels(), buffer, 0, (int)byteCount);
+            Marshal.Copy(buffer, 0, frame.Address, (int)byteCount);
+            return writeable;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static SKTypeface LoadFace()
+    {
+        try
+        {
+            return SKTypeface.FromFamilyName("Microsoft YaHei UI")
+                ?? SKTypeface.FromFamilyName("Microsoft YaHei")
+                ?? SKTypeface.Default;
+        }
+        catch
+        {
+            return SKTypeface.Default;
+        }
+    }
+
+    // ================= 画布交互 =================
+
+    private void OnCanvasPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var p = e.GetPosition(CanvasHost);
+        var props = e.GetCurrentPoint(CanvasHost).Properties;
+        e.Pointer.Capture(CanvasHost);
+
+        if (props.IsRightButtonPressed || props.IsMiddleButtonPressed)
+        {
+            _drag = DragMode.Pan;
+            _lastPixel = p;
+            return;
+        }
+
+        var m = PixelToMeters(p);
+        var sm = new Point(Snap(m.X), Snap(m.Y));
+
+        switch (_tool)
+        {
+            case "select":
+            {
+                var hit = HitTest(sm);
+                _selection = hit;
+                BuildProps();
+                if (hit is { } hitVal)
+                {
+                    _moving = (hitVal.Type, hitVal.Index, sm, SnapshotItem(hitVal));
+                    _movePushed = false;
+                }
+                _drag = DragMode.None;
+                RenderCanvas();
+                break;
+            }
+            case "room":
+            case "wall":
+                _drag = _tool == "room" ? DragMode.DrawRoom : DragMode.DrawWall;
+                _drawFrom = sm;
+                _drawTo = sm;
+                RenderCanvas();
+                break;
+            case "furniture":
+                PlaceFurniture(sm);
+                break;
+            case "device":
+                PlaceDevice(sm);
+                break;
+            case "erase":
+            {
+                var hit = HitTest(sm);
+                if (hit is { } hitVal)
+                {
+                    PushHistory();
+                    DeleteItem(hitVal);
+                    if (_selection == hitVal) ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除");
+                }
+                break;
+            }
+        }
+    }
+
+    private void OnCanvasMoved(object? sender, PointerEventArgs e)
+    {
+        var p = e.GetPosition(CanvasHost);
+        switch (_drag)
+        {
+            case DragMode.Pan:
+            {
+                var delta = p - _lastPixel;
+                _pan = new Point(_pan.X + delta.X, _pan.Y + delta.Y);
+                _lastPixel = p;
+                RenderCanvas();
+                break;
+            }
+            case DragMode.DrawRoom or DragMode.DrawWall:
+                _drawTo = PixelToMeters(p);
+                RenderCanvas();
+                break;
+            case DragMode.MoveItem when _moving is { } mv:
+            {
+                var m = PixelToMeters(p);
+                var dx = Snap(m.X - mv.Start.X);
+                var dy = Snap(m.Y - mv.Start.Y);
+                if (dx == 0 && dy == 0) break;
+                if (!_movePushed) { PushHistory(); _movePushed = true; }
+                ApplyItemDelta(mv.Type, mv.Index, mv.Orig, dx, dy);
+                RenderCanvas();
+                break;
+            }
+        }
+    }
+
+    private void OnCanvasReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        switch (_drag)
+        {
+            case DragMode.DrawRoom:
+            {
+                var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+                var (tx, ty) = (_drawTo.X, _drawTo.Y);
+                var x0 = Math.Min(fx, tx);
+                var y0 = Math.Min(fy, ty);
+                var x1 = Math.Max(fx, tx);
+                var y1 = Math.Max(fy, ty);
+                if (x1 - x0 >= 0.8 && y1 - y0 >= 0.8) AddRoom(x0, y0, x1, y1);
+                _drag = DragMode.None;
+                RenderCanvas();
+                break;
+            }
+            case DragMode.DrawWall:
+            {
+                var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+                var (tx, ty) = (_drawTo.X, _drawTo.Y);
+                var dx = Math.Abs(tx - fx);
+                var dy = Math.Abs(ty - fy);
+                if (Math.Max(dx, dy) >= 0.4)
+                {
+                    PushHistory();
+                    if (dx >= dy)
+                        _doc.Walls.Add(new FloorPlanDocument.WallDto
+                        {
+                            AlongX = true, At = Snap(fy),
+                            From = Snap(Math.Min(fx, tx)), To = Snap(Math.Max(fx, tx))
+                        });
+                    else
+                        _doc.Walls.Add(new FloorPlanDocument.WallDto
+                        {
+                            AlongX = false, At = Snap(fx),
+                            From = Snap(Math.Min(fy, ty)), To = Snap(Math.Max(fy, ty))
+                        });
+                    ClearSelection();
+                    UpdateStatus();
+                }
+                _drag = DragMode.None;
+                RenderCanvas();
+                break;
+            }
+            case DragMode.MoveItem:
+                _moving = null;
+                _drag = DragMode.None;
+                if (_movePushed) UpdateStatus();
+                break;
+            default:
+                _drag = DragMode.None;
+                break;
+        }
+        UpdateStatus();
+    }
+
+    private void OnCanvasWheel(object? sender, PointerWheelEventArgs e)
+    {
+        var p = e.GetPosition(CanvasHost);
+        var before = PixelToMeters(p);
+        _scale = Math.Clamp(_scale * (e.Delta.Y > 0 ? 1.15 : 1 / 1.15), 15, 400);
+        var pixelX = p.X;
+        var pixelY = p.Y;
+        _pan = new Point(pixelX - before.X * _scale, pixelY - before.Y * _scale);
+        RenderCanvas();
+        e.Handled = true;
+    }
+
+    private void OnCanvasLeave(object? sender, PointerEventArgs e)
+    {
+        if (_drag is DragMode.DrawRoom or DragMode.DrawWall)
+        {
+            _drag = DragMode.None;
+            RenderCanvas();
+        }
+    }
+
+    // ================= 命中与编辑 =================
+
+    private (string Type, int Index)? HitTest(Point m)
+    {
+        // 命中优先级：设备 > 家具 > 墙 > 房间
+        for (var i = _doc.Devices.Count - 1; i >= 0; i--)
+        {
+            var d = _doc.Devices[i];
+            if (Math.Abs(m.X - d.X) <= 0.3 && Math.Abs(m.Y - d.Y) <= 0.3)
+                return ("device", i);
+        }
+        for (var i = _doc.Furniture.Count - 1; i >= 0; i--)
+        {
+            var f = _doc.Furniture[i];
+            if (m.X >= f.X && m.X <= f.X + f.W && m.Y >= f.Y && m.Y <= f.Y + f.D)
+                return ("furniture", i);
+        }
+        for (var i = _doc.Walls.Count - 1; i >= 0; i--)
+        {
+            var w = _doc.Walls[i];
+            var half = Math.Max(0.15, w.Thickness / 2 + 0.05);
+            if (w.AlongX)
+            {
+                if (Math.Abs(m.Y - w.At) <= half && m.X >= Math.Min(w.From, w.To) - 0.05 && m.X <= Math.Max(w.From, w.To) + 0.05)
+                    return ("wall", i);
+            }
+            else
+            {
+                if (Math.Abs(m.X - w.At) <= half && m.Y >= Math.Min(w.From, w.To) - 0.05 && m.Y <= Math.Max(w.From, w.To) + 0.05)
+                    return ("wall", i);
+            }
+        }
+        for (var i = _doc.Rooms.Count - 1; i >= 0; i--)
+        {
+            if (PointInPolygon(m, _doc.Rooms[i].Polygon))
+                return ("room", i);
+        }
+        return null;
+    }
+
+    private static bool PointInPolygon(Point p, IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        var inside = false;
+        for (int i = 0, j = poly.Count - 1; i < poly.Count; j = i++)
+        {
+            var pi = poly[i];
+            var pj = poly[j];
+            if ((pi.Y > p.Y) != (pj.Y > p.Y) &&
+                p.X < (pj.X - pi.X) * (p.Y - pi.Y) / (pj.Y - pi.Y) + pi.X)
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    private double[] SnapshotItem((string Type, int Index) sel) => sel.Type switch
+    {
+        "furniture" => [_doc.Furniture[sel.Index].X, _doc.Furniture[sel.Index].Y],
+        "device" => [_doc.Devices[sel.Index].X, _doc.Devices[sel.Index].Y],
+        "wall" => [_doc.Walls[sel.Index].At, _doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To],
+        "room" => _doc.Rooms[sel.Index].Polygon.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
+        _ => []
+    };
+
+    private void ApplyItemDelta(string type, int index, double[] orig, double dx, double dy)
+    {
+        switch (type)
+        {
+            case "furniture" when index < _doc.Furniture.Count:
+                _doc.Furniture[index].X = orig[0] + dx;
+                _doc.Furniture[index].Y = orig[1] + dy;
+                break;
+            case "device" when index < _doc.Devices.Count:
+                _doc.Devices[index].X = orig[0] + dx;
+                _doc.Devices[index].Y = orig[1] + dy;
+                break;
+            case "wall" when index < _doc.Walls.Count:
+                var w = _doc.Walls[index];
+                if (w.AlongX) w.At = orig[0] + dy;
+                else w.At = orig[0] + dx;
+                w.From = orig[1] + (w.AlongX ? dx : dy);
+                w.To = orig[2] + (w.AlongX ? dx : dy);
+                break;
+            case "room" when index < _doc.Rooms.Count:
+            {
+                var poly = _doc.Rooms[index].Polygon;
+                for (var i = 0; i * 2 + 1 < orig.Length && i < poly.Count; i++)
+                {
+                    poly[i].X = orig[i * 2] + dx;
+                    poly[i].Y = orig[i * 2 + 1] + dy;
+                }
+                break;
+            }
+        }
+    }
+
+    private void DeleteItem((string Type, int Index) sel)
+    {
+        switch (sel.Type)
+        {
+            case "room" when sel.Index < _doc.Rooms.Count: _doc.Rooms.RemoveAt(sel.Index); break;
+            case "wall" when sel.Index < _doc.Walls.Count: _doc.Walls.RemoveAt(sel.Index); break;
+            case "furniture" when sel.Index < _doc.Furniture.Count: _doc.Furniture.RemoveAt(sel.Index); break;
+            case "device" when sel.Index < _doc.Devices.Count: _doc.Devices.RemoveAt(sel.Index); break;
+        }
+    }
+
+    private void AddRoom(double x0, double y0, double x1, double y1)
+    {
+        PushHistory();
+        var n = _doc.Rooms.Count + 1;
+        var room = new FloorPlanDocument.RoomDto
+        {
+            Id = $"room{n}_{DateTime.Now:HHmmss}",
+            Name = $"房间{n}",
+            FloorColor = FloorColors[(n - 1) % FloorColors.Length],
+            Pattern = "Wood"
+        };
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x0, y0));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x1, y0));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x1, y1));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x0, y1));
+        _doc.Rooms.Add(room);
+        _selection = ("room", _doc.Rooms.Count - 1);
+        BuildProps();
+        UpdateStatus();
+    }
+
+    private void PlaceFurniture(Point m)
+    {
+        var kind = CurrentFurnitureKind;
+        var idx = Array.FindIndex(FurnitureItems, i => i.Kind == kind);
+        var (label, w, d, h) = idx >= 0 ? FurnitureDefaults[idx] : ("", 0.5, 0.5, 0.5);
+        PushHistory();
+        var dto = new FloorPlanDocument.FurnitureDto
+        {
+            Kind = kind.ToString(),
+            X = Snap(m.X - w / 2),
+            Y = Snap(m.Y - d / 2),
+            W = w, D = d, H = h
+        };
+        _doc.Furniture.Add(dto);
+        _selection = ("furniture", _doc.Furniture.Count - 1);
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已放置「{label}」");
+    }
+
+    private void PlaceDevice(Point m)
+    {
+        var kind = CurrentDeviceKind;
+        var label = DeviceItems.First(i => i.Kind == kind).Label;
+        var roomId = "";
+        foreach (var room in _doc.Rooms)
+        {
+            if (PointInPolygon(m, room.Polygon))
+            {
+                roomId = room.Id;
+                break;
+            }
+        }
+        PushHistory();
+        var z = kind switch
+        {
+            DeviceIconKind.Light => 2.4,
+            DeviceIconKind.Ac => 2.3,
+            DeviceIconKind.Curtain => 1.9,
+            DeviceIconKind.Camera => 2.3,
+            _ => 2.4
+        };
+        var n = _doc.Devices.Count(d => d.Icon == kind.ToString()) + 1;
+        var dto = new FloorPlanDocument.DeviceDto
+        {
+            Id = $"{kind}{n}_{DateTime.Now:HHmmss}",
+            Name = $"{label}{n}",
+            Icon = kind.ToString(),
+            X = Snap(m.X),
+            Y = Snap(m.Y),
+            Z = z,
+            RoomId = roomId,
+            IsOn = kind == DeviceIconKind.Light
+        };
+        _doc.Devices.Add(dto);
+        _selection = ("device", _doc.Devices.Count - 1);
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已放置设备「{dto.Name}」");
+    }
+
+    private (float X, float Y, float W, float H) SelectionRect((string Type, int Index) sel) => sel.Type switch
+    {
+        "room" when sel.Index < _doc.Rooms.Count => RectOf(_doc.Rooms[sel.Index].Polygon),
+        "wall" when sel.Index < _doc.Walls.Count =>
+            _doc.Walls[sel.Index].AlongX
+                ? Rect(
+                    (float)Math.Min(_doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To),
+                    (float)(_doc.Walls[sel.Index].At - _doc.Walls[sel.Index].Thickness / 2),
+                    (float)Math.Abs(_doc.Walls[sel.Index].To - _doc.Walls[sel.Index].From),
+                    (float)_doc.Walls[sel.Index].Thickness)
+                : Rect(
+                    (float)(_doc.Walls[sel.Index].At - _doc.Walls[sel.Index].Thickness / 2),
+                    (float)Math.Min(_doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To),
+                    (float)_doc.Walls[sel.Index].Thickness,
+                    (float)Math.Abs(_doc.Walls[sel.Index].To - _doc.Walls[sel.Index].From)),
+        "furniture" when sel.Index < _doc.Furniture.Count =>
+            Rect((float)_doc.Furniture[sel.Index].X, (float)_doc.Furniture[sel.Index].Y,
+                (float)_doc.Furniture[sel.Index].W, (float)_doc.Furniture[sel.Index].D),
+        "device" when sel.Index < _doc.Devices.Count =>
+            Rect((float)(_doc.Devices[sel.Index].X - 0.3), (float)(_doc.Devices[sel.Index].Y - 0.3), 0.6f, 0.6f),
+        _ => (0, 0, 0, 0)
+    };
+
+    private (float, float, float, float) RectOf(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        if (poly.Count == 0) return (0, 0, 0, 0);
+        var x0 = poly.Min(p => p.X);
+        var y0 = poly.Min(p => p.Y);
+        return Rect((float)x0, (float)y0, (float)(poly.Max(p => p.X) - x0), (float)(poly.Max(p => p.Y) - y0));
+    }
+
+    private (float, float, float, float) Rect(float x, float y, float w, float h)
+    {
+        if (w <= 0 || h <= 0) return (0, 0, 0, 0);
+        return ((float)((_pan.X + x * _scale) * _renderScale),
+                (float)((_pan.Y + y * _scale) * _renderScale),
+                (float)(w * _scale * _renderScale),
+                (float)(h * _scale * _renderScale));
+    }
+
+    private void ClearSelection()
+    {
+        _selection = null;
+        _moving = null;
+        BuildProps();
+    }
+
+    // ================= 属性面板 =================
+
+    private void MarkPropsDirty()
+    {
+        if (!_propsDirty && _propsBaseline is not null)
+        {
+            _undoStack.Add(_propsBaseline);
+            if (_undoStack.Count > 60) _undoStack.RemoveAt(0);
+            _redoStack.Clear();
+        }
+        _propsDirty = true;
+    }
+
+    private NumericUpDown Num(double value, double min, double max, double step, string format)
+    {
+        var num = new NumericUpDown
+        {
+            Value = (decimal)value,
+            Minimum = (decimal)min,
+            Maximum = (decimal)max,
+            Increment = (decimal)step,
+            FormatString = format,
+            Height = 30
+        };
+        return num;
+    }
+
+    private static StackPanel Field(string label, Control control)
+    {
+        var sp = new StackPanel { Spacing = 3 };
+        sp.Children.Add(new TextBlock
+        {
+            Text = label,
+            Foreground = new SolidColorBrush(Color.Parse("#8E9AA8")),
+            FontSize = 11.5
+        });
+        sp.Children.Add(control);
+        return sp;
+    }
+
+    private Border DelButton(string text)
+    {
+        var border = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Background = new SolidColorBrush(Color.Parse("#3D94383B")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#7794383B")),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Padding = new Thickness(12, 0, 12, 0),
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        border.Child = new TextBlock
+        {
+            Text = text,
+            VerticalAlignment = VA.Center,
+            HorizontalAlignment = HA.Center,
+            Foreground = new SolidColorBrush(Color.Parse("#F0B8AC"))
+        };
+        return border;
+    }
+
+    private void BuildProps()
+    {
+        _propsBaseline = _doc.ToJson();
+        _propsDirty = false;
+        PropsStack.Children.Clear();
+        PropsPanel.IsVisible = _selection is not null;
+        if (_selection is not { } sel) return;
+
+        switch (sel.Type)
+        {
+            case "room" when sel.Index < _doc.Rooms.Count:
+            {
+                var room = _doc.Rooms[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "房间属性",
+                    Foreground = new SolidColorBrush(Color.Parse("#DCE4EE")),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var name = new TextBox { Text = room.Name };
+                name.TextChanged += (_, _) => { MarkPropsDirty(); room.Name = name.Text ?? ""; RenderCanvas(); };
+                PropsStack.Children.Add(Field("名称", name));
+
+                var pattern = new ComboBox
+                {
+                    ItemsSource = new[] { "木地板", "瓷砖", "地毯" },
+                    SelectedIndex = room.Pattern switch { "Tile" => 1, "Carpet" => 2, _ => 0 },
+                    HorizontalAlignment = HA.Stretch
+                };
+                pattern.SelectionChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    room.Pattern = pattern.SelectedIndex switch { 1 => "Tile", 2 => "Carpet", _ => "Wood" };
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("地面材质", pattern));
+
+                var swatchRow = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+                foreach (var hex in FloorColors)
+                {
+                    var sw = new Border { Classes = { "Swatch" }, Background = new SolidColorBrush(Color.Parse(hex)) };
+                    if (string.Equals(room.FloorColor, hex, StringComparison.OrdinalIgnoreCase))
+                        sw.Classes.Add("sel");
+                    sw.PointerPressed += (_, _) =>
+                    {
+                        MarkPropsDirty();
+                        room.FloorColor = hex;
+                        BuildProps();
+                        RenderCanvas();
+                    };
+                    swatchRow.Children.Add(sw);
+                }
+                PropsStack.Children.Add(Field("地面颜色", swatchRow));
+
+                var del = DelButton("删除房间");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除房间");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "wall" when sel.Index < _doc.Walls.Count:
+            {
+                var wall = _doc.Walls[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = wall.AlongX ? "墙体属性（横向）" : "墙体属性（纵向）",
+                    Foreground = new SolidColorBrush(Color.Parse("#DCE4EE")),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var height = Num(wall.Height, 0.1, 3.0, 0.05, "0.00");
+                height.ValueChanged += (_, _) => { MarkPropsDirty(); wall.Height = (double)(height.Value ?? (decimal)wall.Height); };
+                PropsStack.Children.Add(Field("高度（米）", height));
+
+                var thick = Num(wall.Thickness, 0.02, 0.4, 0.01, "0.00");
+                thick.ValueChanged += (_, _) => { MarkPropsDirty(); wall.Thickness = (double)(thick.Value ?? (decimal)wall.Thickness); RenderCanvas(); };
+                PropsStack.Children.Add(Field("厚度（米）", thick));
+
+                var material = new ComboBox
+                {
+                    ItemsSource = new[] { "玻璃", "实体" },
+                    SelectedIndex = string.Equals(wall.Material, "Solid", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                    HorizontalAlignment = HA.Stretch
+                };
+                material.SelectionChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    wall.Material = material.SelectedIndex == 1 ? "Solid" : "Glass";
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("材质", material));
+
+                var del = DelButton("删除墙体");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除墙体");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "furniture" when sel.Index < _doc.Furniture.Count:
+            {
+                var f = _doc.Furniture[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = $"家具 · {KindShortName(f.Kind)}",
+                    Foreground = new SolidColorBrush(Color.Parse("#DCE4EE")),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var w = Num(f.W, 0.05, 10, 0.05, "0.00");
+                w.ValueChanged += (_, _) => { MarkPropsDirty(); f.W = (double)(w.Value ?? (decimal)f.W); RenderCanvas(); };
+                PropsStack.Children.Add(Field("宽 W（米）", w));
+                var d = Num(f.D, 0.05, 10, 0.05, "0.00");
+                d.ValueChanged += (_, _) => { MarkPropsDirty(); f.D = (double)(d.Value ?? (decimal)f.D); RenderCanvas(); };
+                PropsStack.Children.Add(Field("深 D（米）", d));
+                var h = Num(f.H, 0, 4, 0.05, "0.00");
+                h.ValueChanged += (_, _) => { MarkPropsDirty(); f.H = (double)(h.Value ?? (decimal)f.H); };
+                PropsStack.Children.Add(Field("高 H（米）", h));
+                var z = Num(f.Z, 0, 3, 0.05, "0.00");
+                z.ValueChanged += (_, _) => { MarkPropsDirty(); f.Z = (double)(z.Value ?? (decimal)f.Z); };
+                PropsStack.Children.Add(Field("离地 Z（米）", z));
+
+                var rot = new Border
+                {
+                    Height = 30,
+                    CornerRadius = new CornerRadius(15),
+                    Background = new SolidColorBrush(Color.Parse("#1EFFFFFF")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#2AFFFFFF")),
+                    BorderThickness = new Thickness(1),
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                    Padding = new Thickness(12, 0, 12, 0)
+                };
+                rot.Child = new TextBlock
+                {
+                    Text = "旋转 90°",
+                    VerticalAlignment = VA.Center,
+                    HorizontalAlignment = HA.Center,
+                    Foreground = new SolidColorBrush(Color.Parse("#DCE4EE"))
+                };
+                rot.PointerPressed += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    var cx = f.X + f.W / 2;
+                    var cy = f.Y + f.D / 2;
+                    (f.W, f.D) = (f.D, f.W);
+                    f.X = cx - f.W / 2;
+                    f.Y = cy - f.D / 2;
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("旋转", rot));
+
+                var del = DelButton("删除家具");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除家具");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "device" when sel.Index < _doc.Devices.Count:
+            {
+                var dv = _doc.Devices[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "设备点位",
+                    Foreground = new SolidColorBrush(Color.Parse("#DCE4EE")),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var name = new TextBox { Text = dv.Name };
+                name.TextChanged += (_, _) => { MarkPropsDirty(); dv.Name = name.Text ?? ""; };
+                PropsStack.Children.Add(Field("名称", name));
+
+                var icon = new ComboBox
+                {
+                    ItemsSource = DeviceItems.Select(i => i.Label).ToArray(),
+                    SelectedIndex = DeviceItems.ToList().FindIndex(i => i.Kind.ToString() == dv.Icon),
+                    HorizontalAlignment = HA.Stretch
+                };
+                icon.SelectionChanged += (_, _) =>
+                {
+                    if (icon.SelectedIndex < 0) return;
+                    MarkPropsDirty();
+                    dv.Icon = DeviceItems[icon.SelectedIndex].Kind.ToString();
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("类型", icon));
+
+                var rooms = _doc.Rooms.Select(r => string.IsNullOrEmpty(r.Name) ? r.Id : $"{r.Name}").ToList();
+                var roomIds = _doc.Rooms.Select(r => r.Id).ToList();
+                rooms.Insert(0, "未指定");
+                roomIds.Insert(0, "");
+                var roomBox = new ComboBox
+                {
+                    ItemsSource = rooms,
+                    HorizontalAlignment = HA.Stretch
+                };
+                var cur = roomIds.IndexOf(dv.RoomId);
+                roomBox.SelectedIndex = cur >= 0 ? cur : 0;
+                roomBox.SelectionChanged += (_, _) =>
+                {
+                    if (roomBox.SelectedIndex < 0) return;
+                    MarkPropsDirty();
+                    dv.RoomId = roomIds[roomBox.SelectedIndex];
+                };
+                PropsStack.Children.Add(Field("所属房间", roomBox));
+
+                var isOn = new CheckBox { Content = "设备开启（灯光为暖光）", IsChecked = dv.IsOn };
+                isOn.Checked += (_, _) => { MarkPropsDirty(); dv.IsOn = true; };
+                isOn.Unchecked += (_, _) => { MarkPropsDirty(); dv.IsOn = false; };
+                PropsStack.Children.Add(isOn);
+
+                var del = DelButton("删除设备");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除设备");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+        }
+    }
+
+    // ================= 状态与预览 =================
+
+    private void OnPreviewScene(object? s, PointerPressedEventArgs e)
+    {
+        if (_onApply is null)
+        {
+            UpdateStatus("未连接 2.5D 总览窗口");
+            return;
+        }
+        try
+        {
+            _onApply(_doc.ToScene());
+            UpdateStatus("已推送到 2.5D 总览");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"推送失败：{ex.Message}");
+        }
+    }
+
+    private void UpdateStatus(string? custom = null)
+    {
+        if (custom is not null)
+        {
+            StatusText.Text = custom;
+            return;
+        }
+        var hint = _tool switch
+        {
+            "select" => "点选元素后拖动移动，Delete 删除",
+            "room" => "按住拖拽画出房间矩形",
+            "wall" => "按住拖拽画出墙体，自动选横 / 纵",
+            "furniture" => "点击画布放置所选家具",
+            "device" => "点击画布放置设备点位",
+            "erase" => "点击要删除的元素",
+            _ => ""
+        };
+        StatusText.Text =
+            $"[{_doc.Name}] 房间{_doc.Rooms.Count} · 墙体{_doc.Walls.Count} · 家具{_doc.Furniture.Count} · 设备{_doc.Devices.Count} — {hint}";
+    }
+}

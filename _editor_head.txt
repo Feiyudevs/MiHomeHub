@@ -1,0 +1,519 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Platform.Storage;
+using MiHomeHub.Controls;
+using MiHomeHub.FloorPlan;
+using HA = Avalonia.Layout.HorizontalAlignment;
+using VA = Avalonia.Layout.VerticalAlignment;
+using MiHomeHub.Services;
+using SkiaSharp;
+
+namespace MiHomeHub.Views;
+
+/// <summary>
+/// 户型编辑器：2D 俯视画布，支持导入底图描图、画房间 / 墙体、
+/// 放家具与设备点位，保存为 JSON 并一键推给 2.5D 总览。
+/// 坐标单位米；家具记录左上角，设备记录中心点（与场景模型一致）。
+/// </summary>
+public partial class FloorPlanEditorWindow : CustomWindow
+{
+    private FloorPlanDocument _doc;
+    private string? _filePath;
+    private readonly Action<FloorPlanScene>? _onApply;
+    private string _tool = "select";
+
+    // ---------- 视图（逻辑像素） ----------
+    private double _scale = 60;            // 像素 / 米
+    private Point _pan = new(60, 60);      // 世界原点(0,0) 的像素位置
+    private double _renderScale = 1;
+    private bool _showGrid = true;
+    private bool _fitted;
+
+    // ---------- 拖拽状态 ----------
+    private enum DragMode { None, Pan, DrawRoom, DrawWall, MoveItem }
+    private DragMode _drag = DragMode.None;
+    private Point _lastPixel;
+    private Point _drawFrom;
+    private Point _drawTo;
+    private (string Type, int Index)? _selection;
+    private (string Type, int Index, Point Start, double[] Orig)? _moving;
+    private bool _movePushed;
+
+    // ---------- 底图 ----------
+    private SKBitmap? _baseBitmap;
+
+    // ---------- 历史 ----------
+    private readonly List<string> _undoStack = new();
+    private readonly List<string> _redoStack = new();
+    private string? _propsBaseline;
+    private bool _propsDirty;
+
+    private static readonly SKTypeface TextFace = LoadFace();
+
+    private static readonly (string Label, FurnitureKind Kind)[] FurnitureItems =
+    {
+        ("床", FurnitureKind.Bed),
+        ("床头柜", FurnitureKind.Nightstand),
+        ("斗柜", FurnitureKind.Dresser),
+        ("沙发", FurnitureKind.Sofa),
+        ("茶几", FurnitureKind.CoffeeTable),
+        ("电视柜", FurnitureKind.TvCabinet),
+        ("电视", FurnitureKind.Tv),
+        ("地毯", FurnitureKind.Rug),
+        ("餐桌", FurnitureKind.DiningTable),
+        ("餐凳", FurnitureKind.Stool),
+        ("椅子", FurnitureKind.Chair),
+        ("橱柜", FurnitureKind.KitchenCounter),
+        ("冰箱", FurnitureKind.Fridge),
+        ("马桶", FurnitureKind.Toilet),
+        ("洗手台", FurnitureKind.Vanity),
+        ("镜面", FurnitureKind.Mirror),
+        ("淋浴盘", FurnitureKind.Shower),
+        ("洗衣机", FurnitureKind.WashingMachine),
+        ("书桌", FurnitureKind.Desk),
+        ("显示器", FurnitureKind.Monitor),
+        ("书架", FurnitureKind.Bookshelf),
+        ("落地灯", FurnitureKind.FloorLamp),
+        ("台灯", FurnitureKind.TableLamp),
+        ("吊灯", FurnitureKind.PendantLamp),
+        ("挂机空调", FurnitureKind.AirConditioner),
+        ("置物架", FurnitureKind.Shelf),
+        ("挂画", FurnitureKind.WallArt),
+        ("窗帘", FurnitureKind.Curtain)
+    };
+
+    private static readonly (string Label, DeviceIconKind Kind)[] DeviceItems =
+    {
+        ("灯", DeviceIconKind.Light),
+        ("空调", DeviceIconKind.Ac),
+        ("窗帘机", DeviceIconKind.Curtain),
+        ("摄像头", DeviceIconKind.Camera),
+        ("浴霸", DeviceIconKind.BathHeater)
+    };
+
+    private static readonly (string Label, double W, double D, double H)[] FurnitureDefaults =
+    {
+        ("床", 1.5, 2.0, 0.55), ("床头柜", 0.4, 0.4, 0.5), ("斗柜", 0.5, 1.0, 0.8),
+        ("沙发", 1.8, 0.85, 0.78), ("茶几", 0.95, 0.55, 0.38), ("电视柜", 1.45, 0.35, 0.45),
+        ("电视", 1.1, 0.05, 0.62), ("地毯", 2.3, 1.75, 0.01), ("餐桌", 1.0, 0.7, 0.74),
+        ("餐凳", 0.38, 0.38, 0.45), ("椅子", 0.42, 0.42, 0.48), ("橱柜", 1.75, 0.55, 0.9),
+        ("冰箱", 0.5, 0.6, 1.75), ("马桶", 0.42, 0.62, 0.72), ("洗手台", 0.6, 0.5, 0.82),
+        ("镜面", 0.5, 0.05, 0.9), ("淋浴盘", 0.85, 0.9, 0.06), ("洗衣机", 0.5, 0.55, 0.85),
+        ("书桌", 0.85, 0.55, 0.74), ("显示器", 0.5, 0.05, 0.38), ("书架", 0.32, 1.1, 2.1),
+        ("落地灯", 0.3, 0.3, 1.55), ("台灯", 0.16, 0.16, 0.3), ("吊灯", 0.36, 0.36, 0.18),
+        ("挂机空调", 0.8, 0.18, 0.28), ("置物架", 1.5, 0.22, 0.04), ("挂画", 0.9, 0.04, 0.6),
+        ("窗帘", 0.18, 0.06, 2.15)
+    };
+
+    private static readonly string[] FloorColors =
+    {
+        "#C9CED4", "#BFC5CC", "#D6D0C4", "#AAB7BD", "#8FA3B8", "#9AA8B5"
+    };
+
+    public FloorPlanEditorWindow(Action<FloorPlanScene>? onApply)
+    {
+        InitializeComponent();
+        _onApply = onApply;
+        _doc = FloorPlanDocument.LoadDefault();
+
+        InitCombos();
+        BaseOpacitySlider.ValueChanged += (_, _) => OnBaseOpacityChanged();
+        GridCheck.Checked += (_, _) => { _showGrid = true; RenderCanvas(); };
+        GridCheck.Unchecked += (_, _) => { _showGrid = false; RenderCanvas(); };
+
+        SelectTool("select");
+        LoadBaseBitmap();
+        UpdateStatus();
+
+        // 首帧必须主动出图：Image 没有 Source 时既看不见内容，也接不到点击（用户反馈「点画家具没反应」）
+        Opened += (_, _) => FitIfNeeded(force: true);
+        CanvasHost.SizeChanged += (_, _) => RenderCanvas();
+        ActualThemeVariantChanged += (_, _) => RenderCanvas();
+    }
+
+    private void OnTitleBarPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
+    }
+
+    private void OnMinPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        WindowState = Avalonia.Controls.WindowState.Minimized;
+    }
+
+    private void OnClosePressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        Close();
+    }
+
+    /// <summary>打开编辑器；onApply 在点「2.5D 预览」时收到最新场景。</summary>
+    public static void ShowEditor(Window? owner, Action<FloorPlanScene>? onApply = null)
+    {
+        var win = new FloorPlanEditorWindow(onApply);
+        if (owner is not null) win.Show(owner);
+        else win.Show();
+    }
+
+    // ================= 左侧面板 =================
+
+    private void InitCombos()
+    {
+        FurnitureKindBox.ItemsSource = FurnitureItems.Select(i => i.Label).ToArray();
+        FurnitureKindBox.SelectedIndex = 0;
+        FurnitureKindBox.SelectionChanged += (_, _) => { if (_tool is "select" or "erase") SelectTool("furniture"); };
+        DeviceKindBox.ItemsSource = DeviceItems.Select(i => i.Label).ToArray();
+        DeviceKindBox.SelectedIndex = 0;
+        DeviceKindBox.SelectionChanged += (_, _) => { if (_tool is "select" or "erase") SelectTool("device"); };
+    }
+
+    private FurnitureKind CurrentFurnitureKind =>
+        FurnitureKindBox.SelectedIndex >= 0 ? FurnitureItems[FurnitureKindBox.SelectedIndex].Kind : FurnitureKind.Bed;
+
+    private DeviceIconKind CurrentDeviceKind =>
+        DeviceKindBox.SelectedIndex >= 0 ? DeviceItems[DeviceKindBox.SelectedIndex].Kind : DeviceIconKind.Light;
+
+    private void OnToolSelect(object? s, PointerPressedEventArgs e) => SelectTool("select");
+    private void OnToolRoom(object? s, PointerPressedEventArgs e) => SelectTool("room");
+    private void OnToolWall(object? s, PointerPressedEventArgs e) => SelectTool("wall");
+    private void OnToolFurniture(object? s, PointerPressedEventArgs e) => SelectTool("furniture");
+    private void OnToolDevice(object? s, PointerPressedEventArgs e) => SelectTool("device");
+    private void OnToolErase(object? s, PointerPressedEventArgs e) => SelectTool("erase");
+
+    private void SelectTool(string tool)
+    {
+        _tool = tool;
+        SetToolOn(ToolSelect, tool == "select");
+        SetToolOn(ToolRoom, tool == "room");
+        SetToolOn(ToolWall, tool == "wall");
+        SetToolOn(ToolFurniture, tool == "furniture");
+        SetToolOn(ToolDevice, tool == "device");
+        SetToolOn(ToolErase, tool == "erase");
+        UpdateStatus();
+    }
+
+    private static void SetToolOn(Border btn, bool on)
+    {
+        if (on) btn.Classes.Add("on");
+        else btn.Classes.Remove("on");
+    }
+
+    // ================= 文件操作 =================
+
+    private async void OnSave(object? s, PointerPressedEventArgs e)
+    {
+        var path = _filePath ?? FloorPlanDocument.DefaultPath;
+        await SaveToAsync(path);
+    }
+
+    private async void OnSaveAs(object? s, PointerPressedEventArgs e)
+    {
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "另存户型文件",
+            DefaultExtension = "json",
+            SuggestedFileName = string.IsNullOrWhiteSpace(_doc.Name) ? "floorplan" : _doc.Name,
+            FileTypeChoices = [new FilePickerFileType("户型 JSON") { Patterns = ["*.json"] }]
+        });
+        var path = file?.TryGetLocalPath();
+        if (!string.IsNullOrEmpty(path)) await SaveToAsync(path);
+    }
+
+    private async System.Threading.Tasks.Task SaveToAsync(string path)
+    {
+        try
+        {
+            _doc.Save(path);
+            _filePath = path;
+            UpdateStatus($"已保存：{path}");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"保存失败：{ex.Message}");
+        }
+        await System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    private async void OnOpenFile(object? s, PointerPressedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "打开户型文件",
+            AllowMultiple = false,
+            FileTypeFilter = [new FilePickerFileType("户型 JSON") { Patterns = ["*.json"] }]
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            PushHistory();
+            _doc = FloorPlanDocument.Load(path);
+            _filePath = path;
+            ClearSelection();
+            LoadBaseBitmap();
+            FitIfNeeded(force: true);
+            RenderCanvas();
+            UpdateStatus($"已打开：{path}");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"打开失败：{ex.Message}");
+        }
+    }
+
+    private void OnNewBlank(object? s, PointerPressedEventArgs e)
+    {
+        PushHistory();
+        _doc = FloorPlanDocument.CreateBlank();
+        _filePath = null;
+        ClearSelection();
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        BaseOpacitySlider.Value = 0.45;
+        FitIfNeeded(force: true);
+        RenderCanvas();
+        UpdateStatus("已新建空白户型");
+    }
+
+    // ================= 底图 =================
+
+    private async void OnImportBaseImage(object? s, PointerPressedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择描图底图",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("图片") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp"] }
+            ]
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrEmpty(path)) return;
+
+        try
+        {
+            var bmp = SKBitmap.Decode(path);
+            if (bmp is null)
+            {
+                UpdateStatus("底图解析失败");
+                return;
+            }
+            PushHistory();
+            _baseBitmap?.Dispose();
+            _baseBitmap = bmp;
+            _doc.BaseImage = path;
+            _doc.BaseImageScale = _doc.Width / Math.Max(1, bmp.Width);
+            _doc.BaseImageOffsetX = 0;
+            _doc.BaseImageOffsetY = 0;
+            BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+            RenderCanvas();
+            UpdateStatus("底图已导入，可调整透明度与户型尺寸对齐");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"导入失败：{ex.Message}");
+        }
+    }
+
+    private void LoadBaseBitmap()
+    {
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        var path = _doc.BaseImage;
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            if (!Path.IsPathRooted(path))
+            {
+                var alt = Path.Combine(AppPaths.Dir, path);
+                if (File.Exists(alt)) path = alt;
+            }
+            if (File.Exists(path)) _baseBitmap = SKBitmap.Decode(path);
+        }
+        catch { }
+        BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+    }
+
+    private void OnBaseOpacityChanged()
+    {
+        _doc.BaseImageOpacity = BaseOpacitySlider.Value;
+        BaseOpacityLabel.Text = $"底图透明度 {(int)(_doc.BaseImageOpacity * 100)}%";
+        RenderCanvas();
+    }
+
+    private void OnClearBaseImage(object? s, PointerPressedEventArgs e)
+    {
+        if (_doc.BaseImage is null && _baseBitmap is null) return;
+        PushHistory();
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        _doc.BaseImage = null;
+        RenderCanvas();
+        UpdateStatus("底图已清除");
+    }
+
+    // ================= 户型设置 =================
+
+    private void OnSceneSettings(object? s, PointerPressedEventArgs e)
+    {
+        var dlg = new Window
+        {
+            Title = "户型设置",
+            Width = 320,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Padding = new Thickness(16)
+        };
+        var name = new TextBox { Text = _doc.Name, Watermark = "户型名称" };
+        var subtitle = new TextBox { Text = _doc.Subtitle, Watermark = "副标题（面积等）" };
+        var w = Num(_doc.Width, 1, 200, 0.5, "0.0");
+        var d = Num(_doc.Depth, 1, 200, 0.5, "0.0");
+        var ok = new Button { Content = "确定", Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HA.Right };
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock { Text = "名称", Foreground = new SolidColorBrush(Color.Parse("#666")) });
+        panel.Children.Add(name);
+        panel.Children.Add(new TextBlock { Text = "副标题", Foreground = new SolidColorBrush(Color.Parse("#666")) });
+        panel.Children.Add(subtitle);
+        panel.Children.Add(new TextBlock { Text = "宽度（米）", Foreground = new SolidColorBrush(Color.Parse("#666")) });
+        panel.Children.Add(w);
+        panel.Children.Add(new TextBlock { Text = "深度（米）", Foreground = new SolidColorBrush(Color.Parse("#666")) });
+        panel.Children.Add(d);
+        panel.Children.Add(ok);
+        dlg.Content = panel;
+        ok.Click += (_, _) =>
+        {
+            PushHistory();
+            _doc.Name = name.Text ?? "";
+            _doc.Subtitle = subtitle.Text ?? "";
+            _doc.Width = (double)(w.Value ?? (decimal)_doc.Width);
+            _doc.Depth = (double)(d.Value ?? (decimal)_doc.Depth);
+            FitIfNeeded(force: true);
+            RenderCanvas();
+            dlg.Close();
+        };
+        dlg.Show(this);
+    }
+
+    // ================= 撤销 / 重做 =================
+
+    private void OnUndo(object? s, PointerPressedEventArgs e) => Undo();
+    private void OnRedo(object? s, PointerPressedEventArgs e) => Redo();
+
+    private void PushHistory()
+    {
+        _undoStack.Add(_doc.ToJson());
+        if (_undoStack.Count > 60) _undoStack.RemoveAt(0);
+        _redoStack.Clear();
+    }
+
+    private void Undo()
+    {
+        if (_undoStack.Count == 0) return;
+        _redoStack.Add(_doc.ToJson());
+        _doc = FloorPlanDocument.FromJson(_undoStack[^1]);
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        ClearSelection();
+        LoadBaseBitmap();
+        RenderCanvas();
+        UpdateStatus("已撤销");
+    }
+
+    private void Redo()
+    {
+        if (_redoStack.Count == 0) return;
+        _undoStack.Add(_doc.ToJson());
+        _doc = FloorPlanDocument.FromJson(_redoStack[^1]);
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        ClearSelection();
+        LoadBaseBitmap();
+        RenderCanvas();
+        UpdateStatus("已重做");
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key is Key.Z or Key.Y && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            if (e.Key == Key.Z) Undo();
+            else Redo();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Delete && _selection is { } sel)
+        {
+            PushHistory();
+            DeleteItem(sel);
+            ClearSelection();
+            RenderCanvas();
+            UpdateStatus("已删除");
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    // ================= 视图与坐标 =================
+
+    private Point PixelToMeters(Point p) => new((p.X - _pan.X) / _scale, (p.Y - _pan.Y) / _scale);
+
+    private static double Snap(double v) => Math.Round(v * 10) / 10;
+
+    private (double X0, double Y0, double X1, double Y1) ContentBounds()
+    {
+        double x0 = _doc.MinX, y0 = _doc.MinY, x1 = _doc.MinX + _doc.Width, y1 = _doc.MinY + _doc.Depth;
+        var any = false;
+        void Ext(double x, double y)
+        {
+            if (!any) { x0 = x; y0 = y; x1 = x; y1 = y; any = true; }
+            else { x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); }
+        }
+        foreach (var r in _doc.Rooms)
+            foreach (var p in r.Polygon) Ext(p.X, p.Y);
+        foreach (var w in _doc.Walls)
+        {
+            if (w.AlongX) { Ext(w.From, w.At); Ext(w.To, w.At); }
+            else { Ext(w.At, w.From); Ext(w.At, w.To); }
+        }
+        foreach (var f in _doc.Furniture) { Ext(f.X, f.Y); Ext(f.X + f.W, f.Y + f.D); }
+        foreach (var dv in _doc.Devices) { Ext(dv.X - 1, dv.Y - 1); Ext(dv.X + 1, dv.Y + 1); }
+        // 始终并入户型声明边界
+        Ext(_doc.MinX, _doc.MinY);
+        Ext(_doc.MinX + _doc.Width, _doc.MinY + _doc.Depth);
+        return (x0, y0, x1, y1);
+    }
+
+    private void FitIfNeeded(bool force = false)
+    {
+        if (!force && _fitted) return;
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10) return;
+        var (x0, y0, x1, y1) = ContentBounds();
+        var pad = 1.2;
+        var w = Math.Max(1, x1 - x0) + pad * 2;
+        var h = Math.Max(1, y1 - y0) + pad * 2;
+        _scale = Math.Clamp(Math.Min(b.Width / w, b.Height / h), 15, 220);
+        _pan = new Point(
+            (b.Width - w * _scale) / 2 - (x0 - pad) * _scale,
+            (b.Height - h * _scale) / 2 - (y0 - pad) * _scale);
+        _fitted = true;
+        RenderCanvas();
+    }
+
+    // ================= 画布渲染 =================
+

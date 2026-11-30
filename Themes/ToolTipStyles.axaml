@@ -11,9 +11,13 @@
          覆盖这三个键即可（Popup 的逻辑父级是触发控件，资源沿逻辑树回溯能取到），样式不用复制。
 
          刻意不重写 ControlTemplate：继续用 Fluent 11.3 自带的那份（Background / Border /
-         CornerRadius / Padding / MaxWidth 都是 TemplateBinding），它自带的 :open 淡入动画、
-         ContentPresenter 的文字自动换行都保留，任意 ToolTip 内容都能正常显示。
+         CornerRadius / Padding / MaxWidth 都是 TemplateBinding），ContentPresenter 的文字
+         自动换行保留，任意 ToolTip 内容都能正常显示。
          本 StyleInclude 必须排在 FluentTheme 之后，才能压过 Fluent ControlTheme 的同名 Setter。 -->
+    <!-- 去掉显示动画：Fluent 主题给 ToolTip 挂了 Opacity 0 → 1 的 0.15s 淡入
+         （ControlTheme 的 Opacity=0 + DoubleTransition + :open 置 1）。
+         这里把 Opacity 恒定为 1 并清空 Transitions，悬停提示立即出现、立即消失，
+         不再有渐显渐隐。 -->
     <Style Selector="ToolTip">
         <Setter Property="Background" Value="{DynamicResource ToolTipBackground}" />
         <Setter Property="Foreground" Value="{DynamicResource ToolTipForeground}" />
@@ -24,6 +28,9 @@
         <Setter Property="Padding" Value="11,5" />
         <Setter Property="FontSize" Value="11.5" />
         <Setter Property="MaxWidth" Value="260" />
+        <!-- 立即显示：Opacity 恒为 1、无过渡，:open 只会把值再设成同一个 1，不产生动画 -->
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Transitions" Value="{x:Null}" />
     </Style>
 
 </Styles>

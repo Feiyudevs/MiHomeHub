@@ -121,16 +121,13 @@
             <Setter Property="CornerRadius" Value="5" />
             <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
         </Style>
-        <!-- 声音键：开着是绿喇叭 + 两道声波，静音是红喇叭 + 一道斜杠。
+        <!-- 声音键：默认就是跟播放 / 放大一样的普通图标色，只有真在出声（画面在播、
+             没静音、音轨在送数据）才转绿。静音靠喇叭上的斜杠表示，不再另配红色。
              桌面卡是独立窗口里的用户控件，这里的样式排在全局那套之后；上面 Button.CamIc Path
-             已经把 Path 压成中性色，所以两档颜色在本地再写一遍，确保喇叭按状态变绿 / 变红 -->
+             已经把 Path 压成中性色，所以绿色这一档在本地再写一遍 -->
         <Style Selector="Panel.SndIc.SndOn Path">
             <Setter Property="Fill" Value="{DynamicResource GreenBrush}" />
             <Setter Property="Stroke" Value="{DynamicResource GreenBrush}" />
-        </Style>
-        <Style Selector="Panel.SndIc.SndOff Path">
-            <Setter Property="Fill" Value="{DynamicResource DangerBrush}" />
-            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}" />
         </Style>
     </UserControl.Styles>
 
@@ -368,8 +365,7 @@
                     <!-- 喇叭与声波、静音斜杠沿用详情页那一枚（13×11、1.1 描边），不再另画一份大的 -->
                     <Panel Width="13" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Classes="SndIc"
-                           Classes.SndOn="{Binding SoundOn}"
-                           Classes.SndOff="{Binding !SoundOn}">
+                           Classes.SndOn="{Binding SoundLive}">
                         <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z"
                               HorizontalAlignment="Center" />
                         <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8"

@@ -667,6 +667,27 @@
                     </StackPanel>
                 </Border>
 
+                <!-- 试验：2.5D 全屋总览样张 -->
+                <Border Classes="Card">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource BlueBrush}"
+                                          Data="M3,11 L12,4 L21,11 V21 H3 Z M9,21 V14 H15 V21" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="2.5D 户型总览（试验）" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="116㎡ 三房样张：低墙磨砂、双阳台与设备点控" Classes="Hint Sub" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="打开样张"
+                                Click="OnOpenFloorPlanDemo" />
+                    </Grid>
+                </Border>
+
                 <!-- 更新：GitHub Release 全量包，校验 SHA256 后交安装器静默替换 -->
                 <Border Classes="Card">
                     <StackPanel Spacing="16">

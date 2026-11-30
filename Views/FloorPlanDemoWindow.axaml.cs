@@ -22,7 +22,7 @@ public partial class FloorPlanDemoWindow : CustomWindow
 {
     private static FloorPlanDemoWindow? _instance;
 
-    private readonly FloorPlanScene _scene = FloorPlanSamples.CreateZiJingC2();
+    private FloorPlanScene _scene = FloorPlanDocument.LoadDefault().ToScene();
     private readonly FloorPlanRenderer _renderer = new();
     private readonly DispatcherTimer _resizeTimer;
     private readonly Dictionary<string, MarkerRef> _markers = new();
@@ -75,6 +75,7 @@ public partial class FloorPlanDemoWindow : CustomWindow
         };
         SceneHost.PointerWheelChanged += OnSceneWheel;
         SceneHost.PointerPressed += OnScenePressed;
+        SceneHost.PointerReleased += OnSceneReleased;
         SceneHost.PointerMoved += OnSceneMoved;
         SceneHost.PointerExited += OnSceneLeave;
         Closed += (_, _) =>
@@ -615,6 +616,10 @@ public partial class FloorPlanDemoWindow : CustomWindow
     private RoomSpec? _hoverRoom;
 
     // 顶部显示开关：设备控制圆点 / 房间名标签
+    private bool _pressPending;
+    private Point _pressOrigin;
+    private RoomSpec? _pressRoom;
+
     private bool _showDevices = true;
     private bool _showLabels = true;
 
@@ -671,13 +676,31 @@ public partial class FloorPlanDemoWindow : CustomWindow
         }
 
         e.Handled = true;
-        if (ReferenceEquals(hit, _focusRoom))
+        // 只记录按下位置：真的“点一下”才切换房间，拖动看角度不触发聚焦
+        _pressPending = true;
+        _pressOrigin = e.GetPosition(SceneHost);
+        _pressRoom = hit;
+    }
+
+    /// <summary>抬起时若几乎没移动，才把按下的房间聚焦/取消聚焦。</summary>
+    private void OnSceneReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_pressPending) return;
+        _pressPending = false;
+        var room = _pressRoom;
+        _pressRoom = null;
+        if (room is null) return;
+
+        var delta = e.GetPosition(SceneHost) - _pressOrigin;
+        if (Math.Abs(delta.X) > 8 || Math.Abs(delta.Y) > 8) return;   // 拖拽旋转：忽略
+
+        if (ReferenceEquals(room, _focusRoom))
         {
             UnfocusRoom();
         }
         else
         {
-            FocusRoom(hit);
+            FocusRoom(room);
         }
     }
 
@@ -759,6 +782,33 @@ public partial class FloorPlanDemoWindow : CustomWindow
     {
         e.Handled = true;
         WindowState = Avalonia.Controls.WindowState.Minimized;
+    }
+
+    private void OnEditPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        FloorPlanEditorWindow.ShowEditor(this, ApplyScene);
+    }
+
+    /// <summary>编辑器推送新场景：整体重置视角、浮层与灯光并重渲染。</summary>
+    public void ApplyScene(FloorPlanScene scene)
+    {
+        _scene = scene;
+        _markers.Clear();
+        _focusRoom = null;
+        _focusAnchor = null;
+        _focusWeight = 0;
+        _focusWeightTarget = 0;
+        _angle = 0;
+        _angleTarget = 0;
+        _zoom = 1;
+        _zoomTarget = 1;
+        BuildOverlay();
+        RefreshGlows();
+        UpdateStatus();
+        UpdateThemeText();
+        RenderScene();
+        Activate();
     }
 
     private void OnClosePressed(object? sender, PointerPressedEventArgs e)

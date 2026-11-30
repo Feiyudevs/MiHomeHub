@@ -248,6 +248,18 @@
                     <SolidColorBrush x:Key="AirHchoBrush" Color="#FFA2C4"/>
                     <SolidColorBrush x:Key="AirTvocBrush" Color="#C9DE85"/>
                     <SolidColorBrush x:Key="AirCo2Brush" Color="#7DDFE4"/>
+                    <!-- 空气小卡的淡底：深色下按 7% 叠在卡面上，卡还是深色玻璃，只是透出一点色相 -->
+                    <SolidColorBrush x:Key="AirPm25WashBrush" Color="#12A9C0DE"/>
+                    <SolidColorBrush x:Key="AirPm10WashBrush" Color="#12D9B184"/>
+                    <SolidColorBrush x:Key="AirHchoWashBrush" Color="#12FFA2C4"/>
+                    <SolidColorBrush x:Key="AirTvocWashBrush" Color="#12C9DE85"/>
+                    <SolidColorBrush x:Key="AirCo2WashBrush" Color="#127DDFE4"/>
+                    <!-- 空气小卡的标题墨色：深色底上亮色相才读得清，直接用指标本色的亮档 -->
+                    <SolidColorBrush x:Key="AirPm25InkBrush" Color="#A9C0DE"/>
+                    <SolidColorBrush x:Key="AirPm10InkBrush" Color="#D9B184"/>
+                    <SolidColorBrush x:Key="AirHchoInkBrush" Color="#FFA2C4"/>
+                    <SolidColorBrush x:Key="AirTvocInkBrush" Color="#C9DE85"/>
+                    <SolidColorBrush x:Key="AirCo2InkBrush" Color="#7DDFE4"/>
                     <!-- 空气读数的档位色：数值按空气质量上色（优绿 / 偏高琥珀 / 超标红），
                          深浅主题各一档——深色底要亮得住，浅色底要压得深，不然白底上的亮绿会糊 -->
                     <SolidColorBrush x:Key="AirGoodTextBrush" Color="#6BE894"/>
@@ -599,16 +611,31 @@
                     <SolidColorBrush x:Key="TrendQualityBrush" Color="#1FA98C"/>
                     <SolidColorBrush x:Key="TrendGasBrush" Color="#C46A12"/>
                     <SolidColorBrush x:Key="TrendScaleBrush" Color="#33BE74"/>
-                    <!-- 浅色主题同一套空气色相，压深一档保证白底上读得清 -->
+                    <!-- 浅色主题同一套空气色相，压深一档保证白底上读得清（只作色条与其它卡的主色） -->
                     <SolidColorBrush x:Key="AirPm25Brush" Color="#4C6E96"/>
                     <SolidColorBrush x:Key="AirPm10Brush" Color="#9E6A35"/>
                     <SolidColorBrush x:Key="AirHchoBrush" Color="#CC4E7C"/>
                     <SolidColorBrush x:Key="AirTvocBrush" Color="#7C9728"/>
                     <SolidColorBrush x:Key="AirCo2Brush" Color="#168A96"/>
-                    <!-- 浅色主题的档位色同上，按浅底再压一档 -->
-                    <SolidColorBrush x:Key="AirGoodTextBrush" Color="#12885A"/>
-                    <SolidColorBrush x:Key="AirMildTextBrush" Color="#B0730F"/>
-                    <SolidColorBrush x:Key="AirBadTextBrush" Color="#D0302F"/>
+                    <!-- 浅色下空气小卡的淡底直接给实色，不再拿指标色去乘透明度：
+                         同一档明度的五枚淡底并排才整齐。整体往白里收，只留一点色相，
+                         并排看是五张亮卡而不是五块彩色纸片 -->
+                    <SolidColorBrush x:Key="AirPm25WashBrush" Color="#FAFCFF"/>
+                    <SolidColorBrush x:Key="AirPm10WashBrush" Color="#FFFDFA"/>
+                    <SolidColorBrush x:Key="AirHchoWashBrush" Color="#FFFBFC"/>
+                    <SolidColorBrush x:Key="AirTvocWashBrush" Color="#FCFDF8"/>
+                    <SolidColorBrush x:Key="AirCo2WashBrush" Color="#F9FEFE"/>
+                    <!-- 标题墨色：压低饱和度、整体提亮，是低饱和的灰调中间色——
+                         色相只用来区分指标，不拿浓艳色压在淡底上 -->
+                    <SolidColorBrush x:Key="AirPm25InkBrush" Color="#9DB4CE"/>
+                    <SolidColorBrush x:Key="AirPm10InkBrush" Color="#C7AB84"/>
+                    <SolidColorBrush x:Key="AirHchoInkBrush" Color="#D9A6C1"/>
+                    <SolidColorBrush x:Key="AirTvocInkBrush" Color="#AFC08A"/>
+                    <SolidColorBrush x:Key="AirCo2InkBrush" Color="#86C1CA"/>
+                    <!-- 浅色主题的档位色：读数在淡底上同样走亮一档，不压成深墨绿 / 深褐 -->
+                    <SolidColorBrush x:Key="AirGoodTextBrush" Color="#1FA870"/>
+                    <SolidColorBrush x:Key="AirMildTextBrush" Color="#D08F2E"/>
+                    <SolidColorBrush x:Key="AirBadTextBrush" Color="#E25653"/>
                     <LinearGradientBrush x:Key="TrendTempFill" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Color="#33D98338" Offset="0"/>
                         <GradientStop Color="#00D98338" Offset="1"/>

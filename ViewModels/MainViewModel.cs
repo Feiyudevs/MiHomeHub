@@ -184,6 +184,8 @@ public partial class MainViewModel : ObservableObject
         : "";
     [ObservableProperty] private bool _isUpdateAvailable;
     [ObservableProperty] private bool _isUpdateBusy;
+    /// <summary>详情弹窗正文状态行：刚查出新版本时正文与标题重复，收起；下载中或失败才显示。</summary>
+    [ObservableProperty] private bool _showUpdateStatusBody;
     [ObservableProperty] private double _updateProgress;
     /// <summary>更新说明是否已展开（说明长了折叠显示，避免把卡片撑成一篇长文）。</summary>
     [ObservableProperty] private bool _isUpdateNotesExpanded;
@@ -1235,7 +1237,6 @@ public partial class MainViewModel : ObservableObject
         if (_client == null) return;
         BeginInitialSync();
         IsLoading = true;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             if (forceHomeRefresh)
@@ -1298,12 +1299,6 @@ public partial class MainViewModel : ObservableObject
             _ = ResolveSpecsThenRefreshAsync(devices, gen);
 
             Log($"「{homeName}」已加载 {_allDevices.Count} 个设备、{SceneItems.Count} 个场景");
-            TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
-            {
-                ["ok"] = true,
-                ["count"] = DeviceCountBucket(_allDevices.Count),
-                ["ms"] = (int)Math.Min(sw.ElapsedMilliseconds, 60000),
-            });
 
             // 设备加载完成后立即收缩原生渲染资源：大量卡片渲染会产生 Avalonia 合成层与 GPU 纹理，
             // GC 不会自动回收这些原生内存，需主动调用 SetProcessWorkingSetSize 让 Windows 收缩工作集。
@@ -1312,11 +1307,6 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"拉取设备失败：{ex.Message}");
-            TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
-            {
-                ["ok"] = false,
-                ["ms"] = (int)Math.Min(sw.ElapsedMilliseconds, 60000),
-            });
             // 断网/接口失败时若还没铺上屏，再兜一次缓存
             if (!HasDevices) ApplyCachedDevices();
             // 这轮拿不到数据，后台读数链不会启动，骨架要在这里收尾，不能让它一直转
@@ -5400,8 +5390,10 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            UpdateStatusText = "检查更新失败：" + ex.Message;
-            Log("检查更新失败：" + ex.Message);
+            // 界面只说人话；异常原文（状态码、清单校验……）留给应用内日志
+            UpdateStatusText = "检查更新失败：" + UpdateService.Friendly(ex);
+            ShowUpdateStatusBody = true;
+            Log("检查更新失败：" + ex);
         }
         finally
         {
@@ -5424,8 +5416,14 @@ public partial class MainViewModel : ObservableObject
     private void ApplyUpdateResult(UpdateCheckResult result, bool notifyUser, bool trackTelemetry = true)
     {
         _pendingUpdate = result.Manifest;
-        IsUpdateAvailable = result.State == UpdateState.Available && result.Manifest is not null;
+        // 版本有了、安装包还没就位时不摆「立即更新」（点了必然失败），但网盘入口照旧给
+        IsUpdateAvailable = result.State == UpdateState.Available && result.Manifest is not null &&
+                            !result.Manifest.AwaitingPackage;
+        UpdateDiskUrl = result.Manifest?.DiskUrl?.Trim() ?? "";
+        HasUpdateDiskUrl = UpdateDiskUrl.Length > 0;
         UpdateStatusText = result.Message;
+        // 弹窗正文只在下载中或失败时出现；正常查出新版本时版本号已经在标题里，不再重复一行
+        ShowUpdateStatusBody = result.State == UpdateState.Failed;
         UpdateNotes = result.Manifest?.Notes?.Trim() ?? "";
         UpdateNotesPreview = UpdateNotes.Length <= UpdateNotesPreviewLimit
             ? UpdateNotes
@@ -5453,14 +5451,10 @@ public partial class MainViewModel : ObservableObject
             // 标题栏提示条：X 掉之后本次运行不再弹回，直到重启
             UpdateBannerText = $"检测到新版本 {result.Manifest?.Version}";
             UpdateDialogTitle = $"发现新版本 {result.Manifest?.Version}";
-            UpdateDiskUrl = result.Manifest?.DiskUrl?.Trim() ?? "";
-            HasUpdateDiskUrl = UpdateDiskUrl.Length > 0;
             if (!_updateBannerDismissed) IsUpdateBannerVisible = true;
         }
         else
         {
-            UpdateDiskUrl = "";
-            HasUpdateDiskUrl = false;
             IsUpdateBannerVisible = false;
             IsUpdateDetailsOpen = false;
         }
@@ -5527,11 +5521,13 @@ public partial class MainViewModel : ObservableObject
             UpdateStatusText = OperatingSystem.IsMacOS()
                 ? "请从 .app 里启动后再更新；直接跑可执行文件无法自动替换应用"
                 : "便携运行请到 Release 页下载安装包；自动更新只对已安装版本生效";
+            ShowUpdateStatusBody = true;
             Log("自动更新已跳过：当前不是安装目录里的实例");
             return;
         }
 
         IsUpdateBusy = true;
+        ShowUpdateStatusBody = true;
         UpdateProgress = 0;
         UpdateStatusText = $"正在下载 {manifest.Version}…";
         try
@@ -5567,29 +5563,21 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            UpdateStatusText = "更新失败：" + ex.Message;
+            // 只展示一句人话：更新失败的原因不该出现后台配置、直链、校验值这类内部说法
+            UpdateStatusText = "更新失败：" + UpdateService.Friendly(ex);
             TelemetryService.Track("update_download", "下载更新包", new Dictionary<string, object?>
             {
                 ["channel"] = UpdateService.CurrentChannel,
                 ["ok"] = false,
                 ["version"] = manifest.Version,
             });
-            Log("更新失败：" + ex.Message);
+            Log("更新失败：" + ex);
         }
         finally
         {
             IsUpdateBusy = false;
         }
     }
-
-    /// <summary>设备数分桶：统计只关心量级，不关心具体设备。</summary>
-    private static string DeviceCountBucket(int count) => count switch
-    {
-        <= 0 => "0",
-        <= 5 => "1-5",
-        <= 20 => "6-20",
-        _ => "20+",
-    };
 
     /// <summary>应用内日志面板（弹窗宿主 catch 到的异常也从这里冒出来）。</summary>
     public void Log(string msg)

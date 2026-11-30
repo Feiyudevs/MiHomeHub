@@ -13,9 +13,6 @@
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
                 <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                    <TextBlock Text="{Binding UpdateBannerText}" FontSize="11"
-                               Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" />
                     <Button Grid.Column="1" Classes="BtnGhost" Height="34" Content="网盘下载"
                             Command="{Binding OpenUrlCommand}" CommandParameter="{Binding UpdateDiskUrl}"
                             IsVisible="{Binding HasUpdateDiskUrl}" Margin="0,0,8,0" />
@@ -28,7 +25,8 @@
         </ctl:DialogPopup.Footer>
         <StackPanel Spacing="12">
             <TextBlock Text="{Binding UpdateStatusText}" FontSize="13.5" FontWeight="Normal"
-                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                       Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap"
+                       IsVisible="{Binding ShowUpdateStatusBody}" />
             <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="12" Padding="14,12"
                     IsVisible="{Binding UpdateNotes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                 <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">

@@ -1,0 +1,314 @@
+    // ---------- 画布配色：跟随应用明暗主题 ----------
+
+    private sealed record CanvasPalette(
+        SKColor Background,
+        SKColor GridMinor,
+        SKColor GridMajor,
+        SKColor GridAxis,
+        SKColor Boundary,
+        SKColor RoomStroke,
+        SKColor WallGlass,
+        SKColor WallGlassLine,
+        SKColor WallSolid,
+        SKColor WallSolidLine,
+        SKColor FurnFill,
+        SKColor FurnStroke,
+        SKColor FurnLabel,
+        SKColor DeviceOff,
+        SKColor DeviceOn,
+        SKColor DeviceLine,
+        SKColor DeviceLabel,
+        SKColor RoomLabel,
+        SKColor Selection,
+        SKColor Preview);
+
+    private static readonly CanvasPalette DarkPalette = new(
+        new SKColor(0x0C, 0x10, 0x16),
+        new SKColor(0x2C, 0x38, 0x4A),
+        new SKColor(0x44, 0x54, 0x6A),
+        new SKColor(0x6A, 0x82, 0xA0),
+        new SKColor(0x3A, 0x4C, 0x60),
+        new SKColor(0xFF, 0xFF, 0xFF, 0x55),
+        new SKColor(0xA8, 0xC6, 0xE0, 0x66),
+        new SKColor(0xFF, 0xFF, 0xFF, 0x44),
+        new SKColor(0x4E, 0x5B, 0x68, 0xE0),
+        new SKColor(0x20, 0x28, 0x33),
+        new SKColor(0xB9, 0xC2, 0xCC, 0x8C),
+        new SKColor(0xE6, 0xEE, 0xF6, 0x66),
+        new SKColor(0x10, 0x18, 0x24, 0x99),
+        new SKColor(0x5A, 0x7A, 0x9C, 0xD8),
+        new SKColor(0xFF, 0xC4, 0x6B, 0xE0),
+        new SKColor(0xFF, 0xFF, 0xFF, 0x88),
+        new SKColor(0x10, 0x18, 0x24),      // 设备字形：深字压在浅底上
+        new SKColor(0xC8, 0xEA, 0xF0, 0xFA),
+        new SKColor(0x66, 0xB3, 0xFF),
+        new SKColor(0x66, 0xB3, 0xFF, 0xB4));
+
+    private static readonly CanvasPalette LightPalette = new(
+        new SKColor(0xF4, 0xF7, 0xFB),
+        new SKColor(0xE2, 0xE8, 0xF0),
+        new SKColor(0xD3, 0xDC, 0xE7),
+        new SKColor(0xB4, 0xC2, 0xD2),
+        new SKColor(0xC2, 0xCB, 0xD8),
+        new SKColor(0x1A, 0x24, 0x33, 0x33),
+        new SKColor(0x7C, 0x9C, 0xBE, 0x7A),
+        new SKColor(0x0F, 0x17, 0x2A, 0x2E),
+        new SKColor(0x93, 0x9E, 0xAC, 0xE0),
+        new SKColor(0x6E, 0x7A, 0x8A),
+        new SKColor(0xFF, 0xFF, 0xFF, 0xF0),
+        new SKColor(0x50, 0x5E, 0x70, 0x40),
+        new SKColor(0x33, 0x3D, 0x4B, 0xCC),
+        new SKColor(0x74, 0x88, 0xA4, 0xE0),
+        new SKColor(0xE0, 0x98, 0x44, 0xFF),
+        new SKColor(0xFF, 0xFF, 0xFF, 0xEE),
+        new SKColor(0x1A, 0x24, 0x33),
+        new SKColor(0x1E, 0x2A, 0x38, 0xE6),
+        new SKColor(0x3D, 0x82, 0xE0),
+        new SKColor(0x3D, 0x82, 0xE0, 0xB4));
+
+    private CanvasPalette Palette =>
+        Application.Current?.ActualThemeVariant == ThemeVariant.Light ? LightPalette : DarkPalette;
+
+    // ---------- 画布渲染 ----------
+
+    private void RenderCanvas()
+    {
+        var bounds = CanvasHost.Bounds;
+        if (bounds.Width < 10 || bounds.Height < 10) return;
+        _renderScale = VisualRoot?.RenderScaling ?? 1;
+        var pw = Math.Clamp((int)(bounds.Width * _renderScale), 16, 2600);
+        var ph = Math.Clamp((int)(bounds.Height * _renderScale), 16, 2600);
+
+        using var surface = SKSurface.Create(new SKImageInfo(pw, ph, SKColorType.Bgra8888, SKAlphaType.Premul));
+        if (surface is null) return;
+        var canvas = surface.Canvas;
+        var pal = Palette;
+        canvas.Clear(pal.Background);
+
+        float S = (float)_scale;
+        float PX(float meters) => (float)((_pan.X + meters * _scale) * _renderScale);
+        float PY(float meters) => (float)((_pan.Y + meters * _scale) * _renderScale);
+        float SL(float meters) => meters * S * (float)_renderScale;
+
+        DrawBaseImage(canvas, PX, PY, SL);
+        if (_showGrid) DrawGrid(canvas, PX, PY, SL, pal);
+
+        // 户型声明边界（虚线）
+        using var dashPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.5f,
+            Color = pal.Boundary,
+            PathEffect = SKPathEffect.CreateDash([6, 5], 0)
+        };
+        canvas.DrawRect(PX((float)_doc.MinX), PY((float)_doc.MinY),
+            SL((float)_doc.Width), SL((float)_doc.Depth), dashPaint);
+
+        // ---------- 房间 ----------
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3) continue;
+            var fill = FloorPlanDocument.HexToColor(room.FloorColor) ?? new SKColor(0xC9, 0xCE, 0xD4);
+            using var path = new SKPath();
+            path.MoveTo(PX((float)room.Polygon[0].X), PY((float)room.Polygon[0].Y));
+            for (var i = 1; i < room.Polygon.Count; i++)
+                path.LineTo(PX((float)room.Polygon[i].X), PY((float)room.Polygon[i].Y));
+            path.Close();
+
+            using (var fillPaint = new SKPaint { Color = fill.WithAlpha(190) })
+                canvas.DrawPath(path, fillPaint);
+            using (var stroke = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.4f,
+                Color = pal.RoomStroke
+            })
+                canvas.DrawPath(path, stroke);
+
+            var cx = room.Polygon.Average(p => p.X);
+            var cy = room.Polygon.Average(p => p.Y);
+            DrawLabel(canvas, room.Name, PX((float)cx), PY((float)cy), 15, pal.RoomLabel);
+        }
+
+        // ---------- 墙体 ----------
+        foreach (var wall in _doc.Walls)
+        {
+            float x, y, w, h;
+            if (wall.AlongX)
+            {
+                x = PX((float)Math.Min(wall.From, wall.To));
+                y = PY((float)(wall.At - wall.Thickness / 2));
+                w = SL((float)Math.Abs(wall.To - wall.From));
+                h = SL((float)wall.Thickness);
+            }
+            else
+            {
+                x = PX((float)(wall.At - wall.Thickness / 2));
+                y = PY((float)Math.Min(wall.From, wall.To));
+                w = SL((float)wall.Thickness);
+                h = SL((float)Math.Abs(wall.To - wall.From));
+            }
+            var glass = string.Equals(wall.Material, "Glass", StringComparison.OrdinalIgnoreCase);
+            using (var paint = new SKPaint { Color = glass ? pal.WallGlass : pal.WallSolid })
+                canvas.DrawRect(x, y, Math.Max(1.5f, w), Math.Max(1.5f, h), paint);
+            using (var stroke = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1,
+                Color = glass ? pal.WallGlassLine : pal.WallSolidLine
+            })
+                canvas.DrawRect(x, y, Math.Max(1.5f, w), Math.Max(1.5f, h), stroke);
+        }
+
+        // ---------- 家具 ----------
+        foreach (var f in _doc.Furniture)
+        {
+            var x = PX((float)f.X);
+            var y = PY((float)f.Y);
+            var w = Math.Max(2, SL((float)f.W));
+            var h = Math.Max(2, SL((float)f.D));
+            var radius = Math.Min(Math.Min(w, h) * 0.24f, 14 * (float)_renderScale);
+            using (var paint = new SKPaint { Color = pal.FurnFill })
+                canvas.DrawRoundRect(x, y, w, h, radius, radius, paint);
+            using (var stroke = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.2f,
+                Color = pal.FurnStroke
+            })
+                canvas.DrawRoundRect(x, y, w, h, radius, radius, stroke);
+            DrawLabel(canvas, KindShortName(f.Kind), x + w / 2, y + h / 2, 11, pal.FurnLabel);
+        }
+
+        // ---------- 设备 ----------
+        foreach (var dv in _doc.Devices)
+        {
+            var cx = PX((float)dv.X);
+            var cy = PY((float)dv.Y);
+            var r = Math.Max(5, SL(0.22f));
+            using (var paint = new SKPaint { Color = dv.IsOn ? pal.DeviceOn : pal.DeviceOff })
+                canvas.DrawCircle(cx, cy, r, paint);
+            using (var stroke = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.4f,
+                Color = pal.DeviceLine
+            })
+                canvas.DrawCircle(cx, cy, r, stroke);
+            DrawLabel(canvas, DeviceGlyph(dv.Icon), cx, cy, 10, pal.DeviceLabel);
+        }
+
+        // ---------- 选中高亮 ----------
+        if (_selection is { } sel)
+        {
+            var (rx, ry, rw, rh) = SelectionRect(sel);
+            if (rw > 0 && rh > 0)
+            {
+                using var selPaint = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2,
+                    Color = pal.Selection
+                };
+                canvas.DrawRect(rx, ry, rw, rh, selPaint);
+                foreach (var (hx, hy) in new[]
+                         {
+                             (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)
+                         })
+                {
+                    using var handle = new SKPaint { Color = pal.Selection };
+                    canvas.DrawRect(hx - 4, hy - 4, 8, 8, handle);
+                }
+            }
+        }
+
+        // ---------- 绘制预览 ----------
+        if (_drag is DragMode.DrawRoom or DragMode.DrawWall)
+        {
+            var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+            var (tx, ty) = (_drawTo.X, _drawTo.Y);
+            using var preview = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.6f,
+                Color = pal.Preview,
+                PathEffect = SKPathEffect.CreateDash([7, 5], 0)
+            };
+            if (_drag == DragMode.DrawRoom)
+            {
+                canvas.DrawRect(
+                    PX((float)Math.Min(fx, tx)), PY((float)Math.Min(fy, ty)),
+                    SL((float)Math.Abs(tx - fx)), SL((float)Math.Abs(ty - fy)), preview);
+            }
+            else
+            {
+                var alongX = Math.Abs(tx - fx) >= Math.Abs(ty - fy);
+                using var thick = new SKPaint { Color = pal.WallGlass };
+                var t = SL(0.08f);
+                if (alongX)
+                    canvas.DrawRect(PX((float)Math.Min(fx, tx)), PY((float)fy - t / 2),
+                        SL((float)Math.Abs(tx - fx)), t, thick);
+                else
+                    canvas.DrawRect(PX((float)fx - t / 2), PY((float)Math.Min(fy, ty)),
+                        t, SL((float)Math.Abs(ty - fy)), thick);
+                canvas.DrawLine(PX((float)fx), PY((float)fy), PX((float)tx), PY((float)ty), preview);
+            }
+        }
+
+        var bitmap = CreateBitmapFast(surface, pw, ph);
+        if (bitmap is not null)
+        {
+            var old = EditorImage.Source;
+            EditorImage.Source = bitmap;
+            if (old is IDisposable od && !ReferenceEquals(old, bitmap)) od.Dispose();
+        }
+    }
+
+    private void DrawBaseImage(SKCanvas canvas, Func<float, float> px, Func<float, float> py, Func<float, float> sl)
+    {
+        if (_baseBitmap is null || _doc.BaseImageOpacity <= 0.01) return;
+        var w = (float)(_baseBitmap.Width * _doc.BaseImageScale);
+        var h = (float)(_baseBitmap.Height * _doc.BaseImageScale);
+        var x = px((float)_doc.BaseImageOffsetX);
+        var y = py((float)_doc.BaseImageOffsetY);
+        using var paint = new SKPaint
+        {
+            Color = new SKColor(255, 255, 255, (byte)(_doc.BaseImageOpacity * 255))
+        };
+        canvas.DrawBitmap(_baseBitmap, new SKRect(x, y, x + sl(w), y + sl(h)), paint);
+    }
+
+    private void DrawGrid(SKCanvas canvas, Func<float, float> px, Func<float, float> py, Func<float, float> sl, CanvasPalette pal)
+    {
+        var step = 0.5;
+        if (step * _scale < 14) step = 1;
+        if (step * _scale < 14) step = 2;
+        var b = CanvasHost.Bounds;
+        var left = PixelToMeters(new Point(0, 0)).X;
+        var right = PixelToMeters(new Point(b.Width, 0)).X;
+        var top = PixelToMeters(new Point(0, 0)).Y;
+        var bottom = PixelToMeters(new Point(0, b.Height)).Y;
+
+        using var minor = new SKPaint { Color = pal.GridMinor, StrokeWidth = 1 };
+        using var major = new SKPaint { Color = pal.GridMajor, StrokeWidth = 1 };
+        using var axis = new SKPaint { Color = pal.GridAxis, StrokeWidth = 1.4f };
+
+        for (var x = Math.Floor(left / step) * step; x <= right; x += step)
+        {
+            var paint = x == 0 ? axis : Math.Abs(x % (step * 2)) < 0.001 ? major : minor;
+            canvas.DrawLine(px((float)x), 0, px((float)x), (float)(b.Height * _renderScale), paint);
+        }
+        for (var y = Math.Floor(top / step) * step; y <= bottom; y += step)
+        {
+            var paint = y == 0 ? axis : Math.Abs(y % (step * 2)) < 0.001 ? major : minor;
+            canvas.DrawLine(0, py((float)y), (float)(b.Width * _renderScale), py((float)y), paint);
+        }
+    }
+
+    private static void DrawLabel(SKCanvas canvas, string text, float x, float y, float size, SKColor color)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        using var font = new SKFont(TextFace, size);
+        using var paint = new SKPaint { Color = color, IsAntialias = true };
+        canvas.DrawText(text, x, y + size * 0.35f, SKTextAlign.Center, font, paint);
+    }
