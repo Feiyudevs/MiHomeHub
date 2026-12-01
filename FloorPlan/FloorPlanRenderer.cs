@@ -1938,45 +1938,78 @@ public sealed class FloorPlanRenderer
         return path;
     }
 
+    /// <summary>
+    /// 家具的四档朝向坐标系：以包围盒中心为轴，按 0/90/180/270 顺时针把局部坐标 (u,v)
+    /// 映射回世界坐标，这样靠背、床头这些不对称细节会跟着一起转。
+    /// </summary>
+    private readonly record struct FurnitureFrame(double Cx, double Cy, double Length, double Depth, int Angle)
+    {
+        public static FurnitureFrame Of(FurnitureSpec f)
+        {
+            var angle = ((int)Math.Round(f.Rotation / 90d) * 90) % 360;
+            if (angle < 0)
+            {
+                angle += 360;
+            }
+
+            var sideways = angle is 90 or 270;
+            return new FurnitureFrame(
+                f.X + f.W / 2,
+                f.Y + f.D / 2,
+                sideways ? f.D : f.W,
+                sideways ? f.W : f.D,
+                angle);
+        }
+
+        public (double X, double Y) Map(double u, double v)
+        {
+            var lu = u - Length / 2;
+            var lv = v - Depth / 2;
+            return Angle switch
+            {
+                90 => (Cx - lv, Cy + lu),
+                180 => (Cx - lu, Cy - lv),
+                270 => (Cx + lv, Cy - lu),
+                _ => (Cx + lu, Cy + lv)
+            };
+        }
+
+        public Box3 Box(double u0, double v0, double z0, double u1, double v1, double z1)
+        {
+            var (ax, ay) = Map(u0, v0);
+            var (bx, by) = Map(u1, v1);
+            return new Box3(
+                Math.Min(ax, bx), Math.Min(ay, by), z0,
+                Math.Max(ax, bx), Math.Max(ay, by), z1);
+        }
+    }
+
     private static void BuildClayBed(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        var x0 = f.X;
-        var y0 = f.Y;
-        var x1 = f.X + f.W;
-        var y1 = f.Y + f.D;
         var body = f.Color ?? C(0xC9CDD3);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
 
-        AddRoundedBox(ops, ctx, new Box3(x0, y0, 0, x1, y1, 0.28), Scale(body, 0.96f), 0.18);
-        AddRoundedBox(ops, ctx, new Box3(x0 + 0.04, y0 + 0.06, 0.28, x1 - 0.04, y1 - 0.05, 0.46), Scale(body, 1.10f), 0.20);
-        AddRoundedBox(ops, ctx, new Box3(x0 + 0.08, y0 + 0.10, 0.46, x0 + f.W * 0.46, y0 + 0.42, 0.58), Scale(body, 1.22f), 0.32);
-        AddRoundedBox(ops, ctx, new Box3(x1 - f.W * 0.46, y0 + 0.10, 0.46, x1 - 0.08, y0 + 0.42, 0.58), Scale(body, 1.22f), 0.32);
-        AddRoundedBox(ops, ctx, new Box3(x0 - 0.02, y0 - 0.06, 0, x1 + 0.02, y0 + 0.06, 0.90), Scale(body, 0.98f), 0.30);
+        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, l, d, 0.28), Scale(body, 0.96f), 0.18);
+        AddRoundedBox(ops, ctx, fr.Box(0.04, 0.06, 0.28, l - 0.04, d - 0.05, 0.46), Scale(body, 1.10f), 0.20);
+        AddRoundedBox(ops, ctx, fr.Box(0.08, 0.10, 0.46, l * 0.46, 0.42, 0.58), Scale(body, 1.22f), 0.32);
+        AddRoundedBox(ops, ctx, fr.Box(l - l * 0.46, 0.10, 0.46, l - 0.08, 0.42, 0.58), Scale(body, 1.22f), 0.32);
+        AddRoundedBox(ops, ctx, fr.Box(-0.02, -0.06, 0, l + 0.02, 0.06, 0.90), Scale(body, 0.98f), 0.30);
     }
 
     private static void BuildClaySofa(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        var x0 = f.X;
-        var y0 = f.Y;
-        var x1 = f.X + f.W;
-        var y1 = f.Y + f.D;
         var body = f.Color ?? C(0xC9CDD3);
-        var alongX = f.W >= f.D;
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
 
-        // 统一让靠背贴较靠北（y0）的一侧；旋转的沙发按长短边自适应
-        if (alongX)
-        {
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0, x1, y1, 0.38), body, 0.18);
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0.38, x1, y0 + 0.24, 0.74), Scale(body, 1.04f), 0.22);
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0, x0 + 0.18, y1, 0.58), Scale(body, 1.06f), 0.24);
-            AddRoundedBox(ops, ctx, new Box3(x1 - 0.18, y0, 0, x1, y1, 0.58), Scale(body, 1.06f), 0.24);
-        }
-        else
-        {
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0, x1, y1, 0.38), body, 0.18);
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0.38, x0 + 0.24, y1, 0.74), Scale(body, 1.04f), 0.22);
-            AddRoundedBox(ops, ctx, new Box3(x0, y0, 0, x1, y0 + 0.18, 0.58), Scale(body, 1.06f), 0.24);
-            AddRoundedBox(ops, ctx, new Box3(x0, y1 - 0.18, 0, x1, y1, 0.58), Scale(body, 1.06f), 0.24);
-        }
+        // 靠背固定贴局部 v=0 那侧，旋转时整组一起转（0/90/180/270 四档各自成一个朝向）
+        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, l, d, 0.38), body, 0.18);
+        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0.38, l, 0.24, 0.74), Scale(body, 1.04f), 0.22);
+        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, 0.18, d, 0.58), Scale(body, 1.06f), 0.24);
+        AddRoundedBox(ops, ctx, fr.Box(l - 0.18, 0, 0, l, d, 0.58), Scale(body, 1.06f), 0.24);
     }
 
     private static void BuildClayTable(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
@@ -1988,11 +2021,17 @@ public sealed class FloorPlanRenderer
         var body = f.Color ?? C(0xC9CDD3);
         var topZ = Math.Max(0.45, f.H);
 
-        AddRoundedBox(ops, ctx, new Box3(x0, y0, topZ - 0.05, x1, y1, topZ), Scale(body, 1.10f), 0.30);
+        // 餐桌是长条桌：圆角要收得很紧，不然短边一圆就成了椭圆/跑道形
+        var isDining = f.Kind == FurnitureKind.DiningTable;
+        var corner = isDining
+            ? Math.Min(0.06, Math.Min(f.W, f.D) * 0.08)
+            : Math.Min(0.30, Math.Min(f.W, f.D) * 0.5);
+
+        AddRoundedBox(ops, ctx, new Box3(x0, y0, topZ - 0.05, x1, y1, topZ), Scale(body, 1.10f), corner);
         AddRoundedBox(
             ops, ctx,
             new Box3(x0 + f.W * 0.32, y0 + f.D * 0.32, 0, x1 - f.W * 0.32, y1 - f.D * 0.32, topZ - 0.05),
-            Scale(body, 0.94f), 0.24);
+            Scale(body, 0.94f), corner * 0.8);
     }
 
     private static void BuildClaySeat(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)

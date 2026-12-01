@@ -70,6 +70,10 @@ public sealed class FloorPlanDocument
         public double Sill { get; set; }
         public double Top { get; set; }
         public string Kind { get; set; } = "Door";
+        /// <summary>门扇合页是否在洞口靠 To 的一端；false 表示合页在 From 端。</summary>
+        public bool HingeAtEnd { get; set; }
+        /// <summary>门扇朝墙的哪一侧开：+1 为墙法线正方向，-1 为反向。</summary>
+        public int Side { get; set; } = 1;
     }
 
     public sealed class WallDto
@@ -179,6 +183,260 @@ public sealed class FloorPlanDocument
         return doc;
     }
 
+    /// <summary>
+    /// 用墙线围出的封闭区域（还没画房间时当作地板）。做法：把每段墙当成一条「不可穿越的边」，
+    /// 在墙坐标切出的网格上从外面做一次漫水，进不去的格子就是屋里。
+    /// 返回的是贴着墙线内侧的轮廓，所以地板不会跑到墙外面去。
+    /// </summary>
+    public static List<PointDto[]> WallEnclosedRegions(
+        IReadOnlyList<WallDto>? walls,
+        double minArea = 1.0)
+    {
+        var regions = new List<PointDto[]>();
+        if (walls is null || walls.Count < 4) return regions;
+
+        // 网格线：把所有墙的坐标取成竖线 / 横线（同一条线合并），再各自向外留一格当“外面”
+        var xRaw = new List<double>();
+        var yRaw = new List<double>();
+        foreach (var w in walls)
+        {
+            if (w.AlongX)
+            {
+                xRaw.Add(Math.Min(w.From, w.To));
+                xRaw.Add(Math.Max(w.From, w.To));
+                yRaw.Add(w.At);
+            }
+            else
+            {
+                yRaw.Add(Math.Min(w.From, w.To));
+                yRaw.Add(Math.Max(w.From, w.To));
+                xRaw.Add(w.At);
+            }
+        }
+
+        var xLines = WallAxisLines(xRaw);
+        var yLines = WallAxisLines(yRaw);
+        if (xLines.Count < 3 || yLines.Count < 3) return regions;
+
+        const double margin = 1.5;
+        xLines.Insert(0, xLines[0] - margin);
+        xLines.Add(xLines[^1] + margin);
+        yLines.Insert(0, yLines[0] - margin);
+        yLines.Add(yLines[^1] + margin);
+
+        var nx = xLines.Count - 1;
+        var ny = yLines.Count - 1;
+
+        // 格与格之间的通道：blockV 跨横线（上下相邻），blockH 跨竖线（左右相邻）
+        var blockV = new bool[nx, ny + 1];
+        var blockH = new bool[nx + 1, ny];
+
+        foreach (var w in walls)
+        {
+            if (w.AlongX)
+            {
+                var j = NearestLine(yLines, w.At);
+                if (j < 0) continue;
+                var a = Math.Min(w.From, w.To);
+                var b = Math.Max(w.From, w.To);
+                for (var i = 0; i < nx; i++)
+                {
+                    if (Math.Min(b, xLines[i + 1]) - Math.Max(a, xLines[i]) > 1e-4) blockV[i, j] = true;
+                }
+            }
+            else
+            {
+                var i = NearestLine(xLines, w.At);
+                if (i < 0) continue;
+                var a = Math.Min(w.From, w.To);
+                var b = Math.Max(w.From, w.To);
+                for (var j = 0; j < ny; j++)
+                {
+                    if (Math.Min(b, yLines[j + 1]) - Math.Max(a, yLines[j]) > 1e-4) blockH[i, j] = true;
+                }
+            }
+        }
+
+        // 从边界往里漫水：漫到的都是屋外（墙有缺口时会漏进去，那时就不铺地板）
+        var outside = new bool[nx, ny];
+        var queue = new Queue<(int I, int J)>();
+        void Push(int i, int j)
+        {
+            if (i < 0 || j < 0 || i >= nx || j >= ny || outside[i, j]) return;
+            outside[i, j] = true;
+            queue.Enqueue((i, j));
+        }
+
+        for (var i = 0; i < nx; i++)
+        {
+            Push(i, 0);
+            Push(i, ny - 1);
+        }
+
+        for (var j = 0; j < ny; j++)
+        {
+            Push(0, j);
+            Push(nx - 1, j);
+        }
+
+        while (queue.Count > 0)
+        {
+            var (i, j) = queue.Dequeue();
+            if (!blockH[i + 1, j]) Push(i + 1, j);
+            if (!blockH[i, j]) Push(i - 1, j);
+            if (!blockV[i, j + 1]) Push(i, j + 1);
+            if (!blockV[i, j]) Push(i, j - 1);
+        }
+
+        var inside = new bool[nx, ny];
+        var cellCount = 0;
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            if (outside[i, j]) continue;
+            inside[i, j] = true;
+            cellCount++;
+        }
+
+        if (cellCount == 0) return regions;
+
+        // 沿着屋里格子的边界走一圈：每个屋格贡献「外侧那几条边」，首尾相接就是轮廓
+        var starts = new Dictionary<(int, int), List<(int X, int Y)>>();
+        void Edge((int X, int Y) from, (int X, int Y) to)
+        {
+            if (!starts.TryGetValue(from, out var list))
+            {
+                list = new List<(int, int)>();
+                starts[from] = list;
+            }
+
+            list.Add(to);
+        }
+
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            if (!inside[i, j]) continue;
+            if (j == 0 || !inside[i, j - 1]) Edge((i + 1, j), (i, j));
+            if (i == nx - 1 || !inside[i + 1, j]) Edge((i + 1, j + 1), (i + 1, j));
+            if (j == ny - 1 || !inside[i, j + 1]) Edge((i, j + 1), (i + 1, j + 1));
+            if (i == 0 || !inside[i - 1, j]) Edge((i, j), (i, j + 1));
+        }
+
+        var used = new HashSet<((int X, int Y) From, (int X, int Y) To)>();
+        foreach (var (start, ends) in starts)
+        {
+            foreach (var firstTo in ends)
+            {
+                if (used.Contains((start, firstTo))) continue;
+
+                var loop = new List<(int X, int Y)> { start };
+                var from = start;
+                var to = firstTo;
+                while (true)
+                {
+                    if (!used.Add((from, to))) break;
+                    loop.Add(to);
+                    if (to == start) break;
+                    if (!starts.TryGetValue(to, out var nexts)) break;
+
+                    (int X, int Y)? chosen = null;
+                    foreach (var n in nexts)
+                    {
+                        if (used.Contains((to, n))) continue;
+                        chosen = n;
+                        break;
+                    }
+
+                    if (chosen is null) break;
+                    from = to;
+                    to = chosen.Value;
+                }
+
+                if (loop.Count < 5) continue; // 一个矩形格子至少 5 个点（首尾重复一次）
+                var pts = SimplifyLoop(loop, xLines, yLines);
+                if (pts.Count < 4) continue;
+                if (Math.Abs(Area(pts)) / 2 < minArea) continue; // Area 返回的是两倍面积
+                regions.Add(pts.ToArray());
+            }
+        }
+
+        return regions;
+    }
+
+    private static List<double> WallAxisLines(List<double> raw)
+    {
+        raw.Sort();
+        var lines = new List<double>();
+        foreach (var v in raw)
+        {
+            if (lines.Count == 0 || Math.Abs(lines[^1] - v) > 1e-3) lines.Add(v);
+        }
+
+        return lines;
+    }
+
+    private static int NearestLine(List<double> lines, double value)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (Math.Abs(lines[i] - value) <= 1e-3) return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>轮廓转成米制坐标，并把同一条直线上的中间点去掉。</summary>
+    private static List<PointDto> SimplifyLoop(
+        List<(int X, int Y)> loop,
+        List<double> xLines,
+        List<double> yLines)
+    {
+        var pts = new List<PointDto>(loop.Count);
+        foreach (var (x, y) in loop)
+        {
+            var px = new PointDto(
+                Math.Round(xLines[Math.Clamp(x, 0, xLines.Count - 1)], 4),
+                Math.Round(yLines[Math.Clamp(y, 0, yLines.Count - 1)], 4));
+            if (pts.Count > 0 && Math.Abs(pts[^1].X - px.X) < 1e-6 && Math.Abs(pts[^1].Y - px.Y) < 1e-6) continue;
+            pts.Add(px);
+        }
+
+        if (pts.Count > 1
+            && Math.Abs(pts[0].X - pts[^1].X) < 1e-6
+            && Math.Abs(pts[0].Y - pts[^1].Y) < 1e-6)
+        {
+            pts.RemoveAt(pts.Count - 1);
+        }
+
+        var simple = new List<PointDto>();
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var prev = pts[(i - 1 + pts.Count) % pts.Count];
+            var next = pts[(i + 1) % pts.Count];
+            var collinearX = Math.Abs(prev.Y - pts[i].Y) < 1e-6 && Math.Abs(next.Y - pts[i].Y) < 1e-6;
+            var collinearY = Math.Abs(prev.X - pts[i].X) < 1e-6 && Math.Abs(next.X - pts[i].X) < 1e-6;
+            if (collinearX || collinearY) continue;
+            simple.Add(pts[i]);
+        }
+
+        return simple;
+    }
+
+    /// <summary>鞋带公式的两倍面积（正负代表绕向）。</summary>
+    private static double Area(List<PointDto> pts)
+    {
+        double sum = 0;
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+
+        return sum;
+    }
+
     public FloorPlanScene ToScene()
     {
         var scene = new FloorPlanScene
@@ -237,6 +495,29 @@ public sealed class FloorPlanDocument
                 Icon = ParseEnum(d.Icon, DeviceIconKind.Light),
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn
             });
+
+        // 只画了围墙、还没建房间：把墙围出来的封闭区域铺成地板（贴着墙线内侧，不会跑到墙外）
+        if (scene.Rooms.Count == 0)
+        {
+            var index = 0;
+            foreach (var region in WallEnclosedRegions(Walls))
+            {
+                var poly = new Point2[region.Length];
+                for (var i = 0; i < region.Length; i++)
+                {
+                    poly[i] = new Point2(region[i].X, region[i].Y);
+                }
+
+                index++;
+                scene.Rooms.Add(new RoomSpec(
+                    $"wall_floor_{index}",
+                    "",
+                    poly,
+                    new SKColor(0xBF, 0xB7, 0xA8),   // 比样张地板压暗一档，整片铺开时不会发白
+                    FloorPattern.Wood,
+                    false));
+            }
+        }
 
         return scene;
     }

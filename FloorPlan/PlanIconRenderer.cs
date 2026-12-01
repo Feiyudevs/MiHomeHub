@@ -254,6 +254,53 @@ public static class PlanIconRenderer
                 }
                 break;
 
+            case "Fan":
+                using (var p = Fill(body))
+                {
+                    for (var i = 0; i < 3; i++)
+                    {
+                        c.Save();
+                        c.RotateDegrees(i * 120, 32, 32);
+                        c.DrawOval(32, 24, 5, 11, p);
+                        c.Restore();
+                    }
+                }
+                using (var s = Stroke(line, 1.4f)) c.DrawCircle(32, 32, 15, s);
+                using (var p = Fill(warm)) c.DrawCircle(32, 32, 4, p);
+                break;
+
+            case "Switch":
+                Round(c, 12, 20, 40, 24, 8, body, line);
+                using (var s = Stroke(line, 1.2f)) c.DrawLine(32, 20, 32, 44, s);
+                using (var p = Fill(warm))
+                {
+                    c.DrawRoundRect(17, 26, 10, 12, 4, 4, p);
+                    c.DrawRoundRect(37, 26, 10, 12, 4, 4, p);
+                }
+                break;
+
+            case "Speaker":
+                Round(c, 20, 18, 24, 28, 9, body, line);
+                using (var s = Stroke(line, 1.4f)) c.DrawCircle(32, 33, 7, s);
+                using (var p = Fill(warm)) c.DrawCircle(32, 24, 2.2f, p);
+                break;
+
+            case "Sensor":
+                using (var s = Stroke(line, 1.5f))
+                {
+                    c.DrawCircle(32, 32, 6, s);
+                    c.DrawCircle(32, 32, 13, s);
+                    c.DrawCircle(32, 32, 20, s);
+                }
+                using (var p = Fill(warm)) c.DrawCircle(32, 32, 3, p);
+                break;
+
+            case "Appliance":
+                Round(c, 12, 16, 40, 34, 7, body, line);
+                using (var s = Stroke(line, 1.2f)) c.DrawLine(12, 28, 52, 28, s);
+                using (var p = Fill(warm)) c.DrawCircle(20, 22, 2.6f, p);
+                break;
+
             default:
                 Round(c, 16, 16, 32, 32, 6, body, line);
                 break;
@@ -283,6 +330,20 @@ public static class PlanIconRenderer
                         c.DrawLine(32 + dx * 17, 32 + dy * 17, 32 + dx * 24, 32 + dy * 24, s);
                 }
                 break;
+
+            case "Vacuum":
+            {
+                Round(c, 13, 13, 38, 38, 19, body, line);
+                using (var ring = Stroke(line, 1.4f))
+                using (var brush = Stroke(warm, 2.4f))
+                {
+                    c.DrawCircle(32, 32, 14, ring);
+                    c.DrawCircle(32, 32, 6, brush);
+                }
+                using (var p = Fill(alt))
+                    c.DrawCircle(32, 20, 3.2f, p);
+                break;
+            }
 
             case "Ac":
                 Round(c, 10, 24, 44, 16, 6, body, line);
@@ -327,6 +388,53 @@ public static class PlanIconRenderer
                     c.DrawLine(40, 48, 40, 54, s);
                 }
                 using (var p = Fill(warm.WithAlpha(0x88))) c.DrawCircle(32, 32, 5, p);
+                break;
+
+            case "Fan":
+                using (var p = Fill(body))
+                {
+                    for (var i = 0; i < 3; i++)
+                    {
+                        c.Save();
+                        c.RotateDegrees(i * 120, 32, 32);
+                        c.DrawOval(32, 24, 5, 11, p);
+                        c.Restore();
+                    }
+                }
+                using (var s = Stroke(line, 1.4f)) c.DrawCircle(32, 32, 15, s);
+                using (var p = Fill(warm)) c.DrawCircle(32, 32, 4, p);
+                break;
+
+            case "Switch":
+                Round(c, 12, 20, 40, 24, 8, body, line);
+                using (var s = Stroke(line, 1.2f)) c.DrawLine(32, 20, 32, 44, s);
+                using (var p = Fill(warm))
+                {
+                    c.DrawRoundRect(17, 26, 10, 12, 4, 4, p);
+                    c.DrawRoundRect(37, 26, 10, 12, 4, 4, p);
+                }
+                break;
+
+            case "Speaker":
+                Round(c, 20, 18, 24, 28, 9, body, line);
+                using (var s = Stroke(line, 1.4f)) c.DrawCircle(32, 33, 7, s);
+                using (var p = Fill(warm)) c.DrawCircle(32, 24, 2.2f, p);
+                break;
+
+            case "Sensor":
+                using (var s = Stroke(line, 1.5f))
+                {
+                    c.DrawCircle(32, 32, 6, s);
+                    c.DrawCircle(32, 32, 13, s);
+                    c.DrawCircle(32, 32, 20, s);
+                }
+                using (var p = Fill(warm)) c.DrawCircle(32, 32, 3, p);
+                break;
+
+            case "Appliance":
+                Round(c, 12, 16, 40, 34, 7, body, line);
+                using (var s = Stroke(line, 1.2f)) c.DrawLine(12, 28, 52, 28, s);
+                using (var p = Fill(warm)) c.DrawCircle(20, 22, 2.6f, p);
                 break;
 
             default:

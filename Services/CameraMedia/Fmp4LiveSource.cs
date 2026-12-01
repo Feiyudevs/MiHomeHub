@@ -66,7 +66,20 @@ public sealed class Fmp4LiveSource : IDisposable
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
-            resp.EnsureSuccessStatusCode();
+            if (!resp.IsSuccessStatusCode)
+            {
+                // 画面源把失败原因写在响应体里（「streams: miss: …」之类），
+                // 只把状态码抛出去等于什么都没说，排查时看不到是哪一步断的
+                var body = "";
+                try { body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult().Trim(); }
+                catch { /* 读不到响应体就只报状态码 */ }
+                if (body.Length > 200) body = body[..200];
+                resp.Dispose();
+                error = body.Length > 0
+                    ? $"画面源返回 {resp.StatusCode}：{body}"
+                    : $"画面源返回 {resp.StatusCode}";
+                return false;
+            }
             _response = resp;
             _stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
         }

@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
@@ -203,6 +204,71 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>
+    /// 这一路的会话在画面源里握死了（连着几次都开不出来）：重启一次画面源把旧连接全清掉。
+    /// 别处还有正在播的流就不动——重启会把它们一起掐断，这种情况下宁可直接报错让用户再点一次。
+    /// </summary>
+    public static async Task<bool> ResetIfIdleAsync(string exceptDid, CancellationToken ct = default)
+    {
+        var host = MijiaAuth.LoadOrEmpty();
+        var uid = host.Auth.UserId;
+        var token = host.Auth.PassToken;
+        if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token)) return false;
+
+        string exe;
+        try { exe = EnsureBinary(); }
+        catch { return false; }
+
+        string baseUrl;
+        lock (Gate)
+        {
+            if (_process is not { HasExited: false }) return false;
+            baseUrl = _baseUrl;
+        }
+        if (baseUrl.Length == 0) return false;
+
+        if (!await IsIdleAsync(baseUrl, exceptDid, ct).ConfigureAwait(false)) return false;
+
+        lock (Gate)
+        {
+            try
+            {
+                StopLocked();
+                StartProcess(exe, uid, token);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        var url = BaseUrl;
+        return url.Length > 0 && await WaitReadyAsync(url, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>除了 <paramref name="exceptDid"/> 这一路，没有别人挂在画面源上（没人正在看画面）。</summary>
+    private static async Task<bool> IsIdleAsync(string baseUrl, string exceptDid, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await Http.GetAsync(baseUrl + "/api/streams", ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return false;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            foreach (var stream in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(stream.Name, exceptDid, StringComparison.Ordinal)) continue;
+                if (!stream.Value.TryGetProperty("consumers", out var consumers)) continue;
+                if (consumers.ValueKind == JsonValueKind.Array && consumers.GetArrayLength() > 0) return false;
+            }
+            return true;
+        }
+        catch
+        {
+            // 问不出来就不重启，别为了修一路把别的弄断
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 让云台摄像头走一步（1 左 / 2 右 / 3 上 / 4 下），或停下（-1001）。
     /// 命令走这一路流已经握住的 P2P 会话：摄像头只认一条会话，画面没在播就转不了。
     /// 失败原因直接给界面，不抛异常。
@@ -364,11 +430,13 @@ public static class CameraGo2Rtc
         psi.ArgumentList.Add("-config");
         psi.ArgumentList.Add(configPath);
 
-        // macOS 上程序被强杀时子进程会留下来（没有 Job Object 兜底），下次启动先收掉上一份。
-        if (OperatingSystem.IsMacOS()) KillStale(dir);
+        // 上一次没退干净的画面源会一直占着摄像机的 P2P 会话（摄像头只认一条），
+        // 新的一路再握手就可能被拒。程序被强杀时 Job Object 不一定来得及收，
+        // 所以每次起之前先按 pid 文件收掉上一份，两个平台都做。
+        KillStale(dir);
 
         var proc = Process.Start(psi) ?? throw new InvalidOperationException("启动画面源进程失败");
-        if (OperatingSystem.IsMacOS()) WritePid(dir, proc.Id);
+        WritePid(dir, proc.Id);
         // 上一个实例可能还没放掉日志文件：写不进去也不能挡住启动
         StreamWriter? log = null;
         try { log = new StreamWriter(logPath, append: true) { AutoFlush = true }; }
@@ -432,12 +500,31 @@ public static class CameraGo2Rtc
 
             using var old = Process.GetProcessById(pid);
             // 只认自己释放出来的那份：同名但别的路径的进程不动
-            if (string.Equals(old.ProcessName, ExeName, StringComparison.OrdinalIgnoreCase))
+            if (IsOurBinary(old, dir))
                 old.Kill(entireProcessTree: true);
         }
         catch
         {
             // 找不到 / 已经退出 / 没权限，都当没有遗留
+        }
+    }
+
+    /// <summary>这个进程是不是数据目录里那份画面源（按名字 + 所在目录认，不按前缀通配）。</summary>
+    private static bool IsOurBinary(Process p, string dir)
+    {
+        var name = Path.GetFileNameWithoutExtension(Path.Combine(dir, ExeName));
+        if (!string.Equals(p.ProcessName, name, StringComparison.OrdinalIgnoreCase)) return false;
+
+        try
+        {
+            var path = p.MainModule?.FileName;
+            if (path == null) return true;
+            return string.Equals(Path.GetDirectoryName(path), dir, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            // 拿不到模块路径时按名字认：这个数据目录下只会有这一份
+            return true;
         }
     }
 

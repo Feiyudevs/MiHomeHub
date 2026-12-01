@@ -127,7 +127,13 @@ public enum DeviceIconKind
     Ac,
     Curtain,
     Camera,
-    BathHeater
+    BathHeater,
+    Fan,
+    Switch,
+    Speaker,
+    Sensor,
+    Vacuum,
+    Appliance
 }
 
 public sealed class DeviceSpec

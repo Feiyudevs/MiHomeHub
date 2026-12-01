@@ -49,6 +49,23 @@ public partial class FloorPlanDemoWindow : CustomWindow
     private double _animFromZoom;
     private double _animFromWeight;
 
+    // ---------------------------------------------------------------------
+    // 拖拽旋转：拖动过程按位移连续跟手，松手再收回到最近的正方位。
+    // 为什么不能停在中间角度：投影是固定 2:1 等距（Cos30 / 0.56），只有
+    // 0/90/180/270 时横竖两组墙才对称；任意中间角都会把平面压扁成斜梯形，
+    // 白模会看着像被拉变形，所以最终只允许落在这四个机位上。
+    // ---------------------------------------------------------------------
+    private const double RotateDegPerPixel = 0.38;   // 横向滑 1000px 约转 380°
+    private const double RotateStartThreshold = 8;   // 和「点一下」的容差同一档
+    private bool _rotatePending;                     // 已按下，还没判断是点击还是拖
+    private bool _rotating;
+    private Point _rotateOrigin;
+    private double _rotateStartTarget;
+
+    // 拖动期间的轻浮层：只挪已有圆点和标签，不重建控件、不画光晕，帧率才跟得上手
+    private bool _lightOverlay;
+    private readonly List<(Border Pill, FloorPlanRoomLabel Label)> _labelRefs = new();
+
     public FloorPlanDemoWindow()
     {
         InitializeComponent();
@@ -78,6 +95,8 @@ public partial class FloorPlanDemoWindow : CustomWindow
         SceneHost.PointerReleased += OnSceneReleased;
         SceneHost.PointerMoved += OnSceneMoved;
         SceneHost.PointerExited += OnSceneLeave;
+        SceneHost.PointerCaptureLost += OnSceneCaptureLost;
+        ToolTip.SetTip(SceneHost, "按住拖动可旋转视角 · 滚轮缩放 · 点房间聚焦");
         Closed += (_, _) =>
         {
             _resizeTimer.Stop();
@@ -144,9 +163,23 @@ public partial class FloorPlanDemoWindow : CustomWindow
 
     private void RenderScene()
     {
-        if (SceneHost.Bounds.Width < 80 || SceneHost.Bounds.Height < 80)
+        if (!RenderImage())
         {
             return;
+        }
+
+        BuildOverlay();
+    }
+
+    /// <summary>
+    /// 只重画 Skia 位图，不碰 Avalonia 浮层。拖动旋转每帧都走这条轻路径：
+    /// 浮层 30+ 个控件每帧重建会把手感拖成幻灯，点位另外用 SyncOverlayPositions 平移。
+    /// </summary>
+    private bool RenderImage()
+    {
+        if (SceneHost.Bounds.Width < 80 || SceneHost.Bounds.Height < 80)
+        {
+            return false;
         }
 
         try
@@ -164,12 +197,69 @@ public partial class FloorPlanDemoWindow : CustomWindow
 
             _renderResult = result;
             SceneImage.Source = result.Image;
-            BuildOverlay();
+            return true;
         }
         catch (Exception ex)
         {
             Debug.WriteLine(ex);
             StatusText.Text = "渲染失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>拖动中的一帧：先出位图，再把圆点 / 房间标签挪到新投影位置。</summary>
+    private void RenderRotatingFrame()
+    {
+        if (!RenderImage())
+        {
+            return;
+        }
+
+        SyncOverlayPositions();
+    }
+
+    /// <summary>只平移已有浮层元素；数量对不上（可见性中途变化）就退回完整重建。</summary>
+    private void SyncOverlayPositions()
+    {
+        if (_renderResult is not { } result)
+        {
+            return;
+        }
+
+        var projector = result.Projector;
+        foreach (var device in _scene.Devices)
+        {
+            if (!_markers.TryGetValue(device.Id, out var marker))
+            {
+                continue;
+            }
+
+            var position = projector.ProjectLogical(device.X, device.Y, device.Z);
+            Canvas.SetLeft(marker.Root, position.X - 15);
+            Canvas.SetTop(marker.Root, position.Y - 15);
+        }
+
+        if (result.RoomLabels.Count != _labelRefs.Count)
+        {
+            if (_showLabels)
+            {
+                BuildOverlay();   // 标签数量对不上（可见性中途变了），重建一版再继续
+            }
+
+            return;
+        }
+
+        if (!_showLabels)
+        {
+            return;
+        }
+
+        for (var i = 0; i < _labelRefs.Count; i++)
+        {
+            var label = result.RoomLabels[i];
+            var (pill, _) = _labelRefs[i];
+            Canvas.SetLeft(pill, label.Position.X - pill.DesiredSize.Width / 2);
+            Canvas.SetTop(pill, label.Position.Y - pill.DesiredSize.Height / 2);
         }
     }
 
@@ -182,10 +272,12 @@ public partial class FloorPlanDemoWindow : CustomWindow
 
         OverlayCanvas.Children.Clear();
         GlowCanvas.Children.Clear();
+        GlowCanvas.IsVisible = !_lightOverlay;
         _markers.Clear();
+        _labelRefs.Clear();
 
         // 聚焦房间的高亮描边：随聚焦权重淡入淡出
-        if (_focusRoom is { } focused && _focusWeight > 0.01)
+        if (!_lightOverlay && _focusRoom is { } focused && _focusWeight > 0.01)
         {
             var points = new Avalonia.Points();
             foreach (var q in focused.Polygon)
@@ -206,7 +298,7 @@ public partial class FloorPlanDemoWindow : CustomWindow
         }
 
         // 悬停光晕：只在房间中心浮一团轻微白光，不再整块填充房间
-        if (_hoverRoom is { } hovered && !ReferenceEquals(hovered, _focusRoom))
+        if (!_lightOverlay && _hoverRoom is { } hovered && !ReferenceEquals(hovered, _focusRoom))
         {
             var hoverPts = hovered.Polygon
                 .Select(q => result.Projector.ProjectLogical(q.X, q.Y, 0))
@@ -244,11 +336,15 @@ public partial class FloorPlanDemoWindow : CustomWindow
             Canvas.SetLeft(pill, label.Position.X - pill.DesiredSize.Width / 2);
             Canvas.SetTop(pill, label.Position.Y - pill.DesiredSize.Height / 2);
             OverlayCanvas.Children.Add(pill);
+            _labelRefs.Add((pill, label));
         }
 
         if (_showDevices)
         {
-            RefreshGlows();
+            if (!_lightOverlay)
+            {
+                RefreshGlows();   // 灯光暖光池的椭圆不随旋转变形，拖动期间先收起
+            }
 
             foreach (var device in _scene.Devices)
             {
@@ -460,6 +556,16 @@ public partial class FloorPlanDemoWindow : CustomWindow
             "M4,7 H8 L10,5 H14 L16,7 H20 V19 H4 Z M12,9 A3.2,3.2 0 1 0 12.01,9",
         DeviceIconKind.BathHeater =>
             "M4,5 H20 V10 H4 Z M7,13 V17 M12,13 V19 M17,13 V17 M7,10 V12 M12,10 V12 M17,10 V12",
+        DeviceIconKind.Fan =>
+            "M12,12 A2.4,2.4 0 1 0 12.01,12 M12,5 C14.5,8 14,9.5 12,10 M19,12 C16,14.5 14.5,14 14,12 M12,19 C9.5,16 10,14.5 12,14 M5,12 C8,9.5 9.5,10 10,12",
+        DeviceIconKind.Switch =>
+            "M4,7 H20 V17 H4 Z M12,7 V17 M7,10 H9 M7,14 H9 M15,10 H17 M15,14 H17",
+        DeviceIconKind.Speaker =>
+            "M12,9 V15 M8,8 H10 L14,5 V19 L10,16 H8 Z",
+        DeviceIconKind.Sensor =>
+            "M12,12 m0,-2 a2,2 0 1 0 0,4 a2,2 0 1 0 0,-4 M8,8 A5.6,5.6 0 1 0 8,16 M5,5 A9.8,9.8 0 1 0 5,19",
+        DeviceIconKind.Appliance =>
+            "M4,6 H20 V18 H4 Z M4,11 H20 M9,6 V11",
         _ => "M4,12 H20"
     };
 
@@ -470,6 +576,9 @@ public partial class FloorPlanDemoWindow : CustomWindow
             return;
         }
 
+        // 标题条整条吃掉按下：双击最大化也不能冒泡成「开始拖拽旋转」再误触取消聚焦
+        e.Handled = true;
+
         if (e.ClickCount == 2)
         {
             WindowState = WindowState == Avalonia.Controls.WindowState.Maximized
@@ -478,6 +587,7 @@ public partial class FloorPlanDemoWindow : CustomWindow
             return;
         }
 
+        // 标题条自己吃掉按下：否则冒泡到 SceneHost 会被当成「开始拖拽旋转」
         BeginMoveDrag(e);
     }
 
@@ -517,11 +627,12 @@ public partial class FloorPlanDemoWindow : CustomWindow
         }
     }
 
-    /// <summary>换一个方位看全屋：0/90/180/270 四个固定机位，带缓动过渡。</summary>
+    /// <summary>换一个方位看全屋：从当前任意角度往前走一个 90°，带缓动过渡。</summary>
     private void OnOrientPressed(object? sender, PointerPressedEventArgs e)
     {
         e.Handled = true;
-        _angleTarget += 90;
+        // 拖拽停在 137° 这种中间角度时，按一下应该到 180°，而不是回到从 0 起的网格
+        _angleTarget = (Math.Floor(_angleTarget / 90) + 1) * 90;
         UpdateThemeText();
         AnimateTo();
     }
@@ -625,6 +736,21 @@ public partial class FloorPlanDemoWindow : CustomWindow
 
     private void OnSceneMoved(object? sender, PointerEventArgs e)
     {
+        if (_rotatePending)
+        {
+            var pos = e.GetPosition(SceneHost);
+            if (!_rotating && Math.Abs(pos.X - _rotateOrigin.X) >= RotateStartThreshold)
+            {
+                BeginRotate();
+            }
+
+            if (_rotating)
+            {
+                DragRotate(pos);
+                return;
+            }
+        }
+
         RoomSpec? hit = null;
         if (_renderResult is { } result)
         {
@@ -643,6 +769,11 @@ public partial class FloorPlanDemoWindow : CustomWindow
 
     private void OnSceneLeave(object? sender, PointerEventArgs e)
     {
+        if (_rotating || _rotatePending)
+        {
+            return;   // 抓着指针时离开画面不算离开，拖动还在继续
+        }
+
         if (_hoverRoom is not null)
         {
             _hoverRoom = null;
@@ -658,41 +789,93 @@ public partial class FloorPlanDemoWindow : CustomWindow
             return;
         }
 
-        RoomSpec? hit = null;
-        if (_renderResult is { } result)
+        var pos = e.GetPosition(SceneHost);
+
+        // 一次按下同时起两种手势：没越过阈值＝点一下房间聚焦，越过了＝拖拽转视角。
+        // 命中判定先存着、留到抬起才用，拖动期间不该让房间聚焦插一脚。
+        _pressPending = true;
+        _pressOrigin = pos;
+        _pressRoom = _renderResult is { } result ? HitRoom(result, pos) : null;
+
+        _rotatePending = true;
+        _rotating = false;
+        _rotateOrigin = pos;
+        _rotateStartTarget = _angleTarget;
+
+        // 抓住指针：拖到窗口外也继续转，松手事件一定回到 SceneHost
+        e.Pointer.Capture(SceneHost);
+        e.Handled = true;
+    }
+
+    /// <summary>越过阈值：停掉还在跑的缓动，切成跟手模式，浮层降到轻量。</summary>
+    private void BeginRotate()
+    {
+        _rotating = true;
+        _pressPending = false;      // 这一下不再可能算点击
+        _animTimer.Stop();
+
+        // 从「画面上正在显示的方位」起转：上一段缓动被打断时不能跳到它的终点
+        _angleTarget = _angle;
+        _rotateStartTarget = _angle;
+
+        _hoverRoom = null;
+        SceneHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+
+        // 光晕 / 高亮 / 暖光池是给静止画面配的装饰：拖动时每帧重投影代价高、还闪，
+        // 先重建一版只含标签与圆点的浮层，松手再补回完整版。
+        _lightOverlay = true;
+        BuildOverlay();
+    }
+
+    /// <summary>跟手：横向位移直接映射成方位，不走缓动、每帧出图。</summary>
+    private void DragRotate(Point pos)
+    {
+        // 往右拖，户型逆时针转（方位角增大）；和上一版相反，按实际手感调过
+        var target = _rotateStartTarget + (pos.X - _rotateOrigin.X) * RotateDegPerPixel;
+
+        _angleTarget = target;
+        _angle = target;   // 拖动期间当前值就是目标值，没有插值
+
+        UpdateThemeText();
+        RenderRotatingFrame();
+    }
+
+    private void OnSceneReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var wasRotating = _rotating;
+        var wasPress = _pressPending;
+
+        _rotatePending = false;
+        _rotating = false;
+        _pressPending = false;
+        e.Pointer.Capture(null);
+        SceneHost.Cursor = Cursor.Default;
+
+        if (wasRotating)
         {
-            hit = HitRoom(result, e.GetPosition(SceneHost));
+            FinishRotate();
+            return;
         }
 
-        if (hit is null)
+        if (!wasPress)
+        {
+            return;   // 这记抬起不是从本画面起的按下（捕获被系统收回等），别顺手改聚焦
+        }
+
+        var room = _pressRoom;
+        _pressRoom = null;
+        var delta = e.GetPosition(SceneHost) - _pressOrigin;
+        if (Math.Abs(delta.X) > 8 || Math.Abs(delta.Y) > 8) return;   // 晃了一下，不算点击
+
+        if (room is null)
         {
             if (_focusRoom is not null)
             {
-                e.Handled = true;
                 UnfocusRoom();
             }
 
             return;
         }
-
-        e.Handled = true;
-        // 只记录按下位置：真的“点一下”才切换房间，拖动看角度不触发聚焦
-        _pressPending = true;
-        _pressOrigin = e.GetPosition(SceneHost);
-        _pressRoom = hit;
-    }
-
-    /// <summary>抬起时若几乎没移动，才把按下的房间聚焦/取消聚焦。</summary>
-    private void OnSceneReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_pressPending) return;
-        _pressPending = false;
-        var room = _pressRoom;
-        _pressRoom = null;
-        if (room is null) return;
-
-        var delta = e.GetPosition(SceneHost) - _pressOrigin;
-        if (Math.Abs(delta.X) > 8 || Math.Abs(delta.Y) > 8) return;   // 拖拽旋转：忽略
 
         if (ReferenceEquals(room, _focusRoom))
         {
@@ -702,6 +885,51 @@ public partial class FloorPlanDemoWindow : CustomWindow
         {
             FocusRoom(room);
         }
+    }
+
+    /// <summary>
+    /// 松手：角度收回到最近的正方位。中间角度只是拖动时的即时反馈，
+    /// 2:1 等距投影只在 0/90/180/270 成立，停在任何别的角度都会把户型压斜。
+    /// </summary>
+    private void FinishRotate()
+    {
+        _lightOverlay = false;
+
+        var snapped = Math.Round(_angleTarget / 90, MidpointRounding.AwayFromZero) * 90;
+        if (Math.Abs(snapped - _angleTarget) > 0.5)
+        {
+            _angleTarget = snapped;
+            UpdateThemeText();
+            AnimateTo(TimeSpan.FromMilliseconds(300));
+            return;
+        }
+
+        UpdateThemeText();
+        RenderScene();   // 补回悬停光晕 / 聚焦描边 / 灯光暖光池
+    }
+
+    private void OnSceneCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_rotatePending)
+        {
+            return;
+        }
+
+        var wasRotating = _rotating;
+        _rotatePending = false;
+        _rotating = false;
+        _pressPending = false;
+        _pressRoom = null;
+        SceneHost.Cursor = Cursor.Default;
+
+        if (wasRotating)
+        {
+            FinishRotate();   // 同样收回到正方位，不留一个斜着的半截角度
+            return;
+        }
+
+        _lightOverlay = false;
+        RenderScene();
     }
 
     private RoomSpec? HitRoom(FloorPlanRenderResult result, Point pos)
@@ -787,7 +1015,17 @@ public partial class FloorPlanDemoWindow : CustomWindow
     private void OnEditPressed(object? sender, PointerPressedEventArgs e)
     {
         e.Handled = true;
-        FloorPlanEditorWindow.ShowEditor(this, ApplyScene);
+        // 编辑器不设 owner：否则它永远是本窗口的“被拥有窗口”，永远盖在上面，
+        // 点「2.5D 预览」时就没法把本窗口提到最前。
+        // 预览回调也不直接绑本实例：中途关掉总览再点预览，要能把窗口重新开出来。
+        FloorPlanEditorWindow.ShowEditor(null, ApplySceneFromEditor);
+    }
+
+    /// <summary>编辑器推场景过来：保证总览窗口在（关了就新开），再应用并提到最前。</summary>
+    private static void ApplySceneFromEditor(FloorPlanScene scene)
+    {
+        ShowDemo(null);
+        _instance?.ApplyScene(scene);
     }
 
     /// <summary>编辑器推送新场景：整体重置视角、浮层与灯光并重渲染。</summary>
@@ -803,12 +1041,40 @@ public partial class FloorPlanDemoWindow : CustomWindow
         _angleTarget = 0;
         _zoom = 1;
         _zoomTarget = 1;
+
+        // 新方案进来时可能正拖着上一套：手势状态一起清掉，浮层恢复完整版
+        _rotatePending = false;
+        _rotating = false;
+        _pressPending = false;
+        _pressRoom = null;
+        _animTimer.Stop();
+        _lightOverlay = false;
+
         BuildOverlay();
         RefreshGlows();
         UpdateStatus();
         UpdateThemeText();
         RenderScene();
+
+        // 编辑器点「2.5D 预览」时，把总览窗口还原并提到最前（最小化时先还原）
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Show();
+        Topmost = true;
+        Topmost = false;
         Activate();
+        Focus();
+    }
+
+    private void OnMaxPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        WindowState = WindowState == Avalonia.Controls.WindowState.Maximized
+            ? Avalonia.Controls.WindowState.Normal
+            : Avalonia.Controls.WindowState.Maximized;
     }
 
     private void OnClosePressed(object? sender, PointerPressedEventArgs e)

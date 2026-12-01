@@ -255,11 +255,10 @@ public partial class MainViewModel
         _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
         // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
         Ptz.Configure(d);
-        var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
         _cameraCts = new CancellationTokenSource();
         var token = _cameraCts.Token;
 
-        var thread = new Thread(() => DecodeLoop(url, token))
+        var thread = new Thread(() => DecodeLoop(d.Did, token))
         {
             IsBackground = true,
             Name = "CameraLiveDecode",
@@ -644,18 +643,19 @@ public partial class MainViewModel
     /// 解码线程：解出来的帧先放进一块暂存，再由界面按自己的节奏取最新的那一帧。
     /// 界面慢的时候直接丢中间帧，不会把过期的帧堆在消息队列里越积越久。
     /// </summary>
-    private void DecodeLoop(string url, CancellationToken token)
+    private void DecodeLoop(string did, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url);
-        if (!decoder.Open(out var error))
+        var decoder = CameraStreamOpener.Open(did, Log, out var error);
+        if (decoder == null)
         {
             Dispatcher.UIThread.Post(() =>
             {
                 CameraLiveHint = $"打开画面失败：{error}";
                 IsCameraLive = false;
+                IsCameraConnecting = false;
+                CameraLiveStatus = "未打开";
                 Log($"内置画面解码失败：{error}");
             });
-            decoder.Dispose();
             return;
         }
 

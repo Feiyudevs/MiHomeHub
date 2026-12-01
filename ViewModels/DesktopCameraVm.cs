@@ -428,13 +428,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 return;
             }
 
-            var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(cam.Did)}";
             var cts = new CancellationTokenSource();
             _cts = cts;
             var token = cts.Token;
 
-            var thread = new Thread(() => DecodeLoop(url, cam.Did,
-                cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam), token))
+            var thread = new Thread(() => DecodeLoop(cam, cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam), token))
             {
                 IsBackground = true,
                 Name = "CameraZoneDecode",
@@ -502,12 +500,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// 解码线程：解出来的帧先放暂存，界面按自己的节奏只取最新一帧。
     /// 界面慢时直接丢中间帧，不会把过期帧堆在消息队列里越积越久。
     /// </summary>
-    private void DecodeLoop(string url, string did, bool videoOnly, CancellationToken token)
+    private void DecodeLoop(MijiaDevice cam, bool videoOnly, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url);
-        if (!decoder.Open(out var error))
+        var did = cam.Did;
+        var decoder = CameraStreamOpener.Open(did, Main.AppendLog, out var error);
+        if (decoder == null)
         {
-            decoder.Dispose();
             Dispatcher.UIThread.Post(() =>
             {
                 if (token.IsCancellationRequested) return;
