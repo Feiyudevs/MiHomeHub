@@ -22,9 +22,6 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>原生玻璃路径的大圆角（DIP）。DWM 自身最多 8，这里靠合成层切出 20。</summary>
     internal const int RadiusDip = 20;
 
-    /// <summary>没有原生玻璃时的回退圆角：DWM 能做的最大值。</summary>
-    private const int FallbackRadiusDip = 8;
-
     /// <summary>毛玻璃开启时的模糊半径（DIP）：和设置面板那套一致。</summary>
     private const float GlassBlurDip = 32f;
 
@@ -56,14 +53,51 @@ internal sealed class DesktopGlassFrame : IDisposable
         _ownerRestored = ownerRestored;
     }
 
-    /// <summary>原生玻璃是否真的可用：DLL 在、宿主也建起来了；否则整卡退回 8px + 亚克力。</summary>
+    /// <summary>
+    /// 原生玻璃是否真的可用：DLL 在、宿主也建起来了。
+    /// 不可用时整卡退回「实心底色 + RGN 20px 圆角」（无投影），形状与玻璃档一致。
+    /// </summary>
     internal bool UsesNativeGlass => !_failed && _host != null && GlassBackdropHost.Available;
+
+    /// <summary>
+    /// 上次对账时系统「透明效果」是不是关的。关着就不挂玻璃宿主 ——
+    /// 那种状态下 HostBackdropBrush 采不到背景，合成层会糊出一块纯黑（用户看到的「黑卡片」）。
+    /// </summary>
+    private bool _effectsOff;
+
+    /// <summary>
+    /// 系统透明效果开关变化后对账：
+    /// 关 → 摘掉玻璃宿主、卡片走实心底色；开 → 允许重新建宿主，磨砂按当前外观重打。
+    /// 幂等：状态没变时什么也不做。
+    /// </summary>
+    private void SyncSystemEffects()
+    {
+        var on = DesktopEmbed.SystemEffectsEnabled;
+        if (on == !_effectsOff) return;
+
+        _effectsOff = !on;
+        _loggedGlass = null;
+        if (!on)
+        {
+            try { _host?.Dispose(); } catch { }
+            _host = null;
+            // 系统关着期间不再尝试建宿主；恢复后由这里清掉再重建
+            _failed = true;
+            DesktopLog.Write($"[{_tag}] 系统透明效果关闭 → 摘掉玻璃宿主，改实心卡");
+        }
+        else
+        {
+            _failed = false;
+            DesktopLog.Write($"[{_tag}] 系统透明效果开启 → 重新挂玻璃宿主");
+        }
+    }
 
     /// <summary>建一次玻璃宿主（失败会记住，不再重试）。必须在打圆角之前调用。</summary>
     internal bool EnsureHost()
     {
         if (_host != null) return true;
-        if (_failed || !GlassBackdropHost.Available)
+        // 系统关掉透明效果时建了也没用：采不到背景，只会画出一块黑
+        if (_failed || !GlassBackdropHost.Available || !DesktopEmbed.SystemEffectsEnabled)
         {
             _failed = true;
             return false;
@@ -83,7 +117,7 @@ internal sealed class DesktopGlassFrame : IDisposable
                     _ownerRestored?.Invoke();
                 }),
             };
-            _host.SetBlur(DesktopHost.Look.Glass ? GlassBlurDip : 0f);
+            _host.SetBlur(DesktopPalette.GlassOn(DesktopHost.Look) ? GlassBlurDip : 0f);
             _host.SetShadow(0.30f, 48f, 18f);
             return true;
         }
@@ -103,6 +137,10 @@ internal sealed class DesktopGlassFrame : IDisposable
         var h = _handle();
         if (h == nint.Zero) return;
 
+        // 系统「透明效果」被关掉 / 重新打开后，宿主该摘的摘、该建的建（见 SyncSystemEffects）
+        SyncSystemEffects();
+        if (DesktopEmbed.SystemEffectsEnabled) EnsureHost();
+
         var look = DesktopHost.Look;
         _window.RequestedThemeVariant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         // 底色 / 描边由 XAML 绑定到各窗口的 CardBrush / BorderBrush：
@@ -117,11 +155,13 @@ internal sealed class DesktopGlassFrame : IDisposable
         {
             // 磨砂跟着「桌面组件外观」的毛玻璃开关：关掉时只留圆角与投影（blur=0），
             // 底色由 DesktopPalette 抬到近实心的一档来压住文字；重新打开会按 32 重建材质。
-            _host!.SetBlur(look.Glass ? GlassBlurDip : 0f);
-            if (_loggedGlass != look.Glass)
+            // 系统关掉透明效果时 GlassOn 恒为 false —— 那时也只要圆角与投影，别让采不到背景的模糊上屏。
+            _host!.SetBlur(DesktopPalette.GlassOn(look) ? GlassBlurDip : 0f);
+            if (_loggedGlass != DesktopPalette.GlassOn(look))
             {
-                _loggedGlass = look.Glass;
-                DesktopLog.Write($"[{_tag}] chrome glass={look.Glass} " +
+                _loggedGlass = DesktopPalette.GlassOn(look);
+                DesktopLog.Write($"[{_tag}] chrome glass={DesktopPalette.GlassOn(look)} " +
+                                 $"system={DesktopEmbed.SystemEffectsEnabled} " +
                                  $"density={DesktopPalette.CardDensity(look):0.###}");
             }
 
@@ -131,16 +171,15 @@ internal sealed class DesktopGlassFrame : IDisposable
         }
         else
         {
-            // DLL 不可用 / 宿主没建起来：退回 8px + 窗口级亚克力，仍然是一张贴桌面卡片
-            _card.CornerRadius = new CornerRadius(FallbackRadiusDip);
-            if (look.Glass)
+            // 宿主不可用（DLL 缺失 / 宿主没建起来 / 系统关掉透明效果）：底色与圆角全部自己来。
+            // 圆角走 RGN 保 20px 外观 —— 这一档没有合成层磨砂要裁，RGN 的硬边看不出来；
+            // 而 DWM 圆角最多 8px，卡片形状会突然变方，系统切换一次透明效果就像换了一套组件。
+            // 窗口级亚克力只在真能磨砂时上（GlassOn），系统关掉透明效果时它只会退化成实心/发黑。
+            _card.CornerRadius = new CornerRadius(RadiusDip);
+            DesktopEmbed.ClearAcrylic(h);
+            if (DesktopPalette.GlassOn(look) && DesktopPalette.TintOpacity(look) > 0)
                 DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
-            else
-                DesktopEmbed.ClearAcrylic(h);
-            if (!DesktopEmbed.RoundByDwm(h))
-                DesktopEmbed.RoundCorners(h, FallbackRadiusDip);
-            else
-                DesktopEmbed.RoundCorners(h, 0);
+            DesktopEmbed.RoundCorners(h, RadiusDip);
         }
 
         Sync();

@@ -26,7 +26,7 @@ public partial class MainViewModel
             Log("空调离线或未选中，指令未下发");
             return;
         }
-        if (!d.HasPower)
+        if (!d.HasPower && !d.HasActionPower)
         {
             Log($"{d.Name} 规格里没有整机开关");
             return;
@@ -37,7 +37,17 @@ public partial class MainViewModel
         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            await _client.SetPowerAsync(d, on);
+            if (d.HasActionPower)
+            {
+                var (siid, aiid) = on
+                    ? (d.PowerOnSiid, d.PowerOnAiid)
+                    : (d.PowerOffSiid, d.PowerOffAiid);
+                await _client.RunActionAsync(d.TargetDid, siid, aiid);
+            }
+            else
+            {
+                await _client.SetPowerAsync(d, on);
+            }
             Log($"{d.Name} {(on ? "已开启" : "已关闭")}");
             // 开机后云端模式/温度/风速可能尚未回填，补一拍状态对齐
             MainRequestRefresh();

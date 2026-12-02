@@ -121,6 +121,8 @@
                     <!-- 独立画面窗顶栏胶囊键的文字与图标：比次级灰再亮两档，
                          静态时也要读得出「这是能按的」，别被当成禁用态 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#D5DBE6"/>
+                    <!-- 「局域网传输」标签：一枚安静的绿，深底上读得清又不抢画面的戏 -->
+                    <SolidColorBrush x:Key="LanTagBrush" Color="#9BE3B5"/>
                     <!-- 环境概览胶囊的读数：比主文字弱一档的柔白，压在浅底胶囊上不刺眼，
                          仍要亮于左侧「温度 / 湿度」标签（Text3Brush），读数不能读成注释 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#C9D1DF"/>
@@ -161,6 +163,11 @@
                     <!-- 分区标题栏图钉的开启态：品牌紫提亮一档，压得住卡片底色 -->
                     <SolidColorBrush x:Key="PinBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#247C5CFC"/>
+                    <!-- 侧栏选中底 + 左侧竖条：两支同色系（品牌紫），不跟全局 AccentBrush（透明天蓝）走。
+                         底色比 AccentSoftBrush 再压重一档，压在半透明卡面上选中行才立得住；
+                         竖条是同一支紫的实心档，缩到 3×18 也读得出是「当前页」 -->
+                    <SolidColorBrush x:Key="NavSelBgBrush" Color="#3D7C5CFC"/>
+                    <SolidColorBrush x:Key="NavSelBarBrush" Color="#8B7CFF"/>
                     <!-- 分段按钮的悬停档：品牌紫兑白的柔光（偏白、只留一点紫味）。
                          悬停要一眼看得出来，又不能重到像「已选中」——选中是实心紫（PrimaryBtnBrush），
                          这里只留一层浅白紫；配套 *From 是同色零透明起点，淡入时不会先闪灰 -->
@@ -182,6 +189,31 @@
                     <!-- 开关开启态轨道：直接用主色实心档。原来的 AccentBrush 带 alpha 的透明天蓝，
                          叠在深色卡上会偏青，指示灯式开关应统一走品牌紫 -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#8B7CFF"/>
+                    <!-- 墙开按键墙（极简无缝）：一整块白面板，键面与底板同色，只靠细缝分键。
+                         顶部名称条是近黑（#15181E），两面都配这一档——参考图就是白面板 + 黑条 + 白字，
+                         深色主题只是把面板底板压深、投影加重，键面不要另配灰键 -->
+                    <LinearGradientBrush x:Key="RockerPlateBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#E6EAF2" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerPlateStrokeBrush" Color="#1FFFFFFF"/>
+                    <LinearGradientBrush x:Key="RockerFaceBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F8FC" Offset="0.6"/>
+                        <GradientStop Color="#F0F2F8" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="RockerFaceOnBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F3FF" Offset="0.6"/>
+                        <GradientStop Color="#EFE9FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerHeaderBrush" Color="#15181E"/>
+                    <SolidColorBrush x:Key="RockerFaceHoverBrush" Color="#080F172A"/>
+                    <SolidColorBrush x:Key="RockerLedOffBrush" Color="#C9CFDA"/>
+                    <SolidColorBrush x:Key="RockerLedOnBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLedGlowBrush" Color="#4D7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#6BE894"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#242FD573"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#7FABFF"/>
@@ -231,6 +263,8 @@
                     <!-- 窗帘走青绿、空调走天蓝：与在线（绿）、灯光（紫）拉开色相，四张卡才不会看成同色 -->
                     <SolidColorBrush x:Key="StatTealBrush" Color="#93E8DC"/>
                     <SolidColorBrush x:Key="StatCyanBrush" Color="#8FD9FF"/>
+                    <!-- 监控走暖琥珀：摄像头是「看着」的设备，与灯光紫、空调天蓝再拉开一档 -->
+                    <SolidColorBrush x:Key="StatAmberBrush" Color="#FFD9A0"/>
                     <!-- 首页趋势卡：温度暖橙、湿度天蓝、用电淡紫；填充是同色向下渐隐，压在卡底上不抢文字 -->
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#FFC07A"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#8FD9FF"/>
@@ -491,6 +525,8 @@
                     <SolidColorBrush x:Key="Text3Brush" Color="#8A93A6"/>
                     <!-- 浅底上胶囊键同理：压到务实的中性墨色，不再发灰发淡 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#3D4759"/>
+                    <!-- 浅底上的「局域网传输」标签：沉一点的绿，不发灰也不刺眼 -->
+                    <SolidColorBrush x:Key="LanTagBrush" Color="#2E9E6A"/>
                     <!-- 浅底上同样把读数往下一档压，比主文字浅、比标签深 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#3D4759"/>
                     <!-- 输入框占位文字：浅底上要压深，同样用带 alpha 的深色而不是半透明灰 -->
@@ -523,6 +559,10 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PinBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#1F6D5BE3"/>
+                    <!-- 侧栏选中底 + 左侧竖条：与深色主题同一套做法，浅底上底色压到 20% 紫，
+                         竖条用实心品牌紫 #7C5CFC，和底色同色系 -->
+                    <SolidColorBrush x:Key="NavSelBgBrush" Color="#336D5BE3"/>
+                    <SolidColorBrush x:Key="NavSelBarBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoft2Brush" Color="#33B4ADFA"/>
                     <SolidColorBrush x:Key="AccentSoft2FromBrush" Color="#00B4ADFA"/>
                     <!-- 菜单 / 下拉的选中底：浅底上直接用取色到的实心紫 #7C5CFC，悬停亮一档、按压深一档 -->
@@ -539,6 +579,30 @@
                     <SolidColorBrush x:Key="PowerOnBrush" Color="#9B8CFF"/>
                     <!-- 开关开启态轨道：浅底上用取色到的实心紫 #7C5CFC（与菜单选中底同档） -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#7C5CFC"/>
+                    <!-- 墙开按键墙（浅色 · 极简无缝）：与深色段同一套白键 + 黑名称条，
+                         差别只在底板压得浅一点、描边更收敛 -->
+                    <LinearGradientBrush x:Key="RockerPlateBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#EDF0F6" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerPlateStrokeBrush" Color="#CBD2DF"/>
+                    <LinearGradientBrush x:Key="RockerFaceBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F8FC" Offset="0.6"/>
+                        <GradientStop Color="#F1F3F9" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="RockerFaceOnBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F3FF" Offset="0.6"/>
+                        <GradientStop Color="#EFE9FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerHeaderBrush" Color="#15181E"/>
+                    <SolidColorBrush x:Key="RockerFaceHoverBrush" Color="#080F172A"/>
+                    <SolidColorBrush x:Key="RockerLedOffBrush" Color="#C7CDDA"/>
+                    <SolidColorBrush x:Key="RockerLedOnBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLedGlowBrush" Color="#337C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#4ADE80"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#1F16A34A"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#60A5FA"/>
@@ -591,6 +655,8 @@
                     <!-- 浅色主题同对：窗帘青绿、空调天蓝，饱和度对齐其余统计色 -->
                     <SolidColorBrush x:Key="StatTealBrush" Color="#3FAE9F"/>
                     <SolidColorBrush x:Key="StatCyanBrush" Color="#2E9FD6"/>
+                    <!-- 浅色主题同对：监控暖琥珀压深一档，白底上不糊 -->
+                    <SolidColorBrush x:Key="StatAmberBrush" Color="#C9863F"/>
                     <!-- 浅色主题同一套语义色，压深一档保证白底上的可读性 -->
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#D98338"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#2E9FD6"/>

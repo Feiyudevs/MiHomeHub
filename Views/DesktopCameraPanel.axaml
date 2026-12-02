@@ -110,6 +110,13 @@
         <Style Selector="Button.CamIc.on Path">
             <Setter Property="Fill" Value="{DynamicResource Accent2Brush}" />
         </Style>
+        <!-- 云台开关是描边图标：亮着时把描边换成主色（CamIc 那套只管 Fill） -->
+        <Style Selector="Button.PtzToggle Path">
+            <Setter Property="Stroke" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+        <Style Selector="Button.PtzToggle.On Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
         <!-- 流里没有音轨 / 声音还没接上：声音键置灰，别让人以为点了没反应 -->
         <Style Selector="Button.CamIc:disabled">
             <Setter Property="Opacity" Value="0.35" />
@@ -168,7 +175,7 @@
         <!-- ===== 正常内容：上面一行（身份 · 播放/停止 · 声音 · 放大 · 菜单），下面是 16:9 画面 ===== -->
         <Grid RowDefinitions="Auto,Auto" RowSpacing="8" IsVisible="{Binding ShowControls}">
             <Border Grid.Row="1" CornerRadius="14" ClipToBounds="True" BorderThickness="1"
-                    Classes="CamStage" Classes.play="{Binding !ShowPlayPrompt}"
+                    Classes="CamStage" Classes.play="{Binding ShowDarkStage}"
                     PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
                 <ctl:AspectRatioBox Ratio="1.7777">
                     <Panel>
@@ -179,9 +186,6 @@
                         <!-- 放大窗开着：卡片这块小画面停住，只留一句提示 -->
                         <StackPanel IsVisible="{Binding IsTheater}" Spacing="6" Margin="14"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <TextBlock Text="画面已在独立窗口播放" FontSize="11"
-                                       Foreground="{DynamicResource DskText3Brush}"
-                                       HorizontalAlignment="Center" TextWrapping="Wrap" />
                             <TextBlock Text="关掉放大窗后点播放，可继续看" FontSize="10"
                                        Foreground="{DynamicResource DskText3Brush}"
                                        HorizontalAlignment="Center" />
@@ -222,14 +226,13 @@
                                     Command="{Binding RetryCommand}" />
                         </StackPanel>
 
-                        <!-- 云台方向键：和详情页共用 CameraPtzPad，压在右下角、鼠标进画面才浮现。
+                        <!-- 云台方向键：和详情页共用 CameraPtzPad，开关打开 + 画面在播就常驻右下角。
                              只有 76px，不挡 LIVE 角标和右上角的提示 -->
                         <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="10" CornerRadius="12" Padding="5"
                                 Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
                                 IsVisible="{Binding Ptz.Visible}"
-                                Classes.PtzShown="{Binding Ptz.Hover}"
-                                IsHitTestVisible="{Binding Ptz.Hover}">
+                                Classes.PtzShown="{Binding Ptz.Visible}">
                             <Grid ColumnDefinitions="22,22,22" RowDefinitions="22,22,22">
                                 <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey"
                                         Background="{DynamicResource CamPtzKeyBrush}" Tag="up" Cursor="Hand"
@@ -273,11 +276,17 @@
                             </Grid>
                         </Border>
 
-                        <!-- 摄像机自己会把时间印在左上角，LIVE 角标固定左下 -->
-                        <Border IsVisible="{Binding IsLive}" HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                Margin="10" CornerRadius="6" Padding="6,2" Background="#B0000000">
-                            <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold" Foreground="#7BA9FF" />
-                        </Border>
+                        <!-- 摄像机自己会把时间印在左上角，LIVE 角标固定左下；局域网直连时在旁边再挂一枚 -->
+                        <StackPanel IsVisible="{Binding IsLive}" Orientation="Horizontal" Spacing="5"
+                                    HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10">
+                            <Border CornerRadius="6" Padding="6,2" Background="#B0000000">
+                                <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold" Foreground="#7BA9FF" />
+                            </Border>
+                            <Border IsVisible="{Binding IsLan}" CornerRadius="6" Padding="6,2" Background="#B0000000"
+                                    ToolTip.Tip="画面在局域网内直连传输，不经过云端">
+                                <TextBlock Text="局域网传输" FontSize="9.5" Foreground="#9BE3B5" />
+                            </Border>
+                        </StackPanel>
                         <!-- 右上角：耗电提示压在最上，录像红点挂在下面，两样都不占版面 -->
                         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
                                     Margin="8" Spacing="5">
@@ -308,8 +317,8 @@
                 </ctl:AspectRatioBox>
             </Border>
 
-            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 放大 · 分区菜单 ===== -->
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 方向键 · 放大 · 分区菜单 ===== -->
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                 <Button Grid.Column="0" Classes="DskPick" Click="OnCameraPickClick"
                         ToolTip.Tip="{Binding CameraPickTip}"
                         HorizontalAlignment="Left" MaxWidth="220" VerticalAlignment="Center">
@@ -387,7 +396,23 @@
                     </Panel>
                 </Button>
 
-                <Button Grid.Column="3" Classes="DskIcon CamIc" Width="26" Height="26"
+                <!-- 云台开关：这一枚亮了，画面右下角才有方向盘。
+                     和详情页标题行那枚是同一个开关（按 did 记本机），两边点哪个都同步 -->
+                <Button Grid.Column="3" Classes="DskIcon CamIc PtzToggle" Width="26" Height="26"
+                        VerticalAlignment="Center"
+                        Classes.On="{Binding Ptz.Enabled}"
+                        IsVisible="{Binding CanTogglePtz}"
+                        Command="{Binding Ptz.ToggleCommand}"
+                        ToolTip.Tip="{Binding Ptz.ToggleLabel}">
+                    <!-- 四向箭头只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
+                         不写的话四个箭头会被填成实心块 -->
+                    <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                          Width="11" Height="11" Stretch="None" Fill="Transparent"
+                          StrokeThickness="1.15" StrokeLineCap="Round"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Button Grid.Column="4" Classes="DskIcon CamIc" Width="26" Height="26"
                         VerticalAlignment="Center"
                         Click="OnOpenClick" ToolTip.Tip="放大画面">
                     <!-- 放大：四角括号只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
@@ -398,7 +423,7 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <Button Grid.Column="4" Classes="DskIcon CamIc" Width="26" Height="26"
+                <Button Grid.Column="5" Classes="DskIcon CamIc" Width="26" Height="26"
                         VerticalAlignment="Center"
                         Click="OnMoreClick" ToolTip.Tip="分区菜单">
                     <StackPanel Orientation="Horizontal" Spacing="2.4"

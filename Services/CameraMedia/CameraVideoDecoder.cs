@@ -91,6 +91,10 @@ public sealed class CameraVideoDecoder : IDisposable
     private unsafe delegate int AvcDecodeNoDelay(IntPtr self, byte* src, int length, IntPtr* dst, ref SBufferInfo info);
 
     private readonly string _url;
+    /// <summary>摄像机的局域网地址：只用于失败后的网络体检，取流本身走本地画面源。</summary>
+    private readonly string _cameraIp;
+    /// <summary>电池供电的摄像机：休眠时不接局域网连接，失败提示要按这个说。</summary>
+    private readonly bool _batteryPowered;
     private Fmp4LiveSource? _source;
     private Fmp4LiveSource.VideoCodec _codec = Fmp4LiveSource.VideoCodec.Hevc;
     private IntPtr _hevc;
@@ -103,7 +107,12 @@ public sealed class CameraVideoDecoder : IDisposable
     private int _frameCount;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
 
-    public CameraVideoDecoder(string url) => _url = url;
+    public CameraVideoDecoder(string url, string? cameraIp = null, bool batteryPowered = false)
+    {
+        _url = url;
+        _cameraIp = cameraIp ?? "";
+        _batteryPowered = batteryPowered;
+    }
 
     public int Width => _width;
     public int Height => _height;
@@ -130,6 +139,12 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>解码能力随包内置，不依赖系统组件。macOS 上就是系统自带的 VideoToolbox。</summary>
     public static bool CanUseSoftwareMft() => true;
 
+    /// <summary>最后一次打开失败是不是卡在本机防火墙 / 安全软件上：界面据此给出放行入口。</summary>
+    public bool FirewallSuspect { get; private set; }
+
+    /// <summary>最后一次失败的体检结论，界面按「标题 / 说明 / 文件」三段排版。</summary>
+    internal CameraNetDiagnostics.CameraDiagnosis Diagnosis { get; private set; }
+
     public bool Open(out string error)
     {
         error = "";
@@ -141,13 +156,9 @@ public sealed class CameraVideoDecoder : IDisposable
                 return false;
             }
 
-            var source = new Fmp4LiveSource();
-            if (!source.Open(_url, out var srcError))
-            {
-                error = "读取画面流失败：" + srcError;
-                source.Dispose();
-                return false;
-            }
+            var source = OpenSource(out error);
+            if (source == null) return false;
+
             _source = source;
             source.SampleCaptured += (data, dts, dur, key, cto) => SampleCaptured?.Invoke(data, dts, dur, key, cto);
             _codec = source.Codec;
@@ -210,6 +221,69 @@ public sealed class CameraVideoDecoder : IDisposable
             Dispose();
             return false;
         }
+    }
+
+    /// <summary>
+    /// 取流：画面源第一次不出流很常见（P2P 握手抖一下、上一条会话还没放掉），
+    /// 换一次握手往往就通了，所以在这一层自动重试，界面不用感知。
+    /// 只有「重试可能有用」的失败才重试；配置类错误（没有这一路、型号不支持）直接报。
+    /// </summary>
+    private Fmp4LiveSource? OpenSource(out string error)
+    {
+        error = "";
+        var maxAttempts = 3;
+
+        // 摄像机不在本机任何一个网段里时，重试只是让用户多等两轮：一次就够，赶紧把原因说清楚
+        var subnetNote = "";
+        if (_cameraIp.Length > 0)
+        {
+            var locals = CameraNetDiagnostics.LocalIPv4();
+            if (!CameraNetDiagnostics.SameSubnet(_cameraIp, locals, out var localSummary))
+            {
+                maxAttempts = 1;
+                subnetNote = $" 本机={localSummary}";
+            }
+        }
+
+        // 整体给 22 秒：再久界面就是在空转，不如早点把原因交给用户
+        var budget = Environment.TickCount64 + 22_000;
+        CameraStreamFailure last = CameraStreamFailure.None;
+
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            var source = new Fmp4LiveSource();
+            if (source.Open(_url, out var raw)) return source;
+
+            last = source.Failure;
+            source.Dispose();
+
+            var retry = last.Retryable && attempt < maxAttempts && Environment.TickCount64 < budget;
+            CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
+                                + $"{(last.Raw.Length > 0 ? last.Raw : raw)}");
+            if (!retry) break;
+
+            if (Debug) Console.WriteLine($"[dec] 第 {attempt} 次取流失败，重试：{last.Raw}");
+            Thread.Sleep(attempt * 600);
+        }
+
+        // 失败到底是地址变了、不在同一个网络，还是被会话占着：在这里分开说清楚，别让用户去猜
+        var diagnosis = CameraNetDiagnostics.Describe(_cameraIp, last, _batteryPowered);
+        Diagnosis = diagnosis;
+        FirewallSuspect = diagnosis.FirewallSuspect;
+        error = diagnosis.Text;
+        CameraOpenLog.Write($"取流最终失败 {DeviceTag()} {diagnosis.Log}{subnetNote} 原因={last.Raw}");
+        return null;
+    }
+
+    /// <summary>日志里用来对上设备：src= 后面那段 did。</summary>
+    private string DeviceTag()
+    {
+        var i = _url.IndexOf("src=", StringComparison.Ordinal);
+        if (i < 0) return "";
+        var did = _url[(i + 4)..];
+        var amp = did.IndexOf('&');
+        if (amp >= 0) did = did[..amp];
+        return "did=" + did;
     }
 
     private bool OpenAvc(out string error)

@@ -806,7 +806,8 @@
                 </ItemsControl>
                 <WrapPanel HorizontalAlignment="Right" Margin="0,0,0,0"
                            IsVisible="{Binding !ShowSkeleton}">
-                    <!-- 五张统计卡都可点：在线→离线设备弹窗、总设备→设备页、灯光/窗帘/空调→对应全屋弹窗。
+                    <!-- 统计卡都可点：在线→离线设备弹窗、总设备→设备页、灯光/窗帘/空调/监控→对应全屋弹窗。
+                         监控卡只在识别到摄像头时出现（家里没有摄像头就没有这张）。
                          卡片图标套 Viewbox 按 24 网格缩放：Path 单用 Stretch 会贴框左上角，还把描边一起放大。
                          用 WrapPanel + 负外边距：窗口窄时整行折成两排，右边缘仍对齐（-10 抵掉末项的 10 右边距）。 -->
                     <Button Classes="StatCard" Margin="0,0,10,10" Command="{Binding OpenOfflineListCommand}"
@@ -961,6 +962,39 @@
                             <Viewbox Classes="StatGo">
                                 <Panel Width="24" Height="24">
                                     <Path Classes="StatGoIc" Stroke="{DynamicResource StatCyanBrush}"
+                                          Data="{StaticResource GeoArrow}" />
+                                </Panel>
+                            </Viewbox>
+                        </Panel>
+                    </Button>
+                    <!-- 监控卡：一台摄像头都没识别到就整张不铺（IsVisible 绑 HasCameras），
+                         别让没有摄像头的家看一张永远 0/0 的空卡；数字是在线台数 / 总台数 -->
+                    <Button Classes="StatCard" Margin="0,0,10,10" Command="{Binding OpenCameraListCommand}"
+                            IsVisible="{Binding HasCameras}"
+                            ToolTip.Tip="点击查看全屋监控">
+                        <Panel>
+                            <StackPanel Spacing="6">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Viewbox Classes="StatIc">
+                                        <Panel Width="24" Height="24">
+                                            <Path Classes="StatIc" Stroke="{DynamicResource StatAmberBrush}"
+                                                  Data="{StaticResource GeoCamera}" />
+                                        </Panel>
+                                    </Viewbox>
+                                    <TextBlock Text="监控" FontSize="11" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource Text3Brush}" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Bottom">
+                                    <TextBlock Text="{Binding CameraOnlineCount}" FontSize="21" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource StatAmberBrush}" />
+                                    <TextBlock Text="{Binding CameraTotalText}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Bottom"
+                                               Margin="0,0,0,3" />
+                                </StackPanel>
+                            </StackPanel>
+                            <Viewbox Classes="StatGo">
+                                <Panel Width="24" Height="24">
+                                    <Path Classes="StatGoIc" Stroke="{DynamicResource StatAmberBrush}"
                                           Data="{StaticResource GeoArrow}" />
                                 </Panel>
                             </Viewbox>

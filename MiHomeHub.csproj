@@ -116,6 +116,8 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <!-- 摄像头声音：G.711 解码后的 PCM 直接推给 Windows 音频输出，不依赖系统外置播放器 -->
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <!-- 新款摄像机（米家智能摄像机 3）的音轨是 Opus：用纯 C# 的 Concentus 解，不带任何原生库，不用 ffmpeg -->
+    <PackageReference Include="Concentus" Version="2.2.3" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
     <!-- Vortice 只服务 Windows 的 Direct3D11 / Media Foundation 硬解实现，
          mac 侧走系统 VideoToolbox，不再把 Windows 的托管程序集塞进 mac 安装包。 -->

@@ -244,8 +244,10 @@
                 </ContextMenu>
             </DataTemplate>
             <DataTemplate x:Key="DeviceCardTemplate" x:DataType="m:MijiaDevice">
+                <!-- 离线设备：整卡停用（点不动、右键也不出菜单），样式侧压暗到半透明 -->
                 <ctl:DeviceCardButton Classes="DevCard" Classes.on="{Binding IsOn}"
                         Classes.sw="{Binding ShowCardSwitch}"
+                        IsEnabled="{Binding IsOnline}"
                         ctl:LazyContextMenu.MenuTemplate="{StaticResource DeviceCardMenuTemplate}"
                         Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).OpenCardCommand}"
                         CommandParameter="{Binding}">
@@ -316,6 +318,14 @@
                                     <TextBlock Text="{Binding GroupTag}" FontSize="9.5" FontWeight="Normal"
                                                Foreground="{DynamicResource BlueBrush}" />
                                 </Border>
+                                <!-- 灯具角标：插座 / 通断器 / 开关被手动标成灯之后，列表里也要一眼认出来 -->
+                                <Border CornerRadius="8" Padding="6,1.5" Margin="6,0,0,0"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource AccentSoftBrush}"
+                                        IsVisible="{Binding ShowLightMarkBadge}">
+                                    <TextBlock Text="灯" FontSize="9.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource Accent2Brush}" />
+                                </Border>
                             </ctl:TextBadgeRow>
                             <StackPanel Orientation="Vertical" Spacing="1" HorizontalAlignment="Stretch">
                                 <!-- 房间 + 读数：读数一项一枚小标签，排不下就整枚换到下一行，
@@ -349,12 +359,13 @@
                             </StackPanel>
                         </StackPanel>
                         <!-- 右列：电源键固定垂直居中，不随悬停位移（「更多」已移到左侧图标上）；
-                             多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。 -->
+                             多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。
+                             离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。 -->
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Margin="0"
-                                          IsVisible="{Binding ShowCardSwitch}"
+                                          IsVisible="{Binding ShowCardPower}"
                                           IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />

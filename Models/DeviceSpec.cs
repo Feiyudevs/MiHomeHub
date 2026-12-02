@@ -286,4 +286,12 @@ public sealed class DeviceSpec
 
     public SpecActionDef? FindAction(params string[] names) =>
         Actions.FirstOrDefault(a => names.Contains(a.Name, StringComparer.Ordinal));
+
+    /// <summary>
+    /// 开机动作：红外遥控器类设备没有可写 on 属性，电源只能靠 turn-on / power-on 动作。
+    /// </summary>
+    public SpecActionDef? PowerOnAction => FindAction("turn-on", "power-on");
+
+    /// <summary>关机动作，与 <see cref="PowerOnAction"/> 成对出现。</summary>
+    public SpecActionDef? PowerOffAction => FindAction("turn-off", "power-off");
 }

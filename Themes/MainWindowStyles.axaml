@@ -329,6 +329,43 @@
         <Style Selector="Button.SegMini:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
         </Style>
+
+        <!-- 动作型风速 +/-：两枚独立的圆角胶囊小钮，底色/悬停与模式分段按钮一致，无描边 -->
+        <Style Selector="Button.FanStep">
+            <Setter Property="Width" Value="55" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="14"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.FanStep:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.FanStep:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
         <!-- 详情顶部读数卡：既是读数，也是「是否显示在主页设备卡」的开关，
              所以要整卡可点 —— 做成 Button，卡面（底色/圆角/投影）画在模板里的 Border。
              选中不改底色（整排跳色太重），只在顶部拉一条强调线 + 点亮右上角小房子。 -->
@@ -405,6 +442,21 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="12,11" />
+        </Style>
+        <!-- 墙开按键墙的底板：按 86 底盒做成一整块正方形面板（200×200），不跟内容宽度拉伸，
+             键格由 UniformGrid 在方框里等分。圆角只留一点点（6），接近真面板的直角轮廓；
+             整块裁角，键与键严丝合缝，顶部深色名称条连成一条 -->
+        <Style Selector="Border.RockerPlate">
+            <Setter Property="Background" Value="{DynamicResource RockerPlateBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RockerPlateStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="200" />
+            <Setter Property="Height" Value="200" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="ClipToBounds" Value="True" />
+            <Setter Property="BoxShadow" Value="0 6 20 0 #260F172A, 0 1 2 0 #0F0F172A" />
         </Style>
         <!-- 详情卡片折叠标题行（智能场景 / 高级设置共用）：
              文字靠左、箭头靠右。BtnGhost 的模板把内容钉在 Center，直接复用会整行居中，所以单开一套 -->

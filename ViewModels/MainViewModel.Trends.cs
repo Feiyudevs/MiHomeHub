@@ -1271,6 +1271,8 @@ public partial class MainViewModel
     {
         AppSettingsStore.SetTrendSource(key, did);
         if (_resettingSources) return;
+        // 温湿度换设备时，顶部概览胶囊跟着换
+        if (key is "temp" or "hum") RecomputeEnvironment();
         RefreshTrendCards();
     }
 

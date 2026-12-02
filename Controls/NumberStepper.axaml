@@ -34,11 +34,22 @@
         <Style Selector="Button.SegMini:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
+        <!-- 外层默认卡片：浅卡底 + 细描边 -->
+        <Style Selector="Border.StepperOuter">
+            <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+        <!-- plain 变体：跟模式分段轨道同一套浅灰底、无描边（空调目标温度用） -->
+        <Style Selector="Border.StepperOuter.plain">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="11" />
+        </Style>
     </UserControl.Styles>
 
-    <Border Background="{DynamicResource CardBrush}"
-            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-            CornerRadius="10" Padding="3">
+    <Border Name="PART_Outer" Classes="StepperOuter" Padding="3">
         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
             <Button Name="DecBtn" Classes="SegMini" Click="OnStepDown" ToolTip.Tip="减小一档">
                 <Path Width="10" Height="2" Stretch="None"

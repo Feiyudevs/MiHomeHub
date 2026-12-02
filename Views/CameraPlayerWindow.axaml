@@ -93,6 +93,12 @@
                         <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11.5"
                                    Foreground="{DynamicResource Text3Brush}" />
                     </Border>
+                    <!-- 局域网直连：画面源连的是设备自己的内网地址，不经过云端 -->
+                    <Border IsVisible="{Binding CameraLan}" CornerRadius="6" Padding="7,2"
+                            VerticalAlignment="Center" Background="{DynamicResource Surface4Brush}"
+                            ToolTip.Tip="画面在局域网内直连传输，不经过云端">
+                        <TextBlock Text="局域网传输" FontSize="11.5" Foreground="{DynamicResource LanTagBrush}" />
+                    </Border>
                     <!-- 耗电提示压在标题栏里，不进画面：电池摄像机 / 这台电脑在用电池 -->
                     <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
                             Padding="7,3" CornerRadius="7" VerticalAlignment="Center">
@@ -227,13 +233,12 @@
                                     Command="{Binding StartCameraLiveCommand}" />
                         </StackPanel>
 
-                        <!-- 云台方向键：和详情页同一份实现（CameraPtzPad），右下角、鼠标进画面才浮现 -->
+                        <!-- 云台方向键：和详情页同一份实现（CameraPtzPad），开关打开 + 画面在播就常驻右下角 -->
                         <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="14" CornerRadius="14" Padding="6"
                                 Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
                                 IsVisible="{Binding Ptz.Visible}"
-                                Classes.PtzShown="{Binding Ptz.Hover}"
-                                IsHitTestVisible="{Binding Ptz.Hover}">
+                                Classes.PtzShown="{Binding Ptz.Visible}">
                             <Grid ColumnDefinitions="24,24,24" RowDefinitions="24,24,24">
                                 <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey"
                                         Background="{DynamicResource CamPtzKeyBrush}" Tag="up" Cursor="Hand"

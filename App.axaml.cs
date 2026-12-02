@@ -107,6 +107,12 @@ public partial class App : Application
             }
             desktop.MainWindow = window;
 
+            // 托盘图标挂在主窗口句柄上（见 SetupTray）：主窗口一旦真被销毁，图标就被系统一起收走。
+            // 所以「主窗口没了」必须等于「应用退出」，不能像默认那样等所有窗口都关掉——
+            // 否则独立画面窗还在跑，用户看到的就是没有托盘、也没有主界面的裸进程。
+            // 正常点叉不受影响：它在 OnClosing 里被改成收进托盘，压根不走真正的关闭。
+            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+
             // 系统级退出（macOS：Dock 图标右键 → 退出 / ⌘Q）走的是 lifetime 的 ShutdownRequested，
             // 随后窗口会被程序化关闭。默认的「关窗收进托盘」会把这次关闭 cancel 掉，
             // 于是系统收到的是「用户取消」(-128)，表现为点退出毫无反应、只能强杀。
@@ -533,6 +539,8 @@ public partial class App : Application
     {
         // 先放掉单实例互斥体再拉新进程：否则新进程会判定已有实例在跑、弹一下旧窗口就退出
         Services.SingleInstance.Release();
+        // 桌面归属同理：新进程比本进程先起来，不放锁它抢不到桌面、起来就没有桌面组件
+        Services.DesktopOwner.Release();
 
         // macOS 从 .app 启动时必须走 open 重新拉起整个 bundle：
         // 直接执行 Contents/MacOS/MiHomeHub 会绕过 Info.plist，Dock 图标/激活策略都会退化。

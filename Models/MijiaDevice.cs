@@ -352,6 +352,20 @@ public partial class MijiaDevice : ObservableObject
     [property: JsonIgnore] [ObservableProperty] private int _powerSiid = 2;
     [property: JsonIgnore] [ObservableProperty] private int _powerPiid = 1;
 
+    /// <summary>
+    /// 电源只有开机/关机动作（红外遥控器类设备），规格里没有可写 on 属性。
+    /// 与 <see cref="HasPower"/> 互斥：一个走属性下发，一个走动作下发。
+    /// </summary>
+    [JsonIgnore] public bool HasActionPower { get; private set; }
+
+    /// <summary>开机动作的 siid/aiid（<see cref="HasActionPower"/> 为 true 时有效）。</summary>
+    [JsonIgnore] public int PowerOnSiid { get; private set; }
+    [JsonIgnore] public int PowerOnAiid { get; private set; }
+
+    /// <summary>关机动作的 siid/aiid（<see cref="HasActionPower"/> 为 true 时有效）。</summary>
+    [JsonIgnore] public int PowerOffSiid { get; private set; }
+    [JsonIgnore] public int PowerOffAiid { get; private set; }
+
     /// <summary>多路开关/虚拟子设备的每一路可写 on。无规格时为空的集合。</summary>
     [JsonIgnore] public ObservableCollection<SwitchChannelState> Channels { get; } = new();
 
@@ -365,6 +379,111 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>是否灯（决定抽屉显示亮度/色温面板）。</summary>
     [JsonIgnore] public bool IsLight => Category == "light";
+
+    // ===== 灯具归类：插座 / 通断器 / 智能开关接的是灯时，由用户在本机标成灯具 =====
+
+    /// <summary>整台设备按一盏灯算（没有通道、只有整机电源的插座 / 通断器）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _isMarkedLight;
+
+    /// <summary>本机保存的灯具标注：通道 siid，0 表示整台设备。规格晚到时也照它回填。</summary>
+    [JsonIgnore] private int[] _lightMarks = Array.Empty<int>();
+
+    /// <summary>多键里有没有被标为灯的键。</summary>
+    [JsonIgnore] public bool HasMarkedChannels => Channels.Any(c => c.IsMarkedLight);
+
+    /// <summary>本来就是灯：灯大类，或者图标按型号认出是灯（浴霸这类也归在灯光统计里）。</summary>
+    [JsonIgnore] private bool IsNativeLight => IsLight || IconKey == "light";
+
+    /// <summary>是不是一盏（或几盏）灯：真灯、整台标注、或其中几键标注。</summary>
+    [JsonIgnore] public bool IsLightLike => IsNativeLight || IsMarkedLight || HasMarkedChannels;
+
+    /// <summary>设备卡片上的「灯」角标：只在非真灯、被手动标过时出现。</summary>
+    [JsonIgnore] public bool ShowLightMarkBadge => !IsNativeLight && IsLightLike;
+
+    /// <summary>这设备代表几盏灯：整台一盏，多键按标注的键数算。</summary>
+    [JsonIgnore] public int LightUnitCount =>
+        IsNativeLight || IsMarkedLight ? 1 : Channels.Count(c => c.IsMarkedLight);
+
+    /// <summary>当前亮着的灯数（整台看 IsOn，多键只数标为灯且开着的键）。</summary>
+    [JsonIgnore] public int LitLightUnits =>
+        IsNativeLight || IsMarkedLight ? (IsOn ? 1 : 0) : Channels.Count(c => c.IsMarkedLight && c.IsOn);
+
+    /// <summary>标为灯的键数。</summary>
+    [JsonIgnore] public int MarkedChannelCount => Channels.Count(c => c.IsMarkedLight);
+
+    /// <summary>「全部标为灯具 / 全部取消」的按钮文案。</summary>
+    [JsonIgnore] public string ChannelMarkAllText =>
+        Channels.Count > 0 && Channels.All(c => c.IsMarkedLight) ? "全部取消" : "全部标为灯具";
+
+    /// <summary>「全部标为灯具」只对多键有意义：一键的墙开点那一枚胶囊就够了。</summary>
+    [JsonIgnore] public bool ChannelMarkAllVisible => Channels.Count > 1;
+
+    /// <summary>折叠标题行右侧的标注摘要：收起时也能一眼看到标没标、标了几键。</summary>
+    [JsonIgnore] public string LightMarkHeadline =>
+        Channels.Count > 0
+            ? MarkedChannelCount == 0 ? "未标注" : $"{MarkedChannelCount} / {Channels.Count} 键"
+            : IsMarkedLight ? "已标为灯" : "未标注";
+
+    /// <summary>标注进度：一个键都没标时说明它们仍按普通开关处理。</summary>
+    [JsonIgnore] public string ChannelMarkSummary => MarkedChannelCount == 0
+        ? "没标的键仍按普通开关算"
+        : $"{MarkedChannelCount} / {Channels.Count} 键已标为灯具";
+
+    /// <summary>
+    /// 能不能手动标成灯具：本身不是灯，但有可开关的电源 / 通道。
+    /// 窗帘、空调、风扇、摄像头、音箱、网关、用水设备都有自己的归属，不掺进来。
+    /// </summary>
+    [JsonIgnore]
+    public bool CanMarkAsLight =>
+        !IsLight && IconKey != "light" && !HasNoCardPower && !IsCurtain && !IsAc && !IsFan
+        && !IsCamera && !IsSpeaker && !IsHub && !IsWaterDevice
+        && (Channels.Count > 0 || HasPower || HasActionPower);
+
+    /// <summary>按本机保存的标注回填状态；设备加载、规格解析、补通道后都要再走一遍。</summary>
+    public void ApplyLightMarks(IReadOnlyCollection<int> marks)
+    {
+        _lightMarks = marks is int[] arr ? arr : marks.ToArray();
+        var whole = _lightMarks.Contains(0);
+        // 整台标注（0）只对「没有通道、整台开关」的设备成立；
+        // 规格后来解析出多键时按「每键都是灯」沿用，别把用户标过的灯悄悄丢掉
+        if (IsMarkedLight != (whole && Channels.Count == 0))
+            IsMarkedLight = whole && Channels.Count == 0;
+        foreach (var ch in Channels)
+        {
+            var marked = whole || _lightMarks.Contains(ch.Siid);
+            if (ch.IsMarkedLight != marked) ch.IsMarkedLight = marked;
+        }
+        NotifyLightMarkChanged();
+    }
+
+    /// <summary>标注变了：同步卡片角标、灯数、按钮文案与统计口径。</summary>
+    public void NotifyLightMarkChanged()
+    {
+        OnPropertyChanged(nameof(HasMarkedChannels));
+        OnPropertyChanged(nameof(IsLightLike));
+        OnPropertyChanged(nameof(ShowLightMarkBadge));
+        OnPropertyChanged(nameof(LightUnitCount));
+        OnPropertyChanged(nameof(LitLightUnits));
+        OnPropertyChanged(nameof(MarkedChannelCount));
+        OnPropertyChanged(nameof(ChannelMarkAllText));
+        OnPropertyChanged(nameof(ChannelMarkAllVisible));
+        OnPropertyChanged(nameof(ChannelMarkSummary));
+        OnPropertyChanged(nameof(LightMarkHeadline));
+    }
+
+    /// <summary>当前标注（写回本机配置用）：整台写 0，多键写标为灯的键 siid。</summary>
+    public int[] CurrentLightMarks() =>
+        Channels.Count == 0
+            ? (IsMarkedLight ? new[] { 0 } : Array.Empty<int>())
+            : Channels.Where(c => c.IsMarkedLight).Select(c => c.Siid).ToArray();
+
+    partial void OnIsMarkedLightChanged(bool value) => NotifyLightMarkChanged();
+
+    /// <summary>整机通断变了：亮灯数跟着刷新（多键设备的聚合态也走这里）。</summary>
+    partial void OnIsOnChanged(bool value) => NotifyLightStateChanged();
+
+    /// <summary>通断变了（含某一路单独翻动）：刷新整台设备代表的亮灯数。</summary>
+    public void NotifyLightStateChanged() => OnPropertyChanged(nameof(LitLightUnits));
 
     /// <summary>是否空调（决定抽屉显示模式/温度/风速面板）。</summary>
     [JsonIgnore] public bool IsAc => Category == "air-conditioner";
@@ -493,6 +612,9 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>抽屉里的整机电源开关卡片（开关类走多路通道卡片，不重复显示）。</summary>
     [JsonIgnore] public bool IsPower => HasPower;
 
+    /// <summary>抽屉电源卡是否显示：属性电源与动作电源（红外遥控器）都给一颗开关。</summary>
+    [JsonIgnore] public bool ShowPowerCard => HasPower || HasActionPower;
+
     /// <summary>
     /// 类目上没有整机开关的设备：网关 / 中枢、路由器、门锁、音箱、各类传感器。
     /// 它们的规格里也常带可写 on（指示灯、夜灯、报警开关、播放开关），但那不是「设备开关」，
@@ -523,14 +645,34 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>卡片是否显示单个开关：整机电源、窗帘、单路通断模块都算；墙壁开关 / 场景按键、网关 / 路由 / 门锁 / 音箱 / 传感器不算。</summary>
     [JsonIgnore] public bool ShowCardSwitch => IsControllable && Channels.Count <= 1 && !HasNoCardPower && !IsKeyPanel;
 
+    /// <summary>卡片右侧的开关：离线设备不画——连指令都发不出去，摆一枚按不动的开关只会误导。</summary>
+    [JsonIgnore] public bool ShowCardPower => ShowCardSwitch && IsOnline;
+
     /// <summary>多路开关卡片只显示「N 路」角标，具体每一路进抽屉操作。</summary>
     [JsonIgnore] public bool ShowChannelBadge => Channels.Count > 1;
 
     /// <summary>抽屉是否显示通道列表（单路开关也要能单独操作）。</summary>
     [JsonIgnore] public bool HasChannels => Channels.Count > 0;
 
+    /// <summary>
+    /// 详情页按键墙的列数：照原厂面板的键位排，不按窗口宽度自适应。
+    /// 1–3 键是一联排，4 键是 2×2，5–6 键 3×2，再多每行 4 个。
+    /// </summary>
+    [JsonIgnore]
+    public int ChannelColumns => Channels.Count switch
+    {
+        <= 1 => 1,
+        <= 3 => Channels.Count,
+        4 => 2,
+        <= 6 => 3,
+        _ => 4
+    };
+
+    /// <summary>按键墙右上角的键数说明（几键就几个按钮，这里只是把数字说出来）。</summary>
+    [JsonIgnore] public string ChannelCountText => Channels.Count > 0 ? $"{Channels.Count} 键" : "";
+
     /// <summary>卡片开关的聚合态（多路时任意一路开即视为开）。</summary>
-    [JsonIgnore] public bool IsControllable => IsCurtain || HasPower || Channels.Count > 0;
+    [JsonIgnore] public bool IsControllable => IsCurtain || HasPower || Channels.Count > 0 || HasActionPower;
 
     /// <summary>设备组（米家把多盏灯等打包成一个虚拟设备，did 形如 group.xxx）。</summary>
     [JsonIgnore] public bool IsGroup => Did.StartsWith("group.", StringComparison.OrdinalIgnoreCase);
@@ -915,6 +1057,8 @@ public partial class MijiaDevice : ObservableObject
         {
             IsOnline = other.IsOnline;
             OnPropertyChanged(nameof(IsOnline));
+            // 卡片右侧开关跟着在线状态一起显隐
+            OnPropertyChanged(nameof(ShowCardPower));
         }
 
         if (!string.Equals(SpecType, other.SpecType, StringComparison.Ordinal))
@@ -962,6 +1106,8 @@ public partial class MijiaDevice : ObservableObject
     {
         Spec = spec;
         Channels.Clear();
+        HasActionPower = false;
+        PowerOnSiid = PowerOnAiid = PowerOffSiid = PowerOffAiid = 0;
 
         var onChannels = spec.OnChannels;
         if (IsVirtual)
@@ -990,6 +1136,15 @@ public partial class MijiaDevice : ObservableObject
             PowerSiid = on.Siid;
             PowerPiid = on.Piid;
         }
+        else if (spec.PowerOnAction is { } onAct && spec.PowerOffAction is { } offAct)
+        {
+            // 红外遥控器这类设备没有可写 on，开机/关机是两条独立动作
+            HasActionPower = true;
+            PowerOnSiid = onAct.Siid;
+            PowerOnAiid = onAct.Aiid;
+            PowerOffSiid = offAct.Siid;
+            PowerOffAiid = offAct.Aiid;
+        }
         else
         {
             HasPower = false;
@@ -999,6 +1154,8 @@ public partial class MijiaDevice : ObservableObject
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
         ApplyConsumables(spec);
+        // 通道按规格重建过：把本机保存的灯具标注重新挂回每一路
+        ApplyLightMarks(_lightMarks);
         // 门锁的猫眼能力写在规格里：规格到手后抽屉/监控候选才知道它是摄像头
         OnPropertyChanged(nameof(IsCamera));
         // 电池同理：规格到手才知道这台是不是电池摄像机，监控上的耗电提示要跟着换
@@ -1166,16 +1323,23 @@ public partial class MijiaDevice : ObservableObject
         Siid = def.Siid,
         Piid = def.Piid,
         Label = string.IsNullOrEmpty(def.Desc) ? $"路 {def.Siid}" : def.Desc,
-        Device = this
+        Device = this,
+        IsMarkedLight = _lightMarks.Contains(def.Siid)
     };
 
     private void RaiseControlChanged()
     {
         OnPropertyChanged(nameof(IsPower));
+        OnPropertyChanged(nameof(ShowPowerCard));
         OnPropertyChanged(nameof(IsControllable));
         OnPropertyChanged(nameof(ShowCardSwitch));
+        OnPropertyChanged(nameof(ShowCardPower));
         OnPropertyChanged(nameof(ShowChannelBadge));
         OnPropertyChanged(nameof(HasChannels));
+        OnPropertyChanged(nameof(ChannelColumns));
+        OnPropertyChanged(nameof(ChannelCountText));
+        OnPropertyChanged(nameof(CanMarkAsLight));
+        NotifyLightMarkChanged();
     }
 
     /// <summary>多路开关的聚合态：任意一路开即显示为开；单路时与通道一致。</summary>
@@ -1183,6 +1347,7 @@ public partial class MijiaDevice : ObservableObject
     {
         if (Channels.Count == 0) return;
         IsOn = Channels.Any(c => c.IsOn);
+        NotifyLightStateChanged();
     }
 
     /// <summary>
@@ -1206,6 +1371,8 @@ public partial class MijiaDevice : ObservableObject
         if (Channels.Count == 0) return;
         HasPower = false;
         SyncOnFromChannels();
+        // 子卡补齐的键也要按本机标注回填
+        ApplyLightMarks(_lightMarks);
         RaiseControlChanged();
     }
 

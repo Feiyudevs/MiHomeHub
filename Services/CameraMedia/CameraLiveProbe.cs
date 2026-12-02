@@ -39,7 +39,7 @@ public static class CameraLiveProbe
         var warmUrl = Environment.GetEnvironmentVariable("CAM_PROBE_URL");
         if (!string.IsNullOrEmpty(warmUrl))
         {
-            DecodeOnMta(warmUrl, device.Did, frames);
+            DecodeOnMta(warmUrl, device.Did, device.LocalIp, device.IsBatteryCamera, frames);
             return;
         }
 
@@ -50,7 +50,7 @@ public static class CameraLiveProbe
         var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(device.Did)}";
         // Media Foundation 的阻塞调用必须在 MTA 线程上跑：主线程是 STA，会卡在消息泵上。
         // macOS 走 VideoToolbox，没有公寓模型，SetApartmentState 会抛异常，跳过即可。
-        var thread = new Thread(() => DecodeOnMta(url, device.Did, frames));
+        var thread = new Thread(() => DecodeOnMta(url, device.Did, device.LocalIp, device.IsBatteryCamera, frames));
         if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
         thread.IsBackground = true;
         thread.Start();
@@ -58,9 +58,9 @@ public static class CameraLiveProbe
         CameraGo2Rtc.Stop();
     }
 
-    private static void DecodeOnMta(string url, string did, int frames)
+    private static void DecodeOnMta(string url, string did, string cameraIp, bool batteryPowered, int frames)
     {
-        using var decoder = new CameraVideoDecoder(url);
+        using var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
         if (!decoder.Open(out var openError))
         {
             Console.WriteLine($"打开解码失败：{openError}");
@@ -128,7 +128,7 @@ public static class CameraLiveProbe
         foreach (var cam in cams)
         {
             var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(cam.Did)}";
-            tasks.Add(Task.Run(() => results.Add(ProbeOne(cam.Name, url, seconds))));
+            tasks.Add(Task.Run(() => results.Add(ProbeOne(cam.Name, url, cam.LocalIp, cam.IsBatteryCamera, seconds))));
         }
         await Task.WhenAll(tasks).ConfigureAwait(false);
 
@@ -136,9 +136,9 @@ public static class CameraLiveProbe
         CameraGo2Rtc.Stop();
     }
 
-    private static string ProbeOne(string name, string url, int seconds)
+    private static string ProbeOne(string name, string url, string cameraIp, bool batteryPowered, int seconds)
     {
-        using var decoder = new CameraVideoDecoder(url);
+        using var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
         if (!decoder.Open(out var openError))
             return $"{name}：打开失败 {openError}";
 
@@ -226,6 +226,7 @@ public static class CameraLiveProbe
 
         var rtsp = string.IsNullOrEmpty(overrideRtsp) ? CameraGo2Rtc.RtspUrl : overrideRtsp.TrimEnd('/');
         Console.WriteLine($"RTSP：{rtsp}");
+        Console.WriteLine($"局域网直连：{(await CameraGo2Rtc.IsLanAsync(device.Did, device.LocalIp).ConfigureAwait(false) ? "是" : "否")}");
 
         // 声音要先有画面消费者把流真跑起来，否则画面源会在 DESCRIBE 之后把连接掐掉
         using var videoCts = new CancellationTokenSource();
@@ -235,7 +236,7 @@ public static class CameraLiveProbe
         {
             feeder = Task.Run(() =>
             {
-                using var dec = new CameraVideoDecoder(mp4Url);
+                using var dec = new CameraVideoDecoder(mp4Url, device.LocalIp, device.IsBatteryCamera);
                 if (!dec.Open(out var err))
                 {
                     Console.WriteLine($"视频没起来：{err}");
@@ -289,6 +290,7 @@ public static class CameraLiveProbe
         }
 
         await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, seconds))).ConfigureAwait(false);
+        Console.WriteLine($"音轨编码：{source.Codec}/{source.ClockRate}（解出来统一 {CameraAudioSource.SampleRate} 单声道）");
         source.Dispose();
         player?.Dispose();
         videoCts.Cancel();

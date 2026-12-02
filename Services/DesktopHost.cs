@@ -34,6 +34,9 @@ public static class DesktopHost
     /// </summary>
     private static bool _hiddenByUser;
 
+    /// <summary>「桌面在别的实例手里」只往主界面日志提示一次，避免每次开关都刷一行。</summary>
+    private static bool _notOwnerLogged;
+
     /// <summary>
     /// 批量改尺寸（「重置所有卡片大小」）期间为 true：逐块重置时内部的 <see cref="Save"/>
     /// 一律让路，最后统一落盘一次，避免十几次异步写互相覆盖。
@@ -86,11 +89,20 @@ public static class DesktopHost
         _initialized = true;
         _main = main;
         _layout = DesktopGroupStore.Load();
+
+        // 整块桌面只能由一个实例贴组件（多份构建位置完全重合，玻璃宿主会把对方的卡片内容糊进背景）。
+        // 抢不到的实例照常读配置、改设置，只是不建卡窗；被高优先级实例顶掉时由 OnDesktopYield 收窗。
+        if (DesktopOwner.TryAcquire(SingleInstance.IsDesktopPriority, OnDesktopYield))
+            DesktopLog.Write($"[desktop-owner] 本实例拥有桌面 priority={SingleInstance.IsDesktopPriority}");
+        else
+            DesktopLog.Write("[desktop-owner] 桌面正由另一个 MiHomeHub 实例显示，本实例不叠加卡窗");
+
         // 先按当前屏选宽度档（小屏 336 / 宽屏 400），再把旧配置的宽度归到这一档，
         // 之后建窗、落位、宫格列数全部按同一套尺寸走。
         ApplyCardSizeForScreen();
         NormalizeLayoutOnce();
         NormalizeCardWidths();
+        WatchSystemEffects();
         main.DevicesReloaded += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
@@ -104,6 +116,18 @@ public static class DesktopHost
         // 开机自启赶在显示器全部就绪之前落位时（屏还没被枚举到，或那次广播根本没收到），
         // 过几秒按当下的屏幕重新判定一次：家屏确实没开就留在备用屏，开了就落回原位。
         DispatcherTimer.RunOnce(() => DisplayWatcher.Notify(), TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// 低优先级实例被顶掉桌面：收掉自己的全部卡窗。配置与设置页开关都不动——
+    /// 几份构建共用同一份 desktop.json，在这里改开关等于连另一份的一起关掉。
+    /// 要再在这一份上看桌面组件，退出高优先级实例后重启本实例即可。
+    /// </summary>
+    private static void OnDesktopYield()
+    {
+        HideAll();
+        if (_main != null) _main.AppendLog("另一个 MiHomeHub 实例接管了桌面组件，本实例已让出");
+        DesktopDoubleClickHook.Sync();
     }
 
     /// <summary>屏幕增减：每块分区重新按家屏落位（家屏回来落回原位，家屏没了搬到备用屏）。</summary>
@@ -304,6 +328,8 @@ public static class DesktopHost
     private static void OpenWindow(DesktopZoneVm vm)
     {
         if (Windows.ContainsKey(vm.Model.Id)) return;
+        // 最后一道闸：桌面归属不在这个实例手里就绝不建窗（ShowAll 已拦，这里兜住其它入口）
+        if (!DesktopOwner.IsOwner) return;
 
         DesktopLog.Write($"[data-card] open begin id={vm.Model.Id} type={vm.GetType().Name} " +
                          $"shown={vm.Model.Shown} x={vm.Model.X:0} y={vm.Model.Y:0} " +
@@ -360,6 +386,17 @@ public static class DesktopHost
     public static void ShowAll()
     {
         if (_main == null) return;
+        if (!DesktopOwner.IsOwner)
+        {
+            // 桌面在别的实例手里（设置页打开开关 / 重新登录 / 双击桌面都会走到这里）：
+            // 只提示一次，不去动配置，更不去建窗
+            if (!_notOwnerLogged)
+            {
+                _notOwnerLogged = true;
+                _main.AppendLog("桌面组件正由另一个 MiHomeHub 实例显示，本实例不再叠加");
+            }
+            return;
+        }
         EnsureMediaGroup();
         EnsureAcGroup();
         foreach (var model in _layout.Groups.ToList())
@@ -1545,7 +1582,36 @@ public static class DesktopHost
         }
     }
 
-    /// <summary>外观变更：重算所有分区的画刷，并在停手后让窗口重打一次磨砂（落盘由调用方按节流决定）。</summary>
+    /// <summary>
+    /// 系统「透明效果」开关的低频对账。
+    /// <para>
+    /// 关掉以后 DWM 不再提供窗口背后采样：合成层的 backdrop 会糊成一块**纯黑**（用户看到的「黑卡片」），
+    /// 窗口级亚克力也退化成实心底。分区窗自己收得到 <c>WM_DWMCOMPOSITIONCHANGED</c>，
+    /// 但数据卡等窗口不在同一条消息链上，这里统一兜住：变了就重算底色画刷并重打一次外观。
+    /// </para>
+    /// </summary>
+    private static void WatchSystemEffects()
+    {
+        _lastEffects = DesktopEmbed.SystemEffectsEnabled;
+        _effectsTimer ??= DispatcherTimer.Run(() =>
+        {
+            DesktopEmbed.RefreshSystemEffects();
+            var on = DesktopEmbed.SystemEffectsEnabled;
+            if (on == _lastEffects) return true;
+
+            _lastEffects = on;
+            DesktopLog.Write($"[appearance] 系统透明效果 {(on ? "开" : "关")} → 重打桌面卡片外观");
+            ApplyAppearance();
+            return true;
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    private static IDisposable? _effectsTimer;
+    private static bool _lastEffects = true;
+
+    /// <summary>
+    /// 外观变更：重算所有分区的画刷，并在停手后让窗口重打一次磨砂（落盘由调用方按节流决定）。
+    /// </summary>
     public static void ApplyAppearance()
     {
         var look = Look;

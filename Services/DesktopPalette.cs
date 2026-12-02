@@ -90,12 +90,23 @@ internal static class DesktopPalette
     }
 
     /// <summary>
+    /// 真正生效的「毛玻璃」：用户开关 × 系统给不给得起磨砂。
+    /// <para>
+    /// 用户开关一直开着，但系统「透明效果」关掉时 DWM 不再提供背后采样：
+    /// 合成层只会糊出一块纯黑（黑卡片），窗口级亚克力也只退化成实心底。
+    /// 这种状态下按「毛玻璃关」算，卡片原地变成一张干净的实心底色卡，
+    /// 等系统重新打开透明效果再自动恢复半透 + 磨砂。
+    /// </para>
+    /// </summary>
+    public static bool GlassOn(DesktopAppearance look) => look.Glass && DesktopEmbed.SystemEffectsEnabled;
+
+    /// <summary>
     /// 底色不透明度：毛玻璃开 = 滑杆原值（夹在 [MinDensity, MaxDensity] 内保通透）；
     /// 毛玻璃关 = 实心底色（<see cref="OpaqueDensity"/>），纸白档同理，开关之间差别必须一眼看到。
     /// </summary>
     public static double CardDensity(DesktopAppearance look)
     {
-        if (!look.Glass) return OpaqueDensity;
+        if (!GlassOn(look)) return OpaqueDensity;
 
         var density = Math.Clamp(look.ClampedOpacity, MinDensity, MaxDensity);
         var t = density / MaxDensity;
@@ -129,7 +140,7 @@ internal static class DesktopPalette
     /// </para>
     /// </summary>
     public static double TintOpacity(DesktopAppearance look)
-        => 0.10 * look.ClampedOpacity;
+        => GlassOn(look) ? 0.10 * look.ClampedOpacity : 0;
 
     /// <summary>
     /// 实际参与着色的底色：自定义色只贡献色相，亮度统一压到 <see cref="TargetLuma"/> 以下。

@@ -323,6 +323,10 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _curtainTotalText = "";
     [ObservableProperty] private int _acOnCount;
     [ObservableProperty] private string _acTotalText = "";
+    /// <summary>监控卡：在线台数 / 总台数。一台摄像头都没识别到时不铺这张卡（见 <see cref="HasCameras"/>）。</summary>
+    [ObservableProperty] private int _cameraOnlineCount;
+    [ObservableProperty] private string _cameraTotalText = "";
+    [ObservableProperty] private bool _hasCameras;
     [ObservableProperty] private int _offlineCount;
     [ObservableProperty] private bool _hasOffline;
 
@@ -335,6 +339,7 @@ public partial class MainViewModel : ObservableObject
         Lights,
         Curtains,
         Ac,
+        Cameras,
         Offline,
     }
 
@@ -621,7 +626,10 @@ public partial class MainViewModel : ObservableObject
     public IReadOnlyList<string> SkeletonSlots { get; } =
         Enumerable.Range(0, 10).Select(i => i.ToString()).ToArray();
 
-    /// <summary>概览统计卡的骨架槽位：真实统计卡固定五张（在线/总设备/灯光/窗帘/空调），占位数量与之一致。</summary>
+    /// <summary>
+    /// 概览统计卡的骨架槽位：常规五张（在线/总设备/灯光/窗帘/空调）。
+    /// 监控卡要等设备清单回来、认出摄像头才追加，冷启动骨架按五张铺就行。
+    /// </summary>
     public IReadOnlyList<string> StatSkeletonSlots { get; } =
         Enumerable.Range(0, 5).Select(i => i.ToString()).ToArray();
 
@@ -1286,7 +1294,7 @@ public partial class MainViewModel : ObservableObject
 
             // 合并后的实例（旧对象被复用），后续图标/规格/状态都回填到它们身上
             var devices = _allDevices;
-            _ = Task.Run(() => DeviceCacheStore.Save(devices));
+            _ = Task.Run(() => DeviceCacheStore.Save(devices.ToList()));
 
             // 先按旧版 siid 兜底读一次状态，规格解析完再用真实 iid 校正一遍
             await Task.WhenAll(LoadScenesAsync(), RefreshStatesAsync(includeMetrics: false));
@@ -1610,7 +1618,7 @@ public partial class MainViewModel : ObservableObject
                     foreach (var ch in d.Channels)
                     {
                         if (!map.TryGetValue((d.TargetDid, ch.Siid, ch.Piid), out var v)) continue;
-                        if (v != null && !_lightStateKnown && d.IconKey == "light") lightConfirmed = true;
+                        if (v != null && !_lightStateKnown && d.IsLightLike) lightConfirmed = true;
                         var on = v is true;
                         if (ch.IsOn != on)
                         {
@@ -1636,7 +1644,7 @@ public partial class MainViewModel : ObservableObject
                 else if (d.HasPower &&
                          map.TryGetValue((d.TargetDid, d.PowerSiid, d.PowerPiid), out var v))
                 {
-                    if (v != null && !_lightStateKnown && d.IconKey == "light") lightConfirmed = true;
+                    if (v != null && !_lightStateKnown && d.IsLightLike) lightConfirmed = true;
                     var on = v is true;
                     if (d.IsOn != on)
                     {
@@ -2629,6 +2637,10 @@ public partial class MainViewModel : ObservableObject
             else
                 d.ApplyLightRangeOverride(null, null);
         }
+
+        // 手动标的灯具同样只认 did：插座 / 通断器 / 智能开关的标注跟着设备走
+        foreach (var d in _allDevices)
+            d.ApplyLightMarks(AppSettingsStore.GetLightMarks(d.Did));
     }
 
     private void ApplyFilter()
@@ -2676,8 +2688,10 @@ public partial class MainViewModel : ObservableObject
         {
             foreach (var d in _visibleDevices)
             {
-                if (d.IsOnline && d.IsOn && d.IconKey == "light" && !string.IsNullOrEmpty(d.RoomName))
-                    litByRoom[d.RoomName] = litByRoom.GetValueOrDefault(d.RoomName) + 1;
+                if (!d.IsOnline || string.IsNullOrEmpty(d.RoomName)) continue;
+                var lit = d.LitLightUnits;
+                if (lit > 0)
+                    litByRoom[d.RoomName] = litByRoom.GetValueOrDefault(d.RoomName) + lit;
             }
         }
 
@@ -2811,17 +2825,22 @@ public partial class MainViewModel : ObservableObject
         TotalText = $"/ {TotalCount}";
         OfflineText = $"离线 {OfflineCount}";
         HasOffline = OfflineCount > 0;
-        // 三张类型卡：数字是「在线且开」，斜杠后是该类型总数，与弹窗清单同一口径
-        var lights = _visibleDevices.Where(d => d.IconKey == "light").ToList();
+        // 三张类型卡：数字是「在线且开」，斜杠后是该类型总数，与弹窗清单同一口径。
+        // 灯光一栏把手动标成灯具的插座 / 通断器 / 开关也算进来，多键按标注的键数计「盏」
+        var lights = _visibleDevices.Where(d => d.IsLightLike).ToList();
         var curtains = _visibleDevices.Where(d => d.IconKey == "curtain").ToList();
         var acs = _visibleDevices.Where(d => d.IconKey == "ac").ToList();
-        LightOnCount = lights.Count(d => d.IsOnline && d.IsOn);
+        var cameras = _visibleDevices.Where(d => d.IsCamera).ToList();
+        LightOnCount = lights.Sum(d => d.IsOnline ? d.LitLightUnits : 0);
         SyncRoomLightBulbs();
         CurtainOnCount = curtains.Count(d => d.IsOnline && d.IsOn);
         AcOnCount = acs.Count(d => d.IsOnline && d.IsOn);
-        LightTotalText = $"/ {lights.Count}";
+        CameraOnlineCount = cameras.Count(d => d.IsOnline);
+        HasCameras = cameras.Count > 0;
+        LightTotalText = $"/ {lights.Sum(d => d.LightUnitCount)}";
         CurtainTotalText = $"/ {curtains.Count}";
         AcTotalText = $"/ {acs.Count}";
+        CameraTotalText = $"/ {cameras.Count}";
         RefreshStatList();
         UpdateBanner();
         // 桌面分区按 did 从这里取实例：列表换代后让它们重绑一次（同实例时内部直接跳过）
@@ -2852,9 +2871,12 @@ public partial class MainViewModel : ObservableObject
 
         foreach (var d in _visibleDevices)
         {
-            if (!d.IsOnline || !d.IsOn || d.IconKey != "light" || string.IsNullOrEmpty(d.RoomName)) continue;
+            if (!d.IsOnline || string.IsNullOrEmpty(d.RoomName)) continue;
+            // 一盏灯一盏灯地数：多键墙开只算标了灯的键，插座 / 通断器按整台标注算
+            var lit = d.LitLightUnits;
+            if (lit <= 0) continue;
             _litRooms.Add(d.RoomName);
-            _litLightCounts[d.RoomName] = _litLightCounts.GetValueOrDefault(d.RoomName) + 1;
+            _litLightCounts[d.RoomName] = _litLightCounts.GetValueOrDefault(d.RoomName) + lit;
         }
 
         foreach (var chip in Rooms)
@@ -2879,9 +2901,14 @@ public partial class MainViewModel : ObservableObject
         var kind = _statListKind;
         var list = kind switch
         {
-            StatListKind.Lights => OnFirst("light", _visibleDevices),
+            // 灯光清单：真灯 + 手动标成灯具的插座 / 通断器 / 开关；亮着的排上面
+            StatListKind.Lights => OrderDevices(_visibleDevices.Where(d => d.IsLightLike))
+                .OrderBy(d => d.IsOnline && d.LitLightUnits > 0 ? 0 : 1).ToList(),
             StatListKind.Curtains => OnFirst("curtain", _visibleDevices),
             StatListKind.Ac => OnFirst("ac", _visibleDevices),
+            // 监控没有「开着的排上面」这回事，在线（能拉画面）的排前
+            StatListKind.Cameras => OrderDevices(_visibleDevices.Where(d => d.IsCamera))
+                .OrderBy(d => d.IsOnline ? 0 : 1).ToList(),
             _ => OrderDevices(_visibleDevices.Where(d => !d.IsOnline)).ToList(),
         };
         if (!SameSequence(StatDevices, list))
@@ -2896,27 +2923,41 @@ public partial class MainViewModel : ObservableObject
             StatListKind.Lights => "全屋灯光",
             StatListKind.Curtains => "全屋窗帘",
             StatListKind.Ac => "全屋空调",
+            StatListKind.Cameras => "全屋监控",
             _ => "离线设备",
         };
         // 量词与动词按类型走：写死一个会出现「3 台窗帘」「开窗帘的电源键」
         var unit = kind switch { StatListKind.Lights => "盏", StatListKind.Curtains => "副", _ => "台" };
         var verb = kind switch { StatListKind.Lights => "开关灯", StatListKind.Curtains => "开合", StatListKind.Ac => "开关", _ => "控制" };
+        // 灯光按「盏」数：多键墙开标了几个键就算几盏，与统计卡数字同一口径
+        var units = kind == StatListKind.Lights ? list.Sum(d => d.LightUnitCount) : list.Count;
         StatListSubtitle = HasStatDevices
-            ? kind == StatListKind.Offline
-                ? $"共 {list.Count} 台 · 云端失联，指令下发不会生效"
-                : $"共 {list.Count} {unit} · 开着的排在上面，点卡片看详情，点电源键{verb}"
+            ? kind switch
+            {
+                StatListKind.Offline => $"共 {list.Count} 台 · 云端失联，指令下发不会生效",
+                // 监控卡点进来是看画面，不是开关设备：副标题直接写清楚怎么进去
+                StatListKind.Cameras => $"共 {list.Count} 台 · 在线的点卡片就能看实时画面",
+                // 灯光里可能混着多键墙开（卡片上没有电源键），所以只说「点卡片进去开关」
+                StatListKind.Lights => $"共 {units} 盏 · 开着的排在上面，点卡片进去开关灯",
+                _ => $"共 {units} {unit} · 开着的排在上面，点卡片看详情，点电源键{verb}",
+            }
             : null;
         StatListEmptyText = kind switch
         {
-            StatListKind.Lights => "家里还没有识别到灯",
+            StatListKind.Lights => "家里还没有识别到灯，插座 / 开关接的灯可以在设备详情里标一下",
             StatListKind.Curtains => "家里还没有识别到窗帘",
             StatListKind.Ac => "家里还没有识别到空调",
+            StatListKind.Cameras => "家里还没有识别到摄像头",
             _ => "所有设备都在线，暂无离线设备",
         };
 
         // 「全关」按开着的在线设备计数：一台都不开着时按钮收起，点完立刻消失就是「都关了」的反馈
-        var onCount = list.Count(d => d.IsOnline && d.IsOn);
-        CanCloseAllStatDevices = kind != StatListKind.Offline && onCount > 0;
+        // 监控卡不给「全关」：摄像头没有可批量下发的开关，点进来只是看画面
+        var onCount = kind == StatListKind.Lights
+            ? list.Sum(d => d.IsOnline ? d.LitLightUnits : 0)
+            : list.Count(d => d.IsOnline && d.IsOn);
+        CanCloseAllStatDevices =
+            (kind is StatListKind.Lights or StatListKind.Curtains or StatListKind.Ac) && onCount > 0;
         CloseAllStatTip = kind switch
         {
             StatListKind.Lights => $"把开着的 {onCount} 盏灯全部关掉",
@@ -2949,7 +2990,7 @@ public partial class MainViewModel : ObservableObject
         BannerTotal = list.Count;
         BannerOn = list.Count(d => d.IsOn);
         BannerOffline = list.Count(d => !d.IsOnline);
-        BannerLightOn = list.Count(d => d.IconKey == "light" && d.IsOnline && d.IsOn);
+        BannerLightOn = list.Sum(d => d.IsOnline ? d.LitLightUnits : 0);
     }
 
     /// <summary>
@@ -2995,21 +3036,54 @@ public partial class MainViewModel : ObservableObject
             hum = hums.Count > 0 ? hums.Average() : null;
         }
 
-        EnvTemperatureText = temp.HasValue ? $"{temp.Value:0.#}℃" : "—";
-        EnvHumidityText = hum.HasValue ? $"{hum.Value:0.#}%" : "—";
-        EnvTemperatureValue = temp.HasValue ? $"{temp.Value:0.#}" : "—";
-        EnvTemperatureUnit = temp.HasValue ? "℃" : "";
-        EnvHumidityValue = hum.HasValue ? $"{hum.Value:0.#}" : "—";
-        EnvHumidityUnit = hum.HasValue ? "%" : "";
-        EnvSourceText = source != null
-            ? $"数据来自 {source.Name}"
-            : (temp.HasValue || hum.HasValue ? "全屋读数平均" : "");
+        // 趋势卡里选了温湿度设备时，顶部胶囊跟着那台设备自己的读数走；
+        // 没选、或选中的设备这两项暂时没数，仍退回上面的全屋口径。
+        var tempPick = PickEnvSource(SelectedTempSource, d => d.IsWaterDevice ? null : d.TemperatureC);
+        var humPick = PickEnvSource(SelectedHumSource, d => d.IsWaterDevice ? null : d.Humidity);
+        var displayTemp = tempPick.Value ?? temp;
+        var displayHum = humPick.Value ?? hum;
+
+        EnvTemperatureText = displayTemp.HasValue ? $"{displayTemp.Value:0.#}℃" : "—";
+        EnvHumidityText = displayHum.HasValue ? $"{displayHum.Value:0.#}%" : "—";
+        EnvTemperatureValue = displayTemp.HasValue ? $"{displayTemp.Value:0.#}" : "—";
+        EnvTemperatureUnit = displayTemp.HasValue ? "℃" : "";
+        EnvHumidityValue = displayHum.HasValue ? $"{displayHum.Value:0.#}" : "—";
+        EnvHumidityUnit = displayHum.HasValue ? "%" : "";
+        EnvSourceText = EnvSourceDescription(tempPick.Device, humPick.Device, source, temp, hum);
 
         // 首页趋势卡与概览共用同一份读数；每拍都调，内部按 5 分钟一格节流
         _liveTemp = temp;
         _liveHumidity = hum;
         SampleTrendNow();
         _ = RefreshEnergyStatsAsync();  // 云端电量统计 10 分钟刷一次，内部自己节流
+    }
+
+    /// <summary>
+    /// 概览胶囊取一台指定设备的读数：趋势卡里选了哪台就取哪台。
+    /// 没选、设备不在了、或这一项暂时没有数，返回空值让上层退回全屋口径；
+    /// 设备还在时一并返回，供明细里说明数据来源。
+    /// </summary>
+    private (double? Value, MijiaDevice? Device) PickEnvSource(string did, Func<MijiaDevice, double?> read)
+    {
+        if (string.IsNullOrEmpty(did)) return (null, null);
+        var device = _allDevices.FirstOrDefault(d => d.TargetDid == did);
+        if (device is null) return (null, null);
+        return read(device) is { } value ? (value, device) : (null, device);
+    }
+
+    /// <summary>明细里的来源说明：温湿度各来自哪台设备，只挑了一台时说明另一项仍走全屋平均。</summary>
+    private static string EnvSourceDescription(MijiaDevice? tempDevice, MijiaDevice? humDevice,
+        MijiaDevice? fallbackSource, double? fallbackTemp, double? fallbackHum)
+    {
+        if (tempDevice is not null && humDevice is not null)
+            return tempDevice.TargetDid == humDevice.TargetDid
+                ? $"数据来自 {tempDevice.Name}"
+                : $"温度 {tempDevice.Name} · 湿度 {humDevice.Name}";
+        if (tempDevice is not null) return $"温度 {tempDevice.Name} · 湿度全屋平均";
+        if (humDevice is not null) return $"温度全屋平均 · 湿度 {humDevice.Name}";
+        return fallbackSource is not null
+            ? $"数据来自 {fallbackSource.Name}"
+            : (fallbackTemp.HasValue || fallbackHum.HasValue ? "全屋读数平均" : "");
     }
 
     /// <summary>全屋耗材汇总：不足的排前面，同组内余量低的更靠前。</summary>
@@ -3059,6 +3133,10 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void OpenAcList() => OpenStatList(StatListKind.Ac);
 
+    /// <summary>「监控」卡：同一个弹窗，换成全屋摄像头（点卡片进详情看实时画面）。</summary>
+    [RelayCommand]
+    private void OpenCameraList() => OpenStatList(StatListKind.Cameras);
+
     /// <summary>「在线设备」卡：弹窗列离线设备。</summary>
     [RelayCommand]
     private void OpenOfflineList() => OpenStatList(StatListKind.Offline);
@@ -3081,9 +3159,15 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task CloseAllStatDevices()
     {
-        var targets = StatDevices.Where(d => d.IsOnline && d.IsOn).ToList();
+        var lights = _statListKind == StatListKind.Lights;
+        var targets = StatDevices
+            .Where(d => d.IsOnline && (lights ? d.LitLightUnits > 0 : d.IsOn))
+            .ToList();
         foreach (var device in targets)
-            await TurnOffDeviceAsync(device);
+        {
+            if (lights) await TurnOffLightAsync(device);
+            else await TurnOffDeviceAsync(device);
+        }
     }
 
     /// <summary>
@@ -3108,9 +3192,29 @@ public partial class MainViewModel : ObservableObject
 
     private async Task TurnOffLightsAsync(IEnumerable<MijiaDevice> scope)
     {
-        var targets = scope.Where(d => d.IconKey == "light" && d.IsOnline && d.IsOn).ToList();
+        var targets = scope
+            .Where(d => d.IsLightLike && d.IsOnline && d.LitLightUnits > 0)
+            .ToList();
         foreach (var device in targets)
-            await TurnOffDeviceAsync(device);
+            await TurnOffLightAsync(device);
+    }
+
+    /// <summary>
+    /// 关掉一台「灯」：多键设备只关标了灯的键，别把同面板上的风扇 / 插座一起带了；
+    /// 其余走普通关设备那条路。
+    /// </summary>
+    private async Task TurnOffLightAsync(MijiaDevice device)
+    {
+        if (!device.IsLight && !device.IsMarkedLight && device.HasMarkedChannels)
+        {
+            foreach (var channel in device.Channels.Where(c => c.IsMarkedLight && c.IsOn).ToList())
+            {
+                channel.IsOn = false;
+                await ToggleChannelAsync(channel);
+            }
+            return;
+        }
+        await TurnOffDeviceAsync(device);
     }
 
     [RelayCommand]
@@ -3118,6 +3222,18 @@ public partial class MainViewModel : ObservableObject
     {
         if (chip == null) return;
         _selectedRoom = chip.Name;
+        SelectedNavIndex = 1;
+        SyncRoomChips();
+        ApplyFilter();
+    }
+
+    /// <summary>
+    /// 首页「全部设备」、总设备卡这类入口：跳到房间页并且真的停在「全部」。
+    /// 只切导航索引的话，房间页会沿用侧栏上次离开的那间房，看起来像点错了。
+    /// </summary>
+    public void ShowAllDevices()
+    {
+        _selectedRoom = "全部";
         SelectedNavIndex = 1;
         SyncRoomChips();
         ApplyFilter();

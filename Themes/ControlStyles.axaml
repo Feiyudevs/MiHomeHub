@@ -497,6 +497,94 @@
         <Style Selector="ToggleButton.Switch:disabled">
             <Setter Property="Opacity" Value="0.4"/>
         </Style>
+        <!-- ======== 墙开按键（极简无缝 · 凌动）：详情页多路开关的按键墙 ========
+             一块白面板上并排放键，键与键之间只留一道细缝，不再做成一张张浮起的小卡片。
+             每键顶部一条深色窄条写按键名（白字），底部居中一颗小指示点表示通断。
+             顶上那条暗条是名称位不是装饰：键一多，靠它才分得清是哪一路。
+             按下缩 4.5%、松手走 BackEaseOut 弹回，仍是「点动 + 回弹」。 -->
+        <Style Selector="ToggleButton.Rocker">
+            <!-- 高度交给 86 底盒的方框等分，这里不再设最小高度，免得把方框顶破 -->
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Background" Value="{DynamicResource RockerFaceBrush}"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <!-- 根 Panel 铺满并取透明底：整格都能点，不用非点到键面上 -->
+                    <Panel Background="Transparent">
+                        <!-- 键面不留边距、不倒角、不描边：相邻两个键严丝合缝，圆角交给底板裁 -->
+                        <Border Name="Face" CornerRadius="0" Margin="0"
+                                Background="{TemplateBinding Background}"
+                                ClipToBounds="True"
+                                RenderTransform="scale(1)"
+                                RenderTransformOrigin="50%,50%">
+                            <DockPanel>
+                                <!-- 顶部名称条：深底白字，贴着键面上缘 -->
+                                <Border DockPanel.Dock="Top" Height="34"
+                                        Background="{DynamicResource RockerHeaderBrush}">
+                                    <TextBlock Name="Cap" Text="{TemplateBinding Content}"
+                                               FontSize="11.5" FontWeight="Medium"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               Margin="8,0" TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource RockerLabelBrush}"/>
+                                </Border>
+                                <Panel>
+                                    <!-- 悬停提亮单独一层，切主题不用另配一套键面 -->
+                                    <Border Name="Hover" Opacity="0"
+                                            Background="{DynamicResource RockerFaceHoverBrush}"/>
+                                    <!-- 底部小点：关是灰点，开是主色点 + 一圈淡光 -->
+                                    <Panel HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                           Margin="0,0,0,15">
+                                        <Ellipse Name="LedGlow" Width="16" Height="16" Opacity="0"
+                                                 Fill="{DynamicResource RockerLedGlowBrush}"/>
+                                        <Ellipse Name="Led" Width="5" Height="5"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 Fill="{DynamicResource RockerLedOffBrush}"/>
+                                    </Panel>
+                                </Panel>
+                            </DockPanel>
+                        </Border>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.Rocker /template/ Border#Face">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <!-- 0.18s BackEaseOut：按下略微过冲、松手回弹都是同一条曲线，
+                         手感像真墙开那种「咔」一下弹回来的点动键 -->
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18">
+                        <TransformOperationsTransition.Easing>
+                            <ani:BackEaseOut/>
+                        </TransformOperationsTransition.Easing>
+                    </TransformOperationsTransition>
+                    <BrushTransition Property="Background" Duration="0:0:0.22"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:pointerover /template/ Border#Hover">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <!-- 按下态只缩不放位移：RenderTransform 字符串里的 translate 带小数会解析失败。
+             缩放只做 3%：键之间是无缝的，缩多了会在键缝里露出一道白边 -->
+        <Style Selector="ToggleButton.Rocker:pressed /template/ Border#Face">
+            <Setter Property="RenderTransform" Value="scale(0.97)"/>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:checked">
+            <Setter Property="Background" Value="{DynamicResource RockerFaceOnBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:checked /template/ Ellipse#Led">
+            <Setter Property="Fill" Value="{DynamicResource RockerLedOnBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:checked /template/ Ellipse#LedGlow">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:checked /template/ TextBlock#Cap">
+            <Setter Property="Foreground" Value="{DynamicResource RockerLabelOnBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.Rocker:disabled">
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
         <!-- ======== 卡片电源按钮：圆形底 + 电源图标（关=淡底，开=主色底） ======== -->
         <!-- 关闭态用 TrackBrush：SurfaceBrush 只有 5% 白，深色卡上圆底几乎不可见，会被看成一个小图标 -->
         <Style Selector="ctl|DevicePowerButton.Power">
@@ -629,7 +717,8 @@
                     <!-- 外层 Hit 用 Transparent 背景铺满整行，保证空白区域也能命中 hover/点击 -->
                     <Border Name="Hit" Background="Transparent">
                         <Panel>
-                            <Border Name="Bar" Width="3" Height="18" CornerRadius="0 2 2 0"
+                            <!-- 选中竖条：3×18 的小胶囊，四角全圆（半径取宽度的一半，左右两端一样收口） -->
+                            <Border Name="Bar" Width="3" Height="18" CornerRadius="1.5"
                                     HorizontalAlignment="Left" VerticalAlignment="Center"
                                     Background="Transparent"/>
                             <Border Name="Bg" CornerRadius="12" Padding="12,9,12,9" Margin="10,3,10,3"
@@ -733,9 +822,10 @@
             <Setter Property="Background" Value="Transparent"/>
         </Style>
         <!-- 侧栏选中滑块：浅紫底 + 圆角（与外层行底色 12 圆角、10,3 内缩对齐），
-             位移/宽高过渡与页签共享滑块同一套 0.28s CubicEaseInOut；首帧无过渡，避免开场滑块从 0 飞入 -->
+             位移/宽高过渡与页签共享滑块同一套 0.28s CubicEaseInOut；首帧无过渡，避免开场滑块从 0 飞入。
+             底色走 NavSelBgBrush（比通用软底再压重一档），与左侧竖条同色系 -->
         <Style Selector="Border.NavSlider">
-            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource NavSelBgBrush}"/>
             <Setter Property="CornerRadius" Value="12"/>
         </Style>
         <Style Selector="Border.NavSlider.ready">
@@ -748,8 +838,9 @@
                 </Transitions>
             </Setter>
         </Style>
+        <!-- 选中行左侧竖条：与选中底色同色系的实心紫，不再用全局 AccentBrush（那是透明天蓝） -->
         <Style Selector="Button.NavRow.on /template/ Border#Bar">
-            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource NavSelBarBrush}"/>
         </Style>
         <!-- 房间行图标：比导航图标再细一档，配合圆头圆角更轻盈 -->
         <Style Selector="Button.NavRow.room /template/ Path#Ic">
@@ -792,7 +883,7 @@
             <Setter Property="Opacity" Value="0.35"/>
         </Style>
         <Style Selector="Button.NavRow.room.dragging /template/ Border#Bg">
-            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource NavSelBgBrush}"/>
         </Style>
         <!-- ======== 侧栏房间拖拽浮层（NavDragLayer 里的纯视觉元素） ======== -->
         <!-- 跟着指针走的那张房间卡：比行更高一档的浮起感 -->
@@ -863,6 +954,8 @@
                             <ani:CubicEaseOut/>
                         </TransformOperationsTransition.Easing>
                     </TransformOperationsTransition>
+                    <!-- 离线压暗与恢复在线走同一档过渡，切换时不「啪」地跳回 -->
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
                 </Transitions>
             </Setter>
             <Setter Property="Template">
@@ -996,6 +1089,23 @@
         </Style>
         <Style Selector="ctl|DeviceCardButton.DevCard:pressed">
             <Setter Property="RenderTransform" Value="translate(0px,-1px) scale(0.99)"/>
+        </Style>
+        <!-- 离线设备卡：IsEnabled 绑 IsOnline，整卡停用后按这里的观感收尾——
+             压暗到与抽屉控制卡同档（0.5），光标回到箭头，悬停抬起、底部光晕统统失效 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard:disabled">
+            <Setter Property="Opacity" Value="0.5"/>
+            <Setter Property="Cursor" Value="Arrow"/>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard:disabled:pointerover">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)"/>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard:disabled /template/ Border#Glow">
+            <Setter Property="Opacity" Value="0"/>
+        </Style>
+        <!-- 卡内的电源键跟着整卡一起压暗，不再叠自己的 :disabled 0.4，
+             否则 0.5×0.4 会淡到几乎看不见 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard:disabled ctl|DevicePowerButton.Power">
+            <Setter Property="Opacity" Value="1"/>
         </Style>
         <!-- 设备图标：只画矢量图标本身，不垫底板 -->
         <Style Selector="Border.DevIc">

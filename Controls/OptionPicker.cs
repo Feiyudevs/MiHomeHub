@@ -19,6 +19,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Controls;
 
@@ -366,7 +367,10 @@ public partial class OptionPicker : UserControl
         // Click 的 Source 在不同模板下可能是文字/内容层，不一定是按钮本身；
         // 往上找带 IPickOption 的那个按钮，避免菜单关了却没写回选中值。
         if (ItemButtonOf(args.Source as Visual) is { Tag: IPickOption option })
+        {
+            if (DataContext is SpecPropVm vm) vm.Arm();
             SetCurrentValue(SelectedValueProperty, option.Value);
+        }
         Pop.IsOpen = false;
     }
 
@@ -377,6 +381,7 @@ public partial class OptionPicker : UserControl
         if (!e.GetCurrentPoint(Panel).Properties.IsLeftButtonPressed) return;
         if (ItemButtonOf(e.Source as Visual) is not { Tag: IPickOption option }) return;
 
+        if (DataContext is SpecPropVm vm) vm.Arm();
         SetCurrentValue(SelectedValueProperty, option.Value);
         Pop.IsOpen = false;
         e.Handled = true;

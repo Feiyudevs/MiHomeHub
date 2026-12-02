@@ -404,6 +404,9 @@ public partial class MainViewModel : ObservableObject
         CurtainTotalText = "";
         AcOnCount = 0;
         AcTotalText = "";
+        CameraOnlineCount = 0;
+        CameraTotalText = "";
+        HasCameras = false;
         HasOffline = false;
         OfflineCount = 0;
         RoomCount = 0;

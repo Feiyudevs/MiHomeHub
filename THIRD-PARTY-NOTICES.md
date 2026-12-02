@@ -41,6 +41,7 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
 | libde265 | 1.0.15 | HEVC 软解 | LGPL-2.1 |
 | OpenH264 | 2.4.1（Cisco win64 二进制） | H.264 软解 | BSD-2-Clause |
 | MinGW 运行库（libgcc / libstdc++ / libwinpthread） | — | libde265 的 Windows 运行依赖 | GPL-3.0 with GCC exception / BSD 类 |
+| Concentus | 2.2.3（NuGet） | 摄像机 Opus 音轨解码（纯 C#，无原生库） | BSD-3-Clause |
 
 参考链接：
 
@@ -48,6 +49,7 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
   本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，并为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风）。Windows 与 macOS 的内置构建都编译自同一份打了补丁的源码（macOS 为 amd64 / arm64 两份），改动仍按 MIT 许可随本程序分发。
 - libde265：https://github.com/strukturag/libde265
 - OpenH264：https://github.com/cisco/openh264
+- Concentus：https://github.com/lostromb/concentus
 
 OpenH264 使用 Cisco 官方发布的 win64 二进制，按其二进制分发政策使用；源码许可为 BSD-2-Clause。
 

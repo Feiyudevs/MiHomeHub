@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
@@ -93,10 +94,107 @@ public static class CameraGo2Rtc
         get { lock (Gate) return _baseUrl; }
     }
 
+    /// <summary>取流组件在数据目录里的位置：放行防火墙时要指名这个文件。</summary>
+    public static string ExePath => Path.Combine(AppPaths.Dir, "camera", ExeName);
+
     /// <summary>声音走 RTSP 那条路：只有它带音频轨（mp4 里只有视频）。</summary>
     public static string RtspUrl
     {
         get { lock (Gate) return _rtspPort > 0 ? $"rtsp://127.0.0.1:{_rtspPort}" : ""; }
+    }
+
+    /// <summary>
+    /// 这台的实时画面是不是在局域网里直连传输：看画面源对它的那一路连的是不是内网地址。
+    /// 米家摄像头的 P2P 握手只认设备自己的局域网地址，画面源没有云中转那一说，
+    /// 连上了就是局域网在传；查不到这一路（没在播）按不是。
+    /// </summary>
+    public static async Task<bool> IsLanAsync(string did, string? localIp, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(did)) return false;
+
+        var baseUrl = BaseUrl;
+        if (baseUrl.Length > 0)
+        {
+            try
+            {
+                using var resp = await Http.GetAsync(baseUrl + "/api/streams", ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.TryGetProperty(did, out var stream)
+                        && stream.TryGetProperty("producers", out var producers)
+                        && producers.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var producer in producers.EnumerateArray())
+                        {
+                            if (producer.ValueKind != JsonValueKind.Object || !producer.TryGetProperty("url", out var url)) continue;
+                            var target = url.GetString() ?? "";
+                            // 配置里带会话令牌，只取 @ 后面的地址部分，日志里不打整串
+                            return IsLanTarget(target, localIp);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // 超时按「接口没给答案」处理，落到配置兜底
+            }
+            catch
+            {
+                // 同上
+            }
+        }
+
+        // 接口里还没有这一路（刚点开、画面源还没建好）就看配置：
+        // 我们写进去的 producer 地址就是设备自己的局域网地址
+        return IsLanFromConfig(did, localIp);
+    }
+
+    /// <summary>从画面源配置里找这一路：`did: "xiaomi://uid:token@192.168.31.254?did=…"`。</summary>
+    private static bool IsLanFromConfig(string did, string? localIp)
+    {
+        try
+        {
+            var path = Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "go2rtc.yaml");
+            if (!File.Exists(path)) return false;
+            var marker = "did=" + did;
+            foreach (var line in File.ReadLines(path))
+            {
+                // 令牌段（xiaomi: 下的 did: token）既没有 @ 也没有 did=，跳过
+                if (!line.Contains('@', StringComparison.Ordinal)) continue;
+                if (!line.Contains(marker, StringComparison.Ordinal)) continue;
+                var at = line.IndexOf('@');
+                return IsLanTarget("x://" + line[(at + 1)..], localIp);
+            }
+        }
+        catch
+        {
+            // 配置读不到就当不是，标签不亮总好过乱亮
+        }
+        return false;
+    }
+
+    /// <summary>xiaomi://uid:token@192.168.31.254?did=… → 取 host，内网地址（和设备自己报的局域网地址一致）才算局域网。</summary>
+    private static bool IsLanTarget(string url, string? localIp)
+    {
+        var at = url.IndexOf('@');
+        var host = at >= 0 ? url[(at + 1)..] : "";
+        if (host.Length == 0)
+        {
+            var scheme = url.IndexOf("//", StringComparison.Ordinal);
+            if (scheme < 0) return false;
+            host = url[(scheme + 2)..];
+        }
+        var cut = host.IndexOfAny(new[] { '?', '/', ':' });
+        if (cut >= 0) host = host[..cut];
+        if (!IPAddress.TryParse(host, out var ip)) return false;
+
+        if (!string.IsNullOrEmpty(localIp) && ip.ToString() == localIp) return true;
+        if (IPAddress.IsLoopback(ip)) return false;
+        var b = ip.GetAddressBytes();
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal;
+        return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168);
     }
 
     public static bool IsRunning

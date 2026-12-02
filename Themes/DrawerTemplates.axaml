@@ -36,17 +36,17 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetFanModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
-        <!-- 多路开关：抽屉里每一路一行，虚拟子设备同样落在这里 -->
-        <DataTemplate x:Key="ChannelRowTemplate" x:DataType="m:SwitchChannelState">
-            <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                <TextBlock Text="{Binding Label}" FontSize="13" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis" />
-                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
-                              IsChecked="{Binding IsOn, Mode=TwoWay}"
-                              IsEnabled="{Binding !IsBusy}"
-                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
-                              CommandParameter="{Binding}" />
-            </Grid>
+        <!-- 多路开关：详情页把「几键」按原厂面板排成按键墙，一格一个拟物按键。
+             点一下翻一次、松手回弹（凌动手感）；虚拟子设备同样落在这里 -->
+        <DataTemplate x:Key="ChannelRockerTemplate" x:DataType="m:SwitchChannelState">
+            <ToggleButton Classes="Rocker" Margin="0"
+                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          Content="{Binding Label}"
+                          IsChecked="{Binding IsOn, Mode=TwoWay}"
+                          IsEnabled="{Binding !IsBusy}"
+                          ToolTip.Tip="{Binding Label}"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
+                          CommandParameter="{Binding}" />
         </DataTemplate>
         <!-- 通用规格面板：枚举型属性用与空调一致的分段按钮 -->
         <DataTemplate x:Key="SpecChoiceTemplate" x:DataType="vm:SpecOptionVm">
@@ -109,6 +109,7 @@
                                       SelectedValue="{Binding PickedValue, Mode=TwoWay}" />
                 </Grid>
                 <Slider Classes="DrSlider" IsVisible="{Binding IsSlider}"
+                        ctl:SliderArm.ArmOnPress="True"
                         Minimum="{Binding Min}" Maximum="{Binding Max}"
                         SmallChange="{Binding Step}" TickFrequency="{Binding Step}"
                         Value="{Binding Number, Mode=TwoWay}"

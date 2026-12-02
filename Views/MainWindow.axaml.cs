@@ -153,7 +153,7 @@ public partial class MainWindow : CustomWindow
 
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        DesktopLog.Write($"[closing] programmatic={e.IsProgrammatic} allowExit={_allowExit}");
+        DesktopLog.Write($"[closing] reason={e.CloseReason} programmatic={e.IsProgrammatic} allowExit={_allowExit}");
         // 去抖中的采集先落地，否则最后 120ms 内的挪动会丢
         _boundsCaptureTimer?.Dispose();
         _boundsCaptureTimer = null;
@@ -169,7 +169,12 @@ public partial class MainWindow : CustomWindow
         // 系统级的「退出」（macOS：Dock 图标右键 → 退出；也包括程序自己 Shutdown）走的是
         // 程序化关闭，不该被「关窗收进托盘」这条用户交互规则拦下来：
         // 拦下来等于应用拒绝退出，用户只能强杀进程。
-        if (e.IsProgrammatic)
+        //
+        // 判据必须看 CloseReason，不能看 e.IsProgrammatic：自绘标题栏的叉走的是 Close()，
+        // Avalonia 给它打的同样也是 programmatic=true（只是 CloseReason 为 WindowClosing），
+        // 按 IsProgrammatic 放行就等于「点叉直接退出」——主窗口一没，挂在它句柄上的托盘图标
+        // 也跟着被系统回收，剩下的独立画面窗还在跑，变成一个没有入口的僵尸进程。
+        if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)
         {
             _allowExit = true;
             _memoryTrimmersClosed = true;
@@ -895,7 +900,7 @@ public partial class MainWindow : CustomWindow
 
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
-        if (Vm != null) Vm.SelectedNavIndex = 1;
+        Vm?.ShowAllDevices();
     }
 
     private bool _searchOpen;

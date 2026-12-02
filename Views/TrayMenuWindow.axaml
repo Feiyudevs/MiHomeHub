@@ -5,7 +5,7 @@
         x:Class="MiHomeHub.Views.TrayMenuWindow"
         x:DataType="vm:MainViewModel"
         Title="米家 · 控制中心"
-        Width="272" Height="300"
+        Width="272" Height="394"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"

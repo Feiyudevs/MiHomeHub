@@ -42,6 +42,9 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private readonly List<int> _frameSampleSizes = new();
 
+    /// <summary>最近一次打开失败的原因；成功时是 <see cref="CameraStreamFailure.None"/>。</summary>
+    public CameraStreamFailure Failure { get; private set; } = CameraStreamFailure.None;
+
     public byte[]? Extradata { get; private set; }
     public VideoCodec Codec { get; private set; } = VideoCodec.Hevc;
     public int NalLengthSize { get; private set; } = 4;
@@ -60,18 +63,34 @@ public sealed class Fmp4LiveSource : IDisposable
     public bool Open(string url, out string error)
     {
         error = "";
+        Failure = CameraStreamFailure.None;
         try
         {
             _http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
-            resp.EnsureSuccessStatusCode();
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                // 画面源把真实原因写在响应体里（握手超时 / 音轨没起来 / 设备把连接掐了）。
+                // 「500 (Internal Server Error)」这种话对用户和排障都没用，必须把原文读出来。
+                var body = "";
+                try { body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult(); } catch { }
+                Failure = CameraStreamFailure.Classify((int)resp.StatusCode, body);
+                error = Failure.Raw.Length > 0 ? Failure.Raw : $"HTTP {(int)resp.StatusCode}";
+                resp.Dispose();
+                _http.Dispose();
+                _http = null;
+                return false;
+            }
+
             _response = resp;
             _stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
+            Failure = CameraStreamFailure.FromException(ex);
             error = ex.GetBaseException().Message;
             return false;
         }
@@ -84,12 +103,16 @@ public sealed class Fmp4LiveSource : IDisposable
             if (Environment.TickCount64 > deadline)
             {
                 error = "12 秒内没拿到视频参数集，可能是暂不支持的编码";
+                Failure = new CameraStreamFailure(CameraStreamFailureKind.Unsupported,
+                    "这台摄像机的画面格式还不在支持范围内。", error);
                 return false;
             }
 
             if (!NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
             {
                 error = "画面源提前结束，没拿到参数集";
+                Failure = new CameraStreamFailure(CameraStreamFailureKind.Transient,
+                    CameraStreamFailure.TransientText, error);
                 return false;
             }
 

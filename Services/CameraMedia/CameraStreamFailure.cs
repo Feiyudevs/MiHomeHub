@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+
+namespace MiHomeHub.Services.CameraMedia;
+
+/// <summary>内置画面源拒绝出流时，这次失败属于哪一类。</summary>
+public enum CameraStreamFailureKind
+{
+    None,
+
+    /// <summary>握手超时、连接被对端掐断、本地缓冲积压：再握一次手往往就过去了。</summary>
+    Transient,
+
+    /// <summary>音轨探测超时：画面源在等一条迟迟不来的音轨，整条流都不肯出。</summary>
+    AudioProbe,
+
+    /// <summary>画面源的配置里没有这一路。</summary>
+    StreamMissing,
+
+    /// <summary>型号或编码不在画面源支持范围内。</summary>
+    Unsupported,
+
+    Other,
+}
+
+/// <summary>
+/// 一次取流失败：给界面看的一句话、值不值得重试、画面源的原始报错（进日志，不上界面）。
+///
+/// 之前这里把 HTTP 状态码原样抛给界面，用户只能看到「500 (Internal Server Error)」，
+/// 真正的原因（握手超时 / 音轨没起来 / 设备把连接掐了）全丢在响应体里没人读，
+/// 于是「监控打不开」只能靠猜。
+/// </summary>
+public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, string Text, string Raw)
+{
+    public static readonly CameraStreamFailure None = new(CameraStreamFailureKind.None, "", "");
+
+    /// <summary>握手类失败的通用说法：绝大多数「打不开画面」都是这一句能盖住的。</summary>
+    public const string TransientText =
+        "连不上摄像机：这次握手没成功。先确认它在线、和这台电脑连的是同一个 Wi-Fi；米家 App 里正看着这台的话，先退出来。";
+
+    /// <summary>只有「换一次握手可能就好了」的才值得自动重试，配置类错误重试多少次都一样。</summary>
+    public bool Retryable => Kind is CameraStreamFailureKind.Transient;
+
+    /// <summary>把 HTTP 状态码和画面源的响应体翻成一句用户能照着做的话。</summary>
+    public static CameraStreamFailure Classify(int status, string body)
+    {
+        var raw = (body ?? "").Trim();
+
+        // 画面源的报错统一带 "streams: " 前缀，界面上不留
+        var detail = raw.StartsWith("streams: ", StringComparison.Ordinal) ? raw["streams: ".Length..] : raw;
+        if (detail.Length > 120) detail = detail[..120];
+        var lower = detail.ToLowerInvariant();
+
+        if (lower.Contains("no audio"))
+            return new(CameraStreamFailureKind.AudioProbe,
+                "摄像机的声音通道一直没就绪，画面就一起放弃了。再点一次「打开实时画面」；反复这样说明它的音频拖住了画面。",
+                raw);
+
+        if (lower.Contains("stream not found") || lower.Contains("no stream"))
+            return new(CameraStreamFailureKind.StreamMissing,
+                "程序里没有这台摄像机的画面配置（设备列表刚刷新过就会这样）。退出设备详情再进来重试。",
+                raw);
+
+        if (lower.Contains("unknown model") || lower.Contains("unsupported"))
+            return new(CameraStreamFailureKind.Unsupported,
+                "这台摄像机的画面格式还不在支持范围内。", raw);
+
+        if (lower.Contains("pop buffer is full")
+            || lower.Contains("i/o timeout")
+            || lower.Contains("timed out")
+            || lower.Contains("timeout")
+            || lower.Contains("forcibly closed")
+            || lower.Contains("connection reset")
+            || lower.Contains("broken pipe")
+            || lower.Contains("eof"))
+            return new(CameraStreamFailureKind.Transient, TransientText, raw);
+
+        var suffix = detail.Length == 0 ? $"HTTP {status}" : $"HTTP {status}：{detail}";
+        return new(CameraStreamFailureKind.Other, $"画面源报错（{suffix}）。", raw);
+    }
+
+    /// <summary>连接层面的异常（请求发不出去、等回应超时）也归到值得重试的一类。</summary>
+    public static CameraStreamFailure FromException(Exception ex)
+    {
+        var message = ex.GetBaseException().Message;
+        var lower = message.ToLowerInvariant();
+        if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("canceled"))
+            return new(CameraStreamFailureKind.Transient, TransientText, message);
+
+        return new(CameraStreamFailureKind.Other, $"读取画面流失败：{message}", message);
+    }
+}

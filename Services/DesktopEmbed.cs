@@ -36,6 +36,54 @@ internal static class DesktopEmbed
 
     private static uint? _shellReadyMessage;
 
+    private static bool? _systemEffects;
+
+    /// <summary>
+    /// 系统「透明效果」是否开着（设置 → 个性化 → 颜色 → 透明效果；Win10 是「使开始菜单、任务栏…透明」）。
+    /// <para>
+    /// 关掉之后 DWM 不再给任何窗口提供背后采样：窗口级 ACCENT 亚克力退化成不透明实心底，
+    /// 合成层的 <c>HostBackdropBrush</c> 直接采成**纯黑** —— 桌面组件背后那块黑卡片就是这么来的。
+    /// 这种状态下磨砂本来就无从谈起（系统层面不给），组件应当安静地退回一张实心卡，
+    /// 而不是挂一个采不到背景的玻璃宿主。
+    /// </para>
+    /// </summary>
+    public static bool SystemEffectsEnabled
+    {
+        get
+        {
+            if (_systemEffects is { } cached) return cached;
+            var on = DetectSystemEffects();
+            _systemEffects = on;
+            return on;
+        }
+    }
+
+    /// <summary>
+    /// 系统透明效果开关变化（<c>WM_DWMCOMPOSITIONCHANGED</c>）后重新探测。
+    /// 用户改完设置不必重启，组件会按新状态重打一次外观。
+    /// </summary>
+    public static void RefreshSystemEffects() => _systemEffects = null;
+
+    private static bool DetectSystemEffects()
+    {
+        // macOS / Linux：磨砂走各自那一套（NSVisualEffectView），这里不做判断
+        if (!OperatingSystem.IsWindows()) return true;
+
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            // 键不存在（精简版 / 老系统）按「开着」处理：宁可多试一次磨砂，
+            // 也不要让用户莫名其妙失去毛玻璃
+            if (key?.GetValue("EnableTransparency") is int value) return value != 0;
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
     public static bool ZOrderChangeAllowed => _zOrderAllowDepth > 0;
 
     private static IDisposable AllowZOrderChange() => new ZOrderScope();

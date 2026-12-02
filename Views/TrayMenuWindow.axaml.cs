@@ -25,12 +25,6 @@ public partial class TrayMenuWindow : Window
 {
     private const double ShadowMargin = 20;
 
-    // 有音箱时多出的媒体块高度（下拉 32 + 间距 + 三键 34 + 上下留白 + 分隔线）
-    private const double MediaBlockHeight = 94;
-    // 基础高度含顶部「米家控制中心」标题行（26 + 与下一项的 1px 间距），
-    // 以及显示主界面 / 显示隐藏桌面组件 / 切换主题 / 重新启动 / 退出 五行菜单
-    private const double BaseHeight = 300;
-
     private readonly MainViewModel _vm;
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _slide = new();
@@ -89,10 +83,28 @@ public partial class TrayMenuWindow : Window
             return;
         }
 
-        var height = _vm.TrayMediaSlot ? BaseHeight + MediaBlockHeight : BaseHeight;
-        if (Math.Abs(height - Height) < 0.5) return;
-        Height = height;
+        if (!FitToContent()) return;
         PlaceNear(_screen, _anchor);
+    }
+
+    /// <summary>
+    /// 按内容的真实尺寸量一次窗口高度。以前这里写死常量（300 / 加媒体区 94），
+    /// 只要标题行、菜单项、下拉某个尺寸微变，卡片就会短一截，最后一项「退出」被甩到卡片外面的透明区域里。
+    /// 现在高度跟着量出来的内容走，宽固定、只有高自由，文案折行也能算进去。
+    /// </summary>
+    /// <returns>高度确实变了才返回 true，调用方据此决定要不要重新贴边。</returns>
+    private bool FitToContent()
+    {
+        // 量卡片本身（它没有外边距，DesiredSize 就是「内容 + 1px 边框」），
+        // 再补上四周留给阴影的 20px 就是窗口该有的高度
+        Card.Measure(new Size(Math.Max(1, Width - ShadowMargin * 2), double.PositiveInfinity));
+        var needed = Card.DesiredSize.Height;
+        if (!(needed > 0) || double.IsInfinity(needed)) return false;
+
+        var target = Math.Ceiling(needed + ShadowMargin * 2);
+        if (Math.Abs(target - Height) < 0.5) return false;
+        Height = target;
+        return true;
     }
 
     /// <summary>贴着托盘图标弹出；已经打开时再次触发就是收起。</summary>
@@ -114,12 +126,13 @@ public partial class TrayMenuWindow : Window
     private void Open(Screen? screen, PixelPoint anchor)
     {
         if (screen is null) return;
-        // 媒体区（含加载骨架）在不在，高度要先定下来再定位
         _screen = screen;
         _anchor = anchor;
-        Height = _vm.TrayMediaSlot ? BaseHeight + MediaBlockHeight : BaseHeight;
+        // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
         RefreshThemeEntry();
         RefreshDesktopEntry();
+        FitToContent();
+        DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
         PlaceNear(screen, anchor);
         Show();
         Activate();

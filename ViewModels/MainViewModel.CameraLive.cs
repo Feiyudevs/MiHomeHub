@@ -28,6 +28,8 @@ public partial class MainViewModel
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
+    [NotifyPropertyChangedFor(nameof(ShowCameraPlayPrompt))]
+    [NotifyPropertyChangedFor(nameof(ShowPowerWarn))]
     private bool _isCameraLive;
 
     /// <summary>
@@ -38,10 +40,17 @@ public partial class MainViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCameraPreviewVisible))]
     [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
+    [NotifyPropertyChangedFor(nameof(ShowCameraPlayPrompt))]
     private bool _isCameraTheater;
 
     /// <summary>小画面该不该画：播着、且这台没被独立窗接管。</summary>
     public bool IsCameraPreviewVisible => IsCameraLive && !IsCameraTheater;
+
+    /// <summary>
+    /// 小画面上那枚播放键 + 「画面没有打开」：独立窗接管时不出，
+    /// 否则会和「关掉窗口后点播放」那句糊在同一块地方。
+    /// </summary>
+    public bool ShowCameraPlayPrompt => !IsCameraLive && !IsCameraTheater;
 
     /// <summary>
     /// 小画面上的加载动效：独立窗接管时整块停掉，
@@ -52,6 +61,7 @@ public partial class MainViewModel
     /// <summary>还在等第一帧：界面上转圈，别先给一块黑。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
+    [NotifyPropertyChangedFor(nameof(ShowPowerWarn))]
     private bool _isCameraConnecting;
     /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
     [ObservableProperty]
@@ -70,7 +80,28 @@ public partial class MainViewModel
     public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
     [ObservableProperty] private string _cameraLiveStatus = "未打开";
     [ObservableProperty] private string _cameraLiveBadge = "";
+    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网传输」。</summary>
+    [ObservableProperty] private bool _cameraLan;
+    private CameraLanProbe? _lanProbe;
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
     [ObservableProperty] private string _cameraLiveHint = "";
+    /// <summary>这次失败卡在本机防火墙 / 安全软件上：给一个「一键放行」的入口。</summary>
+    [ObservableProperty] private bool _cameraFirewallBlocked;
+    /// <summary>这条拦截能不能靠加 Windows 防火墙规则解决：第三方安全软件不行，别给点了没用的按钮。</summary>
+    [ObservableProperty] private bool _cameraCanAutoFix;
+    /// <summary>本机拦截的结构化提示：标题 / 说明 / 要放行的文件，界面分三行排，不糊成一整段。</summary>
+    [ObservableProperty] private string _cameraIssueTitle = "";
+    [ObservableProperty] private string _cameraIssueBody = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraIssueFileName))]
+    private string _cameraIssueFile = "";
+
+    /// <summary>提示块里主行只放文件名，完整路径放第二行，长路径才不会把一行撑爆。</summary>
+    public string CameraIssueFileName =>
+        string.IsNullOrEmpty(CameraIssueFile) ? "" : Path.GetFileName(CameraIssueFile);
+
+    [RelayCommand]
+    private Task CopyCameraIssueFile() => CopyTextAsync(CameraIssueFile);
     [ObservableProperty] private IImage? _cameraLiveFrame;
     [ObservableProperty] private bool _cameraNeedHevc;
     /// <summary>每换一帧加一，给画面控件发重绘信号（同一个位图赋值不会自己触发重绘）。</summary>
@@ -140,8 +171,11 @@ public partial class MainViewModel
     /// <summary>
     /// 详情页 / 独立窗那条耗电提示：先报设备自己的电池（电池摄像机、门铃），
     /// 设备是插电的才轮到「这台电脑在用电池」。
+    /// 只在真在看画面（或正在连）时才挂：停掉之后「看完请停止」已经没有对象，
+    /// 留着反而占了画面右上角最显眼的位置。
     /// </summary>
-    public bool ShowPowerWarn => DrawerDevice?.IsBatteryCamera == true || IsHostPowerWarning;
+    public bool ShowPowerWarn =>
+        (DrawerDevice?.IsBatteryCamera == true || IsHostPowerWarning) && (IsCameraLive || IsCameraConnecting);
 
     public string PowerWarnText => DrawerDevice?.IsBatteryCamera == true
         ? DrawerDevice.BatteryCameraTip
@@ -211,6 +245,7 @@ public partial class MainViewModel
     private DispatcherTimer? _cameraRecordTimer;
     private DispatcherTimer? _cameraToastTimer;
     private string _cameraStreamDid = "";
+    private string _cameraStreamIp = "";
     /// <summary>这一路有没有音轨：触屏音箱的摄像头只有画面，别去接声音空转重试。</summary>
     private bool _cameraStreamVideoOnly;
     private CancellationTokenSource? _cameraCts;
@@ -240,6 +275,11 @@ public partial class MainViewModel
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
         CameraLiveHint = "";
+        CameraFirewallBlocked = false;
+        CameraCanAutoFix = false;
+        CameraIssueTitle = "";
+        CameraIssueBody = "";
+        CameraIssueFile = "";
         // 这台电脑要用电池撑一路实时画面：把耗电提示挂上，插拔电源自动跟着变
         StartHostPowerWatch();
         Log($"{d.Name} 开始连接内置画面");
@@ -254,6 +294,9 @@ public partial class MainViewModel
         }
 
         _cameraStreamDid = d.Did;
+        _cameraStreamIp = d.LocalIp ?? "";
+        Lan.Reset();
+        CameraLan = false;
         _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
         // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
         Ptz.Configure(d);
@@ -261,7 +304,7 @@ public partial class MainViewModel
         _cameraCts = new CancellationTokenSource();
         var token = _cameraCts.Token;
 
-        var thread = new Thread(() => DecodeLoop(url, token))
+        var thread = new Thread(() => DecodeLoop(url, d.LocalIp, d.IsBatteryCamera, token))
         {
             IsBackground = true,
             Name = "CameraLiveDecode",
@@ -280,6 +323,32 @@ public partial class MainViewModel
     }
 
     /// <summary>
+    /// 一键放行：走一次管理员确认，把取流组件名下的规则清掉再加重建（出站 + 入站放行），
+    /// 成功就自动重连。只在诊断指向防火墙 / 安全软件时才露出来。
+    /// 第三方安全软件不进 Windows 防火墙的规则表，这条对它无效——那种情况界面会直接点名那个软件。
+    /// </summary>
+    [RelayCommand]
+    private async Task FixCameraFirewall()
+    {
+        var (ok, error) = await Task.Run(() =>
+        {
+            var done = CameraFirewallCheck.TryAddAllowRules(
+                CameraGo2Rtc.ExePath, Environment.ProcessPath ?? "", out var message);
+            return (done, message);
+        }).ConfigureAwait(true);
+
+        if (!ok)
+        {
+            CameraLiveHint = "没能放行：" + (string.IsNullOrEmpty(error) ? "管理员确认被取消" : error);
+            return;
+        }
+
+        CameraFirewallBlocked = false;
+        ShowCameraCaptureToast("已给取流组件放行，正在重新连接");
+        await StartCameraLive();
+    }
+
+    /// <summary>
     /// 放到独立窗口里看：这台摄像头已经有窗就唤起它，没有就开一扇新的。
     /// 窗自己取流，抽屉里的小画面先停掉、让位（同一个摄像头不解两路）；
     /// 反过来，抽屉收起或换设备都不会把这扇窗带走。
@@ -290,8 +359,8 @@ public partial class MainViewModel
         if (DrawerDevice is not { IsCamera: true } d) return;
 
         HookCameraWindowHost();
-        // 小画面正在播就先停：窗里马上会自己连上，抽屉那块只留一句去处
-        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("画面已在独立窗口播放");
+        // 小画面正在播就先停：窗里马上会自己连上，抽屉这块直接让位，不留一行说明占地方
+        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
 
         CameraPlayerHost.Open(this, d);
         RefreshCameraTheater();
@@ -301,10 +370,11 @@ public partial class MainViewModel
     public void RefreshCameraTheater() => IsCameraTheater = CameraPlayerHost.IsOpenFor(DrawerDevice?.Did);
 
     /// <summary>
-    /// 声音单独走内置画面源的 RTSP：mp4 里只有视频，音频是那条 PCMA/16000 轨。
+    /// 声音单独走内置画面源的 RTSP：mp4 里只有视频，音频是那条单独的音轨。
     /// 起不来就静默降级，画面不受影响。
+    /// 在解码线程上跑（接不上会重试几秒），所以要盯着流有没有被停掉：停了就别再把晚接上的音轨挂回去。
     /// </summary>
-    private void StartCameraAudio()
+    private void StartCameraAudio(CancellationToken token)
     {
         if (_cameraStreamVideoOnly) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
@@ -328,6 +398,7 @@ public partial class MainViewModel
         for (var attempt = 0; attempt < 4; attempt++)
         {
             if (attempt > 0) Thread.Sleep(1500);
+            if (token.IsCancellationRequested) { player.Dispose(); return; }
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
@@ -350,6 +421,11 @@ public partial class MainViewModel
                 // 5 秒几乎全静音：多半是摄像头那头麦克风没开，不是我们没解出来
                 if (silentPeak < 400) Dispatcher.UIThread.Post(() => CameraSoundSilent = true);
             };
+            // 这条被同一台设备别处（独立窗 / 桌面卡）新接的音轨顶掉了：声音已停，按钮要收回去
+            candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_cameraAudio, candidate)) CameraSoundOn = false;
+            });
             if (candidate.Start(rtsp, name, out error))
             {
                 source = candidate;
@@ -365,15 +441,36 @@ public partial class MainViewModel
             return;
         }
 
+        // 重试这几秒里流可能已经被停了：这时候再挂回去就是一条没人管的孤儿音轨
+        if (token.IsCancellationRequested)
+        {
+            source.Dispose();
+            player.Dispose();
+            return;
+        }
+
         _cameraAudio = source;
         _audioPlayer = player;
         Dispatcher.UIThread.Post(() =>
         {
+            if (!ReferenceEquals(_cameraAudio, source)) return;
             CameraSoundAvailable = true;
             // 默认静音：谁也不想打开监控就被屋里说话声顶一下；想听就点一下「声音」
             CameraSoundOn = !CameraMuteOnOpen;
             player.Muted = CameraMuteOnOpen;
         });
+    }
+
+    /// <summary>只停声音（画面照常）：流断了、或这条音轨要换掉时收尾用。</summary>
+    private void StopCameraAudio()
+    {
+        try { _cameraAudio?.Dispose(); } catch { }
+        try { _audioPlayer?.Dispose(); } catch { }
+        _cameraAudio = null;
+        _audioPlayer = null;
+        CameraSoundAvailable = false;
+        CameraSoundOn = false;
+        CameraSoundSilent = false;
     }
 
     /// <summary>「打开时静音」这个偏好本身：只影响下次起声音，不打断正在播的现场。</summary>
@@ -383,12 +480,19 @@ public partial class MainViewModel
         CameraMuteOnOpen = !CameraMuteOnOpen;
         Log(CameraMuteOnOpen ? "打开画面时默认静音" : "打开画面时直接出声");
     }
-    /// <summary>声音开关：接上了就真出声 / 真静音，没接上就置灰。</summary>
+    /// <summary>声音开关：接上了就真出声 / 真静音，没接上就置灰。音轨已经断了（被顶掉或随流掉线）就重新接一条。</summary>
     [RelayCommand]
     private void ToggleCameraSound()
     {
         if (!CameraSoundAvailable || _audioPlayer == null) return;
         CameraSoundOn = !CameraSoundOn;
+        if (CameraSoundOn && _cameraAudio is { IsRunning: false })
+        {
+            var token = _cameraCts?.Token ?? new CancellationToken(canceled: true);
+            StopCameraAudio();
+            if (!token.IsCancellationRequested) Task.Run(() => StartCameraAudio(token));
+            return;
+        }
         _audioPlayer.Muted = !CameraSoundOn;
         Log(CameraSoundOn ? "摄像机声音：开" : "摄像机声音：静音");
     }
@@ -632,6 +736,8 @@ public partial class MainViewModel
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
+        CameraLan = false;
+        Lan.Reset();
         CameraLiveFrame = null;
         // 独立窗是它自己的：抽屉这条流停下来（收起抽屉 / 换设备 / 点停止）都不去关别人的窗
         _cameraBitmap = null;
@@ -649,15 +755,38 @@ public partial class MainViewModel
     /// 解码线程：解出来的帧先放进一块暂存，再由界面按自己的节奏取最新的那一帧。
     /// 界面慢的时候直接丢中间帧，不会把过期的帧堆在消息队列里越积越久。
     /// </summary>
-    private void DecodeLoop(string url, CancellationToken token)
+    private void DecodeLoop(string url, string cameraIp, bool batteryPowered, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url);
+        var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
         if (!decoder.Open(out var error))
         {
             Dispatcher.UIThread.Post(() =>
             {
-                CameraLiveHint = $"打开画面失败：{error}";
+                CameraFirewallBlocked = decoder.FirewallSuspect;
+                CameraCanAutoFix = decoder.FirewallSuspect && decoder.Diagnosis.CanAutoFix;
+                if (CameraFirewallBlocked)
+                {
+                    // 指向本机拦截时用一块独立的提示：标题、说明、要放行的文件分行写，
+                    // 一整段话塞进一行提示里没人看得下去。
+                    CameraIssueTitle = decoder.Diagnosis.Title;
+                    CameraIssueBody = decoder.Diagnosis.Body;
+                    CameraIssueFile = decoder.Diagnosis.File;
+                    CameraLiveHint = "";
+                }
+                else
+                {
+                    CameraLiveHint = $"打开画面失败：{error}";
+                    CameraIssueTitle = "";
+                    CameraIssueBody = "";
+                    CameraIssueFile = "";
+                }
+                // 失败必须把「正在连接」一起收掉：只关 IsCameraLive 的话，
+                // 转圈和「正在连接…」会一直压在「画面没有打开」上面不动。
                 IsCameraLive = false;
+                IsCameraConnecting = false;
+                CameraLiveStatus = "未打开";
+                StopHostPowerWatch();
+                _uiTimer?.Stop();
                 Log($"内置画面解码失败：{error}");
             });
             decoder.Dispose();
@@ -678,7 +807,10 @@ public partial class MainViewModel
             if (!decoder.TryReadFrame(ref bgra, token)) break;
 
             // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
-            if (!audioStarted) { audioStarted = true; StartCameraAudio(); }
+            if (!audioStarted) { audioStarted = true; StartCameraAudio(token); }
+
+            // 局域网标签：第一次立刻查，之后 10 秒一次
+            Lan.Tick(_cameraStreamDid, _cameraStreamIp);
 
             // 参数集里是编码高度（1088），真正解出来的画面往往裁到 1080：
             // 按实际尺寸裁掉下面那几行空数据，否则预览底部会挂一条杂色。
@@ -727,6 +859,8 @@ public partial class MainViewModel
             }
             else
             {
+                // 画面断了声音也得跟着停：留着它，用户再点播放就新起一条，旧那条还在响，两层叠起来就是回声
+                StopCameraAudio();
                 StopCameraRecording(notify: true);
                 CameraLiveHint = "画面中断：摄像机可能离线或网络断开。";
                 IsCameraLive = false;

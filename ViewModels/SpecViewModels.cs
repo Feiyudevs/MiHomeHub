@@ -37,7 +37,12 @@ public sealed partial class SpecPropVm : ObservableObject
 
     partial void OnPickedValueChanged(object? value)
     {
-        if (_loading || value is not int v) return;
+        if (_loading) return;
+        if (value is not int v) return;
+        // 只有用户真正点过（Arm）才允许提交：回读原值、控件初次渲染/校准都不算操作
+        if (!_armed) return;
+        // 没回读到设备原值前，控件初始选中首项不视为用户改动
+        if (!_serverLoaded && Equals(value, _neutralPicked)) return;
         ChoiceCommit?.Invoke(this, v);
     }
 
@@ -48,6 +53,19 @@ public sealed partial class SpecPropVm : ObservableObject
     public Action<SpecPropVm, int>? ChoiceCommit { get; set; }
 
     private bool _loading;
+
+    /// <summary>已经从设备回读到一次真实值；在此之前不把界面初始默认值当成用户操作下发。</summary>
+    private bool _serverLoaded;
+
+    /// <summary>
+    /// 写-only 属性（红外遥控器类）没有可读状态：控件初次渲染的校准值绝不能下发，
+    /// 只有用户真正点过/拖过（<see cref="Arm"/>）或回读到原值后才允许提交。
+    /// </summary>
+    private bool _armed;
+
+    /// <summary>构造时的中性默认值：滑杆取量程下限，枚举取首项。渲染期控件校准到这个值不算用户改动。</summary>
+    private double _neutralNumber;
+    private object? _neutralPicked;
 
     public string Title => Def.Desc;
 
@@ -86,8 +104,21 @@ public sealed partial class SpecPropVm : ObservableObject
     {
         OnPropertyChanged(nameof(SliderText));
         if (_loading) return;
+        // 只有用户真正拖过（Arm）才允许提交：回读原值、控件初次渲染/校准都不算操作
+        if (!_armed) return;
+        // 没回读到设备原值前，滑杆停在初始默认值不视为用户拖动（校准到量程下限也不下发）
+        if (!_serverLoaded && HasRangeNumber(value)) return;
         SliderCommit?.Invoke(this);
     }
+
+    /// <summary>用户是否已与该控件交互过；未解锁前任何值变化都只显示、不下发。</summary>
+    public bool IsArmed => _armed;
+
+    /// <summary>标记用户已与该控件交互过：此后才允许提交下发。</summary>
+    public void Arm() => _armed = true;
+
+    private bool HasRangeNumber(double value) =>
+        Options.Count == 0 && Math.Abs(value - _neutralNumber) < (Step <= 0 ? 1 : Step) / 2;
 
     /// <summary>选中下拉项后同步数值，但不触发滑杆提交。</summary>
     public void SetNumberQuiet(double value)
@@ -96,6 +127,34 @@ public sealed partial class SpecPropVm : ObservableObject
         try
         {
             Number = value;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>
+    /// 控件绑定前把默认值压进量程内：滑杆取量程下限、枚举取首项，
+    /// 避免控件初次渲染把越界默认值校准回来时被当成一次用户改动。
+    /// </summary>
+    public void InitDefaults()
+    {
+        _loading = true;
+        try
+        {
+            if (Options.Count > 0)
+            {
+                _neutralPicked = Options[0].Value;
+                _neutralNumber = Options[0].Value;
+                PickedValue = _neutralPicked;
+                Number = _neutralNumber;
+            }
+            else if (Def.HasRange)
+            {
+                _neutralNumber = Def.Min;
+                Number = _neutralNumber;
+            }
         }
         finally
         {
@@ -121,6 +180,7 @@ public sealed partial class SpecPropVm : ObservableObject
     public void Load(object? raw)
     {
         _loading = true;
+        _serverLoaded = true;
         try
         {
             switch (Def.Kind)

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -65,6 +65,11 @@ public partial class CameraPlayerVm : ObservableObject
 
     [ObservableProperty] private string _cameraLiveBadge = "";
 
+    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网传输」。</summary>
+    [ObservableProperty] private bool _cameraLan;
+    private CameraLanProbe? _lanProbe;
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
+
     [ObservableProperty] private string _cameraLiveHint = "";
 
     [ObservableProperty] private IImage? _cameraLiveFrame;
@@ -101,7 +106,14 @@ public partial class CameraPlayerVm : ObservableObject
 
     public CameraPtzPad Ptz { get; } = new();
 
-    partial void OnIsCameraLiveChanged(bool value) => Ptz.SetLive(value);
+    partial void OnIsCameraLiveChanged(bool value)
+    {
+        Ptz.SetLive(value);
+        // 耗电提示只挂在真在看画面上：停止后「看完请停止」已经没有对象
+        OnPropertyChanged(nameof(ShowPowerWarn));
+    }
+
+    partial void OnIsCameraConnectingChanged(bool value) => OnPropertyChanged(nameof(ShowPowerWarn));
 
     // ===== 耗电提示 =====
 
@@ -109,8 +121,12 @@ public partial class CameraPlayerVm : ObservableObject
 
     [ObservableProperty] private string _hostPowerTip = "";
 
-    /// <summary>电池摄像机先报设备自己的电池，设备是插电的才轮到「这台电脑在用电池」。</summary>
-    public bool ShowPowerWarn => _device.IsBatteryCamera || IsHostPowerWarning;
+    /// <summary>
+    /// 电池摄像机先报设备自己的电池，设备是插电的才轮到「这台电脑在用电池」。
+    /// 只在真在看画面（或正在连）时才挂，停掉之后这句话就没有对象了。
+    /// </summary>
+    public bool ShowPowerWarn =>
+        (_device.IsBatteryCamera || IsHostPowerWarning) && (IsCameraLive || IsCameraConnecting);
 
     public string PowerWarnText => _device.IsBatteryCamera ? _device.BatteryCameraTip : IsHostPowerWarning ? HostPowerTip : "";
 
@@ -188,6 +204,8 @@ public partial class CameraPlayerVm : ObservableObject
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
         CameraLiveHint = "";
+        CameraLan = false;
+        Lan.Reset();
         IsCameraLive = true;
         IsCameraConnecting = true;
         StartHostPowerWatch();
@@ -251,6 +269,8 @@ public partial class CameraPlayerVm : ObservableObject
         CameraSoundAvailable = false;
         CameraSoundOn = false;
         CameraSoundSilent = false;
+        CameraLan = false;
+        Lan.Reset();
         _cts?.Dispose();
         _cts = null;
         _uiTimer?.Stop();
@@ -273,7 +293,10 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 声音：单独走画面源的 RTSP 音频轨，起不来就静默降级 =====
 
-    private void StartAudio()
+    /// <summary>
+    /// 在解码线程上跑（接不上会重试几秒）：流被停掉了就别再把晚接上的音轨挂回去。
+    /// </summary>
+    private void StartAudio(CancellationToken token)
     {
         if (_streamVideoOnly) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
@@ -297,6 +320,7 @@ public partial class CameraPlayerVm : ObservableObject
         for (var attempt = 0; attempt < 4; attempt++)
         {
             if (attempt > 0) Thread.Sleep(1500);
+            if (token.IsCancellationRequested) { player.Dispose(); return; }
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
@@ -318,6 +342,11 @@ public partial class CameraPlayerVm : ObservableObject
                 silentChecked = true;
                 if (silentPeak < 400) Dispatcher.UIThread.Post(() => CameraSoundSilent = true);
             };
+            // 这条被同一台设备别处（抽屉 / 桌面卡）新接的音轨顶掉了：声音已停，按钮要收回去
+            candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_audio, candidate)) CameraSoundOn = false;
+            });
             if (candidate.Start(rtsp, name, out error))
             {
                 source = candidate;
@@ -333,10 +362,19 @@ public partial class CameraPlayerVm : ObservableObject
             return;
         }
 
+        // 重试这几秒里流可能已经被停了：这时候再挂回去就是一条没人管的孤儿音轨
+        if (token.IsCancellationRequested)
+        {
+            source.Dispose();
+            player.Dispose();
+            return;
+        }
+
         _audio = source;
         _audioPlayer = player;
         Dispatcher.UIThread.Post(() =>
         {
+            if (!ReferenceEquals(_audio, source)) return;
             CameraSoundAvailable = true;
             // 按设置里的「打开时静音」来：想听就点一下「声音」
             CameraSoundOn = !_muteOnOpen;
@@ -344,11 +382,31 @@ public partial class CameraPlayerVm : ObservableObject
         });
     }
 
+    /// <summary>只停声音（画面照常）：流断了、或这条音轨要换掉时收尾用。</summary>
+    private void StopAudio()
+    {
+        try { _audio?.Dispose(); } catch { }
+        try { _audioPlayer?.Dispose(); } catch { }
+        _audio = null;
+        _audioPlayer = null;
+        CameraSoundAvailable = false;
+        CameraSoundOn = false;
+        CameraSoundSilent = false;
+    }
+
+    /// <summary>声音开关：接上了就真出声 / 真静音。音轨已经断了（被顶掉或随流掉线）就重新接一条。</summary>
     [RelayCommand]
     private void ToggleCameraSound()
     {
         if (!CameraSoundAvailable || _audioPlayer == null) return;
         CameraSoundOn = !CameraSoundOn;
+        if (CameraSoundOn && _audio is { IsRunning: false })
+        {
+            var token = _cts?.Token ?? new CancellationToken(canceled: true);
+            StopAudio();
+            if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
+            return;
+        }
         _audioPlayer.Muted = !CameraSoundOn;
         _log(CameraSoundOn ? "独立窗声音：开" : "独立窗声音：静音");
     }
@@ -536,7 +594,7 @@ public partial class CameraPlayerVm : ObservableObject
 
     private void DecodeLoop(string url, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url);
+        var decoder = new CameraVideoDecoder(url, _device.LocalIp, _device.IsBatteryCamera);
         if (!decoder.Open(out var error))
         {
             Dispatcher.UIThread.Post(() =>
@@ -567,7 +625,10 @@ public partial class CameraPlayerVm : ObservableObject
             if (!decoder.TryReadFrame(ref bgra, token)) break;
 
             // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
-            if (!audioStarted) { audioStarted = true; StartAudio(); }
+            if (!audioStarted) { audioStarted = true; StartAudio(token); }
+
+            // 局域网标签：第一次立刻查，之后 10 秒一次
+            Lan.Tick(_device.Did, _device.LocalIp);
 
             // 参数集里是编码高度（1088），真正解出来的画面往往裁到 1080：
             // 按实际尺寸裁掉下面那几行空数据，否则画面底部会挂一条杂色。
@@ -615,6 +676,8 @@ public partial class CameraPlayerVm : ObservableObject
             }
             else
             {
+                // 画面断了声音也得跟着停：留着它，用户再点播放就新起一条，旧那条还在响，两层叠起来就是回声
+                StopAudio();
                 StopRecording(notify: true);
                 CameraLiveHint = "画面中断：摄像机可能离线或网络断开。";
                 IsCameraLive = false;

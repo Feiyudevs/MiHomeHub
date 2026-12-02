@@ -20,4 +20,14 @@ public sealed partial class SwitchChannelState : ObservableObject
 
     [ObservableProperty] private bool _isOn;
     [ObservableProperty] private bool _isBusy;
+
+    /// <summary>
+    /// 这一路接的是灯（用户在本机标的）：多键墙开常常一键一盏灯，另外几键是风扇 / 插座，
+    /// 标过之后这一路的开与关才算进「全屋灯光」和房间灯数。
+    /// </summary>
+    [ObservableProperty] private bool _isMarkedLight;
+
+    partial void OnIsMarkedLightChanged(bool value) => Device?.NotifyLightMarkChanged();
+
+    partial void OnIsOnChanged(bool value) => Device?.NotifyLightStateChanged();
 }

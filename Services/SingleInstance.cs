@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using Avalonia.Threading;
 
@@ -24,8 +25,50 @@ public static class SingleInstance
 
     // ---- Windows：命名内核对象 ----
     // "Local\" 是 Windows 的命名对象作用域前缀；macOS 不走这条路，不需要。
-    private static readonly string MutexName = @"Local\MiHomeHub.SingleInstance";
-    private static readonly string ShowEventName = @"Local\MiHomeHub.ShowMain";
+    // 末尾拼的 ScopeSuffix 见下方「实例作用域」：安装版是空串，名字保持原样。
+    private static string MutexName => @"Local\MiHomeHub.SingleInstance" + ScopeSuffix;
+    private static string ShowEventName => @"Local\MiHomeHub.ShowMain" + ScopeSuffix;
+
+    // ---- 实例作用域 ----
+    // 生产安装版（exe 不在源码目录里）没有 scope，行为和以前完全一致：
+    // 一台机器只有一个常驻实例，重复启动唤起已有窗口。
+    // 从源码目录 / worktree 跑出来的 exe 自动带上 "dev-<仓库路径哈希>"，
+    // 于是 main、floorplan、macos 三个目录的构建可以同时开着、互不顶替，
+    // 同一目录重复启动仍然回到那一扇窗。
+    // 想手工指定（比如把 exe 拷到别处、或想跑第二份配置）就设环境变量 MIHOMEHUB_INSTANCE=名字。
+    private static readonly string Scope = ResolveScope();
+
+    /// <summary>安装版（exe 不在源码目录里）：没有 scope，全局单实例。桌面归属的优先级也看它。</summary>
+    internal static bool IsProduction => Scope.Length == 0;
+
+    /// <summary>
+    /// 抢桌面时的优先身份：安装版，或一键编译的 publish 产物（<c>publish\sc-win-x64</c>）。
+    /// 后者是日常盯着的那一份（见 AGENTS.md「只运行 publish 产物」），而各 worktree 的 bin\Debug 实例是陪跑的；
+    /// 平级先到先得的话，「worktree 实例先开着 → 再跑 build.cmd」就会让新起的 publish 实例抢不到桌面、组件凭空消失。
+    /// </summary>
+    internal static bool IsDesktopPriority
+    {
+        get
+        {
+            if (IsProduction) return true;
+            try
+            {
+                return AppContext.BaseDirectory.Contains(
+                    $"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private static string ScopeSuffix => Scope.Length == 0 ? "" : "." + Scope;
+
+    /// <summary>互斥体 / 信号文件所在的目录：有 scope 时按 scope 分目录，避免 macOS 文件锁互相抢。</summary>
+    private static string InstanceDir => Scope.Length == 0
+        ? AppPaths.Dir
+        : Path.Combine(AppPaths.Dir, "instances", Scope);
 
     // ---- macOS：文件锁 + 信号文件 ----
     private static FileStream? _lockFile;
@@ -45,6 +88,7 @@ public static class SingleInstance
         if (!acquired) return false;
         // 句柄必须留着：被 GC 终结化会把命名事件对象一并销毁，第二个实例就通知不到了
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName, out _);
+        if (Scope.Length > 0) DesktopLog.Write($"single-instance: scope={Scope}");
         return true;
     }
 
@@ -55,7 +99,7 @@ public static class SingleInstance
         {
             try
             {
-                Directory.CreateDirectory(AppPaths.Dir);
+                Directory.CreateDirectory(InstanceDir);
                 lock (SignalLock)
                 {
                     File.WriteAllText(MacSignalPath, DateTime.UtcNow.Ticks.ToString());
@@ -139,10 +183,72 @@ public static class SingleInstance
         }
     }
 
+    // ================================================================ 实例作用域解析
+
+    /// <summary>
+    /// 决定本进程的实例作用域：优先环境变量，其次「exe 是否在源码目录里」。
+    /// 空串 = 全局单实例（安装版）。
+    /// </summary>
+    private static string ResolveScope()
+    {
+        var configured = Environment.GetEnvironmentVariable("MIHOMEHUB_INSTANCE");
+        if (!string.IsNullOrWhiteSpace(configured)) return SanitizeScope(configured);
+
+        var repoRoot = FindRepoRoot(AppContext.BaseDirectory);
+        if (repoRoot is null) return "";
+        return "dev-" + StableHash(repoRoot.ToLowerInvariant());
+    }
+
+    /// <summary>
+    /// 从 exe 所在目录往上找 .git / MiHomeHub.csproj：找到就说明这是源码目录里的构建。
+    /// 安装版的 exe 在 Program Files 或用户安装目录，往上几层不会有这两样东西。
+    /// </summary>
+    private static string? FindRepoRoot(string baseDir)
+    {
+        DirectoryInfo? dir;
+        try { dir = new DirectoryInfo(baseDir); }
+        catch { return null; }
+
+        for (var depth = 0; depth < 6 && dir is not null; depth++, dir = dir.Parent)
+        {
+            var candidate = dir.FullName;
+            if (Directory.Exists(Path.Combine(candidate, ".git"))
+                || File.Exists(Path.Combine(candidate, ".git"))          // worktree 里 .git 是指针文件
+                || File.Exists(Path.Combine(candidate, "MiHomeHub.csproj")))
+                return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>名字里只留字母数字和 _ -，其余换成 -，最多 32 个字符（命名内核对象有长度上限）。</summary>
+    private static string SanitizeScope(string raw)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in raw.Trim())
+        {
+            if (char.IsLetterOrDigit(c) || c is '_' or '-') sb.Append(c);
+            else sb.Append('-');
+            if (sb.Length >= 32) break;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>FNV-1a：够短、够稳，同一路径每次启动都得到同一个名字。</summary>
+    private static string StableHash(string text)
+    {
+        var hash = 2166136261u;
+        foreach (var c in text)
+        {
+            hash ^= c;
+            hash *= 16777619u;
+        }
+        return hash.ToString("x8");
+    }
+
     // ================================================================ macOS 实现
 
-    private static string MacLockPath => Path.Combine(AppPaths.Dir, "single-instance.lock");
-    private static string MacSignalPath => Path.Combine(AppPaths.Dir, "single-instance.signal");
+    private static string MacLockPath => Path.Combine(InstanceDir, "single-instance.lock");
+    private static string MacSignalPath => Path.Combine(InstanceDir, "single-instance.signal");
 
     /// <summary>
     /// 独占打开锁文件即拿到「单实例」身份：FileShare.None 意味着别的进程再开同一个文件会失败。
@@ -152,7 +258,7 @@ public static class SingleInstance
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(InstanceDir);
             _lockFile = new FileStream(MacLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             return true;
         }

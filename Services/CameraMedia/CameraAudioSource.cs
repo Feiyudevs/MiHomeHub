@@ -2,22 +2,39 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using Concentus.Structs;
 
 namespace MiHomeHub.Services.CameraMedia;
+
+/// <summary>音轨编码：按画面源给的 SDP 协商结果挑一种。</summary>
+public enum CameraAudioCodec
+{
+    None = 0,
+    /// <summary>G.711 A-law（家庭屏 6、多数老款摄像机），8k 或 16k。</summary>
+    Pcma,
+    /// <summary>G.711 μ-law。</summary>
+    Pcmu,
+    /// <summary>Opus / 48k（米家智能摄像机 3 这类新款），解出来再降到 16k。</summary>
+    Opus,
+}
 
 /// <summary>
 /// 摄像头声音：走内置画面源的 RTSP 那条路（只有它带音频）。
 ///
-/// 画面走的是 mp4，里头只有一条视频轨；声音是单独一条 PCMA/16000 轨，
+/// 画面走的是 mp4，里头只有一条视频轨；声音是单独一条音轨，
 /// mp4 装不下（要转 AAC 才能塞进去，那就要 ffmpeg）。所以这里自己当一次 RTSP 客户端：
 /// DESCRIBE 拿 SDP、SETUP 要音频轨（RTP over TCP 交织）、PLAY 后在一条线程上收包，
-/// 把 G.711 A-law 解成 16k 单声道 PCM 交给播放器。全程只连本机的内置画面源。
+/// 按 SDP 协商到的编码（G.711 A-law / μ-law 自己解，Opus 用纯 C# 的 Concentus 解）统一变成
+/// 16k 单声道 PCM 交给播放器。全程只连本机的内置画面源，机器上不用装任何东西。
 /// </summary>
 public sealed class CameraAudioSource : IDisposable
 {
+    /// <summary>解出来交给下游的统一格式：16k / 16bit / 单声道小端。</summary>
     public const int SampleRate = 16000;
 
     private TcpClient? _tcp;
@@ -26,7 +43,29 @@ public sealed class CameraAudioSource : IDisposable
     private volatile bool _running;
     private string _session = "";
     private int _payloadType = -1;
+    private OpusDecoder? _opus;
+    private readonly CameraAudioProcessor _dsp = new();
+
+    /// <summary>诊断用：设 MIHOMEHUB_CAM_AUDIO_RAW=1 可跳过清洗，录到设备原始声音做对比。</summary>
+    private static readonly bool RawAudio = Environment.GetEnvironmentVariable("MIHOMEHUB_CAM_AUDIO_RAW") == "1";
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
+
+    /// <summary>这一路按 SDP 协商到的编码；还没接上是 None。</summary>
+    public CameraAudioCodec Codec { get; private set; }
+
+    /// <summary>编码自带的采样率（PCMA 可能是 8000 或 16000，Opus 固定 48000）；下游拿到的永远是 16k。</summary>
+    public int ClockRate { get; private set; }
+
+    /// <summary>
+    /// 同一台设备进程内只留一条活音轨。桌面监控卡、抽屉面板、独立窗各拉一条 RTSP 音轨、
+    /// 各走各的缓冲同时出声，同一份声音错开零点几秒叠在一起，听感就是回声。
+    /// 后接上的那条把先前的顶掉，先前的通过 <see cref="Preempted"/> 通知主人收 UI。
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, CameraAudioSource> Active = new(StringComparer.Ordinal);
+    private string? _registered;
+
+    /// <summary>这条音轨被同一台设备的另一处播放顶掉了：声音已经停，主人要把「声音开」的界面收回去。</summary>
+    public event Action? Preempted;
 
     /// <summary>解好的 PCM（16k / 16bit / 单声道小端）从这里出来。</summary>
     public event Action<byte[]>? Pcm;
@@ -63,6 +102,18 @@ public sealed class CameraAudioSource : IDisposable
                 return false;
             }
 
+            if (Debug) Console.WriteLine($"[aud] sdp<<{sdp.Replace("\r", " ").Replace("\n", " | ")}>>");
+            if (!ParseAudioSdp(sdp, audioIndex, out var codec, out var clockRate, out var payloadType))
+            {
+                error = "这台摄像机的音频编码不支持";
+                return false;
+            }
+
+            Codec = codec;
+            ClockRate = clockRate;
+            _payloadType = payloadType;
+            if (codec == CameraAudioCodec.Opus) _opus = new OpusDecoder(SampleRate, 1);
+
             var control = "trackID=1";
             var ctrlAt = sdp.IndexOf("a=control:", audioIndex, StringComparison.Ordinal);
             if (ctrlAt > 0)
@@ -72,12 +123,7 @@ public sealed class CameraAudioSource : IDisposable
                 if (value.Length > 0 && value != "*") control = value;
             }
 
-            // 音频不一定排在第二条：门锁这条流会把 audio 放在 m=audio 第一位，
-            // RTP 负载类型也会从 97 变成 96。按 SDP 里协商到的 PCMA 负载类型收，
-            // 不能写死 97，否则包收到了也会被当成无关数据丢掉。
-            _payloadType = FindPcmaPayloadType(sdp, audioIndex);
-
-            if (Debug) Console.WriteLine($"[aud] control={control} pt={_payloadType} sdp<<{sdp.Replace("\r", " ").Replace("\n", " | ")}>>");
+            if (Debug) Console.WriteLine($"[aud] control={control} pt={_payloadType} codec={Codec}/{ClockRate}");
             Thread.Sleep(120);
             var audioUri = uri + "/" + control;
             if (Debug) Console.WriteLine($"[aud] SETUP {audioUri}");
@@ -106,6 +152,12 @@ public sealed class CameraAudioSource : IDisposable
                 return false;
             }
 
+            // 同一台设备只留这一条：先前别处接的那条停掉，别让两份声音叠着放
+            if (Active.TryGetValue(streamName, out var previous) && !ReferenceEquals(previous, this))
+                previous.Preempt();
+            Active[streamName] = this;
+            _registered = streamName;
+
             _running = true;
             _reader = new Thread(() => ReadLoop(sessionId))
             {
@@ -123,70 +175,120 @@ public sealed class CameraAudioSource : IDisposable
         }
     }
 
-    /// <summary>从 SDP 的 audio 段找 PCMA 的 RTP 负载类型；找不到再退回 m=audio 第一个。</summary>
-    private static int FindPcmaPayloadType(string sdp, int audioIndex)
+    /// <summary>
+    /// 从 SDP 的 audio 段挑一种能解的编码。按 m=audio 列出的负载类型顺序找：
+    /// 有 rtpmap 就按名字认（PCMA / PCMU / OPUS）和它标的采样率；
+    /// 没有 rtpmap 时按 G.711 的固定负载类型（8 = A-law、0 = μ-law）兜底。
+    /// 不能「拿第一个负载类型当 PCMA」：米家智能摄像机 3 的音轨是 Opus/48000，
+    /// 把 Opus 包当 A-law 解出来就是一耳朵噪音。
+    /// </summary>
+    private static bool ParseAudioSdp(string sdp, int audioIndex, out CameraAudioCodec codec, out int clockRate, out int payloadType)
     {
+        codec = CameraAudioCodec.None;
+        clockRate = 0;
+        payloadType = -1;
+
         var end = sdp.IndexOf("\nm=", audioIndex + 1, StringComparison.Ordinal);
         if (end < 0) end = sdp.Length;
         var section = sdp[audioIndex..end];
+        var lines = section.Split('\n');
 
-        foreach (var raw in section.Split('\n'))
+        var rtpmaps = new System.Collections.Generic.Dictionary<int, (string name, int clock)>();
+        foreach (var raw in lines)
         {
             var line = raw.Trim();
             if (!line.StartsWith("a=rtpmap:", StringComparison.OrdinalIgnoreCase)) continue;
             var value = line["a=rtpmap:".Length..].Trim();
             var parts = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 2 && parts[1].StartsWith("PCMA", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(parts[0], out var pt))
-                return pt;
+            if (parts.Length < 2 || !int.TryParse(parts[0], out var pt)) continue;
+            var fmt = parts[1].Split('/');
+            if (fmt.Length < 2 || !int.TryParse(fmt[1], out var clock)) continue;
+            rtpmaps[pt] = (fmt[0].ToUpperInvariant(), clock);
         }
 
-        var media = section.Split('\n')[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (media.Length >= 4 && int.TryParse(media[3], out var first) && (first == 97 || first == 8))
-            return first;
-        return -1;
+        var media = lines[0].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // m=audio 0 RTP/AVP 96 97 → 从第 4 个字段起是负载类型
+        for (var i = 3; i < media.Length; i++)
+        {
+            if (!int.TryParse(media[i], out var pt)) continue;
+            if (rtpmaps.TryGetValue(pt, out var map))
+            {
+                codec = map.name switch
+                {
+                    "PCMA" => CameraAudioCodec.Pcma,
+                    "PCMU" => CameraAudioCodec.Pcmu,
+                    "OPUS" => CameraAudioCodec.Opus,
+                    _ => CameraAudioCodec.None,
+                };
+                if (codec == CameraAudioCodec.None) continue;
+                clockRate = map.clock;
+                payloadType = pt;
+                return true;
+            }
+
+            if (rtpmaps.Count == 0)
+            {
+                //  SDP 里没写 rtpmap：G.711 的负载类型是固定的，8k
+                if (pt == 8) { codec = CameraAudioCodec.Pcma; clockRate = 8000; payloadType = pt; return true; }
+                if (pt == 0) { codec = CameraAudioCodec.Pcmu; clockRate = 8000; payloadType = pt; return true; }
+            }
+        }
+        return false;
     }
 
-    /// <summary>收 RTP 交织包：'$' + 通道 + 2 字节长度 + 数据；只认 PCMA 的载荷。</summary>
+    /// <summary>收 RTP 交织包：'$' + 通道 + 2 字节长度 + 数据；只认协商到的负载类型。</summary>
     private void ReadLoop(string sessionId)
     {
         var buf = new byte[4096];
         var acc = 0;
-        while (_running)
+        try
         {
-            int n;
-            try
+            while (_running)
             {
-                n = _stream!.Read(buf, acc, buf.Length - acc);
-            }
-            catch
-            {
-                break;
-            }
-            if (n <= 0) break;
-            acc += n;
-
-            while (acc >= 4 && buf[0] == 0x24 /* '$' */)
-            {
-                var length = (buf[2] << 8) | buf[3];
-                if (acc < 4 + length) break;
-
-                if (length >= 12)
+                int n;
+                try
                 {
-                    var payload = DecodeRtp(buf, 4, length, _payloadType);
-                    if (payload != null) Pcm?.Invoke(payload);
+                    n = _stream!.Read(buf, acc, buf.Length - acc);
+                }
+                catch
+                {
+                    break;
+                }
+                if (n <= 0) break;
+                acc += n;
+
+                while (acc >= 4 && buf[0] == 0x24 /* '$' */)
+                {
+                    var length = (buf[2] << 8) | buf[3];
+                    if (acc < 4 + length) break;
+
+                    if (length >= 12)
+                    {
+                        var payload = DecodeRtp(buf, 4, length, _payloadType);
+                        if (payload != null)
+                        {
+                            // 这里出来的都是原始麦克风声音：先剪掉低频轰鸣、稳住电平，再交给播放与录音
+                            if (!RawAudio) _dsp.Process(payload);
+                            Pcm?.Invoke(payload);
+                        }
+                    }
+
+                    Buffer.BlockCopy(buf, 4 + length, buf, 0, acc - 4 - length);
+                    acc -= 4 + length;
                 }
 
-                Buffer.BlockCopy(buf, 4 + length, buf, 0, acc - 4 - length);
-                acc -= 4 + length;
+                // 缓冲里剩的不是交织包（多半是 RTSP 的保活响应），直接清掉重新对齐
+                if (acc > buf.Length - 1) acc = 0;
             }
-
-            // 缓冲里剩的不是交织包（多半是 RTSP 的保活响应），直接清掉重新对齐
-            if (acc > buf.Length - 1) acc = 0;
+        }
+        finally
+        {
+            Unregister();
         }
     }
 
-    private static byte[]? DecodeRtp(byte[] buf, int offset, int length, int expectedPayloadType)
+    /// <summary>把 RTP 负载解成 16k 单声道 PCM。</summary>
+    private byte[]? DecodeRtp(byte[] buf, int offset, int length, int expectedPayloadType)
     {
         var version = buf[offset] >> 6;
         if (version != 2) return null;
@@ -198,10 +300,6 @@ public sealed class CameraAudioSource : IDisposable
         if (expectedPayloadType >= 0)
         {
             if (payloadType != expectedPayloadType) return null;
-        }
-        else if (payloadType != 97 && payloadType != 8)
-        {
-            return null; // 没拿到 SDP 时才退回常见的 PCMA 97 / 8
         }
 
         var header = 12 + csrcCount * 4;
@@ -221,14 +319,86 @@ public sealed class CameraAudioSource : IDisposable
         }
         if (payloadLength <= 0) return null;
 
-        var pcm = new byte[payloadLength * 2];
-        for (var i = 0; i < payloadLength; i++)
+        switch (Codec)
         {
-            var sample = ALawToLinear((byte)(buf[offset + header + i] ^ 0x55));
-            pcm[i * 2] = (byte)(sample & 0xFF);
-            pcm[i * 2 + 1] = (byte)((sample >> 8) & 0xFF);
+            case CameraAudioCodec.Opus:
+                return DecodeOpus(buf, offset + header, payloadLength);
+            case CameraAudioCodec.Pcma:
+                return From16Bit(DecodeG711(buf, offset + header, payloadLength, alaw: true), ClockRate);
+            case CameraAudioCodec.Pcmu:
+                return From16Bit(DecodeG711(buf, offset + header, payloadLength, alaw: false), ClockRate);
+            default:
+                return null;
         }
-        return pcm;
+    }
+
+    /// <summary>G.711 一个字节一个采样。</summary>
+    private static short[] DecodeG711(byte[] buf, int offset, int length, bool alaw)
+    {
+        var samples = new short[length];
+        if (alaw)
+        {
+            for (var i = 0; i < length; i++) samples[i] = (short)ALawToLinear((byte)(buf[offset + i] ^ 0x55));
+        }
+        else
+        {
+            for (var i = 0; i < length; i++) samples[i] = (short)MuLawToLinear((byte)~buf[offset + i]);
+        }
+        return samples;
+    }
+
+    /// <summary>
+    /// Opus 包交给 Concentus（纯 C#，不用装任何原生库）。解码器直接要 16k 单声道输出，
+    /// 一包的时长按包头算（米家这几款是 40ms），算不出来就按 40ms 试。
+    /// </summary>
+    private byte[]? DecodeOpus(byte[] buf, int offset, int length)
+    {
+        if (_opus == null) return null;
+        // 一包多少个采样按包头算（米家这几款是 40ms）；算不出来就按 40ms 试
+        var frameSize = OpusPacketInfo.GetNumSamples(_opus, buf, offset, length);
+        if (frameSize <= 0) frameSize = SampleRate * 40 / 1000;
+        if (frameSize > SampleRate * 80 / 1000) return null;
+        Span<short> pcm = stackalloc short[SampleRate * 80 / 1000];
+        int decoded;
+        try
+        {
+            decoded = _opus.Decode(buf.AsSpan(offset, length), pcm, frameSize, false);
+        }
+        catch
+        {
+            // 坏包丢掉就行，下一包接着解
+            return null;
+        }
+        if (decoded <= 0) return null;
+        var bytes = new byte[decoded * 2];
+        for (var i = 0; i < decoded; i++) BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(i * 2), pcm[i]);
+        return bytes;
+    }
+
+    /// <summary>8k 的 G.711 每个采样后面补一个「和下一个采样的中点」升到 16k；本来就是 16k 的原样转字节。</summary>
+    private static byte[] From16Bit(short[] samples, int clockRate)
+    {
+        if (clockRate != SampleRate / 2) return ToBytes(samples, samples.Length);
+
+        var n = samples.Length;
+        var bytes = new byte[n * 4];
+        for (var i = 0; i < n; i++)
+        {
+            var cur = samples[i];
+            var next = i + 1 < n ? samples[i + 1] : cur;
+            var mid = (short)((cur + next) / 2);
+            var o = i * 4;
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(o), cur);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(o + 2), mid);
+        }
+        return bytes;
+    }
+
+    private static byte[] ToBytes(short[] samples, int count)
+    {
+        var bytes = new byte[count * 2];
+        Buffer.BlockCopy(samples, 0, bytes, 0, count * 2);
+        return bytes;
     }
 
     /// <summary>G.711 A-law → 16bit 线性。</summary>
@@ -242,6 +412,35 @@ public sealed class CameraAudioSource : IDisposable
             _ => (t + 0x108) << (seg - 1),
         };
         return (a & 0x80) != 0 ? t : -t;
+    }
+
+    /// <summary>G.711 μ-law → 16bit 线性。</summary>
+    private static int MuLawToLinear(byte u)
+    {
+        var t = ~u;
+        var sign = t & 0x80;
+        var seg = (t & 0x70) >> 4;
+        var value = ((t & 0x0F) << 3) + 0x84;
+        value <<= seg;
+        return sign != 0 ? 0x84 - value : value - 0x84;
+    }
+
+    private void Preempt()
+    {
+        Stop();
+        try { Preempted?.Invoke(); }
+        catch
+        {
+            // 主人那边收 UI 失败不影响这边
+        }
+    }
+
+    private void Unregister()
+    {
+        var key = _registered;
+        if (key == null) return;
+        _registered = null;
+        ((ICollection<KeyValuePair<string, CameraAudioSource>>)Active).Remove(new(key, this));
     }
 
     private string Send(string request)
@@ -317,19 +516,8 @@ public sealed class CameraAudioSource : IDisposable
         _tcp = null;
         try { if (_reader is { IsAlive: true }) _reader.Join(300); } catch { }
         _reader = null;
-
-        // 让画面源及时释放这条会话
-        try
-        {
-            if (_session.Length > 0)
-            {
-                _session = "";
-            }
-        }
-        catch
-        {
-            // 收尾失败无所谓
-        }
+        Unregister();
+        _session = "";
     }
 
     public void Dispose() => Stop();

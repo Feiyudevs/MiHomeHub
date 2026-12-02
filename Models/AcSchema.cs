@@ -37,9 +37,26 @@ public sealed class AcControlSchema
     public int FanSiid { get; set; } = 3;
     public int FanPiid { get; set; } = 2;
 
+    /// <summary>
+    /// 风速只有升/降动作（红外遥控器类，如 fan-speed-up / fan-speed-down），没有档位属性。
+    /// 此时 <see cref="Fans"/> 为空，面板出两枚 +/- 按钮而不是档位条。
+    /// </summary>
+    public bool HasFanActions { get; set; }
+
+    /// <summary>风速升档动作的 siid/aiid。</summary>
+    public int FanUpSiid { get; set; }
+    public int FanUpAiid { get; set; }
+
+    /// <summary>风速降档动作的 siid/aiid。</summary>
+    public int FanDownSiid { get; set; }
+    public int FanDownAiid { get; set; }
+
     /// <summary>设备实际支持的模式（来自 value-list），如 制冷/除湿/送风/制热。</summary>
     public List<AcOptionItem> Modes { get; } = new();
 
     /// <summary>设备实际支持的风速档（来自 value-list），如 自动/一档…Max档。</summary>
     public List<AcOptionItem> Fans { get; } = new();
+
+    /// <summary>有档位属性风速时才显示档位条；动作型风速（<see cref="HasFanActions"/>）出 +/- 按钮。</summary>
+    public bool HasFanLevels => Fans.Count > 0;
 }

@@ -177,6 +177,13 @@ public static class AppSettingsStore
     /// 只影响本机显示，不写回米家；灯组、共享设备、个人蓝牙设备都能靠它手动归位。</summary>
     private static Dictionary<string, string> _roomOverrides = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 手动标成灯具的开关：key = 设备 did，value = 通道 siid 列表；
+    /// 0 表示没有通道的整机开关（插座 / 通断器）整台算一盏灯。
+    /// 米家把「控制灯的开关」归成 socket / switch，靠这一份本机标注补回「这是一盏灯」。
+    /// </summary>
+    private static Dictionary<string, int[]> _lightMarks = new(StringComparer.Ordinal);
+
     static AppSettingsStore()
     {
         try
@@ -325,6 +332,20 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind == JsonValueKind.String &&
                         item.Value.GetString() is { Length: > 0 } room)
                         _roomOverrides[item.Name] = room;
+            }
+            if (root.TryGetProperty("lightMarks", out var lm) && lm.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in lm.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var siids = item.Value.EnumerateArray()
+                        .Where(v => v.ValueKind == JsonValueKind.Number)
+                        .Select(v => (int)Math.Round(v.GetDouble()))
+                        .Where(v => v >= 0)
+                        .Distinct()
+                        .ToArray();
+                    if (siids.Length > 0) _lightMarks[item.Name] = siids;
+                }
             }
         }
         catch
@@ -723,6 +744,27 @@ public static class AppSettingsStore
         if (!string.IsNullOrEmpty(did) && _roomOverrides.Remove(did)) Save();
     }
 
+    /// <summary>这台设备手动标了哪几路为灯具；没有标注返回空数组（0 = 整台开关）。</summary>
+    public static IReadOnlyList<int> GetLightMarks(string did)
+        => !string.IsNullOrEmpty(did) && _lightMarks.TryGetValue(did, out var found)
+            ? found
+            : Array.Empty<int>();
+
+    /// <summary>记下这台设备的灯具标注；传空 = 取消全部标注。</summary>
+    public static void SetLightMarks(string did, IEnumerable<int> siids)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = siids.Where(s => s >= 0).Distinct().OrderBy(s => s).ToArray();
+        if (value.Length == 0)
+        {
+            if (_lightMarks.Remove(did)) Save();
+            return;
+        }
+        if (_lightMarks.TryGetValue(did, out var old) && old.SequenceEqual(value)) return;
+        _lightMarks[did] = value;
+        Save();
+    }
+
     private static void Save()
     {
         var payload = JsonSerializer.Serialize(new
@@ -758,7 +800,8 @@ public static class AppSettingsStore
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
             uiScale = UiScale,
             lightRanges = _lightRanges,
-            roomOverrides = _roomOverrides
+            roomOverrides = _roomOverrides,
+            lightMarks = _lightMarks
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() =>

@@ -190,11 +190,19 @@ function Test-InRepo {
 }
 
 function Get-BaseRef {
-    $tag = (& git -C $root describe --tags --abbrev=0 --match "v*" 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $tag) { return $tag.Trim() }
-    $first = (& git -C $root rev-list --max-parents=0 HEAD 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -eq 0 -and $first) { return $first.Trim() }
-    return $null
+    # 调用方（release.ps1）可能以 ErrorActionPreference=Stop 运行：git 往 stderr 打的
+    # LF/CRLF 之类提示会被当成终止性错误，这里局部降级，只关心 git 的输出与退出码。
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $tag = (& git -C $root describe --tags --abbrev=0 --match "v*" 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $tag) { return $tag.Trim() }
+        $first = (& git -C $root rev-list --max-parents=0 HEAD 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and $first) { return $first.Trim() }
+        return $null
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 # 自上个版本 tag 起有改动的源码文件（不含文档、生成产物、变更说明本身）。
@@ -202,8 +210,14 @@ function Get-ChangedCodeFiles {
     $base = Get-BaseRef
     if (-not $base) { return @() }
     $raw = @()
-    $raw += @(& git -C $root diff --name-only $base -- 2>$null)
-    $raw += @(& git -C $root ls-files --others --exclude-standard 2>$null)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw += @(& git -C $root diff --name-only $base -- 2>$null)
+        $raw += @(& git -C $root ls-files --others --exclude-standard 2>$null)
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 
     $codeExt = @(".cs", ".axaml", ".ps1", ".cmd", ".csproj", ".iss", ".sln", ".sh")
     $skipDirs = @("publish/", "obj/", "bin/", "artifacts/", "scratch/", "showreel/", "docs/", "changelog/",

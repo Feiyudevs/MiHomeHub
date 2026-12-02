@@ -128,8 +128,8 @@ public partial class DesktopAcVm : DesktopZoneVm
     /// <summary>规格是否就位：没拉到规格前模式/风速分段钮与温度量程都不画。</summary>
     public bool SchemaReady => _ac?.AcSchema is { Valid: true };
 
-    /// <summary>空调是否支持整机电源键（规格里没有 on 就不画电源按钮）。</summary>
-    public bool HasPower => _ac?.HasPower ?? false;
+    /// <summary>空调是否支持整机电源键（属性 on 或开机/关机动作，红外遥控器类走后者）。</summary>
+    public bool HasPower => _ac is { HasPower: true } or { HasActionPower: true };
 
     /// <summary>设备列表换代（切家庭 / 刷新）后重取空调：did 变了或换了一代实例都要跟着走。</summary>
     public override void LoadDevices()

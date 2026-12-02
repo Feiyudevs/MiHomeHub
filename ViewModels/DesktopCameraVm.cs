@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -154,8 +154,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>
     /// 卡面上要挂的那条耗电提示：先报摄像机自己的电池（最直接、最费的就是它），
     /// 摄像机是插电的才轮到「这台电脑在用电池」。两种都不是就整条收起。
+    /// 只在真在看画面时才挂：停掉之后「看完请停止」这句话已经没有对象，
+    /// 留着反而占了画面右上角那块最显眼的位置。
     /// </summary>
-    public bool ShowPowerWarn => IsBatteryCamera || IsHostPowerWarning;
+    public bool ShowPowerWarn => (IsBatteryCamera || IsHostPowerWarning) && IsStreaming;
 
     public string PowerWarnText => IsBatteryCamera
         ? (_camera?.BatteryCameraTip ?? "")
@@ -201,6 +203,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>画面已经解出帧、正在播。</summary>
     [ObservableProperty] private bool _isLive;
 
+    /// <summary>这一路的实时画面在局域网里直连传输：LIVE 角标旁挂「局域网传输」。</summary>
+    [ObservableProperty] private bool _isLan;
+    private CameraLanProbe? _lanProbe;
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => IsLan = v));
+
     /// <summary>还在等第一帧：画面上转圈，别先给一块黑。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowLoading))]
@@ -236,6 +243,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// </summary>
     public bool CanToggleSound => _camera is { IsCameraVideoOnly: false };
 
+    /// <summary>
+    /// 身份行上的云台开关：这台是摄像头就露出来。型号认不全，开不开由用户自己定，
+    /// 和详情页标题行那一枚是同一个开关（选择按 did 记在本机，两边同步）。
+    /// </summary>
+    public bool CanTogglePtz => _camera is { IsCamera: true };
+
     /// <summary>声音键的悬停说明：没开播说的是「打开时播不播」，播着说的是当场切。</summary>
     public string SoundTip => !CanToggleSound
         ? "这台设备没有声音通路"
@@ -262,16 +275,27 @@ public partial class DesktopCameraVm : DesktopZoneVm
         OnPropertyChanged(nameof(HasLiveHint));
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
+        OnPropertyChanged(nameof(ShowDarkStage));
     }
 
     /// <summary>画面没开也没在连：显示占位。</summary>
     public bool ShowPlaceholder => !IsLive && !IsConnecting;
 
-    /// <summary>还没开播（启动后 / 手动停止后）：占位上给一枚播放键。</summary>
-    public bool ShowPlayPrompt => ShowPlaceholder && !HasLiveHint;
+    /// <summary>
+    /// 还没开播（启动后 / 手动停止后）：占位上给一枚播放键。
+    /// 独立窗接管时不给：这块已经交给窗了，画面中间只留一句「关掉窗后点播放」，
+    /// 再叠一层播放键和「已暂停」就跟那句话糊在一起了。
+    /// </summary>
+    public bool ShowPlayPrompt => ShowPlaceholder && !HasLiveHint && !IsTheater;
 
     /// <summary>取流失败 / 中断：占位上给原因与重试。</summary>
     public bool ShowFailure => ShowPlaceholder && HasLiveHint;
+
+    /// <summary>
+    /// 画面舞台要不要铺黑：连接中 / 播放中 / 取流失败才铺；没打开、已暂停、
+    /// 以及让位给独立窗时都用卡片同档的淡底，免得一块死黑占着版面。
+    /// </summary>
+    public bool ShowDarkStage => IsStreaming || HasLiveHint;
 
     /// <summary>播放键下面那句话：从没开过是「点击查看」，手动停过是「已暂停」。</summary>
     public string PlayPrompt => LiveStatus == "已暂停" ? "已暂停，点播放继续" : "点击查看实时画面";
@@ -300,8 +324,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
         OnPropertyChanged(nameof(ShowFailure));
         OnPropertyChanged(nameof(IsStreaming));
         OnPropertyChanged(nameof(PlayButtonLabel));
+        OnPropertyChanged(nameof(ShowDarkStage));
         // 声音键的说明分「播着 / 没播」两套说法，开播与停止时要跟着换
         OnPropertyChanged(nameof(SoundTip));
+        // 耗电提示只挂在真在看画面上，开播 / 停止要跟着出现、消失
+        OnPropertyChanged(nameof(ShowPowerWarn));
     }
 
     // ===== 取流 =====
@@ -313,6 +340,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsPreviewVisible))]
     [NotifyPropertyChangedFor(nameof(ShowLoading))]
+    [NotifyPropertyChangedFor(nameof(ShowPlayPrompt))]
+    [NotifyPropertyChangedFor(nameof(ShowFailure))]
     private bool _isTheater;
 
     /// <summary>卡片上那块小画面该不该画。</summary>
@@ -458,7 +487,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             _cts = cts;
             var token = cts.Token;
 
-            var thread = new Thread(() => DecodeLoop(url, cam.Did,
+            var thread = new Thread(() => DecodeLoop(url, cam.Did, cam.LocalIp, cam.IsBatteryCamera,
                 cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam), token))
             {
                 IsBackground = true,
@@ -494,16 +523,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
         _cts = null;
 
         // 停画面连带停声音：声音是为这一路流接的，画面没了它就成了孤儿
-        try { _audioSource?.Dispose(); } catch { }
-        try { _audioPlayer?.Dispose(); } catch { }
-        _audioSource = null;
-        _audioPlayer = null;
-        SoundAvailable = false;
-        // SoundOn 不跟着清零：没播的时候它记的是「下次开播要不要出声」，用户定过就别丢
+        StopLiveAudio();
 
         _uiTimer?.Stop();
         _uiTimer = null;
         _decoder = null;
+        IsLan = false;
+        Lan.Reset();
 
         IsLive = false;
         IsConnecting = false;
@@ -521,13 +547,24 @@ public partial class DesktopCameraVm : DesktopZoneVm
         }
     }
 
+    /// <summary>只停声音（画面照常）：流断了、或这条音轨要换掉时收尾用。</summary>
+    private void StopLiveAudio()
+    {
+        try { _audioSource?.Dispose(); } catch { }
+        try { _audioPlayer?.Dispose(); } catch { }
+        _audioSource = null;
+        _audioPlayer = null;
+        SoundAvailable = false;
+        // SoundOn 不跟着清零：没播的时候它记的是「下次开播要不要出声」，用户定过就别丢
+    }
+
     /// <summary>
     /// 解码线程：解出来的帧先放暂存，界面按自己的节奏只取最新一帧。
     /// 界面慢时直接丢中间帧，不会把过期帧堆在消息队列里越积越久。
     /// </summary>
-    private void DecodeLoop(string url, string did, bool videoOnly, CancellationToken token)
+    private void DecodeLoop(string url, string did, string cameraIp, bool batteryPowered, bool videoOnly, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url);
+        var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
         if (!decoder.Open(out var error))
         {
             decoder.Dispose();
@@ -561,6 +598,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (!audioStarted)
             {
                 audioStarted = true;
+                IsLan = false;
+                Lan.Reset();
                 // 触屏音箱的摄像头只有视频轨，接声音只会空转重试
                 if (!videoOnly)
                 {
@@ -568,6 +607,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
                     StartCameraSound(did, gen);
                 }
             }
+
+            // 局域网标签：第一次立刻查，之后 10 秒一次
+            Lan.Tick(did, _camera?.LocalIp);
 
             // 参数集里是编码高度（1088），真解出来的画面往往裁到 1080：
             // 按实际尺寸裁掉下面那几行空数据，否则预览底部会挂一条杂色。
@@ -598,6 +640,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         Dispatcher.UIThread.Post(() =>
         {
             if (token.IsCancellationRequested) return;   // 主动停止：状态已由 StopLiveCore 落好
+            // 画面断了声音也得跟着停：留着它，卡上重连就再接一条，两条一起响就是回声
+            StopLiveAudio();
             StopRecording(notify: true);
             _uiTimer?.Stop();
             _uiTimer = null;
@@ -696,6 +740,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
             };
+            // 这条被同一台设备别处（抽屉 / 独立窗）新接的音轨顶掉了：声音已停，卡上的喇叭图标要收回去
+            candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (gen == _generation) SoundOn = false;
+            });
             if (candidate.Start(rtsp, did, out error))
             {
                 source = candidate;
@@ -743,6 +792,17 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         SoundOn = !SoundOn;
         _soundWanted = SoundOn;
+
+        // 音轨已经断了（被别处顶掉或随流掉线）：按用户的意思重新接一条
+        if (SoundOn && _audioPlayer != null && _audioSource is { IsRunning: false })
+        {
+            var gen = _generation;
+            var did = _camera?.Did;
+            StopLiveAudio();
+            if (!string.IsNullOrEmpty(did) && IsStreaming)
+                _ = Task.Run(() => StartCameraSound(did, gen));
+            return;
+        }
 
         if (_audioPlayer != null)
         {
@@ -1098,7 +1158,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                      nameof(Camera), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
                      nameof(ShowCornerMenu), nameof(CameraName), nameof(CameraRoom), nameof(CameraMeta),
                      nameof(IsOnline), nameof(IsBatteryCamera), nameof(ShowPowerWarn), nameof(PowerWarnText),
-                     nameof(CanToggleSound), nameof(SoundLabel), nameof(SoundTip)
+                     nameof(CanToggleSound), nameof(CanTogglePtz), nameof(SoundLabel), nameof(SoundTip)
                  })
         {
             OnPropertyChanged(name);

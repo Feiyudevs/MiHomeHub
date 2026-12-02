@@ -667,7 +667,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (uMsg == DesktopNative.WM_DWMCOMPOSITIONCHANGED
             || uMsg == DesktopNative.WM_DISPLAYCHANGE
             || uMsg == DesktopEmbed.ShellReadyMessage)
-            Dispatcher.UIThread.Post(() => RefreshMaterial($"msg:0x{uMsg:X}"));
+            Dispatcher.UIThread.Post(() =>
+            {
+                // 透明效果被关掉时 DWM 不再给背景采样，玻璃宿主会糊出一块纯黑 ——
+                // 先重探系统状态，再让所有桌面卡片（含数据卡）按新状态重打底色与材质
+                DesktopEmbed.RefreshSystemEffects();
+                DesktopHost.ApplyAppearance();
+                RefreshMaterial($"msg:0x{uMsg:X}");
+            });
 
         // 拔插屏幕、以及 explorer（任务栏）就绪：让落位逻辑重新判定家屏在不在。
         // 分区常驻，这两条广播比主窗的屏幕事件更可靠。

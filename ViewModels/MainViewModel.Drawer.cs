@@ -200,6 +200,51 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleDrawerRoomPanel() => IsDrawerRoomPanelOpen = !IsDrawerRoomPanelOpen;
 
+    // ===== 灯具归类：插座 / 通断器 / 智能开关接的是灯时，由用户自己标成灯具 =====
+
+    /// <summary>灯具归类卡默认折叠（不进来看不到说明也占版面），点标题行才展开。</summary>
+    [ObservableProperty] private bool _isDrawerLightMarkPanelOpen;
+
+    [RelayCommand]
+    private void ToggleDrawerLightMarkPanel() => IsDrawerLightMarkPanelOpen = !IsDrawerLightMarkPanelOpen;
+
+    /// <summary>整台设备标成 / 取消一盏灯（没有通道、只有整机电源的插座、通断器）。</summary>
+    [RelayCommand]
+    private void ToggleDrawerLightMark()
+    {
+        var device = DrawerDevice;
+        if (device == null || device.IsLight) return;
+        SaveLightMarks(device);
+    }
+
+    /// <summary>多键墙开：把某一键标成 / 取消一盏灯。</summary>
+    [RelayCommand]
+    private void ToggleChannelLightMark(SwitchChannelState? channel)
+    {
+        if (channel?.Device is not { } device) return;
+        SaveLightMarks(device);
+    }
+
+    /// <summary>多键墙开：一键全部标为灯具；已经全标过就一键全取消。</summary>
+    [RelayCommand]
+    private void ToggleAllChannelLightMarks()
+    {
+        var device = DrawerDevice;
+        if (device == null || device.Channels.Count == 0) return;
+        var mark = !device.Channels.All(c => c.IsMarkedLight);
+        foreach (var channel in device.Channels)
+            channel.IsMarkedLight = mark;
+        SaveLightMarks(device);
+    }
+
+    /// <summary>落盘并刷新统计：全屋灯光、房间灯数、侧栏与首页横幅都按新标注重算。</summary>
+    private void SaveLightMarks(MijiaDevice device)
+    {
+        AppSettingsStore.SetLightMarks(device.Did, device.CurrentLightMarks());
+        device.NotifyLightMarkChanged();
+        UpdateStats();
+    }
+
     partial void OnDrawerRoomChanged(string value)
     {
         if (_syncingDrawerRoom) return;
@@ -297,6 +342,8 @@ public partial class MainViewModel : ObservableObject
         RefreshDrawerRoomOptions(device);
         // 换设备后房间卡回到收起态，不继承上一台展开的样子
         IsDrawerRoomPanelOpen = false;
+        // 灯具归类同样每次打开都回到折叠
+        IsDrawerLightMarkPanelOpen = false;
         // 每次打开都回到默认折叠，不继承上一台设备的展开态
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
@@ -375,6 +422,14 @@ public partial class MainViewModel : ObservableObject
             else if (device.IsCurtain)
             {
                 await _client.SetCurtainAsync(device.TargetDid, device.IsOn);
+            }
+            else if (device.HasActionPower)
+            {
+                // 红外遥控器类：没有可写 on，按目标状态跑开机 / 关机动作
+                var (siid, aiid) = device.IsOn
+                    ? (device.PowerOnSiid, device.PowerOnAiid)
+                    : (device.PowerOffSiid, device.PowerOffAiid);
+                await _client.RunActionAsync(device.TargetDid, siid, aiid);
             }
             else
             {
@@ -843,12 +898,14 @@ public partial class MainViewModel : ObservableObject
                 SliderCommit = commit,
                 ChoiceCommit = (p, v) =>
                 {
+                    p.Arm();
                     var opt = p.Options.FirstOrDefault(o => o.Value == v);
                     if (opt is not null) _ = SetSpecChoiceAsync(opt);
                 }
             };
             foreach (var opt in def.Options)
                 vm.Options.Add(new SpecOptionVm { Prop = vm, Def = opt });
+            vm.InitDefaults();
             items.Add(vm);
         }
         return items;
@@ -889,6 +946,10 @@ public partial class MainViewModel : ObservableObject
         if (a.Desc == a.Name) return false;
         if (device.IsCurtain && a.Name == "motion-state-toggle") return false;
 
+        // 开机/关机动作已提升成主电源卡（红外遥控器类），高级设置里不再重复列两枚按钮
+        if (device.HasActionPower && a.Name is "turn-on" or "turn-off" or "power-on" or "power-off")
+            return false;
+
         var coveredBy = a.Name switch
         {
             "toggle" => "on",
@@ -909,6 +970,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ToggleSpecAsync(SpecPropVm? prop)
     {
         if (_client == null || prop == null) return;
+        prop.Arm();
         var d = prop.Device;
         if (!d.IsOnline)
         {
@@ -941,6 +1003,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (option == null) return;
         var prop = option.Prop;
+        prop.Arm();
         var d = prop.Device;
         // 下拉已先改了显示值、SyncSelection 也挪走了 IsSelected，回滚基准取设备侧已生效的 Number
         var previous = (object?)(int)Math.Round(prop.Number);
@@ -995,6 +1058,8 @@ public partial class MainViewModel : ObservableObject
     private async Task CommitSpecNumberAsync(SpecPropVm prop)
     {
         if (_client == null) return;
+        // 提交兜底：未被用户触碰过的属性（回读/校准值）一律不下发
+        if (!prop.IsArmed) return;
         var d = prop.Device;
         if (!d.IsOnline)
         {
@@ -1358,6 +1423,38 @@ public partial class MainViewModel : ObservableObject
         {
             await _client.SetAcFanLevelAsync(d.TargetDid, s.FanSiid, s.FanPiid, level);
             Log($"{d.Name} 风速 → {AcOptionLabel(s.Fans, level, "档")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置空调风速失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>红外遥控器类空调：风速只有升/降动作，没有档位属性，两枚按钮分别跑 fan-speed-up / down。</summary>
+    [RelayCommand]
+    private async Task SetAcFanUp() => await RunAcFanActionAsync(true);
+
+    [RelayCommand]
+    private async Task SetAcFanDown() => await RunAcFanActionAsync(false);
+
+    private async Task RunAcFanActionAsync(bool up)
+    {
+        if (_client == null || DrawerDevice is not { IsAc: true } d || !d.IsOnline)
+        {
+            Log("空调离线或未选中，指令未下发");
+            return;
+        }
+        if (d.AcSchema is not { HasFanActions: true } s)
+        {
+            Log($"{d.Name} 缺少风速动作，指令未下发");
+            return;
+        }
+        var (siid, aiid) = up ? (s.FanUpSiid, s.FanUpAiid) : (s.FanDownSiid, s.FanDownAiid);
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.RunActionAsync(d.TargetDid, siid, aiid);
+            Log($"{d.Name} 风速 {(up ? "升一档" : "降一档")}");
         }
         catch (Exception ex)
         {

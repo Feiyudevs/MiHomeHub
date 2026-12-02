@@ -24,7 +24,7 @@ public partial class HomeView : UserControl
 
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is MainViewModel vm) vm.SelectedNavIndex = 1;
+        if (DataContext is MainViewModel vm) vm.ShowAllDevices();
     }
 
     /// <summary>「数据看板」标题行双击：真实数据 ⇄ 演示数据。</summary>
