@@ -43,6 +43,12 @@ public static class DesktopHost
     /// </summary>
     private static bool _bulkSize;
 
+    /// <summary>
+    /// 批量锁定 / 解锁期间为 true：每块组件的 IsLocked 变更都会触发一次 <see cref="Save"/>，
+    /// 逐块异步写可能让旧状态盖掉新状态，由 <see cref="SetAllLocked"/> 收尾统一落盘一次。
+    /// </summary>
+    private static bool _bulkLock;
+
     private static TargetPickerWindow? _picker;
     private static DesktopGroupPickWindow? _groupPicker;
     private static DesktopAppearanceWindow? _appearance;
@@ -73,6 +79,9 @@ public static class DesktopHost
 
     /// <summary>桌面上可参与「一键智能排序」的组件数量：菜单据此决定这一项亮不亮。</summary>
     public static int SortableCount => Groups.Count;
+
+    /// <summary>桌面上是否有组件锁定了位置：整组布局已钉住时排序 / 重排一律让路。</summary>
+    public static bool AnyLocked => Groups.Any(g => g.IsLocked);
 
     public static IReadOnlyList<DesktopZoneVm> GroupList => Groups;
 
@@ -1345,6 +1354,11 @@ public static class DesktopHost
     /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 400×200，空气小卡 194×100）。</summary>
     public static void ResetDataCardSize(DataCardVm vm)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Definition.Title}」已锁定位置，先解除锁定再改大小");
+            return;
+        }
         ApplyDefaultSize(vm);
         Save();
         _main?.AppendLog($"桌面数据卡「{vm.Definition.Title}」已恢复默认大小");
@@ -1357,6 +1371,11 @@ public static class DesktopHost
     /// </summary>
     public static void ResetZoneSize(DesktopZoneVm vm)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Name}」已锁定位置，先解除锁定再改大小");
+            return;
+        }
         ApplyDefaultSize(vm);
         PersistGroup(vm);
         _main?.AppendLog($"分区「{vm.Name}」已恢复默认大小");
@@ -1403,9 +1422,45 @@ public static class DesktopHost
         _main?.AppendLog($"已把 {changed.Count} 块桌面组件恢复到默认大小");
     }
 
+    /// <summary>
+    /// 一键全部锁定 / 全部解锁：分区、媒体 / 空调 / 监控、数据卡一起处理。
+    /// 批量期间用 <see cref="_bulkLock"/> 压住逐块落盘，最后只写一次。
+    /// </summary>
+    public static void SetAllLocked(bool locked)
+    {
+        if (_main == null) return;
+
+        var targets = Groups.Where(g => g.IsLocked != locked).ToList();
+        if (targets.Count == 0)
+        {
+            _main.AppendLog(locked ? "桌面组件都已锁定位置" : "桌面上没有锁定的组件");
+            return;
+        }
+
+        _bulkLock = true;
+        try
+        {
+            foreach (var vm in targets) vm.IsLocked = locked;
+        }
+        finally
+        {
+            _bulkLock = false;
+        }
+
+        Save();
+        _main.AppendLog(locked
+            ? $"已锁定全部 {targets.Count} 块组件的位置"
+            : $"已解除全部 {targets.Count} 块组件的锁定");
+    }
+
     /// <summary>右键菜单直接把卡片切到大 / 小档；宽度也是统一档（大卡 400、小卡 194），尺寸变化由卡窗自己同步到窗口。</summary>
     public static void SetDataCardSize(DataCardVm vm, bool compact)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Definition.Title}」已锁定位置，先解除锁定再切大小");
+            return;
+        }
         vm.Width = compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
         vm.Height = compact ? DesktopCardSize.SmallHeight : DesktopCardSize.BigHeight;
         Save();
@@ -1560,9 +1615,9 @@ public static class DesktopHost
 
     public static void Save()
     {
-        // 批量改尺寸期间不落盘：每块组件都会触发一次 Save，排十几次异步写容易让旧尺寸盖掉新值，
-        // 由 ResetAllSizes 在收尾统一写一次
-        if (_bulkSize) return;
+        // 批量改尺寸 / 批量锁定期间不落盘：每块组件都会触发一次 Save，
+        // 排十几次异步写容易让旧状态盖掉新值，由调用方在收尾统一写一次
+        if (_bulkSize || _bulkLock) return;
 
         // 每次落盘顺手刷新媒体 / 空调分区的「上次落位」：等它们被关掉时模型已不在清单里，
         // 那时再读就晚了（拖动、拉伸结束都由调用方走到这里）
@@ -1750,6 +1805,12 @@ public static class DesktopHost
     {
         if (_main == null) return;
         if (Groups.Count == 0) return;
+        // 有组件锁定位置就不重排：整组布局已经钉住，硬排会和锁定件叠在一起
+        if (AnyLocked)
+        {
+            _main.AppendLog("有桌面组件已锁定位置，先解除锁定再排序");
+            return;
+        }
         // 只有一块、又没钉住优先屏时排了也不会动；钉了优先屏则照样把它搬到那块屏
         if (Groups.Count == 1 && AppSettingsStore.ArrangeScreenSig.Length == 0)
         {
@@ -1877,6 +1938,11 @@ public static class DesktopHost
     public static void RearrangeOnCurrentScreens()
     {
         if (_main == null) return;
+        if (AnyLocked)
+        {
+            _main.AppendLog("有桌面组件已锁定位置，先解除锁定再调整排列");
+            return;
+        }
         if (Groups.Count < 2)
         {
             _main.AppendLog("桌面上只有一块组件，不需要重排");

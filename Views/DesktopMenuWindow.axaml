@@ -94,6 +94,21 @@
                     <TextBlock Grid.Column="1" Text="外观设置" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
+            <!-- 一键锁定 / 解锁桌面上所有组件：锁着的多就显示「全部解锁」，否则显示「全部锁定」 -->
+            <Button Classes="MItem" Tag="bulklock" Click="OnItemClick" IsEnabled="{Binding CanBulkLock}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoLock}"
+                                  IsVisible="{Binding !ShouldUnlockAll}" />
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoUnlock}"
+                                  IsVisible="{Binding ShouldUnlockAll}" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="{Binding BulkLockLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
             <!-- 始终列着：拖过右下角把手 / 四个角改过尺寸才点亮，没改过就是禁用态。
                  图标：一个「默认尺寸」的空框（左上 / 右下两个角）+ 一枚缩回框里的箭头 -->
             <Button Classes="MItem" Tag="resetsize" Click="OnItemClick" IsEnabled="{Binding HasCustomSize}">

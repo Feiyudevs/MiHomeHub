@@ -81,6 +81,21 @@
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
                                     VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <!-- 锁定标记：只在锁住后出现，不占常驻按钮位。
+                                 和「置顶」胶囊同一档大小，锁上后一眼能看出这块为什么拖不动 -->
+                            <Border CornerRadius="999" Width="16" Height="16"
+                                    VerticalAlignment="Center"
+                                    Background="#2EFFFFFF" IsVisible="{Binding IsLocked}"
+                                    Opacity="{Binding TitleOpacity}" ToolTip.Tip="已锁定位置">
+                                <Viewbox Width="9" Height="9" Stretch="Uniform"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path StrokeThickness="2.2" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Stroke="{DynamicResource DskText2Brush}"
+                                              Data="{StaticResource GeoLock}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
                             <!-- 置顶图钉：摘掉 Progman 从属、浮到所有窗口之上；再点一次放回桌面层。
                                  选中态除了换图标颜色，再挂一个「置顶」标记：
                                  macOS 上层级变化肉眼看不出来（没别的窗口叠着时），
@@ -179,12 +194,14 @@
         <!-- 宽度拖拽条：左右缘各一条，贴在卡片外沿，不抢卡片内容区的命中。
              左缘拉伸时右边缘钉住，宿主窗口同时改 X 与宽度。 -->
         <Border Name="ResizeGripLeft" Width="7" HorizontalAlignment="Left"
+                IsVisible="{Binding !IsLocked}"
                 Background="Transparent" Cursor="SizeWestEast"
                 PointerPressed="OnResizeLeftPressed"
                 PointerMoved="OnResizeLeftMoved"
                 PointerReleased="OnResizeLeftReleased"
                 PointerCaptureLost="OnResizeLeftCaptureLost" />
         <Border Name="ResizeGrip" Width="7" HorizontalAlignment="Right"
+                IsVisible="{Binding !IsLocked}"
                 Background="Transparent" Cursor="SizeWestEast"
                 PointerPressed="OnResizePressed"
                 PointerMoved="OnResizeMoved"
@@ -212,7 +229,7 @@
              热区往内让 3px（卡片圆角 20，贴角那一小块点在圆角外收不到事件）。
              这些条排在左右缘之后，因此角上的命中归四角。 -->
         <Border Name="CornerGripTL" Tag="TL" Width="14" Height="14" Margin="3,3,0,0"
-                IsVisible="{Binding !Collapsed}"
+                IsVisible="{Binding CanResize}"
                 HorizontalAlignment="Left" VerticalAlignment="Top"
                 Background="Transparent" Cursor="TopLeftCorner"
                 PointerPressed="OnCornerPressed"
@@ -220,7 +237,7 @@
                 PointerReleased="OnCornerReleased"
                 PointerCaptureLost="OnCornerCaptureLost" />
         <Border Name="CornerGripTR" Tag="TR" Width="14" Height="14" Margin="0,3,3,0"
-                IsVisible="{Binding !Collapsed}"
+                IsVisible="{Binding CanResize}"
                 HorizontalAlignment="Right" VerticalAlignment="Top"
                 Background="Transparent" Cursor="TopRightCorner"
                 PointerPressed="OnCornerPressed"
@@ -228,7 +245,7 @@
                 PointerReleased="OnCornerReleased"
                 PointerCaptureLost="OnCornerCaptureLost" />
         <Border Name="CornerGripBL" Tag="BL" Width="14" Height="14" Margin="3,0,0,3"
-                IsVisible="{Binding !Collapsed}"
+                IsVisible="{Binding CanResize}"
                 HorizontalAlignment="Left" VerticalAlignment="Bottom"
                 Background="Transparent" Cursor="BottomLeftCorner"
                 PointerPressed="OnCornerPressed"
@@ -236,7 +253,7 @@
                 PointerReleased="OnCornerReleased"
                 PointerCaptureLost="OnCornerCaptureLost" />
         <Border Name="CornerGripBR" Tag="BR" Width="14" Height="14" Margin="0,0,3,3"
-                IsVisible="{Binding !Collapsed}"
+                IsVisible="{Binding CanResize}"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                 Background="Transparent" Cursor="BottomRightCorner"
                 PointerPressed="OnCornerPressed"

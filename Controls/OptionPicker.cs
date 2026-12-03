@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using Avalonia;
@@ -29,6 +30,9 @@ namespace MiHomeHub.Controls;
 /// </summary>
 public partial class OptionPicker : UserControl
 {
+    /// <summary>Options 若是 ObservableCollection，集合内容增删也要刷新触发器文字（房间候选每次打开都会重填）。</summary>
+    private INotifyCollectionChanged? _observedOptions;
+
     public static readonly StyledProperty<IEnumerable?> OptionsProperty =
         AvaloniaProperty.Register<OptionPicker, IEnumerable?>(nameof(Options));
 
@@ -334,9 +338,17 @@ public partial class OptionPicker : UserControl
 
     private void Rebind()
     {
+        if (_observedOptions is not null)
+            _observedOptions.CollectionChanged -= OnOptionsCollectionChanged;
+        _observedOptions = Options as INotifyCollectionChanged;
+        if (_observedOptions is not null)
+            _observedOptions.CollectionChanged += OnOptionsCollectionChanged;
+
         List.ItemsSource = Options;
         SyncSelection();
     }
+
+    private void OnOptionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => SyncSelection();
 
     private void SyncSelection()
     {

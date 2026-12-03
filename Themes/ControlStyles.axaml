@@ -585,6 +585,141 @@
         <Style Selector="ToggleButton.Rocker:disabled">
             <Setter Property="Opacity" Value="0.45"/>
         </Style>
+        <!-- 墙开名称条：单独一颗按钮，点名称改名，悬停才浮出铅笔；
+             不参与下方键面的按压动画，按开关时名称条保持不动 -->
+        <Style Selector="Button.RockerCap">
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="{DynamicResource RockerHeaderBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource RockerLabelBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="CapBd" Background="{TemplateBinding Background}">
+                        <Panel>
+                            <Border Name="CapHover" Opacity="0"
+                                    Background="{DynamicResource RockerFaceHoverBrush}"/>
+                            <TextBlock Text="{TemplateBinding Content}"
+                                       FontSize="11.5" FontWeight="Medium"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Margin="18,0" TextTrimming="CharacterEllipsis"
+                                       Foreground="{TemplateBinding Foreground}"/>
+                            <Path Name="Pencil" Width="11" Height="11" Stretch="Uniform"
+                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                  Margin="0,0,8,0" Opacity="0"
+                                  Stroke="{TemplateBinding Foreground}"
+                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Data="M4,20 L5.4,15.4 L15.5,5.3 L18.7,8.5 L8.6,18.6 Z M13.6,7.2 L16.8,10.4"/>
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.RockerCap:pointerover /template/ Border#CapHover">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="Button.RockerCap:pointerover /template/ Path#Pencil">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <!-- 键面本体：只负责通断，按下只缩这一块，名称条不跟着动 -->
+        <Style Selector="ToggleButton.RockerFace">
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Background" Value="{DynamicResource RockerFaceBrush}"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel Background="Transparent">
+                        <Border Name="Face" CornerRadius="0" Margin="0"
+                                Background="{TemplateBinding Background}"
+                                ClipToBounds="True"
+                                RenderTransform="scale(1)"
+                                RenderTransformOrigin="50%,50%">
+                            <Panel>
+                                <Border Name="Hover" Opacity="0"
+                                        Background="{DynamicResource RockerFaceHoverBrush}"/>
+                                <!-- 按下时压一层很淡的暗色，顶部再落一道内阴影：
+                                     不靠大幅缩小键面制造反馈，键缝不会露白 -->
+                                <Border Name="Press" Opacity="0" Background="#14000000"
+                                        IsHitTestVisible="False"/>
+                                <Border Name="PressTop" Height="10" VerticalAlignment="Top"
+                                        Opacity="0" IsHitTestVisible="False">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                            <GradientStop Color="#1C000000" Offset="0"/>
+                                            <GradientStop Color="#00000000" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                </Border>
+                                <Panel HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                       Margin="0,0,0,15">
+                                    <Ellipse Name="LedGlow" Width="16" Height="16" Opacity="0"
+                                             Fill="{DynamicResource RockerLedGlowBrush}"/>
+                                    <Ellipse Name="Led" Width="5" Height="5"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Fill="{DynamicResource RockerLedOffBrush}"/>
+                                </Panel>
+                            </Panel>
+                        </Border>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace /template/ Border#Face">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18">
+                        <TransformOperationsTransition.Easing>
+                            <ani:BackEaseOut/>
+                        </TransformOperationsTransition.Easing>
+                    </TransformOperationsTransition>
+                    <BrushTransition Property="Background" Duration="0:0:0.22"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:pointerover /template/ Border#Hover">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace /template/ Border#Press">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace /template/ Border#PressTop">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:pressed /template/ Border#Press">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:pressed /template/ Border#PressTop">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:pressed /template/ Border#Face">
+            <Setter Property="RenderTransform" Value="scale(0.985)"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:checked">
+            <Setter Property="Background" Value="{DynamicResource RockerFaceOnBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:checked /template/ Ellipse#Led">
+            <Setter Property="Fill" Value="{DynamicResource RockerLedOnBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:checked /template/ Ellipse#LedGlow">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="ToggleButton.RockerFace:disabled">
+            <Setter Property="Opacity" Value="0.45"/>
+        </Style>
         <!-- ======== 卡片电源按钮：圆形底 + 电源图标（关=淡底，开=主色底） ======== -->
         <!-- 关闭态用 TrackBrush：SurfaceBrush 只有 5% 白，深色卡上圆底几乎不可见，会被看成一个小图标 -->
         <Style Selector="ctl|DevicePowerButton.Power">
@@ -625,6 +760,14 @@
                                           Data="M3.6,4 V16 Q3.6,19 6.6,19 H9 V4 M20.4,4 V16 Q20.4,19 17.4,19 H15 V4"/>
                                 </Panel>
                             </Viewbox>
+                            <!-- 无线 / 凌动按键：没有开合状态，画一枚键帽表示「按一下」 -->
+                            <Viewbox Name="KeyIcons" Width="16" Height="16" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="False">
+                                <Path Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="M5.2,6 H18.8 A2.6,2.6 0 0 1 21.4,8.6 V15.4 A2.6,2.6 0 0 1 18.8,18 H5.2 A2.6,2.6 0 0 1 2.6,15.4 V8.6 A2.6,2.6 0 0 1 5.2,6 Z M8.6,12 H15.4" />
+                            </Viewbox>
                         </Panel>
                     </Border>
                 </ControlTemplate>
@@ -653,6 +796,13 @@
         <Style Selector="ctl|DevicePowerButton.Power.curtain:checked /template/ Path#CurtainOpen">
             <Setter Property="IsVisible" Value="True"/>
         </Style>
+        <!-- 无线 / 凌动按键：换成键帽图标，按下去也不点成主色，避免看起来像持久「开」 -->
+        <Style Selector="ctl|DevicePowerButton.Power.key /template/ Path#PowerIcon">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power.key /template/ Viewbox#KeyIcons">
+            <Setter Property="IsVisible" Value="True"/>
+        </Style>
         <Style Selector="ctl|DevicePowerButton.Power /template/ Border#Disc">
             <Setter Property="Transitions">
                 <Transitions>
@@ -678,6 +828,11 @@
         <Style Selector="ctl|DevicePowerButton.Power:checked">
             <Setter Property="Background" Value="{DynamicResource PowerOnBrush}"/>
             <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <!-- 按键按下只是瞬时反馈，不点亮主色底：它没有持久「开」这个状态 -->
+        <Style Selector="ctl|DevicePowerButton.Power.key:checked">
+            <Setter Property="Background" Value="{DynamicResource TrackBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
         </Style>
         <Style Selector="ctl|DevicePowerButton.Power:disabled">
             <Setter Property="Opacity" Value="0.4"/>
@@ -838,7 +993,7 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 选中行左侧竖条：与选中底色同色系的实心紫，不再用全局 AccentBrush（那是透明天蓝） -->
+        <!-- 选中行左侧竖条：与选中底色同色系的实心紫，不再用全局 AccentBrush 的亮紫 -->
         <Style Selector="Button.NavRow.on /template/ Border#Bar">
             <Setter Property="Background" Value="{DynamicResource NavSelBarBrush}"/>
         </Style>
@@ -1497,7 +1652,7 @@
         <!-- ======== 输入框统一外观 ========
              Fluent 深色默认给 TextBox 一块纯黑底 + 亮白边，压在卡片上像个窟窿。
              这里换成「极淡半透明底 + 10 圆角 + 淡描边」：静止一档、悬停亮一档、
-             聚焦只把描边换成主色（更深色下用高不透明度那一支），底色只微提一档，
+             聚焦只把描边换成主色（品牌紫实心档），底色只微提一档，
              避免输入时整块跳色。
              带类的输入框（.Search / .Log / .VoiceInput）选择器更具体，各自的外观不受影响。 -->
         <Style Selector="TextBox">
@@ -1600,7 +1755,8 @@
             <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}"/>
         </Style>
         <Style Selector="ComboBox:focus /template/ Border#BorderElement">
-            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <!-- 聚焦与输入框共用同一支主色描边，表单里点哪一项都是同一圈紫 -->
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineFocusBrush}"/>
         </Style>
 
         <!-- ======== 搜索框：胶囊造型，聚焦/悬停均不改色 ======== -->

@@ -26,7 +26,7 @@
                 <StackPanel VerticalAlignment="Center" Spacing="3">
                     <TextBlock Text="智能" FontSize="19" FontWeight="Bold"
                                Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Text="场景与自动化同步自米家；执行在卡片右上角，右键卡片可换图标"
+                    <TextBlock Text="{Binding ScenePageSubtitle}"
                                FontSize="12" Foreground="{DynamicResource Text3Brush}" />
                 </StackPanel>
             </StackPanel>
@@ -102,11 +102,28 @@
                             </Border>
                         </StackPanel>
                     </Button>
+                    <!-- 本机定时：时刻 / 倒计时 / 循环，一次控制多台设备；只在本软件运行时执行 -->
+                    <Button Classes="Tab" Classes.on="{Binding IsSceneTabTimers}"
+                            Command="{Binding SelectSceneTabCommand}" CommandParameter="2">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{Binding $parent[Button].Foreground}"
+                                  Data="{StaticResource GeoClock}" />
+                            <TextBlock Text="定时"
+                                       Foreground="{Binding $parent[Button].Foreground}" />
+                            <Border Classes="TabBadge">
+                                <TextBlock Text="{Binding TimerItems.Count}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
                 </ctl:SlidingTabPanel>
             </Border>
-            <!-- 新建入口：两个中性按钮（不用主色），各自带往对应分段的 CommandParameter -->
+            <!-- 新建入口：按当前分段只露对应那颗中性按钮，三个并排会把这一行挤满 -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabManual}"
                         Command="{Binding NewSceneCommand}" CommandParameter="scene"
                         ToolTip.Tip="新建一条手动场景，点击后自动切到「场景」分段">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -118,6 +135,7 @@
                     </StackPanel>
                 </Button>
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabAutomation}"
                         Command="{Binding NewSceneCommand}" CommandParameter="automation"
                         ToolTip.Tip="新建一条自动化，点击后自动切到「自动化」分段">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -126,6 +144,18 @@
                               Stroke="{DynamicResource Text2Brush}"
                               Data="{StaticResource GeoPlus}" />
                         <TextBlock Text="新建自动化" FontSize="12" FontWeight="Normal" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabTimers}"
+                        Command="{Binding NewTimerCommand}"
+                        ToolTip.Tip="新建一条本机定时：指定时刻、倒计时或循环执行">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="{StaticResource GeoPlus}" />
+                        <TextBlock Text="新建定时" FontSize="12" FontWeight="Normal" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -167,6 +197,45 @@
                               Icon="{StaticResource GeoSearch}"
                               Title="没有匹配的自动化"
                               Description="换个关键词试试，清空标题栏搜索即恢复全部" />
+        </Panel>
+
+        <!-- 分段三：本机定时（时刻 / 倒计时 / 循环） -->
+        <Panel IsVisible="{Binding IsSceneTabTimers}">
+            <Grid RowDefinitions="Auto,*">
+                <!-- 本机执行的硬约束放在列表最前：建任务前就能看到 -->
+                <Border Grid.Row="0" Background="{DynamicResource Surface4Brush}" CornerRadius="12"
+                        Padding="12,10" Margin="0,0,0,12">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Path Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
+                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Accent2Brush}"
+                              Data="{StaticResource GeoClock}" />
+                        <TextBlock Text="定时任务只在本软件运行时执行（收进托盘也算）；软件退出后，到点不会触发"
+                                   FontSize="11.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                    </StackPanel>
+                </Border>
+
+                <Panel Grid.Row="1">
+                    <ItemsControl ItemsSource="{Binding TimerViewItems}" ItemTemplate="{StaticResource TimerCardTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <!-- 比场景卡宽一档：右侧要留出「还剩多久」和开关，名字与动作摘要才有地方显示 -->
+                                <ctl:AdaptiveGridPanel MinItemWidth="280" Spacing="0" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <views:EmptyState IsVisible="{Binding ShowTimerEmpty}"
+                                      Icon="{StaticResource GeoClock}"
+                                      Title="还没有定时"
+                                      Description="点右上角「新建定时」，可选时刻、倒计时或循环执行，一次控制多台设备" />
+                    <views:EmptyState IsVisible="{Binding ShowTimerNoMatch}"
+                                      Icon="{StaticResource GeoSearch}"
+                                      Title="没有匹配的定时"
+                                      Description="换个关键词试试，清空标题栏搜索即恢复全部" />
+                </Panel>
+            </Grid>
         </Panel>
     </StackPanel>
 </UserControl>

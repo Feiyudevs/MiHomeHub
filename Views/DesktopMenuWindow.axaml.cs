@@ -133,6 +133,10 @@ public partial class DesktopMenuWindow : Window
                 Close();
                 vm.OpenAppearanceCommand.Execute(null);
                 break;
+            case "bulklock":
+                Close();
+                vm.BulkLockCommand.Execute(null);
+                break;
             case "resetsize":
                 Close();
                 DesktopHost.ResetZoneSize(vm);

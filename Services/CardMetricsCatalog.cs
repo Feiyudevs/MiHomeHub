@@ -42,7 +42,10 @@ public static class CardMetricsCatalog
         ["electric-power"] = new[] { "power", "surge-power", "active-power" },
         ["voltage"] = new[] { "electric-voltage" },
         ["electric-current"] = new[] { "current" },
-        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" }
+        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" },
+        // 人体传感器 / 人在传感器的光照度在米家标准里叫 illumination（人体传感器品类模板），
+        // 少数三方机型用 light-level / light-intensity，都归到同一个「照度」指标
+        ["illuminance"] = new[] { "illumination", "light-level", "light-intensity", "lux" }
     };
 
     /// <summary>慢速读数：每 4 拍读一次（温湿度、耗材），其余外显字段跟普通轮询一拍读一次。</summary>
@@ -54,8 +57,20 @@ public static class CardMetricsCatalog
     /// <summary>插座默认外显功率（electric-power，单位 watt）。</summary>
     private static readonly string[] SocketDefaults = { "electric-power" };
 
+    /// <summary>人体 / 人在传感器默认外显照度：这类设备没有温湿度，卡片上最有用的是光照。</summary>
+    private static readonly string[] BodySensorDefaults = { "illuminance" };
+
     /// <summary>其余类型沿用原来的温度 + 湿度。</summary>
     private static readonly string[] GenericDefaults = { "temperature", "relative-humidity" };
+
+    /// <summary>spec_type 里属于「人体 / 人在传感器」的大类名：卡片默认与详情状态卡都按它识别。</summary>
+    private static readonly HashSet<string> BodySensorTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "motion-sensor", "occupancy-sensor", "presence-sensor",
+        "human-presence-sensor", "body-sensor", "human-body-sensor"
+    };
+
+    public static bool IsBodySensorType(string typeKey) => BodySensorTypes.Contains(typeKey);
 
     /// <summary>spec_type 大类归一化：插座/开关代际叫法不同，但属于同一类设备。</summary>
     public static string TypeKey(MijiaDevice d)
@@ -89,6 +104,8 @@ public static class CardMetricsCatalog
         "camera" => "摄像头",
         "bath-heater" => "浴霸",
         "sensor_ht" => "温湿度传感器",
+        "motion-sensor" or "body-sensor" or "human-body-sensor" => "人体传感器",
+        "occupancy-sensor" or "presence-sensor" or "human-presence-sensor" => "人在传感器",
         "sensor" => "传感器",
         "humidifier" => "加湿器",
         "purifier" => "净化器",
@@ -101,14 +118,20 @@ public static class CardMetricsCatalog
 
     /// <summary>该类型的默认外显字段（用户没手动调过时用）。</summary>
     public static string[] Defaults(MijiaDevice d) =>
-        Defaults(TypeKey(d));
+        d.IsBodySensor ? BodySensorDefaults : Defaults(TypeKey(d));
 
     public static string[] Defaults(string typeKey) =>
-        IsSocketType(typeKey) ? SocketDefaults : GenericDefaults;
+        IsSocketType(typeKey) ? SocketDefaults
+        : IsBodySensorType(typeKey) ? BodySensorDefaults
+        : GenericDefaults;
 
     /// <summary>该类型当前生效的外显字段：用户配置优先，没配过用默认。</summary>
-    public static IReadOnlyList<string> EffectiveNames(MijiaDevice d) => EffectiveNames(TypeKey(d));
+    public static IReadOnlyList<string> EffectiveNames(MijiaDevice d) =>
+        AppSettingsStore.CardMetrics.TryGetValue(TypeKey(d), out var names)
+            ? names
+            : Defaults(d);
 
+    /// <summary>按类型键取当前生效的外显字段（设置项改完要按类型回写时用）。</summary>
     public static IReadOnlyList<string> EffectiveNames(string typeKey) =>
         AppSettingsStore.CardMetrics.TryGetValue(typeKey, out var names)
             ? names
@@ -123,7 +146,8 @@ public static class CardMetricsCatalog
         foreach (var name in EffectiveNames(d))
         {
             var p = FindSelectedMetric(spec, name);
-            if (p is { IsNumeric: true, Writable: false }) list.Add(p);
+            // 照度是传感器读数：个别机型在 access 里多写了 write，不能因此把它从卡片/轮询里剔除
+            if (p is { IsNumeric: true } && (!p.Writable || IsIlluminance(p.Name))) list.Add(p);
         }
         return list;
     }
@@ -144,8 +168,9 @@ public static class CardMetricsCatalog
         var list = new List<SpecPropertyDef>();
         foreach (var p in spec.Properties)
         {
-            // 只读的实测值才算读数；可写的是保护阈值/目标值，不能混进读数卡
-            if (p.Writable || !p.Readable || !p.IsNumeric || p.Options.Count > 0) continue;
+            // 只读的实测值才算读数；可写的是保护阈值/目标值，不能混进读数卡。
+            // 照度例外：少数规格把 illumination 标成可写，但它本质仍是传感器读数
+            if ((p.Writable && !IsIlluminance(p.Name)) || !p.Readable || !p.IsNumeric || p.Options.Count > 0) continue;
             var standard = StandardName(p.Name);
             if (standard == null) continue;
             // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数
@@ -205,9 +230,16 @@ public static class CardMetricsCatalog
             "hcho" or "hcho-density" => unit.Length > 0 ? unit : "mg/m³",
             "noise" or "noise-decibel" => unit.Length > 0 ? unit : "dB",
             "tvoc" or "tvoc-density" or "voc-density" => unit,
+            // 人体传感器的照度常不写单位（或写成 none），统一补 lx
+            "illuminance" or "illumination" or "light-level" or "light-intensity" or "lux" =>
+                unit.Length > 0 ? unit : "lx",
             _ => unit
         };
     }
+
+    /// <summary>照度读数是否属于这一项（人体传感器标准名 illumination + 三方别名）。</summary>
+    public static bool IsIlluminance(string name) => name is
+        "illuminance" or "illumination" or "light-level" or "light-intensity" or "lux";
 
     /// <summary>温度的原值可能是 0.1℃（超过 60 视为已放大）。</summary>
     public static double NormalizeTemperature(double v) => v > 60 ? v / 10 : v;
@@ -251,6 +283,13 @@ public static class CardMetricsCatalog
             case "hcho":
             case "hcho-density":
                 return $"{TrimTrailingZeros(value, 3)}{UnitOf(p)}";
+            // 照度多为整数（0–12000 lx），读数直接取整；个位数的小数只保留一位，避免「0lx」
+            case "illuminance":
+            case "illumination":
+            case "light-level":
+            case "light-intensity":
+            case "lux":
+                return $"{FormatNumber(value)}{UnitOf(p)}";
         }
         return $"{FormatNumber(value)}{UnitOf(p)}";
     }

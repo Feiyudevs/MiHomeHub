@@ -206,6 +206,23 @@
                             </Viewbox>
                         </MenuItem.Icon>
                     </MenuItem>
+                    <!-- 第二项：改名字 / 房间 / 图标；只主列表提供，分区宿主返回 null 时收起 -->
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Header="更改设备信息"
+                              IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).EditCardInfoCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
+                              Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).EditCardInfoCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
                     <MenuItem Theme="{StaticResource CardMenuItem}"
                               Header="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).CardMenuText}"
                               Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).CardMenuCommand}"
@@ -300,10 +317,10 @@
                                  TextBadgeRow 先量角标、再把剩下的宽度给名称：不能用 Grid（* + Auto），
                                  那会把角标推到行尾，名字短时中间空一大截；名字长时又不会省略。 -->
                             <ctl:TextBadgeRow VerticalAlignment="Center" HorizontalAlignment="Stretch">
-                                <TextBlock Classes="DevName" Text="{Binding Name}" FontSize="13.5"
+                                <TextBlock Classes="DevName" Text="{Binding CardName}" FontSize="13.5"
                                            FontWeight="Normal" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
-                                           ToolTip.Tip="{Binding Name}" />
+                                           ToolTip.Tip="{Binding CardName}" />
                                 <!-- 离线角标：仅离线设备显示，琥珀底 + 暖字，与抽屉 is-warn 同色系 -->
                                 <Border CornerRadius="8" Padding="6,1.5" Margin="6,0,0,0"
                                         VerticalAlignment="Center"
@@ -363,10 +380,12 @@
                              离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。 -->
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
+                                          Classes.key="{Binding CardPowerIsKey}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Margin="0"
                                           IsVisible="{Binding ShowCardPower}"
                                           IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                          ToolTip.Tip="{Binding CardPowerTip}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />
                         </Grid>
@@ -537,6 +556,45 @@
                                 ToolTip.Tip="开启 / 关闭这条自动化"
                                 Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleAutomationCommand}"
                                 CommandParameter="{Binding}" />
+                    </StackPanel>
+                </Grid>
+            </ctl:DeviceCardButton>
+        </DataTemplate>
+
+        <!-- 本机定时卡：与场景卡同一副壳（设备卡手势 + 投影），左＝时钟图标，中＝名称 + 排期/动作，右＝下次执行 + 启停 -->
+        <DataTemplate x:Key="TimerCardTemplate" x:DataType="vm:TimerCardItem">
+            <ctl:DeviceCardButton Classes="DevCard"
+                                  ToolTip.Tip="{Binding DetailTip}"
+                                  Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditTimerCommand}"
+                                  CommandParameter="{Binding}">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Width="46" Height="46" CornerRadius="16"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            VerticalAlignment="Center">
+                        <Path Width="18" Height="18" Stretch="Uniform"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Accent2Brush}"
+                              Data="{StaticResource GeoClock}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,10,0" Spacing="6">
+                        <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Normal"
+                                   MaxLines="1" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="{Binding Summary}" FontSize="10.5"
+                                   MaxLines="1" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="3" VerticalAlignment="Center">
+                        <Button Classes="Switch" Classes.on="{Binding IsEnabled}"
+                                HorizontalAlignment="Right"
+                                ToolTip.Tip="开启 / 暂停这条定时"
+                                Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleTimerCommand}"
+                                CommandParameter="{Binding}" />
+                        <TextBlock Text="{Binding StatusText}" FontSize="9.5"
+                                   MaxWidth="80" MaxLines="1" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
                     </StackPanel>
                 </Grid>
             </ctl:DeviceCardButton>

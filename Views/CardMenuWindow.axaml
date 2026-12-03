@@ -25,7 +25,8 @@
     <Border Padding="16" Background="Transparent">
     <Border x:Name="Card" Classes="PopupCard" VerticalAlignment="Top" HorizontalAlignment="Right">
         <StackPanel>
-            <Button Classes="MItem" Tag="size" Click="OnItemClick" IsVisible="{Binding CanChangeSize}">
+            <Button Classes="MItem" Tag="size" Click="OnItemClick"
+                    IsVisible="{Binding CanChangeSize}" IsEnabled="{Binding !IsLocked}">
                 <Grid ColumnDefinitions="13,*">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -87,6 +88,21 @@
                         </Panel>
                     </Viewbox>
                     <TextBlock Grid.Column="1" Text="外观设置" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
+            <!-- 一键锁定 / 解锁桌面上所有组件：锁着的多就显示「全部解锁」，否则显示「全部锁定」 -->
+            <Button Classes="MItem" Tag="bulklock" Click="OnItemClick" IsEnabled="{Binding CanBulkLock}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoLock}"
+                                  IsVisible="{Binding !ShouldUnlockAll}" />
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoUnlock}"
+                                  IsVisible="{Binding ShouldUnlockAll}" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="{Binding BulkLockLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
             <Border Height="1" Background="#24FFFFFF" Margin="8,4" />

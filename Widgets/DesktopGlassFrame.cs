@@ -25,6 +25,15 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>毛玻璃开启时的模糊半径（DIP）：和设置面板那套一致。</summary>
     private const float GlassBlurDip = 32f;
 
+    /// <summary>
+    /// 桌面卡片的磨砂宿主外扩量（DIP）。必须是 0：宿主比卡片大一圈时，
+    /// 合成层会按「卡片 + 四周边距」整块采样再裁，裁切一旦有半个像素的偏差，
+    /// 卡片外就会露出一条错位的磨砂板（125% 缩放下尤其明显，用户所见即此）。
+    /// 宿主与卡片等大后，卡片外没有任何可绘制区域，也顺带让模糊只采卡片自己的背后画面。
+    /// 代价是原生投影（必须画在卡片外的余量里）暂时没有，需要时按「投影单独一层」再补。
+    /// </summary>
+    private const int HostMarginDip = 0;
+
     private readonly Window _window;
     private readonly Border _card;
     private readonly Func<nint> _handle;
@@ -105,7 +114,7 @@ internal sealed class DesktopGlassFrame : IDisposable
 
         try
         {
-            _host = new GlassBackdropHost(48, GlassBlurDip, hookOwner: false, desktopLayer: false,
+            _host = new GlassBackdropHost(HostMarginDip, GlassBlurDip, hookOwner: false, desktopLayer: false,
                 cardWndProc: false)
             {
                 // 卡片只借宿主的模糊与投影，不参与分区统一层的全局参数维护
@@ -118,7 +127,8 @@ internal sealed class DesktopGlassFrame : IDisposable
                 }),
             };
             _host.SetBlur(DesktopPalette.GlassOn(DesktopHost.Look) ? GlassBlurDip : 0f);
-            _host.SetShadow(0.30f, 48f, 18f);
+            // 外扩量为 0 时原生不会建投影层，这行只在将来改回带余量的宿主时才有意义
+            if (HostMarginDip > 0) _host.SetShadow(0.30f, 48f, 18f);
             return true;
         }
         catch (Exception ex)

@@ -58,6 +58,9 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（只影响主列表，控制、场景、统计照旧）。</summary>
     public ICommand? HideCardCommand => HideDeviceCommand;
 
+    /// <summary>主列表右键：打开这台设备的抽屉，并把名称 / 房间 / 图标弹窗摆到窗口中央。</summary>
+    public ICommand? EditCardInfoCommand => EditCardDeviceInfoCommand;
+
     /// <summary>
     /// 单独隐藏一台设备：从所在房间宫格里拿掉，折进列表末尾的「已隐藏」区；
     /// 再点一次恢复原位。状态按 did 写回 app.json，重启后仍然生效。
@@ -71,13 +74,15 @@ public partial class MainViewModel : IDeviceCardHost
         if (hide) _hiddenDids.Add(device.Did);
         else _hiddenDids.Remove(device.Did);
         device.IsHidden = hide;
+        // 按键卡隐藏整台多键设备：父卡一并标上，其余几路跟着同步，不会只藏一张卡
+        if (device.ChannelCardParent is { } cardParent) cardParent.IsHidden = hide;
         AppSettingsStore.SetHiddenDids(_hiddenDids);
 
         ApplyFilter();
         RebuildHomeGroups();
         Log(hide
-            ? $"已隐藏设备「{device.Name}」，可在列表末尾的「已隐藏」里找回"
-            : $"已取消隐藏「{device.Name}」");
+            ? $"已隐藏设备「{device.CardName}」，可在列表末尾的「已隐藏」里找回"
+            : $"已取消隐藏「{device.CardName}」");
     }
 
     /// <summary>展开 / 收起列表末尾的「已隐藏」区。</summary>
@@ -192,9 +197,10 @@ public partial class MainViewModel : IDeviceCardHost
     public void ShowDevicePanel(MijiaDevice device)
     {
         DrawerDevice = device;
+        InfoDevice = device;
         IsDevicePanelOpen = true;
         RefreshDrawerRoomOptions(device);
-        IsDrawerRoomPanelOpen = false;
+        IsDrawerInfoPopupOpen = false;
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
         AttachDrawerDetail(device);
@@ -206,7 +212,11 @@ public partial class MainViewModel : IDeviceCardHost
     }
 
     [RelayCommand]
-    private void CloseDevicePanel() => IsDevicePanelOpen = false;
+    private void CloseDevicePanel()
+    {
+        IsDrawerInfoPopupOpen = false;
+        IsDevicePanelOpen = false;
+    }
 
     /// <summary>
     /// 设备卡右上角的「＋」/ 右键「添加到桌面组件」：弹窗选择要加入的分区，或新建分区。

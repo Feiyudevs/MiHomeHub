@@ -86,6 +86,13 @@ internal sealed class Program
             return;
         }
 
+        // 米家「更换图标」内置目录探针（只读）：确认 id / 名称 / 图片地址。
+        if (args.Any(a => string.Equals(a, "--icon-catalog", StringComparison.OrdinalIgnoreCase)))
+        {
+            IconCatalogProbe.RunAsync().GetAwaiter().GetResult();
+            return;
+        }
+
         // 设备拟物图来源探针（只读）：原始 icon 字段 + productconfig 的 icon_real。
         var ip = Array.FindIndex(args, a => string.Equals(a, "--icon-probe", StringComparison.OrdinalIgnoreCase));
         if (ip >= 0)

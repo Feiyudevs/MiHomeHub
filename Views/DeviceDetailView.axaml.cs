@@ -1,9 +1,13 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -16,16 +20,84 @@ namespace MiHomeHub.Views;
 /// </summary>
 public partial class DeviceDetailView : UserControl
 {
+    /// <summary>用户刚解绑过的按键：下一次点「标注为灯」不再自动猜，直接打开设备选择窗。</summary>
+    private readonly HashSet<string> _autoBindSkipped = new(StringComparer.Ordinal);
+
     public DeviceDetailView()
     {
         InitializeComponent();
     }
+
+    private static string ChannelKey(SwitchChannelState channel) =>
+        $"{channel.Device?.TargetDid}:{channel.Siid}";
 
     /// <summary>双击画面直接放大：正在播才响应，没播时双击不替用户开流。</summary>
     private void OnCameraStageDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainViewModel vm || !vm.IsCameraLive) return;
         vm.OpenCameraPlayerWindowCommand.Execute(null);
+    }
+
+    /// <summary>灯具按键旁的铅笔：改名并选这一路的房间；父卡、按键墙和独立卡片共用。</summary>
+    private async void OnChannelRenameClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (sender is not Button { DataContext: SwitchChannelState channel }) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+
+        var dialog = new ChannelRenameWindow();
+        dialog.Bind(channel.DisplayName, vm.GetChannelRoomName(channel),
+            vm.GetChannelRoomOptions(channel), channel.ChannelIconKey,
+            (name, room) => vm.SaveChannelInfo(channel, name, room));
+        await dialog.ShowDialog(owner);
+    }
+
+    /// <summary>无线按键标注为灯：先在单击自动化里找控制目标，再找同房间唯一一盏灯；多了让用户手选。</summary>
+    private async void OnBindChannelLightClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (sender is not Button { DataContext: SwitchChannelState channel }) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+
+        var auto = vm.FindKeyClickBindTargets(channel);
+        if (!channel.IsBound && !_autoBindSkipped.Contains(ChannelKey(channel)))
+        {
+            // 自动化里只有一个目标就跟着它；没有自动化线索时，优先找同房间唯一一盏灯
+            var autoTarget = auto.Count == 1
+                ? auto[0]
+                : auto.Count == 0 ? vm.FindAutoBindLamp(channel) : null;
+            if (autoTarget is not null)
+            {
+                vm.BindChannelLight(channel, autoTarget);
+                return;
+            }
+        }
+
+        var candidates = vm.ChannelBindCandidates(channel).ToList();
+        if (auto.Count > 0)
+        {
+            var seen = auto.Select(d => d.Did).ToHashSet(StringComparer.Ordinal);
+            candidates = auto.Concat(candidates.Where(d => !seen.Contains(d.Did))).ToList();
+        }
+
+        var picker = new TargetPickerWindow();
+        picker.ConfigureSingleDevice(candidates, channel.BoundDid,
+            "没有可标注的灯具", "标注为灯后，这一路按那台设备的状态显示；它本身是灯时不会重复计数");
+        picker.FitTo(owner);
+        await picker.ShowDialog(owner);
+        if (picker.SelectedDevice is { } device)
+            vm.BindChannelLight(channel, device);
+    }
+
+    /// <summary>解除无线按键的灯具标注，恢复成「只发单击」的按键卡。</summary>
+    private void OnUnbindChannelLightClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && sender is Button { DataContext: SwitchChannelState channel })
+        {
+            // 刚解绑说明用户想换一台：下次点绑定直接开选择窗，别又自动猜回原来那台
+            _autoBindSkipped.Add(ChannelKey(channel));
+            vm.BindChannelLight(channel, null);
+        }
     }
 
     // ===== 云台方向键：指针在哪一格、按下去转哪边，实现在 CameraPtzInput（三个宿主共用）=====

@@ -9,18 +9,26 @@
          版式分三层：基础信息卡 → 触发条件卡（下拉查看全部条件）→ 执行顺序列表（可折叠）；
          保存 / 取消常驻在底部 Footer，正文再长也不会把操作钮滚出视野。 -->
     <UserControl.Styles>
-        <!-- 已有触发条件的一行：整行可点（只有可编辑的行才有手型与悬停） -->
+        <!-- 四块内容之间只拉一条分割线，不再各自套一张圆角卡片 -->
+        <Style Selector="Border.SecDivider">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <!-- 已有触发条件的一行：整行可点（只有可编辑的行才有手型与悬停）。
+             底色与「执行顺序」里的设备卡一致，四块内容才像同一套东西。
+             内距不写在 Border 上：Padding 会把覆盖层困在文字区内，悬停只能亮中间一块；
+             挪到内层 Grid 后，覆盖层才能铺满整张卡。 -->
         <Style Selector="Border.TrigRow">
-            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="Background" Value="{DynamicResource CardSoftBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Margin" Value="0,0,0,6" />
-            <!-- 可编辑行悬停会换底色与描边：走淡变，鼠标扫过一排条件时不会一片闪 -->
+            <!-- 只有描边走淡变。底色不能走 BrushTransition：静止是 82% 深色、悬停是 8% 白，
+                 两者 RGB 和透明位都差得远，逐通道插值会在中途冲成一片浅灰——就是悬停那一下的闪白 -->
             <Setter Property="Transitions">
                 <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.16" />
                     <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
                 </Transitions>
             </Setter>
@@ -28,8 +36,23 @@
         <Style Selector="Border.TrigRow.editable">
             <Setter Property="Cursor" Value="Hand" />
         </Style>
-        <Style Selector="Border.TrigRow.editable:pointerover">
+        <!-- 悬停底色走独立覆盖层，只动 Opacity：底色始终是同一支 Surface5，
+             没有两个色值可插值，也就不会过冲 -->
+        <Style Selector="Border.TrigHov">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrigRow.editable:pointerover Border.TrigHov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.TrigRow.editable:pointerover">
             <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
         <!-- 行首的「事件 / 状态 / 定时 / 手动」小胶囊 -->
@@ -261,7 +284,8 @@
             </Border>
 
             <!-- ===== 触发条件：只有自动化才有；点开是一个只读下拉，列出这条自动化的全部条件 ===== -->
-            <Border Classes="SecCard" IsVisible="{Binding IsAutomationEditor}">
+            <StackPanel Spacing="12" IsVisible="{Binding IsAutomationEditor}">
+                <Border Classes="SecDivider" />
                 <StackPanel Spacing="9">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
@@ -299,51 +323,137 @@
                             <DataTemplate x:DataType="m:SceneTriggerRow">
                                 <Border Classes="TrigRow" Classes.editable="{Binding Editable}"
                                         PointerPressed="OnTriggerRowPressed">
-                                    <Grid ColumnDefinitions="Auto,*,Auto">
-                                        <Border Classes="TrigKind" VerticalAlignment="Top" Margin="0,1,9,0">
-                                            <TextBlock Text="{Binding KindLabel}" FontSize="10.5"
-                                                       Foreground="{DynamicResource Text3Brush}" />
-                                        </Border>
-                                        <StackPanel Grid.Column="1" Spacing="3">
-                                            <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Normal"
-                                                       TextWrapping="Wrap" MaxLines="2"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       Foreground="{DynamicResource TextBrush}" />
-                                            <TextBlock Text="{Binding Subtitle}" FontSize="11"
-                                                       TextWrapping="Wrap" MaxLines="2"
-                                                       TextTrimming="CharacterEllipsis"
-                                                       Foreground="{DynamicResource Text3Brush}" />
-                                        </StackPanel>
-                                        <Button Grid.Column="2" Classes="TrigDel" VerticalAlignment="Center"
-                                                Margin="8,0,0,0" IsVisible="{Binding Editable}"
-                                                ToolTip.Tip="删除这条条件（点保存后生效）"
-                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RemoveTriggerCommand}"
-                                                CommandParameter="{Binding}">
-                                            <Path Width="9" Height="9" Stretch="Uniform"
-                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
-                                                  StrokeLineCap="Round"
-                                                  Data="{StaticResource GeoClose}" />
-                                        </Button>
-                                    </Grid>
+                                    <Panel>
+                                        <Border Classes="TrigHov" />
+                                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
+                                            <Border Classes="TrigKind" VerticalAlignment="Top" Margin="0,1,9,0">
+                                                <TextBlock Text="{Binding KindLabel}" FontSize="10.5"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="3">
+                                                <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Normal"
+                                                           TextWrapping="Wrap" MaxLines="2"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                                <TextBlock Text="{Binding Subtitle}" FontSize="11"
+                                                           TextWrapping="Wrap" MaxLines="2"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </StackPanel>
+                                            <Button Grid.Column="2" Classes="TrigDel" VerticalAlignment="Center"
+                                                    Margin="8,0,0,0" IsVisible="{Binding Editable}"
+                                                    ToolTip.Tip="删除这条条件（点保存后生效）"
+                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RemoveTriggerCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <Path Width="9" Height="9" Stretch="Uniform"
+                                                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round"
+                                                      Data="{StaticResource GeoClose}" />
+                                            </Button>
+                                        </Grid>
+                                    </Panel>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <!-- 状态条件（scene_condition）仍只读 -->
-                    <TextBlock Text="{Binding SceneStateConditionText}" IsVisible="{Binding HasStateCondition}"
-                               FontSize="11" TextWrapping="Wrap" Opacity="0.9"
-                               Foreground="{DynamicResource Text3Brush}" />
-
-                    <!-- 添加 / 编辑走独立弹窗（TriggerEditorWindow），卡片里只留已生效的条件列表 -->
+                    <!-- 状态条件（scene_condition）：触发那一刻判断一次，成立走「执行」，不成立走「否则」 -->
                     <TextBlock Text="触发条件按设备 MIoT 规格生成：定时与「手动触发」仍在米家 App 里改。"
                                FontSize="11" TextWrapping="Wrap" Opacity="0.85"
                                Foreground="{DynamicResource Text3Brush}" />
                 </StackPanel>
-            </Border>
+            </StackPanel>
+
+            <!-- ===== 状态条件：触发那一刻判断一次；成立才执行主分支，不成立走「否则」 ===== -->
+            <StackPanel Spacing="12" IsVisible="{Binding IsAutomationEditor}">
+                <Border Classes="SecDivider" />
+                <StackPanel Spacing="9">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                        <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="M4,7 L9,12 L4,17 M12,7 L17,12 L12,17" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7"
+                                    Margin="7,0,10,0" VerticalAlignment="Center">
+                            <TextBlock Classes="SecLabel" Text="状态条件" VerticalAlignment="Center" />
+                            <Border Classes="MiniTag"
+                                    IsVisible="{Binding SceneConditionCount,
+                                                Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                <TextBlock Text="{Binding SceneConditionCount}" FontSize="10.5"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                            </Border>
+                        </StackPanel>
+                        <!-- 且 / 或：只有两条以上条件时才有意义，但一直显示更省心 -->
+                        <Button Grid.Column="2" Classes="AddChip" Margin="0,0,8,0"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding CanEditCondition}"
+                                Command="{Binding ToggleConditionMatchCommand}"
+                                ToolTip.Tip="多条条件之间是「全部满足」还是「任一满足」">
+                            <TextBlock Text="{Binding ConditionMatchText}" FontSize="11.5" />
+                        </Button>
+                        <Button Grid.Column="3" Classes="AddChip" VerticalAlignment="Center"
+                                IsVisible="{Binding CanEditCondition}"
+                                Command="{Binding AddConditionCommand}"
+                                ToolTip.Tip="选一台设备的一个状态作为判断条件">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <Path Width="9" Height="9" Stretch="Uniform"
+                                      StrokeThickness="1.8" StrokeLineCap="Round"
+                                      Stroke="{Binding $parent[Button].Foreground}"
+                                      Data="{StaticResource GeoPlus}" />
+                                <TextBlock Text="添加条件" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding SceneConditionRows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:SceneTriggerRow">
+                                <Border Classes="TrigRow" Classes.editable="{Binding Editable}"
+                                        PointerPressed="OnConditionRowPressed">
+                                    <Panel>
+                                        <Border Classes="TrigHov" />
+                                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
+                                            <Border Classes="TrigKind" VerticalAlignment="Top" Margin="0,1,9,0">
+                                                <TextBlock Text="{Binding KindLabel}" FontSize="10.5"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="3">
+                                                <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Normal"
+                                                           TextWrapping="Wrap" MaxLines="2"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                                <TextBlock Text="{Binding Subtitle}" FontSize="11"
+                                                           TextWrapping="Wrap" MaxLines="2"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </StackPanel>
+                                            <Button Grid.Column="2" Classes="TrigDel" VerticalAlignment="Center"
+                                                    Margin="8,0,0,0" IsVisible="{Binding Editable}"
+                                                    ToolTip.Tip="删除这条状态条件（点保存后生效）"
+                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RemoveConditionCommand}"
+                                                    CommandParameter="{Binding}">
+                                                <Path Width="9" Height="9" Stretch="Uniform"
+                                                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round"
+                                                      Data="{StaticResource GeoClose}" />
+                                            </Button>
+                                        </Grid>
+                                    </Panel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="不加就不判断，触发即执行"
+                               FontSize="11" TextWrapping="Wrap" Opacity="0.85"
+                               Foreground="{DynamicResource Text3Brush}" />
+                </StackPanel>
+            </StackPanel>
 
             <!-- ===== 执行顺序：标题行可折叠；卡片自上而下即执行次序，按住左侧手柄可拖动 ===== -->
-            <StackPanel Spacing="9">
+            <StackPanel Spacing="12">
+                <Border Classes="SecDivider" />
+                <StackPanel Spacing="9">
                 <Grid ColumnDefinitions="*,Auto">
                     <Button Classes="OrderHeader" Command="{Binding ToggleSceneOrderCommand}"
                             ToolTip.Tip="点击折叠 / 展开执行顺序">
@@ -661,6 +771,201 @@
 
                 <TextBlock Text="{Binding SceneEditNote}" IsVisible="{Binding HasSceneEditNote}"
                            FontSize="11.5" TextWrapping="Wrap" Foreground="{DynamicResource Text3Brush}" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- ===== 否则执行（scene_else_action）：条件不成立时做这些；不填就什么都不做 ===== -->
+            <StackPanel Spacing="12" IsVisible="{Binding IsAutomationEditor}">
+                <Border Classes="SecDivider" />
+                <StackPanel Spacing="9">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text3Brush}"
+                              Data="M4,5 H17 M4,10 H17 M4,15 H11" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7"
+                                    Margin="7,0,10,0" VerticalAlignment="Center">
+                            <TextBlock Classes="SecLabel" Text="否则执行" VerticalAlignment="Center" />
+                            <Border Classes="MiniTag"
+                                    IsVisible="{Binding SceneElseCount,
+                                                Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                <TextBlock Text="{Binding SceneElseCount}" FontSize="10.5"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                            </Border>
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="AddChip" VerticalAlignment="Center"
+                                IsEnabled="{Binding !SceneEditBusy}"
+                                Command="{Binding AddElseActionCommand}"
+                                ToolTip.Tip="条件不成立时要做什么">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <Path Width="9" Height="9" Stretch="Uniform"
+                                      StrokeThickness="1.8" StrokeLineCap="Round"
+                                      Stroke="{Binding $parent[Button].Foreground}"
+                                      Data="{StaticResource GeoPlus}" />
+                                <TextBlock Text="添加动作" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <ItemsControl ItemsSource="{Binding SceneElseRows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:SceneEditActionRow">
+                                <Border Classes="TrigRow">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
+                                        <Border Width="30" Height="30" CornerRadius="9"
+                                                VerticalAlignment="Center" Margin="0,0,10,0"
+                                                Background="{DynamicResource Surface4Brush}"
+                                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                                            <Panel>
+                                                <Path Width="16" Height="16" Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Stroke="{DynamicResource Text2Brush}"
+                                                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Data="{Binding Converter={StaticResource SceneRowIcon}}" />
+                                                <Image Width="26" Height="26" Stretch="Uniform"
+                                                       Source="{Binding Device.Icon}"
+                                                       IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                                            </Panel>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="8" Margin="10,0,0,0">
+                                            <!-- 标题行：设备/场景名 + 副标题，右取值控件。
+                                                 与「执行顺序」那套行内快速操作保持一致，不用删掉重加。 -->
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <StackPanel Spacing="2" VerticalAlignment="Center"
+                                                            Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding Title}" FontSize="13"
+                                                               FontWeight="Normal"
+                                                               IsVisible="{Binding IsRealAction}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <StackPanel Orientation="Horizontal" Spacing="6"
+                                                                IsVisible="{Binding IsDelay}">
+                                                        <Grid Width="12" Height="12" VerticalAlignment="Center">
+                                                            <Ellipse Width="11" Height="11" StrokeThickness="1.4"
+                                                                     HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                                     Stroke="{DynamicResource AmberBrush}" Opacity="0.85" />
+                                                            <Path StrokeThickness="1.4" StrokeLineCap="Round"
+                                                                  Stroke="{DynamicResource AmberBrush}" Opacity="0.85"
+                                                                  Data="M5.5,3 L5.5,5.6 L7.6,7.2" />
+                                                        </Grid>
+                                                        <TextBlock Text="延时" FontSize="13" FontWeight="Normal"
+                                                                   VerticalAlignment="Center"
+                                                                   Foreground="{DynamicResource AmberBrush}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Caption}" FontSize="11.5"
+                                                               TextWrapping="Wrap"
+                                                               Foreground="{DynamicResource Text3Brush}" />
+                                                </StackPanel>
+
+                                                <!-- 延时秒数 -->
+                                                <ctl:NumberStepper Grid.Column="1" HorizontalAlignment="Left"
+                                                                   VerticalAlignment="Center"
+                                                                   IsVisible="{Binding IsDelay}"
+                                                                   Value="{Binding DelaySeconds, Mode=TwoWay}"
+                                                                   Minimum="0" Maximum="86400" Step="10" Unit="秒" />
+
+                                                <!-- 场景启停 -->
+                                                <ToggleButton Grid.Column="1" Classes="Switch"
+                                                              VerticalAlignment="Center"
+                                                              IsVisible="{Binding IsSceneToggle}"
+                                                              IsChecked="{Binding ToggleEnabled, Mode=TwoWay}" />
+
+                                                <!-- 设备属性（单值） -->
+                                                <Panel Grid.Column="1" VerticalAlignment="Center"
+                                                       IsVisible="{Binding HasSingleValue}">
+                                                    <ToggleButton Classes="Switch"
+                                                                  IsVisible="{Binding Primary.IsBool}"
+                                                                  IsChecked="{Binding Primary.BoolValue, Mode=TwoWay}" />
+                                                    <ctl:NumberStepper IsVisible="{Binding Primary.IsNumber}"
+                                                                       HorizontalAlignment="Left"
+                                                                       Value="{Binding Primary.NumValue, Mode=TwoWay}"
+                                                                       Minimum="{Binding Primary.Min}"
+                                                                       Maximum="{Binding Primary.Max}"
+                                                                       Step="{Binding Primary.Step}"
+                                                                       Unit="{Binding Primary.Unit}" />
+                                                    <ctl:OptionPicker IsVisible="{Binding Primary.IsOption}" Width="140"
+                                                                      VerticalAlignment="Center"
+                                                                      Options="{Binding Primary.OptionItems}"
+                                                                      SelectedValue="{Binding Primary.OptionValue, Mode=TwoWay}" />
+                                                    <TextBox IsVisible="{Binding Primary.IsText}" Width="140" Height="32"
+                                                             Text="{Binding Primary.TextValue, Mode=TwoWay}" />
+                                                </Panel>
+
+                                                <!-- 执行场景：场景下拉 -->
+                                                <ctl:OptionPicker Grid.Column="1" Classes="wide" Width="200"
+                                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                                  IsVisible="{Binding IsSceneRun}"
+                                                                  Options="{Binding SceneOptions}"
+                                                                  SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                                            </Grid>
+
+                                            <!-- 设备属性（多值，少见）：逐行列出 -->
+                                            <ItemsControl IsVisible="{Binding HasMultipleValues}"
+                                                          ItemsSource="{Binding Values}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="m:SceneActionEditItem">
+                                                        <Grid ColumnDefinitions="*,Auto" Margin="0,3,0,3">
+                                                            <TextBlock Text="{Binding Title}" FontSize="12"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       Foreground="{DynamicResource Text3Brush}" />
+                                                            <Panel Grid.Column="1" VerticalAlignment="Center">
+                                                                <ToggleButton Classes="Switch" IsVisible="{Binding IsBool}"
+                                                                              IsChecked="{Binding BoolValue, Mode=TwoWay}" />
+                                                                <ctl:NumberStepper IsVisible="{Binding IsNumber}"
+                                                                                   HorizontalAlignment="Left"
+                                                                                   Value="{Binding NumValue, Mode=TwoWay}"
+                                                                                   Minimum="{Binding Min}"
+                                                                                   Maximum="{Binding Max}"
+                                                                                   Step="{Binding Step}"
+                                                                                   Unit="{Binding Unit}" />
+                                                                <ctl:OptionPicker IsVisible="{Binding IsOption}" Width="140"
+                                                                                  VerticalAlignment="Center"
+                                                                                  Options="{Binding OptionItems}"
+                                                                                  SelectedValue="{Binding OptionValue, Mode=TwoWay}" />
+                                                                <TextBox IsVisible="{Binding IsText}" Width="140" Height="32"
+                                                                         Text="{Binding TextValue, Mode=TwoWay}" />
+                                                            </Panel>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+
+                                            <!-- 播报文字 -->
+                                            <TextBox IsVisible="{Binding IsTts}" Height="34" FontSize="12"
+                                                     Text="{Binding TtsText, Mode=TwoWay}"
+                                                     Watermark="要播报的文字" />
+
+                                            <!-- 手机通知 -->
+                                            <StackPanel IsVisible="{Binding IsNotify}" Spacing="6">
+                                                <TextBox Height="32" FontSize="12" Watermark="通知标题"
+                                                         Text="{Binding NotifyTitle, Mode=TwoWay}" />
+                                                <TextBox Height="32" FontSize="12" Watermark="通知内容"
+                                                         Text="{Binding NotifyDesc, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <Button Grid.Column="2" Classes="TrigDel" VerticalAlignment="Center"
+                                                Margin="8,0,0,0"
+                                                ToolTip.Tip="移除这条「否则」动作（点保存后生效）"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).RemoveElseActionCommand}"
+                                                CommandParameter="{Binding}">
+                                            <Path Width="9" Height="9" Stretch="Uniform"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                                  StrokeLineCap="Round"
+                                                  Data="{StaticResource GeoClose}" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="{Binding ElseBranchHint}"
+                               FontSize="11" TextWrapping="Wrap" Opacity="0.85"
+                               Foreground="{DynamicResource Text3Brush}" />
+                </StackPanel>
             </StackPanel>
         </StackPanel>
     </ctl:DialogPopup>

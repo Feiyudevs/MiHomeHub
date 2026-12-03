@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -9,6 +9,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -61,6 +63,157 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _hasAdvancedActions;
     [ObservableProperty] private bool _isAdvancedExpanded;
     [ObservableProperty] private bool _hasDrawerMetricTiles;
+
+    // ===== 旋钮 / 无线遥控：云端没有可写属性，按键只能本地模拟一次 =====
+
+    /// <summary>抽屉里的按键，一个键一颗，顺序照规格。</summary>
+    public ObservableCollection<RemoteKeyItem> DrawerRemoteKeys { get; } = new();
+
+    /// <summary>当前要模拟的手势：0 单击、1 双击、2 长按（规格 event-type 的前三项）。</summary>
+    [ObservableProperty] private int _remoteGesture;
+
+    /// <summary>用户自己挑过手势后，就不再跟着绑定情况自动改。</summary>
+    private bool _remoteGesturePicked;
+
+    public bool IsRemoteGestureClick => RemoteGesture == 0;
+    public bool IsRemoteGestureDouble => RemoteGesture == 1;
+    public bool IsRemoteGestureLong => RemoteGesture == 2;
+
+    /// <summary>这台设备的规格支不支持这三种手势：不支持的置灰，别让人点了没反应。</summary>
+    public bool CanRemoteGestureClick => DrawerDevice?.SupportsRemoteGesture(0) == true;
+    public bool CanRemoteGestureDouble => DrawerDevice?.SupportsRemoteGesture(1) == true;
+    public bool CanRemoteGestureLong => DrawerDevice?.SupportsRemoteGesture(2) == true;
+
+    /// <summary>按键网格列数：1–2 键一行一颗，3–4 键一行两颗，更多键一行三颗。</summary>
+    public int RemoteKeyColumns => DrawerRemoteKeys.Count switch
+    {
+        <= 2 => 1,
+        <= 4 => 2,
+        _ => 3
+    };
+
+    partial void OnRemoteGestureChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsRemoteGestureClick));
+        OnPropertyChanged(nameof(IsRemoteGestureDouble));
+        OnPropertyChanged(nameof(IsRemoteGestureLong));
+        RefreshRemoteKeys();
+    }
+
+    /// <summary>只读提示的唯一出口：既没有开关指令、也不是能模拟按键的遥控，才说「仅列出状态」。</summary>
+    public bool ShowReadOnlyHint =>
+        DrawerDevice is { } device && !device.IsControllable && !device.HasRemoteKeys;
+
+    public static string RemoteGestureLabel(int gesture) => gesture switch
+    {
+        1 => "双击",
+        2 => "长按",
+        _ => "单击"
+    };
+
+    [RelayCommand]
+    private void SetRemoteGesture(string? gesture)
+    {
+        if (!int.TryParse(gesture, out var value)) return;
+        if (DrawerDevice is { } device && !device.SupportsRemoteGesture(value)) return;
+        _remoteGesturePicked = true;
+        RemoteGesture = value;
+    }
+
+    /// <summary>按键条数与键名随规格 / 手势刷新；场景还没拉到时先显示未绑定。</summary>
+    private void RefreshRemoteKeys()
+    {
+        if (DrawerDevice is not { HasRemoteKeys: true } device)
+        {
+            DrawerRemoteKeys.Clear();
+            OnPropertyChanged(nameof(RemoteKeyColumns));
+            return;
+        }
+
+        var defs = device.RemoteKeys;
+        if (DrawerRemoteKeys.Count != defs.Count ||
+            !DrawerRemoteKeys.Select(k => k.Index).SequenceEqual(Enumerable.Range(0, defs.Count)))
+        {
+            DrawerRemoteKeys.Clear();
+            for (var i = 0; i < defs.Count; i++)
+                DrawerRemoteKeys.Add(new RemoteKeyItem { Index = i, Name = defs[i].Name });
+            OnPropertyChanged(nameof(RemoteKeyColumns));
+        }
+
+        var label = RemoteGestureLabel(RemoteGesture);
+        foreach (var key in DrawerRemoteKeys)
+        {
+            if (key.Index < 0 || key.Index >= defs.Count) continue;
+            var def = defs[key.Index];
+            var count = SwitchKeyRunner.FindRemoteAutomations(_scenes, device, def, RemoteGesture).Count;
+            var others = new List<string>();
+            for (var gesture = 0; gesture <= 2; gesture++)
+            {
+                if (gesture == RemoteGesture || !device.SupportsRemoteGesture(gesture)) continue;
+                if (SwitchKeyRunner.FindRemoteAutomations(_scenes, device, def, gesture).Count > 0)
+                    others.Add(RemoteGestureLabel(gesture));
+            }
+            key.SetBinding(label, count, others);
+        }
+    }
+
+    /// <summary>默认手势挑「绑得最多」的那个：用户只为双击建过自动化时，一打开就是双击。</summary>
+    private int PickRemoteGesture(MijiaDevice device)
+    {
+        if (_scenes.Count == 0 || !device.HasRemoteKeys) return 0;
+
+        var best = 0;
+        var bestCount = 0;
+        for (var gesture = 0; gesture <= 2; gesture++)
+        {
+            if (!device.SupportsRemoteGesture(gesture)) continue;
+            var total = device.RemoteKeys.Sum(key =>
+                SwitchKeyRunner.FindRemoteAutomations(_scenes, device, key, gesture).Count);
+            if (total > bestCount)
+            {
+                bestCount = total;
+                best = gesture;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 点一颗虚拟键：按当前手势找出米家绑在这一键上的自动化，
+    /// 本地判定状态条件后执行「执行」或「否则」分支（与无线按键同一条路）。
+    /// </summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task PressRemoteKeyAsync(RemoteKeyItem? key)
+    {
+        if (_client == null || key == null || DrawerDevice is not { } device || !device.HasRemoteKeys) return;
+        if (key.Index < 0 || key.Index >= device.RemoteKeys.Count) return;
+        if (key.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，按键不执行");
+            return;
+        }
+
+        key.IsBusy = true;
+        try
+        {
+            var label = RemoteGestureLabel(RemoteGesture);
+            var automations = SwitchKeyRunner.FindRemoteAutomations(
+                _scenes, device, device.RemoteKeys[key.Index], RemoteGesture);
+            if (automations.Count == 0)
+            {
+                Log($"{device.Name} · {key.Name}：米家里没有绑「{label}」的自动化");
+                return;
+            }
+
+            await RunAutomationsAsync(device, $"{key.Name} · {label}", automations);
+        }
+        finally
+        {
+            key.IsBusy = false;
+            UpdateStats();
+        }
+    }
 
     // ===== 运行功率「查一下」：只报累计电量的设备（空调、浴霸），点一次算一次，不常驻刷新 =====
 
@@ -173,32 +326,274 @@ public partial class MainViewModel : ObservableObject
         return span.Minutes == 0 ? $"{span.Hours} 小时" : $"{span.Hours} 小时 {span.Minutes} 分";
     }
 
-    /// <summary>详情抽屉里的房间下拉：可选当前家庭所有房间 + 未分配房间，改完存本地。</summary>
+    /// <summary>自绘 OptionPicker 的房间项：Label / Value 都是房间名，选中值直接回写 DrawerRoom。</summary>
     public ObservableCollection<OptionItem> DrawerRoomOptions { get; } = new();
 
+    /// <summary>编辑中的房间名（保存后才落盘）；和设备的当前房间可能暂时不同。</summary>
     [ObservableProperty] private string _drawerRoom = "未分配房间";
 
-    /// <summary>打开抽屉时回填下拉会触发变更，这个标记挡住那次写入。</summary>
-    private bool _syncingDrawerRoom;
+    /// <summary>编辑中的设备名（保存后才落盘）。</summary>
+    [ObservableProperty] private string _drawerDeviceName = "";
 
-    /// <summary>
-    /// 房间改归卡片默认收起：抽屉标题里点「更改」才展开。
-    /// 桌面分区弹窗没有那颗钮（IsDevicePanelOpen 为真），那边保持常显。
-    /// </summary>
-    [ObservableProperty] private bool _isDrawerRoomPanelOpen;
+    /// <summary>名称保存失败时的提示（为空表示没有错误）。</summary>
+    [ObservableProperty] private string _drawerNameError = "";
 
-    /// <summary>房间卡是否显示：抽屉里跟着开合状态走，桌面分区弹窗里常显。</summary>
-    public bool IsDrawerRoomPanelVisible => IsDrawerRoomPanelOpen || IsDevicePanelOpen;
+    // 一改输入就把上次的错误提示收掉，别让红字一直挂在下面
+    partial void OnDrawerDeviceNameChanged(string value) => ClearDrawerNameError();
+    partial void OnDrawerRoomChanged(string value) => ClearDrawerNameError();
 
-    partial void OnIsDrawerRoomPanelOpenChanged(bool value)
-        => OnPropertyChanged(nameof(IsDrawerRoomPanelVisible));
+    private void ClearDrawerNameError()
+    {
+        if (DrawerNameError.Length > 0) DrawerNameError = "";
+    }
 
-    partial void OnIsDevicePanelOpenChanged(bool value)
-        => OnPropertyChanged(nameof(IsDrawerRoomPanelVisible));
+    /// <summary>名称 / 房间编辑弹窗是否打开；抽屉和桌面分区共用同一份草稿。</summary>
+    [ObservableProperty] private bool _isDrawerInfoPopupOpen;
 
-    /// <summary>标题区「更改」：展开 / 收起房间改归卡。</summary>
+    /// <summary>当前设备有没有本机改过名：决定「恢复默认名」是否露出。</summary>
+    public bool HasCustomDrawerName
+    {
+        get
+        {
+            if (InfoDevice is not { } device) return false;
+            var key = string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
+            return AppSettingsStore.TryGetDeviceName(key, out _);
+        }
+    }
+
+    /// <summary>弹窗正在编辑的设备：从抽屉打开时指向抽屉设备，从卡片右键打开时直接指向那张卡，不牵动抽屉。</summary>
+    [ObservableProperty] private MijiaDevice? _infoDevice;
+
+    partial void OnInfoDeviceChanged(MijiaDevice? value)
+        => OnPropertyChanged(nameof(HasCustomDrawerName));
+
+    /// <summary>底部「更改信息」：打开名称 / 房间编辑弹窗。</summary>
     [RelayCommand]
-    private void ToggleDrawerRoomPanel() => IsDrawerRoomPanelOpen = !IsDrawerRoomPanelOpen;
+    private void OpenDrawerInfoPopup()
+    {
+        if (DrawerDevice == null) return;
+        InfoDevice = DrawerDevice;
+        ResetDrawerNameEdit();
+        IsDrawerInfoPopupOpen = true;
+    }
+
+    /// <summary>弹窗右上角关闭：丢掉草稿并收起。</summary>
+    [RelayCommand]
+    private void CloseDrawerInfoPopup()
+    {
+        ResetDrawerNameEdit();
+        IsDrawerInfoPopupOpen = false;
+    }
+
+    /// <summary>把编辑框回填成设备当前的名字与房间（打开编辑 / 换设备 / 保存完都走这里）。</summary>
+    private void ResetDrawerNameEdit()
+    {
+        DrawerDeviceName = InfoDevice?.Name ?? "";
+        DrawerRoom = string.IsNullOrWhiteSpace(InfoDevice?.RoomName) ? "未分配房间" : InfoDevice.RoomName;
+        DrawerNameError = "";
+        OnPropertyChanged(nameof(HasCustomDrawerName));
+    }
+
+    /// <summary>保存设备名与房间：先按米家的规则校验，再一起落本机。</summary>
+    [RelayCommand]
+    private void SaveDrawerNames()
+    {
+        if (InfoDevice is not { } device) return;
+
+        var name = (DrawerDeviceName ?? "").Trim();
+        var nameError = ValidateDeviceDisplayName(device, name);
+        if (nameError != null)
+        {
+            DrawerNameError = nameError;
+            return;
+        }
+
+        var room = NormalizeRoomName(device, (DrawerRoom ?? "").Trim(), out var roomError);
+        if (roomError != null)
+        {
+            DrawerNameError = roomError;
+            return;
+        }
+
+        DrawerNameError = "";
+        var key = DeviceKeyOf(device);
+        var oldName = device.Name;
+        var renamed = false;
+        if (!string.Equals(name, device.Name, StringComparison.Ordinal))
+        {
+            if (string.IsNullOrWhiteSpace(device.CloudName)) device.CloudName = device.Name;
+            AppSettingsStore.SetDeviceName(key, name);
+            foreach (var d in _allDevices)
+                if (SameDeviceKey(d, key)) d.SetDisplayName(name);
+            renamed = true;
+        }
+
+        var currentRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+        var roomChanged = !string.Equals(room, currentRoom, StringComparison.Ordinal);
+        if (roomChanged)
+        {
+            // 拆出去的按键卡只改这一路的房间；父设备和其他键保持原样
+            if (device.IsChannelCard &&
+                device.ChannelCardParent is not null &&
+                device.ChannelCardChannel is { } cardChannel)
+            {
+                ApplyChannelRoom(cardChannel, room);
+            }
+            else
+            {
+                AppSettingsStore.SetRoomOverride(key, room);
+                foreach (var d in _allDevices)
+                    if (SameDeviceKey(d, key)) d.SetRoomName(room);
+            }
+        }
+
+        if (renamed || roomChanged)
+        {
+            RebuildVisibleDevices();
+            ApplyFilter();
+            RebuildRooms();
+            RebuildHomeGroups();
+            UpdateStats();
+            SyncSceneGroups();
+            _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
+            Log(renamed && roomChanged
+                ? $"「{oldName}」已改名为「{name}」，房间改为「{room}」"
+                : renamed
+                    ? $"「{oldName}」已改名为「{name}」"
+                    : $"「{device.Name}」的房间改为「{room}」");
+        }
+
+        // 保存后回填成新值（新房间也要立刻进候选），再收起编辑弹窗
+        IsDrawerInfoPopupOpen = false;
+        RefreshDrawerRoomOptions(device);
+    }
+
+    /// <summary>放弃这次改动：编辑框回到设备当前值，并收起编辑弹窗。</summary>
+    [RelayCommand]
+    private void CancelDrawerNames()
+    {
+        ResetDrawerNameEdit();
+        IsDrawerInfoPopupOpen = false;
+    }
+
+    /// <summary>恢复米家下发的原始设备名（只清本机改名，不动米家）。</summary>
+    [RelayCommand]
+    private void RestoreDrawerDeviceName()
+    {
+        if (InfoDevice is not { } device) return;
+        var key = DeviceKeyOf(device);
+        AppSettingsStore.ClearDeviceName(key);
+
+        var fallback = string.IsNullOrWhiteSpace(device.CloudName) ? device.Name : device.CloudName;
+        foreach (var d in _allDevices)
+            if (SameDeviceKey(d, key)) d.SetDisplayName(fallback);
+
+        DrawerDeviceName = fallback;
+        DrawerNameError = "";
+        OnPropertyChanged(nameof(HasCustomDrawerName));
+
+        RebuildVisibleDevices();
+        ApplyFilter();
+        RebuildRooms();
+        RebuildHomeGroups();
+        UpdateStats();
+        SyncSceneGroups();
+        _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
+        Log($"「{fallback}」已恢复米家原名");
+    }
+
+    /// <summary>设备归属键：多键子设备 / 影子卡都按父设备算，落地一次整组同步。</summary>
+    private static string DeviceKeyOf(MijiaDevice device) =>
+        string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
+
+    private static bool SameDeviceKey(MijiaDevice device, string key) =>
+        string.Equals(DeviceKeyOf(device), key, StringComparison.Ordinal);
+
+    /// <summary>设备名规则按米家习惯：1–20 个字、不能换行、同家庭内不能与别的设备重名。</summary>
+    private string? ValidateDeviceDisplayName(MijiaDevice device, string name)
+    {
+        if (name.Length == 0) return "设备名称不能为空";
+        if (name.Any(char.IsControl)) return "设备名称不能包含换行或控制字符";
+        // 米家下发的原名可能本来就超过 20 字：只改房间、没动名字时要能直接保存
+        var nameChanged = !string.Equals(name, device.Name.Trim(), StringComparison.Ordinal);
+        if (nameChanged && TextLength(name) > 20)
+            return "设备名称最多 20 个字";
+        // 没改名就不查重：米家里本来就可能有多台同名设备，别因此连房间都改不了
+        if (!nameChanged) return null;
+
+        var key = DeviceKeyOf(device);
+        foreach (var other in _allDevices)
+        {
+            // 影子卡、拆出去的按键卡和本机是同一台；不同家庭允许重名
+            if (other.IsChannelCard || other.IsSplitChild) continue;
+            if (SameDeviceKey(other, key)) continue;
+            if (!SameHome(other, device)) continue;
+            if (string.Equals(other.Name.Trim(), name, StringComparison.CurrentCultureIgnoreCase))
+                return $"米家里已有同名设备「{other.Name.Trim()}」";
+        }
+        return null;
+    }
+
+    /// <summary>房间名规则：1–15 个字、不能重名；和已有房间同名时沿用已有写法，避免出现两个「书房」。</summary>
+    private string NormalizeRoomName(MijiaDevice device, string input, out string? error)
+    {
+        error = null;
+        var name = input.Trim();
+        if (name.Length == 0) name = "未分配房间";
+        if (name.Any(char.IsControl))
+        {
+            error = "房间名称不能包含换行或控制字符";
+            return "";
+        }
+        if (TextLength(name) > 15 &&
+            !string.Equals(name, device.RoomName.Trim(), StringComparison.Ordinal))
+        {
+            error = "房间名称最多 15 个字";
+            return "";
+        }
+        if (string.Equals(name, "全部", StringComparison.CurrentCulture) ||
+            string.Equals(name, "已隐藏", StringComparison.CurrentCulture) ||
+            string.Equals(name, "全屋", StringComparison.CurrentCulture))
+        {
+            error = $"「{name}」是内置视图名，换一个吧";
+            return "";
+        }
+
+        foreach (var existing in CollectRoomNames(device))
+            if (string.Equals(existing, name, StringComparison.CurrentCultureIgnoreCase))
+                return existing;
+        return name;
+    }
+
+    /// <summary>当前家庭已有的房间名：云端房间表 + 设备当前房间 + 本机归位出来过的房间。</summary>
+    private List<string> CollectRoomNames(MijiaDevice device)
+    {
+        var names = new List<string>();
+        if (SelectedHome != null && _client?.FindHome(SelectedHome.Id) is { } home)
+            names.AddRange(home.Rooms.Select(r => r.Name));
+        names.AddRange(_allDevices.Select(d => d.RoomName));
+        names.AddRange(_cardDevices.Select(d => d.RoomName));
+        names.AddRange(DrawerRoomOptions.Select(o => o.Label));
+        names.Add("未分配房间");
+
+        return names
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>同家庭判断：缺 HomeId 的旧缓存不拦，避免升级后突然不能改名。</summary>
+    private static bool SameHome(MijiaDevice a, MijiaDevice b) =>
+        string.IsNullOrEmpty(a.HomeId) || string.IsNullOrEmpty(b.HomeId) ||
+        string.Equals(a.HomeId, b.HomeId, StringComparison.Ordinal);
+
+    /// <summary>按用户看到的字数算（emoji 之类不按两个 UTF-16 单元重复计数）。</summary>
+    private static int TextLength(string text)
+    {
+        var count = 0;
+        foreach (var _ in text.EnumerateRunes()) count++;
+        return count;
+    }
 
     // ===== 灯具归类：插座 / 通断器 / 智能开关接的是灯时，由用户自己标成灯具 =====
 
@@ -222,6 +617,14 @@ public partial class MainViewModel : ObservableObject
     private void ToggleChannelLightMark(SwitchChannelState? channel)
     {
         if (channel?.Device is not { } device) return;
+        // 无线 / 凌动按键的灯标跟随绑定关系：没绑设备统计不出亮没亮，绑了设备由绑定时的规则决定
+        if (channel.IsWirelessKey)
+        {
+            Log(channel.IsBound
+                ? $"{device.Name} · {channel.DisplayName} 的灯光统计跟随绑定设备"
+                : $"{device.Name} · {channel.DisplayName} 还没有绑定真实设备");
+            return;
+        }
         SaveLightMarks(device);
     }
 
@@ -231,8 +634,10 @@ public partial class MainViewModel : ObservableObject
     {
         var device = DrawerDevice;
         if (device == null || device.Channels.Count == 0) return;
-        var mark = !device.Channels.All(c => c.IsMarkedLight);
-        foreach (var channel in device.Channels)
+        var markable = device.Channels.Where(c => !c.IsWirelessKey).ToList();
+        if (markable.Count == 0) return;
+        var mark = !markable.All(c => c.IsMarkedLight);
+        foreach (var channel in markable)
             channel.IsMarkedLight = mark;
         SaveLightMarks(device);
     }
@@ -240,56 +645,347 @@ public partial class MainViewModel : ObservableObject
     /// <summary>落盘并刷新统计：全屋灯光、房间灯数、侧栏与首页横幅都按新标注重算。</summary>
     private void SaveLightMarks(MijiaDevice device)
     {
+        // 多键子设备单独放到桌面 / 场景时也能打开详情：标注仍写回父设备这一路，拆合两种状态共用
+        if (device.IsSplitChild &&
+            _allDevices.FirstOrDefault(x => string.Equals(x.Did, device.TargetDid, StringComparison.Ordinal)) is { } parent)
+        {
+            var channel = parent.Channels.FirstOrDefault(c => c.Siid == device.ChannelSiid);
+            if (channel != null)
+            {
+                var marked = device.Channels.Count > 0
+                    ? device.Channels.Any(c => c.IsMarkedLight)
+                    : device.IsMarkedLight;
+                if (channel.IsMarkedLight != marked) channel.IsMarkedLight = marked;
+                AppSettingsStore.SetLightMarks(parent.Did, parent.CurrentLightMarks());
+                parent.NotifyLightMarkChanged();
+                device.NotifyLightMarkChanged();
+                UpdateStats();
+                return;
+            }
+        }
+
         AppSettingsStore.SetLightMarks(device.Did, device.CurrentLightMarks());
         device.NotifyLightMarkChanged();
         UpdateStats();
     }
 
-    partial void OnDrawerRoomChanged(string value)
+    /// <summary>
+    /// 无线按键可以绑定一台能报开关状态的真实设备：灯、智能插座、单键通断器都行。
+    /// 列表里只要「有可读的开关态」的设备，窗帘 / 摄像头 / 音箱 / 网关这些不参与。
+    /// </summary>
+    public IReadOnlyList<MijiaDevice> ChannelBindCandidates(SwitchChannelState? channel)
     {
-        if (_syncingDrawerRoom) return;
-        var device = DrawerDevice;
-        if (device == null || string.IsNullOrWhiteSpace(value)) return;
-        if (string.Equals(device.RoomName, value, StringComparison.Ordinal)) return;
+        if (channel?.Device is not { } host) return Array.Empty<MijiaDevice>();
+        var parentDid = host.TargetDid;
+        if (string.IsNullOrEmpty(parentDid)) return Array.Empty<MijiaDevice>();
 
-        AppSettingsStore.SetRoomOverride(device.Did, value);
-        device.SetRoomName(value);
-        RebuildRooms();
-        ApplyFilter();
-        RebuildHomeGroups();
-        UpdateStats();
+        return _allDevices
+            .Where(d => !d.IsSplitChild)
+            .Where(d => d.Channels.Count <= 1)
+            .Where(d => d.IsLightLike || d.CanStandInForLight)
+            .Where(d => !string.Equals(d.Did, parentDid, StringComparison.Ordinal))
+            .Where(d => !string.Equals(d.TargetDid, parentDid, StringComparison.Ordinal))
+            .OrderByDescending(d => d.IsLightLike)
+            .ThenBy(d => d.RoomName, StringComparer.CurrentCulture)
+            .ThenBy(d => d.Name, StringComparer.CurrentCulture)
+            .ToList();
     }
 
-    /// <summary>刷新房间下拉选项：当前家庭的房间全列出来（哪怕还没设备），再加未分配房间。</summary>
+    /// <summary>
+    /// 从这一路「单击」绑定的自动化里，推断它实际控制的那台灯 / 插座。
+    /// 只认能报状态、能当灯算的设备；自动化里有多个目标或执行别的场景时，把能解析到的都带回来，
+    /// 由界面决定「只有一个就直接绑定，多个就让用户挑」。
+    /// </summary>
+    public IReadOnlyList<MijiaDevice> FindKeyClickBindTargets(SwitchChannelState? channel)
+    {
+        if (channel?.Device is not { } host) return Array.Empty<MijiaDevice>();
+        var parentDid = host.TargetDid;
+        if (string.IsNullOrEmpty(parentDid)) return Array.Empty<MijiaDevice>();
+
+        var parent = _allDevices.FirstOrDefault(d => string.Equals(d.Did, parentDid, StringComparison.Ordinal)) ?? host;
+        var parentChannel = parent.Channels.FirstOrDefault(c => c.Siid == channel.Siid) ?? channel;
+        var clickKey = SwitchKeyRunner.ClickKey(parent, parentChannel);
+        if (clickKey is null) return Array.Empty<MijiaDevice>();
+
+        var automations = SwitchKeyRunner.FindAutomations(_scenes, parent, clickKey);
+        if (automations.Count == 0) return Array.Empty<MijiaDevice>();
+
+        var dids = new HashSet<string>(StringComparer.Ordinal);
+        CollectSceneTargets(automations, dids, new HashSet<string>(StringComparer.Ordinal), 0);
+
+        var result = new List<MijiaDevice>();
+        foreach (var did in dids)
+        {
+            var device = _allDevices.FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
+            if (device is null || !IsBindableTarget(device, parentDid)) continue;
+            if (result.Any(d => string.Equals(d.Did, device.Did, StringComparison.Ordinal))) continue;
+            result.Add(device);
+        }
+
+        return result
+            .OrderByDescending(d => d.IsLightLike)
+            .ThenBy(d => d.Name, StringComparer.CurrentCulture)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 没有自动化线索时，自动找一个「明显能标」的灯具：先看同房间是否只有一盏灯，
+    /// 再退回全屋是否只有一盏灯；有多盏就留给用户手选，不硬猜。
+    /// </summary>
+    public MijiaDevice? FindAutoBindLamp(SwitchChannelState? channel)
+    {
+        if (channel?.Device is not { } host) return null;
+        var parentDid = host.TargetDid;
+        if (string.IsNullOrEmpty(parentDid)) return null;
+
+        var lamps = ChannelBindCandidates(channel)
+            .Where(d => d.IsLightLike)
+            .ToList();
+        if (lamps.Count == 0) return null;
+
+        var sameRoom = lamps
+            .Where(d => string.Equals(d.RoomName, channel.RoomName, StringComparison.CurrentCultureIgnoreCase))
+            .ToList();
+        if (sameRoom.Count == 1) return sameRoom[0];
+        return lamps.Count == 1 ? lamps[0] : null;
+    }
+
+    /// <summary>把自动化的「执行 / 否则」两支里的设备目标收成 did；遇到「执行场景」再往里钻一层。</summary>
+    private void CollectSceneTargets(IEnumerable<MijiaScene> scenes, HashSet<string> dids,
+        HashSet<string> visited, int depth)
+    {
+        if (depth > 3) return;
+        foreach (var scene in scenes)
+        {
+            if (!scene.Enable) continue;
+            if (!string.IsNullOrEmpty(scene.SceneId) && !visited.Add(scene.SceneId)) continue;
+            CollectBranchTargets(scene.Action, dids, visited, depth);
+            CollectBranchTargets(scene.ElseAction, dids, visited, depth);
+        }
+    }
+
+    private void CollectBranchTargets(SceneActionGroup? group, HashSet<string> dids,
+        HashSet<string> visited, int depth)
+    {
+        if (group is null) return;
+        foreach (var action in group.Actions)
+        {
+            var nestedId = action.Payload?.SceneId;
+            if (action.Type == 2 || !string.IsNullOrEmpty(nestedId))
+            {
+                if (!string.IsNullOrEmpty(nestedId) &&
+                    _scenes.FirstOrDefault(s => string.Equals(s.SceneId, nestedId, StringComparison.Ordinal)) is { } nested)
+                    CollectSceneTargets(new[] { nested }, dids, visited, depth + 1);
+                continue;
+            }
+
+            // 设备组命令（全屋照明一类）把参与设备写在 filter_dids 里
+            foreach (var did in action.FilterDids)
+                if (!string.IsNullOrWhiteSpace(did)) dids.Add(did);
+
+            // 有的自动化不写具体属性，只发一条 toggle；目标 did 同样能定位到设备
+            if (string.Equals(action.Payload?.Command, "toggle", StringComparison.Ordinal) &&
+                action.TargetDid is { } toggleDid)
+                dids.Add(toggleDid);
+
+            foreach (var write in action.Writes)
+            {
+                var did = write.Did ?? action.TargetDid;
+                if (string.IsNullOrWhiteSpace(did)) continue;
+                var device = _allDevices.FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
+                if (device is null) continue;
+
+                // 整机开 / 关，或灯的亮度 / 色温这类一定落到这盏灯上的写入
+                var isPower = write.Siid == device.PowerSiid && write.Piid == device.PowerPiid;
+                var isLightProp = device.IsLightLike && write.Siid == 2 && write.Piid is 1 or 2 or 3;
+                if (isPower || isLightProp) dids.Add(did);
+            }
+        }
+    }
+
+    private static bool IsBindableTarget(MijiaDevice device, string parentDid) =>
+        !device.IsSplitChild
+        && device.Channels.Count <= 1
+        && (device.IsLightLike || device.CanStandInForLight)
+        && !string.Equals(device.Did, parentDid, StringComparison.Ordinal)
+        && !string.Equals(device.TargetDid, parentDid, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 把某一路无线按键标注到一台真实设备（传 null = 取消标注）。
+    /// 标注后卡片和全屋灯光都按被标注设备的亮灭走；被标设备本身已经是灯时不再重复计数。
+    /// </summary>
+    public void BindChannelLight(SwitchChannelState? channel, MijiaDevice? bound)
+    {
+        if (channel?.Device is not { } host || !channel.IsWirelessKey) return;
+        var parentDid = host.TargetDid;
+        if (string.IsNullOrEmpty(parentDid)) return;
+        if (bound is not null &&
+            string.Equals(bound.TargetDid, parentDid, StringComparison.Ordinal)) return;
+
+        var parent = _allDevices.FirstOrDefault(d => string.Equals(d.Did, parentDid, StringComparison.Ordinal)) ?? host;
+        AppSettingsStore.SetChannelBind(parentDid, channel.Siid, bound?.Did);
+
+        // 绑定设备本身是灯时，灯数仍算那台设备；只有插座 / 单键通断器这类能替灯报状态的才把这一路算成一盏灯
+        var mark = bound is not null && bound.CanStandInForLight;
+        foreach (var d in _allDevices.Where(x => string.Equals(x.TargetDid, parentDid, StringComparison.Ordinal)))
+        {
+            foreach (var ch in d.Channels.Where(c => c.Siid == channel.Siid))
+            {
+                ch.RestoreBind(bound?.Did, bound);
+                ch.IsMarkedLight = mark;
+                ch.IsOn = bound?.IsOn == true;
+                ch.NotifyBindChanged();
+            }
+        }
+
+        AppSettingsStore.SetLightMarks(parent.Did, parent.CurrentLightMarks());
+        parent.SyncOnFromChannels();
+        parent.NotifyLightMarkChanged();
+
+        foreach (var card in _cardDevices.Where(c => c.IsChannelCard &&
+                     string.Equals(c.ChannelCardParent?.Did, parent.Did, StringComparison.Ordinal) &&
+                     c.ChannelCardChannel?.Siid == channel.Siid))
+            card.SyncChannelCard();
+
+        UpdateStats();
+        RebuildHomeGroups();
+        ApplyFilter();
+        Log(bound is null
+            ? $"{parent.Name} · {channel.DisplayName} 已取消标注"
+            : $"{parent.Name} · {channel.DisplayName} 标注为灯「{bound.Name}」");
+    }
+
+    /// <summary>
+    /// 保存多键开关某一路的名字和房间。名字 / 房间都只写 app.json，不动米家；
+    /// 父设备详情里的按键行、按键墙和拆出去的独立卡片都读同一份，改一处到处同步。
+    /// </summary>
+    public void SaveChannelInfo(SwitchChannelState? channel, string? name, string? room)
+    {
+        if (channel?.Device is not { } device) return;
+        if (channel.Siid <= 0) return;
+        var did = device.TargetDid;
+        if (string.IsNullOrEmpty(did)) return;
+
+        var oldName = channel.DisplayName;
+        var oldRoom = GetChannelRoomName(channel);
+
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length > 16) trimmed = trimmed[..16];
+        AppSettingsStore.SetChannelName(did, channel.Siid, trimmed);
+
+        // 同一个键在父卡和子卡上各有一个通道实例，两边的展示名一起换
+        foreach (var d in _allDevices)
+        {
+            if (!string.Equals(d.TargetDid, did, StringComparison.Ordinal)) continue;
+            foreach (var ch in d.Channels)
+                if (ch.Siid == channel.Siid && !string.Equals(ch.CustomName, trimmed, StringComparison.Ordinal))
+                    ch.CustomName = trimmed;
+        }
+
+        ApplyChannelRoom(channel, room);
+
+        // 卡片标题、排序、房间分组与搜索都跟着名字 / 房间走
+        RebuildVisibleDevices();
+        ApplyFilter();
+        RebuildRooms();
+        RebuildHomeGroups();
+        UpdateStats();
+        SyncSceneGroups();
+
+        var newName = channel.DisplayName;
+        var newRoom = GetChannelRoomName(channel);
+        var renamed = !string.Equals(oldName, newName, StringComparison.Ordinal);
+        var moved = !string.Equals(oldRoom, newRoom, StringComparison.Ordinal);
+        if (renamed && moved)
+            Log($"{device.Name} · 按键已改名为「{newName}」，房间改为「{newRoom}」");
+        else if (renamed)
+            Log(string.IsNullOrEmpty(trimmed)
+                ? $"{device.Name} · {channel.Label} 已恢复默认名"
+                : $"{device.Name} · 按键已命名为「{newName}」");
+        else if (moved)
+            Log($"{device.Name} · {newName} 的房间改为「{newRoom}」");
+    }
+
+    /// <summary>按键编辑窗的房间候选：当前家庭所有房间 + 未分配房间，交给同一个自绘下拉。</summary>
+    public List<OptionItem> GetChannelRoomOptions(SwitchChannelState? channel)
+    {
+        if (channel?.Device is not { } device)
+            return new List<OptionItem> { new() { Label = "未分配房间", Value = "未分配房间" } };
+
+        var names = CollectRoomNames(device)
+            .OrderBy(n => n == "未分配房间" ? 1 : 0)
+            .ThenBy(n => n, StringComparer.CurrentCulture)
+            .ToList();
+        var current = GetChannelRoomName(channel);
+        if (!string.IsNullOrWhiteSpace(current) &&
+            !names.Contains(current, StringComparer.CurrentCultureIgnoreCase))
+            names.Insert(0, current);
+
+        return names.Select(n => new OptionItem { Label = n, Value = n }).ToList();
+    }
+
+    /// <summary>这一路当前实际归到的房间：本机单独设过优先，否则跟随父设备；都没有时显示未分配。</summary>
+    public string GetChannelRoomName(SwitchChannelState? channel)
+    {
+        if (channel?.Device is not { } device) return "";
+        var room = AppSettingsStore.GetChannelRoom(device.TargetDid, channel.Siid);
+        if (string.IsNullOrWhiteSpace(room)) room = device.RoomName;
+        return string.IsNullOrWhiteSpace(room) ? "未分配房间" : room;
+    }
+
+    /// <summary>
+    /// 只改一路的房间：和父设备房间相同就清掉本机覆盖，让这个键以后继续跟着父设备走；
+    /// 不同才写入 channelRooms。父卡按键行、拆出去的卡片都同步刷新。
+    /// </summary>
+    private void ApplyChannelRoom(SwitchChannelState channel, string? room)
+    {
+        var parent = channel.Device?.ChannelCardParent ?? channel.Device;
+        if (parent is null) return;
+
+        var value = (room ?? "").Trim();
+        if (value.Length > 15) value = value[..15];
+        var followParent = value.Length == 0 ||
+                           string.Equals(value, parent.RoomName, StringComparison.Ordinal);
+        var effective = followParent ? parent.RoomName : value;
+
+        AppSettingsStore.SetChannelRoom(parent.TargetDid, channel.Siid, followParent ? null : value);
+
+        foreach (var d in _allDevices)
+        {
+            if (!string.Equals(d.TargetDid, parent.TargetDid, StringComparison.Ordinal)) continue;
+            foreach (var ch in d.Channels)
+                if (ch.Siid == channel.Siid) ch.NotifyRoomChanged();
+        }
+
+        foreach (var d in _cardDevices)
+            if (d.IsChannelCard &&
+                ReferenceEquals(d.ChannelCardParent, parent) &&
+                d.ChannelCardChannel?.Siid == channel.Siid)
+                d.SetRoomName(effective);
+    }
+
+    /// <summary>刷新房间候选：当前家庭的房间全列出来（哪怕还没设备），再加未分配房间。
+    /// 同时把编辑框回填成设备当前值，打开详情 / 换设备时不会残留上一台的内容。</summary>
     private void RefreshDrawerRoomOptions(MijiaDevice device)
     {
-        var names = new List<string>();
-        if (SelectedHome != null && _client?.FindHome(SelectedHome.Id) is { } home)
-            names.AddRange(home.Rooms.Select(r => r.Name));
-        names.AddRange(_allDevices.Select(d => d.RoomName));
-        names.Add("未分配房间");
-
-        var ordered = names
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Distinct(StringComparer.Ordinal)
+        var ordered = CollectRoomNames(device)
             .OrderBy(n => n == "未分配房间" ? 1 : 0)
             .ThenBy(n => n, StringComparer.CurrentCulture)
             .ToList();
         // 设备当前房间不在列表里（例如共享设备 / 别的家庭的房间名）也要能显示
-        if (!ordered.Contains(device.RoomName)) ordered.Insert(0, device.RoomName);
+        if (!string.IsNullOrWhiteSpace(device.RoomName) &&
+            !ordered.Contains(device.RoomName, StringComparer.CurrentCultureIgnoreCase))
+            ordered.Insert(0, device.RoomName);
 
-        _syncingDrawerRoom = true;
-        try
+        DrawerRoomOptions.Clear();
+        foreach (var n in ordered)
         {
-            DrawerRoomOptions.Clear();
-            foreach (var n in ordered)
-                DrawerRoomOptions.Add(new OptionItem { Label = n, Value = n });
-            DrawerRoom = device.RoomName;
+            DrawerRoomOptions.Add(new OptionItem { Label = n, Value = n });
         }
-        finally
-        {
-            _syncingDrawerRoom = false;
-        }
+        DrawerDeviceName = device.Name;
+        DrawerRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+        DrawerNameError = "";
+        OnPropertyChanged(nameof(HasCustomDrawerName));
     }
 
     /// <summary>读数卡下方的说明，带上类型名，提示改动对同类设备一起生效。</summary>
@@ -325,12 +1021,17 @@ public partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void OpenDrawer(MijiaDevice? device)
-    {
+    {        // 按键卡点开的是父设备的详情：整台键位、命名、房间都在同一页里
+        if (device?.ChannelCardParent is { } cardParent) device = cardParent;
         if (device == null) return;
         // 换设备时先把上一台的画面停掉：解码线程和画面源都只服务一台摄像机
         if (IsCameraLive) StopCameraLiveCore("已停止内置画面");
         DrawerDevice = device;
+        InfoDevice = device;
         IsDrawerOpen = true;
+        // 旋钮 / 遥控：手势回到这台设备的默认（绑得最多的那种）；用户这次再自己挑
+        _remoteGesturePicked = false;
+        RemoteGesture = device.HasRemoteKeys ? PickRemoteGesture(device) : 0;
         // 摄像头抽屉：先读一次电源状态，「这台电脑在用电池」的提示不必等点了播放才出现
         if (device.IsCamera) RefreshHostPower();
         // 方向键的按键行按这一台自己的选择来：没选过就按型号默认（不认识的型号默认关，用户可自己开）
@@ -340,10 +1041,10 @@ public partial class MainViewModel : ObservableObject
         PowerQueryText = "";
         PowerQueryDetail = "";
         RefreshDrawerRoomOptions(device);
-        // 换设备后房间卡回到收起态，不继承上一台展开的样子
-        IsDrawerRoomPanelOpen = false;
-        // 灯具归类同样每次打开都回到折叠
-        IsDrawerLightMarkPanelOpen = false;
+        // 换设备后名称 / 房间弹窗回到收起态，不继承上一台展开的样子
+        IsDrawerInfoPopupOpen = false;
+        // 灯具归类：多键开关已经拆成独立卡片时默认展开，少点一次；其他设备仍回到折叠
+        IsDrawerLightMarkPanelOpen = SplitSwitchKeys && CanSplitIntoChannelCards(device);
         // 每次打开都回到默认折叠，不继承上一台设备的展开态
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
@@ -362,6 +1063,19 @@ public partial class MainViewModel : ObservableObject
         UpdateDrawerScenes();
     }
 
+    /// <summary>
+    /// 设备卡右键「更改设备信息」：只把这张卡设为弹窗编辑目标，直接开名称 / 房间 / 图标弹窗；
+    /// 不再顺手打开右侧详情栏。按键独立卡保留自身，房间只改这一路。
+    /// </summary>
+    [RelayCommand]
+    private void EditCardDeviceInfo(MijiaDevice? device)
+    {
+        if (device == null) return;
+        InfoDevice = device;
+        RefreshDrawerRoomOptions(device);
+        IsDrawerInfoPopupOpen = true;
+    }
+
     /// <summary>抽屉关闭时释放面板 VM 与拖拽/确认定时器，避免后台轮询继续写隐藏控件。</summary>
     private void ClearSpecPanel()
     {
@@ -370,6 +1084,7 @@ public partial class MainViewModel : ObservableObject
         {
             detailDev.PropertyChanged -= handler;
             detailDev.AcTargetTempSink = null;
+            detailDev.BathTargetTempSink = null;
             _detailDevice = null;
             _detailHandler = null;
         }
@@ -384,6 +1099,7 @@ public partial class MainViewModel : ObservableObject
         DrawerSpecAdvancedGroups.Clear();
         DrawerSpecAdvancedActions.Clear();
         DrawerMetricTiles.Clear();
+        DrawerRemoteKeys.Clear();
         HasAdvancedPanel = false;
         HasAdvancedActions = false;
         HasDrawerMetricTiles = false;
@@ -401,10 +1117,45 @@ public partial class MainViewModel : ObservableObject
     private async Task ToggleDeviceAsync(MijiaDevice? device)
     {
         if (_client == null || device == null) return;
-        if (!device.IsOnline)
+
+        // 按键独立卡：翻的就是父设备的这一路，走和详情抽屉里同一套逐路下发
+        if (device.ChannelCardChannel is { } cardChannel)
+        {
+            if (cardChannel.IsBusy)
+            {
+                device.SyncChannelCard();
+                return;
+            }
+            cardChannel.IsOn = device.IsOn;
+            await ToggleChannelAsync(cardChannel);
+            return;
+        }
+
+        if (!device.IsOnline && !(device.Channels.Count == 1 && device.Channels[0].IsBound))
         {
             Log($"{device.Name} 离线，指令未下发");
             device.IsOn = !device.IsOn;
+            return;
+        }
+        // 一键设备也走逐路下发：无线 / 凌动按键不能直接写 on，要按「点一下」处理
+        if (device.Channels.Count == 1)
+        {
+            var channel = device.Channels[0];
+            if (channel.IsBusy)
+            {
+                device.SyncOnFromChannels();
+                return;
+            }
+            device.IsBusy = true;
+            try
+            {
+                channel.IsOn = device.IsOn;
+                await ToggleChannelAsync(channel);
+            }
+            finally
+            {
+                device.IsBusy = false;
+            }
             return;
         }
         if (device.IsBusy) return;
@@ -412,14 +1163,7 @@ public partial class MainViewModel : ObservableObject
         device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            if (device.Channels.Count == 1)
-            {
-                var ch = device.Channels[0];
-                await _client.SetChannelAsync(ch, device.IsOn);
-                ch.IsOn = device.IsOn;
-                device.SyncOnFromChannels();
-            }
-            else if (device.IsCurtain)
+            if (device.IsCurtain)
             {
                 await _client.SetCurtainAsync(device.TargetDid, device.IsOn);
             }
@@ -453,12 +1197,16 @@ public partial class MainViewModel : ObservableObject
         if (device.IsAc) FollowRunningAc(device);
     }
 
-    /// <summary>多路开关逐路下发：先翻本地态（按钮 TwoWay 绑定），失败再翻回来。</summary>
+    /// <summary>
+    /// 多路开关逐路下发：先翻本地态（按钮 TwoWay 绑定），失败再翻回来。
+    /// 这一路如果设成了「无线开关 / 无线遥控」（继电器不接灯），点它不会通断，
+    /// 而是当成按了一次「单击」：把它绑定的自动化按本地判定跑一遍（见 <see cref="RunKeyClickAutomationAsync"/>）。
+    /// </summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task ToggleChannelAsync(SwitchChannelState? channel)
     {
         if (_client == null || channel?.Device is not { } device) return;
-        if (!device.IsOnline)
+        if (!device.IsOnline && !channel.IsBound)
         {
             channel.IsOn = !channel.IsOn;
             device.SyncOnFromChannels();
@@ -467,12 +1215,84 @@ public partial class MainViewModel : ObservableObject
         }
         if (channel.IsBusy) return;
         channel.IsBusy = true;
+
+        // 按键这一路是不是纯无线：问一次云端（结果缓存在通道上），只影响点按行为
+        await EnsureRelayModeAsync(channel);
+
+        // 绑了真实设备的按键：卡片直接控制那台设备，状态也跟它走；不再发一次单击
+        if (channel.IsWirelessKey && channel.IsBound && channel.BoundDevice is { } bound)
+        {
+            if (!bound.IsOnline || bound.IsBusy)
+            {
+                channel.IsOn = bound.IsOn;
+                device.SyncOnFromChannels();
+                channel.IsBusy = false;
+                Log($"{bound.Name} 离线或正忙，指令未下发");
+                return;
+            }
+            // 按钮 / 「一键全关」已经把目标态写在 channel.IsOn 上，按目标态下发，避免反向再翻一次
+            var desired = channel.IsOn;
+            if (bound.IsOn == desired)
+            {
+                channel.IsBusy = false;
+                device.SyncOnFromChannels();
+                return;
+            }
+            bound.IsOn = desired;
+            channel.IsOn = desired;
+            device.SyncOnFromChannels();
+            try
+            {
+                await ToggleDeviceAsync(bound);
+                Log($"{device.Name} · {channel.DisplayName} → {(bound.IsOn ? "开" : "关")}「{bound.Name}」");
+            }
+            finally
+            {
+                channel.IsOn = bound.IsOn;
+                device.SyncOnFromChannels();
+                channel.IsBusy = false;
+                UpdateStats();
+            }
+            return;
+        }
+
+        if (channel.IsWirelessKey)
+        {
+            // 无线 / 凌动按键没有「开 / 关」态：没绑设备时按钮刚被点着的那一下要翻回去，只发一次单击。
+            // 绑了真实设备的这一路保留点按后的目标态：被绑设备真被切了，下一拍轮询会回填成实际状态。
+            if (!channel.IsBound) channel.IsOn = !channel.IsOn;
+            device.SyncOnFromChannels();
+            try
+            {
+                // 凌动模式有继电器的翻转动作：按一次键＝脉冲一次；没有这个动作才退回本地跑单击自动化
+                var toggled = false;
+                if (channel.RelayMode == 2)
+                {
+                    try
+                    {
+                        toggled = await TryToggleRelayAsync(channel);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"凌动按键下发失败：{ex.Message}");
+                    }
+                }
+                if (!toggled) await RunKeyClickAutomationAsync(channel);
+            }
+            finally
+            {
+                channel.IsBusy = false;
+                UpdateStats();
+            }
+            return;
+        }
+
         device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
             await _client.SetChannelAsync(channel, channel.IsOn);
             device.SyncOnFromChannels();
-            Log($"{device.Name} · {channel.Label} → {(channel.IsOn ? "开" : "关")}");
+            Log($"{device.Name} · {channel.DisplayName} → {(channel.IsOn ? "开" : "关")}");
         }
         catch (Exception ex)
         {
@@ -485,6 +1305,122 @@ public partial class MainViewModel : ObservableObject
             channel.IsBusy = false;
             UpdateStats();
         }
+    }
+
+    /// <summary>读一次这一路的继电器模式（规格里 switch.mode），结果留在通道上，不重复请求。</summary>
+    private async Task EnsureRelayModeAsync(SwitchChannelState channel)
+    {
+        if (_client == null || channel.RelayModeKnown) return;
+
+        var modeProp = channel.Device?.Spec?.FindSwitchMode(channel.Siid);
+        if (modeProp == null) return;
+
+        // 记住 piid：之后轮询会一直带着它，用户在米家里改了模式也能同步过来
+        channel.ModePiid = modeProp.Piid;
+        try
+        {
+            var el = await _client.GetPropAsync(channel.Device!.TargetDid ?? channel.Device.Did,
+                modeProp.Siid, modeProp.Piid);
+            var value = el.ValueKind == System.Text.Json.JsonValueKind.Object
+                && el.TryGetProperty("value", out var inner) ? inner : el;
+            if (value.ValueKind == System.Text.Json.JsonValueKind.Number)
+                channel.RelayMode = value.GetInt32();
+        }
+        catch (Exception ex)
+        {
+            Log($"读取 {channel.Device?.Name} · {channel.DisplayName} 的工作模式失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>凌动按键：调用规格里的 toggle 动作，让继电器脉冲一次。没有这个动作返回 false。</summary>
+    private async Task<bool> TryToggleRelayAsync(SwitchChannelState channel)
+    {
+        if (_client == null || channel.Device is not { } device) return false;
+        var action = device.Spec?.FindToggleAction(channel.Siid);
+        if (action == null) return false;
+
+        await _client.RunActionAsync(device.TargetDid, action.Siid, action.Aiid);
+        Log($"{device.Name} · {channel.DisplayName} → 按键");
+        return true;
+    }
+
+    /// <summary>
+    /// 把「点一下无线按键」当成一次单击：找出绑在这个键单击上的自动化，
+    /// 本地判定状态条件，再执行「执行」或「否则」分支。完全不动云端场景定义。
+    /// </summary>
+    private async Task RunKeyClickAutomationAsync(SwitchChannelState channel)
+    {
+        if (_client == null || channel.Device is not { } device) return;
+
+        var key = SwitchKeyRunner.ClickKey(device, channel);
+        if (key == null)
+        {
+            Log($"{device.Name} · {channel.DisplayName}：规格里没有按键事件，无法当单击使用");
+            return;
+        }
+
+        var automations = SwitchKeyRunner.FindAutomations(_scenes, device, key);
+        if (automations.Count == 0)
+        {
+            Log($"{device.Name} · {channel.DisplayName}：这一路是无线按键，米家里没有绑「单击」的自动化");
+            return;
+        }
+
+        await RunAutomationsAsync(device, channel.DisplayName, automations);
+    }
+
+    /// <summary>
+    /// 跑一组已经挑好的自动化：先判状态条件，再执行「执行」或「否则」那一支。
+    /// 无线按键与旋钮 / 遥控按键共用这一份，日志前缀只差一个动作名。
+    /// </summary>
+    private async Task RunAutomationsAsync(MijiaDevice device, string action, List<MijiaScene> automations)
+    {
+        if (_client == null) return;
+
+        var ran = 0;
+        foreach (var scene in automations)
+        {
+            if (!scene.Enable)
+            {
+                Log($"「{scene.Name}」已停用，跳过");
+                continue;
+            }
+
+            bool met;
+            try
+            {
+                met = await SwitchKeyRunner.ConditionsMetAsync(_client, scene);
+            }
+            catch (Exception ex)
+            {
+                // 读状态失败就当条件成立，至少把主分支跑掉，别整条卡住
+                met = true;
+                Log($"「{scene.Name}」条件读取失败（{ex.Message}），按成立处理");
+            }
+
+            var branch = met ? scene.Action : scene.ElseAction;
+            if (branch == null)
+            {
+                Log($"「{scene.Name}」条件不成立，且没有否则分支");
+                continue;
+            }
+
+            try
+            {
+                var (applied, skipped, errors) = await SwitchKeyRunner.ApplyAsync(_client, branch);
+                ran += applied;
+                var tail = skipped > 0 ? $"（跳过 {skipped} 项播报 / 跳转类动作）" : "";
+                var err = errors.Count > 0 ? $"；失败：{string.Join("、", errors)}" : "";
+                Log($"{device.Name} · {action} →「{scene.Name}」{(met ? "执行" : "否则")} {applied} 项{tail}{err}");
+            }
+            catch (Exception ex)
+            {
+                Log($"「{scene.Name}」执行失败：{ex.Message}");
+            }
+        }
+
+        if (ran == 0)
+            Log($"{device.Name} · {action}：绑定的自动化没有可下发动作");
     }
 
     /// <summary>
@@ -517,12 +1453,27 @@ public partial class MainViewModel : ObservableObject
         {
             _detailDevice.PropertyChanged -= _detailHandler;
             _detailDevice.AcTargetTempSink = null;
+            _detailDevice.BathTargetTempSink = null;
         }
         _detailDevice = device;
         // 目标温度步进器写进来的绝对值交给这里校准并下发（设备自己不知道网络那层）
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
+        device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
         _detailHandler = (_, e) =>
         {
+            // 只读提示 / 虚拟按键都取决于规格解析结果：HasRemoteKeys 变了就要重算
+            if (e.PropertyName is nameof(MijiaDevice.HasRemoteKeys) or nameof(MijiaDevice.IsControllable))
+            {
+                OnPropertyChanged(nameof(ShowReadOnlyHint));
+                OnPropertyChanged(nameof(CanRemoteGestureClick));
+                OnPropertyChanged(nameof(CanRemoteGestureDouble));
+                OnPropertyChanged(nameof(CanRemoteGestureLong));
+                if (ReferenceEquals(DrawerDevice, device) && e.PropertyName == nameof(MijiaDevice.HasRemoteKeys))
+                {
+                    if (!_remoteGesturePicked) RemoteGesture = PickRemoteGesture(device);
+                    RefreshRemoteKeys();
+                }
+            }
             // 规格到手、电量回填：监控上的耗电提示得跟着换，这段不受下面「正在回填」的拦截
             if (e.PropertyName is nameof(MijiaDevice.IsBatteryCamera) or nameof(MijiaDevice.BatteryCameraTip))
             {
@@ -561,6 +1512,13 @@ public partial class MainViewModel : ObservableObject
                     {
                         device.ApplySpec(spec);
                         if (ReferenceEquals(DrawerDevice, device)) BuildSpecPanel(device);
+                        // 抽屉里补到规格后才知道这台开关有几路：列表里的按键卡要跟着摊开
+                        if (SplitSwitchKeys && device.IsSwitchDevice && device.Channels.Count > 1)
+                        {
+                            RebuildVisibleDevices();
+                            ApplyFilter();
+                            RebuildHomeGroups();
+                        }
                     });
                 }
             }
@@ -572,20 +1530,30 @@ public partial class MainViewModel : ObservableObject
             await LoadSpecPanelValuesAsync(device);
             if (!device.IsOnline) return;
 
-            if (device.IsLight)
+            if (device.ShowLightPanel)
             {
                 var st = await client.GetLightStateAsync(device.TargetDid, device.LightSchema);
                 if (st != null)
                 {
-                    if (st.Brightness is { } b) device.Brightness = b;
-                    if (st.ColorTemp is { } ct) device.ColorTemp = ct;
+                    if (st.Brightness is { } b && device.LightSchema?.HasBrightness != false) device.Brightness = b;
+                    if (st.ColorTemp is { } ct && device.LightSchema?.HasColorTemp != false) device.ColorTemp = ct;
                     device.LightMode = st.Mode;
                 }
             }
             else if (device.IsCurtain)
             {
-                var pos = await client.GetCurtainPositionAsync(device.TargetDid);
-                if (pos.HasValue) device.CurtainPosition = pos.Value;
+                // 只在本次会话第一次打开时读一次初值；之后画面只认点击后的本地动画，
+                // 不再让云端的开合度回填（设备往往要到停稳才上报，读数会落后一大截）。
+                if (!device.CurtainPositionInitialized)
+                {
+                    var pos = await client.GetCurtainPositionAsync(device.TargetDid);
+                    // 读的时候用户可能已经点了开 / 关：动画已经接手，别再拿旧读数覆盖
+                    if (!device.CurtainPositionInitialized && pos is { } p)
+                    {
+                        device.CurtainPosition = p;
+                        device.CurtainPositionInitialized = true;
+                    }
+                }
             }
             else if (device.IsAc)
             {
@@ -665,10 +1633,31 @@ public partial class MainViewModel : ObservableObject
         // 顶部读数卡：把能读的指标一起取了，打开抽屉立刻有值
         foreach (var tile in DrawerMetricTiles)
             query.Add((device.TargetDid, tile.Def.Siid, tile.Def.Piid));
+        // 传感器状态卡：有人状态 / 无人时长 / 照度（照度可能没勾在卡片外显里，这里单独补读）
+        if (device.IsBodySensor && device.Spec is { } sensorSpec)
+        {
+            if (sensorSpec.FindPresenceState() is { } presenceProp)
+                query.Add((device.TargetDid, presenceProp.Siid, presenceProp.Piid));
+            if (sensorSpec.FindMotionState() is { } motionProp)
+                query.Add((device.TargetDid, motionProp.Siid, motionProp.Piid));
+            if (sensorSpec.FindNoMotionDuration() is { } idleProp)
+                query.Add((device.TargetDid, idleProp.Siid, idleProp.Piid));
+            if (sensorSpec.FindSomeoneDuration() is { } activeProp)
+                query.Add((device.TargetDid, activeProp.Siid, activeProp.Piid));
+            if (sensorSpec.FindIllumination() is { } luxProp)
+                query.Add((device.TargetDid, luxProp.Siid, luxProp.Piid));
+        }
+        // 浴霸顶部功能按钮：照明 / 夜灯 / 取暖 / 吹风 / 换气与档位、目标温度一次读齐
+        if (device.IsBathHeater && device.BathSchema is { } bath)
+            foreach (var (siid, piid) in bath.PollKeys())
+                query.Add((device.TargetDid, siid, piid));
         foreach (var ch in device.Channels)
+        {
             query.Add((device.TargetDid, ch.Siid, ch.Piid));
+            // 工作模式一起读：无线 / 凌动按键没有持久通断态，不能把云端 on 当灯的状态
+            if (ch.ModePiid > 0) query.Add((device.TargetDid, ch.Siid, ch.ModePiid));
+        }
         if (device.HasPower) query.Add((device.TargetDid, device.PowerSiid, device.PowerPiid));
-        if (device.IsCurtain) query.Add((device.TargetDid, 2, 3));
         if (query.Count == 0) return;
 
         var map = await client.ReadPropsAsync(query.Distinct().ToList());
@@ -677,17 +1666,29 @@ public partial class MainViewModel : ObservableObject
         {
             if (!ReferenceEquals(DrawerDevice, device)) return;
             ApplySpecValues(device, map);
-            UpdateDrawerMetricTiles(device, map);
             foreach (var ch in device.Channels)
-                if (map.TryGetValue((device.TargetDid, ch.Siid, ch.Piid), out var v))
-                    ch.IsOn = v is true;
+            {
+                if (ch.ModePiid > 0 &&
+                    map.TryGetValue((device.TargetDid, ch.Siid, ch.ModePiid), out var mv) && mv != null)
+                    ch.RelayMode = ToInt(mv);
+                if (!map.TryGetValue((device.TargetDid, ch.Siid, ch.Piid), out var v)) continue;
+                if (ch.IsWirelessKey)
+                {
+                    // 无线 / 凌动按键：云端 on 只是翻动痕迹，抽屉打开也不能把它当开
+                    if (ch.IsOn) ch.IsOn = false;
+                    continue;
+                }
+                ch.IsOn = v is true;
+            }
             device.SyncOnFromChannels();
             if (device.HasPower &&
                 map.TryGetValue((device.TargetDid, device.PowerSiid, device.PowerPiid), out var pv))
                 device.IsOn = pv is true;
-            if (device.IsCurtain &&
-                map.TryGetValue((device.TargetDid, 2, 3), out var cv) && cv != null)
-                device.CurtainPosition = Math.Clamp(ToInt(cv), 0, 100);
+            // 浴霸的夜灯档依赖照明：先把上面的 IsOn 回填好，再判夜灯亮没亮
+            device.ApplyBathStates(map);
+            UpdateDrawerMetricTiles(device, map);
+            // 打开抽屉这一批值里就带着有人状态与照度，先回填一次，不等下一拍轮询
+            ApplySensorState(device, map);
             UpdateStats();
         });
     }
@@ -723,6 +1724,8 @@ public partial class MainViewModel : ObservableObject
         }
 
         BuildMetricTiles(device);
+        // 传感器状态文案带「已持续 / 已无人 X 分钟」，每次打开按当前时刻重算一遍
+        if (device.IsBodySensor) device.RefreshSensorText(DateTime.Now);
 
         // 按 siid 分组：多路面板的规格里会有多个同名服务（Light 1/2/3、Curtain 1/2），
         // 按描述分组会把它们并成一张卡，出现多行同名的滑杆。
@@ -916,13 +1919,16 @@ public partial class MainViewModel : ObservableObject
         // 虚拟子设备只是父设备的一路通道，别把父设备的灯/窗帘服务也铺到它身上
         if (device.IsVirtual && p.Siid != device.ChannelSiid) return false;
 
+        // 浴霸顶部功能按钮 / 档位 / 目标温度已经覆盖的属性，高级设置不再重复铺一条
+        if (device.IsBathHeater && device.BathSchema is { } bath && bath.Covers(p)) return false;
+
         // 整机电源/多路通道已在专门卡片里展示
         if (device.HasPower && p.Siid == device.PowerSiid && p.Piid == device.PowerPiid) return false;
         if (p.InSwitchService) return false;
 
-        // 灯/空调/窗帘的专门滑杆与按钮已覆盖这些属性
-        if (device.IsLight && p.ServiceName == "light" &&
-            p.Name is "brightness" or "color-temperature") return false;
+        // 灯/空调/窗帘的专门滑杆与按钮已覆盖这些属性（浴霸的照明滑杆也走同一块灯光面板）
+        if (device.ShowLightPanel && BathHeaterSchema.IsLightService(p.ServiceName) &&
+            (p.Name is "brightness" or "color-temperature")) return false;
         if (device.IsAc && p.Name is "mode" or "target-temperature" or "fan-level") return false;
         // 风扇的档位/摆风/模式已由专门面板展示（含摆风开关），高级设置里不再重复
         if (device.IsFan && p.Name is "fan-level" or "speed-level" or "wind-level" or "mode"
@@ -932,6 +1938,14 @@ public partial class MainViewModel : ObservableObject
 
         // 规格没给描述（Desc 退化成短名）的多是厂商内部参数（lock-state、light-mode-one），不铺面板
         if (p.Desc == p.Name) return false;
+
+        // 人体 / 人在传感器：有人状态与移动状态已经在顶部「传感器状态」卡里看，
+        // 不再在高级设置里铺一行 256 项的下拉
+        if (device.IsBodySensor &&
+            p.Name is "occupancy-status" or "occupancy" or "presence" or "presence-status"
+                or "human-presence" or "person-presence" or "has-person"
+                or "motion-detected" or "motion-state" or "motion")
+            return false;
 
         // 可写但没有范围/选项的可写项（配置字符串等）P0 没有合适的控件，不铺只读行
         if (p.Writable && p.Kind == SpecControlKind.Value) return false;
@@ -945,6 +1959,10 @@ public partial class MainViewModel : ObservableObject
         if (device.IsVirtual && a.Siid != device.ChannelSiid) return false;
         if (a.Desc == a.Name) return false;
         if (device.IsCurtain && a.Name == "motion-state-toggle") return false;
+
+        // 浴霸的「停止 / 关闭浴霸」已经提升成顶部一键收尾按钮，高级设置里不再重复
+        if (device.IsBathHeater && device.BathSchema is { HasStopAction: true } bath &&
+            a.Siid == bath.StopSiid && a.Aiid == bath.StopAiid) return false;
 
         // 开机/关机动作已提升成主电源卡（红外遥控器类），高级设置里不再重复列两枚按钮
         if (device.HasActionPower && a.Name is "turn-on" or "turn-off" or "power-on" or "power-off")
@@ -1031,6 +2049,26 @@ public partial class MainViewModel : ObservableObject
             foreach (var o in prop.Options) o.IsSelected = o == option;
             prop.SetNumberQuiet(option.Value);
             prop.SetPickedQuiet(option.Value);
+            // 高级设置里改了浴霸 PTC 模式（例如淋浴），顶部摘要立即跟上
+            if (d.IsBathHeater && d.BathSchema is { HasMode: true } bath &&
+                prop.Def.Siid == bath.ModeSiid && prop.Def.Piid == bath.ModePiid)
+            {
+                bath.ApplyRawMode(option.Value);
+                foreach (var f in bath.Functions)
+                    if (f.IsMode && f.Siid == prop.Def.Siid && f.Piid == prop.Def.Piid)
+                        f.IsOn = f.OnValue == option.Value;
+                d.NotifyBathStateChanged();
+            }
+            // 高级设置里改了灯光模式（例如把夜灯调回明亮），夜灯按钮同步，不等下一拍
+            if (d.IsBathHeater && d.BathSchema is { } bathSchema &&
+                bathSchema.Functions.FirstOrDefault(f => f.Kind == BathFunctionKind.NightLight &&
+                                                         f.IsMode && f.Siid == prop.Def.Siid &&
+                                                         f.Piid == prop.Def.Piid) is { } night)
+            {
+                d.LightMode = option.Value;
+                var nightOn = d.IsOn && option.Value == night.OnValue;
+                if (night.IsOn != nightOn) night.IsOn = nightOn;
+            }
             Log($"{d.Name} · {prop.Title} → {option.Label}");
         }
         catch (Exception ex)
@@ -1337,6 +2375,276 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"设置无级调速失败：{ex.Message}");
+        }
+    }
+
+    // ===== 浴霸：照明 / 夜灯 / 取暖 / 吹风 / 换气等常用功能 =====
+
+    /// <summary>
+    /// 浴霸顶部的一枚功能按钮。照明走整机开关（浴霸的开关控的就是灯），
+    /// 其余功能按规格写 bool 或 ptc-bath-heater.mode 的对应档位。
+    /// </summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task ToggleBathFunctionAsync(BathFunctionState? function)
+    {
+        if (function == null || _client == null || DrawerDevice is not { IsBathHeater: true } d) return;
+        if (function.IsBusy || d.IsBusy) return;
+
+        if (function.IsLight)
+        {
+            function.IsBusy = true;
+            try
+            {
+                d.IsOn = !d.IsOn;
+                await ToggleDeviceAsync(d);
+                function.IsOn = d.IsOn;
+            }
+            finally
+            {
+                function.IsBusy = false;
+            }
+            return;
+        }
+
+        if (!d.IsOnline)
+        {
+            Log($"{d.Name} 离线，指令未下发");
+            return;
+        }
+
+        var targetOn = !function.IsOn;
+        function.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            // light.mode 里的夜灯档依赖主灯：灯关着时先点亮，再把模式切到夜灯，
+            // 否则写进去也看不见（下一次轮询还会按「灯关着」把按钮熄回去）
+            if (targetOn && function.IsMode && function.RequiresLight && !d.IsOn && d.HasPower)
+            {
+                d.IsOn = true;
+                try
+                {
+                    await _client.SetPropAsync(d.TargetDid, d.PowerSiid, d.PowerPiid, true);
+                }
+                catch
+                {
+                    d.IsOn = false;
+                    throw;
+                }
+                if (d.BathSchema?.Light is { } light) light.IsOn = true;
+            }
+
+            object value = function.IsMode
+                ? (targetOn ? function.OnValue : function.OffValue)
+                : targetOn;
+            await _client.SetPropAsync(d.TargetDid, function.Siid, function.Piid, value);
+            d.ApplyBathFunctionState(function, targetOn);
+            Log($"{d.Name} · {function.Label} → {(targetOn ? "开" : "关")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} · {function.Label} 失败：{ex.Message}");
+        }
+        finally
+        {
+            function.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>浴霸取暖档位（弱暖 / 强暖 / 恒温）。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetBathHeatLevelAsync(int level)
+    {
+        if (_client == null || DrawerDevice is not { IsBathHeater: true, IsOnline: true } d ||
+            d.BathSchema is not { HasHeatLevels: true } schema)
+        {
+            Log("浴霸离线或缺少取暖档位，指令未下发");
+            return;
+        }
+        if (d.IsBusy) return;
+        d.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, schema.HeatLevelSiid, schema.HeatLevelPiid, level);
+            foreach (var o in schema.HeatLevels) o.IsSelected = o.Value == level;
+            var label = schema.HeatLevels.FirstOrDefault(o => o.Value == level)?.Label ?? level.ToString();
+            Log($"{d.Name} 取暖档位 → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} 取暖档位失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>浴霸吹风 / 换气档位（低风 / 高风……）。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetBathFanLevelAsync(int level)
+    {
+        if (_client == null || DrawerDevice is not { IsBathHeater: true, IsOnline: true } d ||
+            d.BathSchema is not { HasFanLevels: true } schema)
+        {
+            Log("浴霸离线或缺少风速档位，指令未下发");
+            return;
+        }
+        if (d.IsBusy) return;
+        d.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, schema.FanLevelSiid, schema.FanLevelPiid, level);
+            foreach (var o in schema.FanLevels) o.IsSelected = o.Value == level;
+            var label = schema.FanLevels.FirstOrDefault(o => o.Value == level)?.Label ?? level.ToString();
+            Log($"{d.Name} 风速 → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} 风速失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>浴霸吹风档位（雷士这类吹风 / 换气各有一条独立档位）。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetBathBlowLevelAsync(int level)
+    {
+        if (_client == null || DrawerDevice is not { IsBathHeater: true, IsOnline: true } d ||
+            d.BathSchema is not { HasBlowLevels: true } schema)
+        {
+            Log("浴霸离线或缺少吹风档位，指令未下发");
+            return;
+        }
+        if (d.IsBusy) return;
+        d.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, schema.BlowLevelSiid, schema.BlowLevelPiid, level);
+            foreach (var o in schema.BlowLevels) o.IsSelected = o.Value == level;
+            var label = schema.BlowLevels.FirstOrDefault(o => o.Value == level)?.Label ?? level.ToString();
+            Log($"{d.Name} 吹风档位 → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} 吹风档位失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>浴霸换气档位。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetBathVentLevelAsync(int level)
+    {
+        if (_client == null || DrawerDevice is not { IsBathHeater: true, IsOnline: true } d ||
+            d.BathSchema is not { HasVentLevels: true } schema)
+        {
+            Log("浴霸离线或缺少换气档位，指令未下发");
+            return;
+        }
+        if (d.IsBusy) return;
+        d.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, schema.VentLevelSiid, schema.VentLevelPiid, level);
+            foreach (var o in schema.VentLevels) o.IsSelected = o.Value == level;
+            var label = schema.VentLevels.FirstOrDefault(o => o.Value == level)?.Label ?? level.ToString();
+            Log($"{d.Name} 换气档位 → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} 换气档位失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>洗完澡一键收尾：关掉除照明外的取暖 / 吹风 / 换气。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task StopBathFunctionsAsync()
+    {
+        if (_client == null || DrawerDevice is not { IsBathHeater: true, IsOnline: true } d ||
+            d.BathSchema is not { HasStopAction: true } schema)
+        {
+            Log("浴霸离线或没有停止动作，指令未下发");
+            return;
+        }
+        if (d.IsBusy) return;
+        d.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.RunActionAsync(d.TargetDid, schema.StopSiid, schema.StopAiid);
+            d.ClearBathFunctionStates();
+            Log($"{d.Name} · 取暖 / 吹风 / 换气已关闭，照明保留");
+        }
+        catch (Exception ex)
+        {
+            Log($"停止 {d.Name} 浴霸功能失败：{ex.Message}");
+        }
+        finally
+        {
+            d.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>浴霸取暖目标温度：步进器写进来的绝对值在这里校准（步长与范围取设备规格）并立即下发。</summary>
+    private async Task ApplyBathTargetTempAsync(MijiaDevice d, double target)
+    {
+        if (double.IsNaN(target) || double.IsInfinity(target))
+        {
+            d.RefreshBathTargetTempInput();
+            return;
+        }
+        if (_client == null || !d.IsBathHeater || !d.IsOnline)
+        {
+            Log("浴霸离线或未选中，温度未下发");
+            d.RefreshBathTargetTempInput();
+            return;
+        }
+        if (d.BathSchema is not { HasTargetTemp: true } s)
+        {
+            Log($"{d.Name} 缺少控制参数，温度未下发");
+            d.RefreshBathTargetTempInput();
+            return;
+        }
+
+        var step = s.TargetTempStep > 0 ? s.TargetTempStep : 1;
+        var next = Math.Round(target / step) * step;
+        next = Math.Clamp(next, s.TargetTempMin, s.TargetTempMax);
+        if (Math.Abs(next - d.BathTargetTemp) < 0.001) return;
+
+        var prev = d.BathTargetTemp;
+        d.BathTargetTemp = next;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.TargetTempSiid, s.TargetTempPiid, next);
+            Log($"{d.Name} 取暖温度 → {next:0.#}℃");
+        }
+        catch (Exception ex)
+        {
+            d.BathTargetTemp = prev;
+            d.RefreshBathTargetTempInput();
+            Log($"设置浴霸温度失败：{ex.Message}");
         }
     }
 
@@ -1753,6 +3061,108 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    // ===== 窗帘：点击驱动的固定时长开合动画 =====
+
+    /// <summary>满程开合时间（秒）。画面只按这个固定时长走，不跟设备的实时开合度；
+    /// 从半开继续时按剩余距离等比例缩短，暂停时直接停在当前画面位置。</summary>
+    private const double CurtainFullTravelSeconds = 6.0;
+
+    /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响。</summary>
+    private readonly Dictionary<string, CancellationTokenSource> _curtainAnims = new(StringComparer.Ordinal);
+
+    /// <summary>开始一次开合动画：从画面当前位置走到目标，满程固定 6 秒，距离短按比例缩短。</summary>
+    private void StartCurtainAnimation(MijiaDevice device, int target)
+    {
+        var did = device.TargetDid;
+        if (_curtainAnims.TryGetValue(did, out var old))
+        {
+            _curtainAnims.Remove(did);
+            old.Cancel();
+        }
+
+        target = Math.Clamp(target, 0, 100);
+        device.CurtainPositionInitialized = true;
+
+        var start = device.CurtainPosition;
+        if (start == target)
+        {
+            device.CurtainMotion = 0;
+            device.IsOn = target > 0;
+            return;
+        }
+
+        device.CurtainMotion = target > start ? 1 : 2;
+        device.IsOn = true;
+
+        var cts = new CancellationTokenSource();
+        _curtainAnims[did] = cts;
+        _ = RunCurtainAnimationAsync(device, start, target, cts);
+    }
+
+    private async Task RunCurtainAnimationAsync(MijiaDevice device, double start, int target, CancellationTokenSource cts)
+    {
+        var ct = cts.Token;
+        var distance = Math.Abs(target - start);
+        var durationMs = Math.Max(350.0, CurtainFullTravelSeconds * 1000.0 * distance / 100.0);
+        var startedAt = Environment.TickCount64;
+        var finished = false;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var progress = Math.Min(1.0, (Environment.TickCount64 - startedAt) / durationMs);
+                var value = start + (target - start) * progress;
+                if (device.CurtainPosition != value) device.CurtainPosition = value;
+
+                if (progress >= 1.0)
+                {
+                    finished = true;
+                    break;
+                }
+                await Task.Delay(16, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            // 只有自然走完才收口；暂停或被新指令顶掉时，画面停在当前位置
+            if (finished && _curtainAnims.TryGetValue(device.TargetDid, out var current) &&
+                ReferenceEquals(current, cts))
+            {
+                _curtainAnims.Remove(device.TargetDid);
+                if (device.CurtainPosition != target) device.CurtainPosition = target;
+                device.CurtainMotion = 0;
+                device.IsOn = target > 0;
+            }
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>暂停：画面立刻停在当前位置，状态改成「已暂停」（已经在两端就保持已开 / 已关）。</summary>
+    private void PauseCurtainAnimation(MijiaDevice device)
+    {
+        if (_curtainAnims.TryGetValue(device.TargetDid, out var cts))
+        {
+            _curtainAnims.Remove(device.TargetDid);
+            cts.Cancel();
+        }
+        device.CurtainMotion = device.CurtainPosition is <= 1 or >= 99 ? 0 : 3;
+    }
+
+    /// <summary>指令发失败时把画面退回点击前的位置，别停在一个没落地的开合度上。</summary>
+    private void RestoreCurtainPosition(MijiaDevice device, double position)
+    {
+        if (_curtainAnims.TryGetValue(device.TargetDid, out var cts))
+        {
+            _curtainAnims.Remove(device.TargetDid);
+            cts.Cancel();
+        }
+        device.CurtainPosition = Math.Clamp(position, 0.0, 100.0);
+        device.CurtainMotion = 0;
+        device.IsOn = device.CurtainPosition > 0;
+    }
+
     [RelayCommand(AllowConcurrentExecutions = true)]
     private Task CurtainOpenAsync() => SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开");
 
@@ -1772,26 +3182,20 @@ public partial class MainViewModel : ObservableObject
         }
         if (d.IsBusy) return;
         d.IsBusy = true;
-        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+
+        var before = d.CurtainPosition;
+        // 先把画面动起来，不等云端回包：点击的手感是即时的
+        if (motor == MijiaClient.CurtainPause) PauseCurtainAnimation(d);
+        else StartCurtainAnimation(d, motor == MijiaClient.CurtainOpen ? 100 : 0);
+
         try
         {
             await _client.SetCurtainMotorAsync(d.TargetDid, motor);
             Log($"{d.Name} 窗帘 → {label}");
-            // 开/关会让开合度持续变化；稍等再读一次，把抽屉里的百分比跟上
-            if (motor != MijiaClient.CurtainPause)
-            {
-                await Task.Delay(1200);
-                var pos = await _client.GetCurtainPositionAsync(d.TargetDid);
-                if (pos.HasValue) d.CurtainPosition = pos.Value;
-            }
-            else
-            {
-                var pos = await _client.GetCurtainPositionAsync(d.TargetDid);
-                if (pos.HasValue) d.CurtainPosition = pos.Value;
-            }
         }
         catch (Exception ex)
         {
+            if (motor != MijiaClient.CurtainPause) RestoreCurtainPosition(d, before);
             Log($"窗帘控制失败：{ex.Message}");
         }
         finally

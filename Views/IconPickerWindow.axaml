@@ -5,7 +5,7 @@
         x:Class="MiHomeHub.Views.IconPickerWindow"
         x:DataType="vm:IconPickerVm"
         Title="{Binding Title}"
-        Width="676" Height="696"
+        Width="756" Height="730"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"
@@ -47,6 +47,33 @@
             <Setter Property="BorderThickness" Value="2.5" />
         </Style>
 
+        <!-- 内置图标格子：56 的浅圆底，选中描品牌紫；一排 10 枚，40 枚正好四排不用滚 -->
+        <Style Selector="Button.BuiltinTile">
+            <Setter Property="Width" Value="56" />
+            <Setter Property="Height" Value="56" />
+            <Setter Property="Margin" Value="0,0,4,4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="28"
+                            Background="{DynamicResource Surface5Brush}"
+                            BorderBrush="Transparent" BorderThickness="2">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.BuiltinTile:pointerover /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.BuiltinTile.on /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+
         <!-- SVG 素材站：只做成可点的文字链接，放在导入按钮右侧，不额外占一行高度 -->
         <Style Selector="TextBlock.SiteLink">
             <Setter Property="FontSize" Value="10.5" />
@@ -60,7 +87,7 @@
     </Window.Styles>
 
     <!-- 图标选择：贴 SVG 代码 / 导入 .svg 文件 / 选 PNG 位图，三选一，预览跟手 -->
-    <ctl:DialogPopup CardWidth="560" CardMaxHeight="580"
+    <ctl:DialogPopup CardWidth="660" CardMaxHeight="630"
                      CanDrag="True"
                      Title="{Binding Title}"
                      Subtitle="{Binding Description}"
@@ -86,7 +113,7 @@
             </Border>
         </ctl:DialogPopup.Footer>
 
-        <StackPanel Spacing="16">
+        <StackPanel Spacing="12">
             <!-- 顶部：当前预览 + 一段说明，先让用户知道改完会落在哪里 -->
             <Grid ColumnDefinitions="Auto,*">
                 <Border Width="92" Height="92" CornerRadius="22"
@@ -112,18 +139,25 @@
                     </Panel>
                 </Border>
                 <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="7">
-                    <TextBlock Text="图片会保存到应用的图标目录，之后删掉原文件也不受影响"
+                    <TextBlock Text="图标只保存在本机，随时可以改回来"
                                FontSize="11.5" TextWrapping="Wrap"
                                Foreground="{DynamicResource Text3Brush}" />
                     <TextBlock Text="{Binding PngFileName}" FontSize="11.5"
                                Foreground="{DynamicResource Accent2Brush}"
                                TextTrimming="CharacterEllipsis"
-                               IsVisible="{Binding HasPngFile}" />
+                               IsVisible="{Binding ShowPngFileName}" />
+                    <TextBlock Text="{Binding BuiltinLabel}" FontSize="11.5"
+                               Foreground="{DynamicResource Accent2Brush}"
+                               TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding ShowBuiltinLabel}" />
                 </StackPanel>
             </Grid>
 
             <Border Classes="TabBar" HorizontalAlignment="Left">
                 <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding ModeIndex}" Spacing="4">
+                    <Button Classes="Tab" Classes.on="{Binding IsBuiltinMode}"
+                            Command="{Binding ShowBuiltinCommand}"
+                            Content="内置图标" />
                     <Button Classes="Tab" Classes.on="{Binding IsSvgMode}"
                             Command="{Binding ShowSvgCommand}"
                             Content="SVG 代码 / 文件" />
@@ -132,6 +166,36 @@
                             Content="PNG 图片" />
                 </ctl:SlidingTabPanel>
             </Border>
+
+            <!-- 内置图标：米家「更换图标」里的通用设备图，首次联网取图并缓存；40 枚一排 10 个正好四排 -->
+            <StackPanel Spacing="0" MinHeight="240" IsVisible="{Binding IsBuiltinMode}">
+                <ItemsControl ItemsSource="{Binding BuiltinIcons}"
+                              IsVisible="{Binding HasBuiltinIcons}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:BuiltinIconOption">
+                            <Button Classes="BuiltinTile"
+                                    Classes.on="{Binding IsSelected}"
+                                    ToolTip.Tip="{Binding ToolTip}"
+                                    Click="OnBuiltinClick">
+                                <Image Source="{Binding Image}" Width="48" Height="48"
+                                       RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="正在加载…" FontSize="11" Margin="2,8,0,0"
+                           Foreground="{DynamicResource Text3Brush}"
+                           IsVisible="{Binding IsBuiltinLoading}" />
+                <TextBlock Text="{Binding BuiltinStatus}" FontSize="11" TextWrapping="Wrap"
+                           Margin="2,8,0,0"
+                           Foreground="{DynamicResource Text3Brush}"
+                           IsVisible="{Binding HasBuiltinStatus}" />
+            </StackPanel>
 
             <!-- SVG：代码直接贴，或者选一个 .svg 文件把代码读进来 -->
             <StackPanel Spacing="10" IsVisible="{Binding IsSvgMode}">

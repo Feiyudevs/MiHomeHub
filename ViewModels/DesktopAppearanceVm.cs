@@ -41,6 +41,15 @@ public partial class DesktopAppearanceVm : ObservableObject
         "#7043ED", "#101018", "#FFFFFF", "#81F467", "#ED4343", "#43ED61", "#4399ED", "#ED43BD",
     ];
 
+    /// <summary>
+    /// 前景色预设：前两支是深色底（白 / 浅灰）、后两支是浅色底与品牌色（墨黑 / 淡紫）。
+    /// 只列常用档，任意颜色仍走最右的自定义圆点。
+    /// </summary>
+    public static readonly string[] TextPresetHexes =
+    [
+        "#FFFFFF", "#C3CAD6", "#0B1220", "#B9AAFF",
+    ];
+
     private bool _loading;
     private IDisposable? _saveTimer;
 
@@ -49,8 +58,15 @@ public partial class DesktopAppearanceVm : ObservableObject
     [ObservableProperty] private bool _followTheme = true;
     [ObservableProperty] private string _colorHex = "";
 
+    /// <summary>前景色是否跟随主题（true = 未选前景色，文字按深/浅色主题自动取色）。</summary>
+    [ObservableProperty] private bool _followTextTheme = true;
+    [ObservableProperty] private string _textColorHex = "";
+
     /// <summary>预设色块（选中态随当前 hex 重算，不是记索引：手输任意 hex 也能对上）。</summary>
     public System.Collections.ObjectModel.ObservableCollection<ColorSwatch> Presets { get; } = new();
+
+    /// <summary>前景色的预设色块，选中态同样按当前 hex 重算。</summary>
+    public System.Collections.ObjectModel.ObservableCollection<ColorSwatch> TextPresets { get; } = new();
 
     /// <summary>
     /// 预设色最后的「自定义颜色」圆点：取过调色盘里的颜色就显示这枚颜色，
@@ -77,6 +93,29 @@ public partial class DesktopAppearanceVm : ObservableObject
     public bool IsCustomColorSelected => !FollowTheme
         && ExpandHex(ColorHex) is not null
         && !Presets.Any(p => p.IsSelected);
+
+    /// <summary>前景色的自定义圆点：取过调色盘里的颜色就显示那枚颜色，其余时候显示多色渐变。</summary>
+    public IBrush CustomTextColorBrush
+    {
+        get
+        {
+            if (IsCustomTextColorSelected)
+            {
+                var hex = ExpandHex(TextColorHex);
+                if (hex is not null)
+                {
+                    try { return new SolidColorBrush(Color.Parse(hex)); }
+                    catch { /* 坏值用渐变兜底 */ }
+                }
+            }
+            return CustomColorGradient;
+        }
+    }
+
+    /// <summary>前景色不是预设里的任何一枚时，自定义圆点才带选中环。</summary>
+    public bool IsCustomTextColorSelected => !FollowTextTheme
+        && ExpandHex(TextColorHex) is not null
+        && !TextPresets.Any(p => p.IsSelected);
 
     private static readonly IBrush CustomColorGradient = new LinearGradientBrush
     {
@@ -107,7 +146,9 @@ public partial class DesktopAppearanceVm : ObservableObject
     public DesktopAppearanceVm()
     {
         foreach (var hex in PresetHexes) Presets.Add(new ColorSwatch { Hex = hex });
+        foreach (var hex in TextPresetHexes) TextPresets.Add(new ColorSwatch { Hex = hex, ForText = true });
         RefreshPresets();
+        RefreshTextPresets();
     }
 
     public void Reload()
@@ -120,9 +161,13 @@ public partial class DesktopAppearanceVm : ObservableObject
             OpacityPercent = Math.Round(look.ClampedOpacity * 100);
             FollowTheme = string.IsNullOrWhiteSpace(look.BgColor);
             ColorHex = look.BgColor;
+            FollowTextTheme = string.IsNullOrWhiteSpace(look.TextColor);
+            TextColorHex = look.TextColor;
             OnPropertyChanged(nameof(OpacityText));
             OnPropertyChanged(nameof(IsCustom));
+            OnPropertyChanged(nameof(IsCustomText));
             RefreshPresets();
+            RefreshTextPresets();
         }
         finally
         {
@@ -136,6 +181,8 @@ public partial class DesktopAppearanceVm : ObservableObject
     public string OpacityText => $"{OpacityPercent:0}%";
 
     public bool IsCustom => !FollowTheme;
+
+    public bool IsCustomText => !FollowTextTheme;
 
     partial void OnGlassChanged(bool value) => Push();
 
@@ -164,6 +211,25 @@ public partial class DesktopAppearanceVm : ObservableObject
         OnPropertyChanged(nameof(IsCustomColorSelected));
     }
 
+    partial void OnFollowTextThemeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsCustomText));
+        if (value && TextColorHex.Length > 0)
+        {
+            _loading = true;
+            TextColorHex = "";
+            _loading = false;
+        }
+        RefreshTextPresets();
+        Push();
+    }
+
+    partial void OnTextColorHexChanged(string value)
+    {
+        OnPropertyChanged(nameof(CustomTextColorBrush));
+        OnPropertyChanged(nameof(IsCustomTextColorSelected));
+    }
+
     /// <summary>选自定义色：颜色走 hex，跟随主题自动关闭。</summary>
     [RelayCommand]
     private void PickColor(string? hex)
@@ -178,7 +244,25 @@ public partial class DesktopAppearanceVm : ObservableObject
         Push();
     }
 
-    /// <summary>恢复默认：底色跟随主题、透明度回到默认、毛玻璃打开。</summary>
+    /// <summary>选前景色：颜色走 hex，前景的「跟随主题」自动关掉。</summary>
+    [RelayCommand]
+    private void PickTextColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return;
+        _loading = true;
+        TextColorHex = hex;
+        FollowTextTheme = false;
+        _loading = false;
+        OnPropertyChanged(nameof(IsCustomText));
+        RefreshTextPresets();
+        Push();
+    }
+
+    /// <summary>前景色回到跟随主题（字色随深/浅色主题自动切换）。</summary>
+    [RelayCommand]
+    private void FollowTextThemeDefault() => FollowTextTheme = true;
+
+    /// <summary>恢复默认：底色跟随主题、透明度回到默认、毛玻璃打开、前景色跟随主题。</summary>
     [RelayCommand]
     private void RestoreDefault()
     {
@@ -187,10 +271,14 @@ public partial class DesktopAppearanceVm : ObservableObject
         ColorHex = "";
         Glass = true;
         OpacityPercent = DefaultOpacityPercent;
+        FollowTextTheme = true;
+        TextColorHex = "";
         _loading = false;
         OnPropertyChanged(nameof(IsCustom));
+        OnPropertyChanged(nameof(IsCustomText));
         OnPropertyChanged(nameof(OpacityText));
         RefreshPresets();
+        RefreshTextPresets();
         Push();
     }
 
@@ -207,6 +295,19 @@ public partial class DesktopAppearanceVm : ObservableObject
         OnPropertyChanged(nameof(IsCustomColorSelected));
     }
 
+    /// <summary>前景色预设的选中态，规则与背景色一致。</summary>
+    private void RefreshTextPresets()
+    {
+        foreach (var swatch in TextPresets)
+        {
+            swatch.IsSelected = !FollowTextTheme
+                && !string.IsNullOrWhiteSpace(TextColorHex)
+                && string.Equals(swatch.Hex, TextColorHex, StringComparison.OrdinalIgnoreCase);
+        }
+        OnPropertyChanged(nameof(CustomTextColorBrush));
+        OnPropertyChanged(nameof(IsCustomTextColorSelected));
+    }
+
     [RelayCommand]
     private void Close()
     {
@@ -221,6 +322,7 @@ public partial class DesktopAppearanceVm : ObservableObject
         look.Glass = Glass;
         look.Opacity = Math.Clamp(OpacityPercent / 100.0, MinOpacityPercent / 100.0, 1.0);
         look.BgColor = FollowTheme ? "" : ColorHex;
+        look.TextColor = FollowTextTheme ? "" : TextColorHex;
         DesktopHost.ApplyAppearance();
 
         _saveTimer?.Dispose();
@@ -370,6 +472,9 @@ public partial class DesktopAppearanceVm : ObservableObject
 public partial class ColorSwatch : ObservableObject
 {
     public required string Hex { get; init; }
+
+    /// <summary>这枚色块属于「前景色」那一行：同一个模板两处复用，点击时靠它分派到哪支命令。</summary>
+    public bool ForText { get; init; }
 
     public Avalonia.Media.IBrush Brush => new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse(Hex));
 

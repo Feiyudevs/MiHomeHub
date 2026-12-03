@@ -44,6 +44,9 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
     /// <summary>桌面分区不提供「隐藏设备」：隐藏只作用于主列表，这里菜单项随之收起。</summary>
     public ICommand? HideCardCommand => null;
 
+    /// <summary>「更改设备信息」也只放主列表菜单，分区里不重复出现。</summary>
+    public ICommand? EditCardInfoCommand => null;
+
     /// <summary>点场景卡 → 直接执行，与场景页那颗播放按钮同一个命令。</summary>
     public ICommand RunSceneCommand => Main.RunSceneCommand;
 

@@ -24,8 +24,15 @@ public enum HotkeyToastKind
     Failed
 }
 
+/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟。</summary>
+public enum HotkeyToastGlyph
+{
+    Bolt,
+    Clock
+}
+
 /// <summary>
-/// 快捷键 toast 的单例：复用同一个无边框窗口，连续触发只替换文案并重置计时，
+/// 桌面 toast 的单例：快捷键与定时任务共用同一个无边框窗口，连续触发只替换文案并重置计时，
 /// 不会叠出一串窗口。上浮淡入 → 停留 2.3s（底部进度条同步收回）→ 下沉淡出 → 隐藏。
 /// </summary>
 public static class HotkeyToast
@@ -39,19 +46,21 @@ public static class HotkeyToast
     private static HotkeyToastWindow? _window;
     private static CancellationTokenSource? _cts;
 
-    /// <summary>显示一条快捷键执行结果；任意线程可调，内部会切到 UI 线程。</summary>
-    public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done)
+    /// <summary>显示一条执行结果；任意线程可调，内部会切到 UI 线程。</summary>
+    public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
+        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Show(head, body, kind));
+            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph));
             return;
         }
 
-        ShowCore(head, body, kind);
+        ShowCore(head, body, kind, glyph);
     }
 
-    private static async void ShowCore(string head, string body, HotkeyToastKind kind)
+    private static async void ShowCore(string head, string body, HotkeyToastKind kind,
+        HotkeyToastGlyph glyph)
     {
         try
         {
@@ -62,7 +71,7 @@ public static class HotkeyToast
             var cts = new CancellationTokenSource();
             _cts = cts;
 
-            window.SetContent(head, body, kind);
+            window.SetContent(head, body, kind, glyph);
             window.ResetMotion();
             window.Opacity = 0;
             if (!window.IsVisible) window.Show();
@@ -109,7 +118,7 @@ public static class HotkeyToast
         }
         catch (Exception ex)
         {
-            DesktopLog.Write($"快捷键 toast 显示失败：{ex.Message}");
+            DesktopLog.Write($"提示 toast 显示失败：{ex.Message}");
         }
     }
 

@@ -1,0 +1,178 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Controls.TimeWheelPicker">
+    <!-- 时间选择：32 高触发器 + 浮层「时 / 分」双列滚轮。
+         交互与 FeiyuUI 的 FyTimePicker 一致（点选 / 滚轮 / 拖动吸附，确定才提交），
+         皮肤换成主工程的令牌，两个仓库互不引用、构建保持独立。 -->
+    <UserControl.Styles>
+        <Style Selector="Button.TimeTrigger">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="10,0,9,0" />
+            <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="7"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="7" Opacity="0"
+                                    Background="{DynamicResource HoverBrush}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.TimeTrigger:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.TimeTrigger:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <Style Selector="TextBlock#ValueText.empty">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+
+        <!-- 时分格子：底色 / 文字颜色都走类切换，主题换肤时跟着令牌走 -->
+        <Style Selector="Border.TimeCell">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.TimeCell TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.TimeCell.hov">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.TimeCell.hov TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.TimeCell.press">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Border.TimeCell.sel">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.TimeCell.sel TextBlock">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+
+    <Panel>
+        <Button x:Name="Trigger" Classes="TimeTrigger" ToolTip.Tip="选择时间">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                <Viewbox Width="14" Height="14" VerticalAlignment="Center">
+                    <Canvas Width="24" Height="24" Background="Transparent">
+                        <Path Data="{StaticResource GeoClock}" Stretch="None"
+                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.8"
+                              StrokeLineCap="Round" Fill="Transparent" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock x:Name="ValueText" Grid.Column="1" Text="22:00"
+                           FontSize="13" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" />
+                <Viewbox x:Name="Chevron" Grid.Column="2" Width="10" Height="10"
+                         VerticalAlignment="Center" RenderTransformOrigin="50%,50%">
+                    <Viewbox.RenderTransform>
+                        <RotateTransform Angle="0" />
+                    </Viewbox.RenderTransform>
+                    <Canvas Width="24" Height="24" Background="Transparent">
+                        <Path Data="M4,8 L12,16 L20,8" Stretch="None"
+                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="3"
+                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                    </Canvas>
+                </Viewbox>
+            </Grid>
+        </Button>
+
+        <Popup x:Name="PickerPopup"
+               Placement="BottomEdgeAlignedLeft"
+               VerticalOffset="-4"
+               HorizontalOffset="-8"
+               IsLightDismissEnabled="True">
+            <!-- 8px 留白给描边 / 圆角 / 投影，卡片贴边时不被裁掉 -->
+            <Panel Margin="8">
+                <Border Background="{DynamicResource DrawerBgBrush}"
+                        BorderBrush="{DynamicResource LineBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="12"
+                        BoxShadow="0 10 26 0 #40000000">
+                    <StackPanel Spacing="10">
+                        <!-- 大号当前值：冒号走弱色，时分保持主文字色 -->
+                        <StackPanel Orientation="Horizontal" Spacing="2"
+                                    HorizontalAlignment="Center">
+                            <TextBlock x:Name="BigHour" Text="22" FontSize="19"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text=":" FontSize="19" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock x:Name="BigMinute" Text="00" FontSize="19"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8"
+                                    HorizontalAlignment="Center">
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="时" Width="54" FontSize="11.5"
+                                           TextAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <ScrollViewer x:Name="HourScroll" Width="66" Height="160"
+                                              AllowAutoHide="True" ClipToBounds="True"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto"
+                                              Padding="0,0,12,0">
+                                    <StackPanel x:Name="HourList" Spacing="2" Width="54" />
+                                </ScrollViewer>
+                            </StackPanel>
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="分" Width="54" FontSize="11.5"
+                                           TextAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <ScrollViewer x:Name="MinuteScroll" Width="66" Height="160"
+                                              AllowAutoHide="True" ClipToBounds="True"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto"
+                                              Padding="0,0,12,0">
+                                    <StackPanel x:Name="MinuteList" Spacing="2" Width="54" />
+                                </ScrollViewer>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{DynamicResource LineBrush}" />
+
+                        <Grid ColumnDefinitions="Auto,8,Auto,*,Auto">
+                            <Button Classes="BtnGhost" Content="现在"
+                                    Height="28" MinWidth="0" Padding="10,0" FontSize="11.5"
+                                    HorizontalAlignment="Left" Click="OnNowClick" />
+                            <Button Grid.Column="2" Classes="BtnGhost" Content="取消"
+                                    Height="28" MinWidth="58" Padding="12,0" FontSize="11.5"
+                                    Click="OnCancelClick" />
+                            <Button Grid.Column="4" Classes="BtnPrimary" Content="确定"
+                                    Height="28" MinWidth="62" Padding="14,0" FontSize="11.5"
+                                    Margin="8,0,0,0" Click="OnConfirmClick" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Panel>
+        </Popup>
+    </Panel>
+</UserControl>

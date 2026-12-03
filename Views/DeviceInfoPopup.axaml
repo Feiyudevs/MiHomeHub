@@ -1,0 +1,108 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.DeviceInfoPopup"
+             x:DataType="vm:MainViewModel"
+             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+             IsVisible="{Binding IsDrawerInfoPopupOpen}">
+    <UserControl.Styles>
+        <!-- 图标入口只留一块圆角图，不跟宿主里那套 DeviceIconButton 局部样式绑死 -->
+        <Style Selector="Button.PopupIcon">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 直接复用软件已有的 DialogPopup：遮罩、标题栏、关闭钮、底部操作区都走同一套，
+         这里只提供正文。抽屉和桌面分区共用，点「更改图标」仍走原来的图标选择窗。 -->
+    <ctl:DialogPopup CardWidth="440" CardMaxHeight="620"
+                     CanDrag="False"
+                     ContentMargin="28,16,6,8"
+                     Title="更改信息"
+                     Subtitle="只改本机显示，不影响米家"
+                     IsOpen="True"
+                     CloseCommand="{Binding CloseDrawerInfoPopupCommand}">
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,14,0,0" Margin="28,0,22,20">
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button Classes="BtnGhost" Content="取消"
+                            Command="{Binding CancelDrawerNamesCommand}" />
+                    <Button Classes="BtnPrimary" Content="保存"
+                            Command="{Binding SaveDrawerNamesCommand}" />
+                </StackPanel>
+            </Border>
+        </ctl:DialogPopup.Footer>
+
+        <StackPanel Spacing="16">
+            <StackPanel Orientation="Horizontal" Spacing="16">
+                <Button Classes="PopupIcon" Width="64" Height="64"
+                        Command="{Binding EditInfoDeviceIconCommand}"
+                        ToolTip.Tip="点击更换设备图标">
+                    <Panel Width="64" Height="64">
+                        <Panel IsVisible="{Binding !InfoDevice.HasCustomIcon}">
+                            <Border CornerRadius="18"
+                                    IsVisible="{Binding InfoDevice.Icon, Converter={x:Static ObjectConverters.IsNull}}">
+                                <Path Width="32" Height="32" Stretch="Uniform" StrokeThickness="1.7"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Accent2Brush}"
+                                      Data="{Binding InfoDevice, Converter={StaticResource DeviceIcon}}" />
+                            </Border>
+                            <Border Classes="DevPhoto" Width="64" Height="64"
+                                    IsVisible="{Binding InfoDevice.Icon, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                <Image Source="{Binding InfoDevice.Icon}" Stretch="Uniform"
+                                       RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                            </Border>
+                        </Panel>
+                        <ctl:RoundedImage Width="64" Height="64" CornerRadius="18"
+                                          IsHitTestVisible="False"
+                                          IsVisible="{Binding InfoDevice.HasCustomIcon}"
+                                          Source="{Binding InfoDevice.CustomIcon.Image}" />
+                    </Panel>
+                </Button>
+                <StackPanel VerticalAlignment="Center" Spacing="4">
+                    <TextBlock Text="设备图标" FontSize="12"
+                               Foreground="{DynamicResource Text3Brush}" />
+                    <Button Classes="BtnGhost" Height="30" Padding="14,0"
+                            FontSize="12" Content="更改图标"
+                            Command="{Binding EditInfoDeviceIconCommand}" />
+                </StackPanel>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <TextBlock Text="设备名称" FontSize="12" Width="56" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
+                <TextBox Grid.Column="1" Height="38" MaxLength="20"
+                         Text="{Binding DrawerDeviceName, Mode=TwoWay}"
+                         Watermark="最多 20 个字"
+                         KeyDown="OnKeyDown" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <TextBlock Text="房间" FontSize="12" Width="56" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
+                <ctl:OptionPicker Grid.Column="1" Classes="wide" VerticalAlignment="Center"
+                                  Options="{Binding DrawerRoomOptions}"
+                                  SelectedValue="{Binding DrawerRoom, Mode=TwoWay}" />
+            </Grid>
+
+            <Button Classes="BtnGhost" Height="26" Padding="10,0" HorizontalAlignment="Left"
+                    FontSize="11.5" Content="恢复默认名"
+                    IsVisible="{Binding HasCustomDrawerName}"
+                    Command="{Binding RestoreDrawerDeviceNameCommand}" />
+            <TextBlock Text="{Binding DrawerNameError}" FontSize="11.5" TextWrapping="Wrap"
+                       Foreground="{DynamicResource DangerBrush}"
+                       IsVisible="{Binding DrawerNameError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        </StackPanel>
+    </ctl:DialogPopup>
+</UserControl>
+
+

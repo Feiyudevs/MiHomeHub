@@ -113,7 +113,8 @@ public sealed partial class RoomChip : ObservableObject
 
 /// <summary>一次「换图标」请求：房间按名称、场景按 scene_id、设备按 did，Label 用作弹窗标题。</summary>
 /// <param name="FromEditor">true = 从场景编辑弹窗里发起；独立场景窗要用自己的窗口当宿主，主窗口据此让路。</param>
-public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false)
+public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false,
+    string? Description = null)
 {
     public bool IsRoom => Scope == CustomIconStore.RoomScope;
     public bool IsDevice => Scope == CustomIconStore.DeviceScope;

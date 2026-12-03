@@ -1,0 +1,123 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using MiHomeHub.ViewModels;
+
+namespace MiHomeHub.Views;
+
+/// <summary>
+/// 「新建 / 编辑定时」弹窗宿主：无边框透明窗体里放一张居中的 DialogPopup 卡片。
+/// 草稿都在 <see cref="TimerEditorVm"/> 上，这里只管开窗、铺满父窗口和弹设备选择器。
+/// </summary>
+public partial class TimerEditorWindow : Window
+{
+    /// <summary>卡片相对窗口四周的留白：宽度要够投影，高度再留出标题与投影。</summary>
+    private const double EdgePadding = 96;
+
+    private readonly TimerEditorVm _vm;
+
+    private Window? _owner;
+
+    /// <summary>设备选择窗是否已经开着（防双击连开两个）。</summary>
+    private bool _devicePickerOpen;
+
+    public TimerEditorWindow(TimerEditorVm vm)
+    {
+        InitializeComponent();
+        _vm = vm;
+        DataContext = vm;
+        vm.CloseRequested += OnCloseRequested;
+        vm.ActionEditRequested += OnActionEditRequested;
+        Closed += OnClosed;
+    }
+
+    /// <summary>铺满父窗口客户区并让卡片居中，遮罩范围与其它弹窗一致。</summary>
+    public void FitTo(Window owner)
+    {
+        _owner = owner;
+        ApplyBounds();
+
+        owner.PositionChanged += OnOwnerMoved;
+        owner.SizeChanged += OnOwnerResized;
+    }
+
+    private void ApplyBounds()
+    {
+        if (_owner == null) return;
+
+        var size = _owner.ClientSize;
+        Width = Math.Max(420, size.Width);
+        Height = Math.Max(360, size.Height);
+        Position = _owner.PointToScreen(new Point(0, 0));
+
+        EditorPopup.CardWidth = Math.Min(520, Math.Max(340, Width - EdgePadding));
+        EditorPopup.CardMaxHeight = Math.Max(320, Height - EdgePadding);
+    }
+
+    private void OnOwnerMoved(object? sender, PixelPointEventArgs e) => ApplyBounds();
+
+    private void OnOwnerResized(object? sender, SizeChangedEventArgs e) => ApplyBounds();
+
+    /// <summary>设备行：弹出与触发条件 / 添加动作同一套的选择窗，回来交给视图模型拉属性。</summary>
+    private async void OnPickDeviceClick(object? sender, RoutedEventArgs e)
+    {
+        if (_devicePickerOpen) return;
+
+        _devicePickerOpen = true;
+        try
+        {
+            var picker = new TargetPickerWindow();
+            picker.ConfigureSingleDevice(_vm.DeviceCandidates, null,
+                "点一台设备选中，确定后加入定时动作",
+                "确定后回到定时编辑，继续选属性和值");
+            picker.FitTo(this);
+
+            await picker.ShowDialog(this);
+            if (picker.SelectedDevice is { } device) _vm.SelectDevice(device);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[TimerEditor] 打开设备选择窗失败：{ex.Message}");
+        }
+        finally
+        {
+            _devicePickerOpen = false;
+        }
+    }
+
+    /// <summary>Esc 等同于「取消」，和遮罩点击、右上角关闭走同一个出口。</summary>
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+        _vm.CancelCommand.Execute(null);
+    }
+
+    /// <summary>视图模型保存 / 取消 / 删除完成后自己关窗。</summary>
+    private void OnCloseRequested() => Close();
+
+    /// <summary>点已有动作回填后，把下方设备 / 属性 / 值编辑区滚进视野。</summary>
+    private void OnActionEditRequested() =>
+        Dispatcher.UIThread.Post(() => ActionEditorCard.BringIntoView(), DispatcherPriority.Loaded);
+
+    /// <summary>窗口被直接关掉时摘掉宿主监听（草稿没有落盘，等同取消）。</summary>
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _vm.CloseRequested -= OnCloseRequested;
+        _vm.ActionEditRequested -= OnActionEditRequested;
+
+        if (_owner != null)
+        {
+            _owner.PositionChanged -= OnOwnerMoved;
+            _owner.SizeChanged -= OnOwnerResized;
+            _owner = null;
+        }
+    }
+}

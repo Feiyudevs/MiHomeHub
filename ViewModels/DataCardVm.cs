@@ -329,7 +329,8 @@ public partial class DataCardVm : DesktopZoneVm
     /// 只有拖动右下角把手或点「切换大小」才会偏离，平时是禁用态。
     /// </summary>
     public override bool HasCustomSize
-        => Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5;
+        => !IsLocked
+           && (Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5);
 
     /// <summary>
     /// 四周拖拽的尺寸上下限（DIP）：大卡最低 200×150（半宽 = 两列并排的最小单位，

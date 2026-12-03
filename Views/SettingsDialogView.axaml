@@ -5,6 +5,22 @@
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.SettingsDialogView"
              x:DataType="vm:MainViewModel">
+    <UserControl.Resources>
+        <!-- 预设色块模板：背景色与前景色两行共用同一份 -->
+        <DataTemplate x:Key="ColorSwatchTemplate" x:DataType="vm:ColorSwatch">
+            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnSwatchClick"
+                    ToolTip.Tip="{Binding Hex}">
+                <Panel>
+                    <Border Width="20" Height="20" CornerRadius="10"
+                            Background="{Binding Brush}"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" />
+                    <Border Width="26" Height="26" CornerRadius="13"
+                            BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}"
+                            IsVisible="{Binding IsSelected}" />
+                </Panel>
+            </Button>
+        </DataTemplate>
+    </UserControl.Resources>
     <UserControl.Styles>
         <!-- 分区卡：设置页里的次级卡片。底色比外层 Card 再亮/暗一档，靠 1px 淡描边分层；
              不叠投影，避免一屏里出现十几个各自带阴影的小块 -->
@@ -169,6 +185,26 @@
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding HideSwitches}" />
                         </Grid>
+                        <!-- 按键独立：多键开关拆成一路一张卡，列表里就能逐路开关，不用每次都进详情 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" StrokeThickness="1.7"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="M3,6 H10 V18 H3 Z M14,6 H21 V18 H14 Z" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="按键独立成卡片" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="双键 / 多键开关在列表里一个键一张卡，直接在卡片上开关"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding SplitSwitchKeys}" />
+                        </Grid>
                         <!-- 默认音箱：小爱语音指令的落点，只在有音箱时出现 -->
                         <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasSpeaker}">
                             <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
@@ -308,30 +344,16 @@
 
                         <!-- 背景色 -->
                         <StackPanel Spacing="10">
-                            <TextBlock Text="背景" FontSize="13" FontWeight="Normal"
+                            <TextBlock Text="背景色" FontSize="13" FontWeight="Normal"
                                        Foreground="{DynamicResource Text2Brush}" />
                             <StackPanel Orientation="Horizontal" Spacing="7">
-                                <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}">
+                                <ItemsControl ItemsSource="{Binding DesktopAppearance.Presets}"
+                                              ItemTemplate="{StaticResource ColorSwatchTemplate}">
                                     <ItemsControl.ItemsPanel>
                                         <ItemsPanelTemplate>
                                             <StackPanel Orientation="Horizontal" Spacing="7" />
                                         </ItemsPanelTemplate>
                                     </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ColorSwatch">
-                                            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnSwatchClick"
-                                                    ToolTip.Tip="{Binding Hex}">
-                                                <Panel>
-                                                    <Border Width="20" Height="20" CornerRadius="10"
-                                                            Background="{Binding Brush}"
-                                                            BorderThickness="1" BorderBrush="#33FFFFFF" />
-                                                    <Border Width="26" Height="26" CornerRadius="13"
-                                                            BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}"
-                                                            IsVisible="{Binding IsSelected}" />
-                                                </Panel>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                                 <Button Classes="ColorOrb"
                                         Classes.on="{Binding DesktopAppearance.IsCustomColorSelected}"
@@ -342,6 +364,35 @@
                             <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
                                        IsVisible="{Binding DesktopAppearance.FollowTheme}" />
                         </StackPanel>
+
+                        <!-- 前景色一行：桌面组件上的文字与图标统一换色，三档浓淡层级保持不变 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <TextBlock Text="前景色" FontSize="13" FontWeight="Normal" Margin="0,0,10,0"
+                                       Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7">
+                                <ItemsControl ItemsSource="{Binding DesktopAppearance.TextPresets}"
+                                              ItemTemplate="{StaticResource ColorSwatchTemplate}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="7" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                                <Button Classes="ColorOrb"
+                                        Classes.on="{Binding DesktopAppearance.IsCustomTextColorSelected}"
+                                        Background="{Binding DesktopAppearance.CustomTextColorBrush}"
+                                        Click="OnCustomTextColorClick"
+                                        ToolTip.Tip="自定义前景色（打开调色盘）" />
+                            </StackPanel>
+                            <Grid Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0">
+                                <TextBlock Classes="Hint" Text="随主题" IsVisible="{Binding DesktopAppearance.FollowTextTheme}"
+                                           VerticalAlignment="Center" />
+                                <Button Classes="BtnGhost" Height="24" Padding="9,0" FontSize="11"
+                                        Content="跟随主题"
+                                        Command="{Binding DesktopAppearance.FollowTextThemeDefaultCommand}"
+                                        IsVisible="{Binding DesktopAppearance.IsCustomText}" />
+                            </Grid>
+                        </Grid>
 
                         <!-- 背景浓度 -->
                         <StackPanel Spacing="8">

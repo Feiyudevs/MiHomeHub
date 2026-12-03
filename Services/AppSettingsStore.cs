@@ -89,6 +89,30 @@ public static class AppSettingsStore
     /// <summary>true = 设备列表不显示墙壁开关 / 场景按键（多键并入所属开关）；false = 全部显示。</summary>
     public static bool HideSwitches { get; private set; }
 
+    /// <summary>
+    /// true = 多键开关在设备列表里按「一个键一张卡」铺开，直接在卡片上开关；
+    /// false = 仍是一台设备一张卡，逐路操作进详情抽屉。
+    /// </summary>
+    public static bool SplitSwitchKeys { get; private set; }
+
+    /// <summary>
+    /// 每键的本机命名：key = 父设备 did，内层 key = 通道 siid，value = 用户起的名字。
+    /// 命名只影响本机显示，父设备的灯具胶囊和拆出去的按键卡共用同一份。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelNames = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每键的本机房间：key = 父设备 did，内层 key = 通道 siid，value = 房间名。
+    /// 只影响拆出去的按键卡和首页分组，父设备仍按自己的房间显示；没设过的键跟父设备走。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelRooms = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每键绑定的真实设备：key = 父设备 did，内层 key = 通道 siid，value = 被绑定设备 did。
+    /// 无线 / 凌动按键自己没有持久通断态，绑一台能报状态的灯或插座后，卡片和灯光统计都跟那台设备走。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelBinds = new(StringComparer.Ordinal);
+
     /// <summary>用户单独隐藏的设备 did：主列表里折到末尾的「已隐藏」区，控制与场景不受影响。</summary>
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
 
@@ -177,6 +201,10 @@ public static class AppSettingsStore
     /// 只影响本机显示，不写回米家；灯组、共享设备、个人蓝牙设备都能靠它手动归位。</summary>
     private static Dictionary<string, string> _roomOverrides = new(StringComparer.Ordinal);
 
+    /// <summary>本机设备名覆盖：key = 设备 did（多键子设备用父 did），value = 名字。
+    /// 只影响本机显示，不写回米家；刷新云端列表后仍按这份名字显示。</summary>
+    private static Dictionary<string, string> _deviceNames = new(StringComparer.Ordinal);
+
     /// <summary>
     /// 手动标成灯具的开关：key = 设备 did，value = 通道 siid 列表；
     /// 0 表示没有通道的整机开关（插座 / 通断器）整台算一盏灯。
@@ -245,6 +273,47 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("splitSwitchKeys", out var ssk))
+                SplitSwitchKeys = ssk.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("channelNames", out var cn) && cn.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cn.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var names = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } name)
+                            names[pair.Name] = name;
+                    if (names.Count > 0) _channelNames[item.Name] = names;
+                }
+            }
+            if (root.TryGetProperty("channelRooms", out var cr) && cr.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cr.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var rooms = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } room)
+                            rooms[pair.Name] = room;
+                    if (rooms.Count > 0) _channelRooms[item.Name] = rooms;
+                }
+            }
+            if (root.TryGetProperty("channelBinds", out var cb) && cb.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cb.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var binds = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } did)
+                            binds[pair.Name] = did;
+                    if (binds.Count > 0) _channelBinds[item.Name] = binds;
+                }
+            }
             if (root.TryGetProperty("homeId", out var hid) && hid.ValueKind == JsonValueKind.String)
                 HomeId = hid.GetString() ?? "";
             if (root.TryGetProperty("hiddenDids", out var hd) && hd.ValueKind == JsonValueKind.Array)
@@ -332,6 +401,13 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind == JsonValueKind.String &&
                         item.Value.GetString() is { Length: > 0 } room)
                         _roomOverrides[item.Name] = room;
+            }
+            if (root.TryGetProperty("deviceNames", out var devNames) && devNames.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in devNames.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.String &&
+                        item.Value.GetString() is { Length: > 0 } name)
+                        _deviceNames[item.Name] = name;
             }
             if (root.TryGetProperty("lightMarks", out var lm) && lm.ValueKind == JsonValueKind.Object)
             {
@@ -476,7 +552,125 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>单独隐藏的设备清单；写盘只存 did。</summary>
+    /// <summary>多键开关是否拆成「一个键一张卡」。</summary>
+    public static void SetSplitSwitchKeys(bool on)
+    {
+        if (SplitSwitchKeys == on) return;
+        SplitSwitchKeys = on;
+        Save();
+    }
+
+    /// <summary>取某一路按键的本机命名；没起过名返回空串。</summary>
+    public static string GetChannelName(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelNames.TryGetValue(did, out var names) &&
+               names.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var name)
+            ? name
+            : "";
+    }
+
+    /// <summary>给某一路按键起名 / 清名（传空 = 恢复规格里的默认名）。</summary>
+    public static void SetChannelName(string did, int siid, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (name ?? "").Trim();
+        if (value.Length > 16) value = value[..16];
+
+        if (!_channelNames.TryGetValue(did, out var names))
+        {
+            if (value.Length == 0) return;
+            names = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelNames[did] = names;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!names.Remove(key)) return;
+            if (names.Count == 0) _channelNames.Remove(did);
+        }
+        else
+        {
+            if (names.TryGetValue(key, out var old) && old == value) return;
+            names[key] = value;
+        }
+        Save();
+    }
+
+    /// <summary>取某一路按键单独归到的房间；没设过返回空串（调用方回落到父设备房间）。</summary>
+    public static string GetChannelRoom(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelRooms.TryGetValue(did, out var rooms) &&
+               rooms.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var room)
+            ? room
+            : "";
+    }
+
+    /// <summary>把某一路按键单独归到房间；传空 = 恢复跟随父设备。</summary>
+    public static void SetChannelRoom(string did, int siid, string? room)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (room ?? "").Trim();
+
+        if (!_channelRooms.TryGetValue(did, out var rooms))
+        {
+            if (value.Length == 0) return;
+            rooms = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelRooms[did] = rooms;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!rooms.Remove(key)) return;
+            if (rooms.Count == 0) _channelRooms.Remove(did);
+        }
+        else
+        {
+            if (rooms.TryGetValue(key, out var old) && old == value) return;
+            rooms[key] = value;
+        }
+        Save();
+    }
+
+    /// <summary>取某一路按键绑定的真实设备 did；没绑过返回空串。</summary>
+    public static string GetChannelBind(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelBinds.TryGetValue(did, out var binds) &&
+               binds.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var boundDid)
+            ? boundDid
+            : "";
+    }
+
+    /// <summary>给某一路按键绑定 / 解绑真实设备；传空 = 解绑。</summary>
+    public static void SetChannelBind(string did, int siid, string? boundDid)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (boundDid ?? "").Trim();
+
+        if (!_channelBinds.TryGetValue(did, out var binds))
+        {
+            if (value.Length == 0) return;
+            binds = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelBinds[did] = binds;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!binds.Remove(key)) return;
+            if (binds.Count == 0) _channelBinds.Remove(did);
+        }
+        else
+        {
+            if (binds.TryGetValue(key, out var old) && old == value) return;
+            binds[key] = value;
+        }
+        Save();
+    }
     public static void SetHiddenDids(IEnumerable<string> dids)
     {
         HiddenDids = dids.Where(d => d.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
@@ -744,6 +938,33 @@ public static class AppSettingsStore
         if (!string.IsNullOrEmpty(did) && _roomOverrides.Remove(did)) Save();
     }
 
+    /// <summary>这台设备有没有本机改名；有则优先于米家下发的名字。</summary>
+    public static bool TryGetDeviceName(string did, out string name)
+    {
+        name = "";
+        if (string.IsNullOrEmpty(did) || !_deviceNames.TryGetValue(did, out var found) ||
+            string.IsNullOrEmpty(found)) return false;
+        name = found;
+        return true;
+    }
+
+    /// <summary>记住这台设备在本机显示的名字。只写本机，不调米家接口。</summary>
+    public static void SetDeviceName(string did, string name)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = (name ?? "").Trim();
+        if (value.Length == 0) return;
+        if (_deviceNames.TryGetValue(did, out var old) && old == value) return;
+        _deviceNames[did] = value;
+        Save();
+    }
+
+    /// <summary>清掉本机改名，回到米家下发的设备名。</summary>
+    public static void ClearDeviceName(string did)
+    {
+        if (!string.IsNullOrEmpty(did) && _deviceNames.Remove(did)) Save();
+    }
+
     /// <summary>这台设备手动标了哪几路为灯具；没有标注返回空数组（0 = 整台开关）。</summary>
     public static IReadOnlyList<int> GetLightMarks(string did)
         => !string.IsNullOrEmpty(did) && _lightMarks.TryGetValue(did, out var found)
@@ -783,6 +1004,10 @@ public static class AppSettingsStore
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
+            splitSwitchKeys = SplitSwitchKeys,
+            channelNames = _channelNames,
+            channelRooms = _channelRooms,
+            channelBinds = _channelBinds,
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
@@ -801,6 +1026,7 @@ public static class AppSettingsStore
             uiScale = UiScale,
             lightRanges = _lightRanges,
             roomOverrides = _roomOverrides,
+            deviceNames = _deviceNames,
             lightMarks = _lightMarks
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受

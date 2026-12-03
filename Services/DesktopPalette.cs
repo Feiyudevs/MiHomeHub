@@ -69,13 +69,13 @@ internal static class DesktopPalette
     private const double OpaqueDensity = 1.0;
 
     /// <summary>
-    /// 纸白档的浓度下限。白色的坑在「半透」：34% 的白叠在深色壁纸上出来是一块脏灰，
-    /// 还会把壁纸的紫红光透上来染成脏粉。所以白底整体抬高 —— 滑杆最左也是干净的浅灰纸，拉满是近白。
-    /// 留 0.20 的跨度，拖起来仍然看得出深浅，不至于又变成「拖了没反应」。
+    /// 纸白档的浓度上限（拉满时的近白）。下限就是 0：滑杆值本身就是白纱的 alpha。
+    /// <para>
+    /// 早先为了「白底叠在深色壁纸上不发脏灰」垫过 0.45 的下限，代价是白卡永远糊着一层白，
+    /// 滑杆拉到 0% 也只从「很白」变成「比较白」，壁纸根本透不出来（用户反馈「不够透」）。
+    /// 现在 0% 就是纯磨砂、无底色；嫌太透把滑杆往右拉，可读性交还给用户自己权衡。
+    /// </para>
     /// </summary>
-    private const double PaperBase = 0.78;
-
-    /// <summary>纸白档的浓度上限（拉满时的近白）。</summary>
     private const double PaperMax = 0.985;
 
     /// <summary>
@@ -111,8 +111,32 @@ internal static class DesktopPalette
         var density = Math.Clamp(look.ClampedOpacity, MinDensity, MaxDensity);
         var t = density / MaxDensity;
 
-        if (IsLight(look)) return PaperBase + (PaperMax - PaperBase) * t;
+        if (IsLight(look)) return PaperMax * t;
         return density;
+    }
+
+    /// <summary>
+    /// 浅色卡面下「设备卡 / 面板」这一层的内衬。全局那份 <c>DskCardBrush</c> 浅色档是 90% 白，
+    /// 白卡一透，这层就成了新的实心板，整块分区照样不透 —— 改成跟着浓度走的淡墨：
+    /// 浓度越高沉得越明显（拉满时仍是能衬出层次的一档灰），0% 时几乎不着色，壁纸整片透上来。
+    /// 深色档返回 null，继续用 XAML 里那支 6% 白，不受这次改动影响。
+    /// </summary>
+    public static IBrush? PaperTileBrush(DesktopAppearance look)
+    {
+        if (!IsLight(look)) return null;
+        var a = (byte)Math.Clamp(Math.Round(255 * (0.04 + 0.08 * CardDensity(look))), 0, 255);
+        return new SolidColorBrush(Color.FromArgb(a, Dark.R, Dark.G, Dark.B));
+    }
+
+    /// <summary>
+    /// 浅色卡面下的电源键 / 播放键底色（全局 <c>DskSwitchBrush</c> 是 70% 白）。
+    /// 白卡透下来以后，固定的近白圆底会变成浮在壁纸上的白点，同样跟着浓度淡一档。
+    /// </summary>
+    public static IBrush? PaperSwitchBrush(DesktopAppearance look)
+    {
+        if (!IsLight(look)) return null;
+        var a = (byte)Math.Clamp(Math.Round(255 * (0.28 + 0.42 * CardDensity(look))), 0, 255);
+        return new SolidColorBrush(Color.FromArgb(a, 231, 235, 243));
     }
 
     /// <summary>悬停抬亮一档的底色（图标格、标题栏按钮用）；低浓度下也要看得见。</summary>
@@ -217,6 +241,55 @@ internal static class DesktopPalette
 
     /// <summary>描边颜色：分区固定深色底，所以恒用淡白描边。</summary>
     public static Color BorderColor() => Color.FromArgb(26, 255, 255, 255);
+
+    /// <summary>
+    /// 桌面组件的三档文字色资源键（主 / 次级 / 三级）。
+    /// 分区窗、数据卡窗都是独立顶层窗，主题资源从 Application 取；
+    /// 用户自定义前景色时把这三支键覆盖到窗口自己的 Resources 上，
+    /// 组件里的 <c>DynamicResource DskTextBrush</c> 就会改走用户挑的颜色。
+    /// </summary>
+    public static readonly string[] TextResourceKeys = ["DskTextBrush", "DskText2Brush", "DskText3Brush"];
+
+    /// <summary>
+    /// 三档文字的透明度：主 100%、次 75%、三级 58%，与主题里的 DskText*Brush 同档。
+    /// 自定义前景色只换色相，浓淡层级保持不变 —— 不然标题和说明文字会糊成一片。
+    /// </summary>
+    private static readonly byte[] TextAlphas = [255, 191, 148];
+
+    /// <summary>用户是否指定了可解析的前景色。</summary>
+    public static bool HasTextColor(DesktopAppearance look)
+        => !string.IsNullOrWhiteSpace(look.TextColor) && TryParse(look.TextColor, out _);
+
+    /// <summary>
+    /// 把自定义前景色写进窗口级资源；跟随主题时把这三支键写回当前主题的原始色
+    /// （写回而不是摘掉，和 ApplyTileResources 同一套，避免不同系统上资源回落顺序不一致）。
+    /// 只碰这三支键，主题里那一份不动。
+    /// </summary>
+    public static void ApplyTextResources(Avalonia.Controls.IResourceDictionary resources, DesktopAppearance look)
+    {
+        var variant = IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+
+        if (!HasTextColor(look))
+        {
+            // 跟随主题：直接把三支键写回当前主题的原始色（拿不到就摘掉），
+            // DynamicResource 随即按新值重取 —— 与 ApplyTileResources 同一套做法。
+            foreach (var key in TextResourceKeys)
+            {
+                if (Application.Current?.TryGetResource(key, variant, out var res) == true && res is IBrush brush)
+                    resources[key] = brush;
+                else if (resources.ContainsKey(key))
+                    resources.Remove(key);
+            }
+            return;
+        }
+
+        TryParse(look.TextColor, out var color);
+        for (var i = 0; i < TextResourceKeys.Length; i++)
+        {
+            var a = TextAlphas[Math.Min(i, TextAlphas.Length - 1)];
+            resources[TextResourceKeys[i]] = new SolidColorBrush(Color.FromArgb(a, color.R, color.G, color.B));
+        }
+    }
 
     /// <summary>卡片描边：深色底用淡白线，纸白底用淡黑线，1px 只负责把卡片从壁纸上勾出来。</summary>
     public static Color CardBorderColor(DesktopAppearance look)

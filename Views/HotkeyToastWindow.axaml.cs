@@ -10,12 +10,16 @@ using MiHomeHub.Services;
 namespace MiHomeHub.Views;
 
 /// <summary>
-/// 快捷键触发时的桌面 toast：无边框、置顶、不抢焦点，贴在主屏工作区右下角。
+/// 快捷键 / 定时任务触发时的桌面 toast：无边框、置顶、不抢焦点，贴在主屏工作区右下角。
 /// 只负责「长什么样 + 摆在哪」，显隐节奏与复用由 <see cref="Services.HotkeyToast"/> 控制。
 /// 开关状态靠图标底色、状态徽标（已开启 / 已关闭）、进度条三者同时表达，彩色一目了然。
 /// </summary>
 public partial class HotkeyToastWindow : Window
 {
+    /// <summary>定时任务用的时钟图标（24 网格，与 GeoClock 同形）。</summary>
+    private static readonly Geometry ClockIcon = Geometry.Parse(
+        "M12,4 A8,8 0 1 1 12,20 A8,8 0 1 1 12,4 M12,8 L12,12 L15,14");
+
     /// <summary>离屏幕右下角的留白（DIP）。</summary>
     private const int ScreenMargin = 18;
 
@@ -24,6 +28,7 @@ public partial class HotkeyToastWindow : Window
 
     private readonly TranslateTransform _lift = new();
     private readonly ScaleTransform _progressScale = new();
+    private readonly Geometry? _boltIcon;
 
     private bool _repositionQueued;
 
@@ -31,6 +36,7 @@ public partial class HotkeyToastWindow : Window
     {
         InitializeComponent();
 
+        _boltIcon = IconPath.Data;
         Card.RenderTransform = _lift;
         ProgressFill.RenderTransform = _progressScale;
 
@@ -39,11 +45,13 @@ public partial class HotkeyToastWindow : Window
         SizeChanged += (_, _) => RepositionSoon();
     }
 
-    /// <summary>写入两行文案与开关状态：第一行是快捷键名，第二行是这次执行结果。</summary>
-    public void SetContent(string head, string body, HotkeyToastKind kind)
+    /// <summary>写入两行文案、开关状态与左侧图标：第一行是任务名，第二行是这次执行结果。</summary>
+    public void SetContent(string head, string body, HotkeyToastKind kind,
+        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt)
     {
         HeadText.Text = head;
         BodyText.Text = body;
+        IconPath.Data = glyph == HotkeyToastGlyph.Clock ? ClockIcon : _boltIcon;
         StateText.Text = kind switch
         {
             HotkeyToastKind.On => "已开启",

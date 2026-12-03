@@ -26,7 +26,15 @@ public enum SpecControlKind
 public sealed class SpecOptionDef
 {
     public required int Value { get; init; }
+
+    /// <summary>展示用标签：中文 comment 优先，英文标签已按词表中文化。</summary>
     public required string Label { get; init; }
+
+    /// <summary>
+    /// 规格原文标签（未中文化、未清理括号）。浴霸这类按语义挑档位的设备要同时认
+    /// 「制热 / Heat」两种写法，只靠中文化后的标签会把英文规格机型的模式认丢。
+    /// </summary>
+    public string RawLabel { get; init; } = "";
 }
 
 /// <summary>规格里的一个属性（已展平，带所属服务信息）。</summary>
@@ -158,6 +166,9 @@ public sealed class SpecEventDef
     /// <summary>事件短名（urn 第 4 段），如 lock-event。</summary>
     public required string Name { get; init; }
 
+    /// <summary>所属服务的短名（switch-sensor / rotate-sensor 等），用来区分按键协议。</summary>
+    public required string ServiceName { get; init; }
+
     /// <summary>展示名：中文 comment 优先，缺失时退回英文 description。</summary>
     public required string Desc { get; init; }
 
@@ -258,8 +269,39 @@ public sealed class DeviceSpec
         ["electric-power"] = new[] { "power", "surge-power", "active-power" },
         ["voltage"] = new[] { "electric-voltage" },
         ["electric-current"] = new[] { "current" },
-        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" }
+        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" },
+        // 人体传感器 / 人在传感器的照度在米家人体传感器品类模板里叫 illumination
+        ["illuminance"] = new[] { "illumination", "light-level", "light-intensity", "lux" }
     };
+
+    /// <summary>照度属性：人体传感器用 illumination，少数三方机型用 light-level。</summary>
+    public SpecPropertyDef? FindIllumination() => FindMetric("illuminance");
+
+    /// <summary>"有人/无人" 状态属性：人在传感器用 occupancy-status / presence，部分人体传感器也给一个 bool。</summary>
+    public SpecPropertyDef? FindPresenceState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "occupancy-status" or "occupancy" or "presence" or "presence-status"
+            or "human-presence" or "human-presence-status" or "person-presence"
+            or "has-person" or "someone-exists" or "person-exists");
+
+    /// <summary>移动状态属性：多数人体传感器用 motion-detected / motion-state。</summary>
+    public SpecPropertyDef? FindMotionState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "motion-detected" or "motion-state" or "motion" or "motion-status"
+            or "movement" or "move" or "has-motion");
+
+    /// <summary>无人持续时间属性：到达设定时长后上报分钟数，有人移动时上报 0。</summary>
+    public SpecPropertyDef? FindNoMotionDuration() => Properties.FirstOrDefault(p =>
+        p.Readable && p.IsNumeric &&
+        p.Name is "no-motion-duration" or "no-one-duration" or "no-person-duration"
+            or "no-motion-time" or "no-one-time" or "unoccupied-duration"
+            or "absence-duration" or "empty-duration");
+
+    /// <summary>有人持续时间属性（人在传感器会报，单位分钟）。</summary>
+    public SpecPropertyDef? FindSomeoneDuration() => Properties.FirstOrDefault(p =>
+        p.Readable && p.IsNumeric &&
+        p.Name is "has-someone-duration" or "someone-duration" or "has-person-duration"
+            or "presence-duration" or "occupied-duration");
 
     public SpecPropertyDef? FindProp(string name) =>
         Properties.FirstOrDefault(x => x.Readable && x.Name == name);
@@ -286,6 +328,20 @@ public sealed class DeviceSpec
 
     public SpecActionDef? FindAction(params string[] names) =>
         Actions.FirstOrDefault(a => names.Contains(a.Name, StringComparer.Ordinal));
+
+    /// <summary>
+    /// 某一路开关的工作模式属性（switch.mode）。只认值表里带无线 / 凌动的，
+    /// 避免把别的同名 mode（比如指示灯模式）当成按键模式。
+    /// </summary>
+    public SpecPropertyDef? FindSwitchMode(int siid) =>
+        Properties.FirstOrDefault(p => p.Siid == siid && p.Name == "mode" && p.Options.Any(o =>
+            o.RawLabel.Contains("wireless", StringComparison.OrdinalIgnoreCase) ||
+            o.Label.Contains("无线", StringComparison.Ordinal) ||
+            o.Label.Contains("凌动", StringComparison.Ordinal)));
+
+    /// <summary>某一路的「翻转」动作（凌动按键按一次）：没有就返回 null。</summary>
+    public SpecActionDef? FindToggleAction(int siid) =>
+        Actions.FirstOrDefault(a => a.Siid == siid && a.Name == "toggle");
 
     /// <summary>
     /// 开机动作：红外遥控器类设备没有可写 on 属性，电源只能靠 turn-on / power-on 动作。

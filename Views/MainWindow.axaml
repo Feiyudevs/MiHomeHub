@@ -504,6 +504,8 @@
         <views:LogDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 切换渲染管线后的重启确认（压在设置弹窗之上） ================= -->
         <views:RestartConfirmDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <!-- ================= 设备「更改信息」弹窗（名称 / 房间 / 图标；以整个主窗口为基准居中） ================= -->
+        <views:DeviceInfoPopup Grid.Row="0" Grid.RowSpan="2" ZIndex="300" />
     </Grid>
       </DataTemplate>
     <!-- 房间行右键菜单：换一张自己的图（SVG 代码 / 文件或 PNG），也可以一键回到默认画法。

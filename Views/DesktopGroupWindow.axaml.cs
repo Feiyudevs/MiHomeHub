@@ -9,8 +9,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
@@ -115,6 +117,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _vm = vm;
         _group = vm as DesktopGroupVm;
         DataContext = vm;
+        // 自定义前景色落在窗口级资源上（见 DesktopPalette.ApplyTextResources），
+        // 建窗时就打一次，之后外观变更走 ApplyChrome / ApplyChromeMac 重打
+        ApplyTextPalette();
         Width = vm.Width;
         // 用户四角拉过这块分区：高度按存档值定死，不再由内容撑（没拉过就仍随内容长高）。
         // 折叠态不套用：收起时只该剩一条标题栏，等展开动画落定后 Height 自会接管。
@@ -390,9 +395,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         var look = DesktopHost.Look;
 
+        ApplyTextPalette();
+
         // 底色是浅色（白色预设）时整块切浅色主题：文字、图标、描边全跟着主题资源走深色版
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        // 白色卡面下的内衬跟着浓度走（深色档保持全局那套不动）
+        ApplyTileResources(look);
 
         // 卡面圆角只认 MacCorner 这一个来源：XAML 里写的是 20，效果层与 contentView 的裁剪也按 20，
         // 三者必须同值 —— 差一档就会在四个角露出毛玻璃层的方形边，看着像卡里多套了一圈细框。
@@ -490,7 +500,38 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             return;
         }
 
+        // 白色卡面下的设备卡 / 电源键内衬跟着浓度一起淡（深色档保持全局那套不动）
+        ApplyTileResources(DesktopHost.Look);
+        // 自定义前景色不依赖主题切换：每次打外观都重写一遍三支 DskText*
+        ApplyTextPalette();
         _frame.ApplyChrome();
+    }
+
+    /// <summary>
+    /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，组件里所有
+    /// <c>DynamicResource DskText*Brush</c> 自动跟着换；跟随主题时摘掉这三支键回落主题色。
+    /// </summary>
+    private void ApplyTextPalette() => DesktopPalette.ApplyTextResources(Resources, DesktopHost.Look);
+
+    /// <summary>
+    /// 浅色卡面下那几层内衬（设备卡 <c>DskCardBrush</c>、电源键 <c>DskSwitchBrush</c>）
+    /// 就地覆盖在窗口资源里，面板里的 DynamicResource 会按视觉树找到这一份。
+    /// 深色档交还给 App 级资源：从白卡切回深色时必须覆盖回去，不能留着上一份浅色覆盖。
+    /// </summary>
+    private void ApplyTileResources(DesktopAppearance look)
+    {
+        var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+        Resources["DskCardBrush"] = DesktopPalette.PaperTileBrush(look)
+            ?? ThemeBrush("DskCardBrush", variant);
+        Resources["DskSwitchBrush"] = DesktopPalette.PaperSwitchBrush(look)
+            ?? ThemeBrush("DskSwitchBrush", variant);
+
+        static IBrush ThemeBrush(string key, ThemeVariant variant)
+        {
+            if (Application.Current?.TryGetResource(key, variant, out var res) == true && res is IBrush brush)
+                return brush;
+            return Brushes.Transparent;
+        }
     }
 
     /// <summary>
@@ -501,6 +542,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     public void ReapplyAppearance()
     {
+        // 内衬画刷只是内容层，拖动中也要跟着滑杆换；材质那一套才需要等松手
+        ApplyTileResources(DesktopHost.Look);
+
         InvalidateVisual();
         Root.InvalidateVisual();
 
@@ -1086,6 +1130,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginDrag()
     {
+        if (_vm.IsLocked) return;
         // 跨平台取光标：Windows 走 user32.GetCursorPos，macOS 走 CoreGraphics 事件源，
         // 直接调 DesktopNative 在 macOS 上会 DllNotFound 把进程 abort 掉。
         if (!CursorPosition.TryGet(out var p)) return;
@@ -1113,6 +1158,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginResize(bool fromLeft = false)
     {
+        if (_vm.IsLocked) return;
         if (!CursorPosition.TryGet(out var p)) return;
         _resizing = true;
         _cornerResize = false;
@@ -1172,6 +1218,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginCornerResize(bool fromLeft, bool fromTop, bool verticalOnly = false)
     {
+        if (_vm.IsLocked) return;
         if (_vm.Collapsed) return;
         if (!CursorPosition.TryGet(out var p)) return;
 

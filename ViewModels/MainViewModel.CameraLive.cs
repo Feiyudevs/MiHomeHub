@@ -186,6 +186,13 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ShowCameraPanel));
         OnPropertyChanged(nameof(ShowPowerWarn));
         OnPropertyChanged(nameof(PowerWarnText));
+        OnPropertyChanged(nameof(HasCustomDrawerName));
+        // 「没有开关指令，仅列出状态」也要按新设备重判：遥控上一台没有、这一台有虚拟按键
+        OnPropertyChanged(nameof(ShowReadOnlyHint));
+        // 手势可用性跟着规格走：换一台只支持单击 / 双击的遥控，长按要置灰
+        OnPropertyChanged(nameof(CanRemoteGestureClick));
+        OnPropertyChanged(nameof(CanRemoteGestureDouble));
+        OnPropertyChanged(nameof(CanRemoteGestureLong));
         // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位
         HookCameraWindowHost();
         RefreshCameraTheater();

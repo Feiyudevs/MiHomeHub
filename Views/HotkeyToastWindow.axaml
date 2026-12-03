@@ -186,7 +186,7 @@
                     <Viewbox Width="18" Height="18" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Panel Width="24" Height="24">
-                            <Path Classes="TIc" Data="{StaticResource GeoBolt}"/>
+                            <Path x:Name="IconPath" Classes="TIc" Data="{StaticResource GeoBolt}"/>
                         </Panel>
                     </Viewbox>
                 </Border>

@@ -116,6 +116,10 @@ public partial class CardMenuWindow : Window
                 Close();
                 DesktopHost.OpenAppearance();
                 break;
+            case "bulklock":
+                Close();
+                vm.BulkLockCommand.Execute(null);
+                break;
             case "close":
                 Close();
                 DesktopHost.CloseDataCard(vm);

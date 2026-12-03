@@ -53,6 +53,12 @@ public sealed class DesktopGroupModel
     public bool Topmost { get; set; }
 
     /// <summary>
+    /// 锁定位置：锁上后这块组件不能拖动、也不能拉边改尺寸，卡面右上角显示一枚小锁；
+    /// 只是防误触，组件本身照常操作（开关、播放、折叠都还能点）。
+    /// </summary>
+    public bool Locked { get; set; }
+
+    /// <summary>
     /// 数据卡是否在桌面上显示。关闭只把卡片收起来（保留位置与尺寸），
     /// 需要彻底删除时从「移除数据卡」走，删掉这条配置。
     /// </summary>
@@ -140,7 +146,10 @@ public sealed class DesktopAppearance
     /// <summary>自定义背景色（#RRGGBB）；空串表示跟随当前主题卡片色。</summary>
     public string BgColor { get; set; } = "";
 
-    public DesktopAppearance Clone() => new() { Glass = Glass, Opacity = Opacity, BgColor = BgColor };
+    /// <summary>自定义前景色（#RRGGBB）：桌面组件上的文字 / 图标统一按它着色；空串表示随深/浅色主题自动取色。</summary>
+    public string TextColor { get; set; } = "";
+
+    public DesktopAppearance Clone() => new() { Glass = Glass, Opacity = Opacity, BgColor = BgColor, TextColor = TextColor };
 
     /// <summary>落到磨砂/底色上的实际透明度（只读派生，不写回配置）。</summary>
     [JsonIgnore]

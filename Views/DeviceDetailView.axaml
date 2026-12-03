@@ -38,6 +38,77 @@
         <Style Selector="TextBlock.ctl-off">
             <Setter Property="Opacity" Value="0.5" />
         </Style>
+        <!-- 灯具胶囊旁的改名铅笔：静息透明，悬停浮一层浅紫；不抢胶囊这排的主次 -->
+        <Style Selector="Button.ChipEdit">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="9" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.ChipEdit:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.ChipEdit:pressed">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <!-- 绑定胶囊里的解绑叉：收在胶囊右端的一小格，悬停才浮出淡紫底 -->
+        <Style Selector="Button.ChipInlineX">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="9" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.ChipInlineX:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.ChipInlineX:pressed">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <!-- 折叠卡的图标底座：三张卡共用同一尺寸与圆角，标题左沿对齐 -->
+        <Style Selector="Border.SecIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
         <!-- 摄像头录像中：按钮压一层红底，和放大窗顶栏那颗键是同一套观感 -->
         <Style Selector="Button.SegBtn.CamRec /template/ Border#Bd">
             <Setter Property="Background" Value="#26E2483D" />
@@ -206,6 +277,134 @@
         <Style Selector="ToggleButton.LampChip:checked:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
         </Style>
+        <!-- 灯具归类里的按键行：键名和房间在左，右侧是明确的「标为灯」开关，
+             铅笔仍在最右。开关单独命中，不会让整行看起来只是一颗装饰按钮。 -->
+        <Style Selector="Border.LampRow">
+            <Setter Property="MinHeight" Value="46" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.LampRow:pointerover">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Border.LampRow.is-on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Border.LampRow.is-on:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Border.LampRow.is-on Button.ChipEdit">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Panel.LampKeyIcon">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.LampMarkLabel">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.LampMarkLabel.is-on">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 浴霸常用功能按钮：一枚一个功能，整格铺满，开着时转品牌紫的软底 + 紫字；
+             按钮本身就是开关，不再另套一条 Switch -->
+        <Style Selector="Button.BathTile">
+            <Setter Property="Height" Value="84" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Padding" Value="8,7" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          Margin="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="Center"
+                                          VerticalContentAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+                    <BrushTransition Property="Foreground" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <!-- 图标底托：暗底上一枚圆形小片，开着时变浅紫，和整枚按钮的紫底分层 -->
+        <Style Selector="Border.BathIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.BathIcon.is-on">
+            <Setter Property="Background" Value="#3D7C5CFC" />
+        </Style>
+        <Style Selector="TextBlock.BathState">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Opacity" Value="0.6" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="TextBlock.BathState.is-on">
+            <Setter Property="Opacity" Value="0.9" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.BathTile:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.BathTile:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.BathTile.is-on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.BathTile.is-on /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentSoft2Brush}" />
+            <Setter Property="BoxShadow" Value="0 6 16 0 #2E7C5CFC" />
+        </Style>
+        <Style Selector="Button.BathTile.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.BathTile:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
     </UserControl.Styles>
     <StackPanel Spacing="16">
         <!-- 离线提示：控制卡整体停用后，这里补一句为什么点不动 -->
@@ -218,23 +417,8 @@
                            Foreground="{DynamicResource AmberBrush}" VerticalAlignment="Center" />
             </StackPanel>
         </Border>
-        <!-- 房间归属：只改本机显示，不写回米家；灯组/共享设备/个人蓝牙都能在这里归位。
-             抽屉里默认收起（标题区那颗「更改」点开才出现），桌面分区弹窗没有那颗钮，保持常显 -->
-        <Border Classes="DrCard" IsVisible="{Binding IsDrawerRoomPanelVisible}">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                <StackPanel Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Text="房间" FontSize="14" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <!-- 单行写完：下拉收到 132，抽屉最窄时这行也还有十几像素富余，不再折成两行 -->
-                    <TextBlock Classes="Hint" Text="只改本机显示，不影响米家"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-                <ctl:OptionPicker Grid.Column="1" Width="132" VerticalAlignment="Center"
-                                  ShowMeta="False"
-                                  Options="{Binding DrawerRoomOptions}"
-                                  SelectedValue="{Binding DrawerRoom, Mode=TwoWay}" />
-            </Grid>
-        </Border>
+        <!-- 名称与房间的编辑入口已移到抽屉底部「更改信息」弹窗（DeviceInfoPopup），
+             正文不再内联一张常驻卡片；桌面分区弹窗也共用同一个弹窗。 -->
         <!-- 详情顶部实时读数：设备规格里有的指标各一枚小卡（功率/电压/电流/温度/湿度/PM2.5/照度等）。
              卡片自己就是「卡片外显」的开关：点亮右上角小房子即为显示在主页设备卡上，不再单独占一块配置区 -->
         <StackPanel Spacing="8" IsVisible="{Binding HasDrawerMetricTiles}">
@@ -258,11 +442,178 @@
                         Command="{Binding ResetCardMetricsCommand}" />
             </Grid>
         </StackPanel>
+        <!-- 浴霸：整机开关控的是灯，先把照明 / 夜灯 / 取暖 / 吹风 / 换气这些最常用的功能
+             摆到顶部，点一下就开关；档位、目标温度与一键收尾也在这里，不用再翻高级设置 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasBathPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <TextBlock Text="浴霸控制" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Classes="Hint" MaxWidth="190"
+                               Text="{Binding DrawerDevice.BathStatusText}"
+                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.Functions}" Margin="0,0,-6,-6">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="{Binding DrawerDevice.BathSchema.FunctionColumns}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="m:BathFunctionState">
+                            <Button Classes="BathTile" Classes.is-on="{Binding IsOn}"
+                                    IsEnabled="{Binding !IsBusy}"
+                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleBathFunctionCommand}"
+                                    CommandParameter="{Binding}">
+                                <StackPanel Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Border Classes="BathIcon" Classes.is-on="{Binding IsOn}"
+                                            HorizontalAlignment="Center">
+                                        <Path Width="24" Height="24" Stretch="None"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              RenderTransform="scale(0.8)" RenderTransformOrigin="50%,50%"
+                                              Stroke="{Binding $parent[Button].Foreground}"
+                                              StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{Binding IconGeometry}" />
+                                    </Border>
+                                    <TextBlock Text="{Binding Label}" FontSize="12.5" FontWeight="Medium"
+                                               Foreground="{Binding $parent[Button].Foreground}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Classes="BathState" Classes.is-on="{Binding IsOn}"
+                                               Text="{Binding StateText}"
+                                               Foreground="{Binding $parent[Button].Foreground}"
+                                               HorizontalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <!-- 取暖档位：弱暖 / 强暖 / 恒温，按型号规格出几档 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasHeatLevels}">
+                    <TextBlock Text="取暖档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.HeatLevels}"
+                                      ItemTemplate="{StaticResource BathHeatLevelOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="{Binding DrawerDevice.BathSchema.HeatLevels.Count}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 吹风 / 换气档位 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasFanLevels}">
+                    <TextBlock Text="风速" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.FanLevels}"
+                                      ItemTemplate="{StaticResource BathFanLevelOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="{Binding DrawerDevice.BathSchema.FanLevels.Count}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 吹风档位（部分机型独立于换气档位） -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasBlowLevels}">
+                    <TextBlock Text="吹风档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.BlowLevels}"
+                                      ItemTemplate="{StaticResource BathBlowLevelOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="{Binding DrawerDevice.BathSchema.BlowLevels.Count}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 换气档位 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasVentLevels}">
+                    <TextBlock Text="换气档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <Border Classes="SegTrack">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.VentLevels}"
+                                      ItemTemplate="{StaticResource BathVentLevelOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="{Binding DrawerDevice.BathSchema.VentLevels.Count}" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 取暖目标温度（可调型号） -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.BathSchema.HasTargetTemp}">
+                    <TextBlock Text="取暖温度" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                               VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.BathTargetTempInput, Mode=TwoWay}"
+                                       Minimum="{Binding DrawerDevice.BathSchema.TargetTempMin}"
+                                       Maximum="{Binding DrawerDevice.BathSchema.TargetTempMax}"
+                                       Step="{Binding DrawerDevice.BathSchema.TargetTempStep}"
+                                       Unit="℃" ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                </Grid>
+                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="11.5"
+                        HorizontalAlignment="Right" Content="关闭取暖 / 吹风 / 换气"
+                        IsVisible="{Binding DrawerDevice.BathSchema.HasStopAction}"
+                        Command="{Binding StopBathFunctionsCommand}" />
+            </StackPanel>
+        </Border>
+        <!-- 人体 / 人在传感器：先把「现在有没有人、多久了、光照多亮」摆出来，
+             温度湿度那套读数卡对这类设备本来就没有；状态由轮询回填，无人时显示最近活动 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasSensorCard}">
+            <StackPanel Spacing="12">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="传感器状态" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="0">
+                        <TextBlock Classes="Hint" Text="{Binding DrawerDevice.SensorKindText}" />
+                        <TextBlock Classes="Hint" Text=" · " />
+                        <TextBlock Classes="Hint" Text="{Binding DrawerDevice.SensorKindHint}" />
+                    </StackPanel>
+                </StackPanel>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <StackPanel Spacing="4" IsVisible="{Binding DrawerDevice.SensorStateKnown}"
+                                VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.SensorActive}" />
+                            <TextBlock Text="{Binding DrawerDevice.SensorStateText}" FontSize="20"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Classes="Hint" Text="{Binding DrawerDevice.SensorDetailText}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="4" HorizontalAlignment="Right"
+                                IsVisible="{Binding DrawerDevice.HasSensorLux}"
+                                VerticalAlignment="Center">
+                        <TextBlock Classes="Hint" Text="光照强度" HorizontalAlignment="Right" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                            <TextBlock Text="{Binding DrawerDevice.SensorLuxText}" FontSize="20"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DrawerDevice.SensorLuxLevel}" FontSize="11.5"
+                                       Foreground="{DynamicResource Accent2Brush}" VerticalAlignment="Bottom"
+                                       Margin="0,0,0,3" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+                <TextBlock Classes="Hint" TextWrapping="Wrap"
+                           IsVisible="{Binding DrawerDevice.SensorNoReadings}"
+                           Text="该型号仅上报移动事件，无实时读数。" />
+            </StackPanel>
+        </Border>
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.ShowPowerCard}"
                 IsEnabled="{Binding DrawerDevice.IsOnline}">
             <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Text="电源" FontSize="14" FontWeight="SemiBold"
+                <TextBlock Text="{Binding DrawerDevice.PowerCardTitle}" FontSize="14" FontWeight="SemiBold"
                            VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" />
                 <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
@@ -294,29 +645,104 @@
                 </StackPanel>
             </StackPanel>
         </Border>
+        <!-- 旋钮 / 无线遥控：云端没有可写属性，按键只能本地模拟一次。
+             一颗键一颗按钮，点一下按当前手势跑米家里绑在这一键上的自动化 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasRemoteKeys}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="10">
+                <StackPanel Spacing="2">
+                    <TextBlock Text="{Binding DrawerDevice.RemoteKeyPanelTitle}" FontSize="14"
+                               FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock Classes="Hint" TextWrapping="Wrap"
+                               Text="只上报按键：点一下等于替你按一次，跑米家里绑在这一键的自动化" />
+                </StackPanel>
+                <Border Classes="SegTrack">
+                    <UniformGrid Columns="3">
+                        <Button Classes="SegBtn" Content="单击" Classes.is-on="{Binding IsRemoteGestureClick}"
+                                IsEnabled="{Binding CanRemoteGestureClick}"
+                                Command="{Binding SetRemoteGestureCommand}" CommandParameter="0" />
+                        <Button Classes="SegBtn" Content="双击" Classes.is-on="{Binding IsRemoteGestureDouble}"
+                                IsEnabled="{Binding CanRemoteGestureDouble}"
+                                Command="{Binding SetRemoteGestureCommand}" CommandParameter="1" />
+                        <Button Classes="SegBtn" Content="长按" Classes.is-on="{Binding IsRemoteGestureLong}"
+                                IsEnabled="{Binding CanRemoteGestureLong}"
+                                Command="{Binding SetRemoteGestureCommand}" CommandParameter="2" />
+                    </UniformGrid>
+                </Border>
+                <ItemsControl ItemsSource="{Binding DrawerRemoteKeys}" Margin="0,0,-8,-8">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="{Binding RemoteKeyColumns}" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:RemoteKeyItem">
+                            <Button Classes="BtnGhost" Height="58" Padding="10,8" Margin="0,0,8,8"
+                                    HorizontalAlignment="Stretch"
+                                    IsEnabled="{Binding !IsBusy}"
+                                    ToolTip.Tip="{Binding Tooltip}"
+                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).PressRemoteKeyCommand}"
+                                    CommandParameter="{Binding}">
+                                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                               HorizontalAlignment="Center" MaxWidth="120"
+                                               TextTrimming="CharacterEllipsis"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="{Binding SubText}" FontSize="10.5"
+                                               HorizontalAlignment="Center"
+                                               Foreground="{DynamicResource Text3Brush}" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </Border>
         <!-- 多路开关：白色无缝按键墙直接铺在抽屉底上，不再套一层卡片底色和投影；
              一个按键就是一路，单路开关也走这里（此时没有整机电源卡） -->
         <StackPanel Spacing="8" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                     IsVisible="{Binding DrawerDevice.HasChannels}"
                     IsEnabled="{Binding DrawerDevice.IsOnline}">
-            <Grid ColumnDefinitions="*,Auto" Margin="2,0,2,0">
-                <TextBlock Text="开关" FontSize="14" FontWeight="SemiBold"
-                           VerticalAlignment="Center"
-                           Foreground="{DynamicResource TextBrush}" />
-                <TextBlock Grid.Column="1" Classes="Hint" VerticalAlignment="Center"
-                           Text="{Binding DrawerDevice.ChannelCountText}" />
-            </Grid>
             <!-- 面板尺寸照 86 型底盒：正方形、不随抽屉宽度拉伸；几键都装在同一个方框里，
                  键位由 ChannelColumns 决定横向分几份 -->
             <Border Classes="RockerPlate" Width="240" Height="240" HorizontalAlignment="Center">
-                <ItemsControl ItemsSource="{Binding DrawerDevice.Channels}"
-                              ItemTemplate="{StaticResource ChannelRockerTemplate}">
+                <ItemsControl ItemsSource="{Binding DrawerDevice.Channels}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <!-- 键位照原厂面板：1–3 键一联排，4 键 2×2，5–6 键 3×2，再多每行 4 个 -->
                             <UniformGrid Columns="{Binding DrawerDevice.ChannelColumns}" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="m:SwitchChannelState">
+                            <Grid>
+                                <Grid RowDefinitions="34,*">
+                                    <!-- 名称条独立：点名称改名，悬停才浮出铅笔；按开关只动下面的键面 -->
+                                    <Button Grid.Row="0" Classes="RockerCap"
+                                            Content="{Binding DisplayName}"
+                                            Click="OnChannelRenameClick"
+                                            ToolTip.Tip="点名称给这个按键改名（只存本机）" />
+                                    <ToggleButton Grid.Row="1" Classes="RockerFace"
+                                                  HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                                  IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                                  IsEnabled="{Binding !IsBusy}"
+                                                  ToolTip.Tip="{Binding KeyHint}"
+                                                  Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
+                                                  CommandParameter="{Binding}" />
+                                </Grid>
+                                <!-- 键间 1px 分隔：左缘竖线只给非首列画、上缘横线只给非首行画，面板外沿不出线 -->
+                                <Border Width="1" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                        IsHitTestVisible="False"
+                                        Background="{DynamicResource RockerDividerBrush}"
+                                        IsVisible="{Binding !IsFirstColumn}" />
+                                <Border Height="1" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                                        IsHitTestVisible="False"
+                                        Background="{DynamicResource RockerDividerBrush}"
+                                        IsVisible="{Binding !IsFirstRow}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </Border>
         </StackPanel>
@@ -329,13 +755,17 @@
                 <Button Classes="SectionHeader" Margin="-16,-15,-16,0" Padding="16,15,16,0"
                         Command="{Binding ToggleDrawerLightMarkPanelCommand}">
                     <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
-                        <Border Width="28" Height="28" CornerRadius="10" VerticalAlignment="Center"
-                                Background="{DynamicResource AccentSoftBrush}">
-                            <Path Width="14" Height="14" Stretch="Uniform"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Data="M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2" />
+                        <Border Classes="SecIcon" Background="{DynamicResource AccentSoftBrush}">
+                            <!-- 24 网格放到 28 的底托里，灯泡实际大小和原来一致；整体下移一点，视觉重心落在格心 -->
+                            <Viewbox Width="28" Height="28" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2"
+                                          RenderTransform="translate(0px, 1.4px)"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
                         </Border>
                         <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                             <TextBlock Text="灯具归类" FontSize="14" FontWeight="SemiBold"
@@ -343,7 +773,7 @@
                             <!-- 收起时补一句最要紧的说明：默认折叠也不能让人看不出这张卡是干什么的 -->
                             <TextBlock Classes="Hint" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                        IsVisible="{Binding !IsDrawerLightMarkPanelOpen}"
-                                       Text="插座 / 开关接的灯，标一下才算灯" />
+                                       Text="接灯的，打开开关才算灯" />
                         </StackPanel>
                         <TextBlock Grid.Column="2" Classes="MarkState"
                                    Classes.is-on="{Binding DrawerDevice.IsLightLike}"
@@ -363,11 +793,13 @@
                 </Button>
                 <StackPanel Spacing="12" IsVisible="{Binding IsDrawerLightMarkPanelOpen}">
                     <TextBlock Classes="Hint" TextWrapping="Wrap"
-                               Text="插座、通断器、开关接的灯，标成灯具才计入全屋灯光和房间灯数，也能被一键全关。" />
-                    <!-- 开关这一条单独说明：普通灯自己不会报状态，只能靠开关这一路来表达 -->
+                               IsVisible="{Binding !DrawerDevice.HasChannels}"
+                               Text="标为灯具后，整台设备计入全屋灯光和房间灯数。" />
+                    <!-- 多键开关一句话说清：普通灯不会自己报状态，只能靠按键这一路表达；
+                         无线 / 凌动按键只有事件，没有可统计的通断态 -->
                     <TextBlock Classes="Hint" TextWrapping="Wrap"
                                IsVisible="{Binding DrawerDevice.HasChannels}"
-                               Text="智能开关接普通灯时，把对应的键标成灯具，才算「开灯」。" />
+                               Text="普通通断键标为灯后才算进全屋灯光；无线按键可绑定真实设备，按它的状态统计。" />
                     <!-- 单路整机（插座 / 通断器）：一颗开关，意思就是「整台当作一盏灯」 -->
                     <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding !DrawerDevice.HasChannels}">
                         <TextBlock Text="整台设备当作一盏灯" FontSize="12.5" VerticalAlignment="Center"
@@ -377,44 +809,108 @@
                                       Command="{Binding ToggleDrawerLightMarkCommand}"
                                       ToolTip.Tip="标为灯具后，这台设备计入全屋灯光" />
                     </Grid>
-                    <!-- 多键墙开：一键一枚胶囊标签，点一下标成灯；底部一行给「全部标为灯具」 -->
+                    <!-- 多键墙开：一键一枚完整按键卡，左侧标灯、右侧铅笔改名；底部两颗等宽操作 -->
                     <StackPanel Spacing="8" IsVisible="{Binding DrawerDevice.HasChannels}">
                         <Border Height="1" Background="{DynamicResource LineBrush}" Opacity="0.5" />
                         <ItemsControl ItemsSource="{Binding DrawerDevice.Channels}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="m:SwitchChannelState">
-                                    <ToggleButton Classes="LampChip"
-                                                  IsChecked="{Binding IsMarkedLight, Mode=TwoWay}"
-                                                  Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelLightMarkCommand}"
-                                                  CommandParameter="{Binding}"
-                                                  ToolTip.Tip="把这路接的灯算进全屋灯光">
-                                        <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <Path Width="12" Height="12" Stretch="Uniform"
-                                                  VerticalAlignment="Center"
-                                                  Stroke="{Binding $parent[ToggleButton].Foreground}"
-                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                                  Data="M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2" />
-                                            <TextBlock Text="{Binding Label}" FontSize="12" VerticalAlignment="Center"
-                                                       Foreground="{Binding $parent[ToggleButton].Foreground}" />
-                                        </StackPanel>
-                                    </ToggleButton>
+                                    <!-- 一行一个键：键名和房间在左，右侧是开关本体，铅笔只管改名 / 选房间 -->
+                                    <Border Classes="LampRow" Classes.is-on="{Binding IsMarkedLight}">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="9">
+                                            <Panel Grid.Column="0" Classes="LampKeyIcon">
+                                                <!-- 图标直接落在行里，不加圆角底托；24 网格的灯泡放大到 34，
+                                                     几何自带左右留白，整体居中 -->
+                                                <Viewbox Width="34" Height="34" Stretch="Uniform"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                         IsVisible="{Binding !HasCustomIcon}">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2"
+                                                              RenderTransform="translate(0px, 0.5px)"
+                                                              Stroke="{DynamicResource Text2Brush}"
+                                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <Image Source="{Binding IconImage}" Width="32" Height="32"
+                                                       Stretch="Uniform"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       RenderOptions.BitmapInterpolationMode="MediumQuality"
+                                                       IsVisible="{Binding HasCustomIcon}" />
+                                            </Panel>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="12.5"
+                                                           FontWeight="Medium" TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                                <TextBlock Text="{Binding RoomHint}" FontSize="10.5"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7"
+                                                        VerticalAlignment="Center">
+                                                <TextBlock Classes="LampMarkLabel"
+                                                           Classes.is-on="{Binding IsMarkedLight}"
+                                                           Text="标注为灯"
+                                                           IsVisible="{Binding !IsWirelessKey}" />
+                                                <ToggleButton Classes="Switch"
+                                                              IsChecked="{Binding IsMarkedLight, Mode=TwoWay}"
+                                                              IsEnabled="{Binding CanMarkLight}"
+                                                              IsVisible="{Binding !IsWirelessKey}"
+                                                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelLightMarkCommand}"
+                                                              CommandParameter="{Binding}"
+                                                              ToolTip.Tip="{Binding MarkLightTip}" />
+                                                <!-- 无线 / 凌动按键：绑一台能报开关状态的真实设备，卡片和灯光统计都跟它走；
+                                                     解绑的叉直接收进绑定胶囊里，行尾只留改名铅笔 -->
+                                                <Grid IsVisible="{Binding IsWirelessKey}" VerticalAlignment="Center">
+                                                    <Button Classes="Chip" Margin="0" Padding="12,0,26,0"
+                                                            Click="OnBindChannelLightClick"
+                                                            ToolTip.Tip="{Binding BindTip}">
+                                                        <TextBlock Text="{Binding BindLabel}" MaxWidth="104"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                    </Button>
+                                                    <Button Classes="ChipInlineX" IsVisible="{Binding IsBound}"
+                                                            Click="OnUnbindChannelLightClick"
+                                                            ToolTip.Tip="解除绑定"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                            Margin="0,0,6,0">
+                                                        <Path Width="8" Height="8" Stretch="Uniform"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Stroke="{Binding $parent[Button].Foreground}"
+                                                              StrokeThickness="1.6" StrokeLineCap="Round"
+                                                              Data="M3,3 L9,9 M9,3 L3,9" />
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                            <Button Grid.Column="3" Classes="ChipEdit" Click="OnChannelRenameClick"
+                                                    ToolTip.Tip="改名 / 选房间（只存本机）">
+                                                <Path Width="12" Height="12" Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Stroke="{Binding $parent[Button].Foreground}"
+                                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Data="M4,20 L5.4,15.4 L15.5,5.3 L18.7,8.5 L8.6,18.6 Z M13.6,7.2 L16.8,10.4" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                            <TextBlock Classes="Hint" Text="{Binding DrawerDevice.ChannelMarkSummary}"
-                                       VerticalAlignment="Center" TextWrapping="NoWrap"
-                                       TextTrimming="CharacterEllipsis" />
-                            <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="11,0" FontSize="11.5"
-                                    IsVisible="{Binding DrawerDevice.ChannelMarkAllVisible}"
-                                    Content="{Binding DrawerDevice.ChannelMarkAllText}"
-                                    Command="{Binding ToggleAllChannelLightMarksCommand}" />
-                        </Grid>
+                        <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                                Padding="0,10,0,0">
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                                <Button Grid.Column="0" Classes="BtnGhost" Height="30"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                        FontSize="11.5"
+                                        IsVisible="{Binding DrawerDevice.IsSwitchDevice}"
+                                        Content="{Binding SplitSwitchKeysActionText}"
+                                        Command="{Binding ToggleSplitSwitchKeysCommand}"
+                                        ToolTip.Tip="把这台多键开关的每一路拆成独立卡片，直接在列表里开关（对所有多键开关生效）" />
+                                <Button Grid.Column="1" Classes="BtnGhost" Height="30"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                        FontSize="11.5"
+                                        IsVisible="{Binding DrawerDevice.ChannelMarkAllVisible}"
+                                        Content="{Binding DrawerDevice.ChannelMarkAllText}"
+                                        Command="{Binding ToggleAllChannelLightMarksCommand}" />
+                            </Grid>
+                        </Border>
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
@@ -500,26 +996,23 @@
                 </ItemsControl>
             </StackPanel>
         </Border>
-        <!-- 窗帘：开合度 + 电机控制 -->
+        <!-- 窗帘：可视化开合 + 电机控制；开合度不再是一根拖不动、也不会动的假滑杆 -->
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsCurtain}"
                     Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                     IsEnabled="{Binding DrawerDevice.IsOnline}">
             <Border Classes="DrCard">
-                <StackPanel Spacing="7">
+                <StackPanel Spacing="11">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="开合度" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                        <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Accent2Brush}"
-                                   Text="{Binding DrawerDevice.CurtainPosition, StringFormat='{}{0}%'}" />
+                        <TextBlock Text="窗帘" FontSize="14" FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Grid.Column="1" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}"
+                                   Text="{Binding DrawerDevice.CurtainStateText}" />
                     </Grid>
-                    <Slider Classes="DrSlider" Minimum="0" Maximum="100"
-                            Value="{Binding DrawerDevice.CurtainPosition, Mode=OneWay}"
-                            IsEnabled="False" />
-                </StackPanel>
-            </Border>
-            <Border Classes="DrCard">
-                <StackPanel Spacing="7" IsEnabled="{Binding DrawerDevice.IsOnline}">
-                    <TextBlock Text="控制" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
+                    <!-- 两片帘子随本地动画对开：点打开 / 关闭后按固定时长走完，暂停就停在当前位置 -->
+                    <ctl:CurtainVisual Height="150"
+                                       Position="{Binding DrawerDevice.CurtainPosition}" />
                     <Border Classes="SegTrack">
                         <UniformGrid Columns="3">
                             <Button Classes="SegBtn" Content="打开" VerticalAlignment="Center"
@@ -535,10 +1028,9 @@
                     </Border>
                 </StackPanel>
             </Border>
-            <TextBlock Classes="Hint" Text="打开 / 暂停 / 关闭 电机指令即时下发" />
         </StackPanel>
-        <!-- 灯光：亮度 + 色温（拖动松手后生效） -->
-        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsLight}">
+        <!-- 灯光：亮度 + 色温（拖动松手后生效）；浴霸的照明也共用这块面板 -->
+        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.ShowLightPanel}">
             <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                     IsEnabled="{Binding DrawerDevice.IsOnline}">
                 <StackPanel Spacing="9">
@@ -1161,8 +1653,18 @@
                 <!-- 负边距 + 内边距：把可点区域从卡片内衬里撑出去，整张卡片（含四周留白）都能点 -->
                 <Button Classes="SectionHeader" Margin="-16,-15,-16,0" Padding="16,15,16,0"
                         Command="{Binding ToggleSmartScenesCommand}">
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <TextBlock Text="智能场景" FontSize="14" FontWeight="SemiBold"
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Classes="SecIcon" Background="{DynamicResource BlueSoftBrush}">
+                            <Viewbox Width="18" Height="18" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoScene}"
+                                          Stroke="{DynamicResource BlueBrush}" StrokeThickness="2.4"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="智能场景" FontSize="14" FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Foreground="{DynamicResource TextBrush}" />
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
@@ -1208,8 +1710,18 @@
             <StackPanel Spacing="8">
                 <Button Classes="SectionHeader" Margin="-16,-15,-16,0" Padding="16,15,16,0"
                         Command="{Binding ToggleAdvancedCommand}">
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <TextBlock Text="高级设置" FontSize="14" FontWeight="SemiBold"
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border Classes="SecIcon" Background="{DynamicResource GreenSoftBrush}">
+                            <Viewbox Width="18" Height="18" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoSliders}"
+                                          Stroke="{DynamicResource GreenBrush}" StrokeThickness="2.4"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="高级设置" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                         <Path Grid.Column="2" Width="9" Height="9" Stretch="Uniform" Margin="8,0,0,0"
                               Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
@@ -1245,7 +1757,7 @@
             </StackPanel>
         </Border>
         <TextBlock Classes="Hint" Text="这类设备没有开关指令，仅列出状态"
-                   IsVisible="{Binding DrawerDevice, Converter={x:Static conv:DeviceReadOnlyConverter.Instance}}" />
+                   IsVisible="{Binding ShowReadOnlyHint}" />
         <!-- 设备信息 -->
         <Border Classes="DrCard">
             <StackPanel Spacing="12">

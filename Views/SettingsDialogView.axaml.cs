@@ -26,13 +26,15 @@ public partial class SettingsDialogView : UserControl
     }
 
     /// <summary>预设色块：色块在 ItemsControl 的 DataTemplate 里，DataContext 已是 ColorSwatch，
-    /// 用 Tag 带出 hex 直接调分区外观 VM 选色（避开编译绑定拿不到父级命令的问题）。</summary>
+    /// 用 Tag 带出 hex 直接调分区外观 VM 选色（避开编译绑定拿不到父级命令的问题）；
+    /// 背景 / 前景两行共用同一个模板，靠 ForText 分派到各自命令。</summary>
     private void OnSwatchClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string hex } && DataContext is MainViewModel vm)
-        {
+        if (sender is not Button { Tag: string hex } button || DataContext is not MainViewModel vm) return;
+        if (button.DataContext is ColorSwatch { ForText: true })
+            vm.DesktopAppearance.PickTextColorCommand.Execute(hex);
+        else
             vm.DesktopAppearance.PickColorCommand.Execute(hex);
-        }
     }
 
     /// <summary>设置页内联的分区外观也能打开同一套 HSV 调色盘。</summary>
@@ -48,6 +50,21 @@ public partial class SettingsDialogView : UserControl
             : appearance.ColorHex;
         var picked = await ColorPickerWindow.PickAsync(owner, initial);
         if (!string.IsNullOrWhiteSpace(picked)) appearance.PickColorCommand.Execute(picked);
+    }
+
+    /// <summary>设置页里的前景色自定义取色：同一个调色盘。</summary>
+    private async void OnCustomTextColorClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var appearance = vm.DesktopAppearance;
+        var initial = string.IsNullOrWhiteSpace(appearance.TextColorHex)
+            ? DesktopAppearanceVm.TextPresetHexes[0]
+            : appearance.TextColorHex;
+        var picked = await ColorPickerWindow.PickAsync(owner, initial);
+        if (!string.IsNullOrWhiteSpace(picked)) appearance.PickTextColorCommand.Execute(picked);
     }
 
     /// <summary>摄像头截图 / 录像的自定义保存目录：选中后立即生效，不用重启。</summary>

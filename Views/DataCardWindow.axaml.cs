@@ -87,6 +87,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         // 热区条只负责光标与视觉，命中判定统一由 WidgetResize.HitZone 的几何计算分发。
         // 小卡（194×100）同样能拉 —— 光标与能力必须一致，否则边上给箭头却拖不动。
         _overlay = WidgetResize.AttachOverlay(this, Card);
+        _overlay.SetEnabled(!_vm.IsLocked);
         var surface = _overlay.Host;
         surface.AddHandler(PointerPressedEvent, OnSurfacePressed, RoutingStrategies.Tunnel, true);
         surface.AddHandler(PointerMovedEvent, OnSurfaceMoved, RoutingStrategies.Tunnel, true);
@@ -94,6 +95,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 
         vm.PropertyChanged += OnVmPropertyChanged;
         Closed += OnClosed;
+        // 自定义前景色落在窗口级资源上：建窗就打一次，之后外观变更走 ApplyChrome
+        ApplyTextPalette();
         DesktopLog.Write($"[data-card] window constructed metric={vm.MetricKey} size={Width:0}×{Height:0}");
 
         _pickHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -319,6 +322,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
 
+        ApplyTextPalette();
+
         Card.CornerRadius = new CornerRadius(MacCorner);
         // 透明档只在 XAML 里声明一次：运行期再赋 TransparencyLevelHint 会让 macOS 后端
         // 重建渲染 surface，新 surface 按不透明处理，整张卡变成一块实心黑。
@@ -390,8 +395,15 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             return;
         }
 
+        ApplyTextPalette();
         _frame.ApplyChrome();
     }
+
+    /// <summary>
+    /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，卡面里的文字 / 图标自动跟着换；
+    /// 跟随主题时摘掉这三支键回落主题色。
+    /// </summary>
+    private void ApplyTextPalette() => DesktopPalette.ApplyTextResources(Resources, DesktopHost.Look);
 
     private void ReapplyMaterial(string reason)
     {
@@ -543,6 +555,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             Width = _vm.Width;
         else if (e.PropertyName == nameof(DataCardVm.Height) && Math.Abs(Height - _vm.Height) > 0.5)
             Height = _vm.Height;
+        else if (e.PropertyName == nameof(DataCardVm.IsLocked))
+            _overlay?.SetEnabled(!_vm.IsLocked);
     }
 
     protected override void OnSizeChanged(SizeChangedEventArgs e)
@@ -663,6 +677,13 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
         // 卡面上的时间和来源下拉是独立控件：先让它拿到点击，别把整张卡当成拖动面。
         if (IsInteractiveSource(e.Source as Visual)) return;
+
+        // 锁定位置：整张卡不再跟手，边也不给拉；下拉与「⋯」已在上面各自处理过
+        if (_vm.IsLocked)
+        {
+            e.Handled = true;
+            return;
+        }
 
         // 贴近窗口外沿的那一圈（四边 6 DIP、四角 16 DIP）一律是缩放：与边上的光标一致
         var zone = WidgetResize.HitZone(this, e.GetPosition(this));
@@ -786,6 +807,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 
     public void BeginDrag()
     {
+        if (_vm.IsLocked) return;
         if (!TryCursor(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
@@ -817,6 +839,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// </summary>
     private void BeginResize(WidgetResizeZone zone)
     {
+        if (_vm.IsLocked) return;
         if (_resizing) return;
         if (zone == WidgetResizeZone.None) return;
 

@@ -36,17 +36,51 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetFanModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
+        <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
+        <DataTemplate x:Key="BathHeatLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathHeatLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathFanLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathFanLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathBlowLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathBlowLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathVentLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathVentLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
         <!-- 多路开关：详情页把「几键」按原厂面板排成按键墙，一格一个拟物按键。
              点一下翻一次、松手回弹（凌动手感）；虚拟子设备同样落在这里 -->
         <DataTemplate x:Key="ChannelRockerTemplate" x:DataType="m:SwitchChannelState">
-            <ToggleButton Classes="Rocker" Margin="0"
-                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                          Content="{Binding Label}"
-                          IsChecked="{Binding IsOn, Mode=TwoWay}"
-                          IsEnabled="{Binding !IsBusy}"
-                          ToolTip.Tip="{Binding Label}"
-                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
-                          CommandParameter="{Binding}" />
+            <Grid>
+                <ToggleButton Classes="Rocker" Margin="0"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                              Content="{Binding DisplayName}"
+                              IsChecked="{Binding IsOn, Mode=TwoWay}"
+                              IsEnabled="{Binding !IsBusy}"
+                              ToolTip.Tip="{Binding KeyHint}"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
+                              CommandParameter="{Binding}" />
+                <!-- 键间 1px 分隔：左缘竖线只给非首列画、上缘横线只给非首行画，面板外沿不出线 -->
+                <Border Width="1" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                        Background="{DynamicResource RockerDividerBrush}"
+                        IsVisible="{Binding !IsFirstColumn}" />
+                <Border Height="1" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                        Background="{DynamicResource RockerDividerBrush}"
+                        IsVisible="{Binding !IsFirstRow}" />
+            </Grid>
         </DataTemplate>
         <!-- 通用规格面板：枚举型属性用与空调一致的分段按钮 -->
         <DataTemplate x:Key="SpecChoiceTemplate" x:DataType="vm:SpecOptionVm">

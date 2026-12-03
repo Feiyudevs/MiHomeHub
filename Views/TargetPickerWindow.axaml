@@ -102,7 +102,7 @@
             <Setter Property="BorderThickness" Value="0" />
         </Style>
         <Style Selector="Border.SearchBox:focus-within">
-            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineFocusBrush}" />
         </Style>
         <!-- 聚焦时描边转主色：从淡线淡过去，不硬跳 -->
         <Style Selector="Border.SearchBox">

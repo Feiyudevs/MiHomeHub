@@ -444,13 +444,12 @@
             <Setter Property="Padding" Value="12,11" />
         </Style>
         <!-- 墙开按键墙的底板：按 86 底盒做成一整块正方形面板（200×200），不跟内容宽度拉伸，
-             键格由 UniformGrid 在方框里等分。圆角只留一点点（6），接近真面板的直角轮廓；
-             整块裁角，键与键严丝合缝，顶部深色名称条连成一条 -->
+             键格由 UniformGrid 在方框里等分。直角、不描边：整块裁切，键与键之间靠 1px 分隔线分开 -->
         <Style Selector="Border.RockerPlate">
             <Setter Property="Background" Value="{DynamicResource RockerPlateBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource RockerPlateStrokeBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Width" Value="200" />
             <Setter Property="Height" Value="200" />

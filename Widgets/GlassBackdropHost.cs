@@ -118,44 +118,21 @@ internal sealed class GlassBackdropHost : IDisposable
     private int _marginPx = MarginDip;
 
     /// <summary>
-    /// 合成层「一个单位等于几个物理像素」（= 宿主窗口 dpi / 96）。
+    /// owner 的渲染缩放（200% 屏 = 2.0），随每次 Sync 更新。
     /// <para>
-    /// 宿主窗口是我们自己用 CreateWindowEx 建的，窗口位置尺寸按物理像素摆（DIP × 缩放），
-    /// 但合成树里的长度单位由窗口 DPI 决定。有些机器（实测 125% 缩放的屏）上这个窗口的
-    /// 合成树仍按「1 单位 = 1 像素」画 —— 于是画面整体只有卡片的 1/1.25、位置也按 48px
-    /// 而不是 60px 内缩，表现为卡片左上角外露出一块错位的板、磨砂也没盖在卡片上。
-    /// 所以交给原生的每个长度都要除这个比值，换算成它自己的单位。
+    /// 合成层的长度单位是**物理像素**：窗口按 DIP 摆、Avalonia 把卡片按缩放画大，
+    /// 而原生收到的 radius / blur / margin 如果直接按 DIP 传，磨砂与圆角就停在
+    /// 「小一圈」的尺寸上（125% 上正好是 1/1.25，并沿左上错开 60−48 px 的差值），
+    /// 卡片外因此露出一块错位的板。所有 DIP 长度交出去之前都要乘这个缩放。
     /// </para>
     /// </summary>
-    private double _units = 1.0;
-
-    /// <summary>owner 的渲染缩放（DIP → 物理像素用），随每次 Sync 更新。</summary>
     private double _scale = 1.0;
 
-    /// <summary>上一次挂合成层时的单位比值：换屏（DPI 变了）要重挂，否则边距会对不上。</summary>
-    private double _attachedUnits = -1.0;
+    /// <summary>上一次挂合成层时的缩放：换屏 / 改系统缩放要重挂，否则圆角与模糊停在旧像素值。</summary>
+    private double _attachedScale = -1.0;
 
-    /// <summary>物理像素 → 合成单位。</summary>
-    private float Units(double px) => (float)(px / (_units > 0.1 ? _units : 1.0));
-
-    /// <summary>DIP → 合成单位（先按 owner 缩放换成像素，再换合成单位）。</summary>
-    private float DipUnits(double dip) => Units(dip * _scale);
-
-    /// <summary>按宿主窗口当前 DPI 量一次单位比值。</summary>
-    private void MeasureUnits()
-    {
-        _units = 1.0;
-        if (_hwnd == nint.Zero) return;
-        try
-        {
-            var dpi = Win32.GetDpiForWindow(_hwnd);
-            if (dpi > 48) _units = dpi / 96.0;
-        }
-        catch
-        {
-            // 量不到就按 96 DPI（1 单位 = 1 像素）算，也就是老行为
-        }
-    }
+    /// <summary>DIP → 物理像素（原生合成层的长度单位）。</summary>
+    private float Px(double dip) => (float)(dip * _scale);
 
     // Z 序守卫（2026-11-11）：所有「被动兜底」重挂先合并到一次 UI 线程 Post，
     // 连续 RepinFailureLimit 次落位未达成就熔断，绝不在 WndProc 里同步回写 Z 形成自激环。
@@ -297,14 +274,12 @@ internal sealed class GlassBackdropHost : IDisposable
         var margin = (int)Math.Round(_marginDip * scale);
         _marginPx = margin;
 
-        // 窗口与合成层的单位对账（见 _units）：窗口按像素摆、原生按它自己的单位画，
-        // 两者不一致时整体缩一圈并往左上错位，就是用户看到的「一块错开的板」
+        // 原生长度都是物理像素（见 _scale）：缩放一变，圆角/模糊/边距的像素值全都变，
+        // 只能重挂一次合成层，否则磨砂会停在旧缩放下「比卡片小一圈」的尺寸
         _scale = scale > 0.1 ? scale : 1.0;
-        MeasureUnits();
-        if (_handle != nint.Zero && _attachedUnits > 0
-            && Math.Abs(_attachedUnits - _units) > 0.01)
+        if (_handle != nint.Zero && _attachedScale > 0
+            && Math.Abs(_attachedScale - _scale) > 0.01)
         {
-            // 换到另一种 DPI 的屏：边距换算值变了，只能重挂
             try { ZonexGlassDetach(_handle); } catch { }
             _handle = nint.Zero;
             _shadowDirty = true;
@@ -352,26 +327,26 @@ internal sealed class GlassBackdropHost : IDisposable
             if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
         }
 
-        // 卡片尺寸换成合成单位再交给原生（不是 DIP：见 _units）
-        var wUnit = Units(width);
-        var hUnit = Units(height);
+        // 卡片尺寸本身就是物理像素（GetWindowRect 来的），直接交给原生
+        var wUnit = (float)width;
+        var hUnit = (float)height;
 
         bool sizeChanged = Math.Abs(wUnit - _lastWUnit) > 0.5f || Math.Abs(hUnit - _lastHUnit) > 0.5f;
 
         if (_handle == nint.Zero)
         {
-            var hr = ZonexGlassAttach(_hwnd, DipUnits(radiusDip), DipUnits(_blurDip),
-                Units(margin), out _handle);
+            var hr = ZonexGlassAttach(_hwnd, Px(radiusDip), Px(_blurDip),
+                (float)margin, out _handle);
             if (hr < 0 || _handle == nint.Zero)
             {
                 _handle = nint.Zero;
                 // 静默失败太坑（症状是「阴影/毛玻璃整个没了」却查不到原因），必须留痕
                 AppLog.Warn("embed", $"[GlassHost] 合成层挂载失败 hr=0x{hr:X8} blur={_blurDip} " +
-                                    $"margin={_marginDip} units={_units:0.###}");
+                                    $"margin={_marginDip} scale={_scale:0.###}");
                 return false;
             }
             _radiusDip = radiusDip;
-            _attachedUnits = _units;
+            _attachedScale = _scale;
             _lastWUnit = wUnit;
             _lastHUnit = hUnit;
             ZonexGlassResize(_handle, wUnit, hUnit);
@@ -381,7 +356,7 @@ internal sealed class GlassBackdropHost : IDisposable
             if (radiusDip != _radiusDip)
             {
                 _radiusDip = radiusDip;
-                ZonexGlassSetRadius(_handle, DipUnits(radiusDip));
+                ZonexGlassSetRadius(_handle, Px(radiusDip));
             }
             // 位置每帧都会同步（拖动/让位动画），尺寸没变就别再打扰合成层
             if (sizeChanged)
@@ -403,7 +378,7 @@ internal sealed class GlassBackdropHost : IDisposable
         {
             _shadowDirty = false;
             ZonexGlassSetShadow(_handle, _shadowOpacity,
-                DipUnits(_shadowBlur), DipUnits(_shadowOffsetY));
+                Px(_shadowBlur), Px(_shadowOffsetY));
         }
 
         _owner = owner;
@@ -476,7 +451,7 @@ internal sealed class GlassBackdropHost : IDisposable
             try
             {
                 ZonexGlassSetShadow(_handle, _shadowOpacity,
-                    DipUnits(_shadowBlur), DipUnits(_shadowOffsetY));
+                    Px(_shadowBlur), Px(_shadowOffsetY));
             }
             catch { _shadowDirty = true; }
         }

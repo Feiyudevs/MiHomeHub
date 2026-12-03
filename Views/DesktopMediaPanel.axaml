@@ -155,19 +155,31 @@
                     <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
                         <Border Classes="DskSkelPill" Width="156" Height="28" HorizontalAlignment="Left" />
                         <!-- 加载期也要能关掉这块分区：菜单键落在真内容同一个位置（右上角） -->
-                        <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
-                                VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,1,0,0"
-                                Click="OnMoreClick" ToolTip.Tip="分区菜单">
-                            <StackPanel Orientation="Horizontal" Spacing="2.4"
-                                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Ellipse Width="2.4" Height="2.4"
-                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <Ellipse Width="2.4" Height="2.4"
-                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                <Ellipse Width="2.4" Height="2.4"
-                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            </StackPanel>
-                        </Button>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+                                    VerticalAlignment="Top" HorizontalAlignment="Right">
+                            <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                                     Margin="0,6,0,0"
+                                     IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{DynamicResource DskText2Brush}"
+                                          Data="{StaticResource GeoLock}" />
+                                </Panel>
+                            </Viewbox>
+                            <Button Classes="DskIcon" Width="26" Height="26"
+                                    VerticalAlignment="Top" Margin="0,1,0,0"
+                                    Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                                <StackPanel Orientation="Horizontal" Spacing="2.4"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Ellipse Width="2.4" Height="2.4"
+                                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    <Ellipse Width="2.4" Height="2.4"
+                                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                    <Ellipse Width="2.4" Height="2.4"
+                                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Grid>
                     <Border Classes="DskTrack">
                         <Grid ColumnDefinitions="Auto,*">
@@ -235,19 +247,31 @@
                             </StackPanel>
                         </Border>
                     </Button>
-                    <Button Grid.Column="2" Classes="DskIcon" Width="26" Height="26"
-                            VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,1,0,0"
-                            Click="OnMoreClick" ToolTip.Tip="分区菜单">
-                        <StackPanel Orientation="Horizontal" Spacing="2.4"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+                                VerticalAlignment="Top" HorizontalAlignment="Right">
+                        <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                                 Margin="0,6,0,0"
+                                 IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource DskText2Brush}"
+                                      Data="{StaticResource GeoLock}" />
+                            </Panel>
+                        </Viewbox>
+                        <Button Classes="DskIcon" Width="26" Height="26"
+                                VerticalAlignment="Top" Margin="0,1,0,0"
+                                Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                            <StackPanel Orientation="Horizontal" Spacing="2.4"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse Width="2.4" Height="2.4"
+                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                <Ellipse Width="2.4" Height="2.4"
+                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                <Ellipse Width="2.4" Height="2.4"
+                                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
 
                 <!-- ===== 当前曲目：封面 + 歌名 + 歌手·专辑；拿不到曲目时保留占位 ===== -->
@@ -383,19 +407,29 @@
 
         <!-- 真正没有音箱时控制行整排消失，分区菜单就落回卡片右上角，
              否则这块没有标题栏的分区关不掉。加载期由骨架里的同位菜单键承担，不重复挂。 -->
-        <Button Classes="DskIcon" Width="26" Height="26" Margin="0,10,8,0"
-                HorizontalAlignment="Right" VerticalAlignment="Top"
-                IsVisible="{Binding ShowCornerMenu}"
-                Click="OnMoreClick" ToolTip.Tip="分区菜单">
-            <StackPanel Orientation="Horizontal" Spacing="2.4"
-                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-            </StackPanel>
-        </Button>
+        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,8,0"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    IsVisible="{Binding ShowCornerMenu}">
+            <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                     IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                <Panel Width="24" Height="24">
+                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                          Stroke="{DynamicResource DskText2Brush}"
+                          Data="{StaticResource GeoLock}" />
+                </Panel>
+            </Viewbox>
+            <Button Classes="DskIcon" Width="26" Height="26"
+                    Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                <StackPanel Orientation="Horizontal" Spacing="2.4"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
     </Panel>
 </UserControl>

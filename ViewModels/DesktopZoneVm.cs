@@ -34,6 +34,9 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>标题栏图钉：true 时这块分区脱离桌面层、浮在所有窗口之上。</summary>
     [ObservableProperty] private bool _isTopmost;
 
+    /// <summary>锁定位置：锁上后不能拖动、不能拉边改尺寸，卡上只多一枚小锁当提示。</summary>
+    [ObservableProperty] private bool _isLocked;
+
     /// <summary>重命名浮层是否正盖在名称上：为真时隐藏分区窗自己的名称文字，避免半透明浮层透出双重名称。</summary>
     [ObservableProperty] private bool _isRenaming;
 
@@ -65,6 +68,7 @@ public abstract partial class DesktopZoneVm : ObservableObject
         _name = model.Name;
         _collapsed = model.Collapsed;
         _isTopmost = model.Topmost;
+        _isLocked = model.Locked;
         _contentVisible = !model.Collapsed;
         // 构造器里不能调虚成员：DataCardVm 的 MaxWidthDip 依赖派生字段 _def，
         // 那时还没赋值，会直接 NRE。这里只做「配置坏了就收敛」——配置里没写宽度、或宽度越出
@@ -100,10 +104,12 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>
     /// 尺寸是否已经不是默认档：右键菜单里的「恢复默认大小」始终列着，
     /// 只有真的拖过把手 / 四个角（或用了「切换大小」）才点亮，没改过就是禁用态。
+    /// 锁定的组件不能改尺寸，这一项也一并灰掉。
     /// </summary>
     public virtual bool HasCustomSize
-        => Math.Abs(Width - DefaultWidthDip) > 0.5
-           || (AcceptsCustomHeight && Model.Height > 1);
+        => !IsLocked
+           && (Math.Abs(Width - DefaultWidthDip) > 0.5
+               || (AcceptsCustomHeight && Model.Height > 1));
 
     /// <summary>
     /// 桌面上是否还有（任何一块）组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。
@@ -112,10 +118,11 @@ public abstract partial class DesktopZoneVm : ObservableObject
     public bool HasAnyCustomSize => DesktopHost.AnyCustomSize;
 
     /// <summary>
-    /// 桌面上至少有两块组件时，「一键智能排序」才可点：只有一块时排了也不会动。
+    /// 桌面上至少有两块组件、且没有组件锁住时，「一键智能排序」才可点：
+    /// 只有一块时排了也不会动；有锁定的组件则整组布局已经钉住，排序会先被拦下。
     /// 与 <see cref="HasAnyCustomSize"/> 一样，菜单打开时读一次即可。
     /// </summary>
-    public bool CanSmartSort => DesktopHost.SortableCount > 1;
+    public bool CanSmartSort => DesktopHost.SortableCount > 1 && !DesktopHost.AnyLocked;
 
     /// <summary>这块分区是不是媒体（音响播放）分区。</summary>
     public bool IsMedia => Model.IsMedia;
@@ -153,9 +160,32 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     /// <summary>
     /// 上下两条边的高度热区是否显示：折叠时只剩一条标题栏、拖高度没有意义；
-    /// 监控卡的高度由 16:9 画面按宽度推出来，不接受手拉，所以也不显示。
+    /// 监控卡的高度由 16:9 画面按宽度推出来，不接受手拉，所以也不显示；锁定后同样不显示。
     /// </summary>
-    public bool ShowHeightGrips => !Collapsed && AcceptsCustomHeight;
+    public bool ShowHeightGrips => !Collapsed && AcceptsCustomHeight && !IsLocked;
+
+    /// <summary>左右缘与四角宽度热区是否显示：锁定时整圈都不露，免得给出「还能拉」的错觉。</summary>
+    public bool CanResize => !Collapsed && !IsLocked;
+
+    /// <summary>菜单里的批量锁定项是否可用：桌面上有组件才可点。</summary>
+    public bool CanBulkLock => DesktopHost.GroupList.Count > 0;
+
+    /// <summary>
+    /// 批量锁定的方向：锁着的比没锁的多才给「全部解锁」，否则给「全部锁定」。
+    /// 一样多时按「锁定」算，先把桌面钉住更稳妥。
+    /// </summary>
+    public bool ShouldUnlockAll
+    {
+        get
+        {
+            var total = DesktopHost.GroupList.Count;
+            var locked = DesktopHost.GroupList.Count(g => g.IsLocked);
+            return locked > total - locked;
+        }
+    }
+
+    /// <summary>批量锁定菜单项文案：按哪边多自动切换，只留一项。</summary>
+    public string BulkLockLabel => ShouldUnlockAll ? "全部解锁" : "全部锁定";
 
     /// <summary>折叠箭头角度：折叠时朝下（点了会展开），展开时旋 180° 朝上。</summary>
     public double CollapseArrowAngle => Collapsed ? 0 : 180;
@@ -176,8 +206,9 @@ public abstract partial class DesktopZoneVm : ObservableObject
         Model.Collapsed = value;
         OnPropertyChanged(nameof(ContentOpacity));
         OnPropertyChanged(nameof(CollapseArrowAngle));
-        // 折叠 / 展开时上下两条高度热区一起换显隐
+        // 折叠 / 展开时上下两条高度热区、四角热区一起换显隐
         OnPropertyChanged(nameof(ShowHeightGrips));
+        OnPropertyChanged(nameof(CanResize));
         DesktopHost.Save();
 
         _fadeTimer?.Dispose();
@@ -229,6 +260,15 @@ public abstract partial class DesktopZoneVm : ObservableObject
         DesktopHost.Save();
     }
 
+    partial void OnIsLockedChanged(bool value)
+    {
+        Model.Locked = value;
+        OnPropertyChanged(nameof(HasCustomSize));
+        OnPropertyChanged(nameof(ShowHeightGrips));
+        OnPropertyChanged(nameof(CanResize));
+        DesktopHost.Save();
+    }
+
     /// <summary>
     /// 外观（主题 / 背景色 / 透明度 / 毛玻璃）变更后重算画刷。
     /// 子类若还有依赖设备的显示内容，在这里一并重算。
@@ -274,6 +314,13 @@ public abstract partial class DesktopZoneVm : ObservableObject
             SortLabel = SmartSortText;
         }, TimeSpan.FromSeconds(3));
     }
+
+    /// <summary>
+    /// 菜单里的批量锁定：锁着的多就全部解锁，否则全部锁定。
+    /// 一个入口按当前分布切换，菜单不会同时摆两条互相相反的项。
+    /// </summary>
+    [RelayCommand]
+    private void BulkLock() => DesktopHost.SetAllLocked(!ShouldUnlockAll);
 
     /// <summary>危险操作：首次点击只进入确认态（3 秒后自动撤回），再点才真正移除。</summary>
     [RelayCommand]

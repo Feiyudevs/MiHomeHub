@@ -282,6 +282,9 @@ internal sealed class WidgetResizeOverlay
     /// <summary>窗口新的内容根：卡片 + 八条热区（四角在最后，所以角上的命中归角）。</summary>
     public Panel Host { get; }
 
+    /// <summary>八条热区，锁定位置时统一停用（不接光标、不再点亮）。</summary>
+    private readonly List<Border> _strips = new();
+
     internal WidgetResizeOverlay(Border card)
     {
         Host = new Panel
@@ -296,7 +299,11 @@ internal sealed class WidgetResizeOverlay
                      WidgetResizeZone.Left, WidgetResizeZone.Right,
                      WidgetResizeZone.Top, WidgetResizeZone.Bottom,
                  })
-            Host.Children.Add(CreateStrip(zone));
+        {
+            var strip = CreateStrip(zone);
+            _strips.Add(strip);
+            Host.Children.Add(strip);
+        }
 
         foreach (var zone in new[]
                  {
@@ -306,7 +313,28 @@ internal sealed class WidgetResizeOverlay
         {
             var strip = CreateStrip(zone);
             strip.Child = CreateMark(zone);
+            _strips.Add(strip);
             Host.Children.Add(strip);
+        }
+    }
+
+    /// <summary>
+    /// 锁定位置时把这圈热区停掉：光标不再变成双箭头，悬停也不点亮；
+    /// 卡片本身的命中不受影响（拖动由窗口的按下处理器另判，这里只收掉「边能拉」的暗示）。
+    /// </summary>
+    public void SetEnabled(bool enabled)
+    {
+        foreach (var strip in _strips)
+        {
+            strip.IsHitTestVisible = enabled;
+            if (enabled) continue;
+
+            strip.Background = EdgeIdleBrush;
+            if (strip.Child is Path corner)
+            {
+                corner.Opacity = 0;
+                corner.Stroke = MarkIdleBrush;
+            }
         }
     }
 

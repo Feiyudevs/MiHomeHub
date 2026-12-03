@@ -22,16 +22,33 @@
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
     </Window.Styles>
 
-    <ctl:DialogPopup CardWidth="456" CardMaxHeight="716"
-                     CanDrag="True"
-                     Title="{Binding DrawerDevice.Name}"
-                     Subtitle="{Binding DrawerDevice.RoomName}"
-                     IsOpen="{Binding IsDevicePanelOpen}"
-                     CloseCommand="{Binding CloseDevicePanelCommand}">
-        <ctl:DialogPopup.Resources>
-            <!-- 窗口本身透明：遮罩透明化，只留卡片，四周留白给投影 -->
-            <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
-        </ctl:DialogPopup.Resources>
-        <views:DeviceDetailView />
-    </ctl:DialogPopup>
+    <Grid>
+        <ctl:DialogPopup CardWidth="456" CardMaxHeight="716"
+                         CanDrag="True"
+                         Title="{Binding DrawerDevice.Name}"
+                         Subtitle="{Binding DrawerDevice.RoomName}"
+                         IsOpen="{Binding IsDevicePanelOpen}"
+                         CloseCommand="{Binding CloseDevicePanelCommand}">
+            <!-- 桌面分区没有抽屉底部那排胶囊，改信息入口放在标题栏右侧 -->
+            <ctl:DialogPopup.HeaderActions>
+                <Button Classes="HeaderAct" Command="{Binding OpenDrawerInfoPopupCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.4"
+                              StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                        <TextBlock Text="更改信息" VerticalAlignment="Center"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    </StackPanel>
+                </Button>
+            </ctl:DialogPopup.HeaderActions>
+            <ctl:DialogPopup.Resources>
+                <!-- 窗口本身透明：遮罩透明化，只留卡片，四周留白给投影 -->
+                <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
+            </ctl:DialogPopup.Resources>
+            <views:DeviceDetailView />
+        </ctl:DialogPopup>
+        <!-- 名称 / 房间 / 图标编辑弹窗：与抽屉共用一份，盖在分区弹窗上面 -->
+        <views:DeviceInfoPopup />
+    </Grid>
 </Window>

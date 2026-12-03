@@ -189,7 +189,11 @@ public class MijiaClient : IDisposable
                     if (!string.IsNullOrEmpty(member.Name)) dev.GroupMembers.Add(member.Name);
             }
         }
-        foreach (var x in list) x.HomeId = home.Id;
+        foreach (var x in list)
+        {
+            x.HomeId = home.Id;
+            if (string.IsNullOrWhiteSpace(x.CloudName)) x.CloudName = x.Name;
+        }
 
         // 米家自带的「更换图标」目录：设备列表里的 subclass_id 选中项，指向目录里的一张图。
         // 只有真的选了图标的设备才会带非 0 id，正常情况下一个家庭一次请求就够。
@@ -541,7 +545,7 @@ public class MijiaClient : IDisposable
             var list = new List<MijiaScene>();
             var r = await RequestAsync(SceneListUri, new
             {
-                app_version = 12, get_type = 2, home_id = h.Id, owner_uid = h.Uid
+                app_version = SceneAppVersion, get_type = 2, home_id = h.Id, owner_uid = h.Uid
             });
             if (r.TryGetProperty("manual_scene_info_list", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
@@ -643,14 +647,21 @@ public class MijiaClient : IDisposable
 
     // ===== 场景 / 自动化全量（2026-11 探针实测结论） =====
     // 两个接口必须一起拿，各缺一半：
-    //   GetSimpleSceneList(app_version=12,get_type=2)
+    //   GetSimpleSceneList(app_version=N,get_type=2)
     //     → manual_scene_info_list / auto_scene_info_list 分类准确（12 手动 + N 自动化），
     //       且每条已带 scene_action（设备/动作/属性值）与 enable；
     //       但自动化只有 first_trigger，拿不到完整且/或条件与生效时段。
-    //   GetSceneList(app_version=12,get_type=2)
+    //   GetSceneList(app_version=N,get_type=2)
     //     → scene_info_list 是全集详情（scene_trigger / scene_condition / scene_action / timewindow / room_id），
     //       但它的 type 字段语义混乱（手动自动化混在一起），且不带 get_type 参数会漏条目。
     // 所以：分类听 Simple，详情听 SceneList，按 scene_id 合并。
+    //
+    // app_version 是**服务端的内容过滤器**（2026-12-03 实测）：同一个家庭同一个接口，
+    // v12/v13 返回 70 条自动化，v14 起 71 条——米家用新版 App 建的自动化（带条件分支、
+    // 多触发设备等新特性）在旧版本号下整条不下发，表现为「米家里有、这里没有」。
+    // 所以这里统一用 14（能拿到新特性的最低版本），不要退回 12。
+
+    private const int SceneAppVersion = 14;
 
     private const string SceneFullListUri = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList";
     private const string SceneStatusUri = "/appgateway/miot/appsceneservice/AppSceneService/SetSceneStatus";
@@ -675,7 +686,7 @@ public class MijiaClient : IDisposable
         {
             var raw = await TryRawAsync(SceneListUri, new
             {
-                app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+                app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
             });
             if (Unwrap(raw) is not { } result) continue;
 
@@ -701,7 +712,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid ?? 0;
         var r = await RequestAsync(SceneStatusUri, new
         {
-            app_version = 12,
+            app_version = SceneAppVersion,
             scene_id = scene.SceneId,
             enable,
             status = enable ? 1 : 0,
@@ -747,7 +758,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid ?? 0;
         await RequestAsync(SceneDeleteUri, new
         {
-            app_version = 12,
+            app_version = SceneAppVersion,
             scene_id = scene.SceneId,
             home_id = scene.HomeId,
             owner_uid = owner
@@ -767,7 +778,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid
                     ?? (long.TryParse(body["uid"]?.ToString(), out var u) ? u : 0);
 
-        body["app_version"] = 12;
+        body["app_version"] = SceneAppVersion;
         body["home_id"] = scene.HomeId;
         body["owner_uid"] = owner;
         if (body["uid"] == null) body["uid"] = owner.ToString();
@@ -798,11 +809,11 @@ public class MijiaClient : IDisposable
     {
         var simpleTask = TryRawAsync(SceneListUri, new
         {
-            app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
         });
         var fullTask = TryRawAsync(SceneFullListUri, new
         {
-            app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
         });
         await Task.WhenAll(simpleTask, fullTask);
 
@@ -1442,3 +1453,4 @@ public class MijiaClient : IDisposable
 /// 失败时 <c>Code</c>/<c>Message</c> 带上云端原始错误，便于区分「key 不对」和「接口不可用」。</summary>
 public sealed record StatSeries(bool Ok, IReadOnlyList<(DateTime Time, double Value)> Items,
     int Code = 0, string Message = "");
+

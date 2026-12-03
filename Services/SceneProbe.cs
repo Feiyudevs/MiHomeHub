@@ -180,7 +180,60 @@ internal static class SceneProbe
                 new { did, home_id = home.Id, owner_uid = home.Uid });
         }
 
+        // ===== 6. app_version 扫描：确认旧版本号是否会让服务端少返回自动化 =====
+        W("===== app_version 扫描（简单列表自动化条数） =====");
+        foreach (var ver in new[] { 10, 12, 13, 14, 15, 16, 18, 20 })
+        {
+            string text;
+            try
+            {
+                var el = await _client!.RequestRawAsync(SceneBase + "GetSimpleSceneList", new
+                {
+                    app_version = ver, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+                });
+                text = el.GetRawText();
+            }
+            catch (Exception ex)
+            {
+                W($"   v{ver}: 请求失败 {ex.GetType().Name}");
+                continue;
+            }
+            var hits = CountOf(text, "开关工作室开灯");
+            W($"   v{ver}: 长度={text.Length}  含「开关工作室开灯」={hits}");
+            try { File.WriteAllText(Path.Combine(_dir, $"20-simple-v{ver}.json"), text, Encoding.UTF8); } catch { }
+        }
+        W("");
+
+        // 完整列表（详情）同样按 app_version 过滤：确认能拿到这条新自动化的 scene_trigger，
+        // 否则设备卡片只能靠 first_trigger 兜底、编辑时也拿不到条件分支
+        try
+        {
+            var full = await _client!.RequestRawAsync(SceneBase + "GetSceneList", new
+            {
+                app_version = 14, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+            });
+            var fullText = full.GetRawText();
+            try { File.WriteAllText(Path.Combine(_dir, "21-scene-list-v14.json"), fullText, Encoding.UTF8); } catch { }
+            W($"   GetSceneList v14: 长度={fullText.Length}  含「开关工作室开灯」={CountOf(fullText, "开关工作室开灯")}");
+        }
+        catch (Exception ex)
+        {
+            W($"   GetSceneList v14 失败 {ex.GetType().Name}");
+        }
+        W("");
+
         Finish();
+    }
+
+    /// <summary>子串出现次数（诊断用，不区分编码差异）。</summary>
+    private static int CountOf(string text, string needle)
+    {
+        if (string.IsNullOrEmpty(needle)) return 0;
+        var n = 0;
+        for (var i = text.IndexOf(needle, StringComparison.Ordinal); i >= 0;
+             i = text.IndexOf(needle, i + needle.Length, StringComparison.Ordinal))
+            n++;
+        return n;
     }
 
     private static async Task<JsonElement?> Case(string name, string uri, object payload)

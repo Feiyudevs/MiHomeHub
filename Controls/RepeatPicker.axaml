@@ -1,0 +1,161 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MiHomeHub.Controls.RepeatPicker">
+    <!-- 重复选择：仅一次 / 每天 / 工作日 / 周末 单选；下面「周几」可多选，点选后弹层不关，
+         连续勾周一、周三、周五，点「完成」收起。 -->
+    <UserControl.Styles>
+        <Style Selector="Button.RepeatTrigger">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="10,0,9,0" />
+            <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="7"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="7" Opacity="0"
+                                    Background="{DynamicResource HoverBrush}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.RepeatTrigger:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+
+        <!-- 预设 / 周几共用的小胶囊；选中铺主色，未选是描边浅底 -->
+        <Style Selector="Button.RpChip">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="7"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}"
+                                          TextBlock.FontWeight="{TemplateBinding FontWeight}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <!-- 底是近乎透明的白、hover 是深灰，做颜色渐变会经过浅灰闪一下；这里直接切 -->
+            <Setter Property="Transitions">
+                <Transitions />
+            </Setter>
+        </Style>
+        <Style Selector="Button.RpChip:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.RpChip.sel">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.RpChip.sel:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Panel>
+        <Button x:Name="Trigger" Classes="RepeatTrigger" ToolTip.Tip="重复">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock x:Name="SummaryText" Text="每天"
+                           FontSize="13" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                           Foreground="{DynamicResource TextBrush}" />
+                <Viewbox x:Name="Chevron" Grid.Column="1" Width="10" Height="10"
+                         VerticalAlignment="Center" RenderTransformOrigin="50%,50%">
+                    <Viewbox.RenderTransform>
+                        <RotateTransform Angle="0" />
+                    </Viewbox.RenderTransform>
+                    <Canvas Width="24" Height="24" Background="Transparent">
+                        <Path Data="M4,8 L12,16 L20,8" Stretch="None"
+                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="3"
+                              StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                    </Canvas>
+                </Viewbox>
+            </Grid>
+        </Button>
+
+        <Popup x:Name="PickerPopup"
+               Placement="BottomEdgeAlignedLeft"
+               VerticalOffset="-4"
+               HorizontalOffset="-8"
+               IsLightDismissEnabled="True">
+            <Panel Margin="8">
+                <Border Background="{DynamicResource DrawerBgBrush}"
+                        BorderBrush="{DynamicResource LineBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="10"
+                        Width="176"
+                        BoxShadow="0 10 26 0 #40000000">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,8,*" RowDefinitions="Auto,8,Auto">
+                            <Button x:Name="PresetOnce" Classes="RpChip" Content="仅一次"
+                                    Tag="-1" Click="OnPresetClick" />
+                            <Button x:Name="PresetDaily" Grid.Column="2" Classes="RpChip" Content="每天"
+                                    Tag="0" Click="OnPresetClick" />
+                            <Button x:Name="PresetWorkdays" Grid.Row="2" Classes="RpChip" Content="工作日"
+                                    Tag="8" Click="OnPresetClick" />
+                            <Button x:Name="PresetWeekend" Grid.Row="2" Grid.Column="2" Classes="RpChip"
+                                    Content="周末" Tag="9" Click="OnPresetClick" />
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource LineBrush}" />
+
+                        <TextBlock Text="周几（可多选）" FontSize="10.5"
+                                   Foreground="{DynamicResource Text3Brush}" />
+
+                        <Grid ColumnDefinitions="*,8,*" RowDefinitions="Auto,6,Auto,6,Auto,6,Auto">
+                            <Button x:Name="Day1" Classes="RpChip" Content="周一" Tag="1" Click="OnDayClick" />
+                            <Button x:Name="Day2" Grid.Column="2" Classes="RpChip" Content="周二" Tag="2" Click="OnDayClick" />
+                            <Button x:Name="Day3" Grid.Row="2" Classes="RpChip" Content="周三" Tag="3" Click="OnDayClick" />
+                            <Button x:Name="Day4" Grid.Row="2" Grid.Column="2" Classes="RpChip" Content="周四" Tag="4" Click="OnDayClick" />
+                            <Button x:Name="Day5" Grid.Row="4" Classes="RpChip" Content="周五" Tag="5" Click="OnDayClick" />
+                            <Button x:Name="Day6" Grid.Row="4" Grid.Column="2" Classes="RpChip" Content="周六" Tag="6" Click="OnDayClick" />
+                            <Button x:Name="Day7" Grid.Row="6" Classes="RpChip" Content="周日" Tag="7" Click="OnDayClick" />
+                        </Grid>
+
+                        <Border Height="1" Background="{DynamicResource LineBrush}" />
+
+                        <Button Classes="BtnGhost" Content="完成" Height="28"
+                                HorizontalAlignment="Stretch" Click="OnDoneClick" />
+                    </StackPanel>
+                </Border>
+            </Panel>
+        </Popup>
+    </Panel>
+</UserControl>

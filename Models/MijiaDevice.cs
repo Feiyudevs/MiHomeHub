@@ -42,6 +42,43 @@ public partial class MijiaDevice : ObservableObject
 {
     [JsonPropertyName("did")] public string Did { get; set; } = "";
     [JsonPropertyName("name")] public string Name { get; set; } = "";
+
+    /// <summary>
+    /// 米家下发的原名：本机改名后 Name 会换成用户起的名字，这一份留着，
+    /// 「恢复默认名」和断网时的回填都靠它。随 devices.json 缓存一起落盘。
+    /// </summary>
+    [JsonPropertyName("cloudName")] public string CloudName { get; set; } = "";
+
+    /// <summary>把界面显示名换成新名字（本机改名 / 恢复原名共用），并通知卡片标题与排序。</summary>
+    public void SetDisplayName(string? name)
+    {
+        var next = (name ?? "").Trim();
+        if (next.Length == 0 || string.Equals(Name, next, StringComparison.Ordinal)) return;
+        Name = next;
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(CardName));
+        OnPropertyChanged(nameof(CardSortName));
+    }
+
+    /// <summary>
+    /// 卡片上显示的名称：普通设备就是设备名；拆出去的按键卡换成「键名 · 父设备」，
+    /// 键名放在前面，卡片被截断时也能先看到是哪一路。场景、日志、桌面组件仍用 <see cref="Name"/>。
+    /// </summary>
+    [JsonIgnore] public string CardName =>
+        string.IsNullOrEmpty(CardNameOverride) ? Name : CardNameOverride;
+
+    /// <summary>
+    /// 列表排序用的名字：按键卡固定按「父设备 · 路序」排，用户给键起了自定义名也不会四散，
+    /// 同一个开关的几路始终挨在一起。
+    /// </summary>
+    [JsonIgnore] public string CardSortName =>
+        IsChannelCard && ChannelCardParent is { } parent && ChannelCardChannel is { } channel
+            ? $"{parent.Name} · {channel.Index:00}"
+            : CardName;
+
+    [property: JsonIgnore] [ObservableProperty] private string? _cardNameOverride;
+
+    partial void OnCardNameOverrideChanged(string? value) => OnPropertyChanged(nameof(CardName));
     /// <summary>型号</summary>
     [JsonPropertyName("model")] public string Model { get; set; } = "";
 
@@ -83,6 +120,8 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(RoomName));
         OnPropertyChanged(nameof(CardSubtitle));
         OnPropertyChanged(nameof(CardSubtitleTooltip));
+        // 父设备换了房间，没单独分过房间的按键行也要跟着换
+        foreach (var channel in Channels) channel.NotifyRoomChanged();
     }
 
     /// <summary>控制请求进行中，用于禁用开关避免连点。</summary>
@@ -150,8 +189,35 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>空调：风速档位（实际 siid/piid 由设备规格 AcSchema 决定）。</summary>
     [property: JsonIgnore] [ObservableProperty] private int _acFanLevel;
 
-    /// <summary>窗帘：当前开合度 0–100（siid=2/piid=3），打开/关闭后由详情页回填。</summary>
-    [property: JsonIgnore] [ObservableProperty] private int _curtainPosition;
+    /// <summary>窗帘：当前画面开合度 0–100（浮点，动画里连续推进）。由点击「打开 / 关闭」后的本地动画推进，不跟云端回报走。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _curtainPosition;
+
+    /// <summary>窗帘画面状态：0 停止、1 打开中、2 关闭中、3 已暂停。纯本地，供抽屉文案用。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _curtainMotion;
+
+    /// <summary>画面开合度是否已经定过初值：定过之后只用本地动画的结果，不再让云端读数覆盖。</summary>
+    [JsonIgnore]
+    public bool CurtainPositionInitialized { get; set; }
+
+    /// <summary>抽屉里那句状态：打开中 / 关闭中 / 已暂停 / 已打开 / 已关闭 / 半开。</summary>
+    [JsonIgnore]
+    public string CurtainStateText => CurtainMotion switch
+    {
+        1 => "打开中",
+        2 => "关闭中",
+        3 => "已暂停",
+        _ => CurtainPosition >= 99 ? "已打开" : CurtainPosition <= 1 ? "已关闭" : "半开",
+    };
+
+    partial void OnCurtainPositionChanged(double value)
+    {
+        OnPropertyChanged(nameof(CurtainStateText));
+        // 卡片的开关就是「拉开 / 拉上」：位置一过 0 就算打开，跟轮询里的口径一致
+        if (IsCurtain) IsOn = value > 0;
+    }
+
+    partial void OnCurtainMotionChanged(int value) =>
+        OnPropertyChanged(nameof(CurtainStateText));
 
     /// <summary>卡片副标题里的读数（温度/湿度/功率等），由轮询按外显配置回填；空串表示没有读数。</summary>
     [property: JsonIgnore] [ObservableProperty] private string _metricsText = "";
@@ -185,6 +251,114 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>最近一次读到的相对湿度（%，已按 0.1 单位缩回）。</summary>
     [JsonIgnore] public double? Humidity { get; set; }
 
+    // ===== 人体传感器 / 人在传感器：有人有无、最近活动、照度 =====
+
+    /// <summary>spec_type 里是不是「人在传感器」大类（occupancy / presence）。</summary>
+    [JsonIgnore]
+    public bool IsPresenceSensor
+    {
+        get
+        {
+            var cat = Category.ToLowerInvariant();
+            return cat.Contains("occupancy", StringComparison.Ordinal)
+                || cat.Contains("presence", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>spec_type 里是不是「人体传感器」大类（motion / body sensor）。</summary>
+    [JsonIgnore]
+    public bool IsMotionSensor
+    {
+        get
+        {
+            var cat = Category.ToLowerInvariant();
+            return cat.Contains("motion", StringComparison.Ordinal)
+                || cat is "body-sensor" or "human-body-sensor";
+        }
+    }
+
+    /// <summary>人体传感器或人在传感器：详情里给一张专门的状态卡，主页卡片默认外显照度。
+    /// 规格还没到时按型号兜底，避免刚打开抽屉时卡片先不显示。</summary>
+    [JsonIgnore]
+    public bool IsBodySensor
+    {
+        get
+        {
+            if (IsPresenceSensor || IsMotionSensor) return true;
+            if (Category.Length > 0) return false;
+            var model = Model.ToLowerInvariant();
+            return model.Contains("presence", StringComparison.Ordinal)
+                || model.Contains("occupancy", StringComparison.Ordinal)
+                || model.Contains("motion", StringComparison.Ordinal)
+                || model.Contains("bodysensor", StringComparison.Ordinal)
+                || model.Contains("body_sensor", StringComparison.Ordinal)
+                || model.Contains("human_presence", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>规格里是否有可轮询的传感器读数（有人状态 / 移动状态 / 无人时长 / 照度）。</summary>
+    [JsonIgnore]
+    public bool SensorHasReadings =>
+        Spec is { } s &&
+        (s.FindPresenceState() != null || s.FindMotionState() != null ||
+         s.FindNoMotionDuration() != null || s.FindSomeoneDuration() != null ||
+         s.FindIllumination() != null);
+
+    /// <summary>详情里那张「传感器状态」卡是否显示：人体 / 人在传感器都显示，
+    /// 只有事件、没有可轮询读数的型号也会给一句说明，而不是一张空白卡。</summary>
+    [JsonIgnore]
+    public bool HasSensorCard => IsBodySensor;
+
+    /// <summary>只上报事件、读不到实时值的型号（红外移动传感器常见）：状态卡里给一句说明。</summary>
+    [JsonIgnore]
+    public bool SensorNoReadings => IsBodySensor && !SensorHasReadings;
+
+    /// <summary>传感器类型文案，用在状态卡的副标题上。</summary>
+    [JsonIgnore]
+    public string SensorKindText => IsPresenceLike ? "人在传感器" : IsMotionSensor ? "人体传感器" : "传感器";
+
+    /// <summary>这类传感器在做什么，一句话说明。</summary>
+    [JsonIgnore]
+    public string SensorKindHint => IsPresenceLike
+        ? "判定房间内是否真的有人"
+        : "检测到人移动时触发";
+
+    /// <summary>按「有人/无人」而不是「有人移动」说话：人在传感器品类，或规格里只有持续存在状态、没有移动状态。</summary>
+    [JsonIgnore]
+    public bool IsPresenceLike =>
+        IsPresenceSensor ||
+        (Spec is { } s && s.FindPresenceState() != null && s.FindMotionState() == null);
+
+    /// <summary>已经读到过「有人 / 无人」状态（没读到时状态区不铺「—」）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _sensorStateKnown;
+
+    /// <summary>当前是否有人（true 有人 / 有人移动）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _sensorActive;
+
+    /// <summary>状态文案：有人 / 无人 / 有人移动 / 无人移动。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _sensorStateText = "";
+
+    /// <summary>状态下方的一行说明：持续多久、最近一次活动。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _sensorDetailText = "";
+
+    /// <summary>照度读数文案（含 lx），没读到时为空。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _sensorLuxText = "";
+
+    /// <summary>照度档位：黑暗 / 偏暗 / 适宜 / 明亮 / 强光。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _sensorLuxLevel = "";
+
+    /// <summary>读到过照度值：详情里照度一栏才显示。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _hasSensorLux;
+
+    /// <summary>最近一次读到的照度（lx），供详情与状态文案复用。</summary>
+    [JsonIgnore] public double? SensorLux { get; private set; }
+
+    /// <summary>最近一次看到「有人」的时刻；无人时用它算「已无人多久」。</summary>
+    [JsonIgnore] public DateTime? SensorLastActiveAt { get; private set; }
+
+    /// <summary>本轮「有人」是从这一刻开始的（用于「已持续」）。</summary>
+    [JsonIgnore] private DateTime? _sensorActiveSince;
+
     /// <summary>最近一次读到的瞬时功率（W）。只认 electric-power（功率），
     /// 不认 power-consumption（累计电量）。null 表示这台设备没有计量能力/没读到。</summary>
     [JsonIgnore] public double? PowerWatts { get; set; }
@@ -197,7 +371,135 @@ public partial class MijiaDevice : ObservableObject
     partial void OnSpecChanged(DeviceSpec? value)
     {
         OnPropertyChanged(nameof(HasEnergyCounter));
+        // 传感器状态卡的有无也由规格决定（照度 / 有人状态属性在不在）
+        NotifySensorProps();
+        RefreshSensorText(DateTime.Now);
     }
+
+    /// <summary>规格 / 型号变化后，传感器状态卡依赖的几个计算属性一起通知刷新。</summary>
+    private void NotifySensorProps()
+    {
+        OnPropertyChanged(nameof(IsBodySensor));
+        OnPropertyChanged(nameof(IsPresenceLike));
+        OnPropertyChanged(nameof(SensorKindText));
+        OnPropertyChanged(nameof(SensorKindHint));
+        OnPropertyChanged(nameof(HasSensorCard));
+        OnPropertyChanged(nameof(SensorHasReadings));
+        OnPropertyChanged(nameof(SensorNoReadings));
+    }
+
+    /// <summary>
+    /// 回填一次传感器读数：有人状态（可空）、照度、设备自己报的无人时长。
+    /// 状态从无到有 / 从无到有都更新「最近活动」，并当场重算状态文案——
+    /// 抽屉里的「已持续 8 分钟 / 已无人 3 分钟」不需要另起定时器，跟着轮询走即可。
+    /// </summary>
+    public void ApplySensorReading(bool? active, double? lux, double? idleMinutes,
+        double? activeMinutes, DateTime now)
+    {
+        var changed = false;
+        if (active is { } isActive)
+        {
+            if (isActive)
+            {
+                if (_sensorActiveSince == null || SensorLastActiveAt == null) _sensorActiveSince = now;
+                SensorLastActiveAt = now;
+            }
+            else if (_sensorActiveSince != null || SensorLastActiveAt == null)
+            {
+                // 首次读到「无人」时也把起点当现在，避免显示「已无人 0 分钟」的假精确
+                _sensorActiveSince = null;
+            }
+            if (SensorStateKnown != true) { SensorStateKnown = true; changed = true; }
+        }
+
+        if (lux is { } lx)
+        {
+            SensorLux = lx;
+            if (!HasSensorLux) { HasSensorLux = true; changed = true; }
+        }
+
+        if (idleMinutes is { } idle)
+            _sensorIdleMinutes = idle;
+
+        if (activeMinutes is { } activeMin)
+            _sensorSomeoneMinutes = activeMin;
+
+        if (changed || active != null || lux != null || idleMinutes != null || activeMinutes != null)
+            RefreshSensorText(now, idleMinutes, activeMinutes);
+    }
+
+    /// <summary>设备上报的无人分钟数（no-motion-duration）；没有这个属性时为 null。</summary>
+    [JsonIgnore] private double? _sensorIdleMinutes;
+
+    /// <summary>设备上报的有人分钟数（has-someone-duration）；没有这个属性时为 null。</summary>
+    [JsonIgnore] private double? _sensorSomeoneMinutes;
+
+    /// <summary>按当前原始状态重算状态文案与照度档位。now 由调用方给，便于同一拍内所有设备用同一个时刻。</summary>
+    public void RefreshSensorText(DateTime now, double? idleMinutes = null, double? activeMinutes = null)
+    {
+        if (idleMinutes is { } idle) _sensorIdleMinutes = idle;
+        if (activeMinutes is { } activeMin) _sensorSomeoneMinutes = activeMin;
+
+        if (SensorStateKnown)
+        {
+            // 有开始时刻就是当前有人；无人时 _sensorActiveSince 在 ApplySensorReading 里已清空，
+            // 不能拿「最近活动时刻」当现在有人，否则人走了卡片还一直亮着「有人」
+            var active = _sensorActiveSince != null;
+            SensorActive = active;
+            if (active)
+            {
+                var since = _sensorActiveSince ?? now;
+                SensorStateText = IsPresenceLike ? "有人" : "有人移动";
+                // 人在传感器自己会报「有人持续多久」，比本机从首次看到有人起算更准；
+                // 设备没报时才用本机记录（例如刚启动、或型号不提供这个属性）
+                SensorDetailText = _sensorSomeoneMinutes is { } someoneMin && someoneMin > 0
+                    ? $"已持续 {FormatMinutes(someoneMin)}"
+                    : $"已持续 {AgoText(now - since)}";
+            }
+            else
+            {
+                SensorStateText = IsPresenceLike ? "无人" : "无人移动";
+                if (_sensorIdleMinutes is { } idleMin && idleMin > 0)
+                    SensorDetailText = $"已无人 {FormatMinutes(idleMin)}";
+                else if (SensorLastActiveAt is { } last)
+                    SensorDetailText = $"已无人 {AgoText(now - last)}";
+                else
+                    SensorDetailText = "等待传感器上报";
+            }
+        }
+
+        if (SensorLux is { } lux)
+        {
+            SensorLuxText = $"{lux:0} lx";
+            SensorLuxLevel = LuxLevel(lux);
+            if (!HasSensorLux) HasSensorLux = true;
+        }
+    }
+
+    private static string AgoText(TimeSpan span)
+    {
+        var minutes = (int)Math.Floor(span.TotalMinutes);
+        if (minutes < 1) return "不到 1 分钟";
+        if (minutes < 60) return $"{minutes} 分钟";
+        var hours = minutes / 60;
+        var rest = minutes % 60;
+        return rest == 0 ? $"{hours} 小时" : $"{hours} 小时 {rest} 分";
+    }
+
+    private static string FormatMinutes(double minutes) =>
+        minutes < 60 ? $"{(int)Math.Round(minutes)} 分钟"
+        : $"{minutes / 60:0.#} 小时";
+
+    /// <summary>照度档位（对齐米家光照记录的暗 / 适宜 / 明亮口径）。</summary>
+    public static string LuxLevel(double lux) => lux switch
+    {
+        < 10 => "黑暗",
+        < 100 => "偏暗",
+        < 500 => "适宜",
+        < 1500 => "明亮",
+        _ => "强光"
+    };
+
 
     /// <summary>只报累计耗电量、没有瞬时功率的设备（空调、浴霸）：详情里给一个「查一下」，
     /// 按开机时段的电量差折算平均功率，不常驻刷新。</summary>
@@ -380,6 +682,346 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>是否灯（决定抽屉显示亮度/色温面板）。</summary>
     [JsonIgnore] public bool IsLight => Category == "light";
 
+    /// <summary>
+    /// 是否浴霸：大类标准写法是 bath-heater；个别第三方型号没给 spec_type，
+    /// 按型号段里的 bhf / bathheater 兜底（浴霸的整机开关实际控的是照明）。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsBathHeater
+    {
+        get
+        {
+            if (Category == "bath-heater") return true;
+            var m = Model.ToLowerInvariant();
+            return m.Contains(".bhf", StringComparison.Ordinal)
+                   || m.Contains("bathheater", StringComparison.Ordinal)
+                   || m.Contains("bath-heater", StringComparison.Ordinal)
+                   || m.Contains("bath_heater", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// 浴霸控制模型：照明 / 夜灯 / 取暖 / 吹风 / 换气等常用功能，以及档位与目标温度。
+    /// 全部按设备规格生成；规格还没到手或不是浴霸时为 null。
+    /// </summary>
+    [property: JsonIgnore] [ObservableProperty] private BathHeaterSchema? _bathSchema;
+
+    partial void OnBathSchemaChanged(BathHeaterSchema? value)
+    {
+        OnPropertyChanged(nameof(HasBathPanel));
+        OnPropertyChanged(nameof(BathStatusText));
+        OnPropertyChanged(nameof(ShowPowerCard));
+        OnPropertyChanged(nameof(ShowLightPanel));
+    }
+
+    /// <summary>详情页是否出浴霸专用控制区（有常用功能、档位或目标温度才出）。</summary>
+    [JsonIgnore] public bool HasBathPanel => IsBathHeater && BathSchema is { Valid: true };
+
+    /// <summary>顶部摘要：现在开着照明 / 取暖 / 换气中的哪几项。</summary>
+    [JsonIgnore] public string BathStatusText => BathSchema?.StatusText ?? "—";
+
+    /// <summary>浴霸功能开关变化后刷新顶部摘要。</summary>
+    public void NotifyBathStateChanged() => OnPropertyChanged(nameof(BathStatusText));
+
+    /// <summary>
+    /// 详情页是否显示亮度 / 色温面板：灯永远显示；浴霸按规格里有亮度或色温才显示
+    /// （浴霸的灯和照明开关是同一路，开关本身走整机电源 / 照明按钮）。
+    /// </summary>
+    [JsonIgnore]
+    public bool ShowLightPanel => IsBathHeater
+        ? LightSchema is { HasBrightness: true } or { HasColorTemp: true }
+        : IsLight;
+
+    /// <summary>整机电源实际落在灯服务上（浴霸的开关就是照明）。</summary>
+    [JsonIgnore]
+    public bool PowerIsLight => IsBathHeater && Spec?.FindProp(PowerSiid, PowerPiid) is { } p &&
+                               BathHeaterSchema.IsLightService(p.ServiceName);
+
+    /// <summary>详情电源卡的标题：浴霸的整机开关控的是照明，直接把话说清楚。</summary>
+    [JsonIgnore] public string PowerCardTitle => PowerIsLight ? "照明" : "电源";
+
+    /// <summary>浴霸取暖目标温度（部分型号可调，范围取规格）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _bathTargetTemp = 40;
+
+    partial void OnBathTargetTempChanged(double value) =>
+        OnPropertyChanged(nameof(BathTargetTempInput));
+
+    /// <summary>目标温度步进器写入点，由详情抽屉接到下发逻辑。</summary>
+    [JsonIgnore] public Action<double>? BathTargetTempSink { get; set; }
+
+    /// <summary>步进器读到的当前目标温度；写回时转给 <see cref="BathTargetTempSink"/>。</summary>
+    [JsonIgnore]
+    public double BathTargetTempInput
+    {
+        get => BathTargetTemp;
+        set => BathTargetTempSink?.Invoke(value);
+    }
+
+    /// <summary>下发失败或设备回读后把界面拨回真实值。</summary>
+    public void RefreshBathTargetTempInput() => OnPropertyChanged(nameof(BathTargetTempInput));
+
+    /// <summary>
+    /// 用一轮读取结果回填浴霸功能状态：模式枚举按「当前取值是不是这一档」点亮，
+    /// bool 属性直接按真假；档位与目标温度一并回填。
+    /// </summary>
+    public void ApplyBathStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (BathSchema is not { } schema) return;
+
+        foreach (var f in schema.Functions)
+        {
+            if (!map.TryGetValue((TargetDid, f.Siid, f.Piid), out var raw) || raw == null) continue;
+            // 记下灯光模式，主灯重新打开时据此恢复夜灯档
+            if (f.Kind == BathFunctionKind.NightLight && f.IsMode) LightMode = ToInt(raw);
+            var on = f.IsMode ? ToInt(raw) == f.OnValue : raw is true;
+            // light.mode 的夜灯档：主灯关着就不算夜灯开着，避免面板显示与实际相反
+            if (on && f.RequiresLight && !IsOn) on = false;
+            if (f.IsOn != on) f.IsOn = on;
+        }
+
+        if (schema.HasHeatLevels &&
+            map.TryGetValue((TargetDid, schema.HeatLevelSiid, schema.HeatLevelPiid), out var hv) && hv != null)
+        {
+            var value = ToInt(hv);
+            foreach (var o in schema.HeatLevels) o.IsSelected = o.Value == value;
+        }
+
+        if (schema.HasFanLevels &&
+            map.TryGetValue((TargetDid, schema.FanLevelSiid, schema.FanLevelPiid), out var fv) && fv != null)
+        {
+            var value = ToInt(fv);
+            foreach (var o in schema.FanLevels) o.IsSelected = o.Value == value;
+        }
+
+        if (schema.HasBlowLevels &&
+            map.TryGetValue((TargetDid, schema.BlowLevelSiid, schema.BlowLevelPiid), out var blv) && blv != null)
+        {
+            var value = ToInt(blv);
+            foreach (var o in schema.BlowLevels) o.IsSelected = o.Value == value;
+        }
+
+        if (schema.HasVentLevels &&
+            map.TryGetValue((TargetDid, schema.VentLevelSiid, schema.VentLevelPiid), out var vlv) && vlv != null)
+        {
+            var value = ToInt(vlv);
+            foreach (var o in schema.VentLevels) o.IsSelected = o.Value == value;
+        }
+
+        if (schema.HasTargetTemp &&
+            map.TryGetValue((TargetDid, schema.TargetTempSiid, schema.TargetTempPiid), out var tv) && tv != null)
+        {
+            var temp = ToDouble(tv);
+            if (temp > 60) temp /= 10; // 少数规格按 0.1℃ 上报
+            temp = Math.Clamp(temp, schema.TargetTempMin, schema.TargetTempMax);
+            if (temp >= 1 && Math.Abs(BathTargetTemp - temp) > 0.01) BathTargetTemp = temp;
+        }
+
+        // 完整模式下拉里选了淋浴 / 工作中这类没做成按钮的档，标题也跟上
+        if (schema.HasMode &&
+            map.TryGetValue((TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
+        {
+            if (schema.ApplyRawMode(ToInt(mv)))
+                NotifyBathStateChanged();
+        }
+    }
+
+    /// <summary>
+    /// 本地先把一枚浴霸按钮的开关态落下来：模式枚举的几档互斥，同一 siid/piid 的其余档一起熄灭。
+    /// </summary>
+    public void ApplyBathFunctionState(BathFunctionState function, bool on)
+    {
+        function.IsOn = on;
+        if (BathSchema is not { } schema) return;
+        if (function.Kind == BathFunctionKind.NightLight && function.IsMode)
+            LightMode = on ? function.OnValue : function.OffValue;
+        schema.ClearRawMode();
+        if (!function.IsMode) return;
+        foreach (var other in schema.Functions)
+        {
+            if (ReferenceEquals(other, function)) continue;
+            if (!other.IsMode || other.Siid != function.Siid || other.Piid != function.Piid) continue;
+            if (other.IsOn) other.IsOn = false;
+        }
+        NotifyBathStateChanged();
+    }
+
+    /// <summary>「停止浴霸」之后把除照明外的功能按钮一起熄掉。</summary>
+    public void ClearBathFunctionStates()
+    {
+        if (BathSchema is not { } schema) return;
+        schema.ClearRawMode();
+        foreach (var f in schema.Functions)
+            if (!f.IsLight && f.IsOn) f.IsOn = false;
+        NotifyBathStateChanged();
+    }
+
+    private static int ToInt(object? v) => v switch
+    {
+        int i => i,
+        long l => (int)l,
+        double d => (int)Math.Round(d),
+        string s when int.TryParse(s, out var i) => i,
+        _ => 0
+    };
+
+    private static double ToDouble(object? v) => v switch
+    {
+        double d => d,
+        int i => i,
+        long l => l,
+        string s when double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var d) => d,
+        _ => 0
+    };
+
+
+    // ===== 按键独立卡：多键开关在列表里拆成「一路一张卡」 =====
+
+    /// <summary>这张卡代表哪台物理设备；null = 普通设备卡，不是拆出来的按键卡。</summary>
+    [JsonIgnore] public MijiaDevice? ChannelCardParent { get; private set; }
+
+    /// <summary>这张卡对应父设备的哪一路；与父设备的 <see cref="Channels"/> 共用同一个状态实例。</summary>
+    [JsonIgnore] public SwitchChannelState? ChannelCardChannel { get; private set; }
+
+    /// <summary>是不是从多键开关拆出来的按键卡。开关、在线态、房间、图标都跟着父设备走。</summary>
+    [JsonIgnore] public bool IsChannelCard => ChannelCardParent is not null && ChannelCardChannel is not null;
+
+    /// <summary>
+    /// 卡片右侧这颗按钮是不是「按一下」而不是开 / 关：无线开关、凌动、无线遥控都没有
+    /// 能代表所控灯亮灭的持久状态，只能按一次发一次事件。
+    /// 绑定了真实设备的按键例外：卡片代表那台设备，直接当开 / 关用。
+    /// </summary>
+    [JsonIgnore] public bool CardPowerIsKey =>
+        IsChannelCard
+            ? ChannelCardChannel?.IsWirelessKey == true && ChannelCardChannel.IsBound != true
+            : Channels.Count == 1 && Channels[0].IsWirelessKey && !Channels[0].IsBound;
+
+    /// <summary>卡片电源键的悬停说明：按键和普通开关分开说。</summary>
+    [JsonIgnore] public string CardPowerTip => CardPowerIsKey ? "按一下：等同于按一次这个按键" : "开 / 关";
+
+    /// <summary>
+    /// 按父设备的一路建一张只用于上屏的卡片。did 仍用父设备的，图标 / 房间 / 隐藏 / 加入桌面都跟着父设备；
+    /// 开关态共用同一个 <see cref="SwitchChannelState"/>，卡片和详情抽屉不会各说各话。
+    /// </summary>
+    public static MijiaDevice CreateChannelCard(MijiaDevice parent, SwitchChannelState channel)
+    {
+        var card = new MijiaDevice
+        {
+            Did = parent.Did,
+            Name = parent.Name,
+            Model = parent.Model,
+            SpecType = parent.SpecType,
+            HomeId = parent.HomeId,
+            Uid = parent.Uid,
+            IsOnline = parent.IsOnline,
+            SubclassId = parent.SubclassId,
+            RoomName = parent.RoomName,
+            Icon = parent.Icon,
+            CustomIcon = parent.CustomIcon,
+            ChannelCardParent = parent,
+            ChannelCardChannel = channel
+        };
+        // 解析 did（父 did 原样保留）并建立卡片自己的控制模型；开关类不会因此长出整机电源
+        card.ApplyLegacyDefaults();
+        card.Channels.Add(channel);
+        card.AttachChannelCard();
+        card.SyncChannelCard();
+        return card;
+    }
+
+    /// <summary>规格重解析会重建父设备的通道实例：按键卡按 siid 换绑到新实例上。</summary>
+    public void RebindChannelCard(MijiaDevice parent, SwitchChannelState channel)
+    {
+        if (ReferenceEquals(ChannelCardParent, parent) && ReferenceEquals(ChannelCardChannel, channel))
+        {
+            SyncChannelCard();
+            return;
+        }
+
+        DetachChannelCard();
+        ChannelCardParent = parent;
+        ChannelCardChannel = channel;
+        Channels.Clear();
+        Channels.Add(channel);
+        AttachChannelCard();
+        SyncChannelCard();
+    }
+
+    /// <summary>从父设备和通道上摘掉事件监听；卡片不再上屏时调用，避免列表刷新累积处理器。</summary>
+    public void DetachChannelCard()
+    {
+        if (ChannelCardChannel is { } channel) channel.PropertyChanged -= OnChannelCardSourceChanged;
+        if (ChannelCardParent is { } parent) parent.PropertyChanged -= OnChannelCardSourceChanged;
+        ChannelCardChannel = null;
+        ChannelCardParent = null;
+    }
+
+    private void AttachChannelCard()
+    {
+        if (ChannelCardChannel is { } channel) channel.PropertyChanged += OnChannelCardSourceChanged;
+        if (ChannelCardParent is { } parent) parent.PropertyChanged += OnChannelCardSourceChanged;
+    }
+
+    private void OnChannelCardSourceChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // 只为真正影响卡片外显的属性重绑；父设备每拍回填的亮度、读数等不挨个刷一遍卡片
+        if (sender is SwitchChannelState &&
+            e.PropertyName is not (nameof(SwitchChannelState.IsOn) or nameof(SwitchChannelState.IsBusy)
+                or nameof(SwitchChannelState.IsMarkedLight) or nameof(SwitchChannelState.DisplayName)
+                or nameof(SwitchChannelState.RoomName) or nameof(SwitchChannelState.Label)
+                or nameof(SwitchChannelState.IsWirelessKey) or nameof(SwitchChannelState.IconImage)
+                or nameof(SwitchChannelState.IsBound)))
+            return;
+        if (sender is MijiaDevice &&
+            e.PropertyName is not (nameof(MijiaDevice.IsOnline) or nameof(MijiaDevice.RoomName)
+                or nameof(MijiaDevice.Icon) or nameof(MijiaDevice.CustomIcon)
+                or nameof(MijiaDevice.IsHidden) or nameof(MijiaDevice.Name)
+                or nameof(MijiaDevice.CardName) or nameof(MijiaDevice.IsOn)))
+            return;
+
+        SyncChannelCard();
+    }
+
+    /// <summary>把父设备 / 这一路的最新状态和本机命名同步到卡片上。</summary>
+    public void SyncChannelCard()
+    {
+        if (ChannelCardParent is not { } parent || ChannelCardChannel is not { } channel) return;
+
+        if (IsOnline != parent.IsOnline)
+        {
+            IsOnline = parent.IsOnline;
+            OnPropertyChanged(nameof(IsOnline));
+            OnPropertyChanged(nameof(ShowCardPower));
+        }
+        if (!ReferenceEquals(Icon, parent.Icon))
+            Icon = parent.Icon;
+        // 拆出来的按键卡优先用这一路自己的图标，没选过才跟父设备
+        var channelIcon = channel.ChannelIcon;
+        var desiredIcon = channelIcon ?? parent.CustomIcon;
+        if (!ReferenceEquals(CustomIcon, desiredIcon))
+            CustomIcon = desiredIcon;
+        // 无线 / 凌动按键没有持久的开合状态：卡片只保留「按一下」的入口，不再跟着云端 on 亮灭；
+        // 绑了真实设备的按键例外，卡片跟着被绑定设备的亮灭走
+        var desiredOn = channel.IsWirelessKey ? (channel.IsBound && channel.IsOn) : channel.IsOn;
+        if (IsOn != desiredOn) IsOn = desiredOn;
+        if (IsBusy != channel.IsBusy) IsBusy = channel.IsBusy;
+        if (IsHidden != parent.IsHidden) IsHidden = parent.IsHidden;
+        OnPropertyChanged(nameof(CardPowerIsKey));
+        OnPropertyChanged(nameof(CardPowerTip));
+
+        var room = AppSettingsStore.GetChannelRoom(parent.TargetDid, channel.Siid);
+        if (string.IsNullOrWhiteSpace(room)) room = parent.RoomName;
+        if (!string.Equals(RoomName, room, StringComparison.Ordinal))
+            SetRoomName(room);
+
+        var custom = AppSettingsStore.GetChannelName(parent.TargetDid, channel.Siid);
+        var keyName = string.IsNullOrWhiteSpace(custom) ? channel.DisplayName : custom;
+        var title = $"{keyName} · {parent.Name}";
+        if (!string.Equals(CardNameOverride, title, StringComparison.Ordinal))
+            CardNameOverride = title;
+
+        NotifyLightMarkChanged();
+    }
+
     // ===== 灯具归类：插座 / 通断器 / 智能开关接的是灯时，由用户在本机标成灯具 =====
 
     /// <summary>整台设备按一盏灯算（没有通道、只有整机电源的插座 / 通断器）。</summary>
@@ -388,8 +1030,12 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>本机保存的灯具标注：通道 siid，0 表示整台设备。规格晚到时也照它回填。</summary>
     [JsonIgnore] private int[] _lightMarks = Array.Empty<int>();
 
-    /// <summary>多键里有没有被标为灯的键。</summary>
-    [JsonIgnore] public bool HasMarkedChannels => Channels.Any(c => c.IsMarkedLight);
+    /// <summary>
+    /// 多键里有没有被标为灯的键。无线 / 凌动按键默认不算（它们只有事件），
+    /// 但绑定真实设备后又标了灯的这一路要算：它按被绑定设备的状态统计。
+    /// </summary>
+    [JsonIgnore] public bool HasMarkedChannels =>
+        Channels.Any(c => c.IsMarkedLight && (!c.IsWirelessKey || c.IsBound));
 
     /// <summary>本来就是灯：灯大类，或者图标按型号认出是灯（浴霸这类也归在灯光统计里）。</summary>
     [JsonIgnore] private bool IsNativeLight => IsLight || IconKey == "light";
@@ -402,32 +1048,53 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>这设备代表几盏灯：整台一盏，多键按标注的键数算。</summary>
     [JsonIgnore] public int LightUnitCount =>
-        IsNativeLight || IsMarkedLight ? 1 : Channels.Count(c => c.IsMarkedLight);
+        IsNativeLight || IsMarkedLight
+            ? 1
+            : Channels.Count(c => c.IsMarkedLight && (!c.IsWirelessKey || c.IsBound));
 
-    /// <summary>当前亮着的灯数（整台看 IsOn，多键只数标为灯且开着的键）。</summary>
+    /// <summary>
+    /// 当前亮着的灯数（整台看 IsOn，多键只数标为灯且开着的键）。
+    /// 绑定真实设备的按键按被绑定设备的状态算：设备离线时保留亮度显示，但不计入亮灯数。
+    /// </summary>
     [JsonIgnore] public int LitLightUnits =>
-        IsNativeLight || IsMarkedLight ? (IsOn ? 1 : 0) : Channels.Count(c => c.IsMarkedLight && c.IsOn);
+        IsNativeLight || IsMarkedLight
+            ? (IsOn ? 1 : 0)
+            : Channels.Count(c => c.IsMarkedLight && (!c.IsWirelessKey || c.IsBound)
+                && (c.IsBound ? c.BoundStateKnown && c.BoundIsOn : c.IsOn));
 
     /// <summary>标为灯的键数。</summary>
-    [JsonIgnore] public int MarkedChannelCount => Channels.Count(c => c.IsMarkedLight);
+    [JsonIgnore] public int MarkedChannelCount =>
+        Channels.Count(c => c.IsMarkedLight && (!c.IsWirelessKey || c.IsBound));
 
-    /// <summary>「全部标为灯具 / 全部取消」的按钮文案。</summary>
+    /// <summary>「全部标为灯具 / 全部取消」的按钮文案（无线按键不参与）。</summary>
     [JsonIgnore] public string ChannelMarkAllText =>
-        Channels.Count > 0 && Channels.All(c => c.IsMarkedLight) ? "全部取消" : "全部标为灯具";
+        Channels.Any(c => !c.IsWirelessKey) && Channels.Where(c => !c.IsWirelessKey).All(c => c.IsMarkedLight)
+            ? "全部取消"
+            : "全部标为灯具";
 
     /// <summary>「全部标为灯具」只对多键有意义：一键的墙开点那一枚胶囊就够了。</summary>
-    [JsonIgnore] public bool ChannelMarkAllVisible => Channels.Count > 1;
+    [JsonIgnore] public bool ChannelMarkAllVisible => Channels.Count(c => !c.IsWirelessKey) > 1;
+
+    /// <summary>能算进灯光口径的键数：普通通断键全部算，无线键只有绑了非灯设备并标了灯才算。</summary>
+    [JsonIgnore] public int MarkableChannelCount =>
+        Channels.Count(c => !c.IsWirelessKey || c.IsMarkedLight);
 
     /// <summary>折叠标题行右侧的标注摘要：收起时也能一眼看到标没标、标了几键。</summary>
     [JsonIgnore] public string LightMarkHeadline =>
         Channels.Count > 0
-            ? MarkedChannelCount == 0 ? "未标注" : $"{MarkedChannelCount} / {Channels.Count} 键"
+            ? MarkableChannelCount == 0
+                ? Channels.Any(c => c.IsBound) ? "已绑定" : "无线按键"
+                : MarkedChannelCount == 0 ? "未标注" : $"{MarkedChannelCount} / {MarkableChannelCount} 键"
             : IsMarkedLight ? "已标为灯" : "未标注";
 
     /// <summary>标注进度：一个键都没标时说明它们仍按普通开关处理。</summary>
-    [JsonIgnore] public string ChannelMarkSummary => MarkedChannelCount == 0
-        ? "没标的键仍按普通开关算"
-        : $"{MarkedChannelCount} / {Channels.Count} 键已标为灯具";
+    [JsonIgnore] public string ChannelMarkSummary => MarkableChannelCount == 0
+        ? Channels.Any(c => c.IsBound)
+            ? "绑定的设备本身是灯，灯光统计按那台设备算"
+            : "无线按键绑定一台真实的灯或插座后，才会按它的状态计入灯光"
+        : MarkedChannelCount == 0
+            ? "没标的键仍按普通开关算"
+            : $"{MarkedChannelCount} / {MarkableChannelCount} 键已标为灯具";
 
     /// <summary>
     /// 能不能手动标成灯具：本身不是灯，但有可开关的电源 / 通道。
@@ -438,6 +1105,16 @@ public partial class MijiaDevice : ObservableObject
         !IsLight && IconKey != "light" && !HasNoCardPower && !IsCurtain && !IsAc && !IsFan
         && !IsCamera && !IsSpeaker && !IsHub && !IsWaterDevice
         && (Channels.Count > 0 || HasPower || HasActionPower);
+
+    /// <summary>
+    /// 能不能替一盏灯报状态：本身不是灯、但有可读的整机开关（插座、单键通断器）。
+    /// 无线按键自己没状态，空调 / 风扇 / 窗帘 / 摄像头这些也不当灯算。
+    /// </summary>
+    [JsonIgnore]
+    public bool CanStandInForLight =>
+        !IsLightLike && !IsCurtain && !IsAc && !IsFan && !IsCamera && !IsSpeaker && !IsHub
+        && !IsWaterDevice && !IsBathHeater
+        && (HasPower || (Channels.Count == 1 && !Channels[0].IsWirelessKey));
 
     /// <summary>按本机保存的标注回填状态；设备加载、规格解析、补通道后都要再走一遍。</summary>
     public void ApplyLightMarks(IReadOnlyCollection<int> marks)
@@ -450,10 +1127,40 @@ public partial class MijiaDevice : ObservableObject
             IsMarkedLight = whole && Channels.Count == 0;
         foreach (var ch in Channels)
         {
-            var marked = whole || _lightMarks.Contains(ch.Siid);
+            // 无线 / 凌动按键没有自己的通断态：没绑设备的一律清掉旧标注；
+            // 绑了真实设备的这一路，只有被绑设备本身不是灯时才把它算成一盏灯，避免重复计数
+            var marked = (whole || _lightMarks.Contains(ch.Siid)) &&
+                         (!ch.IsWirelessKey || ch.BoundDevice is { CanStandInForLight: true });
             if (ch.IsMarkedLight != marked) ch.IsMarkedLight = marked;
         }
         NotifyLightMarkChanged();
+    }
+
+    /// <summary>按本机保存的每键命名回填通道展示名；设备加载、规格解析、补通道后都走一遍。</summary>
+    public void ApplyChannelNames()
+    {
+        if (Channels.Count == 0) return;
+        foreach (var channel in Channels)
+        {
+            var name = AppSettingsStore.GetChannelName(TargetDid, channel.Siid);
+            if (!string.Equals(channel.CustomName, name, StringComparison.Ordinal))
+                channel.CustomName = name;
+        }
+    }
+
+    /// <summary>
+    /// 按本机保存的绑定关系把真实设备挂回每一路。设备列表刷新、规格重解析后都要重走一遍；
+    /// 被绑定设备可能已不在列表里，这时保留 did、设备置空，界面上显示「绑定失效」。
+    /// </summary>
+    public void ApplyChannelBinds(IReadOnlyDictionary<string, MijiaDevice> byDid)
+    {
+        if (Channels.Count == 0) return;
+        foreach (var channel in Channels)
+        {
+            var did = AppSettingsStore.GetChannelBind(TargetDid, channel.Siid);
+            byDid.TryGetValue(did, out var bound);
+            channel.RestoreBind(did, bound);
+        }
     }
 
     /// <summary>标注变了：同步卡片角标、灯数、按钮文案与统计口径。</summary>
@@ -465,10 +1172,30 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(LightUnitCount));
         OnPropertyChanged(nameof(LitLightUnits));
         OnPropertyChanged(nameof(MarkedChannelCount));
+        OnPropertyChanged(nameof(MarkableChannelCount));
         OnPropertyChanged(nameof(ChannelMarkAllText));
         OnPropertyChanged(nameof(ChannelMarkAllVisible));
         OnPropertyChanged(nameof(ChannelMarkSummary));
         OnPropertyChanged(nameof(LightMarkHeadline));
+    }
+
+    /// <summary>某一路的工作模式读到了 / 变了：卡片按键形态、灯数口径和旧标注都要跟着重算。</summary>
+    public void NotifyChannelModeChanged()
+    {
+        OnPropertyChanged(nameof(CardPowerIsKey));
+        OnPropertyChanged(nameof(CardPowerTip));
+        // 无线 / 凌动是按键，不是灯：没绑设备的旧标注顺手清掉；绑了真实设备的这一路保留
+        foreach (var ch in Channels.Where(c => c.IsWirelessKey && !c.IsBound && c.IsMarkedLight).ToList())
+            ch.IsMarkedLight = false;
+        NotifyLightMarkChanged();
+    }
+
+    /// <summary>某一路的绑定 / 解绑变了：卡片形态、灯数口径和统计一起刷新。</summary>
+    public void NotifyChannelBindingChanged()
+    {
+        OnPropertyChanged(nameof(CardPowerIsKey));
+        OnPropertyChanged(nameof(CardPowerTip));
+        NotifyLightMarkChanged();
     }
 
     /// <summary>当前标注（写回本机配置用）：整台写 0，多键写标为灯的键 siid。</summary>
@@ -480,7 +1207,28 @@ public partial class MijiaDevice : ObservableObject
     partial void OnIsMarkedLightChanged(bool value) => NotifyLightMarkChanged();
 
     /// <summary>整机通断变了：亮灯数跟着刷新（多键设备的聚合态也走这里）。</summary>
-    partial void OnIsOnChanged(bool value) => NotifyLightStateChanged();
+    partial void OnIsOnChanged(bool value)
+    {
+        NotifyLightStateChanged();
+        // 浴霸的整机开关就是照明：顶部「照明」按钮跟着同步，避免两处各说各话
+        if (BathSchema is { } bath)
+        {
+            if (bath.Light is { } light && light.IsOn != value) light.IsOn = value;
+            // 夜灯档跟着主灯走：灯关掉就熄，灯再打开且模式仍是夜灯时恢复
+            foreach (var f in bath.Functions)
+            {
+                if (!f.RequiresLight || !f.IsMode) continue;
+                if (!value)
+                {
+                    if (f.IsOn) f.IsOn = false;
+                }
+                else if (LightMode == f.OnValue && !f.IsOn)
+                {
+                    f.IsOn = true;
+                }
+            }
+        }
+    }
 
     /// <summary>通断变了（含某一路单独翻动）：刷新整台设备代表的亮灯数。</summary>
     public void NotifyLightStateChanged() => OnPropertyChanged(nameof(LitLightUnits));
@@ -542,8 +1290,9 @@ public partial class MijiaDevice : ObservableObject
         {
             if (Category.Contains("camera", StringComparison.Ordinal)) return true;
             var m = Model.ToLowerInvariant();
-            if (m.Contains(".camera.") || m.Contains(".ipc") || m.Contains(".doorbell")) return true;
-            // 门锁/门铃猫眼：规格里声明 p2p-stream / video-doorbell（如 loock.lock.t3pmax）
+            // 摄像机与猫眼/可视门铃按型号段认；纯响铃门铃型号段是 doorbell（如 linp.doorbell.g04），机身没有镜头，不能算摄像头
+            if (m.Contains(".camera.") || m.Contains(".ipc") || m.Contains(".cateye.")) return true;
+            // 门锁/门铃猫眼：规格里声明 p2p-stream / video-doorbell（如 loock.lock.t3pmax）；型号段没认全的可视门铃也靠这条规格能力兜底
             if (Spec?.HasCamera == true) return true;
             return CameraDisplayModels.Contains(m);
         }
@@ -612,8 +1361,13 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>抽屉里的整机电源开关卡片（开关类走多路通道卡片，不重复显示）。</summary>
     [JsonIgnore] public bool IsPower => HasPower;
 
-    /// <summary>抽屉电源卡是否显示：属性电源与动作电源（红外遥控器）都给一颗开关。</summary>
-    [JsonIgnore] public bool ShowPowerCard => HasPower || HasActionPower;
+    /// <summary>
+    /// 抽屉电源卡是否显示：属性电源与动作电源（红外遥控器）都给一颗开关。
+    /// 浴霸已经有专用控制区（第一枚就是照明），不再重复铺一张电源卡。
+    /// </summary>
+    [JsonIgnore]
+    public bool ShowPowerCard => (HasPower || HasActionPower) &&
+                                 !(IsBathHeater && HasBathPanel && BathSchema?.Light != null);
 
     /// <summary>
     /// 类目上没有整机开关的设备：网关 / 中枢、路由器、门锁、音箱、各类传感器。
@@ -642,8 +1396,11 @@ public partial class MijiaDevice : ObservableObject
         }
     }
 
-    /// <summary>卡片是否显示单个开关：整机电源、窗帘、单路通断模块都算；墙壁开关 / 场景按键、网关 / 路由 / 门锁 / 音箱 / 传感器不算。</summary>
-    [JsonIgnore] public bool ShowCardSwitch => IsControllable && Channels.Count <= 1 && !HasNoCardPower && !IsKeyPanel;
+    /// <summary>卡片是否显示单个开关：整机电源、窗帘、单路通断模块都算；墙壁开关 / 场景按键、网关 / 路由 / 门锁 / 音箱 / 传感器不算。
+    /// 单键墙开和米家拆出来的单键虚拟设备例外：它们本来就只有一路，卡上必须给开关；多键仍进抽屉操作。</summary>
+    [JsonIgnore] public bool ShowCardSwitch => !HasNoCardPower &&
+        (IsChannelCard || IsSplitChild ||
+         (IsControllable && Channels.Count <= 1 && (!IsKeyPanel || (Channels.Count == 1 && Spec != null))));
 
     /// <summary>卡片右侧的开关：离线设备不画——连指令都发不出去，摆一枚按不动的开关只会误导。</summary>
     [JsonIgnore] public bool ShowCardPower => ShowCardSwitch && IsOnline;
@@ -694,11 +1451,236 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public bool IsKeyPanel => IsSwitchDevice && (Spec == null || Spec.HasService("switch-sensor"));
 
+    // ===== 无线遥控 / 旋钮按键 =====
+    // 这类设备云端没有可写属性，只会回报按键事件，米家的自动化绑在事件上。
+    // 米家遥控的规格有三种写法，这里统一收成「一颗键 × 单击 / 双击 / 长按」：
+    //   1) 一个 button-event，出参是 button-type + event-type（中枢旋钮开关就是这种）；
+    //   2) 每个键一个 switch-sensor 服务，服务里是 click / double-click / long-press 三条事件；
+    //   3) 一个 switch-sensor 服务，事件带 button-type 出参（多键遥控，如领普 18 键面板）。
+
+    /// <summary>遥控按键的两种触发写法。</summary>
+    public enum RemoteKeyProtocol
+    {
+        /// <summary>一个事件管所有键：键看 button-type 出参，手势看 event-type 出参。</summary>
+        ButtonEvent,
+
+        /// <summary>事件本身就是某个键的某种手势：手势看事件号，键看服务或 button-type 出参。</summary>
+        SensorEvent
+    }
+
+    /// <summary>抽屉里的一颗虚拟键：只描述「怎么在米家触发条件里认出它」。</summary>
+    public sealed class RemoteKeyDef
+    {
+        public string Name { get; set; } = "";
+
+        public required RemoteKeyProtocol Protocol { get; init; }
+
+        /// <summary>按键事件所在的服务 siid。</summary>
+        public int Siid { get; init; }
+
+        /// <summary>各手势对应的事件 eiid（0 表示这一键没有该手势）。</summary>
+        public int[] GestureEiids { get; init; } = new int[3];
+
+        /// <summary>需要在 sub_props 里核对的 button-type：piid 与值；piid 为 0 表示不用核对。</summary>
+        public int ButtonPiid { get; init; }
+        public int ButtonValue { get; init; }
+    }
+
+    [JsonIgnore] private List<RemoteKeyDef> _remoteKeys = new();
+    [JsonIgnore] private int _remoteGestureMask;
+    [JsonIgnore] private string _remoteButtonEventKey = "";
+    [JsonIgnore] private int _remoteButtonEventSiid;
+    [JsonIgnore] private int _remoteEventTypePiid;
+
+    /// <summary>规格里有没有可模拟的按键：无线遥控 / 旋钮开关有，普通设备没有。</summary>
+    [JsonIgnore] public bool HasRemoteKeys => _remoteKeys.Count > 0;
+
+    [JsonIgnore] public IReadOnlyList<RemoteKeyDef> RemoteKeys => _remoteKeys;
+
+    /// <summary>这颗设备支持哪些手势：bit0 单击、bit1 双击、bit2 长按。</summary>
+    [JsonIgnore] public int RemoteGestureMask => _remoteGestureMask;
+
+    public bool SupportsRemoteGesture(int gesture) =>
+        gesture is >= 0 and <= 2 && (_remoteGestureMask & (1 << gesture)) != 0;
+
+    /// <summary>统一按键事件的 key（形如 event.2.1100），SensorEvent 不用它。</summary>
+    [JsonIgnore] public string RemoteButtonEventKey => _remoteButtonEventKey;
+    [JsonIgnore] public int RemoteButtonEventSiid => _remoteButtonEventSiid;
+    [JsonIgnore] public int RemoteEventTypePiid => _remoteEventTypePiid;
+
+    /// <summary>抽屉卡片标题：带旋转传感器的叫「旋钮按键」，其余遥控器叫「遥控按键」。</summary>
+    [JsonIgnore]
+    public string RemoteKeyPanelTitle =>
+        Spec?.HasService("rotate-sensor") == true ? "旋钮按键" : "遥控按键";
+
+    /// <summary>某个键的某种手势对应的事件 key；这一键没有该手势时为空。</summary>
+    public string? RemoteTriggerKey(RemoteKeyDef key, int gesture)
+    {
+        if (gesture is < 0 or > 2) return null;
+
+        if (key.Protocol == RemoteKeyProtocol.ButtonEvent)
+            return _remoteButtonEventKey.Length > 0 ? _remoteButtonEventKey : null;
+
+        return key.GestureEiids[gesture] > 0
+            ? $"event.{key.Siid}.{key.GestureEiids[gesture]}"
+            : null;
+    }
+
+    private static readonly string[] RemoteKeyNumerals =
+    {
+        "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+        "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"
+    };
+
+    /// <summary>键名：单键直接叫「按键」，多键用规格标签（是纯数字就按序补中文序号）。</summary>
+    private static string RemoteKeyName(string? label, int index, int count)
+    {
+        if (count == 1) return "按键";
+        var clean = (label ?? "").Trim();
+        if (clean.Length > 0 && !clean.All(char.IsDigit)) return clean;
+        return index < RemoteKeyNumerals.Length ? $"按键{RemoteKeyNumerals[index]}" : $"按键 {index + 1}";
+    }
+
+    /// <summary>事件名 → 手势：0 单击、1 双击、2 长按；不认识的返回 -1。</summary>
+    private static int RemoteGestureOfEvent(string name) => name switch
+    {
+        "click" or "single-click" or "single_click" or "button-click" => 0,
+        "double-click" or "double_click" or "double-click-event" => 1,
+        "long-press" or "long_press" or "long-click" or "long-press-start" => 2,
+        _ => -1
+    };
+
+    /// <summary>规格到手后解析按键；没有就清空，避免换规格残留上一台的键位。</summary>
+    private void BuildRemoteKeys(DeviceSpec spec)
+    {
+        _remoteKeys = new List<RemoteKeyDef>();
+        _remoteGestureMask = 0;
+        _remoteButtonEventKey = "";
+        _remoteButtonEventSiid = 0;
+        _remoteEventTypePiid = 0;
+
+        // 有可写开关的设备走按键墙（含「已转无线」那一路）；这里只服务纯按键遥控，别铺两套
+        if (HasPower || HasActionPower || Channels.Count > 0) return;
+
+        // 1) 统一按键事件
+        var buttonEvent = spec.Events.FirstOrDefault(e => e.Name == "button-event");
+        if (buttonEvent != null && BuildButtonEventKeys(spec, buttonEvent)) return;
+
+        // 2) / 3) 开关传感器
+        BuildSensorKeys(spec);
+    }
+
+    /// <summary>一个 button-event + button-type / event-type：一台设备一棵按键树。</summary>
+    private bool BuildButtonEventKeys(DeviceSpec spec, SpecEventDef evt)
+    {
+        SpecPropertyDef? typeProp = null;
+        SpecPropertyDef? eventProp = null;
+        foreach (var piid in evt.ArgPiids)
+        {
+            var prop = spec.FindProp(evt.Siid, piid);
+            if (prop == null) continue;
+            if (prop.Name == "button-type") typeProp = prop;
+            else if (prop.Name == "event-type") eventProp = prop;
+        }
+        if (eventProp == null) return false;
+
+        _remoteButtonEventKey = evt.Key;
+        _remoteButtonEventSiid = evt.Siid;
+        _remoteEventTypePiid = eventProp.Piid;
+
+        // 手势认 event-type 的可选值；规格没列全时按 0/1/2 三档处理
+        var mask = 0;
+        foreach (var option in eventProp.Options)
+            if (option.Value is >= 0 and <= 2) mask |= 1 << option.Value;
+        _remoteGestureMask = mask == 0 ? 0b111 : mask;
+
+        var options = typeProp?.Options.OrderBy(o => o.Value).ToList() ?? new List<SpecOptionDef>();
+        if (options.Count == 0)
+        {
+            _remoteKeys.Add(new RemoteKeyDef
+            {
+                Name = "按键",
+                Protocol = RemoteKeyProtocol.ButtonEvent,
+                Siid = evt.Siid
+            });
+            return true;
+        }
+
+        for (var i = 0; i < options.Count; i++)
+        {
+            _remoteKeys.Add(new RemoteKeyDef
+            {
+                Name = RemoteKeyName(options[i].Label, i, options.Count),
+                Protocol = RemoteKeyProtocol.ButtonEvent,
+                Siid = evt.Siid,
+                ButtonPiid = typeProp!.Piid,
+                ButtonValue = options[i].Value
+            });
+        }
+        return true;
+    }
+
+    /// <summary>每键一个 switch-sensor 服务，或一个服务里用 button-type 出参区分多键。</summary>
+    private void BuildSensorKeys(DeviceSpec spec)
+    {
+        var groups = spec.Events
+            .Where(e => e.ServiceName.StartsWith("switch-sensor", StringComparison.Ordinal))
+            .GroupBy(e => e.Siid)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        foreach (var group in groups)
+        {
+            var gestures = new int[3];
+            foreach (var evt in group)
+            {
+                var gesture = RemoteGestureOfEvent(evt.Name);
+                if (gesture >= 0 && gestures[gesture] == 0) gestures[gesture] = evt.Eiid;
+            }
+            if (gestures.All(x => x == 0)) continue;
+
+            _remoteGestureMask |= (gestures[0] > 0 ? 1 : 0) | (gestures[1] > 0 ? 2 : 0) | (gestures[2] > 0 ? 4 : 0);
+
+            var typeProp = spec.Properties.FirstOrDefault(p => p.Siid == group.Key && p.Name == "button-type");
+            var options = typeProp?.Options.OrderBy(o => o.Value).ToList() ?? new List<SpecOptionDef>();
+            if (options.Count > 1)
+            {
+                for (var i = 0; i < options.Count; i++)
+                {
+                    _remoteKeys.Add(new RemoteKeyDef
+                    {
+                        Name = RemoteKeyName(options[i].Label, i, options.Count),
+                        Protocol = RemoteKeyProtocol.SensorEvent,
+                        Siid = group.Key,
+                        GestureEiids = (int[])gestures.Clone(),
+                        ButtonPiid = typeProp!.Piid,
+                        ButtonValue = options[i].Value
+                    });
+                }
+            }
+            else
+            {
+                _remoteKeys.Add(new RemoteKeyDef
+                {
+                    Protocol = RemoteKeyProtocol.SensorEvent,
+                    Siid = group.Key,
+                    GestureEiids = gestures
+                });
+            }
+        }
+
+        // 单服务单键的名字要等所有键收齐才知道叫「按键」还是「按键一」；这里统一补
+        for (var i = 0; i < _remoteKeys.Count; i++)
+        {
+            if (string.IsNullOrEmpty(_remoteKeys[i].Name))
+                _remoteKeys[i].Name = RemoteKeyName(null, i, _remoteKeys.Count);
+        }
+    }
+
     /// <summary>卡片副标题：房间 + 读数（有读数时），段间用「·」紧连，一行放得下就不折行。</summary>
     [JsonIgnore]
     public string CardSubtitle =>
         string.IsNullOrEmpty(MetricsText) ? RoomName : $"{RoomName}·{MetricsText}";
-
     /// <summary>悬停提示用的完整读数：不省略，所有已选读数都展示出来。</summary>
     [JsonIgnore]
     public string CardSubtitleTooltip =>
@@ -906,7 +1888,8 @@ public partial class MijiaDevice : ObservableObject
         SpecPropertyDef? Pick(string name)
         {
             var inLight = spec.Properties.FirstOrDefault(p => p.Writable && p.IsNumeric && p.Name == name &&
-                                                              p.ServiceName is "light" or "lamp");
+                                                              (p.ServiceName is "light" or "lamp" ||
+                                                               (IsBathHeater && BathHeaterSchema.IsLightService(p.ServiceName))));
             if (inLight != null) return inLight;
             return IsLight ? spec.Properties.FirstOrDefault(p => p.Writable && p.IsNumeric && p.Name == name) : null;
         }
@@ -914,7 +1897,8 @@ public partial class MijiaDevice : ObservableObject
         var bright = Pick("brightness");
         var ct = Pick("color-temperature");
         var mode = spec.Properties.FirstOrDefault(p => p.Writable && p.IsNumeric && p.Name == "mode" &&
-                                                       p.ServiceName is "light" or "lamp");
+                                                       (p.ServiceName is "light" or "lamp" ||
+                                                        (IsBathHeater && BathHeaterSchema.IsLightService(p.ServiceName))));
         if (bright == null && ct == null && mode == null)
         {
             LightSchema = null;
@@ -1012,7 +1996,7 @@ public partial class MijiaDevice : ObservableObject
                 case "smart-outlet": return "socket";
                 case "curtain": return "curtain";
                 case "air-conditioner": return "ac";
-                case "bath-heater": return "light"; // 浴霸的 siid=2/piid=1 实测是整机 bool on
+                case "bath-heater": return "light"; // 浴霸的整机开关主要控照明，按灯归类与统计
                 case "fan": return "fan";
                 case "camera": return "camera";
                 case "": break;
@@ -1036,16 +2020,21 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     public void UpdateFrom(MijiaDevice other)
     {
+        // 云端原名单独记一份：本机改名后下次刷新仍能恢复默认、也能在断网时回填
+        if (!string.IsNullOrWhiteSpace(other.Name)) CloudName = other.Name;
         if (!string.Equals(Name, other.Name, StringComparison.Ordinal))
         {
             Name = other.Name;
             OnPropertyChanged(nameof(Name));
+            OnPropertyChanged(nameof(CardName));
+            OnPropertyChanged(nameof(CardSortName));
         }
 
         if (!string.Equals(Model, other.Model, StringComparison.Ordinal))
         {
             Model = other.Model;
             OnPropertyChanged(nameof(IconKey));
+            NotifySensorProps();
         }
 
         if (!string.Equals(HomeId, other.HomeId, StringComparison.Ordinal))
@@ -1062,7 +2051,10 @@ public partial class MijiaDevice : ObservableObject
         }
 
         if (!string.Equals(SpecType, other.SpecType, StringComparison.Ordinal))
+        {
             SpecType = other.SpecType;
+            NotifySensorProps();
+        }
 
         if (!string.Equals(LocalIp, other.LocalIp, StringComparison.Ordinal))
             LocalIp = other.LocalIp;
@@ -1113,11 +2105,11 @@ public partial class MijiaDevice : ObservableObject
         if (IsVirtual)
         {
             var match = onChannels.FirstOrDefault(c => c.Siid == ChannelSiid);
-            if (match != null) Channels.Add(NewChannel(match));
+            if (match != null) Channels.Add(NewChannel(match, spec));
         }
         else
         {
-            foreach (var c in onChannels) Channels.Add(NewChannel(c));
+            foreach (var c in onChannels) Channels.Add(NewChannel(c, spec));
         }
 
         if (Channels.Count > 0)
@@ -1129,8 +2121,9 @@ public partial class MijiaDevice : ObservableObject
                 foreach (var c in Channels) c.Label = $"{c.Label} {++n}";
             }
             HasPower = false;
+            RebuildChannelIndexes();
         }
-        else if (spec.AnyWritableOn is { } on)
+        else if (PickPowerOn(spec) is { } on)
         {
             HasPower = true;
             PowerSiid = on.Siid;
@@ -1153,9 +2146,14 @@ public partial class MijiaDevice : ObservableObject
         ApplySpeaker(spec);
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
+        ApplyBathHeater(spec);
         ApplyConsumables(spec);
+        // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺
+        BuildRemoteKeys(spec);
         // 通道按规格重建过：把本机保存的灯具标注重新挂回每一路
         ApplyLightMarks(_lightMarks);
+        // 每键的本机命名同样只认父 did + siid，规格重建后重新贴回胶囊
+        ApplyChannelNames();
         // 门锁的猫眼能力写在规格里：规格到手后抽屉/监控候选才知道它是摄像头
         OnPropertyChanged(nameof(IsCamera));
         // 电池同理：规格到手才知道这台是不是电池摄像机，监控上的耗电提示要跟着换
@@ -1167,7 +2165,39 @@ public partial class MijiaDevice : ObservableObject
         RaiseControlChanged();
     }
 
-    /// <summary>按规格判定音箱能力：音量属性与播放/文本指令动作，决定抽屉控制栏与语音悬浮球入口。</summary>
+    /// <summary>
+    /// 整机电源取哪一条 on：浴霸优先取灯服务（浴霸的开关主要控的是照明），
+    /// 其余设备沿用规格里第一条可写 on。
+    /// </summary>
+    private SpecPropertyDef? PickPowerOn(DeviceSpec spec)
+    {
+        if (IsBathHeater)
+        {
+            var light = spec.Properties.FirstOrDefault(p =>
+                p.Writable && p.IsBool && p.IsOn &&
+                BathHeaterSchema.IsLightService(p.ServiceName));
+            if (light != null) return light;
+        }
+        return spec.AnyWritableOn;
+    }
+
+    /// <summary>按规格重建浴霸功能表；不是浴霸或规格里没有可用控制项时就清空。</summary>
+    private void ApplyBathHeater(DeviceSpec spec)
+    {
+        BathSchema = BathHeaterSchema.Build(this, spec);
+        // 目标温度默认 40℃，落在 16–32℃ 这类标准区间外时先挪到区间中点，别让步进器一开始就顶在边界
+        if (BathSchema is { HasTargetTemp: true } s &&
+            (BathTargetTemp < s.TargetTempMin || BathTargetTemp > s.TargetTempMax))
+        {
+            var step = s.TargetTempStep > 0 ? s.TargetTempStep : 1;
+            var mid = Math.Round((s.TargetTempMin + s.TargetTempMax) / 2 / step) * step;
+            BathTargetTemp = Math.Clamp(mid, s.TargetTempMin, s.TargetTempMax);
+        }
+    }
+
+    /// <summary>
+    /// 按规格判定音箱能力：音量属性与播放/文本指令动作，决定抽屉控制栏与语音悬浮球入口。
+    /// </summary>
     private void ApplySpeaker(DeviceSpec spec)
     {
         var category = Category;
@@ -1318,14 +2348,26 @@ public partial class MijiaDevice : ObservableObject
         RefreshConsumableFlags();
     }
 
-    private SwitchChannelState NewChannel(SpecPropertyDef def) => new()
+    private SwitchChannelState NewChannel(SpecPropertyDef def, DeviceSpec spec)
     {
-        Siid = def.Siid,
-        Piid = def.Piid,
-        Label = string.IsNullOrEmpty(def.Desc) ? $"路 {def.Siid}" : def.Desc,
-        Device = this,
-        IsMarkedLight = _lightMarks.Contains(def.Siid)
-    };
+        var mode = spec.FindSwitchMode(def.Siid);
+
+        return new SwitchChannelState
+        {
+            Siid = def.Siid,
+            Piid = def.Piid,
+            Label = string.IsNullOrEmpty(def.Desc) ? $"路 {def.Siid}" : def.Desc,
+            Device = this,
+            ModePiid = mode?.Piid ?? 0,
+            IsMarkedLight = _lightMarks.Contains(def.Siid)
+        };
+    }
+
+    /// <summary>回填每路通道在按键墙里的顺序号，供模板判断首列 / 首行以决定分隔线显隐。</summary>
+    private void RebuildChannelIndexes()
+    {
+        for (var i = 0; i < Channels.Count; i++) Channels[i].Index = i;
+    }
 
     private void RaiseControlChanged()
     {
@@ -1339,14 +2381,25 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(ChannelColumns));
         OnPropertyChanged(nameof(ChannelCountText));
         OnPropertyChanged(nameof(CanMarkAsLight));
+        OnPropertyChanged(nameof(ShowLightPanel));
+        OnPropertyChanged(nameof(PowerCardTitle));
+        OnPropertyChanged(nameof(HasBathPanel));
+        OnPropertyChanged(nameof(BathStatusText));
+        OnPropertyChanged(nameof(HasRemoteKeys));
+        OnPropertyChanged(nameof(RemoteKeyPanelTitle));
+        OnPropertyChanged(nameof(RemoteGestureMask));
         NotifyLightMarkChanged();
     }
 
-    /// <summary>多路开关的聚合态：任意一路开即显示为开；单路时与通道一致。</summary>
+    /// <summary>
+    /// 多路开关的聚合态：任意一路有真实通断的开即显示为开；单路时与通道一致。
+    /// 无线 / 凌动按键不参与，否则按键翻动痕迹会让整台卡看起来一直「开着」。
+    /// </summary>
     public void SyncOnFromChannels()
     {
         if (Channels.Count == 0) return;
-        IsOn = Channels.Any(c => c.IsOn);
+        // 绑了真实设备的按键按那台设备的亮灭算；没绑的无线 / 凌动按键不参与，避免翻动痕迹让整台卡一直「开着」
+        IsOn = Channels.Any(c => c.IsBound ? c.IsOn : (!c.IsWirelessKey && c.IsOn));
         NotifyLightStateChanged();
     }
 
@@ -1359,10 +2412,28 @@ public partial class MijiaDevice : ObservableObject
         if (Spec != null || Channels.Count > 0) return;
         foreach (var child in children.Where(c => c.ChannelSiid > 0).OrderBy(c => c.ChannelSiid))
         {
+            var label = string.IsNullOrWhiteSpace(child.Name) ? $"路 {child.ChannelSiid}" : child.Name.Trim();
+            // 子卡名常是「左键-主卧双开」这种带父名的格式：父卡胶囊里只留「左键」，别把整串重复一遍。
+            // 只在父名前后带分隔符时才截，避免「客厅」把子键「客厅灯」截成「灯」
+            if (!string.IsNullOrWhiteSpace(Name))
+            {
+                if (label.StartsWith(Name, StringComparison.Ordinal) &&
+                    label.Length > Name.Length && IsNameSeparator(label[Name.Length]))
+                {
+                    var rest = label[Name.Length..].TrimStart(' ', '-', '—', '·', '_');
+                    if (rest.Length > 0) label = rest;
+                }
+                else if (label.EndsWith(Name, StringComparison.Ordinal) &&
+                         label.Length > Name.Length && IsNameSeparator(label[label.Length - Name.Length - 1]))
+                {
+                    var head = label[..^Name.Length].TrimEnd(' ', '-', '—', '·', '_');
+                    if (head.Length > 0) label = head;
+                }
+            }
             Channels.Add(new SwitchChannelState
             {
                 Siid = child.ChannelSiid,
-                Label = string.IsNullOrWhiteSpace(child.Name) ? $"路 {child.ChannelSiid}" : child.Name,
+                Label = label,
                 Device = this,
                 IsOn = child.IsOn
             });
@@ -1370,11 +2441,16 @@ public partial class MijiaDevice : ObservableObject
 
         if (Channels.Count == 0) return;
         HasPower = false;
+        RebuildChannelIndexes();
         SyncOnFromChannels();
         // 子卡补齐的键也要按本机标注回填
         ApplyLightMarks(_lightMarks);
+        ApplyChannelNames();
         RaiseControlChanged();
     }
+
+    /// <summary>子卡名里父名前后常见的分隔符；只有带分隔才算「父名 + 键名」，避免误截。</summary>
+    private static bool IsNameSeparator(char c) => c is ' ' or '-' or '—' or '·' or '_';
 
     /// <summary>把 &lt;parent&gt;.sN 拆成父 did + 通道 siid；普通 did 原样保留。</summary>
     private void ParseDid()
@@ -1447,3 +2523,4 @@ public class MijiaRoom
 }
 
 // 场景 / 自动化模型见 Models/MijiaScene.cs（探针确认的完整结构）。
+

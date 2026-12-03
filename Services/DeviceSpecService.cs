@@ -271,7 +271,7 @@ public static class DeviceSpecService
             {
                 foreach (var e in events.EnumerateArray())
                 {
-                    var evt = ParseEvent(e, siid, serviceDesc);
+                    var evt = ParseEvent(e, siid, serviceName, serviceDesc);
                     if (evt != null) spec.Events.Add(evt);
                 }
             }
@@ -279,7 +279,7 @@ public static class DeviceSpecService
         return spec;
     }
 
-    private static SpecEventDef? ParseEvent(JsonElement e, int siid, string serviceDesc)
+    private static SpecEventDef? ParseEvent(JsonElement e, int siid, string serviceName, string serviceDesc)
     {
         if (e.ValueKind != JsonValueKind.Object) return null;
         if (!e.TryGetProperty("type", out var t)) return null;
@@ -309,6 +309,7 @@ public static class DeviceSpecService
             Siid = siid,
             Eiid = eiid,
             Name = parts[3],
+            ServiceName = serviceName,
             Desc = desc,
             ServiceDesc = serviceDesc,
             ArgPiids = args
@@ -396,15 +397,20 @@ public static class DeviceSpecService
             {
                 if (!item.TryGetProperty("value", out var v) || v.ValueKind != JsonValueKind.Number) continue;
                 var value = v.TryGetInt32(out var iv) ? iv : (int)v.GetDouble();
-                var rawLabel = ReadText(item, "comment") ?? ReadText(item, "description");
+                var rawLabel = ReadText(item, "comment") ?? ReadText(item, "description") ?? "";
                 // 英文标签（Auto / Not Recording / 1920_1080_20）先中文化
-                rawLabel = SpecZh.LocalizeValue(rawLabel ?? "");
+                var localizedLabel = SpecZh.LocalizeValue(rawLabel);
                 // 清理标签：去掉括号内的技术说明和末尾的数字 ID
-                var label = CleanLabel(rawLabel);
+                var label = CleanLabel(localizedLabel);
                 // 规格里没写 comment/description 时只剩值本身，而 CleanLabel 会把纯数字标签整段削空，
                 // 空标签在下拉 / 分段按钮里就是一枚没有字的胶囊，回落到原始数值
                 if (string.IsNullOrWhiteSpace(label)) label = value.ToString();
-                def.Options.Add(new SpecOptionDef { Value = value, Label = label });
+                def.Options.Add(new SpecOptionDef
+                {
+                    Value = value,
+                    Label = label,
+                    RawLabel = rawLabel
+                });
             }
         }
 
@@ -498,6 +504,7 @@ public static class DeviceSpecService
             "volt" or "volts" or "mv" or "毫伏" => "V",
             "ampere" or "amperes" or "ma" or "毫安" => "A",
             "lux" => "lx",
+            "勒克斯" => "lx",
             "ppm" => "ppm",
             "microgram-per-cubic-meter" => "µg/m³",
             "mg/m3" or "mg/m³" => "mg/m³",
@@ -533,7 +540,7 @@ public static class DeviceSpecService
         "temperature" or "target-temperature" => "℃",
         "relative-humidity" or "humidity" or "battery-level" or "battery" or "charge-progress" => "%",
         "pm2.5" or "pm2.5-density" or "pm10" or "pm10-density" or "pm1" or "pm1-density" => "µg/m³",
-        "illuminance" => "lx",
+        "illuminance" or "illumination" or "light-level" or "light-intensity" => "lx",
         "co2" or "co2-density" => "ppm",
         "hcho" or "hcho-density" => "mg/m³",
         "noise" or "noise-decibel" => "dB",

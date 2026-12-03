@@ -285,6 +285,16 @@ public partial class DesktopGroupView : UserControl
     {
         if (!_pressed) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 锁定位置：只保留点击折叠 / 双击改名，不再把按下变成拖动。
+        // 手已经明显移动过就记成拖动，松手时别再当成一次单击把分区折叠掉。
+        if (_zone?.IsLocked == true)
+        {
+            var lockedPoint = e.GetPosition(this);
+            if (Math.Abs(lockedPoint.X - _pressPoint.X) >= DragThreshold
+                || Math.Abs(lockedPoint.Y - _pressPoint.Y) >= DragThreshold)
+                _moved = true;
+            return;
+        }
 
         if (!_moved)
         {
@@ -581,6 +591,8 @@ public partial class DesktopGroupView : UserControl
             Host?.EndDrag();
             return;
         }
+        // 锁定位置：整张卡面不再跟手（媒体 / 空调 / 监控分区都吃这条）
+        if (_zone?.IsLocked == true) return;
 
         if (!_bodyMoved)
         {
@@ -716,8 +728,12 @@ public partial class DesktopGroupView : UserControl
 
     // ================= 左右缘宽度拉伸 =================
 
+    /// <summary>锁定位置时四周都不接拉伸手势（热区已隐藏，这里再兜一层）。</summary>
+    private bool IsResizeLocked => DataContext is DesktopZoneVm { IsLocked: true };
+
     private void OnResizePressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         Host?.BeginResize(fromLeft: false);
         if (sender is Control c) e.Pointer.Capture(c);
@@ -742,6 +758,7 @@ public partial class DesktopGroupView : UserControl
 
     private void OnResizeLeftPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         Host?.BeginResize(fromLeft: true);
         if (sender is Control c) e.Pointer.Capture(c);
@@ -778,6 +795,7 @@ public partial class DesktopGroupView : UserControl
     /// </summary>
     private void BeginHeightResize(object? sender, PointerPressedEventArgs e, bool fromTop)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control c) return;
         Host?.BeginHeightResize(fromTop);
@@ -805,6 +823,7 @@ public partial class DesktopGroupView : UserControl
 
     private void OnCornerPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control c) return;
         var tag = c.Tag as string ?? "";
