@@ -34,10 +34,6 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 控制卡外的操作说明（如「拖动滑杆，松手后生效」）跟着一起淡，免得卡片灰了、提示还亮着 -->
-        <Style Selector="TextBlock.ctl-off">
-            <Setter Property="Opacity" Value="0.5" />
-        </Style>
         <!-- 摄像头录像中：按钮压一层红底，和放大窗顶栏那颗键是同一套观感 -->
         <Style Selector="Button.SegBtn.CamRec /template/ Border#Bd">
             <Setter Property="Background" Value="#26E2483D" />
@@ -418,6 +414,11 @@
                                 Value="{Binding DrawerDevice.ColorTemp, Mode=TwoWay}"
                                 IsEnabled="{Binding DrawerDevice.IsOnline}" />
                     </StackPanel>
+                    <!-- 超出设备实际能力被退回时的说明：只把原因写进日志没人看得到 -->
+                    <TextBlock FontSize="11" TextWrapping="Wrap" LineHeight="16"
+                               IsVisible="{Binding HasLightRangeHint}"
+                               Foreground="{DynamicResource AmberTextBrush}"
+                               Text="{Binding LightRangeHint}" />
                     <!-- 色温量程：默认跟着设备规格走，可以按这盏灯自己放宽或收窄；自定义存在 app.json（只认 did） -->
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock FontSize="11" VerticalAlignment="Center"
@@ -462,8 +463,6 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
-            <TextBlock Classes="Hint" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
-                       Text="拖动滑杆，松手后生效" />
         </StackPanel>
         <!-- 空调：模式 + 目标温度 + 风速（按钮按设备规格生成） -->
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsAc}">

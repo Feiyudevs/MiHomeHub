@@ -74,6 +74,9 @@
                     <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
+                    <!-- 户型编辑器底板：与画布地面同一支颜色，工具栏 / 侧栏直接铺在画布底色上，
+                         中间不再夹一层浅灰面板色 -->
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#0A0A0B"/>
                     <!-- 卡片：不另设色值，改用原卡色带一点透明度（82%），透出下层底色后
                          自然沉一档，也能吃到底下的色温；色相在中性灰与冷蓝灰之间取中 -->
                     <SolidColorBrush x:Key="CardBrush" Color="#D11D1F26"/>
@@ -465,6 +468,8 @@
                     <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
+                    <!-- 户型编辑器底板：与浅色画布地面同色，工具栏 / 侧栏不再另铺一层 -->
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#E8E9EB"/>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#F0F3F8"/>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->

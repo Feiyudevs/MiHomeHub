@@ -147,8 +147,8 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Rug, 3.55, 7.10, 2.65, 2.40, 0.01, color: C(0x8D7C68));
         F(scene, FurnitureKind.Sofa, 5.42, 7.25, 1.05, 1.95, 0.80, color: C(0x8C8F86), rotation: 90);
         F(scene, FurnitureKind.CoffeeTable, 4.35, 7.85, 0.85, 0.55, 0.38, color: C(0x7A5C44));
-        F(scene, FurnitureKind.TvCabinet, 3.22, 7.30, 0.35, 1.70, 0.45, color: C(0x6E523C));
-        F(scene, FurnitureKind.Tv, 3.24, 7.45, 0.05, 1.35, 0.55, 0.50, C(0x1A1D22));
+        F(scene, FurnitureKind.TvCabinet, 3.22, 7.30, 0.35, 1.70, 0.38, color: C(0x6E523C));
+        F(scene, FurnitureKind.Tv, 3.24, 7.45, 0.05, 1.35, 0.55, 0.40, C(0x1A1D22));
         F(scene, FurnitureKind.FloorLamp, 3.40, 9.55, 0.28, 0.28, 1.55, color: C(0x2B2E33));
         F(scene, FurnitureKind.Chair, 3.80, 9.45, 0.40, 0.40, 0.45, color: C(0x6F6252));
         F(scene, FurnitureKind.PendantLamp, 4.80, 8.50, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));

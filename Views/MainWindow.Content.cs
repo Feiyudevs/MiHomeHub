@@ -47,6 +47,8 @@ public partial class MainWindow
     private VoicePanelView? VoicePanelView => FindMainControl<VoicePanelView>("VoicePanelView");
     private MusicPanelView? MusicPanelView => FindMainControl<MusicPanelView>("MusicPanelView");
     private HomePanelView? HomePanelView => FindMainControl<HomePanelView>("HomePanelView");
+    private Border? FloorPlanHost => FindMainControl<Border>("FloorPlanHost");
+    private FloorPlanWorkspaceView? FloorPlanWorkspace => FindMainControl<FloorPlanWorkspaceView>("FloorPlanWorkspace");
 
     public override void Show()
     {
@@ -110,6 +112,7 @@ public partial class MainWindow
             SurfaceContentHost.Content = root;
             WireNavSlider();
             WireRoomReorder();
+            WireFloorPlanWorkspace();
             ApplyPlatformCaptionButtons();
             MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
             Dispatcher.UIThread.Post(() =>
@@ -187,6 +190,8 @@ public partial class MainWindow
         // 切页（含键盘 1/2/3）：滑块滑过去，同时让新页里的列表卡片逐张移入
         if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
         {
+            // 侧栏换页就是离开户型工作区：先把它收起来，再让新页进场
+            CloseFloorPlan();
             // 入场动画必须在卡片上屏之前挂好：Layout 优先级（高于 Render）先把新页的
             // 容器实例化、布局跑完，Render 再动手，于是这一帧还没有「亮着的卡片」，
             // 也就不会出现「整页设备先闪一下、再从头淡入」的观感。

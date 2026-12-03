@@ -233,7 +233,7 @@
                                          Foreground="{DynamicResource TextBrush}"
                                          CaretBrush="{DynamicResource AccentBrush}"
                                          Text="{Binding SearchText, Mode=TwoWay}" />
-                                <TextBlock Text="搜索设备、场景或房间…" FontSize="13" FontWeight="Normal"
+                                <TextBlock Text="{Binding SearchHint}" FontSize="13" FontWeight="Normal"
                                            Margin="9,0,0,0"
                                            VerticalAlignment="Center"
                                            Foreground="{DynamicResource Text3Brush}"
@@ -252,7 +252,7 @@
                         </Grid>
                     </Border>
 
-                    <Button Grid.Column="1" Classes="BtnGhost" Content="全部移出"
+                    <Button Grid.Column="1" Classes="BtnGhost" Content="{Binding ClearAllText}"
                             Height="36" Padding="14,0" FontSize="12.5" Margin="10,0,0,0"
                             IsVisible="{Binding ShowClearAll}"
                             Command="{Binding ClearAllCommand}" />

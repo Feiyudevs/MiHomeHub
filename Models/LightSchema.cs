@@ -27,6 +27,9 @@ public sealed class LightControlSchema
     public double CtMax { get; set; } = 6500;
     public double CtStep { get; set; } = 1;
 
+    /// <summary>规格里是否明确给了色温上下限。没给时 CtMin/CtMax 只是 2700/6500 的兜底，不能拿来卡用户范围。</summary>
+    public bool HasColorTempRange { get; set; }
+
     /// <summary>预设场景 mode（light 服务里可写的那条）。</summary>
     public int ModeSiid { get; set; }
     public int ModePiid { get; set; }

@@ -21,7 +21,16 @@ public sealed class FloorPlanScene
     /// <summary>大面积户型用一张缓存磨砂底图，避免每面玻璃都做一次全屏模糊。</summary>
     public bool FastGlass { get; init; }
 
+    /// <summary>墙体模糊：玻璃墙与门扇是否做磨砂；关掉后只留半透明着色。总览顶栏可实时切换。</summary>
+    public bool WallBlur { get; set; } = true;
+
+    /// <summary>大门门扇颜色：false 为浅色（白），true 为深色（黑）。只影响大门，室内门保持浅色。</summary>
+    public bool DarkMainDoor { get; set; }
+
     public List<RoomSpec> Rooms { get; } = new();
+
+    /// <summary>纯文字房间名：只用于显示，不参与分区 / 地面 / 归属计算。</summary>
+    public List<RoomLabelSpec> Labels { get; } = new();
     public List<WallSpec> Walls { get; } = new();
     public List<FurnitureSpec> Furniture { get; } = new();
     public List<DeviceSpec> Devices { get; } = new();
@@ -36,13 +45,17 @@ public enum FloorPattern
     Carpet
 }
 
+public sealed record RoomLabelSpec(string Id, string Text, double X, double Y);
+
 public sealed record RoomSpec(
     string Id,
     string Name,
     Point2[] Polygon,
     SKColor FloorColor,
     FloorPattern Pattern,
-    bool ShowLabel = true);
+    bool ShowLabel = true,
+    double? LabelX = null,
+    double? LabelY = null);
 
 public enum WallMaterial
 {
@@ -62,7 +75,8 @@ public sealed record OpeningSpec(
     double To,
     double Sill,
     double Top,
-    OpeningKind Kind);
+    OpeningKind Kind,
+    bool IsMainDoor = false);
 
 public sealed record WallSpec(
     bool AlongX,
@@ -82,6 +96,7 @@ public enum FurnitureKind
     Bed,
     Nightstand,
     Dresser,
+    Wardrobe,
     Sofa,
     CoffeeTable,
     TvCabinet,
@@ -105,6 +120,7 @@ public enum FurnitureKind
     TableLamp,
     PendantLamp,
     AirConditioner,
+    AirConditionerFloor,
     Shelf,
     WallArt,
     Curtain
@@ -119,7 +135,8 @@ public sealed record FurnitureSpec(
     double H,
     double Z = 0,
     SKColor? Color = null,
-    double Rotation = 0);
+    double Rotation = 0,
+    double Glow = 1);
 
 public enum DeviceIconKind
 {
@@ -146,6 +163,12 @@ public sealed class DeviceSpec
     public double Z { get; init; }
     public string RoomId { get; init; } = "";
     public bool IsOn { get; set; }
+
+    /// <summary>
+    /// 这个点位绑定的真实设备 did，可多台：预览里点一下圆点，绑定的设备一起开 / 关。
+    /// 只是在平面上摆个通用图标、还没绑真机时为空。
+    /// </summary>
+    public List<string> BoundDids { get; init; } = new();
 }
 
 /// <summary>
@@ -251,7 +274,7 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Rug, 1.00, 2.95, 2.30, 1.75, 0.01, color: C(0x8D7C68));
         F(scene, FurnitureKind.Sofa, 1.30, 4.00, 1.80, 0.82, 0.78, color: C(0x8C8F86));
         F(scene, FurnitureKind.CoffeeTable, 1.85, 3.25, 0.95, 0.55, 0.38, color: C(0x7A5C44));
-        F(scene, FurnitureKind.TvCabinet, 0.45, 2.80, 1.45, 0.35, 0.45, color: C(0x6E523C));
+        F(scene, FurnitureKind.TvCabinet, 0.45, 2.80, 1.45, 0.35, 0.38, color: C(0x6E523C));
         F(scene, FurnitureKind.Tv, 0.60, 2.73, 1.10, 0.05, 0.62, 1.15, C(0x1A1D22));
         F(scene, FurnitureKind.FloorLamp, 0.45, 4.45, 0.30, 0.30, 1.55, color: C(0x2B2E33));
         F(scene, FurnitureKind.AirConditioner, 2.55, 2.72, 0.80, 0.18, 0.28, 2.25, C(0xE5E7E5));

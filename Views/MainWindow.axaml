@@ -360,7 +360,8 @@
                                             ctl:LazyContextMenu.MenuTemplate="{StaticResource RoomIconMenuTemplate}"
                                             Content="{Binding Name}"
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).PickRoomCommand}"
-                                            CommandParameter="{Binding}" />
+                                            CommandParameter="{Binding}"
+                                            Click="OnRoomNavClick" />
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
@@ -471,6 +472,15 @@
               </Border>
             </Border>
         </Grid>
+        <!-- ================= 户型工作区（2.5D 总览 / 户型编辑器）=================
+             过去这两个功能各自弹一扇窗，macOS 任务栏里会多出好几个 MiHomeHub。
+             现在它们是盖住整个窗口的两页（标题栏、侧栏一起盖掉，专心画户型），
+             左上角「返回」逐级退回，退到最外面就把本层收起来，回到进门前那一页。
+             放在根层、只比抽屉/设置这些弹层低一档：工作区里照样能被登录、更新、设置这类弹窗压住。 -->
+        <Border x:Name="FloorPlanHost" Grid.Row="0" Grid.RowSpan="2" ZIndex="95"
+                Background="{DynamicResource PanelBrush}" IsVisible="False">
+            <views:FloorPlanWorkspaceView x:Name="FloorPlanWorkspace" />
+        </Border>
         <!-- ================= 设备详情抽屉（右→左滑入动画） =================
              遮罩已移入圆角内容面板内部（只盖内容区、随面板裁圆角，不盖侧栏/标题栏）；
              抽屉保留在根层，Grid.Row=1 + HorizontalAlignment=Right，滑入主体右侧。 -->

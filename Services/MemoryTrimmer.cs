@@ -87,6 +87,25 @@ public static class MemoryTrimmer
         });
     }
 
+    /// <summary>
+    /// 延迟强制回收：不参与 10 秒节流，用于关掉占大内存的页面后的收尾。
+    /// </summary>
+    public static void TrimForceDelayed(int delayMilliseconds)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMilliseconds);
+                TrimForce();
+            }
+            catch
+            {
+                // 后台任务，忽略异常
+            }
+        });
+    }
+
     private static void DoTrim(bool blocking = false, bool releaseUnusedMemory = false)
     {
         _lastTrim = DateTimeOffset.UtcNow;

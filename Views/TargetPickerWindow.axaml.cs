@@ -16,10 +16,11 @@ namespace MiHomeHub.Views;
 
 /// <summary>
 /// 全局唯一的设备选择弹窗：卡片网格（标题栏可拖动、点遮罩关闭），正文按房间 / 场景 / 自动化分组。
-/// 三种用法共用同一个窗口与 VM：
+/// 四种用法共用同一个窗口与 VM：
 /// - 桌面组件分区「添加设备 / 场景」：非模态、勾选即时写回、底部「全部移出」
 /// - 触发条件 / 添加动作：模态、单选、底部「确定」
 /// - 全局快捷键：模态、多选（勾选顺序即执行顺序）、底部「确定，带回所选」
+/// - 户型设备点位绑定：模态、只选设备可多选、底部「绑定所选」
 /// </summary>
 public partial class TargetPickerWindow : Window
 {
@@ -61,6 +62,9 @@ public partial class TargetPickerWindow : Window
     /// <summary>多选模式带回的控制卡片（按勾选顺序）。</summary>
     public IReadOnlyList<HotkeyStep> SelectedSteps => _vm.SelectedSteps;
 
+    /// <summary>点位绑定模式带回的真机 did（按勾选顺序）。</summary>
+    public IReadOnlyList<string> SelectedDids => _vm.SelectedDids;
+
     /// <summary>桌面组件分区：设备 + 手动场景，勾选即时生效。</summary>
     public void ConfigureForGroup(DesktopGroupVm group)
     {
@@ -84,6 +88,18 @@ public partial class TargetPickerWindow : Window
         Confirmed = false;
         _vm.ConfigureMultiple(request);
         Title = "选择控制目标";
+    }
+
+    /// <summary>户型设备点位：只选真机，可多选，确定后带回 did。</summary>
+    public void ConfigureMultipleDevices(
+        IEnumerable<MijiaDevice> devices,
+        IEnumerable<string> selectedDids,
+        string subtitleBase,
+        string footerHint)
+    {
+        Confirmed = false;
+        _vm.ConfigureMultipleDevices(devices, selectedDids, subtitleBase, footerHint);
+        Title = "绑定真实设备";
     }
 
     /// <summary>模态用法：按父窗口尺寸收一收，居中于父窗口。</summary>

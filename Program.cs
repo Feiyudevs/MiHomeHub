@@ -71,6 +71,13 @@ internal sealed class Program
             return;
         }
 
+        // 灯控探针：打印规格里的亮度/色温/mode 与当前读数；带目标色温才试写一次，原样打出拒绝原因。
+        if (args.Any(a => string.Equals(a, "--light-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            LightProbe.RunAsync(args).GetAwaiter().GetResult();
+            return;
+        }
+
         // 隐藏诊断口：把场景/自动化候选接口全打一遍，原始响应落盘后退出，不启界面。
         // 见 Services/SceneProbe.cs；服务端结构确认后可连同该文件一起删掉。
         if (args.Any(a => string.Equals(a, "--scene-probe", StringComparison.OrdinalIgnoreCase)))

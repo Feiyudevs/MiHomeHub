@@ -1,0 +1,1965 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+    x:Class="MiHomeHub.Views.FloorPlanEditorView">
+
+    <!-- 这一页现在是主界面里的一屏：不再自带窗口边框 / 投影 / 圆角，
+         外框由主界面的内容面板负责，自己只铺满整块区域。 -->
+
+    <UserControl.Resources>
+        <!-- ==================================================================
+             户型编辑器图标：统一按《图标设计规范》的线稿画法 —— 24×24 网格、
+             图形落在 2–22 安全区、1.8 描边、圆头圆角、只描边不填充；
+             每枚图标的坐标都按几何外接框校准过，包围盒中心就是 (12,12)。
+             渲染只用 Viewbox 一档缩放：Path 固定 24 栅格、Stretch=None，
+             不再按图标单独改线宽，也不再用 Uniform 把图形撑满栅格。
+             尺寸档位按控件大小取（见下方 Viewbox.Ic* 样式），视觉外接框 ≤15。
+             ================================================================== -->
+        <PathGeometry x:Key="FpUndo">M8.8,14.2 L4,9.5 L8.8,4.5 M4.2,9.5 H15 A5,5 0 0 1 15,19.5</PathGeometry>
+        <PathGeometry x:Key="FpRedo">M15.2,14.2 L20,9.5 L15.2,4.5 M19.8,9.5 H9 A5,5 0 0 0 9,19.5</PathGeometry>
+        <PathGeometry x:Key="FpNew">M7.4,4 A3.4,3.4 0 0 0 4,7.4 V16.6 A3.4,3.4 0 0 0 7.4,20 H16.6 A3.4,3.4 0 0 0 20,16.6 V7.4 A3.4,3.4 0 0 0 16.6,4 Z M12,8.4 V15.6 M8.4,12 H15.6</PathGeometry>
+        <PathGeometry x:Key="FpPlus">M12,4 V20 M4,12 H20</PathGeometry>
+        <PathGeometry x:Key="FpOpen">M4,7.4 A2.2,2.2 0 0 1 6.2,5.2 H9.4 A2.2,2.2 0 0 1 11.2,6 L12.2,7.4 H17.8 A2.2,2.2 0 0 1 20,9.6 V16.6 A2.2,2.2 0 0 1 17.8,18.8 H6.2 A2.2,2.2 0 0 1 4,16.6 Z</PathGeometry>
+        <PathGeometry x:Key="FpSave">M6.2,4.4 H15.4 L19.8,8.8 V17.6 A2,2 0 0 1 17.8,19.6 H6.2 A2,2 0 0 1 4.2,17.6 V6.4 A2,2 0 0 1 6.2,4.4 Z M8.6,4.4 V9.2 H15 V4.4 M7.4,13.6 H16.6 V19.6 H7.4 Z</PathGeometry>
+        <PathGeometry x:Key="FpSaveAs">M9.8,4.2 H14.2 L18.6,8.6 V14.4 A2,2 0 0 1 16.6,16.4 H9.8 A2,2 0 0 1 7.8,14.4 V6.2 A2,2 0 0 1 9.8,4.2 Z M7.4,8.6 A2,2 0 0 0 5.4,10.6 V17.8 A2,2 0 0 0 7.4,19.8 H14.4 A2,2 0 0 0 16.4,17.8</PathGeometry>
+        <PathGeometry x:Key="FpCursor">M6.4,5.4 L17.6,11.8 L12.2,13.2 L9.8,18.6 Z</PathGeometry>
+        <!-- 房间：一圈墙 + 墙上的门洞和门扇弧，和「图片」「网格」区分开 -->
+        <PathGeometry x:Key="FpRoom">M4.5,19.1 V7.1 A2.2,2.2 0 0 1 6.7,4.9 H17.3 A2.2,2.2 0 0 1 19.5,7.1 V19.1 M4.5,19.1 H10 M15,19.1 H19.5 M10,19.1 V14.1 A5,5 0 0 1 15,19.1</PathGeometry>
+        <PathGeometry x:Key="FpSplit">M4.5,4.5 H19.5 V19.5 H4.5 Z M12,4.5 V8 M12,10.4 V13.6 M12,16 V19.5</PathGeometry>
+        <PathGeometry x:Key="FpFit">M4,9.5 V4 H9.5 M14.5,4 H20 V9.5 M20,14.5 V20 H14.5 M9.5,20 H4 V14.5</PathGeometry>
+        <!-- 墙体：平面图里的 L 形厚墙，一条闭合轮廓就够，不再加碎短线 -->
+        <PathGeometry x:Key="FpWall">M4,4 H11.2 V11.2 H20 V20 H4 Z</PathGeometry>
+        <PathGeometry x:Key="FpDoor">M5.5,5.5 V18.5 M5.5,5.5 A13,13 0 0 1 18.5,18.5 M3.4,18.5 H5.6 M18.4,18.5 H20.6</PathGeometry>
+        <PathGeometry x:Key="FpSofa">M6.2,10.6 V8 A2.4,2.4 0 0 1 8.6,5.6 H15.4 A2.4,2.4 0 0 1 17.8,8 V10.6 M4.6,10.6 H19.4 A1.6,1.6 0 0 1 21,12.2 V14.7 A1.6,1.6 0 0 1 19.4,16.3 H4.6 A1.6,1.6 0 0 1 3,14.7 V12.2 A1.6,1.6 0 0 1 4.6,10.6 Z M6.6,16.3 V18.4 M17.4,16.3 V18.4</PathGeometry>
+        <PathGeometry x:Key="FpChip">M7.3,7.3 H16.7 A1.5,1.5 0 0 1 18.2,8.8 V15.2 A1.5,1.5 0 0 1 16.7,16.7 H7.3 A1.5,1.5 0 0 1 5.8,15.2 V8.8 A1.5,1.5 0 0 1 7.3,7.3 Z M10,4 V7.3 M14,4 V7.3 M10,16.7 V20 M14,16.7 V20 M4,12 H7.3 M16.7,12 H20</PathGeometry>
+        <PathGeometry x:Key="FpImage">M5.4,5.4 H18.6 A2,2 0 0 1 20.6,7.4 V16.6 A2,2 0 0 1 18.6,18.6 H5.4 A2,2 0 0 1 3.4,16.6 V7.4 A2,2 0 0 1 5.4,5.4 Z M3.6,15.8 L9,10.4 L12.4,13.8 L15,11.2 L20.4,16.6</PathGeometry>
+        <PathGeometry x:Key="FpLayers">M12,3.3 L21,7.6 L12,11.9 L3,7.6 Z M3,12.1 L12,16.4 L21,12.1 M3,17 L12,20.7 L21,17</PathGeometry>
+        <PathGeometry x:Key="FpCube">M12,3.4 L20.6,8 V16 L12,20.6 L3.4,16 V8 Z M3.4,8 L12,12.6 L20.6,8 M12,12.6 V20.6</PathGeometry>
+        <PathGeometry x:Key="FpInfo">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,11 V16.2 M12,7.6 V8.4</PathGeometry>
+        <PathGeometry x:Key="FpAlert">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,7.6 V13.4 M12,16.2 V16.6</PathGeometry>
+        <PathGeometry x:Key="FpGrid">M6,4 H18 A2,2 0 0 1 20,6 V18 A2,2 0 0 1 18,20 H6 A2,2 0 0 1 4,18 V6 A2,2 0 0 1 6,4 Z M12,4 V20 M4,12 H20</PathGeometry>
+        <PathGeometry x:Key="FpDoc">M7,4 H13.6 L19,9.4 V18 A2,2 0 0 1 17,20 H7 A2,2 0 0 1 5,18 V6 A2,2 0 0 1 7,4 Z M13.6,4 V9.4 H19 M8.4,13.6 H15</PathGeometry>
+        <PathGeometry x:Key="FpPencil">M4.12,19.68 L5.12,15.18 L15.42,4.68 A2,2 0 0 1 17.72,4.68 L19.52,6.48 A2,2 0 0 1 19.52,8.78 L9.02,19.18 Z M14.02,6.18 L18.02,10.18</PathGeometry>
+        <PathGeometry x:Key="FpBrand">M4.8,4.8 H19.2 A1.7,1.7 0 0 1 20.9,6.5 V17.5 A1.7,1.7 0 0 1 19.2,19.2 H4.8 A1.7,1.7 0 0 1 3.1,17.5 V6.5 A1.7,1.7 0 0 1 4.8,4.8 Z M3.1,11.4 H10.4 M10.4,11.4 V19.2 M10.4,7.6 H16.4</PathGeometry>
+        <PathGeometry x:Key="FpCloseX">M5,5 L19,19 M19,5 L5,19</PathGeometry>
+        <!-- 返回：左上角回退到上一页 -->
+        <PathGeometry x:Key="FpBack">M15.2,5.6 L8.8,12 L15.2,18.4</PathGeometry>
+        <PathGeometry x:Key="FpDoorMain">M5,5 V19 M5,5 A14,14 0 0 1 19,19 M3.2,19 H5.2 M18.8,19 H20.8</PathGeometry>
+        <PathGeometry x:Key="FpDoorInner">M6.3,6.3 V17.7 M6.3,6.3 A11.4,11.4 0 0 1 17.7,17.7 M4.5,17.7 H6.5 M17.5,17.7 H19.5</PathGeometry>
+        <PathGeometry x:Key="FpWindow">M4,7.4 H20 V16.6 H4 Z M12,7.4 V16.6 M4,12 H20</PathGeometry>
+        <!-- 房间名标签：一枚吊牌，跟房间名文字同义 -->
+        <PathGeometry x:Key="FpTag">M4,4 H11 L20,13 L13,20 L4,11 Z M8.6,8.6 A1.7,1.7 0 1 1 8.6,12 A1.7,1.7 0 1 1 8.6,8.6</PathGeometry>
+        <!-- 显示 / 隐藏底图：睁眼 + 闭眼（带斜线） -->
+        <PathGeometry x:Key="FpEye">M3.6,12 C5.6,8.4 8.6,6.4 12,6.4 C15.4,6.4 18.4,8.4 20.4,12 C18.4,15.6 15.4,17.6 12,17.6 C8.6,17.6 5.6,15.6 3.6,12 Z M12,9.2 A2.8,2.8 0 1 1 12,14.8 A2.8,2.8 0 1 1 12,9.2</PathGeometry>
+        <PathGeometry x:Key="FpEyeOff">M3.6,12 C5.6,8.4 8.6,6.4 12,6.4 C15.4,6.4 18.4,8.4 20.4,12 C18.4,15.6 15.4,17.6 12,17.6 C8.6,17.6 5.6,15.6 3.6,12 Z M12,9.2 A2.8,2.8 0 1 1 12,14.8 A2.8,2.8 0 1 1 12,9.2 M4.4,4.4 L19.6,19.6</PathGeometry>
+        <PathGeometry x:Key="FpChevronDown">M6,9 L12,15 L18,9</PathGeometry>
+        <PathGeometry x:Key="FpChevronRight">M9,6 L15,12 L9,18</PathGeometry>
+        <PathGeometry x:Key="FpMinus">M4,12 H20</PathGeometry>
+
+        <!-- ======== 品牌紫渐变：选中的工具胶囊 / 步骤序号 / 主按钮 ======== -->
+        <LinearGradientBrush x:Key="FpAccentGrad" StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#7C5CFC" Offset="0"/>
+            <GradientStop Color="#9B8CFF" Offset="1"/>
+        </LinearGradientBrush>
+
+        <!-- ======== 统一选中态：列表行 / 卡片 / 选项按钮共用这套淡紫底 + 亮紫描边 ======== -->
+        <LinearGradientBrush x:Key="FpSelFillBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#3D7C5CFC" Offset="0"/>
+            <GradientStop Color="#1A7C5CFC" Offset="1"/>
+        </LinearGradientBrush>
+        <SolidColorBrush x:Key="FpSelLineBrush" Color="#8C7C5CFC"/>
+
+        <!-- 顶栏氛围光：主色在左上角晕开，两套主题都吃得住 -->
+        <RadialGradientBrush x:Key="FpGlow" Center="26%,0%" GradientOrigin="26%,0%" RadiusX="50%" RadiusY="90%">
+            <GradientStop Color="#247C5CFC" Offset="0"/>
+            <GradientStop Color="#007C5CFC" Offset="1"/>
+        </RadialGradientBrush>
+
+        <!-- ======== 「隐藏」下拉菜单里的一行勾选项：方形勾选框 + 图标 + 名称 ======== -->
+        <ControlTheme x:Key="FpHideRow" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Root" CornerRadius="9" Padding="8,7" Background="Transparent">
+                        <Border.Transitions>
+                            <Transitions>
+                                <BrushTransition Property="Background" Duration="0:0:0.14" />
+                            </Transitions>
+                        </Border.Transitions>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                            <Border Name="Box" Width="17" Height="17" CornerRadius="5"
+                                    VerticalAlignment="Center"
+                                    Background="Transparent"
+                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                                <Viewbox Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Path Name="Tick" Data="M5,13 L9.6,17.6 L19,8.2"
+                                          Stroke="#FFFFFF" StrokeThickness="2"
+                                          StrokeLineCap="Round" IsVisible="False" />
+                                </Viewbox>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
+                                              Content="{TemplateBinding Content}" />
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover /template/ Border#Root">
+                <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            </Style>
+            <Style Selector="^:checked /template/ Border#Box">
+                <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+            </Style>
+            <Style Selector="^:checked /template/ Path#Tick">
+                <Setter Property="IsVisible" Value="True" />
+            </Style>
+        </ControlTheme>
+    </UserControl.Resources>
+
+    <UserControl.Styles>
+        <!-- ================= 图标统一规则 =================
+             24×24 网格、1.8 描边、圆头圆角、只描边不填充；
+             Path 固定 24 栅格且 Stretch=None（不再把每枚图形撑满栅格），
+             缩放只由外层 Viewbox 的 Ic* 档位决定，线宽随档位等比缩。
+             Ic20 = 20px（0.833）  Ic18 = 18px（0.750）  Ic17 = 17px（0.708）
+             Ic16 = 16px（0.667）  Ic15 = 15px（0.625）  Ic13 = 13px（0.542） -->
+        <Style Selector="Path.Ic">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Stretch" Value="None" />
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Fill" Value="{x:Null}" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Stroke" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Viewbox.Ic20">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+        </Style>
+        <Style Selector="Viewbox.Ic19">
+            <Setter Property="Width" Value="19" />
+            <Setter Property="Height" Value="19" />
+        </Style>
+        <Style Selector="Viewbox.Ic18">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+        </Style>
+        <Style Selector="Viewbox.Ic17">
+            <Setter Property="Width" Value="17" />
+            <Setter Property="Height" Value="17" />
+        </Style>
+        <Style Selector="Viewbox.Ic16">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+        </Style>
+        <Style Selector="Viewbox.Ic15">
+            <Setter Property="Width" Value="15" />
+            <Setter Property="Height" Value="15" />
+        </Style>
+        <Style Selector="Viewbox.Ic13">
+            <Setter Property="Width" Value="13" />
+            <Setter Property="Height" Value="13" />
+        </Style>
+
+        <!-- ================= 顶栏 ================= -->
+        <Style Selector="Border.DocPill">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.DocPill:pointerover">
+            <!-- 悬停只垫一层淡紫，不跟随主题变浅底（浅色主题下原来的 HoverBrush 会闪白） -->
+            <Setter Property="Background" Value="#1A7C5CFC" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <!-- 改名铅笔常显，鼠标移上来只把颜色提亮一档，不做显隐切换 -->
+        <Style Selector="Border.DocPill StackPanel.DocEdit">
+            <Setter Property="Opacity" Value="0.75" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.DocPill:pointerover StackPanel.DocEdit">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.DocPill TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.DocPill Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.DocPill Path.DocIc">
+            <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+        </Style>
+
+        <!-- 返回按钮：和户型名胶囊同高的一枚浅边胶囊，常驻顶栏左侧 -->
+        <Style Selector="Border.BackPill">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Padding" Value="9,0,12,0" />
+            <!-- 透明底不能用 Transparent（#00FFFFFF）：过渡到深色 HoverBrush 时会先亮成一帧白 -->
+            <Setter Property="Background" Value="#00000000" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.BackPill:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.BackPill TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Border.BackPill Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.BackPill:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.BackPill:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+        </Style>
+
+        <!-- 窗口按钮不再本页自绘：直接用全局 Button.WinBtn（Themes/ControlStyles.axaml），
+             和主界面右上角那三颗同尺寸、同圆角、同悬停效果 -->
+
+        <!-- ================= 工具条 ================= -->
+        <Style Selector="Border.RailSep">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Margin" Value="5,0" />
+            <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style Selector="Border.IconBtn">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.IconBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BoxShadow" Value="0 2 9 0 #26000000" />
+        </Style>
+        <Style Selector="Border.IconBtn Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.IconBtn:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <!-- 没有可撤销 / 可重做时：整颗变灰、不可点、不再有悬停高亮 -->
+        <Style Selector="Border.IconBtn:disabled">
+            <Setter Property="Cursor" Value="Arrow" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Opacity" Value="0.24" />
+        </Style>
+        <Style Selector="Border.IconBtn:disabled Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <!-- 保存不常驻底色：工具栏一排图标按钮保持同一视觉，靠悬停高亮说明可点 -->
+        <Style Selector="Border.IconBtn.save Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+
+        <Style Selector="Border.ToolPill">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.ToolPill:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.ToolPill TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Border.ToolPill Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.ToolPill:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.ToolPill:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <!-- 步骤序号：徽章小胶囊，选中态翻白 -->
+        <Style Selector="Border.ToolPill Border.StepNo">
+            <Setter Property="Width" Value="16" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Margin" Value="-2,0,-1,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.ToolPill Border.StepNo TextBlock">
+            <Setter Property="FontSize" Value="9.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0" />
+        </Style>
+        <Style Selector="Border.ToolPill.on Border.StepNo">
+            <Setter Property="Background" Value="#33FFFFFF" />
+            <Setter Property="BorderBrush" Value="#59FFFFFF" />
+        </Style>
+        <Style Selector="Border.ToolPill.on Border.StepNo TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <!-- 选中的工具：主色渐变实心 + 同色投影，比淡底描边一眼可辨 -->
+        <Style Selector="Border.ToolPill.on">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="BoxShadow" Value="0 5 16 0 #4A7C5CFC" />
+        </Style>
+        <Style Selector="Border.ToolPill.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+        <Style Selector="Border.ToolPill.on TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.ToolPill.on Path.Ic">
+            <Setter Property="Stroke" Value="#FFFFFF" />
+        </Style>
+
+        <!-- 工具组胶囊：撤销 / 文件 / 选择收进一颗浅凹槽，形状与步骤条一致，
+             外面不再垫整条导轨，工具栏只剩两颗并排的胶囊 -->
+        <Style Selector="Border.ToolTrack">
+            <Setter Property="Height" Value="38" />
+            <Setter Property="CornerRadius" Value="19" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BoxShadow" Value="0 6 18 0 #33000000" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.ToolTrack Border.IconBtn">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+        </Style>
+        <Style Selector="Border.ToolTrack Border.IconBtn Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.ToolTrack Border.RailSep">
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Margin" Value="4,0" />
+            <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Padding" Value="10,0,12,0" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack.on">
+            <Setter Property="BoxShadow" Value="0 3 12 0 #457C5CFC" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack.on TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Border.ToolPill.inTrack.on Path.Ic">
+            <Setter Property="Stroke" Value="#FFFFFF" />
+        </Style>
+
+        <!-- ================= 工具栏右侧的「方案 / 隐藏」胶囊按钮 =================
+             两颗按钮同一尺寸、同一胶囊圆角；点开各自的下拉，选中 / 有图层藏起来时描边转主色。 -->
+        <Style Selector="Border.MenuBtn">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="17" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.MenuBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.MenuBtn.on Path.Ic">
+            <Setter Property="Stroke" Value="#C9BFFF" />
+        </Style>
+
+        <!-- ================= 步骤胶囊（底图 → 墙体 → 门窗 → 家具 → 房间 → 设备） =================
+             一条浅凹槽托住六颗胶囊，同一时刻只有一颗是主色实心 —— 步骤是单选，不是多选。 -->
+        <Style Selector="Border.StepTrack">
+            <Setter Property="Height" Value="38" />
+            <Setter Property="CornerRadius" Value="19" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.StepPill">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Padding" Value="9,0,11,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.StepPill TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="Border.StepPill Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.StepPill Border.StepNo">
+            <Setter Property="Width" Value="17" />
+            <Setter Property="Height" Value="17" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.StepPill Border.StepNo TextBlock">
+            <Setter Property="FontSize" Value="9.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.StepPill:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.StepPill:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.StepPill:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.StepPill.on">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="BoxShadow" Value="0 4 14 0 #4A7C5CFC" />
+        </Style>
+        <Style Selector="Border.StepPill.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+        <Style Selector="Border.StepPill.on TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.StepPill.on Path.Ic">
+            <Setter Property="Stroke" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Border.StepPill.on Border.StepNo">
+            <Setter Property="Background" Value="#33FFFFFF" />
+            <Setter Property="BorderBrush" Value="#59FFFFFF" />
+        </Style>
+        <Style Selector="Border.StepPill.on Border.StepNo TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+
+        <!-- 主按钮：2.5D 预览 -->
+        <Style Selector="Border.PrimaryBtn">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BoxShadow" Value="0 6 18 0 #567C5CFC" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="14,0" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn Border.Sheen">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PrimaryBtn:pointerover Border.Sheen">
+            <Setter Property="Background" Value="#22FFFFFF" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.PrimaryBtn Path.Ic">
+            <Setter Property="Stroke" Value="#FFFFFF" />
+        </Style>
+
+        <!-- ================= 底部状态条 ================= -->
+        <Style Selector="TextBlock.KeyHint">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- ================= 弹出面板（左侧） ================= -->
+        <!-- 侧栏是一张圆角卡片：淡一层底色 + 一圈描边，把家具库从画布上托起来 -->
+        <Style Selector="Border.Palette">
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BoxShadow" Value="0 16 36 0 #4002040A" />
+            <Setter Property="Padding" Value="12,10,12,12" />
+        </Style>
+        <Style Selector="TextBlock.PaletteTitle">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.PaletteHint">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PaletteBadge">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="#3D7C5CFC" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PaletteBadge Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <!-- 底图右上角的一键显示 / 隐藏：透明底用黑色透明，悬停过渡不会闪白 -->
+        <Style Selector="Border.PaletteEye">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="#00000000" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PaletteEye:pointerover">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.PaletteEye Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.PaletteEye:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.CloseX">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.CloseX:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Border.CloseX Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.CloseX:pointerover Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+
+        <Style Selector="Border.SectionCard">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="5" />
+        </Style>
+
+        <Style Selector="Border.Tile">
+            <Setter Property="Height" Value="46" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Margin" Value="0,0,0,2" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.Tile:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.Tile TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Margin" Value="9,0,0,0" />
+        </Style>
+        <Style Selector="Border.Tile.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 1 #1F7C5CFC, 0 6 18 0 #337C5CFC" />
+        </Style>
+        <Style Selector="Border.Tile.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="#B37C5CFC" />
+        </Style>
+        <Style Selector="Border.Tile.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <!-- 家具库网格项：等宽等高三列，图标在上、名称在下，整块水平垂直居中 -->
+        <Style Selector="Border.Tile.v">
+            <Setter Property="Height" Value="60" />
+            <Setter Property="Margin" Value="1" />
+            <Setter Property="Padding" Value="2,7" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Border.Tile.v TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Margin" Value="0,3,0,0" />
+        </Style>
+
+        <!-- 对象列表 / 房间列表的统一行：悬停浮一层浅底，选中是柔光胶囊，不再是整块死板色块 -->
+        <Style Selector="Border.ObjRow">
+            <Setter Property="Height" Value="27" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Padding" Value="8,0,8,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.ObjRow:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+        <Style Selector="Border.ObjRow.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 1 #1F7C5CFC, 0 4 12 0 #2E7C5CFC" />
+        </Style>
+        <Style Selector="Border.ObjRow.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="#B37C5CFC" />
+        </Style>
+        <Style Selector="Border.ObjRow.on TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+
+        <Style Selector="Border.RoomRow">
+            <Setter Property="Height" Value="38" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="9,0,8,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.RoomRow:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+        </Style>
+
+        <!-- 属性面板 / 方案下拉里的小选项按钮：选中同样走淡紫渐变 + 亮紫描边 -->
+        <Style Selector="Border.OptionChip">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.OptionChip:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Border.OptionChip TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.OptionChip.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 3 10 0 #267C5CFC" />
+        </Style>
+        <Style Selector="Border.OptionChip.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="#B37C5CFC" />
+        </Style>
+        <Style Selector="Border.OptionChip.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+
+        <Style Selector="Border.PlanRow">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Padding" Value="10,0,8,0" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanRow:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Border.PlanRow TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.PlanRow.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 3 10 0 #267C5CFC" />
+        </Style>
+        <Style Selector="Border.PlanRow.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="#B37C5CFC" />
+        </Style>
+        <Style Selector="Border.PlanRow.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <!-- 方案行右端的删除：一个叉，平时收起，鼠标进到行里才露出来；
+             第一次点只切成红色「确认」态，3 秒内再点才真删 -->
+        <Style Selector="Border.PlanDelete">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanRow:pointerover Border.PlanDelete">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.PlanDelete:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+        </Style>
+        <Style Selector="Border.PlanDelete.armed">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="Background" Value="#26FF5A5A" />
+        </Style>
+        <Style Selector="Border.PlanDelete Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.PlanDelete:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.PlanDelete.armed Path">
+            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}" />
+        </Style>
+        <!-- 分组小标题：比面板标题轻，只做分隔，不抢眼 -->
+        <Style Selector="TextBlock.TileGroup">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="LetterSpacing" Value="0.4" />
+            <Setter Property="Margin" Value="4,7,0,3" />
+        </Style>
+        <Style Selector="TextBlock.GroupLabel">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="LetterSpacing" Value="0.6" />
+            <Setter Property="Margin" Value="8,10,0,4" />
+        </Style>
+
+        <!-- 面板里的整行按钮（门窗类型） -->
+        <Style Selector="Border.ToolBtn">
+            <Setter Property="Height" Value="40" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.ToolBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Border.ToolBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Border.ToolBtn Path.Ic">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 1 #1F7C5CFC, 0 6 18 0 #337C5CFC" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="#B37C5CFC" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.ToolBtn.on Path.Ic">
+            <Setter Property="Stroke" Value="#C9BFFF" />
+        </Style>
+
+        <Style Selector="Border.ActBtn">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.ActBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Border.ActBtn TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="Border.ActBtn.accent">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 1 #1F7C5CFC, 0 6 18 0 #337C5CFC" />
+        </Style>
+        <Style Selector="Border.ActBtn.accent TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.ActBtn.accent:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        </Style>
+        <Style Selector="Border.ActBtn.accent:pointerover TextBlock">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+
+        <!-- 摆正底图这类小步进按钮：只占一行的高度，放在标签右边 -->
+        <Style Selector="Border.MiniBtn">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinWidth" Value="42" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.MiniBtn:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Border.MiniBtn TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <Style Selector="Border.Swatch">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+        </Style>
+        <Style Selector="Border.Swatch.sel">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="BoxShadow" Value="0 0 0 3 #337C5CFC" />
+        </Style>
+
+        <!-- ================= 表单控件 ================= -->
+        <Style Selector="ComboBox">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="TextBox">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="10,0" />
+        </Style>
+        <Style Selector="NumericUpDown">
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="FontSize" Value="12.5" />
+        </Style>
+        <Style Selector="TextBlock.PanelLabel">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Margin" Value="2,2,0,0" />
+        </Style>
+
+        <!-- 底图面板内的分步小标题：序号圆点 + 标题 -->
+        <Style Selector="Border.SubStepNo">
+            <Setter Property="Width" Value="18" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.SubStepNo TextBlock">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.SubStepTitle">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.CalibNote">
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,8" />
+        </Style>
+        <Style Selector="Border.CalibNote TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="LineHeight" Value="15" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 内容区：底板直接取画布地面色，工具栏 / 侧栏和画布连成一整块，不再露出浅一档的面板色 -->
+    <Border x:Name="SurfaceClip" Background="{DynamicResource FpCanvasBgBrush}" ClipToBounds="True">
+        <Grid RowDefinitions="60,66,*,38">
+
+                    <!-- 顶栏氛围光：铺在标题栏与工具栏背后，只做层次、不吃点击 -->
+                    <Border Grid.RowSpan="2"
+                            IsHitTestVisible="False"
+                            Background="{StaticResource FpGlow}" />
+
+                    <!-- ============ 顶栏：返回主界面 + 品牌 / 户型名 ============ -->
+                    <Border Grid.Row="0" Background="Transparent"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
+                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="14,0,12,0">
+                            <!-- 拖拽压板：铺在最底层并顶到顶栏两端，空白处按住就能拖窗口、双击最大化；
+                                 返回 / 户型名胶囊 / 窗口按钮都画在它上一层，点它们不会被拖拽吃掉 -->
+                            <Border Grid.ColumnSpan="3" Margin="-14,0,-12,0"
+                                    Background="Transparent" PointerPressed="OnTitleBarPressed" />
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="11"
+                                        VerticalAlignment="Center">
+                                <!-- 回退：回到进入本页之前的那一屏（总览 → 主界面，编辑器 → 总览） -->
+                                <Border Classes="BackPill" PointerPressed="OnBackPressed"
+                                        ToolTip.Tip="返回上一页">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <Viewbox Classes="Ic16" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpBack}" />
+                                        </Viewbox>
+                                        <TextBlock Text="返回" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Width="1" Height="18" Background="{DynamicResource LineBrush}" />
+                                <Border Width="34" Height="34" CornerRadius="11"
+                                        Background="{StaticResource FpAccentGrad}"
+                                        BoxShadow="0 6 16 0 #4F7C5CFC">
+                                    <Viewbox Classes="Ic20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpBrand}"
+                                              Stroke="#FFFFFF" />
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="户型编辑器" FontSize="15" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- 中间：当前正在编辑的户型名。视图 / 方案入口都在下面工具栏右端 -->
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Border Classes="DocPill" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Viewbox Classes="Ic16" VerticalAlignment="Center">
+                                            <Path Classes="Ic DocIc" Data="{StaticResource FpDoc}" />
+                                        </Viewbox>
+                                        <TextBlock x:Name="DocTitleText" Text="户型编辑器"
+                                                   MaxWidth="200" TextTrimming="CharacterEllipsis" />
+                                        <!-- 改名入口常显，一眼就能看到哪里能改户型名 -->
+                                        <StackPanel Classes="DocEdit" Orientation="Horizontal" Spacing="6"
+                                                    VerticalAlignment="Center" Cursor="Hand"
+                                                    PointerPressed="OnRenameDocPressed"
+                                                    ToolTip.Tip="重命名户型">
+                                            <Border Width="1" Height="14"
+                                                    Background="{DynamicResource LineBrush}" />
+                                            <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpPencil}" />
+                                            </Viewbox>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 右侧：层高 / 2.5D 预览，末尾接三颗窗口按钮
+                                 （工作区整屏盖住了主界面标题栏，最小化 / 最大化 / 关闭得在这里给回来） -->
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <Border Classes="ToolPill" x:Name="WallHeightBtn"
+                                        PointerPressed="OnWallHeightPressed"
+                                        ToolTip.Tip="层高：改这里会同步所有墙高，门和窗的高度按比例跟着变">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpLayers}" />
+                                        </Viewbox>
+                                        <TextBlock x:Name="WallHeightText" Text="层高 1050 mm"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Classes="PrimaryBtn" PointerPressed="OnPreviewScene"
+                                        ToolTip.Tip="按当前户型生成 2.5D 总览预览">
+                                    <Grid>
+                                        <Border Classes="Sheen" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Viewbox Classes="Ic18" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpCube}" />
+                                            </Viewbox>
+                                            <TextBlock Text="2.5D 预览" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- 画布显示开关（网格 / 家具 / 房间名 / 设备）已经下沉到下面工具栏右侧 -->
+
+                                <Border Width="1" Height="18" Margin="4,0"
+                                        Background="{DynamicResource LineBrush}"
+                                        VerticalAlignment="Center" />
+
+                                <!-- 三颗窗口按钮直接复用主界面右上角那一套 Button.WinBtn
+                                     （36×36、圆角 8、悬停浮底、关闭钮悬停整颗转红），
+                                     图标沿用主界面的 24 栅格 + 2.06 线宽写法，不再自己画一套 -->
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Classes="WinBtn" Click="OnMinClick" ToolTip.Tip="最小化">
+                                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="2.06" StrokeLineCap="Round"
+                                                      Data="{StaticResource GeoMin}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Button>
+                                    <Button Classes="WinBtn" Click="OnMaxClick" ToolTip.Tip="最大化 / 还原（双击顶栏同样可用）">
+                                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Data="{StaticResource GeoMax}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Button>
+                                    <Button Classes="WinBtn close" Click="OnCloseClick" ToolTip.Tip="返回">
+                                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="2.06" StrokeLineCap="Round"
+                                                      Data="{StaticResource GeoClose}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Button>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- ============ 方案下拉：挂在工具栏「方案」胶囊下面 ============
+                         原来左侧常驻一块「我的方案」侧栏，现在点按钮直接掉下一张卡片，
+                         选完随手点外面就收起，画布区不再为它让位置。 -->
+                    <Popup x:Name="PlanPopup" Placement="BottomEdgeAlignedRight"
+                           HorizontalOffset="0" VerticalOffset="8"
+                           IsLightDismissEnabled="True" Closed="OnPlanPopupClosed">
+                        <Border x:Name="PlanPopupCard" MinWidth="170" MaxWidth="300"
+                                CornerRadius="16" Padding="8,7,8,8"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                BoxShadow="0 18 40 0 #6602040A">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,Auto" Margin="6,1,6,0">
+                                    <TextBlock Text="我的方案" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Text2Brush}"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="点一行即刻切换"
+                                               FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                                <ScrollViewer MaxHeight="300" HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="PlanList" Spacing="3" />
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+                    </Popup>
+
+                    <!-- ============ 工具栏：不再垫整条导轨，只有两颗胶囊浮在页面底上 ============ -->
+                    <Border Grid.Row="1" Margin="14,4,14,8" Background="Transparent">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                                          VerticalScrollBarVisibility="Disabled">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+
+                                    <!-- 左段：历史 + 文件 + 选择，收进同一颗浅凹槽胶囊 -->
+                                    <Border Classes="ToolTrack">
+                                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+
+                                            <!-- 历史 -->
+                                            <Border x:Name="UndoBtn" Classes="IconBtn" ToolTip.Tip="撤销（Ctrl+Z）" PointerPressed="OnUndo">
+                                                <Viewbox Classes="Ic19">
+                                                    <Path Classes="Ic" Data="{StaticResource FpUndo}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <Border x:Name="RedoBtn" Classes="IconBtn" ToolTip.Tip="重做（Ctrl+Y）" PointerPressed="OnRedo">
+                                                <Viewbox Classes="Ic19">
+                                                    <Path Classes="Ic" Data="{StaticResource FpRedo}" />
+                                                </Viewbox>
+                                            </Border>
+
+                                            <Border Classes="RailSep" />
+
+                                            <!-- 文件 -->
+                                            <Border Classes="IconBtn" ToolTip.Tip="新建空白户型" PointerPressed="OnNewBlank">
+                                                <Viewbox Classes="Ic19">
+                                                    <Path Classes="Ic" Data="{StaticResource FpNew}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <Border Classes="IconBtn" ToolTip.Tip="立即保存（平时改完会自动保存）" PointerPressed="OnSave">
+                                                <Viewbox Classes="Ic19">
+                                                    <Path Classes="Ic" Data="{StaticResource FpSave}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <Border Classes="IconBtn" ToolTip.Tip="另存为新方案" PointerPressed="OnSaveAs">
+                                                <Viewbox Classes="Ic19">
+                                                    <Path Classes="Ic" Data="{StaticResource FpSaveAs}" />
+                                                </Viewbox>
+                                            </Border>
+
+                                            <Border Classes="RailSep" />
+
+                                            <!-- 选择（与绘制步骤分开成组） -->
+                                            <Border Classes="ToolPill inTrack on" x:Name="ToolSelect" PointerPressed="OnToolSelect">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Viewbox Classes="Ic18" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpCursor}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="选择" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 按绘制步骤顺序：底图 → 墙体 → 门窗 → 家具 → 房间 → 设备
+                                         六颗胶囊单选：选中哪一步，左侧就显示那一步的内容 -->
+                                    <Border Classes="StepTrack">
+                                        <StackPanel Orientation="Horizontal" Spacing="2">
+                                            <Border Classes="StepPill" x:Name="BaseImageBtn" PointerPressed="OnToggleBasePanel"
+                                                    ToolTip.Tip="导入户型底图，尺寸比例校准后照着描墙">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="1" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpImage}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="底图" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="StepPill" x:Name="ToolWall" PointerPressed="OnToolWall">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="2" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpWall}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="墙体" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="StepPill" x:Name="ToolDoor" PointerPressed="OnToolDoor">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="3" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpDoor}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="门窗" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="StepPill" x:Name="ToolFurniture" PointerPressed="OnToolFurniture">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="4" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpSofa}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="家具" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="StepPill" x:Name="ToolRoom" PointerPressed="OnStepRoom"
+                                                    ToolTip.Tip="账号里的房间清单，拖一行到平面图上作文字标注">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="5" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpRoom}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="房间" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="StepPill" x:Name="ToolDevice" PointerPressed="OnToolDevice">
+                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                    <Border Classes="StepNo"><TextBlock Text="6" /></Border>
+                                                    <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                        <Path Classes="Ic" Data="{StaticResource FpChip}" />
+                                                    </Viewbox>
+                                                    <TextBlock Text="设备" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <!-- 右段：「方案」「隐藏」两颗胶囊。方案点开是已保存的户型清单，
+                                 隐藏点开是画布显示勾选；两颗同高同圆角，排在工具栏最右端 -->
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                        Margin="8,0,0,0" VerticalAlignment="Center">
+                                <Border x:Name="PlanBtn" Classes="MenuBtn"
+                                        PointerPressed="OnTogglePlanPanel"
+                                        ToolTip.Tip="切换已保存的户型方案">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpLayers}" />
+                                        </Viewbox>
+                                        <TextBlock Text="方案" />
+                                        <Viewbox Classes="Ic13" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpChevronDown}" />
+                                        </Viewbox>
+                                    </StackPanel>
+                                </Border>
+
+                                <Panel VerticalAlignment="Center">
+                                    <Border x:Name="HideBtn" Classes="MenuBtn"
+                                            PointerPressed="OnToggleHideMenu"
+                                            ToolTip.Tip="画布显示：点开勾选要把哪一类从画布上隐藏">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpEyeOff}" />
+                                            </Viewbox>
+                                            <TextBlock Text="隐藏" />
+                                            <Viewbox Classes="Ic13" VerticalAlignment="Center">
+                                                <Path Classes="Ic" Data="{StaticResource FpChevronDown}" />
+                                            </Viewbox>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Popup x:Name="HidePopup" PlacementTarget="{Binding #HideBtn}"
+                                           Placement="BottomEdgeAlignedRight" VerticalOffset="8"
+                                           IsLightDismissEnabled="True" Closed="OnHidePopupClosed">
+                                        <Border Width="220" CornerRadius="14" Padding="6,8,6,10"
+                                                Background="{DynamicResource CardSolidBrush}"
+                                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                                BoxShadow="0 18 40 0 #6602040A">
+                                            <StackPanel Spacing="2">
+                                                <Grid ColumnDefinitions="*,Auto" Margin="8,1,8,5">
+                                                    <TextBlock Text="画布显示" FontSize="11.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource Text2Brush}"
+                                                               VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="勾选即隐藏"
+                                                               FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
+                                                <CheckBox x:Name="HideGridCheck" Theme="{StaticResource FpHideRow}"
+                                                          Checked="OnHideGridToggled" Unchecked="OnHideGridToggled">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                                            <Path Classes="Ic" Data="{StaticResource FpGrid}"
+                                                                  Stroke="{DynamicResource Text3Brush}" />
+                                                        </Viewbox>
+                                                        <TextBlock Text="网格" FontSize="12.5"
+                                                                   Foreground="{DynamicResource Text2Brush}" />
+                                                    </StackPanel>
+                                                </CheckBox>
+                                                <Border Height="1" Margin="8,4"
+                                                        Background="{DynamicResource LineBrush}" />
+                                                <CheckBox x:Name="HideFurnitureCheck" Theme="{StaticResource FpHideRow}"
+                                                          Checked="OnHideFurnitureToggled" Unchecked="OnHideFurnitureToggled">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                                            <Path Classes="Ic" Data="{StaticResource FpSofa}"
+                                                                  Stroke="{DynamicResource Text3Brush}" />
+                                                        </Viewbox>
+                                                        <TextBlock Text="家具" FontSize="12.5"
+                                                                   Foreground="{DynamicResource Text2Brush}" />
+                                                    </StackPanel>
+                                                </CheckBox>
+                                                <CheckBox x:Name="HideLabelCheck" Theme="{StaticResource FpHideRow}"
+                                                          Checked="OnHideLabelToggled" Unchecked="OnHideLabelToggled">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                                            <Path Classes="Ic" Data="{StaticResource FpTag}"
+                                                                  Stroke="{DynamicResource Text3Brush}" />
+                                                        </Viewbox>
+                                                        <TextBlock Text="房间名" FontSize="12.5"
+                                                                   Foreground="{DynamicResource Text2Brush}" />
+                                                    </StackPanel>
+                                                </CheckBox>
+                                                <CheckBox x:Name="HideDeviceCheck" Theme="{StaticResource FpHideRow}"
+                                                          Checked="OnHideDeviceToggled" Unchecked="OnHideDeviceToggled">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                                            <Path Classes="Ic" Data="{StaticResource FpChip}"
+                                                                  Stroke="{DynamicResource Text3Brush}" />
+                                                        </Viewbox>
+                                                        <TextBlock Text="设备" FontSize="12.5"
+                                                                   Foreground="{DynamicResource Text2Brush}" />
+                                                    </StackPanel>
+                                                </CheckBox>
+                                            </StackPanel>
+                                        </Border>
+                                    </Popup>
+                                </Panel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- ============ 画布区（左侧常驻竖向侧栏，列宽固定，右侧是画布） ============ -->
+                    <Grid Grid.Row="2" ColumnDefinitions="294,*">
+                        <Border x:Name="CanvasHost" Grid.Column="1" Background="Transparent" ClipToBounds="True"
+                                PointerPressed="OnCanvasPressed" PointerMoved="OnCanvasMoved"
+                                PointerReleased="OnCanvasReleased" PointerWheelChanged="OnCanvasWheel"
+                                PointerExited="OnCanvasLeave">
+                            <Image x:Name="EditorImage" Stretch="None"
+                                   HorizontalAlignment="Left" VerticalAlignment="Top"
+                                   IsHitTestVisible="False" />
+                        </Border>
+
+                        <!-- 画墙模式顶部提示 -->
+                        <Border x:Name="WallHintBar" Grid.Column="1" IsVisible="False" IsHitTestVisible="False"
+                                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
+                                CornerRadius="12" Padding="14,11"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="#E79A2C" BorderThickness="1"
+                                BoxShadow="0 10 26 0 #4A02040A">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
+                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="8"
+                                        Background="#33E79A2C" BorderBrush="#66E79A2C" BorderThickness="1"
+                                        VerticalAlignment="Top">
+                                    <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpAlert}"
+                                              Stroke="#E79A2C" />
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="3">
+                                    <TextBlock Text="请使用线条的方式将户型图墙体全部画出来"
+                                               FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#E79A2C" />
+                                    <TextBlock Text="单击起点开始 · 连续单击转角自动连线 · 靠近端点 / 交叉点吸附 · 回到起点单击闭合 · 右键或 Esc 结束后自动铺地面"
+                                               FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- 尺寸比例校准顶部提示 -->
+                        <Border x:Name="CalibHintBar" Grid.Column="1" IsVisible="False" IsHitTestVisible="False"
+                                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
+                                CornerRadius="12" Padding="14,11"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="#E79A2C" BorderThickness="1"
+                                BoxShadow="0 10 26 0 #4A02040A">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
+                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="8"
+                                        Background="#33E79A2C" BorderBrush="#66E79A2C" BorderThickness="1"
+                                        VerticalAlignment="Top">
+                                    <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpAlert}"
+                                              Stroke="#E79A2C" />
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="3">
+                                    <TextBlock Text="尺寸比例校准"
+                                               FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#E79A2C" />
+                                    <TextBlock x:Name="CalibHintText" Text="在底图上点起点，再点终点"
+                                               FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- 画布右下：缩放（滚轮同样可用）+ 一键恢复默认视图 -->
+                        <Border Grid.Column="1" x:Name="ZoomBar"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="0,0,16,16" CornerRadius="12" Padding="3"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                BoxShadow="0 8 22 0 #3302040A">
+                            <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
+                                <Border Classes="IconBtn" PointerPressed="OnZoomOut" ToolTip.Tip="缩小（滚轮下滚）">
+                                    <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpMinus}" />
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock x:Name="ZoomPercentText" Text="100%" Width="40" FontSize="11.5"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           TextAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <Border Classes="IconBtn" PointerPressed="OnZoomIn" ToolTip.Tip="放大（滚轮上滚）">
+                                    <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpPlus}" />
+                                    </Viewbox>
+                                </Border>
+                                <Border Classes="RailSep" />
+                                <Border Classes="IconBtn" PointerPressed="OnZoomReset"
+                                        ToolTip.Tip="一键恢复默认视图（适应窗口）">
+                                    <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpFit}" />
+                                    </Viewbox>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- ============ 左侧素材栏：内容跟着顶部步骤走 ============
+                             底图 / 家具 / 房间 / 设备 / 门窗 各占一页，点顶部对应的步骤才显示那一页；
+                             列宽固定，换页不牵动画布尺寸，画面不会跳动。 -->
+                        <Border Classes="Palette" Grid.Column="0"
+                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                Margin="14,4,12,12">
+                            <Grid>
+                                    <!-- 房间 -->
+                                    <Grid x:Name="RoomRail" RowDefinitions="Auto,*" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" Classes="PaletteBadge">
+                                                <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Path Classes="Ic" Data="{StaticResource FpRoom}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Classes="PaletteTitle" Text="房间" />
+                                                <TextBlock Classes="PaletteHint" Text="拖到平面图上作文字标注" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <StackPanel x:Name="RoomListStack" Spacing="1" />
+                                        </ScrollViewer>
+                                    </Grid>
+
+                                    <!-- 家具库 -->
+                                    <Grid x:Name="FurniturePalette" RowDefinitions="Auto,*" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" Classes="PaletteBadge">
+                                                <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Path Classes="Ic" Data="{StaticResource FpSofa}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Classes="PaletteTitle" Text="家具库" />
+                                                <TextBlock Classes="PaletteHint" Text="先选一件，再连续点击放置" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <!-- 家具列表不再自带圆角卡片框，直接铺在侧栏外框里 -->
+                                            <StackPanel x:Name="FurnitureGrid" Spacing="1" />
+                                        </ScrollViewer>
+                                    </Grid>
+
+                                    <!-- 设备库（按大类型分组） -->
+                                    <Grid x:Name="DevicePalette" RowDefinitions="Auto,*" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" Classes="PaletteBadge">
+                                                <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Path Classes="Ic" Data="{StaticResource FpChip}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Classes="PaletteTitle" Text="设备库" />
+                                                <TextBlock Classes="PaletteHint" Text="点一次放一个，可连续点击" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <StackPanel x:Name="DeviceGrid" Spacing="1" />
+                                        </ScrollViewer>
+                                    </Grid>
+
+                                    <!-- 门 / 窗 -->
+                                    <Grid x:Name="DoorPalette" RowDefinitions="Auto,*" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" Classes="PaletteBadge">
+                                                <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Path Classes="Ic" Data="{StaticResource FpDoor}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Classes="PaletteTitle" Text="门窗" />
+                                                <TextBlock Classes="PaletteHint" Text="点墙上放置，或在墙上拖一段" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <StackPanel Spacing="12">
+                                                <StackPanel Spacing="6">
+                                                    <Border Classes="ToolBtn on" x:Name="DoorMain" PointerPressed="OnDoorMain">
+                                                        <StackPanel Orientation="Horizontal" Spacing="9">
+                                                            <Viewbox Classes="Ic18" VerticalAlignment="Center">
+                                                                <Path Classes="Ic" Data="{StaticResource FpDoorMain}" />
+                                                            </Viewbox>
+                                                            <TextBlock Text="大门" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Classes="ToolBtn" x:Name="DoorInner" PointerPressed="OnDoorInner">
+                                                        <StackPanel Orientation="Horizontal" Spacing="9">
+                                                            <Viewbox Classes="Ic18" VerticalAlignment="Center">
+                                                                <Path Classes="Ic" Data="{StaticResource FpDoorInner}" />
+                                                            </Viewbox>
+                                                            <TextBlock Text="室内门" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Classes="ToolBtn" x:Name="DoorWindow" PointerPressed="OnDoorWindow">
+                                                        <StackPanel Orientation="Horizontal" Spacing="9">
+                                                            <Viewbox Classes="Ic18" VerticalAlignment="Center">
+                                                                <Path Classes="Ic" Data="{StaticResource FpWindow}" />
+                                                            </Viewbox>
+                                                            <TextBlock Text="窗户" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Classes="PanelLabel" x:Name="DoorWidthLabel" Text="宽度 900 mm" />
+                                                <NumericUpDown x:Name="DoorWidthNum" Minimum="400" Maximum="2200"
+                                                               Increment="50" FormatString="0" Value="900" />
+                                                <TextBlock Classes="PanelLabel" Text="大门颜色 · 2.5D 里的门扇" />
+                                                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                                    <Border Grid.Column="0" x:Name="DoorColorWhite" Classes="ActBtn"
+                                                            PointerPressed="OnDoorColorWhite" ToolTip.Tip="浅色门扇，和磨砂墙更接近">
+                                                        <TextBlock Text="白色" HorizontalAlignment="Center" />
+                                                    </Border>
+                                                    <Border Grid.Column="1" x:Name="DoorColorBlack" Classes="ActBtn"
+                                                            PointerPressed="OnDoorColorBlack" ToolTip.Tip="深色门扇，入户大门更醒目">
+                                                        <TextBlock Text="黑色" HorizontalAlignment="Center" />
+                                                    </Border>
+                                                </Grid>
+                                                <TextBlock Foreground="{DynamicResource Text3Brush}" FontSize="11"
+                                                           TextWrapping="Wrap" LineHeight="17"
+                                                           Text="点一下按上面的宽度居中开洞；在墙上按住拖一段，松手按拖出的长度落位。落位后在选择模式里拖洞内挪位置、拖两端改宽度，同类同步只认同类（大门 / 室内门 / 窗户各算一类）。" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Grid>
+
+                                    <!-- 描图底图 -->
+                                    <Grid x:Name="BaseImagePalette" RowDefinitions="Auto,*" IsVisible="False">
+                                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" Classes="PaletteBadge">
+                                                <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Path Classes="Ic" Data="{StaticResource FpImage}" />
+                                                </Viewbox>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                                                <TextBlock Classes="PaletteTitle" Text="描图底图" />
+                                                <TextBlock Classes="PaletteHint" Text="导入图片后先摆正，再做尺寸比例校准" />
+                                            </StackPanel>
+                                            <Border Grid.Column="2" x:Name="BaseImageEyeBtn" Classes="PaletteEye"
+                                                    PointerPressed="OnToggleBaseVisible" ToolTip.Tip="隐藏底图">
+                                                <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <Panel Width="24" Height="24">
+                                                        <Path x:Name="BaseImageEyeOn" Classes="Ic" Data="{StaticResource FpEye}" />
+                                                        <Path x:Name="BaseImageEyeOff" Classes="Ic" Data="{StaticResource FpEyeOff}" IsVisible="False" />
+                                                    </Panel>
+                                                </Viewbox>
+                                            </Border>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <StackPanel Spacing="14">
+
+                                                <!-- 第一步：导入底图 -->
+                                                <StackPanel Spacing="8">
+                                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                        <Border Grid.Column="0" Classes="SubStepNo">
+                                                            <TextBlock Text="1" />
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Classes="SubStepTitle" Text="导入底图" />
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                                        <Border Grid.Column="0" Classes="ActBtn accent" PointerPressed="OnImportBaseImage">
+                                                            <TextBlock Text="导入底图…" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="1" Classes="ActBtn" PointerPressed="OnUseRecentBaseImage"
+                                                                ToolTip.Tip="换回最近一次选过的那张底图">
+                                                            <TextBlock Text="上次的底图" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <!-- 透明度压成一行：标签 + 细滑条 + 百分比，不再单占两行 -->
+                                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                                        <TextBlock Classes="PanelLabel" Text="透明度" VerticalAlignment="Center" Margin="2,0,0,0" />
+                                                        <Slider Grid.Column="1" x:Name="BaseOpacitySlider"
+                                                                Minimum="0.1" Maximum="1" Value="0.45"
+                                                                VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="2" x:Name="BaseOpacityLabel" Classes="PanelLabel"
+                                                                   Text="45%" VerticalAlignment="Center"
+                                                                   HorizontalAlignment="Right" Margin="0" />
+                                                    </Grid>
+                                                </StackPanel>
+
+                                                <!-- 第二步：摆正底图（旋转 / 缩放 / 拖动） -->
+                                                <StackPanel Spacing="8">
+                                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                        <Border Grid.Column="0" Classes="SubStepNo">
+                                                            <TextBlock Text="2" />
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Classes="SubStepTitle" Text="摆正底图" />
+                                                    </Grid>
+                                                    <!-- 旋转按 45° 一档：两条紧凑行，不再用占高度的滑块 -->
+                                                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                        <TextBlock x:Name="BaseRotationLabel" Classes="PanelLabel"
+                                                                   Text="旋转 0°" VerticalAlignment="Center" />
+                                                        <Border Grid.Column="1" Classes="MiniBtn"
+                                                                PointerPressed="OnRotateBaseLeft" ToolTip.Tip="逆时针 45°">
+                                                            <TextBlock Text="−45°" />
+                                                        </Border>
+                                                        <Border Grid.Column="2" Classes="MiniBtn"
+                                                                PointerPressed="OnRotateBaseRight" ToolTip.Tip="顺时针 45°">
+                                                            <TextBlock Text="+45°" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                                        <TextBlock x:Name="BaseZoomLabel" Classes="PanelLabel"
+                                                                   Text="缩放 100%" VerticalAlignment="Center" />
+                                                        <Border Grid.Column="1" Classes="MiniBtn"
+                                                                PointerPressed="OnZoomBaseOut" ToolTip.Tip="缩小 10%">
+                                                            <TextBlock Text="−" />
+                                                        </Border>
+                                                        <Border Grid.Column="2" Classes="MiniBtn"
+                                                                PointerPressed="OnZoomBaseIn" ToolTip.Tip="放大 10%">
+                                                            <TextBlock Text="＋" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <Border Classes="ActBtn" PointerPressed="OnStartMoveBase">
+                                                        <TextBlock Text="拖动底图对齐位置" HorizontalAlignment="Center" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- 第三步：尺寸比例校准（必做） -->
+                                                <StackPanel Spacing="8">
+                                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                        <Border Grid.Column="0" Classes="SubStepNo">
+                                                            <TextBlock Text="3" />
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Classes="SubStepTitle" Text="尺寸比例校准 · 必做" />
+                                                    </Grid>
+                                                    <Border Classes="CalibNote">
+                                                        <TextBlock TextWrapping="Wrap"
+                                                                    Text="在底图上点两点，选任意一段你知道实际长度的直线——尺寸标注、门洞、房间边都行，再输入这段实际多少毫米即可。" />
+                                                    </Border>
+                                                    <Border Classes="ActBtn accent" PointerPressed="OnStartCalib">
+                                                        <TextBlock Text="尺寸比例校准" HorizontalAlignment="Center" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <Border Classes="ActBtn" PointerPressed="OnClearBaseImage">
+                                                    <TextBlock Text="清除底图" HorizontalAlignment="Center" />
+                                                </Border>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Grid>
+                            </Grid>
+                        </Border>
+
+
+                        <!-- 对象列表：固定在画布右侧（缩放条上方），默认折叠成一条标题，
+                             展开后把已经放进视图的家具 / 设备按名字列出来，点一行就能选中 -->
+                        <Border x:Name="ObjectListPanel" Grid.Column="1"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="0,0,16,66" Width="159" MinWidth="159" MaxWidth="236" CornerRadius="16"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                BoxShadow="0 10 26 0 #3802040A" Padding="9,7">
+                            <StackPanel Spacing="5">
+                                <Grid ColumnDefinitions="*,Auto" Background="Transparent"
+                                      Cursor="Hand" PointerPressed="OnToggleObjectList">
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7"
+                                                VerticalAlignment="Center">
+                                        <Viewbox Classes="Ic15" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpLayers}"
+                                                  Stroke="{DynamicResource Text3Brush}" />
+                                        </Viewbox>
+                                        <TextBlock x:Name="ObjectListTitle" Text="对象列表 0"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <Viewbox Grid.Column="1" Classes="Ic13" VerticalAlignment="Center">
+                                        <Path x:Name="ObjectListChevron" Classes="Ic"
+                                              Data="{StaticResource FpChevronRight}"
+                                              Stroke="{DynamicResource Text3Brush}" />
+                                    </Viewbox>
+                                </Grid>
+                                <ScrollViewer x:Name="ObjectListScroller" MaxHeight="232" IsVisible="False"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="ObjectListStack" Spacing="1" />
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 对象属性（右侧浮层） -->
+                        <Border x:Name="PropsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="16,14,16,0" Width="272" CornerRadius="18"
+                                Background="{DynamicResource CardSolidBrush}"
+                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                BoxShadow="0 20 46 0 #6602040A"
+                                Padding="14" IsVisible="False">
+                            <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="PropsStack" Spacing="10" />
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+
+                    <!-- ============ 底部状态条：一条底色 + 顶部细线，把提示和画布分开 ============ -->
+                    <Border Grid.Row="3" Background="{DynamicResource CardBrush}"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
+                        <Grid ColumnDefinitions="*,Auto" Margin="16,0,18,0">
+                            <Border Grid.Column="0" x:Name="StepHintChip" VerticalAlignment="Center"
+                                    Background="Transparent" Padding="0">
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                    <Viewbox Grid.Column="0" Classes="Ic13" VerticalAlignment="Center">
+                                        <Path Classes="Ic" Data="{StaticResource FpInfo}"
+                                              Stroke="{DynamicResource Text3Brush}" />
+                                    </Viewbox>
+                                    <TextBlock Grid.Column="1" x:Name="StepHintText"
+                                               Foreground="{DynamicResource Text3Brush}" FontSize="11.5"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               Text="① 导入户型底图 → ② 尺寸比例校准，拖动对齐后再照着描墙；没有底图也可以直接画。" />
+                                </Grid>
+                            </Border>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center" Margin="18,0,0,0">
+                                <TextBlock x:Name="AutoSaveHint" Text="已保存" FontSize="11"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="滚轮缩放" />
+                                <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="中键/右键平移" />
+                                <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="Delete 删除" />
+                                <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="Ctrl+Z 撤销" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- 拖拽房间名时的浮层：跟着指针走的小胶囊，不吃点击 -->
+                    <Canvas x:Name="DragLayer" Grid.RowSpan="4" IsHitTestVisible="False"
+                            Panel.ZIndex="900" />
+
+                    <!-- ============ 通用输入弹窗 ============
+                         尺寸比例校准 / 重命名 / 另存方案 / 层高共用这一张卡片，走应用内的 DialogPopup，
+                         不再另开系统小窗。标题与说明由代码按场景写入，Esc 取消、回车确认。 -->
+                    <ctl:DialogPopup x:Name="InputDialog" Grid.RowSpan="4" ZIndex="1000"
+                                     CardWidth="420" CardMaxHeight="260" CanDrag="True"
+                                     Title="输入" IsOpen="False" KeyDown="OnInputKeyDown">
+                        <StackPanel Spacing="10">
+                            <TextBlock x:Name="InputLabel" FontSize="12.5"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       TextWrapping="Wrap" />
+                            <TextBox x:Name="InputBox" Height="40" FontSize="13.5" Padding="12,0"
+                                     Background="{DynamicResource SearchBgBrush}"
+                                     BorderBrush="{DynamicResource SearchLineBrush}"
+                                     CornerRadius="10" KeyDown="OnInputKeyDown" />
+                            <TextBlock x:Name="InputError" FontSize="11.5"
+                                       Foreground="{DynamicResource DangerBrush}"
+                                       IsVisible="False" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ctl:DialogPopup.Footer>
+                            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                                    Padding="0,14,0,0" Margin="28,0,22,20">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                    <Button Classes="BtnGhost" Height="34" Content="取消"
+                                            Click="OnInputCancel" />
+                                    <Button Classes="BtnPrimary" Height="34" Content="确定"
+                                            Click="OnInputConfirm" />
+                                </StackPanel>
+                            </Border>
+                        </ctl:DialogPopup.Footer>
+                    </ctl:DialogPopup>
+                </Grid>
+    </Border>
+</UserControl>

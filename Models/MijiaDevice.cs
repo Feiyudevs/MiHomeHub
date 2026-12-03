@@ -799,6 +799,7 @@ public partial class MijiaDevice : ObservableObject
             schema.CtPiid = ct.Piid;
             if (ct.HasRange)
             {
+                schema.HasColorTempRange = true;
                 schema.CtMin = ct.Min;
                 schema.CtMax = ct.Max;
                 schema.CtStep = ct.Step <= 0 ? 1 : ct.Step;

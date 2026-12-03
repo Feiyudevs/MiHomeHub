@@ -10,10 +10,8 @@
          这里只负责形状与排版。要局部换色，在目标 Window / UserControl 的 Resources 里
          覆盖这三个键即可（Popup 的逻辑父级是触发控件，资源沿逻辑树回溯能取到），样式不用复制。
 
-         刻意不重写 ControlTemplate：继续用 Fluent 11.3 自带的那份（Background / Border /
-         CornerRadius / Padding / MaxWidth 都是 TemplateBinding），ContentPresenter 的文字
-         自动换行保留，任意 ToolTip 内容都能正常显示。
-         本 StyleInclude 必须排在 FluentTheme 之后，才能压过 Fluent ControlTheme 的同名 Setter。 -->
+         形状与排版在这里；配色同时由 Controls/ToolTipShape 在运行期钉成白底深字，
+         因为 Popup 里的正文有时取不到这层资源、会从宿主窗口继承文字色。 -->
     <!-- 去掉显示动画：Fluent 主题给 ToolTip 挂了 Opacity 0 → 1 的 0.15s 淡入
          （ControlTheme 的 Opacity=0 + DoubleTransition + :open 置 1）。
          这里把 Opacity 恒定为 1 并清空 Transitions，悬停提示立即出现、立即消失，
@@ -31,6 +29,36 @@
         <!-- 立即显示：Opacity 恒为 1、无过渡，:open 只会把值再设成同一个 1，不产生动画 -->
         <Setter Property="Opacity" Value="1" />
         <Setter Property="Transitions" Value="{x:Null}" />
+        <!-- 自带模板：Fluent 原模板的 ContentPresenter 不绑 Foreground，
+             气泡正文会从宿主窗口继承文字色（深色窗里就是浅色字落在白底上，整条看不见）。
+             这里把 Foreground 直接传给正文，配合 Controls/ToolTipShape 运行期钉死的配色，
+             任何窗口、任何主题下都是白底深字。 -->
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      TextBlock.Foreground="{TemplateBinding Foreground}"
+                                      TextBlock.TextWrapping="Wrap" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <!-- 气泡里的文字颜色：ToolTip 自身的 Foreground 传不进 Popup 里那层内容
+         （气泡文本的颜色是从「放气泡的那个窗口」继承下来的），本应用是深色窗 + 纯白气泡，
+         于是浅色字落在白底上几乎看不见。这里按 ToolTipForeground 把气泡内容定死，
+         局部换色仍然覆盖 ToolTipForeground 这个键即可。 -->
+    <Style Selector="ToolTip /template/ ContentPresenter">
+        <Setter Property="TextElement.Foreground" Value="{DynamicResource ToolTipForeground}" />
+    </Style>
+    <Style Selector="ToolTip TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource ToolTipForeground}" />
     </Style>
 
 </Styles>
+
+

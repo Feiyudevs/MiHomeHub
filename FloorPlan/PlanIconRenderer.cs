@@ -13,6 +13,12 @@ namespace MiHomeHub.FloorPlan;
 /// </summary>
 public static class PlanIconRenderer
 {
+    /// <summary>
+    /// 所有图标在 64 画布里的统一占位：最长边一律收进这个方框。
+    /// 造型本身有宽有窄、留白有多有少，统一后再进左栏，网格里每个图标看起来一样大。
+    /// </summary>
+    private const float IconBox = 50f;
+
     /// <param name="light">浅色主题下用浅底深线，深色主题下用浅色体块。</param>
     public static SKBitmap CreateFurniture(string kind, int size, bool light) =>
         Draw(size, light, c => DrawFurniture(c, kind, size, light));
@@ -25,9 +31,44 @@ public static class PlanIconRenderer
         var bmp = new SKBitmap(size, size, SKColorType.Bgra8888, SKAlphaType.Premul);
         using var canvas = new SKCanvas(bmp);
         canvas.Clear(SKColors.Transparent);
+
+        // 先量出这张图真正着墨的范围，再把它居中缩放到统一占位里：
+        // 床头柜这种原本只占中间一小块的，会被放大到和床、沙发同一个视觉尺寸。
+        var box = Measure(body);
+        var scale = box.IsEmpty ? 1f : IconBox / Math.Max(box.Width, box.Height);
+
         canvas.Scale(size / 64f);
+        canvas.Translate(32f - box.MidX * scale, 32f - box.MidY * scale);
+        canvas.Scale(scale);
         body(canvas);
         return bmp;
+    }
+
+    /// <summary>在 64 画布上试画一遍，量出非透明像素的包围盒；全空时返回空矩形。</summary>
+    private static SKRect Measure(Action<SKCanvas> body)
+    {
+        using var probe = new SKBitmap(64, 64, SKColorType.Bgra8888, SKAlphaType.Premul);
+        using (var canvas = new SKCanvas(probe))
+        {
+            canvas.Clear(SKColors.Transparent);
+            body(canvas);
+        }
+
+        var minX = 64;
+        var minY = 64;
+        var maxX = -1;
+        var maxY = -1;
+        for (var y = 0; y < 64; y++)
+        for (var x = 0; x < 64; x++)
+        {
+            if (probe.GetPixel(x, y).Alpha <= 8) continue;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        }
+
+        return maxX < 0 ? SKRect.Empty : new SKRect(minX, minY, maxX + 1, maxY + 1);
     }
 
     // ---------- 调色 ----------
@@ -87,6 +128,16 @@ public static class PlanIconRenderer
             case "Dresser":
                 Round(c, 20, 20, 24, 24, 4, body, line);
                 using (var l = Stroke(line, 1.3f)) c.DrawLine(32, 20, 32, 44, l);
+                break;
+
+            case "Wardrobe":
+                Round(c, 16, 10, 32, 44, 4, body, line);
+                using (var s = Stroke(line, 1.3f)) c.DrawLine(32, 10, 32, 54, s);
+                using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(27, 26, 27, 38, s);
+                    c.DrawLine(37, 26, 37, 38, s);
+                }
                 break;
 
             case "Sofa":
@@ -228,6 +279,19 @@ public static class PlanIconRenderer
             case "AirConditioner":
                 Round(c, 10, 26, 44, 12, 5, body, line);
                 using (var s = Stroke(line, 1.2f)) c.DrawLine(18, 32, 46, 32, s);
+                break;
+
+            case "AirConditionerFloor":
+                // 立式空调：细高柜体，正面一条出风格栅，顶上留盖板
+                Round(c, 22, 8, 20, 48, 6, body, line);
+                Round(c, 24, 10, 16, 5, 2.5f, alt, line, 1.1f);
+                using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(26, 30, 38, 30, s);
+                    c.DrawLine(26, 35, 38, 35, s);
+                    c.DrawLine(26, 40, 38, 40, s);
+                }
+                using (var p = Fill(warm)) c.DrawCircle(32, 48, 2.2f, p);
                 break;
 
             case "Shelf":

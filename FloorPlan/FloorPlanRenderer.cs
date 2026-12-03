@@ -94,6 +94,29 @@ public sealed class FloorPlanProjector
         return ox + oy + z * 0.015;
     }
 
+    /// <summary>
+    /// 相机从哪一侧看：方位角 0 时看的是 +X / +Y 那两面。
+    /// 盒子只能画朝镜头的那两个立面 —— 画背面立面等于把墙体整体往远离镜头的
+    /// 方向挪了半个墙厚（旋转到 90/180/270 时最明显，看起来就是墙错位）。
+    /// </summary>
+    public bool CameraFromPositiveX
+    {
+        get
+        {
+            var rad = Angle * Math.PI / 180.0;
+            return Math.Cos(rad) - Math.Sin(rad) >= 0;
+        }
+    }
+
+    public bool CameraFromPositiveY
+    {
+        get
+        {
+            var rad = Angle * Math.PI / 180.0;
+            return Math.Cos(rad) + Math.Sin(rad) >= 0;
+        }
+    }
+
     public SKPoint Project(double x, double y, double z)
     {
         var (ox, oy) = Orient(x, y);
@@ -115,6 +138,84 @@ public sealed class FloorPlanProjector
         return new Point(p.X / Dpi, p.Y / Dpi);
     }
 
+    /// <summary>
+    /// 量出场景里真正有东西的范围（房间轮廓 / 墙体 / 家具 / 设备），以及最高处的高度。
+    /// 文档声明的 MinX-Width 只是绘图边界，常常比内容大且不居中，不能拿来当旋转中心。
+    /// </summary>
+    private static (double MinX, double MinY, double MaxX, double MaxY, double Top) MeasureContent(
+        FloorPlanScene scene)
+    {
+        var minX = double.MaxValue;
+        var minY = double.MaxValue;
+        var maxX = double.MinValue;
+        var maxY = double.MinValue;
+        var top = 0d;
+
+        void Add(double x, double y, double z = 0)
+        {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z > top) top = z;
+        }
+
+        foreach (var room in scene.Rooms)
+        {
+            foreach (var p in room.Polygon)
+            {
+                Add(p.X, p.Y);
+            }
+        }
+
+        foreach (var wall in scene.Walls)
+        {
+            var half = Math.Max(wall.Thickness, 0.02) / 2;
+            var a = Math.Min(wall.From, wall.To);
+            var b = Math.Max(wall.From, wall.To);
+            if (wall.AlongX)
+            {
+                Add(a, wall.At - half, wall.Height);
+                Add(b, wall.At + half, wall.Height);
+            }
+            else
+            {
+                Add(wall.At - half, a, wall.Height);
+                Add(wall.At + half, b, wall.Height);
+            }
+        }
+
+        foreach (var f in scene.Furniture)
+        {
+            var quarter = Math.Abs(f.Rotation % 180) > 45;
+            var w = quarter ? f.D : f.W;
+            var d = quarter ? f.W : f.D;
+            Add(f.X, f.Y, f.Z + f.H);
+            Add(f.X + w, f.Y + d, f.Z + f.H);
+        }
+
+        foreach (var device in scene.Devices)
+        {
+            Add(device.X, device.Y, device.Z);
+        }
+
+        if (minX > maxX || minY > maxY)
+        {
+            // 空场景：退回文档声明的边界
+            minX = scene.MinX;
+            minY = scene.MinY;
+            maxX = scene.MinX + scene.Width;
+            maxY = scene.MinY + scene.Depth;
+        }
+
+        if (top <= 0)
+        {
+            top = scene.WallHeight;
+        }
+
+        return (minX, minY, maxX, maxY, top);
+    }
+
     public static FloorPlanProjector Create(
         FloorPlanScene scene,
         int pixelWidth,
@@ -126,11 +227,14 @@ public sealed class FloorPlanProjector
         double focusWeight = 0)
     {
         const double margin = 0.16;
-        double minX = double.MaxValue, maxX = double.MinValue;
-        double minY = double.MaxValue, maxY = double.MinValue;
+        const double zBottom = -0.16;
 
-        var centerX = scene.MinX + scene.Width / 2;
-        var centerY = scene.MinY + scene.Depth / 2;
+        // 旋转中心用「实际画出来的东西」的范围，而不是文档声明的 MinX/Width。
+        // 声明的画布常常比内容大一圈且不居中（新户型默认 10×9），拿它当中心的话，
+        // 转到 180° 内容会甩到另一侧、越转越偏，看着就像墙在错位。
+        var (contentMinX, contentMinY, contentMaxX, contentMaxY, contentTop) = MeasureContent(scene);
+        var centerX = (contentMinX + contentMaxX) / 2;
+        var centerY = (contentMinY + contentMaxY) / 2;
 
         (double X, double Y) Orient(double x, double y)
         {
@@ -147,31 +251,27 @@ public sealed class FloorPlanProjector
             return (centerX + dx * cos - dy * sin, centerY + dx * sin + dy * cos);
         }
 
-        foreach (var z in new[] { -0.16, scene.WallHeight })
-        {
-            foreach (var x in new[] { scene.MinX - margin, scene.MinX + scene.Width + margin })
-            {
-                foreach (var y in new[] { scene.MinY - margin, scene.MinY + scene.Depth + margin })
-                {
-                    var (ox, oy) = Orient(x, y);
-                    var sx = (ox - oy) * Cos30;
-                    var sy = (ox + oy) * VerticalRatio - z;
-                    if (sx < minX) minX = sx;
-                    if (sx > maxX) maxX = sx;
-                    if (sy < minY) minY = sy;
-                    if (sy > maxY) maxY = sy;
-                }
-            }
-        }
+        // 旋转不变的外包尺寸。以前按“当前角度下的包围盒”适屏，转到 45° 时户型投影
+        // 跨度只剩 2/3，算出的 scale 会比正方位大 1.26 倍，整栋房子随旋转一胀一缩，
+        // 看起来就是墙在跳。这里先取“任何方位都装得下”的跨度，全程只用一套 scale。
+        var spanW = contentMaxX - contentMinX + margin * 2;
+        var spanD = contentMaxY - contentMinY + margin * 2;
+        var maxSpan = Math.Max(spanW + spanD, Math.Sqrt(2) * Math.Max(spanW, spanD));
+        var extentX = maxSpan * Cos30;
+        var extentY = maxSpan * VerticalRatio + (contentTop - zBottom);
 
         var padX = 44 * dpi;
         var padTop = 54 * dpi;
         var padBottom = 84 * dpi;
         var availW = Math.Max(1, pixelWidth - padX * 2);
         var availH = Math.Max(1, pixelHeight - padTop - padBottom);
-        var scale = Math.Min(availW / (maxX - minX), availH / (maxY - minY));
-        var offsetX = padX + (availW - (maxX - minX) * scale) / 2 - minX * scale;
-        var offsetY = padTop + (availH - (maxY - minY) * scale) / 2 - minY * scale;
+        var scale = Math.Min(availW / extentX, availH / extentY);
+
+        // 场景中心在任意方位都投影到同一点（旋转后 ox-oy=0、ox+oy 不变），
+        // 把它钉在可用区正中：旋转时户型只转向、不平移。
+        var offsetX = padX + availW / 2;
+        var offsetY = padTop + availH / 2
+                      - ((centerX + centerY) * VerticalRatio - (contentTop + zBottom) / 2) * scale;
 
         var anchorX = padX + availW / 2;
         var anchorY = padTop + availH / 2;
@@ -209,7 +309,7 @@ public sealed class FloorPlanProjector
     }
 }
 
-public sealed record FloorPlanRoomLabel(string Name, Point Position);
+public sealed record FloorPlanRoomLabel(RoomSpec? Room, string Name, Point Position);
 
 public sealed class FloorPlanRenderResult
 {
@@ -220,6 +320,15 @@ public sealed class FloorPlanRenderResult
 
 public sealed class FloorPlanRenderer
 {
+    /// <summary>
+    /// 玻璃墙在深度排序里统一往前挪的距离：保证磨砂面永远画在家具之前，不会把家具抹掉。
+    /// 取 6 是因为一整道 8m 长的墙，中点深度和端点差可达 ±4，留足余量才不会在某个角度漏出来。
+    /// </summary>
+    private const double GlassBehindFurniture = 6;
+
+    /// <summary>窗洞顶部留给帘杆的高度：帘子不顶到层高，上面空出一条墙带。</summary>
+    private const double CurtainHeadGap = 0.16;
+
     private readonly record struct Box3(double X0, double Y0, double Z0, double X1, double Y1, double Z1);
 
     private readonly record struct DrawOp(
@@ -231,11 +340,40 @@ public sealed class FloorPlanRenderer
         double Dpi,
         FloorPlanTheme Theme,
         SKImage? FrostedBackdrop = null,
-        HashSet<string>? LitRooms = null);
+        HashSet<string>? LitRooms = null,
+        bool Frosted = true,
+        bool HideDoors = false,
+        bool DarkMainDoor = false,
+        float FrostedBackdropScaleX = 1,
+        float FrostedBackdropScaleY = 1);
 
     // 房间并集外沿（按 4cm 网格栅格化）。房间列表运行期不变，按场景引用缓存。
     private FloorPlanScene? _unionScene;
     private List<(Point2 A, Point2 B)>? _unionBoundary;
+
+    // 总览拖动旋转时每 16ms 出一帧。尺寸不变就复用同一块离屏画布 + 两张轮换位图：
+    // 原来每帧新建一张 2000×1100 的位图（约 9MB），而非托管内存不会触发 GC，
+    // 拖几秒就能把进程堆到几百兆；复用后每帧只做一次像素拷贝。
+    private SKSurface? _frameSurface;
+    private int _framePixelWidth;
+    private int _framePixelHeight;
+    private readonly WriteableBitmap?[] _frameTargets = new WriteableBitmap?[2];
+    private int _frameTargetIndex;
+
+    /// <summary>离开总览 / 收起工作区时释放离屏缓存，下次渲染自动按新尺寸重建。</summary>
+    public void ReleaseCaches()
+    {
+        _frameSurface?.Dispose();
+        _frameSurface = null;
+        _framePixelWidth = 0;
+        _framePixelHeight = 0;
+        foreach (var target in _frameTargets) target?.Dispose();
+        _frameTargets[0] = null;
+        _frameTargets[1] = null;
+        _frameTargetIndex = 0;
+        _unionScene = null;
+        _unionBoundary = null;
+    }
 
     private List<(Point2 A, Point2 B)> RoomUnionBoundary(FloorPlanScene scene)
     {
@@ -365,20 +503,49 @@ public sealed class FloorPlanRenderer
         double angleDeg = 0,
         double zoom = 1,
         (double X, double Y)? focus = null,
-        double focusWeight = 0)
+        double focusWeight = 0,
+        bool fast = false,
+        bool hideDoors = false)
     {
         var pixelWidth = Math.Max(320, (int)Math.Round(size.Width * dpi));
         var pixelHeight = Math.Max(240, (int)Math.Round(size.Height * dpi));
         var projector = FloorPlanProjector.Create(scene, pixelWidth, pixelHeight, dpi, angleDeg, zoom, focus, focusWeight);
         var litRooms = scene.Devices
             .Where(d => d.Icon == DeviceIconKind.Light && d.IsOn)
-            .Select(d => d.RoomId)
+            .Select(d => LightRoom(scene, d)?.Id)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .Select(id => id!)
             .ToHashSet();
-        var ctx = new RenderContext(projector, dpi, theme, LitRooms: litRooms);
+        // fast：拖动旋转 / 捏合期间用。磨砂底图是整屏模糊，一帧几十毫秒；
+        // 拖动时改成 1/3 分辨率再放大采样，模糊观感几乎不变，但模糊的像素量只剩 1/9，
+        // 玻璃墙的磨砂在旋转全程都能一直保留，不会再「一拖就关、松手才开」。
+        var frosted = scene.WallBlur;
+        var frostDownscale = fast ? 3 : 1;
+        // hideDoors：总览里把门扇收掉，门洞直接敞开，隔着墙也能看进房间。
+        // 只影响画法，不动场景数据，切回「显示门」立刻还原。
+        var ctx = new RenderContext(
+            projector, dpi, theme,
+            LitRooms: litRooms,
+            Frosted: frosted,
+            HideDoors: hideDoors,
+            DarkMainDoor: scene.DarkMainDoor);
 
         var info = new SKImageInfo(pixelWidth, pixelHeight, SKColorType.Bgra8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info)
-            ?? throw new InvalidOperationException("无法创建 Skia 离屏画布");
+        // 尺寸不变就复用上一帧的离屏画布：拖动旋转时不再每帧分配一整张表面
+        if (_frameSurface is null || _framePixelWidth != pixelWidth || _framePixelHeight != pixelHeight)
+        {
+            _frameSurface?.Dispose();
+            _frameSurface = SKSurface.Create(info)
+                ?? throw new InvalidOperationException("无法创建 Skia 离屏画布");
+            _framePixelWidth = pixelWidth;
+            _framePixelHeight = pixelHeight;
+            // 尺寸变了，轮换的两张位图也一起换掉
+            foreach (var t in _frameTargets) t?.Dispose();
+            _frameTargets[0] = null;
+            _frameTargets[1] = null;
+            _frameTargetIndex = 0;
+        }
+        var surface = _frameSurface;
         var canvas = surface.Canvas;
         canvas.Clear(theme.BackgroundBottom);
 
@@ -392,39 +559,48 @@ public sealed class FloorPlanRenderer
         DrawFloorShadows(canvas, scene, ctx);
         DrawLightPools(canvas, scene, ctx);
 
-        using var frostBackdrop = scene.FastGlass ? CreateFrostedBackdrop(surface, dpi) : null;
+        // 关掉墙体模糊后不需要磨砂底图：省掉一次模糊，玻璃墙直接画成半透明色块
+        using var frostBackdrop = frosted && scene.FastGlass ? CreateFrostedBackdrop(surface, dpi, frostDownscale) : null;
         if (frostBackdrop is not null)
         {
-            ctx = ctx with { FrostedBackdrop = frostBackdrop };
+            // 底图可能被降采样过：记录放大回屏幕像素的系数，画玻璃面时按它采样
+            ctx = ctx with
+            {
+                FrostedBackdrop = frostBackdrop,
+                FrostedBackdropScaleX = frostBackdrop.Width == 0 ? 1f : (float)pixelWidth / frostBackdrop.Width,
+                FrostedBackdropScaleY = frostBackdrop.Height == 0 ? 1f : (float)pixelHeight / frostBackdrop.Height
+            };
         }
 
         var ops = new List<DrawOp>(256);
         BuildWalls(ops, scene, ctx);
+        // 磨砂模式下墙被切成小段，顶缘亮线按整墙一笔补上；
+        // 关掉磨砂时也走同一条路径，保证两种模式外观一致、切换不闪。
+        AddGlassWallTops(ops, scene, ctx);
         BuildFurniture(ops, scene, ctx);
-        AddLightVolumes(ops, scene, ctx);
-        ops.Sort((a, b) => a.Depth.CompareTo(b.Depth));
+        // 稳定排序：深度相同的两块（对角墙、对称家具）必须保持构建顺序，
+        // 否则 List.Sort 的不稳定实现会让它们逐帧互换前后，旋转时看着像在抖。
+        ops = ops.OrderBy(o => o.Depth).ToList();
 
         foreach (var op in ops)
         {
             op.Draw(canvas, surface, ctx);
         }
 
+        DrawLampGlow(canvas, scene, ctx);
         DrawVignette(canvas, pixelWidth, pixelHeight, theme);
 
-        using var image = surface.Snapshot();
-        var bitmap = CreateBitmapFast(surface, pixelWidth, pixelHeight)
-            ?? CreateBitmapFromSnapshot(image);
+        var bitmap = PresentFrame(surface, pixelWidth, pixelHeight);
 
-        var labels = new List<FloorPlanRoomLabel>(scene.Rooms.Count);
-        foreach (var room in scene.Rooms)
+        // 房间名只来自自由摆放的文字标签；地面区域本身不再带名字
+        var labels = new List<FloorPlanRoomLabel>(scene.Labels.Count);
+        foreach (var label in scene.Labels)
         {
-            if (!room.ShowLabel)
-            {
-                continue;
-            }
-
-            var center = Centroid(room.Polygon);
-            labels.Add(new FloorPlanRoomLabel(room.Name, projector.ProjectLogical(center.X, center.Y, 0.03)));
+            if (string.IsNullOrWhiteSpace(label.Text)) continue;
+            labels.Add(new FloorPlanRoomLabel(
+                null,
+                label.Text,
+                projector.ProjectLogical(label.X, label.Y, 0.03)));
         }
 
         return new FloorPlanRenderResult
@@ -436,41 +612,62 @@ public sealed class FloorPlanRenderer
     }
 
     /// <summary>
-    /// 快路径：像素直接拷进 WriteableBitmap，不做 PNG 编码/解码。
-    /// 动画期间每帧都要出一张图，走 PNG 会明显掉帧；行距/格式对不上时返回 null 走慢路径。
+    /// 把这一帧像素写进两张轮换的 WriteableBitmap：尺寸不变时没有每帧分配，
+    /// Source 引用每次切换，控件一定重新上屏。行距 / 格式对不上才退回 PNG 慢路径。
     /// </summary>
-    private static Bitmap? CreateBitmapFast(SKSurface surface, int pixelWidth, int pixelHeight)
+    private Bitmap PresentFrame(SKSurface surface, int pixelWidth, int pixelHeight)
     {
-        try
+        using var pixmap = surface.PeekPixels();
+        if (pixmap is not null && pixmap.BytesPerPixel == 4 && pixmap.ColorType == SKColorType.Bgra8888)
         {
-            using var pixmap = surface.PeekPixels();
-            if (pixmap is null || pixmap.BytesPerPixel != 4 || pixmap.ColorType != SKColorType.Bgra8888)
+            var slot = 1 - _frameTargetIndex;
+            var target = _frameTargets[slot];
+            if (target is null
+                || target.PixelSize.Width != pixelWidth
+                || target.PixelSize.Height != pixelHeight)
             {
-                return null;
+                target?.Dispose();
+                target = new WriteableBitmap(
+                    new PixelSize(pixelWidth, pixelHeight),
+                    new Vector(96, 96),
+                    Avalonia.Platform.PixelFormat.Bgra8888,
+                    Avalonia.Platform.AlphaFormat.Premul);
+                _frameTargets[slot] = target;
             }
 
-            var writeable = new WriteableBitmap(
-                new PixelSize(pixelWidth, pixelHeight),
-                new Vector(96, 96),
-                Avalonia.Platform.PixelFormat.Bgra8888,
-                Avalonia.Platform.AlphaFormat.Premul);
-            using var frame = writeable.Lock();
-            if (frame.RowBytes != pixmap.RowBytes)
+            using (var frame = target.Lock())
             {
-                writeable.Dispose();
-                return null;
+                var rowBytes = pixmap.RowBytes;
+                if (frame.RowBytes == rowBytes)
+                {
+                    var byteCount = (long)rowBytes * pixelHeight;
+                    unsafe
+                    {
+                        Buffer.MemoryCopy((void*)pixmap.GetPixels(), (void*)frame.Address, byteCount, byteCount);
+                    }
+                }
+                else
+                {
+                    unsafe
+                    {
+                        for (var y = 0; y < pixelHeight; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                (byte*)pixmap.GetPixels() + (long)y * rowBytes,
+                                (byte*)frame.Address + (long)y * frame.RowBytes,
+                                frame.RowBytes,
+                                rowBytes);
+                        }
+                    }
+                }
             }
 
-            var byteCount = (long)pixmap.RowBytes * pixelHeight;
-            var buffer = new byte[byteCount];
-            Marshal.Copy(pixmap.GetPixels(), buffer, 0, (int)byteCount);
-            Marshal.Copy(buffer, 0, frame.Address, (int)byteCount);
-            return writeable;
+            _frameTargetIndex = slot;
+            return target;
         }
-        catch
-        {
-            return null;
-        }
+
+        using var image = surface.Snapshot();
+        return CreateBitmapFromSnapshot(image);
     }
 
     private static Bitmap CreateBitmapFromSnapshot(SKImage image)
@@ -571,12 +768,26 @@ public sealed class FloorPlanRenderer
         RenderContext ctx,
         List<(Point2 A, Point2 B)> union)
     {
-        var topColor = Mix(C(0xD6CFC2), ctx.Theme.FloorTint, 0.10f);
-        const double bottom = -0.16;
+        // 底座顶面跟室内地板同一个颜色：地板一直铺到外沿，底座看上去是一块实心厚板，
+        // 不会出现「一块浅色顶板 + 一块更浅的板」两层叠在一起的分界线
+        var topColor = new SKColor(0x9E, 0xA5, 0xB8);
 
-        // 侧壁：沿房间并集外沿的每段直边画一块垂到 -0.16m 的薄壁
-        var sideTop = Scale(topColor, 0.86f);
-        var sideBottom = Scale(topColor, 0.62f);
+        // 厚度：0.18m，斜看过去是一整块有分量的底板
+        const double bottom = -0.18;
+
+        // 先把外沿围成的整块足迹填实（和侧壁用同一条折线、同样开抗锯齿）：
+        // 顶面和侧壁在交界处覆盖率互补，中间不会留下没画到的缝，脚下一圈黑线就没了
+        using (var foot = FootprintPath(ctx, union))
+        using (var footPaint = new SKPaint { IsAntialias = true, Color = topColor })
+        {
+            canvas.DrawPath(foot, footPaint);
+        }
+
+        // 侧壁：贴着外沿立起来，整条一个颜色（不再做竖向渐变）。
+        // 外沿是 0.04m 网格折线，拐角处会有台阶；渐变会把每个台阶面染成不同深浅，
+        // 反倒把台阶显出来。整面同色之后，台阶面融进同一条带子里，板边看起来是连续的一整圈。
+        var sideColor = Scale(topColor, 0.90f);
+
         foreach (var (a, b) in union)
         {
             var p0 = P(ctx, a.X, a.Y, 0);
@@ -584,91 +795,279 @@ public sealed class FloorPlanRenderer
             var q0 = P(ctx, a.X, a.Y, bottom);
             var q1 = P(ctx, b.X, b.Y, bottom);
 
-            using var path = new SKPath();
-            path.MoveTo(p0);
-            path.LineTo(p1);
-            path.LineTo(q1);
-            path.LineTo(q0);
-            path.Close();
+            using var side = new SKPath();
+            side.MoveTo(p0);
+            side.LineTo(p1);
+            side.LineTo(q1);
+            side.LineTo(q0);
+            side.Close();
 
-            using var shader = SKShader.CreateLinearGradient(
-                new SKPoint((p0.X + p1.X) / 2, (p0.Y + p1.Y) / 2),
-                new SKPoint((q0.X + q1.X) / 2, (q0.Y + q1.Y) / 2),
-                new[] { sideTop, sideBottom },
-                SKShaderTileMode.Clamp);
-            using var paint = new SKPaint { IsAntialias = true, Shader = shader };
-            canvas.DrawPath(path, paint);
-        }
-
-        // 顶面：每个房间轮廓从形心往外扩一点再一起填，盖住相邻房间之间的抗锯齿接缝
-        const double inflate = 0.012;
-        using var topPath = new SKPath();
-        foreach (var room in scene.Rooms)
-        {
-            var c = Centroid(room.Polygon);
-            var pts = room.Polygon.Select(q =>
-            {
-                var dx = q.X < c.X ? -inflate : inflate;
-                var dy = q.Y < c.Y ? -inflate : inflate;
-                return P(ctx, q.X + dx, q.Y + dy, 0);
-            }).ToArray();
-
-            topPath.MoveTo(pts[0]);
-            for (var i = 1; i < pts.Length; i++)
-            {
-                topPath.LineTo(pts[i]);
-            }
-
-            topPath.Close();
-        }
-
-        using (var paint = new SKPaint { IsAntialias = true, Color = topColor })
-        {
-            canvas.DrawPath(topPath, paint);
+            using var sidePaint = new SKPaint { IsAntialias = true, Color = sideColor };
+            canvas.DrawPath(side, sidePaint);
         }
     }
 
-    /// <summary>
-    /// 开灯效果：只在灯泡下方的地板上留一团柔和的暖色光晕（裁剪在所属房间内），
-    /// 不再把整间房的地面提亮；整体光感由体积光和家具染暖承担。
-    /// </summary>
-    private static void DrawLightPools(SKCanvas canvas, FloorPlanScene scene, RenderContext ctx)
+    /// <summary>把房间并集的边接成一圈圈闭合轮廓，再投影成一块实心足迹。inflate 沿足迹质心径向外扩（米）。</summary>
+    private static SKPath FootprintPath(RenderContext ctx, List<(Point2 A, Point2 B)> union, double z = 0, double inflate = 0)
     {
-        foreach (var device in scene.Devices)
+        var path = new SKPath { FillType = SKPathFillType.Winding };
+        var used = new bool[union.Count];
+
+        for (var s = 0; s < union.Count; s++)
         {
-            if (device.Icon != DeviceIconKind.Light || !device.IsOn)
+            if (used[s])
             {
                 continue;
             }
 
-            var room = scene.Rooms.FirstOrDefault(r => string.Equals(r.Id, device.RoomId, StringComparison.Ordinal));
+            used[s] = true;
+            var loop = new List<Point2> { union[s].A, union[s].B };
+            var tail = union[s].B;
+
+            for (var guard = 0; guard < union.Count + 2; guard++)
+            {
+                var next = -1;
+                for (var t = 0; t < union.Count; t++)
+                {
+                    if (used[t])
+                    {
+                        continue;
+                    }
+
+                    if (SamePoint(union[t].A, tail))
+                    {
+                        next = t;
+                        tail = union[t].B;
+                        break;
+                    }
+
+                    if (SamePoint(union[t].B, tail))
+                    {
+                        next = t;
+                        tail = union[t].A;
+                        break;
+                    }
+                }
+
+                if (next < 0)
+                {
+                    break;
+                }
+
+                used[next] = true;
+                if (SamePoint(tail, loop[0]))
+                {
+                    break;
+                }
+
+                loop.Add(tail);
+            }
+
+            if (loop.Count < 3)
+            {
+                continue;
+            }
+
+            double cx = loop.Average(p => p.X);
+            double cy = loop.Average(p => p.Y);
+            SKPoint Extrap(Point2 p)
+            {
+                if (inflate <= 0)
+                {
+                    return P(ctx, p.X, p.Y, z);
+                }
+
+                var dx = p.X - cx;
+                var dy = p.Y - cy;
+                var len = Math.Sqrt(dx * dx + dy * dy);
+                return len < 1e-6
+                    ? P(ctx, p.X, p.Y, z)
+                    : P(ctx, p.X + dx / len * inflate, p.Y + dy / len * inflate, z);
+            }
+
+            path.MoveTo(Extrap(loop[0]));
+            for (var i = 1; i < loop.Count; i++)
+            {
+                path.LineTo(Extrap(loop[i]));
+            }
+
+            path.Close();
+        }
+
+        return path;
+    }
+
+    private static bool SamePoint(Point2 a, Point2 b)
+        => Math.Abs(a.X - b.X) < 1e-6 && Math.Abs(a.Y - b.Y) < 1e-6;
+
+    /// <summary>灯光扩散半径（米）。比一间房略大：灯挂在墙角或柜子边上时，光也能铺满整间屋子。</summary>
+    private const double LampGlowRadius = 3.3;
+
+    /// <summary>灯所属房间：先按 RoomId 找，找不到再按灯位落在哪个房间里找。</summary>
+    private static RoomSpec? LightRoom(FloorPlanScene scene, DeviceSpec device)
+    {
+        if (!string.IsNullOrEmpty(device.RoomId))
+        {
+            foreach (var room in scene.Rooms)
+            {
+                if (string.Equals(room.Id, device.RoomId, StringComparison.Ordinal))
+                {
+                    return room;
+                }
+            }
+        }
+
+        foreach (var room in scene.Rooms)
+        {
+            if (PointInPolygon(room.Polygon, device.X, device.Y))
+            {
+                return room;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 单间房的裁剪轮廓（与地板同面）。只补抗锯齿的发丝缝，不外扩：
+    /// 光斑 / 光晕一旦越过房间轮廓，就会落到隔壁、飘窗和基座外沿上，
+    /// 在地板外围挂出一圈暖色块。
+    /// </summary>
+    private static SKPath RoomClip(RenderContext ctx, RoomSpec room, double z, double inflate)
+    {
+        var c = Centroid(room.Polygon);
+        var pts = room.Polygon
+            .Select(q => P(ctx,
+                q.X + (q.X < c.X ? -inflate : inflate),
+                q.Y + (q.Y < c.Y ? -inflate : inflate),
+                z))
+            .ToArray();
+        return Polygon(pts);
+    }
+
+    /// <summary>
+    /// 房间的「空气」轮廓：地面多边形按层高向上拉满（底面 + 顶面 + 每一列侧面）。
+    /// 灯位在 1 米上下，投影本来就在地面轮廓上方；只裁地面轮廓的话，灯泡周围最亮的那截
+    /// 会被整块裁掉，房间看着就只剩一块被染黄的地板。向上拉满后，灯周围的空气、墙脚和
+    /// 家具立面都能吃到光，而水平范围仍然只在这间房里，不会漏到隔壁。
+    /// </summary>
+    private static SKPath RoomAirClip(FloorPlanScene scene, RenderContext ctx, RoomSpec room)
+    {
+        var height = Math.Max(0.4, scene.WallHeight);
+        var bottom = room.Polygon.Select(q => P(ctx, q.X, q.Y, 0)).ToArray();
+        var top = room.Polygon.Select(q => P(ctx, q.X, q.Y, height)).ToArray();
+
+        var path = new SKPath { FillType = SKPathFillType.Winding };
+        AddContour(path, bottom);
+        AddContour(path, top);
+        for (var i = 0; i < bottom.Length; i++)
+        {
+            var j = (i + 1) % bottom.Length;
+            AddContour(path, new[] { bottom[i], bottom[j], top[j], top[i] });
+        }
+
+        return path;
+    }
+
+    /// <summary>按同一绕向把一圈点加进路径：绕向相反会被 Winding 填成洞，光斑上会出现一条挖空带。</summary>
+    private static void AddContour(SKPath path, SKPoint[] pts)
+    {
+        if (pts.Length < 3)
+        {
+            return;
+        }
+
+        if (SignedArea(pts) < 0)
+        {
+            Array.Reverse(pts);
+        }
+
+        path.AddPoly(pts, true);
+    }
+
+    private static double SignedArea(SKPoint[] pts)
+    {
+        double area = 0;
+        var j = pts.Length - 1;
+        for (var i = 0; i < pts.Length; i++)
+        {
+            area += pts[j].X * pts[i].Y - pts[i].X * pts[j].Y;
+            j = i;
+        }
+
+        return area * 0.5;
+    }
+
+    /// <summary>
+    /// 地板光斑：灯下方的一团柔和暖光，烘焙在地面阶段，给地板一点「被照亮」的底色。
+    /// 每盏灯只裁到它自己所属的房间：光不会穿过墙落到隔壁、飘窗或基座外沿上。
+    /// </summary>
+    private static void DrawLightPools(SKCanvas canvas, FloorPlanScene scene, RenderContext ctx)
+    {
+        var lights = scene.Devices.Where(d => d.Icon == DeviceIconKind.Light && d.IsOn).ToArray();
+        if (lights.Length == 0 || scene.Rooms.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var device in lights)
+        {
+            var room = LightRoom(scene, device);
             if (room is null)
             {
                 continue;
             }
 
             var center = P(ctx, device.X, device.Y, 0.03);
-            var edge = P(ctx, device.X + 3.0, device.Y, 0.03);
+            var edge = P(ctx, device.X + 2.8, device.Y, 0.03);
             var radius = (float)Math.Sqrt(Math.Pow(edge.X - center.X, 2) + Math.Pow(edge.Y - center.Y, 2));
+            if (radius < 1)
+            {
+                continue;
+            }
 
-            using var clip = Polygon(room.Polygon.Select(q => P(ctx, q.X, q.Y, 0.02)).ToArray());
+            // 光斑统一用主题暖色，不跟随真机色温。
+            var lamp = ctx.Theme.Lamp;
+
+            using var clip = RoomClip(ctx, room, 0, 0.01);
             canvas.Save();
             canvas.ClipPath(clip, SKClipOperation.Intersect, true);
 
+            // 收窄、提亮的暖色池：中心一段是明确的亮斑，向外很快衰减。
+            // 铺满整间、全屋均匀加黄会像给地板刷了一层黄漆，没有一点「灯照着」的层次。
             using (var shader = SKShader.CreateRadialGradient(
                        center,
-                       Math.Max(1f, radius),
+                       radius,
                        new[]
                        {
-                           ctx.Theme.Lamp.WithAlpha(150),
-                           ctx.Theme.Lamp.WithAlpha(74),
-                           ctx.Theme.Lamp.WithAlpha(0)
+                           lamp.WithAlpha(190),
+                           lamp.WithAlpha(130),
+                           lamp.WithAlpha(58),
+                           lamp.WithAlpha(0)
                        },
-                       new[] { 0f, 0.42f, 1f },
+                       new[] { 0f, 0.28f, 0.62f, 1f },
                        SKShaderTileMode.Clamp))
             using (var paint = new SKPaint { IsAntialias = true, Shader = shader })
             {
                 canvas.DrawCircle(center, radius, paint);
+            }
+
+            // 灯正下方的高光核：有它，地板才像被一盏灯点亮，而不是整块染了色。
+            var hot = (float)(0.95 * ctx.Projector.Scale);
+            using (var shader = SKShader.CreateRadialGradient(
+                       center,
+                       hot,
+                       new[] { lamp.WithAlpha(70), lamp.WithAlpha(0) },
+                       new[] { 0f, 1f },
+                       SKShaderTileMode.Clamp))
+            using (var paint = new SKPaint
+                   {
+                       IsAntialias = true,
+                       Shader = shader,
+                       BlendMode = SKBlendMode.Plus
+                   })
+            {
+                canvas.DrawCircle(center, hot, paint);
             }
 
             canvas.Restore();
@@ -676,10 +1075,11 @@ public sealed class FloorPlanRenderer
     }
 
     /// <summary>
-    /// 开灯房间的体积光：以灯位为中心的暖色光晕（Plus 混合）画在最上层，
-    /// 灯具本身再加一个小亮核，让整间房像被灯“罩”住，而不是只亮地板。
+    /// 开灯的光晕：全部墙体和家具画完之后，在画面最上层统一叠一层暖光（Plus 混合）。
+    /// 这是空气里的光，不参与前后排序。每盏灯只裁到它自己的房间：
+    /// 按整屋足迹裁时，足迹外沿那一圈会挂着暖雾，房外和飘窗上会多出一圈色块。
     /// </summary>
-    private static void AddLightVolumes(List<DrawOp> ops, FloorPlanScene scene, RenderContext ctx)
+    private static void DrawLampGlow(SKCanvas canvas, FloorPlanScene scene, RenderContext ctx)
     {
         var lights = scene.Devices.Where(d => d.Icon == DeviceIconKind.Light && d.IsOn).ToArray();
         if (lights.Length == 0)
@@ -687,39 +1087,103 @@ public sealed class FloorPlanRenderer
             return;
         }
 
-        // 画在最前（画家算法深度最大），罩在墙和家具之上
-        var frontDepth = ctx.Projector.ViewDepth(scene.MinX + scene.Width, scene.MinY + scene.Depth, 0) + 4;
-        var lamp = ctx.Theme.Lamp;
-
         foreach (var device in lights)
         {
-            var d = device;
-            var z = Math.Max(0.6, d.Z * 0.5);
-            var center = P(ctx, d.X, d.Y, z);
-            var edge = P(ctx, d.X + 3.4, d.Y, z);
-            var radius = (float)Math.Sqrt(Math.Pow(edge.X - center.X, 2) + Math.Pow(edge.Y - center.Y, 2));
-
-            ops.Add(new DrawOp(frontDepth, (canvas, _, _) =>
+            var room = LightRoom(scene, device);
+            if (room is null)
             {
-                using var shader = SKShader.CreateRadialGradient(
-                    center,
-                    Math.Max(1f, radius),
-                    new[] { lamp.WithAlpha(84), lamp.WithAlpha(38), lamp.WithAlpha(0) },
-                    new[] { 0f, 0.4f, 1f },
-                    SKShaderTileMode.Clamp);
-                using var paint = new SKPaint
-                {
-                    IsAntialias = true,
-                    Shader = shader,
-                    BlendMode = SKBlendMode.Plus
-                };
+                continue;
+            }
+
+            // 光晕颜色固定主题暖色，不跟随真机色温。
+            var lamp = ctx.Theme.Lamp;
+            var center = P(ctx, device.X, device.Y, BulbZ(scene, device));
+            var radius = (float)(LampGlowRadius * ctx.Projector.Scale);
+            if (radius < 2)
+            {
+                continue;
+            }
+
+            using var clip = RoomAirClip(scene, ctx, room);
+            canvas.Save();
+            canvas.ClipPath(clip, SKClipOperation.Intersect, true);
+
+            // 大范围薄薄一层空气光：把整间房、墙面和家具拢进暖色里，但峰值压得很低，
+            // 不能让灯泡附近鼓成一个悬空的光球。
+            using (var shader = SKShader.CreateRadialGradient(
+                       center,
+                       radius,
+                       new[]
+                       {
+                           lamp.WithAlpha(58),
+                           lamp.WithAlpha(36),
+                           lamp.WithAlpha(13),
+                           lamp.WithAlpha(0)
+                       },
+                       new[] { 0f, 0.2f, 0.5f, 1f },
+                       SKShaderTileMode.Clamp))
+            using (var paint = new SKPaint
+                   {
+                       IsAntialias = true,
+                       Shader = shader,
+                       BlendMode = SKBlendMode.Plus
+                   })
+            {
                 canvas.DrawRect(
                     center.X - radius, center.Y - radius,
                     radius * 2, radius * 2,
                     paint);
-            }));
+            }
+
+            // 灯泡本身的高光：一小团亮核，这才是「灯亮着」的直接证据。
+            // 只有大光晕时，灯位是一团模糊的暖雾；把亮核收紧到灯泡大小，才像一盏点亮的灯。
+            var bulb = (float)Math.Max(10, 0.42 * ctx.Projector.Scale);
+            using (var shader = SKShader.CreateRadialGradient(
+                       center,
+                       bulb,
+                       new[] { lamp.WithAlpha(132), lamp.WithAlpha(64), lamp.WithAlpha(0) },
+                       new[] { 0f, 0.34f, 1f },
+                       SKShaderTileMode.Clamp))
+            using (var paint = new SKPaint
+                   {
+                       IsAntialias = true,
+                       Shader = shader,
+                       BlendMode = SKBlendMode.Plus
+                   })
+            {
+                canvas.DrawRect(
+                    center.X - bulb, center.Y - bulb,
+                    bulb * 2, bulb * 2,
+                    paint);
+            }
+
+            // 灯泡白芯：最里面一小点偏白的亮，灯才不会只是一团橙色雾。
+            // 往纯白混，冷白灯芯才不会染回暖黄。
+            var white = Mix(lamp, SKColors.White, 0.6f);
+            var spark = (float)Math.Max(4, 0.15 * ctx.Projector.Scale);
+            using (var shader = SKShader.CreateRadialGradient(
+                       center,
+                       spark,
+                       new[] { white.WithAlpha(140), white.WithAlpha(0) },
+                       new[] { 0f, 1f },
+                       SKShaderTileMode.Clamp))
+            using (var paint = new SKPaint
+                   {
+                       IsAntialias = true,
+                       Shader = shader,
+                       BlendMode = SKBlendMode.Plus
+                   })
+            {
+                canvas.DrawCircle(center, spark, paint);
+            }
+
+            canvas.Restore();
         }
     }
+
+    /// <summary>灯泡的投影高度：和总览里灯位圆点（MarkerZ）对齐，光核才会正好落在图标后面。</summary>
+    private static double BulbZ(FloorPlanScene scene, DeviceSpec device) =>
+        Math.Max(0.55, scene.WallHeight > 0.2 ? Math.Min(device.Z, scene.WallHeight) : device.Z);
 
     /// <summary>家具是否落在开灯的房间里（按家具中心点做房间多边形命中）。</summary>
     private static bool IsLitRoom(FloorPlanScene scene, RenderContext ctx, double x, double y)
@@ -753,6 +1217,18 @@ public sealed class FloorPlanRenderer
         return new SKColor((byte)g, (byte)Math.Min(255, g + 2), (byte)Math.Min(255, g + 7));
     }
 
+    /// <summary>
+    /// 地板灰：照参考样张的冷调浅灰定调——比墙面和白家电沉一档，
+    /// 亮色地板（#C9CED4 那一挂）不再被 <see cref="ModelGray"/> 顶成近白，
+    /// 木色 / 灰色地面都收进同一条灰带，整层地板的明度才稳定。
+    /// </summary>
+    private static SKColor FloorGray(SKColor c)
+    {
+        var lum = 0.299f * c.Red + 0.587f * c.Green + 0.114f * c.Blue;
+        var g = Math.Clamp(150f + (lum - 150f) * 0.24f, 146f, 186f);
+        return new SKColor((byte)g, (byte)Math.Min(255, g + 4), (byte)Math.Min(255, g + 12));
+    }
+
     /// <summary>开灯房间里的家具染暖：往灯光色偏移并提亮。</summary>
     private static SKColor WarmLit(SKColor c, SKColor lamp)
     {
@@ -766,9 +1242,20 @@ public sealed class FloorPlanRenderer
     {
         foreach (var room in scene.Rooms)
         {
-            var pts = room.Polygon.Select(q => P(ctx, q.X, q.Y, 0.010)).ToArray();
+            // 地板贴回房间轮廓本身（不再外扩）：外扩会让地板的边压在底座侧壁上方，
+            // 从侧壁顶上探出一圈浅色薄边，看着像地板还有一层。外沿的缝已经由底座
+            // 足迹填实兜住，这里不需要再靠外扩去补。
+            const double inflate = 0;
+            var c = Centroid(room.Polygon);
+            var pts = room.Polygon
+                .Select(q => P(ctx,
+                    q.X + (q.X < c.X ? -inflate : inflate),
+                    q.Y + (q.Y < c.Y ? -inflate : inflate),
+                    0))
+                .ToArray();
             using var path = Polygon(pts);
-            var color = Mix(ModelGray(room.FloorColor), ctx.Theme.FloorTint, 0.10f);
+            // 地板统一一个颜色：地面区域只是铺底，不再按房间做冷暖差
+            var color = new SKColor(0x9E, 0xA5, 0xB8);
             var minY = pts.Min(q => q.Y);
             var maxY = pts.Max(q => q.Y);
             var cx = pts.Average(q => q.X);
@@ -776,41 +1263,22 @@ public sealed class FloorPlanRenderer
             using (var shader = SKShader.CreateLinearGradient(
                        new SKPoint(cx, minY),
                        new SKPoint(cx, maxY),
-                       new[] { Scale(color, 1.05f), Scale(color, 0.90f) },
+                       new[] { Scale(color, 1.04f), Scale(color, 0.93f) },
                        SKShaderTileMode.Clamp))
             using (var fill = new SKPaint { IsAntialias = true, Shader = shader })
             {
                 canvas.DrawPath(path, fill);
             }
 
-            using (var edge = new SKPaint
-                   {
-                       IsAntialias = true,
-                       Style = SKPaintStyle.Stroke,
-                       StrokeWidth = (float)(0.8 * ctx.Dpi),
-                       Color = new SKColor(255, 255, 255, 18)
-                   })
-            {
-                canvas.DrawPath(path, edge);
-            }
+            // 地板不描边：这一圈细白线会在底座外沿勾出一块「薄板」的轮廓，
+            // 看着就像地板是另铺上去的一层。地面和底座同色，边缘交给底座侧壁收口。
 
-            canvas.Save();
-            canvas.ClipPath(path, SKClipOperation.Intersect, true);
-            using (var mask = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, (float)(5 * ctx.Dpi)))
-            using (var shadow = new SKPaint
-                   {
-                       IsAntialias = true,
-                       Style = SKPaintStyle.Stroke,
-                       StrokeWidth = (float)(8 * ctx.Dpi),
-                       Color = new SKColor(0, 0, 0, 38),
-                       MaskFilter = mask
-                   })
-            {
-                canvas.DrawPath(path, shadow);
-            }
-            canvas.Restore();
+            // 地板内侧不再压一圈内阴影：沿地板轮廓画的那道黑色描边会在整块地面的四周
+            // 勾出一条黑边，看上去像"地板上还有一层薄板、板边发黑"。地面和底座同色同面，
+            // 边缘交给侧壁的竖向渐变收口，地面保持一整块平实的实心面。
 
-            DrawFloorPattern(canvas, room, ctx);
+            // 地板不画木纹 / 瓷砖网格：2.5D 里那些线会跟墙面接缝、房间虚线混在一起，
+            // 地面保持一整块干净的颜色
         }
     }
 
@@ -1016,35 +1484,69 @@ public sealed class FloorPlanRenderer
 
     private static void BuildWalls(List<DrawOp> ops, FloorPlanScene scene, RenderContext ctx)
     {
+        // 画家算法每块只有一个深度键。两道相交的墙用「中点深度」永远排不对：
+        // 旋转时中点深度的先后会翻转，而磨砂玻璃面是拿「只含地板」的缓存图整块
+        // 盖住自己轮廓内已画的内容——排在前面的墙一旦被排到后面，就被整段抹掉，
+        // 转回来又出现。这就是墙体跳动 / 消失又显示的根因。
+        // 解法：在每道墙与垂直墙的交点处把它切成互不穿插的小段再排序，
+        // 任何方位下前后关系都正确，且不再随角度翻转。
+        var xCuts = scene.Walls.Where(w => w.AlongX).Select(w => w.At).Distinct().OrderBy(v => v).ToArray();
+        var yCuts = scene.Walls.Where(w => !w.AlongX).Select(w => w.At).Distinct().OrderBy(v => v).ToArray();
+
         foreach (var wall in scene.Walls)
         {
+            // 磨砂墙不透明、会整块盖住已画内容，必须切段才能排对前后关系；
+            // 关闭模糊后墙面是半透明着色，叠在谁身上都只是变亮一点，不会"消失"，
+            // 所以整道墙一次画完，彻底避开切段接缝。
+            var cuts = scene.WallBlur ? (wall.AlongX ? yCuts : xCuts) : Array.Empty<double>();
             var openings = wall.OpeningList.OrderBy(o => o.From).ToArray();
             var cursor = wall.From;
 
-            foreach (var opening in openings)
+            for (var index = 0; index < openings.Length; index++)
             {
+                var opening = openings[index];
+                var isDoor = opening.Kind == OpeningKind.Door;
+
+                // 关掉「显示门」= 这栋房子没有门：门洞整块并回墙里。
+                // 不挖洞、不补门头、也不留两侧墙垛，整面墙就是一整片连续墙面
+                // （不挖洞，墙段自然连成一段，渐变按整墙归一化，不会出色差或接缝）。
+                if (isDoor && ctx.HideDoors)
+                {
+                    continue;
+                }
+
                 if (opening.From > cursor + 0.001)
                 {
-                    AddWallBox(ops, wall, cursor, opening.From, 0, wall.Height, ctx);
+                    AddWallSpan(ops, wall, cursor, opening.From, 0, wall.Height, ctx, cuts, scene);
                 }
 
-                if (opening.Sill > 0.001)
+                // 门要比墙矮一截，门顶上方留出门头墙，不然门和墙一样高、看不出是门。
+                // 窗洞顶直接钳到帘子顶：帘子上方到层高整段按普通墙段画（与门头墙、
+                // 两侧墙同材质同渐变），不再另补平色过梁，窗帘上方看起来就是连续的墙。
+                var opTop = isDoor
+                    ? Math.Min(opening.Top, wall.Height * 0.86)
+                    : opening.Kind == OpeningKind.Window
+                        ? Math.Min(WindowTop(wall, opening), CurtainTop(wall, opening))
+                        : Math.Min(opening.Top, wall.Height);
+                var opSill = Math.Min(opening.Sill, Math.Max(0, opTop - 0.05));
+
+                if (opSill > 0.001)
                 {
-                    AddWallBox(ops, wall, opening.From, opening.To, 0, opening.Sill, ctx);
+                    AddWallSpan(ops, wall, opening.From, opening.To, 0, opSill, ctx, cuts, scene);
                 }
 
-                if (opening.Top < wall.Height - 0.001)
+                if (opTop < wall.Height - 0.001)
                 {
-                    AddWallBox(ops, wall, opening.From, opening.To, opening.Top, wall.Height, ctx);
+                    AddWallSpan(ops, wall, opening.From, opening.To, opTop, wall.Height, ctx, cuts, scene);
                 }
 
                 if (opening.Kind == OpeningKind.Window)
                 {
                     AddWindowPanel(ops, wall, opening, ctx);
                 }
-                else if (opening.Kind == OpeningKind.Door)
+                else if (isDoor)
                 {
-                    AddDoorFrame(ops, wall, opening, ctx);
+                    AddDoorFrame(ops, wall, opening, opSill, opTop, ctx);
                 }
 
                 cursor = opening.To;
@@ -1052,9 +1554,79 @@ public sealed class FloorPlanRenderer
 
             if (cursor < wall.To - 0.001)
             {
-                AddWallBox(ops, wall, cursor, wall.To, 0, wall.Height, ctx);
+                AddWallSpan(ops, wall, cursor, wall.To, 0, wall.Height, ctx, cuts, scene);
             }
         }
+    }
+
+    /// <summary>
+    /// 把一段实墙按垂直墙交点切成小段。竖边线只在「孤立的墙端头」画：
+    /// 门洞两侧、墙与墙交接处都不画 —— 那些位置墙是连着的，画出来就是一道多余的接缝线。
+    /// </summary>
+    private static void AddWallSpan(
+        List<DrawOp> ops,
+        WallSpec wall,
+        double a,
+        double b,
+        double z0,
+        double z1,
+        RenderContext ctx,
+        double[] cuts,
+        FloorPlanScene scene)
+    {
+        // 墙的真实端点：只有这里才可能是竖边线
+        bool IsWallEnd(double v) => Math.Abs(v - wall.From) < 1e-6 || Math.Abs(v - wall.To) < 1e-6;
+
+        // 端头是否贴着别的墙（别的墙端点在此，或本墙端点顶在别的墙身上）：
+        // 贴住就说明墙在这里连着，画竖线会变成墙中间的接缝。
+        bool TouchesOtherWall(double v)
+        {
+            var x = wall.AlongX ? v : wall.At;
+            var y = wall.AlongX ? wall.At : v;
+            foreach (var o in scene.Walls)
+            {
+                if (ReferenceEquals(o, wall))
+                {
+                    continue;
+                }
+
+                if (o.AlongX)
+                {
+                    if (Math.Abs(o.At - y) < 0.06 &&
+                        x >= Math.Min(o.From, o.To) - 0.06 && x <= Math.Max(o.From, o.To) + 0.06)
+                    {
+                        return true;
+                    }
+                }
+                else if (Math.Abs(o.At - x) < 0.06 &&
+                         y >= Math.Min(o.From, o.To) - 0.06 && y <= Math.Max(o.From, o.To) + 0.06)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        bool CapAt(double v) => IsWallEnd(v) && !TouchesOtherWall(v);
+
+        var start = a;
+        foreach (var c in cuts)
+        {
+            if (c <= a + 0.02 || c >= b - 0.02)
+            {
+                continue;
+            }
+
+            // 切口两侧都有同墙的相邻段，磨砂面在屏幕上水平外扩 1px 盖住抗锯齿过渡带；
+            // 真端头不外扩，否则斜顶边会延伸出轮廓冒出 1px 尖刺。
+            AddWallBox(ops, wall, start, c, z0, z1, ctx, CapAt(start), CapAt(c),
+                !IsWallEnd(start), true);
+            start = c;
+        }
+
+        AddWallBox(ops, wall, start, b, z0, z1, ctx, CapAt(start), CapAt(b),
+            !IsWallEnd(start), false);
     }
 
     private static void AddWallBox(
@@ -1064,31 +1636,50 @@ public sealed class FloorPlanRenderer
         double to,
         double z0,
         double z1,
-        RenderContext ctx)
+        RenderContext ctx,
+        bool capFrom = true,
+        bool capTo = true,
+        bool expandFrom = false,
+        bool expandTo = false)
     {
         if (to - from < 0.008 || z1 - z0 < 0.008)
         {
             return;
         }
 
-        var half = wall.Thickness / 2;
-        var box = wall.AlongX
-            ? new Box3(from, wall.At - half, z0, to, wall.At + half, z1)
-            : new Box3(wall.At - half, from, z0, wall.At + half, to, z1);
-
         if (wall.Material == WallMaterial.Glass)
         {
             AddGlassPlane(ops, wall, from, to, z0, z1, ctx);
+            return;
         }
-        else
-        {
-            var color = Mix(C(0xC3B9AA), ctx.Theme.FloorTint, 0.10f);
-            AddBox(ops, ctx, box, color, 1.10f, 0.90f, 0.72f);
-        }
+
+        // 切口端向外延一点点，盖住相邻小段之间的抗锯齿缝；假端面不画面帽。
+        // 外延量按像素反推，低缩放下也保证屏幕上重叠 ~3px，避免露出背景形成竖黑线。
+        var seam = Math.Max(0.03, 3.5 / ctx.Projector.Scale);
+        var f = capFrom ? from : from - seam;
+        var t = capTo ? to : to + seam;
+        var half = wall.Thickness / 2;
+        var box = wall.AlongX
+            ? new Box3(f, wall.At - half, z0, t, wall.At + half, z1)
+            : new Box3(wall.At - half, f, z0, wall.At + half, t, z1);
+        // 渐变按「整道墙」的投影范围归一化，而不是每个小段各自从头渐变，
+        // 否则切口处明暗重置，会在墙上留下一道道竖向暗纹。
+        var gradBox = wall.AlongX
+            ? new Box3(wall.From, wall.At - half, z0, wall.To, wall.At + half, z1)
+            : new Box3(wall.At - half, wall.From, z0, wall.At + half, wall.To, z1);
+
+        var color = Mix(C(0xC3B9AA), ctx.Theme.FloorTint, 0.10f);
+        var mid = (from + to) / 2;
+        var depth = wall.AlongX
+            ? ctx.Projector.ViewDepth(mid, wall.At, (z0 + z1) / 2)
+            : ctx.Projector.ViewDepth(wall.At, mid, (z0 + z1) / 2);
+        ops.Add(new DrawOp(depth, (canvas, surface, c) =>
+            DrawSolidBox(canvas, surface, c, box, color, 1.10f, 0.90f, 0.72f, wall.AlongX, capFrom, capTo, gradBox)));
     }
 
     /// <summary>
-    /// 单层玻璃墙：沿墙中线的垂直平面（无厚度盒体），磨砂 + 顶缘亮线，避免双层墙观感。
+    /// 单层玻璃墙：沿墙中线的垂直平面（无厚度盒体），避免双层墙观感。
+    /// 竖边线一律不画；墙顶亮线由 AddGlassWallTops 按整墙一笔画完。
     /// </summary>
     private static void AddGlassPlane(
         List<DrawOp> ops,
@@ -1104,40 +1695,12 @@ public sealed class FloorPlanRenderer
             return;
         }
 
-        double ax, ay, bx, by;
-        if (wall.AlongX)
-        {
-            ax = from;
-            ay = wall.At;
-            bx = to;
-            by = wall.At;
-        }
-        else
-        {
-            ax = wall.At;
-            ay = from;
-            bx = wall.At;
-            by = to;
-        }
-
-        var depth = ctx.Projector.ViewDepth((ax + bx) / 2, (ay + by) / 2, (z0 + z1) / 2);
-        ops.Add(new DrawOp(depth, (canvas, surface, c) =>
-            DrawGlassPlane(canvas, surface, c, ax, ay, bx, by, z0, z1)));
-    }
-
-    private static void DrawGlassPlane(
-        SKCanvas canvas,
-        SKSurface surface,
-        RenderContext ctx,
-        double ax,
-        double ay,
-        double bx,
-        double by,
-        double z0,
-        double z1)
-    {
         var p = ctx.Projector;
-        var quad = new[]
+        var ax = wall.AlongX ? from : wall.At;
+        var ay = wall.AlongX ? wall.At : from;
+        var bx = wall.AlongX ? to : wall.At;
+        var by = wall.AlongX ? wall.At : to;
+        var line = new[]
         {
             p.Project(ax, ay, z0),
             p.Project(bx, by, z0),
@@ -1145,31 +1708,126 @@ public sealed class FloorPlanRenderer
             p.Project(ax, ay, z1)
         };
 
-        DrawFrostedFace(canvas, surface, ctx, quad);
+        // 磨砂玻璃面拿「只含地板」的缓存模糊图整块盖上去（不透明），排到家具后面画就会把已画好的家具抹成一片雾，
+        // 表现为柜子 / 床被切掉一截。玻璃墙是房间边界、家具永远在里面，所以磨砂时统一压到家具之前画，
+        // 并用极小次序量固定相邻小段顺序（整墙亮线排其后 +0.01）。
+        // 非磨砂 / 拖动中是半透明着色，用真实深度即可。
+        var depth = ctx.Frosted
+            ? GlassWallDepth(ctx, wall) + (from + to) * 0.5 * 1e-4 + z0 * 1e-6
+            : p.ViewDepth((ax + bx) / 2, (ay + by) / 2, (z0 + z1) / 2);
+        AddGlassOp(ops, ctx, wall, from, to, z0, z1, line, depth);
+    }
 
-        using (var path = Polygon(quad))
-        using (var edge = new SKPaint
-               {
-                   IsAntialias = true,
-                   Style = SKPaintStyle.Stroke,
-                   StrokeWidth = (float)(1.0 * ctx.Dpi),
-                   Color = new SKColor(255, 255, 255, 145)
-               })
-        {
-            canvas.DrawPath(path, edge);
-        }
+    /// <summary>整道墙的两个端点（沿墙轴的起止），深度基准与渐变归一化都按整墙算。</summary>
+    private static (double X0, double Y0, double X1, double Y1) WallEnds(WallSpec wall) =>
+        wall.AlongX
+            ? (wall.From, wall.At, wall.To, wall.At)
+            : (wall.At, wall.From, wall.At, wall.To);
 
-        // 顶缘亮线：单层玻璃的上沿
-        using (var bright = new SKPaint
-               {
-                   IsAntialias = true,
-                   Style = SKPaintStyle.Stroke,
-                   StrokeWidth = (float)(1.6 * ctx.Dpi),
-                   Color = new SKColor(255, 255, 255, 200)
-               })
+    /// <summary>
+    /// 磨砂玻璃的深度基准：取「整道墙最靠后的角」再统一往前挪 GlassBehindFurniture。
+    /// 墙被垂直墙切成很多小段，各段中点深度不同，短段中点可能比旁边家具还靠后，
+    /// 转到某些角度就有一小段玻璃盖到家具上、把家具切掉一截；整墙基准让所有小段都稳定排在家具之前。
+    /// </summary>
+    private static double GlassWallDepth(RenderContext ctx, WallSpec wall)
+    {
+        var p = ctx.Projector;
+        var (x0, y0, x1, y1) = WallEnds(wall);
+        var far = Math.Max(
+            Math.Max(p.ViewDepth(x0, y0, wall.Height), p.ViewDepth(x1, y1, wall.Height)),
+            Math.Max(p.ViewDepth(x0, y0, 0), p.ViewDepth(x1, y1, 0)));
+        return far - GlassBehindFurniture;
+    }
+
+    private static void AddGlassOp(
+        List<DrawOp> ops,
+        RenderContext ctx,
+        WallSpec wall,
+        double from,
+        double to,
+        double z0,
+        double z1,
+        SKPoint[] line,
+        double depth)
+    {
+        var p = ctx.Projector;
+        // 整道墙的投影四边形：供磨砂着色渐变归一化，切段后明暗仍连续。
+        // 竖向必须按「整墙 0→层高」归一化，不能按本段 z0→z1：洞口上方那段只有十几厘米高，
+        // 按自己高度铺一遍渐变就会把整条渐变压进窄条里，颜色比左右墙段深一档，
+        // 洞口两侧于是各留下一条从墙顶贯到洞顶的竖暗带。
+        var (x0, y0, x1, y1) = WallEnds(wall);
+        var grad = new[]
         {
-            canvas.DrawLine(quad[3], quad[2], bright);
+            p.Project(x0, y0, 0),
+            p.Project(x1, y1, 0),
+            p.Project(x1, y1, wall.Height),
+            p.Project(x0, y0, wall.Height)
+        };
+        ops.Add(new DrawOp(depth, (canvas, surface, c) =>
+            DrawGlassPlane(canvas, surface, c, line, grad)));
+    }
+
+    /// <summary>
+    /// 玻璃面填充。磨砂时轮廓在屏幕水平方向各外扩 2px：墙端头 / 门洞两侧只要按抗锯齿收边，
+    /// 就会和相邻墙的立面之间漏出 1px 背景，从墙顶贯穿到墙脚形成一列暗竖缝；
+    /// 外扩后由 DrawFrostedFace 的像素对齐硬边夹回真实边界，墙不会变宽。
+    /// 竖直方向不扩（顶/底边不是接缝，外扩会冒尖刺）；也不能沿墙轴在 world 里外延——
+    /// 墙角处横墙沿 X、竖墙沿 Y，投影后两个外延点落在角点两侧，反而推开一条缝。
+    /// 关闭磨砂时着色是半透明纯色，重叠会叠两次色冒出亮线，所以一律不扩。
+    /// </summary>
+    private static void DrawGlassPlane(
+        SKCanvas canvas,
+        SKSurface surface,
+        RenderContext ctx,
+        SKPoint[] line,
+        SKPoint[] grad)
+    {
+        var cx = line.Average(q => q.X);
+        // 两种模式都在屏幕水平方向各外扩 2px：外扩出去的部分交给 DrawFrostedFace 的
+        // 像素对齐硬边裁掉，墙不会变宽，但能保证「相邻面共用的那条竖边」有东西可裁。
+        // 关键是要裁到同一个像素格：磨砂面不透明、重叠无害；非磨砂面半透明，
+        // 重叠 1px 就会叠两次色冒出一条亮竖线，留半像素抗锯齿又会叠出一条暗竖线。
+        var e = 2.0f;
+        var fill = line.Select(q => new SKPoint(q.X + (q.X < cx ? -e : e), q.Y)).ToArray();
+        DrawFrostedFace(canvas, surface, ctx, line, fill, grad);
+        // 墙脚不描高光边：贴着地板的亮线会把墙从地面上"剪"下来，像浮在半空；
+        // 玻璃墙只靠磨砂面与地面的明暗差异划分边界就够。
+    }
+
+    /// <summary>
+    /// 玻璃墙顶缘亮线：不管磨砂与否，都按「整道墙」一笔画完，两种模式外观一致，
+    /// 松手从拖动切回磨砂时不会突然多出 / 少掉一条线。
+    /// 各小段自己描会在接缝处叠出圆头亮点，带门洞的墙还会因为「不是整段」而整条不描；
+    /// 单独按墙中点排深度则会在某些角度横穿近处家具。
+    /// 磨砂时深度用整墙基准 +0.01（排在自己所有小段之后、仍在家具之前）；
+    /// 非磨砂时取墙顶两端里更远的那个，保证不会盖到近处家具上。
+    /// </summary>
+    private static void AddGlassWallTops(List<DrawOp> ops, FloorPlanScene scene, RenderContext ctx)
+    {
+        var p = ctx.Projector;
+        foreach (var wall in scene.Walls.Where(w => w.Material == WallMaterial.Glass))
+        {
+            var (x0, y0, x1, y1) = WallEnds(wall);
+            var a = p.Project(x0, y0, wall.Height);
+            var b = p.Project(x1, y1, wall.Height);
+            var depth = ctx.Frosted
+                ? GlassWallDepth(ctx, wall) + 0.01
+                : Math.Min(p.ViewDepth(x0, y0, wall.Height), p.ViewDepth(x1, y1, wall.Height));
+            ops.Add(new DrawOp(depth, (canvas, _, c) => DrawGlassTopLine(canvas, c, a, b)));
         }
+    }
+
+    private static void DrawGlassTopLine(SKCanvas canvas, RenderContext ctx, SKPoint a, SKPoint b)
+    {
+        using var bright = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = (float)(1.6 * ctx.Dpi),
+            Color = new SKColor(255, 255, 255, 200),
+            StrokeCap = SKStrokeCap.Round
+        };
+        canvas.DrawLine(a, b, bright);
     }
 
     private static void AddWallSolid(
@@ -1195,29 +1853,123 @@ public sealed class FloorPlanRenderer
         AddBox(ops, ctx, box, color, 1.08f, 0.88f, 0.72f, 0.4);
     }
 
+    /// <summary>
+    /// 门 = 一扇关着的浅色磨砂门扇，占满整个门洞，不另做门框。
+    /// 门扇自己那圈细白边就是门缝，和玻璃墙切口上的竖线重合，整道墙看起来是连续的。
+    /// 高度已由调用方钳到墙高。
+    /// </summary>
     private static void AddDoorFrame(
         List<DrawOp> ops,
         WallSpec wall,
         OpeningSpec opening,
+        double sill,
+        double top,
         RenderContext ctx)
     {
-        var frame = C(0x6B4E36);
-        var thickness = wall.Thickness + 0.025;
+        AddDoorLeaf(ops, wall, opening.From, opening.To, sill, top, ctx, opening.IsMainDoor);
+    }
 
-        AddWallSolid(ops, wall, opening.From, opening.From + 0.045, 0, opening.Top, thickness, frame, ctx);
-        AddWallSolid(ops, wall, opening.To - 0.045, opening.To, 0, opening.Top, thickness, frame, ctx);
-        AddWallSolid(ops, wall, opening.From, opening.To, opening.Top - 0.055, opening.Top, thickness, frame, ctx);
-
-        // 只给卧室门做一扇打开的实门，其他两扇保持通透的门洞
-        if (wall.AlongX && Math.Abs(wall.At - 2.68) < 0.02 && Math.Abs(opening.From - 2.45) < 0.02)
+    private static void AddDoorLeaf(
+        List<DrawOp> ops,
+        WallSpec wall,
+        double from,
+        double to,
+        double z0,
+        double z1,
+        RenderContext ctx,
+        bool isMainDoor = false)
+    {
+        if (to - from < 0.02 || z1 - z0 < 0.05)
         {
-            var x0 = opening.From + 0.025;
-            var x1 = opening.From + 0.055;
-            var y0 = wall.At - 0.72;
-            var y1 = wall.At - 0.03;
-            AddBox(ops, ctx, new Box3(x0, y0, 0, x1, y1, opening.Top - 0.025), frame, 1.06f, 0.86f, 0.74f, 0.45);
-            AddBox(ops, ctx, new Box3(x1, y0 + 0.06, 1.00, x1 + 0.028, y0 + 0.12, 1.06), C(0xC9A46A), 1.2f, 0.9f, 0.75f, 0.5);
+            return;
         }
+
+        var p = ctx.Projector;
+        double ax, ay, bx, by;
+        if (wall.AlongX)
+        {
+            ax = from; ay = wall.At; bx = to; by = wall.At;
+        }
+        else
+        {
+            ax = wall.At; ay = from; bx = wall.At; by = to;
+        }
+
+        // 门顶同样往上压几个像素进门头墙：盖住墙段底边抗锯齿在夜色底上留下的暗缝，
+        // 不然门和墙之间会横一条黑线。深度仍按真实门顶算，不影响前后排序。
+        var zT = z1 + Math.Max(0.008, 2.5 / ctx.Projector.Scale);
+        var line = new[]
+        {
+            p.Project(ax, ay, z0),
+            p.Project(bx, by, z0),
+            p.Project(bx, by, zT),
+            p.Project(ax, ay, zT)
+        };
+        // 深度取两端里更近的一个再往前一点：门扇缩在门框厚度里面，
+        // 必须先于两侧门框画，门框的立面才能正确压在门扇边上
+        var depth = Math.Min(
+            p.ViewDepth(ax, ay, z1),
+            p.ViewDepth(bx, by, z1)) - 0.001;
+        ops.Add(new DrawOp(depth, (canvas, surface, c) =>
+            DrawDoorLeaf(canvas, surface, c, line, isMainDoor && c.DarkMainDoor)));
+    }
+
+    private static void DrawDoorLeaf(
+        SKCanvas canvas,
+        SKSurface surface,
+        RenderContext ctx,
+        SKPoint[] line,
+        bool dark = false)
+    {
+        // 门扇不做半透明：实心门板，跟墙面拉开层次又不至于变成白色门框。
+        // 大门可选黑色：深色门板在浅色磨砂墙里一眼能认出入户门。
+        var topColor = dark ? new SKColor(0x2C, 0x31, 0x38) : new SKColor(0xED, 0xF1, 0xF7);
+        var bottomColor = dark ? new SKColor(0x16, 0x19, 0x1D) : new SKColor(0xCB, 0xD3, 0xE1);
+        var seam = dark ? new SKColor(0x5C, 0x64, 0x70, 170) : new SKColor(0x76, 0x82, 0x94, 140);
+        var handleColor = dark ? new SKColor(0xC9, 0xD0, 0xD9) : new SKColor(0x8E, 0x99, 0xA8);
+        var cx = line.Average(q => q.X);
+        var topY = line.Min(q => q.Y);
+        var bottomY = line.Max(q => q.Y);
+        using (var shader = SKShader.CreateLinearGradient(
+                   new SKPoint(cx, topY),
+                   new SKPoint(cx, bottomY),
+                   new[] { topColor, bottomColor },
+                   SKShaderTileMode.Clamp))
+        using (var face = new SKPaint { IsAntialias = true, Shader = shader })
+        using (var body = Polygon(line))
+        {
+            canvas.DrawPath(body, face);
+        }
+
+        // 门缝：一圈偏深的细线区分门扇和墙，不用白色（白色会看着像门框）
+        using (var edge = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)(1.0 * ctx.Dpi),
+                   Color = seam
+               })
+        {
+            canvas.DrawLine(line[0], line[1], edge);
+            canvas.DrawLine(line[0], line[3], edge);
+            canvas.DrawLine(line[1], line[2], edge);
+        }
+
+        // 门顶不描亮线：上面就是门头墙，门板与墙本身有明暗差，再描一条白线就像门框了
+
+        // 把手：靠门框一侧的竖向短条，按像素画，避免再进深度排序
+        var midY = (line[0].Y + line[3].Y) / 2;
+        var hpx = (float)(Math.Min(line[0].X, line[1].X) + 6 * ctx.Dpi);
+        var half = (float)(7 * ctx.Dpi);
+        using var handle = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = (float)(2.2 * ctx.Dpi),
+            StrokeCap = SKStrokeCap.Round,
+            Color = handleColor
+        };
+        canvas.DrawLine(hpx, midY - half, hpx, midY + half, handle);
     }
 
     private static void AddWindowPanel(
@@ -1226,17 +1978,271 @@ public sealed class FloorPlanRenderer
         OpeningSpec opening,
         RenderContext ctx)
     {
+        // 窗洞默认挂一幅完全合拢的布帘，帘子把洞口整个挡住，玻璃只在没有帘子时才补一片。
+        // 帘子上方到层高那段已由 BuildWalls 按普通墙段补齐，这里不再另画过梁。
+        var z1 = CurtainTop(wall, opening);
+        if (z1 - 0.02 >= 0.25)
+        {
+            var (a, b) = CurtainSpan(wall, opening);
+            AddClosedCurtain(ops, wall, opening, ctx, a, b, z1);
+            return;
+        }
+
         var thickness = 0.02;
         var half = thickness / 2;
+        var top = WindowTop(wall, opening);
+        var sill = Math.Min(opening.Sill, Math.Max(0, top - 0.04));
         var box = wall.AlongX
-            ? new Box3(opening.From + 0.02, wall.At - half, opening.Sill + 0.02, opening.To - 0.02, wall.At + half, opening.Top - 0.02)
-            : new Box3(wall.At - half, opening.From + 0.02, opening.Sill + 0.02, wall.At + half, opening.To - 0.02, opening.Top - 0.02);
+            ? new Box3(opening.From + 0.02, wall.At - half, sill + 0.02, opening.To - 0.02, wall.At + half, top - 0.02)
+            : new Box3(wall.At - half, opening.From + 0.02, sill + 0.02, wall.At + half, opening.To - 0.02, top - 0.02);
         AddGlassBox(ops, ctx, box, 0.3);
+    }
+
+    /// <summary>窗洞顶标高：不高于墙。</summary>
+    private static double WindowTop(WallSpec wall, OpeningSpec opening) =>
+        Math.Min(opening.Top, wall.Height);
+
+    /// <summary>帘子顶标高：比层高低一截，挂在洞口上方一点。</summary>
+    private static double CurtainTop(WallSpec wall, OpeningSpec opening) =>
+        Math.Min(wall.Height - CurtainHeadGap, opening.Top + 0.10);
+
+    /// <summary>帘子的横向范围：洞口左右各压过一点点，夹在墙内。</summary>
+    private static (double A, double B) CurtainSpan(WallSpec wall, OpeningSpec opening)
+    {
+        const double over = 0.06;
+        var a = Math.Max(wall.From + 0.02, opening.From - over);
+        var b = Math.Min(wall.To - 0.02, opening.To + over);
+        if (b - a < 0.12)
+        {
+            var mid = (opening.From + opening.To) * 0.5;
+            a = mid - 0.06;
+            b = mid + 0.06;
+        }
+
+        return (a, b);
+    }
+
+    /// <summary>
+    /// 窗洞的闭合窗帘。默认关闭模式：整幅帘子把洞口完全遮住，不左右分开。
+    /// 帘子挂在洞口顶上（比层高低一截），下摆几乎落地，左右各压过洞口一点点。
+    /// </summary>
+    private static void AddClosedCurtain(
+        List<DrawOp> ops,
+        WallSpec wall,
+        OpeningSpec opening,
+        RenderContext ctx,
+        double a,
+        double b,
+        double z1)
+    {
+        const double z0 = 0.02;
+        if (z1 - z0 < 0.25)
+        {
+            return;
+        }
+
+        const double half = 0.028;
+        var box = wall.AlongX
+            ? new Box3(a, wall.At - half, z0, b, wall.At + half, z1)
+            : new Box3(wall.At - half, a, z0, wall.At + half, b, z1);
+
+        // 排在墙之后：帘子要盖住墙段、门槛线和窗玻璃
+        var depth = DepthOf(ctx.Projector, box) + 0.3;
+        ops.Add(new DrawOp(depth, (canvas, _, c) =>
+            DrawClosedCurtain(canvas, c, wall, box, a, b, z0, z1)));
+    }
+
+    /// <summary>画一幅闭合窗帘：竖向褶皱靠明暗交替，顶上一条帘杆，下摆一道浅浅的收边阴影。</summary>
+    private static void DrawClosedCurtain(
+        SKCanvas canvas,
+        RenderContext ctx,
+        WallSpec wall,
+        Box3 box,
+        double a,
+        double b,
+        double z0,
+        double z1)
+    {
+        var p = ctx.Projector;
+        // 墙是玻璃，两面都看得见；褶皱画在朝向镜头的那一面
+        var faceY = p.CameraFromPositiveY ? box.Y1 : box.Y0;
+        var faceX = p.CameraFromPositiveX ? box.X1 : box.X0;
+        var backY = p.CameraFromPositiveY ? box.Y0 : box.Y1;
+        var backX = p.CameraFromPositiveX ? box.X0 : box.X1;
+        SKPoint At(double t, double z) => wall.AlongX
+            ? p.Project(a + (b - a) * t, faceY, z)
+            : p.Project(faceX, a + (b - a) * t, z);
+        SKPoint AtBack(double t, double z) => wall.AlongX
+            ? p.Project(a + (b - a) * t, backY, z)
+            : p.Project(backX, a + (b - a) * t, z);
+
+        var fabric = ctx.Theme.Name == "夜晚" ? C(0xD7E2F0) : C(0xE4EDF8);
+        var fabricShadow = ctx.Theme.Name == "夜晚" ? C(0x7E93AF) : C(0x93A7BF);
+        // 布帘要能挡住背后的玻璃和室外，只留一点点透光，否则褶皱会被背后的亮面吃掉
+        const byte alpha = 250;
+
+        // 帘顶往上多铺几个像素压进上方墙段：墙段底边的抗锯齿半透明行落在夜色底上是暗的，
+        // 帘子自己的顶边抗锯齿又盖不满它，接缝处会留一条黑线；实色帘头压上去接缝就没了。
+        var zT = z1 + Math.Max(0.012, 4.0 / ctx.Projector.Scale);
+
+        // 每 4cm 一道褶，宽度做 ±20% 的轻微随机，才不像印刷出来的条纹
+        var width = b - a;
+        var folds = Math.Max(3, (int)Math.Round(width / 0.04));
+        // 屏幕上一道褶不到 4px 时只留底色，再叠高光会起摩尔纹
+        var foldPixels = Math.Abs((At(1, z0).X - At(0, z0).X) / folds);
+        // 缩远了每道褶不到 3px：隔几道画一条，帘面才不会糊成一片白
+        var foldStep = Math.Max(1, (int)Math.Ceiling(2.6 / Math.Max(0.35, foldPixels)));
+        var ridgeVisible = foldPixels >= 3;
+
+        var cuts = new double[folds + 1];
+        var weightSum = 0.0;
+        for (var i = 1; i <= folds; i++)
+        {
+            var n = Math.Abs(Math.Sin(i * 12.9898) * 43758.5453);
+            cuts[i] = 0.78 + 0.44 * (n - Math.Floor(n));
+            weightSum += cuts[i];
+        }
+
+        var acc = 0.0;
+        for (var i = 1; i <= folds; i++)
+        {
+            acc += cuts[i];
+            cuts[i] = acc / weightSum;
+        }
+
+        // 帘体就是贴在墙面上的布，两端不补侧立面：侧立面在斜视角下会变成两块多余的竖板。
+        FillFlat(canvas, new[] { At(0, z0), At(1, z0), At(1, zT), At(0, zT) }, fabric.WithAlpha(alpha));
+
+        using (var crease = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)(1.0 * ctx.Dpi),
+                   // 缩远了线更少，就压得重一点，帘面才不是一整片白
+                   Color = fabricShadow.WithAlpha(ridgeVisible ? (byte)96 : (byte)124)
+               })
+        {
+            for (var i = 0; i < folds; i += foldStep)
+            {
+                // 褶沟：压一条淡蓝灰的暗线，密排的褶皱才分得开
+                canvas.DrawLine(At(cuts[i], z0), At(cuts[i], z1), crease);
+
+                if (!ridgeVisible)
+                {
+                    continue;
+                }
+
+                // 褶脊：每道褶中间提亮一条，布面才有鼓起来的感觉
+                var t0 = cuts[i];
+                var t1 = cuts[i + 1];
+                var span = t1 - t0;
+                var wa = t0 + span * 0.30;
+                var wb = t1 - span * 0.30;
+                FillFlat(
+                    canvas,
+                    new[] { At(wa, z0), At(wb, z0), At(wb, z1), At(wa, z1) },
+                    new SKColor(255, 255, 255, 44));
+            }
+        }
+
+        // 上沿压暗一点、下摆更暗，整幅帘子才有垂下来的分量
+        using (var shade = SKShader.CreateLinearGradient(
+                   At(0.5, z1),
+                   At(0.5, z0),
+                   new[]
+                   {
+                       new SKColor(0, 0, 0, 30),
+                       new SKColor(0, 0, 0, 0),
+                       new SKColor(0, 0, 0, 46)
+                   },
+                   new[] { 0f, 0.45f, 1f },
+                   SKShaderTileMode.Clamp))
+        using (var shadePath = Polygon(new[] { At(0, z0), At(1, z0), At(1, z1), At(0, z1) }))
+        using (var shadePaint = new SKPaint { IsAntialias = true, Shader = shade })
+        {
+            canvas.DrawPath(shadePath, shadePaint);
+        }
+
+        // 左右两头也压一点暗，帘面不会整片平掉
+        using (var edge = SKShader.CreateLinearGradient(
+                   At(0, z0),
+                   At(1, z0),
+                   new[]
+                   {
+                       new SKColor(0, 0, 0, 24),
+                       new SKColor(0, 0, 0, 0),
+                       new SKColor(0, 0, 0, 22)
+                   },
+                   new[] { 0f, 0.2f, 1f },
+                   SKShaderTileMode.Clamp))
+        using (var edgePath = Polygon(new[] { At(0, z0), At(1, z0), At(1, z1), At(0, z1) }))
+        using (var edgePaint = new SKPaint { IsAntialias = true, Shader = edge })
+        {
+            canvas.DrawPath(edgePath, edgePaint);
+        }
+
+        // 帘子挂上去的地方布会挤一下，上沿留一道很浅的暗褶
+        using (var head = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)(2.4 * ctx.Dpi),
+                   Color = new SKColor(0, 0, 0, 20)
+               })
+        {
+            canvas.DrawLine(At(0, z1 - 0.014), At(1, z1 - 0.014), head);
+        }
+
+        // 下摆离地那一小段是暗的，帘子才站得住
+        using (var hem = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)(1.1 * ctx.Dpi),
+                   Color = Scale(fabric, 0.66f).WithAlpha(70)
+               })
+        {
+            canvas.DrawLine(At(0, z0 + 0.035), At(1, z0 + 0.035), hem);
+        }
     }
 
     // ---------------------------------------------------------------------
     // 基础绘制
     // ---------------------------------------------------------------------
+
+    /// <summary>盒子朝镜头的 ±X 立面（左下、右下、右上、左上）。</summary>
+    private static SKPoint[] FrontXFace(FloorPlanProjector p, Box3 b)
+    {
+        var x = p.CameraFromPositiveX ? b.X1 : b.X0;
+        return new[]
+        {
+            p.Project(x, b.Y0, b.Z0),
+            p.Project(x, b.Y1, b.Z0),
+            p.Project(x, b.Y1, b.Z1),
+            p.Project(x, b.Y0, b.Z1)
+        };
+    }
+
+    private static SKPoint[] TopFace(FloorPlanProjector p, Box3 b) => new[]
+    {
+        p.Project(b.X0, b.Y0, b.Z1),
+        p.Project(b.X1, b.Y0, b.Z1),
+        p.Project(b.X1, b.Y1, b.Z1),
+        p.Project(b.X0, b.Y1, b.Z1)
+    };
+
+    /// <summary>盒子朝镜头的 ±Y 立面（左下、右下、右上、左上）。</summary>
+    private static SKPoint[] FrontYFace(FloorPlanProjector p, Box3 b)
+    {
+        var y = p.CameraFromPositiveY ? b.Y1 : b.Y0;
+        return new[]
+        {
+            p.Project(b.X0, y, b.Z0),
+            p.Project(b.X1, y, b.Z0),
+            p.Project(b.X1, y, b.Z1),
+            p.Project(b.X0, y, b.Z1)
+        };
+    }
 
     private static void DrawSolidBox(
         SKCanvas canvas,
@@ -1246,34 +2252,38 @@ public sealed class FloorPlanRenderer
         SKColor color,
         float topFactor,
         float xFactor,
-        float yFactor)
+        float yFactor,
+        bool alongX = true,
+        bool capFrom = true,
+        bool capTo = true,
+        Box3? gradBox = null)
     {
         var p = ctx.Projector;
-        var top = new[]
-        {
-            p.Project(b.X0, b.Y0, b.Z1),
-            p.Project(b.X1, b.Y0, b.Z1),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X0, b.Y1, b.Z1)
-        };
-        var xFace = new[]
-        {
-            p.Project(b.X1, b.Y0, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X1, b.Y0, b.Z1)
-        };
-        var yFace = new[]
-        {
-            p.Project(b.X0, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X0, b.Y1, b.Z1)
-        };
+        var top = TopFace(p, b);
+        var xFace = FrontXFace(p, b);
+        var yFace = FrontYFace(p, b);
 
-        FillFace(canvas, yFace, color, yFactor * 0.96f, yFactor * 0.72f, ctx.Dpi);
-        FillFace(canvas, xFace, color, xFactor, xFactor * 0.78f, ctx.Dpi);
-        FillFace(canvas, top, color, topFactor, topFactor * 0.93f, ctx.Dpi);
+        // 被切成小段的墙：渐变按「整段原始墙」的投影范围归一化，
+        // 否则每小段各自从头渐变，切口处会出现明暗台阶。
+        var gb = gradBox ?? b;
+        var gradTop = TopFace(p, gb);
+        var gradLong = alongX ? FrontYFace(p, gb) : FrontXFace(p, gb);
+
+        // 切口那一侧的端面是「假端面」，画了会在墙中间多出一道竖缝。
+        var drawXFace = !alongX || (p.CameraFromPositiveX ? capTo : capFrom);
+        var drawYFace = alongX || (p.CameraFromPositiveY ? capTo : capFrom);
+
+        if (drawYFace)
+        {
+            FillFace(canvas, yFace, color, yFactor * 0.96f, yFactor * 0.72f, ctx.Dpi, alongX ? gradLong : null);
+        }
+
+        if (drawXFace)
+        {
+            FillFace(canvas, xFace, color, xFactor, xFactor * 0.78f, ctx.Dpi, alongX ? null : gradLong);
+        }
+
+        FillFace(canvas, top, color, topFactor, topFactor * 0.93f, ctx.Dpi, gradTop);
 
         using var edge = new SKPaint
         {
@@ -1282,8 +2292,35 @@ public sealed class FloorPlanRenderer
             StrokeWidth = (float)(0.55 * ctx.Dpi),
             Color = new SKColor(255, 255, 255, 18)
         };
-        using var topPath = Polygon(top);
-        canvas.DrawPath(topPath, edge);
+
+        if (capFrom && capTo)
+        {
+            using var topPath = Polygon(top);
+            canvas.DrawPath(topPath, edge);
+        }
+        else
+        {
+            // 顶面描边只画真端头那几条，切口边不描，避免墙顶出现分段线。
+            if (alongX || capFrom)
+            {
+                canvas.DrawLine(top[0], top[1], edge);
+            }
+
+            if (alongX || capTo)
+            {
+                canvas.DrawLine(top[2], top[3], edge);
+            }
+
+            if (!alongX || capFrom)
+            {
+                canvas.DrawLine(top[3], top[0], edge);
+            }
+
+            if (!alongX || capTo)
+            {
+                canvas.DrawLine(top[1], top[2], edge);
+            }
+        }
     }
 
     private static void DrawGlassBox(SKCanvas canvas, SKSurface surface, RenderContext ctx, Box3 b)
@@ -1296,20 +2333,8 @@ public sealed class FloorPlanRenderer
             p.Project(b.X1, b.Y1, b.Z1),
             p.Project(b.X0, b.Y1, b.Z1)
         };
-        var xFace = new[]
-        {
-            p.Project(b.X1, b.Y0, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X1, b.Y0, b.Z1)
-        };
-        var yFace = new[]
-        {
-            p.Project(b.X0, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X0, b.Y1, b.Z1)
-        };
+        var xFace = FrontXFace(p, b);
+        var yFace = FrontYFace(p, b);
 
         var dx = b.X1 - b.X0;
         var dy = b.Y1 - b.Y0;
@@ -1374,57 +2399,156 @@ public sealed class FloorPlanRenderer
         }
     }
 
-    private static SKImage CreateFrostedBackdrop(SKSurface surface, double dpi)
+    /// <summary>
+    /// 出整屏磨砂底图。downscale &gt; 1 时先降采样再模糊，模糊半径同比例缩小，
+    /// 放大回屏幕尺寸后观感与全分辨率几乎一致，但耗时按面积下降（3 倍降采样约省 8 成）。
+    /// 拖动旋转 / 捏合每帧都要出图，靠它才能一直保留磨砂。
+    /// </summary>
+    private static SKImage CreateFrostedBackdrop(SKSurface surface, double dpi, int downscale = 1)
     {
         using var snapshot = surface.Snapshot();
+        downscale = Math.Max(1, downscale);
+        var width = Math.Max(1, (snapshot.Width + downscale - 1) / downscale);
+        var height = Math.Max(1, (snapshot.Height + downscale - 1) / downscale);
         var info = new SKImageInfo(
-            snapshot.Width,
-            snapshot.Height,
+            width,
+            height,
             SKColorType.Bgra8888,
             SKAlphaType.Premul);
         using var blurred = SKSurface.Create(info)
             ?? throw new InvalidOperationException("无法创建磨砂缓存画布");
-        using var filter = SKImageFilter.CreateBlur((float)(8 * dpi), (float)(8 * dpi));
+        // 模糊半径收小：原来的 8px 把背后的房间糊成一片雾，玻璃墙看着像一块毛玻璃板；
+        // 5px 还能看出墙后家具的影子，更像玻璃
+        var sigma = (float)(5 * dpi / downscale);
+        using var filter = SKImageFilter.CreateBlur(sigma, sigma);
         using var paint = new SKPaint { IsAntialias = true, ImageFilter = filter };
         blurred.Canvas.Clear(SKColors.Transparent);
-        blurred.Canvas.DrawImage(snapshot, 0, 0, paint);
+        blurred.Canvas.DrawImage(
+            snapshot,
+            new SKRect(0, 0, width, height),
+            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear),
+            paint);
         return blurred.Snapshot();
     }
 
-    private static void DrawFrostedFace(SKCanvas canvas, SKSurface surface, RenderContext ctx, SKPoint[] face)
+    private static void DrawFrostedFace(
+        SKCanvas canvas,
+        SKSurface surface,
+        RenderContext ctx,
+        SKPoint[] face,
+        SKPoint[]? fillFace = null,
+        SKPoint[]? gradFace = null,
+        byte tintTopAlpha = 38,
+        byte tintBottomAlpha = 11,
+        SKColor? tintColor = null)
     {
-        using var path = Polygon(face);
-        canvas.Save();
-        canvas.ClipPath(path, SKClipOperation.Intersect, true);
+        // fillFace：磨砂底与着色都按这个（屏幕空间水平外扩 1px 的）四边形铺，盖住相邻面之间
+        // 抗锯齿 clip 的过渡带。
+        var fill = fillFace ?? face;
+        using var clipPath = Polygon(fill);
 
-        if (ctx.FrostedBackdrop is { } backdrop)
+        // 着色渐变按整道墙的投影范围归一化，切段后仍连续，不在切口处重置明暗。
+        var g = gradFace ?? face;
+        var topY = g.Min(q => q.Y);
+        var bottomY = g.Max(q => q.Y);
+        var cx = g.Average(q => q.X);
+        var tintBase = tintColor ?? ctx.Theme.WallTint;
+        using var shader = SKShader.CreateLinearGradient(
+            new SKPoint(cx, topY),
+            new SKPoint(cx, bottomY),
+            new[]
+            {
+                tintBase.WithAlpha(tintTopAlpha),
+                tintBase.WithAlpha(tintBottomAlpha)
+            },
+            SKShaderTileMode.Clamp);
+
+        canvas.Save();
+        // 抗锯齿 clip：斜向顶边不能出锯齿。边界像素的半透明必须是「底图 + 着色」整体半透明，
+        // 所以两者合成一个 shader 一次画完。若分两次画，后画墙面的边界像素只着色一半、
+        // 提亮不足，就会留下一列比两侧暗的 1px 竖黑线；合成后相邻墙面颜色相同，接缝不可见。
+        canvas.ClipPath(clipPath, SKClipOperation.Intersect, true);
+
+        // 左右切口改用像素对齐的硬边收口，抗锯齿只留给斜向的顶边 / 底边。
+        // 切段后每段的左右边都是屏幕竖直线，相邻段又各外扩 2px 互相压住；若竖边也走抗锯齿，
+        // 重叠带里两层半透明磨砂会互相叠色，在墙上留下一列列比两侧更亮的 1px 竖线
+        // （墙面暗、背后地板亮时最明显，就是那排"白色竖线"）。硬边只管覆盖、不混合。
+        var fb = clipPath.Bounds;
+        float hardLeft;
+        float hardRight;
+        if (ctx.Frosted)
         {
-            using var paint = new SKPaint { IsAntialias = true };
-            canvas.DrawImage(backdrop, 0, 0, paint);
+            // 磨砂面不透明，相邻面重叠只是后画的盖住先画的，重叠反而能盖住缝。
+            hardLeft = (float)Math.Floor(face.Min(q => q.X));
+            hardRight = (float)Math.Ceiling(face.Max(q => q.X));
         }
         else
         {
-            using var snapshot = surface.Snapshot();
-            using var filter = SKImageFilter.CreateBlur((float)(8 * ctx.Dpi), (float)(8 * ctx.Dpi));
-            using var paint = new SKPaint { IsAntialias = true, ImageFilter = filter };
-            canvas.DrawImage(snapshot, 0, 0, paint);
+            // 非磨砂是半透明着色：重叠 = 叠两次色出亮线，各留抗锯齿 = 两个半像素叠成暗线。
+            // 唯一不出线的做法是让相邻面在同一个像素格上「对缝」——共用的那条竖边
+            // 在同墙上投影出的 X 完全相同，四舍五入后必然得到同一个整数，
+            // 于是前一段画到该像素左侧、后一段从该像素画起，不重不漏。
+            hardLeft = (float)Math.Round(face.Min(q => q.X), MidpointRounding.AwayFromZero);
+            hardRight = (float)Math.Round(face.Max(q => q.X), MidpointRounding.AwayFromZero);
         }
 
-        var topY = face.Min(q => q.Y);
-        var bottomY = face.Max(q => q.Y);
-        var cx = face.Average(q => q.X);
-        using (var shader = SKShader.CreateLinearGradient(
-                   new SKPoint(cx, topY),
-                   new SKPoint(cx, bottomY),
-                   new[]
-                   {
-                       ctx.Theme.WallTint.WithAlpha(38),
-                       ctx.Theme.WallTint.WithAlpha(11)
-                   },
-                   SKShaderTileMode.Clamp))
-        using (var tint = new SKPaint { IsAntialias = true, Shader = shader })
+        if (hardLeft > fb.Left + 0.01f)
         {
-            canvas.DrawPath(path, tint);
+            canvas.ClipRect(new SKRect(hardLeft, -100000f, 100000f, 100000f), SKClipOperation.Intersect, false);
+        }
+
+        if (hardRight < fb.Right - 0.01f)
+        {
+            canvas.ClipRect(new SKRect(-100000f, -100000f, hardRight, 100000f), SKClipOperation.Intersect, false);
+        }
+
+        if (!ctx.Frosted)
+        {
+            // 关闭墙体模糊：不取底图、不跑模糊，只用着色把玻璃面画实一点，
+            // 观感从「磨砂玻璃」变成「干净的一块半透明玻璃」。
+            var flatTop = (byte)Math.Clamp(tintTopAlpha + 26, 0, 255);
+            var flatBottom = (byte)Math.Clamp(tintBottomAlpha + 14, 0, 255);
+            using var flatShader = SKShader.CreateLinearGradient(
+                new SKPoint(cx, topY),
+                new SKPoint(cx, bottomY),
+                new[]
+                {
+                    tintBase.WithAlpha(flatTop),
+                    tintBase.WithAlpha(flatBottom)
+                },
+                SKShaderTileMode.Clamp);
+            using var flatPaint = new SKPaint { IsAntialias = false, Shader = flatShader };
+            canvas.DrawRect(clipPath.Bounds, flatPaint);
+            canvas.Restore();
+            return;
+        }
+
+        if (ctx.FrostedBackdrop is { } backdrop)
+        {
+            // 拖动期间的底图是降采样版：采样矩阵放大回屏幕像素，才和墙面对得上
+            var sx = ctx.FrostedBackdropScaleX;
+            var sy = ctx.FrostedBackdropScaleY;
+            using var imageShader = sx > 1.001f || sy > 1.001f
+                ? backdrop.ToShader(
+                    SKShaderTileMode.Clamp,
+                    SKShaderTileMode.Clamp,
+                    new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear),
+                    SKMatrix.CreateScale(sx, sy))
+                : backdrop.ToShader();
+            using var composed = SKShader.CreateCompose(imageShader, shader, SKBlendMode.SrcOver);
+            using var paint = new SKPaint { IsAntialias = false, Shader = composed };
+            canvas.DrawRect(clipPath.Bounds, paint);
+        }
+        else
+        {
+            // 无缓存底图（非快速玻璃模式）：现拍现模糊，退化为两遍绘制。
+            using var snapshot = surface.Snapshot();
+            using var imageShader = snapshot.ToShader();
+            using var filter = SKImageFilter.CreateBlur((float)(5 * ctx.Dpi), (float)(5 * ctx.Dpi));
+            using var blurPaint = new SKPaint { IsAntialias = false, Shader = imageShader, ImageFilter = filter };
+            canvas.DrawRect(clipPath.Bounds, blurPaint);
+            using var tint = new SKPaint { IsAntialias = false, Shader = shader };
+            canvas.DrawRect(clipPath.Bounds, tint);
         }
 
         canvas.Restore();
@@ -1445,20 +2569,8 @@ public sealed class FloorPlanRenderer
             p.Project(b.X1, b.Y1, b.Z1),
             p.Project(b.X0, b.Y1, b.Z1)
         };
-        var xFace = new[]
-        {
-            p.Project(b.X1, b.Y0, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X1, b.Y0, b.Z1)
-        };
-        var yFace = new[]
-        {
-            p.Project(b.X0, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X0, b.Y1, b.Z1)
-        };
+        var xFace = FrontXFace(p, b);
+        var yFace = FrontYFace(p, b);
 
         var largeIsY = (b.X1 - b.X0) >= (b.Y1 - b.Y0);
         var large = largeIsY ? yFace : xFace;
@@ -1533,11 +2645,13 @@ public sealed class FloorPlanRenderer
         SKColor color,
         float topFactor,
         float bottomFactor,
-        double dpi)
+        double dpi,
+        IReadOnlyList<SKPoint>? gradFrom = null)
     {
-        var minY = points.Min(q => q.Y);
-        var maxY = points.Max(q => q.Y);
-        var cx = points.Average(q => q.X);
+        var g = gradFrom ?? points;
+        var minY = g.Min(q => q.Y);
+        var maxY = g.Max(q => q.Y);
+        var cx = g.Average(q => q.X);
         using var path = Polygon(points);
         using var shader = SKShader.CreateLinearGradient(
             new SKPoint(cx, minY),
@@ -1747,6 +2861,12 @@ public sealed class FloorPlanRenderer
                     : f with { Color = neutral };
             }
 
+            // 2.5D 是「剖切模型」：样张的墙只砌到 1.05m（WallHeight），家具也一起切。
+            // 不切的话，2 米高的衣柜 / 冰箱会从墙顶上冒出来，看着像竖在屋里的一根白柱子，
+            // 也就是用户说的「家具特别大」。壁挂类（Z>0）不动，它们本来就挂在墙上。
+            if (scene.WallHeight > 0.6 && f.Z <= 0.05 && f.H > scene.WallHeight - 0.05)
+                f = f with { H = scene.WallHeight - 0.03 };
+
             switch (f.Kind)
             {
                 // 地毯由 DrawRugs 平铺，这里跳过；绿植 / 挂画在白模里移除
@@ -1810,6 +2930,9 @@ public sealed class FloorPlanRenderer
                 case FurnitureKind.AirConditioner:
                     BuildClaySlim(ops, f, ctx);
                     break;
+                case FurnitureKind.AirConditionerFloor:
+                    BuildClayFloorAc(ops, f, ctx);
+                    break;
                 default:
                     BuildClayCabinet(ops, f, ctx);
                     break;
@@ -1826,9 +2949,10 @@ public sealed class FloorPlanRenderer
         double round = 0.24,
         float top = 1.05f,
         float x = 0.95f,
-        float y = 0.86f)
+        float y = 0.86f,
+        double bias = 0)
     {
-        var depth = DepthOf(ctx.Projector, box);
+        var depth = DepthOf(ctx.Projector, box) + bias;
         ops.Add(new DrawOp(depth, (canvas, _, c) =>
             DrawClayBox(canvas, c, box, color, top, x, y, round)));
     }
@@ -1851,20 +2975,8 @@ public sealed class FloorPlanRenderer
             p.Project(b.X1, b.Y1, b.Z1),
             p.Project(b.X0, b.Y1, b.Z1)
         };
-        var xFace = new[]
-        {
-            p.Project(b.X1, b.Y0, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X1, b.Y0, b.Z1)
-        };
-        var yFace = new[]
-        {
-            p.Project(b.X0, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z0),
-            p.Project(b.X1, b.Y1, b.Z1),
-            p.Project(b.X0, b.Y1, b.Z1)
-        };
+        var xFace = FrontXFace(p, b);
+        var yFace = FrontYFace(p, b);
 
         FillFace(canvas, yFace, color, yFactor * 0.96f, yFactor * 0.72f, ctx.Dpi);
         FillFace(canvas, xFace, color, xFactor, xFactor * 0.78f, ctx.Dpi);
@@ -1908,11 +3020,22 @@ public sealed class FloorPlanRenderer
     private static float Dist(SKPoint a, SKPoint b) =>
         (float)Math.Sqrt(Math.Pow(a.X - b.X, 2) + Math.Pow(a.Y - b.Y, 2));
 
-    /// <summary>四边形圆角路径：每个角用 ArcTo 圆弧过渡，切掉尖角。</summary>
+    /// <summary>
+    /// 四边形圆角路径：每个角用二次贝塞尔切角。
+    /// 以前用 ArcTo 圆弧过渡，等距投影下顶面是扁平行四边形，两者一冲突圆弧就往外鼓，
+    /// 半径稍大（枕头、床垫）就变成一圈波浪形的花瓣，看起来就是"枕头变形"。
+    /// 贝塞尔切角永远落在原来的两条边之间，半径再大、角度再斜也不会外凸。
+    /// </summary>
     private static SKPath RoundedQuadPath(SKPoint[] pts, float radius)
     {
         var path = new SKPath();
-        static SKPoint EdgePoint(SKPoint from, SKPoint to, float dist)
+        var count = pts.Length;
+        if (count < 3)
+        {
+            return Polygon(pts);
+        }
+
+        static SKPoint Towards(SKPoint from, SKPoint to, float dist)
         {
             var dx = to.X - from.X;
             var dy = to.Y - from.Y;
@@ -1922,16 +3045,25 @@ public sealed class FloorPlanRenderer
                 return from;
             }
 
-            var t = Math.Min(dist / len, 0.5f);
+            // 单条边最多吃掉一半：相邻两个角的切点刚好接上，不会交叉出尖刺
+            var t = Math.Min(dist, len * 0.5f) / len;
             return new SKPoint(from.X + dx * t, from.Y + dy * t);
         }
 
-        path.MoveTo(EdgePoint(pts[0], pts[1], radius));
-        for (var i = 1; i <= pts.Length; i++)
+        var enter = new SKPoint[count];
+        var exit = new SKPoint[count];
+        for (var i = 0; i < count; i++)
         {
-            var corner = pts[i % pts.Length];
-            var next = pts[(i + 1) % pts.Length];
-            path.ArcTo(corner, EdgePoint(corner, next, radius), radius);
+            var cur = pts[i];
+            enter[i] = Towards(cur, pts[(i + count - 1) % count], radius);
+            exit[i] = Towards(cur, pts[(i + 1) % count], radius);
+        }
+
+        path.MoveTo(enter[0]);
+        for (var i = 0; i < count; i++)
+        {
+            path.QuadTo(pts[i], exit[i]);
+            path.LineTo(enter[(i + 1) % count]);
         }
 
         path.Close();
@@ -1984,6 +3116,21 @@ public sealed class FloorPlanRenderer
         }
     }
 
+    /// <summary>
+    /// 一件家具整体作为一次绘制：组内按「远 → 近、下 → 上」手工叠。
+    /// 以前每个体块各自进深度队列，同一件家具里薄的东西（枕头、扶手、坐垫）会被
+    /// 座体 / 床垫整块盖掉，转到某个角度就少一块；合成一组后内部顺序永远稳定。
+    /// </summary>
+    private static void AddFurnitureGroup(
+        List<DrawOp> ops,
+        RenderContext ctx,
+        FurnitureSpec f,
+        Action<SKCanvas, RenderContext> draw)
+    {
+        var depth = ctx.Projector.ViewDepth(f.X + f.W / 2, f.Y + f.D / 2, f.Z + f.H / 2) + 0.02;
+        ops.Add(new DrawOp(depth, (canvas, _, c) => draw(canvas, c)));
+    }
+
     private static void BuildClayBed(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = f.Color ?? C(0xC9CDD3);
@@ -1991,11 +3138,38 @@ public sealed class FloorPlanRenderer
         var l = fr.Length;
         var d = fr.Depth;
 
-        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, l, d, 0.28), Scale(body, 0.96f), 0.18);
-        AddRoundedBox(ops, ctx, fr.Box(0.04, 0.06, 0.28, l - 0.04, d - 0.05, 0.46), Scale(body, 1.10f), 0.20);
-        AddRoundedBox(ops, ctx, fr.Box(0.08, 0.10, 0.46, l * 0.46, 0.42, 0.58), Scale(body, 1.22f), 0.32);
-        AddRoundedBox(ops, ctx, fr.Box(l - l * 0.46, 0.10, 0.46, l - 0.08, 0.42, 0.58), Scale(body, 1.22f), 0.32);
-        AddRoundedBox(ops, ctx, fr.Box(-0.02, -0.06, 0, l + 0.02, 0.06, 0.90), Scale(body, 0.98f), 0.30);
+        var baseH = Math.Max(0.18, f.H * 0.46);
+        var mattressTop = Math.Max(baseH + 0.14, f.H - 0.08);
+        var headTop = Math.Max(mattressTop + 0.30, 0.88);
+        var pillowBack = 0.14;
+        var pillowFront = Math.Min(d * 0.44, pillowBack + 0.30);
+        var pillowTop = mattressTop + 0.13;
+        const double side = 0.12;
+        const double gap = 0.08;
+        var pillowW = Math.Max(0.18, (l - side * 2 - gap) / 2);
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            // 床头板在最远侧（局部 v=0），先画，后面不会被床垫盖住
+            DrawClayBox(canvas, c, fr.Box(-0.02, -0.05, 0, l + 0.02, 0.06, headTop),
+                Scale(body, 0.97f), 1.05f, 0.95f, 0.86f, 0.26);
+
+            // 床架 → 床垫 → 枕头 → 被子，从下往上、从远到近叠
+            DrawClayBox(canvas, c, fr.Box(0, 0.02, 0, l, d, baseH),
+                Scale(body, 0.94f), 1.02f, 0.94f, 0.84f, 0.16);
+            DrawClayBox(canvas, c, fr.Box(0.05, 0.10, baseH - 0.03, l - 0.05, d - 0.04, mattressTop),
+                Scale(body, 1.12f), 1.06f, 0.97f, 0.88f, 0.22);
+
+            // 枕头：两只并排贴着床头，圆角用切角，投影再扁也不会鼓成花瓣
+            DrawClayBox(canvas, c, fr.Box(side, pillowBack, mattressTop - 0.02, side + pillowW, pillowFront, pillowTop),
+                Scale(body, 1.30f), 1.06f, 0.98f, 0.90f, 0.32);
+            DrawClayBox(canvas, c, fr.Box(l - side - pillowW, pillowBack, mattressTop - 0.02, l - side, pillowFront, pillowTop),
+                Scale(body, 1.30f), 1.06f, 0.98f, 0.90f, 0.32);
+
+            // 床尾的被子：压在最上面，靠近镜头，最后画
+            DrawClayBox(canvas, c, fr.Box(0.05, d * 0.46, mattressTop - 0.04, l - 0.05, d - 0.05, mattressTop + 0.05),
+                Scale(body, 1.04f), 1.04f, 0.95f, 0.86f, 0.20);
+        });
     }
 
     private static void BuildClaySofa(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
@@ -2005,19 +3179,44 @@ public sealed class FloorPlanRenderer
         var l = fr.Length;
         var d = fr.Depth;
 
-        // 靠背固定贴局部 v=0 那侧，旋转时整组一起转（0/90/180/270 四档各自成一个朝向）
-        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, l, d, 0.38), body, 0.18);
-        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0.38, l, 0.24, 0.74), Scale(body, 1.04f), 0.22);
-        AddRoundedBox(ops, ctx, fr.Box(0, 0, 0, 0.18, d, 0.58), Scale(body, 1.06f), 0.24);
-        AddRoundedBox(ops, ctx, fr.Box(l - 0.18, 0, 0, l, d, 0.58), Scale(body, 1.06f), 0.24);
+        // 靠背固定贴局部 v=0 那侧，整组走同一个顺时针坐标系：
+        // 以前沙发自己写了一套逆时针映射，转 90° 时靠背会翻到反方向，看着像跳了一下。
+        // 尺寸用真实沙发的绝对比例（座面 0.38 / 扶手 0.58 / 靠背 0.74），再被家具 H 夹住：
+        // 层高只有 1.05 的样张里，沙发若按 0.8 的 H 整只撑满，看起来就是一座比墙还高的方盒子。
+        var arm = Math.Min(0.17, l * 0.11);
+        var back = Math.Min(0.24, d * 0.26);
+        var seatH = Math.Min(0.36, Math.Max(0.26, f.H * 0.48));
+        var armTop = Math.Min(f.H, Math.Max(seatH + 0.14, 0.54));
+        var backTop = Math.Min(f.H, Math.Max(armTop + 0.16, 0.76));
+        var padTop = Math.Min(backTop - 0.02, seatH + 0.07);
+
+        // 两块坐垫中间只留一道浅缝：不是两坨鼓起来的枕头，是「坐的地方」有分格
+        var inner = Math.Max(0.2, l - arm * 2);
+        var gap = 0.03;
+        var pad = (inner - gap) / 2;
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            // 座体 → 靠背 → 两块薄坐垫 → 两只扶手（最后画）：
+            // 座面靠坐垫抬高一档，前面留出座体前脸，才像沙发，而不是一只掀了盖子的托盘。
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0, l, d, seatH),
+                body, 1.02f, 0.94f, 0.84f, 0.14);
+            DrawClayBox(canvas, c, fr.Box(0, 0, seatH - 0.04, l, back, backTop),
+                Scale(body, 1.04f), 1.04f, 0.95f, 0.88f, 0.18);
+            DrawClayBox(canvas, c, fr.Box(arm, back, seatH - 0.01, arm + pad, d - 0.02, padTop),
+                Scale(body, 1.07f), 1.04f, 0.95f, 0.88f, 0.12);
+            DrawClayBox(canvas, c, fr.Box(arm + pad + gap, back, seatH - 0.01, l - arm, d - 0.02, padTop),
+                Scale(body, 1.07f), 1.04f, 0.95f, 0.88f, 0.12);
+            // 扶手做满整个进深（从靠背背面到前沿），和靠背接成一整块，转角不留缝
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0, arm, d, armTop),
+                Scale(body, 1.05f), 1.05f, 0.95f, 0.86f, 0.16);
+            DrawClayBox(canvas, c, fr.Box(l - arm, 0, 0, l, d, armTop),
+                Scale(body, 1.05f), 1.05f, 0.95f, 0.86f, 0.16);
+        });
     }
 
     private static void BuildClayTable(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        var x0 = f.X;
-        var y0 = f.Y;
-        var x1 = f.X + f.W;
-        var y1 = f.Y + f.D;
         var body = f.Color ?? C(0xC9CDD3);
         var topZ = Math.Max(0.45, f.H);
 
@@ -2027,98 +3226,185 @@ public sealed class FloorPlanRenderer
             ? Math.Min(0.06, Math.Min(f.W, f.D) * 0.08)
             : Math.Min(0.30, Math.Min(f.W, f.D) * 0.5);
 
-        AddRoundedBox(ops, ctx, new Box3(x0, y0, topZ - 0.05, x1, y1, topZ), Scale(body, 1.10f), corner);
-        AddRoundedBox(
-            ops, ctx,
-            new Box3(x0 + f.W * 0.32, y0 + f.D * 0.32, 0, x1 - f.W * 0.32, y1 - f.D * 0.32, topZ - 0.05),
-            Scale(body, 0.94f), corner * 0.8);
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            // 桌腿 → 桌面：桌面永远压在桌腿上
+            DrawClayBox(canvas, c, new Box3(
+                    f.X + f.W * 0.32, f.Y + f.D * 0.32, 0,
+                    f.X + f.W * 0.68, f.Y + f.D * 0.68, topZ - 0.05),
+                Scale(body, 0.94f), 1.05f, 0.95f, 0.86f, corner * 0.8);
+            DrawClayBox(canvas, c, new Box3(f.X, f.Y, topZ - 0.05, f.X + f.W, f.Y + f.D, topZ),
+                Scale(body, 1.10f), 1.05f, 0.95f, 0.86f, corner);
+        });
     }
 
     private static void BuildClaySeat(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        var x0 = f.X;
-        var y0 = f.Y;
-        var x1 = f.X + f.W;
-        var y1 = f.Y + f.D;
         var body = f.Color ?? C(0xC9CDD3);
         var isChair = f.Kind == FurnitureKind.Chair;
         var topZ = Math.Max(0.42, f.H);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
 
-        AddRoundedBox(ops, ctx, new Box3(x0, y0, topZ - 0.06, x1, y1, topZ), Scale(body, 1.10f), 0.34);
-        AddRoundedBox(
-            ops, ctx,
-            new Box3(x0 + f.W * 0.30, y0 + f.D * 0.30, 0, x1 - f.W * 0.30, y1 - f.D * 0.30, topZ - 0.06),
-            Scale(body, 0.94f), 0.26);
-        if (isChair)
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
         {
-            AddRoundedBox(ops, ctx, new Box3(x0 + 0.02, y0, topZ - 0.06, x1 - 0.02, y0 + 0.05, topZ + 0.30), Scale(body, 1.04f), 0.40);
-        }
+            // 底座 → 座面 → 椅背（椅背固定在局部 v=0 那侧，跟着旋转走）
+            DrawClayBox(canvas, c, fr.Box(l * 0.30, d * 0.30, 0, l - l * 0.30, d - d * 0.30, topZ - 0.06),
+                Scale(body, 0.94f), 1.05f, 0.95f, 0.86f, 0.26);
+            DrawClayBox(canvas, c, fr.Box(0, 0, topZ - 0.06, l, d, topZ),
+                Scale(body, 1.10f), 1.05f, 0.95f, 0.86f, 0.34);
+            if (isChair)
+            {
+                DrawClayBox(canvas, c, fr.Box(0.02, 0, topZ - 0.06, l - 0.02, 0.05, topZ + 0.30),
+                    Scale(body, 1.04f), 1.05f, 0.95f, 0.86f, 0.40);
+            }
+        });
     }
 
     private static void BuildClayCounter(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = f.Color ?? C(0xC9CDD3);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, 0, f.X + f.W, f.Y + f.D, Math.Max(0.3, f.H - 0.04)), body, 0.16);
-        AddRoundedBox(
-            ops, ctx,
-            new Box3(f.X - 0.015, f.Y - 0.015, Math.Max(0.3, f.H - 0.04), f.X + f.W + 0.015, f.Y + f.D + 0.015, f.H),
-            Scale(body, 1.12f), 0.20);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
+        var top = Math.Max(0.3, f.H - 0.04);
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            // 橱柜同样是直角柜体，台面也是平直四边，不做圆角
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0, l, d, top), body, 1.05f, 0.95f, 0.86f, 0.0);
+            DrawClayBox(canvas, c, fr.Box(-0.015, -0.015, top, l + 0.015, d + 0.015, f.H),
+                Scale(body, 1.12f), 1.05f, 0.95f, 0.86f, 0.0);
+        });
     }
 
     private static void BuildClayAppliance(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = new SKColor(0xEC, 0xEE, 0xF0);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H), body, 0.14);
-        // 门缝细线，保持一点产品感
-        AddLine(
-            ops, ctx,
-            f.X + 0.02, f.Y + f.D, f.Z + f.H * 0.55,
-            f.X + f.W - 0.02, f.Y + f.D, f.Z + f.H * 0.55,
-            Scale(body, 0.82f).WithAlpha(120), 0.7, 0.03);
+        var fr = FurnitureFrame.Of(f);
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, fr.Length, fr.Depth, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.14);
+
+            // 门缝细线，保持一点产品感：贴着局部 v=Depth 那面，跟着旋转走
+            var (x0, y0) = fr.Map(0.02, fr.Depth);
+            var (x1, y1) = fr.Map(fr.Length - 0.02, fr.Depth);
+            using var paint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = (float)(0.7 * c.Dpi),
+                Color = Scale(body, 0.82f).WithAlpha(120)
+            };
+            canvas.DrawLine(
+                c.Projector.Project(x0, y0, f.Z + f.H * 0.55),
+                c.Projector.Project(x1, y1, f.Z + f.H * 0.55),
+                paint);
+        });
     }
 
     private static void BuildClayToilet(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = new SKColor(0xEDEFF1);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, 0, f.X + f.W, f.Y + f.D, 0.38), body, 0.26);
-        AddRoundedBox(ops, ctx, new Box3(f.X + 0.04, f.Y + f.D - 0.16, 0.38, f.X + f.W - 0.04, f.Y + f.D, 0.44), Scale(body, 1.02f), 0.30);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, 0.30, f.X + f.W, f.Y + 0.16, 0.70), body, 0.18);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0, l, d, 0.38), body, 1.05f, 0.95f, 0.86f, 0.26);
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0.30, l, Math.Min(0.16, d * 0.3), 0.70), body, 1.05f, 0.95f, 0.86f, 0.18);
+            DrawClayBox(canvas, c, fr.Box(0.04, d - Math.Min(0.16, d * 0.3), 0.38, l - 0.04, d, 0.44),
+                Scale(body, 1.02f), 1.05f, 0.95f, 0.86f, 0.30);
+        });
     }
 
     private static void BuildClayVanity(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = new SKColor(0xE6E9EC);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, 0, f.X + f.W, f.Y + f.D, Math.Max(0.3, f.H - 0.05)), body, 0.16);
-        AddRoundedBox(
-            ops, ctx,
-            new Box3(f.X - 0.01, f.Y - 0.01, Math.Max(0.3, f.H - 0.05), f.X + f.W + 0.01, f.Y + f.D + 0.01, f.H),
-            Scale(body, 1.06f), 0.22);
+        var fr = FurnitureFrame.Of(f);
+        var top = Math.Max(0.3, f.H - 0.05);
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, 0, fr.Length, fr.Depth, top), body, 1.05f, 0.95f, 0.86f, 0.16);
+            DrawClayBox(canvas, c, fr.Box(-0.01, -0.01, top, fr.Length + 0.01, fr.Depth + 0.01, f.H),
+                Scale(body, 1.06f), 1.05f, 0.95f, 0.86f, 0.22);
+        });
     }
 
     private static void BuildClayTray(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = Scale(f.Color ?? C(0xDDE2E2), 1.0f);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + Math.Max(0.05, f.H)), Scale(body, 1.04f), 0.30);
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + Math.Max(0.05, f.H)),
+                Scale(body, 1.04f), 1.05f, 0.95f, 0.86f, 0.30);
+        });
     }
 
     private static void BuildClaySlim(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = new SKColor(0xEDEFF1);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H), body, 0.38);
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H),
+                body, 1.05f, 0.95f, 0.86f, 0.38);
+        });
+    }
+
+    /// <summary>
+    /// 立式空调：细高圆角柜，正面一条出风带 + 顶上一圈浅色盖板，
+    /// 和贴墙的挂机（扁薄板）一眼就能分开。
+    /// </summary>
+    private static void BuildClayFloorAc(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
+    {
+        var body = new SKColor(0xEDEFF1);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
+        var z0 = f.Z;
+        var z1 = f.Z + f.H;
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, z0, l, d, z1), body, 1.05f, 0.95f, 0.86f, 0.34);
+            // 正面出风带：上三分之一处一条压深的横槽，远看像空调格栅
+            var bandLo = z0 + Math.Max(0.12, f.H * 0.52);
+            var bandHi = Math.Min(z1 - 0.05, bandLo + Math.Max(0.06, f.H * 0.10));
+            if (bandHi > bandLo)
+            {
+                DrawClayBox(canvas, c, fr.Box(0.02, d - 0.012, bandLo, l - 0.02, d + 0.002, bandHi),
+                    new SKColor(0xD5D9DE), 1.05f, 0.95f, 0.86f, 0.20);
+            }
+
+            // 顶部盖板略浅一档，柱体不再是根光溜溜的白棍
+            DrawClayBox(canvas, c, fr.Box(0.012, 0.012, z1 - Math.Min(0.05, f.H * 0.04), l - 0.012, d - 0.012, z1),
+                new SKColor(0xF7F8FA), 1.05f, 0.95f, 0.86f, 0.26);
+        });
     }
 
     private static void BuildClayCabinet(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = f.Color ?? C(0xC9CDD3);
-        AddRoundedBox(ops, ctx, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H), body, 0.14);
-        // 顶盖略浅一点，体块更有层次
-        if (f.H > 0.4)
+        // 衣柜 / 书架这类到顶柜只有一面有门缝，跟着旋转坐标系走才不会转完还朝着原来的墙
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
         {
-            AddRoundedBox(
-                ops, ctx,
-                new Box3(f.X + 0.015, f.Y + 0.015, f.Z + f.H - 0.035, f.X + f.W - 0.015, f.Y + f.D - 0.015, f.Z + f.H),
-                Scale(body, 1.08f), 0.24);
-        }
+            // 柜子一律直角：衣柜 / 书架 / 床头柜 / 斗柜 / 电视柜都不做圆角，轮廓干脆
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.0);
+            // 顶盖略浅一点，体块更有层次；固定排在柜体之后，旋转时不会被柜身盖掉
+            if (f.H > 0.4)
+            {
+                DrawClayBox(canvas, c, fr.Box(0.015, 0.015, f.Z + f.H - 0.035, l - 0.015, d - 0.015, f.Z + f.H),
+                    Scale(body, 1.08f), 1.05f, 0.95f, 0.86f, 0.0);
+            }
+        });
     }
 
     /// <summary>
@@ -2834,7 +4120,7 @@ public sealed class FloorPlanRenderer
                 C(0xE3CFAF), 1.12f, 0.94f, 0.84f);
 
             var center = P(c, cx, cy, f.H - 0.08);
-            var radius = (float)(0.55 * c.Projector.Scale);
+            var radius = (float)(0.55 * Math.Clamp(f.Glow, 0.3, 3.0) * c.Projector.Scale);
             using var shader = SKShader.CreateRadialGradient(
                 center, radius,
                 new[] { c.Theme.Lamp.WithAlpha(90), c.Theme.Lamp.WithAlpha(0) },
@@ -2865,7 +4151,7 @@ public sealed class FloorPlanRenderer
                 C(0xE3CFAF), 1.12f, 0.94f, 0.84f);
 
             var center = P(c, cx, cy, z0 + f.H - 0.04);
-            var radius = (float)(0.32 * c.Projector.Scale);
+            var radius = (float)(0.32 * Math.Clamp(f.Glow, 0.3, 3.0) * c.Projector.Scale);
             using var shader = SKShader.CreateRadialGradient(
                 center, radius,
                 new[] { c.Theme.Lamp.WithAlpha(110), c.Theme.Lamp.WithAlpha(0) },
@@ -2923,7 +4209,7 @@ public sealed class FloorPlanRenderer
                 canvas.DrawCircle(bulb, (float)(0.045 * c.Projector.Scale), bulbPaint);
             }
 
-            var radius = (float)(0.32 * c.Projector.Scale);
+            var radius = (float)(0.32 * Math.Clamp(f.Glow, 0.3, 3.0) * c.Projector.Scale);
             using var shader = SKShader.CreateRadialGradient(
                 bulb, radius,
                 new[] { c.Theme.Lamp.WithAlpha(75), c.Theme.Lamp.WithAlpha(0) },
@@ -2995,3 +4281,5 @@ public sealed class FloorPlanRenderer
     }
 
 }
+
+

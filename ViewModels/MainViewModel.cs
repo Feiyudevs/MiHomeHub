@@ -1379,7 +1379,11 @@ public partial class MainViewModel : ObservableObject
                 if (spec == null || generation != _loadGeneration) return;
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    foreach (var d in group) d.ApplySpec(spec);
+                    foreach (var d in group)
+                    {
+                        d.ApplySpec(spec);
+                        NormalizeLightRange(d);
+                    }
                     if (DrawerDevice != null && group.Any(x => ReferenceEquals(x, DrawerDevice)))
                     {
                         BuildSpecPanel(DrawerDevice);
@@ -2614,6 +2618,7 @@ public partial class MainViewModel : ObservableObject
         // 自定义色温区间同样只认 did：实例换代、规格重解析后重新套一遍
         foreach (var d in _visibleDevices)
         {
+            NormalizeLightRange(d);
             if (AppSettingsStore.TryGetLightRange(d.Did, out var ctMin, out var ctMax))
                 d.ApplyLightRangeOverride(ctMin, ctMax);
             else

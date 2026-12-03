@@ -17,6 +17,9 @@ public static class IconStyleStore
     /// <summary>true = 厚涂玻璃 SVG；false = 细线描边。</summary>
     public static bool Glass { get; private set; } = true;
 
+    /// <summary>图标风格变了：已经画出来的图标（比如户型编辑器的房间清单）跟着换一套。</summary>
+    public static event EventHandler? Changed;
+
     static IconStyleStore()
     {
         try
@@ -36,6 +39,7 @@ public static class IconStyleStore
     public static void Set(bool glass)
     {
         Glass = glass;
+        Changed?.Invoke(null, EventArgs.Empty);
         var payload = JsonSerializer.Serialize(new { style = glass ? "glass" : "line" });
         _ = Task.Run(() =>
         {
