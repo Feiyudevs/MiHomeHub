@@ -10,7 +10,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using MiHomeHub.Services;
 using MiHomeHub.Services.Setup;
@@ -166,39 +165,13 @@ public partial class SetupWindow : Window
 
         try
         {
-            var top = TopLevel.GetTopLevel(this);
-            if (top?.StorageProvider is null) return;
+            // 不用系统的文件夹对话框：IFileOpenDialog 会把本机第三方 Shell 扩展加载进安装器进程，
+            // 个别 Win11 机器上点「更改」就整窗卡死、只能结束进程。改走自己画的选择窗。
+            var picker = new FolderPickerWindow(_service.TargetRootOverride ?? _preview.Root);
+            var picked = await picker.ShowDialog<string?>(this);
+            if (string.IsNullOrWhiteSpace(picked)) return;
 
-            var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-            {
-                Title = "选择 MiHomeHub 安装位置",
-                AllowMultiple = false,
-            });
-            if (folders.Count == 0) return;
-
-            var path = folders[0].TryGetLocalPath();
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                SetHint("只支持选择本机文件夹");
-                return;
-            }
-
-            var normalized = SetupFiles.Normalize(path);
-            try
-            {
-                SetupPaths.ValidateTargetRoot(normalized);
-            }
-            catch (Exception) when (!IsDriveRoot(normalized))
-            {
-                // 用户往往直接选 D:\Apps 这种已有目录：自动落到其下的 MiHomeHub 子目录。
-                var child = SetupFiles.Normalize(Path.Combine(normalized, "MiHomeHub"));
-                SetupPaths.ValidateTargetRoot(child);
-                normalized = child;
-            }
-
-            _service.TargetRootOverride = normalized;
-            TxtInstallPath.Text = normalized;
-            SetHint("安装不会改动你已有的桌面布局与设置");
+            ApplyTargetRoot(picked);
         }
         catch (Exception ex)
         {
@@ -207,11 +180,42 @@ public partial class SetupWindow : Window
         }
     }
 
-    private static bool IsDriveRoot(string path)
+    /// <summary>
+    /// 选中的目录落到安装根：空目录直接用它；非空目录（用户常直接选 D:\Apps）或盘根
+    /// 自动落到其下的 MiHomeHub 子目录——卸载只删这个子目录，不会带走别人的文件。
+    /// </summary>
+    private void ApplyTargetRoot(string picked)
     {
-        var volumeRoot = Path.GetPathRoot(path) ?? string.Empty;
-        return string.Equals(path, volumeRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
-               || string.Equals(path, volumeRoot, StringComparison.OrdinalIgnoreCase);
+        var normalized = SetupFiles.Normalize(picked);
+        try
+        {
+            SetupPaths.ValidateTargetRoot(normalized);
+            SetTargetRoot(normalized);
+            return;
+        }
+        catch (Exception first)
+        {
+            try
+            {
+                var child = SetupFiles.Normalize(Path.Combine(normalized, "MiHomeHub"));
+                SetupPaths.ValidateTargetRoot(child);
+                SetTargetRoot(child);
+                return;
+            }
+            catch
+            {
+                // 子目录也不行：报原始目录的原因（权限 / 盘根 / 链接点），更好定位
+                SetHint("该目录不可用：" + first.Message);
+                SetupLog.Fail("choose-target-root", first);
+            }
+        }
+    }
+
+    private void SetTargetRoot(string root)
+    {
+        _service.TargetRootOverride = root;
+        TxtInstallPath.Text = root;
+        SetHint("安装不会改动你已有的桌面布局与设置");
     }
 
     // ────────────────────────────── 安装 ──────────────────────────────

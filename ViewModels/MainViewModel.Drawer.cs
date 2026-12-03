@@ -1165,7 +1165,7 @@ public partial class MainViewModel : ObservableObject
         {
             if (device.IsCurtain)
             {
-                await _client.SetCurtainAsync(device.TargetDid, device.IsOn);
+                await _client.SetCurtainAsync(device.TargetDid, device.IsOn, device.CurtainSchema);
             }
             else if (device.HasActionPower)
             {
@@ -1546,7 +1546,7 @@ public partial class MainViewModel : ObservableObject
                 // 不再让云端的开合度回填（设备往往要到停稳才上报，读数会落后一大截）。
                 if (!device.CurtainPositionInitialized)
                 {
-                    var pos = await client.GetCurtainPositionAsync(device.TargetDid);
+                    var pos = await client.GetCurtainPositionAsync(device.TargetDid, device.CurtainSchema);
                     // 读的时候用户可能已经点了开 / 关：动画已经接手，别再拿旧读数覆盖
                     if (!device.CurtainPositionInitialized && pos is { } p)
                     {
@@ -3190,7 +3190,7 @@ public partial class MainViewModel : ObservableObject
 
         try
         {
-            await _client.SetCurtainMotorAsync(d.TargetDid, motor);
+            await _client.SetCurtainMotorAsync(d.TargetDid, motor, d.CurtainSchema);
             Log($"{d.Name} 窗帘 → {label}");
         }
         catch (Exception ex)

@@ -199,6 +199,10 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public bool CurtainPositionInitialized { get; set; }
 
+    /// <summary>窗帘电机与当前位置的实际 siid/piid（按设备规格解析）；规格没到手时为 null，走旧版默认布局。</summary>
+    [JsonIgnore]
+    public CurtainControlSchema? CurtainSchema { get; private set; }
+
     /// <summary>抽屉里那句状态：打开中 / 关闭中 / 已暂停 / 已打开 / 已关闭 / 半开。</summary>
     [JsonIgnore]
     public string CurtainStateText => CurtainMotion switch
@@ -1121,6 +1125,10 @@ public partial class MijiaDevice : ObservableObject
     {
         _lightMarks = marks is int[] arr ? arr : marks.ToArray();
         var whole = _lightMarks.Contains(0);
+        // 单路插座现在按整机电源显示、没有通道了：以前按那一路 siid 存的灯标搬回整台，
+        // 否则用户标过的灯会在升级后悄悄消失
+        if (!whole && Channels.Count == 0 && HasPower && _lightMarks.Length > 0)
+            whole = true;
         // 整台标注（0）只对「没有通道、整台开关」的设备成立；
         // 规格后来解析出多键时按「每键都是灯」沿用，别把用户标过的灯悄悄丢掉
         if (IsMarkedLight != (whole && Channels.Count == 0))
@@ -1242,8 +1250,22 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore] public bool IsWaterDevice => Category is "water-heater" or "water-purifier";
 
-    /// <summary>是否窗帘（决定抽屉显示打开/暂停/关闭面板）。</summary>
-    [JsonIgnore] public bool IsCurtain => Category == "curtain";
+    /// <summary>
+    /// 是否窗帘（决定抽屉显示打开/暂停/关闭面板）。
+    /// 有些窗帘型号列表里没带 spec_type，这时按 model 兜底（090615.curtain.*、lumi.curtain.*、
+    /// mijia.curtain.* 等），否则整台设备会被当成不可控，怎么点都没有入口。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCurtain
+    {
+        get
+        {
+            if (Category.Contains("curtain", StringComparison.Ordinal)) return true;
+            var m = Model.ToLowerInvariant();
+            return Category.Length == 0 && (m.Contains(".curtain.", StringComparison.Ordinal) ||
+                                            m.StartsWith("mijia.curtain", StringComparison.Ordinal));
+        }
+    }
 
     /// <summary>
     /// 是否风扇类（落地扇 / 循环扇 / 塔扇 / 吊扇）：抽屉里按规格显示档位、摆风、模式。
@@ -1977,6 +1999,66 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
+    /// 按规格解析窗帘的电机指令与当前位置布局。
+    /// 各型号 iid 不统一：平头熊 crus6 是 2/1 与 2/3，米家 1S 一类把 motor-control 放在 2/2、
+    /// 当前位置放在 2/6；写死旧布局会把指令发到只读的 fault 属性上，云端拒收。
+    /// </summary>
+    private void ApplyCurtain(DeviceSpec spec)
+    {
+        if (!IsCurtain)
+        {
+            CurtainSchema = null;
+            return;
+        }
+
+        var motor = spec.Properties.FirstOrDefault(p =>
+                        p.Writable && p.Name == "motor-control" && p.ServiceName == "curtain")
+                    ?? spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "motor-control");
+        if (motor == null)
+        {
+            // 规格里没有电机指令就不猜，保持旧版默认布局
+            CurtainSchema = null;
+            return;
+        }
+
+        var schema = new CurtainControlSchema
+        {
+            HasMotor = true,
+            MotorSiid = motor.Siid,
+            MotorPiid = motor.Piid,
+        };
+
+        // 开 / 关 / 停的取值各型号也可能不同（常见 0/1/2，也有 1/2/3），按规格枚举认
+        foreach (var option in motor.Options)
+        {
+            var text = $"{option.RawLabel} {option.Label}".ToLowerInvariant();
+            if (text.Contains("pause") || text.Contains("暂停") || text.Contains("停止") || text.Contains("stop"))
+                schema.PauseValue = option.Value;
+            else if (text.Contains("open") || text.Contains("打开") || text.Contains("拉开"))
+                schema.OpenValue = option.Value;
+            else if (text.Contains("close") || text.Contains("关闭") || text.Contains("拉上"))
+                schema.CloseValue = option.Value;
+        }
+
+        // 当前位置优先 current-position；只给 target-position 的型号拿它兜底，
+        // 至少不会再把 status（0 停 / 1 开 / 2 关）当成开合度读回来。
+        var position = spec.Properties.FirstOrDefault(p =>
+                           p.Readable && p.Name == "current-position" && p.ServiceName == "curtain")
+                       ?? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == "current-position")
+                       ?? spec.Properties.FirstOrDefault(p =>
+                           p.Readable && p.Name == "target-position" && p.ServiceName == "curtain")
+                       ?? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == "target-position");
+        if (position != null)
+        {
+            schema.HasPosition = true;
+            schema.PositionSiid = position.Siid;
+            schema.PositionPiid = position.Piid;
+        }
+
+        CurtainSchema = schema;
+    }
+
+    /// <summary>
     /// 图标 key：优先 spec_type 里的设备大类；没有 spec_type 时才退回 model 前缀猜，
     /// 有大类但不认识的直接归到通用图标，免得 model 里带 "switch" 的传感器被当成可开关设备。
     /// </summary>
@@ -1991,7 +2073,10 @@ public partial class MijiaDevice : ObservableObject
                 case "switch":
                 case "multi-switch":
                 case "switch-button":
-                case "scene-switch": return "switch";
+                case "scene-switch":
+                    // 第三方常把计量插座报成 switch 大类（型号仍是 xxx.plug.xxx）：
+                    // 按型号认回插座，否则卡片不给功率读数，设置里还会被「隐藏开关」一起藏掉
+                    return LooksLikePlugModel ? "socket" : "switch";
                 case "outlet":
                 case "smart-outlet": return "socket";
                 case "curtain": return "curtain";
@@ -2004,11 +2089,27 @@ public partial class MijiaDevice : ObservableObject
             }
             var m = Model.ToLowerInvariant();
             if (m.Contains("light") || m.Contains("lamp") || m.Contains("bulb")) return "light";
-            if (m.Contains("socket") || m.Contains("plug") || m.Contains("relay")) return "socket";
+            if (LooksLikePlugModel) return "socket";
+            // 通断器没有大类时也按插座图标显示（它就是一个开关模块）
+            if (m.Contains("relay")) return "socket";
             if (m.Contains("switch")) return "switch";
             if (m.Contains("curtain")) return "curtain";
             if (m.Contains("airc") || m.Contains("air-conditioner")) return "ac";
             return "device";
+        }
+    }
+
+    /// <summary>
+    /// 型号是不是插座：spec_type 缺失、或被第三方厂商报成 switch 时，只能靠型号段里的 plug / socket
+    /// 认回插座。只认这两个词，通断器的 relay 仍按开关处理。
+    /// </summary>
+    [JsonIgnore]
+    private bool LooksLikePlugModel
+    {
+        get
+        {
+            var m = Model.ToLowerInvariant();
+            return m.Contains("plug") || m.Contains("socket");
         }
     }
 
@@ -2102,6 +2203,11 @@ public partial class MijiaDevice : ObservableObject
         PowerOnSiid = PowerOnAiid = PowerOffSiid = PowerOffAiid = 0;
 
         var onChannels = spec.OnChannels;
+        // 单路插座的那一路 on 就是整台插座的总开关：不该铺一块 86 型墙开按键面板。
+        // 插座的详情页要露的是功率 / 电压，这里改回一张「电源」卡。
+        if (!IsVirtual && IconKey == "socket" && onChannels.Count == 1)
+            onChannels = new List<SpecPropertyDef>();
+
         if (IsVirtual)
         {
             var match = onChannels.FirstOrDefault(c => c.Siid == ChannelSiid);
@@ -2146,6 +2252,7 @@ public partial class MijiaDevice : ObservableObject
         ApplySpeaker(spec);
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
+        ApplyCurtain(spec);
         ApplyBathHeater(spec);
         ApplyConsumables(spec);
         // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺

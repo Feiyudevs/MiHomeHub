@@ -99,9 +99,11 @@ public static class EnergyStatsService
         return keys;
     }
 
-    /// <summary>这台设备是否可能有用电统计（型号已探测到 key，或规格里有用电属性）。</summary>
+    /// <summary>这台设备是否可能有用电统计（型号已探测到 key，或规格里有用电属性）。
+    /// 中控屏的功耗是整机/回路总功率，不是被控负载，不参与全屋用电统计。</summary>
     public static bool MightHaveStats(MijiaDevice d) =>
-        CachedKey(d) != null || CandidateKeys(d).Count > 0;
+        !CardMetricsCatalog.IsControlPanel(d) &&
+        (CachedKey(d) != null || CandidateKeys(d).Count > 0);
 
     /// <summary>
     /// 取一台设备今天（含历史与昨天对比）的云端用电；historyDays 最多 365（接口只留一年）。

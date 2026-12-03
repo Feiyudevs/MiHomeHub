@@ -812,6 +812,20 @@ public partial class MainViewModel : ObservableObject
                         break;
                     }
 
+                    // 「切换」必须按设备的真实状态取反：本地 IsOn 只是上一拍轮询 / 上次操作的快照，
+                    // 中间在米家 App、语音或物理按键上被改过的话，拿旧值取反会发出一条和现状相同的指令，
+                    // 看起来就是「按了快捷键，设备却没反应」。开 / 关是明确目标态，不需要先读。
+                    if (step.Kind is HotkeyActionKind.ToggleDevice)
+                    {
+                        await RefreshHotkeyDeviceStateAsync(_client!, device);
+                        // 回读要花一两百毫秒，期间别处可能又点了一下：别把没下发的算成已完成
+                        if (device.IsBusy || device.Channels.Any(c => c.IsBusy))
+                        {
+                            busy++;
+                            break;
+                        }
+                    }
+
                     var wantOn = step.Kind switch
                     {
                         HotkeyActionKind.DeviceOn => true,
@@ -945,5 +959,123 @@ public partial class MainViewModel : ObservableObject
         if (missing > 0) parts.Add($"{missing} 个目标不可用");
         if (failed > 0) parts.Add($"{failed} 步失败");
         return parts.Count == 0 ? "" : $"（{string.Join(" · ", parts)}）";
+    }
+
+    /// <summary>
+    /// 「切换」前把设备当前的开关态读回来：本地 <see cref="MijiaDevice.IsOn"/> 只是上一拍轮询 /
+    /// 上次操作的快照，期间在米家 App、语音或物理按键上被改过时，用旧值取反会下发一条与现状
+    /// 相同的指令，表现就是按了快捷键却没反应。只读这一步要用的那几路，读不到就退回本地态，
+    /// 不让一次回读失败把整条快捷键卡住。
+    /// </summary>
+    private async Task RefreshHotkeyDeviceStateAsync(MijiaClient client, MijiaDevice device)
+    {
+        // 刚下发过（抑制窗口内）：本地态就是刚写下的目标态，云端还没跟上，读了反而会把状态读回去
+        if (device.PendingUntilMs > Environment.TickCount64) return;
+
+        var keys = new List<(string Did, int Siid, int Piid)>();
+        CollectHotkeyPowerKeys(device, keys, 0);
+        if (keys.Count == 0) return;
+
+        Dictionary<(string Did, int Siid, int Piid), object?> map;
+        try
+        {
+            // 云端单请求最多等 20s，快捷键不能陪着等：1.2s 没回来就按本地态执行（与改动前一致）
+            var read = client.ReadPropsAsync(keys.Distinct().ToList());
+            if (await Task.WhenAny(read, Task.Delay(1200)) != read)
+            {
+                _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                DesktopLog.Write($"快捷键回读 {device.Name} 状态超时，按本地态执行");
+                return;
+            }
+            map = await read;
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"快捷键回读 {device.Name} 状态失败：{ex.Message}");
+            return;
+        }
+        if (_client == null) return;
+
+        ApplyHotkeyPowerState(device, map, 0);
+    }
+
+    /// <summary>
+    /// 收集这台设备「当前开关态」要读的属性：多路开关读每一路、整机设备读电源；
+    /// 无线 / 凌动按键自己没有持久态，绑了真实设备时读被绑设备。
+    /// </summary>
+    private static void CollectHotkeyPowerKeys(MijiaDevice device,
+        List<(string Did, int Siid, int Piid)> keys, int depth)
+    {
+        if (depth > 2) return;
+        if (device.Channels.Count > 0)
+        {
+            foreach (var ch in device.Channels)
+            {
+                if (ch.IsWirelessKey)
+                {
+                    if (ch.BoundDevice is { } bound) CollectHotkeyPowerKeys(bound, keys, depth + 1);
+                    continue;
+                }
+                keys.Add((device.TargetDid, ch.Siid, ch.Piid));
+            }
+            return;
+        }
+        if (CurtainPositionKey(device) is { } curtainKey)
+        {
+            keys.Add((device.TargetDid, curtainKey.Siid, curtainKey.Piid));
+            return;
+        }
+        if (device.HasPower) keys.Add((device.TargetDid, device.PowerSiid, device.PowerPiid));
+    }
+
+    /// <summary>窗帘「是否拉开」只能靠当前位置判断；返回按规格解析出的位置属性，读不到位置时返回 null。</summary>
+    private static (int Siid, int Piid)? CurtainPositionKey(MijiaDevice device)
+    {
+        if (!device.IsCurtain) return null;
+        var schema = device.CurtainSchema;
+        if (schema is { HasPosition: false }) return null;
+        var siid = schema is { HasPosition: true } ? schema.PositionSiid : 2;
+        var piid = schema is { HasPosition: true } ? schema.PositionPiid : 3;
+        return siid > 0 && piid > 0 ? (siid, piid) : null;
+    }
+
+    /// <summary>把回读到的开关态写回设备；绑定按键这一路的状态跟着被绑设备走（云端按键位只是翻动痕迹）。</summary>
+    private static void ApplyHotkeyPowerState(MijiaDevice device,
+        Dictionary<(string Did, int Siid, int Piid), object?> map, int depth)
+    {
+        if (depth > 2) return;
+        if (device.Channels.Count > 0)
+        {
+            foreach (var ch in device.Channels)
+            {
+                if (ch.IsWirelessKey)
+                {
+                    if (ch.BoundDevice is not { } bound) continue;
+                    ApplyHotkeyPowerState(bound, map, depth + 1);
+                    ch.IsOn = bound.IsOn;
+                    continue;
+                }
+                if (!map.TryGetValue((device.TargetDid, ch.Siid, ch.Piid), out var v) || v == null) continue;
+                ch.IsOn = v is true;
+            }
+            device.SyncOnFromChannels();
+            return;
+        }
+        if (CurtainPositionKey(device) is { } curtainKey &&
+            map.TryGetValue((device.TargetDid, curtainKey.Siid, curtainKey.Piid), out var cv) && cv != null)
+        {
+            try
+            {
+                device.CurtainPosition = Math.Clamp(Convert.ToInt32(cv), 0, 100);
+            }
+            catch
+            {
+                // 读数格式不认识就保持本地态，别让一次回读失败卡住快捷键
+            }
+            return;
+        }
+        if (device.HasPower &&
+            map.TryGetValue((device.TargetDid, device.PowerSiid, device.PowerPiid), out var pv) && pv != null)
+            device.IsOn = pv is true;
     }
 }

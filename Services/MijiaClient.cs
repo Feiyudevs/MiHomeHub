@@ -1335,29 +1335,45 @@ public class MijiaClient : IDisposable
         await SetPropAsync(did, siid, piid, level);
     }
 
-    // ===== 窗帘电机：motor-control 只写（siid=2 / piid=1），0 停 1 开 2 关 =====
+    // ===== 窗帘电机：按设备规格下发（旧型号 2/1，米家 1S 一类在 2/2） =====
     public const int CurtainPause = 0;
     public const int CurtainOpen = 1;
     public const int CurtainClose = 2;
 
-    /// <summary>下发窗帘电机指令：0=暂停、1=打开、2=关闭。</summary>
-    public async Task SetCurtainMotorAsync(string did, int motor)
+    /// <summary>
+    /// 下发窗帘电机指令：0=暂停、1=打开、2=关闭。
+    /// siid/piid 与取值来自规格（<paramref name="schema"/>）；规格没解析到时沿用 2/1、0/1/2。
+    /// </summary>
+    public async Task SetCurtainMotorAsync(string did, int motor, CurtainControlSchema? schema = null)
     {
         if (motor is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(motor), motor, "窗帘电机指令仅支持 0/1/2");
-        await SetPropAsync(did, 2, 1, motor);
+        var siid = schema is { HasMotor: true, MotorSiid: > 0 } ? schema.MotorSiid : 2;
+        var piid = schema is { HasMotor: true, MotorPiid: > 0 } ? schema.MotorPiid : 1;
+        var value = motor switch
+        {
+            CurtainPause => schema?.PauseValue ?? 0,
+            CurtainOpen => schema?.OpenValue ?? 1,
+            CurtainClose => schema?.CloseValue ?? 2,
+            _ => 0,
+        };
+        await SetPropAsync(did, siid, piid, value);
     }
 
     /// <summary>兼容卡片快捷开关：true 打开、false 关闭（不发暂停）。</summary>
-    public Task SetCurtainAsync(string did, bool open) =>
-        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose);
+    public Task SetCurtainAsync(string did, bool open, CurtainControlSchema? schema = null) =>
+        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose, schema);
 
-    /// <summary>读窗帘当前开合度 0–100（siid=2 / piid=3，只读位置百分比）。</summary>
-    public async Task<int?> GetCurtainPositionAsync(string did)
+    /// <summary>读窗帘当前开合度 0–100（位置属性的 siid/piid 按规格解析；没有位置属性时返回 null）。</summary>
+    public async Task<int?> GetCurtainPositionAsync(string did, CurtainControlSchema? schema = null)
     {
+        if (schema is { HasPosition: false }) return null;
+        var siid = schema is { HasPosition: true } ? schema.PositionSiid : 2;
+        var piid = schema is { HasPosition: true } ? schema.PositionPiid : 3;
+        if (siid <= 0 || piid <= 0) return null;
         try
         {
-            var m = await GetPropsAsync(did, (2, 3));
-            if (!m.TryGetValue(2 * 1000 + 3, out var v) || v == null) return null;
+            var m = await GetPropsAsync(did, (siid, piid));
+            if (!m.TryGetValue(siid * 1000 + piid, out var v) || v == null) return null;
             return Math.Clamp(ToInt(v, 0), 0, 100);
         }
         catch

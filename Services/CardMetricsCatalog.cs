@@ -72,16 +72,31 @@ public static class CardMetricsCatalog
 
     public static bool IsBodySensorType(string typeKey) => BodySensorTypes.Contains(typeKey);
 
+    /// <summary>
+    /// 带屏中控 / 家庭面板：规格里的「功耗参数」是整机或所在回路的总功率，
+    /// 不是被控那几路灯的负载功率，不能按插座那样当设备耗电展示、更不能并进全屋用电。
+    /// </summary>
+    public static bool IsControlPanel(MijiaDevice d)
+    {
+        if (TypeKey(d) == "control-panel") return true;
+        // 老缓存里没解析出品类时兜底：小米中控屏 / 家庭面板的型号都在 xiaomi.controller.* 下
+        return d.Model?.StartsWith("xiaomi.controller.", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    /// <summary>是否属于用电类读数：功率、累计电量、电压、电流（含厂商别名）。</summary>
+    public static bool IsPowerMetric(string name) => name is
+        "electric-power" or "power" or "surge-power" or "active-power"
+        or "power-consumption" or "energy-consumption" or "power-consume" or "electricity-consumption"
+        or "voltage" or "electric-voltage" or "electric-current" or "current";
+
     /// <summary>spec_type 大类归一化：插座/开关代际叫法不同，但属于同一类设备。</summary>
     public static string TypeKey(MijiaDevice d)
     {
+        // 图标已按型号把第三方插座（大类被报成 switch）认回 socket 时，类型也跟着归到插座：
+        // 否则卡片默认外显仍落在温湿度，功率读数永远上不了卡片
+        if (d.IconKey == "socket") return "outlet";
         var category = d.CategoryName;
-        if (string.IsNullOrEmpty(category))
-        {
-            // 部分第三方插座没有 spec_type，图标按 model 猜成 socket；仍按插座处理，
-            // 否则默认外显会落到温度/湿度，卡片上永远没有功率/电量读数。
-            return d.IconKey == "socket" ? "outlet" : d.IconKey;
-        }
+        if (string.IsNullOrEmpty(category)) return d.IconKey;
         return category switch
         {
             "smart-outlet" => "outlet",
@@ -113,6 +128,7 @@ public static class CardMetricsCatalog
         "waterheater" => "热水器",
         "speaker" => "音箱",
         "television" => "电视",
+        "control-panel" => "中控屏",
         _ => "同类设备"
     };
 
@@ -145,6 +161,7 @@ public static class CardMetricsCatalog
         var list = new List<SpecPropertyDef>();
         foreach (var name in EffectiveNames(d))
         {
+            if (IsControlPanel(d) && IsPowerMetric(name)) continue;
             var p = FindSelectedMetric(spec, name);
             // 照度是传感器读数：个别机型在 access 里多写了 write，不能因此把它从卡片/轮询里剔除
             if (p is { IsNumeric: true } && (!p.Writable || IsIlluminance(p.Name))) list.Add(p);
@@ -173,6 +190,8 @@ public static class CardMetricsCatalog
             if ((p.Writable && !IsIlluminance(p.Name)) || !p.Readable || !p.IsNumeric || p.Options.Count > 0) continue;
             var standard = StandardName(p.Name);
             if (standard == null) continue;
+            // 中控屏的「功耗参数」测的是整机/回路总功率，不是某一路灯的负载，别铺成设备耗电
+            if (IsControlPanel(d) && IsPowerMetric(standard)) continue;
             // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数
             if (standard is "temperature" or "relative-humidity" or "humidity" && !p.IsAmbientService)
                 continue;

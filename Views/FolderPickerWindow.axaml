@@ -1,0 +1,209 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        x:Class="MiHomeHub.Views.FolderPickerWindow"
+        Title="选择安装位置"
+        Width="816" Height="620"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        WindowStartupLocation="CenterOwner"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias">
+
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+
+        <!-- 目录行：整行可点，悬停换底；不做选中态，点一下就是进入。
+             静止态不能用 Transparent：BrushTransition 逐通道插值，从 (0,0,0,0) 起步会先冲成
+             一团浅灰再落回目标色，就是 hover 那一下闪白。起点取 hover 同色、只把透明位拉满。 -->
+        <Style Selector="Button.FolderRow">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="RowBd"
+                            Background="{TemplateBinding Background}"
+                            CornerRadius="8"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch"
+                                          VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.FolderRow:pointerover /template/ Border#RowBd">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Button.FolderRow:pressed /template/ Border#RowBd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.FolderRow /template/ Border#RowBd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+    </Window.Styles>
+
+    <ctl:DialogPopup x:Name="Dialog"
+                     CardWidth="700" CardMaxHeight="540"
+                     CanDrag="True"
+                     Title="选择安装位置"
+                     IsOpen="True">
+        <ctl:DialogPopup.Resources>
+            <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
+        </ctl:DialogPopup.Resources>
+
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,14,0,0" Margin="28,0,22,20">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock x:Name="TxtStatus"
+                               FontSize="11.5"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,0,16,0"
+                               Foreground="{DynamicResource Text3Brush}" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button Classes="BtnGhost" Content="取消" Height="36" Padding="18,0"
+                                Click="OnCancelClick" />
+                        <Button x:Name="BtnConfirm" Classes="BtnPrimary" Content="选择此文件夹" Height="36"
+                                Padding="18,0" Click="OnConfirmClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </ctl:DialogPopup.Footer>
+
+        <Grid RowDefinitions="Auto,*" RowSpacing="12" Height="352">
+            <!-- 路径条：可粘贴/输入完整路径，回车进入 -->
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                <Button x:Name="BtnUp" Classes="BtnGhost" Content="上一级" Height="36" Padding="14,0"
+                        FontSize="12.5" Click="OnUpClick" />
+                <TextBox x:Name="TxtPath" Grid.Column="1"
+                         Height="36" Padding="12,0" FontSize="12.5"
+                         CornerRadius="9"
+                         Watermark="输入完整路径，回车进入"
+                         KeyDown="OnPathKeyDown" />
+            </Grid>
+
+            <Grid Grid.Row="1" ColumnDefinitions="170,*" ColumnSpacing="10">
+                <!-- 常用位置 + 盘符 -->
+                <Border Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource LineBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="6">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
+                            <ItemsControl x:Name="QuickItems">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:FolderEntry">
+                                        <Button Classes="FolderRow" Click="OnQuickClick">
+                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
+                                                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M3.5,17.2 V8.6 A2,2 0 0 1 5.5,6.6 H9.1 L11.1,8.6 H18.5 A2,2 0 0 1 20.5,10.6 V17.2 A2,2 0 0 1 18.5,19.2 H5.5 A2,2 0 0 1 3.5,17.2 Z"
+                                                              Stroke="{DynamicResource Accent2Brush}"
+                                                              StrokeThickness="1.5"
+                                                              StrokeLineCap="Round"
+                                                              StrokeJoin="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                                           FontSize="12.5"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border Height="1" Background="{DynamicResource LineBrush}" Margin="10,6" />
+                            <ItemsControl x:Name="DriveItems">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:FolderEntry">
+                                        <Button Classes="FolderRow" Click="OnQuickClick">
+                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
+                                                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M3.5,8.5 H20.5 V15.5 H3.5 Z M6.6,12 H9.4"
+                                                              Stroke="{DynamicResource Text2Brush}"
+                                                              StrokeThickness="1.5"
+                                                              StrokeLineCap="Round"
+                                                              StrokeJoin="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                                           FontSize="12.5"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+
+                <!-- 当前目录下的子文件夹 -->
+                <Border Grid.Column="1"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource LineBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="6">
+                    <Panel>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="FolderItems">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:FolderEntry">
+                                        <Button Classes="FolderRow" Click="OnFolderClick">
+                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
+                                                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M3.5,17.2 V8.6 A2,2 0 0 1 5.5,6.6 H9.1 L11.1,8.6 H18.5 A2,2 0 0 1 20.5,10.6 V17.2 A2,2 0 0 1 18.5,19.2 H5.5 A2,2 0 0 1 3.5,17.2 Z"
+                                                              Stroke="{DynamicResource Accent2Brush}"
+                                                              StrokeThickness="1.5"
+                                                              StrokeLineCap="Round"
+                                                              StrokeJoin="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                                           FontSize="12.5"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource TextBrush}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <TextBlock x:Name="TxtEmpty"
+                                   Text="这个文件夹里没有子文件夹"
+                                   FontSize="12"
+                                   IsVisible="False"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                    </Panel>
+                </Border>
+            </Grid>
+        </Grid>
+    </ctl:DialogPopup>
+</Window>

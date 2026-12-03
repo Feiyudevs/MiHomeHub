@@ -133,9 +133,9 @@ public static class DeviceSpecService
         var parts = specType.Split(':');
         if (parts.Length >= 8) Add(string.Join(':', parts.Take(parts.Length - 1)));
 
-        var category = device.CategoryName;
-        var isSocket = category is "outlet" or "smart-outlet" ||
-                       (category.Length == 0 && device.IconKey == "socket");
+        // 第三方插座常把 spec_type 大类写成 switch，甚至干脆没有 spec_type；
+        // 只要图标按型号认成了 socket，就照插座去公开规格站找一份带功率 / 电压的规格
+        var isSocket = device.IconKey == "socket";
         if (isSocket)
         {
             var model = (device.Model ?? "").Trim().ToLowerInvariant();
@@ -158,7 +158,9 @@ public static class DeviceSpecService
     /// <summary>
     /// 个别第三方型号的规格单位与固件上报口径对不上，解析完按型号校准：
     /// 文光汇 v8icwf 的耗电量是 0.01Wh 计数器（1/100000 度），v9wh 是 0.01 度；
-    /// v9wh 还把功率（高 20 位）、电压（低 12 位）打包在 5.1 data 里，这里补两条只读读数。
+    /// 文光汇 v9wh、鑫居 v9xjw 这类同方案（giot 规格）的插座还把功率（高 20 位、0.01W）
+    /// 与电压（低 12 位、0.1V）打包在 powert-set 服务的 5.1 data 里，规格只写一句「功率，电压」，
+    /// 这里补两条只读读数，否则详情里永远只有开关和耗电量。
     /// </summary>
     private static void ApplyModelQuirks(DeviceSpec spec, string? model)
     {
@@ -167,16 +169,25 @@ public static class DeviceSpecService
         {
             SetCounterScale(spec, 0.00001);
         }
-        else if (m == "sixwgh.plug.v9wh")
+        else if (m is "sixwgh.plug.v9wh" or "xjzn.plug.v9xjw")
         {
             SetCounterScale(spec, 0.01);
-            if (spec.FindProp(5, 1) is { } data)
+            if (FindPackedPowerVoltage(spec) is { } data)
             {
                 AddPackedProp(spec, data, "electric-power", "功率", "W", 0.01, 31, 12);
                 AddPackedProp(spec, data, "voltage", "电压", "V", 0.1, 11, 0);
             }
         }
     }
+
+    /// <summary>
+    /// 打包了功率与电压的那条 data：按服务名找，别死认 siid——同方案的第三方型号
+    /// 服务顺序会挪；找不到时再退回 5.1（这两个已知型号都是 5.1）。
+    /// </summary>
+    private static SpecPropertyDef? FindPackedPowerVoltage(DeviceSpec spec) =>
+        spec.Properties.FirstOrDefault(p =>
+            p.Readable && p.ServiceName == "powert-set" && p.Name == "data")
+        ?? spec.FindProp(5, 1);
 
     private static void SetCounterScale(DeviceSpec spec, double scale)
     {

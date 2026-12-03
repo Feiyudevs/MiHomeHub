@@ -1612,8 +1612,9 @@ public partial class MainViewModel : ObservableObject
             }
 
             // 用电卡要的是全屋所有报功率的设备：空调、浴霸这类默认外显温湿度，
-            // 以前从没请求过 electric-power，整台设备就被漏在「全部设备（叠加）」之外
-            if (d.Spec is { } powerSpec)
+            // 以前从没请求过 electric-power，整台设备就被漏在「全部设备（叠加）」之外。
+            // 中控屏不在此列：它报的是整机/回路总功率，三路继电器空着也可能有读数。
+            if (d.Spec is { } powerSpec && !CardMetricsCatalog.IsControlPanel(d))
             {
                 if ((powerSpec.FindMetric("electric-power") ?? powerSpec.FindProp("electric-power")) is { } powerProp)
                     Add((did, powerProp.Siid, powerProp.Piid));
@@ -1886,6 +1887,8 @@ public partial class MainViewModel : ObservableObject
 
         foreach (var name in names)
         {
+            // 中控屏的整机/回路功耗不往卡片上挂，旧配置里勾过也不再显示
+            if (CardMetricsCatalog.IsControlPanel(d) && CardMetricsCatalog.IsPowerMetric(name)) continue;
             var prop = CardMetricsCatalog.FindSelectedMetric(spec, name);
             if (prop == null) continue;
             var metricKey = CardMetricsCatalog.StandardMetricName(prop.Name) ?? name;
@@ -1945,7 +1948,10 @@ public partial class MainViewModel : ObservableObject
             if (names.Contains(key) && !ordered.Contains(key)) ordered.Add(key);
         }
         foreach (var name in names)
+        {
+            if (CardMetricsCatalog.IsControlPanel(d) && CardMetricsCatalog.IsPowerMetric(name)) continue;
             if (!ordered.Contains(name)) ordered.Add(name);
+        }
 
         var stale = d.CardMetricTexts.Keys.Where(k => !ordered.Contains(k)).ToList();
         foreach (var k in stale) d.CardMetricTexts.Remove(k);
@@ -2066,6 +2072,16 @@ public partial class MainViewModel : ObservableObject
     {
         var spec = d.Spec;
         if (spec == null) return false;
+
+        // 中控屏的功耗读数是整机/回路总功率，不是它控的那几路灯，不能进全屋用电；
+        // 顺手清掉之前版本已经读到缓存里的值，避免旧的 119W / 3 度继续挂在设备上
+        if (CardMetricsCatalog.IsControlPanel(d))
+        {
+            var had = d.PowerWatts.HasValue || d.EnergyKwh.HasValue;
+            d.PowerWatts = null;
+            d.EnergyKwh = null;
+            return had;
+        }
 
         var changed = false;
 
