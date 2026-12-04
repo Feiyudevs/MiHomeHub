@@ -18,6 +18,12 @@ public sealed class DeviceIconConverter : IValueConverter
     // 整圆用两段半圆弧拼：起止点重合的单段弧会被几何解析器当成空操作丢掉。
     private const string Light = "M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2";
     private const string Switch = "M4.5,6.5 H19.5 V17.5 H4.5 Z M12,6.5 V17.5";
+    // 按键卡的面板：竖版圆角面板 + 一道居中的分缝，外框 4.6~19.4 / 2.6~21.4，
+    // 两个方向都以 (12,12) 为心，分缝只连到离上下沿 0.8 的位置，边框不会被切开；
+    // 摆进 48 方框时四边留白一样，看着是正的
+    private const string Key =
+        "M7.2,2.6 H16.8 A2.6,2.6 0 0 1 19.4,5.2 V18.8 A2.6,2.6 0 0 1 16.8,21.4 H7.2 A2.6,2.6 0 0 1 4.6,18.8 V5.2 A2.6,2.6 0 0 1 7.2,2.6 Z " +
+        "M12,3.4 V20.6";
     private const string Socket = "M6.5,12 A5.5,5.5 0 0 1 17.5,12 A5.5,5.5 0 0 1 6.5,12 Z M10,9.6 V14.4 M14,9.6 V14.4";
     private const string Curtain = "M3.5,6 H20.5 M7,6 V17.5 M17,6 V17.5 M3.5,20 H20.5";
     private const string AirCon = "M4,5 H20 V11.5 H4 Z M7.5,15.5 H13.5 M10.5,19 H16.5";
@@ -30,6 +36,7 @@ public sealed class DeviceIconConverter : IValueConverter
     // 图标形状固定，所有卡片只读共享，避免滚动重新绑定时重复解析和分配原生路径。
     private static readonly Geometry LightGeometry = Geometry.Parse(Light);
     private static readonly Geometry SwitchGeometry = Geometry.Parse(Switch);
+    private static readonly Geometry KeyGeometry = Geometry.Parse(Key);
     private static readonly Geometry SocketGeometry = Geometry.Parse(Socket);
     private static readonly Geometry CurtainGeometry = Geometry.Parse(Curtain);
     private static readonly Geometry AirConGeometry = Geometry.Parse(AirCon);
@@ -42,13 +49,20 @@ public sealed class DeviceIconConverter : IValueConverter
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         if (!typeof(Geometry).IsAssignableFrom(targetType)) return null;
-        return For(value switch
+        return value switch
         {
-            MijiaDevice d => d.IconKey,
-            string s => s,
-            _ => null
-        });
+            MijiaDevice d => ForDevice(d),
+            string s => For(s),
+            _ => For(null)
+        };
     }
+
+    /// <summary>
+    /// 设备整体取图：拆出来的按键卡画面板，其余仍按 IconKey 取。
+    /// 按键卡只是父设备的一路，顶着整块双键面板的实拍照会让人以为这张卡管整台。
+    /// </summary>
+    public static Geometry ForDevice(MijiaDevice device) =>
+        device.IsChannelCard ? KeyGeometry : For(device.IconKey);
 
     /// <summary>按图标 key 取共享几何；场景/自动化卡片的行首图标也走这里，保证同一个设备同一副画。</summary>
     public static Geometry For(string? key) => key switch
@@ -97,7 +111,7 @@ public sealed class SceneRowIconConverter : IValueConverter
         return row.Kind switch
         {
             SceneEditRowKind.DeviceProp or SceneEditRowKind.DeviceAction
-                => DeviceIconConverter.For(row.Device?.IconKey),
+                => row.Device is { } device ? DeviceIconConverter.ForDevice(device) : DeviceIconConverter.For(null),
             SceneEditRowKind.Tts => SpeakerGeometry,
             SceneEditRowKind.SceneRun => SceneGeometry,
             SceneEditRowKind.SceneToggle => PowerGeometry,

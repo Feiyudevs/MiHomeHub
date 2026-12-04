@@ -55,8 +55,8 @@ public partial class TargetPickerWindow : Window
     /// <summary>单选模式带回的设备。</summary>
     public MijiaDevice? SelectedDevice => _vm.SelectedDevice;
 
-    /// <summary>即时提交模式下当前绑定的桌面组件分区。</summary>
-    public DesktopGroupVm? Target => _vm.Target;
+    /// <summary>即时提交模式下当前绑定的写入目标（桌面分区 / 托盘常用设备卡）。</summary>
+    public IPickerTarget? Target => _vm.Target;
 
     /// <summary>多选模式带回的控制卡片（按勾选顺序）。</summary>
     public IReadOnlyList<HotkeyStep> SelectedSteps => _vm.SelectedSteps;
@@ -67,6 +67,14 @@ public partial class TargetPickerWindow : Window
         Confirmed = false;
         _vm.ConfigureForGroup(group);
         Title = $"添加设备 / 场景 · {group.Name}";
+    }
+
+    /// <summary>任意即时提交目标（托盘常用卡）：勾选即时生效。</summary>
+    public void ConfigureForTarget(IPickerTarget target, string title, bool includeScenes, string? emptySubtitle = null)
+    {
+        Confirmed = false;
+        _vm.ConfigureForTarget(target, title, includeScenes, emptySubtitle);
+        Title = title;
     }
 
     /// <summary>触发条件 / 添加动作：单选一台设备。</summary>

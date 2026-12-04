@@ -130,6 +130,7 @@ public partial class MainViewModel : ObservableObject
         {
             DrawerRemoteKeys.Clear();
             OnPropertyChanged(nameof(RemoteKeyColumns));
+            OnPropertyChanged(nameof(ShowRemoteGeekHint));
             return;
         }
 
@@ -144,6 +145,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         var label = RemoteGestureLabel(RemoteGesture);
+        var mayBeGatewayLocal = HomeHasHub;
         foreach (var key in DrawerRemoteKeys)
         {
             if (key.Index < 0 || key.Index >= defs.Count) continue;
@@ -156,9 +158,73 @@ public partial class MainViewModel : ObservableObject
                 if (SwitchKeyRunner.FindRemoteAutomations(_scenes, device, def, gesture).Count > 0)
                     others.Add(RemoteGestureLabel(gesture));
             }
-            key.SetBinding(label, count, others);
+            key.SetBinding(label, count, others, mayBeGatewayLocal);
         }
+
+        OnPropertyChanged(nameof(ShowRemoteGeekHint));
     }
+
+    /// <summary>当前家里有没有中枢网关：有它才可能存在「自动化极客版」里绑的本地自动化。</summary>
+    private bool HomeHasHub => _allDevices.Any(d => d.IsHub);
+
+    /// <summary>上次记过账的遥控设备 + 场景数，避免同一条缺口反复刷日志。</summary>
+    private string _remoteGapLogged = "";
+
+    /// <summary>
+    /// 遥控类设备对一次账：云端自动化里触发源是这台设备、却没认到任何「键 × 手势」上的，逐条记进日志。
+    /// 正常情况下一条都没有；有就说明要么这条是网关「自动化极客版」里的本地自动化（云端根本没有），
+    /// 要么是它的触发写法我们没认出来——日志里能直接看到 key 与出参筛选。
+    /// </summary>
+    private void LogUnmatchedRemoteTriggers(MijiaDevice device)
+    {
+        if (_scenes.Count == 0 || !device.HasRemoteKeys) return;
+
+        var did = device.TargetDid ?? device.Did;
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in device.RemoteKeys)
+        {
+            for (var gesture = 0; gesture <= 2; gesture++)
+            {
+                if (!device.SupportsRemoteGesture(gesture)) continue;
+                foreach (var scene in SwitchKeyRunner.FindRemoteAutomations(_scenes, device, key, gesture))
+                    matched.Add(scene.SceneId);
+            }
+        }
+
+        var gaps = _scenes
+            .Where(s => s.IsAutomation && !matched.Contains(s.SceneId))
+            .Where(s => s.Triggers.Any(t =>
+                string.Equals(t.Src, "device", StringComparison.Ordinal) &&
+                MijiaScene.SameDid(t.DeviceDid, did)))
+            .ToList();
+        if (gaps.Count == 0) return;
+
+        var signature = $"{did}/{_scenes.Count}/{gaps.Count}";
+        if (signature == _remoteGapLogged) return;
+        _remoteGapLogged = signature;
+
+        var detail = string.Join("；", gaps.Take(5).Select(s =>
+        {
+            var keys = s.Triggers
+                .Where(t => string.Equals(t.Src, "device", StringComparison.Ordinal))
+                .Select(t =>
+                {
+                    var props = t.SubProps.Count == 0
+                        ? ""
+                        : "(" + string.Join(" ", t.SubProps.Select(p => $"{p.Siid}.{p.Piid}={p.Value}")) + ")";
+                    return t.Key + props;
+                });
+            return $"{s.Name}[{string.Join(",", keys)}]";
+        }));
+        Log($"{device.Name}：云端有 {gaps.Count} 条自动化的触发源是这台设备，但没认到任何按键上：{detail}");
+    }
+
+    /// <summary>
+    /// 按键区下面那句提醒：家里有中枢网关、且这一台有键在云端一条都没绑时显示。
+    /// 极客版的自动化只在网关本地跑，云端列表里查不到，这里既看不到也执行不了。
+    /// </summary>
+    public bool ShowRemoteGeekHint =>
+        DrawerDevice is { HasRemoteKeys: true } && HomeHasHub && DrawerRemoteKeys.Any(k => k.IsCloudUnbound);
 
     /// <summary>默认手势挑「绑得最多」的那个：用户只为双击建过自动化时，一打开就是双击。</summary>
     private int PickRemoteGesture(MijiaDevice device)
@@ -207,8 +273,18 @@ public partial class MainViewModel : ObservableObject
                 _scenes, device, device.RemoteKeys[key.Index], RemoteGesture);
             if (automations.Count == 0)
             {
-                Log($"{device.Name} · {key.Name}：米家里没有绑「{label}」的自动化");
-                key.Flash($"米家里没绑「{label}」");
+                // 家里有中枢网关时，这一键可能只是绑在网关「自动化极客版」里：别把话说死
+                if (HomeHasHub)
+                {
+                    Log($"{device.Name} · {key.Name}：云端的自动化里没有绑「{label}」的" +
+                        "（若绑在网关「自动化极客版」里，这里读不到也执行不了）");
+                    key.Flash($"云端没绑「{label}」");
+                }
+                else
+                {
+                    Log($"{device.Name} · {key.Name}：米家里没有绑「{label}」的自动化");
+                    key.Flash($"米家里没绑「{label}」");
+                }
                 return;
             }
 
@@ -368,16 +444,46 @@ public partial class MainViewModel : ObservableObject
         get
         {
             if (InfoDevice is not { } device) return false;
+            // 拆出去的按键卡只看这一路自己有没有起过名，别把整台开关的改名算到按键头上
+            if (device.IsChannelCard && device.ChannelCardChannel is { } channel)
+                return AppSettingsStore.GetChannelName(device.TargetDid, channel.Siid).Length > 0;
             var key = string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
             return AppSettingsStore.TryGetDeviceName(key, out _);
         }
     }
 
+    /// <summary>按键名上限：和灯具归类里那个按键编辑窗一致，比设备名短一点。</summary>
+    private const int ChannelNameMaxLength = 16;
+
+    /// <summary>编辑弹窗正在改的是不是拆出去的按键卡：标题、字数上限都按「这一个键」来。</summary>
+    public bool InfoTargetIsChannelKey => InfoDevice?.IsChannelCard == true;
+
+    public string InfoIconLabel => InfoTargetIsChannelKey ? "按键图标" : "设备图标";
+
+    public string InfoNameLabel => InfoTargetIsChannelKey ? "按键名称" : "设备名称";
+
+    public int InfoNameMaxLength => InfoTargetIsChannelKey ? ChannelNameMaxLength : 20;
+
+    public string InfoNameWatermark => $"最多 {InfoNameMaxLength} 个字";
+
     /// <summary>弹窗正在编辑的设备：从抽屉打开时指向抽屉设备，从卡片右键打开时直接指向那张卡，不牵动抽屉。</summary>
     [ObservableProperty] private MijiaDevice? _infoDevice;
 
     partial void OnInfoDeviceChanged(MijiaDevice? value)
-        => OnPropertyChanged(nameof(HasCustomDrawerName));
+    {
+        OnPropertyChanged(nameof(HasCustomDrawerName));
+        OnPropertyChanged(nameof(InfoTargetIsChannelKey));
+        OnPropertyChanged(nameof(InfoIconLabel));
+        OnPropertyChanged(nameof(InfoNameLabel));
+        OnPropertyChanged(nameof(InfoNameMaxLength));
+        OnPropertyChanged(nameof(InfoNameWatermark));
+    }
+
+    /// <summary>弹窗里要显示的名字：拆出去的按键卡显示这一路的名字（本机命名或规格默认名），不是父设备名。</summary>
+    private static string EditableNameOf(MijiaDevice device) =>
+        device.IsChannelCard && device.ChannelCardChannel is { } channel
+            ? channel.DisplayName
+            : device.Name;
 
     /// <summary>底部「编辑」：打开名称 / 房间编辑弹窗。</summary>
     [RelayCommand]
@@ -400,7 +506,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>把编辑框回填成设备当前的名字与房间（打开编辑 / 换设备 / 保存完都走这里）。</summary>
     private void ResetDrawerNameEdit()
     {
-        DrawerDeviceName = InfoDevice?.Name ?? "";
+        DrawerDeviceName = InfoDevice is { } dev ? EditableNameOf(dev) : "";
         DrawerRoom = string.IsNullOrWhiteSpace(InfoDevice?.RoomName) ? "未分配房间" : InfoDevice.RoomName;
         DrawerNameError = "";
         OnPropertyChanged(nameof(HasCustomDrawerName));
@@ -429,7 +535,18 @@ public partial class MainViewModel : ObservableObject
 
         DrawerNameError = "";
         var key = DeviceKeyOf(device);
-        var oldName = device.Name;
+        var oldName = EditableNameOf(device);
+
+        // 拆出去的按键卡：名字和房间都只写这一路（channelNames / channelRooms），
+        // 整台开关和其他键的名字、房间一概不动
+        if (device.IsChannelCard && device.ChannelCardChannel is { } cardChannel)
+        {
+            SaveChannelInfo(cardChannel, name, room);
+            IsDrawerInfoPopupOpen = false;
+            RefreshDrawerRoomOptions(device);
+            return;
+        }
+
         var renamed = false;
         if (!string.Equals(name, device.Name, StringComparison.Ordinal))
         {
@@ -444,19 +561,9 @@ public partial class MainViewModel : ObservableObject
         var roomChanged = !string.Equals(room, currentRoom, StringComparison.Ordinal);
         if (roomChanged)
         {
-            // 拆出去的按键卡只改这一路的房间；父设备和其他键保持原样
-            if (device.IsChannelCard &&
-                device.ChannelCardParent is not null &&
-                device.ChannelCardChannel is { } cardChannel)
-            {
-                ApplyChannelRoom(cardChannel, room);
-            }
-            else
-            {
-                AppSettingsStore.SetRoomOverride(key, room);
-                foreach (var d in _allDevices)
-                    if (SameDeviceKey(d, key)) d.SetRoomName(room);
-            }
+            AppSettingsStore.SetRoomOverride(key, room);
+            foreach (var d in _allDevices)
+                if (SameDeviceKey(d, key)) d.SetRoomName(room);
         }
 
         if (renamed || roomChanged)
@@ -493,6 +600,35 @@ public partial class MainViewModel : ObservableObject
     private void RestoreDrawerDeviceName()
     {
         if (InfoDevice is not { } device) return;
+
+        // 拆出去的按键卡：只清这一路的本机命名，整台开关的改名不受影响
+        if (device.IsChannelCard && device.ChannelCardChannel is { } cardChannel)
+        {
+            AppSettingsStore.SetChannelName(device.TargetDid, cardChannel.Siid, "");
+            foreach (var d in _allDevices)
+            {
+                if (!string.Equals(d.TargetDid, device.TargetDid, StringComparison.Ordinal)) continue;
+                foreach (var ch in d.Channels)
+                    if (ch.Siid == cardChannel.Siid && !string.IsNullOrEmpty(ch.CustomName))
+                        ch.CustomName = "";
+            }
+
+            var fallbackKeyName = cardChannel.DisplayName;
+            DrawerDeviceName = fallbackKeyName;
+            DrawerNameError = "";
+            OnPropertyChanged(nameof(HasCustomDrawerName));
+
+            RebuildVisibleDevices();
+            ApplyFilter();
+            RebuildRooms();
+            RebuildHomeGroups();
+            UpdateStats();
+            SyncSceneGroups();
+            _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
+            Log($"「{fallbackKeyName}」已恢复默认按键名");
+            return;
+        }
+
         var key = DeviceKeyOf(device);
         AppSettingsStore.ClearDeviceName(key);
 
@@ -524,6 +660,25 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设备名规则按米家习惯：1–20 个字、不能换行、同家庭内不能与别的设备重名。</summary>
     private string? ValidateDeviceDisplayName(MijiaDevice device, string name)
     {
+        // 拆出去的按键卡改的是「这一个键」：上限和按键编辑窗一致，也不跟别的设备比同名
+        if (device.IsChannelCard && device.ChannelCardChannel is { } channel)
+        {
+            if (name.Length == 0) return "按键名称不能为空";
+            if (name.Any(char.IsControl)) return "按键名称不能包含换行或控制字符";
+            // 没改名就只改房间：米家默认键名可能本来就长，别卡住保存
+            if (string.Equals(name, EditableNameOf(device).Trim(), StringComparison.Ordinal)) return null;
+            if (TextLength(name) > ChannelNameMaxLength)
+                return $"按键名称最多 {ChannelNameMaxLength} 个字";
+            var siblings = device.ChannelCardParent is { } parent ? parent.Channels : device.Channels;
+            foreach (var sibling in siblings)
+            {
+                if (sibling.Siid == channel.Siid) continue;
+                if (string.Equals(sibling.DisplayName.Trim(), name, StringComparison.CurrentCultureIgnoreCase))
+                    return $"这台开关里已经有叫「{sibling.DisplayName.Trim()}」的按键";
+            }
+            return null;
+        }
+
         if (name.Length == 0) return "设备名称不能为空";
         if (name.Any(char.IsControl)) return "设备名称不能包含换行或控制字符";
         // 米家下发的原名可能本来就超过 20 字：只改房间、没动名字时要能直接保存
@@ -992,7 +1147,7 @@ public partial class MainViewModel : ObservableObject
         {
             DrawerRoomOptions.Add(new OptionItem { Label = n, Value = n });
         }
-        DrawerDeviceName = device.Name;
+        DrawerDeviceName = EditableNameOf(device);
         DrawerRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
         DrawerNameError = "";
         OnPropertyChanged(nameof(HasCustomDrawerName));
@@ -1037,8 +1192,8 @@ public partial class MainViewModel : ObservableObject
         RefreshDrawerRoomOptions(device);
         // 换设备后名称 / 房间弹窗回到收起态，不继承上一台展开的样子
         IsDrawerInfoPopupOpen = false;
-        // 灯具归类：多键开关已经拆成独立卡片时默认展开，少点一次；其他设备仍回到折叠
-        IsDrawerLightMarkPanelOpen = SplitSwitchKeys && CanSplitIntoChannelCards(device);
+        // 灯具归类：这台已经按每一路拆成独立卡片时默认展开，少点一次；其他设备仍回到折叠
+        IsDrawerLightMarkPanelOpen = CanSplitIntoChannelCards(device) && IsSwitchSplit(device);
         // 每次打开都回到默认折叠，不继承上一台设备的展开态
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
@@ -1545,7 +1700,7 @@ public partial class MainViewModel : ObservableObject
                         device.ApplySpec(spec);
                         if (ReferenceEquals(DrawerDevice, device)) BuildSpecPanel(device);
                         // 抽屉里补到规格后才知道这台开关有几路：列表里的按键卡要跟着摊开
-                        if (SplitSwitchKeys && device.IsSwitchDevice && device.Channels.Count > 1)
+                        if (CanSplitIntoChannelCards(device) && IsSwitchSplit(device))
                         {
                             RebuildVisibleDevices();
                             ApplyFilter();

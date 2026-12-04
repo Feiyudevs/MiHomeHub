@@ -141,18 +141,14 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
                 <ControlTemplate>
-                    <!-- 紫晕只垫在键下方：深色卡上像一颗灯，浅色主题下也只是一圈柔影 -->
-                    <Border Name="Bd" CornerRadius="22" Background="{TemplateBinding Background}"
-                            BoxShadow="{DynamicResource AccentGlowShadow}">
+                    <!-- 键面只画圆本身。主题色光晕不放在这里：Avalonia 默认主题给 Button 本体挂了
+                         RenderTransform（按下一缩放那条过渡），合成器会把带变换的控件提成一块与自身等大的
+                         离屏层，模板里画到 44×44 边界外的投影整圈被切掉。光晕改放在按钮外面那一层 -->
+                    <Border Name="Bd" CornerRadius="22" Background="{TemplateBinding Background}">
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                 </ControlTemplate>
-            </Setter>
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
-                </Transitions>
             </Setter>
         </Style>
         <!-- 连接中的转圈已抽成 ctl:CameraLoadingView（镜头双环 + 渐隐扫光 + 呼吸光晕），
@@ -190,13 +186,22 @@
         </Style>
         <!-- 云台方向盘与开关的样式抽到 Themes/CameraPtzStyles：三个画面宿主共用一份 -->
         <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />
-        <Style Selector="Button.DrPlay:pointerover">
+        <!-- 悬停 / 按压 / 停用只压键面这一层，不碰整颗按钮：
+             一旦按钮本体出了 Opacity，模板里的光晕层跟着被离屏裁切，光晕下缘就变硬边 -->
+        <Style Selector="Button.DrPlay /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DrPlay:pointerover /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.9" />
         </Style>
-        <Style Selector="Button.DrPlay:pressed">
+        <Style Selector="Button.DrPlay:pressed /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.78" />
         </Style>
-        <Style Selector="Button.DrPlay:disabled">
+        <Style Selector="Button.DrPlay:disabled /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.45" />
         </Style>
         <!-- 两侧副键：静息透明（用同色零透明的 From 档，淡入时不会先闪灰），只留圆形热区 -->
@@ -303,13 +308,18 @@
         </Style>
         <Style Selector="Border.LampRow:pointerover">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
         <Style Selector="Border.LampRow.is-on">
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource AccentSoft2Brush}" />
         </Style>
+        <!-- 已标为灯的行悬停：以前借用 AccentSoft2（44% 近白），那是给小胶囊的号，
+             铺满一整行会把键名、房间冲成灰字；这里底色不跳档，只把描边换成主色，
+             悬停照样看得出，文字保持原来的对比 -->
         <Style Selector="Border.LampRow.is-on:pointerover">
-            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
         </Style>
         <Style Selector="Border.LampRow.is-on Button.ChipEdit">
             <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
@@ -571,7 +581,8 @@
             <Setter Property="Stroke" Value="{DynamicResource TrackBrush}" />
         </Style>
     </UserControl.Styles>
-    <StackPanel Spacing="16">
+    <!-- 卡片之间的留白统一在这里收：16 显得一张一张离得远，整列读下来一直在断 -->
+    <StackPanel Spacing="12">
         <!-- 离线提示：控制卡整体停用后，这里补一句为什么点不动 -->
         <Border CornerRadius="12" Padding="12,9"
                 Background="{DynamicResource AmberSoftBrush}"
@@ -881,6 +892,11 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <!-- 家里有中枢网关、这一台又有键在云端一条都没绑时才出现：
+                     极客版的自动化只在网关本地跑，云端列表里查不到，别让人以为是这里出了错 -->
+                <TextBlock Classes="Hint" TextWrapping="Wrap"
+                           IsVisible="{Binding ShowRemoteGeekHint}"
+                           Text="在网关「自动化极客版」里绑的自动化只在网关本地运行：这里读不到，点了也不会替你执行。" />
             </StackPanel>
         </Border>
         <!-- 水阀 / 阀门类：规格里往往就是一个单路 switch（lemesh 水阀报的是 device:switch），
@@ -1130,7 +1146,7 @@
                                         IsVisible="{Binding DrawerDevice.ShowSplitSwitchAction}"
                                         Content="{Binding SplitSwitchKeysActionText}"
                                         Command="{Binding ToggleSplitSwitchKeysCommand}"
-                                        ToolTip.Tip="把这台多键开关的每一路拆成独立卡片，直接在列表里开关（对所有多键开关生效）" />
+                                        ToolTip.Tip="把这台多键开关的每一路拆成独立卡片，直接在列表里开关（只对这一台生效）" />
                                 <Button Grid.Column="1" Classes="BtnGhost" Height="30"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                                         FontSize="11.5"
@@ -1162,26 +1178,33 @@
                               Fill="{DynamicResource Text2Brush}"
                               Data="{StaticResource GeoPrevTrack}" />
                     </Button>
-                    <Button Classes="DrPlay" ToolTip.Tip="播放 / 暂停"
-                            Command="{Binding ToggleSpeakerPlayCommand}"
-                            IsEnabled="{Binding !DrawerDevice.IsBusy}">
-                        <Panel>
-                            <Path Width="10.5" Height="15" Stretch="Fill"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Fill="#FFFFFF"
-                                  IsVisible="{Binding !DrawerDevice.IsPlaying}"
-                                  Data="{StaticResource GeoPlay}">
-                                <Path.RenderTransform>
-                                    <TranslateTransform X="0.5" />
-                                </Path.RenderTransform>
-                            </Path>
-                            <Path Width="7.5" Height="14" Stretch="Fill"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Fill="#FFFFFF"
-                                  IsVisible="{Binding DrawerDevice.IsPlaying}"
-                                  Data="{StaticResource GeoPauseIc}" />
-                        </Panel>
-                    </Button>
+                    <!-- 光晕单独一层、垫在按钮下面：Button 本体被合成器提成离屏层后，画在按钮边界外的
+                         投影会被整圈切掉；放在按钮外面就没人裁它。尺寸与键面一致，投影自己往外扩 -->
+                    <Panel Width="44" Height="44" VerticalAlignment="Center">
+                        <Border Width="44" Height="44" CornerRadius="22" Background="Transparent"
+                                BoxShadow="{DynamicResource AccentGlowShadow}"
+                                IsHitTestVisible="False" />
+                        <Button Classes="DrPlay" ToolTip.Tip="播放 / 暂停"
+                                Command="{Binding ToggleSpeakerPlayCommand}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}">
+                            <Panel>
+                                <Path Width="10.5" Height="15" Stretch="Fill"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Fill="#FFFFFF"
+                                      IsVisible="{Binding !DrawerDevice.IsPlaying}"
+                                      Data="{StaticResource GeoPlay}">
+                                    <Path.RenderTransform>
+                                        <TranslateTransform X="0.5" />
+                                    </Path.RenderTransform>
+                                </Path>
+                                <Path Width="7.5" Height="14" Stretch="Fill"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Fill="#FFFFFF"
+                                      IsVisible="{Binding DrawerDevice.IsPlaying}"
+                                      Data="{StaticResource GeoPauseIc}" />
+                            </Panel>
+                        </Button>
+                    </Panel>
                     <Button Classes="DrIconBtn" ToolTip.Tip="下一曲"
                             Command="{Binding NextTrackCommand}"
                             IsEnabled="{Binding !DrawerDevice.IsBusy}">

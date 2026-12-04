@@ -36,11 +36,13 @@ public partial class DesktopGroupView : UserControl
     private const double DragThreshold = 4;
 
     /// <summary>
-    /// 分区宫格单卡最小宽度（DIP），跟当前宽度档走（<see cref="DesktopCardSize.BigWidth"/>）。
-    /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」。
-    /// 实际宫格面板的 MinItemWidth 由 DesktopDevicesPanel 按同一个值设置。
+    /// 分区宫格单卡最小宽度（DIP）：与大卡的最小宽度同档（<see cref="DesktopCardSize.CardMinWidth"/>）。
+    /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」；
+    /// 实际宫格面板的 MinItemWidth 写在 DesktopDevicesPanel 的模板里，与这里同一个数。
+    /// 不能取 <see cref="DesktopCardSize.BigWidth"/>（400）：分区宽度上限只有 800，
+    /// 减掉左右内距后一个格子都放不下 400×2，宫格就永远只剩一列、拖多宽都不出第二列。
     /// </summary>
-    public static double CardMinWidth => DesktopCardSize.BigWidth;
+    public static double CardMinWidth => DesktopCardSize.CardMinWidth;
 
     private bool _pressed;
     private bool _moved;

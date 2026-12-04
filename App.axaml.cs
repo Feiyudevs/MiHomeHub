@@ -613,7 +613,7 @@ public partial class App : Application
             vm.IsDark = !vm.IsDark;
             return;
         }
-        ThemeStore.Set(!ThemeStore.IsLight);
+        ThemeStore.Set(ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light);
         Application.Current!.RequestedThemeVariant = ThemeStore.CurrentVariant;
     }
 

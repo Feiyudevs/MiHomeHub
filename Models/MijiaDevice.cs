@@ -1096,8 +1096,7 @@ public partial class MijiaDevice : ObservableObject
             IsOnline = parent.IsOnline,
             SubclassId = parent.SubclassId,
             RoomName = parent.RoomName,
-            Icon = parent.Icon,
-            CustomIcon = parent.CustomIcon,
+            // 实拍照是整台面板（双键就是整块双键），按键卡不继承：卡片改画单键面板的矢量图标
             ChannelCardParent = parent,
             ChannelCardChannel = channel
         };
@@ -1173,8 +1172,8 @@ public partial class MijiaDevice : ObservableObject
             OnPropertyChanged(nameof(IsOnline));
             OnPropertyChanged(nameof(ShowCardPower));
         }
-        if (!ReferenceEquals(Icon, parent.Icon))
-            Icon = parent.Icon;
+        // 拆分出来的按键卡不跟父设备的实拍照：卡片一律画单键面板，避免一张卡看着像管整台
+        if (Icon is not null) Icon = null;
         // 拆出来的按键卡优先用这一路自己的图标，没选过才跟父设备
         var channelIcon = channel.ChannelIcon;
         var desiredIcon = channelIcon ?? parent.CustomIcon;
@@ -1541,8 +1540,35 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>耗材列表里的电量项（门锁干电池、电池摄像机的锂电）；没有就是 null。</summary>
     [JsonIgnore] public ConsumableState? BatteryState => Consumables.FirstOrDefault(c => c.IsBattery);
 
-    /// <summary>这台电池设备的电量百分比（0–100）；规格里没有百分比电量时是 -1。</summary>
-    [JsonIgnore] public int BatteryPercent => BatteryState is { HasValue: true } c ? c.Percent : -1;
+    /// <summary>
+    /// 实时画面耗的是哪块电池：门锁猫眼这种一台挂两块电池的机器，锁体那块 5 号干电池
+    /// 只供锁芯，跟出画面没关系，提示里要读猫眼 / 摄像 / 锂电那一块。
+    /// </summary>
+    [JsonIgnore]
+    public ConsumableState? CameraBatteryState
+    {
+        get
+        {
+            var batteries = Consumables.Where(c => c.IsBattery).ToList();
+            return batteries.FirstOrDefault(c => c.HasValue && IsCameraBatteryLabel(c.Desc))
+                   ?? batteries.FirstOrDefault(c => IsCameraBatteryLabel(c.Desc))
+                   ?? batteries.FirstOrDefault(c => c.HasValue)
+                   ?? batteries.FirstOrDefault();
+        }
+    }
+
+    /// <summary>这条电量写的是猫眼 / 摄像头 / 锂电池（画面供电那块）。</summary>
+    private static bool IsCameraBatteryLabel(string desc) =>
+        desc.Contains("猫眼", StringComparison.Ordinal) ||
+        desc.Contains("摄像", StringComparison.Ordinal) ||
+        desc.Contains("锂", StringComparison.Ordinal) ||
+        desc.Contains("camera", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>这台电池设备的电量百分比（0–100）；规格里没有百分比电量时是 -1。
+    /// 摄像头读的是画面那块电池，不是门锁锁体的干电池。</summary>
+    [JsonIgnore]
+    public int BatteryPercent =>
+        (IsCamera ? CameraBatteryState : BatteryState) is { HasValue: true } c ? c.Percent : -1;
 
     /// <summary>监控画面上那条耗电提示：一短句，挂在画面角上，别占一整行。</summary>
     [JsonIgnore]

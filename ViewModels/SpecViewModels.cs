@@ -84,6 +84,35 @@ public sealed partial class SpecPropVm : ObservableObject
 
     public bool IsCompactChoice => IsChoice && Options.Count <= 4;
 
+    /// <summary>
+    /// 选项少、字也短的枚举：分成按钮直接跟在标题右侧，不再另起一行。
+    /// 一行放得下才收上来，放不下还是铺满整行——按中文 13、西文 7 的粗估宽度算，
+    /// 轨道连内距一起不超过 210，给左边的标题留出能看清一截的位置。
+    /// </summary>
+    public bool IsInlineChoice => IsCompactChoice && ChoiceTrackWidth <= 210;
+
+    /// <summary>选项多到收不上来的枚举：仍按老样子在标题下面铺满一整行。</summary>
+    public bool IsOwnRowChoice => IsCompactChoice && !IsInlineChoice;
+
+    private double ChoiceTrackWidth
+    {
+        get
+        {
+            var width = 6.0;                       // 轨道左右内距（Padding 3）
+            foreach (var o in Options)
+                width += Math.Max(52, EstimateTextWidth(o.Label) + 20) + 4;   // 段最小宽 52、段内距、段间隙
+            return width;
+        }
+    }
+
+    private static double EstimateTextWidth(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var width = 0.0;
+        foreach (var ch in text) width += ch > 0x2E80 ? 13 : 7;
+        return width;
+    }
+
     public double Min => Def.Min;
     public double Max => Def.Max;
     public double Step => Def.Step;

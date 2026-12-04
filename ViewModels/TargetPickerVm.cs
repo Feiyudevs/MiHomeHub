@@ -47,17 +47,18 @@ public partial class TargetPickerVm : ObservableObject
 
     private TargetPickerMode _mode = TargetPickerMode.SingleDevice;
 
-    /// <summary>即时提交模式下的目标分区。</summary>
-    public DesktopGroupVm? Target { get; private set; }
+    /// <summary>即时提交模式下的写入目标（桌面分区 / 托盘常用设备卡）。</summary>
+    public IPickerTarget? Target { get; private set; }
 
-    /// <summary>即时提交模式下的目标分区（内部字段）。</summary>
-    private DesktopGroupVm? _group;
+    /// <summary>即时提交模式下的写入目标（内部字段）。</summary>
+    private IPickerTarget? _group;
 
     /// <summary>多选模式的勾选顺序（键见 <see cref="KeyOf"/>），决定带回的顺序。</summary>
     private readonly List<string> _order = new();
 
     private string _emptySubtitle = "点一台设备选中，确定后继续";
     private string _multiSubtitleBase = "点卡片勾选，可多选";
+    private string _emptyImmediateSubtitle = "勾选设备或场景加入这个分区";
 
     public ObservableCollection<PickerGroup> Groups { get; } = new();
 
@@ -108,23 +109,33 @@ public partial class TargetPickerVm : ObservableObject
     // ===== 配置入口 =====
 
     /// <summary>桌面组件分区：设备 + 手动场景，勾选即时写回。</summary>
-    public void ConfigureForGroup(DesktopGroupVm group)
+    public void ConfigureForGroup(DesktopGroupVm group) => ConfigureForTarget(group, "添加设备 / 场景", includeScenes: true);
+
+    /// <summary>
+    /// 任意写入目标：桌面分区与托盘常用卡共用。勾选 / 取消即时落到目标身上，没有确定按钮。
+    /// </summary>
+    /// <param name="includeScenes">目标收不收场景。</param>
+    /// <param name="emptySubtitle">一项都没选时的副标题；不给就按「分区」那套默认文案。</param>
+    public void ConfigureForTarget(IPickerTarget target, string title, bool includeScenes, string? emptySubtitle = null)
     {
         _mode = TargetPickerMode.ImmediateCommit;
-        Target = group;
-        _group = group;
+        Target = target;
+        _group = target;
         _all.Clear();
         _order.Clear();
+        _emptyImmediateSubtitle = emptySubtitle
+                                  ?? (includeScenes ? "勾选设备或场景加入这个分区" : "勾选设备加入常用设备");
 
         // 按卡片列：按键独立时多键开关的每一路都是一张独立卡，这里也跟着能单独挑
-        foreach (var d in group.Main.CardDevices)
-            _all.Add(new PickerItem { Device = d, IsIn = group.Contains(d.CardKey) });
+        foreach (var d in target.Main.CardDevices)
+            _all.Add(new PickerItem { Device = d, IsIn = target.Contains(d.CardKey) });
 
-        foreach (var s in group.Main.SceneItems)
-            _all.Add(new PickerItem { Scene = s, IsIn = group.ContainsScene(s.Scene.SceneId) });
+        if (includeScenes)
+            foreach (var s in target.Main.SceneItems)
+                _all.Add(new PickerItem { Scene = s, IsIn = target.ContainsScene(s.Scene.SceneId) });
 
         FooterHint = "";
-        Title = "添加设备 / 场景";
+        Title = title;
         NotifyMode();
         ApplyFilter();
         UpdateSubtitle();
@@ -340,7 +351,7 @@ public partial class TargetPickerVm : ObservableObject
                 var scenes = _group?.Scenes.Count ?? 0;
                 if (devices + scenes == 0)
                 {
-                    Subtitle = "勾选设备或场景加入这个分区";
+                    Subtitle = _emptyImmediateSubtitle;
                     break;
                 }
 

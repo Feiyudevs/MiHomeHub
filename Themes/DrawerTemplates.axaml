@@ -141,6 +141,19 @@
                                       IsVisible="{Binding IsLargeChoice}"
                                       Options="{Binding Options}"
                                       SelectedValue="{Binding PickedValue, Mode=TwoWay}" />
+                    <!-- 选项少、字也短的枚举：分段按钮直接靠在标题右边，和上面那几行一个样子，
+                         不再单独占一整行；放不下（选项多 / 名字长）下面那份整行版本接着用 -->
+                    <Border Grid.Column="1" Classes="SegTrack" Margin="10,0,0,0"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            IsVisible="{Binding IsInlineChoice}">
+                        <ItemsControl ItemsSource="{Binding Options}" ItemTemplate="{StaticResource SpecChoiceTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
                 </Grid>
                 <Slider Classes="DrSlider" IsVisible="{Binding IsSlider}"
                         ctl:SliderArm.ArmOnPress="True"
@@ -149,7 +162,7 @@
                         Value="{Binding Number, Mode=TwoWay}"
                         IsEnabled="{Binding Device.IsOnline}" />
                 <!-- 轨道收成内容宽度，选项不满一行时右侧不再拖出一条空底色 -->
-                <Border Classes="SegTrack" IsVisible="{Binding IsCompactChoice}" HorizontalAlignment="Left">
+                <Border Classes="SegTrack" IsVisible="{Binding IsOwnRowChoice}" HorizontalAlignment="Left">
                     <ItemsControl ItemsSource="{Binding Options}" ItemTemplate="{StaticResource SpecChoiceTemplate}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>

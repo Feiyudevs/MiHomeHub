@@ -1,11 +1,13 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        xmlns:m="clr-namespace:MiHomeHub.Models"
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:ani="clr-namespace:Avalonia.Animation.Easings;assembly=Avalonia.Base"
         x:Class="MiHomeHub.Views.TrayMenuWindow"
         x:DataType="vm:MainViewModel"
         Title="米家 · 控制中心"
-        Width="272" Height="394"
+        Width="622" Height="394"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"
@@ -19,6 +21,9 @@
         <PathGeometry x:Key="GeoEye">M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z</PathGeometry>
         <PathGeometry x:Key="GeoPower">M18.36 6.64a9 9 0 1 1-12.73 0 M12 2v10</PathGeometry>
         <PathGeometry x:Key="GeoRestart">M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5</PathGeometry>
+        <!-- 排版按钮：一整块 = 单列，两块 = 双列（画的是「现在是什么」，提示里说清点一下会变成什么） -->
+        <PathGeometry x:Key="GeoColOne">M6,4 H18 V20 H6 Z</PathGeometry>
+        <PathGeometry x:Key="GeoColTwo">M4,4 H10 V20 H4 Z M14,4 H20 V20 H14 Z</PathGeometry>
     </Window.Resources>
 
     <Window.Styles>
@@ -170,11 +175,633 @@
                 </Animation>
             </Style.Animations>
         </Style>
+
+        <!-- ======== 左侧「常用设备」卡 ======== -->
+        <!-- 右上角「＋」：与菜单项同一套悬停翻白 -->
+        <Style Selector="Button.QuickAdd">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Background" Value="{DynamicResource SelBgFromBrush}" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickAdd:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        </Style>
+        <Style Selector="Button.QuickAdd Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.QuickAdd:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <!-- 设备卡直接套主界面那张（ctl|DeviceCardButton.DevCard）：图标 | 名称·房间 | 电源键，
+             悬停只抬起 + 底部光晕，文字颜色不动（自己那套格子是悬停翻白底、字没跟着翻，才看不见字）。
+             动作不走 IDeviceCardHost（本窗口的 DataContext 是 MainViewModel），改绑到 Quick 上。 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Card">
+            <Setter Property="Margin" Value="4" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
+            <Setter Property="Margin" Value="4" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Shadow">
+            <Setter Property="Margin" Value="4" />
+        </Style>
+        <!-- 托盘卡本身已经是一张带投影的卡，里面的卡片再抬起 3px 会把整块面板带得发抖 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard:pointerover">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard:pressed">
+            <Setter Property="RenderTransform" Value="translate(0px,0px) scale(0.985)" />
+        </Style>
+
+        <!-- ======== 双列用的小卡 ======== -->
+        <!-- 主界面那张卡的外壳高度（80）与内距是写死在模板里的本地值，样式压不动，所以双列另起一张矮卡。
+             但「交互」必须和单列一模一样：壳的图层顺序、悬停 / 按下 / 开启 / 离线四套状态规则、
+             过渡时长与曲线全部照抄 DevCard —— 悬停是底部彩色光晕淡入（不是描边），
+             开启是卡面淡主色 + 右缘那层（后者只给带电源键的卡），离线整卡压暗且光晕失效。 -->
+        <Style Selector="Button.QuickCard">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2">
+                        <TransformOperationsTransition.Easing>
+                            <ani:CubicEaseOut />
+                        </TransformOperationsTransition.Easing>
+                    </TransformOperationsTransition>
+                    <!-- 离线压暗与恢复在线走同一档过渡，切换时不「啪」地跳回 -->
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel>
+                        <Border Name="Card" Height="60" CornerRadius="16" Padding="9,7"
+                                ClipToBounds="True">
+                            <Panel>
+                                <!-- 开启态的淡主色底：与主卡同一支画刷，0→1 淡入 -->
+                                <Border Name="OnFill" IsHitTestVisible="False"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        Margin="-9,-7,-9,-7" CornerRadius="16"
+                                        Background="{DynamicResource DevOnBrush}" />
+                                <!-- 底部彩色光晕：与主卡同一组渐变 + 纵向遮罩，负外边距是 Padding 9,7 的反向值 -->
+                                <Border Name="Glow" IsHitTestVisible="False"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        Margin="-9,-7,-9,-7" CornerRadius="16">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
+                                            <GradientStop Color="#005FD8FF" Offset="0" />
+                                            <GradientStop Color="#B45FD8FF" Offset="0.15" />
+                                            <GradientStop Color="#C08FB6FF" Offset="0.42" />
+                                            <GradientStop Color="#C4A78BFA" Offset="0.66" />
+                                            <GradientStop Color="#C0FF9EC4" Offset="0.86" />
+                                            <GradientStop Color="#00FF9EC4" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <Border.OpacityMask>
+                                        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                            <GradientStop Color="#00FFFFFF" Offset="0" />
+                                            <GradientStop Color="#08FFFFFF" Offset="0.34" />
+                                            <GradientStop Color="#20FFFFFF" Offset="0.56" />
+                                            <GradientStop Color="#58FFFFFF" Offset="0.76" />
+                                            <GradientStop Color="#A8FFFFFF" Offset="0.9" />
+                                            <GradientStop Color="#FFFFFFFF" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.OpacityMask>
+                                </Border>
+                                <!-- 开启态右缘那层很淡的主色：只在带单个电源键的卡上出现（.on.sw） -->
+                                <Border Name="OnTint" IsHitTestVisible="False"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        Margin="-9,-7,-9,-7" CornerRadius="16"
+                                        Background="{DynamicResource DevOnTintBrush}">
+                                    <Border.OpacityMask>
+                                        <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
+                                            <GradientStop Color="#00000000" Offset="0" />
+                                            <GradientStop Color="#00000000" Offset="0.4" />
+                                            <GradientStop Color="#48000000" Offset="0.7" />
+                                            <GradientStop Color="#9E000000" Offset="0.88" />
+                                            <GradientStop Color="#FF000000" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.OpacityMask>
+                                </Border>
+                                <ContentPresenter Content="{TemplateBinding Content}"
+                                                  HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                            </Panel>
+                        </Border>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickCard /template/ Border#Card">
+            <Setter Property="Margin" Value="3" />
+            <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+        </Style>
+        <!-- 底部光晕：静止全暗，悬停淡入（与主卡同档时长与曲线） -->
+        <Style Selector="Button.QuickCard /template/ Border#Glow">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.24">
+                        <DoubleTransition.Easing>
+                            <ani:CubicEaseOut />
+                        </DoubleTransition.Easing>
+                    </DoubleTransition>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickCard:pointerover /template/ Border#Glow">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.QuickCard /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.34">
+                        <DoubleTransition.Easing>
+                            <ani:CubicEaseInOut />
+                        </DoubleTransition.Easing>
+                    </DoubleTransition>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickCard.on /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.QuickCard /template/ Border#OnTint">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.34">
+                        <DoubleTransition.Easing>
+                            <ani:CubicEaseInOut />
+                        </DoubleTransition.Easing>
+                    </DoubleTransition>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickCard.on.sw /template/ Border#OnTint">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- 托盘卡本身已经是一张带投影的卡：悬停不抬起（与单列在本窗口里的覆盖一致），按下同一档缩放 -->
+        <Style Selector="Button.QuickCard:pointerover">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+        </Style>
+        <Style Selector="Button.QuickCard:pressed">
+            <Setter Property="RenderTransform" Value="translate(0px,0px) scale(0.985)" />
+        </Style>
+        <!-- 离线设备卡：整卡停用后压暗到与主卡同档，光标回箭头，悬停光晕失效 -->
+        <Style Selector="Button.QuickCard:disabled">
+            <Setter Property="Opacity" Value="0.5" />
+            <Setter Property="Cursor" Value="Arrow" />
+        </Style>
+        <Style Selector="Button.QuickCard:disabled:pointerover">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+        </Style>
+        <Style Selector="Button.QuickCard:disabled /template/ Border#Glow">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <!-- 卡内电源键跟着整卡一起压暗，不再叠自己的 :disabled -->
+        <Style Selector="Button.QuickCard:disabled ctl|DevicePowerButton.Power">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- 小卡里的文字：与主卡同一套键（DevName / DevMeta），元素上不写本地 Foreground -->
+        <Style Selector="Button.QuickCard TextBlock.DevName">
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="Button.QuickCard TextBlock.DevMeta">
+            <Setter Property="FontSize" Value="10" />
+        </Style>
     </Window.Styles>
 
     <!-- 外边距留给阴影，改动前先确认阴影扩散不会顶到窗口边缘 -->
     <Grid Margin="20">
-        <Border x:Name="Card" CornerRadius="16"
+        <!-- 两张卡同一次弹出：左边常用设备、右边菜单，等高（高度在代码里按菜单卡量出来再钉给左边）。
+             关掉「托盘组件中心」时左边整块连同间距一起收掉，窗口宽度在代码里跟着缩回菜单卡那么宽 -->
+        <Grid x:Name="Root" ColumnDefinitions="Auto,Auto,Auto">
+
+        <!-- ======== 左：常用设备（网格） ======== -->
+        <Border x:Name="QuickCard" Grid.Column="0" Width="340" CornerRadius="16"
+                Background="{DynamicResource CardSolidBrush}"
+                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
+            <Grid Margin="7" RowDefinitions="Auto,*,Auto">
+                <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto">
+                    <TextBlock Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
+                               Foreground="{DynamicResource TextBrush}"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Classes="QuickAdd" Margin="0,0,2,0"
+                            ToolTip.Tip="{Binding Quick.ColumnsTip}"
+                            Command="{Binding Quick.ToggleColumnsCommand}">
+                        <Viewbox Width="13" Height="13">
+                            <Panel Width="24" Height="24">
+                                <Path Data="{StaticResource GeoColOne}" IsVisible="{Binding !Quick.IsTwoColumn}" />
+                                <Path Data="{StaticResource GeoColTwo}" IsVisible="{Binding Quick.IsTwoColumn}" />
+                            </Panel>
+                        </Viewbox>
+                    </Button>
+                    <Button Grid.Column="2" Classes="QuickAdd" ToolTip.Tip="添加常用设备 / 场景"
+                            Command="{Binding Quick.AddCommand}">
+                        <Viewbox Width="13" Height="13">
+                            <Panel Width="24" Height="24">
+                                <Path Data="{StaticResource GeoPlus}" />
+                            </Panel>
+                        </Viewbox>
+                    </Button>
+                </Grid>
+
+                <Panel Grid.Row="1">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  IsVisible="{Binding !Quick.IsEmpty}">
+                        <StackPanel>
+                        <!-- 单列：与主界面设备列表同一张卡，整列贴顶排
+                             （以前用 UniformGrid 会把剩下的高度平摊给每一行，卡片被撑得七零八落） -->
+                        <ItemsControl ItemsSource="{Binding Quick.Devices}" Margin="2,2,2,0"
+                                      IsVisible="{Binding !Quick.IsTwoColumn}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:MijiaDevice">
+                                    <ctl:DeviceCardButton Classes="DevCard" Classes.on="{Binding IsOn}"
+                                            Classes.sw="{Binding ShowCardSwitch}"
+                                            IsEnabled="{Binding IsOnline}"
+                                            ToolTip.Tip="{Binding CardTooltip}"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
+                                            CommandParameter="{Binding}">
+                                        <ctl:DeviceCardButton.ContextMenu>
+                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
+                                                <ContextMenu.Template>
+                                                    <ControlTemplate>
+                                                        <Border CornerRadius="12"
+                                                                Background="{DynamicResource MenuBgBrush}"
+                                                                BorderBrush="{DynamicResource MenuLineBrush}"
+                                                                BorderThickness="1"
+                                                                Padding="{TemplateBinding Padding}">
+                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </ContextMenu.Template>
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
+                                                          CommandParameter="{Binding}" />
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </ctl:DeviceCardButton.ContextMenu>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Panel Grid.Column="0" Width="48" Height="48" VerticalAlignment="Center">
+                                                <Panel IsVisible="{Binding !HasCustomIcon}">
+                                                    <Border Classes="DevIc"
+                                                            IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.IsNull}}">
+                                                        <Path Classes="DevIcon" Classes.on="{Binding IsOn}" Width="24" Height="24"
+                                                              Stretch="Uniform" StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              Data="{Binding Converter={StaticResource DeviceIcon}}" />
+                                                    </Border>
+                                                    <Border Classes="DevPhoto"
+                                                            IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                                        <Image Source="{Binding Icon}" Stretch="Uniform"
+                                                               RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                                                    </Border>
+                                                </Panel>
+                                                <ctl:RoundedImage Width="48" Height="48" CornerRadius="12"
+                                                                  IsHitTestVisible="False"
+                                                                  IsVisible="{Binding HasCustomIcon}"
+                                                                  Source="{Binding CustomIcon.Image}" />
+                                            </Panel>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0"
+                                                        Spacing="3" HorizontalAlignment="Stretch">
+                                                <TextBlock Classes="DevName" Text="{Binding CardName}" FontSize="13.5"
+                                                           FontWeight="Normal" TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="{Binding CardTooltip}" />
+                                                <TextBlock Classes="DevMeta" Text="{Binding RoomName}" FontSize="11"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           IsVisible="{Binding ShowCardRoom}" />
+                                            </StackPanel>
+                                            <!-- 右列：有开关的画电源键（TwoWay 先翻状态，命令再下发）；
+                                                 阀门这类不画键，只写水路状态 -->
+                                            <Grid Grid.Column="2" MinWidth="32">
+                                                <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
+                                                              Classes.key="{Binding CardPowerIsKey}"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              IsVisible="{Binding ShowCardPower}"
+                                                              IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                                              ToolTip.Tip="{Binding CardPowerTip}"
+                                                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
+                                                              CommandParameter="{Binding}" />
+                                                <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        IsVisible="{Binding IsValveDevice}"
+                                                        ToolTip.Tip="点开卡片可通水 / 断水">
+                                                    <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Classes.valve-on="{Binding ValveWaterOn}"
+                                                               Classes.valve-offline="{Binding !IsOnline}">
+                                                        <TextBlock.Styles>
+                                                            <Style Selector="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+                                                            </Style>
+                                                            <Style Selector="TextBlock.valve-on">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+                                                            </Style>
+                                                            <Style Selector="TextBlock.valve-offline">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+                                                            </Style>
+                                                        </TextBlock.Styles>
+                                                    </TextBlock>
+                                                </Border>
+                                            </Grid>
+                                        </Grid>
+                                    </ctl:DeviceCardButton>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 单列场景卡：与设备卡同一套壳（DevCard），点整卡直接执行 -->
+                        <ItemsControl ItemsSource="{Binding Quick.Scenes}" Margin="2,2,2,0"
+                                      IsVisible="{Binding !Quick.IsTwoColumn}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:SceneCardItem">
+                                    <ctl:DeviceCardButton Classes="DevCard"
+                                            ToolTip.Tip="点卡片直接执行，右键可移出"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
+                                            CommandParameter="{Binding}">
+                                        <ctl:DeviceCardButton.ContextMenu>
+                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
+                                                <ContextMenu.Template>
+                                                    <ControlTemplate>
+                                                        <Border CornerRadius="12"
+                                                                Background="{DynamicResource MenuBgBrush}"
+                                                                BorderBrush="{DynamicResource MenuLineBrush}"
+                                                                BorderThickness="1"
+                                                                Padding="{TemplateBinding Padding}">
+                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </ContextMenu.Template>
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </ctl:DeviceCardButton.ContextMenu>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Panel Grid.Column="0" Width="48" Height="48" VerticalAlignment="Center">
+                                                <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
+                                                        HorizontalAlignment="Center" Background="{Binding IconBgBrush}">
+                                                    <Panel>
+                                                        <Path Width="16" Height="16" Stretch="Uniform"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Stroke="{Binding IconFgBrush}"
+                                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              Opacity="{Binding DefaultIconOpacity}"
+                                                              Data="{Binding Icon}" />
+                                                        <ctl:RoundedImage CornerRadius="14"
+                                                                          IsHitTestVisible="False"
+                                                                          IsVisible="{Binding HasCustomIcon}"
+                                                                          Source="{Binding CustomIcon.Image}" />
+                                                    </Panel>
+                                                </Border>
+                                            </Panel>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0"
+                                                        Spacing="3" HorizontalAlignment="Stretch">
+                                                <TextBlock Classes="DevName" Text="{Binding Name}" FontSize="13.5"
+                                                           FontWeight="Normal" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Classes="DevMeta" Text="场景" FontSize="11"
+                                                           IsVisible="{Binding !IsRunning}" />
+                                                <TextBlock Text="运行中" FontSize="11" FontWeight="Normal"
+                                                           Foreground="{DynamicResource GreenBrush}"
+                                                           IsVisible="{Binding IsRunning}" />
+                                            </StackPanel>
+                                            <Border Grid.Column="2" Width="32" Height="32" CornerRadius="16" VerticalAlignment="Center"
+                                                    Background="{DynamicResource TrackBrush}">
+                                                <Path Width="12" Height="12" Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Fill="{DynamicResource Text2Brush}" Data="{StaticResource GeoPlay}" />
+                                            </Border>
+                                        </Grid>
+                                    </ctl:DeviceCardButton>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 双列：同一批设备换成矮一档的小卡（图标 34 / 名称 12 / 电源键 26），
+                             壳与四套状态规则和单列完全一致（见上面 Button.QuickCard 样式）；
+                             AdaptiveGridPanel 按 MaxColumns 收住列数，行高跟着卡片走、不会把剩下的高度平摊掉 -->
+                        <ItemsControl ItemsSource="{Binding Quick.Devices}" Margin="2,2,2,0"
+                                      IsVisible="{Binding Quick.IsTwoColumn}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <ctl:AdaptiveGridPanel MinItemWidth="90" MaxColumns="2" Spacing="0" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:MijiaDevice">
+                                    <Button Classes="QuickCard" Classes.on="{Binding IsOn}"
+                                            Classes.sw="{Binding ShowCardSwitch}"
+                                            IsEnabled="{Binding IsOnline}"
+                                            ToolTip.Tip="{Binding CardTooltip}"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
+                                            CommandParameter="{Binding}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
+                                                <ContextMenu.Template>
+                                                    <ControlTemplate>
+                                                        <Border CornerRadius="12"
+                                                                Background="{DynamicResource MenuBgBrush}"
+                                                                BorderBrush="{DynamicResource MenuLineBrush}"
+                                                                BorderThickness="1"
+                                                                Padding="{TemplateBinding Padding}">
+                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </ContextMenu.Template>
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
+                                                          CommandParameter="{Binding}" />
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Panel Grid.Column="0" Width="34" Height="34" VerticalAlignment="Center">
+                                                <Panel IsVisible="{Binding !HasCustomIcon}">
+                                                    <Border Classes="DevIc" Width="34" Height="34"
+                                                            IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.IsNull}}">
+                                                        <Path Classes="DevIcon" Classes.on="{Binding IsOn}"
+                                                              Width="18" Height="18" Stretch="Uniform"
+                                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Data="{Binding Converter={StaticResource DeviceIcon}}" />
+                                                    </Border>
+                                                    <Border Classes="DevPhoto" Width="34" Height="34"
+                                                            IsVisible="{Binding Icon, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                                        <Image Source="{Binding Icon}" Stretch="Uniform"
+                                                               RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                                                    </Border>
+                                                </Panel>
+                                                <ctl:RoundedImage Width="34" Height="34" CornerRadius="10"
+                                                                  IsHitTestVisible="False"
+                                                                  IsVisible="{Binding HasCustomIcon}"
+                                                                  Source="{Binding CustomIcon.Image}" />
+                                            </Panel>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,4,0"
+                                                        Spacing="1" HorizontalAlignment="Stretch">
+                                                <TextBlock Classes="DevName" Text="{Binding CardName}"
+                                                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                           ToolTip.Tip="{Binding CardTooltip}" />
+                                                <TextBlock Classes="DevMeta" Text="{Binding RoomName}"
+                                                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                           IsVisible="{Binding ShowCardRoom}" />
+                                            </StackPanel>
+                                            <Grid Grid.Column="2" MinWidth="26">
+                                                <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
+                                                              Classes.key="{Binding CardPowerIsKey}"
+                                                              Width="26" Height="26"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              IsVisible="{Binding ShowCardPower}"
+                                                              IsChecked="{Binding IsOn}" IsEnabled="{Binding !IsBusy}"
+                                                              ToolTip.Tip="{Binding CardPowerTip}"
+                                                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
+                                                              CommandParameter="{Binding}" />
+                                                <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        IsVisible="{Binding IsValveDevice}"
+                                                        ToolTip.Tip="点开卡片可通水 / 断水">
+                                                    <TextBlock Text="{Binding ValveStateText}" FontSize="10" FontWeight="SemiBold"
+                                                               Classes.valve-on="{Binding ValveWaterOn}"
+                                                               Classes.valve-offline="{Binding !IsOnline}">
+                                                        <TextBlock.Styles>
+                                                            <Style Selector="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+                                                            </Style>
+                                                            <Style Selector="TextBlock.valve-on">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+                                                            </Style>
+                                                            <Style Selector="TextBlock.valve-offline">
+                                                                <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+                                                            </Style>
+                                                        </TextBlock.Styles>
+                                                    </TextBlock>
+                                                </Border>
+                                            </Grid>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 双列场景小卡：与双列设备小卡同一套壳（Button.QuickCard），点整卡直接执行 -->
+                        <ItemsControl ItemsSource="{Binding Quick.Scenes}" Margin="2,2,2,0"
+                                      IsVisible="{Binding Quick.IsTwoColumn}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <ctl:AdaptiveGridPanel MinItemWidth="90" MaxColumns="2" Spacing="0" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:SceneCardItem">
+                                    <Button Classes="QuickCard"
+                                            ToolTip.Tip="点卡片直接执行，右键可移出"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
+                                            CommandParameter="{Binding}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
+                                                <ContextMenu.Template>
+                                                    <ControlTemplate>
+                                                        <Border CornerRadius="12"
+                                                                Background="{DynamicResource MenuBgBrush}"
+                                                                BorderBrush="{DynamicResource MenuLineBrush}"
+                                                                BorderThickness="1"
+                                                                Padding="{TemplateBinding Padding}">
+                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </ContextMenu.Template>
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Panel Grid.Column="0" Width="34" Height="34" VerticalAlignment="Center">
+                                                <Border Width="34" Height="34" CornerRadius="12" VerticalAlignment="Center"
+                                                        HorizontalAlignment="Center" Background="{Binding IconBgBrush}">
+                                                    <Panel>
+                                                        <Path Width="14" Height="14" Stretch="Uniform"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Stroke="{Binding IconFgBrush}"
+                                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                                              Opacity="{Binding DefaultIconOpacity}"
+                                                              Data="{Binding Icon}" />
+                                                        <ctl:RoundedImage CornerRadius="12"
+                                                                          IsHitTestVisible="False"
+                                                                          IsVisible="{Binding HasCustomIcon}"
+                                                                          Source="{Binding CustomIcon.Image}" />
+                                                    </Panel>
+                                                </Border>
+                                            </Panel>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,4,0"
+                                                        Spacing="1" HorizontalAlignment="Stretch">
+                                                <TextBlock Classes="DevName" Text="{Binding Name}"
+                                                           TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                                <TextBlock Classes="DevMeta" Text="场景"
+                                                           IsVisible="{Binding !IsRunning}" />
+                                                <TextBlock Text="运行中" FontSize="10" FontWeight="Normal"
+                                                           Foreground="{DynamicResource GreenBrush}"
+                                                           IsVisible="{Binding IsRunning}" />
+                                            </StackPanel>
+                                            <Border Grid.Column="2" Width="26" Height="26" CornerRadius="13" VerticalAlignment="Center"
+                                                    Background="{DynamicResource TrackBrush}">
+                                                <Path Width="10" Height="10" Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Fill="{DynamicResource Text2Brush}" Data="{StaticResource GeoPlay}" />
+                                            </Border>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- 空态：整张卡只有这一句 + 一颗加号按钮 -->
+                    <StackPanel IsVisible="{Binding Quick.IsEmpty}" Spacing="8"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10">
+                        <TextBlock Text="还没有常用设备或场景" FontSize="12"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <Button Classes="QuickAdd" Width="72" Height="30"
+                                HorizontalAlignment="Center"
+                                Command="{Binding Quick.AddCommand}">
+                            <TextBlock Text="＋ 添加" FontSize="12" VerticalAlignment="Center" />
+                        </Button>
+                    </StackPanel>
+                </Panel>
+
+                <TextBlock Grid.Row="2" Text="点卡片开关或执行 · 右键更多" FontSize="10.5"
+                           Margin="10,2,10,4" TextAlignment="Center"
+                           Foreground="{DynamicResource Text3Brush}" />
+            </Grid>
+        </Border>
+
+        <!-- 两张卡之间的间距：跟常用卡一起显隐，不然关掉后菜单卡会孤零零贴着左边 -->
+        <Border x:Name="QuickGap" Grid.Column="1" Width="10" />
+
+        <Border x:Name="Card" Grid.Column="2" Width="232" CornerRadius="16"
                 Background="{DynamicResource CardSolidBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
@@ -288,6 +915,16 @@
                     </Grid>
                 </Button>
 
+                <Button Classes="TrayItem" Click="OnToggleQuickClick">
+                    <Grid ColumnDefinitions="20,*">
+                        <Border Width="20" Height="40" Grid.Column="0">
+                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  Data="{StaticResource GeoTray}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" x:Name="QuickText" Text="隐藏托盘组件中心" Margin="6,0,0,0" />
+                    </Grid>
+                </Button>
+
                 <Button Classes="TrayItem" Click="OnToggleThemeClick">
                     <Grid ColumnDefinitions="20,*">
                         <Border Width="20" Height="40" Grid.Column="0">
@@ -325,5 +962,6 @@
                 </Button>
             </StackPanel>
         </Border>
+        </Grid>
     </Grid>
 </Window>

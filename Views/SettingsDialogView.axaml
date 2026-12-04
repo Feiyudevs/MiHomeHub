@@ -133,6 +133,22 @@
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding CloseToTray}" />
                         </Grid>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoTray}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="显示托盘组件中心" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="右键托盘图标时，菜单左边一起弹出常用设备卡；关掉后只弹菜单" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                          IsChecked="{Binding ShowTrayQuick}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
                 <Border Classes="Card">
@@ -292,7 +308,7 @@
                             </StackPanel>
                             <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
                                               Options="{Binding ThemeOptions}"
-                                              SelectedValue="{Binding IsDark}" />
+                                              SelectedValue="{Binding ThemeMode}" />
                         </Grid>
                         <!-- 主色调：预设几支常用色，末尾那颗圆点进调色盘挑任意颜色；
                              选中后强调色、选中底、软背景、渐变一起换 -->

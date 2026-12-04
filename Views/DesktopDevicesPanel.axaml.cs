@@ -1,12 +1,10 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Styling;
 using MiHomeHub.Controls;
-using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 
@@ -26,15 +24,11 @@ public partial class DesktopDevicesPanel : UserControl
         _deviceDrag = new CardReorderDrag(DeviceItems, DeviceDropBar, DeviceDropFrame, MoveDevice);
         _sceneDrag = new CardReorderDrag(SceneItems, SceneDropBar, SceneDropFrame, MoveScene);
 
-        // 宫格卡宽跟随当前宽度档（400 / 336）：模板里写死 240 会跟统一宽度脱节
-        ApplyCardWidth();
-        AttachedToVisualTree += (_, _) =>
-        {
-            ApplyCardWidth();
-            ApplyAccentSelection();
-        };
+        // 宫格的单卡最小宽度写在 XAML 的 ItemsPanelTemplate 里（MinItemWidth="200"）：
+        // 这里不能再按尺寸档去改写 —— 宫格面板随折叠重建，改写时机时有时无，
+        // 会让同一块分区「收起再展开」前后排成不同列数。
+        AttachedToVisualTree += (_, _) => ApplyAccentSelection();
         DetachedFromVisualTree += (_, _) => AccentStore.Changed -= ApplyAccentSelection;
-        Loaded += (_, _) => ApplyCardWidth();
     }
 
     /// <summary>
@@ -54,20 +48,6 @@ public partial class DesktopDevicesPanel : UserControl
         {
             if (AccentStore.Find(accentKey, ThemeVariant.Light) is IBrush brush)
                 Resources[localKey] = brush;
-        }
-    }
-
-    /// <summary>
-    /// 把两张宫格的单卡最小宽度设成当前档的大卡宽。模板默认是 220，
-    /// 不覆盖的话窄档分区（336）会被排成 2 列、每张卡只剩 160 宽。
-    /// </summary>
-    private void ApplyCardWidth()
-    {
-        var width = DesktopCardSize.BigWidth;
-        foreach (var items in new[] { DeviceItems, SceneItems })
-        {
-            if (items.ItemsPanelRoot is AdaptiveGridPanel grid && Math.Abs(grid.MinItemWidth - width) > 0.5)
-                grid.MinItemWidth = width;
         }
     }
 

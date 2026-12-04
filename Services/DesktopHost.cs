@@ -57,6 +57,15 @@ public static class DesktopHost
     private static bool _bulkLock;
 
     private static TargetPickerWindow? _picker;
+
+    /// <summary>
+    /// 「添加设备」弹窗此刻是否开着。托盘菜单据此判断「失活」是不是弹窗抢焦点造成的 ——
+    /// 弹窗就是从那张卡上点开的，不该因此把菜单收起来。
+    /// </summary>
+    public static bool IsPickerOpen => _picker is { IsVisible: true };
+
+    /// <summary>「添加设备」弹窗关掉时通知一声（托盘菜单用它把焦点收回来，免得菜单留在桌面上没人管）。</summary>
+    public static event Action? PickerClosed;
     private static DesktopGroupPickWindow? _groupPicker;
     private static DesktopAppearanceWindow? _appearance;
     private static IDisposable? _appearanceTimer;
@@ -2481,12 +2490,38 @@ public static class DesktopHost
         if (_picker == null)
         {
             _picker = new TargetPickerWindow();
-            _picker.Closed += (_, _) => _picker = null;
+            _picker.Closed += (_, _) =>
+            {
+                _picker = null;
+                PickerClosed?.Invoke();
+            };
         }
         _picker.ConfigureForGroup(vm);
         // 先按工作区收尺寸（小屏 / 高缩放下 956×736 会顶出屏幕，底部内容就滚不到），再定位
         _picker.FitToWorkArea();
         // 在当前屏幕工作区居中弹出（多屏时按光标所在的那块屏）
+        PopupPlacement.CenterOnScreen(_picker, _picker.Width, _picker.Height);
+        if (!_picker.IsVisible) _picker.Show();
+        _picker.Activate();
+    }
+
+    /// <summary>
+    /// 托盘「常用设备」卡的添加弹窗：与桌面分区共用同一个弹窗与同一套勾选逻辑，
+    /// 只是写入目标换成常用清单、列表里不列场景。
+    /// </summary>
+    public static void OpenPickerFor(IPickerTarget target, string title, bool includeScenes, string? emptySubtitle = null)
+    {
+        if (_picker == null)
+        {
+            _picker = new TargetPickerWindow();
+            _picker.Closed += (_, _) =>
+            {
+                _picker = null;
+                PickerClosed?.Invoke();
+            };
+        }
+        _picker.ConfigureForTarget(target, title, includeScenes, emptySubtitle);
+        _picker.FitToWorkArea();
         PopupPlacement.CenterOnScreen(_picker, _picker.Width, _picker.Height);
         if (!_picker.IsVisible) _picker.Show();
         _picker.Activate();

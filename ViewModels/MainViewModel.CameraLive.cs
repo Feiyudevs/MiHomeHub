@@ -220,6 +220,8 @@ public partial class MainViewModel
         // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位
         HookCameraWindowHost();
         RefreshCameraTheater();
+        // 「全部按键独立 / 恢复整台卡片」按这台自己的选择换文案
+        OnPropertyChanged(nameof(SplitSwitchKeysActionText));
     }
 
     private bool _cameraHostHooked;

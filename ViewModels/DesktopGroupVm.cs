@@ -19,7 +19,7 @@ namespace MiHomeHub.ViewModels;
 /// 分区里的设备卡与主窗口列表是同一张（<see cref="IDeviceCardHost"/>），只是点卡片弹控制窗；
 /// 场景卡只在分区里出现，点整卡即执行，下发逻辑同样复用主视图模型。
 /// </summary>
-public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
+public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTarget
 {
     public ObservableCollection<MijiaDevice> Devices { get; } = new();
 

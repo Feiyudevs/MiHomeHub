@@ -70,7 +70,7 @@
                     </Panel>
                 </Button>
                 <StackPanel VerticalAlignment="Center" Spacing="4">
-                    <TextBlock Text="设备图标" FontSize="12"
+                    <TextBlock Text="{Binding InfoIconLabel}" FontSize="12"
                                Foreground="{DynamicResource Text3Brush}" />
                     <Button Classes="BtnGhost" Height="30" Padding="14,0"
                             FontSize="12" Content="更改图标"
@@ -79,11 +79,11 @@
             </StackPanel>
 
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                <TextBlock Text="设备名称" FontSize="12" Width="56" VerticalAlignment="Center"
+                <TextBlock Text="{Binding InfoNameLabel}" FontSize="12" Width="56" VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
-                <TextBox Grid.Column="1" Height="38" MaxLength="20"
+                <TextBox Grid.Column="1" Height="38" MaxLength="{Binding InfoNameMaxLength}"
                          Text="{Binding DrawerDeviceName, Mode=TwoWay}"
-                         Watermark="最多 20 个字"
+                         Watermark="{Binding InfoNameWatermark}"
                          KeyDown="OnKeyDown" />
             </Grid>
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">

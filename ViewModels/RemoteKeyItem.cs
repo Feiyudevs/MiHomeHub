@@ -23,6 +23,9 @@ public sealed partial class RemoteKeyItem : ObservableObject
     /// <summary>这一键在当前手势下绑了几条自动化。</summary>
     [ObservableProperty] private int _boundCount;
 
+    /// <summary>云端（米家 App 建的）自动化里，这一键任何手势都没绑：这时才可能只是绑在网关极客版里。</summary>
+    [ObservableProperty] private bool _isCloudUnbound;
+
     /// <summary>键面第二行：当前手势 + 条数，没绑就直说。</summary>
     [ObservableProperty] private string _subText = "未绑定";
 
@@ -63,9 +66,15 @@ public sealed partial class RemoteKeyItem : ObservableObject
     }
 
     /// <summary>换手势 / 场景刷新后重算这一键的说明。</summary>
-    public void SetBinding(string gestureLabel, int count, IReadOnlyList<string> otherGestures)
+    /// <param name="mayBeGatewayLocal">
+    /// 家里有中枢网关：这一键云端查不到自动化时，可能只是绑在网关「自动化极客版」里（只在网关本地跑），
+    /// 这时不能说死「未绑定」。
+    /// </param>
+    public void SetBinding(
+        string gestureLabel, int count, IReadOnlyList<string> otherGestures, bool mayBeGatewayLocal = false)
     {
         BoundCount = count;
+        IsCloudUnbound = count == 0 && otherGestures.Count == 0;
         if (count > 0)
         {
             SubText = $"{gestureLabel} · {count} 条";
@@ -76,6 +85,13 @@ public sealed partial class RemoteKeyItem : ObservableObject
             // 这一键不是没绑，只是绑在别的手势上：直接说出来，省得以为点了没反应
             SubText = $"只有{string.Join("/", otherGestures)}";
             Tooltip = $"{Name}：这一键绑的是{string.Join("、", otherGestures)}，切换上方手势再按";
+        }
+        else if (mayBeGatewayLocal)
+        {
+            // 极客版的自动化存在网关本地，云端列表里根本没有：只能说云端没有，不能替用户下结论
+            SubText = "云端未绑";
+            Tooltip = $"{Name}：米家云端的自动化里没有这一键；" +
+                      "如果是在网关「自动化极客版」里绑的，这里读不到，也没法替你按";
         }
         else
         {

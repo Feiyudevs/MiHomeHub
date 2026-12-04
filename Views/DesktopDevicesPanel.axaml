@@ -219,8 +219,12 @@
                           IsVisible="{Binding HasDevices}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <!-- MinItemWidth 与 DesktopGroupView.CardMinWidth 同步改（宿主窗口按它推算加宽一列需要多宽） -->
-                        <ctl:AdaptiveGridPanel Spacing="0" />
+                        <!-- 单卡最小宽度写死在模板里，不能靠运行时改：面板会随折叠重建，
+                             运行时改值要么在面板还没生成时白改（停在 220）、要么等生成之后才生效（跳到 400），
+                             同一块分区收起再展开就换了一套列数、而且 400×2 装不进 800 宽的上限里，永远只剩一列。
+                             这里与大卡的最小宽度同档（DesktopCardSize.CardMinWidth），
+                             DesktopGroupView.CardMinWidth 取同一个数（宿主窗口按它推算加宽一列要多宽）。 -->
+                        <ctl:AdaptiveGridPanel MinItemWidth="200" Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
@@ -238,7 +242,7 @@
                           IsVisible="{Binding HasScenes}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel Spacing="0" />
+                        <ctl:AdaptiveGridPanel MinItemWidth="200" Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>

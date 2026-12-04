@@ -25,6 +25,16 @@ public partial class TrayMenuWindow : Window
 {
     private const double ShadowMargin = 20;
 
+    /// <summary>菜单卡宽度（DIP）。两张卡各写死宽度，窗口总宽 = 常用卡 + 间距 + 菜单卡 + 两侧阴影留白。</summary>
+    private const double MenuCardWidth = 232;
+    private const double QuickCardWidth = 340;
+    private const double CardGap = 10;
+
+    /// <summary>两张卡都在时的窗口宽度。</summary>
+    private static double FullWidth => ShadowMargin * 2 + QuickCardWidth + CardGap + MenuCardWidth;
+
+    /// <summary>只弹菜单卡时的窗口宽度（关掉了「托盘组件中心」）。</summary>
+    private static double MenuOnlyWidth => ShadowMargin * 2 + MenuCardWidth;
     private readonly MainViewModel _vm;
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _slide = new();
@@ -53,11 +63,12 @@ public partial class TrayMenuWindow : Window
         _vm = vm;
         DataContext = vm;
 
-        Card.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
-        Card.RenderTransformOrigin = new RelativePoint(1, 1, RelativeUnit.Relative);
+        // 入场动画挂在包住两张卡的那层网格上：两张卡要一起弹出来，分开挂会各动各的
+        Root.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
+        Root.RenderTransformOrigin = new RelativePoint(1, 1, RelativeUnit.Relative);
 
         var ease = new CubicEaseOut();
-        Card.Transitions = new Transitions
+        Root.Transitions = new Transitions
         {
             new DoubleTransition { Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(140), Easing = ease }
         };
@@ -70,15 +81,35 @@ public partial class TrayMenuWindow : Window
         {
             new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease }
         };
-        Card.Opacity = 0;
-        Deactivated += (_, _) => Dismiss();
+        Root.Opacity = 0;
+        Deactivated += (_, _) =>
+        {
+            // 「添加设备」弹窗就是从这张卡上点开的：它抢走焦点不算用户切走，菜单留在原地，
+            // 弹窗里勾选设备时常用卡能当场跟着变
+            if (DesktopHost.IsPickerOpen) return;
+            Dismiss();
+        };
+        DesktopHost.PickerClosed += OnPickerClosed;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+    }
+
+    /// <summary>弹窗关掉后把焦点收回来：菜单已经失活过，再没人点它就永远收不起来了。</summary>
+    private void OnPickerClosed()
+    {
+        if (!IsVisible) return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(OnPickerClosed);
+            return;
+        }
+        Activate();
     }
 
     /// <summary>设备/音箱数据在菜单开着时到货：媒体区从骨架换成真控件，或家里其实没音箱要收掉，窗口高度跟着重排。</summary>
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MainViewModel.TrayMediaSlot)) return;
+        if (e.PropertyName != nameof(MainViewModel.TrayMediaSlot) &&
+            e.PropertyName != nameof(MainViewModel.ShowTrayQuick)) return;
         if (!IsVisible || _screen is null) return;
         // 同步收尾可能在线程池回来，窗口尺寸/位置只能在 UI 线程改
         if (!Dispatcher.UIThread.CheckAccess())
@@ -87,7 +118,9 @@ public partial class TrayMenuWindow : Window
             return;
         }
 
-        if (!FitToContent()) return;
+        ApplyQuickLayout();
+        // 宽度可能刚变过（组件中心开关），高度没变也要重新贴边
+        FitToContent();
         PlaceNear(_screen, _anchor);
     }
 
@@ -95,20 +128,38 @@ public partial class TrayMenuWindow : Window
     /// 按内容的真实尺寸量一次窗口高度。以前这里写死常量（300 / 加媒体区 94），
     /// 只要标题行、菜单项、下拉某个尺寸微变，卡片就会短一截，最后一项「退出」被甩到卡片外面的透明区域里。
     /// 现在高度跟着量出来的内容走，宽固定、只有高自由，文案折行也能算进去。
+    /// 左边的常用卡不参与定高：它的高度直接钉成菜单卡量出来的值（与菜单同高），
+    /// 设备再多也只在卡内滚动，不会把两张卡一起顶高。
     /// </summary>
     /// <returns>高度确实变了才返回 true，调用方据此决定要不要重新贴边。</returns>
     private bool FitToContent()
     {
         // 量卡片本身（它没有外边距，DesiredSize 就是「内容 + 1px 边框」），
         // 再补上四周留给阴影的 20px 就是窗口该有的高度
-        Card.Measure(new Size(Math.Max(1, Width - ShadowMargin * 2), double.PositiveInfinity));
+        Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
         var needed = Card.DesiredSize.Height;
         if (!(needed > 0) || double.IsInfinity(needed)) return false;
+
+        // 常用卡按菜单卡的高度钉死：先给高度再量，ScrollViewer 才会在这个高度里滚动
+        QuickCard.Height = Math.Ceiling(needed);
 
         var target = Math.Ceiling(needed + ShadowMargin * 2);
         if (Math.Abs(target - Height) < 0.5) return false;
         Height = target;
         return true;
+    }
+
+    /// <summary>
+    /// 按「托盘组件中心」开关决定左边那张卡（连同间距）出不出现、窗口该多宽，
+    /// 并刷新菜单项文案。开关从设置页改时菜单可能正开着，所以两边都走这一处。
+    /// </summary>
+    private void ApplyQuickLayout()
+    {
+        var show = _vm.ShowTrayQuick;
+        QuickCard.IsVisible = show;
+        QuickGap.IsVisible = show;
+        Width = show ? FullWidth : MenuOnlyWidth;
+        QuickText.Text = show ? "隐藏托盘组件中心" : "显示托盘组件中心";
     }
 
     /// <summary>贴着托盘图标弹出；已经打开时再次触发就是收起。</summary>
@@ -138,6 +189,7 @@ public partial class TrayMenuWindow : Window
         // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
         RefreshThemeEntry();
         RefreshDesktopEntry();
+        ApplyQuickLayout();
         FitToContent();
         DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
         PlaceNear(screen, anchor);
@@ -175,18 +227,18 @@ public partial class TrayMenuWindow : Window
     /// </summary>
     private void SnapToCollapsed()
     {
-        var cardTransitions = Card.Transitions;
+        var cardTransitions = Root.Transitions;
         var scaleTransitions = _scale.Transitions;
         var slideTransitions = _slide.Transitions;
-        Card.Transitions = null;
+        Root.Transitions = null;
         _scale.Transitions = null;
         _slide.Transitions = null;
 
-        Card.Opacity = 0;
+        Root.Opacity = 0;
         _scale.ScaleX = _scale.ScaleY = 0.94;
         _slide.Y = 8;
 
-        Card.Transitions = cardTransitions;
+        Root.Transitions = cardTransitions;
         _scale.Transitions = scaleTransitions;
         _slide.Transitions = slideTransitions;
     }
@@ -195,7 +247,7 @@ public partial class TrayMenuWindow : Window
     private void PlayAppear()
     {
         if (!IsVisible) return;
-        Card.Opacity = 1;
+        Root.Opacity = 1;
         _scale.ScaleX = _scale.ScaleY = 1;
         _slide.Y = 0;
     }
@@ -249,6 +301,18 @@ public partial class TrayMenuWindow : Window
     {
         Dismiss();
         ToggleDesktopWidgetsRequested?.Invoke();
+    }
+
+    /// <summary>
+    /// 「托盘组件中心」开关：菜单不收起，卡片当场出现 / 消失，
+    /// 这样用户能直接看到这一下点出来的效果，下次右键就是新的样子。
+    /// </summary>
+    private void OnToggleQuickClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.ShowTrayQuick = !_vm.ShowTrayQuick;
+        ApplyQuickLayout();
+        FitToContent();
+        if (_screen is not null) PlaceNear(_screen, _anchor);
     }
 
     private void OnToggleThemeClick(object? sender, RoutedEventArgs e)
@@ -316,7 +380,7 @@ public partial class TrayMenuWindow : Window
         x = Math.Clamp(x, work.X + gap, Math.Max(work.X + gap, work.Right - gap - cardW));
         y = Math.Clamp(y, work.Y + gap, Math.Max(work.Y + gap, work.Bottom - gap - cardH));
 
-        Card.RenderTransformOrigin = origin;
+        Root.RenderTransformOrigin = origin;
         Position = new PixelPoint(x - margin, y - margin);
     }
 

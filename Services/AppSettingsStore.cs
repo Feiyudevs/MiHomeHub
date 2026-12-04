@@ -19,8 +19,20 @@ public static class AppSettingsStore
 
     public static bool AutoStart { get; private set; } = true;
 
-    /// <summary>true = 点关闭收进托盘继续运行；false = 直接退出。</summary>
+    /// <summary>true = 关闭后收进托盘继续运行；false = 直接退出。</summary>
     public static bool CloseToTray { get; private set; } = true;
+
+    /// <summary>
+    /// true = 右键托盘图标时菜单左边一起弹出「托盘组件中心」（常用设备卡）；false = 只弹菜单。
+    /// 默认显示：这是一块新加的常用设备快捷区，不主动藏起来。
+    /// </summary>
+    public static bool ShowTrayQuick { get; private set; } = true;
+
+    /// <summary>
+    /// 托盘组件中心的排法：false = 单列大卡（与主界面同一张卡），true = 双列小卡。
+    /// 默认单列：先给最完整的那张卡，双列是「一屏塞更多」的可选档。
+    /// </summary>
+    public static bool TrayQuickTwoColumn { get; private set; }
 
     /// <summary>
     /// true = 开机自启拉起的实例也把主界面显示出来；false = 只在托盘里后台跑（默认）。
@@ -94,6 +106,13 @@ public static class AppSettingsStore
     /// false = 仍是一台设备一张卡，逐路操作进详情抽屉。
     /// </summary>
     public static bool SplitSwitchKeys { get; private set; }
+
+    /// <summary>
+    /// 单台多键开关的「按键独立」选择：key = 设备 did，true = 拆开、false = 合并。
+    /// 缺键 = 这台没单独选过，跟设置页的全局开关走；设置页切一次会把逐台选择清空，
+    /// 详情里的那颗按钮只写这里，所以点它只影响当前这一台。
+    /// </summary>
+    private static Dictionary<string, bool> _switchSplit = new(StringComparer.Ordinal);
 
     /// <summary>
     /// 每键的本机命名：key = 父设备 did，内层 key = 通道 siid，value = 用户起的名字。
@@ -280,6 +299,12 @@ public static class AppSettingsStore
                 AutoStart = a.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("closeToTray", out var c))
                 CloseToTray = c.ValueKind != JsonValueKind.False;
+            // 缺键（老配置 / 首次安装）一律按显示：这张卡是新功能，不该因为配置文件里没这一项就消失
+            if (root.TryGetProperty("showTrayQuick", out var stq))
+                ShowTrayQuick = stq.ValueKind != JsonValueKind.False;
+            // 双列是可选档，缺键 / 写坏都回落单列
+            if (root.TryGetProperty("trayQuickTwoColumn", out var tq))
+                TrayQuickTwoColumn = tq.ValueKind == JsonValueKind.True;
             // 老配置迁移：旧版「启动后显示主界面」选过 true 的人本来就想看到窗口，
             // 换到开机自启口径后照样给他显示；其余（含没选过的）一律按新默认「开机时进托盘」。
             if (root.TryGetProperty("showOnAutostart", out var so))
@@ -338,6 +363,8 @@ public static class AppSettingsStore
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("splitSwitchKeys", out var ssk))
                 SplitSwitchKeys = ssk.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("switchSplit", out var ssp) && ssp.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(ssp, _switchSplit);
             if (root.TryGetProperty("channelNames", out var cn) && cn.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in cn.EnumerateObject())
@@ -522,6 +549,22 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>托盘菜单左边那张「常用设备」卡要不要一起弹出来。</summary>
+    public static void SetShowTrayQuick(bool on)
+    {
+        if (ShowTrayQuick == on) return;
+        ShowTrayQuick = on;
+        Save();
+    }
+
+    /// <summary>托盘组件中心切单列 / 双列。</summary>
+    public static void SetTrayQuickTwoColumn(bool on)
+    {
+        if (TrayQuickTwoColumn == on) return;
+        TrayQuickTwoColumn = on;
+        Save();
+    }
+
     public static void SetShowOnAutostart(bool on)
     {
         ShowOnAutostart = on;
@@ -626,8 +669,23 @@ public static class AppSettingsStore
     /// <summary>多键开关是否拆成「一个键一张卡」。</summary>
     public static void SetSplitSwitchKeys(bool on)
     {
-        if (SplitSwitchKeys == on) return;
+        if (SplitSwitchKeys == on && _switchSplit.Count == 0) return;
         SplitSwitchKeys = on;
+        // 设置页这颗是「全部设备」：切一次就把逐台的单独选择清掉，不然点了没反应
+        _switchSplit.Clear();
+        Save();
+    }
+
+    /// <summary>这台多键开关是不是单独选过「按键独立」；null = 没选过，跟全局。</summary>
+    public static bool? GetSwitchSplit(string did)
+        => string.IsNullOrEmpty(did) ? null : (_switchSplit.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>单独记下这台开关拆不拆；设置页切全局时统一清空。</summary>
+    public static void SetSwitchSplit(string did, bool on)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_switchSplit.TryGetValue(did, out var old) && old == on) return;
+        _switchSplit[did] = on;
         Save();
     }
 
@@ -1063,6 +1121,8 @@ public static class AppSettingsStore
         {
             autoStart = AutoStart,
             closeToTray = CloseToTray,
+            showTrayQuick = ShowTrayQuick,
+            trayQuickTwoColumn = TrayQuickTwoColumn,
             showOnAutostart = ShowOnAutostart,
             defaultSpeakerDid = DefaultSpeakerDid,
             desktopAcDid = DesktopAcDid,
@@ -1076,6 +1136,7 @@ public static class AppSettingsStore
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
             splitSwitchKeys = SplitSwitchKeys,
+            switchSplit = _switchSplit,
             channelNames = _channelNames,
             channelRooms = _channelRooms,
             channelBinds = _channelBinds,

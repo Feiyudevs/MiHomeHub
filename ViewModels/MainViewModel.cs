@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -123,7 +123,11 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _logText = "";
     [ObservableProperty] private bool _isLoading;
 
+    /// <summary>此刻实际是不是深色：跟随系统时由系统配色决定，只驱动图标，不落盘。</summary>
     [ObservableProperty] private bool _isDark = !ThemeStore.IsLight;
+
+    /// <summary>明暗偏好：深色 / 浅色 / 跟随系统，落盘由 ThemeStore 负责。</summary>
+    [ObservableProperty] private ThemeMode _themeMode = ThemeStore.Mode;
     [ObservableProperty] private bool _iconGlass = IconStyleStore.Glass;
     [ObservableProperty] private bool _autoStart = StartupRegistration.IsEnabled();
 
@@ -131,6 +135,8 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _autoStartErrorText = StartupRegistration.LastError ?? "";
     [ObservableProperty] private bool _showOnAutostart = AppSettingsStore.ShowOnAutostart;
     [ObservableProperty] private bool _closeToTray = AppSettingsStore.CloseToTray;
+    /// <summary>右键托盘图标时菜单左边要不要一起弹出「托盘组件中心」（常用设备卡）。</summary>
+    [ObservableProperty] private bool _showTrayQuick = AppSettingsStore.ShowTrayQuick;
     /// <summary>true = 卡片带投影；false = 扁平无投影。</summary>
     [ObservableProperty] private bool _cardShadow = AppSettingsStore.CardShadow;
 
@@ -315,14 +321,23 @@ public partial class MainViewModel : ObservableObject
         Log(value ? "已隐藏开关类设备" : "已显示开关类设备");
     }
 
-    /// <summary>多键开关在设备列表里拆成「一个键一张卡」；关掉后仍是一台设备一张卡。</summary>
+    /// <summary>设置页的全局档：多键开关默认拆不拆；单台在详情里选过就按那台自己的来。</summary>
     [ObservableProperty] private bool _splitSwitchKeys = AppSettingsStore.SplitSwitchKeys;
 
-    /// <summary>详情页那颗「全部按键独立」按钮的文案，随全局开关切换。</summary>
-    [JsonIgnore] public string SplitSwitchKeysActionText => SplitSwitchKeys ? "恢复整台卡片" : "全部按键独立";
+    /// <summary>
+    /// 这台设备这次要不要按「一路一张卡」铺开：这台单独选过就看它自己的，没选过跟设置页的全局档。
+    /// 详情里那颗按钮只写逐台的选择，不会改动别的开关。
+    /// </summary>
+    private bool IsSwitchSplit(MijiaDevice device) =>
+        AppSettingsStore.GetSwitchSplit(device.Did) ?? SplitSwitchKeys;
+
+    /// <summary>详情页那颗「全部按键独立」按钮的文案，按当前这台自己的状态切换。</summary>
+    [JsonIgnore] public string SplitSwitchKeysActionText =>
+        DrawerDevice is { } d && IsSwitchSplit(d) ? "恢复整台卡片" : "全部按键独立";
 
     partial void OnSplitSwitchKeysChanged(bool value)
     {
+        // 设置页这颗是「全部设备」：切一次就把逐台的单独选择清掉，不然点了像没反应
         AppSettingsStore.SetSplitSwitchKeys(value);
         OnPropertyChanged(nameof(SplitSwitchKeysActionText));
         RebuildVisibleDevices();
@@ -336,9 +351,22 @@ public partial class MainViewModel : ObservableObject
         Log(value ? "多键开关已拆成独立的按键卡片" : "多键开关已合并回一张设备卡");
     }
 
-    /// <summary>详情页直接切换「一个键一张卡」，不用再跑去设置页。</summary>
+    /// <summary>详情页只切当前这一台，家里其它多键开关不动；要一次性全拆去设置页那个开关。</summary>
     [RelayCommand]
-    private void ToggleSplitSwitchKeys() => SplitSwitchKeys = !SplitSwitchKeys;
+    private void ToggleSplitSwitchKeys()
+    {
+        if (DrawerDevice is not { } device || !CanSplitIntoChannelCards(device)) return;
+        var on = !IsSwitchSplit(device);
+        AppSettingsStore.SetSwitchSplit(device.Did, on);
+        OnPropertyChanged(nameof(SplitSwitchKeysActionText));
+        RebuildVisibleDevices();
+        ApplyFilter();
+        RebuildRooms();
+        RebuildHomeGroups();
+        UpdateStats();
+        if (on) IsDrawerLightMarkPanelOpen = true;
+        Log(on ? $"{device.Name} 已按每一路拆成独立卡片" : $"{device.Name} 已合并回一张设备卡");
+    }
 
     /// <summary>设置弹窗当前 Tab：0 通用 / 1 桌面组件 / 2 账户 / 3 关于。</summary>
     [ObservableProperty] private int _settingsTab;
@@ -760,11 +788,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>搜索框里有内容：标题栏右端显示一键清空钮。</summary>
     public bool HasSearchText => !string.IsNullOrEmpty(SearchText);
 
-    /// <summary>设置里的两个下拉选项：Value 直接对上 IsDark / IconGlass。</summary>
+    /// <summary>设置里的主题下拉：深色 / 浅色 / 跟随系统，默认深色。</summary>
     public IReadOnlyList<OptionItem> ThemeOptions { get; } =
     [
-        new() { Label = "深色主题", Value = true },
-        new() { Label = "浅色主题", Value = false }
+        new() { Label = "深色主题", Value = ThemeMode.Dark },
+        new() { Label = "浅色主题", Value = ThemeMode.Light },
+        new() { Label = "跟随系统", Value = ThemeMode.System }
     ];
 
     public IReadOnlyList<OptionItem> IconOptions { get; } =
@@ -782,6 +811,14 @@ public partial class MainViewModel : ObservableObject
         DesktopAppearance.Log = Log;
         Accent.Log = Log;
         Ptz.Log = Log;
+        // 跟随系统时，系统明暗一变会换 ActualThemeVariant：标题栏的太阳/月亮跟着翻，桌面分区也重算
+        if (Application.Current is { } app)
+        {
+            app.ActualThemeVariantChanged += (_, _) =>
+            {
+                if (ThemeStore.IsSystem) IsDark = !ThemeStore.IsLight;
+            };
+        }
         _auth = MijiaAuth.LoadOrEmpty();
         CanQuickLogin = _auth.CanQuickLogin();
         if (_auth.HasValidAuth())
@@ -986,11 +1023,20 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnIsDarkChanged(bool value)
     {
-        ThemeStore.Set(!value);
-        if (Application.Current != null)
-            Application.Current.RequestedThemeVariant = value ? ThemeVariant.Dark : ThemeVariant.Light;
         // 桌面分区底色跟着主题卡片色走，切主题要重算一次
         DesktopHost.OnThemeChanged();
+    }
+
+    partial void OnThemeModeChanged(ThemeMode value)
+    {
+        ThemeStore.Set(value);
+        if (Application.Current is { } app)
+        {
+            var variant = ThemeStore.CurrentVariant;
+            if (app.RequestedThemeVariant != variant) app.RequestedThemeVariant = variant;
+        }
+        // 跟随系统时立刻取一次系统明暗，标题栏图标不用等下次启动
+        IsDark = !ThemeStore.IsLight;
     }
 
     partial void OnIconGlassChanged(bool value) => IconStyleStore.Set(value);
@@ -1108,6 +1154,12 @@ public partial class MainViewModel : ObservableObject
     {
         AppSettingsStore.SetCloseToTray(value);
         Log(value ? "关闭窗口后收进托盘" : "关闭窗口即退出应用");
+    }
+
+    partial void OnShowTrayQuickChanged(bool value)
+    {
+        AppSettingsStore.SetShowTrayQuick(value);
+        Log(value ? "托盘菜单显示组件中心" : "托盘菜单不再显示组件中心");
     }
 
     partial void OnSearchTextChanged(string value)
@@ -1551,8 +1603,9 @@ public partial class MainViewModel : ObservableObject
         if (generation != _loadGeneration) return;
 
         // 规格解析前不知道一台开关有几路：通道就位后立刻按「按键独立」重新摊一次卡，
-        // 不用等下一轮设备刷新才拆开
-        if (SplitSwitchKeys && ok > 0)
+        // 不用等下一轮设备刷新才拆开。逐台分开设了，所以按「有没有哪台该拆」判断
+        var anySplitNow = _allDevices.Any(d => IsSwitchSplit(d));
+        if (anySplitNow && ok > 0)
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
@@ -2727,10 +2780,12 @@ public partial class MainViewModel : ObservableObject
         {
             if (!_remoteGesturePicked) RemoteGesture = PickRemoteGesture(remote);
             RefreshRemoteKeys();
+            LogUnmatchedRemoteTriggers(remote);
         }
         else
         {
             DrawerRemoteKeys.Clear();
+            OnPropertyChanged(nameof(ShowRemoteGeekHint));
         }
     }
 
@@ -2962,23 +3017,15 @@ public partial class MainViewModel : ObservableObject
         RebuildChannelCards();
     }
 
-    /// <summary>按当前设置把上屏设备摊成按键卡；关掉开关时恢复物理设备卡。</summary>
+    /// <summary>按每台自己的选择把上屏设备摊成按键卡；没开的仍是整台一张卡。</summary>
     private void RebuildChannelCards()
     {
-        if (!SplitSwitchKeys)
-        {
-            ClearChannelCards();
-            foreach (var d in _visibleDevices) d.CardNameOverride = null;
-            _cardDevices = _visibleDevices;
-            return;
-        }
-
         var next = new List<MijiaDevice>(_visibleDevices.Count);
         var alive = new HashSet<string>(StringComparer.Ordinal);
         foreach (var d in _visibleDevices)
         {
             d.CardNameOverride = null;
-            if (!CanSplitIntoChannelCards(d))
+            if (!CanSplitIntoChannelCards(d) || !IsSwitchSplit(d))
             {
                 next.Add(d);
                 continue;
@@ -3020,12 +3067,6 @@ public partial class MainViewModel : ObservableObject
         && !device.IsGroup
         && !device.IsSplitChild
         && !device.HasNoCardPower;
-
-    private void ClearChannelCards()
-    {
-        foreach (var card in _channelCards.Values) card.DetachChannelCard();
-        _channelCards.Clear();
-    }
 
     private void ApplyFilter()
     {
@@ -3807,10 +3848,15 @@ public partial class MainViewModel : ObservableObject
     /// 设备图标存在哪：单键开关整台就这一路，图标和这一路共用同一个 key，
     /// 改设备图等于改这一路，灯具归类行和设备卡不会各挂一张；其余设备仍按 did 存。
     /// </summary>
-    private static (string Scope, string Key) DeviceIconTarget(MijiaDevice device) =>
-        device.SingleKeyIconKey is { } channelKey
-            ? (CustomIconStore.ChannelScope, channelKey)
+    private static (string Scope, string Key) DeviceIconTarget(MijiaDevice device)
+    {
+        // 单键开关整台就是这一路；拆出去的按键卡只换这一个键的图，整块面板的图不动
+        var channelKey = device.SingleKeyIconKey
+                         ?? (device.IsChannelCard ? device.ChannelCardChannel?.ChannelIconKey : null);
+        return channelKey is { Length: > 0 } key
+            ? (CustomIconStore.ChannelScope, key)
             : (CustomIconStore.DeviceScope, device.Did);
+    }
 
     /// <summary>设备详情抽屉里的图标入口：换完卡片、详情头和桌面组件一起更新。</summary>
     [RelayCommand]
@@ -3820,7 +3866,7 @@ public partial class MainViewModel : ObservableObject
         if (device == null || string.IsNullOrEmpty(device.Did)) return;
         var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
-            scope, key, $"设备图标 · {device.Name}",
+            scope, key, $"设备图标 · {EditableNameOf(device)}",
             Description: DeviceIconDescription(device)));
     }
 
@@ -3832,13 +3878,14 @@ public partial class MainViewModel : ObservableObject
         if (device == null || string.IsNullOrEmpty(device.Did)) return;
         var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
-            scope, key, $"设备图标 · {device.Name}",
+            scope, key, $"设备图标 · {EditableNameOf(device)}",
             Description: DeviceIconDescription(device)));
     }
 
     /// <summary>单键开关换图会同时改三处，弹窗里把这件事说清楚；多键 / 其他设备沿用默认说明。</summary>
     private static string? DeviceIconDescription(MijiaDevice device) =>
-        device.SingleKeyIconKey is null ? null : "这张图会同时用在设备卡、详情头和灯具归类上，保存后立即生效";
+        device.IsChannelCard ? "只换这一个按键的图，整台开关和其他键不变"
+        : device.SingleKeyIconKey is null ? null : "这张图会同时用在设备卡、详情头和灯具归类上，保存后立即生效";
 
     /// <summary>设备详情右键：这台设备回到默认设备图 / 矢量图标。</summary>
     [RelayCommand]
@@ -3852,7 +3899,7 @@ public partial class MainViewModel : ObservableObject
         if (scope != CustomIconStore.DeviceScope)
             cleared |= CustomIconStore.Clear(CustomIconStore.DeviceScope, device.Did);
         if (cleared)
-            Log($"「{device.Name}」已恢复默认图标");
+            Log($"「{EditableNameOf(device)}」已恢复默认图标");
     }
 
     [RelayCommand]
@@ -4025,7 +4072,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ToggleTheme() => IsDark = !IsDark;
+    /// <summary>标题栏快捷键只翻深色 / 浅色：跟随系统时按当前实际明暗翻到相反那档，三档完整选择留给设置页。</summary>
+    private void ToggleTheme() => ThemeMode = ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light;
 
     [RelayCommand]
     private async Task RunSceneAsync(SceneCardItem? item)
@@ -6581,3 +6629,4 @@ public partial class MainViewModel : ObservableObject
         LogText = next;
     }
 }
+
