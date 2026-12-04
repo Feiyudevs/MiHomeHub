@@ -78,7 +78,7 @@
         </Style>
         <Style Selector="Button.QRow TextBlock.QNow">
             <Setter Property="FontSize" Value="9.5" />
-            <Setter Property="Foreground" Value="#B9A8FF" />
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextStrongBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="Button.QRow:pointerover TextBlock.QTitle">
@@ -91,7 +91,7 @@
         </Style>
         <Style Selector="TextBlock.QMeta">
             <Setter Property="FontSize" Value="10" />
-            <Setter Property="Foreground" Value="#AAA0E6" />
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
     </Window.Styles>

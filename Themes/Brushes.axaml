@@ -147,6 +147,19 @@
                     <!-- 次级强调：主色提亮一档（深色底上更轻），用于提示文字、图标与拖拽落点 -->
                     <SolidColorBrush x:Key="Accent2Brush" Color="#9B8CFF"/>
                     <Color x:Key="Accent2Color">#9B8CFF</Color>
+                    <!-- 实心填充档 + 填充上的字：深色主题沿用品牌紫，与浅色主题一一对应 -->
+                    <SolidColorBrush x:Key="AccentFillBrush" Color="#8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#9B8CFF"/>
+                    <SolidColorBrush x:Key="AccentFillPressBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="AccentInkBrush" Color="#FFFFFF"/>
+                    <!-- 主按钮：深色下仍是品牌紫渐变 + 白字 -->
+                    <LinearGradientBrush x:Key="MainActionBrush" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#7C5CFC" Offset="0"/>
+                        <GradientStop Color="#8B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MainActionHoverBrush" Color="#9B8CFF"/>
+                    <SolidColorBrush x:Key="MainActionPressBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="MainActionInkBrush" Color="#FFFFFF"/>
                     <!-- 拖拽落点线（场景执行顺序 / 数据看板卡片）：主色横向渐变，两端透明收口，
                          和侧栏拖拽落点线同一套收口比例——线只有 2.5px 高，硬端点会显得突兀 -->
                     <LinearGradientBrush x:Key="Accent2FadeBrush" StartPoint="0%,50%" EndPoint="100%,50%">
@@ -175,6 +188,16 @@
                          这里只留一层浅白紫；配套 *From 是同色零透明起点，淡入时不会先闪灰 -->
                     <SolidColorBrush x:Key="AccentSoft2Brush" Color="#70E7E3FF"/>
                     <SolidColorBrush x:Key="AccentSoft2FromBrush" Color="#00E7E3FF"/>
+                    <!-- 玻璃浮层（深底恒定）上的强调色：房间标注胶囊、次要文字、读数胶囊。
+                         这些窗固定压在深色玻璃上，深浅主题取同一档；换主色时一起改写（见 AccentStore） -->
+                    <SolidColorBrush x:Key="GlassAccentTintBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="GlassAccentTextBrush" Color="#AAA0E6"/>
+                    <SolidColorBrush x:Key="GlassAccentTextStrongBrush" Color="#D8CEFF"/>
+                    <!-- 卡片拖拽落点的框线：淡填充 + 亮描边，同属主色系 -->
+                    <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
+                    <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：全应用统一走品牌主色 #7C5CFC 的实心档（与电源键开启态同色相）。
                          选中 = 提亮一档的实心紫 + 互补白字；悬停是同色相压暗一档的预览，按压再亮一档。 -->
                     <SolidColorBrush x:Key="SelBgBrush" Color="#8B7CFF"/>
@@ -548,6 +571,19 @@
                     <SolidColorBrush x:Key="AccentBrush" Color="#8E83F0"/>
                     <SolidColorBrush x:Key="Accent2Brush" Color="#7E76E0"/>
                     <Color x:Key="Accent2Color">#7E76E0</Color>
+                    <!-- 实心填充档 + 填充上的字：品牌紫实心 + 白字 -->
+                    <SolidColorBrush x:Key="AccentFillBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentFillPressBrush" Color="#6A4BEA"/>
+                    <SolidColorBrush x:Key="AccentInkBrush" Color="#FFFFFF"/>
+                    <!-- 主按钮：品牌紫渐变 + 白字 -->
+                    <LinearGradientBrush x:Key="MainActionBrush" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#6D5BE3" Offset="0"/>
+                        <GradientStop Color="#8B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MainActionHoverBrush" Color="#7E76E0"/>
+                    <SolidColorBrush x:Key="MainActionPressBrush" Color="#8E83F0"/>
+                    <SolidColorBrush x:Key="MainActionInkBrush" Color="#FFFFFF"/>
                     <!-- 拖拽落点线（场景执行顺序 / 数据看板卡片）：主色横向渐变，两端透明收口 -->
                     <LinearGradientBrush x:Key="Accent2FadeBrush" StartPoint="0%,50%" EndPoint="100%,50%">
                         <GradientStop Color="#007E76E0" Offset="0"/>
@@ -570,6 +606,14 @@
                     <SolidColorBrush x:Key="NavSelBarBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoft2Brush" Color="#33B4ADFA"/>
                     <SolidColorBrush x:Key="AccentSoft2FromBrush" Color="#00B4ADFA"/>
+                    <!-- 玻璃浮层上的强调色：与深色段同一档，浮层恒深底，不跟主题漂移 -->
+                    <SolidColorBrush x:Key="GlassAccentTintBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="GlassAccentTextBrush" Color="#AAA0E6"/>
+                    <SolidColorBrush x:Key="GlassAccentTextStrongBrush" Color="#D8CEFF"/>
+                    <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
+                    <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：浅底上直接用取色到的实心紫 #7C5CFC，悬停亮一档、按压深一档 -->
                     <SolidColorBrush x:Key="SelBgBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="SelBgHoverBrush" Color="#9C8BFF"/>

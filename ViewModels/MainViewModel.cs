@@ -741,10 +741,14 @@ public partial class MainViewModel : ObservableObject
         new() { Label = "细线描边", Value = false }
     ];
 
+    /// <summary>主色调：预设几支常用色 + 调色盘自定义，强调色与配套辅助色整套跟着换。</summary>
+    public AccentVm Accent { get; } = new();
+
     public MainViewModel()
     {
         // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
         DesktopAppearance.Log = Log;
+        Accent.Log = Log;
         Ptz.Log = Log;
         _auth = MijiaAuth.LoadOrEmpty();
         CanQuickLogin = _auth.CanQuickLogin();

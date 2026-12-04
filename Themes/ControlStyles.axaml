@@ -128,13 +128,13 @@
         <Style Selector="Button.BtnPrimary">
             <Setter Property="Height" Value="34"/>
             <Setter Property="Padding" Value="16,0"/>
-            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Foreground" Value="{DynamicResource MainActionInkBrush}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource PrimaryBtnBrush}"
+                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource MainActionBrush}"
                             BoxShadow="0 2 8 #00000040"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -144,10 +144,10 @@
             </Setter>
         </Style>
         <Style Selector="Button.BtnPrimary:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource Accent2Brush}"/>
+            <Setter Property="Background" Value="{DynamicResource MainActionHoverBrush}"/>
         </Style>
         <Style Selector="Button.BtnPrimary:pressed /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource MainActionPressBrush}"/>
         </Style>
         <Style Selector="Button.BtnPrimary:disabled /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.45"/>
@@ -1157,20 +1157,23 @@
                                         </LinearGradientBrush>
                                     </Border.OpacityMask>
                                 </Border>
-                                <!-- 已开启的设备：右侧压一层很淡的渐变彩，不用整块紫底也能一眼认出是开着的 -->
+                                <!-- 已开启的设备：右侧压一层很淡的主色，不用整块实底也能一眼认出是开着的。
+                                     底色取主色画刷本体，浓度交给 Opacity，渐变只做「左侧看不见、右缘最浓」的遮罩，
+                                     换主色时整块跟着变，不用再维护一组带 alpha 的紫 -->
                                 <Border Name="OnTint" IsHitTestVisible="False"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                         Margin="-15,-13,-15,-13"
-                                        CornerRadius="16">
-                                    <Border.Background>
-                                        <!-- 单一紫色、只走透明度渐变：不再从紫过渡到粉，右缘浓度回到原来量级 -->
+                                        CornerRadius="16"
+                                        Background="{DynamicResource AccentBrush}"
+                                        Opacity="0.30">
+                                    <Border.OpacityMask>
                                         <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
-                                            <GradientStop Color="#008B7CFF" Offset="0"/>
-                                            <GradientStop Color="#008B7CFF" Offset="0.5"/>
-                                            <GradientStop Color="#2A8B7CFF" Offset="0.8"/>
-                                            <GradientStop Color="#4A8B7CFF" Offset="1"/>
+                                            <GradientStop Color="#00000000" Offset="0"/>
+                                            <GradientStop Color="#00000000" Offset="0.5"/>
+                                            <GradientStop Color="#8C000000" Offset="0.8"/>
+                                            <GradientStop Color="#FF000000" Offset="1"/>
                                         </LinearGradientBrush>
-                                    </Border.Background>
+                                    </Border.OpacityMask>
                                 </Border>
                                 <ContentPresenter Content="{TemplateBinding Content}"
                                                   HorizontalAlignment="Stretch" VerticalAlignment="Center"/>

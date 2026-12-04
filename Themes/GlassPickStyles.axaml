@@ -64,13 +64,13 @@
     </Style>
     <!-- 房间标注：淡紫小胶囊，只做定位提示，不抢设备名 -->
     <Style Selector="Border.GRoom">
-        <Setter Property="Background" Value="#2E8B7CFF" />
+        <Setter Property="Background" Value="{DynamicResource GlassAccentTintBrush}" />
         <Setter Property="CornerRadius" Value="5" />
         <Setter Property="Padding" Value="5,1.5" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.GItem TextBlock.GMeta">
-        <Setter Property="Foreground" Value="#AAA0E6" />
+        <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
         <Setter Property="FontSize" Value="10.5" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>

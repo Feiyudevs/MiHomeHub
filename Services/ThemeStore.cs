@@ -17,6 +17,9 @@ public static class ThemeStore
 
     public static bool IsLight { get; private set; }
 
+    /// <summary>自定义主色（#RRGGBB）；空串表示用默认品牌紫。</summary>
+    public static string AccentHex { get; private set; } = "";
+
     static ThemeStore()
     {
         try
@@ -25,6 +28,7 @@ public static class ThemeStore
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
                 IsLight = doc.RootElement.TryGetProperty("theme", out var t) && t.GetString() == "light";
+                AccentHex = doc.RootElement.TryGetProperty("accent", out var a) ? a.GetString() ?? "" : "";
             }
         }
         catch
@@ -38,7 +42,19 @@ public static class ThemeStore
     public static void Set(bool light)
     {
         IsLight = light;
-        var payload = JsonSerializer.Serialize(new { theme = light ? "light" : "dark" });
+        Write();
+    }
+
+    /// <summary>记住主色：与明暗主题同一份偏好文件，互不覆盖。</summary>
+    public static void SetAccent(string hex)
+    {
+        AccentHex = hex ?? "";
+        Write();
+    }
+
+    private static void Write()
+    {
+        var payload = JsonSerializer.Serialize(new { theme = IsLight ? "light" : "dark", accent = AccentHex });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() =>
         {

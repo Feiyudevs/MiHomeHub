@@ -101,7 +101,7 @@
                                  macOS 上层级变化肉眼看不出来（没别的窗口叠着时），
                                  用户反馈「点了没有任何作用和反应」 -->
                             <Border CornerRadius="999" Height="16" Padding="6,0" VerticalAlignment="Center"
-                                    Background="#338B7CFF" IsVisible="{Binding IsTopmost}"
+                                    Background="{DynamicResource NavSelBgBrush}" IsVisible="{Binding IsTopmost}"
                                     Opacity="{Binding TitleOpacity}">
                                 <TextBlock Text="置顶" FontSize="10" FontWeight="SemiBold"
                                            VerticalAlignment="Center"

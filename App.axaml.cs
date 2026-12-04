@@ -40,6 +40,8 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         RequestedThemeVariant = ThemeStore.CurrentVariant;
+        // 自定义主色：在任何一个窗口建起来之前先把整套强调色改写到位，首帧就是对的
+        AccentStore.Load();
         // 未处理异常的落盘兜底：没有它，macOS 上一次未捕获异常只会变成一条
         // 「Abort trap: 6」崩溃报告，栈里全是没符号的托管地址，事后查不出原因。
         InstallCrashLog();

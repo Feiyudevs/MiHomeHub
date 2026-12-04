@@ -86,7 +86,7 @@
     <!-- 行尾房间标注：弱一档的淡紫，悬停跟着整行走 -->
     <Style Selector="Button.MItem TextBlock.MItemRoom">
         <Setter Property="FontSize" Value="10.5" />
-        <Setter Property="Foreground" Value="#AAA0E6" />
+        <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.MItem:pointerover TextBlock.MItemRoom">

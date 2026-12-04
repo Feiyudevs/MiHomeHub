@@ -20,6 +20,21 @@
                 </Panel>
             </Button>
         </DataTemplate>
+        <!-- 主色调预设色块：同上，点击落到 Accent；
+             选中环用正文色，主色本身就是填充色，套主色环反而看不见 -->
+        <DataTemplate x:Key="AccentSwatchTemplate" x:DataType="vm:ColorSwatch">
+            <Button Classes="Swatch" Tag="{Binding Hex}" Click="OnAccentSwatchClick"
+                    ToolTip.Tip="{Binding Hex}">
+                <Panel>
+                    <Border Width="20" Height="20" CornerRadius="10"
+                            Background="{Binding Brush}"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" />
+                    <Border Width="26" Height="26" CornerRadius="13"
+                            BorderThickness="2" BorderBrush="{DynamicResource TextBrush}"
+                            IsVisible="{Binding IsSelected}" />
+                </Panel>
+            </Button>
+        </DataTemplate>
     </UserControl.Resources>
     <UserControl.Styles>
         <!-- 分区卡：设置页里的次级卡片。底色比外层 Card 再亮/暗一档，靠 1px 淡描边分层；
@@ -278,6 +293,36 @@
                             <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
                                               Options="{Binding ThemeOptions}"
                                               SelectedValue="{Binding IsDark}" />
+                        </Grid>
+                        <!-- 主色调：预设几支常用色，末尾那颗圆点进调色盘挑任意颜色；
+                             选中后强调色、选中底、软背景、渐变一起换 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoSliders}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="主色调" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                <ItemsControl ItemsSource="{Binding Accent.Presets}"
+                                              ItemTemplate="{StaticResource AccentSwatchTemplate}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="7" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                                <Button Classes="ColorOrb"
+                                        Classes.on="{Binding Accent.IsCustomSelected}"
+                                        Background="{Binding Accent.CustomBrush}"
+                                        Click="OnAccentCustomClick"
+                                        ToolTip.Tip="自定义主色调" />
+                            </StackPanel>
                         </Grid>
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">

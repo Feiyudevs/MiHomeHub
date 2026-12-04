@@ -37,6 +37,24 @@ public partial class SettingsDialogView : UserControl
             vm.DesktopAppearance.PickColorCommand.Execute(hex);
     }
 
+    /// <summary>主色调预设色块：点一下整套强调色跟着换。</summary>
+    private void OnAccentSwatchClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string hex } && DataContext is MainViewModel vm)
+            vm.Accent.PickCommand.Execute(hex);
+    }
+
+    /// <summary>主色调自定义：调色盘挑完即时生效。</summary>
+    private async void OnAccentCustomClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var picked = await ColorPickerWindow.PickAsync(owner, vm.Accent.Hex);
+        if (!string.IsNullOrWhiteSpace(picked)) vm.Accent.PickCommand.Execute(picked);
+    }
+
     /// <summary>设置页内联的分区外观也能打开同一套 HSV 调色盘。</summary>
     private async void OnCustomColorClick(object? sender, RoutedEventArgs e)
     {

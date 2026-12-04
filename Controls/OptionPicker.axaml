@@ -253,7 +253,7 @@
             <Setter Property="Foreground" Value="#CCFFFFFF" />
         </Style>
         <Style Selector="Border.PickPanel.glass TextBlock.Meta">
-            <Setter Property="Foreground" Value="#AAA0E6" />
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
         </Style>
         <Style Selector="Border.PickPanel.glass Button.PickItem">
             <!-- 玻璃档的悬停 / 选中都叠白色：静息底也换成零透明白，淡入时只动透明度，不会从透明紫偏色 -->

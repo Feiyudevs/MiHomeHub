@@ -96,8 +96,8 @@
             <Setter Property="RadiusX" Value="16" />
             <Setter Property="RadiusY" Value="16" />
             <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Fill" Value="#2E7C5CFC" />
-            <Setter Property="Stroke" Value="#A67C5CFC" />
+            <Setter Property="Fill" Value="{DynamicResource AccentDropFillBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource AccentDropLineBrush}" />
             <Setter Property="StrokeThickness" Value="1.4" />
         </Style>
         <!-- 落点线：直角、无圆角。方向由宫格自行决定（单列画横线落在两行之间，
@@ -119,9 +119,8 @@
              菜单底色走全局 SelBg* 键（见 Brushes.axaml），这里同样覆盖成浅主题那一档。 -->
         <SolidColorBrush x:Key="MenuBgBrush" Color="#FFFFFF" />
         <SolidColorBrush x:Key="MenuLineBrush" Color="#140F172A" />
-        <SolidColorBrush x:Key="SelBgBrush" Color="#7C5CFC" />
-        <SolidColorBrush x:Key="SelBgHoverBrush" Color="#9C8BFF" />
-        <SolidColorBrush x:Key="SelBgPressBrush" Color="#6A4BEA" />
+        <!-- 选中底三档留空：主色可自定义，浅色档由 AccentStore 在代码里按当前主色算好再塞进来
+             （见 DesktopDevicesPanel.axaml.cs），这里写死会把主色锁回品牌紫 -->
         <SolidColorBrush x:Key="SelTextBrush" Color="#FFFFFF" />
         <SolidColorBrush x:Key="MenuTextBrush" Color="#4B5563" />
 

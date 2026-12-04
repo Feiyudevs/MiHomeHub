@@ -136,7 +136,7 @@
                 <ControlTemplate>
                     <!-- 紫晕只垫在键下方：深色卡上像一颗灯，浅色主题下也只是一圈柔影 -->
                     <Border Name="Bd" CornerRadius="22" Background="{TemplateBinding Background}"
-                            BoxShadow="0 5 14 0 #3D7C5CFC">
+                            BoxShadow="{DynamicResource AccentGlowShadow}">
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
@@ -370,7 +370,7 @@
             </Setter>
         </Style>
         <Style Selector="Border.BathIcon.is-on">
-            <Setter Property="Background" Value="#3D7C5CFC" />
+            <Setter Property="Background" Value="{DynamicResource NavSelBgBrush}" />
         </Style>
         <Style Selector="TextBlock.BathState">
             <Setter Property="FontSize" Value="10.5" />
@@ -397,7 +397,7 @@
         </Style>
         <Style Selector="Button.BathTile.is-on /template/ Border#Bd">
             <Setter Property="BorderBrush" Value="{DynamicResource AccentSoft2Brush}" />
-            <Setter Property="BoxShadow" Value="0 6 16 0 #2E7C5CFC" />
+            <Setter Property="BoxShadow" Value="{DynamicResource AccentGlowShadowSm}" />
         </Style>
         <Style Selector="Button.BathTile.is-on:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
