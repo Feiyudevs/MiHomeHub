@@ -160,7 +160,8 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource Card2Brush}"
+                    <Border Name="Bd" CornerRadius="10"
+                            Background="{DynamicResource GhostBtnBrush}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Name="Cp" Content="{TemplateBinding Content}"
                                           TextBlock.Foreground="{DynamicResource Text2Brush}"
@@ -170,7 +171,7 @@
             </Setter>
         </Style>
         <Style Selector="Button.BtnGhost:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource HoverBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource GhostBtnHoverBrush}"/>
         </Style>
         <Style Selector="Button.BtnGhost:pointerover /template/ ContentPresenter#Cp">
             <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextBrush}"/>
@@ -1125,6 +1126,14 @@
                         <Border Name="Card" Height="80" CornerRadius="16" Padding="15,13"
                                 ClipToBounds="True">
                             <Panel>
+                                <!-- 开启态的淡主色底：从左上角铺一点主色、往右下淡掉。
+                                     底色不再整块换（换底色没有可插值的过渡，开关切换的瞬间就是硬切），
+                                     改由这一层 0→1 淡入，跟右缘那层同步，看起来是「光慢慢染上去」 -->
+                                <Border Name="OnFill" IsHitTestVisible="False"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                        Margin="-15,-13,-15,-13"
+                                        CornerRadius="16"
+                                        Background="{DynamicResource DevOnBrush}"/>
                                 <!-- 底部彩色光晕：贴卡底往上晕开的一层彩色渐变（青 → 蓝 → 紫 → 粉）。
                                      这里刻意不用 BoxShadow：阴影画不到自身轮廓内，光源条必须露在卡内，
                                      一露就留下硬边暗缝；露在卡外又会被当成「卡片外面的光」。
@@ -1158,19 +1167,19 @@
                                     </Border.OpacityMask>
                                 </Border>
                                 <!-- 已开启的设备：右侧压一层很淡的主色，不用整块实底也能一眼认出是开着的。
-                                     底色取主色画刷本体，浓度交给 Opacity，渐变只做「左侧看不见、右缘最浓」的遮罩，
+                                     底色取主色画刷本体（浓度在画刷 alpha 里），渐变只做「左侧看不见、右缘最浓」的遮罩，
                                      换主色时整块跟着变，不用再维护一组带 alpha 的紫 -->
                                 <Border Name="OnTint" IsHitTestVisible="False"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                         Margin="-15,-13,-15,-13"
                                         CornerRadius="16"
-                                        Background="{DynamicResource AccentBrush}"
-                                        Opacity="0.30">
+                                        Background="{DynamicResource DevOnTintBrush}">
                                     <Border.OpacityMask>
                                         <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
                                             <GradientStop Color="#00000000" Offset="0"/>
-                                            <GradientStop Color="#00000000" Offset="0.5"/>
-                                            <GradientStop Color="#8C000000" Offset="0.8"/>
+                                            <GradientStop Color="#00000000" Offset="0.4"/>
+                                            <GradientStop Color="#48000000" Offset="0.7"/>
+                                            <GradientStop Color="#9E000000" Offset="0.88"/>
                                             <GradientStop Color="#FF000000" Offset="1"/>
                                         </LinearGradientBrush>
                                     </Border.OpacityMask>
@@ -1215,6 +1224,23 @@
         <Style Selector="ctl|DeviceCardButton.DevCard:pointerover /template/ Border#Glow">
             <Setter Property="Opacity" Value="1"/>
         </Style>
+        <!-- 开启态的两层主色（卡面淡底 + 右缘那层）同一档时长、同一档曲线：
+             都是「慢慢染上去」而不是一瞬间换个底色；CubicEaseInOut 起步慢，不会一碰就跳。 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0"/>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.34">
+                        <DoubleTransition.Easing>
+                            <ani:CubicEaseInOut/>
+                        </DoubleTransition.Easing>
+                    </DoubleTransition>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
         <!-- 开启态右缘渐变：只在「卡面带电源键的开启设备」上出现 ——
              .on 是任意一路通电，.sw 是卡片显示单个开关（IsControllable && 单路），
              双开 / 四键这类多路卡不显示，它们进抽屉操作。开关切换时淡入淡出。 -->
@@ -1222,9 +1248,9 @@
             <Setter Property="Opacity" Value="0"/>
             <Setter Property="Transitions">
                 <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.22">
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.34">
                         <DoubleTransition.Easing>
-                            <ani:CubicEaseOut/>
+                            <ani:CubicEaseInOut/>
                         </DoubleTransition.Easing>
                     </DoubleTransition>
                 </Transitions>
@@ -1236,12 +1262,17 @@
         <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Card">
             <Setter Property="Margin" Value="8"/>
             <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
-            <!-- 用 BoxShadow 而非 Effect：Effect 会离屏渲染成与元素等大的图层，投影外扩部分被裁成硬边 -->
+        </Style>
+        <!-- 投影画在独立一层上：Border#Card 带 ClipToBounds（要裁圆角内容），阴影画在它自己身上
+             会被这层裁剪一起切掉，卡片看起来就没有投影。这层不裁剪，投影才露得出来；
+             用 BoxShadow 而非 Effect：Effect 会离屏渲染成与元素等大的图层，投影外扩部分同样被裁成硬边。 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Shadow">
+            <Setter Property="Margin" Value="8"/>
+            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}"/>
         </Style>
-        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#Card">
-            <Setter Property="Background" Value="{DynamicResource DevOnBrush}"/>
-        </Style>
+        <!-- 开启态不再替换卡面底色：底色一直留在 CardBrush，主色交给 OnFill 淡入（见模板），
+             否则「底色硬切 + 叠加层缓变」两种速度混在一起，开关瞬间还是啪一下 -->
         <Style Selector="ctl|DeviceCardButton.DevCard:pointerover">
             <Setter Property="RenderTransform" Value="translate(0px,-3px)"/>
         </Style>
@@ -1861,6 +1892,20 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <!-- 横向滚动条要另一套：上面那条胶囊把宽度钉成 8、上下拉满，是给竖向轨道用的；
+             套到横向轨道上，滑块就变成一个竖着小胶囊（房间页签那条横向溢出时中间冒出来的灰点）。
+             横向这版把高度钉成 8、左右拉满，长度仍由 Track 按可视比例算。 -->
+        <Style Selector="ScrollBar[Orientation=Horizontal] /template/ Thumb">
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border x:Name="Pill"
+                            HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                            Height="8" Margin="2,0"
+                            CornerRadius="4"
+                            Background="{DynamicResource ScrollBarThumbFill}"/>
+                </ControlTemplate>
+            </Setter>
+        </Style>
         <!-- 静止色用模板本地值（ScrollBarThumbFill），悬停/拖动色走主题的
              ScrollBarThumbFillPointerOver/Pressed，已在主题字典里按明暗配好 -->
         <!-- ======== 设备卡「更多」按钮 ======== -->
@@ -1964,7 +2009,7 @@
                                 MaxHeight="{TemplateBinding CardMaxHeight}">
                             <!-- 正文再长也只在卡片内滚：这层裁切接管原 DialogCard 上的 ClipToBounds，
                                  超出一行的内容不会再画到卡片圆角外面，同时不挡卡片的投影 -->
-                            <Grid RowDefinitions="Auto,*,Auto" ClipToBounds="True">
+                            <Grid RowDefinitions="Auto,Auto,*,Auto" ClipToBounds="True">
                                 <Panel Name="DialogHeader" Background="Transparent" Margin="28,20,22,0">
                                     <StackPanel>
                                         <TextBlock Text="{TemplateBinding Title}" FontSize="19" FontWeight="Bold"
@@ -1986,16 +2031,21 @@
                                         </Button>
                                     </StackPanel>
                                 </Panel>
+                                <!-- 标题与正文之间的常驻条（房间页签这类筛选）：正文滚动时它不动 -->
+                                <ContentPresenter Grid.Row="1" Margin="28,14,22,0" IsTabStop="False"
+                                                  Content="{TemplateBinding SubHeader}"
+                                                  IsVisible="{Binding SubHeader, RelativeSource={RelativeSource TemplatedParent},
+                                                              Converter={x:Static ObjectConverters.IsNotNull}}"/>
                                 <!-- 右外距缩到 6：把滚动条推到卡片内侧边缘，不再压在卡片上；
                                      正文右侧补 16 内距，正文可用宽度与卡片位置都和原来完全一致 -->
-                                <ScrollViewer Grid.Row="1" Margin="{TemplateBinding ContentMargin}"
+                                <ScrollViewer Name="DialogScroll" Grid.Row="2" Margin="{TemplateBinding ContentMargin}"
                                               ClipToBounds="True"
                                               VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled">
                                     <ContentPresenter Content="{TemplateBinding Content}" Margin="0,0,16,0"/>
                                 </ScrollViewer>
                                 <!-- 底部常驻操作区：正文滚到哪都在，Footer 为空时整行高度为 0、不占位 -->
-                                <ContentPresenter Grid.Row="2" Content="{TemplateBinding Footer}"
+                                <ContentPresenter Grid.Row="3" Content="{TemplateBinding Footer}"
                                                   IsVisible="{Binding Footer, RelativeSource={RelativeSource TemplatedParent},
                                                               Converter={x:Static ObjectConverters.IsNotNull}}"/>
                             </Grid>
@@ -2328,10 +2378,13 @@
                                Orientation="Horizontal"
                                VerticalAlignment="Center" Height="10">
                             <Track.DecreaseButton>
+                                <!-- 右负边距 9（半个圆钮）：Track 只把已填段排到圆钮左沿，
+                                     圆钮底下那半个圆压着的是未填轨道的暗色，交界处会透出一道细缝，
+                                     看着像「没铺满」。把已填段送到圆钮中心，缝就藏在圆钮下面 -->
                                 <RepeatButton Name="PART_DecreaseButton"
                                               Background="Transparent" BorderThickness="0" Focusable="False"
                                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                              Padding="0" Margin="0">
+                                              Padding="0" Margin="0,0,-9,0">
                                     <RepeatButton.Template>
                                         <ControlTemplate>
                                             <!-- 只圆左端；右端直角顶到滑块下，消除缺口 -->

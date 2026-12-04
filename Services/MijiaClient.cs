@@ -140,6 +140,8 @@ public class MijiaClient : IDisposable
             fetch_cariot = true, limit = 300, app_ver = 7, plat_form = 0
         });
         _homes = r.GetProperty("homelist").Deserialize<List<MijiaHome>>() ?? new();
+        // 家庭列表变了，did → 家庭 的归属表跟着作废，下次合并时重建
+        _deviceHomeMap = null;
         return _homes;
     }
 
@@ -418,6 +420,11 @@ public class MijiaClient : IDisposable
             var d = item.Deserialize<MijiaDevice>();
             if (d == null || string.IsNullOrEmpty(d.Did)) continue;
 
+            // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
+            // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。
+            d.SharedOwnerUid = ReadOwnerUid(ownerEl);
+            d.SourceHomeId = item.TryGetProperty("home_id", out var hid) ? hid.ToString() : "";
+
             if (!shared)
             {
                 // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
@@ -444,6 +451,72 @@ public class MijiaClient : IDisposable
         }
         return list;
     }
+
+    /// <summary>owner 字段在不同接口版本里有对象 / 数字 / 字符串三种形态，尽力取出其中的 uid。</summary>
+    private static long ReadOwnerUid(JsonElement owner)
+    {
+        static long Parse(JsonElement v) => v.ValueKind switch
+        {
+            JsonValueKind.Number => v.TryGetInt64(out var n) ? n : 0,
+            JsonValueKind.String => long.TryParse(v.GetString(), out var n) ? n : 0,
+            _ => 0
+        };
+
+        if (owner.ValueKind != JsonValueKind.Object) return Parse(owner);
+        foreach (var name in new[] { "uid", "userId", "user_id", "id" })
+            if (owner.TryGetProperty(name, out var v))
+            {
+                var uid = Parse(v);
+                if (uid != 0) return uid;
+            }
+        return 0;
+    }
+
+    private Dictionary<string, string>? _deviceHomeMap;
+    private DateTime _deviceHomeMapAt;
+    private readonly SemaphoreSlim _deviceHomeMapGate = new(1, 1);
+
+    /// <summary>
+    /// did → 所属家庭 id。
+    /// 「共享设备」接口返回的是账号在全部家庭里能访问的设备，同一账号的第二个家也在里面，
+    /// 合并进当前家庭前只有按各家庭自己的设备列表反查归属，才能把别的家的设备挡掉。
+    /// 结果缓存 10 分钟，切家直接复用。
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, string>> GetDeviceHomeMapAsync(bool refresh = false)
+    {
+        if (!refresh && _deviceHomeMap != null && DateTime.UtcNow - _deviceHomeMapAt < TimeSpan.FromMinutes(10))
+            return _deviceHomeMap;
+
+        await _deviceHomeMapGate.WaitAsync();
+        try
+        {
+            // 等锁期间别的调用可能已经建好了，再确认一次
+            if (!refresh && _deviceHomeMap != null && DateTime.UtcNow - _deviceHomeMapAt < TimeSpan.FromMinutes(10))
+                return _deviceHomeMap;
+
+            var homes = _homes.Count > 0 ? _homes : await GetHomesAsync();
+            var tasks = homes.Select(async h =>
+            {
+                try { return (HomeId: h.Id, Devices: await GetDevicesAsync(h)); }
+                catch { return (HomeId: h.Id, Devices: new List<MijiaDevice>()); }
+            }).ToList();
+            var results = await Task.WhenAll(tasks);
+
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (homeId, devices) in results)
+                foreach (var d in devices)
+                    if (!string.IsNullOrEmpty(d.Did)) map[d.Did] = homeId;
+
+            _deviceHomeMap = map;
+            _deviceHomeMapAt = DateTime.UtcNow;
+            return map;
+        }
+        finally
+        {
+            _deviceHomeMapGate.Release();
+        }
+    }
+
 
     /// <summary>当前已缓存的家庭列表；先调 GetHomesAsync / GetAllDevicesAsync 才有内容。</summary>
     public IReadOnlyList<MijiaHome> Homes => _homes;
@@ -919,6 +992,40 @@ public class MijiaClient : IDisposable
     }
 
     /// <summary>
+    /// 设备事件记录里最近一次发生的时间（unix 秒）。
+    /// Ok=false 表示这次没查成（网络 / 鉴权 / 接口报错），调用方应保持上一次状态；
+    /// Ok=true 且 Latest=null 表示时间窗内确实没有事件。
+    /// 只有事件、没有可读状态的红外人体传感器靠它推「有人 / 无人」；
+    /// key 用规格里的事件编号 siid.eiid（如 2.1008 = 检测到移动）。
+    /// </summary>
+    public async Task<(bool Ok, long? Latest)> GetLatestDeviceEventAsync(
+        string did, string key, int lookbackSeconds, int limit = 20)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var ret = await RequestRawAsync("/user/get_user_device_data", new
+        {
+            did,
+            uid = _auth.Auth.UserId,
+            type = "event",
+            key,
+            time_start = now - Math.Max(60, lookbackSeconds),
+            time_end = now,
+            limit
+        });
+        if (!ret.TryGetProperty("code", out var code) || code.GetInt32() != 0) return (false, null);
+        if (!ret.TryGetProperty("result", out var arr) || arr.ValueKind != JsonValueKind.Array) return (false, null);
+
+        long? latest = null;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (!item.TryGetProperty("time", out var t) || t.ValueKind != JsonValueKind.Number) continue;
+            var value = t.GetInt64();
+            if (latest == null || value > latest) latest = value;
+        }
+        return (true, latest);
+    }
+
+    /// <summary>
     /// 米家扩展程序（插件）元数据：返回 latest_info.download_url / 版本等。
     /// 产品配置里没有图标的型号（如 togo.light.t1），米家列表图实际来自插件包，需要靠这里定位。
     /// </summary>
@@ -1186,9 +1293,11 @@ public class MijiaClient : IDisposable
     /// <summary>
     /// 小爱文本指令：execute-text-directive 的入参是 [文本, 静默执行]，
     /// 少传第二个参数云端会直接判定入参不合法，音箱不会有任何反应。
+    /// 静默执行只让音箱干活、不回一句应答（连「播放音乐」也不再念话术），
+    /// 界面下发一律走静默；自检（MediaProbe）要听应答才留不静默这条路。
     /// </summary>
-    public async Task SendTextDirectiveAsync(string did, int siid, int aiid, string text)
-        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, false });
+    public async Task SendTextDirectiveAsync(string did, int siid, int aiid, string text, bool silent = false)
+        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silent });
 
     private static object? ReadValue(JsonElement v) => v.ValueKind switch
     {

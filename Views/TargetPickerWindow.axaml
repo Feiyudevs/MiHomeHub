@@ -128,8 +128,11 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
         </Style>
+        <!-- 静止底色不能写 Transparent：全局的 BrushTransition 会从 (0,0,0,0) 逐通道插到悬停色，
+             中途先冲成一片浅灰 —— 就是鼠标扫过这一排时背景在闪。起点取悬停同色、只把透明位拉满，
+             插值就只剩透明度在动，淡进淡出。 -->
         <Style Selector="Button.RoomTab /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="14" />

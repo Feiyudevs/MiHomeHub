@@ -68,6 +68,18 @@ public sealed partial class BathFunctionState : ObservableObject
 
     public bool IsLight => Kind == BathFunctionKind.Light;
 
+    // 每个功能一身自己的色调（暖黄 / 靛蓝 / 橙 / 天青 / 青绿 / 黄绿 / 雾蓝 / 蓝 / 紫 / 青），
+    // XAML 靠这些布尔挂上对应的 t-* class，一处定义、模板不写色值。
+    public bool TintAmber => Kind == BathFunctionKind.Light;
+    public bool TintIndigo => Kind == BathFunctionKind.NightLight;
+    public bool TintOrange => Kind is BathFunctionKind.Heat or BathFunctionKind.QuickHeat;
+    public bool TintSky => Kind == BathFunctionKind.Blow;
+    public bool TintTeal => Kind == BathFunctionKind.Ventilation;
+    public bool TintLime => Kind is BathFunctionKind.Dry or BathFunctionKind.Defog or BathFunctionKind.QuickDefog;
+    public bool TintBlue => Kind == BathFunctionKind.Shower;
+    public bool TintViolet => Kind == BathFunctionKind.Disinfect;
+    public bool TintCyan => Kind == BathFunctionKind.Swing;
+
     public Geometry IconGeometry => BathHeaterIcons.For(Kind);
 }
 

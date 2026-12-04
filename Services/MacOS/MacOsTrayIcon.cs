@@ -20,7 +20,7 @@ namespace MiHomeHub.Services.MacOS;
 ///
 /// 但原生后端会把 TrayIcon.Menu 挂成 NSStatusItem 的菜单：点状态栏图标直接弹出该菜单，
 /// 菜单项点击会正常回调到托管的 NativeMenuItem.Click。
-/// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 显示-隐藏桌面组件 / 切换主题 / 设置 / 重新启动 / 退出。
+/// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 监控大屏 / 显示-隐藏桌面组件 / 切换主题 / 设置 / 重新启动 / 退出。
 ///
 /// 图标用 PNG（logo-256.png 是满画布的 Windows 版，塞进 22pt 的状态栏会比旁边的系统图标大一圈；
 /// 改用按 macOS 规范留了 100/1024 边距的 logo-macos-1024.png）。.ico 在 macOS 上解不稳。
@@ -45,6 +45,9 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
 
     /// <summary>菜单「显示主界面」。</summary>
     public event Action? ShowMainRequested;
+
+    /// <summary>菜单「监控大屏」。</summary>
+    public event Action? OpenCameraWallRequested;
 
     /// <summary>菜单「显示-隐藏桌面组件」。</summary>
     public event Action? ToggleDesktopWidgetsRequested;
@@ -87,6 +90,10 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         var showMain = new NativeMenuItem("显示主界面");
         showMain.Click += (_, _) => ShowMainRequested?.Invoke();
         menu.Add(showMain);
+
+        var cameraWall = new NativeMenuItem("监控大屏");
+        cameraWall.Click += (_, _) => OpenCameraWallRequested?.Invoke();
+        menu.Add(cameraWall);
 
         var toggleWidgets = new NativeMenuItem("显示-隐藏桌面组件");
         toggleWidgets.Click += (_, _) => ToggleDesktopWidgetsRequested?.Invoke();

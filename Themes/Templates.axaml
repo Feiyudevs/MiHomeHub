@@ -269,6 +269,9 @@
                         Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).OpenCardCommand}"
                         CommandParameter="{Binding}">
                     <Panel>
+                    <!-- 投影单独一层：卡片本体开了 ClipToBounds 裁圆角内容，画在边界外的投影
+                         会被一起裁掉 —— 之前「设置了卡片阴影、设备卡却看不到阴影」就是这个原因 -->
+                    <Border Name="Shadow" Margin="8" CornerRadius="16" Background="Transparent"/>
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Panel Grid.Column="0" Width="48" Height="48" VerticalAlignment="Center">
                             <Panel IsVisible="{Binding !HasCustomIcon}">
@@ -320,7 +323,7 @@
                                 <TextBlock Classes="DevName" Text="{Binding CardName}" FontSize="13.5"
                                            FontWeight="Normal" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
-                                           ToolTip.Tip="{Binding CardName}" />
+                                           ToolTip.Tip="{Binding CardTooltip}" />
                                 <!-- 离线角标：仅离线设备显示，琥珀底 + 暖字，与抽屉 is-warn 同色系 -->
                                 <Border CornerRadius="8" Padding="6,1.5" Margin="6,0,0,0"
                                         VerticalAlignment="Center"
@@ -377,7 +380,9 @@
                         </StackPanel>
                         <!-- 右列：电源键固定垂直居中，不随悬停位移（「更多」已移到左侧图标上）；
                              多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。
-                             离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。 -->
+                             离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。
+                             阀门这一类不画键、只写水路状态：开 / 关那枚键的亮灭是继电器状态，
+                             跟这户人家的阀是「关＝通水」还是「开＝通水」无关，一眼看错就是断水。 -->
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
@@ -388,6 +393,26 @@
                                           ToolTip.Tip="{Binding CardPowerTip}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />
+                            <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    IsVisible="{Binding IsValveDevice}"
+                                    ToolTip.Tip="点开卡片可通水 / 断水">
+                                <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
+                                           Classes.valve-on="{Binding ValveWaterOn}"
+                                           Classes.valve-offline="{Binding !IsOnline}">
+                                    <TextBlock.Styles>
+                                        <!-- 断水是「家里没水」的状态，用琥珀色提醒；通水才是常态的强调色 -->
+                                        <Style Selector="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+                                        </Style>
+                                        <Style Selector="TextBlock.valve-on">
+                                            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+                                        </Style>
+                                        <Style Selector="TextBlock.valve-offline">
+                                            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+                                        </Style>
+                                    </TextBlock.Styles>
+                                </TextBlock>
+                            </Border>
                         </Grid>
                     </Grid>
                     </Panel>

@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -84,24 +84,35 @@ public partial class MainViewModel
     [ObservableProperty] private bool _cameraLan;
     private CameraLanProbe? _lanProbe;
     private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
-    [ObservableProperty] private string _cameraLiveHint = "";
-    /// <summary>这次失败卡在本机防火墙 / 安全软件上：给一个「一键放行」的入口。</summary>
-    [ObservableProperty] private bool _cameraFirewallBlocked;
-    /// <summary>这条拦截能不能靠加 Windows 防火墙规则解决：第三方安全软件不行，别给点了没用的按钮。</summary>
-    [ObservableProperty] private bool _cameraCanAutoFix;
-    /// <summary>本机拦截的结构化提示：标题 / 说明 / 要放行的文件，界面分三行排，不糊成一整段。</summary>
-    [ObservableProperty] private string _cameraIssueTitle = "";
-    [ObservableProperty] private string _cameraIssueBody = "";
+    /// <summary>
+    /// 实时画面那块提示卡：打不开的原因、声音静默、截图结果都走这一份。
+    /// 语气决定配色，明细决定中间排什么，界面只有一套排版。
+    /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CameraIssueFileName))]
-    private string _cameraIssueFile = "";
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShow))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowBody))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowPair))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowTag))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowFile))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowNote))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowAction))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeIsBlock))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeIsNotice))]
+    private CameraNoteCard? _cameraNotice;
 
-    /// <summary>提示块里主行只放文件名，完整路径放第二行，长路径才不会把一行撑爆。</summary>
-    public string CameraIssueFileName =>
-        string.IsNullOrEmpty(CameraIssueFile) ? "" : Path.GetFileName(CameraIssueFile);
+    public bool CameraNoticeShow => CameraNotice is not null;
+    public bool CameraNoticeShowBody => !string.IsNullOrWhiteSpace(CameraNotice?.Body);
+    public bool CameraNoticeShowPair => CameraNotice?.Detail == CameraNoteDetail.AddressPair;
+    public bool CameraNoticeShowTag => CameraNotice?.Detail == CameraNoteDetail.AddressTag;
+    public bool CameraNoticeShowFile =>
+        CameraNotice is { Detail: CameraNoteDetail.File } file && !string.IsNullOrEmpty(file.File);
+    public bool CameraNoticeShowNote => !string.IsNullOrWhiteSpace(CameraNotice?.Note);
+    public bool CameraNoticeShowAction => !string.IsNullOrWhiteSpace(CameraNotice?.Action);
+    public bool CameraNoticeIsBlock => CameraNotice?.Tone == CameraNoteTone.Block;
+    public bool CameraNoticeIsNotice => CameraNotice?.Tone == CameraNoteTone.Notice;
 
     [RelayCommand]
-    private Task CopyCameraIssueFile() => CopyTextAsync(CameraIssueFile);
+    private Task CopyCameraIssueFile() => CopyTextAsync(CameraNotice?.File ?? "");
     [ObservableProperty] private IImage? _cameraLiveFrame;
     [ObservableProperty] private bool _cameraNeedHevc;
     /// <summary>每换一帧加一，给画面控件发重绘信号（同一个位图赋值不会自己触发重绘）。</summary>
@@ -119,7 +130,20 @@ public partial class MainViewModel
     /// <summary>录像按钮上的字：没录是「录像」，录起来是已录时长；等关键帧时是「等待」。</summary>
     [ObservableProperty] private string _cameraRecordLabel = "录像";
     /// <summary>截图 / 录像的落盘结果，几秒后自动消失。</summary>
-    [ObservableProperty] private string _cameraCaptureToast = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraToastShow))]
+    [NotifyPropertyChangedFor(nameof(CameraToastDoneShow))]
+    [NotifyPropertyChangedFor(nameof(CameraToastHintShow))]
+    private string _cameraCaptureToast = "";
+    /// <summary>这条结果是「已经办成了」：绿底；否则按叮嘱处理，走琥珀。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraToastDoneShow))]
+    [NotifyPropertyChangedFor(nameof(CameraToastHintShow))]
+    private bool _cameraToastDone;
+
+    public bool CameraToastShow => !string.IsNullOrEmpty(CameraCaptureToast);
+    public bool CameraToastDoneShow => CameraToastShow && CameraToastDone;
+    public bool CameraToastHintShow => CameraToastShow && !CameraToastDone;
 
     /// <summary>云台方向键：抽屉、放大窗共用这一份（按住连发、松开停）。</summary>
     public CameraPtzPad Ptz { get; } = new();
@@ -281,12 +305,7 @@ public partial class MainViewModel
         IsCameraConnecting = true;
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
-        CameraLiveHint = "";
-        CameraFirewallBlocked = false;
-        CameraCanAutoFix = false;
-        CameraIssueTitle = "";
-        CameraIssueBody = "";
-        CameraIssueFile = "";
+        CameraNotice = null;
         // 这台电脑要用电池撑一路实时画面：把耗电提示挂上，插拔电源自动跟着变
         StartHostPowerWatch();
         Log($"{d.Name} 开始连接内置画面");
@@ -294,7 +313,7 @@ public partial class MainViewModel
         var ensure = await CameraGo2Rtc.EnsureAsync(d).ConfigureAwait(true);
         if (!ensure.ok)
         {
-            CameraLiveHint = ensure.error;
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面没打开", ensure.error);
             IsCameraLive = false;
             Log($"{d.Name} 内置画面失败：{ensure.error}");
             return;
@@ -346,12 +365,13 @@ public partial class MainViewModel
 
         if (!ok)
         {
-            CameraLiveHint = "没能放行：" + (string.IsNullOrEmpty(error) ? "管理员确认被取消" : error);
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "没能放行防火墙",
+                string.IsNullOrEmpty(error) ? "管理员确认被取消了。" : error);
             return;
         }
 
-        CameraFirewallBlocked = false;
-        ShowCameraCaptureToast("已给取流组件放行，正在重新连接");
+        CameraNotice = null;
+        ShowCameraCaptureToast("已给取流组件放行，正在重新连接", done: true);
         await StartCameraLive();
     }
 
@@ -521,7 +541,7 @@ public partial class MainViewModel
         {
             Directory.CreateDirectory(dir);
             _cameraBitmap.Save(file);
-            ShowCameraCaptureToast("截图已保存：" + ShortenCapturePath(file));
+            ShowCameraCaptureToast("截图已保存：" + ShortenCapturePath(file), done: true);
             Log($"截图已保存：{file}");
         }
         catch (Exception ex)
@@ -584,7 +604,7 @@ public partial class MainViewModel
         _cameraRecordTimer?.Stop();
         _cameraRecordTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, (_, _) => UpdateCameraRecordLabel());
         _cameraRecordTimer.Start();
-        ShowCameraCaptureToast("开始录像，正在等关键帧");
+        ShowCameraCaptureToast("开始录像，正在等关键帧", done: true);
         Log($"开始录像：{file}");
     }
 
@@ -653,7 +673,7 @@ public partial class MainViewModel
         if (!string.IsNullOrEmpty(path))
         {
             var extra = string.IsNullOrEmpty(wavPath) ? "" : "（同名 .wav）";
-            ShowCameraCaptureToast("录像已保存：" + ShortenCapturePath(path) + extra);
+            ShowCameraCaptureToast("录像已保存：" + ShortenCapturePath(path) + extra, done: true);
             Log($"录像已保存：{path}");
             if (!string.IsNullOrEmpty(wavPath)) Log($"音频已保存：{wavPath}");
         }
@@ -671,8 +691,9 @@ public partial class MainViewModel
     }
 
     /// <summary>落盘提示：抽屉与放大窗共用一条，4 秒后自动收掉。</summary>
-    private void ShowCameraCaptureToast(string text)
+    private void ShowCameraCaptureToast(string text, bool done = false)
     {
+        CameraToastDone = done;
         CameraCaptureToast = text;
         _cameraToastTimer?.Stop();
         _cameraToastTimer = new DispatcherTimer(TimeSpan.FromSeconds(4), DispatcherPriority.Normal, (_, _) =>
@@ -704,12 +725,14 @@ public partial class MainViewModel
             {
                 UseShellExecute = true,
             });
-            CameraLiveHint = "已打开商店的 HEVC 组件页。装完回到这里点「重试」，会自动重新检测。";
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Notice, "已打开商店的 HEVC 组件页",
+                "装完回到这里点「重试」，会自动重新检测。");
             Log("已打开商店的 HEVC 组件页");
         }
         catch (Exception ex)
         {
-            CameraLiveHint = $"打开商店失败（{ex.GetBaseException().Message}）：可在商店里搜「HEVC 视频扩展」手动安装。";
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Notice, "打开商店失败",
+                $"{ex.GetBaseException().Message}：可在商店里搜「HEVC 视频扩展」手动安装。");
             Log($"打开商店失败：{ex.GetBaseException().Message}");
         }
     }
@@ -755,7 +778,9 @@ public partial class MainViewModel
             _frameBuf = null;
             _frameDirty = false;
         }
-        CameraLiveHint = hint;
+        CameraNotice = string.IsNullOrEmpty(hint)
+            ? null
+            : new CameraNoteCard(CameraNoteTone.Notice, hint);
     }
 
     /// <summary>
@@ -769,24 +794,9 @@ public partial class MainViewModel
         {
             Dispatcher.UIThread.Post(() =>
             {
-                CameraFirewallBlocked = decoder.FirewallSuspect;
-                CameraCanAutoFix = decoder.FirewallSuspect && decoder.Diagnosis.CanAutoFix;
-                if (CameraFirewallBlocked)
-                {
-                    // 指向本机拦截时用一块独立的提示：标题、说明、要放行的文件分行写，
-                    // 一整段话塞进一行提示里没人看得下去。
-                    CameraIssueTitle = decoder.Diagnosis.Title;
-                    CameraIssueBody = decoder.Diagnosis.Body;
-                    CameraIssueFile = decoder.Diagnosis.File;
-                    CameraLiveHint = "";
-                }
-                else
-                {
-                    CameraLiveHint = $"打开画面失败：{error}";
-                    CameraIssueTitle = "";
-                    CameraIssueBody = "";
-                    CameraIssueFile = "";
-                }
+                // 失败原因体检时已经拆成「标题 / 说明 / 明细 / 下一步」，整张卡按它排，
+                // 不再分「是不是防火墙」两种待遇：别的毛病同样有话说。
+                CameraNotice = CameraNoteCard.From(decoder.Diagnosis);
                 // 失败必须把「正在连接」一起收掉：只关 IsCameraLive 的话，
                 // 转圈和「正在连接…」会一直压在「画面没有打开」上面不动。
                 IsCameraLive = false;
@@ -869,7 +879,8 @@ public partial class MainViewModel
                 // 画面断了声音也得跟着停：留着它，用户再点播放就新起一条，旧那条还在响，两层叠起来就是回声
                 StopCameraAudio();
                 StopCameraRecording(notify: true);
-                CameraLiveHint = "画面中断：摄像机可能离线或网络断开。";
+                CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面中断",
+                    "摄像机可能离线，或者网络断开了。", Action: "点「打开实时画面」重连。");
                 IsCameraLive = false;
                 _uiTimer?.Stop();
             }

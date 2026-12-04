@@ -434,7 +434,9 @@ internal static class TelemetryService
             var cfg = _config;
             if (!cfg.Enabled || _shutdown) return;
 
-            _foreground = IsForegroundProcess();
+            // 「前台」= 主窗口在前台，或桌面上正显示着组件窗。组件常驻桌面层、抢不到前台，
+            // 只挂着组件时窗口判定永远是 false，漏掉这部分才算准用户确实在用的时间。
+            _foreground = IsForegroundProcess() || DesktopHost.HasVisibleWindows;
             if (_foreground)
             {
                 lock (Gate) _config.PendingActiveMs += 1000;

@@ -32,13 +32,21 @@ public partial class CameraPlayerVm : ObservableObject
 {
     private readonly MijiaDevice _device;
     private readonly Action<string> _log;
-    private readonly bool _muteOnOpen;
 
-    public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen)
+    /// <summary>
+    /// 这一路打开画面时要不要先静音。
+    /// 单窗按设置里的全局偏好；监控大屏每一路用自己上次留下的选择，
+    /// 所以声音键在没播时点一下改的就是这里（下次开播照这个来）。
+    /// </summary>
+    public bool StartMuted { get; set; }
+
+    public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null)
     {
         _device = device;
         _log = log;
-        _muteOnOpen = muteOnOpen;
+        StartMuted = startMuted ?? muteOnOpen;
+        // 还没接上音轨时，声音键先按预置值落一次：停着的这一路也能看出下次开播出不出声
+        CameraSoundOn = !StartMuted;
         CameraWindowTitle = $"{device.Name} · 实时画面";
         // 云台转向只认正在播的那条会话；方向盘按这台自己的选择决定露不露
         Ptz.Log = log;
@@ -238,8 +246,9 @@ public partial class CameraPlayerVm : ObservableObject
         thread.Start();
     }
 
+    /// <summary>用户点停止（或大屏瓦片让位给独立窗时）停掉这一路。</summary>
     [RelayCommand]
-    private void StopCameraLive() => StopCore("已停止画面");
+    public void StopCameraLive() => StopCore("已停止画面");
 
     /// <summary>退出程序前收尾：正录着的文件要补 moov，否则成片打不开。</summary>
     public void StopForShutdown()
@@ -267,7 +276,8 @@ public partial class CameraPlayerVm : ObservableObject
         _audioPlayer = null;
         _streamVideoOnly = false;
         CameraSoundAvailable = false;
-        CameraSoundOn = false;
+        // 停掉后声音键回到「下次开播要不要出声」的预置值；不是一律清零
+        CameraSoundOn = !StartMuted;
         CameraSoundSilent = false;
         CameraLan = false;
         Lan.Reset();
@@ -376,9 +386,9 @@ public partial class CameraPlayerVm : ObservableObject
         {
             if (!ReferenceEquals(_audio, source)) return;
             CameraSoundAvailable = true;
-            // 按设置里的「打开时静音」来：想听就点一下「声音」
-            CameraSoundOn = !_muteOnOpen;
-            player.Muted = _muteOnOpen;
+            // 按这一路的预置来：想听就点一下「声音」
+            CameraSoundOn = !StartMuted;
+            player.Muted = StartMuted;
         });
     }
 
@@ -398,8 +408,18 @@ public partial class CameraPlayerVm : ObservableObject
     [RelayCommand]
     private void ToggleCameraSound()
     {
-        if (!CameraSoundAvailable || _audioPlayer == null) return;
+        // 画面还没开播（还没有音轨）：这一下记的是「下次开播要不要出声」，
+        // 控制大屏上每一路都能先把声音定好，开播后照这个来。
+        if (!CameraSoundAvailable || _audioPlayer == null)
+        {
+            CameraSoundOn = !CameraSoundOn;
+            StartMuted = !CameraSoundOn;
+            _log(CameraSoundOn ? "独立窗声音：开" : "独立窗声音：静音");
+            return;
+        }
+
         CameraSoundOn = !CameraSoundOn;
+        StartMuted = !CameraSoundOn;
         if (CameraSoundOn && _audio is { IsRunning: false })
         {
             var token = _cts?.Token ?? new CancellationToken(canceled: true);

@@ -74,10 +74,19 @@
                     <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
+                    <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
+                         不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
+                    <Color x:Key="PanelTopFadeColor">#FF0E1014</Color>
+                    <Color x:Key="PanelTopFadeClearColor">#000E1014</Color>
                     <!-- 卡片：不另设色值，改用原卡色带一点透明度（82%），透出下层底色后
                          自然沉一档，也能吃到底下的色温；色相在中性灰与冷蓝灰之间取中 -->
                     <SolidColorBrush x:Key="CardBrush" Color="#D11D1F26"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#D1272932"/>
+                    <!-- 幽灵按钮（BtnGhost）：深色沿用卡面二档的浅底，浅色下 Card2Brush 接近纯白、
+                         按钮轮廓会整块消失，这里单独给一档更实的冷灰底，
+                         首页「全部场景 / 全部设备 / 刷新」和各个弹窗的次要按钮共用 -->
+                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#D1272932"/>
+                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#272934"/>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->
                     <SolidColorBrush x:Key="CardSoftBrush" Color="#D117181E"/>
                     <!-- 卡中卡（高级设置里的规格分组）：不能复用 CardBrush —— 它是 82% 半透明，
@@ -241,6 +250,8 @@
                     <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#6BE894"/>
+                    <!-- 「办成了」的提示文字：和绿色图标同色，深色底上直接用 -->
+                    <SolidColorBrush x:Key="GreenTextBrush" Color="#6BE894"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#242FD573"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#7FABFF"/>
                     <Color x:Key="BlueColor">#7FABFF</Color>
@@ -375,13 +386,15 @@
                     <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#EDEFF6"/>
                     <!-- 胶囊滑杆（深色）：色温轨道走一整条暖→冷的渐变（百分比单位，普通数字会按像素解析导致整条只剩末端色），
                          方向必须跟着滑块值走：左端 2700K 是暖黄橙，右端 6500K 是冷蓝，K 越大越冷。
+                         两端原来压得太深，黄橙发褐、蓝发靛，整条像蒙了灰；现在整体提亮到「发光」的档位，
+                         暖端走琥珀、冷端走亮蓝，中间过渡保持低饱和，暗底上也能一眼看出冷暖方向。
                          亮度轨道只用纯色（不带渐变），靠已填段长度表达档位 -->
                     <LinearGradientBrush x:Key="ColorTempTrackBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="#C27A1B" Offset="0"/>
-                        <GradientStop Color="#CE9550" Offset="0.22"/>
-                        <GradientStop Color="#B49AB2" Offset="0.55"/>
-                        <GradientStop Color="#7585DE" Offset="0.7"/>
-                        <GradientStop Color="#3B63E2" Offset="1"/>
+                        <GradientStop Color="#E8952C" Offset="0"/>
+                        <GradientStop Color="#E6A75B" Offset="0.22"/>
+                        <GradientStop Color="#C3AACC" Offset="0.55"/>
+                        <GradientStop Color="#8698EC" Offset="0.7"/>
+                        <GradientStop Color="#4F78F2" Offset="1"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PillFillBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="MaskBrush" Color="#4A000000"/>
@@ -399,11 +412,16 @@
                         <GradientStop Color="#1A2238" Offset="0"/>
                         <GradientStop Color="#161B28" Offset="0.7"/>
                     </LinearGradientBrush>
+                    <!-- 设备卡开启态的淡主色：只负责「加色」，末端收成透明，底色始终是 CardBrush，
+                         这样它才能当一层可淡入的覆盖层，不必整块换卡面底色（换底色没法插值，切的一瞬就是硬切） -->
                     <LinearGradientBrush x:Key="DevOnBrush" StartPoint="0.1,0" EndPoint="0.5,1">
                         <GradientStop Color="#247C5CFC" Offset="0"/>
                         <GradientStop Color="#0D7C5CFC" Offset="0.55"/>
-                        <GradientStop Color="#D11D1F26" Offset="1"/>
+                        <GradientStop Color="#00000000" Offset="1"/>
                     </LinearGradientBrush>
+                    <!-- 开启态右缘那层主色：浓度写进画刷自己的 alpha（约 42%），元素只负责 0→1 的淡入淡出。
+                         主色自定义时 AccentStore 会连 alpha 一起保留，换色后浓淡不变 -->
+                    <SolidColorBrush x:Key="DevOnTintBrush" Color="#6B8B7CFF"/>
                     <!-- 首页统计卡不再单独配底色，直接跟 CardBrush；只留这一圈细描边收轮廓 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#10FFFFFF"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#1EFFFFFF"/>
@@ -515,8 +533,15 @@
                     <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
                     <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
+                    <Color x:Key="PanelTopFadeColor">#FFF7F9FC</Color>
+                    <Color x:Key="PanelTopFadeClearColor">#00F7F9FC</Color>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#F0F3F8"/>
+                    <!-- 幽灵按钮：浅色下不能再借 Card2Brush（#F0F3F8 压在纯白首页上只有 1.06:1，
+                         按钮像浮在纸面上的一块白），换成能看清轮廓的冷灰底，不加描边；
+                         悬停压深一档，和深色主题的「底 → 悬停」方向保持一致 -->
+                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#E6EBF4"/>
+                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#DBE3F0"/>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->
                     <SolidColorBrush x:Key="CardSoftBrush" Color="#F6F8FC"/>
                     <!-- 卡中卡（高级设置里的规格分组）：外层卡是纯白，内层压深一档分出层次。
@@ -654,6 +679,8 @@
                     <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#4ADE80"/>
+                    <!-- 「办成了」的提示文字：浅底上压深一档，白底才读得清 -->
+                    <SolidColorBrush x:Key="GreenTextBrush" Color="#1F7A4D"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#1F16A34A"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#60A5FA"/>
                     <Color x:Key="BlueColor">#60A5FA</Color>
@@ -788,13 +815,15 @@
                     <SolidColorBrush x:Key="SliderThumbBackground" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#EDEFF6"/>
-                    <!-- 胶囊滑杆（浅色）：同一套暖→冷渐变（左 2700K 暖橙、右 6500K 冷蓝），端点压深一点保证浅底可辨 -->
+                    <!-- 胶囊滑杆（浅色）：同一套暖→冷渐变（左 2700K 暖橙、右 6500K 冷蓝）。
+                         原来为了在白卡上「压得住」把端点调得很深，结果暖端发褐、冷端发靛，整条显脏；
+                         现在换成亮琥珀与亮蓝，亮度提上来仍靠饱和度保证白底可辨，中间的过渡保持浅淡不抢眼 -->
                     <LinearGradientBrush x:Key="ColorTempTrackBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="#A86714" Offset="0"/>
-                        <GradientStop Color="#B7772E" Offset="0.22"/>
-                        <GradientStop Color="#94799F" Offset="0.55"/>
-                        <GradientStop Color="#5F72CC" Offset="0.7"/>
-                        <GradientStop Color="#2F55D4" Offset="1"/>
+                        <GradientStop Color="#F7A63C" Offset="0"/>
+                        <GradientStop Color="#F2B368" Offset="0.22"/>
+                        <GradientStop Color="#C8AEDD" Offset="0.55"/>
+                        <GradientStop Color="#98A9F5" Offset="0.7"/>
+                        <GradientStop Color="#5E86FF" Offset="1"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PillFillBrush" Color="#6D5BE3"/>
                     <SolidColorBrush x:Key="MaskBrush" Color="#340F172A"/>
@@ -815,8 +844,10 @@
                     <LinearGradientBrush x:Key="DevOnBrush" StartPoint="0.1,0" EndPoint="0.5,1">
                         <GradientStop Color="#1F6D5BE3" Offset="0"/>
                         <GradientStop Color="#0A6D5BE3" Offset="0.55"/>
-                        <GradientStop Color="#FFFFFF" Offset="1"/>
+                        <GradientStop Color="#00FFFFFF" Offset="1"/>
                     </LinearGradientBrush>
+                    <!-- 开启态右缘那层主色：浅底上不用那么浓，浓度同样写在画刷 alpha 里 -->
+                    <SolidColorBrush x:Key="DevOnTintBrush" Color="#5C7C5CFC"/>
                     <!-- 浅色下统计卡同样走 CardBrush（纯白），靠极淡描边和卡片外这一层面板灰分出边界 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#0C0F172A"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#160F172A"/>

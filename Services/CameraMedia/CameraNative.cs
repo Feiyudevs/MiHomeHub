@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace MiHomeHub.Services.CameraMedia;
 
@@ -29,6 +30,15 @@ internal static class CameraNative
 
     private static bool _ready;
 
+    /// <summary>
+    /// 落盘要串行：监控大屏一开就是几路同时起，几个解码线程会同时进来解同一批 dll，
+    /// File.Create 互相占用会直接判失败（表现就是要多点一次重试才开得起来）。
+    /// 同一台机器上还可能同时开着别的 MiHomeHub 实例（共用一份数据目录），
+    /// 所以除了进程内锁，再加一把本会话的命名互斥，跨进程也只让一个人写。
+    /// </summary>
+    private static readonly object Gate = new();
+    private static readonly Mutex ExtractMutex = new(false, @"Local\Feiyu.MiHomeHub.CameraNative");
+
     public static string Dir => Path.Combine(AppPaths.Dir, "camera", "native");
 
     public static bool Ensure()
@@ -36,33 +46,57 @@ internal static class CameraNative
         // macOS 上 HEVC / H.264 都交给系统 VideoToolbox，不需要随包的 dll，也没有要落盘的文件。
         if (OperatingSystem.IsMacOS()) return true;
         if (_ready) return true;
-        try
+        lock (Gate)
         {
-            var dir = Dir;
-            Directory.CreateDirectory(dir);
-            var stampPath = Path.Combine(dir, "version.txt");
-            var stampOk = File.Exists(stampPath) && File.ReadAllText(stampPath).Trim() == Stamp;
+            if (_ready) return true;
 
-            foreach (var name in Files)
+            var ownsMutex = false;
+            try
             {
-                var path = Path.Combine(dir, name);
-                if (stampOk && File.Exists(path) && new FileInfo(path).Length > 0) continue;
-
-                var assembly = typeof(CameraNative).Assembly;
-                using var stream = assembly.GetManifestResourceStream("MiHomeHub.camera.native." + name);
-                if (stream == null) continue; // 资源没打包进来时留给 DllImport 报错
-                using var target = File.Create(path);
-                stream.CopyTo(target);
+                ownsMutex = ExtractMutex.WaitOne(TimeSpan.FromSeconds(10));
             }
+            catch (AbandonedMutexException)
+            {
+                // 上一个进程写到一半退了：互斥已经归我们，接着重写一遍完整的
+                ownsMutex = true;
+            }
+            if (!ownsMutex) return false;
 
-            File.WriteAllText(stampPath, Stamp);
-            NativeLibrary.SetDllImportResolver(typeof(CameraNative).Assembly, Resolve);
-            _ready = true;
-            return true;
-        }
-        catch
-        {
-            return false;
+            try
+            {
+                var dir = Dir;
+                Directory.CreateDirectory(dir);
+                var stampPath = Path.Combine(dir, "version.txt");
+                var stampOk = File.Exists(stampPath) && File.ReadAllText(stampPath).Trim() == Stamp;
+
+                foreach (var name in Files)
+                {
+                    var path = Path.Combine(dir, name);
+                    if (stampOk && File.Exists(path) && new FileInfo(path).Length > 0) continue;
+
+                    var assembly = typeof(CameraNative).Assembly;
+                    using var stream = assembly.GetManifestResourceStream("MiHomeHub.camera.native." + name);
+                    if (stream == null) continue; // 资源没打包进来时留给 DllImport 报错
+
+                    // 先写临时文件再换过去：中途挂掉不会留下一份半截 dll 让下次误以为已经就绪
+                    var temp = path + ".tmp";
+                    using (var target = File.Create(temp)) stream.CopyTo(target);
+                    File.Move(temp, path, overwrite: true);
+                }
+
+                File.WriteAllText(stampPath, Stamp);
+                NativeLibrary.SetDllImportResolver(typeof(CameraNative).Assembly, Resolve);
+                _ready = true;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                ExtractMutex.ReleaseMutex();
+            }
         }
     }
 

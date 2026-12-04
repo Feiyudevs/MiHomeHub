@@ -116,8 +116,9 @@ public partial class TargetPickerVm : ObservableObject
         _all.Clear();
         _order.Clear();
 
-        foreach (var d in group.Main.AllDevices)
-            _all.Add(new PickerItem { Device = d, IsIn = group.Contains(d.Did) });
+        // 按卡片列：按键独立时多键开关的每一路都是一张独立卡，这里也跟着能单独挑
+        foreach (var d in group.Main.CardDevices)
+            _all.Add(new PickerItem { Device = d, IsIn = group.Contains(d.CardKey) });
 
         foreach (var s in group.Main.SceneItems)
             _all.Add(new PickerItem { Scene = s, IsIn = group.ContainsScene(s.Scene.SceneId) });
@@ -145,7 +146,9 @@ public partial class TargetPickerVm : ObservableObject
             _all.Add(new PickerItem
             {
                 Device = d,
-                IsIn = selectedDid != null && MijiaScene.SameDid(d.Did, selectedDid),
+                IsIn = selectedDid != null
+                       && (MijiaScene.SameDid(d.Did, selectedDid)
+                           || string.Equals(d.CardKey, selectedDid, StringComparison.Ordinal)),
             });
 
         Title = "选择设备";
@@ -166,7 +169,11 @@ public partial class TargetPickerVm : ObservableObject
         FooterHint = request.FooterHint;
 
         foreach (var d in request.Devices)
-            _all.Add(new PickerItem { Device = d, IsIn = request.SelectedIds.Contains(d.Did) });
+            _all.Add(new PickerItem
+            {
+                Device = d,
+                IsIn = request.SelectedIds.Contains(d.CardKey),
+            });
 
         foreach (var s in request.SceneCandidates)
             _all.Add(new PickerItem { Scene = s, IsIn = request.SelectedIds.Contains(s.Scene.SceneId) });
@@ -366,7 +373,7 @@ public partial class TargetPickerVm : ObservableObject
         foreach (var g in _all
                      .Where(i => i.Device != null)
                      .Where(i => q.Length == 0
-                                 || i.Device!.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
                                  || i.Device!.RoomName.Contains(q, StringComparison.OrdinalIgnoreCase))
                      .GroupBy(i => RoomOf(i.Device!))
                      .OrderBy(g => string.Equals(g.Key, NoRoom, StringComparison.Ordinal) ? 1 : 0)
@@ -440,7 +447,8 @@ public partial class TargetPickerVm : ObservableObject
         return device.IsSpeaker ? "音箱" : "设备";
     }
 
-    private static string IdOf(PickerItem item) => item.Device?.Did ?? item.Scene?.Scene.SceneId ?? "";
+    /// <summary>设备按卡片标识认人（did / did#siid），场景按 scene_id。</summary>
+    private static string IdOf(PickerItem item) => item.Device?.CardKey ?? item.Scene?.Scene.SceneId ?? "";
 
     private static string KeyOf(PickerItem item) => $"{TypeOf(item)}:{IdOf(item)}";
 
@@ -483,7 +491,8 @@ public partial class PickerItem : ObservableObject
     /// <summary>设备用户自定义图优先，显示时盖住真机图 / 矢量图标。</summary>
     public bool HasCustomIcon => Device?.HasCustomIcon == true;
 
-    public string Name => Scene?.Name ?? Device?.Name ?? "";
+    /// <summary>卡片名称：按键卡用「键名 · 父设备」，和首页卡片保持一致。</summary>
+    public string Name => Scene?.Name ?? Device?.CardName ?? "";
 
     /// <summary>卡片副标题：设备类别（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
     public string Category => Scene != null

@@ -103,6 +103,9 @@ public sealed class CameraVideoDecoder : IDisposable
     private VideoToolboxDecoder? _vt;
     private int _width;
     private int _height;
+    private int _fullWidth;
+    private int _fullHeight;
+    private int _cropRows;
     private bool _eof;
     private int _frameCount;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
@@ -196,6 +199,9 @@ public sealed class CameraVideoDecoder : IDisposable
                     error = "内置解码器初始化失败";
                     return false;
                 }
+                // 缺片 / 丢包的帧里，没解出来的区域是亮绿色。不能整帧丢掉：
+                // 小米 3K 这类流只要首帧有一点缺片，后面所有帧都会被判成坏帧，
+                // 整路永远出不了画面。改成下面按帧裁掉底部那条绿边。
                 de265_start_worker_threads(_hevc, 2);
                 if (Debug) Console.WriteLine($"[dec] libde265 就绪 {_width}x{_height}");
             }
@@ -245,8 +251,9 @@ public sealed class CameraVideoDecoder : IDisposable
             }
         }
 
-        // 整体给 22 秒：再久界面就是在空转，不如早点把原因交给用户
-        var budget = Environment.TickCount64 + 22_000;
+        // 电池摄像机唤醒要十几秒（门锁实测首字节 6~20 秒），单次等 20 秒；
+        // 整体给 28 秒，再久界面就是在空转，不如早点把原因交给用户
+        var budget = Environment.TickCount64 + 28_000;
         CameraStreamFailure last = CameraStreamFailure.None;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
@@ -542,8 +549,6 @@ public sealed class CameraVideoDecoder : IDisposable
             if (w <= 0 || h <= 0) return false;
             if (de265_get_chroma_format(img) != 1 || de265_get_bits_per_pixel(img, 0) != 8) return false;
 
-            if (w != _width || h != _height) { _width = w; _height = h; }
-
             var yPlane = de265_get_image_plane(img, 0, out var yStride);
             var uPlane = de265_get_image_plane(img, 1, out var uStride);
             var vPlane = de265_get_image_plane(img, 2, out var vStride);
@@ -554,6 +559,21 @@ public sealed class CameraVideoDecoder : IDisposable
             if (bgra.Length < need) bgra = new byte[need];
 
             ConvertYuv420((byte*)yPlane, yStride, (byte*)uPlane, uStride, (byte*)vPlane, vStride, bgra, w, h);
+
+            // 解码空出来的底部几行是亮绿色，整帧丢会卡住整路；只把绿边裁掉。
+            // 裁掉的行数按这一路见过的最大值固定下来，避免每帧高度跳 2 行、画面跟着抖。
+            if (w != _fullWidth || h != _fullHeight)
+            {
+                _fullWidth = w;
+                _fullHeight = h;
+                _cropRows = 0;
+            }
+            var crop = BottomGreenRows(bgra, w, h);
+            if (crop > _cropRows && crop <= Math.Max(4, h / 16)) _cropRows = crop;
+            if (_cropRows > 0) h -= _cropRows;
+
+            if (w != _width || h != _height) { _width = w; _height = h; }
+
             if (Debug && _frameCount < 5)
                 Console.WriteLine($"[dec] frame {_frameCount} {w}x{h} y={yStride} u={uStride} v={vStride}");
             _frameCount++;
@@ -563,6 +583,55 @@ public sealed class CameraVideoDecoder : IDisposable
         {
             de265_release_next_picture(_hevc);
         }
+    }
+
+    /// <summary>
+    /// 从画面底部往上找连续的绿色空行，返回要裁掉的行数。
+    /// 绿边不一定正好贴着最底：它下面可能还有几行黑边，所以先往上找最近的一条绿行，再向上数连续段。
+    /// </summary>
+    private static int BottomGreenRows(byte[] bgra, int w, int h)
+    {
+        var samples = Math.Max(1, w / 4);
+        var threshold = Math.Max(2, samples / 100); // 一行里 1% 的采样点是绿的就认为这行是绿边
+        var maxScan = Math.Min(96, h / 4);
+
+        int GreenCount(int y)
+        {
+            var offset = y * w * 4;
+            var green = 0;
+            for (var x = 0; x < w; x += 4)
+            {
+                var i = offset + x * 4;
+                if (bgra[i] < 32 && bgra[i + 1] > 80 && bgra[i + 2] < 32) green++;
+            }
+            return green;
+        }
+
+        var lastGreen = -1;
+        for (var y = h - 1; y >= h - maxScan; y--)
+        {
+            if (GreenCount(y) < threshold) continue;
+            lastGreen = y;
+            break;
+        }
+        if (lastGreen < 0) return 0;
+
+        var top = lastGreen;
+        var gap = 0;
+        for (var y = lastGreen; y >= h - maxScan; y--)
+        {
+            if (GreenCount(y) >= threshold)
+            {
+                top = y;
+                gap = 0;
+            }
+            else if (++gap > 2)
+            {
+                break;
+            }
+        }
+
+        return h - top;
     }
 
     /// <summary>BT.709 limited range 的 4:2:0 8bit → BGRA，按行并行。</summary>

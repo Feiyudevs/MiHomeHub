@@ -364,6 +364,10 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private int _cameraOnlineCount;
     [ObservableProperty] private string _cameraTotalText = "";
     [ObservableProperty] private bool _hasCameras;
+    /// <summary>类型卡的铺卡开关：全屋一台都没有这一类设备时整张不铺，别让家里没窗帘还挂一张 0/0 的空卡。</summary>
+    [ObservableProperty] private bool _hasLights;
+    [ObservableProperty] private bool _hasCurtains;
+    [ObservableProperty] private bool _hasAcs;
     [ObservableProperty] private int _offlineCount;
     [ObservableProperty] private bool _hasOffline;
 
@@ -384,6 +388,34 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>统计卡弹窗当前列出的设备（按 <see cref="_statListKind"/> 过滤，弹窗开着时随轮询同步）。</summary>
     public ObservableCollection<MijiaDevice> StatDevices { get; } = new();
+
+    /// <summary>清单分成两段：上面已打开、下面未打开（离线 / 监控没有再分段的意义，全落第一段且不出小标题）。</summary>
+    public ObservableCollection<MijiaDevice> StatOnDevices { get; } = new();
+
+    /// <summary>见 <see cref="StatOnDevices"/>：未打开的那一段。</summary>
+    public ObservableCollection<MijiaDevice> StatOffDevices { get; } = new();
+
+    [ObservableProperty] private string _statOnHeader = "";
+    [ObservableProperty] private string _statOffHeader = "";
+    [ObservableProperty] private bool _showStatOnHeader;
+    [ObservableProperty] private bool _showStatOffHeader;
+    [ObservableProperty] private bool _hasStatOnDevices;
+    [ObservableProperty] private bool _hasStatOffDevices;
+
+    /// <summary>弹窗顶部的房间页签：「全部」+ 这份清单里真有设备的房间，顺序与侧栏一致。</summary>
+    public ObservableCollection<StatRoomTab> StatRoomTabs { get; } = new();
+
+    /// <summary>只有「全部」一个页签时不铺那一条：没有可切的目标，留着只占高度。</summary>
+    [ObservableProperty] private bool _hasStatRoomTabs;
+
+    /// <summary>弹窗内当前停在哪间房（「全部」= 不分房间）；每次打开都从「全部」开始。</summary>
+    private string _statRoom = "全部";
+
+    /// <summary>
+    /// 当前这层详情是从统计卡清单里点开的：关它只退回到清单那一层，
+    /// 不能顺手把清单也一起收掉（抽屉的关闭钮 / 遮罩 / Esc 走的都是同一个 CloseOverlays）。
+    /// </summary>
+    private bool _drawerFromStatList;
 
     [ObservableProperty] private bool _hasStatDevices;
     [ObservableProperty] private bool _isStatListOpen;
@@ -875,6 +907,8 @@ public partial class MainViewModel : ObservableObject
         {
             _pollTick++;
             await RefreshStatesAsync(includeMetrics: _pollTick % 4 == 1);
+            // 只有事件的人体传感器：启动后第一拍就查一次，之后每 2 拍（约 20 秒）查一次
+            if (_pollTick == 1 || _pollTick % 2 == 0) await PollSensorEventsAsync();
             // 智能页/抽屉在前台时顺带对齐自动化启停态（最小间隔 30s，内部节流）
             if (IsSceneSurfaceActive) await SyncSceneEnableStatesAsync(force: false);
         }
@@ -1304,6 +1338,8 @@ public partial class MainViewModel : ObservableObject
             {
                 Log("正在拉取家庭列表…");
                 var homes = await _client.GetHomesAsync(forceRefresh: true);
+                // 手动刷新连带重拉共享清单，新共享进来的设备才能出现
+                _sharedDevices = null;
                 await Dispatcher.UIThread.InvokeAsync(() => SyncHomeOptions(homes.ToList()));
             }
 
@@ -1340,6 +1376,11 @@ public partial class MainViewModel : ObservableObject
                 ApplyNameOverrides(_allDevices);
                 RebuildVisibleDevices();
                 SyncSceneGroups();
+                // 场景卡片先按新家重铺一遍（_scenes 里存的是全账号的），
+                // 免得等 LoadScenesAsync 回来之前还挂着上一家的场景
+                RenderSceneLists(_scenes);
+                ApplySceneFilter();
+                RaiseSceneCounters();
                 RebuildRooms();
                 ApplyFilter();
                 RebuildHomeGroups();
@@ -1393,22 +1434,58 @@ public partial class MainViewModel : ObservableObject
 
     private List<MijiaDevice>? _sharedDevices;
 
-    /// <summary>家庭设备 + 共享设备（共享列表只拉一次，按 did 去重）。</summary>
+    /// <summary>
+    /// 家庭设备 + 共享/个人设备（共享清单只拉一次，按 did 去重）。
+    /// 「共享设备」接口返回的是这个账号在<b>所有</b>家庭里能访问的设备，
+    /// 同一账号的第二个家也在里面——不按归属过滤就会整批掉进「未分配房间」。
+    /// </summary>
     private async Task<List<MijiaDevice>> LoadHomeDevicesAsync(MijiaHome home)
     {
         var devices = await _client!.GetDevicesAsync(home);
         try
         {
             _sharedDevices ??= await _client.GetSharedDevicesAsync();
-            var seen = devices.Select(d => d.Did).ToHashSet();
+            // did → 家庭：各家庭自己的设备清单反查归属，明确属于别的家的直接跳过
+            var homeMap = await _client.GetDeviceHomeMapAsync();
+            var myUid = long.TryParse(_client.UserId, out var uid) ? uid : 0;
+            var seen = devices.Select(d => d.Did).ToHashSet(StringComparer.Ordinal);
             foreach (var d in _sharedDevices)
-                if (seen.Add(d.Did)) devices.Add(d);
+            {
+                if (!seen.Add(d.Did)) continue;
+                // 接口自己带了 home_id（且是认得出的家庭）时以它为准
+                if (!string.IsNullOrEmpty(d.SourceHomeId) && d.SourceHomeId != home.Id &&
+                    _client.Homes.Any(h => h.Id == d.SourceHomeId)) continue;
+                if (homeMap.TryGetValue(d.Did, out var ownerHome) && ownerHome != home.Id) continue;
+                if (!SharedBelongsToHome(d, home, myUid)) continue;
+                // 落缓存时按当前家庭记：下次启动读缓存不会把个人设备铺到别的家
+                d.HomeId = home.Id;
+                devices.Add(d);
+            }
         }
         catch
         {
             // 共享设备是增量能力，拉取失败不影响家庭设备
         }
         return devices;
+    }
+
+    /// <summary>
+    /// 不在任何家庭清单里的设备怎么归属：
+    /// - 别人共享给我的（owner 不是自己）→ 只在 owner 那个家庭显示；
+    /// - 个人设备（冲牙器、牙刷这类不在房间清单里的蓝牙设备）→ 跟「我的家」走。
+    /// 家庭列表里认不出归属时一律照常显示：宁可多显示一台，也不能让设备凭空消失。
+    /// </summary>
+    private bool SharedBelongsToHome(MijiaDevice d, MijiaHome home, long myUid)
+    {
+        var homes = _client!.Homes;
+        var owner = d.SharedOwnerUid != 0 ? d.SharedOwnerUid : d.Uid;
+        if (myUid != 0 && owner != 0 && owner != myUid)
+        {
+            if (!homes.Any(h => h.Uid == owner)) return true;
+            return owner == home.Uid;
+        }
+        if (myUid == 0) return true;
+        return homes.Any(h => h.Uid == myUid) ? home.Uid == myUid : true;
     }
 
     /// <summary>后台解析规格，完成后用真实 siid/piid 重读状态与读数；列表已换代则丢弃。</summary>
@@ -1605,6 +1682,13 @@ public partial class MainViewModel : ObservableObject
                 if (sensorSpec.FindNoMotionDuration() is { } idleProp) Add((did, idleProp.Siid, idleProp.Piid));
                 if (sensorSpec.FindSomeoneDuration() is { } activeProp) Add((did, activeProp.Siid, activeProp.Piid));
                 if (sensorSpec.FindIllumination() is { } luxProp) Add((did, luxProp.Siid, luxProp.Piid));
+            }
+
+            // 门窗传感器：接触状态与光照每拍读一次（默认外显在卡片上，抽屉状态卡也要跟手）
+            if (d.IsContactSensor && d.Spec is { } contactSpec)
+            {
+                if (contactSpec.FindContactState() is { } contactProp) Add((did, contactProp.Siid, contactProp.Piid));
+                if (contactSpec.FindIllumination() is { } lightProp) Add((did, lightProp.Siid, lightProp.Piid));
             }
 
             // 空调：模式 / 目标温度 / 风速（桌面空调卡与详情抽屉都靠这份回读；规格缺失就跳过）
@@ -1914,8 +1998,47 @@ public partial class MainViewModel : ObservableObject
 
             if (!hasRaw) continue;
 
+            // 有人 / 无人是状态量（bool 或枚举），按「有人」「无人」上卡片，不走数值格式化
+            if (metricKey == CardMetricsCatalog.PresenceMetric)
+            {
+                var presenceText = CardMetricsCatalog.FormatPresence(prop, raw);
+                if (presenceText.Length > 0 &&
+                    (!d.CardMetricTexts.TryGetValue(metricKey, out var oldPresence) || oldPresence != presenceText))
+                {
+                    d.CardMetricTexts[metricKey] = presenceText;
+                    changed = true;
+                }
+                continue;
+            }
+
+            // 接触状态是布尔量（true = 磁铁贴合 / 门窗关闭），同样不走数值格式化
+            if (metricKey == CardMetricsCatalog.ContactMetric)
+            {
+                var contactText = CardMetricsCatalog.FormatRaw(prop, raw);
+                if (contactText.Length > 0 &&
+                    (!d.CardMetricTexts.TryGetValue(metricKey, out var oldContact) || oldContact != contactText))
+                {
+                    d.CardMetricTexts[metricKey] = contactText;
+                    changed = true;
+                }
+                continue;
+            }
+
+            // 水浸 / 烟雾 / 燃气：状态量给一句中文（漏水 / 正常、报警 / 正常、漏气报警……）
+            if (CardMetricsCatalog.IsSafetyStateMetric(metricKey))
+            {
+                var stateText = CardMetricsCatalog.FormatStateText(metricKey, prop, raw);
+                if (stateText.Length > 0 &&
+                    (!d.CardMetricTexts.TryGetValue(metricKey, out var oldState) || oldState != stateText))
+                {
+                    d.CardMetricTexts[metricKey] = stateText;
+                    changed = true;
+                }
+                continue;
+            }
+
             var value = ToDouble(raw);
-            var text = CardMetricsCatalog.FormatValue(prop, value);
+            var text = CardMetricsCatalog.FormatRaw(prop, raw);
             if (!d.CardMetricTexts.TryGetValue(metricKey, out var old) || old != text)
             {
                 d.CardMetricTexts[metricKey] = text;
@@ -1948,7 +2071,7 @@ public partial class MainViewModel : ObservableObject
         var ordered = new List<string>(names.Count);
         foreach (var p in CardMetricsCatalog.Candidates(d))
         {
-            var key = CardMetricsCatalog.StandardMetricName(p.Name) ?? p.Name;
+            var key = CardMetricsCatalog.MetricKeyFor(d, p);
             if (names.Contains(key) && !ordered.Contains(key)) ordered.Add(key);
         }
         foreach (var name in names)
@@ -2500,6 +2623,8 @@ public partial class MainViewModel : ObservableObject
     private async Task LoadScenesAsync()
     {
         if (_client == null) return;
+        // 切家后旧请求才回来的话直接丢掉，否则会把上一家的场景刷上屏
+        var homeIdAtStart = SelectedHome?.Id;
         var scenes = new List<MijiaScene>();
         try
         {
@@ -2511,22 +2636,23 @@ public partial class MainViewModel : ObservableObject
             Log($"拉取场景失败：{ex.Message}");
         }
 
+        if (!string.Equals(SelectedHome?.Id ?? "", homeIdAtStart ?? "", StringComparison.Ordinal))
+        {
+            Log("场景结果已过期（期间切换了家庭），丢弃");
+            return;
+        }
+
         _sceneIndex.Rebuild(scenes);
         _scenesLoadedOnce = true;
 
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             _scenes = scenes;
+            // TEMP-BIND-DEBUG：等规格解析完再跑，Spec 没到手时按键事件号算不出来
+            _ = Task.Delay(TimeSpan.FromSeconds(25))
+                .ContinueWith(_ => Dispatcher.UIThread.Post(DumpBindDebug));
 
-            SceneItems.Clear();
-            AutomationItems.Clear();
-            // 新建的卡片放上面：按创建时间倒序（解析不了时间戳的按 0 沉底，其余保持云端相对顺序）
-            var i = 0;
-            foreach (var s in scenes.Where(x => !x.IsAutomation).OrderByDescending(Newness))
-                SceneItems.Add(SceneCardItem.Wrap(s, i++));
-            i = 0;
-            foreach (var s in scenes.Where(x => x.IsAutomation).OrderByDescending(Newness))
-                AutomationItems.Add(SceneCardItem.Wrap(s, i++));
+            RenderSceneLists(scenes);
 
             UpdateDrawerScenes();
             RaiseSceneCounters();
@@ -2536,6 +2662,29 @@ public partial class MainViewModel : ObservableObject
             // 快捷键的目标名 / 自动化启停态跟着场景一起刷新
             RefreshHotkeyViews();
         });
+    }
+
+    /// <summary>
+    /// 按当前家庭铺场景 / 自动化卡片。
+    /// _scenes 保留全账号的（快捷键、桌面组件要跨家找目标），列表只显示当前家的，
+    /// 否则切家之后自动化里还挂着别的家的一堆场景。
+    /// </summary>
+    private void RenderSceneLists(List<MijiaScene> scenes)
+    {
+        var homeId = SelectedHome?.Id;
+        var visible = string.IsNullOrEmpty(homeId)
+            ? scenes
+            : scenes.Where(s => string.Equals(s.HomeId, homeId, StringComparison.Ordinal)).ToList();
+
+        SceneItems.Clear();
+        AutomationItems.Clear();
+        // 新建的卡片放上面：按创建时间倒序（解析不了时间戳的按 0 沉底，其余保持云端相对顺序）
+        var i = 0;
+        foreach (var s in visible.Where(x => !x.IsAutomation).OrderByDescending(Newness))
+            SceneItems.Add(SceneCardItem.Wrap(s, i++));
+        i = 0;
+        foreach (var s in visible.Where(x => x.IsAutomation).OrderByDescending(Newness))
+            AutomationItems.Add(SceneCardItem.Wrap(s, i++));
     }
 
     /// <summary>排序键：创建时间（unix 秒字符串），解析失败按 0（沉底）。</summary>
@@ -3089,7 +3238,13 @@ public partial class MainViewModel : ObservableObject
         AcOnCount = acs.Count(d => d.IsOnline && d.IsOn);
         CameraOnlineCount = cameras.Count(d => d.IsOnline);
         HasCameras = cameras.Count > 0;
-        LightTotalText = $"/ {lights.Sum(d => d.LightUnitCount)}";
+        // 类型卡按「这一类有没有设备」决定铺不铺：没有就整张收起，不留 0/0 的空卡。
+        // 灯光按「盏」算：整台标灯算一盏、多键按标注的键数算，一盏都数不出来就不铺这张。
+        var lightUnits = lights.Sum(d => d.LightUnitCount);
+        HasLights = lightUnits > 0;
+        HasCurtains = curtains.Count > 0;
+        HasAcs = acs.Count > 0;
+        LightTotalText = $"/ {lightUnits}";
         CurtainTotalText = $"/ {curtains.Count}";
         AcTotalText = $"/ {acs.Count}";
         CameraTotalText = $"/ {cameras.Count}";
@@ -3144,6 +3299,49 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 按整份清单铺房间页签：「全部」固定第一，其余按侧栏的房间顺序挑出这份清单里真有设备的，
+    /// 侧栏还没收录的房间（拆键后房间名变动等）按名称补在后面。
+    /// 名字与顺序都没变时只刷新选中态，不重建 chip，避免每轮轮询都触发文本重排。
+    /// </summary>
+    private void SyncStatRoomTabs(List<MijiaDevice> list)
+    {
+        var present = new HashSet<string>(
+            list.Select(d => d.RoomName).Where(n => !string.IsNullOrEmpty(n)), StringComparer.Ordinal);
+        var names = new List<string> { "全部" };
+        foreach (var chip in Rooms)
+            if (!chip.IsLocked && present.Contains(chip.Name) && !names.Contains(chip.Name))
+                names.Add(chip.Name);
+        foreach (var name in present.Except(names, StringComparer.Ordinal).OrderBy(n => n, DeviceNameComparer))
+            names.Add(name);
+
+        // 选中的房间在这份清单里没有了（灯被删 / 换了家庭）就退回「全部」
+        if (!string.Equals(_statRoom, "全部", StringComparison.Ordinal) && !names.Contains(_statRoom))
+            _statRoom = "全部";
+
+        var same = StatRoomTabs.Count == names.Count;
+        if (same)
+        {
+            for (var i = 0; i < names.Count; i++)
+            {
+                if (string.Equals(StatRoomTabs[i].Name, names[i], StringComparison.Ordinal)) continue;
+                same = false;
+                break;
+            }
+        }
+
+        if (!same)
+        {
+            StatRoomTabs.Clear();
+            foreach (var name in names) StatRoomTabs.Add(new StatRoomTab(name));
+        }
+
+        foreach (var tab in StatRoomTabs)
+            tab.IsSelected = string.Equals(tab.Name, _statRoom, StringComparison.Ordinal);
+
+        HasStatRoomTabs = StatRoomTabs.Count > 1;
+    }
+
+    /// <summary>
     /// 同步统计卡弹窗的清单（弹窗开着时轮询与开关动作都会走到这里，设备状态变了列表跟着变）。
     /// 同实例同顺序时不重建：Clear+Add 会让每张卡重新绑定并重排文字，
     /// 而重排在字体缓存里只增不减，每轮刷新整批重建会把内存一直顶上去。
@@ -3151,24 +3349,44 @@ public partial class MainViewModel : ObservableObject
     private void RefreshStatList()
     {
         var kind = _statListKind;
-        var list = kind switch
+        // 清单一律按「卡片」列：按键独立时多键开关已经按路铺开，全屋灯光里就是这一键一盏，
+        // 不会再把整块四键面板当成一台设备塞进来。
+        // 离线清单例外：掉线是整台设备的事，几路都联不上，按物理设备列一张才对得上首页的离线台数。
+        var pool = kind == StatListKind.Offline ? _visibleDevices : _cardDevices;
+        var all = kind switch
         {
-            // 灯光清单：真灯 + 手动标成灯具的插座 / 通断器 / 开关；亮着的排上面
-            StatListKind.Lights => OrderDevices(_visibleDevices.Where(d => d.IsLightLike))
-                .OrderBy(d => d.IsOnline && d.LitLightUnits > 0 ? 0 : 1).ToList(),
-            StatListKind.Curtains => OnFirst("curtain", _visibleDevices),
-            StatListKind.Ac => OnFirst("ac", _visibleDevices),
+            // 灯光清单：真灯 + 手动标成灯具的插座 / 通断器 / 开关；亮着的排上面。
+            // 绑定了真实灯的无线按键也列进来（它是用户平时按的那个键），但灯数仍按那盏灯算一次
+            StatListKind.Lights => OrderDevices(pool.Where(d => d.IsLightLike || d.IsBoundLightKey))
+                .OrderBy(d => d.IsOnline && IsLitLightCard(d) ? 0 : 1).ToList(),
+            StatListKind.Curtains => OnFirst("curtain", pool),
+            StatListKind.Ac => OnFirst("ac", pool),
             // 监控没有「开着的排上面」这回事，在线（能拉画面）的排前
-            StatListKind.Cameras => OrderDevices(_visibleDevices.Where(d => d.IsCamera))
+            StatListKind.Cameras => OrderDevices(pool.Where(d => d.IsCamera))
                 .OrderBy(d => d.IsOnline ? 0 : 1).ToList(),
-            _ => OrderDevices(_visibleDevices.Where(d => !d.IsOnline)).ToList(),
+            _ => OrderDevices(pool.Where(d => !d.IsOnline)).ToList(),
         };
+        // 页签按整份清单铺（只列真有设备的房间），再按选中房间筛出上屏的那一份
+        SyncStatRoomTabs(all);
+        var list = _statRoom == "全部"
+            ? all
+            : all.Where(d => string.Equals(d.RoomName, _statRoom, StringComparison.Ordinal)).ToList();
         if (!SameSequence(StatDevices, list))
         {
             StatDevices.Clear();
             foreach (var d in list) StatDevices.Add(d);
         }
 
+        // 灯光 / 窗帘 / 空调按开关状态切成两段：上面已打开、下面未打开（离线的一律算未打开）
+        var splitGroups = kind is StatListKind.Lights or StatListKind.Curtains or StatListKind.Ac;
+        var on = splitGroups ? list.Where(d => IsOnUnit(d, kind)).ToList() : list;
+        var off = splitGroups
+            ? list.Where(d => !IsOnUnit(d, kind)).ToList()
+            : new List<MijiaDevice>();
+        FillStatDevices(StatOnDevices, on);
+        FillStatDevices(StatOffDevices, off);
+        HasStatOnDevices = on.Count > 0;
+        HasStatOffDevices = off.Count > 0;
         HasStatDevices = list.Count > 0;
         StatListTitle = kind switch
         {
@@ -3181,8 +3399,19 @@ public partial class MainViewModel : ObservableObject
         // 量词与动词按类型走：写死一个会出现「3 台窗帘」「开窗帘的电源键」
         var unit = kind switch { StatListKind.Lights => "盏", StatListKind.Curtains => "副", _ => "台" };
         var verb = kind switch { StatListKind.Lights => "开关灯", StatListKind.Curtains => "开合", StatListKind.Ac => "开关", _ => "控制" };
-        // 灯光按「盏」数：多键墙开标了几个键就算几盏，与统计卡数字同一口径
-        var units = kind == StatListKind.Lights ? list.Sum(d => d.LightUnitCount) : list.Count;
+        // 灯光按「盏」数：多键墙开标了几个键就算几盏，与统计卡数字同一口径；
+        // 绑定了真实灯的按键本身不添盏，但它单独列成一张卡，这里按 1 条算，免得「已打开 0 盏」下面还摆着亮着的卡片
+        Func<MijiaDevice, int> unitOf = kind == StatListKind.Lights
+            ? d => Math.Max(d.LightUnitCount, d.IsBoundLightKey ? 1 : 0)
+            : _ => 1;
+        var units = list.Sum(unitOf);
+        // 两段小标题按段内的量词数算：灯按盏，窗帘 / 空调按副 / 台
+        var onUnits = on.Sum(unitOf);
+        var offUnits = off.Sum(unitOf);
+        ShowStatOnHeader = splitGroups && on.Count > 0;
+        ShowStatOffHeader = splitGroups && off.Count > 0;
+        StatOnHeader = $"已打开 · {onUnits} {unit}";
+        StatOffHeader = $"未打开 · {offUnits} {unit}";
         StatListSubtitle = HasStatDevices
             ? kind switch
             {
@@ -3190,8 +3419,8 @@ public partial class MainViewModel : ObservableObject
                 // 监控卡点进来是看画面，不是开关设备：副标题直接写清楚怎么进去
                 StatListKind.Cameras => $"共 {list.Count} 台 · 在线的点卡片就能看实时画面",
                 // 灯光里可能混着多键墙开（卡片上没有电源键），所以只说「点卡片进去开关」
-                StatListKind.Lights => $"共 {units} 盏 · 开着的排在上面，点卡片进去开关灯",
-                _ => $"共 {units} {unit} · 开着的排在上面，点卡片看详情，点电源键{verb}",
+                StatListKind.Lights => $"共 {units} 盏 · 点卡片进去开关灯",
+                _ => $"共 {units} {unit} · 点卡片看详情，点电源键{verb}",
             }
             : null;
         StatListEmptyText = kind switch
@@ -3204,19 +3433,43 @@ public partial class MainViewModel : ObservableObject
         };
 
         // 「全关」按开着的在线设备计数：一台都不开着时按钮收起，点完立刻消失就是「都关了」的反馈
-        // 监控卡不给「全关」：摄像头没有可批量下发的开关，点进来只是看画面
+        // 监控卡不给「全关」：摄像头没有可批量下发的开关，点进来只是看画面。
+        // 灯按「盏」算（多键数标了灯的键）；绑灯的按键本身不添盏，但它亮着时也得能一起关掉
         var onCount = kind == StatListKind.Lights
-            ? list.Sum(d => d.IsOnline ? d.LitLightUnits : 0)
+            ? list.Sum(d => d.IsOnline ? Math.Max(d.LitLightUnits, d.IsBoundLightKey && d.IsOn ? 1 : 0) : 0)
             : list.Count(d => d.IsOnline && d.IsOn);
         CanCloseAllStatDevices =
             (kind is StatListKind.Lights or StatListKind.Curtains or StatListKind.Ac) && onCount > 0;
+        // 「全关」只打当前页签里的那几台：停在某一间房时，标题也把这间房写出来
+        var scopeText = string.Equals(_statRoom, "全部", StringComparison.Ordinal) ? "" : $"「{_statRoom}」";
         CloseAllStatTip = kind switch
         {
-            StatListKind.Lights => $"把开着的 {onCount} 盏灯全部关掉",
-            StatListKind.Curtains => $"把开着的 {onCount} 副窗帘全部合上",
-            StatListKind.Ac => $"把开着的 {onCount} 台空调全部关掉",
+            StatListKind.Lights => $"把{scopeText}开着的 {onCount} 盏灯全部关掉",
+            StatListKind.Curtains => $"把{scopeText}开着的 {onCount} 副窗帘全部合上",
+            StatListKind.Ac => $"把{scopeText}开着的 {onCount} 台空调全部关掉",
             _ => "",
         };
+    }
+
+    /// <summary>
+    /// 清单里的一台设备算不算「已打开」：灯光看亮着的盏数（多键只算标了灯的键），
+    /// 窗帘 / 空调看整机开关；离线的一律算未打开——它现在发不出指令，放上面反而误导。
+    /// </summary>
+    private static bool IsOnUnit(MijiaDevice device, StatListKind kind) =>
+        device.IsOnline && (kind == StatListKind.Lights
+            ? device.LitLightUnits > 0 || (device.IsBoundLightKey && device.IsOn)
+            : device.IsOn);
+
+    /// <summary>这张灯光卡现在是不是亮着：真灯 / 标注的键看灯数，绑灯的按键看它跟的那盏灯。</summary>
+    private static bool IsLitLightCard(MijiaDevice device) =>
+        device.LitLightUnits > 0 || (device.IsBoundLightKey && device.IsOn);
+
+    /// <summary>同实例同顺序就不重建：重构集合会让卡片全部重绑重排，字体缓存只增不减。</summary>
+    private static void FillStatDevices(ObservableCollection<MijiaDevice> target, List<MijiaDevice> items)
+    {
+        if (SameSequence(target, items)) return;
+        target.Clear();
+        foreach (var device in items) target.Add(device);
     }
 
     /// <summary>
@@ -3385,9 +3638,20 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void OpenAcList() => OpenStatList(StatListKind.Ac);
 
-    /// <summary>「监控」卡：同一个弹窗，换成全屋摄像头（点卡片进详情看实时画面）。</summary>
+    /// <summary>
+    /// 「监控」卡：打开监控大屏——家里所有摄像头一屏铺开，每一路自己静音 / 停止。
+    /// 一台摄像头都没有时仍落回「全屋监控」空清单，给一句「还没识别到摄像头」。
+    /// </summary>
     [RelayCommand]
-    private void OpenCameraList() => OpenStatList(StatListKind.Cameras);
+    private void OpenCameraList()
+    {
+        if (CamerasForWall.Count == 0)
+        {
+            OpenStatList(StatListKind.Cameras);
+            return;
+        }
+        CameraWallHost.Open(this);
+    }
 
     /// <summary>「在线设备」卡：弹窗列离线设备。</summary>
     [RelayCommand]
@@ -3396,13 +3660,28 @@ public partial class MainViewModel : ObservableObject
     private void OpenStatList(StatListKind kind)
     {
         _statListKind = kind;
+        // 每次打开都从「全部」开始：进来先看全屋，想缩小范围再点房间页签
+        _statRoom = "全部";
         // 口径先落一次，卡片与弹窗同一时刻打开时不闪旧数据
         RefreshStatList();
         IsStatListOpen = true;
     }
 
+    /// <summary>弹窗顶部的房间页签：换一间房就按房间重列清单，标题与「全关」跟着这份清单走。</summary>
     [RelayCommand]
-    private void CloseStatList() => IsStatListOpen = false;
+    private void PickStatRoom(StatRoomTab? tab)
+    {
+        if (tab == null || string.Equals(_statRoom, tab.Name, StringComparison.Ordinal)) return;
+        _statRoom = tab.Name;
+        RefreshStatList();
+    }
+
+    [RelayCommand]
+    private void CloseStatList()
+    {
+        IsStatListOpen = false;
+        _drawerFromStatList = false;
+    }
 
     /// <summary>
     /// 标题栏「全关」：把清单里开着的在线设备逐台关掉。先取快照，因为每台下发完都会重排清单
@@ -3413,7 +3692,7 @@ public partial class MainViewModel : ObservableObject
     {
         var lights = _statListKind == StatListKind.Lights;
         var targets = StatDevices
-            .Where(d => d.IsOnline && (lights ? d.LitLightUnits > 0 : d.IsOn))
+            .Where(d => d.IsOnline && (lights ? IsLitLightCard(d) : d.IsOn))
             .ToList();
         foreach (var device in targets)
         {
@@ -3524,25 +3803,42 @@ public partial class MainViewModel : ObservableObject
             Log($"「{chip.Name}」已恢复默认图标");
     }
 
-    /// <summary>设备详情抽屉里的图标入口：按 did 换图，设备卡 / 桌面组件会一起更新。</summary>
+    /// <summary>
+    /// 设备图标存在哪：单键开关整台就这一路，图标和这一路共用同一个 key，
+    /// 改设备图等于改这一路，灯具归类行和设备卡不会各挂一张；其余设备仍按 did 存。
+    /// </summary>
+    private static (string Scope, string Key) DeviceIconTarget(MijiaDevice device) =>
+        device.SingleKeyIconKey is { } channelKey
+            ? (CustomIconStore.ChannelScope, channelKey)
+            : (CustomIconStore.DeviceScope, device.Did);
+
+    /// <summary>设备详情抽屉里的图标入口：换完卡片、详情头和桌面组件一起更新。</summary>
     [RelayCommand]
     private void EditDrawerDeviceIcon()
     {
         var device = DrawerDevice;
         if (device == null || string.IsNullOrEmpty(device.Did)) return;
+        var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
-            CustomIconStore.DeviceScope, device.Did, $"设备图标 · {device.Name}"));
+            scope, key, $"设备图标 · {device.Name}",
+            Description: DeviceIconDescription(device)));
     }
 
-    /// <summary>「更改信息」弹窗里的图标入口：目标可能是右键卡片，不一定是抽屉当前设备。</summary>
+    /// <summary>「编辑」弹窗里的图标入口：目标可能是右键卡片，不一定是抽屉当前设备。</summary>
     [RelayCommand]
     private void EditInfoDeviceIcon()
     {
         var device = InfoDevice;
         if (device == null || string.IsNullOrEmpty(device.Did)) return;
+        var (scope, key) = DeviceIconTarget(device);
         IconEditorRequested?.Invoke(this, new CustomIconTarget(
-            CustomIconStore.DeviceScope, device.Did, $"设备图标 · {device.Name}"));
+            scope, key, $"设备图标 · {device.Name}",
+            Description: DeviceIconDescription(device)));
     }
+
+    /// <summary>单键开关换图会同时改三处，弹窗里把这件事说清楚；多键 / 其他设备沿用默认说明。</summary>
+    private static string? DeviceIconDescription(MijiaDevice device) =>
+        device.SingleKeyIconKey is null ? null : "这张图会同时用在设备卡、详情头和灯具归类上，保存后立即生效";
 
     /// <summary>设备详情右键：这台设备回到默认设备图 / 矢量图标。</summary>
     [RelayCommand]
@@ -3550,7 +3846,12 @@ public partial class MainViewModel : ObservableObject
     {
         var device = DrawerDevice;
         if (device == null || !device.HasCustomIcon || string.IsNullOrEmpty(device.Did)) return;
-        if (CustomIconStore.Clear(CustomIconStore.DeviceScope, device.Did))
+        var (scope, key) = DeviceIconTarget(device);
+        var cleared = CustomIconStore.Clear(scope, key);
+        // 单键开关顺手把旧版按 did 存的那张一起清掉，免得恢复默认后又被它顶回来
+        if (scope != CustomIconStore.DeviceScope)
+            cleared |= CustomIconStore.Clear(CustomIconStore.DeviceScope, device.Did);
+        if (cleared)
             Log($"「{device.Name}」已恢复默认图标");
     }
 
@@ -3642,9 +3943,19 @@ public partial class MainViewModel : ObservableObject
         {
             // e.Key = 父设备 did:siid；父卡、按键墙和拆出去的卡片共用同一个通道实例
             foreach (var d in _allDevices)
+            {
                 foreach (var channel in d.Channels)
                     if (string.Equals(channel.ChannelIconKey, e.Key, StringComparison.Ordinal))
                         channel.NotifyIconChanged();
+                // 单键开关整台就是这一路：这一路换了图，设备卡和详情头一起换
+                if (string.Equals(d.SingleKeyIconKey, e.Key, StringComparison.Ordinal))
+                    d.ReloadCustomIcon();
+            }
+
+            // 抽屉里的设备可能不在当前过滤列表里，单独兜一次
+            if (DrawerDevice is { } drawer &&
+                string.Equals(drawer.SingleKeyIconKey, e.Key, StringComparison.Ordinal))
+                drawer.ReloadCustomIcon();
             return;
         }
 
@@ -3681,12 +3992,25 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void CloseOverlays()
     {
+        // 详情是从「全屋灯光」这类清单里点开的：关详情只退回到清单那层，清单还要留在原位
+        // （关闭钮 / 遮罩 / Esc 都走这里，所以统一在这一处分层）
+        if (IsDrawerOpen && _drawerFromStatList)
+        {
+            _drawerFromStatList = false;
+            if (IsCameraLive) StopCameraLiveCore("已停止内置画面");
+            ClearSpecPanel();
+            IsDrawerOpen = false;
+            IsDrawerInfoPopupOpen = false;
+            return;
+        }
+
         // 关掉登录面板就打断长轮询，否则命令一直执行中，再点登录会「无反应」
         if (IsLoginOpen) CancelAuth();
         // 抽屉收起就不再需要画面：解码线程和内置画面源一起收掉，别在后台吃 CPU
         if (IsCameraLive) StopCameraLiveCore("已停止内置画面");
         if (IsDrawerOpen) ClearSpecPanel();
         IsDrawerOpen = false;
+        _drawerFromStatList = false;
         IsDrawerInfoPopupOpen = false;
         IsLoginOpen = false;
         IsSupportOpen = false;

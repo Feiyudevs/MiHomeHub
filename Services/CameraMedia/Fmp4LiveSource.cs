@@ -33,6 +33,8 @@ public sealed class Fmp4LiveSource : IDisposable
     private int _len;
     private long _base = 0;
     private bool _stopped;
+    /// <summary>首帧参数集阶段的单次读取时限；流已经跑起来后为 0（不设限）。</summary>
+    private int _readTimeoutMs;
     private long _dts;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
     private int _boxCount;
@@ -66,7 +68,7 @@ public sealed class Fmp4LiveSource : IDisposable
         Failure = CameraStreamFailure.None;
         try
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
@@ -97,6 +99,9 @@ public sealed class Fmp4LiveSource : IDisposable
 
         // 读到 moov 为止，此前的 styp/sidx/ftyp 直接跳过。
         // 给一个总时限：遇到不认识的编码（没有 hvcC / avcC）时不会在直播流上无限读下去。
+        // 单次读取也设时限：画面源可能已经把 HTTP 响应头回过来了，但 P2P 一直没接上、
+        // 一个字节都不往下发，不设限就会永远卡在「正在连接」。
+        _readTimeoutMs = 10_000;
         var deadline = Environment.TickCount64 + 12_000;
         while (Extradata == null)
         {
@@ -110,7 +115,7 @@ public sealed class Fmp4LiveSource : IDisposable
 
             if (!NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
             {
-                error = "画面源提前结束，没拿到参数集";
+                error = "画面源没有出画面：摄像机可能离线，或上一次连接还没放掉";
                 Failure = new CameraStreamFailure(CameraStreamFailureKind.Transient,
                     CameraStreamFailure.TransientText, error);
                 return false;
@@ -120,6 +125,7 @@ public sealed class Fmp4LiveSource : IDisposable
             Drop(size);
         }
 
+        _readTimeoutMs = 0;
         return Extradata is { Length: > 0 };
     }
 
@@ -204,7 +210,15 @@ public sealed class Fmp4LiveSource : IDisposable
             int read;
             try
             {
-                read = _stream!.Read(_buf, _len, _buf.Length - _len);
+                if (_readTimeoutMs > 0)
+                {
+                    using var cts = new CancellationTokenSource(_readTimeoutMs);
+                    read = _stream!.ReadAsync(_buf, _len, _buf.Length - _len, cts.Token).GetAwaiter().GetResult();
+                }
+                else
+                {
+                    read = _stream!.Read(_buf, _len, _buf.Length - _len);
+                }
             }
             catch
             {
@@ -439,7 +453,12 @@ public sealed class Fmp4LiveSource : IDisposable
         using var ms = new MemoryStream(sample.Length + 256);
         if (key && ParameterSets.Length > 0)
         {
-            ms.Write(ParameterSets, 0, ParameterSets.Length);
+            // hvcC 里的参数集不一定和样本一致：小米 3K 的 hvcC 是 1920×1088 的子码流 SPS，
+            // 样本里带的才是 2960×1666 的主码流 SPS。两份都喂，解码器会在每个关键帧判一次
+            // “尺寸变了”，开着「坏帧不输出」时整路都会被丢掉，表现为一直正在连接。
+            // 样本自己带了的类型就不再前置，只补它缺的。
+            var extra = MissingParameterSets(sample);
+            ms.Write(extra, 0, extra.Length);
         }
 
         var p = 0;
@@ -458,6 +477,54 @@ public sealed class Fmp4LiveSource : IDisposable
     }
 
     private static readonly byte[] StartCode = { 0, 0, 0, 1 };
+
+    /// <summary>样本里已经带了的参数集类型不再补，只返回 hvcC/avcC 里缺的那几个。</summary>
+    private byte[] MissingParameterSets(byte[] sample)
+    {
+        var present = new HashSet<int>();
+        var p = 0;
+        while (p + NalLengthSize <= sample.Length)
+        {
+            var len = 0;
+            for (var i = 0; i < NalLengthSize; i++) len = (len << 8) | sample[p + i];
+            p += NalLengthSize;
+            if (len <= 0 || p + len > sample.Length) break;
+            present.Add(NalType(sample[p]));
+            p += len;
+        }
+
+        using var ms = new MemoryStream(ParameterSets.Length);
+        var q = 0;
+        while (q + 3 <= ParameterSets.Length)
+        {
+            if (!(ParameterSets[q] == 0 && ParameterSets[q + 1] == 0 && ParameterSets[q + 2] == 1))
+            {
+                q++;
+                continue;
+            }
+
+            var start = q + 3;
+            if (start < ParameterSets.Length && ParameterSets[start] == 0) start++;
+            var next = start;
+            while (next + 3 <= ParameterSets.Length)
+            {
+                if (ParameterSets[next] == 0 && ParameterSets[next + 1] == 0 && ParameterSets[next + 2] == 1) break;
+                next++;
+            }
+
+            var len = Math.Min(next, ParameterSets.Length) - start;
+            if (len > 0 && !present.Contains(NalType(ParameterSets[start])))
+            {
+                ms.Write(StartCode, 0, StartCode.Length);
+                ms.Write(ParameterSets, start, len);
+            }
+            q = next;
+        }
+
+        return ms.ToArray();
+    }
+
+    private int NalType(byte b) => Codec == VideoCodec.Hevc ? (b >> 1) & 0x3F : b & 0x1F;
 
     /// <summary>从 hvcC 里取 NAL 长度字节数与 VPS/SPS/PPS，拼成可前置的 Annex B 段。</summary>
     private void ParseHvcC(byte[] hvcC)

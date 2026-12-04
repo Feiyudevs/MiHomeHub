@@ -244,10 +244,28 @@ public partial class MainViewModel : ObservableObject
     /// <summary>给弹窗备候选：可控设备（按房间序）+ 手动场景，并带上已选的 id 顺序。</summary>
     public HotkeyTargetPickerRequest BuildHotkeyTargetPickerRequest() => new()
     {
-        Devices = OrderDevices(_allDevices.Where(d => d.IsControllable)).ToList(),
+        Devices = HotkeyPickerDevices(),
         SceneCandidates = SceneItems.ToList(),
         SelectedIds = HotkeyDraftSteps.Select(s => s.Id).ToList(),
     };
+
+    /// <summary>
+    /// 快捷键的可选设备：按卡片列 —— 按键独立后多键开关的每一路都能单独挂到快捷键上；
+    /// 不在卡片清单里的设备（并组让位的灯、被隐藏的开关、多键拆出来的虚拟子键除外）也补进来，
+    /// 不因为主列表的合并规则凭空少一批可挂目标。
+    /// </summary>
+    private List<MijiaDevice> HotkeyPickerDevices()
+    {
+        var seen = new HashSet<string>(_cardDevices.Select(d => d.CardKey), StringComparer.Ordinal);
+        var devices = new List<MijiaDevice>(_cardDevices);
+        foreach (var d in _allDevices)
+        {
+            if (d.IsSplitChild || string.IsNullOrEmpty(d.Did)) continue;
+            if (seen.Add(d.CardKey)) devices.Add(d);
+        }
+
+        return OrderDevices(devices.Where(d => d.IsControllable)).ToList();
+    }
 
     /// <summary>
     /// 弹窗确认后把选中的目标并回卡片列表：已在列表里的保留原来选的动作与对象，
@@ -262,10 +280,17 @@ public partial class MainViewModel : ObservableObject
         var pickedKeys = new HashSet<string>();
         foreach (var p in picked) pickedKeys.Add(StepKey(p.Type, p.Id));
 
-        // 自动化不在候选里，这一轮收不到它的勾选项；直接丢掉用户已有的自动化卡片是不行的
+        // 自动化不在候选里；按键独立后旧绑定里按整机 did 存的开关也不在候选里 ——
+        // 这一轮收不到它们的勾选项，但直接丢掉用户已有的卡片是不行的，原样保留
+        var candidateKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var d in HotkeyPickerDevices())
+            candidateKeys.Add(StepKey(HotkeyTargetType.Device, d.CardKey));
+        foreach (var s in SceneItems)
+            candidateKeys.Add(StepKey(HotkeyTargetType.Scene, s.Scene.SceneId));
+
         var carried = HotkeyDraftSteps
-            .Where(s => s.Type == HotkeyTargetType.Automation
-                        && !pickedKeys.Contains(StepKey(s.Type, s.Id)))
+            .Where(s => !pickedKeys.Contains(StepKey(s.Type, s.Id))
+                        && !candidateKeys.Contains(StepKey(s.Type, s.Id)))
             .ToList();
 
         var ordered = new List<HotkeyDraftStepVm>();
@@ -738,9 +763,18 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>按 did 找设备实例；虚拟子设备的 did 形如 parent.sN，TargetDid 也能命中。</summary>
-    private MijiaDevice? FindHotkeyDevice(string did) =>
-        _allDevices.FirstOrDefault(d => d.Did == did || d.TargetDid == did);
+    /// <summary>
+    /// 按卡片标识找设备实例：「did#siid」先认按键卡缓存，按键独立关着时退回父设备；
+    /// 普通 did / 虚拟子设备 did（形如 parent.sN，TargetDid 也能命中）按原规则找。
+    /// </summary>
+    private MijiaDevice? FindHotkeyDevice(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        if (_channelCards.TryGetValue(key, out var channelCard)) return channelCard;
+
+        var did = MijiaDevice.TryParseChannelKey(key, out var parentDid, out _) ? parentDid : key;
+        return _allDevices.FirstOrDefault(d => d.Did == did || d.TargetDid == did);
+    }
 
     // ===== 全局触发 =====
 
@@ -836,8 +870,8 @@ public partial class MainViewModel : ObservableObject
                     await ToggleDeviceAsync(device);
                     done++;
                     deviceOrAutomationChanged = true;
-                    singleDetail = $"{device.Name} · {(device.IsOn ? "开" : "关")}";
-                    singleToast = device.Name;
+                    singleDetail = $"{device.CardName} · {(device.IsOn ? "开" : "关")}";
+                    singleToast = device.CardName;
                     singleKind = device.IsOn ? HotkeyToastKind.On : HotkeyToastKind.Off;
                     DesktopLog.Write($"快捷键 {combo}：{device.Name} 已{(wantOn ? "开" : "关")}");
                     break;

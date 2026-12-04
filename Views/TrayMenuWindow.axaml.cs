@@ -36,7 +36,11 @@ public partial class TrayMenuWindow : Window
     // 点托盘图标时窗口会先失活隐藏，紧接着才收到 Clicked；用时间戳区分「关闭」和「重新打开」
     private long _hiddenAt;
 
+    // 上一次真正弹出来的时刻：同一次右键又来一条开窗消息时靠它挡掉，避免卡片当面再开一次
+    private long _openedAt;
+
     public event Action? ShowMainRequested;
+    public event Action? OpenCameraWallRequested;
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? ToggleThemeRequested;
     public event Action? OpenSettingsRequested;
@@ -120,6 +124,9 @@ public partial class TrayMenuWindow : Window
             _hiddenAt = 0;
             return;
         }
+        // 一次右键偶尔会来两条开窗消息（托盘区重绘、溢出区收起都会补发），
+        // 刚弹出来就再收到一次的话直接丢掉，不然卡片会当着用户的面「开第二遍」
+        if (Environment.TickCount64 - _openedAt < 250) return;
         Open(screen, anchor);
     }
 
@@ -134,12 +141,16 @@ public partial class TrayMenuWindow : Window
         FitToContent();
         DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
         PlaceNear(screen, anchor);
+        // 收起态必须在 Show 之前定好：上一次关闭时卡片停在展开态，
+        // 先 Show 再归零的话，第一帧会按满尺寸画一遍，紧接着又缩回去重放一遍入场——看着像开了两次
+        SnapToCollapsed();
         RuntimeDiagnostics.Phase("traymenu.show");
         Show();
         RuntimeDiagnostics.Phase("traymenu.activate");
         Activate();
         RuntimeDiagnostics.Phase("idle");
-        AnimateIn();
+        _openedAt = Environment.TickCount64;
+        Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
     }
 
     private void RefreshThemeEntry()
@@ -158,17 +169,35 @@ public partial class TrayMenuWindow : Window
         DesktopText.Text = visible ? "隐藏桌面组件" : "显示桌面组件";
     }
 
-    private void AnimateIn()
+    /// <summary>
+    /// 把卡片拨回收起态（透明度 0、缩放 0.94、下沉 8）。这一步要关掉过渡再写值，
+    /// 否则从上次的展开值插值过去，归零这件事本身就成了一次看得见的「收起」动画。
+    /// </summary>
+    private void SnapToCollapsed()
     {
+        var cardTransitions = Card.Transitions;
+        var scaleTransitions = _scale.Transitions;
+        var slideTransitions = _slide.Transitions;
+        Card.Transitions = null;
+        _scale.Transitions = null;
+        _slide.Transitions = null;
+
         Card.Opacity = 0;
         _scale.ScaleX = _scale.ScaleY = 0.94;
         _slide.Y = 8;
-        Dispatcher.UIThread.Post(() =>
-        {
-            Card.Opacity = 1;
-            _scale.ScaleX = _scale.ScaleY = 1;
-            _slide.Y = 0;
-        }, DispatcherPriority.Render);
+
+        Card.Transitions = cardTransitions;
+        _scale.Transitions = scaleTransitions;
+        _slide.Transitions = slideTransitions;
+    }
+
+    /// <summary>入场：只在窗口确实还在显示时展开，期间被收起就不用再动画了。</summary>
+    private void PlayAppear()
+    {
+        if (!IsVisible) return;
+        Card.Opacity = 1;
+        _scale.ScaleX = _scale.ScaleY = 1;
+        _slide.Y = 0;
     }
 
     private void Dismiss()
@@ -202,6 +231,12 @@ public partial class TrayMenuWindow : Window
     {
         Dismiss();
         ShowMainRequested?.Invoke();
+    }
+
+    private void OnOpenCameraWallClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        OpenCameraWallRequested?.Invoke();
     }
 
     private void OnOpenSettingsClick(object? sender, RoutedEventArgs e)

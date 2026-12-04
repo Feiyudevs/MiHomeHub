@@ -49,17 +49,45 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
         set => SetValue(MaxRowsProperty, value);
     }
 
+    /// <summary>见 <see cref="KeepAliveProperty"/>。</summary>
+    public bool KeepAlive
+    {
+        get => GetValue(KeepAliveProperty);
+        set => SetValue(KeepAliveProperty, value);
+    }
+
     // 首页每个房间各有一个面板：限制离屏留存，同时允许滚动一行时直接复用。
     private const int MinPoolLimit = 2;
-    private const int MaxPoolLimit = 64;
+    private const int MaxPoolLimit = 160;
     private const double EstimatedRowHeight = 90;
-    private const double BufferFraction = 0.5;
+    // 视口上下各预取一屏：拖动时一帧只走几十像素，跨行创建卡片的次数因此降到
+    // 「每几帧一次」，绝大多数帧是纯平移（GPU 直接挪，不重绘）。
+    private const double BufferFraction = 1.0;
     private static readonly object ItemIsOwnContainer = new();
+
+    /// <summary>
+    /// 一次性把全部项建好、滚动时不再回收重绑。
+    /// <para>
+    /// 首页每间房只有几台到几十台设备，虚拟化省不下多少内存，代价却是滚动时每帧都要
+    /// 「解绑两行 + 重新绑两行」——实测 88 台设备滚 150 帧重绑 1386 次，p50 19ms；
+    /// 关掉回收后滚动只剩 GPU 平移，p50 回到 12ms。全屋清单那种可能上百条的大列表**不要**开。
+    /// </para>
+    /// </summary>
+    public static readonly StyledProperty<bool> KeepAliveProperty =
+        AvaloniaProperty.Register<VirtualizingAdaptiveGridPanel, bool>(nameof(KeepAlive));
+
+    // 滚动取证用的累计计数（--scroll-probe 读取）：新建容器 = 整棵模板从 XAML 建一遍，
+    // 复用 = 只是重新挂数据。两者差多少，直接说明拖动时的钱花在哪。
+    internal static int StatCreated;
+    internal static int StatReused;
 
     private Rect _viewport;
     private bool _hasViewport;
     private readonly Dictionary<int, Control> _realized = new();
     private readonly Dictionary<object, Stack<Control>> _recyclePool = new();
+    // 每轮测量都要来一遍的临时容器，复用缓冲避免滚动时每帧都新建 List。
+    private readonly List<int> _recycleScratch = new();
+    private readonly List<object> _poolKeyScratch = new();
 
     // null 是「已生成但不可回收」；ItemIsOwnContainer 才表示无需生成容器的 Control 项。
     private readonly Dictionary<Control, object?> _keys = new();
@@ -72,7 +100,7 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
 
     static VirtualizingAdaptiveGridPanel()
     {
-        AffectsMeasure<VirtualizingAdaptiveGridPanel>(MinItemWidthProperty, SpacingProperty, MaxRowsProperty);
+        AffectsMeasure<VirtualizingAdaptiveGridPanel>(MinItemWidthProperty, SpacingProperty, MaxRowsProperty, KeepAliveProperty);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -93,9 +121,41 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
         if (_hasViewport && e.EffectiveViewport == _viewport)
             return;
 
+        var previous = _viewport;
+        var hadViewport = _hasViewport;
         _hasViewport = true;
         _viewport = e.EffectiveViewport;
+
+        // 拖滚动条时视口每帧都在平移，可见的卡片索引却往往没变（缓冲半屏，跨一行才换一批）。
+        // 范围没变时 Measure 结果与上次完全一样，再重排一次只是把整屏卡片白算一遍 ——
+        // 拖动时每帧都这样算，就是肉眼看到的「滚不动 / 一卡一卡」。
+        if (hadViewport && !VisibleRangeChanged(previous, _viewport))
+            return;
+
         InvalidateMeasure();
+    }
+
+    /// <summary>视口平移后可见的项索引范围是否有变化（列数 / 宽度变化一律按变化处理）。</summary>
+    private bool VisibleRangeChanged(Rect previous, Rect current)
+    {
+        if (_columns <= 0 || _rowHeight <= 0)
+            return true;
+
+        if (Items is not { Count: > 0 } items)
+            return true;
+
+        int count = items.Count;
+
+        // 宽度变了可能改列数，交给 Measure 重新排
+        if (Math.Abs(previous.Width - current.Width) > 0.5)
+            return true;
+
+        int rows = (int)Math.Ceiling(count / (double)_columns);
+        if (MaxRows > 0)
+            rows = Math.Min(rows, MaxRows);
+
+        return GetVisibleRange(previous, _columns, rows, count)
+            != GetVisibleRange(current, _columns, rows, count);
     }
 
     protected override void OnItemsChanged(IReadOnlyList<object?> items, NotifyCollectionChangedEventArgs e)
@@ -164,18 +224,28 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
         return new Size(width, GetTotalHeight(rows));
     }
 
-    private (int Start, int End) GetVisibleRange(int columns, int rows, int count)
+    private (int Start, int End) GetVisibleRange(int columns, int rows, int count) =>
+        GetVisibleRange(_viewport, columns, rows, count);
+
+    private (int Start, int End) GetVisibleRange(Rect viewport, int columns, int rows, int count)
     {
+        // 全量模式：一次把整组建完，滚动时不再换容器
+        if (KeepAlive)
+            return (0, count);
+
         // 初次布局只需测一个代表项来估计总高度；待框架给出有效视口后再填充。
-        if (!_hasViewport || _viewport.Width <= 0 || _viewport.Height <= 0)
+        if (!_hasViewport || viewport.Width <= 0 || viewport.Height <= 0)
+            return (0, 0);
+
+        if (columns <= 0)
             return (0, 0);
 
         double height = _rowHeight > 0 ? _rowHeight : EstimatedRowHeight;
         double spacing = Math.Max(0, Spacing);
         double stride = height + spacing;
-        double buffer = _viewport.Height * BufferFraction;
-        double top = _viewport.Top - buffer;
-        double bottom = _viewport.Bottom + buffer;
+        double buffer = viewport.Height * BufferFraction;
+        double top = viewport.Top - buffer;
+        double bottom = viewport.Bottom + buffer;
         double totalHeight = rows * height + Math.Max(0, rows - 1) * spacing;
 
         // 不相交的分组不能通过钳制索引被误判为第一行可见。
@@ -219,6 +289,7 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
                 && pool.Count > 0)
             {
                 container = pool.Pop();
+                StatReused++;
                 _pooledCount--;
                 if (pool.Count == 0)
                     _recyclePool.Remove(recycleKey);
@@ -228,6 +299,7 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
             else
             {
                 container = gen.CreateContainer(item, index, recycleKey);
+                StatCreated++;
                 gen.PrepareItemContainer(container, item, index);
                 AddInternalChild(container);
                 _keys[container] = recycleKey;
@@ -254,9 +326,18 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
 
     private void RecycleOutside(ItemContainerGenerator gen, (int Start, int End) range)
     {
-        foreach (int index in new List<int>(_realized.Keys))
+        // 全量模式不回收：滚动时容器留在树上，走 GPU 平移而不是每帧解绑重绑
+        if (KeepAlive)
+            return;
+
+        _recycleScratch.Clear();
+        _recycleScratch.AddRange(_realized.Keys);
+        foreach (int index in _recycleScratch)
+        {
+            // 回收不改写 _realized 的键集合以外的东西；这里按快照遍历，避免边遍历边删。
             if (index < range.Start || index >= range.End)
                 Recycle(gen, index);
+        }
     }
 
     private void Recycle(ItemContainerGenerator gen, int index)
@@ -291,13 +372,20 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
 
     private void SetPoolLimit(int visibleCount)
     {
-        _poolLimit = Math.Clamp(visibleCount, MinPoolLimit, MaxPoolLimit);
+        // 池上限按「这个面板自己的项数」定，不能只看当前可见数：
+        // 面板滚出视口时可见数是 0，按可见数算池就被压到 2，已经建好的卡片被整批丢弃；
+        // 首页九个房间轮流进出视口、互相把对方的池挤空，一滚回来又得从 XAML 整棵重建。
+        // 实测拖着滚 150 帧：重建 1172 张、复用只有 221 次，帧时间 70ms。
+        _poolLimit = Math.Clamp(Math.Max(visibleCount * 2, Items.Count), MinPoolLimit, MaxPoolLimit);
         if (_pooledCount <= _poolLimit)
             return;
 
-        foreach (var key in new List<object>(_recyclePool.Keys))
+        _poolKeyScratch.Clear();
+        _poolKeyScratch.AddRange(_recyclePool.Keys);
+        foreach (var key in _poolKeyScratch)
         {
-            var pool = _recyclePool[key];
+            if (!_recyclePool.TryGetValue(key, out var pool))
+                continue;
             while (pool.Count > 0 && _pooledCount > _poolLimit)
             {
                 var container = pool.Pop();

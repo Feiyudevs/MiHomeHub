@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -27,6 +28,12 @@ public static class DesktopHost
     private static DesktopLayout _layout = new();
     private static MainViewModel? _main;
     private static bool _initialized;
+
+    /// <summary>
+    /// 此刻桌面上正显示着的分区窗数量。计时线程（匿名使用统计）只读这个数，
+    /// 不碰 Avalonia 窗口对象，避免跨线程访问 UI。
+    /// </summary>
+    private static int _visibleWindowCount;
 
     /// <summary>
     /// 运行期临时隐藏（双击桌面切换）：与设置里的总开关分开，
@@ -74,6 +81,13 @@ public static class DesktopHost
 
     /// <summary>此刻桌面上是否真有分区在显示（总开关开着且没被临时收起）。</summary>
     public static bool WidgetsVisible => _layout.Enabled && !_hiddenByUser;
+
+    /// <summary>
+    /// 桌面上是否真有组件窗显示着。组件常驻桌面层、按设计永远抢不到前台
+    /// （<c>ShowActivated=false</c> + <c>WS_EX_NOACTIVATE</c>），
+    /// 只挂组件时前台判定永远是 false，所以"用户在用"要单独看这里。
+    /// </summary>
+    public static bool HasVisibleWindows => Volatile.Read(ref _visibleWindowCount) > 0;
 
     public static int GroupCount => Groups.Count;
 
@@ -178,7 +192,7 @@ public static class DesktopHost
             X = x,
             Y = y
         };
-        model.Dids.Add(device.Did);
+        model.Dids.Add(device.CardKey);
 
         _layout.Groups.Add(model);
         Save();
@@ -214,10 +228,10 @@ public static class DesktopHost
             Groups.Add(vm);
         }
 
-        if (!vm.Contains(device.Did))
+        if (!vm.Contains(device.CardKey))
         {
             vm.AddDevice(device);
-            _main.AppendLog($"「{device.Name}」已加入桌面分区「{vm.Name}」");
+            _main.AppendLog($"「{device.CardName}」已加入桌面分区「{vm.Name}」");
         }
 
         EnsureEnabled();
@@ -359,8 +373,16 @@ public static class DesktopHost
         }
 
         Windows[vm.Model.Id] = win;
+        // 记着这块窗有没有被计入「桌面可见」：Closed 可能在 Show 失败后也触发（下面兜底 Close），
+        // 没加上去就不能减，否则计数会变负、组件窗全关也会被当成"还在显示"。
+        var counted = false;
         win.Window.Closed += (_, _) =>
         {
+            if (counted)
+            {
+                counted = false;
+                Interlocked.Decrement(ref _visibleWindowCount);
+            }
             if (Windows.TryGetValue(vm.Model.Id, out var cur) && ReferenceEquals(cur, win))
                 Windows.Remove(vm.Model.Id);
         };
@@ -368,6 +390,8 @@ public static class DesktopHost
         try
         {
             win.Window.Show();
+            counted = true;
+            Interlocked.Increment(ref _visibleWindowCount);
             DesktopLog.Write($"[data-card] open ok id={vm.Model.Id} hwnd=0x{win.Handle:X}");
         }
         catch (Exception ex)

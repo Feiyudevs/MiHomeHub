@@ -267,11 +267,16 @@ public static class CameraGo2Rtc
             try { alive = _process is { HasExited: false }; }
             catch { alive = false; }
 
-            // 进程活着、但配置里没有这一路：只能按新清单重启一次（前面 Prime 过的摄像头已在配置里，不会走到这里）
+            // 进程活着、但配置里没有这一路：先用它的接口把流补进去。
+            // 不能为了补一路重启：重启会把正在播的其余几路一起掐断，重连又要等一轮 P2P 握手，
+            // 大屏上就表现为「另外两格一直正在连接」。接口补不进去才退回重启。
             if (alive && !Configured.Contains(device.Did))
             {
-                StopLocked();
-                alive = false;
+                if (!TryAddStreamLocked(device.Did, Streams[device.Did], uid))
+                {
+                    StopLocked();
+                    alive = false;
+                }
             }
 
             if (!alive)
@@ -298,6 +303,29 @@ public static class CameraGo2Rtc
     public static void Stop()
     {
         lock (Gate) StopLocked();
+    }
+
+    /// <summary>
+    /// 把这一路从画面源里摘掉（同时停掉它那条 P2P 会话），下一次 EnsureAsync 会重新补回来。
+    /// 摄像头偶发「上一条连接还没放掉」时，重试前先摘一次，比反复打开同一个卡住的流有效。
+    /// </summary>
+    public static void ResetStream(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        lock (Gate)
+        {
+            Configured.Remove(did);
+            if (_baseUrl.Length == 0) return;
+            try
+            {
+                using var resp = Http.DeleteAsync(
+                    $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(did)}").GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // 摘不掉也让后面的 EnsureAsync 去补，最坏是重新走一次重启
+            }
+        }
     }
 
     /// <summary>
@@ -394,6 +422,54 @@ public static class CameraGo2Rtc
         }
     }
 
+    /// <summary>
+    /// 画面源已经在跑时，用它的 HTTP 接口把这一路补进配置（不重启进程）。
+    /// 成功返回 true；接口不认 / 超时返回 false，调用方再退回重启。
+    /// </summary>
+    private static bool TryAddStreamLocked(string did, StreamEntry entry, string uid)
+    {
+        if (_baseUrl.Length == 0) return false;
+        try
+        {
+            var src = StreamUrl(did, entry, uid);
+            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(did)}&src={Uri.EscapeDataString(src)}";
+            using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
+            if (resp.IsSuccessStatusCode)
+            {
+                Configured.Add(did);
+                return true;
+            }
+
+            // 有的版本在回写 config 时会报 400（尤其是 streams 还是空 map 的时候），
+            // 但内存里的流其实已经加上了；以 /api/streams 的实际结果为准。
+            using var check = Http.GetAsync(_baseUrl + "/api/streams").GetAwaiter().GetResult();
+            if (!check.IsSuccessStatusCode) return false;
+            var body = check.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty(did, out _)) return false;
+            Configured.Add(did);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
+    private static string StreamUrl(string did, StreamEntry entry, string uid)
+    {
+        var sb = new StringBuilder();
+        sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
+            .Append("?did=").Append(did).Append("&model=").Append(entry.Model);
+        // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
+        // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
+        if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) sb.Append("&audio=0");
+        // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
+        else if (entry.StartAudio) sb.Append("&startaudio=1");
+        return sb.ToString();
+    }
+
     private static void StartProcess(string exe, string uid, string token)
     {
         var dir = Path.GetDirectoryName(exe)!;
@@ -419,16 +495,7 @@ public static class CameraGo2Rtc
             yaml.Append("streams:\n");
             foreach (var (did, entry) in Streams)
             {
-                yaml.Append("  ").Append(did).Append(": \"xiaomi://")
-                    .Append(uid).Append(":cn@").Append(entry.Ip)
-                    .Append("?did=").Append(did)
-                    .Append("&model=").Append(entry.Model);
-                // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
-                // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
-                if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) yaml.Append("&audio=0");
-                // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
-                else if (entry.StartAudio) yaml.Append("&startaudio=1");
-                yaml.Append("\"\n");
+                yaml.Append("  ").Append(did).Append(": \"").Append(StreamUrl(did, entry, uid)).Append("\"\n");
                 Configured.Add(did);
             }
         }

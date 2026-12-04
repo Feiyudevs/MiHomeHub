@@ -23,8 +23,8 @@ public static class CardMetricsCatalog
         "temperature", "relative-humidity", "humidity", "pm2.5", "pm10", "pm1", "illuminance",
         "co2", "tvoc", "hcho", "noise", "dust", "tds-in", "air-quality", "water-level",
         "electric-power", "power-consumption", "voltage", "electric-current",
-        "motion-detected", "contact-state", "occupancy",
-        "smoke-state", "leak", "door-state", "submersion-state"
+        "occupancy", "contact-state",
+        "smoke-state", "leak", "door-state", "gas-status"
     };
 
     /// <summary>标准指标键 → MIoT 规格里可能出现的短名别名。</summary>
@@ -45,8 +45,39 @@ public static class CardMetricsCatalog
         ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" },
         // 人体传感器 / 人在传感器的光照度在米家标准里叫 illumination（人体传感器品类模板），
         // 少数三方机型用 light-level / light-intensity，都归到同一个「照度」指标
-        ["illuminance"] = new[] { "illumination", "light-level", "light-intensity", "lux" }
+        ["illuminance"] = new[] { "illumination", "light-level", "light-intensity", "lux" },
+        // 有人 / 无人是状态量不是数值读数：人在传感器报 occupancy-status / presence，
+        // 人体传感器报 motion-detected / motion-state，两边都归到同一个「有人状态」指标，
+        // 用户在卡片上点亮一次，换哪台同类的传感器都生效
+        ["occupancy"] = new[]
+        {
+            "occupancy-status", "presence", "presence-status", "human-presence",
+            "human-presence-status", "person-presence", "has-person", "someone-exists",
+            "person-exists", "motion-detected", "motion-state", "motion", "motion-status",
+            "movement", "move", "has-motion"
+        },
+        // 水浸 / 烟雾 / 燃气：同样是状态量，各家短名不一样，统一到三个标准键
+        ["leak"] = new[]
+        {
+            "submersion-state", "water-leak", "water-leak-state", "leak-state",
+            "leak-detected", "flooding", "water-immersion", "immersion-state"
+        },
+        ["smoke-state"] = new[] { "smoke", "smoke-detected", "smoke-alarm" },
+        ["gas-status"] = new[] { "gas-state", "gas-leak", "gas-leak-state", "gas-alarm" }
     };
+
+    /// <summary>「有人 / 无人」状态指标的标准键（卡片外显与详情读数卡共用）。</summary>
+    public const string PresenceMetric = "occupancy";
+
+    /// <summary>「接触状态」指标的标准键：门窗传感器用 true = 贴合（关闭）、false = 分开（打开）。</summary>
+    public const string ContactMetric = "contact-state";
+
+    /// <summary>水浸 / 烟雾 / 燃气的状态指标键（卡片上一句中文，不做数值格式化）。</summary>
+    public static readonly string[] SafetyStateMetrics = { "leak", "smoke-state", "gas-status" };
+
+    /// <summary>这个标准键是不是状态量（bool / 枚举），卡片显示一句中文而不是数字。</summary>
+    public static bool IsStateMetric(string name) =>
+        name is PresenceMetric or ContactMetric or "leak" or "smoke-state" or "gas-status";
 
     /// <summary>慢速读数：每 4 拍读一次（温湿度、耗材），其余外显字段跟普通轮询一拍读一次。</summary>
     private static readonly HashSet<string> SlowNames = new(StringComparer.Ordinal)
@@ -60,6 +91,46 @@ public static class CardMetricsCatalog
     /// <summary>人体 / 人在传感器默认外显照度：这类设备没有温湿度，卡片上最有用的是光照。</summary>
     private static readonly string[] BodySensorDefaults = { "illuminance" };
 
+    /// <summary>
+    /// 只有事件、没有可读属性的人体传感器：规格里没有「有人 / 无人」可读项，
+    /// 给它一张虚拟的读数卡当外显开关用（siid/piid 为 0，不参与属性轮询）。
+    /// </summary>
+    private static readonly SpecPropertyDef PresenceEventProp = new()
+    {
+        Siid = 0,
+        Piid = 0,
+        Name = "occupancy",
+        Desc = "有人/无人",
+        ServiceName = "motion-sensor",
+        ServiceDesc = "人体感应",
+        Format = "bool",
+        Readable = true
+    };
+
+    /// <summary>门窗传感器默认外显「接触状态 + 光照」：开合是主信息，明暗是 2 代新加的。</summary>
+    private static readonly string[] ContactSensorDefaults = { ContactMetric, "illuminance" };
+
+    /// <summary>水浸 / 烟雾 / 燃气传感器：卡片默认只显示状态，这类设备没有别的读数。</summary>
+    private static readonly string[] SubmersionDefaults = { "leak" };
+    private static readonly string[] SmokeDefaults = { "smoke-state" };
+    private static readonly string[] GasDefaults = { "gas-status" };
+
+    /// <summary>spec_type 里属于水浸 / 烟雾 / 燃气报警器的类型名。</summary>
+    private static readonly HashSet<string> SubmersionTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "submersion-sensor", "water-leak-sensor", "leak-sensor", "flood-sensor"
+    };
+
+    private static readonly HashSet<string> SmokeTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "smoke-sensor", "smoke-alarm", "smoke-detector"
+    };
+
+    private static readonly HashSet<string> GasTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "gas-sensor", "combustible-gas-sensor", "gas-alarm", "carbon-monoxide-sensor"
+    };
+
     /// <summary>其余类型沿用原来的温度 + 湿度。</summary>
     private static readonly string[] GenericDefaults = { "temperature", "relative-humidity" };
 
@@ -71,6 +142,18 @@ public static class CardMetricsCatalog
     };
 
     public static bool IsBodySensorType(string typeKey) => BodySensorTypes.Contains(typeKey);
+
+    /// <summary>spec_type 里属于「门窗 / 门磁传感器」的大类名。</summary>
+    private static readonly HashSet<string> ContactSensorTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "magnet-sensor", "contact-sensor", "door-sensor", "window-sensor"
+    };
+
+    public static bool IsContactSensorType(string typeKey) => ContactSensorTypes.Contains(typeKey);
+
+    public static bool IsSubmersionSensorType(string typeKey) => SubmersionTypes.Contains(typeKey);
+    public static bool IsSmokeSensorType(string typeKey) => SmokeTypes.Contains(typeKey);
+    public static bool IsGasSensorType(string typeKey) => GasTypes.Contains(typeKey);
 
     /// <summary>
     /// 带屏中控 / 家庭面板：规格里的「功耗参数」是整机或所在回路的总功率，
@@ -121,6 +204,10 @@ public static class CardMetricsCatalog
         "sensor_ht" => "温湿度传感器",
         "motion-sensor" or "body-sensor" or "human-body-sensor" => "人体传感器",
         "occupancy-sensor" or "presence-sensor" or "human-presence-sensor" => "人在传感器",
+        "magnet-sensor" or "contact-sensor" or "door-sensor" or "window-sensor" => "门窗传感器",
+        "submersion-sensor" or "water-leak-sensor" or "leak-sensor" or "flood-sensor" => "水浸传感器",
+        "smoke-sensor" or "smoke-alarm" or "smoke-detector" => "烟雾传感器",
+        "gas-sensor" or "combustible-gas-sensor" or "gas-alarm" or "carbon-monoxide-sensor" => "燃气传感器",
         "sensor" => "传感器",
         "humidifier" => "加湿器",
         "purifier" => "净化器",
@@ -134,11 +221,17 @@ public static class CardMetricsCatalog
 
     /// <summary>该类型的默认外显字段（用户没手动调过时用）。</summary>
     public static string[] Defaults(MijiaDevice d) =>
-        d.IsBodySensor ? BodySensorDefaults : Defaults(TypeKey(d));
+        d.IsContactSensor ? ContactSensorDefaults
+        : d.IsBodySensor ? BodySensorDefaults
+        : Defaults(TypeKey(d));
 
     public static string[] Defaults(string typeKey) =>
         IsSocketType(typeKey) ? SocketDefaults
+        : IsContactSensorType(typeKey) ? ContactSensorDefaults
         : IsBodySensorType(typeKey) ? BodySensorDefaults
+        : IsSubmersionSensorType(typeKey) ? SubmersionDefaults
+        : IsSmokeSensorType(typeKey) ? SmokeDefaults
+        : IsGasSensorType(typeKey) ? GasDefaults
         : GenericDefaults;
 
     /// <summary>该类型当前生效的外显字段：用户配置优先，没配过用默认。</summary>
@@ -163,14 +256,35 @@ public static class CardMetricsCatalog
         {
             if (IsControlPanel(d) && IsPowerMetric(name)) continue;
             var p = FindSelectedMetric(spec, name);
-            // 照度是传感器读数：个别机型在 access 里多写了 write，不能因此把它从卡片/轮询里剔除
-            if (p is { IsNumeric: true } && (!p.Writable || IsIlluminance(p.Name))) list.Add(p);
+            if (p == null) continue;
+            // 照度是传感器读数：个别机型在 access 里多写了 write，不能因此把它从卡片/轮询里剔除；
+            // 门窗传感器的光照只有弱 / 强两档（带 value-list），同样要让它上卡片
+            // 有人 / 无人、开合、漏水、烟雾、燃气这些状态量（bool 或枚举），不管带不带值表都要读
+            if (IsStateMetric(name))
+                list.Add(p);
+            else if (p.IsNumeric && (p.Options.Count == 0 || IsIlluminance(p.Name)) &&
+                     (!p.Writable || IsIlluminance(p.Name)))
+                list.Add(p);
         }
         return list;
     }
 
     /// <summary>把规格短名归一到外显配置使用的标准键；不在指标表内返回 null。</summary>
     public static string? StandardMetricName(string name) => StandardName(name);
+
+    /// <summary>
+    /// 规格属性 → 外显配置的标准键：先按短名归一，再按候选里的状态指标认——
+    /// 燃气报警器的状态属性在规格里就叫 status，光看属性名归不到 gas-status。
+    /// </summary>
+    public static string MetricKeyFor(MijiaDevice d, SpecPropertyDef p)
+    {
+        var standard = StandardMetricName(p.Name);
+        if (standard != null) return standard;
+        if (d.Spec is { } spec)
+            foreach (var name in SafetyStateMetrics)
+                if (ReferenceEquals(FindSelectedMetric(spec, name), p)) return name;
+        return p.Name;
+    }
 
     /// <summary>普通轮询每拍要读的外显字段（不含温度/湿度这类慢速读数）。</summary>
     public static List<SpecPropertyDef> FastProps(MijiaDevice d) =>
@@ -186,10 +300,17 @@ public static class CardMetricsCatalog
         foreach (var p in spec.Properties)
         {
             // 只读的实测值才算读数；可写的是保护阈值/目标值，不能混进读数卡。
-            // 照度例外：少数规格把 illumination 标成可写，但它本质仍是传感器读数
-            if ((p.Writable && !IsIlluminance(p.Name)) || !p.Readable || !p.IsNumeric || p.Options.Count > 0) continue;
+            // 照度例外：少数规格把 illumination 标成可写，但它本质仍是传感器读数。
+            // 门窗传感器的光照是弱 / 强档位（value-list），也要铺成读数卡
+            if ((p.Writable && !IsIlluminance(p.Name)) || !p.Readable) continue;
+            if (!p.IsNumeric && !(d.IsContactSensor && IsContactMetric(p.Name))) continue;
+            if (p.Options.Count > 0 && !IsIlluminance(p.Name)) continue;
             var standard = StandardName(p.Name);
             if (standard == null) continue;
+            // 有人 / 无人是状态量，不走数值读数这一套，下面单独铺一项
+            if (standard == PresenceMetric) continue;
+            // 接触状态同样单独铺在最前面
+            if (standard == ContactMetric) continue;
             // 中控屏的「功耗参数」测的是整机/回路总功率，不是某一路灯的负载，别铺成设备耗电
             if (IsControlPanel(d) && IsPowerMetric(standard)) continue;
             // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数
@@ -200,18 +321,239 @@ public static class CardMetricsCatalog
             if (!seenNames.Add(standard)) continue;
             list.Add(p);
         }
+
+        // 人体 / 人在传感器：有人 / 无人是状态量（bool 或枚举），铺在最前面——
+        // 一张卡片上看得到「有人」，比照度更直接。专用存在状态优先，没有时才用移动状态
+        // （移动状态只在人体 / 人在传感器上算「有人」，别给摄像头的移动侦测也铺一张）
+        var presence = spec.FindPresenceState() ?? (d.IsBodySensor ? spec.FindMotionState() : null);
+        // 只有事件、没有可读状态的红外人体传感器：用一张虚拟读数卡当外显开关，
+        // 值由云端移动事件推算（最近两分钟内有移动就是「有人」）
+        if (presence == null && d.IsEventOnlySensor) presence = PresenceEventProp;
+        if (presence is { } presenceProp) list.Insert(0, presenceProp);
+
+        // 门窗传感器：接触状态（已打开 / 已关闭）排在最前，紧跟光照
+        if (d.IsContactSensor && spec.FindContactState() is { } contactProp && !list.Contains(contactProp))
+            list.Insert(0, contactProp);
+
+        // 水浸 / 烟雾 / 燃气：状态量也铺在最前（这类设备通常没有别的读数，
+        // 卡片上一眼看到「漏水 / 正常」「报警 / 正常」「漏气报警」）
+        var safetyPrefix = new List<SpecPropertyDef>();
+        foreach (var stateName in SafetyStateMetrics)
+            if (FindSelectedMetric(spec, stateName) is { } stateProp &&
+                !list.Contains(stateProp) && !safetyPrefix.Contains(stateProp))
+                safetyPrefix.Add(stateProp);
+        if (safetyPrefix.Count > 0) list.InsertRange(0, safetyPrefix);
         return list;
     }
 
     /// <summary>按标准键找属性，先认标准名，再认 `-density` 等厂商别名；温度/湿度只认环境服务。</summary>
     public static SpecPropertyDef? FindSelectedMetric(DeviceSpec spec, string name)
     {
+        if (name == PresenceMetric)
+            return spec.FindPresenceState() ?? spec.FindMotionState();
+        if (name == ContactMetric)
+            return spec.FindContactState();
+        if (name is "leak" or "smoke-state")
+            return FindStateProp(spec, name);
+        if (name == "gas-status")
+            return FindGasStatusProp(spec);
         if (name is "temperature" or "relative-humidity" or "humidity")
             return spec.FindAmbientMetric(name);
         return spec.FindMetric(name) ??
             spec.Properties.FirstOrDefault(x => x.Readable && !x.Writable && x.IsNumeric &&
                 Aliases.TryGetValue(name, out var aliases) && aliases.Contains(x.Name));
     }
+
+    /// <summary>水浸 / 烟雾这类 bool 状态：按标准名 + 厂商别名找可读项。</summary>
+    private static SpecPropertyDef? FindStateProp(DeviceSpec spec, string name)
+    {
+        var aliases = Aliases.TryGetValue(name, out var list) ? list : Array.Empty<string>();
+        return spec.Properties.FirstOrDefault(x => x.Readable && (x.Name == name || aliases.Contains(x.Name)));
+    }
+
+    /// <summary>
+    /// 燃气报警器的状态：多数规格叫 status（枚举：预热 / 正常 / 自检 / 寿命到期 / 故障 / 泄漏报警），
+    /// 少数叫 gas-state / gas-leak；按选项文案认，避免把别的设备的 status 误当燃气状态。
+    /// </summary>
+    private static SpecPropertyDef? FindGasStatusProp(DeviceSpec spec)
+    {
+        var aliases = Aliases["gas-status"];
+        var named = spec.Properties.FirstOrDefault(x =>
+            x.Readable && (x.Name == "gas-status" || aliases.Contains(x.Name)));
+        if (named != null) return named;
+        return spec.Properties.FirstOrDefault(x =>
+            x.Readable && x.Options.Count > 0 &&
+            x.Options.Any(o => o.Label.Contains("泄漏", StringComparison.Ordinal) ||
+                               o.Label.Contains("漏气", StringComparison.Ordinal) ||
+                               o.Label.Contains("leak", StringComparison.OrdinalIgnoreCase)) &&
+            (x.ServiceName.Contains("gas", StringComparison.OrdinalIgnoreCase) ||
+             x.Desc.Contains("燃气", StringComparison.Ordinal) ||
+             x.Desc.Contains("天然气", StringComparison.Ordinal)));
+    }
+
+    /// <summary>这个属性是不是「有人 / 无人」状态（bool 或枚举，不是数值读数）。</summary>
+    public static bool IsPresenceMetric(string name) => StandardName(name) == PresenceMetric;
+
+    /// <summary>该属性是否承载有人 / 无人状态（卡片外显与轮询按它放行非数值属性）。</summary>
+    public static bool IsPresenceProp(SpecPropertyDef p) => IsPresenceMetric(p.Name);
+
+    /// <summary>有人 / 无人状态值 → 卡片文案；没读到值返回空串。</summary>
+    public static string FormatPresence(SpecPropertyDef p, object? raw) =>
+        raw == null ? "" : PresenceIsOn(p, raw) ? "有人" : "无人";
+
+    /// <summary>
+    /// 状态值 → 有人与否：bool 直接认；数值枚举按选项文案认「有人 / 存在」；
+    /// 文案认不出时非 0 视为有人（多数规格 1 = 有人）。
+    /// </summary>
+    public static bool PresenceIsOn(SpecPropertyDef p, object raw)
+    {
+        if (raw is bool b) return b;
+        var value = raw switch
+        {
+            int i => i,
+            long l => (int)l,
+            double d => (int)Math.Round(d),
+            float f => (int)Math.Round(f),
+            string s when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) => parsed,
+            _ => 0
+        };
+        if (p.Options.Count > 0)
+        {
+            var label = p.Options.FirstOrDefault(o => o.Value == value)?.Label ?? "";
+            if (label.Contains("有人", StringComparison.Ordinal) ||
+                label.Contains("存在", StringComparison.Ordinal) ||
+                label.Contains("presence", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (label.Contains("无人", StringComparison.Ordinal) ||
+                label.Contains("none", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return value > 0;
+    }
+
+    /// <summary>这个属性是不是「接触状态」（门窗开合，bool 或枚举）。</summary>
+    public static bool IsContactMetric(string name) => StandardName(name) == ContactMetric;
+
+    /// <summary>接触状态 → 卡片文案：true = 磁铁贴合（门窗关闭）。</summary>
+    public static string FormatContact(bool closed) => closed ? "已关闭" : "已打开";
+
+    /// <summary>状态指标在详情读数卡上的标题（规格里的 desc 常是「Status / State」，看不出是什么）。</summary>
+    public static string StateMetricTitle(string name) => name switch
+    {
+        "leak" => "漏水状态",
+        "smoke-state" => "烟雾状态",
+        "gas-status" => "燃气状态",
+        _ => ""
+    };
+
+    /// <summary>是不是水浸 / 烟雾 / 燃气的状态指标。</summary>
+    public static bool IsSafetyStateMetric(string name) => name is "leak" or "smoke-state" or "gas-status";
+
+    /// <summary>
+    /// 状态指标值 → 卡片文案：漏水 / 正常、报警 / 正常、漏气报警 / 正常……
+    /// metricKey 用外显配置里的标准键（燃气报警器的属性名往往就叫 status，不能靠属性名认）。
+    /// </summary>
+    public static string FormatStateText(string metricKey, SpecPropertyDef p, object? raw)
+    {
+        if (raw == null) return "";
+        if (metricKey == PresenceMetric) return PresenceIsOn(p, raw) ? "有人" : "无人";
+        if (metricKey == ContactMetric) return FormatContact(ContactIsClosed(p, raw));
+
+        var on = raw is bool b ? b : ToNumber(raw) > 0;
+        return metricKey switch
+        {
+            // 部分燃气报警器直接报 leak，文案要说「漏气」而不是「漏水」
+            "leak" => on ? (IsGasLike(p) ? "漏气" : "漏水") : "正常",
+            "smoke-state" => on ? "报警" : "正常",
+            "gas-status" => GasStatusText(p, raw),
+            _ => ""
+        };
+    }
+
+    /// <summary>这条状态是不是燃气类（靠服务名 / 中文描述认，避免把燃气报警写成漏水）。</summary>
+    private static bool IsGasLike(SpecPropertyDef p) =>
+        p.ServiceName.Contains("gas", StringComparison.OrdinalIgnoreCase) ||
+        p.ServiceDesc.Contains("燃气", StringComparison.Ordinal) ||
+        p.Desc.Contains("燃气", StringComparison.Ordinal) ||
+        p.Desc.Contains("天然气", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 燃气报警器状态枚举 → 短文案（卡片 Tag 放得下）：
+    /// 预热 / 正常 / 自检 / 寿命到期 / 故障 / 漏气报警。
+    /// </summary>
+    private static string GasStatusText(SpecPropertyDef p, object raw)
+    {
+        var value = (int)Math.Round(ToNumber(raw));
+        var label = p.Options.FirstOrDefault(o => o.Value == value)?.Label ?? "";
+        if (label.Length == 0) return value > 0 ? "报警" : "正常";
+        if (label.Contains("泄漏", StringComparison.Ordinal) ||
+            label.Contains("漏气", StringComparison.Ordinal) ||
+            label.Contains("leak", StringComparison.OrdinalIgnoreCase)) return "漏气报警";
+        if (label.Contains("寿命", StringComparison.Ordinal)) return "寿命到期";
+        if (label.Contains("故障", StringComparison.Ordinal) ||
+            label.Contains("error", StringComparison.OrdinalIgnoreCase)) return "故障";
+        if (label.Contains("自检", StringComparison.Ordinal)) return "自检";
+        if (label.Contains("预热", StringComparison.Ordinal) ||
+            label.Contains("preheat", StringComparison.OrdinalIgnoreCase)) return "预热";
+        if (label.Contains("正常", StringComparison.Ordinal) ||
+            label.Contains("normal", StringComparison.OrdinalIgnoreCase)) return "正常";
+        return label;
+    }
+
+    /// <summary>
+    /// 接触状态值 → 是否关闭。bool 直接认（true = 磁铁贴合）；
+    /// 数值枚举按选项文案认「关 / 闭合」，认不出时按米家约定 1 = 贴合。
+    /// </summary>
+    public static bool ContactIsClosed(SpecPropertyDef p, object raw)
+    {
+        if (raw is bool b) return b;
+        var value = (int)Math.Round(ToNumber(raw));
+        if (p.Options.Count > 0)
+        {
+            var label = p.Options.FirstOrDefault(o => o.Value == value)?.Label ?? "";
+            if (label.Contains("关", StringComparison.Ordinal) ||
+                label.Contains("闭合", StringComparison.Ordinal) ||
+                label.Contains("close", StringComparison.OrdinalIgnoreCase) ||
+                label.Contains("contact", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (label.Contains("开", StringComparison.Ordinal) ||
+                label.Contains("open", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return value > 0;
+    }
+
+    /// <summary>照度档位 → 卡片文案：规格只给「弱 / 强」时补成「弱光 / 强光」。</summary>
+    public static string FormatLightLevel(SpecPropertyDef p, double raw)
+    {
+        var value = p.Decode(raw);
+        var option = p.Options.FirstOrDefault(o => o.Value == (int)Math.Round(value));
+        if (option == null) return $"{FormatNumber(value)}{UnitOf(p)}";
+        return option.Label.EndsWith("光", StringComparison.Ordinal) ? option.Label : $"{option.Label}光";
+    }
+
+    /// <summary>
+    /// 把原始读数（可能是 bool 或数字）格式化成卡片文案。
+    /// 接触状态是布尔量，先认它；其余仍走数值格式化。
+    /// </summary>
+    public static string FormatRaw(SpecPropertyDef p, object? raw)
+    {
+        if (raw == null) return "";
+        if (IsContactMetric(p.Name)) return FormatContact(ContactIsClosed(p, raw));
+        return FormatValue(p, ToNumber(raw));
+    }
+
+    /// <summary>原始读数 → 数值（bool 按 0 / 1 折算，字符串按不变文化解析）。</summary>
+    private static double ToNumber(object? raw) => raw switch
+    {
+        bool b => b ? 1 : 0,
+        int i => i,
+        long l => l,
+        double d => d,
+        float f => f,
+        string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
+        _ => 0
+    };
 
     /// <summary>把规格短名归一到卡片配置使用的标准键；不在指标表内返回 null。</summary>
     private static string? StandardName(string name)
@@ -302,13 +644,16 @@ public static class CardMetricsCatalog
             case "hcho":
             case "hcho-density":
                 return $"{TrimTrailingZeros(value, 3)}{UnitOf(p)}";
-            // 照度多为整数（0–12000 lx），读数直接取整；个位数的小数只保留一位，避免「0lx」
+            // 照度多为整数（0–12000 lx），读数直接取整；个位数的小数只保留一位，避免「0lx」。
+            // 门窗传感器 2 代只报弱 / 强两档（带 value-list），按档位文案显示，不显示成「1 lx」
             case "illuminance":
             case "illumination":
             case "light-level":
             case "light-intensity":
             case "lux":
-                return $"{FormatNumber(value)}{UnitOf(p)}";
+                return p.Options.Count > 0
+                    ? FormatLightLevel(p, raw)
+                    : $"{FormatNumber(value)}{UnitOf(p)}";
         }
         return $"{FormatNumber(value)}{UnitOf(p)}";
     }

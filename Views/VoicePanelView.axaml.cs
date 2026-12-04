@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Threading;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -35,6 +36,12 @@ public partial class VoicePanelView : UserControl
 
     private void OnVoiceKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            if (Vm is { } vm) vm.IsVoiceOpen = false;
+            return;
+        }
         if (e.Key != Key.Enter) return;
         e.Handled = true; // 回车直接发送，不插入换行
         Vm?.SendVoiceCommand.Execute(null);
@@ -53,6 +60,29 @@ public partial class VoicePanelView : UserControl
 
     /// <summary>
     /// 浮层开合：打开时淡入并从标题栏下方轻落，关闭时反向收起后再隐藏。
+    /// 展开后顺手把光标放进输入框 —— 点一下胶囊就能直接打字。
     /// </summary>
-    public void Animate(bool open) => OverlayReveal.Run(VoicePanel, open, () => Vm?.IsVoiceOpen == true);
+    public void Animate(bool open)
+    {
+        OverlayReveal.Run(VoicePanel, open, () => Vm?.IsVoiceOpen == true);
+        if (open) FocusInputSoon();
+    }
+
+    /// <summary>
+    /// 展开后聚焦输入框：布局那一拍控件可能还没落位，先按 Loaded 排一次，
+    /// 再补一次短延时兜住首次展开（卡片刚由隐藏转为可见）时的那一下。
+    /// </summary>
+    private void FocusInputSoon()
+    {
+        Dispatcher.UIThread.Post(FocusInput, DispatcherPriority.Loaded);
+        DispatcherTimer.RunOnce(FocusInput, TimeSpan.FromMilliseconds(180));
+    }
+
+    private void FocusInput()
+    {
+        if (Vm?.IsVoiceOpen != true || !VoicePanel.IsVisible) return;
+        if (VoiceInputBox.IsFocused) return;   // 已经在输入里，别抢光标、别动选区
+        VoiceInputBox.Focus();
+        VoiceInputBox.CaretIndex = VoiceInputBox.Text?.Length ?? 0;
+    }
 }

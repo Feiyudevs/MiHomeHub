@@ -111,6 +111,19 @@ public sealed partial class RoomChip : ObservableObject
         keys.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>
+/// 统计弹窗（全屋灯光 / 窗帘 / 空调 / 离线）顶部的房间页签。
+/// 只在这一个弹窗里表达选中态，和侧栏房间 chip 互不干扰；「全部」是伪房间，固定排第一。
+/// </summary>
+public sealed partial class StatRoomTab : ObservableObject
+{
+    public StatRoomTab(string name) => Name = name;
+
+    public string Name { get; }
+
+    [ObservableProperty] private bool _isSelected;
+}
+
 /// <summary>一次「换图标」请求：房间按名称、场景按 scene_id、设备按 did，Label 用作弹窗标题。</summary>
 /// <param name="FromEditor">true = 从场景编辑弹窗里发起；独立场景窗要用自己的窗口当宿主，主窗口据此让路。</param>
 public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false,

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -41,8 +42,21 @@ public partial class DeviceDetailView : UserControl
     /// <summary>灯具按键旁的铅笔：改名并选这一路的房间；父卡、按键墙和独立卡片共用。</summary>
     private async void OnChannelRenameClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm) return;
         if (sender is not Button { DataContext: SwitchChannelState channel }) return;
+        await OpenChannelEditor(channel);
+    }
+
+    /// <summary>行首图标同样是入口：点图标和点铅笔打开同一个弹窗，顺手能换这一路的图。</summary>
+    private async void OnChannelIconTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not Control { DataContext: SwitchChannelState channel }) return;
+        await OpenChannelEditor(channel);
+    }
+
+    /// <summary>打开这一路的编辑窗：名称、房间、图标三项都只写本机。</summary>
+    private async Task OpenChannelEditor(SwitchChannelState channel)
+    {
+        if (DataContext is not MainViewModel vm) return;
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
 
         var dialog = new ChannelRenameWindow();
@@ -60,15 +74,22 @@ public partial class DeviceDetailView : UserControl
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
 
         var auto = vm.FindKeyClickBindTargets(channel);
+        // TEMP-BIND-DEBUG
+        vm.LogBindAttempt($"[click] {channel.Device?.Name} did={channel.Device?.TargetDid} ch={channel.Siid} " +
+                          $"bound={channel.IsBound} skipped={_autoBindSkipped.Contains(ChannelKey(channel))} auto={auto.Count}:" +
+                          string.Join("|", auto.Select(d => $"{d.Name}/{d.Did}/g={d.IsGroup}")));
         if (!channel.IsBound && !_autoBindSkipped.Contains(ChannelKey(channel)))
         {
-            // 自动化里只有一个目标就跟着它；没有自动化线索时，优先找同房间唯一一盏灯
-            var autoTarget = auto.Count == 1
-                ? auto[0]
-                : auto.Count == 0 ? vm.FindAutoBindLamp(channel) : null;
-            if (autoTarget is not null)
+            // 这一键的单击自动化里控制的那盏灯最可靠：只有一个灯组就直接绑它（灯组才是米家里
+            // 「一盏灯」的写法），没有灯组时只有一盏单灯也认；其余情况弹窗让用户手选
+            var lamps = auto.Where(d => d.IsLightLike).ToList();
+            var groups = lamps.Where(d => d.IsGroup).ToList();
+            var autoLamp = groups.Count == 1 ? groups[0]
+                : groups.Count == 0 && lamps.Count == 1 ? lamps[0] : null;
+            vm.LogBindAttempt($"[pick] lamps={lamps.Count} groups={groups.Count} pick={autoLamp?.Name ?? "-"}");
+            if (autoLamp is not null)
             {
-                vm.BindChannelLight(channel, autoTarget);
+                vm.BindChannelLight(channel, autoLamp);
                 return;
             }
         }

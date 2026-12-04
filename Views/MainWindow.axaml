@@ -414,22 +414,13 @@
                     <!-- 纵向：Carousel 上外距 20 → 0，原来那 20px 挪进每页正文自己的上内距（下面的 Border Padding 0,24），
                          静止时版面一模一样；但滚动视口因此上探到面板最上沿，卡片能一路滚到顶，
                          配合下面的透明度蒙版淡出，不会再在面板上沿留一条「齐刷刷切掉」的硬口。 -->
-                    <!-- 顶部渐隐：不给整张面板盖一条不透明渐隐带，而是给滚动内容自身挂一条 24px 的垂直
-                         透明度蒙版（和正文的 24 上内距等高，静止时正好落在正文上方、一点不吃内容）。
-                         带子式遮罩会把面板底层的环境光晕（AmbientGlow）一起盖住，光晕在面板顶端被切出一条
-                         硬直的横边；蒙版只作用在内容层，卡片滚进这 24px 顺着淡到透明，底下的光晕照旧透出来。
-                         端点用绝对像素（0,24），蒙版只吃顶部这一截，不随面板高度变化。 -->
+                    <!-- 顶部渐隐：不再给 Carousel 挂 OpacityMask。蒙版会让整块滚动内容走
+                         「离屏渲染 + 贴蒙版」这条路，compositor 没法直接平移它，于是拖动时每帧都要
+                         把整屏内容重画一遍（实测 p50 24ms → 12ms）。改成一条与面板同色、由实到透的
+                         24px 带子盖在内容上沿：高度与正文的 24 上内距等高，静止时正好落在正文上方、
+                         一点不吃内容，卡片滚进来照样顺着淡到背景色。 -->
                     <Carousel x:Name="PageCarousel" SelectedIndex="{Binding SelectedNavIndex}"
                               Margin="22,0,6,0">
-                        <Carousel.OpacityMask>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,24">
-                                <GradientStop Color="#00FFFFFF" Offset="0"/>
-                                <GradientStop Color="#00FFFFFF" Offset="0.12"/>
-                                <GradientStop Color="#48FFFFFF" Offset="0.42"/>
-                                <GradientStop Color="#99FFFFFF" Offset="0.7"/>
-                                <GradientStop Color="#FFFFFFFF" Offset="1"/>
-                            </LinearGradientBrush>
-                        </Carousel.OpacityMask>
                         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                             <Border Padding="0,24,0,0">
                                 <views:HomeView />
@@ -451,6 +442,16 @@
                             </Border>
                         </ScrollViewer>
                     </Carousel>
+                    <!-- 渐隐带：纯视觉，不参与命中；盖在滚动内容之上、面板光晕之上 -->
+                    <Border Margin="22,0,6,0" Height="24" VerticalAlignment="Top"
+                            IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                <GradientStop Color="{DynamicResource PanelTopFadeColor}" Offset="0"/>
+                                <GradientStop Color="{DynamicResource PanelTopFadeClearColor}" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
                     <!-- ================= 设备遮罩（只盖圆角内容面板，不盖侧栏/标题栏；由外层 Border 裁出圆角） ================= -->
                     <Border x:Name="DeviceMask" ZIndex="90" Classes="Mask" Background="{DynamicResource DrawerMaskBrush}"
                             Opacity="0" IsVisible="False" PointerReleased="OnMaskClick" />
@@ -504,7 +505,7 @@
         <views:LogDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 切换渲染管线后的重启确认（压在设置弹窗之上） ================= -->
         <views:RestartConfirmDialogView Grid.Row="0" Grid.RowSpan="2" />
-        <!-- ================= 设备「更改信息」弹窗（名称 / 房间 / 图标；以整个主窗口为基准居中） ================= -->
+        <!-- ================= 设备「编辑」弹窗（名称 / 房间 / 图标；以整个主窗口为基准居中） ================= -->
         <views:DeviceInfoPopup Grid.Row="0" Grid.RowSpan="2" ZIndex="300" />
     </Grid>
       </DataTemplate>

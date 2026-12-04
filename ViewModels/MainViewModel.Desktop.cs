@@ -21,14 +21,31 @@ public partial class MainViewModel : IDeviceCardHost
     public IReadOnlyList<MijiaDevice> AllDevices => _visibleDevices;
 
     /// <summary>
-    /// 按 did 取一台设备给桌面分区用：先认上屏清单里的实例（与卡片同一份状态），
+    /// 卡片清单：打开「按键独立」后多键开关按路铺开，和首页宫格看到的是同一批卡。
+    /// 选择弹窗、统计清单这些「列设备」的地方都用它，别各自退回物理设备。
+    /// </summary>
+    public IReadOnlyList<MijiaDevice> CardDevices => _cardDevices;
+
+    /// <summary>
+    /// 按 <see cref="MijiaDevice.CardKey"/> 取一张卡给桌面分区用：按键卡在缓存里直接命中，
+    /// 「did#siid」在按键独立关着时退回父设备，普通 did 沿用原来的查找。
     /// 并组后让位的灯、并键后收进父卡的子键、被「隐藏开关」收起的开关不在这份清单里，
     /// 再退回全量设备补齐 —— 分区是用户亲手挑进来的，不该因为主列表的合并规则凭空少一张卡。
     /// </summary>
-    public MijiaDevice? FindZoneDevice(string did)
+    public MijiaDevice? FindZoneDevice(string key)
     {
-        if (string.IsNullOrEmpty(did)) return null;
+        if (string.IsNullOrEmpty(key)) return null;
 
+        if (_channelCards.TryGetValue(key, out var channelCard)) return channelCard;
+
+        if (MijiaDevice.TryParseChannelKey(key, out var keyDid, out _))
+            return FindByDid(keyDid);
+
+        return FindByDid(key);
+    }
+
+    private MijiaDevice? FindByDid(string did)
+    {
         foreach (var d in _visibleDevices)
             if (string.Equals(d.Did, did, StringComparison.Ordinal)) return d;
 

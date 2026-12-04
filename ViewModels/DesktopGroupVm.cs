@@ -131,9 +131,10 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
 
     private void LoadDeviceList()
     {
-        // 按 did 逐台认人：主列表里有就沿用那张卡的实例，被并组/并键藏起来的一台也照样显示
+        // 按卡片标识逐张认人：普通设备是 did，按键卡是 did#siid；
+        // 主列表里有就沿用那张卡的实例，被并组/并键藏起来的一台也照样显示
         var next = Model.Dids
-            .Select(did => Main.FindZoneDevice(did))
+            .Select(key => Main.FindZoneDevice(key))
             .Where(d => d != null)
             .Select(d => d!)
             .ToList();
@@ -175,8 +176,8 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
     public void AddDevice(MijiaDevice device)
     {
         if (device == null || string.IsNullOrEmpty(device.Did)) return;
-        if (Model.Dids.Contains(device.Did)) return;
-        Model.Dids.Add(device.Did);
+        if (Model.Dids.Contains(device.CardKey)) return;
+        Model.Dids.Add(device.CardKey);
         if (!Devices.Contains(device)) Devices.Add(device);
         DesktopHost.Save();
     }
@@ -184,12 +185,12 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
     public void RemoveDevice(MijiaDevice device)
     {
         if (device == null) return;
-        Model.Dids.Remove(device.Did);
+        Model.Dids.Remove(device.CardKey);
         Devices.Remove(device);
         DesktopHost.Save();
     }
 
-    public bool Contains(string did) => Model.Dids.Contains(did);
+    public bool Contains(string cardKey) => Model.Dids.Contains(cardKey);
 
     public void AddScene(SceneCardItem scene)
     {
@@ -226,7 +227,7 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
     public void MoveDevice(int from, int to)
     {
         if (!Reorder(Devices, from, to)) return;
-        Model.Dids = RemergeOrder(Model.Dids, Devices.Select(d => d.Did));
+        Model.Dids = RemergeOrder(Model.Dids, Devices.Select(d => d.CardKey));
         DesktopHost.Save();
     }
 
@@ -302,8 +303,10 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost
     [RelayCommand]
     private void RemoveFromGroup(MijiaDevice? device)
     {
-        if (device == null || !Contains(device.Did)) return;
-        var name = device.Name;
+        // 按 CardKey 认人（普通设备是 did，按键卡是「父 did#siid」）：
+        // 这里以前拿 device.Did 去比，按键卡的 did 和父设备一样，永远匹配不上，右键就没有反应
+        if (device == null || !Contains(device.CardKey)) return;
+        var name = device.CardName;
         RemoveDevice(device);
         Main.AppendLog($"「{name}」已从分区「{Name}」移除");
     }

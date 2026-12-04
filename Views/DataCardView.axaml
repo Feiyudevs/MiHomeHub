@@ -129,16 +129,22 @@
                        VerticalAlignment="Bottom" Foreground="{DynamicResource DskText2Brush}"
                        IsVisible="{Binding HasValue}" />
             <!-- 右侧两行小字（舒适度 / 最低最高、水温 / 进水这类）：款式与首页同款，
-                 但在桌面卡上默认收起，指针压到卡面才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管） -->
+                 但在桌面卡上默认收起，指针压到卡面才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管）。
+                 一行里指标名、读数、单位原来同一个灰度，整块糊成一片；现在拆成三层：
+                 指标名压暗、数字用主色提亮并加粗、单位落回中间灰，读数一眼能挑出来。 -->
             <StackPanel Grid.Column="2" Classes="TrendAside"
                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
                         Spacing="2" Margin="0,0,0,5" IsVisible="{Binding HasValue}">
-                <TextBlock Text="{Binding NoteText}" FontSize="10.5"
-                           Foreground="{DynamicResource DskText2Brush}"
-                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding FootText}" FontSize="10"
-                           Foreground="{DynamicResource DskText3Brush}"
-                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                <ctl:MetricText Source="{Binding NoteText}" FontSize="10.5"
+                                LabelBrush="{DynamicResource DskText3Brush}"
+                                NumberBrush="{Binding AccentBrush}"
+                                UnitBrush="{DynamicResource DskText2Brush}"
+                                HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                <ctl:MetricText Source="{Binding FootText}" FontSize="10"
+                                LabelBrush="{DynamicResource DskText3Brush}"
+                                NumberBrush="{DynamicResource DskText2Brush}"
+                                UnitBrush="{DynamicResource DskText3Brush}"
+                                HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <TextBlock Grid.Column="2" Text="{Binding EmptyText}" FontSize="13"
                        Foreground="{DynamicResource DskText2Brush}" TextWrapping="Wrap" MaxLines="2"
@@ -241,8 +247,11 @@
         </Grid>
 
         <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,3,0,0">
-            <TextBlock Text="{Binding FootText}" FontSize="9.5" Foreground="{DynamicResource DskText3Brush}"
-                       TextTrimming="CharacterEllipsis" />
+            <ctl:MetricText Source="{Binding FootText}" FontSize="9.5"
+                            LabelBrush="{DynamicResource DskText3Brush}"
+                            NumberBrush="{DynamicResource DskText2Brush}"
+                            UnitBrush="{DynamicResource DskText3Brush}"
+                            TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Column="1" Text="{Binding DeltaText}" FontSize="9.5" Margin="6,0,0,0"
                        Foreground="{DynamicResource DskText3Brush}" TextTrimming="CharacterEllipsis"
                        IsVisible="{Binding HasDelta}" />

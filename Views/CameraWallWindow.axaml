@@ -1,0 +1,378 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        x:Class="MiHomeHub.Views.CameraWallWindow"
+        x:DataType="vm:CameraWallVm"
+        Title="监控大屏"
+        Width="1320" Height="820"
+        MinWidth="820" MinHeight="520"
+        Background="{DynamicResource BgBrush}"
+        WindowStartupLocation="Manual"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaChromeHints="NoChrome"
+        ExtendClientAreaTitleBarHeightHint="-1">
+    <!-- 监控大屏：首页「监控」统计卡点进来，一屏铺开家里所有摄像头。
+         每一格都是一路自己的 <see cref="CameraWallTileVm"/>（复用单路独立窗的取流 / 解码 / 声音），
+         静音、停止各管各的，状态按 did 记在本机；关掉窗口只收自己的流，不影响别的窗口。 -->
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+
+        <!-- 一格：播放中铺黑（画面上下留边的黑条就融进底色），停着 / 让位时用主题淡底 -->
+        <Style Selector="Border.WallTile">
+            <Setter Property="Background" Value="{DynamicResource CamStageBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CamStageLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="ClipToBounds" Value="True" />
+        </Style>
+        <Style Selector="Border.WallTile.play">
+            <Setter Property="Background" Value="#05060A" />
+            <Setter Property="BorderBrush" Value="#1FFFFFFF" />
+        </Style>
+
+        <!-- 画面上的圆键与文字胶囊：深底半透明，悬停只提亮一层（不走 Fluent 默认模板，避免闪白） -->
+        <Style Selector="Button.WallIc">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="#5C000000" />
+            <Setter Property="BorderBrush" Value="#26FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#E8EAF0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallIc /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallIc:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#8A000000" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        </Style>
+        <Style Selector="Button.WallIc:disabled">
+            <Setter Property="Opacity" Value="0.3" />
+        </Style>
+
+        <Style Selector="Button.WallPill">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="#5C000000" />
+            <Setter Property="BorderBrush" Value="#26FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="#E8EAF0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallPill /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallPill:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#8A000000" />
+            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        </Style>
+
+        <!-- 画面中央的大播放键（已停止那一格） -->
+        <Style Selector="Button.WallPlay">
+            <Setter Property="Width" Value="46" />
+            <Setter Property="Height" Value="46" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="23" />
+            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="BorderBrush" Value="#30FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallPlay:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#3DFFFFFF" />
+        </Style>
+
+        <!-- 底栏左上角的状态点：在线播放是绿、失败是红、停着 / 离线是灰 -->
+        <Style Selector="Ellipse.WallDot">
+            <Setter Property="Fill" Value="#5A6172" />
+        </Style>
+        <Style Selector="Ellipse.WallDot.live">
+            <Setter Property="Fill" Value="{DynamicResource GreenBrush}" />
+        </Style>
+        <Style Selector="Ellipse.WallDot.bad">
+            <Setter Property="Fill" Value="{DynamicResource DangerBrush}" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBrush}">
+        <!-- 顶栏：身份 + 台数，右侧是窗口键（macOS 亮自绘红绿灯，右上角三键藏掉） -->
+        <Grid x:Name="TitleRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10"
+              Background="Transparent"
+              PointerPressed="OnTitleBarPressed" DoubleTapped="OnTitleBarDoubleTapped">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <StackPanel x:Name="MacLights" Classes="MacLightsGroup" Orientation="Horizontal"
+                            Spacing="8" Background="Transparent"
+                            VerticalAlignment="Center" IsVisible="False">
+                    <Button Classes="MacLight close" Click="OnMacCloseClick" ToolTip.Tip="关闭" />
+                    <Button Classes="MacLight min" Click="OnMacMinClick" ToolTip.Tip="最小化" />
+                    <Button Classes="MacLight zoom" Click="OnMacZoomClick" ToolTip.Tip="缩放" />
+                </StackPanel>
+                <Border Width="36" Height="36" CornerRadius="10" VerticalAlignment="Center"
+                        Background="{DynamicResource Surface4Brush}">
+                    <Path Data="M2,6 L2,4 L4,4 M10,4 L12,4 L12,6 M12,10 L12,12 L10,12 M4,12 L2,12 L2,10"
+                          Width="14" Height="14" Stretch="None" Stroke="{DynamicResource Text2Brush}"
+                          StrokeThickness="1.3" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="监控大屏" FontSize="15.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding Subtitle}" FontSize="12"
+                           Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border x:Name="WinCaptionDivider" Width="1" Height="18" Background="#1AFFFFFF"
+                        VerticalAlignment="Center" />
+                <StackPanel x:Name="WinCaptionGroup" Orientation="Horizontal" Spacing="2"
+                            VerticalAlignment="Center">
+                    <Button Classes="PlayerClose" Click="OnMinimize" ToolTip.Tip="最小化">
+                        <Path Data="M0,5 L10,5" Width="10" Height="10" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                    <Button Classes="PlayerClose" Click="OnToggleMaximize" ToolTip.Tip="最大化">
+                        <Path x:Name="MaxGlyph" Data="M0,0 L10,0 L10,10 L0,10 Z" Width="10" Height="10" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                    <Button Classes="PlayerClose CloseRed" Click="OnClose" ToolTip.Tip="关闭窗口">
+                        <Path Data="M0,0 L10,10 M10,0 L0,10" Width="10" Height="10" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.3"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <!-- 整屏宫格：列数由 VM 按台数算，格子等宽等高铺满 -->
+        <Border Grid.Row="1" Margin="20,0,20,18" CornerRadius="18" ClipToBounds="True"
+                Background="{DynamicResource CamStageBrush}"
+                BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+            <Panel>
+                <ItemsControl ItemsSource="{Binding Tiles}" IsVisible="{Binding HasTiles}" Margin="2">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <!-- 自适应宫格：每格保持 16:9、整片居中，窗口缩放时画面跟着等比放大 -->
+                            <ctl:CameraWallGrid />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:CameraWallTileVm">
+                            <Border Classes="WallTile" Margin="5" Classes.play="{Binding HasVideo}"
+                                    Cursor="Hand" DoubleTapped="OnTileDoubleTapped"
+                                    ToolTip.Tip="双击放大到独立窗口">
+                                <Panel>
+                                    <!-- 画面：CameraFrameView 自己等比铺（上下 / 左右留边融进格子底色） -->
+                                    <ctl:CameraFrameView Frame="{Binding CameraLiveFrame}"
+                                                        FrameVersion="{Binding CameraFrameVersion}"
+                                                        IsVisible="{Binding HasVideo}" />
+
+                                    <!-- 连接中：和单路窗同一套点阵加载态 -->
+                                    <ctl:CameraLoadingView IsVisible="{Binding ShowLoading}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                                    <!-- 正在独立窗里播：这一格让位，给一句说明 -->
+                                    <StackPanel IsVisible="{Binding IsYielded}" Spacing="6"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock Text="正在独立窗口播放" FontSize="12"
+                                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                                   HorizontalAlignment="Center" />
+                                        <TextBlock Text="关掉那扇窗后，这里会接着播" FontSize="10.5"
+                                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                                   HorizontalAlignment="Center" />
+                                    </StackPanel>
+
+                                    <!-- 用户手动停着：一枚大播放键 -->
+                                    <StackPanel IsVisible="{Binding ShowPlayPrompt}" Spacing="10"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Button Classes="WallPlay" HorizontalAlignment="Center"
+                                                Command="{Binding TogglePlayCommand}" ToolTip.Tip="打开实时画面">
+                                            <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
+                                                  Width="10" Height="12" Stretch="None" Fill="#EDEEF4"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Button>
+                                        <TextBlock Text="已停止，点这里播放" FontSize="11"
+                                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                                   HorizontalAlignment="Center" />
+                                    </StackPanel>
+
+                                    <!-- 离线 / 取流失败 / 中途断流：给一句人话，能重试就重试 -->
+                                    <StackPanel IsVisible="{Binding ShowFailure}" Spacing="9"
+                                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                Margin="16,0" MaxWidth="360">
+                                        <TextBlock Text="{Binding FailureText}" FontSize="11.5"
+                                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                                   TextWrapping="Wrap" TextAlignment="Center" />
+                                        <Button Classes="WallPill" Content="重试" HorizontalAlignment="Center"
+                                                IsVisible="{Binding IsOnline}"
+                                                Command="{Binding RetryCommand}" />
+                                    </StackPanel>
+
+                                    <!-- 左上：LIVE / 局域网；右上：电池耗电提示 -->
+                                    <StackPanel Orientation="Horizontal" Spacing="5"
+                                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10"
+                                                IsVisible="{Binding ShowLiveBadges}">
+                                        <Border CornerRadius="6" Padding="6,2" Background="#B0000000">
+                                            <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold"
+                                                       Foreground="#7BA9FF" />
+                                        </Border>
+                                        <Border IsVisible="{Binding CameraLan}" CornerRadius="6" Padding="6,2"
+                                                Background="#B0000000"
+                                                ToolTip.Tip="画面在局域网内直连传输，不经过云端">
+                                            <TextBlock Text="局域网传输" FontSize="9.5" Foreground="#9BE3B5" />
+                                        </Border>
+                                    </StackPanel>
+                                    <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
+                                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
+                                            Padding="7,3" CornerRadius="7"
+                                            ToolTip.Tip="{Binding PowerWarnText}">
+                                        <TextBlock Text="电池供电" FontSize="10" LineHeight="13" />
+                                    </Border>
+
+                                    <!-- 底栏：压一层渐变，名字 / 状态在左，静音与播放停止在右 -->
+                                    <Border VerticalAlignment="Bottom" CornerRadius="0,0,14,14"
+                                            Padding="12,22,10,9" IsHitTestVisible="True">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                                <GradientStop Offset="0" Color="#00000000" />
+                                                <GradientStop Offset="1" Color="#B8000000" />
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                             Classes="WallDot"
+                                                             Classes.live="{Binding IsCameraLive}"
+                                                             Classes.bad="{Binding ShowFailure}" />
+                                                    <TextBlock Text="{Binding Name}" FontSize="12.5"
+                                                               FontWeight="SemiBold" Foreground="#F2F4F8"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" />
+                                                    <Border IsVisible="{Binding RoomName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                            CornerRadius="5" Padding="5,1" Background="#33FFFFFF"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding RoomName}" FontSize="9.5"
+                                                                   Foreground="#D8DCE6" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding StatusText}" FontSize="10.5"
+                                                           Foreground="#AEB3C2"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                                                        VerticalAlignment="Center">
+                                                <Button Classes="WallIc" Click="OnTileExpandClick"
+                                                        IsEnabled="{Binding IsOnline}"
+                                                        ToolTip.Tip="放大到独立窗口">
+                                                    <Path Data="M1,5 L1,1 L5,1 M8,1 L12,1 L12,5 M12,8 L12,12 L8,12 M5,12 L1,12 L1,8"
+                                                          Width="13" Height="13" Stretch="None"
+                                                          Stroke="#E8EAF0" StrokeThickness="1.3"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Button>
+                                                <Button Classes="WallIc" Command="{Binding ToggleMuteCommand}"
+                                                        IsEnabled="{Binding MuteEnabled}"
+                                                        ToolTip.Tip="{Binding MuteTip}">
+                                                    <Panel Width="13" Height="11" VerticalAlignment="Center"
+                                                           Classes="SndIc"
+                                                           Classes.SndOn="{Binding CameraSoundOn}"
+                                                           Classes.SndOff="{Binding !CameraSoundOn}">
+                                                        <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
+                                                        <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8"
+                                                              IsVisible="{Binding CameraSoundOn}" StrokeThickness="1.1" />
+                                                        <Path Data="M9.9,0.7 C12.2,2.8 12.2,8.4 9.9,10.5"
+                                                              IsVisible="{Binding CameraSoundOn}" StrokeThickness="1.1" />
+                                                        <Path Data="M8.4,1.6 L11.4,9.6 M11.4,1.6 L8.4,9.6"
+                                                              IsVisible="{Binding !CameraSoundOn}" StrokeThickness="1.1" />
+                                                    </Panel>
+                                                </Button>
+                                                <Button Classes="WallPill" Command="{Binding TogglePlayCommand}"
+                                                        ToolTip.Tip="播放 / 停止这一路">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Panel Width="10" Height="11" VerticalAlignment="Center">
+                                                            <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
+                                                                  Width="9" Height="11" Stretch="Fill" Fill="#E8EAF0"
+                                                                  IsVisible="{Binding !IsStreaming}"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            <Path Data="M0,0 L9,0 L9,9 L0,9 Z" Width="9" Height="9"
+                                                                  Fill="#E8EAF0" IsVisible="{Binding IsStreaming}"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                        </Panel>
+                                                        <TextBlock Text="{Binding PlayLabel}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </Panel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- 一台摄像头都没有（设备被删 / 还没同步到） -->
+                <TextBlock Text="{Binding EmptyText}" FontSize="12.5"
+                           Foreground="{DynamicResource Text3Brush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsVisible="{Binding !HasTiles}" />
+            </Panel>
+        </Border>
+    </Grid>
+</Window>

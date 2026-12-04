@@ -21,6 +21,14 @@
             <Setter Property="Background" Value="{DynamicResource DskCardBrush}" />
             <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
         </Style>
+        <!-- 主窗口那张卡的「开启淡底」在分区里不出现：分区底是玻璃，多一层主色会和磨砂打架，
+             开启态只留右缘那档主色（OnTint），与上面「开/关同一种底」保持一致 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
         <!-- 悬停 / 按下不做位移：分区卡贴在桌面上，卡片整体上浮 3px 会让整块面板跟着抖
              （全局那份 DevCard 的 -3px / 0.99 缩放是主窗口列表的效果，这里覆盖成持平）。
              卡片内的按钮也不再随悬停重排，那是内容位移、同样会带动整块面板。 -->

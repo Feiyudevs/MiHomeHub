@@ -244,7 +244,9 @@ internal sealed class Program
 
         // 窗口尺寸自检（--self-test）：要开真窗口做回归，但不碰单实例互斥体，
         // 否则用户正开着应用时自检会被顶掉、只留下一个唤起信号。
-        var isSelfTest = args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase));
+        // 滚动取证（--scroll-probe）同理：自己开一扇窗逐帧推滚动，不抢用户的实例。
+        var isSelfTest = args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase))
+            || args.Any(a => string.Equals(a, "--scroll-probe", StringComparison.OrdinalIgnoreCase));
 
         // 曲目信息只读探针：换小爱服务令牌，打印正在播放的歌名 / 歌手 / 专辑 / 封面 / 进度。
         var mp = Array.FindIndex(args, a => string.Equals(a, "--media-probe", StringComparison.OrdinalIgnoreCase));

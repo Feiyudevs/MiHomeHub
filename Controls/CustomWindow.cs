@@ -43,9 +43,19 @@ public class CustomWindow : Window
     private bool _repairPosted;
     private bool _surfaceMaximized;
     private PixelRect? _lastNormalOuter;
+    /// <summary>
+    /// 自定义最大化 / 还原时钉死的外层矩形：置位后任何 WM_WINDOWPOSCHANGING 都被改写成它。
+    /// Avalonia 设 Position / Width / Height 时各自会算一遍「客户区 + WS_THICKFRAME 缩放边」并真的动窗口，
+    /// 一次最大化因此会依次出现「先搬位置 → 再撑大 → 再被钉回来」好几帧，用户看到的就是跳一下。
+    /// 几何由 <see cref="SetSurfaceBounds"/> 一次写完，剩下的重算一律按同一矩形吞掉。
+    /// </summary>
+    private PixelRect? _pinnedOuter;
 
     /// <summary>诊断开关：置位后只做首帧压框，不再自愈（见 <see cref="RepairDisabled"/>）。</summary>
     private static bool? _repairDisabled;
+
+    /// <summary>已经记过日志的非标准 WM_GETICON wParam，避免外壳高频轮询把日志刷爆。</summary>
+    private static int _loggedOddIconKind = int.MinValue;
 
     // 系统模态「移动 / 缩放」循环（WM_ENTERSIZEMOVE → WM_EXITSIZEMOVE）。
     // 这期间窗口矩形每帧都在变：任何对几何的改写都会变成肉眼可见的回弹，
@@ -110,6 +120,9 @@ public class CustomWindow : Window
     {
         if (_surfaceMaximized == maximized) return;
         _surfaceMaximized = maximized;
+        // 退出最大化（还原）时窗口几何已经由 RestoreFromMaximize 一次写好，钉框到此结束：
+        // 留着它会把之后正常的拖动 / 缩放也一并改回去。
+        if (!maximized) _pinnedOuter = null;
         RefreshSurfaceGeometry();
         ScheduleRepair();
     }
@@ -142,12 +155,48 @@ public class CustomWindow : Window
         }
 
         if (_hwnd == nint.Zero) return;
+        // 记成「钉死的外层矩形」：本函数之后，Avalonia 再按 Width/Height 算一遍几何时
+        // 会被 WndProc 原样改回这个矩形（见 OnNativeMessage 里的 WM_WINDOWPOSCHANGING）。
+        // 否则一次最大化会真的动两三次窗口：先搬位置、再撑大、最后被钉回来，
+        // 用户看到的就是「先跳一下再放大」。
+        _pinnedOuter = bounds;
         DesktopNative.SetWindowPos(_hwnd, nint.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
             DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOACTIVATE);
     }
 
     /// <summary>是否处于系统模态的移动 / 缩放循环里（用户正按住标题栏或边框拖动）。</summary>
     protected bool IsInSizeMove => _inSizeMove;
+
+    /// <summary>
+    /// 派生窗自己搬窗口（不走系统的模态移动循环）时调用：让 WndProc 从这一拍起按「用户正在拖」对待 ——
+    /// 不钉几何、不做每帧 chrome 修复，松手时由 <see cref="EndManualMove"/> 补一次。
+    /// 系统循环被 Avalonia 的 BeginMoveDrag 用坏之后（拖最大化窗口时抓取点会错位），拖动改由派生窗自己算。
+    /// </summary>
+    protected void BeginManualMove()
+    {
+        if (_inSizeMove) return;
+        _inSizeMove = true;
+        _sizeMoveIsResize = false;
+        _sizeMoveStartOuter = null;
+        _pinnedOuter = null;   // 用户自己动手了，之前钉的矩形作废
+    }
+
+    /// <summary>自己搬窗口结束：补上拖动期间让路的 chrome 修复，通知派生窗补记最终落位。</summary>
+    protected void EndManualMove()
+    {
+        if (!_inSizeMove) return;
+        _inSizeMove = false;
+        _sizeMoveIsResize = false;
+        _sizeMoveStartOuter = null;
+        if (_hwnd != nint.Zero)
+        {
+            RememberNormalOuter(_hwnd);
+            if (!_repairing && WindowChrome.NeedsStyleRepair(_hwnd, CanResize))
+                WindowChrome.EnsureStyles(_hwnd, CanResize);
+            RequestRepair();
+        }
+        OnResizeInteractionChanged(false);
+    }
 
     /// <summary>派生窗在这里把 Border 的 Margin / CornerRadius 对齐到 Effective* 值。</summary>
     protected virtual void OnSurfaceGeometryChanged() { }
@@ -512,6 +561,8 @@ public class CustomWindow : Window
         // 收进托盘 / 最小化时不做任何 DWM 调用：看不见的窗口没有外框要修，
         // 这时候去调 DWM 只会把风险留在后台（重新显示时 OnPropertyChanged / Activated 会补一次）。
         if (!IsVisible || WindowState == WindowState.Minimized) return;
+        // 用户正拖着窗口：DWM 修复每帧都做的话，拖起来就是一顿一顿的，松手后补一次即可。
+        if (_inSizeMove) return;
         if (!DesktopNative.IsWindow(_hwnd)) return;
         if (!WindowChrome.NeedsRepair(_hwnd, CanResize)) return; // 全绿 → 空操作
 
@@ -564,10 +615,16 @@ public class CustomWindow : Window
         {
             _inSizeMove = true;
             _sizeMoveIsResize = false;
+            _pinnedOuter = null;   // 用户自己动手了，之前钉的矩形作废
             _sizeMoveStartOuter = DesktopNative.GetWindowRect(hWnd, out var entering)
                 ? new PixelRect(entering.Left, entering.Top, entering.Right - entering.Left, entering.Bottom - entering.Top)
                 : null;
         }
+
+        // 显示器 / 缩放变了，钉死的物理矩形不再对应当前工作区，交给重新最大化去算
+        if (uMsg == DesktopNative.WM_DISPLAYCHANGE || uMsg == DesktopNative.WM_DPICHANGED ||
+            uMsg == DesktopNative.WM_SYSCOMMAND)
+            _pinnedOuter = null;
 
         // 拖拽期间系统每帧都在提交新矩形：这里只负责判断「开始改尺寸了」，绝不改写几何。
         // 一旦回写尺寸，拖边框时就会看到窗口和自己的边框抢方向，表现为回弹 / 抖动。
@@ -583,6 +640,25 @@ public class CustomWindow : Window
                 }
             }
         }
+        // 自定义最大化 / 还原：几何由 SetSurfaceBounds 一次写完，之后 Avalonia 按
+        // Position / Width / Height 各自再算一遍的结果全部改回这同一个矩形。
+        // 不这么做的话，一次最大化在系统里会依次变成「搬到左上角（旧尺寸）→ 撑大 → 钉回来」，
+        // 每步都是一次真实的 SetWindowPos，用户看到窗口先跳一下再放大。
+        if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && !_inSizeMove && _surfaceMaximized &&
+            _pinnedOuter is { } pinned)
+        {
+            var pos = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
+            if (pos.x != pinned.X || pos.y != pinned.Y || pos.cx != pinned.Width || pos.cy != pinned.Height)
+            {
+                pos.x = pinned.X;
+                pos.y = pinned.Y;
+                pos.cx = pinned.Width;
+                pos.cy = pinned.Height;
+                pos.flags &= ~(DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE);
+                Marshal.StructureToPtr(pos, lParam, false);
+            }
+        }
+
         // 从最小化恢复的瞬间，系统/Avalonia 提交的是「客户区 + 7px 缩放边」的放大矩形，
         // 放行后再去纠正就会看到窗口先弹大、再缩回（抖动一下）。
         // 窗口此刻还处在最小化态，直接在 WM_WINDOWPOSCHANGING 里把矩形改成记忆里的普通态矩形。
@@ -631,6 +707,23 @@ public class CustomWindow : Window
         {
             if (HitTest(hWnd, lParam) is int hit)
                 return new nint(hit);
+        }
+
+        // Avalonia 11.3.9 的 WindowImpl.AppWndProc 把 WM_GETICON 的 wParam 直接当 Icons 枚举，
+        // 0/1/2 之外的值会落进 LoadIcon 里的 `_ => throw new NotImplementedException()`。
+        // 这条消息是别的进程同步 SendMessage 过来的（任务栏 / 托盘 / Alt+Tab / 外壳美化工具），
+        // 异常一旦从窗口过程窜出去，进程当场被带走，对方的界面线程也一起被拖住几十秒 ——
+        // 用户看到的就是「点一下托盘，整台电脑卡半分钟，然后程序自己没了」。
+        // 这里自己回图标句柄，永远不让这条消息落到 Avalonia 那边。
+        if (uMsg == DesktopNative.WM_GETICON)
+        {
+            var kind = (int)wParam;
+            if (kind is < 0 or > 2 && _loggedOddIconKind != kind)
+            {
+                _loggedOddIconKind = kind;
+                RuntimeDiagnostics.Note($"wm-geticon 非标准 wparam={kind}（已自行应答，未交给 Avalonia）");
+            }
+            return WindowIcons.Get(large: kind == 1);
         }
 
         var result = _oldWndProc != nint.Zero

@@ -29,7 +29,7 @@
                          Subtitle="{Binding DrawerDevice.RoomName}"
                          IsOpen="{Binding IsDevicePanelOpen}"
                          CloseCommand="{Binding CloseDevicePanelCommand}">
-            <!-- 桌面分区没有抽屉底部那排胶囊，改信息入口放在标题栏右侧 -->
+            <!-- 桌面分区没有抽屉底部那排胶囊，编辑入口放在标题栏右侧 -->
             <ctl:DialogPopup.HeaderActions>
                 <Button Classes="HeaderAct" Command="{Binding OpenDrawerInfoPopupCommand}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -37,7 +37,7 @@
                               StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                               Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
-                        <TextBlock Text="更改信息" VerticalAlignment="Center"
+                        <TextBlock Text="编辑" VerticalAlignment="Center"
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                     </StackPanel>
                 </Button>

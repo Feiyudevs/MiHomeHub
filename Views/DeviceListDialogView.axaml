@@ -1,15 +1,81 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.DeviceListDialogView"
              x:DataType="vm:MainViewModel">
     <!-- 统计卡共用的设备清单弹窗（灯光卡 = 全屋灯，在线卡 = 离线设备）。
          正文复用主窗口那张设备卡，动作仍由 MainViewModel(IDeviceCardHost) 接：点卡开抽屉、点电源键下发开关。 -->
-    <ctl:DialogPopup CardWidth="620" CardMaxHeight="660"
+    <UserControl.Styles>
+        <!-- 顶部房间页签：胶囊片，选中走品牌实心底 + 白字（与弹窗里的取值片同一族） -->
+        <Style Selector="Button.RoomTab">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="13,0" />
+            <Setter Property="Margin" Value="0,0,4,6" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.RoomTab:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.RoomTab.on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgBrush}" />
+        </Style>
+        <Style Selector="Button.RoomTab.on">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+
+        <!-- 分段小标题：已打开 / 未打开，弱色小字，只负责把两段分开 -->
+        <Style Selector="TextBlock.StatSection">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="2,0,0,10" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 高度写死：切房间页签、开关灯让卡片在两段之间移动时弹窗不再一截一截地变高变矮；
+         窗口比这个高度还小时由 DialogPopup 按可用高度收，卡片不会顶到窗口外。 -->
+    <ctl:DialogPopup CardWidth="620" CardHeight="600" CardMaxHeight="600" ContentMargin="28,12,6,26"
                      Title="{Binding StatListTitle}" Subtitle="{Binding StatListSubtitle}"
                      IsOpen="{Binding IsStatListOpen}"
                      CloseCommand="{Binding CloseStatListCommand}">
+        <!-- 房间页签挂在标题下、正文外：清单再长也只在下面滚，页签始终钉在原位。
+             用可换行面板而不是横向 ScrollViewer：房间多的时候页签排成两行全露出来，
+             不会溢出、也不会在页签行里冒出一条横向滚动条（房间一多就盖在「主卧」旁边）。 -->
+        <ctl:DialogPopup.SubHeader>
+            <ItemsControl ItemsSource="{Binding StatRoomTabs}" IsVisible="{Binding HasStatRoomTabs}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <WrapPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:StatRoomTab">
+                        <Button Classes="RoomTab" Classes.on="{Binding IsSelected}"
+                                Content="{Binding Name}"
+                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).PickStatRoomCommand}"
+                                CommandParameter="{Binding}" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ctl:DialogPopup.SubHeader>
         <!-- 类型卡的全关：挨着关闭钮放，批量下发只打清单里「在线且开」的那几台 -->
         <ctl:DialogPopup.HeaderActions>
             <Button Classes="HeaderAct" Command="{Binding CloseAllStatDevicesCommand}"
@@ -25,9 +91,25 @@
                 </StackPanel>
             </Button>
         </ctl:DialogPopup.HeaderActions>
-        <Grid>
-            <ItemsControl ItemsSource="{Binding StatDevices}" ItemTemplate="{StaticResource DeviceCardTemplate}"
-                          IsVisible="{Binding HasStatDevices}">
+        <!-- 内容底部留一截空白：滚到最底时最后一行不贴着裁切边，看着不像被切掉 -->
+        <StackPanel Margin="0,0,0,10">
+            <!-- 已打开：开着的排上面，关掉一台就掉到下面那段去 -->
+            <TextBlock Classes="StatSection" Text="{Binding StatOnHeader}"
+                       IsVisible="{Binding ShowStatOnHeader}" />
+            <ItemsControl ItemsSource="{Binding StatOnDevices}" ItemTemplate="{StaticResource DeviceCardTemplate}"
+                          IsVisible="{Binding HasStatOnDevices}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+            <!-- 未打开：含离线的（离线发不出指令，算「没开」） -->
+            <TextBlock Classes="StatSection" Text="{Binding StatOffHeader}"
+                       IsVisible="{Binding ShowStatOffHeader}"
+                       Margin="0,16,0,10" />
+            <ItemsControl ItemsSource="{Binding StatOffDevices}" ItemTemplate="{StaticResource DeviceCardTemplate}"
+                          IsVisible="{Binding HasStatOffDevices}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
@@ -37,6 +119,6 @@
             <TextBlock Classes="Hint" Text="{Binding StatListEmptyText}" TextWrapping="Wrap"
                        HorizontalAlignment="Center" VerticalAlignment="Top"
                        IsVisible="{Binding !HasStatDevices}" />
-        </Grid>
+        </StackPanel>
     </ctl:DialogPopup>
 </UserControl>

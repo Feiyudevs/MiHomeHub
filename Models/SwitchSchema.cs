@@ -76,14 +76,23 @@ public sealed partial class SwitchChannelState : ObservableObject
         ? null
         : CustomIconStore.Get(CustomIconStore.ChannelScope, ChannelIconKey);
 
-    [JsonIgnore] public IImage? IconImage => ChannelIcon?.Image;
+    /// <summary>
+    /// 这一路实际显示的图：单键开关整台就这一路，没单独选图时沿用设备图标，
+    /// 保证设备卡、详情头和灯具归类行始终是同一张。
+    /// </summary>
+    [JsonIgnore]
+    public CustomIcon? DisplayIcon => ChannelIcon
+        ?? (Device is { IsChannelCard: false, Channels.Count: 1 } parent ? parent.CustomIcon : null);
 
-    [JsonIgnore] public bool HasCustomIcon => ChannelIcon is not null;
+    [JsonIgnore] public IImage? IconImage => DisplayIcon?.Image;
+
+    [JsonIgnore] public bool HasCustomIcon => DisplayIcon is not null;
 
     /// <summary>图标换过后通知父卡按键行、按键墙和拆出去的卡片一起换图。</summary>
     public void NotifyIconChanged()
     {
         OnPropertyChanged(nameof(ChannelIcon));
+        OnPropertyChanged(nameof(DisplayIcon));
         OnPropertyChanged(nameof(IconImage));
         OnPropertyChanged(nameof(HasCustomIcon));
     }
@@ -133,11 +142,11 @@ public sealed partial class SwitchChannelState : ObservableObject
 
     [JsonIgnore]
     public string BindTip => !IsBound
-        ? "点一下自动找一个灯具；找不到再手动绑定"
+        ? "点一下先绑上这一键自动化里控制的那盏灯；没有才手动选"
         : _boundDevice is null
             ? "绑定的设备已不在列表里，可以重新绑定"
             : _boundDevice.IsLightLike
-                ? $"已绑定「{_boundDevice.Name}」；它本身算灯，不重复计数"
+                ? $"已绑定「{_boundDevice.Name}」；这一键在全屋灯光里按一盏灯算"
                 : _boundDevice.CanStandInForLight
                     ? $"这一路按「{_boundDevice.Name}」的状态计入全屋灯光"
                     : $"已绑定「{_boundDevice.Name}」；只跟随它的开关状态";

@@ -277,6 +277,15 @@ public sealed class DeviceSpec
     /// <summary>照度属性：人体传感器用 illumination，少数三方机型用 light-level。</summary>
     public SpecPropertyDef? FindIllumination() => FindMetric("illuminance");
 
+    /// <summary>
+    /// 接触状态属性：门窗 / 门磁类设备的核心读数（contact-state）。
+    /// 米家约定 true 表示磁铁贴合（门窗关闭），false 表示磁铁分开（门窗打开）。
+    /// </summary>
+    public SpecPropertyDef? FindContactState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "contact-state" or "contact" or "door-state" or "window-state"
+            or "is-open" or "open-state" or "open-closed");
+
     /// <summary>"有人/无人" 状态属性：人在传感器用 occupancy-status / presence，部分人体传感器也给一个 bool。</summary>
     public SpecPropertyDef? FindPresenceState() => Properties.FirstOrDefault(p =>
         p.Readable && (p.IsBool || p.IsNumeric) &&

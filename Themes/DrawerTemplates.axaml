@@ -172,18 +172,17 @@
                 </StackPanel>
             </Border>
         </DataTemplate>
-        <!-- 规格动作：无入参动作先点一次进入确认态，再点一次才下发 -->
+        <!-- 规格动作：顶部动作格里一枚动作一格，名称即按钮；先点一次进入确认态，再点一次才下发 -->
         <DataTemplate x:Key="SpecActionTemplate" x:DataType="vm:SpecActionVm">
-            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-                <TextBlock Text="{Binding Title}" FontSize="13" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis"
-                           ToolTip.Tip="{Binding Title}" />
-                <Button Grid.Column="1" Classes="BtnGhost" Classes.confirming="{Binding IsConfirming}"
-                        Height="28" Padding="12,0" FontSize="12"
-                        Content="{Binding ButtonText}"
-                        IsEnabled="{Binding !IsBusy}"
-                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
-                        CommandParameter="{Binding}" />
-            </Grid>
+            <Button Classes="DrActionTile" Classes.confirming="{Binding IsConfirming}"
+                    IsEnabled="{Binding !IsBusy}"
+                    ToolTip.Tip="{Binding Title}"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
+                    CommandParameter="{Binding}">
+                <TextBlock Text="{Binding TileText}" FontSize="12.5" FontWeight="Medium"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           Foreground="{Binding $parent[Button].Foreground}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
         </DataTemplate>
 </ResourceDictionary>

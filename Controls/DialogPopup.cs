@@ -9,6 +9,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace MiHomeHub.Controls;
@@ -51,6 +52,13 @@ public class DialogPopup : ContentControl
     /// <summary>标题栏右上角、关闭钮左边的动作区（放一两个动作钮）。整块靠右排，为空时不影响关闭钮的位置。</summary>
     public static readonly StyledProperty<object?> HeaderActionsProperty =
         AvaloniaProperty.Register<DialogPopup, object?>(nameof(HeaderActions));
+
+    /// <summary>
+    /// 标题与正文之间的常驻条（房间页签这类筛选）：不跟着正文滚，滚到哪都在。
+    /// 为空时整行高度为 0，不影响其他弹窗。
+    /// </summary>
+    public static readonly StyledProperty<object?> SubHeaderProperty =
+        AvaloniaProperty.Register<DialogPopup, object?>(nameof(SubHeader));
 
     /// <summary>
     /// 正文滚动区之外的底部常驻区（保存 / 取消这类操作钮）。
@@ -122,6 +130,12 @@ public class DialogPopup : ContentControl
         set => SetValue(HeaderActionsProperty, value);
     }
 
+    public object? SubHeader
+    {
+        get => GetValue(SubHeaderProperty);
+        set => SetValue(SubHeaderProperty, value);
+    }
+
     public object? Footer
     {
         get => GetValue(FooterProperty);
@@ -146,6 +160,9 @@ public class DialogPopup : ContentControl
     /// <summary>模板里的卡片本体：嵌在主窗口里时拖的是它，不是窗口。</summary>
     private Border? _card;
 
+    /// <summary>模板里的正文滚动区：每次打开都回到顶部，不留上次的滚动位置。</summary>
+    private ScrollViewer? _scroll;
+
     /// <summary>拖卡片时记下按下位置和当时的位移，移动量按差值算，不会越拖越飘。</summary>
     private Point _pressPoint;
     private Vector _pressOffset;
@@ -166,6 +183,17 @@ public class DialogPopup : ContentControl
 
         if (e.NameScope.Find<Border>("DialogCard") is { } card)
             _card = card;
+
+        if (e.NameScope.Find<ScrollViewer>("DialogScroll") is { } scroll)
+        {
+            _scroll = scroll;
+
+            // 列表滚到边界时，贴在视口边上的那一行会被硬切成半张卡（底边一道直口）。
+            // 给滚动区挂一条上下渐隐的透明度蒙版：还有内容没露出来，那一侧的边缘就淡到透明，
+            // 卡片像滚进卡片底/顶部一样消失；滚到尽头那侧蒙版自动撤掉，末行完整显示。
+            scroll.ScrollChanged -= OnScrollChanged;
+            scroll.ScrollChanged += OnScrollChanged;
+        }
 
         // 模板里的标题栏（Panel 名为 DialogHeader）负责拖动
         if (e.NameScope.Find<Control>("DialogHeader") is { } header)
@@ -195,10 +223,26 @@ public class DialogPopup : ContentControl
         if (_card is null) return;
 
         var max = CardMaxHeight;
-        if (Bounds.Height > 0)
-            max = Math.Min(max, Math.Max(240, Bounds.Height - 24));
+        var host = Bounds.Height;
+
+        // 宿主比窗口还高（窗口被拖到比内容区还小）时按窗口里真正露得出来的那段算，
+        // 否则卡片下半截会落到窗口外，正文怎么滚都露不出最后一行
+        if (TopLevel.GetTopLevel(this) is { } top && top.ClientSize.Height > 0)
+        {
+            var offsetY = this.TranslatePoint(new Point(0, 0), top)?.Y ?? 0;
+            var visible = top.ClientSize.Height - offsetY;
+            if (visible > 0) host = host > 0 ? Math.Min(host, visible) : visible;
+        }
+
+        if (host > 0)
+            max = Math.Min(max, Math.Max(240, host - 24));
 
         _card.MaxHeight = max;
+
+        // 固定高度的弹窗（CardHeight 给了值）只靠 MaxHeight 收不回来：Height 与 MaxHeight
+        // 同时存在时按 Height 排，卡片照样顶出宿主，被外层圆角面板一刀切掉底部圆角和底距。
+        // 这里把高度本身也钉在可用范围里；没给 CardHeight（自适应）就交回模板绑定。
+        _card.Height = double.IsNaN(CardHeight) ? double.NaN : Math.Min(CardHeight, max);
     }
 
     private void UpdateHeaderCursor()
@@ -276,14 +320,103 @@ public class DialogPopup : ContentControl
         if (_card is not null) _card.RenderTransform = null;
     }
 
+    /// <summary>正文滚回顶部：布局还没跑完时先记下，等这一轮排完再补一次。</summary>
+    private void ResetScroll()
+    {
+        if (_scroll is null) return;
+
+        _scroll.Offset = default;
+        Dispatcher.UIThread.Post(
+            () =>
+            {
+                if (_scroll is not null) _scroll.Offset = default;
+                // 刚排完版视口尺寸才准，这时再算一次渐隐（内容没变时不会触发 ScrollChanged）
+                UpdateScrollFade();
+            },
+            DispatcherPriority.Loaded);
+    }
+
+    /// <summary>上下渐隐带的高度：一行卡片的一半多一点，够把「硬切」糊成「滚进去」。</summary>
+    private const double ScrollFadeSize = 26;
+
+    /// <summary>上一次算出来的蒙版状态，避免每次滚动都重建画刷。</summary>
+    private (bool Top, bool Bottom, double Viewport) _scrollFadeState;
+
+    private void OnScrollChanged(object? sender, ScrollChangedEventArgs e) => UpdateScrollFade();
+
+    /// <summary>
+    /// 只在「那一侧还藏着内容」时给那侧边缘加渐隐：滚到顶就不淡顶部，滚到底就不淡底部，
+    /// 所以最后一排能整张露出来，中间滚动时上下都是柔和过渡而不是刀口。
+    /// </summary>
+    private void UpdateScrollFade()
+    {
+        if (_scroll is null) return;
+
+        var viewport = _scroll.Viewport.Height;
+        var extent = _scroll.Extent.Height;
+        if (viewport <= 0 || extent <= 0) return;
+
+        var hasTop = _scroll.Offset.Y > 0.5;
+        var hasBottom = _scroll.Offset.Y + viewport < extent - 0.5;
+
+        if (!hasTop && !hasBottom)
+        {
+            if (_scroll.OpacityMask is not null) _scroll.OpacityMask = null;
+            _scrollFadeState = default;
+            return;
+        }
+
+        var state = (hasTop, hasBottom, Math.Round(viewport, 1));
+        if (state == _scrollFadeState) return;
+        _scrollFadeState = state;
+
+        var fade = Math.Min(ScrollFadeSize, viewport / 3);
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute),
+            EndPoint = new RelativePoint(0, viewport, RelativeUnit.Absolute),
+        };
+
+        if (hasTop)
+        {
+            brush.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
+            brush.GradientStops.Add(new GradientStop(Colors.White, fade / viewport));
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop(Colors.White, 0));
+        }
+
+        if (hasBottom)
+        {
+            brush.GradientStops.Add(new GradientStop(Colors.White, 1 - fade / viewport));
+            brush.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop(Colors.White, 1));
+        }
+
+        _scroll.OpacityMask = brush;
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
 
-        if (change.Property == IsOpenProperty && change.GetNewValue<bool>() is false)
+        if (change.Property == IsOpenProperty)
         {
-            // 关掉就把位移清掉，下次打开仍是居中的位置
-            ResetCardOffset();
+            if (change.GetNewValue<bool>())
+            {
+                // 弹窗一直挂在树上，滚动区会把上次关闭时的位置留着，
+                // 再打开就从半截开始（首行被切）。每次打开都回到顶部。
+                ResetScroll();
+            }
+            else
+            {
+                // 关掉就把位移清掉，下次打开仍是居中的位置
+                ResetCardOffset();
+            }
         }
         else if (change.Property == BoundsProperty && _card is not null)
         {
@@ -295,7 +428,7 @@ public class DialogPopup : ContentControl
                 _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
             }
         }
-        else if (change.Property == CardMaxHeightProperty)
+        else if (change.Property == CardMaxHeightProperty || change.Property == CardHeightProperty)
         {
             ApplyCardMaxHeight();
         }

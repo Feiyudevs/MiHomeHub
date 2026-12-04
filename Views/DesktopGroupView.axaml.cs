@@ -201,9 +201,12 @@ public partial class DesktopGroupView : UserControl
             ? Avalonia.Layout.VerticalAlignment.Stretch
             : Avalonia.Layout.VerticalAlignment.Top;
 
+        // 设备分区（设备卡 + 场景卡）套一层纵向滚动：手拉过高度之后窗口不再随内容长高，
+        // 卡片一多就顶出卡面被 ClipToBounds 裁掉，后面的设备永远看不到（也滑不到）。
+        // 没定高时窗口仍由 SizeToContent=Height 按内容撑高、量的是无限高约束，这层滚动条形同虚设。
         Control? content = activeZone switch
         {
-            DesktopGroupVm => new DesktopDevicesPanel(),
+            DesktopGroupVm => Scrollable(new DesktopDevicesPanel()),
             DesktopMediaVm => new DesktopMediaPanel(),
             DesktopAcVm => new DesktopAcPanel(),
             // 监控分区：画面走内置解码（macOS 用 VideoToolbox），两端同一套面板
@@ -214,6 +217,19 @@ public partial class DesktopGroupView : UserControl
         content.DataContext = activeZone;
         ZoneContentHost.Child = content;
     }
+
+    /// <summary>
+    /// 给分区内容套一层纵向滚动条：滚动条只在内容真的放不下时出现（全局样式是 8px 胶囊、悬停才亮）。
+    /// 横向一律关掉 —— 分区宽度由用户自己拉，卡片宫格会按宽度重排列数，不该出现左右滑。
+    /// </summary>
+    private static ScrollViewer Scrollable(Control child) => new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        // 滚到最底时最后一行卡片不贴着卡面被切一半
+        Padding = new Thickness(0, 0, 0, 2),
+        Content = child,
+    };
 
     private void UnloadZoneContent()
     {
@@ -826,8 +842,11 @@ public partial class DesktopGroupView : UserControl
         if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control c) return;
+        // Tag 是 "TL" / "TR" / "BL" / "BR"：左边看末位 L（左上、左下都不是以 L 开头），
+        // 上边看首位 T。用 Contains 判两位，以后再调标签顺序也不会把左半边判成右边，
+        // 那样窗口不改 X、只在右缘长出宽高，指针就在角上「不跟手」。
         var tag = c.Tag as string ?? "";
-        Host?.BeginCornerResize(fromLeft: tag.StartsWith('L'), fromTop: tag.StartsWith('T'));
+        Host?.BeginCornerResize(fromLeft: tag.Contains('L'), fromTop: tag.Contains('T'));
         e.Pointer.Capture(c);
         e.Handled = true;
     }

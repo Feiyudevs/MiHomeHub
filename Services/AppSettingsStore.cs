@@ -144,6 +144,40 @@ public static class AppSettingsStore
     public static bool? GetCameraPtzChoice(string did)
         => string.IsNullOrEmpty(did) ? null : (_cameraPtz.TryGetValue(did, out var v) ? v : null);
 
+    /// <summary>
+    /// 监控大屏每一路留下的状态：key = 摄像头 did。
+    /// 静音与停止分开记，下次打开大屏按上次的样子还原——不会一开窗又自己出声、自己取流。
+    /// 缺键 = 还没在这块大屏上动过，按全局「打开时静音」与自动播放兜底。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraWallMuted = new(StringComparer.Ordinal);
+    private static Dictionary<string, bool> _cameraWallStopped = new(StringComparer.Ordinal);
+
+    /// <summary>大屏这一路上次是不是静音；null = 没在大屏里动过。</summary>
+    public static bool? GetCameraWallMuted(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraWallMuted.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下大屏这一路的静音状态。</summary>
+    public static void SetCameraWallMuted(string did, bool muted)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_cameraWallMuted.TryGetValue(did, out var old) && old == muted) return;
+        _cameraWallMuted[did] = muted;
+        Save();
+    }
+
+    /// <summary>大屏这一路上次是不是被用户停了；null = 没在大屏里动过。</summary>
+    public static bool? GetCameraWallStopped(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraWallStopped.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下大屏这一路的停止状态（用户手动停止才算，断流、让位给独立窗不算）。</summary>
+    public static void SetCameraWallStopped(string did, bool stopped)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_cameraWallStopped.TryGetValue(did, out var old) && old == stopped) return;
+        _cameraWallStopped[did] = stopped;
+        Save();
+    }
+
     /// <summary>记下用户的选择；传 null = 忘掉这个选择，回到型号默认。</summary>
     public static void SetCameraPtzChoice(string did, bool? enabled)
     {
@@ -157,6 +191,29 @@ public static class AppSettingsStore
             if (_cameraPtz.TryGetValue(did, out var old) && old == enabled.Value) return;
             _cameraPtz[did] = enabled.Value;
         }
+        Save();
+    }
+
+    /// <summary>
+    /// 阀门的水路方向：key = 阀门 did，value = true 表示「设备关闭＝通水」（常开阀，通电才断水），
+    /// false 表示「设备打开＝通水」。米家里报成单路 switch 的水阀多是靠继电器带一只阀，
+    /// 通断和通水方向不一定对应，只能按实际接线记；缺键按「关＝通水」。
+    /// </summary>
+    private static Dictionary<string, bool> _valveWaterWhenOff = new(StringComparer.Ordinal);
+
+    /// <summary>这台阀门是不是「关闭＝通水」；没记过时按通水在关闭侧（常开阀）兜底。</summary>
+    public static bool GetValveWaterWhenOff(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return true;
+        return _valveWaterWhenOff.TryGetValue(did, out var v) ? v : true;
+    }
+
+    /// <summary>记下这台阀门的水路方向。</summary>
+    public static void SetValveWaterWhenOff(string did, bool waterWhenOff)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_valveWaterWhenOff.TryGetValue(did, out var old) && old == waterWhenOff) return;
+        _valveWaterWhenOff[did] = waterWhenOff;
         Save();
     }
 
@@ -271,6 +328,12 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         _cameraPtz[item.Name] = item.Value.ValueKind == JsonValueKind.True;
             }
+            if (root.TryGetProperty("cameraWallMuted", out var cwm) && cwm.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cwm, _cameraWallMuted);
+            if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cws, _cameraWallStopped);
+            if (root.TryGetProperty("valveWaterWhenOff", out var vwo) && vwo.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(vwo, _valveWaterWhenOff);
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("splitSwitchKeys", out var ssk))
@@ -428,6 +491,14 @@ public static class AppSettingsStore
         {
             // 偏好文件损坏时静默回落默认值
         }
+    }
+
+    /// <summary>读一份 did → bool 的映射（缺值 / 类型不对的项直接跳过）。</summary>
+    private static void ReadBoolMap(JsonElement element, Dictionary<string, bool> target)
+    {
+        foreach (var item in element.EnumerateObject())
+            if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                target[item.Name] = item.Value.ValueKind == JsonValueKind.True;
     }
 
     public static void SetAutoStart(bool on)
@@ -1016,6 +1087,9 @@ public static class AppSettingsStore
             cameraMuteOnOpen = CameraMuteOnOpen,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
+            cameraWallMuted = _cameraWallMuted,
+            cameraWallStopped = _cameraWallStopped,
+            valveWaterWhenOff = _valveWaterWhenOff,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
             trendCards = _trendCards,

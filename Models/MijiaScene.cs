@@ -202,6 +202,12 @@ public class SceneActionItem
     [JsonIgnore] public IReadOnlyList<ScenePropWrite> Writes => Payload?.PropWrites ?? Array.Empty<ScenePropWrite>();
 
     /// <summary>
+    /// 设备动作（command=action）：只给 siid + aiid，不写任何属性。
+    /// 灯的「开 / 关」、窗帘开合、空调模式这类都走它——按键要能真的动起来，就不能只认 set_properties。
+    /// </summary>
+    [JsonIgnore] public SceneActionRef? ActionRef => Payload?.ActionRef;
+
+    /// <summary>
     /// 设备组批量动作（type=4「全屋照明」一类）不写 payload.did，只在 value.filter_dids
     /// 里点名参与的设备；这些也是本条场景的控制对象，建索引时要一起算上。
     /// </summary>
@@ -338,6 +344,58 @@ public class SceneActionPayload
             return _writes;
         }
     }
+
+    [JsonIgnore] private SceneActionRef? _actionRef;
+    [JsonIgnore] private bool _actionRefParsed;
+
+    /// <summary>
+    /// 设备动作（command=action）：value 里是 {did, siid, aiid, in}。
+    /// 这类动作不写属性，只有 siid + aiid，走的是 /miotspec/action。
+    /// </summary>
+    [JsonIgnore]
+    public SceneActionRef? ActionRef
+    {
+        get
+        {
+            if (_actionRefParsed) return _actionRef;
+            _actionRefParsed = true;
+            if (!string.Equals(Command, "action", StringComparison.Ordinal)) return _actionRef = null;
+
+            JsonElement? body = null;
+            if (Value is { ValueKind: JsonValueKind.Object } v) body = v;
+            else if (ValueJson is { ValueKind: JsonValueKind.Object } vj) body = vj;
+            if (body is not { } e) return _actionRef = null;
+
+            if (!e.TryGetProperty("siid", out var siidEl) || siidEl.ValueKind != JsonValueKind.Number) return _actionRef = null;
+            if (!e.TryGetProperty("aiid", out var aiidEl) || aiidEl.ValueKind != JsonValueKind.Number) return _actionRef = null;
+
+            var actionDid = e.TryGetProperty("did", out var d) && d.ValueKind == JsonValueKind.String
+                ? d.GetString()
+                : null;
+            JsonElement? input = e.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array
+                ? inEl.Clone()
+                : null;
+
+            return _actionRef = new SceneActionRef
+            {
+                Did = string.IsNullOrWhiteSpace(actionDid) ? Did : actionDid,
+                Siid = siidEl.GetInt32(),
+                Aiid = aiidEl.GetInt32(),
+                Input = input
+            };
+        }
+    }
+}
+
+/// <summary>一条设备动作：did + siid + aiid，可选入参（in）。</summary>
+public sealed class SceneActionRef
+{
+    public string? Did { get; init; }
+    public int Siid { get; init; }
+    public int Aiid { get; init; }
+
+    /// <summary>动作入参（原始数组）：空调温度、文本指令的文本等都放这里。</summary>
+    public JsonElement? Input { get; init; }
 }
 
 /// <summary>动作里的一条属性写入目标（A 阶段只用于展示，B 阶段可直接下发）。</summary>

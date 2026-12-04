@@ -156,10 +156,11 @@ public static class SwitchKeyRunner
 
     /// <summary>
     /// 执行一支动作（「执行」或「否则」）。返回实际下发条数与跳过的动作数。
-    /// 只认 set_properties；播报 / 执行其他场景 / 设备组命令跳过并计数。
+    /// 认三种动作：set_properties 属性写、command=action 的设备动作（灯开关 / 窗帘开合 / 空调模式）、
+    /// 执行另一条场景（有 runScene 回调时）。播报 / 全屋批量命令跳过并计数。
     /// </summary>
     public static async Task<(int Applied, int Skipped, List<string> Errors)> ApplyAsync(
-        MijiaClient client, SceneActionGroup? group)
+        MijiaClient client, SceneActionGroup? group, Func<string, Task>? runScene = null)
     {
         var applied = 0;
         var skipped = 0;
@@ -173,14 +174,58 @@ public static class SwitchKeyRunner
             var isSetProps = string.IsNullOrEmpty(command)
                              || string.Equals(command, "set_properties", StringComparison.Ordinal)
                              || string.Equals(command, "set_prop", StringComparison.Ordinal);
+
+            if (payload?.DelayTime > 0)
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(payload.DelayTime, 3600)));
+
+            // 1) 设备动作：只给 siid + aiid，不写属性（灯的「开 / 关」、窗帘开合都在这条路上）
+            if (action.ActionRef is { } call)
+            {
+                if (string.IsNullOrWhiteSpace(call.Did))
+                {
+                    skipped++;
+                    continue;
+                }
+
+                try
+                {
+                    await client.RunActionWithParamsAsync(call.Did!, call.Siid, call.Aiid, call.Input);
+                    applied++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{action.DisplayText}（{ex.Message}）");
+                }
+                continue;
+            }
+
+            // 2) 执行另一条场景：场景本身能单独跑，交给回调按 scene_id 找出来执行
+            if (payload != null && !string.IsNullOrWhiteSpace(payload.SceneId))
+            {
+                if (runScene == null)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                try
+                {
+                    await runScene(payload.SceneId!);
+                    applied++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{action.DisplayText}（{ex.Message}）");
+                }
+                continue;
+            }
+
+            // 3) 属性写
             if (!isSetProps || payload == null || action.Writes.Count == 0)
             {
                 skipped++;
                 continue;
             }
-
-            if (payload.DelayTime > 0)
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(payload.DelayTime, 3600)));
 
             foreach (var write in action.Writes)
             {

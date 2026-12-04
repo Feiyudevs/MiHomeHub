@@ -25,6 +25,7 @@ internal interface ITrayIconBackend : IDisposable
 internal interface ITrayMenuCommands
 {
     event Action? ShowMainRequested;
+    event Action? OpenCameraWallRequested;
     event Action? ToggleDesktopWidgetsRequested;
     event Action? ToggleThemeRequested;
     event Action? OpenSettingsRequested;
@@ -68,6 +69,9 @@ public sealed class TrayIconHost : IDisposable
 
     /// <summary>原生菜单命令「显示主界面」（macOS）。</summary>
     public event Action? ShowMainRequested;
+
+    /// <summary>原生菜单命令「监控大屏」（macOS）。</summary>
+    public event Action? OpenCameraWallRequested;
 
     /// <summary>原生菜单命令「显示-隐藏桌面组件」（macOS）。</summary>
     public event Action? ToggleDesktopWidgetsRequested;
@@ -121,6 +125,7 @@ public sealed class TrayIconHost : IDisposable
         if (backend is ITrayMenuCommands commands)
         {
             commands.ShowMainRequested += () => ShowMainRequested?.Invoke();
+            commands.OpenCameraWallRequested += () => OpenCameraWallRequested?.Invoke();
             commands.ToggleDesktopWidgetsRequested += () => ToggleDesktopWidgetsRequested?.Invoke();
             commands.ToggleThemeRequested += () => ToggleThemeRequested?.Invoke();
             commands.OpenSettingsRequested += () => OpenSettingsRequested?.Invoke();

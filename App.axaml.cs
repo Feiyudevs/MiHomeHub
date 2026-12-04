@@ -68,6 +68,33 @@ public partial class App : Application
             base.OnFrameworkInitializationCompleted();
             return;
         }
+        // 首页滚动取证（--scroll-probe）：由程序自己逐帧推 offset 量帧间隔，跑完即退出
+        if (Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            var noShadow = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-noshadow", StringComparison.OrdinalIgnoreCase));
+            var slow = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-slow", StringComparison.OrdinalIgnoreCase));
+            var noMask = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-nomask", StringComparison.OrdinalIgnoreCase));
+            Dispatcher.UIThread.Post(async () =>
+            {
+                var code = 2;
+                try
+                {
+                    code = await Services.ScrollProbe.RunAsync(noShadow, slow, noMask);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[scroll-probe] EXCEPTION: " + ex);
+                }
+                Environment.Exit(code);
+            }, DispatcherPriority.Background);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
+
         // 卡片投影偏好可能在启动前就是关闭状态，先落到资源再建窗口，避免首帧闪一下投影
         CardShadowScope.Apply(AppSettingsStore.CardShadow);
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -338,6 +365,7 @@ public partial class App : Application
     {
         _trayMenu = new TrayMenuWindow((MainViewModel)main.DataContext!);
         _trayMenu.ShowMainRequested += () => ShowMainWindow(main);
+        _trayMenu.OpenCameraWallRequested += () => OpenCameraWall(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
         _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
@@ -365,6 +393,7 @@ public partial class App : Application
 
                 // macOS：状态栏图标点开的是原生菜单，交互全走这些命令
                 _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
+                _trayIcon.OpenCameraWallRequested += () => OpenCameraWall(main);
                 _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
                 _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
                 _trayIcon.OpenSettingsRequested += () => OpenSettings(main);
@@ -459,6 +488,21 @@ public partial class App : Application
     /// 显示时内容树重建，绑定的 <c>IsSettingsOpen</c> 已经是 true，弹窗直接就在。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 托盘「监控大屏」：直接打开独立的大屏窗，不把主界面叫出来。
+    /// 家里还没有摄像头时退回主界面，避免弹出一扇空窗。
+    /// </summary>
+    private static void OpenCameraWall(MainWindow main)
+    {
+        if (main.DataContext is not MainViewModel vm) return;
+        if (vm.CamerasForWall.Count == 0)
+        {
+            ShowMainWindow(main);
+            return;
+        }
+        vm.OpenCameraListCommand.Execute(null);
+    }
+
     private static void OpenSettings(MainWindow main)
     {
         if (main.DataContext is MainViewModel vm) vm.OpenSettingsCommand.Execute(null);

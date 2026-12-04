@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Collections.Generic;
+using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace MiHomeHub.ViewModels;
@@ -27,6 +29,38 @@ public sealed partial class RemoteKeyItem : ObservableObject
     [ObservableProperty] private string _tooltip = "";
 
     [ObservableProperty] private bool _isBusy;
+
+    /// <summary>按下去之后的临时结果（执行中 / 已执行 2 项 / 条件不满足…），过一会儿自动退回 <see cref="SubText"/>。</summary>
+    [ObservableProperty] private string? _flashText;
+
+    /// <summary>键面第二行真正显示的内容：有结果先说结果，说完回到绑定条数。</summary>
+    public string StatusText => string.IsNullOrEmpty(FlashText) ? SubText : FlashText;
+
+    partial void OnFlashTextChanged(string? value) => OnPropertyChanged(nameof(StatusText));
+
+    partial void OnSubTextChanged(string value) => OnPropertyChanged(nameof(StatusText));
+
+    private int _flashSeq;
+
+    /// <summary>
+    /// 在键面上说一句结果。<paramref name="holdMs"/> 为 0 表示一直留着，等下一次再说。
+    /// </summary>
+    public void Flash(string text, int holdMs = 3600)
+    {
+        var seq = ++_flashSeq;
+        FlashText = text;
+        if (holdMs > 0) _ = ClearLaterAsync(seq, holdMs);
+    }
+
+    private async Task ClearLaterAsync(int seq, int holdMs)
+    {
+        await Task.Delay(holdMs);
+        if (seq != _flashSeq) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (seq == _flashSeq) FlashText = null;
+        });
+    }
 
     /// <summary>换手势 / 场景刷新后重算这一键的说明。</summary>
     public void SetBinding(string gestureLabel, int count, IReadOnlyList<string> otherGestures)

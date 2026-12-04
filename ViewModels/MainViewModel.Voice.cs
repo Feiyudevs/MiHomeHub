@@ -79,6 +79,15 @@ public partial class MainViewModel : ObservableObject
     public IReadOnlyList<string> CameraDids
         => CameraOptions.Select(o => o.Value as string ?? "").Where(d => d.Length > 0).ToList();
 
+    /// <summary>
+    /// 首页「监控」卡与监控大屏的同一份清单：上屏的摄像头，在线的排前面，再按名称。
+    /// 与统计卡数字（<see cref="CameraOnlineCount"/> / <see cref="CameraTotalText"/>）同口径。
+    /// </summary>
+    public IReadOnlyList<MijiaDevice> CamerasForWall =>
+        OrderDevices(_visibleDevices.Where(d => d.IsCamera))
+            .OrderBy(d => d.IsOnline ? 0 : 1)
+            .ToList();
+
     partial void OnHasSpeakerChanged(bool value)
     {
         OnPropertyChanged(nameof(TrayMediaSlot));
@@ -361,8 +370,8 @@ public partial class MainViewModel : ObservableObject
         SetVoiceHint("发送中…", false);
         try
         {
-            await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text);
-            SetVoiceHint($"已发送给 {d.Name}：{text}", false);
+            await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, silent: true);
+            SetVoiceHint($"已让 {d.Name} 静默执行：{text}", false);
             Log($"已让小爱执行：{text}");
             VoiceText = "";
         }
@@ -898,7 +907,7 @@ public partial class MainViewModel : ObservableObject
             {
                 try
                 {
-                    await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label);
+                    await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label, silent: true);
                     sent = true;
                 }
                 catch (Exception ex)
@@ -970,7 +979,7 @@ public partial class MainViewModel : ObservableObject
                 {
                     try
                     {
-                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "播放音乐");
+                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "播放音乐", silent: true);
                         d.IsPlaying = true;
                         d.PlayingState = 1;
                         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
@@ -1006,14 +1015,14 @@ public partial class MainViewModel : ObservableObject
             {
                 if (d.PlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.PlaySiid, d.PlayAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
-                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "继续播放");
+                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "继续播放", silent: true);
                 else return await TryMinaPlayOperationAsync(d, "play");
             }
             else
             {
                 if (d.PauseSiid > 0) await client.RunActionAsync(d.TargetDid, d.PauseSiid, d.PauseAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
-                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "暂停播放");
+                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "暂停播放", silent: true);
                 else return await TryMinaPlayOperationAsync(d, "pause");
             }
             return true;

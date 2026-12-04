@@ -66,7 +66,7 @@ public partial class DesktopGroupPickVm : ObservableObject
                 Id = g.Id,
                 Name = g.Name,
                 Count = g.Dids.Count,
-                Contains = Device != null && g.Dids.Contains(Device.Did)
+                Contains = Device != null && g.Dids.Contains(Device.CardKey)
             });
         }
         OnPropertyChanged(nameof(IsEmpty));

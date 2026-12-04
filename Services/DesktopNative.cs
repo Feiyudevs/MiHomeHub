@@ -89,6 +89,9 @@ internal static class DesktopNative
     // ---- 窗口消息（Z 序 / 激活） ----
     public const uint WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_NCHITTEST = 0x0084;
+    /// <summary>别的进程（任务栏 / 托盘 / Alt+Tab / 外壳工具）来问窗口图标。</summary>
+    public const uint WM_GETICON = 0x007F;
+    public const uint WM_SETICON = 0x0080;
     public const uint WM_SIZE = 0x0005;
     public const uint WM_WINDOWPOSCHANGING = 0x0046;
     public const uint WM_WINDOWPOSCHANGED = 0x0047;
@@ -112,6 +115,10 @@ internal static class DesktopNative
     // ---- 窗口消息（桌面重合成，广播到所有顶层窗口） ----
     public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_DWMCOMPOSITIONCHANGED = 0x031E;
+    /// <summary>窗口跨到另一块不同缩放比例的屏上时发来，lParam 指向系统建议的新矩形。</summary>
+    public const uint WM_DPICHANGED = 0x02E0;
+    /// <summary>系统菜单命令：Win+↓ / 任务栏右键「还原」「最大化」等走的都是它。</summary>
+    public const uint WM_SYSCOMMAND = 0x0112;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct WINDOWPOS

@@ -38,6 +38,32 @@
         <Style Selector="Button.QueueIcon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
         </Style>
+        <!-- 音量入口：和桌面媒体卡同一套——左下角一颗胶囊（喇叭 + 百分比），点开才弹滑杆 -->
+        <Style Selector="Button.PanelVol">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="9,0,10,0" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <!-- 默认模板的 :pointerover 会自己给内容层刷一层主题悬停色（深色主题下发白），
+             所以静止 / 悬停 / 按下都压到内容层上指定，别让它自己挑颜色 -->
+        <Style Selector="Button.PanelVol /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="CornerRadius" Value="14" />
+        </Style>
+        <Style Selector="Button.PanelVol:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.PanelVol:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.PanelVol:pressed /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
         <Style Selector="ProgressBar.TrackBar">
             <Setter Property="Height" Value="3" />
             <Setter Property="MinHeight" Value="3" />
@@ -159,29 +185,52 @@
                 </Grid>
             </StackPanel>
 
-            <!-- 音量单独一行靠右，不再和三键挤同一行：底部三键要按卡片中线绝对居中 -->
-            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center"
-                        HorizontalAlignment="Right"
-                        IsVisible="{Binding MediaHasVolume}">
-                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
-                    <Panel Width="24" Height="24">
-                        <Path Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.9"
-                              StrokeLineCap="Round" StrokeJoin="Round"
-                              Data="{StaticResource GeoVolume}" />
-                    </Panel>
-                </Viewbox>
-                <Slider x:Name="VolSlider" Width="84" Classes="DrSlider"
-                        Minimum="0" Maximum="100" TickFrequency="1" VerticalAlignment="Center"
-                        IsEnabled="{Binding MediaSpeaker.IsOnline}"
-                        Value="{Binding MediaSpeaker.SpeakerVolume, Mode=TwoWay}" />
-                <TextBlock FontSize="11.5" FontWeight="SemiBold" MinWidth="28"
-                           TextAlignment="Right" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Text2Brush}"
-                           Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
-            </StackPanel>
-
-            <!-- 底部控制行：整行铺满，三键按卡片中线绝对居中；队列图标贴右缘，单独一层，不参与三键定位 -->
+            <!-- 底部控制行：整行铺满，三键按卡片中线绝对居中；
+                 音量贴左、队列贴右，各自单独一层，都不参与三键定位 -->
             <Panel>
+                <!-- 音量：只留一颗胶囊读数，滑条放进点开的浮层里（和桌面媒体卡同一个交互） -->
+                <Button x:Name="VolBtn" Classes="PanelVol"
+                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                        IsVisible="{Binding MediaHasVolume}"
+                        Click="OnVolumeClick" ToolTip.Tip="音量">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <Viewbox Width="13" Height="13" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="{StaticResource GeoVolume}" />
+                            </Panel>
+                        </Viewbox>
+                        <TextBlock FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                   Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
+                    </StackPanel>
+                </Button>
+                <!-- 音量浮层：点胶囊在它下方弹出；点面板别处 / 关掉浮层 / 窗口失焦都收起 -->
+                <Popup x:Name="VolPopup" Placement="Bottom" VerticalOffset="6"
+                       IsLightDismissEnabled="False" IsOpen="False">
+                    <Border Background="{DynamicResource CardSolidBrush}"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                            CornerRadius="14" Padding="12,10,12,6"
+                            BoxShadow="0 10 24 0 #33000000">
+                        <StackPanel Width="186" Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="音量" FontSize="10.5" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <Border Grid.Column="1" Background="{DynamicResource AccentSoftBrush}"
+                                        CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
+                                    <TextBlock FontSize="11" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Accent2Brush}"
+                                               Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
+                                </Border>
+                            </Grid>
+                            <Slider x:Name="VolSlider" Classes="DrSlider"
+                                    Minimum="0" Maximum="100" TickFrequency="1"
+                                    IsEnabled="{Binding MediaSpeaker.IsOnline}"
+                                    Value="{Binding MediaSpeaker.SpeakerVolume, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Border>
+                </Popup>
                 <!-- 主键是这块唯一的强色块，两侧键让位给它 -->
                 <StackPanel Orientation="Horizontal" Spacing="7"
                             HorizontalAlignment="Center" VerticalAlignment="Center">

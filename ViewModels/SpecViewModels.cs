@@ -275,7 +275,11 @@ public sealed partial class MetricTileVm : ObservableObject
     [ObservableProperty] private bool _isDailyEnergy;
 
     /// <summary>归一后的指标标准键，写进 app.json 的 cardMetrics；同一指标的厂商别名共用一项配置。</summary>
-    public string Name => CardMetricsCatalog.StandardMetricName(Def.Name) ?? Def.Name;
+    /// <remarks>燃气报警器的状态属性在规格里叫 status，标准键由外显目录按设备归到 gas-status。</remarks>
+    public string Name => NameOverride ?? CardMetricsCatalog.StandardMetricName(Def.Name) ?? Def.Name;
+
+    /// <summary>标准键的显式覆盖：属性名本身看不出属于哪个指标时（如 status）由调用方给出。</summary>
+    public string? NameOverride { get; init; }
 
     /// <summary>格式化后的读数（含单位），没读到前显示占位。</summary>
     [ObservableProperty] private string _valueText = "—";
@@ -298,7 +302,11 @@ public sealed partial class SpecActionVm : ObservableObject
 
     public string Title => TitleOverride ?? Def.Desc;
 
-    partial void OnIsConfirmingChanged(bool value) => OnPropertyChanged(nameof(ButtonText));
+    partial void OnIsConfirmingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(TileText));
+    }
 
-    public string ButtonText => IsConfirming ? "确认执行" : "执行";
+    /// <summary>顶部动作格里的按钮文案：平常就是动作名，进确认态时整格改成「确认执行」。</summary>
+    public string TileText => IsConfirming ? "确认执行" : Title;
 }

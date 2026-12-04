@@ -27,7 +27,7 @@
     <ctl:DialogPopup CardWidth="440" CardMaxHeight="620"
                      CanDrag="False"
                      ContentMargin="28,16,6,8"
-                     Title="更改信息"
+                     Title="编辑信息"
                      Subtitle="只改本机显示，不影响米家"
                      IsOpen="True"
                      CloseCommand="{Binding CloseDrawerInfoPopupCommand}">

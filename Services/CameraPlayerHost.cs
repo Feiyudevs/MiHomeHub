@@ -32,8 +32,9 @@ public static class CameraPlayerHost
     /// <summary>
     /// 打开（或唤起）这台摄像头的窗。已经在开着就只激活、不重开。
     /// 调用方负责把自己那边的小画面停掉，避免同一个摄像头解两路。
+    /// <paramref name="startMuted"/> 为空时按全局「打开时静音」；从监控大屏放大时传这一格当前的状态。
     /// </summary>
-    public static void Open(MainViewModel main, MijiaDevice device)
+    public static void Open(MainViewModel main, MijiaDevice device, bool? startMuted = null)
     {
         if (string.IsNullOrEmpty(device.Did)) return;
 
@@ -44,7 +45,7 @@ public static class CameraPlayerHost
         }
 
         var did = device.Did;
-        var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen);
+        var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted);
         var window = new CameraPlayerWindow { DataContext = vm };
         Windows[did] = window;
 
