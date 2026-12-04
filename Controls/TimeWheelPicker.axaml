@@ -65,10 +65,10 @@
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
         </Style>
         <Style Selector="Border.TimeCell.sel">
-            <Setter Property="Background" Value="{DynamicResource AccentFillBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
         </Style>
         <Style Selector="Border.TimeCell.sel TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource AccentInkBrush}" />
+            <Setter Property="Foreground" Value="White" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
     </UserControl.Styles>

@@ -36,7 +36,7 @@
         <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
     </Style>
     <Style Selector="Button.CamPtzChip.On Path">
-        <Setter Property="Stroke" Value="{DynamicResource AccentFillBrush}" />
+        <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
     </Style>
 
     <!-- 方向盘本体：默认整盘透明、不参与命中，鼠标进画面后 0.18s 淡入，离开淡出 -->
@@ -66,6 +66,6 @@
         <Setter Property="Stroke" Value="{DynamicResource CamPtzGlyphOnBrush}" />
     </Style>
     <Style Selector="Ellipse.PtzDotOn">
-        <Setter Property="Fill" Value="{DynamicResource AccentFillBrush}" />
+        <Setter Property="Fill" Value="{DynamicResource AccentBrush}" />
     </Style>
 </Styles>

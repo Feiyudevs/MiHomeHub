@@ -22,7 +22,7 @@
                 <ControlTemplate>
                     <Border Name="SetupBd"
                             CornerRadius="23"
-                            Background="{DynamicResource MainActionBrush}"
+                            Background="{DynamicResource PrimaryBtnBrush}"
                             BoxShadow="0 2 8 #00000040"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -33,10 +33,10 @@
             </Setter>
         </Style>
         <Style Selector="Button.BtnPrimary.SetupPrimary:pointerover /template/ Border#SetupBd">
-            <Setter Property="Background" Value="{DynamicResource MainActionHoverBrush}" />
+            <Setter Property="Background" Value="{DynamicResource Accent2Brush}" />
         </Style>
         <Style Selector="Button.BtnPrimary.SetupPrimary:pressed /template/ Border#SetupBd">
-            <Setter Property="Background" Value="{DynamicResource MainActionPressBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
         </Style>
         <Style Selector="Button.BtnPrimary.SetupPrimary:disabled /template/ Border#SetupBd">
             <Setter Property="Opacity" Value="0.45" />

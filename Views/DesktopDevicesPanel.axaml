@@ -118,12 +118,12 @@
              覆盖用平铺值而非主题字典：分区弹层要求恒浅色，不随应用深浅主题漂移。
              菜单底色走全局 SelBg* 键（见 Brushes.axaml），这里同样覆盖成浅主题那一档。 -->
         <SolidColorBrush x:Key="MenuBgBrush" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="MenuLineBrush" Color="#14181F14" />
+        <SolidColorBrush x:Key="MenuLineBrush" Color="#140F172A" />
         <SolidColorBrush x:Key="SelBgBrush" Color="#7C5CFC" />
         <SolidColorBrush x:Key="SelBgHoverBrush" Color="#9C8BFF" />
         <SolidColorBrush x:Key="SelBgPressBrush" Color="#6A4BEA" />
         <SolidColorBrush x:Key="SelTextBrush" Color="#FFFFFF" />
-        <SolidColorBrush x:Key="MenuTextBrush" Color="#5C6656" />
+        <SolidColorBrush x:Key="MenuTextBrush" Color="#4B5563" />
 
         <!-- 分区里的场景卡：与设备卡同一套玻璃底、同一档高度，点整卡直接执行。
              外壳（圆角 + 细描边 + 内距）照设备卡右键菜单那份本地 Template，弹层样式应用时机不可控，本地值最稳 -->

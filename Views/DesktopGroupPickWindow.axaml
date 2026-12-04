@@ -107,11 +107,13 @@
                                                 BorderBrush="{DynamicResource LineStrongBrush}"
                                                 IsVisible="{Binding !IsSelected}" />
                                         <Border Width="20" Height="20" CornerRadius="10"
-                                                Background="{DynamicResource AccentFillBrush}"
+                                                Background="{DynamicResource AccentBrush}"
                                                 IsVisible="{Binding IsSelected}">
+                                            <!-- 勾的宽高按几何比例给足（16:11），Uniform 缩放后没有纵向留白，
+                                                 才不会出现勾整体偏上的错觉 -->
                                             <Path Width="12" Height="8.25" Stretch="Uniform"
                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  Stroke="{DynamicResource AccentInkBrush}" StrokeThickness="2"
+                                                  Stroke="White" StrokeThickness="2"
                                                   StrokeLineCap="Round" StrokeJoin="Round"
                                                   Data="M4 12 L9 17 L20 6" />
                                         </Border>

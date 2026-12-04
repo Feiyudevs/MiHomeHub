@@ -140,7 +140,7 @@
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.RoomTab.on">
-            <Setter Property="Foreground" Value="{DynamicResource AccentInkBrush}" />
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
         </Style>
         <Style Selector="Button.RoomTab.on /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource PickCardOnBrush}" />
