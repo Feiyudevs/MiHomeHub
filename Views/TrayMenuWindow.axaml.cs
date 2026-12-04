@@ -134,8 +134,11 @@ public partial class TrayMenuWindow : Window
         FitToContent();
         DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
         PlaceNear(screen, anchor);
+        RuntimeDiagnostics.Phase("traymenu.show");
         Show();
+        RuntimeDiagnostics.Phase("traymenu.activate");
         Activate();
+        RuntimeDiagnostics.Phase("idle");
         AnimateIn();
     }
 
@@ -181,6 +184,18 @@ public partial class TrayMenuWindow : Window
     {
         base.OnKeyDown(e);
         if (e.Key == Key.Escape) Dismiss();
+    }
+
+    /// <summary>
+    /// 菜单只该隐藏、不该关闭：窗口一旦被真正关掉（Alt+F4、系统菜单），
+    /// 之后再 Show 会抛「Cannot re-show a closed window」，右键菜单就永远出不来了。
+    /// 应用退出（lifetime 关闭）时放行。
+    /// </summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown) return;
+        e.Cancel = true;
+        Dismiss();
     }
 
     private void OnShowMainClick(object? sender, RoutedEventArgs e)

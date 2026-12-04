@@ -24,7 +24,7 @@ public partial class MainWindow
     /// 可见时做完整 GC（尤其 LOH 压缩）会暂停 UI 线程：实测滚轮停下 1.5s 后触发的那次回收
     /// 连续冻了 58.9ms + 39.1ms，正好落在用户滚完列表、把鼠标移向卡片的瞬间；
     /// 回收末尾的 SetProcessWorkingSetSize 还会清空工作集，让随后的鼠标移动去缺页。
-    /// 所以可见期间不再自动回收，内存回落交给 Hide / 最小化时的 RequestReleasedContentTrim。
+    /// 所以可见期间不再自动回收，内存回落交给收起后那次延迟回收（见 ContentKeepAlive）。
     /// </summary>
     private bool CanRunAutomaticMemoryTrimmers =>
         !_memoryTrimmersClosed && (!IsVisible || WindowState == WindowState.Minimized);
@@ -73,6 +73,8 @@ public partial class MainWindow
         // 每次进入后台只整理一次：Hide / 最小化时已经做过 TrimReleasedUi，
         // 这里再补一次，避免常驻托盘期间每隔 30 秒反复全量 GC。
         if (_idleTrimmed || DateTimeOffset.UtcNow - _backgroundSince < IdleTrimDelay) return;
+        // 主界面内容还留着时不整理：这段时间点托盘图标要秒开，压掉工作集只会让唤回去缺页。
+        if (_mainContentRoot is not null) return;
 
         if (MemoryTrimmer.TryTrim(out _))
         {

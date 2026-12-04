@@ -403,6 +403,21 @@ public partial class App : Application
         if (main.IsVisible) Start(null, EventArgs.Empty);
         else main.Opened += Start;
 
+        // 启动指纹：出问题的机器把 crash.log 发回来，一行就能看出渲染路线和屏幕环境，
+        // 不用再让对方一条条回答「硬件加速开没开、几块屏、什么缩放」。
+        try
+        {
+            var screen = main.Screens.ScreenFromWindow(main) ?? main.Screens.Primary;
+            Services.RuntimeDiagnostics.Note(
+                $"startup os={Environment.OSVersion.Version} gpu={Program.GpuRenderingEnabled} " +
+                $"silent={silent} screens={main.Screens.All.Count} scale={screen?.Scaling} " +
+                $"bounds={screen?.Bounds} work={screen?.WorkingArea}");
+        }
+        catch
+        {
+            // 取证日志失败不影响启动
+        }
+
         desktop.Exit += (_, _) =>
         {
             _trayIcon?.Dispose();
@@ -415,13 +430,23 @@ public partial class App : Application
     {
         if (_trayMenu is null) return;
         _trayMenuOpenedAt = DateTime.UtcNow;
-        // 按托盘图标的真实位置定位；图标记不到时退回鼠标位置（比如收在溢出区里）
-        var cursor = TrayMenuWindow.CursorPosition();
-        var anchor = _trayIcon?.IconRect() is { } rect
-            ? new PixelPoint(rect.X + rect.Width / 2, rect.Y + rect.Height / 2)
-            : cursor;
+        // 锚点直接用鼠标：右键那一刻指针就压在图标上，差几个像素看不出来。
+        // 不再调 Shell_NotifyIconGetRect —— 那是跨进程 shell 调用，托盘线程忙的时候
+        // 会把 UI 线程一起拖住（表现就是点托盘图标后整段界面没反应），不值得为居中差冒这个险。
+        var anchor = TrayMenuWindow.CursorPosition();
         var screens = main.Screens;
-        _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+        var started = Environment.TickCount64;
+        Services.RuntimeDiagnostics.Phase("traymenu.open");
+        try
+        {
+            _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+        }
+        finally
+        {
+            Services.RuntimeDiagnostics.Phase("idle");
+            var spent = Environment.TickCount64 - started;
+            if (spent >= 300) Services.RuntimeDiagnostics.Note($"traymenu.open 慢 {spent}ms");
+        }
     }
 
     /// <summary>
@@ -453,9 +478,23 @@ public partial class App : Application
             Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
         }
 
-        if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
-        if (!main.IsVisible) main.Show();
-        main.Activate();
+        var started = Environment.TickCount64;
+        Services.RuntimeDiagnostics.Phase("showmain.show");
+        try
+        {
+            if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
+            if (!main.IsVisible) main.Show();
+            Services.RuntimeDiagnostics.Phase("showmain.activate");
+            // 已经是前台时不再走一遍 SetForegroundWindow：这一步会把前台权在进程之间交接，
+            // 交接过程要等当前前台窗口的线程应答，对方恰好忙的时候就白等。
+            if (!main.IsActive) main.Activate();
+        }
+        finally
+        {
+            Services.RuntimeDiagnostics.Phase("idle");
+            var spent = Environment.TickCount64 - started;
+            if (spent >= 300) Services.RuntimeDiagnostics.Note($"showmain 慢 {spent}ms");
+        }
         Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity} state={main.WindowState}");
 
         if (OperatingSystem.IsMacOS())

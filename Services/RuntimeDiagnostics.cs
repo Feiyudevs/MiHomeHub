@@ -35,6 +35,14 @@ internal static class RuntimeDiagnostics
     private static bool _hangWatchStarted;
     private static long _lastHangLogAt;
 
+    /// <summary>
+    /// 界面线程此刻正在做的事。调用方在可疑步骤前后各打一次点（结束时打回 "idle"）。
+    /// 卡死日志靠它说明「卡在哪一步」——只写「卡了 30 秒」是没法定位的，
+    /// 写「卡在 chrome.repair（DWM 压窗口外框）」才知道该去动哪。
+    /// </summary>
+    private static long _phaseAt;
+    private static string _phase = "idle";
+
     private static string LogPath => Path.Combine(AppPaths.Dir, FileName);
 
     /// <summary>挂上托管异常记录。只碰 AppDomain / TaskScheduler，可以在 Avalonia 初始化之前调用。</summary>
@@ -64,6 +72,24 @@ internal static class RuntimeDiagnostics
         {
             // 没有 UI 线程（安装器 / 各种探针），忽略
         }
+    }
+
+    /// <summary>给界面线程打个「正在做什么」的标记；步骤结束时打回 "idle"。</summary>
+    public static void Phase(string name)
+    {
+        _phase = name;
+        Interlocked.Exchange(ref _phaseAt, Environment.TickCount64);
+    }
+
+    /// <summary>随手记一条现场（例如某一步比正常慢很多），带时间戳进 crash.log。</summary>
+    public static void Note(string text) => WriteRaw($"note: {text}");
+
+    private static string PhaseText()
+    {
+        var name = _phase;
+        var at = Interlocked.Read(ref _phaseAt);
+        var spent = at == 0 ? 0 : Environment.TickCount64 - at;
+        return $"{name}（已停留 {spent}ms）";
     }
 
     /// <summary>界面线程看门狗：在后台线程每秒投一次空操作，没被处理就记一次卡顿。</summary>
@@ -96,12 +122,12 @@ internal static class RuntimeDiagnostics
                 if (now - Interlocked.Read(ref _lastHangLogAt) >= HangLogCooldownMs)
                 {
                     Interlocked.Exchange(ref _lastHangLogAt, now);
-                    WriteRaw($"hang: 界面线程 {HangThresholdMs}ms 内没有响应，仍在等它恢复…");
+                    WriteRaw($"hang: pid={Environment.ProcessId} 界面线程 {HangThresholdMs}ms 内没有响应，最后停在 {PhaseText()}，仍在等它恢复…");
                 }
 
                 // 一直等到它真的处理完这一拍，把总卡顿时长补记一条
                 while (!pending.Task.Wait(2000)) { }
-                WriteRaw($"hang: 界面线程恢复，这次卡顿约 {Environment.TickCount64 - started}ms");
+                WriteRaw($"hang: pid={Environment.ProcessId} 界面线程恢复，这次卡顿约 {Environment.TickCount64 - started}ms，停在 {PhaseText()}");
             }
             catch
             {

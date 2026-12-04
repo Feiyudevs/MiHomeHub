@@ -353,6 +353,9 @@ internal sealed class Program
         }
     }
 
+    /// <summary>本次进程实际选的渲染路线（设置 + 命令行覆盖），只给启动取证日志用。</summary>
+    internal static bool GpuRenderingEnabled => UseGpuRendering;
+
     /// <summary>
     /// 合成后端：默认用 WinUIComposition（Windows.UI.Composition），**不再默认走 DirectComposition**。
     /// 11.3.x 的 DirectComposition 合成循环不按垂直同步等待（WaitForCommitCompletion 常立即返回），

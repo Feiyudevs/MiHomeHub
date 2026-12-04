@@ -128,13 +128,13 @@
         <Style Selector="Button.BtnPrimary">
             <Setter Property="Height" Value="34"/>
             <Setter Property="Padding" Value="16,0"/>
-            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Foreground" Value="{DynamicResource MainActionInkBrush}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource PrimaryBtnBrush}"
+                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource MainActionBrush}"
                             BoxShadow="0 2 8 #00000040"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -144,10 +144,10 @@
             </Setter>
         </Style>
         <Style Selector="Button.BtnPrimary:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource Accent2Brush}"/>
+            <Setter Property="Background" Value="{DynamicResource MainActionHoverBrush}"/>
         </Style>
         <Style Selector="Button.BtnPrimary:pressed /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource MainActionPressBrush}"/>
         </Style>
         <Style Selector="Button.BtnPrimary:disabled /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.45"/>

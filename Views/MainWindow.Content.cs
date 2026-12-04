@@ -28,6 +28,15 @@ public partial class MainWindow
     private INameScope? _mainContentScope;
     private MainViewModel? _observedMainViewModel;
     private DispatcherTimer? _releasedContentTrimTimer;
+    private DispatcherTimer? _contentReleaseTimer;
+
+    /// <summary>
+    /// 收进托盘后主界面内容的保留时长。以前一隐藏就把整棵树拆掉、紧接着做两轮压缩 GC，
+    /// 再点托盘图标又要整棵重建 —— 用户看到的就是「点了没反应，过半天窗口才出来」。
+    /// 先留这么久，期间唤回是秒开；超过才拆树回收内存，常驻托盘的空闲进程照样能瘦下来。
+    /// </summary>
+    private static readonly TimeSpan ContentKeepAlive = TimeSpan.FromSeconds(60);
+
     private bool _deferInitialContent;
     private bool _presentingHiddenFrame;
     private bool _changingMainContent;
@@ -71,16 +80,45 @@ public partial class MainWindow
 
     private void UpdateMainContentLifetime()
     {
-        if (_changingMainContent) return;
+        if (_changingMainContent || _presentingHiddenFrame) return;
         // macOS 上「最小化」是把窗口收进 Dock，界面必须留着：
         // 之前这里在 WindowState==Minimized 时把整棵主界面树拆掉，可还原时
         // （原生 deminiaturize 不保证回填 Avalonia 的 WindowState）根本不会再触发
         // Show()，于是窗口回来了、主界面却是空的。现在 macOS 只在真正隐藏时才拆。
         var keepContentWhileMinimized = OperatingSystem.IsMacOS();
         if (!IsVisible || (WindowState == WindowState.Minimized && !keepContentWhileMinimized))
-            ReleaseMainContent();
-        else if (!_deferInitialContent && !_presentingHiddenFrame)
+            ScheduleContentRelease();
+        else if (!_deferInitialContent)
+        {
+            StopContentRelease();
             EnsureMainContent();
+        }
+    }
+
+    /// <summary>收起后先留着内容，过 <see cref="ContentKeepAlive"/> 再拆；期间唤回不走重建。</summary>
+    private void ScheduleContentRelease()
+    {
+        if (_memoryTrimmersClosed || _contentReleaseTimer is not null) return;
+        _contentReleaseTimer = new DispatcherTimer { Interval = ContentKeepAlive };
+        _contentReleaseTimer.Tick += (_, _) =>
+        {
+            StopContentRelease();
+            if (_memoryTrimmersClosed || IsVisible) return;
+            // 静默启动那种从没建过界面的情况不必再走一帧
+            if (_mainContentRoot is null) return;
+            ReleaseMainContent();
+            // 释放时已经压过一次工作集，别让空闲整理定时器再补一轮全量 GC
+            _idleTrimmed = true;
+            // 树拆完再做那帧 0 透明度的 Show/Hide，专门放掉合成器里的旧画面。
+            ScheduleGpuResourceRelease();
+        };
+        _contentReleaseTimer.Start();
+    }
+
+    private void StopContentRelease()
+    {
+        _contentReleaseTimer?.Stop();
+        _contentReleaseTimer = null;
     }
 
     // 标题栏按钮按平台二选一：macOS 用左上角红绿灯，Windows 用右上角三按钮。
@@ -99,6 +137,7 @@ public partial class MainWindow
         if (!Resources.TryGetResource("MainWindowUiTemplate", ActualThemeVariant, out var resource)
             || resource is not DataTemplate template) return;
         _changingMainContent = true;
+        MiHomeHub.Services.RuntimeDiagnostics.Phase("content.build");
         try
         {
             var built = TemplateContent.Load(template.Content)
@@ -126,7 +165,7 @@ public partial class MainWindow
             MiHomeHub.Services.DesktopLog.Write($"[content] EXCEPTION {ex.GetType().Name}: {ex.Message}");
             throw;
         }
-        finally { _changingMainContent = false; }
+        finally { _changingMainContent = false; MiHomeHub.Services.RuntimeDiagnostics.Phase("idle"); }
     }
 
     private void ReleaseMainContent()

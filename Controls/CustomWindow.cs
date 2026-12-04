@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -39,8 +40,12 @@ public class CustomWindow : Window
     private DispatcherTimer? _watchdog;
     private readonly List<IDisposable> _delayedRepairs = new();
     private bool _repairing;
+    private bool _repairPosted;
     private bool _surfaceMaximized;
     private PixelRect? _lastNormalOuter;
+
+    /// <summary>诊断开关：置位后只做首帧压框，不再自愈（见 <see cref="RepairDisabled"/>）。</summary>
+    private static bool? _repairDisabled;
 
     // 系统模态「移动 / 缩放」循环（WM_ENTERSIZEMOVE → WM_EXITSIZEMOVE）。
     // 这期间窗口矩形每帧都在变：任何对几何的改写都会变成肉眼可见的回弹，
@@ -396,7 +401,16 @@ public class CustomWindow : Window
 
         InstallWndProc();
         WindowChrome.EnsureClean(_hwnd, CanResize);
-        StartWatchdog();
+        if (RepairDisabled)
+        {
+            // 诊断模式：只压这一帧，之后不再碰 DWM。用来在少数机器上做 A/B：
+            // 关掉自愈以后「点托盘整机卡死」消失，就说明问题出在这条 DWM 自愈链上。
+            DesktopLog.Write("chrome repair disabled（no-chrome-repair.off / MIHOMEHUB_NO_CHROME_REPAIR）");
+        }
+        else
+        {
+            StartWatchdog();
+        }
         RefreshSurfaceGeometry();
     }
 
@@ -441,18 +455,74 @@ public class CustomWindow : Window
     private void OnWatchdogTick(object? sender, EventArgs e)
     {
         EnsureWndProc();   // Avalonia 可能在状态变化时重装 WndProc，重新接上
+        // 收进托盘 / 最小化时连 DWM 查询都不要做：这条看门狗是每 500ms 一次的后台动作，
+        // 窗口不可见时它唯一的作用就是在坏掉的 DWM 上反复试探。
+        if (!IsVisible || WindowState == WindowState.Minimized) return;
         RepairNow();
+    }
+
+    /// <summary>
+    /// 诊断用：完全关掉窗框自愈（环境变量 MIHOMEHUB_NO_CHROME_REPAIR=1，或数据目录放一个
+    /// no-chrome-repair.off）。只在极少数机器上「点托盘就整机卡死」时用来做 A/B 定位，
+    /// 关掉后状态变化仍可能让系统外框短暂露出来，不能当常规配置。
+    /// </summary>
+    private static bool RepairDisabled
+    {
+        get
+        {
+            if (_repairDisabled is { } known) return known;
+
+            var disabled = Environment.GetEnvironmentVariable("MIHOMEHUB_NO_CHROME_REPAIR") is "1" or "true" or "on";
+            if (!disabled)
+            {
+                try { disabled = File.Exists(Path.Combine(AppPaths.Dir, "no-chrome-repair.off")); }
+                catch { /* 读不到数据目录就当没开 */ }
+            }
+
+            _repairDisabled = disabled;
+            return disabled;
+        }
+    }
+
+    /// <summary>
+    /// 把「压一遍窗口外框」排到本轮消息处理完之后再做。
+    ///
+    /// ⚠️ 绝不能在 WndProc 里直接同步调 DWM：WM_SIZE / WM_WINDOWPOSCHANGED 本身就是 DWM
+    /// 合成流程发过来的，此时再回调 DwmGetWindowAttribute / DwmSetWindowAttribute，
+    /// 就是在 DWM 握着这个窗口的合成锁时反向等它。绝大多数机器上锁早放开了，几微秒就返回；
+    /// 但个别机器（DWM 被第三方任务栏/美化工具挂过钩子、远程桌面或虚拟机里的软件合成、
+    /// 老显卡驱动）上锁会一直握到这次合成结束 —— 界面线程就卡在这里，
+    /// 而 DWM 又在等界面线程，整台机器的画面一起停住（用户看到的就是「点一下托盘整机卡死」）。
+    /// </summary>
+    private void RequestRepair()
+    {
+        if (RepairDisabled || _repairPosted) return;
+        _repairPosted = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _repairPosted = false;
+            RepairNow();
+        }, DispatcherPriority.Background);
     }
 
     private void RepairNow()
     {
+        if (RepairDisabled) return;
         if (_hwnd == nint.Zero || _repairing) return;
+        // 收进托盘 / 最小化时不做任何 DWM 调用：看不见的窗口没有外框要修，
+        // 这时候去调 DWM 只会把风险留在后台（重新显示时 OnPropertyChanged / Activated 会补一次）。
+        if (!IsVisible || WindowState == WindowState.Minimized) return;
         if (!DesktopNative.IsWindow(_hwnd)) return;
         if (!WindowChrome.NeedsRepair(_hwnd, CanResize)) return; // 全绿 → 空操作
 
         _repairing = true;
+        RuntimeDiagnostics.Phase("chrome.repair");
         try { WindowChrome.EnsureClean(_hwnd, CanResize); }
-        finally { _repairing = false; }
+        finally
+        {
+            _repairing = false;
+            RuntimeDiagnostics.Phase("idle");
+        }
     }
 
     private void InstallWndProc()
@@ -572,15 +642,17 @@ public class CustomWindow : Window
         // SetWindowPos(FRAMECHANGED) 只修样式，修完下轮检查全绿，不会递归。
         if (uMsg == DesktopNative.WM_SIZE || uMsg == DesktopNative.WM_WINDOWPOSCHANGED)
         {
-            // 这两个消息在拖拽 / 缩放时每帧都来。先问一句「样式到底脏没脏」再动手：
-            // 干净时 EnsureClean 只会白跑 4 次跨进程 DWM 调用；拖拽期间整体跳过，松手时补一次。
-            if (!_inSizeMove && !_repairing && WindowChrome.NeedsRepair(hWnd, CanResize))
+            // 这两个消息在拖拽 / 缩放时每帧都来，而且它们本身就是 DWM 合成流程发出来的。
+            // 样式位是纯 user32 的几微秒操作，就地压掉 —— Avalonia 刚在 WM_SIZE 里把 CAPTION/BORDER
+            // 算回来，晚一帧清就会看到系统标题栏闪一下；DWM 那一半只投递（RequestRepair），
+            // 绝不在消息里反向调合成器。拖拽期间整体跳过，松手时补一次。
+            if (!_inSizeMove)
             {
-                _repairing = true;
-                try { WindowChrome.EnsureClean(hWnd, CanResize); }
-                finally { _repairing = false; }
+                if (!_repairing && WindowChrome.NeedsStyleRepair(hWnd, CanResize))
+                    WindowChrome.EnsureStyles(hWnd, CanResize);
+                RequestRepair();
+                RememberNormalOuter(hWnd);
             }
-            if (!_inSizeMove) RememberNormalOuter(hWnd);
         }
 
         // 松手：把拖拽期间让路的 chrome 修复补上，再记最终的普通态矩形。
@@ -590,12 +662,9 @@ public class CustomWindow : Window
             _sizeMoveIsResize = false;
             _sizeMoveStartOuter = null;
             RememberNormalOuter(hWnd);
-            if (!_repairing && WindowChrome.NeedsRepair(hWnd, CanResize))
-            {
-                _repairing = true;
-                try { WindowChrome.EnsureClean(hWnd, CanResize); }
-                finally { _repairing = false; }
-            }
+            if (!_repairing && WindowChrome.NeedsStyleRepair(hWnd, CanResize))
+                WindowChrome.EnsureStyles(hWnd, CanResize);
+            RequestRepair();
             // 松手一律通知一次：缩放要解冻内容，纯移动也要让派生窗补记最终落位。
             OnResizeInteractionChanged(false);
         }

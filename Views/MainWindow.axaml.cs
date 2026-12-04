@@ -109,6 +109,7 @@ public partial class MainWindow : CustomWindow
         Closed += (_, _) =>
         {
             _releasedContentTrimTimer?.Stop();
+            StopContentRelease();
             DisplayWatcher.Changed -= OnDisplayChanged;
             if (_observedMainViewModel is not null)
             {
@@ -192,10 +193,9 @@ public partial class MainWindow : CustomWindow
         e.Cancel = true;
         Hide();
         Vm?.PausePolling();
-        // 收进托盘后回收内存：窗口已隐藏，立即收缩工作集，降低常驻占用
-        RequestReleasedContentTrim();
-        // 安静几秒后无感回收 GPU 纹理（见下方 ScheduleGpuResourceRelease）
-        ScheduleGpuResourceRelease();
+        // 内容不在这里拆：见 UpdateMainContentLifetime / ContentKeepAlive。
+        // 立刻拆树 + 立即压工作集会跑两轮压缩 GC，正好卡在用户点托盘图标的时候；
+        // 延迟到 ContentKeepAlive 之后再由 ScheduleContentRelease 收，那时再接 GPU 那一帧。
     }
 
     // ======== 隐藏后进托盘的 GPU 纹理释放（参考 Feido ReleaseRenderCacheAsync） ========
@@ -679,11 +679,10 @@ public partial class MainWindow : CustomWindow
         }
         if (change.Property == WindowStateProperty)
         {
-            // 最小化到任务栏：窗口已不可见，立即收缩工作集，降低常驻占用
+            // 最小化到任务栏：内容也先留着，恢复时不用重建（见 UpdateMainContentLifetime）
             if (WindowState == WindowState.Minimized)
             {
                 Vm?.PausePolling();
-                RequestReleasedContentTrim();
                 return;
             }
             // 从最小化恢复：重启状态轮询
@@ -854,8 +853,7 @@ public partial class MainWindow : CustomWindow
         }
         Hide();
         Vm?.PausePolling();
-        RequestReleasedContentTrim();
-        ScheduleGpuResourceRelease();
+        // 同样不立刻拆树，交给 ContentKeepAlive 后的延迟回收
     }
 
     // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow
