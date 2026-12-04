@@ -16,6 +16,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using MiHomeHub.Services;
 using MiHomeHub.Controls;
+using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 
@@ -950,6 +951,9 @@ public partial class MainWindow : CustomWindow
             workspace.DevicePowerController = (dids, on) =>
                 Vm?.SetDevicesPowerAsync(dids, on) ?? Task.FromResult(false);
             workspace.DevicePowerState = did => Vm?.GetDevicePowerState(did);
+            workspace.CurtainPositionProvider = (did, siid) => Vm?.GetCurtainPosition(did, siid);
+            workspace.CurtainMotorController = (motors, action) =>
+                Vm?.SetCurtainMotorsAsync(motors, action) ?? Task.FromResult(false);
         }
     }
 

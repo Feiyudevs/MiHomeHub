@@ -540,8 +540,9 @@ public partial class MainViewModel : ObservableObject
             }
             else if (device.IsCurtain)
             {
-                var pos = await client.GetCurtainPositionAsync(device.TargetDid);
-                if (pos.HasValue) device.CurtainPosition = pos.Value;
+                var siid = device.PrimaryCurtainSiid;
+                var pos = await client.GetCurtainPositionAsync(device.TargetDid, siid);
+                if (pos.HasValue) device.SetCurtainPosition(siid, pos.Value);
             }
             else if (device.IsAc)
             {
@@ -641,9 +642,14 @@ public partial class MainViewModel : ObservableObject
             if (device.HasPower &&
                 map.TryGetValue((device.TargetDid, device.PowerSiid, device.PowerPiid), out var pv))
                 device.IsOn = pv is true;
-            if (device.IsCurtain &&
-                map.TryGetValue((device.TargetDid, 2, 3), out var cv) && cv != null)
-                device.CurtainPosition = Math.Clamp(ToInt(cv), 0, 100);
+            if (device.IsCurtain)
+            {
+                foreach (var motor in device.CurtainMotorDefs)
+                {
+                    if (map.TryGetValue((device.TargetDid, motor.Siid, motor.CurrentPositionPiid), out var cv) && cv != null)
+                        device.SetCurtainPosition(motor.Siid, Math.Clamp(ToInt(cv), 0, 100));
+                }
+            }
             UpdateStats();
         });
     }
@@ -1801,22 +1807,23 @@ public partial class MainViewModel : ObservableObject
         }
         if (d.IsBusy) return;
         d.IsBusy = true;
-        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        d.PendingUntilMs = Environment.TickCount64 + CurtainSettleMs;
+        var siid = d.PrimaryCurtainSiid;
         try
         {
-            await _client.SetCurtainMotorAsync(d.TargetDid, motor);
+            await _client.SetCurtainMotorAsync(d.TargetDid, motor, siid);
             Log($"{d.Name} 窗帘 → {label}");
             // 开/关会让开合度持续变化；稍等再读一次，把抽屉里的百分比跟上
             if (motor != MijiaClient.CurtainPause)
             {
                 await Task.Delay(1200);
-                var pos = await _client.GetCurtainPositionAsync(d.TargetDid);
-                if (pos.HasValue) d.CurtainPosition = pos.Value;
+                var pos = await _client.GetCurtainPositionAsync(d.TargetDid, siid);
+                if (pos.HasValue) d.SetCurtainPosition(siid, pos.Value);
             }
             else
             {
-                var pos = await _client.GetCurtainPositionAsync(d.TargetDid);
-                if (pos.HasValue) d.CurtainPosition = pos.Value;
+                var pos = await _client.GetCurtainPositionAsync(d.TargetDid, siid);
+                if (pos.HasValue) d.SetCurtainPosition(siid, pos.Value);
             }
         }
         catch (Exception ex)

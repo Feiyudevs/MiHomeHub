@@ -1269,24 +1269,24 @@ public class MijiaClient : IDisposable
     public const int CurtainOpen = 1;
     public const int CurtainClose = 2;
 
-    /// <summary>下发窗帘电机指令：0=暂停、1=打开、2=关闭。</summary>
-    public async Task SetCurtainMotorAsync(string did, int motor)
+    /// <summary>下发窗帘电机指令：0=暂停、1=打开、2=关闭；siid 用于同一台设备的第二路电机。</summary>
+    public async Task SetCurtainMotorAsync(string did, int motor, int siid = 2)
     {
         if (motor is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(motor), motor, "窗帘电机指令仅支持 0/1/2");
-        await SetPropAsync(did, 2, 1, motor);
+        await SetPropAsync(did, siid, 1, motor);
     }
 
     /// <summary>兼容卡片快捷开关：true 打开、false 关闭（不发暂停）。</summary>
-    public Task SetCurtainAsync(string did, bool open) =>
-        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose);
+    public Task SetCurtainAsync(string did, bool open, int siid = 2) =>
+        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose, siid);
 
-    /// <summary>读窗帘当前开合度 0–100（siid=2 / piid=3，只读位置百分比）。</summary>
-    public async Task<int?> GetCurtainPositionAsync(string did)
+    /// <summary>读窗帘当前开合度 0–100（默认 siid=2 / piid=3，只读位置百分比）。</summary>
+    public async Task<int?> GetCurtainPositionAsync(string did, int siid = 2)
     {
         try
         {
-            var m = await GetPropsAsync(did, (2, 3));
-            if (!m.TryGetValue(2 * 1000 + 3, out var v) || v == null) return null;
+            var m = await GetPropsAsync(did, (siid, 3));
+            if (!m.TryGetValue(siid * 1000 + 3, out var v) || v == null) return null;
             return Math.Clamp(ToInt(v, 0), 0, 100);
         }
         catch

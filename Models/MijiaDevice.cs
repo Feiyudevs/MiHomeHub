@@ -38,6 +38,14 @@ public sealed class LenientStringConverter : JsonConverter<string>
         writer.WriteStringValue(value);
 }
 
+public sealed class CurtainMotorState
+{
+    public int Siid { get; init; }
+    public string Label { get; set; } = "";
+    public int Position { get; set; }
+    public bool IsOpen => Position > 0;
+}
+
 public partial class MijiaDevice : ObservableObject
 {
     [JsonPropertyName("did")] public string Did { get; set; } = "";
@@ -354,6 +362,105 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>多路开关/虚拟子设备的每一路可写 on。无规格时为空的集合。</summary>
     [JsonIgnore] public ObservableCollection<SwitchChannelState> Channels { get; } = new();
+
+    /// <summary>
+    /// 窗帘电机通道与位置。普通单电机窗帘只有一条（siid=2）；
+    /// 一台设备带两路电机时会有两条，布帘 / 纱帘各靠 siid 区分。
+    /// </summary>
+    [JsonIgnore] public List<CurtainMotorState> CurtainMotors { get; } = new();
+
+    /// <summary>主电机 siid：虚拟子设备优先用通道 siid，否则取规格里的第一条电机。</summary>
+    [JsonIgnore]
+    public int PrimaryCurtainSiid =>
+        ChannelSiid > 0 && (CurtainMotors.Count == 0 || CurtainMotors.Any(m => m.Siid == ChannelSiid))
+            ? ChannelSiid
+            : CurtainMotors.Count > 0 ? CurtainMotors[0].Siid : 2;
+
+    /// <summary>这台设备可用的窗帘电机 siid 列表；规格还没到时回落主电机。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<int> CurtainSiids =>
+        CurtainMotors.Count > 0 ? CurtainMotors.Select(m => m.Siid).ToList() : new List<int> { PrimaryCurtainSiid };
+
+    /// <summary>读某一台电机的轮询参数；规格缺失时按 siid=2 / current-position=3 兜底。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<DeviceSpec.CurtainMotorDef> CurtainMotorDefs =>
+        Spec?.CurtainMotors is { Count: > 0 } motors
+            ? motors
+            : CurtainSiids.Select(s => new DeviceSpec.CurtainMotorDef(s, 1, 3, 0, "窗帘")).ToList();
+
+    /// <summary>读某一路电机的开合度；没有这一路时返回 null。</summary>
+    public int? GetCurtainPosition(int siid)
+    {
+        var motor = CurtainMotors.FirstOrDefault(m => m.Siid == siid);
+        if (motor != null) return motor.Position;
+        return siid == PrimaryCurtainSiid ? CurtainPosition : null;
+    }
+
+    /// <summary>回填某一路电机的开合度；返回是否有可见变化。</summary>
+    public bool SetCurtainPosition(int siid, int position)
+    {
+        position = Math.Clamp(position, 0, 100);
+        var changed = false;
+
+        var motor = CurtainMotors.FirstOrDefault(m => m.Siid == siid);
+        if (motor != null && motor.Position != position)
+        {
+            motor.Position = position;
+            changed = true;
+        }
+
+        if (siid == PrimaryCurtainSiid && CurtainPosition != position)
+        {
+            CurtainPosition = position;
+            changed = true;
+        }
+
+        var anyOpen = CurtainMotors.Count > 0
+            ? CurtainMotors.Any(m => m.Position > 0)
+            : position > 0;
+        if (IsOn != anyOpen)
+        {
+            IsOn = anyOpen;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>用规格重建窗帘电机列表；非窗帘设备直接跳过。</summary>
+    private void ApplyCurtain(DeviceSpec spec)
+    {
+        CurtainMotors.Clear();
+        if (!IsCurtain && !spec.HasService("curtain")) return;
+
+        foreach (var m in spec.CurtainMotors)
+        {
+            CurtainMotors.Add(new CurtainMotorState
+            {
+                Siid = m.Siid,
+                Label = string.IsNullOrWhiteSpace(m.Label) ? "窗帘" : m.Label,
+                Position = CurtainPosition
+            });
+        }
+
+        if (CurtainMotors.Count == 0)
+        {
+            CurtainMotors.Add(new CurtainMotorState
+            {
+                Siid = PrimaryCurtainSiid,
+                Label = "窗帘",
+                Position = CurtainPosition
+            });
+        }
+
+        // 两路电机规格描述常都叫「窗帘」，补上路序才能分辨
+        if (CurtainMotors.Count > 1 &&
+            CurtainMotors.Select(m => m.Label).Distinct(StringComparer.Ordinal).Count() < CurtainMotors.Count)
+        {
+            var n = 0;
+            foreach (var m in CurtainMotors) m.Label = $"{m.Label} {++n}";
+        }
+    }
 
     /// <summary>
     /// 下发/查询真正要打的 did：虚拟子设备 did 形如 &lt;parent&gt;.sN，
@@ -999,6 +1106,7 @@ public partial class MijiaDevice : ObservableObject
         ApplySpeaker(spec);
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
+        ApplyCurtain(spec);
         ApplyConsumables(spec);
         // 门锁的猫眼能力写在规格里：规格到手后抽屉/监控候选才知道它是摄像头
         OnPropertyChanged(nameof(IsCamera));

@@ -104,8 +104,32 @@ public partial class FloorPlanDemoView : UserControl
     /// <summary>回读真机当前开关态：打开 / 切回预览时把圆点对齐到设备实际状态。</summary>
     public Func<string, bool?>? DevicePowerState { get; set; }
 
+    /// <summary>回读某一路窗帘电机的开合度 0–100；did + siid。</summary>
+    public Func<string, int, int?>? CurtainPositionProvider { get; set; }
+
+    /// <summary>按帘层下发窗帘电机：一个帘层可以有多台电机，动作 0 停 / 1 开 / 2 关。</summary>
+    public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
+
     /// <summary>正在下发指令的点位：连点时忽略后一次，避免开关来回打架。</summary>
     private readonly HashSet<string> _pendingToggles = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingCurtains = new(StringComparer.Ordinal);
+    private readonly DispatcherTimer _curtainSyncTimer;
+    private readonly DispatcherTimer _curtainAnimTimer;
+    private DeviceSpec? _curtainPopupDevice;
+    private bool _curtainAnimating;
+    private int _curtainActionVersion;
+
+    /// <summary>指令保护窗口：云端 current-position 常常十几秒还停在旧值，期间不拿旧值反推 UI。</summary>
+    private const int CurtainCommandMaxMs = 60_000;
+
+    /// <summary>
+    /// 最短保护：MainViewModel 对窗帘有 20 秒本地乐观位置，
+    /// 这段里回读的 100/0 可能只是本地值，24 秒后再认真机。
+    /// </summary>
+    private const int CurtainCommandHoldMs = 24_000;
+
+    /// <summary>开 / 关动画时长：整段行程约 6 秒，暂停可随时打断。</summary>
+    private const int CurtainAnimationMs = 6_000;
 
     public FloorPlanDemoView()
     {
@@ -124,11 +148,22 @@ public partial class FloorPlanDemoView : UserControl
             RenderScene();
         };
 
+        // 窗帘开合度不是布尔量：后台轮询回填后，这里按固定节奏把 2.5D 帘面跟上，
+        // 只在数值真的变了时重绘，拖动旋转期间不插队。
+        _curtainSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        _curtainSyncTimer.Tick += (_, _) => OnCurtainSyncTick();
+
+        // 本地开合动画：33ms 一帧，帘子从当前开合度滑到目标值；真实电机继续在后台走。
+        _curtainAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _curtainAnimTimer.Tick += (_, _) => OnCurtainAnimationTick();
+
         // 变成可见的一页时再出图：隐藏期间尺寸是 0，画出来只会是一张空图
         Loaded += (_, _) =>
         {
             UpdateThemeText();
+            _curtainSyncTimer.Start();
             RenderScene();
+            StartCurtainAnimation();
         };
         SceneHost.SizeChanged += (_, _) =>
         {
@@ -140,7 +175,12 @@ public partial class FloorPlanDemoView : UserControl
         SceneHost.PointerReleased += OnSceneReleased;
         SceneHost.PointerMoved += OnSceneMoved;
         SceneHost.PointerCaptureLost += OnSceneCaptureLost;
-        Unloaded += (_, _) => ReleaseRenderCache();
+        Unloaded += (_, _) =>
+        {
+            _curtainSyncTimer.Stop();
+            _curtainAnimTimer.Stop();
+            ReleaseRenderCache();
+        };
     }
 
     /// <summary>
@@ -160,7 +200,7 @@ public partial class FloorPlanDemoView : UserControl
     public void Refresh()
     {
         UpdateThemeText();
-        SyncBoundDeviceStates();   // 切回来先对齐真机当前开关态
+        if (SyncBoundDeviceStates()) RefreshGlows();   // 切回来先对齐真机当前开关态
         RenderScene();
     }
 
@@ -212,7 +252,7 @@ public partial class FloorPlanDemoView : UserControl
                 _zoom,
                 _focusAnchor,
                 _focusWeight,
-                fast: _rotating || _pinching || _settling,
+                fast: _rotating || _pinching || _settling || _curtainAnimating,
                 hideDoors: _hideDoors);
 
             _renderResult = result;
@@ -421,6 +461,33 @@ public partial class FloorPlanDemoView : UserControl
         grid.Children.Add(icon);
         grid.Children.Add(dot);
 
+        // 双层窗帘在点位右上角挂一枚「2」角标，一眼能和单层窗帘区分开
+        if (device.CurtainLayers.Count > 1)
+        {
+            grid.Children.Add(new Border
+            {
+                Width = 13,
+                Height = 13,
+                CornerRadius = new CornerRadius(6.5),
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 1, 0),
+                Background = new SolidColorBrush(Color.Parse("#CC8E83F0")),
+                BorderBrush = new SolidColorBrush(Color.Parse("#66FFFFFF")),
+                BorderThickness = new Thickness(1),
+                IsHitTestVisible = false,
+                Child = new TextBlock
+                {
+                    Text = "2",
+                    FontSize = 8,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+                }
+            });
+        }
+
         var bound = device.BoundDids is { Count: > 0 };
         var root = new Border
         {
@@ -433,7 +500,8 @@ public partial class FloorPlanDemoView : UserControl
             root.PointerPressed += (_, e) =>
             {
                 e.Handled = true;
-                ToggleDevice(device);
+                if (device.CurtainLayers.Count > 1) ShowCurtainPopup(device, root);
+                else ToggleDevice(device);
             };
         }
         else
@@ -496,6 +564,18 @@ public partial class FloorPlanDemoView : UserControl
         marker.Root.Background = new SolidColorBrush(
             on ? Color.FromArgb(0x40, 0x1A, 0x17, 0x10) : Color.Parse("#66101824"));
 
+        if (device.CurtainLayers.Count > 0)
+        {
+            var layers = string.Join(" / ", device.CurtainLayers.Select(layer =>
+            {
+                var role = layer.Role == CurtainLayerRole.Sheer ? "纱帘" : "布帘";
+                if (!layer.HasMotors) return $"{role} 未绑定";
+                return layer.OpenPercent > 0 ? $"{role} {layer.OpenPercent}%" : $"{role} 关";
+            }));
+            ToolTip.SetTip(marker.Root, $"{displayName} · {layers}");
+            return;
+        }
+
         ToolTip.SetTip(marker.Root, $"{displayName} · {(on ? "开" : "关")} · 已绑定 {device.BoundDids!.Count} 台真机");
     }
 
@@ -530,13 +610,55 @@ public partial class FloorPlanDemoView : UserControl
         if (!_pendingToggles.Add(device.Id)) return;
 
         var target = ComputeToggleTarget(device);
+        var singleLayer = device.CurtainLayers.Count == 1 ? device.CurtainLayers[0] : null;
+        var singleBefore = singleLayer is null
+            ? default
+            : (
+                OpenPercent: singleLayer.OpenPercent,
+                TargetPercent: singleLayer.TargetPercent,
+                IsOpen: singleLayer.IsOpen,
+                CommandStartPercent: singleLayer.CommandStartPercent,
+                CommandTarget: singleLayer.CommandTarget,
+                CommandStartedMs: singleLayer.CommandStartedMs,
+                CommandUntilMs: singleLayer.CommandUntilMs);
+
         device.IsOn = target;
-        ApplyDeviceVisual(device);
+        if (singleLayer is not null)
+        {
+            // 单层窗帘也走同一套本地动画和保护窗口，点圆点不要先跳过去再被云端拉回
+            var now = Environment.TickCount64;
+            singleLayer.CommandStartPercent = singleLayer.OpenPercent;
+            singleLayer.CommandTarget = target ? 100 : 0;
+            singleLayer.CommandStartedMs = now;
+            singleLayer.CommandUntilMs = now + CurtainCommandMaxMs;
+            singleLayer.TargetPercent = singleLayer.CommandTarget;
+            singleLayer.IsOpen = target;
+            StartCurtainAnimation();
+            ApplyCurtainVisual(device);
+        }
+        else
+        {
+            ApplyDeviceVisual(device);
+        }
 
         if (DevicePowerController is not { } controller)
         {
             device.IsOn = !target;
-            ApplyDeviceVisual(device);
+            if (singleLayer is not null)
+            {
+                singleLayer.OpenPercent = singleBefore.OpenPercent;
+                singleLayer.TargetPercent = singleBefore.TargetPercent;
+                singleLayer.IsOpen = singleBefore.IsOpen;
+                singleLayer.CommandStartPercent = singleBefore.CommandStartPercent;
+                singleLayer.CommandTarget = singleBefore.CommandTarget;
+                singleLayer.CommandStartedMs = singleBefore.CommandStartedMs;
+                singleLayer.CommandUntilMs = singleBefore.CommandUntilMs;
+                ApplyCurtainVisual(device);
+            }
+            else
+            {
+                ApplyDeviceVisual(device);
+            }
             StatusText.Text = "还没连上真机控制，先在编辑器里确认账号已登录";
             _pendingToggles.Remove(device.Id);
             return;
@@ -549,7 +671,8 @@ public partial class FloorPlanDemoView : UserControl
 
             // 不管成功还是部分失败，都按真机实际状态回填圆点，避免一台没执行成功就永远翻不回来
             SyncBoundDeviceStates();
-            ApplyDeviceVisual(device);
+            if (singleLayer is not null) ApplyCurtainVisual(device);
+            else ApplyDeviceVisual(device);
             StatusText.Text = ok
                 ? $"「{displayName}」已{(target ? "开" : "关")} · {bound.Count} 台真机"
                 : $"「{displayName}」有设备未执行成功（可能离线），已按实际状态刷新";
@@ -558,7 +681,8 @@ public partial class FloorPlanDemoView : UserControl
         {
             Debug.WriteLine(ex);
             SyncBoundDeviceStates();
-            ApplyDeviceVisual(device);
+            if (singleLayer is not null) ApplyCurtainVisual(device);
+            else ApplyDeviceVisual(device);
             StatusText.Text = $"「{displayName}」控制失败：{ex.Message}";
         }
         finally
@@ -567,10 +691,348 @@ public partial class FloorPlanDemoView : UserControl
         }
     }
 
+    /// <summary>双层窗帘的控制卡：布帘 / 纱帘两行，各自开、停、关，底部整帘全开全关。</summary>
+    private void ShowCurtainPopup(DeviceSpec device, Control anchor)
+    {
+        _curtainPopupDevice = device;
+        CurtainPopup.PlacementTarget = anchor;
+        CurtainPopup.IsOpen = false;
+        BuildCurtainPopup(device);
+        CurtainPopup.IsOpen = true;
+    }
+
+    private void BuildCurtainPopup(DeviceSpec device)
+    {
+        CurtainPopupStack.Children.Clear();
+        var displayName = string.IsNullOrWhiteSpace(device.Name) ? DeviceKindText(device.Icon) : device.Name;
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(new TextBlock
+        {
+            Text = displayName,
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#EEF1F6")),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+        var chip = new Border
+        {
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 0, 7, 0),
+            Background = new SolidColorBrush(Color.Parse("#2E8E83F0")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#558E83F0")),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = "双层",
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = new SolidColorBrush(Color.Parse("#C9C1FF")),
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            }
+        };
+        Grid.SetColumn(chip, 1);
+        header.Children.Add(chip);
+        CurtainPopupStack.Children.Add(header);
+
+        CurtainPopupStack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = new SolidColorBrush(Color.Parse("#16FFFFFF"))
+        });
+
+        foreach (var layer in device.CurtainLayers)
+            CurtainPopupStack.Children.Add(BuildCurtainPopupRow(device, layer));
+
+        var footer = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnSpacing = 8
+        };
+        var allOpen = BuildPopupButton("全部打开", "open", () => _ = SendCurtainActionAsync(device, null, CurtainMotorAction.Open));
+        var allClose = BuildPopupButton("全部关闭", "close", () => _ = SendCurtainActionAsync(device, null, CurtainMotorAction.Close));
+        Grid.SetColumn(allOpen, 0);
+        Grid.SetColumn(allClose, 1);
+        footer.Children.Add(allOpen);
+        footer.Children.Add(allClose);
+        CurtainPopupStack.Children.Add(footer);
+    }
+
+    private Control BuildCurtainPopupRow(DeviceSpec device, CurtainLayerSpec layer)
+    {
+        var isSheer = layer.Role == CurtainLayerRole.Sheer;
+        var role = isSheer ? "纱帘" : "布帘";
+        var shown = layer.TargetPercent;
+        var state = layer.HasMotors
+            ? shown > 0 ? $"{shown}%" : "已合上"
+            : "未绑定";
+
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8
+        };
+        row.Children.Add(new Border
+        {
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(Color.Parse(isSheer ? "#1A6FC7FF" : "#1A8E83F0")),
+            Child = new TextBlock
+            {
+                Text = isSheer ? "纱" : "布",
+                FontSize = 10,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = new SolidColorBrush(Color.Parse(isSheer ? "#8FD6FF" : "#B9B0FF")),
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            }
+        });
+
+        var text = new StackPanel { Spacing = 1, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        text.Children.Add(new TextBlock
+        {
+            Text = role,
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(Color.Parse("#EEF1F6"))
+        });
+        text.Children.Add(new TextBlock
+        {
+            Text = state,
+            FontSize = 9.5,
+            Foreground = new SolidColorBrush(Color.Parse("#99A1B3"))
+        });
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+
+        var actions = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        actions.Children.Add(BuildLayerButton("开", "open", layer.HasMotors,
+            () => _ = SendCurtainActionAsync(device, layer, CurtainMotorAction.Open)));
+        actions.Children.Add(BuildLayerButton("停", "pause", layer.HasMotors,
+            () => _ = SendCurtainActionAsync(device, layer, CurtainMotorAction.Pause)));
+        actions.Children.Add(BuildLayerButton("关", "close", layer.HasMotors,
+            () => _ = SendCurtainActionAsync(device, layer, CurtainMotorAction.Close)));
+        Grid.SetColumn(actions, 2);
+        row.Children.Add(actions);
+
+        return row;
+    }
+
+    private Control BuildLayerButton(string text, string kind, bool enabled, Action click)
+    {
+        var color = kind switch
+        {
+            "open" => "#8FD6B0",
+            "close" => "#FF9B8A",
+            _ => "#C9CFDB"
+        };
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 10,
+            Foreground = new SolidColorBrush(Color.Parse(enabled ? color : "#55FFFFFF")),
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        var button = new Border
+        {
+            Width = 28,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(Color.Parse("#0CFFFFFF")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#14FFFFFF")),
+            BorderThickness = new Thickness(1),
+            Opacity = enabled ? 1 : 0.45,
+            Cursor = new Cursor(enabled ? StandardCursorType.Hand : StandardCursorType.Arrow),
+            Child = label
+        };
+        if (enabled)
+        {
+            button.PointerEntered += (_, _) => button.Background = new SolidColorBrush(Color.Parse("#1CFFFFFF"));
+            button.PointerExited += (_, _) => button.Background = new SolidColorBrush(Color.Parse("#0CFFFFFF"));
+            button.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                click();
+            };
+        }
+
+        return button;
+    }
+
+    private Control BuildPopupButton(string text, string kind, Action click)
+    {
+        var color = kind == "open" ? "#8FD6B0" : "#FF9B8A";
+        var button = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.Parse("#0CFFFFFF")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#16FFFFFF")),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.Parse(color)),
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            }
+        };
+        button.PointerEntered += (_, _) => button.Background = new SolidColorBrush(Color.Parse("#1CFFFFFF"));
+        button.PointerExited += (_, _) => button.Background = new SolidColorBrush(Color.Parse("#0CFFFFFF"));
+        button.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return button;
+    }
+
     /// <summary>
-    /// 多台绑定时按真机状态决定这次往哪边切：只要还有一台开着就全部关，全部关着才全开。
-    /// 拿不到真机状态时退回圆点自己的状态，保证没登录也能先看效果。
+    /// 下发一个帘层（layer 为 null = 整帘全部层）。开 / 关按 6 秒本地动画走，
+    /// 暂停随时打断、停在当前画面；指令回包只做校准，不把画面瞬间拉回旧值。
     /// </summary>
+    private async Task SendCurtainActionAsync(
+        DeviceSpec device,
+        CurtainLayerSpec? layer,
+        CurtainMotorAction action)
+    {
+        var displayName = string.IsNullOrWhiteSpace(device.Name) ? DeviceKindText(device.Icon) : device.Name;
+        var targets = layer is null
+            ? device.CurtainLayers.Where(l => l.HasMotors).ToList()
+            : new List<CurtainLayerSpec> { layer };
+        var motors = targets.SelectMany(l => l.Motors).ToList();
+        if (motors.Count == 0)
+        {
+            StatusText.Text = $"「{displayName}」还没有绑定窗帘电机";
+            return;
+        }
+
+        var key = layer is null ? $"{device.Id}:all" : $"{device.Id}:{layer.Role}";
+        // 暂停不排队：正在开 / 关时也要能立刻打断
+        var tracked = action != CurtainMotorAction.Pause && _pendingCurtains.Add(key);
+        if (action != CurtainMotorAction.Pause && !tracked) return;
+        var actionVersion = ++_curtainActionVersion;
+
+        var snapshot = targets.Select(l => (
+            Layer: l,
+            l.OpenPercent,
+            l.TargetPercent,
+            l.IsOpen,
+            l.CommandStartPercent,
+            l.CommandTarget,
+            l.CommandStartedMs,
+            l.CommandUntilMs,
+            l.PauseHoldUntilMs)).ToList();
+
+        if (action == CurtainMotorAction.Pause)
+        {
+            // 暂停：动画立刻停在当前画面位置；旧的开 / 关回包由 actionVersion 丢弃
+            var now = Environment.TickCount64;
+            foreach (var target in targets)
+            {
+                target.TargetPercent = target.OpenPercent;
+                target.IsOpen = target.OpenPercent > 0;
+                target.CommandTarget = -1;
+                target.CommandUntilMs = 0;
+                target.PauseHoldUntilMs = now + CurtainCommandHoldMs;
+            }
+            device.IsOn = device.CurtainLayers.Any(l => l.IsOpen);
+            ApplyCurtainVisual(device);
+            if (CurtainPopup.IsOpen) BuildCurtainPopup(device);
+        }
+        else
+        {
+            var now = Environment.TickCount64;
+            var targetPercent = action == CurtainMotorAction.Open ? 100 : 0;
+            foreach (var target in targets)
+            {
+                target.CommandStartPercent = target.OpenPercent;
+                target.CommandTarget = targetPercent;
+                target.CommandStartedMs = now;
+                target.CommandUntilMs = now + CurtainCommandMaxMs;
+                target.PauseHoldUntilMs = 0;
+                target.TargetPercent = targetPercent;
+                target.IsOpen = targetPercent > 0;
+            }
+            device.IsOn = device.CurtainLayers.Any(l => l.IsOpen);
+            StartCurtainAnimation();
+            ApplyCurtainVisual(device);
+            if (CurtainPopup.IsOpen) BuildCurtainPopup(device);
+        }
+
+        if (CurtainMotorController is not { } controller)
+        {
+            // 暂停即使没连上控制，也保留停在当前画面；开 / 关则回滚乐观状态
+            if (action != CurtainMotorAction.Pause)
+            {
+                foreach (var s in snapshot)
+                {
+                    s.Layer.OpenPercent = s.OpenPercent;
+                    s.Layer.TargetPercent = s.TargetPercent;
+                    s.Layer.IsOpen = s.IsOpen;
+                    s.Layer.CommandStartPercent = s.CommandStartPercent;
+                    s.Layer.CommandTarget = s.CommandTarget;
+                    s.Layer.CommandStartedMs = s.CommandStartedMs;
+                    s.Layer.CommandUntilMs = s.CommandUntilMs;
+                    s.Layer.PauseHoldUntilMs = s.PauseHoldUntilMs;
+                }
+                device.IsOn = device.CurtainLayers.Any(l => l.IsOpen);
+                ApplyCurtainVisual(device);
+            }
+            StatusText.Text = "还没连上真机控制，先在编辑器里确认账号已登录";
+            if (tracked) _pendingCurtains.Remove(key);
+            return;
+        }
+
+        var layerName = layer is null
+            ? "整帘"
+            : layer.Role == CurtainLayerRole.Sheer ? "纱帘" : "布帘";
+        var actionName = action switch
+        {
+            CurtainMotorAction.Open => "打开",
+            CurtainMotorAction.Close => "关闭",
+            _ => "暂停"
+        };
+        StatusText.Text = $"正在下发：{displayName} · {layerName} → {actionName}";
+
+        try
+        {
+            var ok = await controller(motors, action);
+            // 等回包期间用户又点了暂停 / 开 / 关：这次回包已经过期，不能覆盖新状态
+            if (actionVersion != _curtainActionVersion) return;
+
+            SyncBoundDeviceStates();
+            ApplyCurtainVisual(device);
+            if (CurtainPopup.IsOpen) BuildCurtainPopup(device);
+            StatusText.Text = ok
+                ? $"「{displayName}」{layerName}已{actionName}"
+                : $"「{displayName}」{layerName}有电机未执行成功，已按实际状态刷新";
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            if (actionVersion != _curtainActionVersion) return;
+            SyncBoundDeviceStates();
+            ApplyCurtainVisual(device);
+            if (CurtainPopup.IsOpen) BuildCurtainPopup(device);
+            StatusText.Text = $"「{displayName}」{layerName}控制失败：{ex.Message}";
+        }
+        finally
+        {
+            if (tracked) _pendingCurtains.Remove(key);
+        }
+    }
+
     private bool ComputeToggleTarget(DeviceSpec device)
     {
         if (device.BoundDids is { Count: > 0 } && DevicePowerState is { } read)
@@ -597,14 +1059,64 @@ public partial class FloorPlanDemoView : UserControl
     }
 
     /// <summary>
-    /// 用真机当前状态校正圆点：打开预览、切回本页或编辑器推来新方案时调一次。
-    /// 多台中只要有一台开着就算开，和状态条里的统计口径一致；查不到的设备保留方案里的旧值。
+    /// 窗帘状态变化只重画位图和圆心：点位没挪，浮层不能重建，
+    /// 否则正开着的窗帘弹层会失去锚点。
     /// </summary>
-    public void SyncBoundDeviceStates()
+    private void ApplyCurtainVisual(DeviceSpec device)
     {
-        var powerChanged = false;
+        if (_markers.TryGetValue(device.Id, out var marker)) UpdateMarker(marker);
+        RenderImage();
+    }
+
+    /// <summary>
+    /// 用真机当前状态校正圆点与帘层：打开预览、切回本页、编辑器推来新方案时调一次；
+    /// 页面在前台时由 900ms 定时器持续对齐。返回是否有开合度变化。
+    /// </summary>
+    public bool SyncBoundDeviceStates()
+    {
+        var changed = false;
         foreach (var device in _scene.Devices)
         {
+            // 窗帘点位按帘层读：布帘 / 纱帘各自一台（或几台）电机，各自开合度。
+            if (device.CurtainLayers.Count > 0)
+            {
+                var anyOpen = false;
+                foreach (var layer in device.CurtainLayers)
+                {
+                    var positions = new List<int>();
+                    bool? anyOn = null;
+                    foreach (var motor in layer.Motors)
+                    {
+                        if (CurtainPositionProvider?.Invoke(motor.Did, motor.Siid) is int pos)
+                        {
+                            positions.Add(pos);
+                        }
+                        else if (DevicePowerState?.Invoke(motor.Did) is bool on)
+                        {
+                            anyOn = (anyOn ?? false) || on;
+                        }
+                    }
+
+                    int? target = positions.Count > 0
+                        ? (int)Math.Round(positions.Average())
+                        : anyOn is bool state ? state ? 100 : 0 : null;
+                    if (target is int value && ApplyObservedCurtainPosition(layer, value))
+                    {
+                        changed = true;
+                    }
+
+                    anyOpen |= layer.IsOpen;
+                }
+
+                if (device.IsOn != anyOpen)
+                {
+                    device.IsOn = anyOpen;
+                    changed = true;
+                }
+
+                continue;
+            }
+
             var bound = device.BoundDids;
             if (bound is not { Count: > 0 }) continue;
 
@@ -619,12 +1131,185 @@ public partial class FloorPlanDemoView : UserControl
                 if (known is bool state && state != device.IsOn)
                 {
                     device.IsOn = state;
-                    powerChanged = true;
+                    changed = true;
                 }
             }
         }
 
-        if (powerChanged) RefreshGlows();
+        return changed;
+    }
+
+    /// <summary>
+    /// 把一次真机回读落到目标值上。刚下发开 / 关后的保护窗口内，
+    /// 如果读到的是指令前的旧位置（开帘仍读 0、关帘仍读 100），直接忽略，
+    /// 避免云端晚到时把刚打开的帘子又拉回去。
+    /// </summary>
+    private bool ApplyObservedCurtainPosition(CurtainLayerSpec layer, int value)
+    {
+        var now = Environment.TickCount64;
+        // 暂停后的保护：旧开 / 关的乐观位置可能晚到，别把刚停下的帘子重新拉走
+        if (layer.PauseHoldUntilMs > now) return false;
+        if (layer.PauseHoldUntilMs != 0) layer.PauseHoldUntilMs = 0;
+
+        var commandActive = layer.CommandTarget >= 0 && layer.CommandUntilMs > now;
+        if (commandActive)
+        {
+            // 前 24 秒不把任何回读当真：本地刚乐观回填的 100/0 和云端旧值长得一样
+            if (now - layer.CommandStartedMs < CurtainCommandHoldMs)
+            {
+                return false;
+            }
+
+            var stale = layer.CommandTarget == 100
+                ? value <= layer.CommandStartPercent + 1
+                : value >= layer.CommandStartPercent - 1;
+            if (stale)
+            {
+                // 云端还没跟上：保留本地指令目标，UI 不回跳
+                return false;
+            }
+
+            if (Math.Abs(value - layer.CommandTarget) <= 2)
+            {
+                layer.CommandTarget = -1;
+                layer.CommandUntilMs = 0;
+            }
+            else
+            {
+                // 真机已经在动但还没到终点：继续以指令目标为准，最多再等一小段
+                layer.CommandUntilMs = Math.Min(
+                    layer.CommandStartedMs + CurtainCommandMaxMs,
+                    Math.Max(layer.CommandUntilMs, now + 8_000));
+                return false;
+            }
+        }
+        else
+        {
+            if (layer.CommandTarget >= 0)
+            {
+                layer.CommandTarget = -1;
+                layer.CommandUntilMs = 0;
+            }
+
+            if (layer.TargetPercent == value && layer.OpenPercent == value)
+            {
+                return false;
+            }
+        }
+
+        var changed = layer.TargetPercent != value;
+        layer.TargetPercent = value;
+        var open = layer.TargetPercent > 0;
+        if (layer.IsOpen != open)
+        {
+            layer.IsOpen = open;
+            changed = true;
+        }
+
+        if (changed || layer.OpenPercent != layer.TargetPercent) StartCurtainAnimation();
+        return changed;
+    }
+
+    /// <summary>有帘层没到位时启动 33ms 动画定时器。</summary>
+    private void StartCurtainAnimation()
+    {
+        if (!IsEffectivelyVisible) return;
+        if (_curtainAnimTimer.IsEnabled) return;
+        if (!_scene.Devices.SelectMany(d => d.CurtainLayers).Any(l => l.OpenPercent != l.TargetPercent)) return;
+        _curtainAnimTimer.Start();
+    }
+
+    /// <summary>帘面从当前开合度滑向目标值；动画本身不重建成浮层，保住弹窗锚点。</summary>
+    private void OnCurtainAnimationTick()
+    {
+        if (!IsEffectivelyVisible)
+        {
+            _curtainAnimTimer.Stop();
+            return;
+        }
+
+        // 旋转 / 缩放的帧优先，帘子动画让路；松手后的同步 tick 会重新拉起来
+        if (_rotating || _pinching || _settling)
+        {
+            _curtainAnimTimer.Stop();
+            _curtainAnimating = false;
+            return;
+        }
+
+        var changed = false;
+        var moving = false;
+        var now = Environment.TickCount64;
+        foreach (var layer in _scene.Devices.SelectMany(d => d.CurtainLayers))
+        {
+            var target = layer.TargetPercent;
+            var diff = target - layer.OpenPercent;
+            if (diff == 0)
+            {
+                layer.AnimationStartMs = 0;
+                continue;
+            }
+
+            if (layer.AnimationStartMs <= 0)
+            {
+                layer.AnimationFromPercent = layer.OpenPercent;
+                layer.AnimationStartMs = now;
+            }
+
+            var t = Math.Clamp((now - layer.AnimationStartMs) / (double)CurtainAnimationMs, 0, 1);
+            // 平滑起步、平滑收尾，但整段仍按 6 秒走完
+            var eased = t * t * (3 - 2 * t);
+            var value = (int)Math.Round(layer.AnimationFromPercent + (target - layer.AnimationFromPercent) * eased);
+            if (t >= 1) value = target;
+
+            if (value != layer.OpenPercent)
+            {
+                layer.OpenPercent = value;
+                changed = true;
+            }
+
+            if (layer.OpenPercent != target) moving = true;
+        }
+
+        if (!changed && !moving)
+        {
+            var wasAnimating = _curtainAnimating;
+            _curtainAnimating = false;
+            _curtainAnimTimer.Stop();
+            if (wasAnimating) RenderImage();
+            return;
+        }
+
+        _curtainAnimating = true;
+        if (changed) RenderImage();
+
+        if (!moving)
+        {
+            _curtainAnimating = false;
+            _curtainAnimTimer.Stop();
+            // 最后一帧出全分辨率，并把弹层里的百分比补到新值
+            RenderImage();
+            if (CurtainPopup.IsOpen && _curtainPopupDevice is { } popupDevice)
+            {
+                BuildCurtainPopup(popupDevice);
+            }
+        }
+    }
+
+    /// <summary>定时把窗帘开合度同步到 2.5D；只在数值变化时重绘。</summary>
+    private void OnCurtainSyncTick()
+    {
+        if (!IsEffectivelyVisible) return;
+        if (_rotating || _settling || _lightOverlay) return;
+        if (!SyncBoundDeviceStates())
+        {
+            StartCurtainAnimation();
+            return;
+        }
+
+        foreach (var marker in _markers.Values) UpdateMarker(marker);
+        if (CurtainPopup.IsOpen && _curtainPopupDevice is { } popupDevice) BuildCurtainPopup(popupDevice);
+        // 只重画 Skia 位图：窗帘开合变化不动点位位置，重建成浮层会把弹窗锚点一起拆掉
+        RenderImage();
     }
 
     /// <summary>
@@ -1439,6 +2124,11 @@ public partial class FloorPlanDemoView : UserControl
         scene.WallBlur = _wallBlur;
         _scene = scene;
         _markers.Clear();
+        CurtainPopup.IsOpen = false;
+        _curtainPopupDevice = null;
+        _curtainAnimTimer.Stop();
+        _curtainAnimating = false;
+        _curtainActionVersion++;
         _focusRoom = null;
         _focusAnchor = null;
         _focusWeight = 0;

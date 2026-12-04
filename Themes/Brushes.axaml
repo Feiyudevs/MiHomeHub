@@ -189,6 +189,8 @@
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#242FD573"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#7FABFF"/>
                     <Color x:Key="BlueColor">#7FABFF</Color>
+                    <!-- 蓝色小字（纱帘标识等）：深色主题用亮蓝，浅色主题必须压深，否则白底上看不清 -->
+                    <SolidColorBrush x:Key="BlueTextBrush" Color="#8FD6FF"/>
                     <SolidColorBrush x:Key="PinkBrush" Color="#FF8FAB"/>
                     <Color x:Key="PinkColor">#FF8FAB</Color>
                     <SolidColorBrush x:Key="PinkSoftBrush" Color="#22FF8FAB"/>
@@ -560,6 +562,8 @@
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#1F16A34A"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#60A5FA"/>
                     <Color x:Key="BlueColor">#60A5FA</Color>
+                    <!-- 蓝色小字（纱帘标识等）：浅色主题压深到 4.5:1 左右，白底可读 -->
+                    <SolidColorBrush x:Key="BlueTextBrush" Color="#1D6FD0"/>
                     <SolidColorBrush x:Key="BlueSoftBrush" Color="#1C2563EB"/>
                     <!-- 浅色胶囊：底色只留 8% 左右的一层染色，压在卡片上几乎是白的；
                          文字从高饱和的橙 / 蓝 / 亮绿换成去饱和的暖赭 #BF7F46、雾蓝 #428FBE、灰绿 #43956A，

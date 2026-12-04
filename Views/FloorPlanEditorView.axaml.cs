@@ -175,14 +175,15 @@ public partial class FloorPlanEditorView : UserControl
         ("窗帘", FurnitureKind.Curtain)
     };
 
-    private static readonly (string Label, DeviceIconKind Kind)[] DeviceItems =
+    private static readonly (string Label, DeviceIconKind Kind, bool DoubleCurtain)[] DeviceItems =
     {
-        ("灯", DeviceIconKind.Light),
-        ("空调", DeviceIconKind.Ac),
-        ("风扇", DeviceIconKind.Fan),
-        ("摄像头", DeviceIconKind.Camera),
-        ("窗帘机", DeviceIconKind.Curtain),
-        ("扫地机", DeviceIconKind.Vacuum)
+        ("灯", DeviceIconKind.Light, false),
+        ("空调", DeviceIconKind.Ac, false),
+        ("风扇", DeviceIconKind.Fan, false),
+        ("摄像头", DeviceIconKind.Camera, false),
+        ("窗帘", DeviceIconKind.Curtain, false),
+        ("双层窗帘", DeviceIconKind.Curtain, true),
+        ("扫地机", DeviceIconKind.Vacuum, false)
     };
 
     private static readonly (string Label, double W, double D, double H)[] FurnitureDefaults =
@@ -301,7 +302,17 @@ public partial class FloorPlanEditorView : UserControl
         };
         // 离开可视树（切页 / 关窗）时把帧缓存还给系统，回来重画时再按新尺寸建
         DetachedFromVisualTree += (_, _) => ReleaseFrameCache();
-        ActualThemeVariantChanged += (_, _) => { RenderCanvas(); BuildTypeGrids(); };
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            // RenderCanvas 只换画布配色；代码里搭出来的面板拿的是「建的时候」那一份画刷，
+            // 不重建的话切到浅色后属性面板、对象列表、房间清单还是深色字，压在白卡上看不清。
+            RenderCanvas();
+            BuildTypeGrids();
+            BuildRoomList();
+            RefreshObjectList(force: true);
+            BuildProps();
+            UpdateGuide();
+        };
         DoorWidthNum.ValueChanged += (_, _) => SyncDoorWidth();
         NormalizeWallHeights();
         NormalizeOpeningSizes();
@@ -358,6 +369,7 @@ public partial class FloorPlanEditorView : UserControl
     private FurnitureKind _furnitureKind = FurnitureKind.Bed;
     private bool _furnitureChosen;        // 进页面时家具库不预选，点过任意一件才生效
     private DeviceIconKind _deviceIcon = DeviceIconKind.Light;
+    private bool _deviceDoubleCurtain;    // 设备库选的是「双层窗帘」而不是单层窗帘
     private bool _doorMain = true;
     private bool _doorIsWindow;
     private bool _doorHingeAtEnd;
@@ -428,14 +440,15 @@ public partial class FloorPlanEditorView : UserControl
 
         // 和家具库同一套网格：三列等宽，图标在上、名称在下，图标之间不再一高一低。
         var deviceRow = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
-        foreach (var (label, kind) in DeviceItems)
+        foreach (var (label, kind, doubleCurtain) in DeviceItems)
         {
             deviceRow.Children.Add(CreateTile(
                 PlanIconRenderer.CreateDevice(kind.ToString(), 40, IsLightTheme), label,
-                _deviceIcon == kind,
+                _deviceIcon == kind && _deviceDoubleCurtain == doubleCurtain,
                 () =>
                 {
                     _deviceIcon = kind;
+                    _deviceDoubleCurtain = doubleCurtain;
                     BuildTypeGrids();
                     SelectTool("device");
                 }, vertical: true));
@@ -505,7 +518,7 @@ public partial class FloorPlanEditorView : UserControl
                 FontSize = 11,
                 LineHeight = 17,
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = BrushOf("Text3Brush", "#99A1B3"),
+                Foreground = BrushOf("Text2Brush", "#99A1B3"),
                 Margin = new Thickness(6, 4, 6, 4)
             });
             return;
@@ -3038,8 +3051,12 @@ public partial class FloorPlanEditorView : UserControl
 
     private IBrush BrushOf(string key, string fallback)
     {
-        if (this.TryFindResource(key, out var local) && local is IBrush lb) return lb;
-        if (Application.Current is { } app && app.TryFindResource(key, out var global) && global is IBrush gb) return gb;
+        // 必须带具体主题去查：Avalonia 11.3 不带 ThemeVariant 的 TryFindResource 只按
+        // ThemeVariant.Default 找，Dark / Light 主题字典里的键一个都命中不了，代码里建的
+        // 控件就会全部落到深色兜底值上——浅色主题下白字压白卡，看不见。
+        var variant = ThemeStore.CurrentVariant;
+        if (this.TryFindResource(key, variant, out var local) && local is IBrush lb) return lb;
+        if (Application.Current is { } app && app.TryGetResource(key, variant, out var global) && global is IBrush gb) return gb;
         return new SolidColorBrush(Color.Parse(fallback));
     }
 
@@ -6182,7 +6199,8 @@ public partial class FloorPlanEditorView : UserControl
         string id;
         // 落下来的永远是通用点位：真机在右侧「真实设备」卡片里显式绑定；
         // 没绑之前不编名字，等绑定后自动用那台真机的名称。
-        var label = DeviceItems.First(i => i.Kind == kind).Label;
+        var doubleCurtain = kind == DeviceIconKind.Curtain && _deviceDoubleCurtain;
+        var label = DeviceItems.First(i => i.Kind == kind && i.DoubleCurtain == doubleCurtain).Label;
         var n = _doc.Devices.Count(d => d.Icon == kind.ToString()) + 1;
         id = $"{kind}{n}_{DateTime.Now:HHmmssfff}";
         var name = "";
@@ -6198,7 +6216,8 @@ public partial class FloorPlanEditorView : UserControl
             RoomId = roomId,
             IsOn = false,
             SourceId = null,
-            BoundDids = new List<string>()
+            BoundDids = new List<string>(),
+            CurtainLayers = kind == DeviceIconKind.Curtain ? NewCurtainLayers(doubleCurtain) : null
         };
         _doc.Devices.Add(dto);
         _selection = ("device", _doc.Devices.Count - 1);
@@ -6206,6 +6225,18 @@ public partial class FloorPlanEditorView : UserControl
         BuildProps();
         RenderCanvas();
         UpdateStatus($"已放置「{label}」点位 · 绑定真机后自动带上设备名称，继续点击可再放");
+    }
+
+    /// <summary>新窗帘点位默认的帘层：单层只有布帘，双层再补一层纱帘。</summary>
+    private static List<FloorPlanDocument.CurtainLayerDto> NewCurtainLayers(bool doubleCurtain)
+    {
+        var layers = new List<FloorPlanDocument.CurtainLayerDto>
+        {
+            new() { Role = nameof(CurtainLayerRole.Blackout) }
+        };
+        if (doubleCurtain)
+            layers.Add(new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Sheer) });
+        return layers;
     }
 
     /// <summary>选中项还指向真实存在的对象吗（下标越界就当作没选中，渲染和属性面板都别踩空）。</summary>
@@ -6335,11 +6366,11 @@ public partial class FloorPlanEditorView : UserControl
         return string.Join("|", parts);
     }
 
-    private void RefreshObjectList()
+    private void RefreshObjectList(bool force = false)
     {
         if (ObjectListStack is null) return;
         var signature = ObjectListSignature();
-        if (signature == _objectListSignature) return;
+        if (!force && signature == _objectListSignature) return;
         _objectListSignature = signature;
 
         // 重建后把滚动位置放回去：点了下面某一行，列表不会跳回顶部把选中项藏起来
@@ -6354,7 +6385,7 @@ public partial class FloorPlanEditorView : UserControl
                 Text = "还没有家具或设备，从顶部「家具」「设备」步骤放到画布上",
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = BrushOf("Text3Brush", "#99A1B3"),
+                Foreground = BrushOf("Text2Brush", "#99A1B3"),
                 Margin = new Thickness(6, 4, 6, 4)
             });
             FitObjectListWidth();
@@ -6373,7 +6404,7 @@ public partial class FloorPlanEditorView : UserControl
                     FurnitureDisplayName(f.Kind),
                     RoomNameAt(f.X + f.W / 2, f.Y + f.D / 2),
                     selected,
-                    new SolidColorBrush(Color.Parse("#7FB2FF")),
+                    BrushOf("BlueBrush", "#7FB2FF"),
                     () => SelectFromObjectList(("furniture", index))));
             }
         }
@@ -6393,7 +6424,7 @@ public partial class FloorPlanEditorView : UserControl
                     DeviceDisplayName(dv),
                     room,
                     selected,
-                    new SolidColorBrush(Color.Parse("#FFC46B")),
+                    BrushOf("AmberBrush", "#FFC46B"),
                     () => SelectFromObjectList(("device", index))));
             }
         }
@@ -6440,7 +6471,7 @@ public partial class FloorPlanEditorView : UserControl
             FontSize = 10,
             VerticalAlignment = VA.Center,
             Margin = new Thickness(6, 0, 0, 0),
-            Foreground = BrushOf("Text3Brush", "#99A1B3")
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
         };
         Grid.SetColumn(roomText, 2);
         grid.Children.Add(roomText);
@@ -6559,7 +6590,8 @@ public partial class FloorPlanEditorView : UserControl
         sp.Children.Add(new TextBlock
         {
             Text = label,
-            Foreground = BrushOf("Text3Brush","#99A1B3"),
+            // 字段名是这一屏的骨架文字，用次级正文色；三级灰在浅色白卡上太淡，读不出来
+            Foreground = BrushOf("Text2Brush","#99A1B3"),
             FontSize = 11.5
         });
         sp.Children.Add(control);
@@ -6570,7 +6602,7 @@ public partial class FloorPlanEditorView : UserControl
 
     private static string DeviceKindLabel(string icon)
     {
-        foreach (var (label, kind) in DeviceItems)
+        foreach (var (label, kind, _) in DeviceItems)
             if (string.Equals(kind.ToString(), icon, StringComparison.OrdinalIgnoreCase)) return label;
         return "设备";
     }
@@ -6618,7 +6650,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             Text = string.IsNullOrWhiteSpace(roomName) ? kindLabel : $"{kindLabel} · {roomName}",
             FontSize = 10.5,
-            Foreground = BrushOf("Text3Brush", "#99A1B3"),
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         });
 
@@ -6643,7 +6675,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             Text = "只影响预览画面，不会开关真机",
             FontSize = 9.8,
-            Foreground = BrushOf("Text3Brush", "#99A1B3")
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
         var check = new CheckBox
@@ -6674,9 +6706,596 @@ public partial class FloorPlanEditorView : UserControl
     }
 
     /// <summary>
-    /// 真机绑定卡：标题（数量）→ 已绑定设备行 / 空态 → 选设备按钮 → 一句提示。
-    /// 行内头像是设备自己的图，没有图就退回类型字；右下角小点表示在线状态。
+    /// 窗帘专属绑定卡：帘层切换（单层 / 双层）→ 布帘、纱帘两个槽位 → 自动配对 / 交换。
+    /// 一个点位代表一扇窗的一套窗帘，两个槽位各自绑定电机，不再走「多台设备同开同关」的通用绑定。
     /// </summary>
+    private Control BuildCurtainBindingCard(FloorPlanDocument.DeviceDto dv, int index)
+    {
+        var layers = EnsureCurtainLayers(dv);
+        var blackout = layers.First(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        var isDouble = sheer is not null;
+
+        var stack = new StackPanel { Spacing = 9 };
+
+        // ---- 标题行 ----
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        titleRow.Children.Add(new Border
+        {
+            Width = 3, Height = 13, CornerRadius = new CornerRadius(2),
+            Background = BrushOf("Accent2Brush", "#7E76E0"),
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        });
+        var title = new TextBlock
+        {
+            Text = "窗帘",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            VerticalAlignment = VA.Center
+        };
+        Grid.SetColumn(title, 1);
+        titleRow.Children.Add(title);
+        var chip = new Border
+        {
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 0, 7, 0),
+            VerticalAlignment = VA.Center,
+            Background = isDouble ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = isDouble ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = isDouble ? "双层" : "单层",
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(isDouble ? "Accent2Brush" : "Text2Brush", isDouble ? "#B9B0FF" : "#99A1B3")
+            }
+        };
+        Grid.SetColumn(chip, 2);
+        titleRow.Children.Add(chip);
+        stack.Children.Add(titleRow);
+        stack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BrushOf("LineBrush", "#12FFFFFF"),
+            Margin = new Thickness(0, 0, 0, 1)
+        });
+
+        // ---- 单层 / 双层 ----
+        var modeGrid = new Grid
+        {
+            Height = 32,
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            Margin = new Thickness(0, 0, 0, 1)
+        };
+        var modeBg = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1)
+        };
+        modeGrid.Children.Add(modeBg);
+        modeGrid.Children.Add(BuildCurtainModeCell("单层", !isDouble, 0, () => SetCurtainLayerCount(index, false)));
+        modeGrid.Children.Add(BuildCurtainModeCell("双层", isDouble, 1, () => SetCurtainLayerCount(index, true)));
+        stack.Children.Add(modeGrid);
+
+        // ---- 两个帘层槽位 ----
+        stack.Children.Add(BuildCurtainSlotRow(dv, index, CurtainLayerRole.Blackout, "布帘", "遮光"));
+        if (isDouble)
+            stack.Children.Add(BuildCurtainSlotRow(dv, index, CurtainLayerRole.Sheer, "纱帘", "透光"));
+
+        if (isDouble)
+        {
+            var actions = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                ColumnSpacing = 8
+            };
+            var pair = BuildCurtainActionButton("同房间自动配对", 0, () => AutoPairCurtain(index));
+            var swap = BuildCurtainActionButton("交换布帘 / 纱帘", 1, () => SwapCurtainLayers(index));
+            Grid.SetColumn(pair, 0);
+            Grid.SetColumn(swap, 1);
+            actions.Children.Add(pair);
+            actions.Children.Add(swap);
+            stack.Children.Add(actions);
+        }
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = isDouble
+                ? "布帘和纱帘各自绑定电机。3D 里两层分开画，开合度分别跟随各自电机。"
+                : "一层布帘绑定一台电机；需要布帘 + 纱帘时切到双层。",
+            FontSize = 10,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            LineHeight = 15,
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
+        });
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(13),
+            Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 10, 11, 11),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = stack
+        };
+    }
+
+    private Control BuildCurtainModeCell(string text, bool active, int column, Action click)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 11.5,
+            FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Foreground = active ? BrushOf("Accent2Brush", "#B9B0FF") : BrushOf("Text2Brush", "#99A1B3")
+        };
+        var cell = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(3),
+            Background = active ? new SolidColorBrush(Color.Parse("#248E83F0")) : Brushes.Transparent,
+            Child = label,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        Grid.SetColumn(cell, column);
+        cell.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return cell;
+    }
+
+    private Control BuildCurtainActionButton(string text, int column, Action click)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Foreground = BrushOf("Text2Brush", "#C9CFDB")
+        };
+        var button = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = label
+        };
+        Grid.SetColumn(button, column);
+        button.PointerEntered += (_, _) => button.Background = BrushOf("FieldBgHoverBrush", "#16FFFFFF");
+        button.PointerExited += (_, _) => button.Background = BrushOf("FieldBgBrush", "#0AFFFFFF");
+        button.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return button;
+    }
+
+    /// <summary>一层帘的绑定行：布/纱标识 + 设备名 + 选择/解绑。整行可点。</summary>
+    private Control BuildCurtainSlotRow(
+        FloorPlanDocument.DeviceDto dv,
+        int index,
+        CurtainLayerRole role,
+        string label,
+        string hint)
+    {
+        var layer = EnsureCurtainLayers(dv).First(l => l.Role == role.ToString());
+        var motor = layer.Motors.FirstOrDefault();
+        var device = motor is { } m ? FindBindableDevice(m.Did) : null;
+        var name = device?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) name = motor is null ? "未绑定电机" : "设备已不在列表";
+        var meta = motor is null
+            ? hint
+            : device is null
+                ? motor.Did
+                : string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto") };
+
+        var badge = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.Parse(role == CurtainLayerRole.Sheer ? "#1A6FC7FF" : "#1A8E83F0")),
+            Child = new TextBlock
+            {
+                Text = role == CurtainLayerRole.Sheer ? "纱" : "布",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(role == CurtainLayerRole.Sheer ? "BlueTextBrush" : "Accent2Brush",
+                    role == CurtainLayerRole.Sheer ? "#8FD6FF" : "#B9B0FF")
+            }
+        };
+        grid.Children.Add(badge);
+
+        var text = new StackPanel
+        {
+            Spacing = 1,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(9, 0, 4, 0)
+        };
+        text.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 12,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+        text.Children.Add(new TextBlock
+        {
+            Text = meta,
+            FontSize = 9.8,
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var pick = new Border
+        {
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(8, 0, 8, 0),
+            VerticalAlignment = VA.Center,
+            Background = motor is null ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = motor is null ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = motor is null ? "选择" : "更换",
+                FontSize = 10,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(motor is null ? "Accent2Brush" : "Text2Brush",
+                    motor is null ? "#B9B0FF" : "#C9CFDB")
+            }
+        };
+        Grid.SetColumn(pick, 2);
+        grid.Children.Add(pick);
+
+        if (motor is not null)
+        {
+            var clear = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(7),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VA.Center,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = new TextBlock
+                {
+                    Text = "×",
+                    FontSize = 15,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3")
+                }
+            };
+            ToolTip.SetTip(clear, "解绑这层电机");
+            clear.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                PushHistory();
+                layer.Motors.Clear();
+                SyncCurtainBoundDids(dv);
+                AutoNameCurtain(dv);
+                MarkPropsDirty();
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus($"已解绑「{label}」");
+            };
+            Grid.SetColumn(clear, 3);
+            grid.Children.Add(clear);
+        }
+
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("FieldBgBrush", "#06FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#0EFFFFFF"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 9, 10, 9),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = grid
+        };
+        row.PointerEntered += (_, _) => row.BorderBrush = new SolidColorBrush(Color.Parse("#268E83F0"));
+        row.PointerExited += (_, _) => row.BorderBrush = BrushOf("LineBrush", "#0EFFFFFF");
+        row.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            PickCurtainMotor(index, role);
+        };
+        return row;
+    }
+
+    /// <summary>保证窗帘点位至少有一层布帘，并把布帘排在纱帘前面。</summary>
+    private static List<FloorPlanDocument.CurtainLayerDto> EnsureCurtainLayers(FloorPlanDocument.DeviceDto dv)
+    {
+        dv.CurtainLayers ??= new List<FloorPlanDocument.CurtainLayerDto>();
+        if (dv.CurtainLayers.All(l => l.Role != nameof(CurtainLayerRole.Blackout)))
+            dv.CurtainLayers.Insert(0, new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Blackout) });
+
+        // 同一角色只留一条，避免旧数据里重复
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        dv.CurtainLayers.RemoveAll(l => !seen.Add(l.Role));
+
+        dv.CurtainLayers.Sort((a, b) => RoleOrder(a.Role).CompareTo(RoleOrder(b.Role)));
+        return dv.CurtainLayers;
+
+        static int RoleOrder(string role) =>
+            role == nameof(CurtainLayerRole.Blackout) ? 0 :
+            role == nameof(CurtainLayerRole.Sheer) ? 1 : 2;
+    }
+
+    private void SetCurtainLayerCount(int index, bool doubleLayer)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var dv = _doc.Devices[index];
+        var layers = EnsureCurtainLayers(dv);
+        var hasSheer = layers.Any(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        if (doubleLayer == hasSheer) return;
+
+        PushHistory();
+        if (doubleLayer)
+        {
+            layers.Add(new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Sheer) });
+        }
+        else
+        {
+            layers.RemoveAll(l => l.Role == nameof(CurtainLayerRole.Sheer));
+            SyncCurtainBoundDids(dv);
+            AutoNameCurtain(dv);
+        }
+
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(doubleLayer ? "已切到双层窗帘，接着绑定纱帘" : "已切回单层窗帘");
+    }
+
+    private void SwapCurtainLayers(int index)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var layers = EnsureCurtainLayers(_doc.Devices[index]);
+        var blackout = layers.First(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        if (sheer is null) return;
+
+        PushHistory();
+        var a = blackout.Motors.ToList();
+        blackout.Motors.Clear();
+        blackout.Motors.AddRange(sheer.Motors);
+        sheer.Motors.Clear();
+        sheer.Motors.AddRange(a);
+
+        SyncCurtainBoundDids(_doc.Devices[index]);
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus("已交换布帘 / 纱帘电机");
+    }
+
+    /// <summary>同房间、同前缀的「xx布帘 / xx纱帘」自动配到另一个空槽。</summary>
+    private void AutoPairCurtain(int index)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var dv = _doc.Devices[index];
+        var layers = EnsureCurtainLayers(dv);
+        var blackout = layers.First(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        if (sheer is null) return;
+
+        var catalog = BindableDevices().Where(d => d.IsCurtain).ToList();
+        if (catalog.Count == 0)
+        {
+            UpdateStatus("账号里还没有窗帘设备");
+            return;
+        }
+
+        var used = layers.SelectMany(l => l.Motors).Select(m => m.Did)
+            .ToHashSet(StringComparer.Ordinal);
+        var room = RoomNameOf(dv.RoomId);
+        var refMotor = blackout.Motors.Count > 0
+            ? blackout.Motors[0]
+            : sheer.Motors.Count > 0 ? sheer.Motors[0] : default;
+        var refDevice = string.IsNullOrWhiteSpace(refMotor.Did) ? null : FindBindableDevice(refMotor.Did);
+        var refBase = refDevice is null ? "" : StripCurtainWords(refDevice.Name);
+
+        bool RoomOk(MijiaDevice d) =>
+            string.IsNullOrWhiteSpace(room) || string.Equals(d.RoomName, room, StringComparison.Ordinal);
+
+        bool NameOk(MijiaDevice d, bool forSheer)
+        {
+            var name = d.Name ?? "";
+            if (forSheer && !name.Contains("纱", StringComparison.Ordinal)) return false;
+            if (!forSheer &&
+                !name.Contains("布", StringComparison.Ordinal) &&
+                !name.Contains("遮光", StringComparison.Ordinal)) return false;
+            return refBase.Length == 0 || StripCurtainWords(name) == refBase;
+        }
+
+        MijiaDevice? Find(bool forSheer) => catalog
+            .Where(d => !used.Contains(d.Did) && RoomOk(d) && NameOk(d, forSheer))
+            .OrderBy(d => d.Name.Length)
+            .FirstOrDefault();
+
+        var blackoutDevice = blackout.Motors.Count == 0 ? Find(false) : null;
+        var sheerDevice = sheer.Motors.Count == 0 ? Find(true) : null;
+        if (blackoutDevice is null && sheerDevice is null)
+        {
+            UpdateStatus("没找到同房间、同前缀的布帘 / 纱帘设备，可手动选择");
+            return;
+        }
+
+        PushHistory();
+        if (blackoutDevice is not null)
+            blackout.Motors.Add(new FloorPlanDocument.CurtainMotorDto
+            {
+                Did = blackoutDevice.Did,
+                Siid = blackoutDevice.PrimaryCurtainSiid
+            });
+        if (sheerDevice is not null)
+            sheer.Motors.Add(new FloorPlanDocument.CurtainMotorDto
+            {
+                Did = sheerDevice.Did,
+                Siid = sheerDevice.PrimaryCurtainSiid
+            });
+
+        SyncCurtainBoundDids(dv);
+        AutoNameCurtain(dv);
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        var paired = new[] { blackoutDevice?.Name, sheerDevice?.Name }
+            .Where(n => !string.IsNullOrWhiteSpace(n));
+        UpdateStatus($"已配对 {string.Join(" / ", paired)}");
+    }
+
+    private async void PickCurtainMotor(int index, CurtainLayerRole role)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        if (HostWindow is not { } host) return;
+
+        var dv = _doc.Devices[index];
+        var layer = EnsureCurtainLayers(dv).FirstOrDefault(l => l.Role == role.ToString());
+        if (layer is null) return;
+        var current = layer.Motors.FirstOrDefault();
+        var currentDid = current?.Did;
+
+        var catalog = BindableDevices();
+        var candidates = catalog.Where(d => d.IsCurtain ||
+            (currentDid is not null && string.Equals(d.Did, currentDid, StringComparison.Ordinal))).ToList();
+        if (candidates.Count == 0)
+        {
+            UpdateStatus("账号里还没有窗帘设备");
+            return;
+        }
+
+        try
+        {
+            var picker = new TargetPickerWindow();
+            picker.ConfigureSingleDevice(candidates, currentDid, "账号里没有窗帘设备", "选择一台窗帘电机");
+            picker.FitTo(host);
+            await picker.ShowDialog(host);
+            if (!picker.Confirmed || picker.SelectedDevice is not { } device) return;
+
+            // 同一台设备可能有两路电机：另一层已经用了 siid=2，这里自动挑剩下那一路
+            var used = dv.CurtainLayers!
+                .Where(l => !ReferenceEquals(l, layer))
+                .SelectMany(l => l.Motors)
+                .Where(m => string.Equals(m.Did, device.Did, StringComparison.Ordinal))
+                .Select(m => m.Siid)
+                .ToHashSet();
+            var siid = device.CurtainSiids.FirstOrDefault(s => !used.Contains(s));
+            if (siid == 0)
+            {
+                UpdateStatus("这台设备的电机已经绑在另一层了");
+                return;
+            }
+
+            PushHistory();
+            layer.Motors.Clear();
+            layer.Motors.Add(new FloorPlanDocument.CurtainMotorDto { Did = device.Did, Siid = siid });
+            SyncCurtainBoundDids(dv);
+            AutoNameCurtain(dv);
+            MarkPropsDirty();
+            BuildProps();
+            RenderCanvas();
+
+            var motorIndex = device.CurtainSiids.ToList().IndexOf(siid);
+            var roleLabel = role == CurtainLayerRole.Sheer ? "纱帘" : "布帘";
+            UpdateStatus(device.CurtainSiids.Count > 1 && motorIndex >= 0
+                ? $"「{roleLabel}」已绑定 {device.Name} · 电机 {motorIndex + 1}"
+                : $"「{roleLabel}」已绑定 {device.Name}");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FloorPlanEditor] 选择窗帘电机失败：{ex.Message}");
+            UpdateStatus("打开窗帘电机选择窗失败");
+        }
+    }
+
+    private static void SyncCurtainBoundDids(FloorPlanDocument.DeviceDto dv)
+    {
+        dv.BoundDids = (dv.CurtainLayers ?? new List<FloorPlanDocument.CurtainLayerDto>())
+            .SelectMany(l => l.Motors)
+            .Select(m => m.Did)
+            .Where(did => !string.IsNullOrWhiteSpace(did))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>双层窗帘的点位名用「共同前缀 + 窗帘」，不要沿用第一台设备的「主卧布帘」。</summary>
+    private void AutoNameCurtain(FloorPlanDocument.DeviceDto dv)
+    {
+        var names = (dv.CurtainLayers ?? new List<FloorPlanDocument.CurtainLayerDto>())
+            .SelectMany(l => l.Motors)
+            .Select(m => RealDeviceName(m.Did))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .ToList();
+        if (names.Count == 0) return;
+
+        var prefix = CommonPrefix(names);
+        prefix = StripCurtainWords(prefix);
+        var autoName = prefix.Length == 0
+            ? names[0]
+            : prefix.EndsWith("窗帘", StringComparison.Ordinal) ? prefix : prefix + "窗帘";
+
+        var nameIsAuto = string.IsNullOrWhiteSpace(dv.Name) ||
+                         string.Equals(dv.Name, autoName, StringComparison.Ordinal) ||
+                         names.Any(n => IsAutoDeviceName(dv.Name, n));
+        if (!nameIsAuto) return;
+        dv.Name = autoName;
+    }
+
+    private static string CommonPrefix(IReadOnlyList<string> names)
+    {
+        if (names.Count == 0) return "";
+        var prefix = names[0];
+        foreach (var name in names.Skip(1))
+        {
+            var i = 0;
+            while (i < prefix.Length && i < name.Length && prefix[i] == name[i]) i++;
+            prefix = prefix[..i];
+            if (prefix.Length == 0) break;
+        }
+        return prefix.Trim();
+    }
+
+    private static string StripCurtainWords(string name)
+    {
+        var s = name.Replace("布帘", "", StringComparison.Ordinal)
+            .Replace("纱帘", "", StringComparison.Ordinal)
+            .Replace("窗帘", "", StringComparison.Ordinal)
+            .Trim();
+        var end = s.Length;
+        while (end > 0 && (char.IsDigit(s[end - 1]) || char.IsWhiteSpace(s[end - 1]) ||
+                           s[end - 1] is '-' or '_' or '·'))
+            end--;
+        return s[..end].Trim();
+    }
+
+
+    /// <summary>非窗帘点位的「真实设备」绑定卡：列出已绑设备，点按钮打开多选绑定窗。</summary>
     private Control BuildDeviceBindingCard(FloorPlanDocument.DeviceDto dv, int index)
     {
         var bound = dv.BoundDids ??= new List<string>();
@@ -6712,8 +7331,8 @@ public partial class FloorPlanEditorView : UserControl
             CornerRadius = new CornerRadius(9),
             Padding = new Thickness(7, 0, 7, 0),
             VerticalAlignment = VA.Center,
-            Background = new SolidColorBrush(Color.Parse(hasBound ? "#248E83F0" : "#0CFFFFFF")),
-            BorderBrush = new SolidColorBrush(Color.Parse(hasBound ? "#3D8E83F0" : "#14FFFFFF")),
+            Background = hasBound ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = hasBound ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
             BorderThickness = new Thickness(1),
             Child = new TextBlock
             {
@@ -6721,7 +7340,7 @@ public partial class FloorPlanEditorView : UserControl
                 FontSize = 9.5,
                 FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VA.Center,
-                Foreground = BrushOf(hasBound ? "Accent2Brush" : "Text3Brush", hasBound ? "#B9B0FF" : "#99A1B3")
+                Foreground = BrushOf(hasBound ? "Accent2Brush" : "Text2Brush", hasBound ? "#B9B0FF" : "#99A1B3")
             }
         };
         Grid.SetColumn(countChip, 2);
@@ -6753,14 +7372,14 @@ public partial class FloorPlanEditorView : UserControl
                 HorizontalAlignment = HA.Center,
                 TextAlignment = Avalonia.Media.TextAlignment.Center,
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                Foreground = BrushOf("Text3Brush", "#99A1B3")
+                Foreground = BrushOf("Text2Brush", "#99A1B3")
             });
 
             stack.Children.Add(new Border
             {
                 CornerRadius = new CornerRadius(9),
-                Background = new SolidColorBrush(Color.Parse("#05FFFFFF")),
-                BorderBrush = new SolidColorBrush(Color.Parse("#0CFFFFFF")),
+                Background = BrushOf("FieldBgBrush", "#05FFFFFF"),
+                BorderBrush = BrushOf("LineBrush", "#0CFFFFFF"),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 10, 10, 11),
                 Child = emptyText
@@ -6827,7 +7446,7 @@ public partial class FloorPlanEditorView : UserControl
             FontSize = 10,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             LineHeight = 15,
-            Foreground = BrushOf("Text3Brush", "#99A1B3")
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
         return new Border
@@ -6910,7 +7529,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             Text = real is null ? did : string.IsNullOrWhiteSpace(real.RoomName) ? "未分配房间" : real.RoomName,
             FontSize = 10,
-            Foreground = BrushOf("Text3Brush", "#99A1B3"),
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         };
         var text = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center, Margin = new Thickness(8, 0, 4, 0) };
@@ -6926,7 +7545,7 @@ public partial class FloorPlanEditorView : UserControl
             StrokeThickness = 1.8,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,
-            Stroke = BrushOf("Text3Brush", "#99A1B3"),
+            Stroke = BrushOf("Text2Brush", "#99A1B3"),
             HorizontalAlignment = HA.Center,
             VerticalAlignment = VA.Center
         };
@@ -6948,7 +7567,7 @@ public partial class FloorPlanEditorView : UserControl
         unbind.PointerExited += (_, _) =>
         {
             unbind.Background = Brushes.Transparent;
-            unbindIcon.Stroke = BrushOf("Text3Brush", "#99A1B3");
+            unbindIcon.Stroke = BrushOf("Text2Brush", "#99A1B3");
         };
         unbind.PointerPressed += (_, ev) =>
         {
@@ -6977,12 +7596,12 @@ public partial class FloorPlanEditorView : UserControl
         {
             Height = 40,
             CornerRadius = new CornerRadius(9),
-            Background = new SolidColorBrush(Color.Parse("#07FFFFFF")),
+            Background = BrushOf("FieldBgBrush", "#07FFFFFF"),
             Padding = new Thickness(6, 0, 4, 0),
             Child = grid
         };
-        row.PointerEntered += (_, _) => row.Background = new SolidColorBrush(Color.Parse("#0FFFFFFF"));
-        row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Color.Parse("#07FFFFFF"));
+        row.PointerEntered += (_, _) => row.Background = BrushOf("FieldBgHoverBrush", "#0FFFFFFF");
+        row.PointerExited += (_, _) => row.Background = BrushOf("FieldBgBrush", "#07FFFFFF");
         ToolTip.SetTip(row, real is null ? did : $"{real.Name} · {real.RoomName}");
         return row;
     }
@@ -7127,7 +7746,7 @@ public partial class FloorPlanEditorView : UserControl
                 PropsStack.Children.Add(new TextBlock
                 {
                     Text = "只是平面图上的一段文字，不绑定房间、不分区；可以直接拖动位置，Delete 删除。",
-                    Foreground = BrushOf("Text3Brush", "#99A1B3"),
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
                     FontSize = 11,
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap
                 });
@@ -7479,7 +8098,7 @@ public partial class FloorPlanEditorView : UserControl
                     var glowLabel = new TextBlock
                     {
                         Text = $"光晕扩散 {Math.Clamp(f.Glow, 0.4, 3.0):0.0}×",
-                        Foreground = BrushOf("Text3Brush", "#99A1B3"),
+                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
                         FontSize = 11.5
                     };
                     var glow = new Slider
@@ -7565,25 +8184,37 @@ public partial class FloorPlanEditorView : UserControl
                 name.TextChanged += (_, _) => { MarkPropsDirty(); dv.Name = name.Text ?? ""; };
                 PropsStack.Children.Add(Field("名称", name));
 
+                var iconItems = DeviceItems.Where(i => !i.DoubleCurtain).ToArray();
                 var icon = new ComboBox
                 {
-                    ItemsSource = DeviceItems.Select(i => i.Label).ToArray(),
-                    SelectedIndex = DeviceItems.ToList().FindIndex(i => i.Kind.ToString() == dv.Icon),
+                    ItemsSource = iconItems.Select(i => i.Label).ToArray(),
+                    SelectedIndex = Array.FindIndex(iconItems, i => i.Kind.ToString() == dv.Icon),
                     HorizontalAlignment = HA.Stretch
                 };
                 icon.SelectionChanged += (_, _) =>
                 {
-                    if (icon.SelectedIndex < 0) return;
+                    if (icon.SelectedIndex < 0 || icon.SelectedIndex >= iconItems.Length) return;
                     MarkPropsDirty();
-                    dv.Icon = DeviceItems[icon.SelectedIndex].Kind.ToString();
+                    dv.Icon = iconItems[icon.SelectedIndex].Kind.ToString();
+                    if (dv.Icon == nameof(DeviceIconKind.Curtain) &&
+                        (dv.CurtainLayers is null || dv.CurtainLayers.Count == 0))
+                        dv.CurtainLayers = NewCurtainLayers(false);
+                    BuildProps();
                     RenderCanvas();
                 };
                 PropsStack.Children.Add(Field("类型", icon));
 
-                PropsStack.Children.Add(BuildDeviceSwitchCard(dv));
+                if (dv.Icon == nameof(DeviceIconKind.Curtain))
+                {
+                    PropsStack.Children.Add(BuildCurtainBindingCard(dv, sel.Index));
+                }
+                else
+                {
+                    PropsStack.Children.Add(BuildDeviceSwitchCard(dv));
 
-                // ---------- 真机绑定：点这个点位时一起开关下面这些设备 ----------
-                PropsStack.Children.Add(BuildDeviceBindingCard(dv, sel.Index));
+                    // ---------- 真机绑定：点这个点位时一起开关下面这些设备 ----------
+                    PropsStack.Children.Add(BuildDeviceBindingCard(dv, sel.Index));
+                }
 
                 var del = DelButton("删除设备");
                 del.PointerPressed += (_, _) =>
@@ -7657,6 +8288,15 @@ public partial class FloorPlanEditorView : UserControl
             var bound = dv.BoundDids ?? new List<string>();
             var boundNames = bound.Select(NameOf).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
 
+            // 双层窗帘用「共同前缀 + 窗帘」，不能沿用第一台设备的「主卧布帘」
+            if (dv.Icon == nameof(DeviceIconKind.Curtain) && dv.CurtainLayers is { Count: > 1 })
+            {
+                var before = dv.Name;
+                AutoNameCurtain(dv);
+                if (!string.Equals(before, dv.Name, StringComparison.Ordinal)) changed = true;
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(dv.Name))
             {
                 if (boundNames.Count == 0) continue;
@@ -7697,6 +8337,18 @@ public partial class FloorPlanEditorView : UserControl
         try
         {
             var dv = _doc.Devices[index];
+
+            // 窗帘走专用帘层绑定：一个点位对应一扇窗，布帘 / 纱帘各自绑电机，
+            // 不能再用「多台设备同一个开关」的通用多选窗。
+            if (dv.Icon == nameof(DeviceIconKind.Curtain))
+            {
+                _selection = ("device", index);
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus("在右侧「窗帘」卡片里分别绑定布帘 / 纱帘");
+                return;
+            }
+
             var current = dv.BoundDids ?? new List<string>();
 
             // 候选只留能开关的（灯 / 插座 / 窗帘 / 多键开关…）：传感器、摄像头这类绑上去也发不了开关指令。

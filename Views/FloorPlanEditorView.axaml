@@ -1066,7 +1066,7 @@
             <Setter Property="FontSize" Value="12.5" />
         </Style>
         <Style Selector="TextBlock.PanelLabel">
-            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="Margin" Value="2,2,0,0" />
         </Style>
@@ -1523,13 +1523,13 @@
                                         VerticalAlignment="Top">
                                     <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Path Classes="Ic" Data="{StaticResource FpAlert}"
-                                              Stroke="#E79A2C" />
+                                              Stroke="{DynamicResource AmberTextBrush}" />
                                     </Viewbox>
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="3">
                                     <TextBlock Text="请使用线条的方式将户型图墙体全部画出来"
                                                FontSize="13" FontWeight="SemiBold"
-                                               Foreground="#E79A2C" />
+                                               Foreground="{DynamicResource AmberTextBrush}" />
                                     <TextBlock Text="单击起点开始 · 连续单击转角自动连线 · 靠近端点 / 交叉点吸附 · 回到起点单击闭合 · 右键或 Esc 结束后自动铺地面"
                                                FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
                                 </StackPanel>
@@ -1549,13 +1549,13 @@
                                         VerticalAlignment="Top">
                                     <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Path Classes="Ic" Data="{StaticResource FpAlert}"
-                                              Stroke="#E79A2C" />
+                                              Stroke="{DynamicResource AmberTextBrush}" />
                                     </Viewbox>
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="3">
                                     <TextBlock Text="尺寸比例校准"
                                                FontSize="13" FontWeight="SemiBold"
-                                               Foreground="#E79A2C" />
+                                               Foreground="{DynamicResource AmberTextBrush}" />
                                     <TextBlock x:Name="CalibHintText" Text="在底图上点起点，再点终点"
                                                FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
                                 </StackPanel>
@@ -1715,7 +1715,7 @@
                                                         <TextBlock Text="黑色" HorizontalAlignment="Center" />
                                                     </Border>
                                                 </Grid>
-                                                <TextBlock Foreground="{DynamicResource Text3Brush}" FontSize="11"
+                                                <TextBlock Foreground="{DynamicResource Text2Brush}" FontSize="11"
                                                            TextWrapping="Wrap" LineHeight="17"
                                                            Text="点一下按上面的宽度居中开洞；在墙上按住拖一段，松手按拖出的长度落位。落位后在选择模式里拖洞内挪位置、拖两端改宽度，同类同步只认同类（大门 / 室内门 / 窗户各算一类）。" />
                                             </StackPanel>

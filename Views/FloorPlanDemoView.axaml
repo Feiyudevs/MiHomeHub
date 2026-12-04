@@ -103,15 +103,6 @@
                         </Border.Background>
                     </Border>
 
-                    <Border Height="112" VerticalAlignment="Bottom" IsHitTestVisible="False">
-                        <Border.Background>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="#00070B12" Offset="0" />
-                                <GradientStop Color="#B8070B12" Offset="1" />
-                            </LinearGradientBrush>
-                        </Border.Background>
-                    </Border>
-
                     <Border x:Name="DragBar"
                             Height="60"
                             VerticalAlignment="Top"
@@ -120,6 +111,22 @@
 
                     <Canvas x:Name="GlowCanvas" IsHitTestVisible="False" />
                     <Canvas x:Name="OverlayCanvas" />
+
+                    <!-- 双层窗帘：点圆点弹两层控制卡，布帘 / 纱帘各自开停关 -->
+                    <Popup x:Name="CurtainPopup"
+                           Placement="Top"
+                           HorizontalOffset="0"
+                           VerticalOffset="-10"
+                           IsLightDismissEnabled="True">
+                        <Border Background="#FA121A26"
+                                CornerRadius="14"
+                                BorderBrush="#26FFFFFF"
+                                BorderThickness="1"
+                                Padding="12"
+                                MinWidth="236">
+                            <StackPanel x:Name="CurtainPopupStack" Spacing="9" />
+                        </Border>
+                    </Popup>
 
                     <StackPanel Margin="20,16,0,0"
                                 Orientation="Horizontal"

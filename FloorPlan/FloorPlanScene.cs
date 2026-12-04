@@ -153,6 +153,71 @@ public enum DeviceIconKind
     Appliance
 }
 
+/// <summary>窗帘的两种帘层：布帘（遮光）和纱帘（透光）。</summary>
+public enum CurtainLayerRole
+{
+    Blackout,
+    Sheer
+}
+
+/// <summary>窗帘电机指令，数值和米家 motor-control 一致。</summary>
+public enum CurtainMotorAction
+{
+    Pause = 0,
+    Open = 1,
+    Close = 2
+}
+
+/// <summary>
+/// 一台窗帘电机。did 是设备身份，siid 是同一台设备里的电机通道：
+/// 0 表示按设备规格自动解析，普通单电机窗帘就是 siid=2。
+/// </summary>
+public readonly record struct CurtainMotorRef(string Did, int Siid)
+{
+    public string Key => Siid > 0 ? $"{Did}#{Siid}" : Did;
+}
+
+/// <summary>一个帘层的运行时状态：绑了哪些电机、当前开合度。</summary>
+public sealed class CurtainLayerSpec
+{
+    public CurtainLayerRole Role { get; init; }
+    public List<CurtainMotorRef> Motors { get; } = new();
+
+    /// <summary>开合度 0–100：0 全合、100 全开。渲染读这个值，动画期间逐帧变化。</summary>
+    public int OpenPercent { get; set; }
+    public bool IsOpen { get; set; }
+
+    private int _targetPercent = -1;
+    /// <summary>目标开合度：真机回读或用户指令先落在这里，OpenPercent 再追过去。</summary>
+    public int TargetPercent
+    {
+        get => _targetPercent < 0 ? OpenPercent : _targetPercent;
+        set
+        {
+            var next = Math.Clamp(value, 0, 100);
+            if (_targetPercent == next) return;
+            _targetPercent = next;
+            // 目标变了，下一次动画从当前画面重新起算
+            AnimationStartMs = 0;
+        }
+    }
+
+    /// <summary>本地动画起点 / 起始时刻，用于按真实时间做 6 秒开合。</summary>
+    public double AnimationFromPercent { get; set; }
+    public long AnimationStartMs { get; set; }
+
+    /// <summary>刚下发开 / 关时的本机状态：用它识别云端还没跟上的旧位置。</summary>
+    public int CommandStartPercent { get; set; }
+    public int CommandTarget { get; set; } = -1;
+    public long CommandStartedMs { get; set; }
+    public long CommandUntilMs { get; set; }
+
+    /// <summary>暂停后的短期保护：旧的开 / 关回包晚到时，不要把暂停画面重新拉走。</summary>
+    public long PauseHoldUntilMs { get; set; }
+
+    public bool HasMotors => Motors.Count > 0;
+}
+
 public sealed class DeviceSpec
 {
     public string Id { get; init; } = "";
@@ -163,6 +228,20 @@ public sealed class DeviceSpec
     public double Z { get; init; }
     public string RoomId { get; init; } = "";
     public bool IsOn { get; set; }
+
+    /// <summary>
+    /// 窗帘点位的帘层。非窗帘点位为空；单层窗帘只有 Blackout 一层，
+    /// 双层窗帘按 Blackout + Sheer 两层各自绑定电机、各自开合。
+    /// </summary>
+    public List<CurtainLayerSpec> CurtainLayers { get; init; } = new();
+
+    public CurtainLayerSpec? FindCurtainLayer(CurtainLayerRole role) =>
+        CurtainLayers.FirstOrDefault(l => l.Role == role);
+
+    public bool IsLayeredCurtain => Icon == DeviceIconKind.Curtain && CurtainLayers.Count > 1;
+
+    public IEnumerable<CurtainMotorRef> AllCurtainMotors =>
+        CurtainLayers.SelectMany(l => l.Motors);
 
     /// <summary>
     /// 这个点位绑定的真实设备 did，可多台：预览里点一下圆点，绑定的设备一起开 / 关。

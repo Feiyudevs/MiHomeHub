@@ -1492,6 +1492,8 @@ public sealed class FloorPlanRenderer
         // 任何方位下前后关系都正确，且不再随角度翻转。
         var xCuts = scene.Walls.Where(w => w.AlongX).Select(w => w.At).Distinct().OrderBy(v => v).ToArray();
         var yCuts = scene.Walls.Where(w => !w.AlongX).Select(w => w.At).Distinct().OrderBy(v => v).ToArray();
+        // 一个窗帘点位只认最近的一扇窗：同一扇窗不会被两个点位重复挂帘。
+        var mappedCurtains = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var wall in scene.Walls)
         {
@@ -1542,7 +1544,7 @@ public sealed class FloorPlanRenderer
 
                 if (opening.Kind == OpeningKind.Window)
                 {
-                    AddWindowPanel(ops, wall, opening, ctx);
+                    AddWindowPanel(ops, wall, opening, ctx, scene, mappedCurtains);
                 }
                 else if (isDoor)
                 {
@@ -1976,11 +1978,63 @@ public sealed class FloorPlanRenderer
         List<DrawOp> ops,
         WallSpec wall,
         OpeningSpec opening,
-        RenderContext ctx)
+        RenderContext ctx,
+        FloorPlanScene scene,
+        HashSet<string> usedCurtains)
     {
-        // 窗洞默认挂一幅完全合拢的布帘，帘子把洞口整个挡住，玻璃只在没有帘子时才补一片。
-        // 帘子上方到层高那段已由 BuildWalls 按普通墙段补齐，这里不再另画过梁。
+        // 窗洞优先交给最近的窗帘点位：一个点位 = 一扇窗的一套窗帘，
+        // 布帘 / 纱帘各按自己电机的开合度收拢；附近没有点位才退回原来的整幅闭合帘。
+        var curtain = FindCurtainForOpening(scene, wall, opening, usedCurtains);
         var z1 = CurtainTop(wall, opening);
+
+        if (curtain is not null)
+        {
+            usedCurtains.Add(curtain.Id);
+
+            // 先画玻璃再画帘：帘子完全拉开时窗口不能变成一个空心洞。
+            var top = Math.Min(WindowTop(wall, opening), z1);
+            var sill = Math.Min(opening.Sill, Math.Max(0, top - 0.04));
+            if (top - sill > 0.08)
+            {
+                const double thickness = 0.02;
+                var half = thickness / 2;
+                var glassBox = wall.AlongX
+                    ? new Box3(opening.From + 0.02, wall.At - half, sill + 0.02,
+                        opening.To - 0.02, wall.At + half, top - 0.02)
+                    : new Box3(wall.At - half, opening.From + 0.02, sill + 0.02,
+                        wall.At + half, opening.To - 0.02, top - 0.02);
+                AddGlassBox(ops, ctx, glassBox, 0.3);
+            }
+
+            if (z1 - 0.02 < 0.25)
+            {
+                return;
+            }
+
+            var (a, b) = CurtainSpan(wall, opening);
+            var blackout = curtain.FindCurtainLayer(CurtainLayerRole.Blackout);
+            var sheer = curtain.FindCurtainLayer(CurtainLayerRole.Sheer);
+            if (blackout is null && sheer is null)
+            {
+                AddClosedCurtain(ops, wall, opening, ctx, a, b, z1);
+                return;
+            }
+
+            // 先布帘后纱帘：纱帘更靠室内，半透明叠在布帘上，两层形态一眼能分开。
+            if (blackout is not null)
+            {
+                AddCurtainLayer(ops, wall, ctx, a, b, z1, blackout, CurtainLayerRole.Blackout);
+            }
+
+            if (sheer is not null)
+            {
+                AddCurtainLayer(ops, wall, ctx, a, b, z1, sheer, CurtainLayerRole.Sheer);
+            }
+
+            return;
+        }
+
+        // 没有对应窗帘点位的窗洞保持原样：一幅完全合拢的布帘，玻璃只在窗口太矮时补。
         if (z1 - 0.02 >= 0.25)
         {
             var (a, b) = CurtainSpan(wall, opening);
@@ -1988,14 +2042,405 @@ public sealed class FloorPlanRenderer
             return;
         }
 
-        var thickness = 0.02;
-        var half = thickness / 2;
-        var top = WindowTop(wall, opening);
-        var sill = Math.Min(opening.Sill, Math.Max(0, top - 0.04));
+        var fallbackTop = WindowTop(wall, opening);
+        var fallbackSill = Math.Min(opening.Sill, Math.Max(0, fallbackTop - 0.04));
+        {
+            const double thickness = 0.02;
+            var half = thickness / 2;
+            var box = wall.AlongX
+                ? new Box3(opening.From + 0.02, wall.At - half, fallbackSill + 0.02,
+                    opening.To - 0.02, wall.At + half, fallbackTop - 0.02)
+                : new Box3(wall.At - half, opening.From + 0.02, fallbackSill + 0.02,
+                    wall.At + half, opening.To - 0.02, fallbackTop - 0.02);
+            AddGlassBox(ops, ctx, box, 0.3);
+        }
+    }
+
+    /// <summary>
+    /// 找离这扇窗最近的窗帘点位。距离按点位到窗洞线段的平面距离算，
+    /// 2.2m 内才算；已经挂过帘的点位跳过，避免一个点位被两扇窗重复使用。
+    /// </summary>
+    private static DeviceSpec? FindCurtainForOpening(
+        FloorPlanScene scene,
+        WallSpec wall,
+        OpeningSpec opening,
+        HashSet<string> used)
+    {
+        var (x0, y0, x1, y1) = wall.AlongX
+            ? (Math.Min(opening.From, opening.To), wall.At, Math.Max(opening.From, opening.To), wall.At)
+            : (wall.At, Math.Min(opening.From, opening.To), wall.At, Math.Max(opening.From, opening.To));
+
+        var vx = x1 - x0;
+        var vy = y1 - y0;
+        var len2 = vx * vx + vy * vy;
+        DeviceSpec? best = null;
+        var bestDistance = 2.2;
+
+        foreach (var device in scene.Devices)
+        {
+            if (device.Icon != DeviceIconKind.Curtain || device.CurtainLayers.Count == 0) continue;
+            if (used.Contains(device.Id)) continue;
+
+            var t = len2 <= 1e-9
+                ? 0
+                : Math.Clamp(((device.X - x0) * vx + (device.Y - y0) * vy) / len2, 0, 1);
+            var px = x0 + vx * t;
+            var py = y0 + vy * t;
+            var dx = device.X - px;
+            var dy = device.Y - py;
+            var distance = Math.Sqrt(dx * dx + dy * dy);
+            if (distance >= bestDistance) continue;
+
+            bestDistance = distance;
+            best = device;
+        }
+
+        return best;
+    }
+
+    /// <summary>一个帘层的绘制项：布帘厚实不透明，纱帘更靠室内、更透、褶更细。</summary>
+    private static void AddCurtainLayer(
+        List<DrawOp> ops,
+        WallSpec wall,
+        RenderContext ctx,
+        double a,
+        double b,
+        double z1,
+        CurtainLayerSpec layer,
+        CurtainLayerRole role)
+    {
+        const double z0 = 0.02;
+        if (z1 - z0 < 0.25) return;
+
+        var isSheer = role == CurtainLayerRole.Sheer;
+        // 两层贴墙叠放：布帘贴墙，纱帘再往室内让 2cm 多，侧面看是两层。
+        var half = isSheer ? 0.052 : 0.030;
         var box = wall.AlongX
-            ? new Box3(opening.From + 0.02, wall.At - half, sill + 0.02, opening.To - 0.02, wall.At + half, top - 0.02)
-            : new Box3(wall.At - half, opening.From + 0.02, sill + 0.02, wall.At + half, opening.To - 0.02, top - 0.02);
-        AddGlassBox(ops, ctx, box, 0.3);
+            ? new Box3(a, wall.At - half, z0, b, wall.At + half, z1)
+            : new Box3(wall.At - half, a, z0, wall.At + half, b, z1);
+
+        // 帘子排在墙和玻璃之后；纱帘再晚一点，半透明地盖在布帘前面。
+        var depth = DepthOf(ctx.Projector, box) + (isSheer ? 0.38 : 0.34);
+        var percent = Math.Clamp(layer.OpenPercent, 0, 100);
+        ops.Add(new DrawOp(depth, (canvas, _, c) =>
+            DrawCurtainLayer(canvas, c, wall, box, a, b, z0, z1, percent, isSheer)));
+    }
+
+    /// <summary>
+    /// 按开合度把一层帘分成左右两片：0 = 两片在中线合拢，100 = 收到洞口两侧。
+    /// 全开时仍留一小叠褶，不然帘子会像凭空消失。
+    /// </summary>
+    private static void DrawCurtainLayer(
+        SKCanvas canvas,
+        RenderContext ctx,
+        WallSpec wall,
+        Box3 box,
+        double a,
+        double b,
+        double z0,
+        double z1,
+        int percent,
+        bool isSheer)
+    {
+        var width = b - a;
+        if (width < 0.03) return;
+
+        var closedHalf = width * (100 - percent) / 200.0;
+        var openHalf = Math.Min(0.16, width * 0.14);
+        var panel = Math.Clamp(Math.Max(closedHalf, openHalf), Math.Min(0.03, width * 0.4), width * 0.5);
+
+        DrawCurtainPanel(canvas, ctx, wall, box, a, a + panel, z0, z1, isSheer);
+        if (b - panel > a + panel + 0.005)
+        {
+            DrawCurtainPanel(canvas, ctx, wall, box, b - panel, b, z0, z1, isSheer);
+        }
+        else if (percent < 100)
+        {
+            // 合拢时两片在中线相接；再补一片右帘，接缝才落得准。
+            DrawCurtainPanel(canvas, ctx, wall, box, b - panel, b, z0, z1, isSheer);
+        }
+    }
+
+    /// <summary>画一片帘：底色 + 竖向褶皱 + 上下/左右压暗 + 帘头与下摆。</summary>
+    private static void DrawCurtainPanel(
+        SKCanvas canvas,
+        RenderContext ctx,
+        WallSpec wall,
+        Box3 box,
+        double panelA,
+        double panelB,
+        double z0,
+        double z1,
+        bool isSheer)
+    {
+        var width = panelB - panelA;
+        if (width < 0.01) return;
+
+        var p = ctx.Projector;
+        var faceY = p.CameraFromPositiveY ? box.Y1 : box.Y0;
+        var faceX = p.CameraFromPositiveX ? box.X1 : box.X0;
+        SKPoint At(double along, double z) => wall.AlongX
+            ? p.Project(along, faceY, z)
+            : p.Project(faceX, along, z);
+
+        var fabric = isSheer
+            ? ctx.Theme.Name == "夜晚" ? C(0xDCEBFF) : C(0xF3F8FF)
+            : ctx.Theme.Name == "夜晚" ? C(0xD7E2F0) : C(0xE4EDF8);
+        var shadow = isSheer
+            ? C(0xB9CCE3)
+            : ctx.Theme.Name == "夜晚" ? C(0x7E93AF) : C(0x93A7BF);
+        var alpha = isSheer ? (byte)118 : (byte)250;
+
+        // 布帘 4cm 一道粗直褶，纱帘用更宽的 S 形波褶：形态和材质都能分开。
+        var spacing = isSheer ? 0.052 : 0.042;
+        var folds = Math.Max(2, (int)Math.Round(width / spacing));
+        var screenWidth = Distance(At(panelA, z0), At(panelB, z0));
+        var foldPixels = screenWidth / folds;
+        var foldStep = Math.Max(1, (int)Math.Ceiling(2.4 / Math.Max(0.35, foldPixels)));
+        var ridgeVisible = foldPixels >= 2.8;
+
+        var cuts = new double[folds + 1];
+        var weightSum = 0.0;
+        for (var i = 1; i <= folds; i++)
+        {
+            var n = Math.Abs(Math.Sin(i * 12.9898 + (isSheer ? 4.17 : 0.0)) * 43758.5453);
+            cuts[i] = 0.80 + 0.40 * (n - Math.Floor(n));
+            weightSum += cuts[i];
+        }
+
+        var acc = 0.0;
+        for (var i = 1; i <= folds; i++)
+        {
+            acc += cuts[i];
+            cuts[i] = acc / weightSum;
+        }
+
+        // 帘顶压进上方墙段几像素，盖住墙段底边和帘顶之间的抗锯齿暗线。
+        var zT = z1 + Math.Max(0.012, 4.0 / ctx.Projector.Scale);
+        FillFlat(
+            canvas,
+            new[] { At(panelA, z0), At(panelB, z0), At(panelB, zT), At(panelA, zT) },
+            fabric.WithAlpha(alpha));
+
+        if (isSheer)
+        {
+            DrawSheerSLines(canvas, ctx, At, panelA, width, z0, z1, folds, cuts, foldStep);
+        }
+        else
+        {
+            using var crease = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = (float)(1.0 * ctx.Dpi),
+                Color = shadow.WithAlpha(ridgeVisible ? (byte)96 : (byte)124)
+            };
+            for (var i = 0; i < folds; i += foldStep)
+            {
+                var t = panelA + width * cuts[i];
+                canvas.DrawLine(At(t, z0), At(t, z1), crease);
+
+                if (!ridgeVisible) continue;
+
+                var t0 = panelA + width * cuts[i];
+                var t1 = panelA + width * cuts[i + 1];
+                var span = t1 - t0;
+                var wa = t0 + span * 0.30;
+                var wb = t1 - span * 0.30;
+                FillFlat(
+                    canvas,
+                    new[] { At(wa, z0), At(wb, z0), At(wb, z1), At(wa, z1) },
+                    new SKColor(255, 255, 255, 44));
+            }
+        }
+
+        // 纱帘加一道很轻的横向珠光，正面看是透光的，不会和布帘混成一块。
+        if (isSheer)
+        {
+            using var sheen = SKShader.CreateLinearGradient(
+                At(panelA, z0),
+                At(panelB, z0),
+                new[]
+                {
+                    new SKColor(255, 255, 255, 0),
+                    new SKColor(255, 255, 255, 38),
+                    new SKColor(255, 255, 255, 0)
+                },
+                new[] { 0f, 0.42f, 1f },
+                SKShaderTileMode.Clamp);
+            using var sheenPath = Polygon(new[] { At(panelA, z0), At(panelB, z0), At(panelB, z1), At(panelA, z1) });
+            using var sheenPaint = new SKPaint { IsAntialias = true, Shader = sheen };
+            canvas.DrawPath(sheenPath, sheenPaint);
+        }
+
+        // 上沿压暗、下摆更暗，整片帘子才有垂感；纱帘只压一点点。
+        using (var shade = SKShader.CreateLinearGradient(
+                   At((panelA + panelB) * 0.5, z1),
+                   At((panelA + panelB) * 0.5, z0),
+                   new[]
+                   {
+                       new SKColor(0, 0, 0, isSheer ? (byte)10 : (byte)30),
+                       new SKColor(0, 0, 0, 0),
+                       new SKColor(0, 0, 0, isSheer ? (byte)16 : (byte)46)
+                   },
+                   new[] { 0f, 0.45f, 1f },
+                   SKShaderTileMode.Clamp))
+        using (var shadePath = Polygon(new[] { At(panelA, z0), At(panelB, z0), At(panelB, z1), At(panelA, z1) }))
+        using (var shadePaint = new SKPaint { IsAntialias = true, Shader = shade })
+        {
+            canvas.DrawPath(shadePath, shadePaint);
+        }
+
+        // 左右边缘压暗，两片帘的接缝和靠墙的一侧才收得住。
+        using (var edge = SKShader.CreateLinearGradient(
+                   At(panelA, z0),
+                   At(panelB, z0),
+                   new[]
+                   {
+                       new SKColor(0, 0, 0, isSheer ? (byte)8 : (byte)24),
+                       new SKColor(0, 0, 0, 0),
+                       new SKColor(0, 0, 0, isSheer ? (byte)8 : (byte)22)
+                   },
+                   new[] { 0f, 0.2f, 1f },
+                   SKShaderTileMode.Clamp))
+        using (var edgePath = Polygon(new[] { At(panelA, z0), At(panelB, z0), At(panelB, z1), At(panelA, z1) }))
+        using (var edgePaint = new SKPaint { IsAntialias = true, Shader = edge })
+        {
+            canvas.DrawPath(edgePath, edgePaint);
+        }
+
+        using (var head = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)((isSheer ? 1.6 : 2.4) * ctx.Dpi),
+                   Color = new SKColor(0, 0, 0, isSheer ? (byte)12 : (byte)20)
+               })
+        {
+            canvas.DrawLine(At(panelA, z1 - 0.014), At(panelB, z1 - 0.014), head);
+        }
+
+        using (var hem = new SKPaint
+               {
+                   IsAntialias = true,
+                   Style = SKPaintStyle.Stroke,
+                   StrokeWidth = (float)(1.1 * ctx.Dpi),
+                   Color = Scale(fabric, 0.66f).WithAlpha(isSheer ? (byte)38 : (byte)70)
+               })
+        {
+            if (isSheer)
+            {
+                // 纱帘下摆也走一条很浅的 S 波，不跟布帘一样是直边
+                using var hemPath = new SKPath();
+                const int hemSteps = 24;
+                var waves = Math.Clamp(folds / 4, 2, 6);
+                for (var s = 0; s <= hemSteps; s++)
+                {
+                    var u = s / (double)hemSteps;
+                    var along = panelA + width * u;
+                    var waveZ = z0 + 0.05 + Math.Sin(u * Math.PI * 2 * waves) * 0.008;
+                    var point = At(along, waveZ);
+                    if (s == 0) hemPath.MoveTo(point);
+                    else hemPath.LineTo(point);
+                }
+                canvas.DrawPath(hemPath, hem);
+            }
+            else
+            {
+                canvas.DrawLine(At(panelA, z0 + 0.035), At(panelB, z0 + 0.035), hem);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 纱帘的 S 形波褶：每条褶线沿高度做一次正负摆动，相邻褶方向相反；
+    /// 用宽一点的柔光 + 细阴影叠出波浪面，和布帘的竖直粗褶区分开。
+    /// </summary>
+    private static void DrawSheerSLines(
+        SKCanvas canvas,
+        RenderContext ctx,
+        Func<double, double, SKPoint> at,
+        double panelA,
+        double width,
+        double z0,
+        double z1,
+        int folds,
+        double[] cuts,
+        int foldStep)
+    {
+        var amplitude = Math.Clamp(width * 0.055, 0.012, 0.036);
+        var dpi = (float)ctx.Dpi;
+
+        using var halo = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 5.0f * dpi,
+            StrokeCap = SKStrokeCap.Round,
+            Color = new SKColor(0xD7, 0xE8, 0xFF, 16)
+        };
+        using var shadow = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.15f * dpi,
+            StrokeCap = SKStrokeCap.Round,
+            Color = new SKColor(0x8F, 0xAB, 0xC9, 56)
+        };
+        using var light = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.05f * dpi,
+            StrokeCap = SKStrokeCap.Round,
+            Color = new SKColor(255, 255, 255, 34)
+        };
+
+        const int segments = 12;
+        for (var i = 0; i < folds; i += foldStep)
+        {
+            var t = panelA + width * cuts[i];
+            var phase = i * Math.PI;
+            using var path = BuildSheerSLine(at, t, phase, amplitude, z0, z1, panelA, panelA + width, segments);
+            using var lightPath = BuildSheerSLine(at, t + 0.008, phase, amplitude * 0.9, z0, z1,
+                panelA, panelA + width, segments);
+            canvas.DrawPath(path, halo);
+            canvas.DrawPath(path, shadow);
+            canvas.DrawPath(lightPath, light);
+        }
+    }
+
+    private static SKPath BuildSheerSLine(
+        Func<double, double, SKPoint> at,
+        double along,
+        double phase,
+        double amplitude,
+        double z0,
+        double z1,
+        double min,
+        double max,
+        int segments)
+    {
+        var path = new SKPath();
+        for (var s = 0; s <= segments; s++)
+        {
+            var u = s / (double)segments;
+            var z = z1 - (z1 - z0) * u;
+            var offset = amplitude * Math.Cos(Math.PI * u + phase);
+            var x = Math.Clamp(along + offset, min + 0.002, max - 0.002);
+            var point = at(x, z);
+            if (s == 0) path.MoveTo(point);
+            else path.LineTo(point);
+        }
+
+        return path;
+    }
+
+    private static double Distance(SKPoint a, SKPoint b)
+    {
+        var dx = a.X - b.X;
+        var dy = a.Y - b.Y;
+        return Math.Sqrt(dx * dx + dy * dy);
     }
 
     /// <summary>窗洞顶标高：不高于墙。</summary>

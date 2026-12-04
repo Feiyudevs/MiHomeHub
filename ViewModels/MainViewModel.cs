@@ -94,6 +94,8 @@ public partial class MainViewModel : ObservableObject
     /// <summary>快节拍持续时长：云端 playing-state 有延迟，10 秒内每 2 秒读一次足够收敛。</summary>
     private const long FastPollWindowMs = 10_000;
     private const int SuppressMs = 5000;
+    /// <summary>窗帘电机从下发到云端位置追平常常要十几秒，期间先信本地目标值。</summary>
+    private const int CurtainSettleMs = 20_000;
 
     /// <summary>设备列表代次：切家庭/重载时递增，过期的规格解析结果直接丢弃。</summary>
     private int _loadGeneration;
@@ -1502,7 +1504,8 @@ public partial class MainViewModel : ObservableObject
             }
             else if (d.IsCurtain)
             {
-                Add((did, 2, 3));
+                foreach (var motor in d.CurtainMotorDefs)
+                    Add((did, motor.Siid, motor.CurrentPositionPiid));
             }
             else if (d.HasPower)
             {
@@ -1616,15 +1619,12 @@ public partial class MainViewModel : ObservableObject
                 }
                 else if (d.IsCurtain)
                 {
-                    if (map.TryGetValue((d.TargetDid, 2, 3), out var v) && v != null)
+                    foreach (var motor in d.CurtainMotorDefs)
                     {
+                        if (!map.TryGetValue((d.TargetDid, motor.Siid, motor.CurrentPositionPiid), out var v) || v == null)
+                            continue;
                         var pos = Math.Clamp(ToInt(v), 0, 100);
-                        if (d.CurtainPosition != pos)
-                        {
-                            d.CurtainPosition = pos;
-                            changed = true;
-                        }
-                        d.IsOn = pos > 0;
+                        if (d.SetCurtainPosition(motor.Siid, pos)) changed = true;
                     }
                 }
                 else if (d.HasPower &&

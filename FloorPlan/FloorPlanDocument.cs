@@ -184,6 +184,26 @@ public sealed class FloorPlanDocument
         /// 没在「真实设备」卡片里绑过就是空列表，总览里点它也不会下发指令。
         /// </summary>
         public List<string> BoundDids { get; set; } = new();
+
+        /// <summary>
+        /// 窗帘帘层：单层只有布帘，双层按布帘 + 纱帘各绑一台电机。
+        /// 非窗帘点位为空；老点位没这个字段时，<see cref="ToScene"/> 会补一层布帘。
+        /// </summary>
+        public List<CurtainLayerDto>? CurtainLayers { get; set; }
+    }
+
+    /// <summary>一个帘层的绑定：布帘 / 纱帘，各自一台或多台电机。</summary>
+    public sealed class CurtainLayerDto
+    {
+        public string Role { get; set; } = "Blackout";
+        public List<CurtainMotorDto> Motors { get; set; } = new();
+    }
+
+    /// <summary>一台窗帘电机：did + 电机通道 siid（0 表示按设备规格自动解析）。</summary>
+    public sealed class CurtainMotorDto
+    {
+        public string Did { get; set; } = "";
+        public int Siid { get; set; }
     }
 
     // ---------- 场景往返转换 ----------
@@ -263,7 +283,12 @@ public sealed class FloorPlanDocument
             {
                 Id = d.Id, Name = d.Name, Icon = d.Icon.ToString(),
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
-                BoundDids = bound.ToList()
+                BoundDids = bound.ToList(),
+                CurtainLayers = d.CurtainLayers.Select(l => new CurtainLayerDto
+                {
+                    Role = l.Role.ToString(),
+                    Motors = l.Motors.Select(m => new CurtainMotorDto { Did = m.Did, Siid = m.Siid }).ToList()
+                }).ToList()
             });
         }
 
@@ -641,12 +666,62 @@ public sealed class FloorPlanDocument
 
         foreach (var d in Devices)
         {
-            // 「已绑定」只认 BoundDids：SourceId 只是这个点位当初从哪台设备放出来的，
-            // 用于命名和向下兼容；没在「真实设备」卡片里绑过，就不该在总览里显示成已绑定。
-            var bound = (d.BoundDids ?? new List<string>())
+            var legacyBound = (d.BoundDids ?? new List<string>())
                 .Where(x => !string.IsNullOrWhiteSpace(x))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
+
+            // 窗帘：优先读帘层。老点位没有帘层时补一层布帘，
+            // 旧的多 did 绑定按布帘电机迁进来，保证画面和绑定都不丢。
+            var layers = new List<CurtainLayerSpec>();
+            if (d.Icon == nameof(DeviceIconKind.Curtain))
+            {
+                if (d.CurtainLayers is { Count: > 0 })
+                {
+                    foreach (var layer in d.CurtainLayers)
+                    {
+                        var spec = new CurtainLayerSpec
+                        {
+                            Role = ParseEnum(layer.Role, CurtainLayerRole.Blackout),
+                            IsOpen = d.IsOn,
+                            OpenPercent = d.IsOn ? 100 : 0
+                        };
+                        foreach (var motor in layer.Motors)
+                        {
+                            if (string.IsNullOrWhiteSpace(motor.Did)) continue;
+                            spec.Motors.Add(new CurtainMotorRef(motor.Did, motor.Siid));
+                        }
+                        layers.Add(spec);
+                    }
+                }
+
+                if (layers.Count == 0)
+                {
+                    var blackout = new CurtainLayerSpec
+                    {
+                        Role = CurtainLayerRole.Blackout,
+                        IsOpen = d.IsOn,
+                        OpenPercent = d.IsOn ? 100 : 0
+                    };
+                    foreach (var did in legacyBound)
+                        blackout.Motors.Add(new CurtainMotorRef(did, 0));
+                    layers.Add(blackout);
+                }
+
+                // 老数据只写了 BoundDids、没有帘层电机：按布帘补绑
+                if (layers.All(l => l.Motors.Count == 0) && legacyBound.Count > 0)
+                {
+                    var blackout = layers.FirstOrDefault(l => l.Role == CurtainLayerRole.Blackout) ?? layers[0];
+                    foreach (var did in legacyBound)
+                        blackout.Motors.Add(new CurtainMotorRef(did, 0));
+                }
+            }
+
+            var bound = layers.SelectMany(l => l.Motors).Select(m => m.Did)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (bound.Count == 0) bound = legacyBound;
 
             scene.Devices.Add(new DeviceSpec
             {
@@ -655,7 +730,8 @@ public sealed class FloorPlanDocument
                 Name = bound.Count > 0 ? d.Name : "",
                 Icon = ParseEnum(d.Icon, DeviceIconKind.Light),
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
-                BoundDids = bound
+                BoundDids = bound,
+                CurtainLayers = layers
             });
         }
 

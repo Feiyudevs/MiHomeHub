@@ -36,6 +36,8 @@ public partial class FloorPlanWorkspaceView : UserControl
     private Func<IReadOnlyList<MijiaDevice>>? _deviceListProvider;
     private Func<IReadOnlyList<string>, bool, Task<bool>>? _devicePowerController;
     private Func<string, bool?>? _devicePowerState;
+    private Func<string, int, int?>? _curtainPositionProvider;
+    private Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? _curtainMotorController;
 
     /// <summary>真实设备清单：编辑器的绑定选择窗用（比本地缓存更新，离线 / 房间状态也准）。</summary>
     public Func<IReadOnlyList<MijiaDevice>>? DeviceListProvider
@@ -67,6 +69,28 @@ public partial class FloorPlanWorkspaceView : UserControl
         {
             _devicePowerState = value;
             if (_overview is not null) _overview.DevicePowerState = value;
+        }
+    }
+
+    /// <summary>回读窗帘电机开合度：双层窗帘按布帘 / 纱帘各自刷新。</summary>
+    public Func<string, int, int?>? CurtainPositionProvider
+    {
+        get => _curtainPositionProvider;
+        set
+        {
+            _curtainPositionProvider = value;
+            if (_overview is not null) _overview.CurtainPositionProvider = value;
+        }
+    }
+
+    /// <summary>按帘层下发窗帘电机：开 / 停 / 关，一个帘层可以一次带多台电机。</summary>
+    public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController
+    {
+        get => _curtainMotorController;
+        set
+        {
+            _curtainMotorController = value;
+            if (_overview is not null) _overview.CurtainMotorController = value;
         }
     }
 
@@ -169,6 +193,8 @@ public partial class FloorPlanWorkspaceView : UserControl
         var view = new FloorPlanDemoView { IsVisible = false };
         view.DevicePowerController = _devicePowerController;
         view.DevicePowerState = _devicePowerState;
+        view.CurtainPositionProvider = _curtainPositionProvider;
+        view.CurtainMotorController = _curtainMotorController;
         view.BackRequested += (_, _) => GoBack();
         view.EditRequested += (_, _) => Go(FloorPlanPage.Editor);
         Root.Children.Add(view);
