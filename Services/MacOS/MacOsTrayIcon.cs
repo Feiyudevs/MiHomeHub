@@ -2,123 +2,158 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Threading;
 
 namespace MiHomeHub.Services.MacOS;
 
 /// <summary>
-/// macOS 托盘图标：状态栏图标（NSStatusItem）+ 原生菜单（NSMenu）。
+/// macOS 状态栏图标：自己拿 NSStatusItem 建，点击回调走 button 的 target/action。
 ///
-/// Avalonia 11.3 的 TrayIcon 在 macOS 上不抛 Clicked——原生层的 TrayIconImpl 只实现了
+/// 为什么不用 Avalonia 的 TrayIcon：11.3 的原生 TrayIconImpl 在 macOS 上只实现
 /// SetIcon / SetToolTipText / SetIsVisible / SetMenu / SetIsTemplateIcon，从来不设置 OnClicked
 /// （源码注释原文："this is only supported on Win32 and some Linux DEs, on OSX this event is not raised"），
-/// 所以左键点击没有回调可用。
+/// 挂上 Menu 之后左键还会被系统直接拿去弹菜单。结果是托管层永远收不到「图标被点了」，
+/// 自绘的组件中心只能藏在原生菜单的第二层里。
 ///
-/// 但原生后端会把 TrayIcon.Menu 挂成 NSStatusItem 的菜单：点状态栏图标直接弹出该菜单，
-/// 菜单项点击会正常回调到托管的 NativeMenuItem.Click。
-/// 所以 macOS 上的交互统一走原生菜单：显示主界面 / 监控大屏 / 显示-隐藏桌面组件 / 切换主题 / 设置 / 重新启动 / 退出。
+/// 现在自己建状态栏项，左键一下直接回调托管：锚点用点击那一刻的光标位置
+/// （菜单栏在 Screen.WorkingArea 之上，TrayMenuWindow 的贴边逻辑会自动落到图标正下方），
+/// 不再有「点图标 → 弹系统菜单 → 再点组件中心」这两步。
 ///
-/// 图标用 PNG（logo-256.png 是满画布的 Windows 版，塞进 22pt 的状态栏会比旁边的系统图标大一圈；
-/// 改用按 macOS 规范留了 100/1024 边距的 logo-macos-1024.png）。.ico 在 macOS 上解不稳。
+/// 图标用 PNG：logo-macos-1024.png 是按 macOS 规范留了 100/1024 边距的版本，
+/// 满画布的 Windows 版塞进 18pt 的状态栏会跟旁边的系统图标不成比例；.ico 在 macOS 上解不稳。
 /// 托盘图标必须在 Avalonia 应用初始化之后创建；建不出来时上层（TrayIconHost）静默降级。
 /// </summary>
-internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
+internal sealed class MacOsTrayIcon : ITrayIconBackend
 {
     /// <summary>状态栏图标用带规范留白的 PNG；.ico 在 macOS 上解不稳。</summary>
     private const string IconUri = "avares://MiHomeHub/Assets/logo-macos-1024.png";
 
-    private readonly TrayIcon _tray;
+    /// <summary>状态栏图标高度（pt）。资产已经留了边距，定 18 和系统图标同一档。</summary>
+    private const double IconSize = 18;
+
+    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+
+    private IntPtr _statusItem;
     private bool _disposed;
 
-    /// <summary>macOS 上左键直接弹原生菜单，不回调；保留事件只为接口一致。</summary>
-    public event Action? LeftClicked { add { } remove { } }
+    /// <summary>菜单栏图标被点了（左右键都算）。锚点由调用方按光标位置算，这里只负责通知。</summary>
+    public event Action? LeftClicked;
 
-    /// <summary>macOS 上左键直接弹原生菜单，不回调；保留事件只为接口一致。</summary>
+    /// <summary>macOS 上右键和左键走同一个动作，不再单独暴露。</summary>
     public event Action? RightClicked { add { } remove { } }
 
     /// <summary>macOS 通知被点击：由 NSUserNotificationCenter 的 delegate 回调。</summary>
     public event Action? BalloonClicked;
 
-    /// <summary>菜单「显示主界面」。</summary>
-    public event Action? ShowMainRequested;
-
-    /// <summary>菜单「监控大屏」。</summary>
-    public event Action? OpenCameraWallRequested;
-
-    /// <summary>菜单「显示-隐藏桌面组件」。</summary>
-    public event Action? ToggleDesktopWidgetsRequested;
-
-    /// <summary>菜单「切换主题」。</summary>
-    public event Action? ToggleThemeRequested;
-
-    /// <summary>菜单「设置」。</summary>
-    public event Action? OpenSettingsRequested;
-
-    /// <summary>菜单「重新启动」。</summary>
-    public event Action? RestartRequested;
-
-    /// <summary>菜单「退出」。</summary>
-    public event Action? ExitRequested;
-
     public MacOsTrayIcon(string tooltip)
     {
-        _tray = new TrayIcon();
+        var bar = Send(objc_getClass("NSStatusBar"), sel_registerName("systemStatusBar"));
+        if (bar == IntPtr.Zero) throw new InvalidOperationException("NSStatusBar 不可用");
 
-        // 图标：PNG 字节流，原生层用 NSImage initWithData: 读（WindowIcon.Save 会原样吐回 PNG）
-        using (var stream = AssetLoader.Open(new Uri(IconUri)))
-        {
-            _tray.Icon = new WindowIcon(stream);
-        }
+        // NSSquareStatusItemLength = -2：宽度跟菜单栏高度一致，图标不会被拉成扁的
+        _statusItem = SendDouble(bar, sel_registerName("statusItemWithLength:"), -2d);
+        if (_statusItem == IntPtr.Zero) throw new InvalidOperationException("statusItemWithLength: 返回空");
 
-        _tray.ToolTipText = tooltip;
+        // 状态栏不持有这个 item，自己 retain，Dispose 时再 release
+        Send(_statusItem, sel_registerName("retain"));
 
-        // 菜单要先挂好再显示：状态栏图标一出现就该能点开菜单
-        _tray.Menu = BuildMenu();
-        _tray.IsVisible = true;
+        var button = Send(_statusItem, sel_registerName("button"));
+        if (button == IntPtr.Zero) throw new InvalidOperationException("状态栏按钮不可用");
 
-        DesktopLog.Write("macOS tray icon created (NSStatusItem + native menu)");
+        var image = LoadStatusImage();
+        if (image == IntPtr.Zero) throw new InvalidOperationException("状态栏图标解不出来");
+        SendVoid(button, sel_registerName("setImage:"), image);
+        SendLong(button, sel_registerName("setImagePosition:"), 1);   // NSImageOnly
+        SendVoid(button, sel_registerName("setToolTip:"), MakeString(tooltip));
+
+        // 按钮的 target 不持有目标对象：目标类由静态字段拿住，否则回调会打到野指针上
+        EnsureClickTarget();
+        SendVoid(button, sel_registerName("setTarget:"), _clickTarget);
+        SendVoid(button, sel_registerName("setAction:"), sel_registerName("statusItemClicked:"));
+        // 左键抬起 + 右键抬起都发同一个动作（默认只认左键）：
+        // 以前右键是弹原生菜单，现在菜单整块并进了组件中心，右键也得能把它叫出来
+        SendLong(button, sel_registerName("sendActionOn:"), 4 | 16);
+
+        _statusOwner = this;
+        DesktopLog.Write("macOS status item created (NSStatusItem + click action)");
     }
 
-    private NativeMenu BuildMenu()
+    /// <summary>
+    /// 状态栏图标：PNG 字节 → NSData → NSImage，再按 pt 定尺寸。
+    /// 1024 的资产不定尺寸会按原始像素画，占满整条菜单栏。
+    /// </summary>
+    private static IntPtr LoadStatusImage()
     {
-        var menu = new NativeMenu();
+        try
+        {
+            using var stream = AssetLoader.Open(new Uri(IconUri));
+            using var memory = new MemoryStream();
+            stream.CopyTo(memory);
+            var bytes = memory.ToArray();
+            if (bytes.Length == 0) return IntPtr.Zero;
 
-        var showMain = new NativeMenuItem("显示主界面");
-        showMain.Click += (_, _) => ShowMainRequested?.Invoke();
-        menu.Add(showMain);
+            var data = SendBytes(objc_getClass("NSData"), sel_registerName("dataWithBytes:length:"),
+                bytes, (nuint)bytes.Length);
+            if (data == IntPtr.Zero) return IntPtr.Zero;
 
-        var cameraWall = new NativeMenuItem("监控大屏");
-        cameraWall.Click += (_, _) => OpenCameraWallRequested?.Invoke();
-        menu.Add(cameraWall);
+            var imageClass = objc_getClass("NSImage");
+            var image = SendPtr(Send(imageClass, sel_registerName("alloc")),
+                sel_registerName("initWithData:"), data);
+            if (image == IntPtr.Zero) return IntPtr.Zero;
 
-        var toggleWidgets = new NativeMenuItem("显示-隐藏桌面组件");
-        toggleWidgets.Click += (_, _) => ToggleDesktopWidgetsRequested?.Invoke();
-        menu.Add(toggleWidgets);
+            SendSize(image, sel_registerName("setSize:"),
+                new NSSize { Width = IconSize, Height = IconSize });
+            return image;
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"macOS status image failed: {ex.GetType().Name}: {ex.Message}");
+            return IntPtr.Zero;
+        }
+    }
 
-        var toggleTheme = new NativeMenuItem("切换主题");
-        toggleTheme.Click += (_, _) => ToggleThemeRequested?.Invoke();
-        menu.Add(toggleTheme);
+    // ===== 点击回调：运行时注册一个只带一个动作的 NSObject 子类 =====
 
-        // 设置：spec 的托盘菜单要求有「设置」入口，Windows 版自绘菜单同样补上，两端保持一致。
-        var openSettings = new NativeMenuItem("设置");
-        openSettings.Click += (_, _) => OpenSettingsRequested?.Invoke();
-        menu.Add(openSettings);
+    private delegate void StatusItemClickedCallback(IntPtr self, IntPtr cmd, IntPtr sender);
 
-        menu.Add(new NativeMenuItemSeparator());
+    private static readonly StatusItemClickedCallback ClickCallback = OnStatusItemClicked;
+    private static IntPtr _clickTarget;
+    private static MacOsTrayIcon? _statusOwner;
 
-        var restart = new NativeMenuItem("重新启动");
-        restart.Click += (_, _) => RestartRequested?.Invoke();
-        menu.Add(restart);
+    private static void EnsureClickTarget()
+    {
+        if (_clickTarget != IntPtr.Zero) return;
 
-        var exit = new NativeMenuItem("退出");
-        exit.Click += (_, _) => ExitRequested?.Invoke();
-        menu.Add(exit);
+        var cls = objc_getClass("MiHomeHubStatusItemTarget");
+        if (cls == IntPtr.Zero)
+        {
+            cls = objc_allocateClassPair(objc_getClass("NSObject"), "MiHomeHubStatusItemTarget", 0);
+            if (cls == IntPtr.Zero)
+                throw new InvalidOperationException("无法注册状态栏点击目标类");
+            class_addMethod(cls, sel_registerName("statusItemClicked:"),
+                Marshal.GetFunctionPointerForDelegate(ClickCallback), "v@:@");
+            objc_registerClassPair(cls);
+        }
 
-        return menu;
+        _clickTarget = Send(Send(cls, sel_registerName("alloc")), sel_registerName("init"));
+        if (_clickTarget == IntPtr.Zero)
+            throw new InvalidOperationException("状态栏点击目标实例创建失败");
+    }
+
+    /// <summary>AppKit 在主线程发动作，这里再回 UI 线程：弹窗、量尺寸都只能在 UI 线程做。</summary>
+    private static void OnStatusItemClicked(IntPtr self, IntPtr cmd, IntPtr sender)
+    {
+        var owner = _statusOwner;
+        if (owner is null || owner._disposed) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (owner._disposed) return;
+            owner.LeftClicked?.Invoke();
+        });
     }
 
     /// <summary>
@@ -156,7 +191,7 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         }
     }
 
-    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+    // ===== Objective-C 运行时 =====
 
     [DllImport(ObjC)]
     private static extern IntPtr objc_getClass(string name);
@@ -168,10 +203,32 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
     private static extern IntPtr Send(IntPtr receiver, IntPtr selector);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
-    private static extern IntPtr Send(IntPtr receiver, IntPtr selector, IntPtr arg);
+    private static extern IntPtr SendPtr(IntPtr receiver, IntPtr selector, IntPtr arg);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern IntPtr SendDouble(IntPtr receiver, IntPtr selector, double arg);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern IntPtr SendBytes(IntPtr receiver, IntPtr selector, byte[] bytes, nuint length);
 
     [DllImport(ObjC, EntryPoint = "objc_msgSend")]
     private static extern void SendVoid(IntPtr receiver, IntPtr selector, IntPtr arg);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void SendVoidNoArg(IntPtr receiver, IntPtr selector);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern void SendSize(IntPtr receiver, IntPtr selector, NSSize size);
+
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")]
+    private static extern long SendLong(IntPtr receiver, IntPtr selector, long arg);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NSSize
+    {
+        public double Width;
+        public double Height;
+    }
 
     [DllImport(ObjC)]
     private static extern IntPtr objc_allocateClassPair(IntPtr superclass, string name, nuint extraBytes);
@@ -210,7 +267,7 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
     private static void OnNotificationActivated(IntPtr self, IntPtr cmd, IntPtr center, IntPtr notification)
     {
         var owner = _notificationOwner;
-        if (owner is null) return;
+        if (owner is null || owner._disposed) return;
         Dispatcher.UIThread.Post(() => owner.BalloonClicked?.Invoke());
     }
 
@@ -219,7 +276,7 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         var utf8 = Marshal.StringToCoTaskMemUTF8(value ?? "");
         try
         {
-            return Send(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), utf8);
+            return SendPtr(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), utf8);
         }
         finally
         {
@@ -227,22 +284,29 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend, ITrayMenuCommands
         }
     }
 
-    /// <summary>macOS 没有公开 API 拿状态栏图标的位置；菜单由系统弹出，App 也不需要锚点。</summary>
+    /// <summary>macOS 没有公开 API 拿状态栏图标的位置；组件中心的锚点由光标位置算，App 也不需要它。</summary>
     public PixelRect? IconRect() => null;
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        if (_statusOwner == this) _statusOwner = null;
         if (_notificationOwner == this) _notificationOwner = null;
+
         try
         {
-            _tray.IsVisible = false;
-            _tray.Dispose();
+            if (_statusItem != IntPtr.Zero)
+            {
+                var bar = Send(objc_getClass("NSStatusBar"), sel_registerName("systemStatusBar"));
+                if (bar != IntPtr.Zero) SendVoid(bar, sel_registerName("removeStatusItem:"), _statusItem);
+                SendVoidNoArg(_statusItem, sel_registerName("release"));
+                _statusItem = IntPtr.Zero;
+            }
         }
         catch (Exception ex)
         {
-            DesktopLog.Write($"macOS tray dispose failed: {ex.GetType().Name}: {ex.Message}");
+            DesktopLog.Write($"macOS status item dispose failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 }

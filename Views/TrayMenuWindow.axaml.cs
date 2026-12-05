@@ -49,6 +49,23 @@ public partial class TrayMenuWindow : Window
     // 上一次真正弹出来的时刻：同一次右键又来一条开窗消息时靠它挡掉，避免卡片当面再开一次
     private long _openedAt;
 
+    /// <summary>
+    /// 钉住后卡片左上角的位置（物理像素）。同一次运行内记住：
+    /// 收起再打开、切主题重排都回到用户自己拖到的地方，而不是又跳回屏幕角落。
+    /// </summary>
+    private static PixelPoint? s_pinnedPos;
+
+    private static readonly Cursor MoveCursor = new(StandardCursorType.SizeAll);
+
+    /// <summary>true = 独立面板形态：失焦不收起、可拖动、位置固定；false = 贴着托盘弹出的菜单。</summary>
+    private bool _pinned;
+
+    /// <summary>
+    /// 用户把面板钉过、还没主动取消：再点菜单栏图标时直接还原成常驻面板，
+    /// 而不是又退回一次性的弹层。钉住按钮取消时清零。
+    /// </summary>
+    private bool _preferPinned;
+
     public event Action? ShowMainRequested;
     public event Action? OpenCameraWallRequested;
     public event Action? ToggleDesktopWidgetsRequested;
@@ -84,10 +101,21 @@ public partial class TrayMenuWindow : Window
         Root.Opacity = 0;
         Deactivated += (_, _) =>
         {
+            // 独立面板形态就是不该跟着焦点跑：用户点主界面、点别的应用，它还留在原地当遥控器
+            if (_pinned) return;
             // 「添加设备」弹窗就是从这张卡上点开的：它抢走焦点不算用户切走，菜单留在原地，
             // 弹窗里勾选设备时常用卡能当场跟着变
             if (DesktopHost.IsPickerOpen) return;
             Dismiss();
+        };
+        // 拖动结束后把新位置记下来：下次从菜单里叫出来还在老地方
+        PositionChanged += (_, e) =>
+        {
+            if (!_pinned) return;
+            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            var scaling = screen is { Scaling: > 0 } s ? s.Scaling : 1;
+            var margin = (int)Math.Round(ShadowMargin * scaling);
+            s_pinnedPos = new PixelPoint(e.Point.X + margin, e.Point.Y + margin);
         };
         DesktopHost.PickerClosed += OnPickerClosed;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
@@ -121,7 +149,8 @@ public partial class TrayMenuWindow : Window
         ApplyQuickLayout();
         // 宽度可能刚变过（组件中心开关），高度没变也要重新贴边
         FitToContent();
-        PlaceNear(_screen, _anchor);
+        if (_pinned) ClampPinned();
+        else if (_screen is not null) PlaceNear(_screen, _anchor);
     }
 
     /// <summary>
@@ -181,11 +210,50 @@ public partial class TrayMenuWindow : Window
         Open(screen, anchor);
     }
 
+    /// <summary>
+    /// macOS 菜单栏图标点击：同一枚图标就是开 / 关，弹在图标正下方。
+    /// 这里不走 <see cref="ToggleNearAnchor"/> 的 280ms 防抖——那只为 Windows 托盘一条点击重复投递准备，
+    /// 状态栏 action 每次都是真点击，被挡掉就会变成「点一下没反应」。
+    /// </summary>
+    public void ToggleAtCursor()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ToggleAtCursor);
+            return;
+        }
+
+        if (IsVisible)
+        {
+            Dismiss();
+            return;
+        }
+
+        // 钉过就一直按钉住的样子回来：用户把它摆到桌角当遥控器，就不该每次又从菜单栏重新弹一次
+        if (_preferPinned)
+        {
+            ShowPinned(Screens.ScreenFromWindow(this) ?? Screens.Primary);
+            return;
+        }
+
+        var anchor = CursorPosition();
+        var screen = Screens.ScreenFromPoint(anchor) ?? Screens.Primary;
+        if (screen is null) return;
+
+        // 菜单栏图标在 WorkingArea 上方，PlaceNear 会按「上方那条边」把卡片挂到图标下面
+        _hiddenAt = 0;
+        _openedAt = 0;
+        Open(screen, anchor);
+    }
+
     private void Open(Screen? screen, PixelPoint anchor)
     {
         if (screen is null) return;
         _screen = screen;
         _anchor = anchor;
+        // 贴着托盘弹出的一律是弹层语义：上一次钉住过，这次右键也得恢复「点别处就收起」
+        _pinned = false;
+        UpdatePinVisual();
         // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
         RefreshThemeEntry();
         RefreshDesktopEntry();
@@ -299,7 +367,8 @@ public partial class TrayMenuWindow : Window
 
     private void OnToggleDesktopClick(object? sender, RoutedEventArgs e)
     {
-        Dismiss();
+        // 钉住的面板是常驻遥控器：切桌面组件、切主题都留在原地，用户能连着点
+        if (!_pinned) Dismiss();
         ToggleDesktopWidgetsRequested?.Invoke();
     }
 
@@ -312,7 +381,8 @@ public partial class TrayMenuWindow : Window
         _vm.ShowTrayQuick = !_vm.ShowTrayQuick;
         ApplyQuickLayout();
         FitToContent();
-        if (_screen is not null) PlaceNear(_screen, _anchor);
+        if (_pinned) ClampPinned();
+        else if (_screen is not null) PlaceNear(_screen, _anchor);
     }
 
     /// <summary>
@@ -387,6 +457,134 @@ public partial class TrayMenuWindow : Window
 
         Root.RenderTransformOrigin = origin;
         Position = new PixelPoint(x - margin, y - margin);
+    }
+
+    // ===== 独立面板（钉住）形态 =====
+
+    /// <summary>当前是不是独立面板形态：失焦不收起、位置可拖动。</summary>
+    public bool IsPinned => _pinned;
+
+    /// <summary>
+    /// 按独立面板展示：位置优先用上次拖到的地方，没有就落在工作区右上角。
+    /// 不贴托盘、不跟焦点走，高度按内容量一次。
+    /// </summary>
+    public void ShowPinned(Screen? screen)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowPinned(screen));
+            return;
+        }
+
+        screen ??= Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is null) return;
+
+        _pinned = true;
+        _screen = screen;
+        UpdatePinVisual();
+        // 与弹层同一个顺序：先刷文案，再按内容定高，最后才落位，避免第一帧尺寸不对
+        RefreshThemeEntry();
+        RefreshDesktopEntry();
+        ApplyQuickLayout();
+        FitToContent();
+
+        var work = screen.WorkingArea;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var cardW = (int)Math.Round((Width - ShadowMargin * 2) * scaling);
+        var cardH = (int)Math.Round((Height - ShadowMargin * 2) * scaling);
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+        var gap = (int)Math.Round(14 * scaling);
+
+        var target = s_pinnedPos;
+        if (target is null || !FitsOnAnyScreen(target.Value, cardW, cardH))
+            target = new PixelPoint(work.Right - gap - cardW, work.Y + gap);
+
+        Position = new PixelPoint(target.Value.X - margin, target.Value.Y - margin);
+        SnapToCollapsed();
+        Show();
+        Activate();
+        Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
+        ClampPinned();
+        DesktopLog.Write($"[quickcenter] pinned at {target.Value.X},{target.Value.Y} size={Width}x{Height}");
+    }
+
+    /// <summary>钉住按钮：弹层就地转成独立面板（不换位置），再点一次收回托盘入口。</summary>
+    private void OnPinClick(object? sender, RoutedEventArgs e)
+    {
+        if (_pinned)
+        {
+            _pinned = false;
+            _preferPinned = false;
+            UpdatePinVisual();
+            Dismiss();
+            return;
+        }
+
+        _pinned = true;
+        _preferPinned = true;
+        s_pinnedPos = PinnedCardPosition();
+        UpdatePinVisual();
+        Activate();
+        DesktopLog.Write("[quickcenter] popup → pinned in place");
+    }
+
+    /// <summary>钉住按钮的副标题与光标：钉住后才把标题行变成拖动把手。</summary>
+    private void UpdatePinVisual()
+    {
+        PinText.Text = _pinned ? "已钉住" : "钉住";
+        ToolTip.SetTip(PinBtn, _pinned ? "取消钉住，收回托盘菜单" : "钉住为独立面板，切走也不收起");
+        PinBtn.Classes.Set("on", _pinned);
+        MenuTitle.Cursor = _pinned ? MoveCursor : null;
+        QuickTitle.Cursor = MenuTitle.Cursor;
+    }
+
+    /// <summary>独立面板的拖动把手：两张卡的标题行，按住就能挪窗口。</summary>
+    private void OnHeaderDragPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_pinned) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        BeginMoveDrag(e);
+    }
+
+    /// <summary>卡片左上角（物理像素）：位置统一记卡片本体，阴影外边距不参与。</summary>
+    private PixelPoint PinnedCardPosition()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        var scaling = screen is { Scaling: > 0 } s ? s.Scaling : 1;
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+        return new PixelPoint(Position.X + margin, Position.Y + margin);
+    }
+
+    /// <summary>内容尺寸变了（媒体区出现、常用卡开关）后把面板按回工作区，别让卡片探出去。</summary>
+    private void ClampPinned()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? _screen ?? Screens.Primary;
+        if (screen is null) return;
+
+        var work = screen.WorkingArea;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var cardW = (int)Math.Round((Width - ShadowMargin * 2) * scaling);
+        var cardH = (int)Math.Round((Height - ShadowMargin * 2) * scaling);
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+
+        var card = PinnedCardPosition();
+        var x = Math.Clamp(card.X, work.X + margin, Math.Max(work.X + margin, work.Right - margin - cardW));
+        var y = Math.Clamp(card.Y, work.Y + margin, Math.Max(work.Y + margin, work.Bottom - margin - cardH));
+        if (x != card.X || y != card.Y) Position = new PixelPoint(x - margin, y - margin);
+        s_pinnedPos = new PixelPoint(x, y);
+    }
+
+    /// <summary>上次的位置是否还落在某块屏幕里：拔掉外接屏后别把面板开回看不见的地方。</summary>
+    private bool FitsOnAnyScreen(PixelPoint card, int width, int height)
+    {
+        foreach (var screen in Screens.All)
+        {
+            var work = screen.WorkingArea;
+            var overlapW = Math.Min(card.X + width, work.Right) - Math.Max(card.X, work.X);
+            var overlapH = Math.Min(card.Y + height, work.Bottom) - Math.Max(card.Y, work.Y);
+            if (overlapW > width / 2 && overlapH > height / 2) return true;
+        }
+        return false;
     }
 
     /// <summary>当前鼠标位置（物理像素）。跨平台：Windows 走 user32，macOS 走 CoreGraphics。</summary>

@@ -386,19 +386,24 @@ public partial class App : Application
             }
             else
             {
-                _trayIcon.LeftClicked += () => ShowMainWindow(main);
-                _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                if (OperatingSystem.IsMacOS())
+                {
+                    // macOS：菜单栏图标点一下直接弹组件中心。弹层语义（点别处收起），
+                    // 卡片右上角的「钉住」可以把它转成常驻面板
+                    _trayIcon.LeftClicked += () =>
+                    {
+                        _trayMenuOpenedAt = DateTime.UtcNow;
+                        _trayMenu?.ToggleAtCursor();
+                    };
+                }
+                else
+                {
+                    _trayIcon.LeftClicked += () => ShowMainWindow(main);
+                    _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                }
+
                 // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
                 _trayIcon.BalloonClicked += () => ShowMainWindow(main);
-
-                // macOS：状态栏图标点开的是原生菜单，交互全走这些命令
-                _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
-                _trayIcon.OpenCameraWallRequested += () => OpenCameraWall(main);
-                _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
-                _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
-                _trayIcon.OpenSettingsRequested += () => OpenSettings(main);
-                _trayIcon.RestartRequested += () => RestartApplication(main);
-                _trayIcon.ExitRequested += main.ExitApplication;
             }
 
             // 启动自动检查发现新版本时走托盘气泡，不抢焦点（强制更新另有模态框）

@@ -142,7 +142,7 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="显示托盘组件中心" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="右键托盘图标时，菜单左边一起弹出常用设备卡；关掉后只弹菜单" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="托盘菜单或组件中心里，同时显示常用设备卡；关掉后只留菜单" Classes="Hint Sub" Margin="0,2,0,0" />
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding ShowTrayQuick}" />

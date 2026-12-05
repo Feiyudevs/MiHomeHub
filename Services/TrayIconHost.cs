@@ -19,27 +19,12 @@ internal interface ITrayIconBackend : IDisposable
 }
 
 /// <summary>
-/// 托盘菜单命令（目前只有 macOS 的原生菜单实现）。
-/// Windows 侧继续用自绘的 TrayMenuWindow 弹层菜单，不走这里。
-/// </summary>
-internal interface ITrayMenuCommands
-{
-    event Action? ShowMainRequested;
-    event Action? OpenCameraWallRequested;
-    event Action? ToggleDesktopWidgetsRequested;
-    event Action? ToggleThemeRequested;
-    event Action? OpenSettingsRequested;
-    event Action? RestartRequested;
-    event Action? ExitRequested;
-}
-
-/// <summary>
 /// 托盘图标门面：构造时**先按平台分派**，再碰任何平台 API。
 ///
 /// Windows：自己托管 Shell_NotifyIcon（实现见 TrayIconHost.Windows.cs），
 ///           左键开主窗口、右键弹菜单、气泡提示。
-/// macOS：  Avalonia 的 TrayIcon 在 macOS 上不抛 Clicked（原生层从不设置 OnClicked），
-///           交互统一走状态栏图标自带的原生菜单（实现见 Services/MacOS/MacOsTrayIcon.cs）。
+/// macOS：  自己建 NSStatusItem，图标点一下直接回调托管（实现见 Services/MacOS/MacOsTrayIcon.cs），
+///           自绘的组件中心不再藏在系统原生菜单的第二层。
 ///
 /// 重要：macOS 分支一行 user32/shell32 的 P/Invoke 都不会碰到——这两个库在 macOS 上根本不存在，
 /// 早先版本的构造函数直接调 RegisterWindowMessage，macOS 真机启动就是在这里崩的。
@@ -58,7 +43,7 @@ public sealed class TrayIconHost : IDisposable
 
     private readonly ITrayIconBackend? _backend;
 
-    /// <summary>左键点击托盘图标（仅 Windows；macOS 左键直接弹原生菜单，不回调）。</summary>
+    /// <summary>左键点击托盘图标：Windows 开主窗口，macOS 弹组件中心。</summary>
     public event Action? LeftClicked;
 
     /// <summary>右键点击托盘图标（仅 Windows）。</summary>
@@ -67,30 +52,9 @@ public sealed class TrayIconHost : IDisposable
     /// <summary>用户点了气泡本体（仅 Windows）。</summary>
     public event Action? BalloonClicked;
 
-    /// <summary>原生菜单命令「显示主界面」（macOS）。</summary>
-    public event Action? ShowMainRequested;
-
-    /// <summary>原生菜单命令「监控大屏」（macOS）。</summary>
-    public event Action? OpenCameraWallRequested;
-
-    /// <summary>原生菜单命令「显示-隐藏桌面组件」（macOS）。</summary>
-    public event Action? ToggleDesktopWidgetsRequested;
-
-    /// <summary>原生菜单命令「切换主题」（macOS）。</summary>
-    public event Action? ToggleThemeRequested;
-
-    /// <summary>原生菜单命令「设置」（macOS）。</summary>
-    public event Action? OpenSettingsRequested;
-
-    /// <summary>原生菜单命令「重新启动」（macOS）。</summary>
-    public event Action? RestartRequested;
-
-    /// <summary>原生菜单命令「退出」（macOS）。</summary>
-    public event Action? ExitRequested;
-
     /// <summary>
     /// 创建托盘图标。构造函数里先分派平台再干活：
-    /// Windows 走 Shell_NotifyIcon，macOS 走 Avalonia TrayIcon + 原生菜单。
+    /// Windows 走 Shell_NotifyIcon，macOS 走 NSStatusItem + 点击 action。
     /// 创建失败不抛异常，只把 <see cref="IsAvailable"/> 置 false（App 不能起不来）。
     /// </summary>
     public TrayIconHost(TopLevel owner, string tooltip)
@@ -121,17 +85,6 @@ public sealed class TrayIconHost : IDisposable
         backend.LeftClicked += () => LeftClicked?.Invoke();
         backend.RightClicked += () => RightClicked?.Invoke();
         backend.BalloonClicked += () => BalloonClicked?.Invoke();
-
-        if (backend is ITrayMenuCommands commands)
-        {
-            commands.ShowMainRequested += () => ShowMainRequested?.Invoke();
-            commands.OpenCameraWallRequested += () => OpenCameraWallRequested?.Invoke();
-            commands.ToggleDesktopWidgetsRequested += () => ToggleDesktopWidgetsRequested?.Invoke();
-            commands.ToggleThemeRequested += () => ToggleThemeRequested?.Invoke();
-            commands.OpenSettingsRequested += () => OpenSettingsRequested?.Invoke();
-            commands.RestartRequested += () => RestartRequested?.Invoke();
-            commands.ExitRequested += () => ExitRequested?.Invoke();
-        }
     }
 
     /// <summary>

@@ -208,6 +208,19 @@
         <Style Selector="Button.QuickAdd:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
         </Style>
+        <!-- 「钉住」文字按钮：钉住后底色常亮、字翻白，一眼能看出现在是独立面板 -->
+        <Style Selector="Button.Pin">
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="Button.Pin:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <Style Selector="Button.Pin.on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        </Style>
+        <Style Selector="Button.Pin.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        </Style>
         <!-- 设备卡直接套主界面那张（ctl|DeviceCardButton.DevCard）：图标 | 名称·房间 | 电源键，
              悬停只抬起 + 底部光晕，文字颜色不动（自己那套格子是悬停翻白底、字没跟着翻，才看不见字）。
              动作不走 IDeviceCardHost（本窗口的 DataContext 是 MainViewModel），改绑到 Quick 上。 -->
@@ -499,9 +512,10 @@
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
             <Grid Margin="7" RowDefinitions="Auto,*,Auto">
                 <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto">
-                    <TextBlock Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
+                    <TextBlock x:Name="QuickTitle" Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
                                Foreground="{DynamicResource TextBrush}"
-                               VerticalAlignment="Center" />
+                               VerticalAlignment="Center"
+                               PointerPressed="OnHeaderDragPressed" />
                     <Button Grid.Column="1" Classes="QuickAdd" Margin="0,0,2,0"
                             ToolTip.Tip="{Binding Quick.ColumnsTip}"
                             Command="{Binding Quick.ToggleColumnsCommand}">
@@ -901,11 +915,22 @@
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
             <StackPanel Margin="7" Spacing="1">
-                <TextBlock x:Name="MenuTitle" Text="米家控制中心" Height="26" Margin="10,4,10,0"
-                           FontSize="12.5" LetterSpacing="0.4"
-                           Foreground="{DynamicResource TextBrush}"
-                           HorizontalAlignment="Stretch" TextAlignment="Center"
-                           VerticalAlignment="Center" />
+                <!-- 标题行：中间是名字，右边是「钉住」——钉住后整行就是独立面板的拖动把手 -->
+                <Panel Height="26" Margin="10,4,10,0">
+                    <TextBlock x:Name="MenuTitle" Text="米家控制中心"
+                               FontSize="12.5" LetterSpacing="0.4"
+                               Foreground="{DynamicResource TextBrush}"
+                               HorizontalAlignment="Stretch" TextAlignment="Center"
+                               VerticalAlignment="Center"
+                               PointerPressed="OnHeaderDragPressed" />
+                    <Button x:Name="PinBtn" Classes="QuickAdd Pin"
+                            Width="40" Height="22" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            ToolTip.Tip="钉住为独立面板，切走也不收起"
+                            Click="OnPinClick">
+                        <TextBlock x:Name="PinText" Text="钉住" FontSize="10.5"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                </Panel>
 
                 <!-- 媒体控制：上一曲/播放暂停/下一曲，下面是当前音箱下拉；家里没有音箱时整块连同分隔线一起收掉 -->
                 <Panel ClipToBounds="True" IsVisible="{Binding TraySpeakerPending}">
@@ -927,6 +952,33 @@
                 </Panel>
 
                 <StackPanel Spacing="6" Margin="1,2,1,6" IsVisible="{Binding HasSpeaker}">
+                    <!-- 正在播放：封面 + 歌名 / 歌手。曲目没到也不塌：占位文案顶上，高度不跳 -->
+                    <Grid ColumnDefinitions="Auto,*" Margin="2,0,2,1">
+                        <Border Width="32" Height="32" CornerRadius="9" ClipToBounds="True"
+                                Background="{DynamicResource AccentSoftBrush}">
+                            <Panel>
+                                <Viewbox Width="16" Height="16"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.6"
+                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoMusic}" />
+                                    </Panel>
+                                </Viewbox>
+                                <Image Source="{Binding MediaTrack.Cover}" Stretch="UniformToFill"
+                                       IsVisible="{Binding MediaTrack.HasCover}" />
+                            </Panel>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="9,0,0,0" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock Text="{Binding MediaTrack.Title}" FontSize="12"
+                                       Foreground="{DynamicResource TextBrush}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
+                            <TextBlock Text="{Binding MediaTrack.Subtitle}" FontSize="10"
+                                       Foreground="{DynamicResource Text3Brush}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
+                        </StackPanel>
+                    </Grid>
+
                     <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                         <Button Classes="TrayMedia" ToolTip.Tip="上一曲"
                                 Command="{Binding MediaPreviousCommand}">
