@@ -644,12 +644,9 @@ internal static class UpdateService
                 $"后台已发布 {manifest.Version}，但还没有配置安装包直链（package_url）；" +
                 "请先在后台「版本管理」上传安装包并填 package_url，或把该版本发到 GitHub Releases");
 
-        var hint = string.IsNullOrWhiteSpace(manifest.DiskUrl)
-            ? ""
-            : "；也可以点「网盘下载」手动取安装包";
+        // 网盘入口由调用方在失败后直接打开，这里只报下载本身的原因
         throw new InvalidOperationException("下载安装包失败：" +
-                                            (lastError is null ? "没有可用的下载地址" : Describe(lastError)) +
-                                            hint);
+                                            (lastError is null ? "没有可用的下载地址" : Describe(lastError)));
     }
 
     private static async Task DownloadToFileAsync(string url, string target, IProgress<double>? progress,

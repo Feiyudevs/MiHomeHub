@@ -315,10 +315,15 @@ public partial class TrayMenuWindow : Window
         if (_screen is not null) PlaceNear(_screen, _anchor);
     }
 
+    /// <summary>
+    /// 「切换主题」：菜单不收起，当场换色。
+    /// 主题一换整个窗口的 DynamicResource 都会跟着重算，菜单留在原地才能看见这一下的效果；
+    /// 收起的话用户只看到菜单消失、以为没点上。收起后下次右键也是新主题。
+    /// </summary>
     private void OnToggleThemeClick(object? sender, RoutedEventArgs e)
     {
-        Dismiss();
         ToggleThemeRequested?.Invoke();
+        RefreshThemeEntry();
     }
 
     private void OnRestartClick(object? sender, RoutedEventArgs e)

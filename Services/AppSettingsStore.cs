@@ -43,6 +43,15 @@ public static class AppSettingsStore
     /// <summary>小爱语音指令默认下发的音箱 did；空串表示还没选过。</summary>
     public static string DefaultSpeakerDid { get; private set; } = "";
 
+    /// <summary>
+    /// 小爱下发文本的回话方式：<c>auto</c> = 控制类静默、问答类出声（默认）；
+    /// <c>silent</c> = 一律静默；<c>speak</c> = 一律出声。
+    /// </summary>
+    public static string VoiceReplyModeKey { get; private set; } = "auto";
+
+    /// <summary>回话方式的枚举形态，调用方直接用这个判断。</summary>
+    public static VoiceReplyMode VoiceReplyMode => VoiceReplyPolicy.Parse(VoiceReplyModeKey);
+
     /// <summary>桌面空调组件绑定的空调 did；空串表示自动取第一台在线空调。</summary>
     public static string DesktopAcDid { get; private set; } = "";
 
@@ -313,6 +322,8 @@ public static class AppSettingsStore
                 ShowOnAutostart = true;
             if (root.TryGetProperty("defaultSpeakerDid", out var s) && s.ValueKind == JsonValueKind.String)
                 DefaultSpeakerDid = s.GetString() ?? "";
+            if (root.TryGetProperty("voiceReplyMode", out var vrm) && vrm.ValueKind == JsonValueKind.String)
+                VoiceReplyModeKey = VoiceReplyPolicy.ToKey(VoiceReplyPolicy.Parse(vrm.GetString()));
             if (root.TryGetProperty("desktopAcDid", out var ad) && ad.ValueKind == JsonValueKind.String)
                 DesktopAcDid = ad.GetString() ?? "";
             if (root.TryGetProperty("cameraDid", out var cd) && cd.ValueKind == JsonValueKind.String)
@@ -574,6 +585,15 @@ public static class AppSettingsStore
     public static void SetDefaultSpeakerDid(string did)
     {
         DefaultSpeakerDid = did;
+        Save();
+    }
+
+    /// <summary>小爱的回话方式：控制类静默、问答类出声，或整档写死成静默 / 出声。</summary>
+    public static void SetVoiceReplyMode(string? key)
+    {
+        var value = VoiceReplyPolicy.ToKey(VoiceReplyPolicy.Parse(key));
+        if (VoiceReplyModeKey == value) return;
+        VoiceReplyModeKey = value;
         Save();
     }
 
@@ -1125,6 +1145,7 @@ public static class AppSettingsStore
             trayQuickTwoColumn = TrayQuickTwoColumn,
             showOnAutostart = ShowOnAutostart,
             defaultSpeakerDid = DefaultSpeakerDid,
+            voiceReplyMode = VoiceReplyModeKey,
             desktopAcDid = DesktopAcDid,
             cameraDid = CameraDid,
             cardShadow = CardShadow,

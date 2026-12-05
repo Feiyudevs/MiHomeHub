@@ -57,7 +57,7 @@
                      ContentMargin="28,18,6,0">
         <StackPanel Classes="SetArea">
             <!-- 顶部分栏：按「改的是什么」分，不按「出现在哪个页面」分
-                 通用 = 行为与文件落点 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / 账户 = 身份 / 关于 = 版本、更新与隐私 -->
+                 通用 = 行为与文件落点 / 设备 = 设备与摄像头 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / 关于 = 身份、版本、更新与隐私 -->
             <Border Classes="TabBar" Margin="0,0,0,18">
                 <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding SettingsTab}" Spacing="4">
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=0}"
@@ -69,9 +69,7 @@
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=3}"
                             Tag="3" Click="OnTabClick" Content="桌面组件" />
                     <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}"
-                            Tag="4" Click="OnTabClick" Content="账户" />
-                    <Button Classes="Tab" Classes.on="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=5}"
-                            Tag="5" Click="OnTabClick" Content="关于" />
+                            Tag="4" Click="OnTabClick" Content="关于" />
                 </ctl:SlidingTabPanel>
             </Border>
 
@@ -254,6 +252,25 @@
                             <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
                                               Options="{Binding SpeakerOptions}"
                                               SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />
+                        </Grid>
+                        <!-- 回话方式：控制类照做不出声，问时间 / 天气要她真回答；也能整档写死 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasSpeaker}">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoVolume}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="小爱同学回复方式" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="{Binding VoiceReplyModeHint}" Classes="Hint Sub" Margin="0,2,0,0"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="120"
+                                              Options="{Binding VoiceReplyOptions}"
+                                              SelectedValue="{Binding VoiceReplyModeKey, Mode=TwoWay}" />
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -709,43 +726,8 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- 账户：只留身份本身，设备行为已挪到「设备」栏 -->
+            <!-- 关于：身份、版本、更新、隐私都收在这一栏 -->
             <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}">
-                <Border Classes="Card">
-                    <StackPanel Spacing="20">
-                        <TextBlock Text="账户" FontSize="14.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Grid ColumnDefinitions="Auto,*,Auto">
-                            <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoLock}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding StatusText}" FontSize="13.5" FontWeight="Normal"
-                                           Foreground="{DynamicResource TextBrush}"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="凭证仅保存在本机 · 不上传第三方" Classes="Hint Sub" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <!-- 已登录：一键退出；未登录：一键登录或扫码 -->
-                            <Button Grid.Column="2" Classes="BtnGhost" Content="退出登录" VerticalAlignment="Center"
-                                    Command="{Binding LogoutCommand}"
-                                    IsVisible="{Binding IsLoggedIn}" />
-                            <Button Grid.Column="2" Classes="BtnGhost" Content="一键登录" VerticalAlignment="Center"
-                                    Command="{Binding QuickLoginCommand}"
-                                    IsVisible="{Binding ShowQuickLoginAction}" />
-                            <Button Grid.Column="2" Classes="BtnGhost" Content="扫码登录" VerticalAlignment="Center"
-                                    Command="{Binding QrLoginCommand}"
-                                    IsVisible="{Binding ShowQrLoginAction}" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
-
-            <!-- 关于 -->
-            <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=5}">
                 <Border Classes="Card">
                     <StackPanel Spacing="20">
                         <TextBlock Text="关于" FontSize="14.5" FontWeight="SemiBold"
@@ -776,6 +758,39 @@
                             <Button Classes="BtnGhost" Height="34" Content="赞赏支持"
                                     Command="{Binding OpenSupportCommand}" />
                         </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 账户：身份本身收进关于，设备行为仍在「设备」栏 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="20">
+                        <TextBlock Text="账户" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoLock}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding StatusText}" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="凭证仅保存在本机 · 不上传第三方" Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <!-- 已登录：一键退出；未登录：一键登录或扫码 -->
+                            <Button Grid.Column="2" Classes="BtnGhost" Content="退出登录" VerticalAlignment="Center"
+                                    Command="{Binding LogoutCommand}"
+                                    IsVisible="{Binding IsLoggedIn}" />
+                            <Button Grid.Column="2" Classes="BtnGhost" Content="一键登录" VerticalAlignment="Center"
+                                    Command="{Binding QuickLoginCommand}"
+                                    IsVisible="{Binding ShowQuickLoginAction}" />
+                            <Button Grid.Column="2" Classes="BtnGhost" Content="扫码登录" VerticalAlignment="Center"
+                                    Command="{Binding QrLoginCommand}"
+                                    IsVisible="{Binding ShowQrLoginAction}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
 

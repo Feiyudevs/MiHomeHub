@@ -414,15 +414,15 @@
         </Style>
         <!-- 胶囊图标+文字钮：底与悬停同 IconDisc，横向按内距撑开，圆角取半高成胶囊 -->
         <Style Selector="Button.IconPill">
-            <Setter Property="Height" Value="32"/>
-            <Setter Property="Padding" Value="11,0"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Padding" Value="9,0"/>
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}">
+                    <Border Name="Bd" CornerRadius="13" Background="{DynamicResource SurfaceBrush}">
                         <Panel>
-                            <Border Name="Hov" CornerRadius="16" Background="{DynamicResource HoverBrush}"
+                            <Border Name="Hov" CornerRadius="13" Background="{DynamicResource HoverBrush}"
                                     Opacity="0" IsHitTestVisible="False"/>
                             <ContentPresenter Content="{TemplateBinding Content}"
                                               Margin="{TemplateBinding Padding}"

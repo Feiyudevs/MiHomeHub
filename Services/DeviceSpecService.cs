@@ -365,6 +365,7 @@ public static class DeviceSpecService
         // 属性描述也可能带括号技术说明和末尾数字，统一清理
         var desc = CleanLabel(rawDesc);
         var rawUnit = ReadText(p, "unit");
+        var format = ReadText(p, "format") ?? "";
         var unitScale = CounterScale(rawUnit, comment ?? descText, name,
             hasRange ? max : 0, hasRange ? step : 0);
         var isCounter = name is "power-consumption" or "energy-consumption" or "power-consume"
@@ -372,7 +373,7 @@ public static class DeviceSpecService
         var valueScale = isCounter
             ? unitScale
             : UnitValueScale(name, rawUnit) * PowerUnitScale(name, rawUnit, comment ?? descText,
-                hasRange ? max : 0, hasRange ? step : 0);
+                hasRange ? max : 0, hasRange ? step : 0, format);
 
         // 插座/浴霸等非环境服务里的 temperature 是机身温度，高级设置里别写成「温度」，
         // 免得和房间温湿度混在一起
@@ -511,7 +512,8 @@ public static class DeviceSpecService
             "hours" => "小时",
             "days" => "天",
             "watt" or "watts" => "W",
-            "kilowatt" or "kilowatts" => name is "electric-power" or "power" or "surge-power" ? "W" : "kW",
+            "kilowatt" or "kilowatts" or "kw" or "千瓦" =>
+                name is "electric-power" or "power" or "surge-power" ? "W" : "kW",
             "volt" or "volts" or "mv" or "毫伏" => "V",
             "ampere" or "amperes" or "ma" or "毫安" => "A",
             "lux" => "lx",
@@ -531,9 +533,15 @@ public static class DeviceSpecService
         var u = (unit ?? "").Trim().ToLowerInvariant();
         if (name is "electric-current" or "current" && (u == "ma" || u.Contains("毫安"))) return 0.001;
         if (name is "voltage" or "electric-voltage" && (u == "mv" || u.Contains("毫伏"))) return 0.001;
-        if (name is "electric-power" or "power" or "surge-power" && (u == "kw" || u.Contains("千瓦"))) return 1000;
+        if (name is "electric-power" or "power" or "surge-power" or "active-power"
+            && IsKilowattUnit(u)) return 1000;
         return 1;
     }
+
+    /// <summary>功率单位是不是千瓦（kw / kilowatt / 千瓦）；kWh、千瓦时是电量单位，不能算进来。</summary>
+    private static bool IsKilowattUnit(string u) =>
+        (u == "kw" || u is "kilowatt" or "kilowatts" || u.Contains("千瓦"))
+        && !u.Contains("kwh") && !u.Contains("千瓦时");
 
     /// <summary>规格里表示「这个属性没有单位」的占位写法。</summary>
     private static bool IsPlaceholderUnit(string text) =>
@@ -605,11 +613,16 @@ public static class DeviceSpecService
     /// <summary>
     /// 瞬时功率的隐含倍率。老款插座把电功率写成 0.01W 定点数，但 unit 只写 watt、值域上限
     /// 不一定过百万；注释里写了「0.01w」的优先按注释，没写时才按值域上限兜底。
+    /// 注意值域里的 step 是分辨率（0.1W 一档），不是「每格几瓦」：只有整数格式（值本身
+    /// 就是定点计数器）才把它当倍率，否则漏电断路器这类 float、step=0.1 的功率会被
+    /// 再缩小十倍（480W 读成 48W）。
     /// </summary>
     private static double PowerUnitScale(string name, string? unit, string? rawDesc,
-        double max, double step)
+        double max, double step, string format)
     {
         if (name is not ("electric-power" or "power" or "surge-power" or "active-power")) return 1;
+        // 千瓦的 1000 倍已在 UnitValueScale 里折算，这里不再叠 step
+        if (IsKilowattUnit((unit ?? "").Trim().ToLowerInvariant())) return 1;
 
         var text = $"{unit} {rawDesc}".ToLowerInvariant()
             .Replace('，', ',').Replace('：', ':').Replace(" ", "");
@@ -618,9 +631,14 @@ public static class DeviceSpecService
         if (text.Contains("0,1w") || text.Contains("0.1w") || text.Contains("0,1瓦")
             || text.Contains("0.1瓦")) return 0.1;
         if (max >= 1_000_000) return 0.01;
-        if (step > 0 && step < 1) return step;
+        if (IsIntegerFormat(format) && step > 0 && step < 1) return step;
         return 1;
     }
+
+    /// <summary>规格里的整数格式：raw 本身就是定点计数器，sub-1 的 step 才是「每格几单位」。</summary>
+    private static bool IsIntegerFormat(string format) =>
+        format.StartsWith("uint", StringComparison.OrdinalIgnoreCase)
+        || format.StartsWith("int", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 清理值列表标签和属性描述：去掉括号内的技术说明、冒号后的详细解释、

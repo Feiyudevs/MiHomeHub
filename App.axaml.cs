@@ -610,7 +610,10 @@ public partial class App : Application
     {
         if (main.DataContext is MainViewModel vm)
         {
-            vm.IsDark = !vm.IsDark;
+            // 必须走 ThemeMode：只有 OnThemeModeChanged 才会写 ThemeStore 并换 RequestedThemeVariant。
+            // 早先这里翻的是 vm.IsDark，而 OnIsDarkChanged 只重算桌面分区底色，主题本身纹丝不动——
+            // 表现就是托盘菜单里点「切换主题」毫无反应。
+            vm.ToggleThemeCommand.Execute(null);
             return;
         }
         ThemeStore.Set(ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light);

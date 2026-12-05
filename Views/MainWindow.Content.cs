@@ -149,6 +149,7 @@ public partial class MainWindow
             SurfaceContentHost.Content = root;
             WireNavSlider();
             WireRoomReorder();
+            WirePageTopFade();
             ApplyPlatformCaptionButtons();
             MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
             Dispatcher.UIThread.Post(() =>
@@ -190,6 +191,7 @@ public partial class MainWindow
             SurfaceContentHost.Content = null;
             UnwireNavSlider();
             UnwireRoomReorder();
+            UnwirePageTopFade();
             if (Vm is { } vm)
             {
                 vm.CloseOverlaysCommand.Execute(null);
@@ -413,6 +415,111 @@ public partial class MainWindow
     }
 
     private void UnwireRoomReorder() => _roomReorder = null;
+
+    // ================= 顶部渐隐（只淡出内容） =================
+    // 渐隐只能用蒙版挂在 Carousel 上：面板左上角的环境光晕在顶端本来就亮，任何「同色带子
+    // 盖在内容上沿」的做法都会把光晕压出一条暗带，看着就像左上角被裁掉一块。
+    // 蒙版让内容走离屏渲染，滚动时会贵一点，所以只在页面真的滚起来、有东西跨过面板上沿时
+    // 才挂上；静止和拖窗口时（OnResizeInteractionChanged 也会临时摘掉）完全不挂。
+    private Carousel? _pageFadeHost;
+    private ScrollViewer? _pageFadeScroll;
+    private int _pageFadeIndex = -1;
+    private double _pageFadeHeight;
+
+    /// <summary>顶部渐隐的高度，与正文的上内距等高。</summary>
+    private const double PageFadeHeight = 24d;
+
+    private void WirePageTopFade()
+    {
+        if (PageCarousel is not { } carousel) return;
+        _pageFadeHost = carousel;
+        carousel.SelectionChanged += OnPageCarouselSelectionChanged;
+        SyncPageTopFade();
+    }
+
+    private void UnwirePageTopFade()
+    {
+        if (_pageFadeHost is { } carousel)
+        {
+            carousel.SelectionChanged -= OnPageCarouselSelectionChanged;
+            carousel.OpacityMask = null;
+        }
+        _pageFadeHost = null;
+        _pageFadeScroll = null;
+        _pageFadeIndex = -1;
+    }
+
+    /// <summary>切页后按新页自己的滚动位置重算（别的页可能还停在半路）。页容器可能还没实例化，排到下一轮再取。</summary>
+    private void OnPageCarouselSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _pageFadeScroll = null;
+        _pageFadeIndex = -1;
+        Dispatcher.UIThread.Post(SyncPageTopFade, DispatcherPriority.Background);
+    }
+
+    /// <summary>页面滚动：只有当前页那个视口说话算数，页里嵌套的小滚动区不算。</summary>
+    private void OnPageScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (sender is not ScrollViewer scroll) return;
+        // 页容器没实例化时按容器找不到，退一步看它是不是这页最外层的滚动区（上面没有别的滚动区）
+        var isPageScroll = ReferenceEquals(scroll, PageScroll())
+            || (PageCarousel is { } carousel
+                && scroll.GetVisualAncestors().Contains(carousel)
+                && !scroll.GetVisualAncestors().OfType<ScrollViewer>().Any());
+        if (!isPageScroll) return;
+        SyncPageTopFade(scroll.Offset.Y);
+    }
+
+    /// <summary>当前页的滚动视口；页容器会随切页重建，取不到就现找一次。</summary>
+    private ScrollViewer? PageScroll()
+    {
+        if (PageCarousel is not { } carousel || carousel.SelectedIndex < 0) return null;
+        if (_pageFadeIndex == carousel.SelectedIndex && _pageFadeScroll is { } cached) return cached;
+        var page = carousel.ContainerFromIndex(carousel.SelectedIndex);
+        // 容器通常是包着页面的一层包装；个别情况下 Item 本身就是那个 ScrollViewer，
+        // 所以按「自己 + 子树」取第一个，避免正好把自己跳过去。
+        _pageFadeScroll = page?.GetSelfAndVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        _pageFadeIndex = carousel.SelectedIndex;
+        return _pageFadeScroll;
+    }
+
+    private void SyncPageTopFade() => SyncPageTopFade(PageScroll()?.Offset.Y ?? 0d);
+
+    /// <summary>
+    /// 滚动量超过正文的上内距，才有卡片跨过面板上沿、需要淡出；这时给 Carousel 挂上蒙版。
+    /// 蒙版尺寸跟着视口高度走（绝对坐标的渐变端点 + 相对偏移的色标，同 DialogPopup 的滚动渐隐），
+    /// 高度变了就重建一次。
+    /// </summary>
+    private void SyncPageTopFade(double offsetY)
+    {
+        if (_pageFadeHost is not { } carousel) return;
+        var height = carousel.Bounds.Height;
+        if (offsetY <= 20d || height <= PageFadeHeight + 1)
+        {
+            if (carousel.OpacityMask is not null) carousel.OpacityMask = null;
+            return;
+        }
+        if (carousel.OpacityMask is null || Math.Abs(_pageFadeHeight - height) > 0.5)
+        {
+            carousel.OpacityMask = BuildPageFadeMask(height);
+            _pageFadeHeight = height;
+        }
+    }
+
+    private static IBrush BuildPageFadeMask(double height)
+    {
+        var fade = Math.Min(PageFadeHeight, height / 3);
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute),
+            EndPoint = new RelativePoint(0, height, RelativeUnit.Absolute),
+        };
+        brush.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
+        brush.GradientStops.Add(new GradientStop(Colors.White, fade / height));
+        brush.GradientStops.Add(new GradientStop(Colors.White, 1));
+        return brush;
+    }
+
 
     // ================= 切页入场：列表卡片逐张移入 =================
     private Carousel? PageCarousel => FindMainControl<Carousel>("PageCarousel");

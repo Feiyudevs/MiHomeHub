@@ -1272,9 +1272,11 @@ public class MijiaClient : IDisposable
             var code = c.GetInt32();
             if (code >= 0) return;
             var msg = item.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
-            throw new Exception(string.IsNullOrEmpty(msg)
-                ? $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code}）"
-                : $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code} {msg}）");
+            throw new DeviceActionRejectedException(
+                string.IsNullOrEmpty(msg)
+                    ? $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code}）"
+                    : $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code} {msg}）",
+                code, siid, aiid);
         }
 
         if (result.ValueKind == JsonValueKind.Array)
@@ -1298,6 +1300,14 @@ public class MijiaClient : IDisposable
     /// </summary>
     public async Task SendTextDirectiveAsync(string did, int siid, int aiid, string text, bool silent = false)
         => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silent });
+
+    /// <summary>
+    /// 文本指令的「第二参数按原样下发」版：有的固件把静默标志收成了别的类型
+    /// （布尔 false 回 -704220043 值错误），子码相同但类型不同就得换写法试，
+    /// 所以这里不写死 bool，交给调用方给具体值。
+    /// </summary>
+    public async Task SendTextDirectiveWithFlagAsync(string did, int siid, int aiid, string text, object silentFlag)
+        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silentFlag });
 
     private static object? ReadValue(JsonElement v) => v.ValueKind switch
     {
@@ -1578,4 +1588,26 @@ public class MijiaClient : IDisposable
 /// 失败时 <c>Code</c>/<c>Message</c> 带上云端原始错误，便于区分「key 不对」和「接口不可用」。</summary>
 public sealed record StatSeries(bool Ok, IReadOnlyList<(DateTime Time, double Value)> Items,
     int Code = 0, string Message = "");
+
+/// <summary>
+/// 云端按条目回负 code：设备/规格层面没收下这条动作。带上原始 code，
+/// 调用方按 code 分辨「参数值不被这台设备接受」还是「根本没执行」，不要靠匹配错误文案。
+/// 常见：-704220025 参数个数不匹配、-704220035 参数错误、-704220043 值错误。
+/// </summary>
+public sealed class DeviceActionRejectedException : Exception
+{
+    public int Code { get; }
+    public int Siid { get; }
+    public int Aiid { get; }
+
+    public DeviceActionRejectedException(string message, int code, int siid, int aiid) : base(message)
+    {
+        Code = code;
+        Siid = siid;
+        Aiid = aiid;
+    }
+
+    /// <summary>是不是「第二个入参（静默标志）这台设备不认」：值错误 / 参数错误。</summary>
+    public bool IsParamValueRejected => Code is -704220043 or -704220035;
+}
 

@@ -797,9 +797,9 @@ public partial class MainWindow : CustomWindow
         {
             _resizeLite = false;
             SurfaceShadow.IsVisible = EffectiveShadowMargin > 0;
-            if (PageCarousel is { } carousel)
-                carousel.OpacityMask = _resizePageMask;
+            // 不还原旧蒙版：窗口尺寸变了，蒙版的渐变端点是按旧高度拼的。由它按当前滚动位置重挂一次。
             _resizePageMask = null;
+            SyncPageTopFade();
         }
         // 纯移动也会走到这里：拖动期间的分帧事件被跳过，松手后必须补记最终落位，否则下次启动回旧位置。
         QueueCaptureNormalBounds();

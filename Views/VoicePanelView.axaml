@@ -50,18 +50,20 @@
                           Data="{StaticResource GeoSend}" />
                 </Button>
             </Grid>
-            <!-- 反馈：圆点 + 文案，成功绿点 / 出错琥珀点 -->
+            <!-- 反馈：圆点 + 文案，成功绿点 / 出错琥珀点。
+                 用 Grid 而不是横排 StackPanel：横排会给文字无限宽，TextWrapping 不生效，
+                 长指令会直接冲出这个圆角底色。 -->
             <Border Classes="VoiceFeed" IsVisible="{Binding HasVoiceHint}">
-                <StackPanel Orientation="Horizontal" Spacing="7">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7">
                     <Panel Width="6" Height="6" VerticalAlignment="Center">
                         <Ellipse Width="6" Height="6" Fill="{DynamicResource StatGreenBrush}"
                                  IsVisible="{Binding !VoiceHintIsError}" />
                         <Ellipse Width="6" Height="6" Fill="{DynamicResource AmberBrush}"
                                  IsVisible="{Binding VoiceHintIsError}" />
                     </Panel>
-                    <TextBlock Classes="VoiceHint" Classes.is-warn="{Binding VoiceHintIsError}"
+                    <TextBlock Grid.Column="1" Classes="VoiceHint" Classes.is-warn="{Binding VoiceHintIsError}"
                                Text="{Binding VoiceHint}" TextWrapping="Wrap" />
-                </StackPanel>
+                </Grid>
             </Border>
             <!-- 底部说明：仅在无反馈时显示，避免堆叠 -->
             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center"
@@ -69,7 +71,8 @@
                 <Path Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
                       Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.4"
                       StrokeLineCap="Round" Data="{StaticResource GeoLock}" />
-                <TextBlock Classes="Hint" FontSize="11" Text="下发到所选音箱静默执行，不会录音" />
+                <TextBlock Classes="Hint" FontSize="11" Text="{Binding VoiceReplyModeHint}" MaxWidth="290"
+                           TextWrapping="Wrap" />
             </StackPanel>
         </StackPanel>
     </Border>

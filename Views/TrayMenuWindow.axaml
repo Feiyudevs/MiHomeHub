@@ -389,6 +389,101 @@
         <Style Selector="Button.QuickCard TextBlock.DevMeta">
             <Setter Property="FontSize" Value="10" />
         </Style>
+
+        <!-- ======== 双列小卡里的电源键：换一份自己的模板 ======== -->
+        <!-- 全局那份模板（ControlStyles.axaml）里电源符号是「裸 Path + Stretch=Uniform」，
+             实测在 26 圆盘里整体偏左约 1px（左 5 / 右 8）—— 同一份模板里的窗帘 / 键帽早就改成
+             Viewbox 包 24×24 面板居中了（那里有注释写着「Path 单独用 Stretch 会贴左上角」），
+             只有电源符号这一枚还是裸 Path，所以小卡这边自己出一份模板把它也换成 Viewbox 居中。
+             圆盘、窗帘 / 键帽两套图标与开合切换规则和全局那份保持一致。 -->
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power">
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Disc" CornerRadius="13" Background="{TemplateBinding Background}">
+                        <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <!-- 电源符号：按 24 网格画好交给 Viewbox 居中缩放 -->
+                            <Viewbox Name="PowerIcons" Width="12" Height="12" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Name="PowerIcon" Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M18.36,6.64 A9,9 0 1 1 6.64,6.64 M12,2 V12" />
+                                </Panel>
+                            </Viewbox>
+                            <Viewbox Name="CurtainIcons" Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="False">
+                                <Panel Width="24" Height="24">
+                                    <Path Name="CurtainRod"
+                                          Stroke="{TemplateBinding Foreground}"
+                                          StrokeThickness="2.8" StrokeLineCap="Round"
+                                          Data="M3.6,4 H20.4" />
+                                    <Path Name="CurtainClosed"
+                                          Stroke="{TemplateBinding Foreground}"
+                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M3.6,4 V16 Q3.6,19 6.6,19 H17.4 Q20.4,19 20.4,16 V4 M12,4 V19" />
+                                    <Path Name="CurtainOpen"
+                                          Stroke="{TemplateBinding Foreground}"
+                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M3.6,4 V16 Q3.6,19 6.6,19 H9 V4 M20.4,4 V16 Q20.4,19 17.4,19 H15 V4" />
+                                </Panel>
+                            </Viewbox>
+                            <Viewbox Name="KeyIcons" Width="13" Height="13" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="False">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M5.2,6 H18.8 A2.6,2.6 0 0 1 21.4,8.6 V15.4 A2.6,2.6 0 0 1 18.8,18 H5.2 A2.6,2.6 0 0 1 2.6,15.4 V8.6 A2.6,2.6 0 0 1 5.2,6 Z M8.6,12 H15.4" />
+                                </Panel>
+                            </Viewbox>
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <!-- 三套图标谁显示：与全局那份同一套规则（普通=电源符号，.curtain=布帘，.key=键帽） -->
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power /template/ Viewbox#CurtainIcons">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain /template/ Viewbox#PowerIcons">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain /template/ Viewbox#CurtainIcons">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain /template/ Path#CurtainClosed">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain /template/ Path#CurtainOpen">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain:checked /template/ Path#CurtainClosed">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.curtain:checked /template/ Path#CurtainOpen">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.key /template/ Viewbox#PowerIcons">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power.key /template/ Viewbox#KeyIcons">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <!-- 圆盘底色过渡与悬停压暗：与全局那份同档 -->
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power /template/ Border#Disc">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.22" />
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickCard ctl|DevicePowerButton.Power:pointerover /template/ Border#Disc">
+            <Setter Property="Opacity" Value="0.85" />
+        </Style>
     </Window.Styles>
 
     <!-- 外边距留给阴影，改动前先确认阴影扩散不会顶到窗口边缘 -->
@@ -399,7 +494,7 @@
 
         <!-- ======== 左：常用设备（网格） ======== -->
         <Border x:Name="QuickCard" Grid.Column="0" Width="340" CornerRadius="16"
-                Background="{DynamicResource CardSolidBrush}"
+                Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
             <Grid Margin="7" RowDefinitions="Auto,*,Auto">
@@ -802,7 +897,7 @@
         <Border x:Name="QuickGap" Grid.Column="1" Width="10" />
 
         <Border x:Name="Card" Grid.Column="2" Width="232" CornerRadius="16"
-                Background="{DynamicResource CardSolidBrush}"
+                Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
             <StackPanel Margin="7" Spacing="1">

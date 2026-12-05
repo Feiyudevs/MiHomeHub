@@ -32,6 +32,51 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private object? _selectedSpeakerValue;
     [ObservableProperty] private bool _hasSpeaker;
 
+    /// <summary>回话方式的三档（Value 是落盘的 key，与 <see cref="AppSettingsStore.VoiceReplyModeKey"/> 同值）。</summary>
+    public ObservableCollection<OptionItem> VoiceReplyOptions { get; } = new()
+    {
+        new OptionItem { Label = "自动", Value = "auto" },
+        new OptionItem { Label = "只静默", Value = "silent" },
+        new OptionItem { Label = "只出声", Value = "speak" }
+    };
+
+    [ObservableProperty] private string _voiceReplyModeKey = AppSettingsStore.VoiceReplyModeKey;
+
+    partial void OnVoiceReplyModeKeyChanged(string value)
+    {
+        AppSettingsStore.SetVoiceReplyMode(value);
+        OnPropertyChanged(nameof(VoiceReplyModeHint));
+        Log($"小爱回话方式：{VoiceReplyModeHint}");
+    }
+
+    /// <summary>当前档位；空 / 认不出的 key 一律按自动。</summary>
+    public VoiceReplyMode CurrentVoiceReplyMode => VoiceReplyPolicy.Parse(VoiceReplyModeKey);
+
+    /// <summary>
+    /// 试过、确认不收「出声下发」的音箱（TargetDid）：老固件只认静默标志 true，
+    /// 传 false 云端回 -704220043 值错误。记下来这一轮就别再白试一次。
+    /// 只记内存：固件升级后重启应用会重新试。
+    /// </summary>
+    private readonly HashSet<string> _noSpeakDids = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 出声下发时第二个参数依次试的写法：布尔 false 最常见；有的固件把标志收成了
+    /// 字符串或数字（同样是值错误子码），换个写法可能就通了。
+    /// 顺序即优先级，第一个被接受的就记住，这台设备以后直接用。
+    /// </summary>
+    private static readonly object[] SpeakFlags = { false, "false", 0 };
+
+    /// <summary>每台设备当前可用的第二个参数下标（<see cref="SpeakFlags"/>）。</summary>
+    private readonly Dictionary<string, int> _speakFlagIndex = new(StringComparer.Ordinal);
+
+    /// <summary>浮层底部那行说明：跟着档位变，不用去设置里猜现在用的是哪一档。</summary>
+    public string VoiceReplyModeHint => CurrentVoiceReplyMode switch
+    {
+        VoiceReplyMode.Silent => "一律静默执行，不出声回答",
+        VoiceReplyMode.Speak => "一律出声回答，控制类也会应一句",
+        _ => "控制类静默执行，问时间、天气会出声回答"
+    };
+
     /// <summary>桌面空调组件的候选（did 作为 Value），与音箱下拉同构。</summary>
     public ObservableCollection<OptionItem> DesktopAcOptions { get; } = new();
     [ObservableProperty] private object? _selectedDesktopAcValue;
@@ -368,11 +413,32 @@ public partial class MainViewModel : ObservableObject
 
         IsVoiceSending = true;
         SetVoiceHint("发送中…", false);
+        // 控制类照做不出声，问答类（几点、天气）要她真的开口回答；
+        // 界限由 VoiceReplyPolicy 按文本判断，设置里也能整档写死。
+        var silent = VoiceReplyPolicy.ShouldSilence(text, CurrentVoiceReplyMode);
+        // 已经确认这台怎么都出不声的，直接静默，不再白试一圈
+        var muted = silent || _noSpeakDids.Contains(d.TargetDid);
         try
         {
+            if (!muted)
+            {
+                if (await TrySendSpeakingAsync(client, d, text))
+                {
+                    SetVoiceHint(text, false);
+                    Log($"已让小爱回答：{text}");
+                    VoiceText = "";
+                    return;
+                }
+
+                // 几种写法都被云端判非法：记下这一台，退回静默，至少指令能执行
+                _noSpeakDids.Add(d.TargetDid);
+                Log($"{d.Name} 不收出声下发，已退回静默");
+            }
+
             await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, silent: true);
-            SetVoiceHint($"已让 {d.Name} 静默执行：{text}", false);
-            Log($"已让小爱执行：{text}");
+            // 浮层只回显发下去的内容本身，静默还是出声是内部行为，不写在提示里
+            SetVoiceHint(muted ? text : $"{text}（这台音箱只能静默）", false);
+            if (muted) Log($"已让小爱静默执行：{text}");
             VoiceText = "";
         }
         catch (Exception ex)
@@ -384,6 +450,33 @@ public partial class MainViewModel : ObservableObject
         {
             IsVoiceSending = false;
         }
+    }
+
+    /// <summary>
+    /// 出声下发：第二个参数按 <see cref="SpeakFlags"/> 依次试，被云端判「值错误」就换下一种，
+    /// 通了就记住这台用哪种写法。全都不收返回 false，由调用方退回静默。
+    /// 只有「参数值非法」才换写法——其它错误（离线、超时、没执行）换写法只会在设备上重复执行。
+    /// </summary>
+    private async Task<bool> TrySendSpeakingAsync(MijiaClient client, MijiaDevice d, string text)
+    {
+        var start = _speakFlagIndex.TryGetValue(d.TargetDid, out var known) ? known : 0;
+        for (var i = start; i < SpeakFlags.Length; i++)
+        {
+            try
+            {
+                await client.SendTextDirectiveWithFlagAsync(
+                    d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, SpeakFlags[i]);
+                if (start != i) Log($"{d.Name} 出声下发改用 {SpeakFlags[i]} 通过");
+                _speakFlagIndex[d.TargetDid] = i;
+                return true;
+            }
+            catch (DeviceActionRejectedException ex) when (ex.IsParamValueRejected)
+            {
+                if (i == SpeakFlags.Length - 1) return false;
+                Log($"{d.Name} 不收静默标志 {SpeakFlags[i]}（{ex.Code}），换一种写法再试");
+            }
+        }
+        return false;
     }
 
     private void SetVoiceHint(string text, bool isError)

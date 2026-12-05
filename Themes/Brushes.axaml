@@ -97,6 +97,12 @@
                     <!-- 浮层专用：Popup / 独立置顶窗口背后的东西是屏幕上的其它内容（甚至桌面壁纸），
                          卡片那种半透会直接透出它们，所以这里给一支不透明的合成色（= 卡片叠在面板上的结果） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#1A1C23"/>
+                    <!-- 托盘浮层卡底：里面还要再放一层设备卡（CardBrush），底色必须比卡片深一档才分得出层次。
+                         暗色下不能用 CardSolidBrush（#1A1C23）：卡片半透白叠上去正好也是 #1A1C23，
+                         面板和卡片只差 3 个色阶、整片糊在一起。取主界面面板 PanelBrush 同档，
+                         卡片叠上去是 #1A1C23，与面板差 12 级，和主界面一个观感。
+                         浅色那档单独给一支（见 Light 段） -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#0E1014"/>
                     <!-- 搜索框底：CardBrush 50% 透明，比卡片更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#801D1F26"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
@@ -550,6 +556,10 @@
                     <SolidColorBrush x:Key="SubCardBrush" Color="#F5F7FB"/>
                     <!-- 浮层专用：与 CardBrush 同色（浅色主题卡片本来就是实白） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#FFFFFF"/>
+                    <!-- 托盘浮层卡底：浅色下必须比里面的设备卡（CardBrush 纯白）深一档，
+                         否则设备卡和卡底同色、整张卡糊成一片白。取页面底 BgBrush 同档，
+                         卡片是白、面板是浅灰蓝，和主界面一个观感 -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#E6EAF1"/>
                     <!-- 搜索框底：Card2Brush 50% 透明，比面板更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#80F0F3F8"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->

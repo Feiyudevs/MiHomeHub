@@ -6377,16 +6377,21 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>用系统默认浏览器打开外链（官网 / 开源仓库等）。</summary>
     [RelayCommand]
-    private void OpenUrl(string? url)
+    private void OpenUrl(string? url) => OpenExternal(url);
+
+    /// <summary>打开外链并告知是否真的拉起了浏览器（下载失败的兜底要用它的结果写提示）。</summary>
+    private bool OpenExternal(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url)) return;
+        if (string.IsNullOrWhiteSpace(url)) return false;
         try
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return true;
         }
         catch (Exception ex)
         {
             Log($"打开链接失败：{url} - {ex.Message}");
+            return false;
         }
     }
 
@@ -6593,14 +6598,20 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            UpdateStatusText = "更新失败：" + ex.Message;
+            // 直链和 GitHub 兜底都拿不到包：直接把浏览器送到网盘页，不让用户自己去找入口
+            var diskOpened = OpenExternal(manifest.DiskUrl);
+            UpdateStatusText = diskOpened
+                ? $"无法自动下载 {manifest.Version}，已打开网盘下载页"
+                : "更新失败：" + ex.Message;
             TelemetryService.Track("update_download", "下载更新包", new Dictionary<string, object?>
             {
                 ["channel"] = UpdateService.CurrentChannel,
                 ["ok"] = false,
                 ["version"] = manifest.Version,
             });
-            Log("更新失败：" + ex.Message);
+            Log(diskOpened
+                ? $"下载失败，已打开网盘页 {manifest.DiskUrl}：{ex.Message}"
+                : "更新失败：" + ex.Message);
         }
         finally
         {
