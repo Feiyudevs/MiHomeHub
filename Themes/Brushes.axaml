@@ -364,6 +364,13 @@
                          压在深色面板上比周围跳一档，整体减淡到 3.9%，只留一层可辨认的卡面 -->
                     <SolidColorBrush x:Key="Surface4Brush" Color="#0AFFFFFF"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#14FFFFFF"/>
+                    <!-- 快捷键键帽：紫→蓝的低饱和彩底，压住分色的修饰键文字（浅深两套各一档） -->
+                    <LinearGradientBrush x:Key="KeyCapBgBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                        <GradientStop Offset="0" Color="#2C2540"/>
+                        <GradientStop Offset="1" Color="#1E2C42"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="KeyCapLineBrush" Color="#3B3757"/>
+                    <SolidColorBrush x:Key="KeyCapInkBrush" Color="#BCAEFF"/>
                     <!-- 房间页统计卡：底色再收到很薄一层，只当卡面标识；总数用主色系，开启/离线各用绿与琥珀 -->
                     <SolidColorBrush x:Key="StatTileBgBrush" Color="#168B7CFF"/>
                     <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2E8B7CFF"/>
@@ -796,6 +803,13 @@
                          白底上灰得有点跳，减淡到 4.7%，只留一层能认出卡面的浅灰 -->
                     <SolidColorBrush x:Key="Surface4Brush" Color="#0C0F172A"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#140F172A"/>
+                    <!-- 快捷键键帽：紫→蓝的低饱和彩底，压住分色的修饰键文字（浅深两套各一档） -->
+                    <LinearGradientBrush x:Key="KeyCapBgBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                        <GradientStop Offset="0" Color="#F2EDFF"/>
+                        <GradientStop Offset="1" Color="#EAF2FF"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="KeyCapLineBrush" Color="#E1DBF8"/>
+                    <SolidColorBrush x:Key="KeyCapInkBrush" Color="#5B4BD6"/>
                     <!-- 浅色下的统计卡：白底上只铺一层极淡的同色，亮而不艳 -->
                     <SolidColorBrush x:Key="StatTileBgBrush" Color="#127B69EA"/>
                     <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2A7B69EA"/>

@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using MiHomeHub.ViewModels;
 
@@ -16,11 +17,41 @@ namespace MiHomeHub.Views;
 /// </summary>
 public partial class VoicePanelView : UserControl
 {
+    private bool _popupMode;
+
     private MainViewModel? Vm => DataContext as MainViewModel;
+
+    /// <summary>独立弹窗里点了右上角关闭，由宿主窗口收掉自己。</summary>
+    public event EventHandler? CloseRequested;
 
     public VoicePanelView()
     {
         InitializeComponent();
+    }
+
+    /// <summary>
+    /// 独立弹窗形态：窗口自己就是外壳，卡片常显、不再走标题栏浮层的开合动画。
+    /// 由 <see cref="VoicePopupWindow"/> 在装载前设置。
+    /// </summary>
+    public bool PopupMode
+    {
+        get => _popupMode;
+        set
+        {
+            _popupMode = value;
+            if (!value) return;
+            // 独立弹窗比标题栏浮层宽一档，输入框和音箱选择都能多显示一些；
+            // 多出来的高度放进各行间隙，不在上下留大块空白
+            VoicePanel.Width = 400;
+            VoicePanel.Padding = new Thickness(18, 20);
+            VoiceBody.Spacing = 28;
+            VoiceInputBox.Height = 46;
+            PopupCloseButton.IsVisible = true;
+            PopupCloseSpacer.IsVisible = true;
+            VoicePanel.IsVisible = true;
+            VoicePanel.Opacity = 1;
+            VoicePanel.Margin = new Thickness(0);
+        }
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -67,6 +98,12 @@ public partial class VoicePanelView : UserControl
         OverlayReveal.Run(VoicePanel, open, () => Vm?.IsVoiceOpen == true);
         if (open) FocusInputSoon();
     }
+
+    /// <summary>独立弹窗打开后把光标放进输入框。</summary>
+    public void FocusInputOnOpen() => FocusInputSoon();
+
+    private void OnPopupCloseClick(object? sender, RoutedEventArgs e)
+        => CloseRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>
     /// 展开后聚焦输入框：布局那一拍控件可能还没落位，先按 Loaded 排一次，

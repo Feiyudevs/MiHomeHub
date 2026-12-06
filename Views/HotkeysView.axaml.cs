@@ -4,6 +4,7 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using MiHomeHub.ViewModels;
 
@@ -35,6 +36,20 @@ public partial class HotkeysView : UserControl
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
         if (vm.IsHotkeyEditorOpen) return;
 
+        vm.BeginEditHotkey(item);
+        await ShowEditor(vm, owner);
+    }
+
+    /// <summary>点键帽 = 直接进编辑窗（未设置就录一个，已有组合键就改）。</summary>
+    private async void OnHotkeyKeyPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (sender is not Control { Tag: HotkeyItemVm item }) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (vm.IsHotkeyEditorOpen) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+
+        e.Handled = true;
         vm.BeginEditHotkey(item);
         await ShowEditor(vm, owner);
     }

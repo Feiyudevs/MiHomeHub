@@ -88,6 +88,9 @@
         <Style Selector="Path.StepIc.automation">
             <Setter Property="Data" Value="{StaticResource GeoGear}"/>
         </Style>
+        <Style Selector="Path.StepIc.system">
+            <Setter Property="Data" Value="{StaticResource GeoGrid}"/>
+        </Style>
 
         <!-- 动作切换组：沿用设置页顶部 Tab 的「底槽 + 选中滑块」外观，做成紧凑版分段切换 -->
         <Style Selector="Border.SegGroup">
@@ -272,7 +275,7 @@
         <!-- 遮罩：压暗背后的页面，点一下等于取消 -->
         <Border Name="Mask" Background="#33000000" PointerPressed="OnMaskPressed"/>
 
-        <Border Classes="DialogCard" Width="664" Height="532"
+        <Border Classes="DialogCard" Width="664" MaxHeight="560"
                 HorizontalAlignment="Center" VerticalAlignment="Center">
             <Grid RowDefinitions="Auto,*,Auto" ClipToBounds="True">
 
@@ -307,12 +310,15 @@
                                        Foreground="{DynamicResource Text2Brush}"/>
                             <TextBox Text="{Binding HotkeyDraftTitle, Mode=TwoWay}"
                                      Height="38" MaxLength="40"
+                                     IsReadOnly="{Binding IsEditingBuiltinHotkey}"
+                                     IsHitTestVisible="{Binding !IsEditingBuiltinHotkey}"
+                                     Focusable="{Binding !IsEditingBuiltinHotkey}"
                                      Watermark="给这组快捷键起个名字"
                                      ToolTip.Tip="默认用第一个加入的设备名；可改成更易认的称呼"/>
                         </StackPanel>
 
-                        <!-- 分区一：执行步骤 -->
-                        <Border Classes="Section">
+                        <!-- 分区一：执行步骤（内置系统入口固定为一张卡，不显示这一块） -->
+                        <Border Classes="Section" IsVisible="{Binding !IsEditingBuiltinHotkey}">
                             <StackPanel Spacing="9">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -349,7 +355,7 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <TextBlock Text="设备、场景可混着加，逐张选动作"
+                                <TextBlock Text="设备、场景、系统入口可混着加，逐张选动作"
                                            Classes="Muted"/>
 
                                 <ItemsControl ItemsSource="{Binding HotkeyDraftSteps}">
@@ -394,7 +400,8 @@
                                                                       IsVisible="{Binding !HasDeviceIcon}"
                                                                       Classes.device="{Binding IsDevice}"
                                                                       Classes.scene="{Binding IsScene}"
-                                                                      Classes.automation="{Binding IsAutomation}"/>
+                                                                      Classes.automation="{Binding IsAutomation}"
+                                                                      Classes.system="{Binding IsSystem}"/>
                                                                 <Image Width="34" Height="34" Stretch="Uniform"
                                                                        Source="{Binding DeviceIcon}"
                                                                        IsVisible="{Binding HasDeviceIcon}"
@@ -463,7 +470,7 @@
                                     <StackPanel Spacing="3">
                                         <TextBlock Text="还没有控制卡片" FontSize="12.5" FontWeight="Normal"
                                                    Foreground="{DynamicResource Text2Brush}"/>
-                                        <TextBlock Text="点「选择目标」勾选设备 / 场景 / 自动化，再逐张选动作"
+                                        <TextBlock Text="点「选择目标」勾选设备 / 场景 / 系统入口，再逐张选动作"
                                                    Classes="Muted"/>
                                     </StackPanel>
                                 </Border>

@@ -45,22 +45,18 @@
             <Setter Property="StrokeJoin" Value="Round" />
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
         </Style>
-        <!-- 空气小卡：和大趋势卡同一档卡面（圆角、卡色、投影、8 外边距接住投影），只是更矮更窄 -->
+        <!-- 空气小卡：和大趋势卡同一档卡面（圆角、卡色、投影、8 外边距接住投影），只是更矮更窄。
+             卡面不再按指标染淡色底，五枚并排统一走卡色，只有左侧色条与标题分色相 -->
         <Style Selector="Border.AirCard">
             <Setter Property="CornerRadius" Value="16" />
             <Setter Property="Background" Value="{DynamicResource CardBrush}" />
             <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
-            <!-- 内距放在内容 StackPanel 上：整张卡要能被一层淡色底铺满 -->
+            <!-- 内距放在内容 StackPanel 上：以后要加内层装饰底也还能铺满整张卡 -->
             <Setter Property="Padding" Value="0" />
             <Setter Property="ClipToBounds" Value="False" />
             <Setter Property="Margin" Value="8" />
         </Style>
-        <!-- 一层极淡的同色底：一眼能看出五枚卡分属不同色系，又不至于把卡面染花 -->
-        <Style Selector="Border.AirWash">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Opacity" Value="0.07" />
-        </Style>
-        <!-- 空气小卡的色彩系：左侧色条、淡底与标题按指标各取一个色相，五枚并排不混色；
+        <!-- 空气小卡的色彩系：左侧色条与标题按指标各取一个色相，五枚并排不混色；
              色值在 Brushes.axaml 里深浅主题各有一套（AirPm25 / AirPm10 / AirHcho / AirTvoc / AirCo2）。
              Avalonia 的样式不分选择器权重、只按定义顺序覆盖，所以这里是「先铺中性底、再按指标与档位上色」——
              顺序写反了，后面的通用样式会把前面的颜色盖回灰白 -->
@@ -95,11 +91,8 @@
             <Setter Property="MaxLines" Value="1" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         </Style>
-        <!-- 指标色：色条、淡底、标题同色，标题只负责说明「这是哪个指标」 -->
+        <!-- 指标色：色条与标题同色，标题只负责说明「这是哪个指标」 -->
         <Style Selector="Border.AirCard.pm25 Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.pm25 Border.AirWash">
             <Setter Property="Background" Value="{DynamicResource AirPm25Brush}" />
         </Style>
         <Style Selector="Border.AirCard.pm25 TextBlock.AirLab">
@@ -108,16 +101,10 @@
         <Style Selector="Border.AirCard.pm10 Border.AirAccent">
             <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
         </Style>
-        <Style Selector="Border.AirCard.pm10 Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirPm10Brush}" />
-        </Style>
         <Style Selector="Border.AirCard.pm10 TextBlock.AirLab">
             <Setter Property="Foreground" Value="{DynamicResource AirPm10Brush}" />
         </Style>
         <Style Selector="Border.AirCard.hcho Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
-        </Style>
-        <Style Selector="Border.AirCard.hcho Border.AirWash">
             <Setter Property="Background" Value="{DynamicResource AirHchoBrush}" />
         </Style>
         <Style Selector="Border.AirCard.hcho TextBlock.AirLab">
@@ -126,16 +113,10 @@
         <Style Selector="Border.AirCard.tvoc Border.AirAccent">
             <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
         </Style>
-        <Style Selector="Border.AirCard.tvoc Border.AirWash">
-            <Setter Property="Background" Value="{DynamicResource AirTvocBrush}" />
-        </Style>
         <Style Selector="Border.AirCard.tvoc TextBlock.AirLab">
             <Setter Property="Foreground" Value="{DynamicResource AirTvocBrush}" />
         </Style>
         <Style Selector="Border.AirCard.co2 Border.AirAccent">
-            <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
-        </Style>
-        <Style Selector="Border.AirCard.co2 Border.AirWash">
             <Setter Property="Background" Value="{DynamicResource AirCo2Brush}" />
         </Style>
         <Style Selector="Border.AirCard.co2 TextBlock.AirLab">
@@ -676,7 +657,6 @@
                     Classes.good="{Binding IsGood}"
                     Classes.warn="{Binding IsMild}" Classes.bad="{Binding IsPoor}">
                 <Panel>
-                    <Border Classes="AirWash" CornerRadius="16" IsHitTestVisible="False" />
                     <StackPanel Spacing="7" Margin="14,11">
                         <Grid ColumnDefinitions="*,Auto">
                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

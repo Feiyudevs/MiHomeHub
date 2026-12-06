@@ -372,6 +372,16 @@ public partial class App : Application
         _trayMenu.RestartRequested += () => RestartApplication(main);
         _trayMenu.ExitRequested += main.ExitApplication;
 
+        // 快捷键里的内置系统入口：把窗口 / 托盘 / 弹窗的动作交给 App 落地
+        if (main.DataContext is MainViewModel hotkeyVm)
+        {
+            SystemEntryHost.Register(
+                openMainWindow: () => ShowMainWindow(main),
+                openTrayMenu: () => OpenTrayMenuFromHotkey(main),
+                openCameraWall: () => OpenCameraWall(main),
+                openVoicePopup: () => VoicePopupHost.Open(hotkeyVm));
+        }
+
         // 托盘消息挂在窗口句柄上，得等窗口真正创建出来
         void Start(object? sender, EventArgs e)
         {
@@ -457,6 +467,7 @@ public partial class App : Application
         desktop.Exit += (_, _) =>
         {
             _trayIcon?.Dispose();
+            VoicePopupHost.CloseForShutdown();
             // 退出前把剩余活跃时长和队列发出去（最多等 3 秒，不拖慢关闭）
             Services.Telemetry.TelemetryService.Shutdown();
         };
@@ -483,6 +494,17 @@ public partial class App : Application
             var spent = Environment.TickCount64 - started;
             if (spent >= 300) Services.RuntimeDiagnostics.Note($"traymenu.open 慢 {spent}ms");
         }
+    }
+
+    /// <summary>
+    /// 快捷键「托盘菜单」：不反向收起，只按鼠标位置弹出 / 叫到前面。
+    /// </summary>
+    private void OpenTrayMenuFromHotkey(MainWindow main)
+    {
+        if (_trayMenu is null) return;
+        _trayMenuOpenedAt = DateTime.UtcNow;
+        var anchor = TrayMenuWindow.CursorPosition();
+        _trayMenu.ShowNearAnchor(main.Screens.ScreenFromPoint(anchor) ?? main.Screens.Primary, anchor);
     }
 
     /// <summary>

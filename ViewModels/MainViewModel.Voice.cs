@@ -142,6 +142,16 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _defaultSpeakerName = "";
     [ObservableProperty] private string _voiceText = "";
     [ObservableProperty] private bool _isVoiceOpen;
+
+    /// <summary>独立的小爱语音弹窗（快捷键唤出）是否开着；与标题栏浮层共用一套指令状态。</summary>
+    [ObservableProperty] private bool _isVoicePopupOpen;
+
+    /// <summary>声纹条动画：标题栏浮层或独立弹窗任一打开都算「在听」。</summary>
+    public bool IsVoiceActive => IsVoiceOpen || IsVoicePopupOpen;
+
+    /// <summary>由独立弹窗挂上：标题栏浮层打开时把弹窗收起，两种形态不叠在一起。</summary>
+    public Action? CloseVoicePopupRequested { get; set; }
+
     [ObservableProperty] private bool _isMusicOpen;
     [ObservableProperty] private bool _isHomeOpen;
     [ObservableProperty] private bool _isVoiceSending;
@@ -168,11 +178,20 @@ public partial class MainViewModel : ObservableObject
     // 标题栏三个胶囊浮层同宽同位，互斥展开，避免叠在一起
     partial void OnIsVoiceOpenChanged(bool value)
     {
+        OnPropertyChanged(nameof(IsVoiceActive));
         if (value)
         {
             IsMusicOpen = false;
             IsHomeOpen = false;
+            // 标题栏浮层和独立弹窗是同一套指令界面的两种形态：浮层打开就把弹窗收掉
+            CloseVoicePopupRequested?.Invoke();
         }
+    }
+
+    partial void OnIsVoicePopupOpenChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsVoiceActive));
+        if (value) IsVoiceOpen = false;
     }
 
     partial void OnIsMusicOpenChanged(bool value)

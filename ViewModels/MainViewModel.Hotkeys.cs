@@ -39,6 +39,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>已绑定的快捷键行（顺序即绑定先后）。</summary>
     public ObservableCollection<HotkeyItemVm> HotkeyItems { get; } = new();
 
+    /// <summary>用户自己建的快捷键（页面上「自定义」一组）。</summary>
+    public ObservableCollection<HotkeyItemVm> CustomHotkeyItems { get; } = new();
+
+    /// <summary>启动时自动补进来的四张系统入口卡（页面上「系统内置」一组）。</summary>
+    public ObservableCollection<HotkeyItemVm> BuiltinHotkeyItems { get; } = new();
+
     /// <summary>编辑卡里的控制卡片：顺序即执行顺序。</summary>
     public ObservableCollection<HotkeyDraftStepVm> HotkeyDraftSteps { get; } = new();
 
@@ -57,6 +63,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>弹窗头部标题输入框：保存后成为列表卡片名称；默认取第一个加入的目标名。</summary>
     [ObservableProperty] private string _hotkeyDraftTitle = "";
 
+    /// <summary>正在编辑内置系统入口：标题只读，执行步骤整块不显示。</summary>
+    [ObservableProperty] private bool _isEditingBuiltinHotkey;
+
     [ObservableProperty] private string _hotkeyDraftKeyText = EmptyKeyText;
     [ObservableProperty] private bool _isRecordingHotkey;
 
@@ -71,8 +80,14 @@ public partial class MainViewModel : ObservableObject
 
     [ObservableProperty] private bool _hasHotkeys;
 
-    /// <summary>列表标题 / 状态卡里的计数。</summary>
-    public string HotkeyCountText => $"{HotkeyItems.Count} 个组合键";
+    /// <summary>列表标题 / 状态卡里的计数：只算真正录了组合键的，内置空卡不计入。</summary>
+    public string HotkeyCountText => $"{_hotkeyBindings.Count(b => b.VirtualKey > 0)} 个组合键";
+
+    public bool HasCustomHotkeys => CustomHotkeyItems.Count > 0;
+
+    public string CustomHotkeyCountText => $"{CustomHotkeyItems.Count} 个";
+
+    public string BuiltinHotkeyCountText => $"{BuiltinHotkeyItems.Count} 个";
 
     /// <summary>录制区那行说明：修饰键按平台写法（macOS 是 Cmd / Option）。</summary>
     public string HotkeyModifierHintText => IsMacOsPlatform
@@ -97,16 +112,15 @@ public partial class MainViewModel : ObservableObject
         ? ""
         : $"共 {HotkeyDraftSteps.Count} 步 · 从上到下依次执行";
 
-    /// <summary>设备与场景都没有候选时给提示。</summary>
-    public bool HasNoHotkeyTarget =>
-        !_allDevices.Any(d => d.IsControllable)
-        && SceneItems.Count == 0;
+    /// <summary>设备、场景与内置系统入口总有可绑的候选。</summary>
+    public bool HasNoHotkeyTarget => false;
 
     /// <summary>启动时装载绑定、挂事件并安装钩子。由构造函数末尾调用。</summary>
     private void InitHotkeys()
     {
         var data = HotkeyStore.Load();
         _hotkeyBindings.AddRange(data.Items);
+        EnsureBuiltinHotkeyCards();
         // 构造期还没有绑定，直接经由属性写回（装载期内不落盘、不写日志）
         _hotkeyLoading = true;
         HotkeysEnabled = data.Enabled;
@@ -123,6 +137,41 @@ public partial class MainViewModel : ObservableObject
         DesktopLog.Write($"hotkeys loaded → {_hotkeyBindings.Count} binding(s), enabled={data.Enabled}");
         RebuildHotkeyItems();
     }
+
+    /// <summary>
+    /// 内置系统入口直接以卡片形式进列表：主界面 / 托盘菜单 / 监控大屏 / 小爱同学各一张，
+    /// 默认没有组合键、开关是停用态，按下也不会打开任何东西；点铅笔录一个组合键后才会生效。
+    /// 已经有绑定覆盖了这个入口（不管是内置卡还是自己建的组合）就不再补一张。
+    /// </summary>
+    private void EnsureBuiltinHotkeyCards()
+    {
+        foreach (var entry in HotkeySystemEntries.All)
+        {
+            var exists = _hotkeyBindings.Any(b =>
+                b.Steps.Any(s => s.Type == HotkeyTargetType.System && s.Id == entry.Id));
+            if (exists) continue;
+
+            _hotkeyBindings.Add(new HotkeyBinding
+            {
+                Id = BuiltinHotkeyId(entry.Id),
+                Title = entry.Name,
+                Steps =
+                {
+                    new HotkeyStep
+                    {
+                        Type = HotkeyTargetType.System,
+                        Kind = HotkeyActionKind.OpenEntry,
+                        Id = entry.Id,
+                        Name = entry.Name,
+                    },
+                },
+                Enabled = false,
+            });
+        }
+    }
+
+    /// <summary>内置卡片的稳定 id：不落盘，重装 / 重启后还能认出是同一张。</summary>
+    private static string BuiltinHotkeyId(string entryId) => "builtin:" + entryId;
 
     /// <summary>钩子安装完（或装失败）后同步界面状态；由 App 在空闲时安装完调用。</summary>
     public void SyncHotkeyHookState()
@@ -166,6 +215,7 @@ public partial class MainViewModel : ObservableObject
     public void BeginNewHotkey()
     {
         _editingHotkeyId = null;
+        IsEditingBuiltinHotkey = false;
         HotkeyEditorTitle = "新建快捷键";
         HotkeyDraftTitle = "";
         IsHotkeyEditorOpen = true;
@@ -184,6 +234,7 @@ public partial class MainViewModel : ObservableObject
     public void BeginEditHotkey(HotkeyItemVm item)
     {
         _editingHotkeyId = item.Binding.Id;
+        IsEditingBuiltinHotkey = item.IsBuiltIn;
         HotkeyEditorTitle = "编辑快捷键";
         HotkeyDraftTitle = item.Binding.Title;
         IsHotkeyEditorOpen = true;
@@ -212,6 +263,7 @@ public partial class MainViewModel : ObservableObject
     private void ResetHotkeyEditor()
     {
         _editingHotkeyId = null;
+        IsEditingBuiltinHotkey = false;
         IsHotkeyEditorOpen = false;
         IsRecordingHotkey = false;
         HotkeyDraftTitle = "";
@@ -287,6 +339,8 @@ public partial class MainViewModel : ObservableObject
             candidateKeys.Add(StepKey(HotkeyTargetType.Device, d.CardKey));
         foreach (var s in SceneItems)
             candidateKeys.Add(StepKey(HotkeyTargetType.Scene, s.Scene.SceneId));
+        foreach (var e in HotkeySystemEntries.All)
+            candidateKeys.Add(StepKey(HotkeyTargetType.System, e.Id));
 
         var carried = HotkeyDraftSteps
             .Where(s => !pickedKeys.Contains(StepKey(s.Type, s.Id))
@@ -401,6 +455,9 @@ public partial class MainViewModel : ObservableObject
                 }
                 case HotkeyTargetType.Scene:
                     step.Detail = "手动场景";
+                    break;
+                case HotkeyTargetType.System:
+                    step.Detail = HotkeySystemEntries.Find(step.Id)?.Detail ?? "内置系统入口";
                     break;
                 default:
                 {
@@ -543,11 +600,15 @@ public partial class MainViewModel : ObservableObject
         if (_editingHotkeyId is { } editId
             && _hotkeyBindings.FirstOrDefault(b => b.Id == editId) is { } existing)
         {
+            // 内置空卡第一次录上组合键：自动打开，否则保存完还要再手动拨一次开关
+            var wasUnbound = existing.VirtualKey <= 0;
+
             // 编辑已绑定：只换组合键与卡片，启用 / 停用状态保持不变
             existing.Steps = steps;
             existing.Title = title;
             existing.Modifiers = (int)_hotkeyDraftCombo.Modifiers;
             existing.VirtualKey = _hotkeyDraftCombo.VirtualKey;
+            if (wasUnbound) existing.Enabled = true;
             PersistHotkeys();
             RebuildHotkeyItems();
             Log($"更新全局快捷键 {comboText} → {steps.Count} 步「{label}」");
@@ -595,6 +656,8 @@ public partial class MainViewModel : ObservableObject
         }
 
         var b = item.Binding;
+        // 内置卡片常驻列表，不提供删除
+        if (item.IsBuiltIn) return;
         _hotkeyBindings.RemoveAll(x => x.Id == b.Id);
         PersistHotkeys();
         RebuildHotkeyItems();
@@ -606,6 +669,8 @@ public partial class MainViewModel : ObservableObject
     private void ToggleHotkeyEnabled(HotkeyItemVm? item)
     {
         if (item == null) return;
+        // 没录组合键的内置卡片不能「启用」：先编辑录制，保存时自动打开
+        if (item.Binding.VirtualKey <= 0) return;
         item.IsEnabled = !item.IsEnabled;
         item.Binding.Enabled = item.IsEnabled;
         PersistHotkeys();
@@ -623,7 +688,8 @@ public partial class MainViewModel : ObservableObject
     private void PersistHotkeys()
     {
         GlobalHotkeyService.SetBindings(HotkeysEnabled, _hotkeyBindings);
-        HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings);
+        // 还没录组合键的内置卡片不落盘：它们每次启动自动补回，避免把空键写成脏数据
+        HotkeyStore.Save(HotkeysEnabled, _hotkeyBindings.Where(b => b.VirtualKey > 0));
 
         // 下发完立刻按真实状态刷新界面：否则「保存成功」之后状态点还停在旧值，
         // 看起来就是「配好了却显示未监听」。
@@ -658,11 +724,15 @@ public partial class MainViewModel : ObservableObject
     private void RebuildHotkeyItems()
     {
         HotkeyItems.Clear();
+        CustomHotkeyItems.Clear();
+        BuiltinHotkeyItems.Clear();
         foreach (var b in _hotkeyBindings)
         {
             var item = new HotkeyItemVm { Binding = b };
             ApplyHotkeyItem(item);
             HotkeyItems.Add(item);
+            if (item.IsBuiltIn) BuiltinHotkeyItems.Add(item);
+            else CustomHotkeyItems.Add(item);
         }
 
         SignalHotkeyCountChanged();
@@ -689,7 +759,9 @@ public partial class MainViewModel : ObservableObject
         item.MissingText = resolved.Missing == 0
             ? ""
             : resolved.Missing >= resolved.Total ? "不可用" : "部分不可用";
-        item.ComboText = HotkeyKeyMap.Describe((HotkeyModifier)b.Modifiers, b.VirtualKey);
+        item.ComboText = b.VirtualKey <= 0
+            ? EmptyKeyText
+            : HotkeyKeyMap.Describe((HotkeyModifier)b.Modifiers, b.VirtualKey);
         item.IsEnabled = b.Enabled;
     }
 
@@ -697,6 +769,9 @@ public partial class MainViewModel : ObservableObject
     {
         HasHotkeys = HotkeyItems.Count > 0;
         OnPropertyChanged(nameof(HotkeyCountText));
+        OnPropertyChanged(nameof(HasCustomHotkeys));
+        OnPropertyChanged(nameof(CustomHotkeyCountText));
+        OnPropertyChanged(nameof(BuiltinHotkeyCountText));
     }
 
     private readonly struct HotkeyBindingInfo
@@ -736,6 +811,7 @@ public partial class MainViewModel : ObservableObject
 
     private bool IsStepTargetMissing(HotkeyStep step) => step.Type switch
     {
+        HotkeyTargetType.System => false,
         HotkeyTargetType.Scene or HotkeyTargetType.Automation
             => _scenes.FirstOrDefault(s => s.SceneId == step.Id) == null,
         _ => FindHotkeyDevice(step.Id) == null,
@@ -754,6 +830,8 @@ public partial class MainViewModel : ObservableObject
             }
             case HotkeyTargetType.Scene:
                 return "执行 · 手动场景";
+            case HotkeyTargetType.System:
+                return "内置系统入口";
             default:
             {
                 var scene = _scenes.FirstOrDefault(s => s.SceneId == step.Id);
@@ -792,10 +870,15 @@ public partial class MainViewModel : ObservableObject
 
         if (_client == null || !IsLoggedIn)
         {
-            Log($"快捷键 {combo} 未执行：尚未登录米家");
-            SetLast($"{combo} 未执行：尚未登录");
-            HotkeyToast.Show($"{combo} · {hotkeyName}", "未执行：尚未登录米家", HotkeyToastKind.Failed);
-            return;
+            // 内置系统入口（主界面 / 托盘 / 大屏 / 小爱）不依赖米家登录态：
+            // 整条绑定全是系统入口时照样执行，只有设备 / 场景才需要登录。
+            if (binding.Steps.All(s => s.Type != HotkeyTargetType.System))
+            {
+                Log($"快捷键 {combo} 未执行：尚未登录米家");
+                SetLast($"{combo} 未执行：尚未登录");
+                HotkeyToast.Show($"{combo} · {hotkeyName}", "未执行：尚未登录米家", HotkeyToastKind.Failed);
+                return;
+            }
         }
 
         if (binding.Steps.Count == 0)
@@ -820,6 +903,14 @@ public partial class MainViewModel : ObservableObject
 
         foreach (var step in binding.Steps)
         {
+            // 系统入口先执行、不要求登录；设备 / 场景 / 自动化在未登录时跳过这一步
+            if (step.Type != HotkeyTargetType.System && (_client == null || !IsLoggedIn))
+            {
+                failed++;
+                DesktopLog.Write($"快捷键 {combo}：尚未登录，跳过「{step.Name}」");
+                continue;
+            }
+
             switch (step.Type)
             {
                 case HotkeyTargetType.Device:
@@ -903,6 +994,25 @@ public partial class MainViewModel : ObservableObject
                         failed++;
                         DesktopLog.Write($"快捷键执行场景「{scene.Name}」失败：{ex.Message}");
                     }
+                    break;
+                }
+
+                case HotkeyTargetType.System:
+                {
+                    var entry = HotkeySystemEntries.Find(step.Id);
+                    if (entry == null)
+                    {
+                        missing++;
+                        DesktopLog.Write($"快捷键 {combo}：系统入口「{step.Name}」不存在，跳过");
+                        break;
+                    }
+
+                    SystemEntryHost.Open(entry.Id);
+                    done++;
+                    singleDetail = $"已打开{entry.Name}";
+                    singleToast = singleDetail;
+                    singleKind = HotkeyToastKind.Done;
+                    DesktopLog.Write($"快捷键 {combo}：已打开系统入口「{entry.Name}」");
                     break;
                 }
 

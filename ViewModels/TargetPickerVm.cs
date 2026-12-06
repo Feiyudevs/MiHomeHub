@@ -5,6 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -37,10 +40,14 @@ public partial class TargetPickerVm : ObservableObject
     /// <summary>场景组的标题，同时也是筛选条上那枚胶囊的文案。</summary>
     public const string SceneGroupTitle = "场景";
 
+    /// <summary>内置系统入口组的标题，同时也是筛选条上那枚胶囊的文案。</summary>
+    public const string SystemGroupTitle = "系统";
+
     private readonly List<PickerItem> _all = new();
 
     private readonly List<PickerGroup> _rooms = new();
     private PickerGroup? _sceneGroup;
+    private PickerGroup? _systemGroup;
 
     /// <summary>正在显示的那一组；null = 「全部」。</summary>
     private PickerGroup? _active;
@@ -81,7 +88,7 @@ public partial class TargetPickerVm : ObservableObject
 
     public string EmptyText => _mode switch
     {
-        TargetPickerMode.MultipleTargets => "没有匹配的设备或场景",
+        TargetPickerMode.MultipleTargets => "没有匹配的设备、场景或系统入口",
         _ => _active?.IsScene == true ? $"没有匹配的{_active.Title}" : "没有匹配的设备",
     };
 
@@ -188,6 +195,17 @@ public partial class TargetPickerVm : ObservableObject
 
         foreach (var s in request.SceneCandidates)
             _all.Add(new PickerItem { Scene = s, IsIn = request.SelectedIds.Contains(s.Scene.SceneId) });
+
+        // 内置系统入口：不依赖设备与登录态，永远排在「系统」组里供勾选
+        foreach (var e in HotkeySystemEntries.All)
+        {
+            _all.Add(new PickerItem
+            {
+                System = e,
+                SystemIcon = LookupGeometry(e.IconKey),
+                IsIn = request.SelectedIds.Contains(e.Id),
+            });
+        }
 
         // 预选顺序沿用上次保存的顺序
         foreach (var id in request.SelectedIds)
@@ -410,6 +428,16 @@ public partial class TargetPickerVm : ObservableObject
             ? new PickerGroup(SceneGroupTitle, scenes, true)
             : null;
 
+        var systems = _all
+            .Where(i => i.System != null)
+            .Where(i => q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(i => i.IsIn)
+            .ToList();
+
+        _systemGroup = systems.Count > 0
+            ? new PickerGroup(SystemGroupTitle, systems)
+            : null;
+
         _active = null;
         RebuildTabs();
         RebuildGroups();
@@ -419,6 +447,7 @@ public partial class TargetPickerVm : ObservableObject
     {
         Tabs.Clear();
         Tabs.Add(new PickerTab(null, "全部", true));
+        if (_systemGroup != null) Tabs.Add(new PickerTab(_systemGroup, SystemGroupTitle, false));
         if (_sceneGroup != null) Tabs.Add(new PickerTab(_sceneGroup, SceneGroupTitle, false));
         foreach (var room in _rooms)
             Tabs.Add(new PickerTab(room, room.Title, false));
@@ -429,6 +458,7 @@ public partial class TargetPickerVm : ObservableObject
         Groups.Clear();
         if (_active is null)
         {
+            if (_systemGroup != null) Groups.Add(_systemGroup);
             foreach (var room in _rooms) Groups.Add(room);
             if (_sceneGroup != null) Groups.Add(_sceneGroup);
         }
@@ -458,19 +488,29 @@ public partial class TargetPickerVm : ObservableObject
         return device.IsSpeaker ? "音箱" : "设备";
     }
 
-    /// <summary>设备按卡片标识认人（did / did#siid），场景按 scene_id。</summary>
-    private static string IdOf(PickerItem item) => item.Device?.CardKey ?? item.Scene?.Scene.SceneId ?? "";
+    /// <summary>设备按卡片标识认人（did / did#siid），场景按 scene_id，系统入口按内置 id。</summary>
+    private static string IdOf(PickerItem item) => item.System?.Id ?? item.Device?.CardKey ?? item.Scene?.Scene.SceneId ?? "";
 
     private static string KeyOf(PickerItem item) => $"{TypeOf(item)}:{IdOf(item)}";
 
     private static HotkeyTargetType TypeOf(PickerItem item)
-        => item.Device != null ? HotkeyTargetType.Device : HotkeyTargetType.Scene;
+    {
+        if (item.System != null) return HotkeyTargetType.System;
+        return item.Device != null ? HotkeyTargetType.Device : HotkeyTargetType.Scene;
+    }
 
     private static HotkeyActionKind DefaultKind(HotkeyTargetType type) => type switch
     {
         HotkeyTargetType.Scene => HotkeyActionKind.RunScene,
+        HotkeyTargetType.System => HotkeyActionKind.OpenEntry,
         _ => HotkeyActionKind.ToggleDevice,
     };
+
+    /// <summary>系统入口的图标直接借 Icons.axaml 里的几何资源，和标题栏 / 托盘用的是同一套线稿。</summary>
+    private static Geometry? LookupGeometry(string key)
+        => Application.Current?.TryGetResource(key, ThemeVariant.Default, out var value) == true
+            ? value as Geometry
+            : null;
 }
 
 /// <summary>快捷键「选择控制目标」的入参。</summary>
@@ -492,7 +532,15 @@ public partial class PickerItem : ObservableObject
 
     public SceneCardItem? Scene { get; init; }
 
+    /// <summary>内置系统入口（主界面 / 托盘菜单 / 监控大屏 / 小爱同学）。</summary>
+    public HotkeySystemEntries.Entry? System { get; init; }
+
+    /// <summary>系统入口的线稿图标；从全局几何资源取，取不到就不画。</summary>
+    public Geometry? SystemIcon { get; init; }
+
     public bool IsScene => Scene != null;
+
+    public bool IsSystem => System != null;
 
     /// <summary>设备头像是网络图：图标与占位几何二选一，场景卡两者都不显示（走场景自带图标）。</summary>
     public bool HasPhoto => Device?.Icon != null;
@@ -503,12 +551,14 @@ public partial class PickerItem : ObservableObject
     public bool HasCustomIcon => Device?.HasCustomIcon == true;
 
     /// <summary>卡片名称：按键卡用「键名 · 父设备」，和首页卡片保持一致。</summary>
-    public string Name => Scene?.Name ?? Device?.CardName ?? "";
+    public string Name => System?.Name ?? Scene?.Name ?? Device?.CardName ?? "";
 
-    /// <summary>卡片副标题：设备类别（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
-    public string Category => Scene != null
-        ? TargetPickerVm.SceneGroupTitle
-        : TargetPickerVm.CategoryOf(Device!);
+    /// <summary>卡片副标题：设备类别 / 场景 / 系统（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
+    public string Category => System != null
+        ? TargetPickerVm.SystemGroupTitle
+        : Scene != null
+            ? TargetPickerVm.SceneGroupTitle
+            : TargetPickerVm.CategoryOf(Device!);
 
     [ObservableProperty] private bool _isIn;
 }

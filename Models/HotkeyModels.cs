@@ -7,12 +7,15 @@ using System.Text.Json.Serialization;
 
 namespace MiHomeHub.Models;
 
-/// <summary>控制目标的类型：设备 / 手动场景 / 自动化。</summary>
+/// <summary>控制目标的类型：设备 / 手动场景 / 自动化 / 内置系统入口。</summary>
 public enum HotkeyTargetType
 {
     Device = 0,
     Scene = 1,
     Automation = 2,
+
+    /// <summary>内置系统入口：主界面 / 托盘菜单 / 监控大屏 / 小爱同学，不依赖米家登录态。</summary>
+    System = 3,
 }
 
 /// <summary>一步控制动作的类型。设备可开 / 关 / 切换，场景只能执行，自动化可开启 / 关闭 / 切换。</summary>
@@ -38,6 +41,9 @@ public enum HotkeyActionKind
 
     /// <summary>关闭自动化。</summary>
     AutomationOff = 6,
+
+    /// <summary>打开内置系统入口（窗口 / 弹层）。</summary>
+    OpenEntry = 7,
 }
 
 /// <summary>组合键里的修饰键，位标志与 Win32 无关，仅为本地存储/匹配服务。</summary>
@@ -147,6 +153,7 @@ public sealed class HotkeyBinding
         HotkeyActionKind.ToggleAutomation
             or HotkeyActionKind.AutomationOn
             or HotkeyActionKind.AutomationOff => HotkeyTargetType.Automation,
+        HotkeyActionKind.OpenEntry => HotkeyTargetType.System,
         _ => HotkeyTargetType.Device,
     };
 
@@ -169,4 +176,56 @@ public sealed class HotkeyTarget
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
     [JsonPropertyName("name")] public string Name { get; set; } = "";
+}
+
+/// <summary>
+/// 快捷键可绑定的内置系统入口。入口是本机窗口 / 弹层，不依赖米家登录态；
+/// 这里只提供候选，**不预置任何默认组合键**，由用户自己录制。
+/// </summary>
+public static class HotkeySystemEntries
+{
+    public const string MainWindow = "system-main-window";
+    public const string TrayMenu = "system-tray-menu";
+    public const string CameraWall = "system-camera-wall";
+    public const string XiaoAi = "system-xiaoai";
+
+    /// <summary>一个入口：id 落盘，Name 进列表，IconKey 指到 Icons.axaml 的几何资源。</summary>
+    public sealed class Entry
+    {
+        public Entry(string id, string name, string detail, string iconKey)
+        {
+            Id = id;
+            Name = name;
+            Detail = detail;
+            IconKey = iconKey;
+        }
+
+        public string Id { get; }
+        public string Name { get; }
+
+        /// <summary>选择弹窗 / 步骤卡上的一句说明。</summary>
+        public string Detail { get; }
+
+        /// <summary>Icons.axaml 里的资源键（GeoHome / GeoTray / GeoCamera / GeoSpeaker）。</summary>
+        public string IconKey { get; }
+    }
+
+    /// <summary>顺序即选择弹窗里「系统」组的排列顺序。</summary>
+    public static IReadOnlyList<Entry> All { get; } = new List<Entry>
+    {
+        new(MainWindow, "主界面", "打开米家控制中心主窗口", "GeoHome"),
+        new(TrayMenu, "托盘菜单", "在鼠标位置弹出托盘菜单", "GeoTray"),
+        new(CameraWall, "监控大屏", "打开摄像头监控大屏", "GeoCamera"),
+        new(XiaoAi, "小爱同学", "弹出小爱语音指令窗", "GeoSpeaker"),
+    };
+
+    public static Entry? Find(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        foreach (var entry in All)
+        {
+            if (string.Equals(entry.Id, id, StringComparison.Ordinal)) return entry;
+        }
+        return null;
+    }
 }

@@ -211,6 +211,29 @@ public partial class TrayMenuWindow : Window
     }
 
     /// <summary>
+    /// 快捷键唤出：只负责弹出。已经开着时叫到前面，不做「再按一次收起」的反向操作，
+    /// 免得用户按快捷键本来想打开，结果把正开着的菜单关掉。
+    /// </summary>
+    public void ShowNearAnchor(Screen? screen, PixelPoint anchor)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowNearAnchor(screen, anchor));
+            return;
+        }
+
+        if (IsVisible)
+        {
+            Activate();
+            return;
+        }
+
+        _hiddenAt = 0;
+        _openedAt = 0;
+        Open(screen, anchor);
+    }
+
+    /// <summary>
     /// macOS 菜单栏图标点击：同一枚图标就是开 / 关，弹在图标正下方。
     /// 这里不走 <see cref="ToggleNearAnchor"/> 的 280ms 防抖——那只为 Windows 托盘一条点击重复投递准备，
     /// 状态栏 action 每次都是真点击，被挡掉就会变成「点一下没反应」。

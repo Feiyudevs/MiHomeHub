@@ -11,16 +11,17 @@
         <Border.RenderTransform>
             <TranslateTransform Y="0" />
         </Border.RenderTransform>
-        <StackPanel Spacing="10">
+        <Panel>
+        <StackPanel x:Name="VoiceBody" Spacing="10">
             <!-- 头部：声纹徽标 + 名称 + 音箱下拉（复用设置里的 OptionPicker） -->
-            <Grid ColumnDefinitions="Auto,Auto,*">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
                 <Border Width="32" Height="32" CornerRadius="10"
                         Background="{DynamicResource AccentSoftBrush}"
                         VerticalAlignment="Center">
                     <ctl:VoiceBars Width="16" Height="16" HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
                                    BarBrush="{DynamicResource Accent2Brush}"
-                                   IsActive="{Binding IsVoiceOpen}"
+                                   IsActive="{Binding IsVoiceActive}"
                                    IsBusy="{Binding IsVoiceSending}" />
                 </Border>
                 <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center" Spacing="1">
@@ -33,12 +34,15 @@
                                   ToolTip.Tip="切换下发指令的音箱"
                                   Options="{Binding SpeakerOptions}"
                                   SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />
+                <!-- 弹窗里给绝对定位的关闭按钮让出右上角，避免盖住下拉箭头 -->
+                <Border x:Name="PopupCloseSpacer" Grid.Column="3" Width="32" IsVisible="False" />
             </Grid>
             <!-- 输入 + 发送同行，发送收成图标按钮，把宽度让给输入框 -->
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2,0,0">
                 <TextBox x:Name="VoiceInputBox" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
                          Text="{Binding VoiceText, Mode=TwoWay}" KeyDown="OnVoiceKeyDown" />
                 <Button Grid.Column="1" Classes="BtnPrimary" Width="38" Height="38"
+                        VerticalAlignment="Center"
                         Padding="0" MinWidth="0" ToolTip.Tip="发送指令"
                         Command="{Binding SendVoiceCommand}"
                         IsEnabled="{Binding !IsVoiceSending}">
@@ -75,5 +79,18 @@
                            TextWrapping="Wrap" />
             </StackPanel>
         </StackPanel>
+
+            <!-- 绝对定位到卡片右上角；负边距把它再往角上推一点 -->
+            <Button x:Name="PopupCloseButton" Classes="IconBtn"
+                    Width="24" Height="24"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,-10,-10,0" IsVisible="False"
+                    Click="OnPopupCloseClick" ToolTip.Tip="关闭">
+                <Path Width="9" Height="9" Stretch="Uniform"
+                      StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                      Stroke="{DynamicResource Text3Brush}"
+                      Data="{StaticResource GeoClose}" />
+            </Button>
+        </Panel>
     </Border>
 </UserControl>

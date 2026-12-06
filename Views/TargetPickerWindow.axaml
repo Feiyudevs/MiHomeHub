@@ -236,7 +236,7 @@
                                          Foreground="{DynamicResource TextBrush}"
                                          CaretBrush="{DynamicResource AccentBrush}"
                                          Text="{Binding SearchText, Mode=TwoWay}" />
-                                <TextBlock Text="搜索设备、场景或房间…" FontSize="13" FontWeight="Normal"
+                                <TextBlock Text="搜索设备、场景或系统入口…" FontSize="13" FontWeight="Normal"
                                            Margin="9,0,0,0"
                                            VerticalAlignment="Center"
                                            Foreground="{DynamicResource Text3Brush}"
@@ -311,6 +311,11 @@
                                                                           StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
                                                                           VerticalAlignment="Center" HorizontalAlignment="Center"
                                                                           Data="{Binding Scene.Icon}" IsVisible="{Binding IsScene}" />
+                                                                    <!-- 内置系统入口：主界面 / 托盘 / 大屏 / 小爱各用一枚线稿图标 -->
+                                                                    <Path Classes="PickIc" Width="18" Height="18" Stretch="Uniform"
+                                                                          StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                          VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                                          Data="{Binding SystemIcon}" IsVisible="{Binding IsSystem}" />
                                                                 </Panel>
                                                                 <!-- 自定义设备图铺满 32 圆角框 -->
                                                                 <ctl:RoundedImage Width="32" Height="32" CornerRadius="8"
