@@ -345,7 +345,7 @@ function syncCutUi(cut: number, max = Number(cutRange.max)): void {
 function setNight(next: boolean): void {
   night = next;
   document.body.dataset.theme = night ? 'night' : 'day';
-  if (metaTheme) metaTheme.content = night ? '#03050a' : '#05070d';
+  if (metaTheme) metaTheme.content = night ? '#070b14' : '#6f8db8';
   themeSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
     button.classList.toggle('on', (button.dataset.mode === 'night') === night);
   });

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Bounds, PlanDocument, PlanOpening, PlanRoom, PlanWall } from './types';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import type { Bounds, PlanDocument, PlanOpening, PlanPoint, PlanRoom, PlanWall } from './types';
 import { Materials } from './materials';
 
 export interface RoomVisual {
@@ -246,8 +247,12 @@ export function buildWalls(
       ? Math.abs(wall.At - minZ) < edge || Math.abs(wall.At - maxZ) < edge
       : Math.abs(wall.At - minX) < edge || Math.abs(wall.At - maxX) < edge);
     const glassShell = (wall.Material || 'Glass') !== 'Solid';
-    const isGlass = glassShell && outer;
-    const bodyMat = isGlass ? materials.wallGlass : materials.wallSolid;
+    // 浅色版和暗色版都是玻璃盒：内外墙统一用半透明白玻璃，
+    // 靠白色顶线、墙端细柱和窗格来交代边界。
+    const isGlass = glassShell;
+    const bodyMat = isGlass
+      ? (outer ? materials.wallGlass : materials.wallGlassInner)
+      : materials.wallSolid;
     const thickness = Math.max(0.03, wall.Thickness || 0.08);
     // 每面墙单独成组，方便相机转到近侧时做官方式的剖切。
     const wallGroup = new THREE.Group();
@@ -297,20 +302,34 @@ export function buildWalls(
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
 
-    // 玻璃外墙只留一道冷蓝顶线；实墙用奶油色压顶，边缘才像官方的实体墙。
+    // 玻璃盒的白色收边：顶线 + 两端极细的竖线。
     if (isGlass) {
       const railMat = materials.rail;
       const topRail = new THREE.Mesh(
-        new THREE.BoxGeometry(b - a, 0.03, 0.026),
+        new THREE.BoxGeometry(b - a, 0.018, 0.024),
         railMat,
       );
-      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.015, wall.At);
+      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.009, wall.At);
       else {
-        topRail.position.set(wall.At, height - 0.015, (a + b) / 2);
+        topRail.position.set(wall.At, height - 0.009, (a + b) / 2);
         topRail.rotation.y = Math.PI / 2;
       }
       topRail.castShadow = false;
       wallGroup.add(topRail);
+
+      for (const pos of [a + 0.009, b - 0.009]) {
+        const post = new THREE.Mesh(
+          new THREE.BoxGeometry(0.018, height, 0.024),
+          railMat,
+        );
+        if (wall.AlongX) post.position.set(pos, height / 2, wall.At);
+        else {
+          post.position.set(wall.At, height / 2, pos);
+          post.rotation.y = Math.PI / 2;
+        }
+        post.castShadow = false;
+        wallGroup.add(post);
+      }
     } else {
       const cap = new THREE.Mesh(
         new THREE.BoxGeometry(b - a, 0.022, thickness + 0.012),
@@ -399,7 +418,26 @@ function addOpeningDetails(
     }
     group.add(pane);
 
-    // 窗台是一块冷蓝薄板，和窗框连成一体。
+    // 官方的窗内有一层很淡的竖百叶/窗帘，给白玻璃盒增加生活感。
+    const slats = Math.max(4, Math.round((o.b - o.a) / 0.2));
+    const slatW = Math.max(0.024, ((o.b - o.a) / slats) * 0.54);
+    for (let i = 0; i < slats; i += 1) {
+      const x = o.a + ((i + 0.5) * (o.b - o.a)) / slats;
+      const slat = new THREE.Mesh(
+        new THREE.PlaneGeometry(slatW, paneH * 0.92),
+        materials.curtain,
+      );
+      if (wall.AlongX) slat.position.set(x, yy, wall.At + 0.035);
+      else {
+        slat.position.set(wall.At + 0.035, yy, x);
+        slat.rotation.y = Math.PI / 2;
+      }
+      slat.castShadow = false;
+      slat.receiveShadow = false;
+      group.add(slat);
+    }
+
+    // 窗台是一块冷白薄板，和窗框连成一体。
     bar(o.b - o.a + 0.05, 0.02, (o.a + o.b) / 2, sill + 0.01, thickness + 0.06);
     return;
   }
@@ -413,7 +451,7 @@ function addOpeningDetails(
 
   const category = (o.Category || '').toLowerCase();
   const isMain = category === 'maindoor' || (!category && o.Top >= 2.08);
-  const doorColor = isMain && darkMainDoor ? '#252a3a' : '#ded3c4';
+  const doorColor = isMain && darkMainDoor ? '#d7dfe8' : '#e8edf3';
   const doorMat = materials.door(doorColor);
   const trim = isMain ? materials.frameBlue : materials.frameLight;
 
@@ -489,31 +527,415 @@ function addOpeningDetails(
   group.add(pivot);
 }
 
-export function buildBase(bounds: Bounds): THREE.Group {
+const FOOTPRINT_CELL = 0.02;
+
+function pointInPolygon(points: PlanPoint[], x: number, y: number): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i, i += 1) {
+    const pi = points[i];
+    const pj = points[j];
+    if (
+      (pi.Y > y) !== (pj.Y > y) &&
+      x < ((pj.X - pi.X) * (y - pi.Y)) / (pj.Y - pi.Y) + pi.X
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** 方形膨胀：横向、纵向各扫一遍，等价于把并集轮廓往外推 radius 格。 */
+function dilateMask(mask: Uint8Array, nx: number, ny: number, radius: number): Uint8Array {
+  if (radius <= 0) return mask;
+  const pass = new Uint8Array(nx * ny);
+  const prefix = new Int32Array(Math.max(nx, ny) + 1);
+
+  for (let j = 0; j < ny; j += 1) {
+    const row = j * nx;
+    prefix[0] = 0;
+    for (let i = 0; i < nx; i += 1) prefix[i + 1] = prefix[i] + (mask[row + i] ? 1 : 0);
+    for (let i = 0; i < nx; i += 1) {
+      const lo = Math.max(0, i - radius);
+      const hi = Math.min(nx, i + radius + 1);
+      if (prefix[hi] - prefix[lo] > 0) pass[row + i] = 1;
+    }
+  }
+
+  const out = new Uint8Array(nx * ny);
+  for (let i = 0; i < nx; i += 1) {
+    prefix[0] = 0;
+    for (let j = 0; j < ny; j += 1) prefix[j + 1] = prefix[j] + (pass[j * nx + i] ? 1 : 0);
+    for (let j = 0; j < ny; j += 1) {
+      const lo = Math.max(0, j - radius);
+      const hi = Math.min(ny, j + radius + 1);
+      if (prefix[hi] - prefix[lo] > 0) out[j * nx + i] = 1;
+    }
+  }
+  return out;
+}
+
+/** 方形收缩：窗口内全都在楼板里才保留，用来把膨胀出来的临时边收回去。 */
+function erodeMask(mask: Uint8Array, nx: number, ny: number, radius: number): Uint8Array {
+  if (radius <= 0) return mask;
+  const pass = new Uint8Array(nx * ny);
+  const prefix = new Int32Array(Math.max(nx, ny) + 1);
+
+  for (let j = 0; j < ny; j += 1) {
+    const row = j * nx;
+    prefix[0] = 0;
+    for (let i = 0; i < nx; i += 1) prefix[i + 1] = prefix[i] + (mask[row + i] ? 1 : 0);
+    for (let i = 0; i < nx; i += 1) {
+      const lo = Math.max(0, i - radius);
+      const hi = Math.min(nx, i + radius + 1);
+      if (prefix[hi] - prefix[lo] === hi - lo) pass[row + i] = 1;
+    }
+  }
+
+  const out = new Uint8Array(nx * ny);
+  for (let i = 0; i < nx; i += 1) {
+    prefix[0] = 0;
+    for (let j = 0; j < ny; j += 1) prefix[j + 1] = prefix[j] + (pass[j * nx + i] ? 1 : 0);
+    for (let j = 0; j < ny; j += 1) {
+      const lo = Math.max(0, j - radius);
+      const hi = Math.min(ny, j + radius + 1);
+      if (prefix[hi] - prefix[lo] === hi - lo) out[j * nx + i] = 1;
+    }
+  }
+  return out;
+}
+
+/** 把各房间多边形并成一块整片楼板轮廓：房间之间被内墙隔开的小缝也一起填上，
+ *  免得底板在墙根断成一条条拼板。 */
+function footprintLoops(plan: PlanDocument): PlanPoint[][] {
+  const polys = plan.Rooms.map((room) => room.Polygon).filter((poly) => poly.length >= 3);
+  if (!polys.length) return [];
+
+  const cell = FOOTPRINT_CELL;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const poly of polys) {
+    for (const p of poly) {
+      if (p.X < minX) minX = p.X;
+      if (p.X > maxX) maxX = p.X;
+      if (p.Y < minY) minY = p.Y;
+      if (p.Y > maxY) maxY = p.Y;
+    }
+  }
+  const wallRects: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+  for (const wall of plan.Walls) {
+    const t = Math.max(0.03, wall.Thickness || 0.08) / 2;
+    const from = Math.min(wall.From, wall.To);
+    const to = Math.max(wall.From, wall.To);
+    if (wall.AlongX) {
+      wallRects.push({ x0: from, x1: to, y0: wall.At - t, y1: wall.At + t });
+      minX = Math.min(minX, from);
+      maxX = Math.max(maxX, to);
+      minY = Math.min(minY, wall.At - t);
+      maxY = Math.max(maxY, wall.At + t);
+    } else {
+      wallRects.push({ x0: wall.At - t, x1: wall.At + t, y0: from, y1: to });
+      minX = Math.min(minX, wall.At - t);
+      maxX = Math.max(maxX, wall.At + t);
+      minY = Math.min(minY, from);
+      maxY = Math.max(maxY, to);
+    }
+  }
+  minX -= cell * 3;
+  minY -= cell * 3;
+  maxX += cell * 3;
+  maxY += cell * 3;
+
+  const nx = Math.max(1, Math.ceil((maxX - minX) / cell));
+  const ny = Math.max(1, Math.ceil((maxY - minY) / cell));
+  const raw = new Uint8Array(nx * ny);
+  for (let j = 0; j < ny; j += 1) {
+    const y = minY + (j + 0.5) * cell;
+    for (let i = 0; i < nx; i += 1) {
+      const x = minX + (i + 0.5) * cell;
+      let hit = false;
+      for (const poly of polys) {
+        if (pointInPolygon(poly, x, y)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        for (const r of wallRects) {
+          if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) raw[j * nx + i] = 1;
+    }
+  }
+
+  // 闭运算：先把房间之间几厘米的缝胀上，再按原尺寸缩回来。
+  // 楼板连成一整片、墙根不再漏缝，外沿仍然停在墙体外侧，不会往房子外面多出一圈。
+  const close = 2;
+  const mask = erodeMask(dilateMask(raw, nx, ny, close), nx, ny, close);
+
+  // 把内外交界的格子边收集成一段段线，再首尾相接成闭合轮廓
+  const xAt = (i: number) => minX + i * cell;
+  const yAt = (j: number) => minY + j * cell;
+  const edges: Array<[number, number, number, number]> = [];
+  const byPoint = new Map<string, number[]>();
+  const key = (x: number, y: number) => `${Math.round(x * 1000)}:${Math.round(y * 1000)}`;
+  const addEdge = (ax: number, ay: number, bx: number, by: number) => {
+    const id = edges.length;
+    edges.push([ax, ay, bx, by]);
+    const ka = key(ax, ay);
+    const kb = key(bx, by);
+    const la = byPoint.get(ka);
+    if (la) la.push(id);
+    else byPoint.set(ka, [id]);
+    const lb = byPoint.get(kb);
+    if (lb) lb.push(id);
+    else byPoint.set(kb, [id]);
+  };
+
+  for (let j = 0; j < ny; j += 1) {
+    for (let i = 0; i < nx; i += 1) {
+      if (!mask[j * nx + i]) continue;
+      if (i === 0 || !mask[j * nx + i - 1]) addEdge(xAt(i), yAt(j), xAt(i), yAt(j + 1));
+      if (i === nx - 1 || !mask[j * nx + i + 1]) addEdge(xAt(i + 1), yAt(j), xAt(i + 1), yAt(j + 1));
+      if (j === 0 || !mask[(j - 1) * nx + i]) addEdge(xAt(i), yAt(j), xAt(i + 1), yAt(j));
+      if (j === ny - 1 || !mask[(j + 1) * nx + i]) addEdge(xAt(i), yAt(j + 1), xAt(i + 1), yAt(j + 1));
+    }
+  }
+
+  const used = new Uint8Array(edges.length);
+  const loops: PlanPoint[][] = [];
+  for (let s = 0; s < edges.length; s += 1) {
+    if (used[s]) continue;
+    used[s] = 1;
+    const [ax, ay, bx, by] = edges[s];
+    const loop: PlanPoint[] = [
+      { X: ax, Y: ay },
+      { X: bx, Y: by },
+    ];
+    let tx = bx;
+    let ty = by;
+    let closed = false;
+    for (let guard = 0; guard < edges.length + 4; guard += 1) {
+      const ids = byPoint.get(key(tx, ty)) || [];
+      let nextId = -1;
+      for (const id of ids) {
+        if (!used[id]) {
+          nextId = id;
+          break;
+        }
+      }
+      if (nextId < 0) break;
+      used[nextId] = 1;
+      const [cx, cy, dx, dy] = edges[nextId];
+      const fromStart = Math.abs(cx - tx) < 1e-6 && Math.abs(cy - ty) < 1e-6;
+      tx = fromStart ? dx : cx;
+      ty = fromStart ? dy : cy;
+      if (Math.abs(tx - loop[0].X) < 1e-6 && Math.abs(ty - loop[0].Y) < 1e-6) {
+        closed = true;
+        break;
+      }
+      loop.push({ X: tx, Y: ty });
+    }
+    if (closed && loop.length >= 4) loops.push(loop);
+  }
+  return loops;
+}
+
+function douglasPeucker(points: PlanPoint[], tolerance: number): PlanPoint[] {
+  if (points.length <= 2) return points;
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+  while (stack.length) {
+    const [start, end] = stack.pop()!;
+    const a = points[start];
+    const b = points[end];
+    const dx = b.X - a.X;
+    const dy = b.Y - a.Y;
+    const len = Math.hypot(dx, dy) || 1;
+    let maxDist = 0;
+    let index = -1;
+    for (let i = start + 1; i < end; i += 1) {
+      const p = points[i];
+      const dist = Math.abs(dy * p.X - dx * p.Y + b.X * a.Y - b.Y * a.X) / len;
+      if (dist > maxDist) {
+        maxDist = dist;
+        index = i;
+      }
+    }
+    if (index >= 0 && maxDist > tolerance) {
+      keep[index] = 1;
+      stack.push([start, index], [index, end]);
+    }
+  }
+  return points.filter((_, i) => keep[i] === 1);
+}
+
+/** 网格追出来的轮廓带 2cm 台阶，先删共线点、再用极小的容差磨掉锯齿。 */
+function simplifyLoop(points: PlanPoint[]): PlanPoint[] {
+  const compact: PlanPoint[] = [];
+  for (const p of points) {
+    const last = compact[compact.length - 1];
+    if (last && Math.abs(last.X - p.X) < 1e-6 && Math.abs(last.Y - p.Y) < 1e-6) continue;
+    compact.push(p);
+  }
+  const n = compact.length;
+  if (n < 4) return compact;
+  const cleaned: PlanPoint[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const prev = compact[(i - 1 + n) % n];
+    const cur = compact[i];
+    const next = compact[(i + 1) % n];
+    const cross =
+      (cur.X - prev.X) * (next.Y - cur.Y) - (cur.Y - prev.Y) * (next.X - cur.X);
+    if (Math.abs(cross) > 1e-9) cleaned.push(cur);
+  }
+  return douglasPeucker(cleaned.length >= 3 ? cleaned : compact, 0.035);
+}
+
+function roundedFootprintShape(loop: PlanPoint[]): THREE.Shape {
+  const shape = new THREE.Shape();
+  const pts = loop;
+  const n = pts.length;
+  const corner = (i: number) => {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    const l1 = Math.hypot(prev.X - cur.X, prev.Y - cur.Y);
+    const l2 = Math.hypot(next.X - cur.X, next.Y - cur.Y);
+    const r = Math.max(0, Math.min(0.12, l1 * 0.35, l2 * 0.35));
+    if (r < 1e-4) return { r: 0, in: cur, out: cur };
+    return {
+      r,
+      in: { X: cur.X + ((prev.X - cur.X) / l1) * r, Y: cur.Y + ((prev.Y - cur.Y) / l1) * r },
+      out: { X: cur.X + ((next.X - cur.X) / l2) * r, Y: cur.Y + ((next.Y - cur.Y) / l2) * r },
+    };
+  };
+
+  const first = corner(0);
+  shape.moveTo(first.in.X, first.in.Y);
+  for (let i = 0; i < n; i += 1) {
+    const c = corner(i);
+    const next = corner((i + 1) % n);
+    if (c.r > 1e-4) shape.quadraticCurveTo(pts[i].X, pts[i].Y, c.out.X, c.out.Y);
+    else shape.lineTo(c.out.X, c.out.Y);
+    shape.lineTo(next.in.X, next.in.Y);
+  }
+  shape.closePath();
+  return shape;
+}
+
+function tightBounds(plan: PlanDocument): Bounds | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const visit = (x: number, y: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  for (const wall of plan.Walls) {
+    const t = (wall.Thickness || 0.08) / 2;
+    if (wall.AlongX) {
+      visit(wall.From, wall.At - t);
+      visit(wall.To, wall.At + t);
+    } else {
+      visit(wall.At - t, wall.From);
+      visit(wall.At + t, wall.To);
+    }
+  }
+  for (const room of plan.Rooms) for (const p of room.Polygon) visit(p.X, p.Y);
+  if (!Number.isFinite(minX)) {
+    for (const f of plan.Furniture) {
+      visit(f.X, f.Y);
+      visit(f.X + f.W, f.Y + f.D);
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    centerX: (minX + maxX) / 2,
+    centerZ: (minY + maxY) / 2,
+    width: Math.max(0.5, maxX - minX),
+    depth: Math.max(0.5, maxY - minY),
+  };
+}
+
+export function buildBase(
+  plan: PlanDocument,
+  bounds: Bounds,
+  materials: Materials,
+): THREE.Group {
   const group = new THREE.Group();
   group.name = 'base';
-  const width = bounds.width + 0.2;
-  const depth = bounds.depth + 0.2;
 
-  // 官方模型没有可见底座：户型直接悬在深色背景的蓝紫柔光上。
-  // 只保留一层很淡的接触阴影，避免模型和背景之间出现生硬黑边。
+  const loops = footprintLoops(plan);
+  const plateTop = -0.02;
+  const plateDepth = 0.16;
+  const bevel = 0.012;
+
+  if (loops.length) {
+    // 浅色参考图里楼板是一块浅蓝灰厚板：轮廓贴着房子外围走，边缘只做一圈小圆角。
+    for (const loop of loops) {
+      const simplified = simplifyLoop(loop);
+      if (simplified.length < 3) continue;
+      const shape = roundedFootprintShape(simplified);
+      const geometry = new THREE.ExtrudeGeometry(shape, {
+        depth: plateDepth,
+        bevelEnabled: true,
+        bevelThickness: bevel,
+        bevelSize: bevel,
+        bevelSegments: 2,
+        curveSegments: 5,
+      });
+      geometry.rotateX(Math.PI / 2);
+      const plate = new THREE.Mesh(geometry, materials.base);
+      plate.position.y = plateTop - bevel;
+      plate.receiveShadow = true;
+      plate.castShadow = true;
+      group.add(plate);
+    }
+  } else {
+    // 还没画房间时退回一块矩形楼板，只铺到墙 / 家具的实际外沿
+    const tight = tightBounds(plan) ?? { ...bounds };
+    const plate = new THREE.Mesh(
+      new RoundedBoxGeometry(tight.width, plateDepth, tight.depth, 4, 0.12),
+      materials.base,
+    );
+    plate.position.set(tight.centerX, plateTop - plateDepth / 2, tight.centerZ);
+    plate.receiveShadow = true;
+    plate.castShadow = true;
+    group.add(plate);
+  }
+
   const glow = new THREE.Mesh(
-    new THREE.PlaneGeometry(width * 1.7, depth * 1.7),
+    new THREE.PlaneGeometry(bounds.width * 1.7, bounds.depth * 1.7),
     new THREE.MeshBasicMaterial({
       map: glowTexture(),
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.38,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }),
   );
   glow.rotation.x = -Math.PI / 2;
-  glow.position.set(bounds.centerX, -0.36, bounds.centerZ);
+  glow.position.set(bounds.centerX, -0.31, bounds.centerZ);
   group.add(glow);
 
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(width + 2, depth + 2),
-    new THREE.ShadowMaterial({ opacity: 0.22 }),
+    new THREE.PlaneGeometry(bounds.width + 2, bounds.depth + 2),
+    new THREE.ShadowMaterial({ opacity: 0.12 }),
   );
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.set(bounds.centerX, -0.39, bounds.centerZ);

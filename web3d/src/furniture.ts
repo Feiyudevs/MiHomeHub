@@ -534,28 +534,28 @@ function defaultColor(kind: string): string {
     case 'Bookshelf':
       return '#b29b7f';
     case 'TvCabinet':
-      return '#2a3144';
+      return '#8f9dab';
     case 'Sofa':
     case 'Chair':
     case 'Stool':
-      return '#b7a891';
+      return '#8491a3';
     case 'Rug':
-      return '#b3a793';
+      return '#9aa8b8';
     case 'KitchenCounter':
-      return '#c3bcae';
+      return '#b0bdc9';
     case 'Fridge':
     case 'WashingMachine':
-      return '#d9d8d2';
+      return '#e4e9ee';
     case 'Toilet':
     case 'Vanity':
     case 'Shower':
-      return '#e2e0d8';
+      return '#eef2f6';
     case 'AirConditioner':
     case 'AirConditionerFloor':
-      return '#dcdad2';
+      return '#e8edf2';
     case 'Curtain':
-      return '#b6a38a';
+      return '#b7c1cd';
     default:
-      return '#c3b8a7';
+      return '#a0adba';
   }
 }

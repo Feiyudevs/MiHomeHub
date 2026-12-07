@@ -49,6 +49,7 @@ export class FloorplanViewer {
   private labelsGroup: THREE.Group | null = null;
   private labelEntries: LabelEntry[] = [];
   private deviceLayer: DeviceLayer | null = null;
+  private warmGroup: THREE.Group | null = null;
   private rooms: RoomVisual[] = [];
   private roomPickables: THREE.Object3D[] = [];
 
@@ -90,11 +91,11 @@ export class FloorplanViewer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.84;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.VSMShadowMap;
 
-    this.scene.fog = new THREE.Fog(0x060a12, 40, 150);
+    this.scene.fog = new THREE.Fog(0x9bb4d0, 52, 180);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
@@ -102,7 +103,7 @@ export class FloorplanViewer {
     this.scene.environmentIntensity = 0.9;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(34, 1, 0.05, 400);
+    this.camera = new THREE.PerspectiveCamera(30, 1, 0.05, 400);
     this.camera.position.set(10, 11.5, 10);
 
     this.controls = new OrbitControls(this.camera, this.canvas);
@@ -119,26 +120,26 @@ export class FloorplanViewer {
     this.controls.target.set(0, 0.55, 0);
     this.controls.addEventListener('change', () => this.updateWallCutaway());
 
-    this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0xc9b9a5, 0.45);
+    this.hemi = new THREE.HemisphereLight(0xeef6ff, 0x9fb0c4, 0.7);
     this.scene.add(this.hemi);
 
-    this.sun = new THREE.DirectionalLight(0xfff0da, 1.55);
+    this.sun = new THREE.DirectionalLight(0xf7fbff, 1.1);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.camera.near = 0.5;
     this.sun.shadow.camera.far = 90;
     this.sun.shadow.bias = -0.0002;
     this.sun.shadow.normalBias = 0.025;
-    this.sun.shadow.radius = 5;
-    this.sun.shadow.blurSamples = 8;
+    this.sun.shadow.radius = 6;
+    this.sun.shadow.blurSamples = 10;
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
-    this.fill = new THREE.DirectionalLight(0xbfd5ff, 0.3);
+    this.fill = new THREE.DirectionalLight(0xdce9ff, 0.3);
     this.fill.position.set(-10, 8, -12);
     this.scene.add(this.fill);
 
-    this.rim = new THREE.DirectionalLight(0x8a74ff, 0.1);
+    this.rim = new THREE.DirectionalLight(0xffffff, 0.14);
     this.rim.position.set(0, 6, -16);
     this.scene.add(this.rim);
 
@@ -159,8 +160,7 @@ export class FloorplanViewer {
       ...plan.Walls.map((w) => w.Height || 2.7),
       plan.WallHeight || 0,
     );
-    // 官方 3D Home 是接近真实层高的娃娃屋，不是 2.5D 的 1.5m 展示层高；
-    // 这里把户型里的矮墙统一拉到 2.7m，门窗洞口按同比例放大。
+    // 官方 3D Home 接近真实层高，把矮墙统一拉到 2.7m。
     this.verticalScale = 2.7 / storedMax;
     this.maxWallHeight = storedMax * this.verticalScale;
     this.cutHeight = this.maxWallHeight;
@@ -174,7 +174,7 @@ export class FloorplanViewer {
     this.scene.add(root);
 
     const b = this.bounds;
-    const base = buildBase(b);
+    const base = buildBase(plan, b, this.materials);
     root.add(base);
 
     const lineMat = new THREE.LineBasicMaterial({
@@ -199,6 +199,9 @@ export class FloorplanViewer {
     for (const f of plan.Furniture) {
       root.add(buildFurniture(f, this.materials, this.maxWallHeight));
     }
+
+    this.warmGroup = buildWarmPools(plan);
+    root.add(this.warmGroup);
 
     const labels = buildRoomLabels(plan, this.rooms, this.night);
     this.labelsGroup = labels.group;
@@ -330,9 +333,9 @@ export class FloorplanViewer {
     this.callbacks.onRoomFocus?.(null);
 
     const b = this.bounds;
-    const dist = this.fitDistance(b.width, b.depth, 1.22, 6.5);
-    const dir = new THREE.Vector3(1, 1.3, 1).normalize();
-    const target = new THREE.Vector3(b.centerX, 1.05, b.centerZ);
+    const dist = this.fitDistance(b.width, b.depth, 1.46, 6.5);
+    const dir = new THREE.Vector3(1, 1.05, 1).normalize();
+    const target = new THREE.Vector3(b.centerX, 0.95, b.centerZ);
     const pos = target.clone().addScaledVector(dir, dist);
     if (animated) this.animateCamera(pos, target, 820);
     else {
@@ -393,38 +396,11 @@ export class FloorplanViewer {
   }
 
   /**
-   * 官方 3D Home 的实墙是剖切娃娃屋：朝向相机那半圈的墙会自动让开。
-   * 夜景的玻璃盒状态则保留全部墙体。
-   */
+   * 瀹樻柟 3D Home 鐨勫疄澧欐槸鍓栧垏濞冨▋灞嬶細鏈濆悜鐩告満閭ｅ崐鍦堢殑澧欎細鑷姩璁╁紑銆?   * 澶滄櫙鐨勭幓鐠冪洅鐘舵€佸垯淇濈暀鍏ㄩ儴澧欎綋銆?   */
   private updateWallCutaway(): void {
-    if (!this.wallsGroup || !this.bounds) return;
-    const b = this.bounds;
-    if (this.night) {
-      for (const wall of this.wallsGroup.children) wall.visible = true;
-      return;
-    }
-
-    const dx = this.camera.position.x - b.centerX;
-    const dz = this.camera.position.z - b.centerZ;
-    const horizontal = Math.hypot(dx, dz);
-    const diagonal = horizontal > 0.4;
-    const sx = diagonal ? Math.sign(dx) : 0;
-    const sz = diagonal ? Math.sign(dz) : 0;
-    const halfX = Math.max(1, b.width / 2);
-    const halfZ = Math.max(1, b.depth / 2);
-
-    for (const wall of this.wallsGroup.children) {
-      const axis = wall.userData.axis as string | undefined;
-      if (axis !== 'x' && axis !== 'z') continue;
-      const at = Number(wall.userData.at);
-      if (!Number.isFinite(at)) continue;
-      const d =
-        axis === 'x'
-          ? (at - b.centerX) * sx
-          : (at - b.centerZ) * sz;
-      const limit = (axis === 'x' ? halfX : halfZ) * 0.08;
-      wall.visible = !(diagonal && d > Math.max(0.3, limit));
-    }
+    if (!this.wallsGroup) return;
+    // 浅色玻璃盒不做剖切，保留完整轮廓。
+    for (const wall of this.wallsGroup.children) wall.visible = true;
   }
 
   private rebuildLabels(): void {
@@ -454,46 +430,64 @@ export class FloorplanViewer {
   private applyTheme(): void {
     const night = this.night;
     const fog = this.scene.fog as THREE.Fog;
-    // 官方 3D Home 的背景是深蓝黑，不是天空蓝；雾只负责把远处收进暗部。
-    fog.color.set(night ? 0x04060b : 0x060a12);
-    fog.near = night ? 26 : 38;
-    fog.far = night ? 110 : 145;
+    // 夜间背景是深海军蓝，不是纯黑。
+    fog.color.set(night ? 0x0b1428 : 0x9bb4d0);
+    fog.near = night ? 28 : 55;
+    fog.far = night ? 115 : 190;
 
-    this.hemi.color.set(night ? 0x5b6396 : 0xdfe8ff);
-    this.hemi.groundColor.set(night ? 0x111530 : 0xc9b9a5);
-    this.hemi.intensity = night ? 0.38 : 0.45;
+    this.hemi.color.set(night ? 0x3f4b76 : 0xeef6ff);
+    this.hemi.groundColor.set(night ? 0x0c1120 : 0x9fb0c4);
+    this.hemi.intensity = night ? 0.85 : 0.65;
 
-    this.sun.color.set(night ? 0x9fb4ff : 0xfff0da);
-    this.sun.intensity = night ? 0.32 : 1.55;
+    this.sun.color.set(night ? 0xa9bbff : 0xf7fbff);
+    this.sun.intensity = night ? 0.32 : 1.1;
 
-    this.fill.intensity = night ? 0.14 : 0.3;
-    this.rim.intensity = night ? 0.9 : 0.1;
-    this.ambient.intensity = night ? 0.1 : 0.06;
+    this.fill.intensity = night ? 0.18 : 0.24;
+    this.rim.intensity = night ? 0.55 : 0.14;
+    this.ambient.intensity = night ? 0.16 : 0.06;
 
-    this.renderer.toneMappingExposure = night ? 0.92 : 0.84;
-    this.scene.environmentIntensity = night ? 0.22 : 0.22;
+    this.renderer.toneMappingExposure = night ? 0.9 : 0.82;
+    this.scene.environmentIntensity = night ? 0.3 : 0.25;
 
-    this.materials.glass.color.set(night ? 0xc8dceb : 0xe6f2f6);
-    this.materials.glass.opacity = night ? 0.15 : 0.13;
-    this.materials.wallGlass.color.set(night ? 0x5a66a8 : 0x313e60);
-    this.materials.wallGlass.opacity = night ? 0.54 : 0.68;
-    this.materials.windowGlass.color.set(night ? 0x8290d2 : 0x3c4f84);
-    this.materials.windowGlass.opacity = night ? 0.62 : 0.7;
-    this.materials.rail.color.set(night ? 0xc3cfff : 0xcfd9ff);
-    this.materials.rail.opacity = night ? 0.86 : 0.82;
-    this.materials.wallSolid.color.set(night ? 0x6a6fa8 : 0xd9c8b0);
-    this.materials.wallSolid.opacity = night ? 0.34 : 0.97;
-    this.materials.wallTop.color.set(night ? 0x565b8e : 0xcbb89e);
-    this.materials.frameBlue.color.set(night ? 0x9eadea : 0x7085c4);
-    this.materials.frameBlue.emissiveIntensity = night ? 1.1 : 0.35;
-    this.materials.base.color.set(night ? 0x0a0f1c : 0x0e1422);
-    this.materials.contact.opacity = night ? 0.16 : 0.3;
+    this.materials.glass.color.set(night ? 0xaab8d8 : 0xeaf3f8);
+    this.materials.glass.opacity = night ? 0.14 : 0.12;
+    this.materials.wallGlass.color.set(night ? 0x5665a8 : 0x7b9bb8);
+    this.materials.wallGlass.opacity = night ? 0.42 : 0.42;
+    this.materials.wallGlass.emissive.set(night ? 0x2a3768 : 0x8fb0ca);
+    this.materials.wallGlass.emissiveIntensity = night ? 0.32 : 0.02;
+    this.materials.wallGlassInner.color.set(night ? 0x6b77b4 : 0xa1b9cc);
+    this.materials.wallGlassInner.opacity = night ? 0.3 : 0.24;
+    this.materials.wallGlassInner.emissive.set(night ? 0x1d2950 : 0x000000);
+    this.materials.wallGlassInner.emissiveIntensity = night ? 0.18 : 0;
+    this.materials.windowGlass.color.set(night ? 0x7f8ccc : 0x9bbad2);
+    this.materials.windowGlass.opacity = night ? 0.4 : 0.3;
+    this.materials.windowGlass.emissive.set(night ? 0x1f2a55 : 0x000000);
+    this.materials.windowGlass.emissiveIntensity = night ? 0.3 : 0;
+    this.materials.rail.color.set(night ? 0xdfe8ff : 0xffffff);
+    this.materials.rail.opacity = night ? 0.9 : 0.92;
+    this.materials.wallSolid.color.set(night ? 0x8187b6 : 0xdde6ef);
+    this.materials.wallSolid.opacity = night ? 0.2 : 0.22;
+    this.materials.wallTop.color.set(night ? 0xa6aed0 : 0xf7fbff);
+    this.materials.frameBlue.color.set(night ? 0xb7c3ec : 0xf2f7fc);
+    this.materials.frameBlue.emissiveIntensity = night ? 0.3 : 0.08;
+    this.materials.curtain.color.set(night ? 0x9aa6c8 : 0xeef4fa);
+    this.materials.curtain.opacity = night ? 0.42 : 0.58;
+    this.materials.base.color.set(night ? 0x2a3c59 : 0x607890);
+    this.materials.base.emissive.set(night ? 0x14233d : 0x000000);
+    this.materials.base.emissiveIntensity = night ? 0.5 : 0;
+    this.materials.contact.opacity = night ? 0.18 : 0.24;
     this.materials.lampShade.emissiveIntensity = night ? 0.62 : 0.12;
-    this.materials.bulb.emissiveIntensity = night ? 3.4 : 1.5;
-    this.materials.screen.emissiveIntensity = night ? 0.8 : 0.55;
+    this.materials.bulb.emissiveIntensity = night ? 3.4 : 1.4;
+    this.materials.screen.emissiveIntensity = night ? 0.8 : 0.45;
 
-    // 关灯态是官方那种「整屋蓝紫玻璃」：家具也一起幽灵化，而不是只剩墙透明。
-    const ghosted = new Set<THREE.Material>();
+    // 夜间压暗未开灯房间的地面和家具，白天恢复冷灰。
+    for (const room of this.rooms) {
+      const mat = room.floor.material;
+      if (mat instanceof THREE.MeshStandardMaterial) {
+        mat.color.set(night ? 0x7b86a3 : 0xffffff);
+      }
+    }
+    const furnitureMats = new Set<THREE.MeshStandardMaterial>();
     this.root?.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       let parent: THREE.Object3D | null = obj;
@@ -508,25 +502,29 @@ export class FloorplanViewer {
       if (!furniture) return;
       const list = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const mat of list) {
-        if (mat instanceof THREE.MeshStandardMaterial) ghosted.add(mat);
+        if (mat instanceof THREE.MeshStandardMaterial) furnitureMats.add(mat);
       }
     });
-    for (const mat of ghosted) {
-      if (mat.userData.baseOpacity === undefined) {
-        mat.userData.baseOpacity = mat.opacity;
-        mat.userData.baseTransparent = mat.transparent;
-        mat.userData.baseDepthWrite = mat.depthWrite;
-      }
-      mat.transparent = night || Boolean(mat.userData.baseTransparent);
-      mat.opacity = night ? Math.min(0.7, Number(mat.userData.baseOpacity) * 0.82) : Number(mat.userData.baseOpacity);
-      mat.depthWrite = night ? false : Boolean(mat.userData.baseDepthWrite);
-      mat.needsUpdate = true;
+    for (const mat of furnitureMats) {
+      if (!mat.userData.dayColor) mat.userData.dayColor = mat.color.clone();
+      mat.color.copy(mat.userData.dayColor as THREE.Color);
+      mat.color.multiplyScalar(night ? 0.88 : 0.9);
     }
 
-    for (const room of this.rooms) {
-      const mat = room.floor.material;
-      if (mat instanceof THREE.MeshStandardMaterial) {
-        mat.color.set(night ? 0x7b80b8 : 0xffffff);
+    // 家具不再整体幽灵化：只压暗建筑玻璃，床和厨房保留暖光。
+    const warm = this.warmGroup;
+    if (warm) {
+      const lights = (warm.userData.lights as THREE.PointLight[] | undefined) ?? [];
+      const glows = (warm.userData.glows as THREE.Mesh[] | undefined) ?? [];
+      for (const light of lights) {
+        const bed = light.userData.role === 'bed';
+        light.color.set(night ? 0xffb96e : 0xffd7a3);
+        light.intensity = night ? (bed ? 90 : 14) : (bed ? 10 : 5.5);
+      }
+      for (const glow of glows) {
+        const bed = glow.userData.role === 'bed';
+        const mat = glow.material as THREE.MeshBasicMaterial;
+        mat.opacity = night ? (bed ? 0.65 : 0.3) : (bed ? 0.5 : 0.35);
       }
     }
   }
@@ -561,6 +559,7 @@ export class FloorplanViewer {
     this.rooms = [];
     this.roomPickables = [];
     this.wallsGroup = null;
+    this.warmGroup = null;
     this.labelsGroup = null;
     this.labelEntries = [];
     this.focusedRoomId = null;
@@ -705,6 +704,74 @@ export class FloorplanViewer {
   };
 }
 
+function buildWarmPools(plan: PlanDocument): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'warm-rooms';
+  const lights: THREE.PointLight[] = [];
+  const glows: THREE.Mesh[] = [];
+  const texture = warmGlowTexture();
+
+  const add = (x: number, z: number, role: 'bed' | 'kitchen', size: number) => {
+    const light = new THREE.PointLight(0xffd2a0, 1, 5.5, 1.8);
+    light.position.set(x, 1.75, z);
+    light.castShadow = false;
+    light.userData.role = role;
+    group.add(light);
+    lights.push(light);
+
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.NormalBlending,
+      }),
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.set(x, 0.045, z);
+    glow.userData.role = role;
+    group.add(glow);
+    glows.push(glow);
+  };
+
+  for (const bed of plan.Furniture.filter((f) => f.Kind === 'Bed')) {
+    add(bed.X + bed.W / 2, bed.Y + bed.D / 2, 'bed', 5.2);
+  }
+  const counters = plan.Furniture.filter((f) => f.Kind === 'KitchenCounter');
+  if (counters.length) {
+    const x = counters.reduce((sum, f) => sum + f.X + f.W / 2, 0) / counters.length;
+    const z = counters.reduce((sum, f) => sum + f.Y + f.D / 2, 0) / counters.length;
+    add(x, z, 'kitchen', 4.2);
+  }
+
+  group.userData.lights = lights;
+  group.userData.glows = glows;
+  return group;
+}
+
+let cachedWarmGlow: THREE.CanvasTexture | null = null;
+
+function warmGlowTexture(): THREE.CanvasTexture {
+  if (cachedWarmGlow) return cachedWarmGlow;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, 'rgba(255, 214, 160, 0.85)');
+  gradient.addColorStop(0.45, 'rgba(255, 194, 130, 0.4)');
+  gradient.addColorStop(1, 'rgba(255, 180, 110, 0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  cachedWarmGlow = new THREE.CanvasTexture(canvas);
+  cachedWarmGlow.colorSpace = THREE.SRGBColorSpace;
+  return cachedWarmGlow;
+}
+
 function disposeGroup(group: THREE.Object3D, materials: Materials): void {
   group.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -720,3 +787,4 @@ function disposeGroup(group: THREE.Object3D, materials: Materials): void {
     }
   });
 }
+

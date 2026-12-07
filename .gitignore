@@ -101,3 +101,4 @@ web3d/node_modules/
 web3d/dist/
 web3d/public/plan.local.json
 web3d/public/plan.json
+web3d/.dev.log*

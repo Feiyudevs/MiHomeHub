@@ -14,6 +14,7 @@ export class Materials {
   readonly wallSolid: THREE.MeshStandardMaterial;
   readonly wallTop: THREE.MeshStandardMaterial;
   readonly wallGlass: THREE.MeshPhysicalMaterial;
+  readonly wallGlassInner: THREE.MeshPhysicalMaterial;
   readonly windowGlass: THREE.MeshPhysicalMaterial;
   readonly glass: THREE.MeshPhysicalMaterial;
   readonly glassSoft: THREE.MeshPhysicalMaterial;
@@ -21,6 +22,7 @@ export class Materials {
   readonly frameLight: THREE.MeshStandardMaterial;
   readonly frameBlue: THREE.MeshStandardMaterial;
   readonly rail: THREE.MeshBasicMaterial;
+  readonly curtain: THREE.MeshStandardMaterial;
   readonly metal: THREE.MeshStandardMaterial;
   readonly metalDark: THREE.MeshStandardMaterial;
   readonly white: THREE.MeshStandardMaterial;
@@ -35,44 +37,56 @@ export class Materials {
   constructor() {
     // 官方的开灯状态是暖奶油实墙；关灯状态再切成蓝紫半透明玻璃盒。
     this.wallSolid = new THREE.MeshStandardMaterial({
-      color: 0xd9c8b0,
-      roughness: 0.92,
+      color: 0xdde6ef,
+      roughness: 0.9,
       metalness: 0,
       transparent: true,
-      opacity: 0.97,
+      opacity: 0.22,
       side: THREE.DoubleSide,
     });
     this.wallTop = new THREE.MeshStandardMaterial({
-      color: 0xcbb89e,
-      roughness: 0.9,
-      metalness: 0,
+      color: 0xf7fbff,
+      roughness: 0.72,
+      metalness: 0.02,
     });
-    // 官方 3D Home 的外墙是一层蓝紫茶色玻璃，室内隔墙是奶油实墙。
+    // 浅色版：整屋是一层偏白的蓝玻璃，不是暗色茶玻璃。
     this.wallGlass = new THREE.MeshPhysicalMaterial({
-      color: 0x313e60,
-      metalness: 0.16,
-      roughness: 0.28,
+      color: 0x7b9bb8,
+      metalness: 0.03,
+      roughness: 0.2,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      clearcoat: 0.4,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 0.8,
+      emissive: 0x8fb0ca,
+      emissiveIntensity: 0.02,
+    });
+    this.wallGlassInner = new THREE.MeshPhysicalMaterial({
+      color: 0xa1b9cc,
+      metalness: 0.02,
+      roughness: 0.26,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      clearcoat: 0.3,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.6,
+    });
+    this.windowGlass = new THREE.MeshPhysicalMaterial({
+      color: 0x9bbad2,
+      metalness: 0.03,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.3,
       side: THREE.DoubleSide,
       depthWrite: false,
       clearcoat: 0.5,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 1.2,
-      emissive: 0x0a1020,
-      emissiveIntensity: 0.35,
-    });
-    this.windowGlass = new THREE.MeshPhysicalMaterial({
-      color: 0x3c4f84,
-      metalness: 0.1,
-      roughness: 0.16,
-      transparent: true,
-      opacity: 0.7,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      clearcoat: 0.6,
       clearcoatRoughness: 0.1,
-      envMapIntensity: 1.2,
+      envMapIntensity: 0.8,
     });
     this.glass = new THREE.MeshPhysicalMaterial({
       color: 0xe6f2f6,
@@ -102,23 +116,29 @@ export class Materials {
       metalness: 0.72,
     });
     this.frameLight = new THREE.MeshStandardMaterial({
-      color: 0xf2f0e9,
-      roughness: 0.56,
-      metalness: 0.12,
+      color: 0xf7fafc,
+      roughness: 0.45,
+      metalness: 0.06,
     });
     this.frameBlue = new THREE.MeshStandardMaterial({
-      color: 0x7085c4,
-      roughness: 0.36,
-      metalness: 0.3,
-      emissive: 0x111a33,
-      emissiveIntensity: 0.35,
+      color: 0xf2f7fc,
+      roughness: 0.38,
+      metalness: 0.34,
+      emissive: 0x6f96b4,
+      emissiveIntensity: 0.08,
     });
-    // 官方的窗框是一道偏冷的蓝紫细线，不是纯白。
+    // 浅色版窗框是白色细线，靠近窗户时有一点冷蓝反光。
     this.rail = new THREE.MeshBasicMaterial({
-      color: 0xcfd9ff,
+      color: 0xffffff,
+      transparent: false,
+    });
+    this.curtain = new THREE.MeshStandardMaterial({
+      color: 0xeef4fa,
+      roughness: 0.94,
+      metalness: 0,
       transparent: true,
-      opacity: 0.82,
-      depthWrite: false,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
     });
     this.metal = new THREE.MeshStandardMaterial({
       color: 0x9aa1a9,
@@ -131,12 +151,12 @@ export class Materials {
       metalness: 0.7,
     });
     this.white = new THREE.MeshStandardMaterial({
-      color: 0xd9d3cb,
+      color: 0xe9ecef,
       roughness: 0.72,
       metalness: 0,
     });
     this.porcelain = new THREE.MeshStandardMaterial({
-      color: 0xdad8d2,
+      color: 0xf2f4f5,
       roughness: 0.22,
       metalness: 0.02,
     });
@@ -168,14 +188,16 @@ export class Materials {
       roughness: 0.4,
     });
     this.base = new THREE.MeshStandardMaterial({
-      color: 0x0e1422,
-      roughness: 0.8,
-      metalness: 0.05,
+      color: 0x607890,
+      roughness: 0.92,
+      metalness: 0,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
     });
     this.contact = new THREE.MeshBasicMaterial({
       map: makeContactTexture(),
       transparent: true,
-      opacity: 0.4,
+      opacity: 0.24,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -184,6 +206,7 @@ export class Materials {
       this.wallSolid,
       this.wallTop,
       this.wallGlass,
+      this.wallGlassInner,
       this.windowGlass,
       this.glass,
       this.glassSoft,
@@ -191,6 +214,7 @@ export class Materials {
       this.frameLight,
       this.frameBlue,
       this.rail,
+      this.curtain,
       this.metal,
       this.metalDark,
       this.white,
@@ -214,6 +238,7 @@ export class Materials {
     this.wallSolid.dispose();
     this.wallTop.dispose();
     this.wallGlass.dispose();
+    this.wallGlassInner.dispose();
     this.windowGlass.dispose();
     this.glass.dispose();
     this.glassSoft.dispose();
@@ -221,6 +246,7 @@ export class Materials {
     this.frameLight.dispose();
     this.frameBlue.dispose();
     this.rail.dispose();
+    this.curtain.dispose();
     this.metal.dispose();
     this.metalDark.dispose();
     this.white.dispose();
@@ -266,8 +292,8 @@ export class Materials {
 
     // 2.5D 的地面统一是冷调浅灰，户型里的地板色只保留一点点倾向，
     // 避免每换一份方案地面就跳出一种饱和色。
-    const base = new THREE.Color(0xc0aa8d).lerp(
-      parseColor(colorHex, '#c0aa8d'),
+    const base = new THREE.Color(0x66809a).lerp(
+      parseColor(colorHex, '#66809a'),
       0.06,
     );
     const textureKey = `${pattern}:${base.getHexString()}`;
