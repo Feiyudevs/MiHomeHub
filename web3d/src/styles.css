@@ -695,3 +695,18 @@ input:focus-visible {
     display: none;
   }
 }
+
+/* ---------------- 软件内嵌 ---------------- */
+
+/* 嵌进 MiHomeHub 时，顶栏 / 房间栏 / 墙高条都交给外层原生界面，网页只留画布。 */
+body.embed .topbar,
+body.embed .side,
+body.embed .cutbar,
+body.embed .hint {
+  display: none;
+}
+
+body.embed .toast {
+  bottom: 22px;
+}
+

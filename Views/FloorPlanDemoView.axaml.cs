@@ -95,6 +95,9 @@ public partial class FloorPlanDemoView : UserControl
     /// <summary>点顶栏「编辑户型」：外层把户型编辑器那一页推上来。</summary>
     public event EventHandler? EditRequested;
 
+    /// <summary>点顶栏立方体按钮：外层打开内嵌 3D 网页（默认 2.5D 机位）。</summary>
+    public event EventHandler? Web3DRequested;
+
     /// <summary>
     /// 按 did 批量下发开关：点设备圆点时调用；一个点位可以绑多台真机。
     /// 为空表示当前环境接不到真机，圆点只切换画面状态。
@@ -1973,6 +1976,12 @@ public partial class FloorPlanDemoView : UserControl
         e.Handled = true;
         // 编辑器现在是同一个工作区里的另一页：由外层把它推上来，返回时还回到这里
         EditRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnWeb3DPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        Web3DRequested?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>顶栏「方案」：弹出已保存方案列表，点一条就把当前视图原地换成那套户型。</summary>

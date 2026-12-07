@@ -73,6 +73,10 @@ public static class PreviewIcons
     // 返回：一个左向折角
     private const string Back = "M14,5.5 L7.5,12 L14,18.5";
 
+    // 3D 视图：一枚等轴测立方体
+    private const string PanelCube =
+        "M12,3.2 L20,7.6 V16.4 L12,20.8 L4,16.4 V7.6 Z M4.4,7.8 L12,12 L19.6,7.8 M12,12 V20.4";
+
     // ===================== 设备点位 =====================
 
     // 空调：壁挂机机身 + 出风口 + 两道风
@@ -145,6 +149,7 @@ public static class PreviewIcons
     private static readonly Geometry BulbGeometry = Center(Geometry.Parse(Bulb), 6, 2, 18, 22);
     private static readonly Geometry PanelLayersGeometry = Center(Geometry.Parse(PanelLayers), 4, 3.5, 20, 20.7);
     private static readonly Geometry PanelEditGeometry = Center(Geometry.Parse(PanelEdit), 4, 4.16, 19.84, 20);
+    private static readonly Geometry PanelCubeGeometry = Center(Geometry.Parse(PanelCube), 4, 3.2, 20, 20.8);
     private static readonly Geometry BackGeometry = Center(Geometry.Parse(Back), 7.5, 5.5, 14, 18.5);
 
     // ---- 设备点位 ----
@@ -171,6 +176,7 @@ public static class PreviewIcons
     public static Geometry PanelLightsIcon => BulbGeometry;
     public static Geometry PanelLayersIcon => PanelLayersGeometry;
     public static Geometry PanelEditIcon => PanelEditGeometry;
+    public static Geometry PanelCubeIcon => PanelCubeGeometry;
     public static Geometry BackIcon => BackGeometry;
 
     /// <summary>平面上的设备点位图标；未知类型落到方框减号，不硬编一个不存在的形状。</summary>

@@ -75,6 +75,12 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
+  <!-- 内嵌 3D 网页只在 Windows 上编入：TFM 是跨平台的 net10.0，
+       不能靠 #if WINDOWS（那是 net10.0-windows 才有的符号），这里按 RID 自己给一个。 -->
+  <PropertyGroup Condition="$(CameraAssetRid.StartsWith('win'))">
+    <DefineConstants>$(DefineConstants);MHH_WEBVIEW</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
     <!-- 摄像头画面源是几十兆的原生可执行文件，只以 EmbeddedResource 内嵌一次；
@@ -123,7 +129,9 @@
     <!-- 摄像头画面：Media Foundation 的 SourceReader + D3D11 设备管理器走显卡硬解，
          不用 ffmpeg、不依赖外部播放器。 -->
     <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" Condition="$(CameraAssetRid.StartsWith('win'))" />
-  </ItemGroup>
+    <!-- 户型 3D（网页渲染）内嵌：Windows 用系统自带的 WebView2 运行时承载，
+         不额外安装浏览器 / 播放器。macOS 侧没有这个依赖，构建时自然跳过。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" Condition="$(CameraAssetRid.StartsWith('win'))" />  </ItemGroup>
 
   <ItemGroup>
     <!-- 内置画面源（go2rtc，MIT）：只负责小米 P2P 握手与本地转发，
@@ -136,6 +144,12 @@
                       Condition="$(CameraAssetRid.StartsWith('osx')) And !$(CameraAssetRid.StartsWith('osx-arm64'))" />
     <EmbeddedResource Include="Assets\camera\go2rtc-macos-arm64" LogicalName="MiHomeHub.camera.go2rtc.macos-arm64"
                       Condition="$(CameraAssetRid.StartsWith('osx-arm64'))" />
+    <!-- 户型 3D 网页产物：只把构建输出装进 exe，单文件分发不额外带文件夹。
+         plan.local.json 是本机户型缓存，不内嵌，运行时由宿主写当前方案。 -->
+    <EmbeddedResource Include="web3d\dist\**\*"
+                      Exclude="web3d\dist\plan.local.json;web3d\dist\plan.json;web3d\dist\plan.current.json"
+                      LogicalName="web3d/%(RecursiveDir)%(Filename)%(Extension)"
+                      Condition="$(CameraAssetRid.StartsWith('win')) And Exists('web3d\dist\index.html')" />
     <!-- 传递依赖 Avalonia.Desktop → Tmds.DBus.Protocol 0.21.2 带高危公告
          GHSA-xrw6-gwf8-vvr9（只在 Linux 的 DBus 通路上用得上，这里只把版本抬到已修复的 0.21.3）。 -->
     <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />

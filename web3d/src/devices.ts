@@ -54,6 +54,16 @@ export class DeviceLayer {
     for (const entry of this.entries.values()) this.refresh(entry, false);
   }
 
+  /** 宿主真机状态回写：按 Id 批量对齐，不触发 onChange。 */
+  setStates(states: Record<string, boolean>): void {
+    for (const entry of this.entries.values()) {
+      const next = states[entry.device.Id];
+      if (typeof next !== 'boolean' || next === entry.device.IsOn) continue;
+      entry.device.IsOn = next;
+      this.refresh(entry, true);
+    }
+  }
+
   setHover(id: string | null): void {
     for (const entry of this.entries.values()) {
       const active = entry.device.Id === id;

@@ -78,6 +78,13 @@ export class FloorplanViewer {
   private pointer = { x: 0, y: 0 };
   private disposed = false;
 
+  /**
+   * 2.5D 机位：固定俯仰角，只允许绕 Y 轴转到 45° / 135° / 225° / 315° 四个正面，
+   * 用于软件内嵌时和原生 2.5D 总览保持同一种“移轴模型”观感。
+   */
+  private cameraMode: '3d' | '2.5d' = '3d';
+  private static readonly CAMERA_25D_POLAR = 54;
+
   constructor(
     private canvas: HTMLCanvasElement,
     private callbacks: ViewerCallbacks = {},
@@ -119,6 +126,10 @@ export class FloorplanViewer {
     this.controls.panSpeed = 0.8;
     this.controls.target.set(0, 0.55, 0);
     this.controls.addEventListener('change', () => this.updateWallCutaway());
+    // 2.5D 机位下松手后自动吸附到最近的正面，不把户型停在斜角
+    this.controls.addEventListener('end', () => {
+      if (this.cameraMode === '2.5d') this.snapAzimuth();
+    });
 
     this.hemi = new THREE.HemisphereLight(0xeef6ff, 0x9fb0c4, 0.7);
     this.scene.add(this.hemi);
@@ -268,6 +279,66 @@ export class FloorplanViewer {
     this.cutHeight = next;
     this.rebuildWalls();
     return this.cutHeight;
+  }
+
+  /**
+   * 切换相机模式：
+   * - 3d：自由绕看，保留原来的俯仰范围；
+   * - 2.5d：俯仰锁在 54°，只允许绕 Y 轴按 45° 步进，右键平移关掉。
+   * 软件内嵌页默认进 2.5d，切回 3d 时恢复自由视角。
+   */
+  setCameraMode(mode: '3d' | '2.5d'): void {
+    this.cameraMode = mode;
+    if (mode === '2.5d') {
+      this.controls.enablePan = false;
+      this.controls.minPolarAngle = THREE.MathUtils.degToRad(FloorplanViewer.CAMERA_25D_POLAR);
+      this.controls.maxPolarAngle = this.controls.minPolarAngle;
+
+      const offset = this.camera.position.clone().sub(this.controls.target);
+      const radius = Math.hypot(offset.x, offset.z);
+      if (radius < 0.001) return;
+      const angle = this.snapAngle(Math.atan2(offset.x, offset.z));
+      const y = radius / Math.tan(THREE.MathUtils.degToRad(FloorplanViewer.CAMERA_25D_POLAR));
+      const pos = new THREE.Vector3(
+        this.controls.target.x + Math.sin(angle) * radius,
+        this.controls.target.y + y,
+        this.controls.target.z + Math.cos(angle) * radius,
+      );
+      this.animateCamera(pos, this.controls.target.clone(), 620);
+      return;
+    }
+
+    this.controls.enablePan = true;
+    this.controls.minPolarAngle = 0.18;
+    this.controls.maxPolarAngle = 1.46;
+  }
+
+  /** 宿主回写真机开关态：只改状态和灯圈，不再回调宿主。 */
+  setDeviceStates(states: Record<string, boolean>): void {
+    this.deviceLayer?.setStates(states);
+  }
+
+  private snapAngle(angle: number): number {
+    const step = Math.PI / 2;
+    const base = Math.PI / 4;
+    return base + Math.round((angle - base) / step) * step;
+  }
+
+  private snapAzimuth(): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const radius = Math.hypot(offset.x, offset.z);
+    if (radius < 0.001) return;
+    const angle = Math.atan2(offset.x, offset.z);
+    const snapped = this.snapAngle(angle);
+    const diff = Math.abs(Math.atan2(Math.sin(angle - snapped), Math.cos(angle - snapped)));
+    if (diff < 0.01) return;
+
+    const pos = new THREE.Vector3(
+      this.controls.target.x + Math.sin(snapped) * radius,
+      this.camera.position.y,
+      this.controls.target.z + Math.cos(snapped) * radius,
+    );
+    this.animateCamera(pos, this.controls.target.clone(), 320);
   }
 
   setLabelsVisible(visible: boolean): void {

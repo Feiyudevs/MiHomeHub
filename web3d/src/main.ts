@@ -7,6 +7,20 @@ import type { RoomVisual } from './world';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+const query = new URLSearchParams(location.search);
+const embedded = query.get('embed') === '1';
+/** 内嵌页默认 2.5D 机位；显式带 camera=3d 才是自由 3D。 */
+let cameraMode: '3d' | '2.5d' =
+  query.get('camera') === '2.5d' || (embedded && query.get('camera') !== '3d') ? '2.5d' : '3d';
+
+interface HostBridge {
+  postMessage(message: unknown): void;
+  addEventListener(type: 'message', handler: (event: MessageEvent) => void): void;
+}
+
+const hostBridge = (window as unknown as { chrome?: { webview?: HostBridge } }).chrome?.webview;
+const postToHost = (message: unknown): void => hostBridge?.postMessage(message);
+
 const canvas = $<HTMLCanvasElement>('stage');
 const loading = $<HTMLDivElement>('loading');
 const loadingText = loading.querySelector('.loading-text') as HTMLDivElement;
@@ -82,6 +96,7 @@ function deviceLabel(device: PlanDevice): string {
 }
 
 function boot(): void {
+  if (embedded) document.body.classList.add('embed');
   try {
     viewer = new FloorplanViewer(canvas, {
       onDeviceHover: (device, x, y) => {
@@ -93,10 +108,12 @@ function boot(): void {
       },
       onDeviceChange: (device) => {
         showToast(`${deviceLabel(device)} ${device.IsOn ? '已开启' : '已关闭'}`);
+        postToHost({ type: 'device', id: device.Id, on: device.IsOn });
       },
       onRoomFocus: (roomId) => {
         focusedRoom = roomId;
         if (!suppressFocusCallback) syncSpaceSelection(roomId);
+        postToHost({ type: 'room', id: roomId });
       },
     });
   } catch (error) {
@@ -106,6 +123,7 @@ function boot(): void {
   }
 
   bindUi();
+  bindHostBridge();
   if (import.meta.env.DEV) {
     (window as unknown as { __floorplanViewer?: FloorplanViewer }).__floorplanViewer = viewer;
   }
@@ -174,6 +192,57 @@ function bindUi(): void {
   });
 
   bindDrop();
+}
+
+function bindHostBridge(): void {
+  if (!hostBridge) return;
+  hostBridge.addEventListener('message', (event) => {
+    const message = (event.data ?? {}) as {
+      type?: string;
+      night?: boolean;
+      on?: boolean;
+      mode?: string;
+      states?: Record<string, boolean>;
+      json?: unknown;
+    };
+
+    switch (message.type) {
+      case 'theme':
+        setNight(!!message.night);
+        break;
+      case 'devices':
+        devicesOn = !!message.on;
+        viewer?.setDevicesVisible(devicesOn);
+        btnDevices.classList.toggle('on', devicesOn);
+        break;
+      case 'labels':
+        labelsOn = !!message.on;
+        viewer?.setLabelsVisible(labelsOn);
+        btnLabels.classList.toggle('on', labelsOn);
+        break;
+      case 'camera':
+        cameraMode = message.mode === '3d' ? '3d' : '2.5d';
+        viewer?.setCameraMode(cameraMode);
+        break;
+      case 'reset':
+        viewer?.focusRoom(null);
+        viewer?.resetView(true);
+        break;
+      case 'deviceStates':
+        viewer?.setDeviceStates(message.states ?? {});
+        break;
+      case 'plan':
+        if (message.json) {
+          try {
+            applyPlan(normalizePlan(message.json));
+          } catch (error) {
+            console.error(error);
+          }
+        }
+        break;
+    }
+  });
+  postToHost({ type: 'ready' });
 }
 
 function bindDrop(): void {
@@ -260,6 +329,7 @@ function applyPlan(plan: PlanDocument): void {
   viewer.setTheme(night);
   viewer.setLabelsVisible(labelsOn);
   viewer.setDevicesVisible(devicesOn);
+  viewer.setCameraMode(cameraMode);
   btnLabels.classList.toggle('on', labelsOn);
   btnDevices.classList.toggle('on', devicesOn);
   syncSpaceSelection(null);

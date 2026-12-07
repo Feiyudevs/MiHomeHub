@@ -12,11 +12,13 @@ using MiHomeHub.Models;
 
 namespace MiHomeHub.Views;
 
-/// <summary>户型工作区里的两页。</summary>
+/// <summary>户型工作区里的三页。</summary>
 public enum FloorPlanPage
 {
     Overview,
-    Editor
+    Editor,
+    /// <summary>内嵌 3D 网页：默认 2.5D 机位，可切自由 3D。</summary>
+    Web3D
 }
 
 /// <summary>
@@ -29,6 +31,7 @@ public partial class FloorPlanWorkspaceView : UserControl
     private readonly List<FloorPlanPage> _stack = new();
     private FloorPlanDemoView? _overview;
     private FloorPlanEditorView? _editor;
+    private FloorPlanWebView? _web;
 
     /// <summary>栈底再退一步：主界面把本工作区藏起来。</summary>
     public event EventHandler? CloseRequested;
@@ -58,6 +61,7 @@ public partial class FloorPlanWorkspaceView : UserControl
         {
             _devicePowerController = value;
             if (_overview is not null) _overview.DevicePowerController = value;
+            if (_web is not null) _web.DevicePowerController = value;
         }
     }
 
@@ -69,6 +73,7 @@ public partial class FloorPlanWorkspaceView : UserControl
         {
             _devicePowerState = value;
             if (_overview is not null) _overview.DevicePowerState = value;
+            if (_web is not null) _web.DevicePowerState = value;
         }
     }
 
@@ -154,13 +159,19 @@ public partial class FloorPlanWorkspaceView : UserControl
         _cachesReleased = false;
         var overview = page == FloorPlanPage.Overview ? EnsureOverview() : _overview;
         var editor = page == FloorPlanPage.Editor ? EnsureEditor() : _editor;
+        var web = page == FloorPlanPage.Web3D ? EnsureWeb() : _web;
 
         // 「预览看的是哪套，点编辑就编哪套」：进编辑器前先按总览当前方案对齐（已经是同一套就不动画布）
         if (page == FloorPlanPage.Editor && _overview is not null && editor is not null)
             editor.SyncToPlan(_overview.CurrentPlanName);
 
+        // 进 3D 前先把当前方案写进网页目录；控件首次挂载时直接按这个地址加载
+        if (page == FloorPlanPage.Web3D && web is not null)
+            web.OpenPlan(_overview?.CurrentPlanName);
+
         if (overview is not null) overview.IsVisible = page == FloorPlanPage.Overview;
         if (editor is not null) editor.IsVisible = page == FloorPlanPage.Editor;
+        if (web is not null) web.IsVisible = page == FloorPlanPage.Web3D;
 
         // 切回总览时补一帧：隐藏期间尺寸是 0，重新露出来得按新尺寸重画
         if (page == FloorPlanPage.Overview)
@@ -175,7 +186,7 @@ public partial class FloorPlanWorkspaceView : UserControl
                 }, DispatcherPriority.Loaded);
             }
         }
-        else if (editor is not null)
+        else if (page == FloorPlanPage.Editor && editor is not null)
         {
             // 画布的 Delete / Ctrl+Z 走本控件的按键处理，得等布局跑完再抢焦点
             Dispatcher.UIThread.Post(() =>
@@ -197,8 +208,22 @@ public partial class FloorPlanWorkspaceView : UserControl
         view.CurtainMotorController = _curtainMotorController;
         view.BackRequested += (_, _) => GoBack();
         view.EditRequested += (_, _) => Go(FloorPlanPage.Editor);
+        view.Web3DRequested += (_, _) => Go(FloorPlanPage.Web3D);
         Root.Children.Add(view);
         _overview = view;
+        return view;
+    }
+
+    private FloorPlanWebView EnsureWeb()
+    {
+        if (_web is not null) return _web;
+
+        var view = new FloorPlanWebView { IsVisible = false };
+        view.DevicePowerController = _devicePowerController;
+        view.DevicePowerState = _devicePowerState;
+        view.BackRequested += (_, _) => GoBack();
+        Root.Children.Add(view);
+        _web = view;
         return view;
     }
 
