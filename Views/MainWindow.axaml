@@ -485,6 +485,7 @@
         <views:TrendCardDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 预览数据说明弹窗（首次遇到预览卡自动弹，点卡片「预览」标识也能唤出） ================= -->
         <views:TrendPreviewDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <views:ScaleDetailDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 登录弹窗（遮罩 + 居中卡片，跨满整个窗口与「设置」一致） ================= -->
         <views:LoginDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 设置弹窗（走 DialogPopup 基类：遮罩 + 居中卡片 + 标题栏 + 滚动正文） ================= -->

@@ -1567,6 +1567,15 @@ public partial class MainViewModel
     private void ApplyScalePreview()
     {
         CanPickScaleMember = false;
+        // 示例数据没有身体成分：把真实记录留下的「成分 N 项」小标、圈点和详情一起收掉
+        HasScaleComposition = false;
+        ScaleCompositionChip = "";
+        HasScaleData = false;
+        ScaleMarkedIndices = Array.Empty<int>();
+        IsScaleDetailOpen = false;
+        ScaleDetailRecords = Array.Empty<ScaleDetailRecordItem>();
+        _scaleDetailAll = new List<ScaleDetailRecordItem>();
+        HasScaleCompositionRecords = false;
         var rangeDays = Math.Max(30, ScaleRangeDays);
         var count = rangeDays switch
         {

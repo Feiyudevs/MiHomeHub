@@ -306,11 +306,16 @@
                                                                            Stretch="Uniform"
                                                                            RenderOptions.BitmapInterpolationMode="MediumQuality"
                                                                            IsVisible="{Binding HasPhoto}" />
-                                                                    <!-- 场景 / 自动化用自带线性图标，和设备同一套描边色 -->
-                                                                    <Path Classes="PickIc" Width="18" Height="18" Stretch="Uniform"
-                                                                          StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                                                          VerticalAlignment="Center" HorizontalAlignment="Center"
-                                                                          Data="{Binding Scene.Icon}" IsVisible="{Binding IsScene}" />
+                                                                    <!-- 场景 / 自动化用自带线性图标，和设备同一套描边色；
+                                                                         Path 先收到线稿实际大小，再由 18 方框居中 -->
+                                                                    <Panel Width="18" Height="18"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                           IsVisible="{Binding IsScene}">
+                                                                        <Path Classes="PickIc" Stretch="Uniform"
+                                                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                                              VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                                              Data="{Binding Scene.Icon}" />
+                                                                    </Panel>
                                                                     <!-- 内置系统入口：主界面 / 托盘 / 大屏 / 小爱各用一枚线稿图标 -->
                                                                     <Path Classes="PickIc" Width="18" Height="18" Stretch="Uniform"
                                                                           StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"

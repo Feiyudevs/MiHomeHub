@@ -54,6 +54,9 @@ internal static class DialogProbe
 
             var editor = new Views.SceneEditorView { DataContext = vm };
             sb.AppendLine("SceneEditorView InitializeComponent OK");
+
+            var scaleDetail = new Views.ScaleDetailDialogView { DataContext = vm };
+            sb.AppendLine("ScaleDetailDialogView InitializeComponent OK");
         }
         catch (Exception ex)
         {

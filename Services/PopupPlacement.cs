@@ -77,6 +77,46 @@ internal static class PopupPlacement
     }
 
     /// <summary>
+    /// 把浮层贴在触发按钮左侧：右缘对齐按钮左缘、顶边对齐按钮顶边，面板从按钮边上「长」出来。
+    /// 队列这类比按钮高得多的浮层用它 —— 贴在下方会一路盖住整张卡，贴在左侧才不挡正在看的读数。
+    /// 左边放不下翻到右侧，垂直方向最后再夹进工作区。
+    /// </summary>
+    public static void BesideLeft(Window win, PixelRect anchor, double insetDip = 0)
+    {
+        win.UpdateLayout();
+
+        var scale = win.RenderScaling <= 0 ? 1 : win.RenderScaling;
+        var dipW = win.ClientSize.Width > 1 ? win.ClientSize.Width : win.Width;
+        var dipH = win.ClientSize.Height > 1 ? win.ClientSize.Height : win.Bounds.Height;
+        var w = (int)Math.Ceiling(Math.Max(1, dipW) * scale);
+        var h = (int)Math.Ceiling(Math.Max(1, dipH) * scale);
+
+        var inset = (int)Math.Round(Math.Max(0, insetDip) * scale);
+        var cw = Math.Max(1, w - inset * 2);
+        var ch = Math.Max(1, h - inset * 2);
+
+        var screens = ScreensOf(win);
+        var screen = screens?.ScreenFromPoint(anchor.TopLeft)
+                     ?? screens?.ScreenFromPoint(anchor.BottomRight)
+                     ?? screens?.Primary;
+        var wa = screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080);
+        var gap = (int)Math.Round(AnchorGapDip * scale);
+        var edge = (int)Math.Round(EdgeDip * scale);
+
+        // 水平：先试按钮左边，左边不够宽再翻到右边，最后夹进工作区
+        var cardLeft = anchor.X - gap - cw;
+        if (cardLeft < wa.X + edge) cardLeft = anchor.Right + gap;
+        cardLeft = Math.Clamp(cardLeft, wa.X + edge, Math.Max(wa.X + edge, wa.Right - cw - edge));
+
+        // 垂直：顶边对齐按钮；面板比屏幕还高时也是从上沿往下排，不会顶出屏幕
+        var cardTop = Math.Clamp(anchor.Y, wa.Y + edge, Math.Max(wa.Y + edge, wa.Bottom - ch - edge));
+
+        win.Position = new PixelPoint(cardLeft - inset, cardTop - inset);
+        DesktopLog.Write($"[popup] {win.GetType().Name} beside anchor={anchor} window={w}x{h} card={cw}x{ch} inset={inset} " +
+                         $"scale={scale:F2} wa={wa} → ({win.Position.X},{win.Position.Y})");
+    }
+
+    /// <summary>
     /// 在「当前屏幕」工作区居中弹出。<paramref name="widthDip"/>/<paramref name="heightDip"/> 传窗口真实尺寸
     /// （Show 之前拿不到 Bounds，用 XAML 里声明的常量最稳）。
     /// <para>

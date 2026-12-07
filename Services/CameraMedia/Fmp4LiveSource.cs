@@ -44,6 +44,9 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private readonly List<int> _frameSampleSizes = new();
 
+    /// <summary>这一路已经给解码器送过参数集（第一帧的前置或样本自带的都算）。</summary>
+    private bool _paramsSent;
+
     /// <summary>最近一次打开失败的原因；成功时是 <see cref="CameraStreamFailure.None"/>。</summary>
     public CameraStreamFailure Failure { get; private set; } = CameraStreamFailure.None;
 
@@ -451,14 +454,20 @@ public sealed class Fmp4LiveSource : IDisposable
     private byte[] ToAnnexB(byte[] sample, bool key)
     {
         using var ms = new MemoryStream(sample.Length + 256);
-        if (key && ParameterSets.Length > 0)
+        if (key && !_paramsSent && ParameterSets.Length > 0)
         {
             // hvcC 里的参数集不一定和样本一致：小米 3K 的 hvcC 是 1920×1088 的子码流 SPS，
             // 样本里带的才是 2960×1666 的主码流 SPS。两份都喂，解码器会在每个关键帧判一次
             // “尺寸变了”，开着「坏帧不输出」时整路都会被丢掉，表现为一直正在连接。
-            // 样本自己带了的类型就不再前置，只补它缺的。
+            // 所以只在这一路的第一帧补一次（解码器还没拿到参数集的时候），之后一律以样本自带的为准：
+            // 4K 机型的 hvcC 和样本尺寸差得更多，每个关键帧都重新前置会让底部留出绿边。
             var extra = MissingParameterSets(sample);
             ms.Write(extra, 0, extra.Length);
+            _paramsSent = true;
+        }
+        else if (key)
+        {
+            _paramsSent = true;
         }
 
         var p = 0;

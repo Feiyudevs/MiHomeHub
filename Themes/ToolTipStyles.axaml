@@ -10,9 +10,10 @@
          这里只负责形状与排版。要局部换色，在目标 Window / UserControl 的 Resources 里
          覆盖这三个键即可（Popup 的逻辑父级是触发控件，资源沿逻辑树回溯能取到），样式不用复制。
 
-         刻意不重写 ControlTemplate：继续用 Fluent 11.3 自带的那份（Background / Border /
-         CornerRadius / Padding / MaxWidth 都是 TemplateBinding），它自带的 :open 淡入动画、
-         ContentPresenter 的文字自动换行都保留，任意 ToolTip 内容都能正常显示。
+         正文颜色单独在模板里按字面色钉死（#1A1F2C，与 ToolTipForeground 同值）：
+         Fluent 模板的 ContentPresenter 不接 Foreground，正文实际继承的是触发控件的文字色，
+         悬停白字输入框 / 按钮时就成了白底白字。DynamicResource 在这条 Popup 里靠不住，
+         索性用字面色保证提示条自己的深字一定盖住继承值。
          本 StyleInclude 必须排在 FluentTheme 之后，才能压过 Fluent ControlTheme 的同名 Setter。 -->
     <Style Selector="ToolTip">
         <Setter Property="Background" Value="{DynamicResource ToolTipBackground}" />
@@ -24,6 +25,29 @@
         <Setter Property="Padding" Value="11,5" />
         <Setter Property="FontSize" Value="11.5" />
         <Setter Property="MaxWidth" Value="260" />
+        <!-- Fluent 自带模板里的 ContentPresenter 不接 Foreground，正文颜色纯靠继承：
+             悬停在白字的输入框 / 按钮上时，继承下来的白字落在纯白气泡上整条看不见。
+             这里照原模板重画一遍，只多做一件事——把正文颜色直接钉在提示条自己的深色字上。
+             （不能在 ToolTip 上再写一次 TextBlock.Foreground：它和 Foreground 是同一个属性，
+              同一条样式里重复写会报 Duplicate setter，提示条一弹出就抛异常、整条不显示。）
+             淡入动画、:open、圆角、内距都还在 ControlTheme / 上面的 Setter 里，不受影响。 -->
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="PART_LayoutRoot"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        Padding="{TemplateBinding Padding}"
+                        CornerRadius="{TemplateBinding CornerRadius}">
+                    <ContentPresenter Name="PART_ContentPresenter"
+                                      MaxWidth="{TemplateBinding MaxWidth}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      TextElement.Foreground="#1A1F2C"
+                                      TextBlock.TextWrapping="Wrap" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
     </Style>
 
 </Styles>

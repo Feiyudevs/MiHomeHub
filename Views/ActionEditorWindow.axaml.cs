@@ -60,6 +60,9 @@ public partial class ActionEditorWindow : Window
         Height = Math.Max(360, size.Height);
         Position = _owner.PointToScreen(new Point(0, 0));
 
+        // 遮罩只压主窗口的圆角卡片：四周放投影的留白不该被压暗
+        OverlayWindowChrome.AlignPopup(EditorPopup, _owner);
+
         EditorPopup.CardWidth = Math.Min(500, Math.Max(320, Width - EdgePadding));
         EditorPopup.CardMaxHeight = Math.Max(320, Height - EdgePadding);
     }

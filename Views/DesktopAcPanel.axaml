@@ -157,18 +157,20 @@
             <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
         </Style>
 
-        <!-- ===== 电源键：46 圆，开启态实心紫、关机态透明描边 ===== -->
-        <Style Selector="Button.AcPower">
-            <Setter Property="Width" Value="46" />
-            <Setter Property="Height" Value="46" />
+        <!-- ===== 顶部电源：40 圆，和原来的大圆钮一样大，只是挪到角上给读数让位置 ===== -->
+        <Style Selector="Button.AcPowerSm">
+            <Setter Property="Width" Value="40" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
             <Setter Property="Padding" Value="0" />
-            <Setter Property="CornerRadius" Value="23" />
+            <Setter Property="CornerRadius" Value="20" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="{DynamicResource ZoneLineBrush}" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Transitions">
@@ -177,15 +179,15 @@
                 </Transitions>
             </Setter>
         </Style>
-        <Style Selector="Button.AcPower.on">
+        <Style Selector="Button.AcPowerSm.on">
             <Setter Property="Background" Value="{DynamicResource PowerOnBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
-        <Style Selector="Button.AcPower:pointerover">
+        <Style Selector="Button.AcPowerSm:pointerover">
             <Setter Property="Opacity" Value="0.9" />
         </Style>
-        <Style Selector="Button.AcPower:pressed">
+        <Style Selector="Button.AcPowerSm:pressed">
             <Setter Property="Opacity" Value="0.78" />
         </Style>
     </UserControl.Styles>
@@ -221,7 +223,7 @@
                 <!-- ===== 身份行：一枚紧凑胶囊（点它换空调）+ 独立的分区菜单 ===== -->
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
                     <Button Classes="DskPick" Grid.Column="0" Click="OnAcClick" ToolTip.Tip="更换控制的空调"
-                            HorizontalAlignment="Left" MaxWidth="220">
+                            HorizontalAlignment="Left" MaxWidth="186">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="7">
                             <Border Classes="RoomTag" VerticalAlignment="Center"
                                     IsVisible="{Binding AcRoom, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
@@ -252,6 +254,20 @@
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
                                 VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <!-- 电源：缩成一枚 28 圆放在顶部，右侧整列留给读数 -->
+                        <Button Classes="AcPowerSm" Classes.on="{Binding IsOn}"
+                                IsVisible="{Binding HasPower}" IsEnabled="{Binding IsOnline}"
+                                Command="{Binding TogglePowerCommand}" ToolTip.Tip="电源"
+                                VerticalAlignment="Center">
+                            <Viewbox Width="17" Height="17" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          Data="{StaticResource GeoPower}" />
+                                </Panel>
+                            </Viewbox>
+                        </Button>
                         <!-- 锁定标记：在自己的位置上，不压身份胶囊 -->
                         <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
                                  IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
@@ -277,7 +293,7 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- ===== 主区：左温度环，右侧开机插画 + 室内温度 ===== -->
+                <!-- ===== 主区：左温度环，右侧按设备实际报得出的读数逐枚排开 ===== -->
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16"
                       IsEnabled="{Binding IsOnline}">
 
@@ -313,46 +329,67 @@
                                    Foreground="{DynamicResource DskText3Brush}" />
                     </StackPanel>
 
-                    <!-- 右侧：电源与室内温度上下叠放，两格等高，整体与温度环齐平 -->
-                    <Grid Grid.Column="1" RowDefinitions="*,*" RowSpacing="10">
+                    <!-- 右侧读数区：勾选的外显读数按瀑布流铺（一列放不下自动换行），点一下开「显示读数」 -->
+                    <Border Grid.Column="1" Background="Transparent" Cursor="Hand"
+                            VerticalAlignment="Stretch"
+                            ToolTip.Tip="点击选择要显示的读数"
+                            PointerPressed="OnReadoutsPressed">
+                        <Panel VerticalAlignment="Stretch">
+                            <ItemsControl ItemsSource="{Binding Readouts}" VerticalAlignment="Center"
+                                          IsVisible="{Binding HasReadouts}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <ctl:AdaptiveGridPanel MinItemWidth="74" MaxColumns="2" Spacing="8" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:AcReadoutItem">
+                                        <Border Classes="AcRow" Padding="8,6">
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                        Spacing="1">
+                                                <StackPanel Orientation="Horizontal" Spacing="5"
+                                                            HorizontalAlignment="Center">
+                                                    <Viewbox Width="11" Height="11" Stretch="Uniform"
+                                                             VerticalAlignment="Center">
+                                                        <Panel Width="24" Height="24">
+                                                            <Path StrokeThickness="1.9" StrokeLineCap="Round"
+                                                                  StrokeJoin="Round"
+                                                                  Stroke="{DynamicResource DskText3Brush}"
+                                                                  Data="{Binding Icon}" />
+                                                        </Panel>
+                                                    </Viewbox>
+                                                    <TextBlock Text="{Binding Label}" FontSize="10"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource DskText3Brush}" />
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Value}"
+                                                           FontSize="{Binding ValueFontSize}"
+                                                           FontWeight="SemiBold" HorizontalAlignment="Center"
+                                                           Foreground="{DynamicResource DskTextBrush}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
 
-                        <!-- 上格：电源。整格都是一枚大圆钮的底座，点圆钮开关机 -->
-                        <Border Classes="AcRow" Padding="0" IsVisible="{Binding HasPower}">
-                            <Button Classes="AcPower" Width="40" Height="40"
-                                    Classes.on="{Binding IsOn}" Command="{Binding TogglePowerCommand}"
-                                    ToolTip.Tip="电源"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Viewbox Width="17" Height="17" Stretch="Uniform"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
-                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              Data="{StaticResource GeoPower}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Button>
-                        </Border>
-
-                        <!-- 下格：室内温度，标签带一支温度计，读数放大一档 -->
-                        <Border Classes="AcRow" Grid.Row="1" Padding="10,8">
-                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="4">
-                                <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                            <!-- 一项都没勾时留一枚空位：点这里重新打开读数选择，不会连入口都消失 -->
+                            <Border Classes="AcRow" Padding="10,10" VerticalAlignment="Center"
+                                    IsVisible="{Binding !HasReadouts}">
+                                <StackPanel Orientation="Horizontal" Spacing="6"
+                                            HorizontalAlignment="Center">
                                     <Viewbox Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center">
                                         <Panel Width="24" Height="24">
-                                            <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
+                                            <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
                                                   Stroke="{DynamicResource DskText3Brush}"
-                                                  Data="{StaticResource GeoThermo}" />
+                                                  Data="{StaticResource GeoPlus}" />
                                         </Panel>
                                     </Viewbox>
-                                    <TextBlock Text="室内温度" FontSize="10"
+                                    <TextBlock Text="选择读数" FontSize="11"
                                                Foreground="{DynamicResource DskText3Brush}" />
                                 </StackPanel>
-                                <TextBlock Text="{Binding RoomTempText}" FontSize="19" FontWeight="SemiBold"
-                                           HorizontalAlignment="Center"
-                                           Foreground="{DynamicResource DskTextBrush}" />
-                            </StackPanel>
-                        </Border>
-                    </Grid>
+                            </Border>
+                        </Panel>
+                    </Border>
                 </Grid>
 
                 <!-- ===== 模式行：几个模式钮把轨道宽度平分，选中块和轨道一样铺满 ===== -->

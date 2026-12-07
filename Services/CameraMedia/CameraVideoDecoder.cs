@@ -95,6 +95,8 @@ public sealed class CameraVideoDecoder : IDisposable
     private readonly string _cameraIp;
     /// <summary>电池供电的摄像机：休眠时不接局域网连接，失败提示要按这个说。</summary>
     private readonly bool _batteryPowered;
+    /// <summary>这一路的 did：换码流档位要按它改画面源的源地址。</summary>
+    private readonly string _did;
     private Fmp4LiveSource? _source;
     private Fmp4LiveSource.VideoCodec _codec = Fmp4LiveSource.VideoCodec.Hevc;
     private IntPtr _hevc;
@@ -106,8 +108,14 @@ public sealed class CameraVideoDecoder : IDisposable
     private int _fullWidth;
     private int _fullHeight;
     private int _cropRows;
+    /// <summary>上一次写进日志的裁切行数：同一条流只记一次，不刷屏。</summary>
+    private int _cropLogged;
     private bool _eof;
     private int _frameCount;
+    /// <summary>这次播放开始的时间：高清档连上了却迟迟解不出画面时，用来判断该退低档。</summary>
+    private long _openedAt;
+    /// <summary>本次播放已经退过一次低档，不再反复退。</summary>
+    private bool _qualityRetried;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
 
     public CameraVideoDecoder(string url, string? cameraIp = null, bool batteryPowered = false)
@@ -115,6 +123,17 @@ public sealed class CameraVideoDecoder : IDisposable
         _url = url;
         _cameraIp = cameraIp ?? "";
         _batteryPowered = batteryPowered;
+        var i = url.IndexOf("src=", StringComparison.Ordinal);
+        if (i >= 0)
+        {
+            var did = url[(i + 4)..];
+            var amp = did.IndexOf('&');
+            _did = amp >= 0 ? did[..amp] : did;
+        }
+        else
+        {
+            _did = "";
+        }
     }
 
     public int Width => _width;
@@ -163,8 +182,8 @@ public sealed class CameraVideoDecoder : IDisposable
             if (source == null) return false;
 
             _source = source;
-            source.SampleCaptured += (data, dts, dur, key, cto) => SampleCaptured?.Invoke(data, dts, dur, key, cto);
             _codec = source.Codec;
+            AttachSource(source);
 
             if (OperatingSystem.IsMacOS())
             {
@@ -184,41 +203,12 @@ public sealed class CameraVideoDecoder : IDisposable
                 }
                 if (Debug)
                     Console.WriteLine($"[dec] VideoToolbox 就绪 {(_codec == Fmp4LiveSource.VideoCodec.Hevc ? "HEVC" : "H.264")} {_width}x{_height}");
+                _openedAt = Environment.TickCount64;
                 return true;
             }
 
-            if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
-            {
-                var size = HvcC.ReadSize(source.Extradata!);
-                _width = size.width;
-                _height = size.height;
-
-                _hevc = de265_new_decoder();
-                if (_hevc == IntPtr.Zero)
-                {
-                    error = "内置解码器初始化失败";
-                    return false;
-                }
-                // 缺片 / 丢包的帧里，没解出来的区域是亮绿色。不能整帧丢掉：
-                // 小米 3K 这类流只要首帧有一点缺片，后面所有帧都会被判成坏帧，
-                // 整路永远出不了画面。改成下面按帧裁掉底部那条绿边。
-                de265_start_worker_threads(_hevc, 2);
-                if (Debug) Console.WriteLine($"[dec] libde265 就绪 {_width}x{_height}");
-            }
-            else
-            {
-                var size = AvcC.ReadSize(source.Extradata!);
-                _width = size.width;
-                _height = size.height;
-
-                if (!OpenAvc(out var avcError))
-                {
-                    error = avcError;
-                    return false;
-                }
-                if (Debug) Console.WriteLine($"[dec] OpenH264 就绪 {_width}x{_height}");
-            }
-
+            if (!InitSoftwareDecoder(out error)) return false;
+            _openedAt = Environment.TickCount64;
             return true;
         }
         catch (Exception ex)
@@ -227,6 +217,74 @@ public sealed class CameraVideoDecoder : IDisposable
             Dispose();
             return false;
         }
+    }
+
+    /// <summary>按当前流的编码建软解器：HEVC 走 libde265，H.264 走 OpenH264。</summary>
+    private bool InitSoftwareDecoder(out string error)
+    {
+        error = "";
+        // 换档 / 重开时流可能换了编码或尺寸，裁切状态跟着从头算
+        _fullWidth = 0;
+        _fullHeight = 0;
+        _cropRows = 0;
+        _cropLogged = 0;
+
+        if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
+        {
+            if (_avc != IntPtr.Zero)
+            {
+                try { WelsDestroyDecoder(_avc); } catch { }
+                _avc = IntPtr.Zero;
+                _avcDecode = null;
+            }
+            if (_hevc != IntPtr.Zero)
+            {
+                try { de265_free_decoder(_hevc); } catch { }
+                _hevc = IntPtr.Zero;
+            }
+
+            var size = HvcC.ReadSize(_source!.Extradata!);
+            _width = size.width;
+            _height = size.height;
+
+            _hevc = de265_new_decoder();
+            if (_hevc == IntPtr.Zero)
+            {
+                error = "内置解码器初始化失败";
+                return false;
+            }
+            // 缺片 / 丢包的帧里，没解出来的区域是亮绿色。不能整帧丢掉：
+            // 小米 3K 这类流只要首帧有一点缺片，后面所有帧都会被判成坏帧，
+            // 整路永远出不了画面。改成下面按帧裁掉底部那条绿边。
+            // 4K 机型的帧比 3K 大一倍多，两个线程软解跟不上 20fps，按核数多给几个。
+            de265_start_worker_threads(_hevc, Math.Clamp(Environment.ProcessorCount / 2, 2, 6));
+            if (Debug) Console.WriteLine($"[dec] libde265 就绪 {_width}x{_height}");
+            return true;
+        }
+
+        if (_hevc != IntPtr.Zero)
+        {
+            try { de265_free_decoder(_hevc); } catch { }
+            _hevc = IntPtr.Zero;
+        }
+
+        var avcSize = AvcC.ReadSize(_source!.Extradata!);
+        _width = avcSize.width;
+        _height = avcSize.height;
+
+        if (!OpenAvc(out var avcError))
+        {
+            error = avcError;
+            return false;
+        }
+        if (Debug) Console.WriteLine($"[dec] OpenH264 就绪 {_width}x{_height}");
+        return true;
+    }
+
+    /// <summary>把一路新打开的流接上：录像取样的转发出处都在这里统一挂。</summary>
+    private void AttachSource(Fmp4LiveSource source)
+    {
+        source.SampleCaptured += (data, dts, dur, key, cto) => SampleCaptured?.Invoke(data, dts, dur, key, cto);
     }
 
     /// <summary>
@@ -255,23 +313,51 @@ public sealed class CameraVideoDecoder : IDisposable
         // 整体给 28 秒，再久界面就是在空转，不如早点把原因交给用户
         var budget = Environment.TickCount64 + 28_000;
         CameraStreamFailure last = CameraStreamFailure.None;
+        var downgraded = false;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
+            var attemptStarted = Environment.TickCount64;
             var source = new Fmp4LiveSource();
-            if (source.Open(_url, out var raw)) return source;
+            if (source.Open(_url, out var raw))
+            {
+                // 退低档后真的出流了才把结果记下来，下次不用再白试高清档
+                if (downgraded)
+                    CameraGo2Rtc.ConfirmFallbackQuality(_did,
+                        last.Kind != CameraStreamFailureKind.Transient);
+                return source;
+            }
 
             last = source.Failure;
             source.Dispose();
+            var took = Environment.TickCount64 - attemptStarted;
+
+            CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
+                                + $"耗时={took}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
+
+            // 新机型把高清档放在 3，老机型在 3 上是坏的编码参数（连上就断、出不了参数集）。
+            // 这类失败换一档往往立刻就好，先退到 2 再试一次。
+            // 但整整一个握手超时才回来的失败是设备离线 / 不在同一网络，换档没用，
+            // 而且会让界面白等两轮，所以只在「很快被拒」的时候换档。
+            if (!downgraded && took < 12_000 && last.Kind != CameraStreamFailureKind.StreamMissing
+                && CameraGo2Rtc.TryDowngradeQuality(_did))
+            {
+                downgraded = true;
+                if (Debug) Console.WriteLine($"[dec] 高清档打不开（{last.Raw}），退到 Subtype=2 重试");
+                Thread.Sleep(600);
+                attempt--;   // 换档不算一次重试：外网 / 单次尝试的机型也得给这一档机会
+                continue;
+            }
 
             var retry = last.Retryable && attempt < maxAttempts && Environment.TickCount64 < budget;
-            CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
-                                + $"{(last.Raw.Length > 0 ? last.Raw : raw)}");
             if (!retry) break;
 
             if (Debug) Console.WriteLine($"[dec] 第 {attempt} 次取流失败，重试：{last.Raw}");
             Thread.Sleep(attempt * 600);
         }
+
+        // 低档也打不开：多半是设备离线 / 不在同一网络，不能拿这次失败把这台机型钉死在低档
+        if (downgraded) CameraGo2Rtc.RevertQuality(_did);
 
         // 失败到底是地址变了、不在同一个网络，还是被会话占着：在这里分开说清楚，别让用户去猜
         var diagnosis = CameraNetDiagnostics.Describe(_cameraIp, last, _batteryPowered);
@@ -363,7 +449,17 @@ public sealed class CameraVideoDecoder : IDisposable
         while (!ct.IsCancellationRequested)
         {
             if (TakePicture(ref bgra)) return true;
-            if (_eof) return false;
+
+            // 高清档连上了却一张画面都解不出来：编码参数不认这台机型，退低档重开一次。
+            // 电池摄像机唤醒慢，这个判断只在流已经出了 moov、10 秒还没有一张图时才算数。
+            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > 10_000 && TryRetryLowerQuality())
+                continue;
+
+            if (_eof)
+            {
+                if (TryRetryLowerQuality()) continue;
+                return false;
+            }
 
             if (!_source.TryReadPacket(out var packet))
             {
@@ -375,6 +471,48 @@ public sealed class CameraVideoDecoder : IDisposable
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 高清档解不出画面 / 流刚开就断：换成低一档重新取一次。只做一次，失败就按原样结束。
+    /// </summary>
+    private bool TryRetryLowerQuality()
+    {
+        if (_qualityRetried || OperatingSystem.IsMacOS()) return false;
+        if (!CameraGo2Rtc.TryDowngradeQuality(_did)) return false;
+        _qualityRetried = true;
+
+        if (Debug) Console.WriteLine($"[dec] 高清档没有画面，退到 Subtype=2 重开");
+
+        try { _source?.Dispose(); } catch { }
+        _source = null;
+        _eof = false;
+
+        var source = OpenSource(out var error);
+        if (source == null)
+        {
+            if (Debug) Console.WriteLine($"[dec] 退低档后仍打不开：{error}");
+            CameraGo2Rtc.RevertQuality(_did);
+            return false;
+        }
+
+        _codec = source.Codec;
+        _source = source;
+        AttachSource(source);
+
+        if (!InitSoftwareDecoder(out var initError))
+        {
+            if (Debug) Console.WriteLine($"[dec] 退低档后重新初始化解码器失败：{initError}");
+            try { source.Dispose(); } catch { }
+            _source = null;
+            CameraGo2Rtc.RevertQuality(_did);
+            return false;
+        }
+
+        _openedAt = Environment.TickCount64;
+        // 高清档连上了却解不出画面，是这台机型不认那一档，退低档的结果值得记下来
+        CameraGo2Rtc.ConfirmFallbackQuality(_did, strong: true);
+        return true;
     }
 
     /// <summary>macOS 路径：一帧喂给 VideoToolbox，系统同步解完就把画面交出来。</summary>
@@ -428,7 +566,14 @@ public sealed class CameraVideoDecoder : IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            if (_eof) return false;
+            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > 10_000 && TryRetryLowerQuality())
+                continue;
+
+            if (_eof)
+            {
+                if (TryRetryLowerQuality()) continue;
+                return false;
+            }
 
             if (!_source!.TryReadPacket(out var packet))
             {
@@ -569,8 +714,16 @@ public sealed class CameraVideoDecoder : IDisposable
                 _cropRows = 0;
             }
             var crop = BottomGreenRows(bgra, w, h);
-            if (crop > _cropRows && crop <= Math.Max(4, h / 16)) _cropRows = crop;
+            // 上限按 h/8 给：4K 机的编码高度常比画面多一两行 CTU，绿边可能超过 30 行；
+            // 再大就不像是「补不出来的空行」了，宁可留着也不要一裁裁掉半屏。
+            if (crop > _cropRows && crop <= Math.Max(4, h / 8)) _cropRows = crop;
             if (_cropRows > 0) h -= _cropRows;
+
+            if (_cropRows > 0 && _cropRows != _cropLogged)
+            {
+                _cropLogged = _cropRows;
+                CameraOpenLog.Write($"画面尺寸 {_fullWidth}x{_fullHeight}，底部绿边裁掉 {_cropRows} 行");
+            }
 
             if (w != _width || h != _height) { _width = w; _height = h; }
 

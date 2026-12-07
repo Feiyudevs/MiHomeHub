@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+
 namespace MiHomeHub.Models;
 
 /// <summary>
@@ -35,5 +39,33 @@ public sealed class LightControlSchema
     /// -1 表示该型号枚举里没有这样一档（或规格没给出），拖色温时不做拨回。</summary>
     public int ResetModeValue { get; set; } = -1;
 
+    /// <summary>
+    /// 灯具服务里所有可写的枚举项（模式、光效/律动、场景…）。
+    /// 详情页的灯光面板按这些值表直接铺分段按钮，不再只把 mode 藏在「高级设置」里。
+    /// </summary>
+    public List<LightChoiceGroup> Choices { get; } = new();
+
+    public bool HasChoices => Choices.Count > 0;
+
     public bool Valid => HasBrightness || HasColorTemp;
 }
+
+/// <summary>灯具面板里的一组枚举选项（例如「模式」：阅读 / 影院 / 夜灯）。</summary>
+public sealed class LightChoiceGroup
+{
+    public required int Siid { get; init; }
+    public required int Piid { get; init; }
+    public required string Title { get; init; }
+    public ObservableCollection<LightChoiceOption> Options { get; } = new();
+}
+
+/// <summary>灯具枚举项的一档；选中态跟着设备回读值走。</summary>
+public sealed partial class LightChoiceOption : ObservableObject
+{
+    public required int Value { get; init; }
+    public required string Label { get; init; }
+    public required LightChoiceGroup Group { get; init; }
+
+    [ObservableProperty] private bool _isSelected;
+}
+

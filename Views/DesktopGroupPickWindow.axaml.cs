@@ -61,6 +61,9 @@ public partial class DesktopGroupPickWindow : Window
         Height = Math.Max(360, size.Height);
         Position = _owner.PointToScreen(new Point(0, 0));
 
+        // 遮罩只压主窗口的圆角卡片：四周放投影的留白不该被压暗
+        OverlayWindowChrome.AlignPopup(Card, _owner);
+
         Card.CardWidth = Math.Min(460, Math.Max(340, Width - EdgePadding));
         Card.CardMaxHeight = Math.Max(320, Height - EdgePadding);
     }

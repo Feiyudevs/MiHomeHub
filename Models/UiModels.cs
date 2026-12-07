@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -181,7 +182,9 @@ public sealed partial class DeviceGroup : ObservableObject
 {
     public required string Name { get; init; }
     public required int Total { get; init; }
-    public required List<MijiaDevice> Items { get; init; }
+
+    /// <summary>这一组里当前上屏的卡片（已按手动顺序 / 名称排好）。拖拽排序直接 Move 这一份，UI 增量跟随。</summary>
+    public required ObservableCollection<MijiaDevice> Items { get; init; }
     public string TitleText => $"{Name} · {Items.Count} 台设备";
 
     /// <summary>房间图标 key：与侧栏房间同一套匹配规则，标题左侧显示的图标因此两处一致。</summary>

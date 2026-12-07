@@ -31,11 +31,12 @@ public partial class MainWindow
     private DispatcherTimer? _contentReleaseTimer;
 
     /// <summary>
-    /// 收进托盘后主界面内容的保留时长。以前一隐藏就把整棵树拆掉、紧接着做两轮压缩 GC，
-    /// 再点托盘图标又要整棵重建 —— 用户看到的就是「点了没反应，过半天窗口才出来」。
-    /// 先留这么久，期间唤回是秒开；超过才拆树回收内存，常驻托盘的空闲进程照样能瘦下来。
+    /// 收进托盘 / 最小化后主界面内容的保留时长。留着是为了唤回时秒开（不重建），
+    /// 超过就拆树回收内存。
+    /// 2.5 秒不是随手取的：拆树后还要等 400ms 放掉抽屉/遮罩动画的引用，再跑一轮完整 GC 与
+    /// 工作集收缩，加起来正好「收起到内存落地 3 秒」。以前是 60 秒，常驻态的占用要等一分钟才降。
     /// </summary>
-    private static readonly TimeSpan ContentKeepAlive = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ContentKeepAlive = TimeSpan.FromMilliseconds(2500);
 
     private bool _deferInitialContent;
     private bool _presentingHiddenFrame;
@@ -103,7 +104,10 @@ public partial class MainWindow
         _contentReleaseTimer.Tick += (_, _) =>
         {
             StopContentRelease();
-            if (_memoryTrimmersClosed || IsVisible) return;
+            if (_memoryTrimmersClosed) return;
+            // 最小化时 IsVisible 仍然是 true（窗口只是缩到任务栏，不算隐藏），
+            // 只判可见性的话最小化永远走不到回收，而且 timer 已经停了、不会再来一次。
+            if (IsVisible && WindowState != WindowState.Minimized) return;
             // 静默启动那种从没建过界面的情况不必再走一帧
             if (_mainContentRoot is null) return;
             ReleaseMainContent();
@@ -208,8 +212,8 @@ public partial class MainWindow
     private void RequestReleasedContentTrim()
     {
         if (_memoryTrimmersClosed) return;
-        // 抽屉/遮罩最多约300ms才释放动画引用，等它们结束后再收旧树。
-        _releasedContentTrimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+        // 抽屉/遮罩最多约300ms才释放动画引用，等它们结束后再收旧树（留一点余量）。
+        _releasedContentTrimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _releasedContentTrimTimer.Tick -= OnReleasedContentTrim;
         _releasedContentTrimTimer.Tick += OnReleasedContentTrim;
         _releasedContentTrimTimer.Stop();
@@ -219,7 +223,9 @@ public partial class MainWindow
     private void OnReleasedContentTrim(object? sender, EventArgs e)
     {
         _releasedContentTrimTimer?.Stop();
-        if (!IsMainContentLoaded) MemoryTrimmer.TrimReleasedUi();
+        // 前面这 400ms 已经把抽屉/遮罩的动画引用放掉了，这里不再叠加延迟：
+        // 拆树(2.5s) + 400ms ≈ 2.9 秒开始回收，GC 跑完正好落在 3 秒上下。
+        if (!IsMainContentLoaded) MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
     }
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

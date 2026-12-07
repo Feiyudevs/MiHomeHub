@@ -72,7 +72,7 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>加号图标：这是「加入」动作。</summary>
     public Geometry CardMenuIcon => CardMenuIcons.Add;
 
-    /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（只影响主列表，控制、场景、统计照旧）。</summary>
+    /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（藏起来后不再计入首页的类型卡与统计清单）。</summary>
     public ICommand? HideCardCommand => HideDeviceCommand;
 
     /// <summary>主列表右键：打开这台设备的抽屉，并把名称 / 房间 / 图标弹窗摆到窗口中央。</summary>
@@ -96,6 +96,8 @@ public partial class MainViewModel : IDeviceCardHost
         AppSettingsStore.SetHiddenDids(_hiddenDids);
 
         ApplyFilter();
+        // 类型卡数字与统计清单都按「没隐藏的」算：藏 / 放回来要当场跟着变，不必等下一拍轮询
+        UpdateStats();
         RebuildHomeGroups();
         Log(hide
             ? $"已隐藏设备「{device.CardName}」，可在列表末尾的「已隐藏」里找回"

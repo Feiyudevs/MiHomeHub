@@ -296,10 +296,34 @@ public partial class MijiaDevice : ObservableObject
     // ===== 环境读数：轮询回填，卡片副标题与环境概览共用 =====
 
     /// <summary>最近一次读到的温度（℃，已按 0.1 单位缩回）；null 表示这台设备没有温度读数。</summary>
-    [JsonIgnore] public double? TemperatureC { get; set; }
+    [JsonIgnore]
+    public double? TemperatureC
+    {
+        get => _temperatureC;
+        set
+        {
+            if (_temperatureC == value) return;
+            _temperatureC = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private double? _temperatureC;
 
     /// <summary>最近一次读到的相对湿度（%，已按 0.1 单位缩回）。</summary>
-    [JsonIgnore] public double? Humidity { get; set; }
+    [JsonIgnore]
+    public double? Humidity
+    {
+        get => _humidity;
+        set
+        {
+            if (_humidity == value) return;
+            _humidity = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private double? _humidity;
 
     // ===== 人体传感器 / 人在传感器：有人有无、最近活动、照度 =====
 
@@ -460,7 +484,19 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>最近一次读到的瞬时功率（W）。只认 electric-power（功率），
     /// 不认 power-consumption（累计电量）。null 表示这台设备没有计量能力/没读到。</summary>
-    [JsonIgnore] public double? PowerWatts { get; set; }
+    [JsonIgnore]
+    public double? PowerWatts
+    {
+        get => _powerWatts;
+        set
+        {
+            if (_powerWatts == value) return;
+            _powerWatts = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private double? _powerWatts;
 
     /// <summary>最近一次读到的累计耗电量（kWh，power-consumption 计数器）。空调、浴霸这类
     /// 只报累计电量、没有瞬时功率；首页用电卡用相邻两次读数的差值折出这一段用了多少度。</summary>
@@ -1472,6 +1508,23 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
+    /// 是否路由器：详情顶部固定补一枚「重启」快捷动作。
+    /// 路由器的规格来自云端机型档，有的型号只回了属性没带 reboot 动作，出现「一台有重启、一台没有」。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRouter
+    {
+        get
+        {
+            if (Category.Contains("router", StringComparison.Ordinal)) return true;
+            var m = Model.ToLowerInvariant();
+            return Category.Length == 0 && (m.Contains(".router.", StringComparison.Ordinal) ||
+                                            m.StartsWith("xiaomi.router", StringComparison.Ordinal) ||
+                                            m.StartsWith("redmi.router", StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
     /// 带摄像头的触屏音箱 / 智能家庭屏：规格里没有 camera 服务，只能按型号认。
     /// 家庭屏 6 的麦克风要在画面源里显式下发 cmdAudioStart 才会出音频，
     /// 其余几款目前仍按「只有画面轨」处理，避免画面源等一条不存在的音轨超时。
@@ -2081,6 +2134,54 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore] public bool HasColorTemp => LightSchema?.HasColorTemp ?? true;
 
+    /// <summary>灯光面板里有没有模式 / 光效这类枚举卡。</summary>
+    [JsonIgnore] public bool HasLightChoices => LightSchema is { HasChoices: true };
+
+    /// <summary>把轮询 / 首读到的值铺回模式、光效的选中态；没读到（或值不在表里）就保持原样。</summary>
+    public void ApplyLightChoiceValues(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (LightSchema is not { HasChoices: true } schema) return;
+        foreach (var group in schema.Choices)
+        {
+            if (!map.TryGetValue((TargetDid, group.Siid, group.Piid), out var raw) || raw is null) continue;
+            var value = ChoiceInt(raw);
+            SelectLightChoice(group, value);
+            if (schema.ModePiid > 0 && group.Siid == schema.ModeSiid && group.Piid == schema.ModePiid)
+                LightMode = value;
+        }
+    }
+
+    /// <summary>按 siid / piid 回填一档（色温拨回预设时用）。</summary>
+    public void ApplyLightChoiceValue(int siid, int piid, int value)
+    {
+        if (LightSchema is not { HasChoices: true } schema) return;
+        foreach (var group in schema.Choices)
+            if (group.Siid == siid && group.Piid == piid)
+            {
+                SelectLightChoice(group, value);
+                return;
+            }
+    }
+
+    /// <summary>把某组选项切到指定值；值不在值表里时不动，避免云端返回过渡态把按钮全灭掉。</summary>
+    public void SelectLightChoice(LightChoiceGroup group, int value)
+    {
+        var matched = group.Options.Any(option => option.Value == value);
+        if (!matched) return;
+        foreach (var option in group.Options)
+            option.IsSelected = option.Value == value;
+    }
+
+    private static int ChoiceInt(object value) => value switch
+    {
+        int i => i,
+        long l => (int)l,
+        double d => (int)Math.Round(d),
+        float f => (int)Math.Round(f),
+        string s when int.TryParse(s, out var i) => i,
+        _ => int.MinValue
+    };
+
     /// <summary>抽屉里那行量程说明，如「范围 3000K – 6500K」。</summary>
     [JsonIgnore] public string ColorTempRangeText => $"范围 {ColorTempMin:0}K – {ColorTempMax:0}K";
 
@@ -2127,6 +2228,7 @@ public partial class MijiaDevice : ObservableObject
     partial void OnLightSchemaChanged(LightControlSchema? value)
     {
         OnPropertyChanged(nameof(HasColorTemp));
+        OnPropertyChanged(nameof(HasLightChoices));
         OnPropertyChanged(nameof(SpecColorTempMin));
         OnPropertyChanged(nameof(SpecColorTempMax));
         OnPropertyChanged(nameof(ColorTempMin));
@@ -2242,6 +2344,36 @@ public partial class MijiaDevice : ObservableObject
                     break;
                 }
             }
+        }
+
+        // 灯具面板直接铺「模式 / 光效」：light 服务里所有带值表的可写枚举项都收进来。
+        // 以前 mode 只躺在高级设置的下拉里，用户看不到这盏灯到底有哪几档。
+        foreach (var p in spec.Properties
+                     .Where(p => p.Writable && p.IsNumeric && p.Options.Count >= 2 &&
+                                 (p.ServiceName is "light" or "lamp" ||
+                                  (IsBathHeater && BathHeaterSchema.IsLightService(p.ServiceName))))
+                     .GroupBy(p => (p.Siid, p.Piid))
+                     .Select(g => g.First()))
+        {
+            // 亮度和色温已经各有滑杆，不再当枚举铺一遍；浴霸照明的模式已由顶部功能键覆盖
+            if (p.Name is "brightness" or "color-temperature" or "on") continue;
+            if (IsBathHeater && BathHeaterSchema.IsLightService(p.ServiceName) && p.Name == "mode") continue;
+
+            var title = p.Name == "mode"
+                ? "模式"
+                : string.IsNullOrWhiteSpace(p.Desc) ? p.Name : p.Desc;
+            var group = new LightChoiceGroup { Siid = p.Siid, Piid = p.Piid, Title = title };
+            foreach (var o in p.Options)
+            {
+                if (string.IsNullOrWhiteSpace(o.Label)) continue;
+                group.Options.Add(new LightChoiceOption
+                {
+                    Value = o.Value,
+                    Label = o.Label,
+                    Group = group
+                });
+            }
+            if (group.Options.Count >= 2) schema.Choices.Add(group);
         }
 
         LightSchema = schema.Valid ? schema : null;

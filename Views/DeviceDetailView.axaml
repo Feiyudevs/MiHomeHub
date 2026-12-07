@@ -116,6 +116,58 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <!-- 极客版地址栏：地址前缀和「自动查找」塞进输入框自带的左右内容槽，
+             整条只留输入框一层描边，焦点态直接复用全局输入框样式 -->
+        <Style Selector="TextBox.HubAddr">
+            <Setter Property="MinHeight" Value="40" />
+            <Setter Property="Padding" Value="4,0,10,0" />
+            <Setter Property="FontSize" Value="13.5" />
+        </Style>
+        <!-- 地址栏右端的「自动查找」：纯文字热点，不铺底；悬停只把字和放大镜提亮 -->
+        <Style Selector="Button.HubFind">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <!-- 文字与放大镜的颜色只由样式给，元素上不写本地值，悬停才盖得上去 -->
+        <Style Selector="Button.HubFind TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.HubFind Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Button.HubFind:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.HubFind:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.HubFind:pressed TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.HubFind:pressed Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 打开结果 / 扫描结果的回执条：淡紫底一次性浮出，不占常驻版面 -->
+        <Style Selector="Border.HubHint">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Padding" Value="10,8" />
+        </Style>
         <!-- 摄像头录像中：按钮压一层红底，和放大窗顶栏那颗键是同一套观感 -->
         <Style Selector="Button.SegBtn.CamRec /template/ Border#Bd">
             <Setter Property="Background" Value="#26E2483D" />
@@ -1370,6 +1422,39 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
+            <!-- 模式 / 光效：规格里有哪些档就铺哪几枚（阅读、影院、夜灯、呼吸、流光……），
+                 以前这些值表只藏在高级设置的下拉里 -->
+            <ItemsControl ItemsSource="{Binding DrawerDevice.LightSchema.Choices}"
+                          IsVisible="{Binding DrawerDevice.HasLightChoices}">
+                <!-- 每一类枚举（模式 / 默认上电状态 / 光效…）各是一张卡，必须和外层那几张一样留 12：
+                     ItemsControl 默认面板是 Spacing=0 的 StackPanel，两张卡会首尾贴着，只剩圆角处的缺口 -->
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="12" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:LightChoiceGroup">
+                        <Border Classes="DrCard">
+                            <StackPanel Spacing="9">
+                                <TextBlock Text="{Binding Title}" FontSize="12.5"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <Border Classes="SegTrack">
+                                    <ItemsControl ItemsSource="{Binding Options}"
+                                                  ItemTemplate="{StaticResource LightChoiceOptionTemplate}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
             <TextBlock Classes="Hint" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                        Text="拖动滑杆，松手后生效" />
         </StackPanel>
@@ -1973,35 +2058,101 @@
              端口固定 80（实时通道 8082），所以只需要网关 IP：云端带 localip 就用它，否则自动扫描 / 手填 -->
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsHub}">
             <Border Classes="DrCard">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="自动化极客版" FontSize="14" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Classes="Hint" TextWrapping="Wrap"
-                               Text="这台网关自带一个网页版编辑器，端口是固定的 80（实时通道 8082），不用额外装东西。登录码是一次性的，只能在米家 App 里现取。" />
-                    <TextBlock Classes="Hint" TextWrapping="Wrap" Text="{Binding HubGeekHint}"
-                               IsVisible="{Binding HubGeekHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                    <Grid ColumnDefinitions="*,Auto">
-                        <TextBox Text="{Binding HubGeekIp, Mode=TwoWay}"
-                                 Watermark="网关 IP，如 192.168.31.25" />
-                        <Button Grid.Column="1" Classes="SegMini" Content="自动查找"
-                                Margin="8,0,0,0" Command="{Binding FindHubGatewayCommand}" />
+                <StackPanel Spacing="12">
+                    <!-- 标题行：和智能场景 / 高级设置同一套图标底座，紫色区分「网关自托管」这层身份 -->
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                        <Border Classes="SecIcon" Background="{DynamicResource PurpleSoftBrush}">
+                            <Viewbox Width="18" Height="18" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoBolt}"
+                                          Stroke="{DynamicResource PurpleBrush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="自动化极客版" FontSize="14" FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextBrush}" />
                     </Grid>
-                    <Border Classes="SegTrack">
-                        <UniformGrid Columns="2">
-                            <Button Classes="SegBtn" Content="打开极客版"
-                                    Command="{Binding OpenHubGeekCommand}" />
-                            <Button Classes="SegBtn" Content="登录码在哪看"
-                                    Command="{Binding ToggleHubGeekHelpCommand}" />
-                        </UniformGrid>
+                    <TextBlock Classes="Hint" TextWrapping="Wrap"
+                               Text="网关自带的网页编辑器，登录码在米家 App 现取。" />
+
+                    <!-- 地址栏：端口这类细节收进悬停提示，界面上只留「http:// + IP」 -->
+                    <TextBox Classes="HubAddr"
+                             Text="{Binding HubGeekIp, Mode=TwoWay}"
+                             Watermark="192.168.31.25"
+                             ToolTip.Tip="浏览器直接访问网关 80 端口（实时通道 8082），不用另装客户端">
+                        <TextBox.InnerLeftContent>
+                            <TextBlock Text="http://" FontSize="12.5" VerticalAlignment="Center"
+                                       Margin="12,0,2,0"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </TextBox.InnerLeftContent>
+                        <TextBox.InnerRightContent>
+                            <Button Classes="HubFind" Margin="0,0,4,0"
+                                    Command="{Binding FindHubGatewayCommand}"
+                                    ToolTip.Tip="在局域网里自动查找网关">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path Width="11" Height="11" Stretch="Uniform"
+                                          Data="{StaticResource GeoSearch}" StrokeThickness="1.5"
+                                          VerticalAlignment="Center" />
+                                    <TextBlock Text="自动查找" FontSize="11.5"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </TextBox.InnerRightContent>
+                    </TextBox>
+
+                    <!-- 打开 / 扫描的回执：一次操作一条，没内容整条收起 -->
+                    <Border Classes="HubHint"
+                            IsVisible="{Binding HubGeekHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Text="{Binding HubGeekHint}" TextWrapping="Wrap"
+                                   FontSize="11.5" LineHeight="17"
+                                   Foreground="{DynamicResource Text2Brush}" />
                     </Border>
-                    <StackPanel Spacing="6" IsVisible="{Binding IsHubGeekHelpExpanded}">
-                        <TextBlock Classes="Hint" TextWrapping="Wrap"
-                                   Text="1. 手机打开米家 App，进这台网关的设备页 → 右上角「…」 → 中枢功能。" />
-                        <TextBlock Classes="Hint" TextWrapping="Wrap"
-                                   Text="2. 「自动化极客版」一栏会显示 IP 和 6 位登录码；过期了点「重新获取登录码」。这里一般已经自动填好 IP。" />
-                        <TextBlock Classes="Hint" TextWrapping="Wrap"
-                                   Text="3. 点「打开极客版」进浏览器，输入那 6 位码即可。同一个浏览器登录过，之后不用再输。" />
-                    </StackPanel>
+
+                    <!-- 两个动作：打开是主按钮，登录码说明是次按钮，两格等分整行 -->
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                        <Button Classes="BtnPrimary" Height="36"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding OpenHubGeekCommand}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="打开极客版" FontSize="12.5"
+                                           Foreground="{DynamicResource MainActionInkBrush}" />
+                                <Path Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center"
+                                      Data="{StaticResource GeoZoom}"
+                                      Stroke="{DynamicResource MainActionInkBrush}" StrokeThickness="1.8" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" Classes="BtnGhost" Height="36" Padding="12,0"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding ToggleHubGeekHelpCommand}"
+                                Content="{Binding IsHubGeekHelpExpanded, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='收起说明|登录码在哪看'}" />
+                    </Grid>
+
+                    <!-- 登录码三步：编号列单独一列，步骤之间靠行距分开，不再三行灰字糊成一段 -->
+                    <Border Classes="DrSubCard" IsVisible="{Binding IsHubGeekHelpExpanded}">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <TextBlock Text="1" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent2Brush}" />
+                                <TextBlock Grid.Column="1" Classes="Hint" TextWrapping="Wrap"
+                                           Text="手机打开米家 App，进这台网关的设备页 → 右上角「…」 → 中枢功能。" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <TextBlock Text="2" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent2Brush}" />
+                                <TextBlock Grid.Column="1" Classes="Hint" TextWrapping="Wrap"
+                                           Text="「自动化极客版」一栏显示 IP 和 6 位登录码；过期了点「重新获取登录码」。" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                <TextBlock Text="3" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource Accent2Brush}" />
+                                <TextBlock Grid.Column="1" Classes="Hint" TextWrapping="Wrap"
+                                           Text="点「打开极客版」进浏览器，输入那 6 位码；同一个浏览器登录过就不用再输。" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
         </StackPanel>

@@ -164,6 +164,7 @@
                             ShowMeanLine="{Binding ShowMeanLine}"
                             Lows="{Binding Lows}"
                             Highs="{Binding Highs}"
+                            MarkedIndices="{Binding MarkedIndices}"
                             XLabels="{Binding XLabels}"
                             Baseline="{Binding Baseline}"
                             HighlightIndex="{Binding HighlightIndex}"

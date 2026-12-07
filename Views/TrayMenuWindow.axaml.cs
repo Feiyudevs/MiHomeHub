@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -46,6 +47,11 @@ public partial class TrayMenuWindow : Window
     // 点托盘图标时窗口会先失活隐藏，紧接着才收到 Clicked；用时间戳区分「关闭」和「重新打开」
     private long _hiddenAt;
 
+    // 音量滑条：只有真实拖动 / 键盘 / 滚轮才算用户改动，轮询回填不能被当成音量下发
+    private bool _volPointerInput;
+    private bool _volKeyInput;
+    private bool _volWheelInput;
+
     // 上一次真正弹出来的时刻：同一次右键又来一条开窗消息时靠它挡掉，避免卡片当面再开一次
     private long _openedAt;
 
@@ -79,6 +85,7 @@ public partial class TrayMenuWindow : Window
         InitializeComponent();
         _vm = vm;
         DataContext = vm;
+        WireVolumeSlider();
 
         // 入场动画挂在包住两张卡的那层网格上：两张卡要一起弹出来，分开挂会各动各的
         Root.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
@@ -348,6 +355,8 @@ public partial class TrayMenuWindow : Window
         if (!IsVisible) return;
         // 窗口 Hide 不会带走 Popup：下拉开着时先把它一起收起，否则会留在桌面上
         SpeakerPicker.CloseDropDown();
+        // 收起时滑条可能正被拖着：清掉输入标记，下次轮询回填不会被当成用户改音量
+        _volPointerInput = _volKeyInput = _volWheelInput = false;
         Hide();
         _hiddenAt = Environment.TickCount64;
     }
@@ -608,6 +617,44 @@ public partial class TrayMenuWindow : Window
             if (overlapW > width / 2 && overlapH > height / 2) return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// 媒体卡里的音量条：滑杆双向绑当前音箱的 SpeakerVolume，
+    /// 只有真实拖动 / 键盘 / 滚轮引起的值变化才下发（轮询回填不算），
+    /// 提交走主视图模型那条 600ms 节流，与主界面音乐浮层、桌面媒体卡同一条路径。
+    /// </summary>
+    private void WireVolumeSlider()
+    {
+        var slider = TrayVolSlider;
+        slider.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) _volPointerInput = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.AddHandler(PointerReleasedEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(PointerCaptureLostEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Direct, handledEventsToo: true);
+        slider.AddHandler(Thumb.DragCompletedEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+                _volKeyInput = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.AddHandler(KeyUpEvent, (_, _) => _volKeyInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(PointerWheelChangedEvent, (_, _) =>
+        {
+            _volWheelInput = true;
+            Dispatcher.UIThread.Post(() => _volWheelInput = false);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Slider.ValueProperty) return;
+            if ((_volPointerInput || _volKeyInput || _volWheelInput) && _vm.MediaSpeaker is { } device)
+                _vm.ScheduleSpeakerVolumeCommit(device);
+        };
     }
 
     /// <summary>当前鼠标位置（物理像素）。跨平台：Windows 走 user32，macOS 走 CoreGraphics。</summary>

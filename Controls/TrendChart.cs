@@ -130,6 +130,13 @@ public class TrendChart : Control
     public static readonly StyledProperty<int> HighlightIndexProperty =
         AvaloniaProperty.Register<TrendChart, int>(nameof(HighlightIndex), -1);
 
+    /// <summary>
+    /// 要重点标注的点（下标）：称重这类记录里，光脚测到身体成分的那几次会多套一圈描边，
+    /// 一眼能看出哪些点带详情、哪些只是称了个体重。
+    /// </summary>
+    public static readonly StyledProperty<IReadOnlyList<int>?> MarkedIndicesProperty =
+        AvaloniaProperty.Register<TrendChart, IReadOnlyList<int>?>(nameof(MarkedIndices));
+
     /// <summary>线末端是否画当前读数光点。</summary>
     public static readonly StyledProperty<bool> ShowEndDotProperty =
         AvaloniaProperty.Register<TrendChart, bool>(nameof(ShowEndDot), true);
@@ -166,7 +173,7 @@ public class TrendChart : Control
             IsBarsProperty, HighlightIndexProperty, ShowEndDotProperty, ThicknessProperty,
             UnitTextProperty, TimeStepMinutesProperty, XLabelsProperty, TipBackgroundProperty, TipForegroundProperty,
             IsDailyBarsProperty, IsDotsProperty, ShowBandProperty, ShowMeanLineProperty, BaselineProperty,
-            LowsProperty, HighsProperty);
+            LowsProperty, HighsProperty, MarkedIndicesProperty);
     }
 
     /// <summary>序列换新时开一段过渡；卡片里后长出来的图也淡入，不整块突然亮起。</summary>
@@ -274,6 +281,12 @@ public class TrendChart : Control
     {
         get => GetValue(ShowMeanLineProperty);
         set => SetValue(ShowMeanLineProperty, value);
+    }
+
+    public IReadOnlyList<int>? MarkedIndices
+    {
+        get => GetValue(MarkedIndicesProperty);
+        set => SetValue(MarkedIndicesProperty, value);
     }
 
     public double Baseline
@@ -798,7 +811,25 @@ public class TrendChart : Control
                 context.DrawEllipse(new SolidColorBrush(Color.FromArgb(30, glow.R, glow.G, glow.B)),
                     null, p, 6, 6);
             context.DrawEllipse(stroke, null, p, 3, 3);
+
+            // 带身体成分的那几次多套一圈：只加一圈细描边，不放大点、不换色，
+            // 免得曲线看起来像有两套量级。
+            if (color is { } markColor && IsMarked(i))
+            {
+                context.DrawEllipse(null,
+                    new Pen(new SolidColorBrush(Color.FromArgb(150, markColor.R, markColor.G, markColor.B)), 1.2),
+                    p, 5.6, 5.6);
+            }
         }
+    }
+
+    private bool IsMarked(int index)
+    {
+        var marked = MarkedIndices;
+        if (marked is null || marked.Count == 0) return false;
+        for (var i = 0; i < marked.Count; i++)
+            if (marked[i] == index) return true;
+        return false;
     }
 
     private static double At(IReadOnlyList<double>? series, int index) =>

@@ -107,6 +107,33 @@ public static class AppSettingsStore
     /// <summary>侧栏房间的自定义顺序（不含「全部」）；空表示仍按设备数量自动排。</summary>
     public static string[] RoomOrder { get; private set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 房间内设备卡的手动顺序：key = 房间名，value = 卡片的 CardKey（普通设备 did、按键卡 did#siid）。
+    /// 缺这个房间 = 仍按名称自动排；列表里没出现的新设备接在末尾按名称排。
+    /// </summary>
+    private static Dictionary<string, string[]> _roomDeviceOrder = new(StringComparer.Ordinal);
+
+    /// <summary>这个房间记下的手动卡片顺序；没拖过返回空数组。</summary>
+    public static IReadOnlyList<string> GetRoomDeviceOrder(string room) =>
+        !string.IsNullOrEmpty(room) && _roomDeviceOrder.TryGetValue(room, out var keys)
+            ? keys
+            : Array.Empty<string>();
+
+    /// <summary>记住这个房间的卡片顺序；传空 = 回到按名称自动排。</summary>
+    public static void SetRoomDeviceOrder(string room, IEnumerable<string> keys)
+    {
+        if (string.IsNullOrWhiteSpace(room)) return;
+        var next = keys.Where(k => !string.IsNullOrEmpty(k)).Distinct(StringComparer.Ordinal).ToArray();
+        if (next.Length == 0)
+        {
+            if (_roomDeviceOrder.Remove(room)) Save();
+            return;
+        }
+        if (_roomDeviceOrder.TryGetValue(room, out var old) && old.SequenceEqual(next)) return;
+        _roomDeviceOrder[room] = next;
+        Save();
+    }
+
     /// <summary>true = 设备列表不显示墙壁开关 / 场景按键（多键并入所属开关）；false = 全部显示。</summary>
     public static bool HideSwitches { get; private set; }
 
@@ -272,6 +299,18 @@ public static class AppSettingsStore
 
     /// <summary>「预览数据」说明弹窗是否已经自动提示过：只自动弹一次，之后点卡片上的「预览」标识再看。</summary>
     public static bool TrendPreviewNoticeSeen { get; private set; }
+
+    /// <summary>
+    /// 设备状态轮询间隔（秒）：列表与详情共用这一拍，默认 10 秒。
+    /// 只收 5 / 10 / 15 / 30 / 60 这几档：再快对云端是无谓压力，再慢界面就不跟手了。
+    /// </summary>
+    public static int PollIntervalSeconds { get; private set; } = 10;
+
+    /// <summary>
+    /// 主窗口收起、桌面上还有组件分区时的降频轮询间隔（秒），默认 30 秒。
+    /// 只收 30 / 60 / 120 / 300 四档，且运行时会钳到不短于前台间隔。
+    /// </summary>
+    public static int BackgroundPollIntervalSeconds { get; private set; } = 30;
 
     /// <summary>
     /// 界面缩放：<c>auto</c> = 按当前屏幕工作区自动挑档；也可以写死成 1 / 0.95 / 0.9 / 0.85 / 0.8。
@@ -467,6 +506,16 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("trendPreviewNoticeSeen", out var tpn))
                 TrendPreviewNoticeSeen = tpn.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("pollIntervalSeconds", out var pis) && pis.ValueKind == JsonValueKind.Number)
+            {
+                var secs = (int)Math.Round(pis.GetDouble());
+                if (secs is 5 or 10 or 15 or 30 or 60) PollIntervalSeconds = secs;
+            }
+            if (root.TryGetProperty("backgroundPollIntervalSeconds", out var bps) && bps.ValueKind == JsonValueKind.Number)
+            {
+                var secs = (int)Math.Round(bps.GetDouble());
+                if (secs is 30 or 60 or 120 or 300) BackgroundPollIntervalSeconds = secs;
+            }
             if (root.TryGetProperty("uiScale", out var uis))
             {
                 // 数字与字符串两种写法都收：写成 0.9 或 "0.9" / "auto" 都算
@@ -482,6 +531,19 @@ public static class AppSettingsStore
                     if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } name)
                         order.Add(name);
                 RoomOrder = order.ToArray();
+            }
+            if (root.TryGetProperty("roomDeviceOrder", out var rdo) && rdo.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in rdo.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var keys = new List<string>();
+                    foreach (var key in item.Value.EnumerateArray())
+                        if (key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 } value &&
+                            !keys.Contains(value))
+                            keys.Add(value);
+                    if (keys.Count > 0) _roomDeviceOrder[item.Name] = keys.ToArray();
+                }
             }
             if (root.TryGetProperty("lightRanges", out var lr) && lr.ValueKind == JsonValueKind.Object)
             {
@@ -980,6 +1042,24 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>前台状态轮询间隔（秒）：只认 5 / 10 / 15 / 30 / 60，其余落回 10 秒默认。</summary>
+    public static void SetPollIntervalSeconds(int seconds)
+    {
+        var value = seconds is 5 or 10 or 15 or 30 or 60 ? seconds : 10;
+        if (PollIntervalSeconds == value) return;
+        PollIntervalSeconds = value;
+        Save();
+    }
+
+    /// <summary>后台降频间隔（秒）：只认 30 / 60 / 120 / 300，其余落回 30 秒默认。</summary>
+    public static void SetBackgroundPollIntervalSeconds(int seconds)
+    {
+        var value = seconds is 30 or 60 or 120 or 300 ? seconds : 30;
+        if (BackgroundPollIntervalSeconds == value) return;
+        BackgroundPollIntervalSeconds = value;
+        Save();
+    }
+
     /// <summary>用电卡选中的范围：0 = 今日逐小时，7 / 30 / 180 / 365 = 近几天逐日；没选过先按近 30 天，
     /// 首次打开时界面会按家里现有的用电记录再挑一个最合适的跨度。</summary>
     public static int GetPowerRange()
@@ -1164,6 +1244,7 @@ public static class AppSettingsStore
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
+            roomDeviceOrder = _roomDeviceOrder,
             go2rtcBase = Go2rtcBase,
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
@@ -1179,6 +1260,8 @@ public static class AppSettingsStore
             dataBoardHidden = DataBoardHidden,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
+            pollIntervalSeconds = PollIntervalSeconds,
+            backgroundPollIntervalSeconds = BackgroundPollIntervalSeconds,
             uiScale = UiScale,
             lightRanges = _lightRanges,
             roomOverrides = _roomOverrides,

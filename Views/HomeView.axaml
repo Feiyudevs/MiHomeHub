@@ -168,6 +168,39 @@
             <Setter Property="Opacity" Value="1" />
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
+
+        <!-- ======== 房间宫格：长按拖拽排序 ======== -->
+        <!-- 被拎起的那张：浮到最上层，阴影抬高一层，卡内控件也不再接指针（拖动全程由宫格接管） -->
+        <Style Selector="ItemsControl ContentPresenter.drag-lift">
+            <Setter Property="Panel.ZIndex" Value="60" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+        <Style Selector="ItemsControl ContentPresenter.drag-lift ctl|DeviceCardButton.DevCard /template/ Border#Shadow">
+            <Setter Property="BoxShadow" Value="0 16 38 0 #40000000, 0 4 10 0 #26000000" />
+        </Style>
+        <!-- 落点那一张：淡下去，给上面的落点框让位，一眼看出松手会落在哪 -->
+        <Style Selector="ItemsControl ContentPresenter.drop-target">
+            <Setter Property="Opacity" Value="0.42" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <!-- 落点框：圆角跟卡片一致，主色淡底 + 细描边，拖动时只画这一只框 -->
+        <Style Selector="Rectangle.DeviceDrop">
+            <Setter Property="IsVisible" Value="False" />
+            <Setter Property="RadiusX" Value="16" />
+            <Setter Property="RadiusY" Value="16" />
+            <Setter Property="Fill" Value="{DynamicResource AccentDropFillBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource AccentDropLineBrush}" />
+            <Setter Property="StrokeThickness" Value="1.6" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
     </UserControl.Styles>
     <UserControl.Resources>
         <!-- 三张趋势卡抽成模板：常规状态排进宫格，只剩一张时同一份模板也能挪到与快捷场景并排的位置 -->
@@ -591,6 +624,13 @@
                                     <TextBlock Text="{Binding ScaleTrendDelta}" FontSize="10"
                                                Foreground="{DynamicResource Text3Brush}" />
                                 </Border>
+                                <!-- 带身体成分的那次常显这枚小标：成分不是天天都有，标出来才知道哪次能看详情 -->
+                                <Button Classes="TrendChipBtn" IsVisible="{Binding HasScaleComposition}"
+                                        Command="{Binding OpenScaleDetailCommand}"
+                                        ToolTip.Tip="这次称重测到了身体成分，点开看全部指标">
+                                    <TextBlock Text="{Binding ScaleCompositionChip}" FontSize="10"
+                                               Foreground="{DynamicResource TrendScaleBrush}" />
+                                </Button>
                                 <Button Classes="TrendPreviewTag" IsVisible="{Binding IsScalePreview}"
                                         Command="{Binding OpenTrendPreviewNoticeCommand}" CommandParameter="scale"
                                         ToolTip.Tip="预览数据 · 接入设备后自动显示真实读数，点击查看说明">
@@ -612,17 +652,27 @@
                                               ToolTip.Tip="选择看哪位成员的记录" />
                         </Grid>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
-                            <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
-                                       Text="{Binding ScaleTrendValue}"
-                                       Foreground="{DynamicResource TrendScaleBrush}"
-                                       ToolTip.Tip="{Binding ScaleTrendNote}" />
+                            <Button Classes="TrendValueBtn"
+                                    Command="{Binding OpenScaleDetailCommand}"
+                                    ToolTip.Tip="查看这次称重的身体成分">
+                                <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
+                                           Text="{Binding ScaleTrendValue}"
+                                           Foreground="{DynamicResource TrendScaleBrush}" />
+                            </Button>
                             <TextBlock Grid.Column="1" Classes="TrendUnit" Text="kg" />
-                            <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                        Spacing="2" Margin="0,0,0,5">
-                                <TextBlock Classes="TrendNote" Text="{Binding ScaleTrendMeta}" Margin="0" />
-                                <TextBlock Classes="TrendFoot" Text="{Binding ScaleTrendRange}"
-                                           HorizontalAlignment="Right"
-                                           IsVisible="{Binding ShowScaleChart}" />
+                            <StackPanel Grid.Column="2" Orientation="Horizontal"
+                                        HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                        Spacing="10" Margin="0,0,0,4">
+                                <StackPanel Spacing="2" VerticalAlignment="Bottom">
+                                    <TextBlock Classes="TrendNote" Text="{Binding ScaleTrendMeta}" Margin="0" />
+                                    <TextBlock Classes="TrendFoot" Text="{Binding ScaleTrendRange}"
+                                               HorizontalAlignment="Right"
+                                               IsVisible="{Binding ShowScaleChart}" />
+                                </StackPanel>
+                                <Button Classes="TrendDetailBtn" Content="查看详情"
+                                        IsVisible="{Binding HasScaleData}"
+                                        Command="{Binding OpenScaleDetailCommand}"
+                                        ToolTip.Tip="看这次称重的身体成分，也能往前翻之前几天" />
                             </StackPanel>
                         </Grid>
                         <Panel Grid.Row="2" MinHeight="48" Margin="0,8,0,0">
@@ -630,6 +680,7 @@
                                             Lows="{Binding ScaleTrendLows}"
                                             Highs="{Binding ScaleTrendHighs}"
                                             XLabels="{Binding ScaleTrendLabels}"
+                                            MarkedIndices="{Binding ScaleMarkedIndices}"
                                             IsDots="True"
                                             ShowBand="True"
                                             ShowMeanLine="True"
@@ -1230,6 +1281,9 @@
         <ItemsControl ItemsSource="{Binding HomeGroups}" IsVisible="{Binding !ShowSkeleton}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="m:DeviceGroup">
+                    <!-- 长按拖拽排序：Grid 只负责对齐，落点框盖在宫格上（Canvas 不吃命中）；
+                         拖起来的那张卡由 CardLongPressDrag 接管，松手写回本机顺序 -->
+                    <Grid ctl:CardReorderHost.Enabled="True">
                     <StackPanel>
                         <!-- 房间标题行整行可点：收起后只留这一行，卡片区整块让位。
                              标题与卡片之间只留卡片自带的 8 外距，标题贴着这一排卡片；
@@ -1313,11 +1367,16 @@
                                       IsVisible="{Binding ItemsVisible}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
-                                    <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" KeepAlive="True" />
+                                    <!-- 不开 KeepAlive：滚出视口的卡片会被回收，123 张全量常驻太吃内存 -->
+                                    <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" />
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                         </ctl:RecyclingItemsControl>
                     </StackPanel>
+                    <Canvas IsHitTestVisible="False" ClipToBounds="False">
+                        <Rectangle x:Name="DeviceDropFrame" Classes="DeviceDrop" />
+                    </Canvas>
+                    </Grid>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>

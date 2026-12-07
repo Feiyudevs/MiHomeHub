@@ -62,6 +62,27 @@ public static class CameraGo2Rtc
     /// <summary>当前进程的配置里已经有哪些 did；新来一台不在其中才需要重启画面源。</summary>
     private static readonly HashSet<string> Configured = new(StringComparer.Ordinal);
 
+    /// <summary>画面源当前用来握手的账号 id，换档时要重写这一路的源地址。</summary>
+    private static string _uid = "";
+
+    /// <summary>
+    /// 这台机器上退回过低档的摄像头：did → "2"。
+    ///
+    /// 小米画面源的 miss 协议用 0~5 表示码流档位：老机型高清在 2，新的 4K / 母婴看护版
+    /// 高清搬到了 3，2 只给子码流（848×480、1280×704 这种）。所以默认先要 3，
+    /// 机型不吃 3（老机型的 3 编码参数是坏的）就退回 2，退成功的记下来，下次不再白试。
+    /// </summary>
+    /// <summary>这台机器上退回过低档的摄像头：did → "2"。</summary>
+    private static readonly Dictionary<string, string> Quality = new(StringComparer.Ordinal);
+
+    /// <summary>已经写进文件、确认这台机型只吃低档的那些 did。</summary>
+    private static readonly HashSet<string> ConfirmedFallback = new(StringComparer.Ordinal);
+    private static bool _qualityLoaded;
+
+    /// <summary>默认要的档位：新的高清档。老机型退回到 <see cref="FallbackQuality"/>。</summary>
+    private const string PreferredQuality = "3";
+    private const string FallbackQuality = "2";
+
     private sealed class StreamEntry
     {
         public string Model { get; init; } = "";
@@ -373,6 +394,7 @@ public static class CameraGo2Rtc
         _baseUrl = "";
         _apiPort = 0;
         _rtspPort = 0;
+        _uid = "";
         Configured.Clear();
     }
 
@@ -462,12 +484,151 @@ public static class CameraGo2Rtc
         var sb = new StringBuilder();
         sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
             .Append("?did=").Append(did).Append("&model=").Append(entry.Model);
+        // 码流档位：不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p
+        sb.Append("&subtype=").Append(QualityFor(did));
         // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
         // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
         if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) sb.Append("&audio=0");
         // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
         else if (entry.StartAudio) sb.Append("&startaudio=1");
         return sb.ToString();
+    }
+
+    // ── 码流档位 ──────────────────────────────────────────────
+
+    private static string QualityFile => Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "quality.json");
+
+    private static void EnsureQualityLoadedLocked()
+    {
+        if (_qualityLoaded) return;
+        _qualityLoaded = true;
+        try
+        {
+            var path = QualityFile;
+            if (!File.Exists(path)) return;
+            var saved = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            if (saved == null) return;
+            foreach (var (did, quality) in saved)
+            {
+                if (string.IsNullOrEmpty(did) || quality != FallbackQuality) continue;
+                Quality[did] = quality;
+                ConfirmedFallback.Add(did);
+            }
+        }
+        catch
+        {
+            // 记录读不出来就当没退回过，按默认档再试一次
+        }
+    }
+
+    private static void SaveQualityLocked()
+    {
+        try
+        {
+            var dir = Path.Combine(AppPaths.Dir, "camera");
+            Directory.CreateDirectory(dir);
+            var keep = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var did in ConfirmedFallback) keep[did] = FallbackQuality;
+            File.WriteAllText(QualityFile, JsonSerializer.Serialize(keep), new UTF8Encoding(false));
+        }
+        catch
+        {
+            // 记不下来最多下次多试一次低档，不阻塞播放
+        }
+    }
+
+    /// <summary>这台摄像头当前的码流档位。</summary>
+    public static string QualityFor(string did)
+    {
+        lock (Gate)
+        {
+            EnsureQualityLoadedLocked();
+            return Quality.TryGetValue(did, out var quality) ? quality : PreferredQuality;
+        }
+    }
+
+    /// <summary>这台摄像头还在用默认（高清）档：值得为它退一次低档再试。</summary>
+    public static bool IsPreferredQuality(string did) => QualityFor(did) == PreferredQuality;
+
+    /// <summary>
+    /// 这一路在高清档上打不开或解不出画面：改成低档，并把画面源里这一路的地址换掉。
+    /// 只影响本次播放，退成功（真出画面）后才记进文件。
+    /// </summary>
+    public static bool TryDowngradeQuality(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return false;
+        lock (Gate)
+        {
+            EnsureQualityLoadedLocked();
+            if (Quality.TryGetValue(did, out var quality) && quality == FallbackQuality) return false;
+
+            Quality[did] = FallbackQuality;
+            if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(did, out var entry))
+                ReplaceStreamLocked(did, StreamUrl(did, entry, _uid));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 退回低档后真出画面了：把结果记下来，下次直接用低档。
+    /// 只有「高清档明显不被支持」（不是临时握手失败）才写文件：
+    /// 网络抖一下就被钉在子码流上，会把好机型的画面永久降级。
+    /// </summary>
+    public static void ConfirmFallbackQuality(string did, bool strong)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        lock (Gate)
+        {
+            if (QualityFor(did) != FallbackQuality) return;
+            if (!strong) return;
+            ConfirmedFallback.Add(did);
+            SaveQualityLocked();
+        }
+    }
+
+    /// <summary>
+    /// 退回低档仍然不行：把这次的退回撤掉，别把它当成「这台机型只支持低档」。
+    /// 之前就已经确认过是低档的机型保持低档，不跟着一起重置。
+    /// </summary>
+    public static void RevertQuality(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        lock (Gate)
+        {
+            EnsureQualityLoadedLocked();
+            if (ConfirmedFallback.Contains(did))
+            {
+                Quality[did] = FallbackQuality;
+                return;
+            }
+            Quality.Remove(did);
+        }
+    }
+
+    /// <summary>把画面源里这一路换成新的源地址（换码流档位用）。</summary>
+    private static bool ReplaceStreamLocked(string did, string src)
+    {
+        try
+        {
+            using (var del = Http.DeleteAsync(
+                       $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(did)}").GetAwaiter().GetResult())
+            {
+                // 删不掉也继续，PUT 会覆盖同名流
+            }
+
+            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(did)}&src={Uri.EscapeDataString(src)}";
+            using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
+            if (resp.IsSuccessStatusCode)
+            {
+                Configured.Add(did);
+                return true;
+            }
+        }
+        catch
+        {
+            // 换不进去，重开时还会走到重启画面源那条路
+        }
+        return false;
     }
 
     private static void StartProcess(string exe, string uid, string token)
@@ -580,6 +741,7 @@ public static class CameraGo2Rtc
         _process = proc;
         _apiPort = api;
         _rtspPort = rtsp;
+        _uid = uid;
         _baseUrl = $"http://127.0.0.1:{api}";
     }
 

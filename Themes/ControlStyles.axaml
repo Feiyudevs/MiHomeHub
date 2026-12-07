@@ -2001,8 +2001,11 @@
             <Setter Property="Template">
                 <ControlTemplate>
                     <Grid>
-                        <!-- 遮罩：跨满宿主容器，点击即关闭（模板里挂 Mask 类，由控件识别） -->
-                        <Border Classes="Mask" Background="{DynamicResource MaskBrush}"/>
+                        <!-- 遮罩：跨满宿主容器，点击即关闭（模板里挂 Mask 类，由控件识别）。
+                             圆角默认 0；铺满整块客户区的独立弹窗窗体会按宿主卡片的圆角写上，
+                             免得遮罩方角压到圆角卡片外面。 -->
+                        <Border Classes="Mask" Background="{DynamicResource MaskBrush}"
+                                CornerRadius="{TemplateBinding MaskCornerRadius}"/>
                         <Border Name="DialogCard" Classes="DialogCard" HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Width="{TemplateBinding CardWidth}"
                                 Height="{TemplateBinding CardHeight}"

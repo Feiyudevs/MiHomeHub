@@ -79,6 +79,34 @@ internal sealed class Program
             return;
         }
 
+        // 温湿度历史探针（只读）：统计接口 / 设备数据历史逐个打一遍，确认云端到底有没有温湿度序列。
+        var ep = Array.FindIndex(args, a => string.Equals(a, "--env-probe", StringComparison.OrdinalIgnoreCase));
+        if (ep >= 0)
+        {
+            var rest = args.Skip(ep + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var keys = new System.Collections.Generic.List<(int Siid, int Piid)>();
+            string? filter = null;
+            foreach (var token in rest)
+            {
+                var parts = token.Split('.');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var siid) && int.TryParse(parts[1], out var piid))
+                    keys.Add((siid, piid));
+                else
+                    filter ??= token;
+            }
+            EnvProbe.RunAsync(filter, keys).GetAwaiter().GetResult();
+            return;
+        }
+
+        // 体脂秤记录探针（只读）：成员列表 + 历史称重，确认体脂率/阻抗能不能拉到。
+        var scp = Array.FindIndex(args, a => string.Equals(a, "--scale-probe", StringComparison.OrdinalIgnoreCase));
+        if (scp >= 0)
+        {
+            var did = scp + 1 < args.Length && !args[scp + 1].StartsWith("--", StringComparison.Ordinal) ? args[scp + 1] : null;
+            ScaleProbe.RunAsync(did).GetAwaiter().GetResult();
+            return;
+        }
+
         // 设备组（group.xxx）成员信息探针：把设备列表原始响应落盘，确认组内成员从哪来。
         if (args.Any(a => string.Equals(a, "--group-probe", StringComparison.OrdinalIgnoreCase)))
         {

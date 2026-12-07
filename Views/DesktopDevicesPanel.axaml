@@ -173,12 +173,16 @@
                         <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
                                 HorizontalAlignment="Center" Background="{DynamicResource DskSwitchBrush}">
                             <Panel>
-                                <Path Width="16" Height="16" Stretch="Uniform"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                      Stroke="{Binding IconFgBrush}"
-                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                      Opacity="{Binding DefaultIconOpacity}"
-                                      Data="{Binding Icon}" />
+                                <!-- Path 先收到线稿实际大小，再由 16 方框居中（直接给 Path 定尺寸会贴左上角） -->
+                                <Panel Width="16" Height="16"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Path Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{Binding IconFgBrush}"
+                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Opacity="{Binding DefaultIconOpacity}"
+                                          Data="{Binding Icon}" />
+                                </Panel>
                                 <!-- 自定义图铺满 42 圆角底 -->
                                 <ctl:RoundedImage CornerRadius="14"
                                                   IsHitTestVisible="False"

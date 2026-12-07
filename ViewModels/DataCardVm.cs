@@ -451,6 +451,9 @@ public partial class DataCardVm : DesktopZoneVm
 
     [ObservableProperty] private IReadOnlyList<double>? _highs;
 
+    /// <summary>要重点标注的点：体重卡上带身体成分的那几次。</summary>
+    [ObservableProperty] private IReadOnlyList<int>? _markedIndices;
+
     [ObservableProperty] private IReadOnlyList<string>? _xLabels;
 
     /// <summary>体重按天称重（一格式 = 一天），用水 / 用气按小时，其余曲线 5 分钟一格。</summary>
@@ -718,6 +721,7 @@ public partial class DataCardVm : DesktopZoneVm
                 Lows = m.ScaleTrendLows;
                 Highs = m.ScaleTrendHighs;
                 XLabels = m.ScaleTrendLabels;
+                MarkedIndices = m.ScaleMarkedIndices;
                 ShowBand = true;
                 ShowMeanLine = true;
                 break;
@@ -770,6 +774,7 @@ public partial class DataCardVm : DesktopZoneVm
         UnitText = "";
         ChartReady = false;
         Series = null;
+        MarkedIndices = null;
         NoteText = "";
         DeltaText = "";
         HasDelta = false;

@@ -42,6 +42,13 @@ public class DialogPopup : ContentControl
     public static readonly StyledProperty<double> CardMaxHeightProperty =
         AvaloniaProperty.Register<DialogPopup, double>(nameof(CardMaxHeight), 640);
 
+    /// <summary>
+    /// 遮罩圆角。铺满宿主整块客户区的独立弹窗窗体（触发条件 / 添加动作 / 定时 / 分区选择…）宿主是自绘圆角卡片时，
+    /// 遮罩要跟着卡片圆角收边，否则方角会压到卡片外面。嵌在主窗口里的弹窗不用设：外层圆角裁切已经接管。
+    /// </summary>
+    public static readonly StyledProperty<CornerRadius> MaskCornerRadiusProperty =
+        AvaloniaProperty.Register<DialogPopup, CornerRadius>(nameof(MaskCornerRadius));
+
     /// <summary>正文滚动区外边距（左,上,右,下）。默认 28,18,6,26；设置页等想让内容贴底时把下边距设 0。</summary>
     public static readonly StyledProperty<Thickness> ContentMarginProperty =
         AvaloniaProperty.Register<DialogPopup, Thickness>(nameof(ContentMargin), new Thickness(28, 18, 6, 26));
@@ -116,6 +123,12 @@ public class DialogPopup : ContentControl
     {
         get => GetValue(ContentMarginProperty);
         set => SetValue(ContentMarginProperty, value);
+    }
+
+    public CornerRadius MaskCornerRadius
+    {
+        get => GetValue(MaskCornerRadiusProperty);
+        set => SetValue(MaskCornerRadiusProperty, value);
     }
 
     public ICommand? CloseCommand

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
 
@@ -185,5 +186,19 @@ public partial class MainViewModel
     {
         SelectedDesktopAcValue = did;
         foreach (var o in DesktopAcOptions) o.IsSelected = Equals(o.Value, did);
+    }
+
+    /// <summary>
+    /// 桌面空调卡的「显示读数」：与设备详情里点亮小房子是同一份配置（按设备类型保存），
+    /// 勾上的读数既上桌面卡，也上首页同类设备的卡片。
+    /// </summary>
+    public void ToggleDesktopAcCardMetric(string name)
+    {
+        if (DesktopAc is not { } d || string.IsNullOrEmpty(name)) return;
+        var typeKey = CardMetricsCatalog.TypeKey(d);
+        var current = CardMetricsCatalog.EffectiveNames(typeKey).ToList();
+        if (!current.Remove(name)) current.Add(name);
+        AppSettingsStore.SetCardMetrics(typeKey, current);
+        AfterCardMetricsChanged(typeKey);
     }
 }

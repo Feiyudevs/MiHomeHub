@@ -82,6 +82,14 @@
                         IsVisible="{Binding !IsFirstRow}" />
             </Grid>
         </DataTemplate>
+        <!-- 灯光模式 / 光效：按规格值表铺分段按钮，选中态跟着设备回读走 -->
+        <DataTemplate x:Key="LightChoiceOptionTemplate" x:DataType="m:LightChoiceOption">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    MinWidth="52" Margin="2,2,0,2" HorizontalAlignment="Stretch"
+                    VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetLightChoiceCommand}"
+                    CommandParameter="{Binding}" />
+        </DataTemplate>
         <!-- 通用规格面板：枚举型属性用与空调一致的分段按钮 -->
         <DataTemplate x:Key="SpecChoiceTemplate" x:DataType="vm:SpecOptionVm">
             <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"

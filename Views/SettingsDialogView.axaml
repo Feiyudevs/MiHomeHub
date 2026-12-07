@@ -196,6 +196,44 @@
                             <Button Grid.Column="2" Classes="BtnGhost" Content="刷新" VerticalAlignment="Center"
                                     Command="{Binding LoadDevicesCommand}" IsEnabled="{Binding !IsLoading}" />
                         </Grid>
+                        <!-- 状态刷新：列表与详情共用一拍，改完当场生效 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoRefresh}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="状态刷新间隔" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="列表和详情共用；调快更跟手，云端请求也更多"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="110"
+                                              Options="{Binding PollIntervalOptions}"
+                                              SelectedValue="{Binding SelectedPollInterval, Mode=TwoWay}" />
+                        </Grid>
+                        <!-- 后台降频：窗口收起、桌面组件仍在时才用；没有组件会直接暂停 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoClock}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="后台刷新间隔" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="窗口收起、桌面组件仍在时的节奏；不会短于上面的间隔"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="110"
+                                              Options="{Binding BackgroundPollIntervalOptions}"
+                                              SelectedValue="{Binding SelectedBackgroundPollInterval, Mode=TwoWay}" />
+                        </Grid>
                         <!-- 隐藏开关：打开后墙壁开关 / 场景按键整类不上设备列表 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">

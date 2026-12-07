@@ -38,14 +38,16 @@ public partial class DesktopQueueWindow : Window
         _main = main;
         _anchor = anchor;
         DataContext = track;
-        Position = new PixelPoint(anchor.X, anchor.Bottom);
+        // 先摆在按钮左上角，OnOpened 拿到真实高度后再精确贴到按钮左侧
+        Position = new PixelPoint(anchor.X, anchor.Y);
     }
 
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
-        PopupPlacement.AnchorTo(this, _anchor, insetDip: 16);
+        // 队列是竖着长的一条，贴在图标左边、顶边对齐图标 —— 挂到图标下方会整张盖住媒体卡
+        PopupPlacement.BesideLeft(this, _anchor, insetDip: 16);
         Activate();
 
         // 队列最长按 34 首、列表区封顶 300：预留 400 足够抓到整块背景，

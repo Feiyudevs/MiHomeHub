@@ -41,6 +41,9 @@ public static class AccentStore
     private static bool _captured;
     private static string _hex = DefaultHex;
 
+    /// <summary>色值是否真的写进过主题字典；同色再点直接跳过，避免无谓的整屏重算。</summary>
+    private static bool _applied;
+
     /// <summary>当前主色（#RRGGBB）。</summary>
     public static string Hex => _hex;
 
@@ -55,7 +58,10 @@ public static class AccentStore
     /// </summary>
     public static void Apply(string? hex)
     {
-        _hex = Normalize(hex);
+        var next = Normalize(hex);
+        // 点到当前主色不再整屏重算一遍
+        if (_applied && string.Equals(next, _hex, StringComparison.OrdinalIgnoreCase)) return;
+        _hex = next;
 
         var host = ThemeHost();
         if (host is not null)
@@ -69,27 +75,33 @@ public static class AccentStore
                 // 默认紫直接还原设计稿原值：走一遍 HSL 往返会带来 1/255 的取整漂移，没必要
                 var isDefault = string.Equals(_hex, DefaultHex, StringComparison.OrdinalIgnoreCase);
 
+                // 关键：按主题字典整批写回（SetItems 只在最后广播一次）。
+                // 逐个 key 赋值会让每个色键各触发一轮全界面 DynamicResource 重算，
+                // 几十个键叠起来就是切个主色卡一两秒；整批写回只剩每个主题一次刷新。
+                var batches = new Dictionary<ResourceDictionary, List<KeyValuePair<object, object?>>>();
                 foreach (var slot in Slots)
                 {
-                    if (isDefault)
+                    if (!batches.TryGetValue(slot.Dictionary, out var batch))
+                        batches[slot.Dictionary] = batch = new List<KeyValuePair<object, object?>>();
+
+                    object? value = slot.Original;
+                    if (!isDefault)
                     {
-                        slot.Dictionary[slot.Key] = slot.Original;
-                        continue;
+                        // GlassAccent* 只压在恒深色的玻璃浮层上（音量、音箱、菜单、房间选择），
+                        // 这些窗声明的主题变体是浅色但底子是深玻璃，统一按深色档换算才不会偏暗。
+                        var useLight = slot.Variant == ThemeVariant.Light
+                            && !slot.Key.ToString()!.StartsWith("GlassAccent", StringComparison.Ordinal);
+
+                        value = Rebuild(slot.Original, useLight ? light : dark) ?? slot.Original;
                     }
-
-                    // GlassAccent* 只压在恒深色的玻璃浮层上（音量、音箱、菜单、房间选择），
-                    // 这些窗声明的主题变体是浅色但底子是深玻璃，统一按深色档换算才不会偏暗。
-                    var useLight = slot.Variant == ThemeVariant.Light
-                        && !slot.Key.ToString()!.StartsWith("GlassAccent", StringComparison.Ordinal);
-
-                    var rebuilt = Rebuild(slot.Original, useLight ? light : dark);
-                    slot.Dictionary[slot.Key] = rebuilt ?? slot.Original;
+                    batch.Add(new KeyValuePair<object, object?>(slot.Key, value));
                 }
 
-                // 字典写在主题变体里，宿主不会自己广播；这里手动通知一次，
-                // 界面上所有 DynamicResource 才会立刻重新取值，不用重启。
-                if (Application.Current is IResourceHost resourceHost)
-                    resourceHost.NotifyHostedResourcesChanged(ResourcesChangedEventArgs.Empty);
+                // SetItems 内部写完统一 RaiseResourcesChanged，宿主会自己广播给界面；
+                // 不再额外 NotifyHostedResourcesChanged（那会再多一轮全量重算）。
+                foreach (var (dictionary, batch) in batches)
+                    dictionary.SetItems(batch);
+                _applied = true;
             }
         }
 

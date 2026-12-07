@@ -65,15 +65,18 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     // ===== 折叠 / 展开高度动画 =====
     // 折叠后只剩标题栏 + 卡片 1px 描边：44 + 2。
     private const double CollapsedChromeHeight = 46;
-    // 高度动画时长与帧间隔：easeOutCubic，180ms 收放更顺滑，不会像瞬间跳变。
-    private const int HeightAnimationMs = 180;
+    // 高度动画时长与帧间隔：easeInOutCubic，200ms 收放更顺滑，不会像瞬间跳变。
+    private const int HeightAnimationMs = 200;
     private const int HeightAnimationTickMs = 15;
 
     private DispatcherTimer? _heightTimer;
+    private readonly System.Diagnostics.Stopwatch _heightWatch = new();
     private double _heightFrom;
     private double _heightTo;
-    private double _heightElapsed;
     private int _heightRequest;
+
+    /// <summary>高度动画进行中：跳过逐帧的圆角/材质重打与 Z 序重钉，结束时统一补一次。</summary>
+    private bool _heightAnimating;
 
     /// <summary>高度上限（DIP）：拖到屏幕外也没有意义。</summary>
     private const double MaxExpandedHeight = 1000;
@@ -773,7 +776,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             {
                 if (_dragging || _resizing) return;
                 _frame.Sync();
-                _frame.RepinBehindOwner();
+                // 高度动画每帧都会走到这里：磨砂宿主跟几何即可，
+                // 不再每帧重钉一次 Z 序（多一次 SetWindowPos 就多一次背景重采）。
+                if (!_heightAnimating) _frame.RepinBehindOwner();
             }, DispatcherPriority.Render);
         }
 
@@ -955,8 +960,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         SizeToContent = SizeToContent.Manual;
         Height = Math.Max(CollapsedChromeHeight, start);
 
-        if (expanding)
+        // 内容树现在（设备分区折叠时也不再卸载）已经在树上，直接量自然高度即可，
+        // 不再等下一帧 Loaded —— 少一帧空窗，点下去就开始长高。
+        var target = expanding ? ExpandTargetHeight() : CollapsedChromeHeight;
+        if (expanding && target <= CollapsedChromeHeight + 0.5)
         {
+            // 首次展开、内容刚挂上还没量出高度：等这一帧布局完再量一次
             Dispatcher.UIThread.Post(() =>
             {
                 if (request != _heightRequest || _vm.Collapsed) return;
@@ -965,7 +974,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             return;
         }
 
-        StartHeightTween(CollapsedChromeHeight);
+        StartHeightTween(target);
     }
 
     /// <summary>展开后该到多高：手拉过就是存档高度，没拉过按内容自然高。</summary>
@@ -988,7 +997,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         _heightFrom = Height;
         _heightTo = Math.Max(CollapsedChromeHeight, target);
-        _heightElapsed = 0;
+        _heightWatch.Restart();
+        _heightAnimating = true;
 
         if (Math.Abs(_heightTo - _heightFrom) < 0.5)
         {
@@ -1007,9 +1017,11 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     private void OnHeightAnimationTick(object? sender, EventArgs e)
     {
-        _heightElapsed += HeightAnimationTickMs;
-        var t = Math.Min(1.0, _heightElapsed / (double)HeightAnimationMs);
-        var eased = 1 - Math.Pow(1 - t, 3); // easeOutCubic
+        // 用真实经过时间算进度：定时器被系统拖慢时不会把动画拉长，反向点击也能从当前位置续接
+        var t = Math.Min(1.0, _heightWatch.Elapsed.TotalMilliseconds / HeightAnimationMs);
+        var eased = t < 0.5
+            ? 4 * t * t * t
+            : 1 - Math.Pow(-2 * t + 2, 3) / 2; // easeInOutCubic
         Height = _heightFrom + (_heightTo - _heightFrom) * eased;
 
         if (t < 1) return;
@@ -1020,6 +1032,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         StopHeightAnimation();
         Height = _heightTo;
+        _heightAnimating = false;
 
         // 展开落定后交回自动高度，之后往分区里加设备仍能随内容长高；
         // 折叠保持 Manual，等 VM 卸载内容时不会先弹回全高。
@@ -1043,11 +1056,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
                 Dispatcher.UIThread.Post(() => DesktopHost.RaiseAboveOverlaps(this), DispatcherPriority.Render);
         }
 
-        ScheduleChrome();
+        // 动画期间没逐帧重打的圆角 / 磨砂，在这里一次补回来（只付一次 DWM 重采的代价）
+        ApplyChrome();
     }
 
     private void StopHeightAnimation()
     {
+        _heightAnimating = false;
+        _heightWatch.Stop();
         if (_heightTimer is not { } timer) return;
         timer.Stop();
         timer.Tick -= OnHeightAnimationTick;
@@ -1107,20 +1123,25 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         base.OnSizeChanged(e);
         _frame.Sync();
-        ScheduleChrome();
+        // 高度动画期间每一帧都在改尺寸：不再逐帧重打圆角 / 材质（结束时会统一补一次），
+        // 只让玻璃宿主跟住几何，少掉几十次 DWM 背景重采。
+        if (!_heightAnimating) ScheduleChrome();
     }
 
     /// <summary>尺寸/布局变化后延迟重打一次：拖动拉伸时逐帧重裁 Region 会闪。</summary>
     private void ScheduleChrome()
     {
-        _chromeTimer?.Stop();
-        _chromeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        _chromeTimer.Tick += (_, _) =>
+        if (_chromeTimer == null)
         {
-            _chromeTimer?.Stop();
-            _chromeTimer = null;
-            ApplyChrome();
-        };
+            _chromeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+            _chromeTimer.Tick += (_, _) =>
+            {
+                _chromeTimer?.Stop();
+                _chromeTimer = null;
+                ApplyChrome();
+            };
+        }
+        _chromeTimer.Stop();
         _chromeTimer.Start();
     }
 

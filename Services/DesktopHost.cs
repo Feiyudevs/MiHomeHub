@@ -76,6 +76,7 @@ public static class DesktopHost
     private static DesktopSpeakerPickWindow? _speakerPicker;
     private static DesktopRenameWindow? _rename;
     private static DesktopAcPickWindow? _acPicker;
+    private static DesktopAcReadoutWindow? _readoutPicker;
     private static DesktopCameraPickWindow? _cameraPicker;
     private static CardMenuWindow? _cardMenu;
 
@@ -476,6 +477,20 @@ public static class DesktopHost
         }
         Groups.Clear();
         NotifyGroupsChanged();
+        TrimAfterHide();
+    }
+
+    /// <summary>
+    /// 分区窗关完后，窗口里的控件树和合成纹理都成了垃圾。
+    /// 主界面不在前台（双击隐藏、关掉总开关后收进托盘）时顺手回收；
+    /// 主界面还开着（设置页关开关、退出登录）就不在这里做完整 GC，免得冻住看得见的界面。
+    /// </summary>
+    private static void TrimAfterHide()
+    {
+        var main = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (main is { IsVisible: true } && main.WindowState != WindowState.Minimized) return;
+        // 等合成器把刚关掉的窗口画面放掉，再收才收得干净
+        MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 800);
     }
 
     /// <summary>
@@ -2731,6 +2746,27 @@ public static class DesktopHost
         RaisePopup(win);
     }
 
+    /// <summary>空调读数区：弹一个「显示读数」浮层，勾选要排到卡上的读数（与设备卡同一份配置）。</summary>
+    public static void OpenReadoutPicker(DesktopAcVm vm, PixelRect anchor)
+    {
+        if (_readoutPicker is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
+        {
+            open.Close();
+            return;
+        }
+        _readoutPicker?.Close();
+
+        var win = new DesktopAcReadoutWindow();
+        _readoutPicker = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_readoutPicker, win)) _readoutPicker = null;
+        };
+        win.Bind(vm, anchor);
+        win.Show();
+        RaisePopup(win);
+    }
+
     /// <summary>监控卡身份行：弹一个贴着的摄像头选择窗，选完只换这块卡。</summary>
     public static void OpenCameraPicker(DesktopCameraVm vm, PixelRect anchor)
     {
@@ -2759,6 +2795,7 @@ public static class DesktopHost
         if (_queue is { IsVisible: true } q && ReferenceEquals(q.Target, vm)) q.Close();
         if (_speakerPicker is { IsVisible: true } s && ReferenceEquals(s.Target, vm)) s.Close();
         if (_acPicker is { IsVisible: true } a && ReferenceEquals(a.Target, vm)) a.Close();
+        if (_readoutPicker is { IsVisible: true } rp && ReferenceEquals(rp.Target, vm)) rp.Close();
         if (_cameraPicker is { IsVisible: true } cp && ReferenceEquals(cp.Target, vm)) cp.Close();
         if (_rename is { IsVisible: true } r && ReferenceEquals(r.Target, vm)) r.Close();
         if (_cardMenu is { IsVisible: true } c && ReferenceEquals(c.Target, vm)) c.Close();

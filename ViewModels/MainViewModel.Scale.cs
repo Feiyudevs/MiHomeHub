@@ -4,9 +4,11 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 
@@ -48,6 +50,35 @@ public partial class MainViewModel
     /// <summary>点阵每一格的下沿 / 上沿：一格横轴压了多次称重时，画出这一段的波动范围。</summary>
     [ObservableProperty] private IReadOnlyList<double> _scaleTrendLows = Array.Empty<double>();
     [ObservableProperty] private IReadOnlyList<double> _scaleTrendHighs = Array.Empty<double>();
+
+    /// <summary>带身体成分的那几格：曲线上多套一圈，标出「这次有详情」。</summary>
+    [ObservableProperty] private IReadOnlyList<int> _scaleMarkedIndices = Array.Empty<int>();
+
+    /// <summary>最近一次称重有没有身体成分；有才在卡上挂「成分 N 项」的标注。</summary>
+    [ObservableProperty] private bool _hasScaleComposition;
+    [ObservableProperty] private string _scaleCompositionChip = "";
+
+    /// <summary>有没有真实称重记录：空数据和示例数据时，卡上的「查看详情」不出现。</summary>
+    [ObservableProperty] private bool _hasScaleData;
+
+    /// <summary>称重详情浮层：这一次称重的全部身体成分。</summary>
+    [ObservableProperty] private bool _isScaleDetailOpen;
+    [ObservableProperty] private string _scaleDetailWeight = "";
+    [ObservableProperty] private string _scaleDetailTime = "";
+    [ObservableProperty] private string _scaleDetailBadge = "";
+    [ObservableProperty] private IReadOnlyList<ScaleMetricItem> _scaleDetailMetrics = Array.Empty<ScaleMetricItem>();
+
+    /// <summary>详情浮层左侧的记录清单：默认只列带身体成分的那几次，可切回全部。</summary>
+    [ObservableProperty] private IReadOnlyList<ScaleDetailRecordItem> _scaleDetailRecords = Array.Empty<ScaleDetailRecordItem>();
+
+    [ObservableProperty] private bool _scaleDetailOnlyComposed = true;
+    [ObservableProperty] private string _scaleDetailListTitle = "有成分的称重";
+
+    /// <summary>这批记录里至少有一次带成分；一条都没有时把「只看有成分」置灰。</summary>
+    [ObservableProperty] private bool _hasScaleCompositionRecords;
+
+    /// <summary>本次打开时拉到的全部记录（已按时间倒序）；左侧清单按筛选从这里取。</summary>
+    private List<ScaleDetailRecordItem> _scaleDetailAll = new();
     [ObservableProperty] private string _scaleTrendRange = "";
     [ObservableProperty] private string _scaleTrendPlaceholder = "正在读取称重记录…";
     [ObservableProperty] private bool _showScaleChart;
@@ -170,7 +201,11 @@ public partial class MainViewModel
                 ScaleTrendLabels = Array.Empty<string>();
                 ScaleTrendLows = Array.Empty<double>();
                 ScaleTrendHighs = Array.Empty<double>();
+                ScaleMarkedIndices = Array.Empty<int>();
                 ScaleTrendRange = "";
+                HasScaleComposition = false;
+                ScaleCompositionChip = "";
+                HasScaleData = false;
                 ShowScaleChart = false;
                 ScaleTrendPlaceholder = "还没有称重记录";
                 return;
@@ -182,6 +217,11 @@ public partial class MainViewModel
             ScaleTrendMeta = latest.HasComposition
                 ? $"体脂 {latest.BodyFatPercent:0.0}% · BMI {latest.Bmi:0.0}"
                 : (latest.Bmi > 0 ? $"仅体重 · BMI {latest.Bmi:0.0}" : "仅体重");
+
+            // 最近这次带身体成分就挂一枚常显小标：成分只在悬停才看的说明里太容易被漏掉
+            HasScaleComposition = latest.CompositionCount > 0;
+            ScaleCompositionChip = HasScaleComposition ? $"成分 {latest.CompositionCount} 项" : "";
+            HasScaleData = true;
 
             // 一天只留最后一次：同一天翻来覆去上秤，不该在图上叠出一串锯齿
             var daily = records
@@ -208,10 +248,11 @@ public partial class MainViewModel
                     window = new ScaleWindow(first, last, (last - first).Days + 1);
             }
 
-            ScaleTrendSeries = ScaleBuckets(inWindow, window, out var lows, out var highs, out var labels);
+            ScaleTrendSeries = ScaleBuckets(inWindow, window, out var lows, out var highs, out var labels, out var marked);
             ScaleTrendLows = lows;
             ScaleTrendHighs = highs;
             ScaleTrendLabels = labels;
+            ScaleMarkedIndices = marked;
             ShowScaleChart = inWindow.Count >= 3;
             ScaleTrendPlaceholder = ShowScaleChart
                 ? ""
@@ -291,7 +332,7 @@ public partial class MainViewModel
     /// 均值做点、区间最低到最高做短竖线。
     /// </summary>
     private static double[] ScaleBuckets(IReadOnlyList<ScaleRecord> daily, ScaleWindow window,
-        out double[] lows, out double[] highs, out string[] labels)
+        out double[] lows, out double[] highs, out string[] labels, out int[] marked)
     {
         var span = Math.Max(1, window.Span);
 
@@ -317,6 +358,7 @@ public partial class MainViewModel
         lows = new double[count];
         highs = new double[count];
         labels = new string[count];
+        var marks = new List<int>();
         Array.Fill(averages, double.NaN);
         Array.Fill(lows, double.NaN);
         Array.Fill(highs, double.NaN);
@@ -341,6 +383,9 @@ public partial class MainViewModel
             var lastDay = slot[^1].Time.Date;
             labels[i] = firstDay == lastDay ? DayText(firstDay) : $"{DayText(firstDay)}–{DayText(lastDay)}";
 
+            // 这一格里只要有一次是光脚测到成分的，就把这一格标出来
+            if (slot.Any(r => r.HasComposition)) marks.Add(i);
+
             var sum = 0.0;
             var lo = double.MaxValue;
             var hi = double.MinValue;
@@ -355,6 +400,7 @@ public partial class MainViewModel
             highs[i] = hi;
         }
 
+        marked = marks.ToArray();
         return averages;
     }
 
@@ -408,12 +454,127 @@ public partial class MainViewModel
         return $"{time:MM-dd} 称重";
     }
 
+    /// <summary>
+    /// 打开「称重详情」：默认只列出带身体成分的那几次称重，左侧点哪天右侧就换成哪天。
+    /// 想连只有体重的记录一起翻，把清单顶上的「只看有成分」关掉。
+    /// </summary>
+    [RelayCommand]
+    private void OpenScaleDetail()
+    {
+        var all = _scaleHistory.Records
+            .Where(r => r.AccountId == SelectedScaleMember)
+            .OrderByDescending(r => r.Time)
+            .Take(60)
+            .Select(r => ScaleDetailRecordItem.From(r, DateTime.Now))
+            .ToList();
+        if (all.Count == 0) return;
+
+        _scaleDetailAll = new List<ScaleDetailRecordItem>();
+        ScaleDetailOnlyComposed = true;
+        _scaleDetailAll = all;
+        HasScaleCompositionRecords = all.Any(r => r.HasComposition);
+        RebuildDetailList(keep: null);
+        IsScaleDetailOpen = true;
+    }
+
+    partial void OnScaleDetailOnlyComposedChanged(bool value)
+    {
+        if (_scaleDetailAll.Count == 0) return;
+        RebuildDetailList(ScaleDetailRecords.FirstOrDefault(r => r.IsSelected));
+    }
+
+    /// <summary>按当前筛选重建左侧清单；<paramref name="keep"/> 还在清单里就继续选中它。</summary>
+    private void RebuildDetailList(ScaleDetailRecordItem? keep)
+    {
+        // 一条成分记录都没有时，「只看有成分」没有意义：按全部列出，标题也照实写
+        var onlyComposed = ScaleDetailOnlyComposed && _scaleDetailAll.Any(r => r.HasComposition);
+        var filtered = onlyComposed
+            ? _scaleDetailAll.Where(r => r.HasComposition).ToList()
+            : new List<ScaleDetailRecordItem>(_scaleDetailAll);
+
+        ScaleDetailRecords = filtered;
+        ScaleDetailListTitle = onlyComposed
+            ? $"有成分的称重 · {filtered.Count} 次"
+            : $"最近称重 · {filtered.Count} 次";
+
+        var target = keep is not null && filtered.Contains(keep) ? keep : filtered[0];
+        SelectDetail(target);
+    }
+
+    /// <summary>左侧记录清单里点了某一天：右侧整块换成那次的读数。</summary>
+    [RelayCommand]
+    private void SelectScaleDetailRecord(ScaleDetailRecordItem? item)
+    {
+        if (item is null) return;
+        SelectDetail(item);
+    }
+
+    private void SelectDetail(ScaleDetailRecordItem item)
+    {
+        foreach (var record in ScaleDetailRecords)
+            record.IsSelected = ReferenceEquals(record, item);
+
+        var scale = item.Record;
+        var member = _scaleHistory.Members.FirstOrDefault(m => m.AccountId == scale.AccountId);
+        ScaleDetailWeight = $"{scale.WeightKg:0.0}";
+        ScaleDetailTime = string.IsNullOrWhiteSpace(member?.Name)
+            ? $"{scale.Time:yyyy-MM-dd HH:mm} 称重"
+            : $"{member.Name} · {scale.Time:yyyy-MM-dd HH:mm} 称重";
+        ScaleDetailBadge = scale.CompositionCount > 0
+            ? $"光脚测量 · {scale.CompositionCount} 项成分"
+            : "仅体重 · 这次没有测成分";
+        ScaleDetailMetrics = BuildScaleMetrics(scale);
+    }
+
+    [RelayCommand]
+    private void CloseScaleDetail() => IsScaleDetailOpen = false;
+
+    private static IReadOnlyList<ScaleMetricItem> BuildScaleMetrics(ScaleRecord r)
+    {
+        static ScaleMetricItem M(string label, double value, string unit, string format, bool key = false) =>
+            value > 0
+                ? new ScaleMetricItem
+                {
+                    Label = label,
+                    Value = value.ToString(format, CultureInfo.InvariantCulture),
+                    Unit = unit,
+                    IsKey = key
+                }
+                : new ScaleMetricItem { Label = label, Value = "—", IsKey = key, IsEmpty = true };
+
+        return new List<ScaleMetricItem>
+        {
+            // 重点三项排最前：体脂率、内脏脂肪、基础代谢
+            M("体脂率", r.BodyFatPercent, "%", "0.0", key: true),
+            M("内脏脂肪", r.VisceralFatLevel, "级", "0", key: true),
+            M("基础代谢", r.BasalMetabolism, "kcal", "0", key: true),
+            M("BMI", r.Bmi, "", "0.0"),
+            M("骨骼肌率", r.SkeletalMusclePercent, "%", "0.0"),
+            M("肌肉量", r.MuscleMassKg, "kg", "0.0"),
+            M("体水分", r.BodyWaterPercent, "%", "0.0"),
+            M("蛋白质", r.ProteinPercent, "%", "0.0"),
+            M("骨量", r.BoneMassKg, "kg", "0.0"),
+            M("脂肪量", r.FatMassKg, "kg", "0.0"),
+            M("去脂体重", r.FatFreeMassKg, "kg", "0.0"),
+            M("身体年龄", r.BodyAge, "岁", "0"),
+            M("腰臀比", r.WaistHipRatio, "", "0.00"),
+            M("标准体重", r.StandardWeightKg, "kg", "0.0"),
+            M("水分量", r.WaterMassKg, "kg", "0.0"),
+            M("蛋白质重量", r.ProteinMassKg, "kg", "0.0"),
+            M("骨骼肌指数", r.SkeletalMuscleIndex, "", "0.0")
+        };
+    }
+
     /// <summary>退出登录 / 切账号：清掉上一账号的称重记录，别让卡片停在别人的体重上。</summary>
     private void ResetScaleHistory()
     {
         _scaleHistory = ScaleHistory.Empty;
         _scaleFetchAt = DateTime.MinValue;
         _scaleBusy = false;
+        IsScaleDetailOpen = false;
+        ScaleDetailRecords = Array.Empty<ScaleDetailRecordItem>();
+        _scaleDetailAll = new List<ScaleDetailRecordItem>();
+        HasScaleCompositionRecords = false;
         ApplyScaleData();
     }
 }

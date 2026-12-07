@@ -1725,6 +1725,8 @@ public partial class MainViewModel : ObservableObject
                     if (st.Brightness is { } b && device.LightSchema?.HasBrightness != false) device.Brightness = b;
                     if (st.ColorTemp is { } ct && device.LightSchema?.HasColorTemp != false) device.ColorTemp = ct;
                     device.LightMode = st.Mode;
+                    if (st.Mode is { } mode && device.LightSchema is { ModePiid: > 0 } ls)
+                        device.ApplyLightChoiceValue(ls.ModeSiid, ls.ModePiid, mode);
                 }
             }
             else if (device.IsCurtain)
@@ -1821,8 +1823,7 @@ public partial class MainViewModel : ObservableObject
         foreach (var tile in DrawerMetricTiles)
             query.Add((device.TargetDid, tile.Def.Siid, tile.Def.Piid));
         // 传感器状态卡：有人状态 / 无人时长 / 照度（照度可能没勾在卡片外显里，这里单独补读）
-        if (device.IsBodySensor && device.Spec is { } sensorSpec)
-        {
+        if (device.IsBodySensor && device.Spec is { } sensorSpec)        {
             if (sensorSpec.FindPresenceState() is { } presenceProp)
                 query.Add((device.TargetDid, presenceProp.Siid, presenceProp.Piid));
             if (sensorSpec.FindMotionState() is { } motionProp)
@@ -1853,6 +1854,10 @@ public partial class MainViewModel : ObservableObject
             if (ch.ModePiid > 0) query.Add((device.TargetDid, ch.Siid, ch.ModePiid));
         }
         if (device.HasPower) query.Add((device.TargetDid, device.PowerSiid, device.PowerPiid));
+        // 灯光面板的模式 / 光效不再走高级设置，值要单独补读一组
+        if (device.LightSchema is { HasChoices: true } lightSchema)
+            foreach (var group in lightSchema.Choices)
+                query.Add((device.TargetDid, group.Siid, group.Piid));
         if (query.Count == 0) return;
 
         var map = await client.ReadPropsAsync(query.Distinct().ToList());
@@ -1959,6 +1964,21 @@ public partial class MainViewModel : ObservableObject
         var actions = spec.Actions
             .Where(a => a.InputCount == 0 && ShouldShowAction(device, spec, a))
             .ToList();
+
+        // 路由器：不同型号的云端规格有的带 reboot 动作、有的没带，同一排路由一台有「重启」一台没有。
+        // 标准路由服务的重启固定是 2/1，缺了就给这台补一枚；动作本身的确认、下发走同一套。
+        if (device.IsRouter && !actions.Any(IsRebootAction))
+        {
+            actions.Add(new SpecActionDef
+            {
+                Siid = 2,
+                Aiid = 1,
+                Name = "reboot",
+                Desc = "重启",
+                ServiceDesc = "路由器"
+            });
+        }
+
         var actionCounts = actions.GroupBy(a => a.Desc).ToDictionary(g => g.Key, g => g.Count());
         foreach (var action in actions)
         {
@@ -2168,6 +2188,9 @@ public partial class MainViewModel : ObservableObject
         // 灯/空调/窗帘的专门滑杆与按钮已覆盖这些属性（浴霸的照明滑杆也走同一块灯光面板）
         if (device.ShowLightPanel && BathHeaterSchema.IsLightService(p.ServiceName) &&
             (p.Name is "brightness" or "color-temperature")) return false;
+        // 模式 / 光效已经在灯光面板铺成按钮，高级设置里不再重复一条下拉
+        if (device.ShowLightPanel && device.LightSchema is { HasChoices: true } lightChoices &&
+            lightChoices.Choices.Any(g => g.Siid == p.Siid && g.Piid == p.Piid)) return false;
         if (device.IsAc && p.Name is "mode" or "target-temperature" or "fan-level") return false;
         // 风扇的档位/摆风/模式已由专门面板展示（含摆风开关），高级设置里不再重复
         if (device.IsFan && p.Name is "fan-level" or "speed-level" or "wind-level" or "mode"
@@ -2196,6 +2219,14 @@ public partial class MainViewModel : ObservableObject
         if (p.Writable) return true;
         return p.IsBool || p.Options.Count > 0 || MetricPropNames.Contains(p.Name);
     }
+
+    /// <summary>路由器的重启动作（不同机型的短名可能写 reboot / restart，描述也可能只写英文）。</summary>
+    private static bool IsRebootAction(SpecActionDef a) =>
+        a.Name.Contains("reboot", StringComparison.OrdinalIgnoreCase) ||
+        a.Name.Contains("restart", StringComparison.OrdinalIgnoreCase) ||
+        a.Desc.Contains("重启", StringComparison.Ordinal) ||
+        a.Desc.Contains("reboot", StringComparison.OrdinalIgnoreCase) ||
+        a.Desc.Contains("restart", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>同一服务里已有开关/滑杆的动作不重复铺按钮（toggle、亮度增减）。</summary>
     private static bool ShouldShowAction(MijiaDevice device, DeviceSpec spec, SpecActionDef a)
@@ -2327,6 +2358,48 @@ public partial class MainViewModel : ObservableObject
         finally
         {
             prop.IsBusy = false;
+        }
+    }
+
+    /// <summary>灯光面板里的模式 / 光效：点一下立刻选中，失败再退回上一档。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetLightChoiceAsync(LightChoiceOption? option)
+    {
+        if (option?.Group is not { } group) return;
+        if (DrawerDevice is not { } d) return;
+        if (_client == null) return;
+        if (!d.IsOnline)
+        {
+            Log($"{d.Name} 离线，指令未下发");
+            return;
+        }
+
+        var previous = group.Options.FirstOrDefault(o => o.IsSelected)?.Value;
+        d.SelectLightChoice(group, option.Value);
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, group.Siid, group.Piid, option.Value);
+            if (d.LightSchema is { ModePiid: > 0 } schema &&
+                group.Siid == schema.ModeSiid && group.Piid == schema.ModePiid)
+            {
+                d.LightMode = option.Value;
+                // 浴霸的照明模式同时驱动顶部「夜灯」按钮
+                if (d.IsBathHeater && d.BathSchema is { } bath &&
+                    bath.Functions.FirstOrDefault(f => f.Kind == BathFunctionKind.NightLight &&
+                                                       f.IsMode && f.Siid == group.Siid &&
+                                                       f.Piid == group.Piid) is { } night)
+                {
+                    var nightOn = d.IsOn && option.Value == night.OnValue;
+                    if (night.IsOn != nightOn) night.IsOn = nightOn;
+                }
+            }
+            Log($"{d.Name} · {group.Title} → {option.Label}");
+        }
+        catch (Exception ex)
+        {
+            if (previous is { } value) d.SelectLightChoice(group, value);
+            Log($"设置 {d.Name} · {group.Title} 失败：{ex.Message}");
         }
     }
 

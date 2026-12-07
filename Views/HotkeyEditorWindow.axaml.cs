@@ -51,6 +51,8 @@ public partial class HotkeyEditorWindow : Window
 
     /// <summary>
     /// 让弹窗本身铺满主窗客户区：遮罩才能整块压暗页面，而不是在应用中间留一块被裁切的暗色矩形。
+    /// 遮罩再按主窗口卡片的留白内缩、跟着卡片圆角收边 —— 客户区四周那圈留白是放投影的，
+    /// 不内缩的话会被一起压暗，圆角卡片外面就露出一圈方角暗框。
     /// </summary>
     public void FitTo(Window owner)
     {
@@ -58,6 +60,8 @@ public partial class HotkeyEditorWindow : Window
         Position = new PixelPoint((int)origin.X, (int)origin.Y);
         Width = owner.ClientSize.Width;
         Height = owner.ClientSize.Height;
+
+        OverlayWindowChrome.AlignMask(OverlayRoot, Mask, owner);
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

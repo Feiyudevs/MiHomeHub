@@ -4,9 +4,11 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using Avalonia;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -88,6 +90,22 @@ public partial class DesktopAcVm : DesktopZoneVm
     public string RoomTempText =>
         _ac?.TemperatureC is { } t ? $"{t:0.#}℃" : "—";
 
+    // ===== 右侧读数区：勾几项排几项（温度 / 湿度 / 功率 / 电压 / 电流 / 电量） =====
+
+    private static readonly Geometry ThermoIcon =
+        Geometry.Parse("M14,4 V14.6 A2.6,2.6 0 1 1 10,14.6 V4 A2,2 0 1 1 14,4");
+
+    private static readonly Geometry DropIcon =
+        Geometry.Parse("M12,3 C12,3 17.5,9.4 17.5,13.8 A5.5,5.5 0 0 1 6.5,13.8 C6.5,9.4 12,3 12,3 Z");
+
+    private static readonly Geometry BoltIcon =
+        Geometry.Parse("M13,2 L4,14 L11,14 L10,22 L19,10 L12,10 Z");
+
+    /// <summary>读数格子：按这台空调勾选的外显读数逐枚排开，一列放不下自动换行。</summary>
+    public ObservableCollection<AcReadoutItem> Readouts { get; } = new();
+
+    public bool HasReadouts => Readouts.Count > 0;
+
     /// <summary>目标温度读数（℃，一位小数）。</summary>
     public string TargetTempText =>
         _ac == null ? "—" : $"{_ac.AcTargetTemp:0.#}";
@@ -140,13 +158,24 @@ public partial class DesktopAcVm : DesktopZoneVm
         _ac = next;
         if (!ReferenceEquals(_subscribed, next))
         {
-            if (_subscribed != null) _subscribed.PropertyChanged -= OnAcChanged;
+            if (_subscribed != null)
+            {
+                _subscribed.PropertyChanged -= OnAcChanged;
+                _subscribed.CardMetricTags.CollectionChanged -= OnCardMetricTagsChanged;
+            }
             _subscribed = next;
-            if (next != null) next.PropertyChanged += OnAcChanged;
+            if (next != null)
+            {
+                next.PropertyChanged += OnAcChanged;
+                next.CardMetricTags.CollectionChanged += OnCardMetricTagsChanged;
+            }
         }
 
         RaiseAll();
     }
+
+    /// <summary>外显读数增删（在设备详情或读数浮层里勾选）后，读数区按新集合重排。</summary>
+    private void OnCardMetricTagsChanged(object? sender, NotifyCollectionChangedEventArgs e) => SyncReadouts();
 
     private void OnMainChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -182,7 +211,13 @@ public partial class DesktopAcVm : DesktopZoneVm
                 OnPropertyChanged(nameof(IsRunning));
                 break;
             case nameof(MijiaDevice.TemperatureC):
+            case nameof(MijiaDevice.Humidity):
+            case nameof(MijiaDevice.PowerWatts):
                 OnPropertyChanged(nameof(RoomTempText));
+                SyncReadouts();
+                break;
+            case nameof(MijiaDevice.MetricsText):
+                SyncReadouts();
                 break;
             case nameof(MijiaDevice.Name):
             case nameof(MijiaDevice.RoomName):
@@ -193,8 +228,119 @@ public partial class DesktopAcVm : DesktopZoneVm
         }
     }
 
+    /// <summary>
+    /// 右侧读数对齐到这台空调当前选中的外显读数（与首页设备卡同一份配置）：
+    /// 温度 / 湿度 / 功率 / 电压 / 电流 / 电量，勾几项排几项。
+    /// 只有条目本身（数量或种类）变了才重建集合，光数值变化就地改文字，轮询不会闪。
+    /// </summary>
+    private void SyncReadouts()
+    {
+        var d = _ac;
+        if (d?.Spec is not { } spec)
+        {
+            if (Readouts.Count == 0) return;
+            Readouts.Clear();
+            OnPropertyChanged(nameof(HasReadouts));
+            return;
+        }
+
+        var want = new List<(string Key, string Label, string Value, Geometry Icon)>(6);
+        foreach (var name in CardMetricsCatalog.EffectiveNames(d))
+        {
+            if (CardMetricsCatalog.FindSelectedMetric(spec, name) is not { } prop) continue;
+            var key = CardMetricsCatalog.StandardMetricName(prop.Name) ?? name;
+            var text = d.CardMetricTexts.TryGetValue(key, out var t) && t.Length > 0 ? t : "—";
+            want.Add((key, ReadoutLabel(key, prop), text, ReadoutIcon(key)));
+        }
+
+        var sameSet = Readouts.Count == want.Count;
+        if (sameSet)
+        {
+            for (var i = 0; i < want.Count; i++)
+            {
+                if (Readouts[i].Key == want[i].Key) continue;
+                sameSet = false;
+                break;
+            }
+        }
+
+        if (!sameSet)
+        {
+            Readouts.Clear();
+            var size = want.Count <= 1 ? 24 : 16;
+            foreach (var (key, label, value, icon) in want)
+                Readouts.Add(new AcReadoutItem
+                {
+                    Key = key, Label = label, Value = value, Icon = icon, ValueFontSize = size
+                });
+            OnPropertyChanged(nameof(HasReadouts));
+            return;
+        }
+
+        for (var i = 0; i < want.Count; i++) Readouts[i].Value = want[i].Value;
+    }
+
+    /// <summary>读数格子的标题：空调场景用「室内温度 / 室内湿度」，电器类读数按通用叫法。</summary>
+    private static string ReadoutLabel(string key, SpecPropertyDef prop) => key switch
+    {
+        "temperature" => "室内温度",
+        "relative-humidity" or "humidity" => "室内湿度",
+        "electric-power" => "实时功率",
+        "power-consumption" => "累计电量",
+        "voltage" or "electric-voltage" => "电压",
+        "electric-current" or "current" => "电流",
+        _ => prop.Desc
+    };
+
+    private static Geometry ReadoutIcon(string key) => key switch
+    {
+        "temperature" => ThermoIcon,
+        "relative-humidity" or "humidity" => DropIcon,
+        _ => BoltIcon
+    };
+
+    // ===== 「显示读数」：与设备卡同一份按类型保存的外显配置 =====
+
+    public ObservableCollection<AcReadoutChoice> ReadoutChoices { get; } = new();
+
+    /// <summary>每次打开浮层都重建候选：设备刚换过、规格可能也跟着换了。</summary>
+    public void ReloadReadoutChoices()
+    {
+        ReadoutChoices.Clear();
+        var d = _ac;
+        if (d?.Spec is not { } spec) return;
+
+        var selected = CardMetricsCatalog.EffectiveNames(d).ToHashSet();
+        foreach (var p in CardMetricsCatalog.Candidates(d))
+        {
+            var key = CardMetricsCatalog.MetricKeyFor(d, p);
+            if (CardMetricsCatalog.IsStateMetric(key)) continue;
+            ReadoutChoices.Add(new AcReadoutChoice
+            {
+                Name = key,
+                Label = ReadoutLabel(key, p),
+                Icon = ReadoutIcon(key),
+                IsSelected = selected.Contains(key)
+            });
+        }
+    }
+
+    /// <summary>勾选 / 取消一项读数：写回按类型保存的外显配置，首页同类设备的卡片一起生效。</summary>
+    public void ToggleReadoutChoice(AcReadoutChoice? item)
+    {
+        if (item == null || _ac == null) return;
+        Main.ToggleDesktopAcCardMetric(item.Name);
+        var selected = CardMetricsCatalog.EffectiveNames(_ac).ToHashSet();
+        foreach (var choice in ReadoutChoices) choice.IsSelected = selected.Contains(choice.Name);
+        SyncReadouts();
+    }
+
+    /// <summary>读数区点开「显示读数」浮层：落点矩形由 View 换算后传进来。</summary>
+    public void OpenReadoutPicker(PixelRect anchor) => DesktopHost.OpenReadoutPicker(this, anchor);
+
     private void RaiseAll()
     {
+        SyncReadouts();
         foreach (var name in new[]
                  {
                      nameof(Ac), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
@@ -290,12 +436,44 @@ public partial class DesktopAcVm : DesktopZoneVm
     public void Detach()
     {
         Main.PropertyChanged -= OnMainChanged;
-        if (_subscribed != null) _subscribed.PropertyChanged -= OnAcChanged;
+        if (_subscribed != null)
+        {
+            _subscribed.PropertyChanged -= OnAcChanged;
+            _subscribed.CardMetricTags.CollectionChanged -= OnCardMetricTagsChanged;
+        }
         _subscribed = null;
     }
 
     private static string AcOptionLabel(List<AcOptionItem> opts, int value, string fallback) =>
         opts.FirstOrDefault(o => o.Value == value)?.Label ?? $"{fallback}{value}";
+}
+
+/// <summary>桌面空调卡右侧的一枚读数：按勾选的外显读数逐枚排，读数变了只换文字不重建。</summary>
+public sealed partial class AcReadoutItem : ObservableObject
+{
+    /// <summary>外显配置里的标准指标键（temperature / voltage …），用来比对集合有没有变。</summary>
+    public required string Key { get; init; }
+
+    public required string Label { get; init; }
+
+    public required Geometry Icon { get; init; }
+
+    /// <summary>读数文字大小：只有一项时放大一档。</summary>
+    public double ValueFontSize { get; init; } = 16;
+
+    [ObservableProperty] private string _value = "";
+}
+
+/// <summary>「显示读数」浮层里的一项：这台空调规格里报得出、可以勾到卡上的读数。</summary>
+public sealed partial class AcReadoutChoice : ObservableObject
+{
+    public required string Name { get; init; }
+
+    public required string Label { get; init; }
+
+    public required Geometry Icon { get; init; }
+
+    [ObservableProperty] private bool _isSelected;
 }
 
 /// <summary>换空调浮层里的一台空调。</summary>

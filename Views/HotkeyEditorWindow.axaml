@@ -271,9 +271,9 @@
         </Style>
     </Window.Styles>
 
-    <Panel>
-        <!-- 遮罩：压暗背后的页面，点一下等于取消 -->
-        <Border Name="Mask" Background="#33000000" PointerPressed="OnMaskPressed"/>
+    <Panel Name="OverlayRoot">
+        <!-- 遮罩：压暗背后的页面，点一下等于取消。颜色与其它弹窗共用 MaskBrush，别再单独写死一档 -->
+        <Border Name="Mask" Background="{DynamicResource MaskBrush}" PointerPressed="OnMaskPressed"/>
 
         <Border Classes="DialogCard" Width="664" MaxHeight="560"
                 HorizontalAlignment="Center" VerticalAlignment="Center">

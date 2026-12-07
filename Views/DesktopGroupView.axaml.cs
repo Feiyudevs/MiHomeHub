@@ -77,9 +77,6 @@ public partial class DesktopGroupView : UserControl
     /// <summary>上次由悬停自动展开的时刻，default = 无。</summary>
     private DateTime _hoverExpandedAtUtc;
 
-    // 多个分区同时折叠/关闭时合并回收；静态回调不捕获被卸载的 View 或设备树。
-    private static IDisposable? _contentReleaseTrim;
-
     public DesktopGroupWindow? Host { get; set; }
 
     /// <summary>整张分区的底色 Border：圆角由宿主窗口的玻璃外壳统一写（和数据卡同一份 20px）。</summary>
@@ -193,6 +190,10 @@ public partial class DesktopGroupView : UserControl
         Header.IsVisible = _zone is { } zone && (((!zone.IsMedia && !zone.IsAc && !zone.IsCamera) || zone.Collapsed));
         if (_zone is not { ContentVisible: true } activeZone)
         {
+            // 设备分区的内容树留着：折叠时窗口已经裁到标题栏，展开时直接复用这面宫格，
+            // 不用重建（重建设备卡就是展开那一下卡顿的主因）。媒体 / 空调 / 监控折叠后仍卸载，
+            // 否则播放器与摄像头画面会在收起状态下继续跑。
+            if (_zone is DesktopGroupVm && ZoneContentHost.Child is not null) return;
             UnloadZoneContent();
             return;
         }
@@ -247,13 +248,8 @@ public partial class DesktopGroupView : UserControl
         }
         content.DataContext = null;
 
-        // 保留既有 90ms 淡出时序；到这里才请求回收，旧子树不会被 GC 任务闭包保留。
-        _contentReleaseTrim?.Dispose();
-        _contentReleaseTrim = DispatcherTimer.RunOnce(static () =>
-        {
-            _contentReleaseTrim = null;
-            MemoryTrimmer.TrimReleasedUi();
-        }, TimeSpan.FromMilliseconds(250));
+        // 这里不再顺手做一次全量 GC：关闭 / 解散分区后 250ms 突然压 LOH 会暂停所有托管线程，
+        // 表现为鼠标顿几帧到半秒。内容树已经断开，交给 CLR 在后台按需回收即可。
     }
 
     /// <summary>被「加号」重复唤出时闪一下，让用户看清分区在哪。</summary>

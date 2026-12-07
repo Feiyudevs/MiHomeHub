@@ -482,14 +482,17 @@
                             <Border Width="38" Height="38" CornerRadius="13" Background="{Binding IconBgBrush}"
                                     VerticalAlignment="Center">
                                 <Panel>
-                                    <!-- 线稿已按同一外包框（最长边 18、中心 12,12）归一化，
-                                         因此 Uniform 缩放到 15 时每个图标都落在底块正中、大小一致 -->
-                                    <Path Width="15" Height="15" Stretch="Uniform"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Stroke="{Binding IconFgBrush}"
-                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                          Opacity="{Binding DefaultIconOpacity}"
-                                          Data="{Binding Icon}" />
+                                    <!-- Path 单独用 Stretch 会把线稿顶在自己盒子的左上角（盒子里居中、线稿不居中），
+                                         宽扁图形就会整体偏高；外面套一层 15 方框，让 Path 先收到线稿实际大小，再由这层居中 -->
+                                    <Panel Width="15" Height="15"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Stroke="{Binding IconFgBrush}"
+                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Opacity="{Binding DefaultIconOpacity}"
+                                              Data="{Binding Icon}" />
+                                    </Panel>
                                     <!-- 自定义图铺满整枚 38 圆角底，别在四周留出图标底色 -->
                                     <ctl:RoundedImage CornerRadius="13"
                                                       IsHitTestVisible="False"
@@ -538,13 +541,17 @@
                     <Border Width="46" Height="46" CornerRadius="16" Background="{Binding IconBgBrush}"
                             VerticalAlignment="Center">
                         <Panel>
-                            <!-- 线稿已按同一外包框归一化，18 即原尺寸，四个场景入口用同一套 -->
-                            <Path Width="18" Height="18" Stretch="Uniform"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Stroke="{Binding IconFgBrush}"
-                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                  Opacity="{Binding DefaultIconOpacity}"
-                                  Data="{Binding Icon}" />
+                            <!-- 与迷你卡同一套居中：Path 先收到线稿实际大小，再由 18 方框居中；
+                                 直接给 Path 定尺寸会让线稿贴自己的左上角 -->
+                            <Panel Width="18" Height="18"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{Binding IconFgBrush}"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Opacity="{Binding DefaultIconOpacity}"
+                                      Data="{Binding Icon}" />
+                            </Panel>
                             <!-- 自定义图铺满 46 圆角底 -->
                             <ctl:RoundedImage CornerRadius="15"
                                               IsHitTestVisible="False"
@@ -636,12 +643,15 @@
                     <Border Width="28" Height="28" CornerRadius="10" Background="{Binding IconBgBrush}"
                             VerticalAlignment="Center">
                         <Panel>
-                            <Path Width="11" Height="11" Stretch="Uniform"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Stroke="{Binding IconFgBrush}"
-                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                  Opacity="{Binding DefaultIconOpacity}"
-                                  Data="{Binding Icon}" />
+                            <Panel Width="11" Height="11"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{Binding IconFgBrush}"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Opacity="{Binding DefaultIconOpacity}"
+                                      Data="{Binding Icon}" />
+                            </Panel>
                             <!-- 自定义图铺满 28 圆角底 -->
                             <ctl:RoundedImage CornerRadius="10"
                                               IsHitTestVisible="False"

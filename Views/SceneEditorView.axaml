@@ -233,12 +233,16 @@
                                     Background="{DynamicResource Surface4Brush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
                                 <Panel Classes="IconEditHost" Background="Transparent">
-                                    <Path Width="18" Height="18" Stretch="Uniform"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Stroke="{DynamicResource Accent2Brush}"
-                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                          Opacity="{Binding SceneEditDefaultIconOpacity}"
-                                          Data="{Binding SceneEditIconGeometry}" />
+                                    <!-- Path 先收到线稿实际大小，再由 18 方框居中（直接给 Path 定尺寸会贴左上角） -->
+                                    <Panel Width="18" Height="18"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Stroke="{DynamicResource Accent2Brush}"
+                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Opacity="{Binding SceneEditDefaultIconOpacity}"
+                                              Data="{Binding SceneEditIconGeometry}" />
+                                    </Panel>
                                     <!-- 自定义图铺满 46 圆角框（内圈 44，留出 1px 描边） -->
                                     <ctl:RoundedImage CornerRadius="14"
                                                       IsHitTestVisible="False"
@@ -616,12 +620,16 @@
                                     <Border Grid.Column="1" Classes="RowIco" Margin="6,0,0,0"
                                             VerticalAlignment="Center">
                                         <Panel>
-                                            <Path IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNull}}"
-                                                  Classes="RowIco" Classes.amber="{Binding IsDelay}"
-                                                  Width="19" Height="19" Stretch="Uniform"
-                                                  HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                                  Data="{Binding Converter={StaticResource SceneRowIcon}}" />
+                                            <!-- 同上：19 方框居中，别让线稿贴自己的左上角 -->
+                                            <Panel Width="19" Height="19"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNull}}">
+                                                <Path Classes="RowIco" Classes.amber="{Binding IsDelay}"
+                                                      Stretch="Uniform"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                      Data="{Binding Converter={StaticResource SceneRowIcon}}" />
+                                            </Panel>
                                             <Image Width="30" Height="30" Stretch="Uniform"
                                                    Source="{Binding Device.Icon}"
                                                    IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNotNull}}"
@@ -817,11 +825,16 @@
                                                 Background="{DynamicResource Surface4Brush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
                                             <Panel>
-                                                <Path Width="16" Height="16" Stretch="Uniform"
-                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                      Stroke="{DynamicResource Text2Brush}"
-                                                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                                      Data="{Binding Converter={StaticResource SceneRowIcon}}" />
+                                                <!-- Path 先收到线稿实际大小，再由 16 方框居中（直接给 Path 定尺寸会贴左上角） -->
+                                                <Panel Width="16" Height="16"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNull}}">
+                                                    <Path Stretch="Uniform"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          Stroke="{DynamicResource Text2Brush}"
+                                                          StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                          Data="{Binding Converter={StaticResource SceneRowIcon}}" />
+                                                </Panel>
                                                 <Image Width="26" Height="26" Stretch="Uniform"
                                                        Source="{Binding Device.Icon}"
                                                        IsVisible="{Binding Device.Icon, Converter={x:Static ObjectConverters.IsNotNull}}"

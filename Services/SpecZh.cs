@@ -622,6 +622,8 @@ public static class SpecZh
         ["mute-off"] = "取消静音",
         ["input-source-switch"] = "切换输入源",
         ["toggle-light-mode"] = "切换灯光模式",
+        ["reboot"] = "重启",
+        ["restart"] = "重启",
         ["delete-remote-control"] = "删除遥控器"
     };
 }

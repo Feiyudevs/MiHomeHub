@@ -442,7 +442,7 @@ public partial class App : Application
                 }
                 main.CompleteSilentStartup();
                 // 静默启动即收进托盘：立即回收内存，让开机自启的常驻进程体积最小
-                Services.MemoryTrimmer.TrimReleasedUi();
+                Services.MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
             }
         }
 
