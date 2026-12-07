@@ -132,9 +132,9 @@ export class Materials {
     });
     // 浅色版窗框只保留一层很淡的冷蓝轮廓，不抢玻璃盒。
     this.rail = new THREE.MeshBasicMaterial({
-      color: 0xdfeaf4,
+      color: 0xeaf2fa,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.2,
       depthWrite: false,
     });
     this.railTop = new THREE.MeshBasicMaterial({

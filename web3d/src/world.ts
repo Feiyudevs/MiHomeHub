@@ -302,9 +302,8 @@ export function buildWalls(
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
 
-    // 玻璃盒只在最外圈留一圈很淡的收边，内墙不再描线。
+    // 玻璃盒只在外圈顶部留一圈收边：墙与墙交汇处不再画竖线。
     if (isGlass && outer) {
-      const railMat = materials.rail;
       const topRail = new THREE.Mesh(
         new THREE.BoxGeometry(b - a, 0.012, 0.018),
         materials.railTop,
@@ -317,10 +316,11 @@ export function buildWalls(
       topRail.castShadow = false;
       wallGroup.add(topRail);
 
-      for (const pos of [a + 0.004, b - 0.004]) {
+      // 交汇处只留一丝极淡的竖向提示，不再描成白线。
+      for (const pos of [a + 0.003, b - 0.003]) {
         const post = new THREE.Mesh(
-          new THREE.BoxGeometry(0.008, height, 0.012),
-          railMat,
+          new THREE.BoxGeometry(0.006, height, 0.01),
+          materials.rail,
         );
         if (wall.AlongX) post.position.set(pos, height / 2, wall.At);
         else {
