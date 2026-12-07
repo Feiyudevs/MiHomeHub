@@ -227,7 +227,7 @@
                             <Border Classes="BarBtn" ToolTip.Tip="编辑户型" PointerPressed="OnEditPressed">
                                 <Path Width="24" Height="24" Stretch="None" RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%" Data="{x:Static fp:PreviewIcons.PanelEditIcon}" />
                             </Border>
-                            <Border Classes="BarBtn" ToolTip.Tip="3D 视图（网页渲染，可切 2.5D 机位）" PointerPressed="OnWeb3DPressed">
+                            <Border x:Name="Web3DBtn" Classes="BarBtn" ToolTip.Tip="2.5D / 3D 切换（3D 直接盖在当前预览上）" PointerPressed="OnWeb3DPressed">
                                 <Path Width="24" Height="24" Stretch="None" RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%" Data="{x:Static fp:PreviewIcons.PanelCubeIcon}" />
                             </Border>
                         </StackPanel>

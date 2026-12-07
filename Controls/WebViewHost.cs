@@ -103,6 +103,7 @@ public sealed class WebViewHost : NativeControlHost
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
+        _disposed = false;   // 重新挂载时是一次新的生命周期
         var handle = base.CreateNativeControlCore(parent);
         Log($"native host created, hwnd=0x{handle.Handle:X}");
 #if MHH_WEBVIEW

@@ -329,6 +329,8 @@ function applyPlan(plan: PlanDocument): void {
   viewer.setTheme(night);
   viewer.setLabelsVisible(labelsOn);
   viewer.setDevicesVisible(devicesOn);
+  // 先按这套户型的包围盒取一次景，再套机位：否则换到更大的户型会贴脸
+  viewer.resetView(false);
   viewer.setCameraMode(cameraMode);
   btnLabels.classList.toggle('on', labelsOn);
   btnDevices.classList.toggle('on', devicesOn);

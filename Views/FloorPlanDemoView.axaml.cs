@@ -95,17 +95,39 @@ public partial class FloorPlanDemoView : UserControl
     /// <summary>点顶栏「编辑户型」：外层把户型编辑器那一页推上来。</summary>
     public event EventHandler? EditRequested;
 
-    /// <summary>点顶栏立方体按钮：外层打开内嵌 3D 网页（默认 2.5D 机位）。</summary>
-    public event EventHandler? Web3DRequested;
+    /// <summary>当前是否铺着 3D 画布（预览位原地切换，不换页）。</summary>
+    private bool _web3DOn;
 
     /// <summary>
     /// 按 did 批量下发开关：点设备圆点时调用；一个点位可以绑多台真机。
     /// 为空表示当前环境接不到真机，圆点只切换画面状态。
     /// </summary>
-    public Func<IReadOnlyList<string>, bool, Task<bool>>? DevicePowerController { get; set; }
+    public Func<IReadOnlyList<string>, bool, Task<bool>>? DevicePowerController
+    {
+        get => _devicePowerController;
+        set
+        {
+            _devicePowerController = value;
+            if (_web3DView is not null) _web3DView.DevicePowerController = value;
+        }
+    }
+
+    private Func<IReadOnlyList<string>, bool, Task<bool>>? _devicePowerController;
 
     /// <summary>回读真机当前开关态：打开 / 切回预览时把圆点对齐到设备实际状态。</summary>
-    public Func<string, bool?>? DevicePowerState { get; set; }
+    public Func<string, bool?>? DevicePowerState
+    {
+        get => _devicePowerState;
+        set
+        {
+            _devicePowerState = value;
+            if (_web3DView is not null) _web3DView.DevicePowerState = value;
+        }
+    }
+
+    private Func<string, bool?>? _devicePowerState;
+
+    private FloorPlanWebView? _web3DView;
 
     /// <summary>回读某一路窗帘电机的开合度 0–100；did + siid。</summary>
     public Func<string, int, int?>? CurtainPositionProvider { get; set; }
@@ -182,6 +204,8 @@ public partial class FloorPlanDemoView : UserControl
         {
             _curtainSyncTimer.Stop();
             _curtainAnimTimer.Stop();
+            // 离开这一页就收回 3D 画布，免得原生子窗口压在别的页面上
+            SetWeb3D(false, render: false);
             ReleaseRenderCache();
         };
     }
@@ -1464,6 +1488,8 @@ public partial class FloorPlanDemoView : UserControl
         _themeIndex = (_themeIndex + 1) % FloorPlanThemes.All.Count;
         UpdateThemeText();
         RenderScene();
+        // 网页只有昼 / 夜两套：夜晚主题给 night，其余都给 day
+        _web3DView?.SetNight(_themeIndex == 0);
     }
 
     private void OnToggleDevicesPressed(object? sender, PointerPressedEventArgs e)
@@ -1473,6 +1499,7 @@ public partial class FloorPlanDemoView : UserControl
         SetToggleState(DevicesToggleBtn, _showDevices);
         SaveTogglePrefs();
         BuildOverlay();
+        _web3DView?.SetDevicesVisible(_showDevices);
     }
 
     private void OnToggleLabelsPressed(object? sender, PointerPressedEventArgs e)
@@ -1482,6 +1509,7 @@ public partial class FloorPlanDemoView : UserControl
         SetToggleState(LabelsToggleBtn, _showLabels);
         SaveTogglePrefs();
         BuildOverlay();
+        _web3DView?.SetLabelsVisible(_showLabels);
     }
 
     /// <summary>墙体模糊：玻璃墙 / 门扇是否做磨砂，关掉后是干净平整的半透明面。</summary>
@@ -1981,7 +2009,62 @@ public partial class FloorPlanDemoView : UserControl
     private void OnWeb3DPressed(object? sender, PointerPressedEventArgs e)
     {
         e.Handled = true;
-        Web3DRequested?.Invoke(this, EventArgs.Empty);
+        SetWeb3D(!_web3DOn);
+    }
+
+    /// <summary>
+    /// 立方体开关：3D 画布直接铺在 2.5D 预览上（顶部让出顶栏），再点一次收回。
+    /// </summary>
+    private void SetWeb3D(bool on, bool render = true)
+    {
+        if (_web3DOn == on) return;
+        _web3DOn = on;
+
+        SetToggleState(Web3DBtn, on);
+        SceneImage.IsVisible = !on;
+        GlowCanvas.IsVisible = !on;
+        OverlayCanvas.IsVisible = !on;
+
+        if (on)
+        {
+            var web = EnsureWeb3D();
+            web.SetNight(_themeIndex == 0);
+            web.SetDevicesVisible(_showDevices);
+            web.SetLabelsVisible(_showLabels);
+            web.OpenPlan(CurrentPlanName);
+            web.IsVisible = true;
+        }
+        else
+        {
+            if (_web3DView is not null) _web3DView.IsVisible = false;
+            if (render)
+            {
+                BuildOverlay();
+                RenderScene();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 3D 画布按需创建：WebView2 子窗口一挂上视觉树就会初始化，
+    /// 所以等真要显示时才建，免得页面刚打开就拿着空目录去初始化。
+    /// </summary>
+    private FloorPlanWebView EnsureWeb3D()
+    {
+        if (_web3DView is not null) return _web3DView;
+
+        var view = new FloorPlanWebView
+        {
+            IsVisible = false,
+            // 顶部让出顶栏胶囊那一条，其余铺满预览
+            Margin = new Thickness(0, 60, 0, 0)
+        };
+        view.DevicePowerController = DevicePowerController;
+        view.DevicePowerState = DevicePowerState;
+        // 紧贴 2.5D 画面之上、设备点/房间名覆盖层之下
+        SceneHost.Children.Insert(1, view);
+        _web3DView = view;
+        return view;
     }
 
     /// <summary>顶栏「方案」：弹出已保存方案列表，点一条就把当前视图原地换成那套户型。</summary>
@@ -2046,6 +2129,7 @@ public partial class FloorPlanDemoView : UserControl
             _planName = planName;
             AppSettingsStore.SetFloorPlanPlan(planName ?? "");
             ApplySceneCore(scene, keepView: true);
+            if (_web3DOn) _web3DView?.OpenPlan(CurrentPlanName);
         }
         catch (Exception ex)
         {

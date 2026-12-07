@@ -7,29 +7,23 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Avalonia.Controls;
-using Avalonia.Input;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Services;
 
 namespace MiHomeHub.Views;
 
 /// <summary>
-/// 内嵌 3D 户型页：工具栏是原生 Avalonia，画布是 WebView2 里的 Three.js 页面。
-/// 默认 2.5D 机位（固定俯视、四个正面换向），也可以切成自由 3D。
-/// 网页里的设备圆点直接调这里的真机控制，和 2.5D 总览共用同一套下发函数。
+/// 内嵌 3D 画布：WebView2 里跑 Three.js 户型页，默认 2.5D 机位。
+/// 不是独立页——2.5D 总览点立方体时，直接把它铺在预览画面上，再点一次收回，
+/// 顶栏仍然是总览自己的胶囊，不再多一层工具条。
 /// </summary>
 public partial class FloorPlanWebView : UserControl
 {
     private FloorPlanDocument? _document;
-    private string _planName = "";
-    // 户型总览本身就是深色底，3D 页默认也按夜间开，避免深色壳里突然一块浅蓝
     private bool _night = true;
     private bool _devicesOn = true;
     private bool _labelsOn = true;
     private string _cameraMode = "2.5d";
-
-    /// <summary>返回上一页（2.5D 总览）。</summary>
-    public event EventHandler? BackRequested;
 
     /// <summary>按 did 批量下发开关：网页点设备圆点时调用。</summary>
     public Func<IReadOnlyList<string>, bool, Task<bool>>? DevicePowerController { get; set; }
@@ -52,12 +46,11 @@ public partial class FloorPlanWebView : UserControl
     /// <summary>按方案名装载户型；空名走默认户型。每次进入都重写 plan.current.json。</summary>
     public void OpenPlan(string? planName)
     {
-        _planName = planName?.Trim() ?? "";
         try
         {
-            _document = string.IsNullOrWhiteSpace(_planName)
+            _document = string.IsNullOrWhiteSpace(planName)
                 ? FloorPlanDocument.LoadDefault()
-                : FloorPlanDocument.Load(FloorPlanDocument.PlanPath(_planName));
+                : FloorPlanDocument.Load(FloorPlanDocument.PlanPath(planName));
         }
         catch
         {
@@ -76,7 +69,6 @@ public partial class FloorPlanWebView : UserControl
                 $"&theme={(_night ? "night" : "day")}" +
                 $"&plan=plan.current.json&v={DateTime.Now.Ticks}";
 
-            PlanNameText.Text = string.IsNullOrWhiteSpace(_planName) ? _document.Name : _planName;
             if (Host.IsAvailable) Host.Reload();
         }
         catch (Exception ex)
@@ -84,6 +76,40 @@ public partial class FloorPlanWebView : UserControl
             ShowFallback($"3D 页面准备失败：{ex.Message}");
         }
     }
+
+    /// <summary>跟随预览页的夜晚 / 白天主题。</summary>
+    public void SetNight(bool night)
+    {
+        if (_night == night) return;
+        _night = night;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "theme", night }));
+    }
+
+    /// <summary>跟随预览页的「显示设备」开关。</summary>
+    public void SetDevicesVisible(bool on)
+    {
+        if (_devicesOn == on) return;
+        _devicesOn = on;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "devices", on }));
+    }
+
+    /// <summary>跟随预览页的「显示房间名」开关。</summary>
+    public void SetLabelsVisible(bool on)
+    {
+        if (_labelsOn == on) return;
+        _labelsOn = on;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on }));
+    }
+
+    /// <summary>2.5d：固定俯视、四向吸附；3d：自由绕看。</summary>
+    public void SetCameraMode(string mode)
+    {
+        _cameraMode = mode;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "camera", mode }));
+    }
+
+    /// <summary>重置视角（回当前机位）。</summary>
+    public void ResetView() => Host.PostJson(JsonSerializer.Serialize(new { type = "reset" }));
 
     private void PushInitialState()
     {
@@ -160,47 +186,9 @@ public partial class FloorPlanWebView : UserControl
         Host.PostJson(JsonSerializer.Serialize(new { type = "deviceStates", states }));
     }
 
-    private void SetMode(string mode)
-    {
-        _cameraMode = mode;
-        Mode25Button.Classes.Set("on", mode == "2.5d");
-        Mode3DButton.Classes.Set("on", mode == "3d");
-        Host.PostJson(JsonSerializer.Serialize(new { type = "camera", mode }));
-    }
-
     private void ShowFallback(string message)
     {
         FallbackText.Text = message;
         FallbackPanel.IsVisible = true;
     }
-
-    private void OnBackPressed(object? sender, PointerPressedEventArgs e)
-        => BackRequested?.Invoke(this, EventArgs.Empty);
-
-    private void OnMode25Pressed(object? sender, PointerPressedEventArgs e) => SetMode("2.5d");
-
-    private void OnMode3DPressed(object? sender, PointerPressedEventArgs e) => SetMode("3d");
-
-    private void OnThemePressed(object? sender, PointerPressedEventArgs e)
-    {
-        _night = !_night;
-        Host.PostJson(JsonSerializer.Serialize(new { type = "theme", night = _night }));
-    }
-
-    private void OnDevicesPressed(object? sender, PointerPressedEventArgs e)
-    {
-        _devicesOn = !_devicesOn;
-        DevicesButton.Classes.Set("on", _devicesOn);
-        Host.PostJson(JsonSerializer.Serialize(new { type = "devices", on = _devicesOn }));
-    }
-
-    private void OnLabelsPressed(object? sender, PointerPressedEventArgs e)
-    {
-        _labelsOn = !_labelsOn;
-        LabelsButton.Classes.Set("on", _labelsOn);
-        Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on = _labelsOn }));
-    }
-
-    private void OnResetPressed(object? sender, PointerPressedEventArgs e)
-        => Host.PostJson(JsonSerializer.Serialize(new { type = "reset" }));
 }
