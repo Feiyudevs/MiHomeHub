@@ -29,6 +29,9 @@
          从 Assets/logo-macos-1024.png（按 macOS 规范留边距的版本）生成后注入 .app bundle 的
          Resources，非 Windows 构建不设本项。 -->
     <ApplicationIcon Condition="'$(OS)' == 'Windows_NT'">Assets\logo.ico</ApplicationIcon>
+    <!-- Windows 清单：声明支持 Win10/11，否则系统按兼容模式跑，
+         Avalonia NativeControlHost 建不了 WebView2 的子窗口（3D 页会卡死）。 -->
+    <ApplicationManifest Condition="$(CameraAssetRid.StartsWith('win'))">app.manifest</ApplicationManifest>
     <!-- 编译绑定：XAML 绑定错误编译期暴露，运行时零反射查找（Zonex 经验 P0）。
          View 需有 x:DataType；个别无法类型化的路径可显式 {ReflectionBinding}。 -->
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>

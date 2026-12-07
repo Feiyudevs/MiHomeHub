@@ -42,6 +42,7 @@ public sealed class WebViewHost : NativeControlHost
 
     private bool _disposed;
     private TopLevel? _topLevel;
+    private static readonly object LogLock = new();
 
 #if MHH_WEBVIEW
     private CoreWebView2Controller? _controller;
@@ -65,6 +66,28 @@ public sealed class WebViewHost : NativeControlHost
 
     private void OnScalingChanged(object? sender, EventArgs e) => UpdateBounds();
 
+    /// <summary>初始化过程写到 %APPDATA%\Feiyu\MiHomeHub\web3d.log，出问题时可回溯。</summary>
+    private static void Log(string message)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "Feiyu", "MiHomeHub");
+            Directory.CreateDirectory(dir);
+            lock (LogLock)
+            {
+                File.AppendAllText(
+                    Path.Combine(dir, "web3d.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+            }
+        }
+        catch
+        {
+            // 日志写不进去不影响页面本身
+        }
+    }
+
     private void UpdateBounds()
     {
 #if MHH_WEBVIEW
@@ -81,6 +104,7 @@ public sealed class WebViewHost : NativeControlHost
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
         var handle = base.CreateNativeControlCore(parent);
+        Log($"native host created, hwnd=0x{handle.Handle:X}");
 #if MHH_WEBVIEW
         _ = InitializeAsync(handle.Handle);
 #else
@@ -141,9 +165,12 @@ public sealed class WebViewHost : NativeControlHost
         {
             if (string.IsNullOrWhiteSpace(AssetsDirectory) || !File.Exists(Path.Combine(AssetsDirectory, "index.html")))
             {
+                Log($"assets missing: dir={AssetsDirectory}");
                 Failed?.Invoke(this, "3D 页面文件不完整，请重新安装或更新软件。");
                 return;
             }
+
+            Log($"init start: assets={AssetsDirectory}");
 
             var userData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -154,6 +181,7 @@ public sealed class WebViewHost : NativeControlHost
 
             var environment = await CoreWebView2Environment.CreateAsync(null, userData);
             if (_disposed) return;
+            Log("environment ready");
 
             var controller = await environment.CreateCoreWebView2ControllerAsync(hwnd);
             if (_disposed)
@@ -161,6 +189,7 @@ public sealed class WebViewHost : NativeControlHost
                 controller.Close();
                 return;
             }
+            Log("controller ready");
 
             controller.BoundsMode = CoreWebView2BoundsMode.UseRawPixels;
             var core = controller.CoreWebView2;
@@ -189,20 +218,30 @@ public sealed class WebViewHost : NativeControlHost
                 }
             };
 
+            core.NavigationCompleted += (_, args) =>
+            {
+                Log(args.IsSuccess
+                    ? $"navigation ok: {args.HttpStatusCode}"
+                    : $"navigation failed: {args.WebErrorStatus} {args.HttpStatusCode}");
+            };
+
             _controller = controller;
             _core = core;
             IsAvailable = true;
             UpdateBounds();
+            Log($"bounds={Bounds.Width:0}x{Bounds.Height:0} scale={_topLevel?.RenderScaling ?? 0:0.00}");
 
             if (!string.IsNullOrWhiteSpace(InitialUrl)) core.Navigate(InitialUrl);
             Ready?.Invoke(this, EventArgs.Empty);
         }
         catch (WebView2RuntimeNotFoundException)
         {
+            Log("WebView2 runtime not found");
             Failed?.Invoke(this, "系统缺少 WebView2 运行时，请安装 Microsoft Edge WebView2 Runtime 后重试。");
         }
         catch (Exception ex)
         {
+            Log("init failed: " + ex);
             Failed?.Invoke(this, $"3D 页面启动失败：{ex.Message}");
         }
     }
