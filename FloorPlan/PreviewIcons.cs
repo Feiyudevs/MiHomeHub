@@ -70,8 +70,8 @@ public static class PreviewIcons
         "M4,20 L4.8,15.6 L15.6,4.8 A2.2,2.2 0 0 1 18.7,4.8 L19.2,5.3 A2.2,2.2 0 0 1 19.2,8.4 " +
         "L8.4,19.2 Z M14.6,5.8 L18.2,9.4";
 
-    // 返回：一个左向折角
-    private const string Back = "M14,5.5 L7.5,12 L14,18.5";
+    // 返回：一个左向折角（坐标已经居中在 24 网格，Center 不会再挂 Transform）
+    private const string Back = "M15.25,5.5 L8.75,12 L15.25,18.5";
 
     // 3D 视图：一枚等轴测立方体
     private const string PanelCube =
@@ -150,7 +150,7 @@ public static class PreviewIcons
     private static readonly Geometry PanelLayersGeometry = Center(Geometry.Parse(PanelLayers), 4, 3.5, 20, 20.7);
     private static readonly Geometry PanelEditGeometry = Center(Geometry.Parse(PanelEdit), 4, 4.16, 19.84, 20);
     private static readonly Geometry PanelCubeGeometry = Center(Geometry.Parse(PanelCube), 4, 3.2, 20, 20.8);
-    private static readonly Geometry BackGeometry = Center(Geometry.Parse(Back), 7.5, 5.5, 14, 18.5);
+    private static readonly Geometry BackGeometry = Center(Geometry.Parse(Back), 8.75, 5.5, 15.25, 18.5);
 
     // ---- 设备点位 ----
     private static readonly Geometry DeviceAcGeometry = Center(Geometry.Parse(DeviceAc), 2.5, 5, 21.5, 17.5);
@@ -203,6 +203,8 @@ public static class PreviewIcons
     /// 算出来的中心会偏 1–2px。外接框随路径一起写死在定义里，改动线条时同步改这四个数；
     /// 按包围盒中心平移后，底托里才是真正的视觉居中。
     /// </summary>
+    // 注意：这里给 Geometry 挂了 Transform。带 Transform 的 StreamGeometry 只能配 Stretch=None 用；
+    // Stretch=Uniform 会走 Shape.RenderedGeometry 的 Clone 分支，Avalonia 强转失败抛 InvalidCastException。
     private static Geometry Center(Geometry geometry, double x0, double y0, double x1, double y1)
     {
         var dx = 12 - (x0 + x1) / 2;

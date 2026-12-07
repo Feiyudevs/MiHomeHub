@@ -79,7 +79,12 @@
                 <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <Border Classes="BackPill" PointerPressed="OnBackPressed" ToolTip.Tip="返回 2.5D 总览">
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Path Width="16" Height="16" Stretch="Uniform"
+                            <!-- 和 2.5D 顶栏同一套画法：24 网格 Stretch=None + 0.75 缩放。
+                                 不要用 Stretch=Uniform：BackIcon 带 TranslateTransform，
+                                 Avalonia 会在 RenderedGeometry 里 Clone 它，落进 StreamGeometry
+                                 的强转分支直接 InvalidCastException。 -->
+                            <Path Width="24" Height="24" Stretch="None"
+                                  RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%"
                                   Data="{x:Static fp:PreviewIcons.BackIcon}"
                                   Stroke="#E6FFFFFF" StrokeThickness="1.8"
                                   StrokeLineCap="Round" StrokeJoin="Round"

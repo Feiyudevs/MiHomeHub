@@ -22,7 +22,8 @@ public partial class FloorPlanWebView : UserControl
 {
     private FloorPlanDocument? _document;
     private string _planName = "";
-    private bool _night;
+    // 户型总览本身就是深色底，3D 页默认也按夜间开，避免深色壳里突然一块浅蓝
+    private bool _night = true;
     private bool _devicesOn = true;
     private bool _labelsOn = true;
     private string _cameraMode = "2.5d";
