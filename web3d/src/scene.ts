@@ -463,13 +463,14 @@ export class FloorplanViewer {
     this.materials.windowGlass.opacity = night ? 0.4 : 0.3;
     this.materials.windowGlass.emissive.set(night ? 0x1f2a55 : 0x000000);
     this.materials.windowGlass.emissiveIntensity = night ? 0.3 : 0;
-    this.materials.rail.color.set(night ? 0xdfe8ff : 0xffffff);
-    this.materials.rail.opacity = night ? 0.9 : 0.92;
+    this.materials.rail.color.set(night ? 0xaabbe0 : 0xdfeaf4);
+    this.materials.rail.opacity = night ? 0.3 : 0.38;
     this.materials.wallSolid.color.set(night ? 0x8187b6 : 0xdde6ef);
     this.materials.wallSolid.opacity = night ? 0.2 : 0.22;
     this.materials.wallTop.color.set(night ? 0xa6aed0 : 0xf7fbff);
-    this.materials.frameBlue.color.set(night ? 0xb7c3ec : 0xf2f7fc);
-    this.materials.frameBlue.emissiveIntensity = night ? 0.3 : 0.08;
+    this.materials.frameBlue.color.set(night ? 0x8496bb : 0xc2d5e4);
+    this.materials.frameBlue.emissiveIntensity = night ? 0.04 : 0;
+    this.materials.frameBlue.opacity = night ? 0.72 : 0.82;
     this.materials.curtain.color.set(night ? 0x9aa6c8 : 0xeef4fa);
     this.materials.curtain.opacity = night ? 0.42 : 0.58;
     this.materials.base.color.set(night ? 0x2a3c59 : 0x607890);

@@ -302,24 +302,24 @@ export function buildWalls(
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
 
-    // 玻璃盒的白色收边：顶线 + 两端极细的竖线。
-    if (isGlass) {
+    // 玻璃盒只在最外圈留一圈很淡的收边，内墙不再描线。
+    if (isGlass && outer) {
       const railMat = materials.rail;
       const topRail = new THREE.Mesh(
-        new THREE.BoxGeometry(b - a, 0.018, 0.024),
+        new THREE.BoxGeometry(b - a, 0.008, 0.012),
         railMat,
       );
-      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.009, wall.At);
+      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.004, wall.At);
       else {
-        topRail.position.set(wall.At, height - 0.009, (a + b) / 2);
+        topRail.position.set(wall.At, height - 0.004, (a + b) / 2);
         topRail.rotation.y = Math.PI / 2;
       }
       topRail.castShadow = false;
       wallGroup.add(topRail);
 
-      for (const pos of [a + 0.009, b - 0.009]) {
+      for (const pos of [a + 0.004, b - 0.004]) {
         const post = new THREE.Mesh(
-          new THREE.BoxGeometry(0.018, height, 0.024),
+          new THREE.BoxGeometry(0.008, height, 0.012),
           railMat,
         );
         if (wall.AlongX) post.position.set(pos, height / 2, wall.At);
@@ -330,7 +330,7 @@ export function buildWalls(
         post.castShadow = false;
         wallGroup.add(post);
       }
-    } else {
+    } else if (!isGlass) {
       const cap = new THREE.Mesh(
         new THREE.BoxGeometry(b - a, 0.022, thickness + 0.012),
         materials.wallTop,
@@ -370,13 +370,16 @@ function addOpeningDetails(
   if (top - sill < 0.05) return;
 
   if (isWindow) {
-    const paneH = Math.max(0.02, top - sill - 0.04);
-    const paneW = Math.max(0.02, o.b - o.a - 0.04);
+    // 极简窄边框：外框和中梃都收细，只留一道中竖梃把窗分成两列。
+    const frameW = 0.012;
+    const mullionW = 0.008;
+    const paneH = Math.max(0.02, top - sill - frameW * 2);
+    const paneW = Math.max(0.02, o.b - o.a - frameW * 2);
     const frame = materials.frameBlue;
     const yy = sill + (top - sill) / 2;
-    const depth = thickness + 0.03;
+    // 玻璃墙本身没有厚度，窗框不能按墙厚做深，否则两面向外各鼓出一截。
+    const depth = glassShell ? 0.02 : thickness + 0.012;
 
-    // 官方窗是蓝紫细框 + 分格玻璃：先做外框，再做竖梃和一道横档。
     const bar = (
       w: number,
       h: number,
@@ -395,17 +398,13 @@ function addOpeningDetails(
       group.add(mesh);
     };
 
-    bar(0.036, top - sill, o.a + 0.018, yy);
-    bar(0.036, top - sill, o.b - 0.018, yy);
-    bar(o.b - o.a, 0.036, (o.a + o.b) / 2, sill + 0.018);
-    bar(o.b - o.a, 0.036, (o.a + o.b) / 2, top - 0.018);
+    bar(frameW, top - sill, o.a + frameW / 2, yy);
+    bar(frameW, top - sill, o.b - frameW / 2, yy);
+    bar(o.b - o.a, frameW, (o.a + o.b) / 2, sill + frameW / 2);
+    bar(o.b - o.a, frameW, (o.a + o.b) / 2, top - frameW / 2);
 
-    const panes = Math.max(2, Math.round((o.b - o.a) / 0.72));
-    for (let i = 1; i < panes; i += 1) {
-      const x = o.a + ((o.b - o.a) * i) / panes;
-      bar(0.02, paneH, x, yy, depth + 0.006);
-    }
-    bar(o.b - o.a - 0.06, 0.018, (o.a + o.b) / 2, sill + (top - sill) * 0.56, depth + 0.006);
+    // 两列：中间一根细竖梃，不再加横档和百叶。
+    bar(mullionW, paneH, (o.a + o.b) / 2, yy, depth + 0.004);
 
     const pane = new THREE.Mesh(
       new THREE.PlaneGeometry(paneW, paneH),
@@ -418,27 +417,8 @@ function addOpeningDetails(
     }
     group.add(pane);
 
-    // 官方的窗内有一层很淡的竖百叶/窗帘，给白玻璃盒增加生活感。
-    const slats = Math.max(4, Math.round((o.b - o.a) / 0.2));
-    const slatW = Math.max(0.024, ((o.b - o.a) / slats) * 0.54);
-    for (let i = 0; i < slats; i += 1) {
-      const x = o.a + ((i + 0.5) * (o.b - o.a)) / slats;
-      const slat = new THREE.Mesh(
-        new THREE.PlaneGeometry(slatW, paneH * 0.92),
-        materials.curtain,
-      );
-      if (wall.AlongX) slat.position.set(x, yy, wall.At + 0.035);
-      else {
-        slat.position.set(wall.At + 0.035, yy, x);
-        slat.rotation.y = Math.PI / 2;
-      }
-      slat.castShadow = false;
-      slat.receiveShadow = false;
-      group.add(slat);
-    }
-
-    // 窗台是一块冷白薄板，和窗框连成一体。
-    bar(o.b - o.a + 0.05, 0.02, (o.a + o.b) / 2, sill + 0.01, thickness + 0.06);
+    // 窗台压到最薄，和窄框连成一条干净的边。
+    bar(o.b - o.a, 0.012, (o.a + o.b) / 2, sill + 0.006, depth + 0.02);
     return;
   }
 

@@ -121,16 +121,20 @@ export class Materials {
       metalness: 0.06,
     });
     this.frameBlue = new THREE.MeshStandardMaterial({
-      color: 0xf2f7fc,
-      roughness: 0.38,
-      metalness: 0.34,
-      emissive: 0x6f96b4,
-      emissiveIntensity: 0.08,
+      color: 0xc2d5e4,
+      roughness: 0.6,
+      metalness: 0.04,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      transparent: true,
+      opacity: 0.82,
     });
-    // 浅色版窗框是白色细线，靠近窗户时有一点冷蓝反光。
+    // 浅色版窗框只保留一层很淡的冷蓝轮廓，不抢玻璃盒。
     this.rail = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: false,
+      color: 0xdfeaf4,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
     });
     this.curtain = new THREE.MeshStandardMaterial({
       color: 0xeef4fa,
