@@ -465,6 +465,8 @@ export class FloorplanViewer {
     this.materials.windowGlass.emissiveIntensity = night ? 0.3 : 0;
     this.materials.rail.color.set(night ? 0xaabbe0 : 0xdfeaf4);
     this.materials.rail.opacity = night ? 0.3 : 0.38;
+    this.materials.railTop.color.set(night ? 0xe2ebff : 0xf7fbff);
+    this.materials.railTop.opacity = night ? 0.6 : 0.72;
     this.materials.wallSolid.color.set(night ? 0x8187b6 : 0xdde6ef);
     this.materials.wallSolid.opacity = night ? 0.2 : 0.22;
     this.materials.wallTop.color.set(night ? 0xa6aed0 : 0xf7fbff);

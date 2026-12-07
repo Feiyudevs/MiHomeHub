@@ -22,6 +22,7 @@ export class Materials {
   readonly frameLight: THREE.MeshStandardMaterial;
   readonly frameBlue: THREE.MeshStandardMaterial;
   readonly rail: THREE.MeshBasicMaterial;
+  readonly railTop: THREE.MeshBasicMaterial;
   readonly curtain: THREE.MeshStandardMaterial;
   readonly metal: THREE.MeshStandardMaterial;
   readonly metalDark: THREE.MeshStandardMaterial;
@@ -136,6 +137,12 @@ export class Materials {
       opacity: 0.38,
       depthWrite: false,
     });
+    this.railTop = new THREE.MeshBasicMaterial({
+      color: 0xf7fbff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
     this.curtain = new THREE.MeshStandardMaterial({
       color: 0xeef4fa,
       roughness: 0.94,
@@ -218,6 +225,7 @@ export class Materials {
       this.frameLight,
       this.frameBlue,
       this.rail,
+      this.railTop,
       this.curtain,
       this.metal,
       this.metalDark,
@@ -250,6 +258,7 @@ export class Materials {
     this.frameLight.dispose();
     this.frameBlue.dispose();
     this.rail.dispose();
+    this.railTop.dispose();
     this.curtain.dispose();
     this.metal.dispose();
     this.metalDark.dispose();

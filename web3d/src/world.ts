@@ -306,12 +306,12 @@ export function buildWalls(
     if (isGlass && outer) {
       const railMat = materials.rail;
       const topRail = new THREE.Mesh(
-        new THREE.BoxGeometry(b - a, 0.008, 0.012),
-        railMat,
+        new THREE.BoxGeometry(b - a, 0.012, 0.018),
+        materials.railTop,
       );
-      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.004, wall.At);
+      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.006, wall.At);
       else {
-        topRail.position.set(wall.At, height - 0.004, (a + b) / 2);
+        topRail.position.set(wall.At, height - 0.006, (a + b) / 2);
         topRail.rotation.y = Math.PI / 2;
       }
       topRail.castShadow = false;
