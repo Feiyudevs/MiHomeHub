@@ -95,3 +95,9 @@ desktop.ini
 # 本机私有配置（后台地址/app_id，不进仓库）
 MiHomeHub.settings.local.json
 output/macos-build-next/
+
+# 户型 3D Web 预览
+web3d/node_modules/
+web3d/dist/
+web3d/public/plan.local.json
+web3d/public/plan.json
