@@ -10,7 +10,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.VisualTree;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 弹层「抓屏磨砂」：把浮层自己要盖住的那块桌面 / 页面抓下来，自己算一遍平滑模糊再铺回浮层当底。

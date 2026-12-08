@@ -428,7 +428,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             // 收缩工作集是 Windows 专属；macOS 用 malloc_zone_pressure_relief（见 MemoryTrimmer）
-            if (OperatingSystem.IsWindows())
+            if (PlatformInfo.IsWindows)
                 SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
         }
         catch { }

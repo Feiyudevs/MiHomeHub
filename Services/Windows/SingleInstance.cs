@@ -7,7 +7,7 @@ using System.Text;
 using System.Threading;
 using Avalonia.Threading;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 单实例：保证只跑一个常驻进程。

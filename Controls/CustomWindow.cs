@@ -12,6 +12,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Controls;
 

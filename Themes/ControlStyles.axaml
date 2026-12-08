@@ -879,7 +879,9 @@
                                     Background="Transparent"/>
                             <Border Name="Bg" CornerRadius="12" Padding="12,9,12,9" Margin="10,3,10,3"
                                     Background="Transparent">
-                                <Grid ColumnDefinitions="21,*,Auto">
+                                <!-- 行高下限按灯泡的 20 定：文字行高只有 18 上下，不兜底的话灯一亮整行会高出 2px，
+                                     同一排导航里有灯和没灯的房间行参差；锁死 20 后两态等高，开关灯不再把列表撑动 -->
+                                <Grid ColumnDefinitions="21,*,Auto" MinHeight="20">
                                     <!-- 两套画法都备好，靠设置里的图标模式二选一显示 -->
                                     <Image Name="Gx" Grid.Column="0" Width="17" Height="17" Stretch="Uniform"
                                            RenderOptions.BitmapInterpolationMode="MediumQuality"
@@ -1259,6 +1261,24 @@
         <Style Selector="ctl|DeviceCardButton.DevCard.on.sw /template/ Border#OnTint">
             <Setter Property="Opacity" Value="1"/>
         </Style>
+        <!-- 宫格复用卡片的第一帧：新设备还没绑好前先别让开启态/图标/电源键走过渡，
+             否则上一台「开着」的池内卡片会先淡出一遍再变回关闭。绑好并显示后由代码移除 recycled。 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard.recycled">
+            <Setter Property="Transitions">
+                <Transitions/>
+            </Setter>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.recycled /template/ Border#OnFill,
+                         ctl|DeviceCardButton.DevCard.recycled /template/ Border#OnTint">
+            <Setter Property="Transitions">
+                <Transitions/>
+            </Setter>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.recycled ctl|DevicePowerButton.Power /template/ Border#Disc">
+            <Setter Property="Transitions">
+                <Transitions/>
+            </Setter>
+        </Style>
         <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Card">
             <Setter Property="Margin" Value="8"/>
             <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
@@ -1311,6 +1331,11 @@
         </Style>
         <Style Selector="Path.DevIcon.on">
             <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}"/>
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.recycled Path.DevIcon">
+            <Setter Property="Transitions">
+                <Transitions/>
+            </Setter>
         </Style>
         <!-- 设备真机图：已裁到实物外框，只展示图本身，不垫底色、不切圆角 -->
         <Style Selector="Border.DevPhoto">

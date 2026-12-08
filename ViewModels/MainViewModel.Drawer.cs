@@ -22,6 +22,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.DeviceCommands;
 using QRCoder;
 
 namespace MiHomeHub.ViewModels;
@@ -3384,105 +3385,8 @@ public partial class MainViewModel : ObservableObject
 
     // ===== 窗帘：点击驱动的固定时长开合动画 =====
 
-    /// <summary>满程开合时间（秒）。画面只按这个固定时长走，不跟设备的实时开合度；
-    /// 从半开继续时按剩余距离等比例缩短，暂停时直接停在当前画面位置。</summary>
-    private const double CurtainFullTravelSeconds = 6.0;
-
-    /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响。</summary>
-    private readonly Dictionary<string, CancellationTokenSource> _curtainAnims = new(StringComparer.Ordinal);
-
-    /// <summary>开始一次开合动画：从画面当前位置走到目标，满程固定 6 秒，距离短按比例缩短。</summary>
-    private void StartCurtainAnimation(MijiaDevice device, int target)
-    {
-        var did = device.TargetDid;
-        if (_curtainAnims.TryGetValue(did, out var old))
-        {
-            _curtainAnims.Remove(did);
-            old.Cancel();
-        }
-
-        target = Math.Clamp(target, 0, 100);
-        device.CurtainPositionInitialized = true;
-
-        var start = device.CurtainPosition;
-        if (start == target)
-        {
-            device.CurtainMotion = 0;
-            device.IsOn = target > 0;
-            return;
-        }
-
-        device.CurtainMotion = target > start ? 1 : 2;
-        device.IsOn = true;
-
-        var cts = new CancellationTokenSource();
-        _curtainAnims[did] = cts;
-        _ = RunCurtainAnimationAsync(device, start, target, cts);
-    }
-
-    private async Task RunCurtainAnimationAsync(MijiaDevice device, double start, int target, CancellationTokenSource cts)
-    {
-        var ct = cts.Token;
-        var distance = Math.Abs(target - start);
-        var durationMs = Math.Max(350.0, CurtainFullTravelSeconds * 1000.0 * distance / 100.0);
-        var startedAt = Environment.TickCount64;
-        var finished = false;
-
-        try
-        {
-            while (!ct.IsCancellationRequested)
-            {
-                var progress = Math.Min(1.0, (Environment.TickCount64 - startedAt) / durationMs);
-                var value = start + (target - start) * progress;
-                if (device.CurtainPosition != value) device.CurtainPosition = value;
-
-                if (progress >= 1.0)
-                {
-                    finished = true;
-                    break;
-                }
-                await Task.Delay(16, ct);
-            }
-        }
-        catch (OperationCanceledException) { }
-        finally
-        {
-            // 只有自然走完才收口；暂停或被新指令顶掉时，画面停在当前位置
-            if (finished && _curtainAnims.TryGetValue(device.TargetDid, out var current) &&
-                ReferenceEquals(current, cts))
-            {
-                _curtainAnims.Remove(device.TargetDid);
-                if (device.CurtainPosition != target) device.CurtainPosition = target;
-                device.CurtainMotion = 0;
-                device.IsOn = target > 0;
-            }
-            cts.Dispose();
-        }
-    }
-
-    /// <summary>暂停：画面立刻停在当前位置，状态改成「已暂停」（已经在两端就保持已开 / 已关）。</summary>
-    private void PauseCurtainAnimation(MijiaDevice device)
-    {
-        if (_curtainAnims.TryGetValue(device.TargetDid, out var cts))
-        {
-            _curtainAnims.Remove(device.TargetDid);
-            cts.Cancel();
-        }
-        device.CurtainMotion = device.CurtainPosition is <= 1 or >= 99 ? 0 : 3;
-    }
-
-    /// <summary>指令发失败时把画面退回点击前的位置，别停在一个没落地的开合度上。</summary>
-    private void RestoreCurtainPosition(MijiaDevice device, double position)
-    {
-        if (_curtainAnims.TryGetValue(device.TargetDid, out var cts))
-        {
-            _curtainAnims.Remove(device.TargetDid);
-            cts.Cancel();
-        }
-        device.CurtainPosition = Math.Clamp(position, 0.0, 100.0);
-        device.CurtainMotion = 0;
-        device.IsOn = device.CurtainPosition > 0;
-    }
+    /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响（逻辑见 CurtainAnimator）。</summary>
+    private readonly CurtainAnimator _curtainAnimator = new();
 
     [RelayCommand(AllowConcurrentExecutions = true)]
     private Task CurtainOpenAsync() => SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开");
@@ -3570,8 +3474,8 @@ public partial class MainViewModel : ObservableObject
 
         var before = d.CurtainPosition;
         // 先把画面动起来，不等云端回包：点击的手感是即时的
-        if (motor == MijiaClient.CurtainPause) PauseCurtainAnimation(d);
-        else StartCurtainAnimation(d, motor == MijiaClient.CurtainOpen ? 100 : 0);
+        if (motor == MijiaClient.CurtainPause) _curtainAnimator.Pause(d);
+        else _curtainAnimator.Start(d, motor == MijiaClient.CurtainOpen ? 100 : 0);
 
         try
         {
@@ -3580,7 +3484,7 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            if (motor != MijiaClient.CurtainPause) RestoreCurtainPosition(d, before);
+            if (motor != MijiaClient.CurtainPause) _curtainAnimator.Restore(d, before);
             Log($"窗帘控制失败：{ex.Message}");
         }
         finally

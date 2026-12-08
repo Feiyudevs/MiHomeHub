@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 

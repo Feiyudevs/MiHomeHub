@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Styling;
 using MiHomeHub.Models;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 

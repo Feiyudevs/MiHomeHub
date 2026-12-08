@@ -6,8 +6,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Threading;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 全局鼠标钩子：识别「双击桌面空白处」，用来显示 / 隐藏所有桌面分区卡片。

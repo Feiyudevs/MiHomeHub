@@ -19,6 +19,7 @@ using MiHomeHub.Controls;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -142,6 +143,7 @@ public partial class MainWindow
             || resource is not DataTemplate template) return;
         _changingMainContent = true;
         MiHomeHub.Services.RuntimeDiagnostics.Phase("content.build");
+        var buildSw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var built = TemplateContent.Load(template.Content)
@@ -170,7 +172,13 @@ public partial class MainWindow
             MiHomeHub.Services.DesktopLog.Write($"[content] EXCEPTION {ex.GetType().Name}: {ex.Message}");
             throw;
         }
-        finally { _changingMainContent = false; MiHomeHub.Services.RuntimeDiagnostics.Phase("idle"); }
+        finally
+        {
+            _changingMainContent = false;
+            MiHomeHub.Services.RuntimeDiagnostics.Phase("idle");
+            if (buildSw.ElapsedMilliseconds > 200)
+                MiHomeHub.Services.RuntimeDiagnostics.Note($"content.build {buildSw.ElapsedMilliseconds}ms");
+        }
     }
 
     private void ReleaseMainContent()
@@ -234,6 +242,8 @@ public partial class MainWindow
         // 切页（含键盘 1/2/3）：滑块滑过去，同时让新页里的列表卡片逐张移入
         if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
         {
+            var navStarted = Vm?.NavSwitchStartedAtMs ?? Environment.TickCount64;
+            var navIndex = Vm?.SelectedNavIndex ?? 0;
             // 入场动画必须在卡片上屏之前挂好：Layout 优先级（高于 Render）先把新页的
             // 容器实例化、布局跑完，Render 再动手，于是这一帧还没有「亮着的卡片」，
             // 也就不会出现「整页设备先闪一下、再从头淡入」的观感。
@@ -241,8 +251,21 @@ public partial class MainWindow
             {
                 // 快捷键页不该留着展开的搜索框（离开时也不该把关键词带回去）
                 if (Vm?.SelectedNavIndex == 3 && _searchOpen) SetSearchOpen(false);
+                var renderAt = Environment.TickCount64;
+                var toRender = renderAt - navStarted;
+                var sliderStarted = renderAt;
                 SyncNavSlider(true);
+                var sliderMs = Environment.TickCount64 - sliderStarted;
+                var enterStarted = Environment.TickCount64;
                 PlayPageEnter(Vm?.SelectedNavIndex ?? 0);
+                var enterMs = Environment.TickCount64 - enterStarted;
+                // 排到 Background：这一拍已经过完 Render 回调，量到的是「切页这一下」的大致耗时
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var total = Environment.TickCount64 - navStarted;
+                    if (total >= 80)
+                        RuntimeDiagnostics.Note($"nav {navIndex}: total={total}ms layout={toRender}ms slider={sliderMs}ms enter={enterMs}ms");
+                }, DispatcherPriority.Background);
             }, DispatcherPriority.Render);
             return;
         }

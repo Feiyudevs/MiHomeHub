@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -18,6 +18,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -495,7 +496,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             };
             // Media Foundation / 解码调用统一放 MTA 线程，别占主线程的消息泵；
             // macOS 上 SetApartmentState 不支持（PlatformNotSupportedException），普通后台线程即可
-            if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
+            if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
             Main.AppendLog($"{cam.Name} 桌面画面开始连接");
         }
@@ -1183,6 +1184,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
         Main.PropertyChanged -= OnMainChanged;
         if (_subscribed != null) _subscribed.PropertyChanged -= OnCameraChanged;
         _subscribed = null;
+        // 这一条是静态事件：不退订的话整块卡会被播放器一直拎着，
+        // 每次开合窗口还会把已作废的实例叫起来对齐一次
+        CameraPlayerHost.Changed -= OnPlayerWindowChanged;
     }
 }
 

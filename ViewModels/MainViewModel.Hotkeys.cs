@@ -10,6 +10,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.DeviceState;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -1164,23 +1166,12 @@ public partial class MainViewModel : ObservableObject
             }
             return;
         }
-        if (CurtainPositionKey(device) is { } curtainKey)
+        if (DeviceStateReader.CurtainPositionKey(device) is { } curtainKey)
         {
             keys.Add((device.TargetDid, curtainKey.Siid, curtainKey.Piid));
             return;
         }
         if (device.HasPower) keys.Add((device.TargetDid, device.PowerSiid, device.PowerPiid));
-    }
-
-    /// <summary>窗帘「是否拉开」只能靠当前位置判断；返回按规格解析出的位置属性，读不到位置时返回 null。</summary>
-    private static (int Siid, int Piid)? CurtainPositionKey(MijiaDevice device)
-    {
-        if (!device.IsCurtain) return null;
-        var schema = device.CurtainSchema;
-        if (schema is { HasPosition: false }) return null;
-        var siid = schema is { HasPosition: true } ? schema.PositionSiid : 2;
-        var piid = schema is { HasPosition: true } ? schema.PositionPiid : 3;
-        return siid > 0 && piid > 0 ? (siid, piid) : null;
     }
 
     /// <summary>把回读到的开关态写回设备；绑定按键这一路的状态跟着被绑设备走（云端按键位只是翻动痕迹）。</summary>
@@ -1205,7 +1196,7 @@ public partial class MainViewModel : ObservableObject
             device.SyncOnFromChannels();
             return;
         }
-        if (CurtainPositionKey(device) is { } curtainKey &&
+        if (DeviceStateReader.CurtainPositionKey(device) is { } curtainKey &&
             map.TryGetValue((device.TargetDid, curtainKey.Siid, curtainKey.Piid), out var cv) && cv != null)
         {
             try

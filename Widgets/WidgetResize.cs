@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -11,6 +11,7 @@ using Avalonia.Media;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using Path = Avalonia.Controls.Shapes.Path;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 直接回答 WM_GETICON 用的窗口图标句柄（从 exe 里取，和托盘 / 任务栏是同一份资源）。

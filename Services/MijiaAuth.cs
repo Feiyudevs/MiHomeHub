@@ -103,7 +103,12 @@ public class MijiaAuth
                 && (!string.IsNullOrEmpty(a.Auth.ServiceToken) || !string.IsNullOrEmpty(a.Auth.PassToken)))
                 a.Save();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // 读不回来就按未登录处理，但不能一声不响：登录态莫名消失时，
+            // 要能看出是文件损坏、DPAPI 换账户，还是磁盘 IO 失败
+            DesktopLog.Write($"登录态读取失败，按未登录处理: {ex.GetType().Name}: {ex.Message}");
+        }
         return a;
     }
 

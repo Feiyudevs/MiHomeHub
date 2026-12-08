@@ -17,6 +17,7 @@ using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Widgets;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 

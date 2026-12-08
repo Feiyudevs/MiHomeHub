@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 

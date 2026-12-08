@@ -17,6 +17,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -340,7 +341,7 @@ public partial class MainViewModel
         // Media Foundation 必须在 MTA 线程上跑，主线程是 STA 会卡在消息泵上。
         // macOS 没有 COM 公寓模型，调 SetApartmentState 直接抛 PlatformNotSupportedException，
         // 那里用系统 VideoToolbox 解，普通后台线程就够。
-        if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
+        if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
 

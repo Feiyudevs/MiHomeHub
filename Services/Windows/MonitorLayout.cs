@@ -6,8 +6,9 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Avalonia;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 多屏落位：给每块显示器算一个签名（设备名 + 边界），窗口与桌面分区的位置记录里连签名一起存。
@@ -247,26 +248,4 @@ internal static class MonitorLayout
         var low = start + EdgePx;
         return Math.Clamp(value, low, Math.Max(low, end - size - EdgePx));
     }
-}
-
-/// <summary>一块显示器：边界、工作区、是否主屏、有效缩放（坐标单位随平台：Windows 物理像素，macOS 逻辑点）。</summary>
-internal readonly struct MonitorInfo
-{
-    public MonitorInfo(string deviceName, PixelRect bounds, PixelRect workArea, bool isPrimary, double scaling)
-    {
-        DeviceName = deviceName;
-        Bounds = bounds;
-        WorkArea = workArea;
-        IsPrimary = isPrimary;
-        Scaling = scaling;
-    }
-
-    public string DeviceName { get; }
-    public PixelRect Bounds { get; }
-    public PixelRect WorkArea { get; }
-    public bool IsPrimary { get; }
-    public double Scaling { get; }
-
-    /// <summary>身份签名：设备名认「哪块屏」，边界用来区分同型号的两块屏。</summary>
-    public string Signature => $"{DeviceName}|{Bounds.X},{Bounds.Y},{Bounds.Width},{Bounds.Height}";
 }

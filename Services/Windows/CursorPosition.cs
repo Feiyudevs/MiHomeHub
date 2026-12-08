@@ -3,8 +3,9 @@
 
 using Avalonia;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 屏幕全局光标位置（物理像素，左上角原点）。

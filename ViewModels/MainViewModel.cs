@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -25,9 +25,13 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.DeviceCommands;
+using MiHomeHub.Services.DeviceState;
+using MiHomeHub.Services.Scenes;
 using MiHomeHub.Services.Telemetry;
 using MiHomeHub.Services.Update;
 using QRCoder;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -351,10 +355,10 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>是否 macOS（桌面双击要辅助功能权限，macOS 上换成全局快捷键）。</summary>
-    public bool IsMacOsPlatform => OperatingSystem.IsMacOS();
+    public bool IsMacOsPlatform => PlatformInfo.IsMacOS;
 
     /// <summary>桌面「双击隐藏组件」只在 Windows 上提供：macOS 换成 <see cref="DesktopToggleHotkey"/>。</summary>
-    public bool SupportsDoubleClickDesktop => !OperatingSystem.IsMacOS();
+    public bool SupportsDoubleClickDesktop => !PlatformInfo.IsMacOS;
 
     /// <summary>鼠标移入折叠的桌面分区时自动展开。</summary>
     [ObservableProperty] private bool _hoverExpand = AppSettingsStore.HoverExpandEnabled;
@@ -910,6 +914,8 @@ public partial class MainViewModel : ObservableObject
 
     public MainViewModel()
     {
+        var ctorSw = Stopwatch.StartNew();
+        RuntimeDiagnostics.Phase("vm.auth");
         // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
         DesktopAppearance.Log = Log;
         Accent.Log = Log;
@@ -959,10 +965,13 @@ public partial class MainViewModel : ObservableObject
         RestartMediaTrackPolling();
 
         // 全局快捷键：装载 hotkeys.json、安装键盘钩子（窗口收起进托盘也常驻）
+        RuntimeDiagnostics.Phase("vm.hotkeys");
         InitHotkeys();
 
         // 本机定时任务：装载 timers.json 并启动每秒调度（进程退出即停，界面有明示）
+        RuntimeDiagnostics.Phase("vm.timers");
         InitTimers();
+        RuntimeDiagnostics.Phase("vm.idle");
 
         // 房间 / 场景自定义图标换过：只刷新对应那一枚，不重建整个列表
         CustomIconStore.Changed += OnCustomIconChanged;
@@ -970,6 +979,9 @@ public partial class MainViewModel : ObservableObject
         // 启动后无感检查更新：24 小时内查过就跳过联网；缓存里的「有更新」由
         // NotifyCachedUpdate 在托盘就绪后补提示（构造函数里 NotifyUser 还没注入）。
         if (UpdateService.ShouldAutoCheck()) _ = AutoCheckUpdateAsync();
+
+        if (ctorSw.ElapsedMilliseconds > 150)
+            RuntimeDiagnostics.Note($"vm ctor {ctorSw.ElapsedMilliseconds}ms");
     }
 
     /// <summary>
@@ -1113,8 +1125,12 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>最近一次切页的起点（Environment.TickCount64），供 View 侧量「点下去到画面稳」。</summary>
+    internal long NavSwitchStartedAtMs;
+
     partial void OnSelectedNavIndexChanged(int value)
     {
+        NavSwitchStartedAtMs = Environment.TickCount64;
         SyncRoomChips();
         // 水印跟着页走：首页/房间搜设备，智能页搜场景与自动化
         OnPropertyChanged(nameof(SearchWatermark));
@@ -1201,7 +1217,7 @@ public partial class MainViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(value))
         {
             AppSettingsStore.ClearDesktopToggleHotkey();
-            if (OperatingSystem.IsMacOS())
+            if (PlatformInfo.IsMacOS)
             {
                 Services.MacOS.MacOsCarbonHotkey.TryRegister("");
                 Log("已关闭桌面组件快捷键");
@@ -1210,7 +1226,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         AppSettingsStore.SetDesktopToggleHotkey(value);
-        if (OperatingSystem.IsMacOS())
+        if (PlatformInfo.IsMacOS)
         {
             var ok = Services.MacOS.MacOsCarbonHotkey.TryRegister(value);
             Log(ok
@@ -1242,7 +1258,7 @@ public partial class MainViewModel : ObservableObject
         // 失败原因如实显示出来：以前只有一句「注册表不可写」，macOS 上写不进
         // ~/Library/LaunchAgents 时这句话既不准确，也没告诉用户到底哪儿不对。
         AutoStartErrorText = StartupRegistration.LastError
-            ?? (OperatingSystem.IsMacOS()
+            ?? (PlatformInfo.IsMacOS
                 ? "开机启动项注册失败"
                 : "开机启动设置失败：当前用户注册表不可写");
         Log($"开机启动设置失败：{AutoStartErrorText}");
@@ -1525,23 +1541,35 @@ public partial class MainViewModel : ObservableObject
             // 设备到手就先渲染并落盘，开关状态和场景随后补，不让用户干等
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                HomeName = homeName;
-                // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
-                _allDevices = MergeDevices(_allDevices, fresh);
-                ApplyRoomOverrides(_allDevices);
-                ApplyNameOverrides(_allDevices);
-                RebuildVisibleDevices();
-                SyncSceneGroups();
-                // 场景卡片先按新家重铺一遍（_scenes 里存的是全账号的），
-                // 免得等 LoadScenesAsync 回来之前还挂着上一家的场景
-                RenderSceneLists(_scenes);
-                ApplySceneFilter();
-                RaiseSceneCounters();
-                RebuildRooms();
-                ApplyFilter();
-                RebuildHomeGroups();
-                UpdateStats();
-                RefreshSpeakers();
+                // 整块都在 UI 线程同步跑（卡片集合、房间、场景、筛选），慢起来就是首屏那一下卡顿
+                var renderSw = Stopwatch.StartNew();
+                RuntimeDiagnostics.Phase("devices.render");
+                try
+                {
+                    HomeName = homeName;
+                    // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
+                    _allDevices = MergeDevices(_allDevices, fresh);
+                    ApplyRoomOverrides(_allDevices);
+                    ApplyNameOverrides(_allDevices);
+                    RebuildVisibleDevices();
+                    SyncSceneGroups();
+                    // 场景卡片先按新家重铺一遍（_scenes 里存的是全账号的），
+                    // 免得等 LoadScenesAsync 回来之前还挂着上一家的场景
+                    RenderSceneLists(_scenes);
+                    ApplySceneFilter();
+                    RaiseSceneCounters();
+                    RebuildRooms();
+                    ApplyFilter();
+                    RebuildHomeGroups();
+                    UpdateStats();
+                    RefreshSpeakers();
+                }
+                finally
+                {
+                    RuntimeDiagnostics.Phase("idle");
+                    if (renderSw.ElapsedMilliseconds > 150)
+                        RuntimeDiagnostics.Note($"devices.render {renderSw.ElapsedMilliseconds}ms（{fresh.Count} 台设备）");
+                }
             });
 
             // 合并后的实例（旧对象被复用），后续图标/规格/状态都回填到它们身上
@@ -1567,7 +1595,7 @@ public partial class MainViewModel : ObservableObject
 
             // 设备加载完成后立即收缩原生渲染资源：大量卡片渲染会产生 Avalonia 合成层与 GPU 纹理，
             // GC 不会自动回收这些原生内存，需主动调用 SetProcessWorkingSetSize 让 Windows 收缩工作集。
-            Services.MemoryTrimmer.TrimForce();
+            Services.Windows.MemoryTrimmer.TrimForce();
         }
         catch (Exception ex)
         {
@@ -1800,111 +1828,9 @@ public partial class MainViewModel : ObservableObject
         RestoreMeterBaselines();
 
         var now = Environment.TickCount64;
-        var query = new List<(string Did, int Siid, int Piid)>();
-        var keys = new HashSet<(string, int, int)>();
 
-        foreach (var d in _allDevices)
-        {
-            if (!d.IsOnline || d.PendingUntilMs > now) continue;
-            var did = d.TargetDid;
-
-            // 音箱音量单独读，不依赖有没有电源属性（播放类设备常常没有 on/off）
-            if (d.IsSpeaker && d.SpeakerVolumeSiid > 0) Add((did, d.SpeakerVolumeSiid, d.SpeakerVolumePiid));
-            // 播放状态：规格里有 playing-state 就回读（云端值确实会变，pause 后实测由 1 变 2）
-            if (d.IsSpeaker && d.PlayingStateSiid > 0) Add((did, d.PlayingStateSiid, d.PlayingStatePiid));
-
-            if (d.Channels.Count > 0)
-            {
-                foreach (var ch in d.Channels)
-                {
-                    Add((did, ch.Siid, ch.Piid));
-                    // 工作模式决定这一路是普通开关还是无线 / 凌动按键，每拍一起读，模式改了也能立刻跟上
-                    if (ch.ModePiid > 0) Add((did, ch.Siid, ch.ModePiid));
-                }
-            }
-            else if (d.HasPower)
-            {
-                Add((did, d.PowerSiid, d.PowerPiid));
-            }
-
-            // 窗帘开合度：手机 / 遥控器拉开、合上后，本机卡片也要跟着亮灭。
-            // 位置属性按规格解析（见 CurtainPositionKey），没有位置能力的型号自然跳过
-            if (CurtainPositionKey(d) is { } curtainKey) Add((did, curtainKey.Siid, curtainKey.Piid));
-
-            // 外显字段里近实时的那部分（功率/电压/电流等）每拍都读，卡片读数才跟得上
-            foreach (var p in CardMetricsCatalog.FastProps(d)) Add((did, p.Siid, p.Piid));
-
-            // 人体 / 人在传感器：有人状态与照度每拍读一次（主页卡片默认外显照度，详情状态卡也要跟手）；
-            // 无人时长是设备到达设定值才上报，跟着同一批读回即可
-            if (d.IsBodySensor && d.Spec is { } sensorSpec)
-            {
-                if (sensorSpec.FindPresenceState() is { } presenceProp) Add((did, presenceProp.Siid, presenceProp.Piid));
-                if (sensorSpec.FindMotionState() is { } motionProp) Add((did, motionProp.Siid, motionProp.Piid));
-                if (sensorSpec.FindNoMotionDuration() is { } idleProp) Add((did, idleProp.Siid, idleProp.Piid));
-                if (sensorSpec.FindSomeoneDuration() is { } activeProp) Add((did, activeProp.Siid, activeProp.Piid));
-                if (sensorSpec.FindIllumination() is { } luxProp) Add((did, luxProp.Siid, luxProp.Piid));
-            }
-
-            // 门窗传感器：接触状态与光照每拍读一次（默认外显在卡片上，抽屉状态卡也要跟手）
-            if (d.IsContactSensor && d.Spec is { } contactSpec)
-            {
-                if (contactSpec.FindContactState() is { } contactProp) Add((did, contactProp.Siid, contactProp.Piid));
-                if (contactSpec.FindIllumination() is { } lightProp) Add((did, lightProp.Siid, lightProp.Piid));
-            }
-
-            // 空调：模式 / 目标温度 / 风速（桌面空调卡与详情抽屉都靠这份回读；规格缺失就跳过）
-            if (d.IsAc && d.AcSchema is { Valid: true } ac)
-            {
-                if (ac.ModePiid > 0) Add((did, ac.ModeSiid, ac.ModePiid));
-                if (ac.TempPiid > 0) Add((did, ac.TempSiid, ac.TempPiid));
-                if (ac.FanPiid > 0) Add((did, ac.FanSiid, ac.FanPiid));
-            }
-
-            // 用电卡要的是全屋所有报功率的设备：空调、浴霸这类默认外显温湿度，
-            // 以前从没请求过 electric-power，整台设备就被漏在「全部设备（叠加）」之外。
-            // 中控屏不在此列：它报的是整机/回路总功率，三路继电器空着也可能有读数。
-            if (d.Spec is { } powerSpec && !CardMetricsCatalog.IsControlPanel(d))
-            {
-                if ((powerSpec.FindMetric("electric-power") ?? powerSpec.FindProp("electric-power")) is { } powerProp)
-                    Add((did, powerProp.Siid, powerProp.Piid));
-                // 空调之类只报累计耗电量（power-consumption，kWh）：读它的计数器，用差值算电量
-                if ((powerSpec.FindMetric("power-consumption") ?? powerSpec.FindProp("power-consumption")) is { } counterProp)
-                    Add((did, counterProp.Siid, counterProp.Piid));
-            }
-
-            // 用水卡 / 水质卡：每拍都读水表与 TDS，差值才连得上（不跟着卡片外显配置走）
-            if (d.IsWaterDevice && d.Spec is { } waterSpec)
-                foreach (var p in WaterProps(waterSpec, d))
-                    Add((did, p.Siid, p.Piid));
-
-            // 抽屉打开时，顶部读数卡的指标也每拍读一遍，数值才跟手
-            if (ReferenceEquals(d, DrawerDevice))
-            {
-                foreach (var p in CardMetricsCatalog.Candidates(d)) Add((did, p.Siid, p.Piid));
-                // 灯光面板的模式 / 光效：每拍回读，按钮选中态才跟得上手机端或小爱的改动
-                if (d.LightSchema is { HasChoices: true } lightChoices)
-                    foreach (var group in lightChoices.Choices) Add((did, group.Siid, group.Piid));
-                // 浴霸顶部功能按钮（照明 / 夜灯 / 取暖 / 吹风 / 换气）跟着每拍回读
-                if (d.IsBathHeater && d.BathSchema is { } bath)
-                    foreach (var (siid, piid) in bath.PollKeys()) Add((did, siid, piid));
-            }
-
-            if (includeMetrics)
-            {
-                // 温湿度总是回读，不管设备卡上有没有选它们：环境概览和首页趋势卡都靠这份读数。
-                // 只认环境类服务，插座的机身温度、浴霸的进风温度不参与全屋环境
-                if (d.Spec?.FindAmbientMetric("temperature") is { } t) Add((did, t.Siid, t.Piid));
-                var humProp = d.Spec?.FindAmbientMetric("relative-humidity")
-                    ?? d.Spec?.FindAmbientMetric("humidity");
-                if (humProp != null) Add((did, humProp.Siid, humProp.Piid));
-                // 空气读数（PM2.5 / PM10 / 甲醛 / TVOC / CO₂）：首页那排空气小卡靠它，
-                // 同样不跟卡片外显配置走——外显里没勾这几项的设备以前一次都没被请求过
-                if (d.Spec is { } airSpec)
-                    foreach (var (_, prop) in AirMetrics.Props(airSpec)) Add((did, prop.Siid, prop.Piid));
-                // 耗材变化慢，跟着温湿度这一拍（约 16s）读一次即可
-                foreach (var c in d.Consumables) Add((did, c.Siid, c.Piid));
-            }
-        }
+        // 取数清单的规则都收在 DeviceStateReader 里：离线 / 抑制窗口 / 通道 / 窗帘 / 空调 / 温湿度 / 水表 / 抽屉外显
+        var query = DeviceStateReader.BuildQuery(_allDevices, DrawerDevice, includeMetrics, now);
         if (query.Count == 0) return;
 
         Dictionary<(string Did, int Siid, int Piid), object?> map;
@@ -1924,11 +1850,6 @@ public partial class MainViewModel : ObservableObject
         }
         if (_client == null) return;
         await Dispatcher.UIThread.InvokeAsync(() => ApplyStates(map, includeMetrics, now));
-
-        void Add((string Did, int Siid, int Piid) key)
-        {
-            if (keys.Add(key)) query.Add(key);
-        }
     }
 
     private void ApplyStates(Dictionary<(string Did, int Siid, int Piid), object?> map,
@@ -2002,8 +1923,8 @@ public partial class MainViewModel : ObservableObject
 
                 // 窗帘开合度回读：手机 / 遥控器把窗帘拉开后，本机不点也要跟上；
                 // 本地正在跑开合动画时画面归动画管，不拿云端可能落后的读数来回拽
-                if (d.IsCurtain && !_curtainAnims.ContainsKey(d.TargetDid) &&
-                    CurtainPositionKey(d) is { } curtainKey &&
+                if (d.IsCurtain && !_curtainAnimator.IsRunning(d.TargetDid) &&
+                    DeviceStateReader.CurtainPositionKey(d) is { } curtainKey &&
                     map.TryGetValue((d.TargetDid, curtainKey.Siid, curtainKey.Piid), out var cpos) && cpos != null)
                 {
                     var pos = Math.Clamp(ToInt(cpos), 0, 100);
@@ -2665,24 +2586,6 @@ public partial class MainViewModel : ObservableObject
         return changed;
     }
 
-    /// <summary>用水设备每次轮询要读的属性：水表、流量、水温、工作状态，净水器再加 TDS。</summary>
-    private static IEnumerable<SpecPropertyDef> WaterProps(DeviceSpec spec, MijiaDevice d)
-    {
-        var isPurifier = d.CategoryName == "water-purifier";
-        var names = isPurifier
-            ? new[] { "cumu-flow-out", "tds-out", "tds-in", "temperature" }
-            : new[] { "water-level", "single-water", "single-gas", "discharge-water", "input-water-temp", "temperature", "status" };
-
-        foreach (var name in names)
-        {
-            // status 只认热水器主服务里的那一个
-            var prop = name == "status"
-                ? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == name && p.ServiceName == "water-heater")
-                : spec.FindProp(name);
-            if (prop != null) yield return prop;
-        }
-    }
-
     /// <summary>把轮询到的空调模式 / 目标温度 / 风速回填到设备实例（与规格面板无关的三态直读）。</summary>
     private bool ApplyAcState(MijiaDevice d,
         Dictionary<(string Did, int Siid, int Piid), object?> map)
@@ -3208,6 +3111,7 @@ public partial class MainViewModel : ObservableObject
 
     private void ApplyFilter()
     {
+        var filterStarted = Environment.TickCount64;
         var scoped = _cardDevices
             .Where(d => (_selectedRoom == "全部" || d.RoomName == _selectedRoom) && MatchesSearch(d))
             .ToList();
@@ -3218,6 +3122,7 @@ public partial class MainViewModel : ObservableObject
         // 集合没变就别重建：Clear+Add 会让每张卡片重新绑定数据、重排文字，
         // 而重排会在 Avalonia 的字体缓存里不断新建字体对象（只增不减），
         // 每轮刷新都整批重建的话内存会随刷新次数一直涨。
+        var collectStarted = Environment.TickCount64;
         if (!SameSequence(Devices, list))
         {
             Devices.Clear();
@@ -3229,6 +3134,7 @@ public partial class MainViewModel : ObservableObject
             HiddenDevices.Clear();
             foreach (var d in hidden) HiddenDevices.Add(d);
         }
+        var collectMs = Environment.TickCount64 - collectStarted;
 
         HasHiddenDevices = hidden.Count > 0;
         HiddenSectionText = $"已隐藏 · {hidden.Count} 台设备";
@@ -3238,7 +3144,13 @@ public partial class MainViewModel : ObservableObject
         if (!HasHiddenDevices) HiddenSectionExpanded = false;
 
         HasDevices = Devices.Count > 0 || HiddenDevices.Count > 0;
+        var bannerStarted = Environment.TickCount64;
         UpdateBanner();
+        var bannerMs = Environment.TickCount64 - bannerStarted;
+
+        var filterMs = Environment.TickCount64 - filterStarted;
+        if (filterMs >= 80)
+            RuntimeDiagnostics.Note($"room filter {_selectedRoom}: {filterMs}ms collect={collectMs}ms banner={bannerMs}ms cards={list.Count} hidden={hidden.Count}");
     }
 
     private void RebuildHomeGroups()
@@ -4307,10 +4219,8 @@ public partial class MainViewModel : ObservableObject
     private readonly HashSet<string> _togglingScenes = new(StringComparer.Ordinal);
 
     /// <summary>同步最小间隔：设备状态 10 秒一拍，场景启停态没必要跟着这么勤。</summary>
-    private static readonly TimeSpan SceneSyncInterval = TimeSpan.FromSeconds(30);
-
-    private DateTime _lastSceneSyncUtc = DateTime.MinValue;
-    private bool _sceneSyncing;
+    /// <remarks>间隔、跳过条件与合并规则都在 <see cref="SceneEnableSync"/> 里，这里只负责取数与写界面。</remarks>
+    private readonly SceneEnableSync _sceneSync = new(TimeSpan.FromSeconds(30));
 
     /// <summary>只有智能页或设备抽屉在前台时才需要对齐启停态，其它页面看不到这些开关。</summary>
     private bool IsSceneSurfaceActive => SelectedNavIndex == 2 || IsDrawerOpen;
@@ -4321,26 +4231,21 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     private async Task SyncSceneEnableStatesAsync(bool force)
     {
-        if (_client == null || !IsLoggedIn) return;
-        if (SceneItems.Count == 0 && AutomationItems.Count == 0) return;
-        if (_sceneSyncing) return;
-        if (!force && DateTime.UtcNow - _lastSceneSyncUtc < SceneSyncInterval) return;
+        if (_client == null) return;
+        // 未登录、两条列表都空、上一拍未完成都跳过；间隔内除非 force 否则不重复拉
+        if (!_sceneSync.ShouldRun(IsLoggedIn, SceneItems.Count, AutomationItems.Count, force, DateTime.UtcNow)) return;
 
-        _sceneSyncing = true;
+        _sceneSync.Begin();
         try
         {
             var map = await _client.GetSceneEnableMapAsync();
             if (map.Count == 0) return;
-            _lastSceneSyncUtc = DateTime.UtcNow;
+            _sceneSync.Complete(DateTime.UtcNow);
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                foreach (var scene in _scenes)
-                {
-                    if (_togglingScenes.Contains(scene.SceneId)) continue;
-                    if (!map.TryGetValue(scene.SceneId, out var enable) || scene.Enable == enable) continue;
-                    scene.Enable = enable;
-                }
+                // 正在切换中的跳过，云端值不覆盖本地乐观态
+                SceneEnableSync.ApplyEnableMap(_scenes, map, _togglingScenes);
 
                 // 卡片开关一律跟 Scene.Enable 对齐（含多份实例：列表 / 抽屉 / 按设备分组）
                 foreach (var card in SceneItems.Concat(AutomationItems)
@@ -4357,7 +4262,7 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
-            _sceneSyncing = false;
+            _sceneSync.Abort();
         }
     }
 
@@ -6699,7 +6604,7 @@ public partial class MainViewModel : ObservableObject
         // 便携运行（直接跑 publish\sc-win-x64\MiHomeHub.exe）不自动更新：安装器会装到默认目录并另起一份
         if (!UpdateService.IsRunningFromInstall(out var installRoot))
         {
-            UpdateStatusText = OperatingSystem.IsMacOS()
+            UpdateStatusText = PlatformInfo.IsMacOS
                 ? "请从 .app 里启动后再更新；直接跑可执行文件无法自动替换应用"
                 : "便携运行请到 Release 页下载安装包；自动更新只对已安装版本生效";
             Log("自动更新已跳过：当前不是安装目录里的实例");
@@ -6726,7 +6631,7 @@ public partial class MainViewModel : ObservableObject
                 ["ok"] = true,
                 ["version"] = manifest.Version,
             });
-            UpdateStatusText = OperatingSystem.IsMacOS() ? "正在替换应用并重启…" : "正在启动安装程序…";
+            UpdateStatusText = PlatformInfo.IsMacOS ? "正在替换应用并重启…" : "正在启动安装程序…";
             Log($"更新包已就绪：{setup}（目标 {installRoot}）");
             TelemetryService.Track("update_install", "安装更新", new Dictionary<string, object?>
             {

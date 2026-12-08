@@ -21,6 +21,7 @@ using Avalonia.VisualTree;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Controls;
 

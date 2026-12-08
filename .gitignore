@@ -4,8 +4,10 @@
 [Oo]ut/
 [Ll]og/
 [Ll]ogs/
+logs/
 *.log
 build.out.txt
+build-*.txt
 
 # User-specific files
 *.user

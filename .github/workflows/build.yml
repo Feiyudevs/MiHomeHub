@@ -19,7 +19,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 先把「不依赖窗口和网络」的纯逻辑跑一遍：加密签名、定时排期、版本比较、单位换算。
+  # 这是发布的前置门，测试挂了不打包。
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.301'
+
+      - name: Restore tests
+        run: dotnet restore tests/MiHomeHub.Tests/MiHomeHub.Tests.csproj
+        shell: pwsh
+
+      - name: Run tests
+        run: dotnet test tests/MiHomeHub.Tests/MiHomeHub.Tests.csproj -c Debug --no-restore
+        shell: pwsh
+
+      - name: Empty catch ratchet
+        shell: pwsh
+        run: .\scripts\audit-catches.ps1 -Check
+
   package:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:

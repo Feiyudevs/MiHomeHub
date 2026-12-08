@@ -131,7 +131,7 @@
 ## 快速开始
 
 不想编译就直接下载：**[最新版安装包](https://github.com/Feiyudevs/MiHomeHub/releases/latest)**
-（Windows 约 53 MB，免管理员装到当前用户目录，装好即用、无需 .NET 运行时）。
+（Windows 安装包约 65 MB，免管理员装到当前用户目录，装好即用、无需 .NET 运行时）。
 
 自己编译需要 Windows x64 与 .NET 10 SDK（版本由 `global.json` 固定），生成安装包还需 Inno Setup 6。
 

@@ -75,9 +75,13 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
+  <!-- 测试工程要能访问 internal 的纯逻辑（版本归一化、清单校验等） -->
   <ItemGroup>
-    <AvaloniaResource Include="Assets\**" />
-    <!-- 摄像头画面源是几十兆的原生可执行文件，只以 EmbeddedResource 内嵌一次；
+    <InternalsVisibleTo Include="MiHomeHub.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />    <!-- 摄像头画面源是几十兆的原生可执行文件，只以 EmbeddedResource 内嵌一次；
          否则 Avalonia 资源清单会再装一份进程序集，安装包白胖一倍。 -->
     <AvaloniaResource Remove="Assets\camera\**" />
   </ItemGroup>
@@ -106,6 +110,8 @@
     <Compile Remove="installer\**\*.cs" />
     <Compile Remove="installer\**\obj\**" />
     <Compile Remove="installer\**\bin\**" />
+    <!-- tests 是独立测试工程（引用主工程），源码不要被主工程的 **/*.cs 通配卷进来 -->
+    <Compile Remove="tests\**" />
   </ItemGroup>
 
   <ItemGroup>

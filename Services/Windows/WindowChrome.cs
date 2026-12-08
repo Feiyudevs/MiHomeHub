@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using MiHomeHub.Services.Windows;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 独立顶层窗口的「无系统外框」窗口 chrome（自定义窗体路线 B：大圆角 + 全自绘轮廓，不做毛玻璃）。

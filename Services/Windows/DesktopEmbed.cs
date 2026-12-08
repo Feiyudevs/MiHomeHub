@@ -5,8 +5,9 @@ using System;
 using System.Diagnostics;
 using Avalonia.Media;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 桌面层级贴合（对齐 NoFences / Zonex 的做法）：

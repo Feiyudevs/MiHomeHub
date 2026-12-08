@@ -27,6 +27,24 @@ internal static class RuntimeDiagnostics
     /// <summary>一次卡死只记一条：两条记录之间至少隔这么久，避免卡住期间刷屏。</summary>
     private const long HangLogCooldownMs = 30_000;
 
+    /// <summary>
+    /// 轻卡顿门槛：4 秒的看门狗抓不到「顿一下」的量级，而那些恰恰是先兆。
+    /// 界面线程 200ms 才处理一次空投递就记一条 note，用来尽早发现新的同步原生调用。
+    /// </summary>
+    private const int StallThresholdMs = 200;
+
+    /// <summary>轻卡顿两拍之间的采样间隔。</summary>
+    private const int StallSampleIntervalMs = 250;
+
+    /// <summary>轻卡顿记录的最小间隔，避免同一次卡顿刷出十几行。</summary>
+    private const long StallLogCooldownMs = 5000;
+
+    /// <summary>启动前几秒本来就在解析 XAML、预热字体，这段不算「顿」，别记。</summary>
+    private const int StallStartupGraceMs = 5000;
+
+    /// <summary>真卡死期间不再记轻卡顿（那边已经有一条 hang 了）。</summary>
+    private static int _hangInProgress;
+
     /// <summary>日志超过这个大小就从开头截掉一半，防止常驻程序把盘写满。</summary>
     private const long MaxLogBytes = 1_000_000;
 
@@ -118,6 +136,7 @@ internal static class RuntimeDiagnostics
                 Dispatcher.UIThread.Post(() => pending.TrySetResult(true), DispatcherPriority.Normal);
                 if (pending.Task.Wait(HangThresholdMs)) continue;
 
+                Interlocked.Exchange(ref _hangInProgress, 1);
                 var now = Environment.TickCount64;
                 if (now - Interlocked.Read(ref _lastHangLogAt) >= HangLogCooldownMs)
                 {
@@ -128,10 +147,68 @@ internal static class RuntimeDiagnostics
                 // 一直等到它真的处理完这一拍，把总卡顿时长补记一条
                 while (!pending.Task.Wait(2000)) { }
                 WriteRaw($"hang: pid={Environment.ProcessId} 界面线程恢复，这次卡顿约 {Environment.TickCount64 - started}ms，停在 {PhaseText()}");
+                Interlocked.Exchange(ref _hangInProgress, 0);
             }
             catch
             {
+                Interlocked.Exchange(ref _hangInProgress, 0);
                 // 看门狗自己绝不能把进程带崩
+            }
+        }
+    }
+
+    /// <summary>
+    /// 轻卡顿采样：每 250ms 往界面线程投一次空操作，量它多久被处理。
+    /// 超过 200ms 就记一条 <c>note: ui-stall</c>，给「感觉有点顿但说不上来」的现场留证据。
+    /// 线程只做计时，不改任何界面状态。
+    /// </summary>
+    public static void StartStallSampler()
+    {
+        if (_stallSamplerStarted) return;
+        _stallSamplerStarted = true;
+        _stallStartedAt = Environment.TickCount64;
+
+        var thread = new Thread(StallLoop)
+        {
+            IsBackground = true,
+            Name = "ui-stall-sampler"
+        };
+        thread.Start();
+    }
+
+    private static bool _stallSamplerStarted;
+    private static long _stallStartedAt;
+    private static long _lastStallLogAt;
+
+    private static void StallLoop()
+    {
+        while (true)
+        {
+            Thread.Sleep(StallSampleIntervalMs);
+            // 真卡死由看门狗负责，两条日志不要叠在一起
+            if (Volatile.Read(ref _hangInProgress) != 0) continue;
+            // 启动预热阶段不算卡顿
+            if (Environment.TickCount64 - _stallStartedAt < StallStartupGraceMs) continue;
+
+            try
+            {
+                var started = Environment.TickCount64;
+                var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Dispatcher.UIThread.Post(() => pending.TrySetResult(true), DispatcherPriority.Normal);
+                // 等不到 1 秒说明已经是卡死级别，留给看门狗
+                if (!pending.Task.Wait(1000)) continue;
+
+                var spent = Environment.TickCount64 - started;
+                if (spent < StallThresholdMs) continue;
+
+                var now = Environment.TickCount64;
+                if (now - Interlocked.Read(ref _lastStallLogAt) < StallLogCooldownMs) continue;
+                Interlocked.Exchange(ref _lastStallLogAt, now);
+                WriteRaw($"note: ui-stall pid={Environment.ProcessId} 界面线程 {spent}ms 才处理空投递，停在 {PhaseText()}");
+            }
+            catch
+            {
+                // 采样线程同样不能影响程序
             }
         }
     }

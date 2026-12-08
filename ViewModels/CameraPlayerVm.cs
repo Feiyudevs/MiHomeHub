@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -16,6 +16,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -242,7 +243,7 @@ public partial class CameraPlayerVm : ObservableObject
             Name = "CameraPlayerDecode",
         };
         // Media Foundation 必须在 MTA 线程上跑；macOS 没有公寓模型，设了会抛异常。
-        if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
+        if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
 

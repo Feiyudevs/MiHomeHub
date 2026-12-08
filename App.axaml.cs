@@ -16,6 +16,7 @@ using MiHomeHub.Services.Setup;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 using System.Diagnostics;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub;
 
@@ -125,10 +126,17 @@ public partial class App : Application
             var forceShow = Array.Exists(Environment.GetCommandLineArgs(),
                 argument => string.Equals(argument, "--show", StringComparison.OrdinalIgnoreCase));
             var silent = !forceShow && Services.StartupLaunch.Silent;
+            var startupSw = System.Diagnostics.Stopwatch.StartNew();
+            Services.RuntimeDiagnostics.Phase("app.vm");
+            var startupVm = new MainViewModel();
+            var startupVmMs = startupSw.ElapsedMilliseconds;
+            Services.RuntimeDiagnostics.Phase("app.window");
             var window = new MainWindow(deferInitialContent: silent)
             {
-                DataContext = new MainViewModel()
+                DataContext = startupVm
             };
+            var startupWindowMs = startupSw.ElapsedMilliseconds - startupVmMs;
+            Services.RuntimeDiagnostics.Phase("idle");
             if (silent)
             {
                 window.Opacity = 0;
@@ -149,7 +157,12 @@ public partial class App : Application
             desktop.ShutdownRequested += (_, _) => window.AllowSystemShutdown();
 
             // 桌面组件：读上次的分区布局，开着的分区直接贴回桌面（主窗口收起进托盘也照样显示）
+            startupSw.Restart();
+            Services.RuntimeDiagnostics.Phase("desktop.init");
             Services.DesktopHost.Initialize((MainViewModel)window.DataContext);
+            Services.RuntimeDiagnostics.Phase("idle");
+            Services.RuntimeDiagnostics.Note(
+                $"startup build: vm={startupVmMs}ms window={startupWindowMs}ms desktop={startupSw.ElapsedMilliseconds}ms");
             if (window.DataContext is MainViewModel mainVm)
             {
                 mainVm.DesktopWidgetsEnabled = Services.DesktopHost.Enabled;
@@ -160,10 +173,12 @@ public partial class App : Application
             // 界面线程看门狗：卡死时把「卡了多久、哪台系统」写进 crash.log，方便回来定位
             Services.RuntimeDiagnostics.AttachUiThread();
             Services.RuntimeDiagnostics.StartHangWatch();
+            // 200ms 级轻卡顿采样：4 秒的看门狗只抓「卡死」，先兆得靠它
+            Services.RuntimeDiagnostics.StartStallSampler();
             // 启动期不做阻塞式内存整理：窗口刚打开就做完整压缩 GC + 收缩工作集，页面会被系统
             // 立刻换出，紧接着首帧渲染又全部换入（实测启动后几秒硬缺页 300~700 次/秒），
             // 这段时间整机跟着发虚。延后到首屏稳定再回收，占用峰值只高一小会儿。
-            Services.MemoryTrimmer.TrimDelayed(6000);
+            Services.Windows.MemoryTrimmer.TrimDelayed(6000);
             desktop.MainWindow.AddHandler(Thumb.DragStartedEvent, OnThumbDragStarted,
                 RoutingStrategies.Bubble, handledEventsToo: true);
             desktop.MainWindow.AddHandler(Thumb.DragCompletedEvent, OnThumbDragCompleted,
@@ -171,7 +186,7 @@ public partial class App : Application
             SetupTray(window, desktop, silent);
 
             // 单实例：重复启动的进程会发信号过来，弹出主界面
-            Services.SingleInstance.BeginWatch(() => ShowMainWindow(window));
+            Services.Windows.SingleInstance.BeginWatch(() => ShowMainWindow(window));
 
             // macOS：点 Dock 图标要把收进菜单栏的主界面叫回来。
             // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
@@ -245,14 +260,14 @@ public partial class App : Application
     {
         // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）。
         // macOS 没有低层钩子，双击走 CGEventTap、快捷键走 Carbon，这条 Win32 泵不用起。
-        if (OperatingSystem.IsWindows() && !Services.HookPump.Start())
+        if (OperatingSystem.IsWindows() && !Services.Windows.HookPump.Start())
         {
             Services.DesktopLog.Write("input hooks skipped（钩子线程未启动，或已被 --no-hooks / hooks.off 禁用）");
         }
 
         // 桌面分区总开关关着、或「双击桌面切换」关着时，这条钩子不装（Sync 自己按开关判断）
-        Services.DesktopDoubleClickHook.Sync();
-        Services.GlobalHotkeyService.InstallHook();
+        Services.Windows.DesktopDoubleClickHook.Sync();
+        Services.Windows.GlobalHotkeyService.InstallHook();
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
     }
 
@@ -442,7 +457,7 @@ public partial class App : Application
                 }
                 main.CompleteSilentStartup();
                 // 静默启动即收进托盘：立即回收内存，让开机自启的常驻进程体积最小
-                Services.MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
+                Services.Windows.MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
             }
         }
 
@@ -653,9 +668,9 @@ public partial class App : Application
     internal static void RestartApplication(MainWindow main)
     {
         // 先放掉单实例互斥体再拉新进程：否则新进程会判定已有实例在跑、弹一下旧窗口就退出
-        Services.SingleInstance.Release();
+        Services.Windows.SingleInstance.Release();
         // 桌面归属同理：新进程比本进程先起来，不放锁它抢不到桌面、起来就没有桌面组件
-        Services.DesktopOwner.Release();
+        Services.Windows.DesktopOwner.Release();
 
         // macOS 从 .app 启动时必须走 open 重新拉起整个 bundle：
         // 直接执行 Contents/MacOS/MiHomeHub 会绕过 Info.plist，Dock 图标/激活策略都会退化。

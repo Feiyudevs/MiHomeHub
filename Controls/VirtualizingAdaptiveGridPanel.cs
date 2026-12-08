@@ -13,6 +13,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Controls;
 
@@ -84,13 +85,22 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
     internal static int StatCreated;
     internal static int StatReused;
 
+    // 一次测量最多新建几张卡：切到「全部房间」时 48 张卡一次性建完要 0.6 秒，
+    // 分几帧建，先把视口里的补满，剩下的在下一拍继续。
+    private const int MaxNewContainersPerPass = 3;
+
+    // 复用容器时先挂这个类：卡片里的开启态过渡暂停一拍，等新数据绑好并显示后再恢复，
+    // 避免池里上一台「开着」的卡片先淡出一遍再变回关闭。
+    private const string ReuseTransitionClass = "recycled";
+
+    // 已经排过一拍补建就不再重复排，避免每轮测量都往消息队列里塞一条。
+    private bool _deferredRealizeScheduled;
     private Rect _viewport;
     private bool _hasViewport;
     private readonly Dictionary<int, Control> _realized = new();
     private readonly Dictionary<object, Stack<Control>> _recyclePool = new();
     // 每轮测量都要来一遍的临时容器，复用缓冲避免滚动时每帧都新建 List。
     private readonly List<int> _recycleScratch = new();
-    private readonly List<object> _poolKeyScratch = new();
 
     // null 是「已生成但不可回收」；ItemIsOwnContainer 才表示无需生成容器的 Control 项。
     private readonly Dictionary<Control, object?> _keys = new();
@@ -174,8 +184,8 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
             return;
         }
 
-        // 集合变化后索引与数据的对应关系失效；池中模板也可能已被替换。
-        ClearAll();
+        // 集合变化后索引与数据的对应关系失效；容器回池保留模板，换房间时直接复用，不再整棵重建。
+        RecycleAllForReset();
         InvalidateMeasure();
     }
 
@@ -200,11 +210,14 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
 
     protected override Size MeasureOverride(Size availableSize)
     {
+        var measureStarted = Environment.TickCount64;
+        var createdBefore = StatCreated;
+        var reusedBefore = StatReused;
         var gen = ItemContainerGenerator;
         var items = Items;
         if (gen is null || items.Count == 0)
         {
-            ClearAll();
+            RecycleAllForReset();
             return default;
         }
 
@@ -221,11 +234,18 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
         RecycleOutside(gen, range);
 
         bool needsHeight = _rowHeight <= 0 || Math.Abs(layout.ItemWidth - _heightMeasureWidth) > 0.5;
+        // KeepAlive 的面板本来就要一次建全（首页房间组、全屋清单），分帧会把首屏拖成慢慢冒出来；
+        // 只有会回收的房间/场景列表才按帧摊开。
+        var createBudget = KeepAlive ? int.MaxValue : MaxNewContainersPerPass;
+        var createdThisPass = 0;
+        var deferred = false;
         if (needsHeight && (_rowHeight <= 0 || range.Start < range.End || !_hasViewport))
         {
             // 只测一个代表项；调整窗口宽度时不再生成首项到当前滚动位置的全部容器。
             int probeIndex = range.Start < range.End ? range.Start : 0;
+            var probeExisted = _realized.ContainsKey(probeIndex);
             var probe = GetOrCreate(gen, items, probeIndex);
+            if (!probeExisted) createdThisPass++;
             probe.Measure(new Size(layout.ItemWidth, double.PositiveInfinity));
             _rowHeight = probe.DesiredSize.Height > 0 ? probe.DesiredSize.Height : EstimatedRowHeight;
             _heightMeasureWidth = layout.ItemWidth;
@@ -237,7 +257,14 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
         double maxHeight = _rowHeight;
         for (int i = range.Start; i < range.End; i++)
         {
+            var existed = _realized.ContainsKey(i);
+            if (!existed && createdThisPass >= createBudget)
+            {
+                deferred = true;
+                continue;
+            }
             var container = GetOrCreate(gen, items, i);
+            if (!existed) createdThisPass++;
             container.Measure(new Size(layout.ItemWidth, double.PositiveInfinity));
             maxHeight = Math.Max(maxHeight, container.DesiredSize.Height);
         }
@@ -249,11 +276,29 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
             range = GetVisibleRange(layout.Columns, rows, items.Count);
             RecycleOutside(gen, range);
             for (int i = range.Start; i < range.End; i++)
-                GetOrCreate(gen, items, i).Measure(new Size(layout.ItemWidth, double.PositiveInfinity));
+            {
+                var existed = _realized.ContainsKey(i);
+                if (!existed && createdThisPass >= createBudget)
+                {
+                    deferred = true;
+                    continue;
+                }
+                var container = GetOrCreate(gen, items, i);
+                if (!existed) createdThisPass++;
+                container.Measure(new Size(layout.ItemWidth, double.PositiveInfinity));
+            }
         }
 
         _columns = layout.Columns;
         _itemWidth = layout.ItemWidth;
+
+        if (deferred) ScheduleDeferredRealize();
+
+        var measureMs = Environment.TickCount64 - measureStarted;
+        if (measureMs >= 120)
+            RuntimeDiagnostics.Note(
+                $"grid measure {measureMs}ms items={items.Count} range={range.Start}-{range.End} cols={layout.Columns} created={StatCreated - createdBefore} reused={StatReused - reusedBefore} viewport={_viewport.Width:F0}x{_viewport.Height:F0}");
+
         return new Size(width, GetTotalHeight(rows));
     }
 
@@ -377,8 +422,19 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
                 _pooledCount--;
                 if (pool.Count == 0)
                     _recyclePool.Remove(recycleKey);
-                container.SetCurrentValue(Visual.IsVisibleProperty, true);
+                // 池里的卡片还带着上一台设备的状态（尤其 .on 的开启渐变）。先挂「暂不复用过渡」的类、
+                // 绑好新数据再显示，避免「先亮一下再灭」；下一拍渲染后恢复正常过渡。
+                container.Classes.Add(ReuseTransitionClass);
                 gen.PrepareItemContainer(container, item, index);
+                container.SetCurrentValue(Visual.IsVisibleProperty, true);
+                Dispatcher.UIThread.Post(
+                    () =>
+                    {
+                        // 若这一拍里又被回收/复用给别的设备，交给新的那次复用收尾。
+                        if (ReferenceEquals(container.DataContext, item))
+                            container.Classes.Remove(ReuseTransitionClass);
+                    },
+                    DispatcherPriority.Background);
             }
             else
             {
@@ -456,32 +512,70 @@ public sealed class VirtualizingAdaptiveGridPanel : VirtualizingPanel
 
     private void SetPoolLimit(int visibleCount)
     {
-        // 池上限按「这个面板自己的项数」定，不能只看当前可见数：
-        // 面板滚出视口时可见数是 0，按可见数算池就被压到 2，已经建好的卡片被整批丢弃；
-        // 首页九个房间轮流进出视口、互相把对方的池挤空，一滚回来又得从 XAML 整棵重建。
-        // 实测拖着滚 150 帧：重建 1172 张、复用只有 221 次，帧时间 70ms。
-        _poolLimit = Math.Clamp(Math.Max(visibleCount * 2, Items.Count), MinPoolLimit, MaxPoolLimit);
-        if (_pooledCount <= _poolLimit)
-            return;
+        // 池上限只升不降：换到小房间时保留大房间建过的卡，切回「全部」直接复用；
+        // 上限仍由 Items.Count 和可见数封顶，最大 160 张。
+        var desired = Math.Clamp(Math.Max(visibleCount * 2, Items.Count), MinPoolLimit, MaxPoolLimit);
+        if (desired > _poolLimit) _poolLimit = desired;
+    }
 
-        _poolKeyScratch.Clear();
-        _poolKeyScratch.AddRange(_recyclePool.Keys);
-        foreach (var key in _poolKeyScratch)
+    /// <summary>
+    /// 集合换代（切房间 / 筛选 / 搜索）时把容器退回收池，而不是整棵拆掉：
+    /// 卡片模板、字体和图标缓存都留在池里，换一组数据只需重新绑 DataContext。
+    /// </summary>
+    private void RecycleAllForReset()
+    {
+        var gen = ItemContainerGenerator;
+        if (gen is null)
         {
-            if (!_recyclePool.TryGetValue(key, out var pool))
-                continue;
-            while (pool.Count > 0 && _pooledCount > _poolLimit)
+            ClearAll();
+            return;
+        }
+
+        var oldCount = _realized.Count;
+        // 先按旧容器数抬高上限，避免换到空/小列表时把刚建好的大池裁掉。
+        _poolLimit = Math.Clamp(Math.Max(_poolLimit, Math.Max(Items.Count, oldCount)), MinPoolLimit, MaxPoolLimit);
+
+        var realized = new List<KeyValuePair<int, Control>>(_realized);
+        _realized.Clear();
+        _arrangedAt.Clear();
+        _skipSlide = null;
+
+        foreach (var (_, container) in realized)
+        {
+            if (ReferenceEquals(_keys[container], ItemIsOwnContainer))
             {
-                var container = pool.Pop();
-                _pooledCount--;
+                container.SetCurrentValue(Visual.IsVisibleProperty, false);
+                continue;
+            }
+
+            gen.ClearItemContainer(container);
+            var key = _keys[container];
+            if (key is not null && _pooledCount < _poolLimit)
+            {
+                container.SetCurrentValue(Visual.IsVisibleProperty, false);
+                if (!_recyclePool.TryGetValue(key, out var pool))
+                    _recyclePool[key] = pool = new Stack<Control>();
+                pool.Push(container);
+                _pooledCount++;
+            }
+            else
+            {
                 RemoveInternalChild(container);
                 _keys.Remove(container);
             }
-            if (pool.Count == 0)
-                _recyclePool.Remove(key);
-            if (_pooledCount <= _poolLimit)
-                break;
         }
+    }
+
+    /// <summary>这一拍只补了一部分容器：排到下一拍继续，别把整页卡顿堆在同一帧。</summary>
+    private void ScheduleDeferredRealize()
+    {
+        if (_deferredRealizeScheduled) return;
+        _deferredRealizeScheduled = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _deferredRealizeScheduled = false;
+            InvalidateMeasure();
+        }, DispatcherPriority.Background);
     }
 
     private void ClearAll()

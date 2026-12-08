@@ -15,6 +15,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -661,6 +662,6 @@ public partial class TrayMenuWindow : Window
     public static PixelPoint CursorPosition()
     {
         // 全限定名：本类里已有一个同名成员 CursorPosition，裸写会解析成方法组
-        return MiHomeHub.Services.CursorPosition.TryGet(out var p) ? p : default;
+        return MiHomeHub.Services.Windows.CursorPosition.TryGet(out var p) ? p : default;
     }
 }

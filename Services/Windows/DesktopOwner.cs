@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -7,7 +7,7 @@ using System.Runtime.Versioning;
 using System.Threading;
 using Avalonia.Threading;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 桌面归属：整台机器只有一块桌面，桌面组件同一时刻只能由一个实例往上面贴。

@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using MiHomeHub.Widgets;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 

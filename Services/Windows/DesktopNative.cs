@@ -1,10 +1,10 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
 using System.Runtime.InteropServices;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 桌面贴图层用到的 Win32 互操作（只保留分区窗需要的部分，避免整份 Win32 搬进来）。

@@ -3,6 +3,7 @@
 
 using System;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 

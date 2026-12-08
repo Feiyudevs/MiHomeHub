@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using MiHomeHub.Services.MacOS;
 
-namespace MiHomeHub.Services;
+namespace MiHomeHub.Services.Windows;
 
 /// <summary>
 /// 开机启动 = 当前用户 Run 键（HKCU\Software\Microsoft\Windows\CurrentVersion\Run）；

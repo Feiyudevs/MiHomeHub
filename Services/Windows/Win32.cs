@@ -1,7 +1,7 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Text;
 
-namespace MiHomeHub.Widgets;
+namespace MiHomeHub.Services.Windows;
 
 internal static partial class Win32
 {
