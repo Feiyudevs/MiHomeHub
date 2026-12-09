@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using MiHomeHub.Services.CameraMedia;
 
@@ -94,10 +95,57 @@ internal static class ProbeLauncher
             return true;
         }
 
+        // 单台设备属性回读探针（只读）：逐条打印 prop/get 原始回包，
+        // 核对「云端说离线」与「实际能不能读到值」是否一致（蓝牙设备常见两者不符）。
+        var stp = Array.FindIndex(args, a => string.Equals(a, "--state-probe", StringComparison.OrdinalIgnoreCase));
+        if (stp >= 0)
+        {
+            var keys = new List<(string Did, int Siid, int Piid)>();
+            string? current = null;
+            foreach (var token in args.Skip(stp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)))
+            {
+                var parts = token.Split('.');
+                if (parts.Length == 2 && int.TryParse(parts[0], out var siid) && int.TryParse(parts[1], out var piid))
+                {
+                    if (current != null) keys.Add((current, siid, piid));
+                    continue;
+                }
+                if (current != null && keys.Count == 0) keys.Add((current, 2, 1));
+                current = token;
+            }
+            if (current != null) keys.Add((current, 2, 1));
+            if (keys.Count == 0) keys.Add(("", 2, 1));
+            Services.StateProbe.RunAsync(keys).GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 蓝牙设备（蓝牙直连 / 蓝牙 Mesh）诊断（只读）：在线位、链路、是不是灯、归属与离线回读一次列全。
+        if (args.Any(a => string.Equals(a, "--mesh-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.MeshProbe.RunAsync().GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 「我的设备」（device_list_page）原始清单探针（只读）：
+        // 个人蓝牙设备只走这份接口，用来核对它有没有在线位、蓝牙灯在不在里面。
+        if (args.Any(a => string.Equals(a, "--personal-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.PersonalDeviceProbe.RunAsync().GetAwaiter().GetResult();
+            return true;
+        }
+
         // 设备组（group.xxx）成员信息探针：把设备列表原始响应落盘，确认组内成员从哪来。
         if (args.Any(a => string.Equals(a, "--group-probe", StringComparison.OrdinalIgnoreCase)))
         {
             GroupProbe.RunAsync().GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 房间归属自检（只读）：每家庭对账「设备列表条数 / 房间表 did 数 / 未分配清单」，
+        // 用来分清新设备漏拉是卡在设备列表分页，还是房间表被 300 配额截断。
+        if (args.Any(a => string.Equals(a, "--room-verify", StringComparison.OrdinalIgnoreCase)))
+        {
+            RoomVerifyProbe.RunAsync().GetAwaiter().GetResult();
             return true;
         }
 
@@ -196,6 +244,13 @@ internal static class ProbeLauncher
         {
             var did = te + 1 < args.Length && !args[te + 1].StartsWith("--", StringComparison.Ordinal) ? args[te + 1] : null;
             TriggerProbe.RunCatalogTestAsync(did).GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 换设备探针：克隆一条自动化 → 把设备换成同型号的另一台 → 提交 → 读回核对 → 删除。
+        if (args.Any(a => string.Equals(a, "--replace-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            DeviceReplaceProbe.RunAsync().GetAwaiter().GetResult();
             return true;
         }
 

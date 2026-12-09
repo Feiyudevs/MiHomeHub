@@ -219,6 +219,77 @@ public sealed class DeviceSpec
     public SpecEventDef? FindEvent(int siid, int eiid) =>
         Events.FirstOrDefault(e => e.Siid == siid && e.Eiid == eiid);
 
+    // ===== 热水器「使用记录」：usage-report 服务 =====
+    //
+    // 米家热水器品类模板把每次用水的记录放在 usage-report 服务：属性 water-consumption（升）/
+    // gas-consumption（m³）/ used-time（分钟）/ temperature，外加一条 usage-record 事件。
+    // 早期生态链机型（如 zimi.waterheater.h01）用的是自己的叫法 single-water / single-gas，
+    // 事件键也恰好落在 7.1。两套都要认，否则换了型号整台机器就被当成「没有水表气表」。
+
+    /// <summary>「单次用水」属性：标准模板 water-consumption，老机型 single-water，单位都是升。</summary>
+    public SpecPropertyDef? UsageWaterProp =>
+        FindProp("single-water") ?? FindProp("water-consumption") ?? FindProp("water-used");
+
+    /// <summary>「单次用气」属性：标准模板 gas-consumption（m³），老机型 single-gas（按 0.001 m³ 上报）。</summary>
+    public SpecPropertyDef? UsageGasProp =>
+        FindProp("single-gas") ?? FindProp("gas-consumption") ?? FindProp("gas-used");
+
+    /// <summary>用气原始值折算成 m³ 的倍率。</summary>
+    public double UsageGasToM3
+    {
+        get
+        {
+            if (UsageGasProp is not { } p) return 0.001;
+            var unit = p.Unit ?? "";
+            if (unit.Contains("m³") || unit.Contains("立方米")) return 1;
+            if (unit is "L" || unit.Contains("升")) return 0.001;
+            // 规格没写单位就按量程步长判：0.001 步长是按 m³ 上报，整数步长是按升上报
+            if (p.HasRange && p.Step is > 0 and <= 0.001) return 1;
+            return 0.001;
+        }
+    }
+
+    /// <summary>一条使用记录的事件（usage-record）；没有就退回服务里的第一条多参事件。</summary>
+    public SpecEventDef? UsageRecordEvent =>
+        Events.FirstOrDefault(e => e.ServiceName == "usage-report" &&
+                                   e.Name.Contains("usage-record", StringComparison.Ordinal))
+        ?? Events.FirstOrDefault(e => e.ServiceName == "usage-report" && e.ArgPiids.Count >= 2);
+
+    /// <summary>云端查询使用记录用的键 siid.eiid；规格里没有 usage-report 记录事件时为空。</summary>
+    public string? UsageRecordEventKey =>
+        UsageRecordEvent is { } evt ? $"{evt.Siid}.{evt.Eiid}" : null;
+
+    /// <summary>这台机器的规格里有没有可查的「使用记录」入口（换型号后不再靠猜 7.1）。</summary>
+    public bool HasUsageRecords => UsageRecordEvent is not null;
+
+    /// <summary>使用记录事件每个出参对应的属性（按 piid 顺序），解析不到的项不返回。</summary>
+    public List<SpecPropertyDef> UsageRecordArgs
+    {
+        get
+        {
+            var list = new List<SpecPropertyDef>();
+            if (UsageRecordEvent is not { } evt) return list;
+            foreach (var piid in evt.ArgPiids)
+                if (Properties.FirstOrDefault(p => p.Siid == evt.Siid && p.Piid == piid) is { } prop)
+                    list.Add(prop);
+            return list;
+        }
+    }
+
+    /// <summary>水流量：老机型叫 discharge-water（按 0.1 单位上报），标准模板叫 water-flow（L/min）。</summary>
+    public SpecPropertyDef? WaterFlowProp => FindProp("discharge-water") ?? FindProp("water-flow");
+
+    /// <summary>进水温度：老机型叫 input-water-temp，标准模板叫 input-water-temperature。</summary>
+    public SpecPropertyDef? InputWaterTempProp =>
+        FindProp("input-water-temp") ?? FindProp("input-water-temperature");
+
+    /// <summary>
+    /// 净水器累计制水量：老机型叫 cumu-flow-out（按毫升上报），较新的型号叫
+    /// accumulated-pure-water-output（规格里多按升，个别按毫升），RO 机型还有 ro-flow-total（升）。
+    /// </summary>
+    public SpecPropertyDef? CumuOutProp =>
+        FindProp("cumu-flow-out") ?? FindProp("accumulated-pure-water-output") ?? FindProp("ro-flow-total");
+
     /// <summary>多键开关的每一路可写 on；无线按键/遥控器没有可写 on，结果为空。</summary>
     public List<SpecPropertyDef> OnChannels =>
         Properties.Where(p => p.Writable && p.IsBool && p.IsOn && p.InSwitchService).ToList();

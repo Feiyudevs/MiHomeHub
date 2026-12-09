@@ -1639,13 +1639,23 @@
         <StackPanel Spacing="12" IsVisible="{Binding ShowCameraPanel}">
             <Border Classes="DrCard">
                 <StackPanel Spacing="10">
-                    <!-- 标题 + 右边：云台开关，状态，再往右是规格小标（播放时才有），都在这条标题行上 -->
-                    <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                    <!-- 标题 + 右边：镜头切换、云台开关、状态、规格小标（播放时才有），都在这条标题行上 -->
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
                         <TextBlock Text="实时画面" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                        <!-- 云台开关：一枚小图标，亮着＝方向键会显示。型号认不全，开不开由用户自己定 -->
-                        <Button Grid.Column="1" Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}"
+                        <!-- 双镜头开关：一枚小图标，亮着＝画面上会出现「镜头 1 / 镜头 2」切换键 -->
+                        <Button Grid.Column="1" Classes="CamPtzChip" Classes.On="{Binding Lens.Enabled}"
                                 Margin="8,0,0,0" HorizontalAlignment="Right"
+                                Command="{Binding Lens.ToggleCommand}"
+                                ToolTip.Tip="双镜头切换：显示 / 隐藏">
+                            <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                                  Width="11" Height="11" Stretch="None"
+                                  StrokeThickness="1.05" StrokeLineCap="Round" StrokeJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
+                        <!-- 云台开关：一枚小图标，亮着＝方向键会显示。型号认不全，开不开由用户自己定 -->
+                        <Button Grid.Column="2" Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}"
+                                Margin="6,0,0,0" HorizontalAlignment="Right"
                                 Command="{Binding Ptz.ToggleCommand}"
                                 ToolTip.Tip="云台方向键：显示 / 隐藏">
                             <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
@@ -1654,11 +1664,11 @@
                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
                         <!-- 播放中不再单独写一行字：状态已经从画面和按钮上看得出，只留「未打开」这一个提示 -->
-                        <TextBlock Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0"
+                        <TextBlock Grid.Column="3" VerticalAlignment="Center" Margin="10,0,0,0"
                                    Text="{Binding CameraLiveStatus}" FontSize="11.5"
                                    Foreground="{DynamicResource Text2Brush}"
                                    IsVisible="{Binding !IsCameraLive}" />
-                        <Border Grid.Column="3" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
+                        <Border Grid.Column="4" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
                                 VerticalAlignment="Center" CornerRadius="6" Padding="7,2"
                                 Background="{DynamicResource Surface4Brush}">
                             <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11"
@@ -1727,6 +1737,23 @@
                                         ToolTip.Tip="画面在局域网内直连传输，不经过云端">
                                     <TextBlock Text="局域网传输" FontSize="10.5" Foreground="#9BE3B5" />
                                 </Border>
+
+                                <!-- 双镜头：压在画面左上角，点一下就换到另一颗镜头（当前是哪颗直接写在上面） -->
+                                <Button IsVisible="{Binding ShowCameraLensSwitch}"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10"
+                                        Height="26" Padding="9,0" CornerRadius="7" Cursor="Hand"
+                                        Focusable="False" FontSize="11"
+                                        Background="#B3101116" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                                        Foreground="#E8EAF0"
+                                        Command="{Binding Lens.SwitchCommand}"
+                                        ToolTip.Tip="{Binding Lens.SwitchTip}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4" Width="9" Height="6" Stretch="None"
+                                              Stroke="#E8EAF0" StrokeThickness="1.1" StrokeLineCap="Round"
+                                              StrokeJoin="Round" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding Lens.Label}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
 
                                 <StackPanel IsVisible="{Binding ShowCameraPlayPrompt}" Spacing="10"
                                             HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -2034,6 +2061,18 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 真被拦着：不跟着诊断卡走，放开之前一直都在（诊断卡自带按钮时让位） -->
+                    <Border Classes="CamNote" IsVisible="{Binding ShowCameraFirewallAllow}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                            <Path Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center"
+                                  Fill="{DynamicResource AmberBrush}" Data="M6,0 L12,11 L0,11 Z" />
+                            <TextBlock Grid.Column="1" Classes="CamNoteTitle" Text="防火墙还没放行实时画面" />
+                            <Button Grid.Column="2" Classes="BtnPrimary" Height="28" Padding="12,0" FontSize="12"
+                                    VerticalAlignment="Center" Content="一键放行防火墙"
+                                    Command="{Binding FixCameraFirewallCommand}" />
+                        </Grid>
+                    </Border>
+
                     <!-- 声音静默：画面正常，只是没声，走中性 -->
                     <Border Classes="CamNote notice" IsVisible="{Binding CameraSoundSilent}">
                         <StackPanel Spacing="6">
@@ -2054,9 +2093,11 @@
                     </Border>
                 </StackPanel>
             </Border>
-        </StackPanel>        <!-- 中枢网关：网关自带的网页版自动化编辑器（米家自动化极客版）。
-             端口固定 80（实时通道 8082），所以只需要网关 IP：云端带 localip 就用它，否则自动扫描 / 手填 -->
-        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsHub}">
+        </StackPanel>        <!-- 自动化极客版：设备自托管的网页编辑器。
+             独立中枢网关在 80 端口（实时通道 8082），内置中枢的路由器在 8086（80 是路由器后台），
+             所以只需要地址：云端带 localip 就用它，否则自动扫描 / 手填。
+             路由器分三种：认到极客版就露；同网络里确认没有中枢就不露；连不上则露出来让用户自己填 -->
+        <StackPanel Spacing="12" IsVisible="{Binding IsHubGeekAvailable}">
             <Border Classes="DrCard">
                 <StackPanel Spacing="12">
                     <!-- 标题行：和智能场景 / 高级设置同一套图标底座，紫色区分「网关自托管」这层身份 -->
@@ -2076,13 +2117,13 @@
                                    Foreground="{DynamicResource TextBrush}" />
                     </Grid>
                     <TextBlock Classes="Hint" TextWrapping="Wrap"
-                               Text="网关自带的网页编辑器，登录码在米家 App 现取。" />
+                               Text="{Binding HubGeekIntro}" />
 
-                    <!-- 地址栏：端口这类细节收进悬停提示，界面上只留「http:// + IP」 -->
+                    <!-- 地址栏：端口这类细节收进悬停提示，界面上只留「http:// + 地址」 -->
                     <TextBox Classes="HubAddr"
                              Text="{Binding HubGeekIp, Mode=TwoWay}"
-                             Watermark="192.168.31.25"
-                             ToolTip.Tip="浏览器直接访问网关 80 端口（实时通道 8082），不用另装客户端">
+                             Watermark="{Binding HubGeekPlaceholder}"
+                             ToolTip.Tip="{Binding HubGeekPortTip}">
                         <TextBox.InnerLeftContent>
                             <TextBlock Text="http://" FontSize="12.5" VerticalAlignment="Center"
                                        Margin="12,0,2,0"
@@ -2137,13 +2178,13 @@
                                 <TextBlock Text="1" FontSize="11.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Accent2Brush}" />
                                 <TextBlock Grid.Column="1" Classes="Hint" TextWrapping="Wrap"
-                                           Text="手机打开米家 App，进这台网关的设备页 → 右上角「…」 → 中枢功能。" />
+                                           Text="{Binding HubGeekHelpStep1}" />
                             </Grid>
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
                                 <TextBlock Text="2" FontSize="11.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource Accent2Brush}" />
                                 <TextBlock Grid.Column="1" Classes="Hint" TextWrapping="Wrap"
-                                           Text="「自动化极客版」一栏显示 IP 和 6 位登录码；过期了点「重新获取登录码」。" />
+                                           Text="{Binding HubGeekHelpStep2}" />
                             </Grid>
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
                                 <TextBlock Text="3" FontSize="11.5" FontWeight="SemiBold"
@@ -2230,6 +2271,13 @@
                     </StackPanel>
                     <TextBlock Classes="Hint" IsVisible="{Binding !HasDrawerScenes}"
                                Text="此设备还没有关联的场景或自动化" />
+                    <!-- 设备坏了换新：把这台设备在各条自动化里的引用一次性换成另一台 -->
+                    <Button Classes="BtnGhost" Height="30" HorizontalAlignment="Left"
+                            Content="替换设备"
+                            IsVisible="{Binding HasDrawerScenes}"
+                            Command="{Binding OpenDeviceReplaceCommand}"
+                            CommandParameter="{Binding DrawerDevice}"
+                            ToolTip.Tip="把场景和自动化里这台设备换成另一台" />
                 </StackPanel>
             </StackPanel>
         </Border>

@@ -790,7 +790,7 @@ public partial class MainViewModel
     /// </summary>
     private void SampleTrendNow()
     {
-        var metered = _allDevices.Where(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue).ToList();
+        var metered = _allDevices.Where(d => EnergyStatsService.CanShowEnergy(d)).ToList();
         HasMetering = metered.Count > 0;
 
         // 离线设备的功率是云的陈旧值，宁可不采也不要把「关机了还在耗电」画进曲线
@@ -802,7 +802,7 @@ public partial class MainViewModel
 
         // 每台设备再单独记一份：卡上切到某台设备时，画的就是它自己的历史
         var byDevice = new Dictionary<string, EnvReading>(StringComparer.Ordinal);
-        foreach (var d in _allDevices)
+        foreach (var d in TrendDevices)
         {
             if (!d.IsOnline) continue; // 离线读数同样是陈旧值
             var t = d.TemperatureC;
@@ -827,7 +827,7 @@ public partial class MainViewModel
     /// </summary>
     private void RestoreMeterBaselines()
     {
-        foreach (var d in _allDevices.Where(x => x.IsWaterDevice))
+        foreach (var d in TrendDevices.Where(x => x.IsWaterDevice))
         {
             if (!d.WaterMeterInit && d.WaterLiters is null &&
                 _envHistory.LatestDevice(d.TargetDid, r => r.WaterLiters) is { } water)
@@ -857,7 +857,7 @@ public partial class MainViewModel
         _cloudEnergyBusy = true;
         try
         {
-            var targets = _allDevices
+            var targets = TrendDevices
                 .Where(d => d.IsOnline && EnergyStatsService.MightHaveStats(d))
                 .ToList();
 
@@ -908,14 +908,16 @@ public partial class MainViewModel
         // 记下这一拍：开了「更新频率」后，轮询里的定时重算按这一刻起算
         _lastTrendRefreshAt = now;
         // 每类卡片有没有真实设备：显隐由「用户选择 / 默认全铺」决定，数据由「真实 / 演示」决定
-        HasTempReading = _allDevices.Any(d => !d.IsWaterDevice && d.TemperatureC.HasValue);
-        HasHumReading = _allDevices.Any(d => !d.IsWaterDevice && d.Humidity.HasValue);
-        HasWaterMeter = _allDevices.Any(d => d.HasWaterMeter);
-        HasWaterQuality = _allDevices.Any(d => d.TdsOut.HasValue);
-        HasGasMeter = _allDevices.Any(d => d.HasGasMeter);
-        HasScale = _allDevices.Any(IsScaleDevice);
+        // 打开了「所有家庭的数据源」时，其他家庭的设备也算「有」——卡片不该退成预览
+        var pool = TrendDevices.ToList();
+        HasTempReading = pool.Any(d => !d.IsWaterDevice && d.TemperatureC.HasValue);
+        HasHumReading = pool.Any(d => !d.IsWaterDevice && d.Humidity.HasValue);
+        HasWaterMeter = pool.Any(d => d.HasWaterUsage);
+        HasWaterQuality = pool.Any(d => d.TdsOut.HasValue);
+        HasGasMeter = pool.Any(d => d.HasGasUsage);
+        HasScale = pool.Any(IsScaleDevice);
         // 云端电量统计可能补出「只报累计电量」的设备（空调这类），用电卡到这一步才算真正定下来
-        HasMetering = _allDevices.Any(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue
+        HasMetering = pool.Any(d => EnergyStatsService.CanShowEnergy(d)
             || _cloudEnergy.ContainsKey(d.TargetDid));
 
         // 逐卡预览标记：整段演示，或缺这类设备时，用示例数据把卡片铺满
@@ -1103,9 +1105,9 @@ public partial class MainViewModel
         var humDevices = SortedSourceDevices(d =>
             !d.IsWaterDevice && (d.Humidity.HasValue || d.TargetDid == SelectedHumSource));
         var powerDevices = SortedSourceDevices(d =>
-            d.PowerWatts.HasValue || d.EnergyKwh.HasValue || d.TargetDid == SelectedPowerSource);
-        var waterDevices = SortedSourceDevices(d => d.HasWaterMeter || d.TargetDid == SelectedWaterSource);
-        var gasDevices = SortedSourceDevices(d => d.HasGasMeter || d.TargetDid == SelectedGasSource);
+            EnergyStatsService.CanShowEnergy(d) || d.TargetDid == SelectedPowerSource);
+        var waterDevices = SortedSourceDevices(d => d.HasWaterUsage || d.TargetDid == SelectedWaterSource);
+        var gasDevices = SortedSourceDevices(d => d.HasGasUsage || d.TargetDid == SelectedGasSource);
         var tdsDevices = SortedSourceDevices(d => d.TdsOut.HasValue || d.TargetDid == SelectedWaterQualitySource);
 
         var signature = string.Join("|",
@@ -1126,21 +1128,27 @@ public partial class MainViewModel
         _resettingSources = true;
         try
         {
-            SelectedTempSource = ValidOrDefault(SelectedTempSource, tempDevices);
-            SelectedHumSource = ValidOrDefault(SelectedHumSource, humDevices);
-            SelectedPowerSource = StillThere(SelectedPowerSource, powerDevices);
-            SelectedWaterSource = StillThere(SelectedWaterSource, waterDevices);
-            SelectedGasSource = StillThere(SelectedGasSource, gasDevices);
-            // 只有一台设备时没有「全部设备叠加」这一项，直接落到它自己
-            if (waterDevices.Count == 1) SelectedWaterSource = waterDevices[0].TargetDid;
-            if (gasDevices.Count == 1) SelectedGasSource = gasDevices[0].TargetDid;
-            // 水质没有「全部设备平均」这种口径：没有有效选择时落到第一台净水器；
-            // 一台净水器都还没读数时先留着用户的选择，等读数到货再判定
-            if (tdsDevices.Count > 0)
-                SelectedWaterQualitySource = SelectedWaterQualitySource.Length > 0 &&
-                    tdsDevices.Any(d => d.TargetDid == SelectedWaterQualitySource)
-                    ? SelectedWaterQualitySource
-                    : tdsDevices.FirstOrDefault()?.TargetDid ?? "";
+            // 打开了「所有家庭的数据源」但额外设备还没到货时，候选只有本家庭这几台：
+            // 这时候别判定「选中的设备没了」，不然每次启动都会把指向其他家庭的选择清掉
+            var sourcesIncomplete = DataBoardAllHomes && _extraSourceDevices.Count == 0;
+            if (!sourcesIncomplete)
+            {
+                SelectedTempSource = ValidOrDefault(SelectedTempSource, tempDevices);
+                SelectedHumSource = ValidOrDefault(SelectedHumSource, humDevices);
+                SelectedPowerSource = StillThere(SelectedPowerSource, powerDevices);
+                SelectedWaterSource = StillThere(SelectedWaterSource, waterDevices);
+                SelectedGasSource = StillThere(SelectedGasSource, gasDevices);
+                // 只有一台设备时没有「全部设备叠加」这一项，直接落到它自己
+                if (waterDevices.Count == 1) SelectedWaterSource = waterDevices[0].TargetDid;
+                if (gasDevices.Count == 1) SelectedGasSource = gasDevices[0].TargetDid;
+                // 水质没有「全部设备平均」这种口径：没有有效选择时落到第一台净水器；
+                // 一台净水器都还没读数时先留着用户的选择，等读数到货再判定
+                if (tdsDevices.Count > 0)
+                    SelectedWaterQualitySource = SelectedWaterQualitySource.Length > 0 &&
+                        tdsDevices.Any(d => d.TargetDid == SelectedWaterQualitySource)
+                        ? SelectedWaterQualitySource
+                        : tdsDevices.FirstOrDefault()?.TargetDid ?? "";
+            }
         }
         finally
         {
@@ -1150,9 +1158,12 @@ public partial class MainViewModel
         TempSources = BuildSources(tempDevices);
         HumSources = BuildSources(humDevices);
         PowerSources = BuildSources(powerDevices, "全部设备（叠加）");
-        // 水/气只有一台设备时不再给「全部设备（叠加）」：那一项和这台设备其实是同一个口径
-        WaterSources = BuildSources(waterDevices, waterDevices.Count > 1 ? "全部设备（叠加）" : null);
-        GasSources = BuildSources(gasDevices, gasDevices.Count > 1 ? "全部设备（叠加）" : null);
+        // 「全部设备（叠加）」始终是本家庭口径：本家庭只有一台设备时不再单列这一项，
+        // 其他家庭的设备仍在下面逐台列出，只是不参与叠加
+        var homeWaterCount = waterDevices.Count(IsHomeDevice);
+        var homeGasCount = gasDevices.Count(IsHomeDevice);
+        WaterSources = BuildSources(waterDevices, homeWaterCount > 1 ? "全部设备（叠加）" : null);
+        GasSources = BuildSources(gasDevices, homeGasCount > 1 ? "全部设备（叠加）" : null);
         WaterQualitySources = BuildSources(tdsDevices);
 
         // 热水器才有逐单记录，净水器只累计制水：范围选项跟着数据源走
@@ -1189,12 +1200,12 @@ public partial class MainViewModel
     }
 
     private List<MijiaDevice> SortedSourceDevices(Func<MijiaDevice, bool> has) =>
-        _allDevices.Where(has)
+        TrendDevices.Where(has)
             .OrderBy(d => d.RoomName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture)
             .ToList();
 
-    private static string SignatureOf(MijiaDevice d) => $"{d.TargetDid}:{d.RoomName}:{d.Name}";
+    private static string SignatureOf(MijiaDevice d) => $"{d.TargetDid}:{d.HomeId}:{d.RoomName}:{d.Name}";
 
     /// <summary>
     /// 一台设备有没有真的撤掉：空串（全屋口径）与「候选还没到货」都原样保留。
@@ -1225,8 +1236,8 @@ public partial class MainViewModel
         return (devices.FirstOrDefault(d => d.IsOnline) ?? devices[0]).TargetDid;
     }
 
-    /// <summary>下拉逐台列出设备：房间做行尾弱色，名称做行主文字。</summary>
-    private static IReadOnlyList<OptionItem> BuildSources(IReadOnlyList<MijiaDevice> devices)
+    /// <summary>下拉逐台列出设备：房间做行尾弱色（其他家庭的再带上家庭名），名称做行主文字。</summary>
+    private IReadOnlyList<OptionItem> BuildSources(IReadOnlyList<MijiaDevice> devices)
     {
         var list = new List<OptionItem>(devices.Count);
 
@@ -1235,14 +1246,14 @@ public partial class MainViewModel
             {
                 Label = d.Name,
                 Value = d.TargetDid,
-                Meta = string.IsNullOrWhiteSpace(d.RoomName) ? null : d.RoomName
+                Meta = SourceMeta(d)
             });
 
         return list;
     }
 
     /// <summary>用电/用水/用气多一项「全部设备（叠加）」；只有一台设备时传 null，不再铺这一项。</summary>
-    private static IReadOnlyList<OptionItem> BuildSources(IReadOnlyList<MijiaDevice> devices, string? allTitle)
+    private IReadOnlyList<OptionItem> BuildSources(IReadOnlyList<MijiaDevice> devices, string? allTitle)
     {
         var list = new List<OptionItem>(devices.Count + (allTitle is null ? 0 : 1));
         if (allTitle is not null)
@@ -1253,7 +1264,7 @@ public partial class MainViewModel
             {
                 Label = d.Name,
                 Value = d.TargetDid,
-                Meta = string.IsNullOrWhiteSpace(d.RoomName) ? null : d.RoomName
+                Meta = SourceMeta(d)
             });
 
         return list;
@@ -1303,7 +1314,7 @@ public partial class MainViewModel
     private double? SourceNowValue(string did, Func<MijiaDevice, double?> read, double? fallback)
     {
         if (did.Length == 0) return fallback;
-        var device = _allDevices.FirstOrDefault(d => d.TargetDid == did);
+        var device = TrendDevices.FirstOrDefault(d => d.TargetDid == did);
         return device is null ? fallback : read(device);
     }
 
@@ -1713,16 +1724,18 @@ public partial class MainViewModel
 
     private void RefreshPower(DateTime now)
     {
-        var metered = _allDevices
-            .Where(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue || _cloudEnergy.ContainsKey(d.TargetDid))
+        var metered = TrendDevices
+            .Where(d => EnergyStatsService.CanShowEnergy(d) || _cloudEnergy.ContainsKey(d.TargetDid))
             .ToList();
         HasMetering = metered.Count > 0;
 
-        // 选了某台设备就只看它；没选就是全屋在线计量设备的叠加
+        // 选了某台设备就只看它（可能在别的家庭）；没选就是本家庭在线计量设备的叠加，
+        // 「全部设备」始终是全屋口径，不把别的家庭的插座混进来
         var did = SelectedPowerSource;
         var single = did.Length == 0 ? null : metered.FirstOrDefault(d => d.TargetDid == did);
+        var homeMetered = metered.Where(IsHomeDevice).ToList();
         var sources = did.Length == 0
-            ? metered
+            ? homeMetered
             : single is { } one ? new List<MijiaDevice> { one } : new List<MijiaDevice>();
 
         // 逐台设备算每小时的平均功率再叠加：云端有「电量统计」就用云端（更准，空调这类只有它），
@@ -1788,8 +1801,8 @@ public partial class MainViewModel
                             : "";
         else
         {
-            var liveWatts = metered.Where(d => d.IsOnline && d.PowerWatts.HasValue).Sum(d => d.PowerWatts!.Value);
-            PowerTrendNow = metered.Any(d => d.IsOnline) ? $"当前 {FormatWatts(liveWatts)}" : "设备离线";
+            var liveWatts = homeMetered.Where(d => d.IsOnline && d.PowerWatts.HasValue).Sum(d => d.PowerWatts!.Value);
+            PowerTrendNow = homeMetered.Any(d => d.IsOnline) ? $"当前 {FormatWatts(liveWatts)}" : "设备离线";
         }
 
         // 高亮当前小时；这一小时还没采到数就往前找最近一个有数的小时
@@ -1865,7 +1878,6 @@ public partial class MainViewModel
     private const int TrimGapDays = 7;
 
     /// <summary>放大范围时按这串档位往上走，和下拉里的选项对齐。</summary>
-    private static readonly int[] PowerSpanLadder = { 7, 30, 180, 365 };
     private static readonly int[] UsageSpanLadder = { 7, 30, 180 };
 
     /// <summary>
@@ -1985,8 +1997,8 @@ public partial class MainViewModel
             else
             {
                 // 和 RefreshPower 同一套「谁能报电」的口径：插座报功率、空调报云端累计电量
-                var metered = _allDevices
-                    .Where(d => d.PowerWatts.HasValue || d.EnergyKwh.HasValue
+                var metered = TrendDevices
+                    .Where(d => EnergyStatsService.CanShowEnergy(d)
                         || _cloudEnergy.ContainsKey(d.TargetDid))
                     .ToList();
                 if (metered.Count > 0)
@@ -2038,7 +2050,7 @@ public partial class MainViewModel
             }
             else
             {
-                var meters = _allDevices.Where(d => d.HasGasMeter).ToList();
+                var meters = TrendDevices.Where(d => d.HasGasUsage).ToList();
                 var picked = SelectedGasSource.Length == 0
                     ? meters
                     : meters.Where(d => d.TargetDid == SelectedGasSource).ToList();
@@ -2103,31 +2115,37 @@ public partial class MainViewModel
     /// </summary>
     private void RefreshWater(DateTime now)
     {
-        var devices = _allDevices.Where(d => d.HasWaterMeter).ToList();
+        var devices = TrendDevices.Where(d => d.HasWaterUsage).ToList();
         HasWaterMeter = devices.Count > 0;
 
+        // 选中别的家庭的设备时只用它自己；「全部设备」仍按本家庭算，不跨家庭叠加
         var did = SelectedWaterSource;
         var single = did.Length == 0 ? null : devices.FirstOrDefault(d => d.TargetDid == did);
+        var homeDevices = did.Length == 0 ? devices.Where(IsHomeDevice).ToList() : devices;
         var sources = did.Length == 0
-            ? devices
+            ? homeDevices
             : single is { } one ? new List<MijiaDevice> { one } : new List<MijiaDevice>();
 
         var noun = single is not null
             ? (single.CategoryName == "water-purifier" ? "制水" : "用水")
-            : devices.Count > 0 && devices.All(d => d.CategoryName == "water-purifier")
+            : homeDevices.Count > 0 && homeDevices.All(d => d.CategoryName == "water-purifier")
                 ? "制水"
                 : "用水";
         var rangeDays = WaterRangeDays;
         var isMonth = WaterIsMonthRange;
         var heaters = devices.Where(d => d.CategoryName == "water-heater").ToList();
         var pickedHeaters = did.Length == 0
-            ? heaters
+            ? heaters.Where(IsHomeDevice).ToList()
             : heaters.Where(d => d.TargetDid == did).ToList();
 
-        // 燃气热水器能拿到米家云端的逐单记录：整张卡就用这份数据，和温度/湿度卡一样只有一张图
-        if (pickedHeaters.Count > 0)
+        // 燃气热水器能拿到米家云端的逐单记录：整张卡就用这份数据，和温度/湿度卡一样只有一张图。
+        // 只报「本次用水」的电热水器没有这类记录，仍走下面的本地采样，不给它摆一张空卡。
+        var recordHeaters = pickedHeaters
+            .Where(d => CanReadUsageRecords(d) || UsageRecordStore.Cached(d.TargetDid).Count > 0)
+            .ToList();
+        if (recordHeaters.Count > 0)
         {
-            RefreshWaterFromRecords(now, sources, pickedHeaters, rangeDays, isMonth, noun);
+            RefreshWaterFromRecords(now, sources, recordHeaters, rangeDays, isMonth, noun);
             return;
         }
 
@@ -2357,17 +2375,22 @@ public partial class MainViewModel
         foreach (var d in heaters)
         {
             if (!stats.TryGetValue(d.TargetDid, out var stat) || !stat.Ok) continue;
+            // 统计值跟属性同口径：老机型的气量按 0.001 m³ 计，标准模板直接是 m³；水一律是升
+            var scale = water ? 1 : GasStatToM3(d);
             foreach (var (time, value) in stat.Items)
             {
                 var idx = (time.Date - start.Date).Days;
                 if (idx < 0 || idx >= length) continue;
-                series[idx] += water ? value : value / 1000.0;
+                series[idx] += value * scale;
                 any = true;
             }
         }
 
         return any ? series : null;
     }
+
+    /// <summary>云端日统计里一台设备的用气值折成 m³ 的倍率（气表口径以规格为准）。</summary>
+    private static double GasStatToM3(MijiaDevice d) => d.Spec?.UsageGasToM3 ?? 0.001;
 
     /// <summary>
     /// 上一等长窗口的日均（柱后那条参照虚线）。窗口里记录的天数不到一半，就当没有可比数据。
@@ -2383,10 +2406,11 @@ public partial class MainViewModel
         foreach (var d in heaters)
         {
             if (!stats.TryGetValue(d.TargetDid, out var stat) || !stat.Ok) continue;
+            var scale = water ? 1 : GasStatToM3(d);
             foreach (var (time, value) in stat.Items)
             {
                 if (time.Date < from || time.Date > to) continue;
-                sum += water ? value : value / 1000.0;
+                sum += value * scale;
                 days.Add(time.Date);
             }
         }
@@ -2574,19 +2598,21 @@ public partial class MainViewModel
     /// </summary>
     private void RefreshGas(DateTime now)
     {
-        var devices = _allDevices.Where(d => d.HasGasMeter).ToList();
+        var devices = TrendDevices.Where(d => d.HasGasUsage).ToList();
         HasGasMeter = devices.Count > 0;
 
         var did = SelectedGasSource;
         var single = did.Length == 0 ? null : devices.FirstOrDefault(d => d.TargetDid == did);
         var sources = did.Length == 0
-            ? devices
+            ? devices.Where(IsHomeDevice).ToList()
             : single is { } one ? new List<MijiaDevice> { one } : new List<MijiaDevice>();
 
         var rangeDays = GasRangeDays;
         var isMonth = GasIsMonthRange;
 
-        var picked = did.Length == 0 ? devices : devices.Where(d => d.TargetDid == did).ToList();
+        var picked = did.Length == 0
+            ? devices.Where(IsHomeDevice).ToList()
+            : devices.Where(d => d.TargetDid == did).ToList();
         var records = picked.SelectMany(d => UsageRecordStore.Cached(d.TargetDid)).ToList();
         var dataDays = UsageDataDays(picked, _gasDayStats, records, water: false);
 
@@ -2677,11 +2703,14 @@ public partial class MainViewModel
 
     /// <summary>
     /// 用水 / 用气卡的记录：先贴本地缓存，超过十分钟再从米家云端拉一次。
-    /// 记录本身就是米家「使用记录」页看的那份（usage-report 的 set-usage-record 事件）。
+    /// 记录本身就是米家「使用记录」页看的那份（usage-report 的 usage-record 事件）。
     /// </summary>
     private void RefreshUsageRecords(DateTime now)
     {
-        var heaters = UsageHeaters();
+        // 规格还没到就先等一拍：事件键和每条记录的字段都按规格取，拿老键硬打只会白等十分钟
+        var heaters = UsageHeaters()
+            .Where(d => d.Spec is not null || d.HasWaterMeter || d.HasGasMeter)
+            .ToList();
         if (heaters.Count == 0 || _client is null || _usageBusy) return;
         if (now - _usageFetchAt < TimeSpan.FromMinutes(10)) return;
 
@@ -2693,7 +2722,11 @@ public partial class MainViewModel
 
     /// <summary>能报「每次用水」的热水器：净水器只有累计流量，没有这类逐单记录。</summary>
     private List<MijiaDevice> UsageHeaters() =>
-        _allDevices.Where(d => d.CategoryName == "water-heater" && (d.HasWaterMeter || d.HasGasMeter)).ToList();
+        TrendDevices.Where(d => d.CategoryName == "water-heater" && CanReadUsageRecords(d)).ToList();
+
+    /// <summary>这台热水器有没有云端逐单记录可查：规格给了 usage-report 事件才去拉，老机型没有规格时按有没有表判断。</summary>
+    private static bool CanReadUsageRecords(MijiaDevice d) =>
+        d.Spec is { } spec ? spec.HasUsageRecords : d.HasWaterMeter || d.HasGasMeter;
 
     private async Task FetchUsageRecordsAsync(List<MijiaDevice> heaters, DateTime from, int days)
     {
@@ -2705,9 +2738,12 @@ public partial class MainViewModel
             foreach (var d in heaters)
             {
                 var did = d.TargetDid;
-                // 米家「使用记录」的日统计：prop.7.1 水、prop.7.2 气，返回值都是升
-                var water = await _client.GetStatisticsAsync(did, "prop.7.1", "stat_day_v3", from, to, days);
-                var gas = await _client.GetStatisticsAsync(did, "prop.7.2", "stat_day_v3", from, to, days);
+                // 米家「使用记录」的日统计：键按规格取（标准模板是 usage-report 的耗水量/耗气量，
+                // 老机型恰好落在 prop.7.1 / prop.7.2），返回值都是升
+                var waterKey = d.Spec?.UsageWaterProp is { } wp ? $"prop.{wp.Siid}.{wp.Piid}" : "prop.7.1";
+                var gasKey = d.Spec?.UsageGasProp is { } gp ? $"prop.{gp.Siid}.{gp.Piid}" : "prop.7.2";
+                var water = await _client.GetStatisticsAsync(did, waterKey, "stat_day_v3", from, to, days);
+                var gas = await _client.GetStatisticsAsync(did, gasKey, "stat_day_v3", from, to, days);
                 if (water.Ok && water.Items.Count > 0)
                 {
                     _waterDayStats[did] = water;
@@ -2726,7 +2762,7 @@ public partial class MainViewModel
                 // 今天的逐小时仍按逐单事件画，只补今天这一页，不再往前翻半年
                 if (UsageRecordStore.IsFresh(did, TimeSpan.FromMinutes(10))
                     && UsageRecordStore.Covers(did, to.Date)) continue;
-                await UsageRecordStore.EnsureAsync(_client, did, d.Uid, to.Date, to);
+                await UsageRecordStore.EnsureAsync(_client, did, d.Uid, to.Date, to, d.Spec);
                 changed = true;
             }
         }
@@ -2775,7 +2811,7 @@ public partial class MainViewModel
     /// </summary>
     private void RefreshWaterQuality(DateTime now)
     {
-        var devices = _allDevices.Where(d => d.TdsOut.HasValue).ToList();
+        var devices = TrendDevices.Where(d => d.TdsOut.HasValue).ToList();
         HasWaterQuality = devices.Count > 0;
 
         if (!HasWaterQuality)
@@ -2848,9 +2884,11 @@ public partial class MainViewModel
     private void RefreshPowerDays(DateTime now, int days, IReadOnlyList<MijiaDevice> sources,
         MijiaDevice? single, string did)
     {
-        var (end, span) = FitDayWindow(days, now.Date, LastPowerDay(sources, now),
-            (windowEnd, windowSpan) => CountPowerDays(sources, now, windowEnd, windowSpan),
-            PowerSpanLadder);
+        // 严格按用户选中的跨度出图：以前这里是「最近几天没记录就把窗口后推到最后一笔、再沿档位放大到 365 天」，
+        // 于是卡上写着「7 天」，数字却是一个夏天 66 天的累计（客厅风管机 1406 度），和米家 App 的 7 天完全对不上。
+        // 没记录就照实空着、写「这段时间还没有用电记录」；要看更早的记录，让用户自己把范围调大。
+        var end = now.Date;
+        var span = days;
 
         var filterStart = end.AddDays(-(span - 1));
         var bars = BuildPowerDays(sources, now, end, span);
@@ -2985,7 +3023,7 @@ public partial class MainViewModel
         return bars;
     }
 
-    /// <summary>窗口里有几天真的读到用电：不足 3 天就算「这段没数据」，该后推 / 放大范围。</summary>
+    /// <summary>窗口里有几天真的读到用电：首次打开时按它挑默认跨度。</summary>
     private int CountPowerDays(IReadOnlyList<MijiaDevice> sources, DateTime now, DateTime end, int span)
     {
         var count = 0;
@@ -3001,43 +3039,17 @@ public partial class MainViewModel
         return count;
     }
 
-    /// <summary>最后一次读到用电是哪天：云端日统计能追一年，本地采样只补最近一周。</summary>
-    private DateTime? LastPowerDay(IReadOnlyList<MijiaDevice> sources, DateTime now)
-    {
-        DateTime? last = null;
-        foreach (var d in sources)
-        {
-            if (_cloudEnergy.TryGetValue(d.TargetDid, out var cloud))
-                foreach (var (date, _) in cloud.Days)
-                    if (date.Date <= now.Date && (last is null || date.Date > last.Value)) last = date.Date;
-
-            for (var i = 0; i < 7; i++)
-            {
-                var day = now.Date.AddDays(-i);
-                var to = day >= now.Date ? now : day.AddDays(1);
-                if (_envHistory.Energy(day, to, d.TargetDid).Coverage <= 0) continue;
-                if (last is null || day > last.Value) last = day;
-                break;
-            }
-        }
-        return last;
-    }
-
-    /// <summary>某台设备某一天用了多少度：历史日优先云端日统计（本地只留最近 7 天，撑不到半年 / 一年）。</summary>
+    /// <summary>某台设备某一天用了多少度：云端官方日统计优先（含今天，米家 App 那张表就是这个数），本地采样只兜底。</summary>
     private double? DayKwhOf(MijiaDevice d, DateTime day, DateTime end)
     {
-        var today = DateTime.Today;
-        var cloud = CloudDayKwh(d.TargetDid, day);
-        if (cloud is { } past && day.Date < today) return past;
+        // 以前是「今天一律用本地」：只报累计电量的设备本地差分给 0，云端明明有 0.1 度也被盖掉
+        if (CloudDayKwh(d.TargetDid, day) is { } official) return official;
 
         // 本地只留最近 7 天，再早的日子扫一遍点也只会得到 0 覆盖率
-        if (day.Date < today.AddDays(-(EnvHistoryStore.KeepDays - 1))) return cloud;
+        if (day.Date < DateTime.Today.AddDays(-(EnvHistoryStore.KeepDays - 1))) return null;
 
         var (kwh, coverage) = _envHistory.Energy(day, end, d.TargetDid);
-        if (coverage > 0) return kwh;
-
-        if (!d.PowerWatts.HasValue && cloud is { } fallback) return fallback;
-        return null;
+        return coverage > 0 ? kwh : null;
     }
 
     private double? CloudDayKwh(string did, DateTime day) =>
@@ -3069,10 +3081,10 @@ public partial class MainViewModel
             if (!double.IsNaN(local[h])) yield return (h, local[h]);
     }
 
-    /// <summary>这台设备今天的用电量（度）：插座按本地采样积分/计数器差值，空调这类用云端日统计。</summary>
+    /// <summary>这台设备今天的用电量（度）：云端官方日统计优先，本地采样兜底。</summary>
     private double? TodayKwhOf(MijiaDevice d, DateTime now)
     {
-        if (!d.PowerWatts.HasValue && CloudTodayOf(d.TargetDid) is { } cloud) return cloud;
+        if (CloudTodayOf(d.TargetDid) is { } official) return official;
         var (kwh, coverage) = _envHistory.Energy(now.Date, now, d.TargetDid);
         return coverage > 0 ? kwh : null;
     }

@@ -1,8 +1,10 @@
 ﻿# Self-contained single-file publish (distribution size follows this script)
-# Usage: .\scripts\publish-sc.ps1 [-Rid win-x64]
+# Usage: .\scripts\publish-sc.ps1 [-Rid win-x64] [-BuildChannel stable|test] [-BuildTestNo N]
 param(
     [string]$Rid = "win-x64",
-    [string]$Configuration = "Release"
+    [string]$Configuration = "Release",
+    [ValidateSet("stable", "test")][string]$BuildChannel = "stable",
+    [int]$BuildTestNo = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +26,8 @@ dotnet publish $proj `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:DebugType=none `
     -p:DebugSymbols=false `
+    -p:BuildChannel=$BuildChannel `
+    -p:BuildTestNo=$BuildTestNo `
     -o $out
 
 if ($LASTEXITCODE -ne 0) {

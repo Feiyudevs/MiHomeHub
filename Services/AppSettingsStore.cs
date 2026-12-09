@@ -183,7 +183,7 @@ public static class AppSettingsStore
     /// </summary>
     public static string CameraCaptureDir { get; private set; } = "";
 
-    /// <summary>中枢网关「自动化极客版」的地址缓存：key = 网关 did，value = 局域网 IP。
+    /// <summary>中枢网关「自动化极客版」的地址缓存：key = 设备 did，value = 局域网地址（路由器带 8086 端口）。
     /// 云端设备列表带 localip 时优先用云端的；没带或换了网段时用这里记下的手动值。</summary>
     public static IReadOnlyDictionary<string, string> HubIps => _hubIps;
 
@@ -251,6 +251,58 @@ public static class AppSettingsStore
     }
 
     /// <summary>
+    /// 双镜头开关的用户选择：key = 摄像头 did。缺键按型号默认（已知双摄型号打开、其余关闭）；
+    /// 型号认不全，和云台一样最终以用户的选择为准。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraDualLens = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头的双镜头选择；null = 用户没选过，调用方按型号默认。</summary>
+    public static bool? GetCameraDualLensChoice(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraDualLens.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下双镜头开关的选择；传 null = 忘掉选择，回到型号默认。</summary>
+    public static void SetCameraDualLensChoice(string did, bool? enabled)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (enabled == null)
+        {
+            if (!_cameraDualLens.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraDualLens.TryGetValue(did, out var old) && old == enabled.Value) return;
+            _cameraDualLens[did] = enabled.Value;
+        }
+        Save();
+    }
+
+    /// <summary>
+    /// 双镜头摄像头上次看的镜头：key = did，value = true 表示第二路镜头。
+    /// 缺键 = 镜头 1；下次打开画面（详情 / 独立窗 / 大屏）照上次的来。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraLens = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头现在选的是不是第二路镜头。</summary>
+    public static bool GetCameraLens(string did)
+        => !string.IsNullOrEmpty(did) && _cameraLens.TryGetValue(did, out var v) && v;
+
+    /// <summary>记下镜头选择（true = 镜头 2）。</summary>
+    public static void SetCameraLens(string did, bool second)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (!second)
+        {
+            if (!_cameraLens.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraLens.TryGetValue(did, out var old) && old) return;
+            _cameraLens[did] = true;
+        }
+        Save();
+    }
+
+    /// <summary>
     /// 阀门的水路方向：key = 阀门 did，value = true 表示「设备关闭＝通水」（常开阀，通电才断水），
     /// false 表示「设备打开＝通水」。米家里报成单路 switch 的水阀多是靠继电器带一只阀，
     /// 通断和通水方向不一定对应，只能按实际接线记；缺键按「关＝通水」。
@@ -291,6 +343,12 @@ public static class AppSettingsStore
 
     /// <summary>用户是否把整个「数据看板」从首页隐藏（与单卡显隐独立；隐藏后可从设置重新打开）。</summary>
     public static bool DataBoardHidden { get; private set; }
+
+    /// <summary>
+    /// 「所有家庭的数据源」：打开后看板的来源下拉会额外加载其他家庭的设备，
+    /// 卡片照常放到首页或桌面组件。默认关闭，只看当前家庭。
+    /// </summary>
+    public static bool DataBoardAllHomes { get; private set; }
 
     /// <summary>
     /// 「数据看板」自己的重算间隔（分钟）：0 = 跟随设备轮询（约 40 秒一次），1 / 5 / 15 = 隔这么久才重算读数与曲线。
@@ -408,6 +466,10 @@ public static class AppSettingsStore
                 ReadBoolMap(cwm, _cameraWallMuted);
             if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cws, _cameraWallStopped);
+            if (root.TryGetProperty("cameraDualLens", out var cdl) && cdl.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cdl, _cameraDualLens);
+            if (root.TryGetProperty("cameraLens", out var cl) && cl.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cl, _cameraLens);
             if (root.TryGetProperty("valveWaterWhenOff", out var vwo) && vwo.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(vwo, _valveWaterWhenOff);
             if (root.TryGetProperty("hideSwitches", out var hs))
@@ -500,6 +562,8 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("dataBoardHidden", out var dbh))
                 DataBoardHidden = dbh.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("dataBoardAllHomes", out var dbah))
+                DataBoardAllHomes = dbah.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("dataBoardRefreshMinutes", out var dbrm) && dbrm.ValueKind == JsonValueKind.Number)
             {
                 var minutes = (int)Math.Round(dbrm.GetDouble());
@@ -923,15 +987,13 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>中枢网关极客版用的 IP；写空 = 删掉这个网关的记录（下次重开抽屉按云端 localip 兜底）。</summary>
+    /// <summary>极客版用的地址；写空 = 删掉这台设备的记录（下次重开抽屉按云端 localip 兜底）。
+    /// 内置中枢的路由器地址带端口（IP:8086），独立网关连 80 端口就只存 IP。</summary>
     public static void SetHubIp(string did, string? ip)
     {
         if (string.IsNullOrWhiteSpace(did)) return;
-        var raw = (ip ?? "").Trim();
-        // 允许直接粘「http://192.168.x.x」或带端口，统一存成裸 IP
-        if (raw.Contains("://", StringComparison.Ordinal))
-            raw = raw[(raw.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        raw = raw.Split('/')[0].Split(':')[0].Trim();
+        // 允许直接粘「http://192.168.x.x」或带端口，统一收敛成 IP 或 IP:端口
+        var raw = HubGeek.NormalizeAddress(ip);
         if (raw.Length == 0)
         {
             if (_hubIps.Remove(did)) Save();
@@ -1020,6 +1082,14 @@ public static class AppSettingsStore
     {
         if (DataBoardHidden == hidden) return;
         DataBoardHidden = hidden;
+        Save();
+    }
+
+    /// <summary>记住「所有家庭的数据源」开关：下次启动仍按上次的选择加载。</summary>
+    public static void SetDataBoardAllHomes(bool all)
+    {
+        if (DataBoardAllHomes == all) return;
+        DataBoardAllHomes = all;
         Save();
     }
 
@@ -1216,6 +1286,126 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>这台设备在本机偏好里有没有留下记录（名字、房间、灯光范围、摄像头设置等）。</summary>
+    public static bool HasDeviceReferences(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return false;
+        return _deviceNames.ContainsKey(did)
+               || _roomOverrides.ContainsKey(did)
+               || _lightRanges.ContainsKey(did)
+               || _lightMarks.ContainsKey(did)
+               || _cameraPtz.ContainsKey(did)
+               || _cameraWallMuted.ContainsKey(did)
+               || _cameraWallStopped.ContainsKey(did)
+               || _cameraDualLens.ContainsKey(did)
+               || _cameraLens.ContainsKey(did)
+               || _valveWaterWhenOff.ContainsKey(did)
+               || _switchSplit.ContainsKey(did)
+               || _channelNames.ContainsKey(did)
+               || _channelRooms.ContainsKey(did)
+               || _channelBinds.ContainsKey(did)
+               || _hubIps.ContainsKey(did)
+               || HiddenDids.Contains(did, StringComparer.Ordinal)
+               || string.Equals(DefaultSpeakerDid, did, StringComparison.Ordinal)
+               || string.Equals(DesktopAcDid, did, StringComparison.Ordinal)
+               || string.Equals(CameraDid, did, StringComparison.Ordinal)
+               || _roomDeviceOrder.Values.Any(list => list.Contains(did, StringComparer.Ordinal))
+               || _cardMetrics.Values.Any(list => list.Contains(did, StringComparer.Ordinal))
+               || _trendSources.Values.Any(value => string.Equals(value, did, StringComparison.Ordinal));
+    }
+
+    /// <summary>本机偏好里出现过的所有设备 did（用来给「替换设备」的旧设备候选兜底）。</summary>
+    public static IReadOnlyCollection<string> ReferencedDeviceDids()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in _deviceNames.Keys) set.Add(key);
+        foreach (var key in _roomOverrides.Keys) set.Add(key);
+        foreach (var key in _lightRanges.Keys) set.Add(key);
+        foreach (var key in _lightMarks.Keys) set.Add(key);
+        foreach (var key in _cameraPtz.Keys) set.Add(key);
+        foreach (var key in _cameraWallMuted.Keys) set.Add(key);
+        foreach (var key in _cameraWallStopped.Keys) set.Add(key);
+        foreach (var key in _cameraDualLens.Keys) set.Add(key);
+        foreach (var key in _cameraLens.Keys) set.Add(key);
+        foreach (var key in _valveWaterWhenOff.Keys) set.Add(key);
+        foreach (var key in _switchSplit.Keys) set.Add(key);
+        foreach (var key in _channelNames.Keys) set.Add(key);
+        foreach (var key in _channelRooms.Keys) set.Add(key);
+        foreach (var key in _channelBinds.Keys) set.Add(key);
+        foreach (var key in _hubIps.Keys) set.Add(key);
+        foreach (var did in HiddenDids) set.Add(did);
+        if (!string.IsNullOrEmpty(DefaultSpeakerDid)) set.Add(DefaultSpeakerDid);
+        if (!string.IsNullOrEmpty(DesktopAcDid)) set.Add(DesktopAcDid);
+        if (!string.IsNullOrEmpty(CameraDid)) set.Add(CameraDid);
+        foreach (var list in _roomDeviceOrder.Values)
+            foreach (var did in list) set.Add(did);
+        foreach (var list in _cardMetrics.Values)
+            foreach (var did in list) set.Add(did);
+        foreach (var did in _trendSources.Values)
+            if (!string.IsNullOrEmpty(did)) set.Add(did);
+        return set;
+    }
+
+    /// <summary>
+    /// 把本机偏好里指向旧设备 did 的记录全部挪到新设备上。
+    /// <paramref name="includeSubChannelPrefs"/> 只在同型号时为 true：子通道名称 / 绑定、开关拆分
+    /// 这些东西跟具体的 siid 走，跨型号搬过去只会错位。
+    /// </summary>
+    public static void ReplaceDevice(string oldDid, string newDid, bool includeSubChannelPrefs)
+    {
+        if (string.IsNullOrEmpty(oldDid) || string.IsNullOrEmpty(newDid)) return;
+
+        RenameKey(_deviceNames, oldDid, newDid);
+        RenameKey(_roomOverrides, oldDid, newDid);
+        RenameKey(_cameraPtz, oldDid, newDid);
+        RenameKey(_cameraWallMuted, oldDid, newDid);
+        RenameKey(_cameraWallStopped, oldDid, newDid);
+        RenameKey(_cameraDualLens, oldDid, newDid);
+        RenameKey(_cameraLens, oldDid, newDid);
+        RenameKey(_valveWaterWhenOff, oldDid, newDid);
+        RenameKey(_hubIps, oldDid, newDid);
+
+        if (includeSubChannelPrefs)
+        {
+            RenameKey(_lightRanges, oldDid, newDid);
+            RenameKey(_lightMarks, oldDid, newDid);
+            RenameKey(_switchSplit, oldDid, newDid);
+            RenameKey(_channelNames, oldDid, newDid);
+            RenameKey(_channelRooms, oldDid, newDid);
+            RenameKey(_channelBinds, oldDid, newDid);
+        }
+
+        if (string.Equals(DefaultSpeakerDid, oldDid, StringComparison.Ordinal)) DefaultSpeakerDid = newDid;
+        if (string.Equals(DesktopAcDid, oldDid, StringComparison.Ordinal)) DesktopAcDid = newDid;
+        if (string.Equals(CameraDid, oldDid, StringComparison.Ordinal)) CameraDid = newDid;
+
+        if (HiddenDids.Contains(oldDid, StringComparer.Ordinal))
+            HiddenDids = HiddenDids.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
+                                   .Distinct(StringComparer.Ordinal).ToArray();
+
+        foreach (var key in _roomDeviceOrder.Keys.ToList())
+            _roomDeviceOrder[key] = ReplaceInArray(_roomDeviceOrder[key], oldDid, newDid);
+        foreach (var key in _cardMetrics.Keys.ToList())
+            _cardMetrics[key] = ReplaceInArray(_cardMetrics[key], oldDid, newDid);
+        foreach (var key in _trendSources.Keys.ToList())
+            if (string.Equals(_trendSources[key], oldDid, StringComparison.Ordinal))
+                _trendSources[key] = newDid;
+
+        Save();
+    }
+
+    private static void RenameKey<T>(Dictionary<string, T> map, string oldDid, string newDid)
+    {
+        if (!map.TryGetValue(oldDid, out var value)) return;
+        map.Remove(oldDid);
+        map[newDid] = value;
+    }
+
+    private static string[] ReplaceInArray(string[] source, string oldDid, string newDid)
+        => source.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
+                 .Distinct(StringComparer.Ordinal)
+                 .ToArray();
+
     private static void Save()
     {
         var payload = JsonSerializer.Serialize(new
@@ -1253,12 +1443,15 @@ public static class AppSettingsStore
             cameraPtz = _cameraPtz,
             cameraWallMuted = _cameraWallMuted,
             cameraWallStopped = _cameraWallStopped,
+            cameraDualLens = _cameraDualLens,
+            cameraLens = _cameraLens,
             valveWaterWhenOff = _valveWaterWhenOff,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
             trendCards = _trendCards,
             trendCardOrder = _trendCardOrder,
             dataBoardHidden = DataBoardHidden,
+            dataBoardAllHomes = DataBoardAllHomes,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
             pollIntervalSeconds = PollIntervalSeconds,

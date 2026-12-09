@@ -7,12 +7,13 @@
 #   .\scripts\release.ps1 -Version 1.2.0
 #   .\scripts\release.ps1 -Inno               # legacy: build the Inno Setup installer instead
 #   .\scripts\release.ps1 -SkipInstaller      # publish only, no installer
-#   .\scripts\release.ps1 -Channel test -ExpiresDays 7   # 测试通道清单（不会覆盖仓库根 update.json）
+#   .\scripts\release.ps1 -Channel test -TestNo 2       # 测试包：安装包名 1.1.3-test2（同版本可出多个）
+#   .\scripts\release.ps1 -Channel test                 # 不传 -TestNo 时自动取同版本下一个序号
 #   .\scripts\release.ps1 -PublicBuild         # 纯开源包：安装包不带 MiHomeHub.settings.local.json（无后台/无统计）
 #   .\scripts\release.ps1 -AllowMissingChangelog  # 有代码改动但没写变更说明时不拦截（默认会报错）
 #   .\scripts\release.ps1 -NoChangelogSeal        # 打包后不封存变更说明到 changelog/released.md
 #
-# Output: publish\release\<version>\ (Setup + update.json + SHA256SUMS.txt)
+# Output: 正式包 publish\release\<version>\；测试包 publish\release\<version>-testN\（只含单个 Setup）
 param(
     [string]$Version,
     [ValidateSet("none", "patch", "minor", "major")][string]$Bump = "none",
@@ -22,6 +23,7 @@ param(
     [switch]$PublicBuild,
     [string]$Notes = "",
     [ValidateSet("stable", "test")][string]$Channel = "stable",
+    [int]$TestNo = 0,
     [int]$ExpiresDays = 0,
     [switch]$AllowMissingChangelog,
     [switch]$NoChangelogSeal
@@ -193,29 +195,53 @@ if ($Version) {
     $targetVersion = $currentVersion
 }
 
-Write-Host "Release version: $targetVersion (was $currentVersion)"
+$isTest = $Channel -eq "test"
+# 测试包用独立的版本目录与文件名（1.1.3-test2），正式包仍写 1.1.3，彼此不覆盖。
+# 不传 -TestNo 时自动取同版本下一个序号，方便同一版本连续出测试包。
+$buildTestNo = 0
+if ($isTest) {
+    if ($TestNo -gt 0) {
+        $buildTestNo = $TestNo
+    } else {
+        $releaseRoot = Join-Path $root "publish\release"
+        $pattern = "^{0}-test(\d+)$" -f [regex]::Escape($targetVersion)
+        $used = @(Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match $pattern } |
+            ForEach-Object { [int]$Matches[1] })
+        $buildTestNo = if ($used.Count -gt 0) { ($used | Measure-Object -Maximum).Maximum + 1 } else { 1 }
+    }
+}
+$releaseLabel = if ($isTest) { "$targetVersion-test$buildTestNo" } else { $targetVersion }
+Write-Host "Release version: $targetVersion (was $currentVersion) [$(if ($isTest) { "测试包 test$buildTestNo" } else { '正式包' })]"
 
-# ---- 版本目录（提前建好）：发版日志 RELEASE-NOTES.md 就放在这里，打包时读到就用它当对外文案 ----
-$releaseDir = Join-Path $root "publish\release\$targetVersion"
+# ---- 版本目录（提前建好）：正式目录里手写 RELEASE-NOTES.md，打包时读到就用作对外文案 ----
+$versionDir = Join-Path $root "publish\release\$targetVersion"
+$releaseDir = Join-Path $root "publish\release\$releaseLabel"
 if (-not (Test-Path -LiteralPath $releaseDir)) {
     New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 }
-$releaseNotesPath = Join-Path $releaseDir "RELEASE-NOTES.md"
+$releaseNotesPath = Join-Path $versionDir "RELEASE-NOTES.md"
 
 # ---- changelog: 先拦截漏写说明，再取本次更新说明（放在改版本号之前，避免半途失败留下脏版本） ----
-if (-not $Notes -and (Test-Path -LiteralPath $releaseNotesPath)) {
-    $Notes = Convert-NotesMarkdown (Read-FileText $releaseNotesPath)
-    if ($Notes) { Write-Host "Release notes: 取自 $releaseNotesPath（$($Notes.Length) 字）" }
-}
+# 测试包是单发给测试用户的，不带对外说明，也不参与 changelog 检查/封存。
 $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
-$hasChangelog = Test-Path -LiteralPath $changeScript
-if ($hasChangelog) {
-    & $changeScript -Check -AllowMissing:$AllowMissingChangelog
-    if (-not $Notes) {
-        $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
+$hasChangelog = (Test-Path -LiteralPath $changeScript) -and -not $isTest
+if (-not $isTest) {
+    if (-not $Notes -and (Test-Path -LiteralPath $releaseNotesPath)) {
+        $Notes = Convert-NotesMarkdown (Read-FileText $releaseNotesPath)
+        if ($Notes) { Write-Host "Release notes: 取自 $releaseNotesPath（$($Notes.Length) 字）" }
     }
+    if ($hasChangelog) {
+        & $changeScript -Check -AllowMissing:$AllowMissingChangelog
+        if (-not $Notes) {
+            $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
+        }
+    }
+    if ($Notes) { Write-Host "Update notes: $($Notes.Length) chars" }
+} else {
+    $Notes = ""
+    Write-Host "Test build: 跳过 changelog 检查与对外说明，只出单个安装包"
 }
-if ($Notes) { Write-Host "Update notes: $($Notes.Length) chars" }
 
 Update-ProjectVersion $proj $targetVersion
 Update-SetupProjectVersion $setupProj $targetVersion
@@ -225,7 +251,7 @@ Update-InstallerVersion $iss $targetVersion
 $exePath = Join-Path $publishDir $exeName
 Stop-PublishInstance $exePath
 
-& $publishScript -Rid $Rid -Configuration Release
+& $publishScript -Rid $Rid -Configuration Release -BuildChannel $Channel -BuildTestNo $buildTestNo
 if ($LASTEXITCODE -ne 0) { throw "publish-sc.ps1 failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $exePath)) { throw "published exe not found: $exePath" }
 
@@ -250,11 +276,11 @@ if (-not $SkipInstaller) {
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
     } else {
         # Default: built-in installer (self-contained shell + embedded payload, no admin required)
-        & $setupScript -Rid $Rid -Version $targetVersion -SkipMainPublish -Notes $Notes -Channel $Channel -ExpiresDays $ExpiresDays -PublicBuild:$PublicBuild
+        & $setupScript -Rid $Rid -Version $targetVersion -SkipMainPublish -Notes $Notes -Channel $Channel -TestNo $buildTestNo -ExpiresDays $ExpiresDays -PublicBuild:$PublicBuild
         if ($LASTEXITCODE -ne 0) { throw "package-setup.ps1 failed with exit code $LASTEXITCODE" }
     }
 
-    $setups = @(Get-ChildItem -LiteralPath $releaseDir -Filter "MiHomeHub-Setup-$targetVersion-*.exe" -File -ErrorAction SilentlyContinue |
+    $setups = @(Get-ChildItem -LiteralPath $releaseDir -Filter "MiHomeHub-Setup-$releaseLabel-*.exe" -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending)
     if ($setups.Count -eq 0) { throw "installer not found in $releaseDir" }
     $setupPath = $setups[0].FullName
@@ -275,7 +301,10 @@ foreach ($file in $artifacts) {
 }
 $sumsName = if ($Rid -eq "win-arm64") { "SHA256SUMS-arm64.txt" } else { "SHA256SUMS.txt" }
 $sumsPath = Join-Path $releaseDir $sumsName
-if ($hashLines.Count -gt 0) {
+if ($isTest) {
+    # 测试包只交付单个安装包：SHA 已在打包时打到控制台，不写校验文件。
+    if (Test-Path -LiteralPath $sumsPath) { Remove-Item -LiteralPath $sumsPath -Force }
+} elseif ($hashLines.Count -gt 0) {
     [System.IO.File]::WriteAllLines($sumsPath, [string[]]$hashLines,
         (New-Object System.Text.UTF8Encoding($false)))
 } elseif (Test-Path -LiteralPath $sumsPath) {
@@ -293,7 +322,7 @@ if ($hasChangelog -and -not $SkipInstaller -and -not $NoChangelogSeal) {
 
 # ---- summary ----
 Write-Host ""
-Write-Host "Release $targetVersion -> $releaseDir"
+Write-Host "Release $releaseLabel -> $releaseDir"
 foreach ($file in $artifacts) {
     $mb = [math]::Round((Get-Item -LiteralPath $file).Length / 1MB, 2)
     Write-Host ("  {0}  ({1} MB)" -f (Split-Path -Leaf $file), $mb)

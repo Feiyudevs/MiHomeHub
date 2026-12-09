@@ -76,6 +76,14 @@
                         <TextBlock Text="REC" FontSize="10" FontWeight="SemiBold"
                                    Foreground="#FF8A80" />
                     </Border>
+                    <!-- 双镜头开关：和详情页同一枚小图标，开了画面上才有「镜头 1 / 镜头 2」切换键 -->
+                    <Button Classes="CamPtzChip" Classes.On="{Binding Lens.Enabled}" VerticalAlignment="Center"
+                            Command="{Binding Lens.ToggleCommand}" ToolTip.Tip="双镜头切换：显示 / 隐藏">
+                        <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                              Width="11" Height="11" Stretch="None"
+                              StrokeThickness="1.05" StrokeLineCap="Round" StrokeJoin="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
                     <!-- 云台方向键开关：和详情页同一枚小图标，开了右下角才有方向盘 -->
                     <Button Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}" VerticalAlignment="Center"
                             Command="{Binding Ptz.ToggleCommand}" ToolTip.Tip="云台方向键：显示 / 隐藏">
@@ -232,6 +240,23 @@
                             <Button Classes="SegBtn" Content="打开实时画面" HorizontalAlignment="Center"
                                     Command="{Binding StartCameraLiveCommand}" />
                         </StackPanel>
+
+                        <!-- 双镜头：压在画面左上角，点一下换到另一颗镜头 -->
+                        <Button IsVisible="{Binding Lens.Visible}"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14"
+                                Height="28" Padding="10,0" CornerRadius="8" Cursor="Hand"
+                                Focusable="False" FontSize="11.5"
+                                Background="#B3101116" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                                Foreground="#E8EAF0"
+                                Command="{Binding Lens.SwitchCommand}"
+                                ToolTip.Tip="{Binding Lens.SwitchTip}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4" Width="9" Height="6" Stretch="None"
+                                      Stroke="#E8EAF0" StrokeThickness="1.1" StrokeLineCap="Round"
+                                      StrokeJoin="Round" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Lens.Label}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
 
                         <!-- 云台方向键：和详情页同一份实现（CameraPtzPad），开关打开 + 画面在播就常驻右下角 -->
                         <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"

@@ -1,0 +1,180 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.DeviceReplaceDialogView"
+             x:DataType="vm:MainViewModel">
+    <!-- 替换设备：设备坏了买新的，把自动化里对旧设备的引用一次性换成新设备。
+         先出预览清单，勾选后再写云端；每次替换都在数据目录留一份原报文，可一键撤销。 -->
+    <ctl:DialogPopup CardWidth="720" CardMaxHeight="700"
+                     Title="替换设备"
+                     Subtitle="把场景和自动化里的旧设备换成新设备"
+                     IsOpen="{Binding IsDeviceReplaceOpen}"
+                     CloseCommand="{Binding CloseDeviceReplaceCommand}">
+        <StackPanel Spacing="12">
+            <!-- 旧 → 新：两行设备按钮，点一下弹应用里现成的「选择设备」窗口 -->
+            <Border Classes="Card" Padding="14,12">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="旧设备" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <Button Grid.Column="1" Classes="DevPick" Click="OnPickOldDevice"
+                                IsEnabled="{Binding !ReplaceBusy}"
+                                ToolTip.Tip="从场景引用过的设备里选一台">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding ReplaceOldLabel}" FontSize="13"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      VerticalAlignment="Center" Margin="8,0,0,0"
+                                      Stroke="{DynamicResource Text3Brush}"
+                                      Data="{StaticResource GeoArrow}" />
+                            </Grid>
+                        </Button>
+                        <TextBlock Grid.Column="2" Text="{Binding ReplaceOldHint}" Classes="Hint"
+                                   VerticalAlignment="Center" MaxWidth="180"
+                                   TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <TextBlock Text="新设备" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <Button Grid.Column="1" Classes="DevPick" Click="OnPickNewDevice"
+                                IsEnabled="{Binding !ReplaceBusy}"
+                                ToolTip.Tip="从同一个家里的设备里选一台">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding ReplaceNewLabel}" FontSize="13"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      VerticalAlignment="Center" Margin="8,0,0,0"
+                                      Stroke="{DynamicResource Text3Brush}"
+                                      Data="{StaticResource GeoArrow}" />
+                            </Grid>
+                        </Button>
+                    </Grid>
+                    <TextBlock Text="{Binding ReplaceCompatText}" Classes="Hint Sub"
+                               IsVisible="{Binding HasReplaceCompatText}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{Binding ReplaceError}" IsVisible="{Binding HasReplaceError}"
+                       FontSize="12" TextWrapping="Wrap"
+                       Foreground="{DynamicResource AmberTextBrush}" />
+
+            <!-- 预览清单 -->
+            <StackPanel Spacing="8" IsVisible="{Binding HasReplacePlans}">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding ReplaceSummary}" FontSize="12.5"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Text2Brush}" />
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="28" Content="全选 / 全不选"
+                            Command="{Binding ToggleReplaceSelectionCommand}" />
+                </Grid>
+                <ScrollViewer MaxHeight="300" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding ReplacePlans}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:SceneReplaceResult">
+                                <Border Classes="Card" Padding="12,10" Margin="0,0,0,6">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <ToggleButton Classes="Chip" Content="替换" VerticalAlignment="Center"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      IsEnabled="{Binding CanApply}" />
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="{Binding Scene.Name}" FontSize="13"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding HitText}" Classes="Hint Sub" />
+                                            <TextBlock Text="{Binding BlockerBrief}" Classes="Hint Sub"
+                                                       IsVisible="{Binding HasBlockers}"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource AmberTextBrush}" />
+                                            <TextBlock Text="{Binding WarningBrief}" Classes="Hint Sub"
+                                                       IsVisible="{Binding HasWarnings}"
+                                                       TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource Text3Brush}" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding StatusText}" Classes="Hint"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+
+            <TextBlock Text="没有场景引用这台设备" Classes="Hint"
+                       IsVisible="{Binding ShowReplaceEmpty}" />
+
+            <!-- 本机引用：快捷键 / 桌面 / 定时 / 偏好 / 灯组 -->
+            <StackPanel Spacing="8" IsVisible="{Binding HasReplaceLocalPlans}">
+                <TextBlock Text="{Binding ReplaceLocalSummary}" FontSize="12.5"
+                           Foreground="{DynamicResource Text2Brush}" />
+                <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding ReplaceLocalPlans}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:LocalReplaceItem">
+                                <Border Classes="Card" Padding="12,10" Margin="0,0,0,6">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <ToggleButton Classes="Chip" Content="一起换" VerticalAlignment="Center"
+                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      IsEnabled="{Binding CanApply}" />
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="{Binding Title}" FontSize="13"
+                                                           Foreground="{DynamicResource TextBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding SourceText}" Classes="Hint Sub"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Detail}" Classes="Hint Sub"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding StatusText}" Classes="Hint"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+
+            <TextBlock Text="{Binding ReplaceNotes}" Classes="Hint Sub"
+                       IsVisible="{Binding HasReplaceNotes}" TextWrapping="Wrap" />
+
+            <TextBlock Text="{Binding ReplaceProgressText}" Classes="Hint"
+                       IsVisible="{Binding IsReplaceRunning}" />
+
+            <Border Classes="Card" Padding="12,10" IsVisible="{Binding HasReplaceResult}">
+                <TextBlock Text="{Binding ReplaceResultText}" FontSize="12.5" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Text2Brush}" />
+            </Border>
+        </StackPanel>
+
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,14,0,0" Margin="0,0,0,4">
+                <Grid ColumnDefinitions="*,Auto">
+                    <Button Classes="BtnGhost" Height="34" VerticalAlignment="Center"
+                            Content="{Binding ReplaceUndoText}"
+                            Command="{Binding UndoDeviceReplaceCommand}"
+                            IsVisible="{Binding CanUndoReplace}"
+                            IsEnabled="{Binding !ReplaceBusy}"
+                            ToolTip.Tip="把上一次替换的场景报文原样还回去" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button Classes="BtnGhost" Height="34" Content="重新检查"
+                                Command="{Binding ScanDeviceReplaceCommand}"
+                                IsEnabled="{Binding !ReplaceBusy}" />
+                        <Button Classes="BtnPrimary" Height="34" Content="{Binding ReplaceApplyText}"
+                                Command="{Binding RunDeviceReplaceCommand}"
+                                IsEnabled="{Binding CanRunReplace}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </ctl:DialogPopup.Footer>
+    </ctl:DialogPopup>
+</UserControl>

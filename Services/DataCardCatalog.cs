@@ -53,7 +53,7 @@ public static class DataCardCatalog
         new DataCardDef("pm25", "PM2.5", "PM2.5 细颗粒物浓度", "µg/m³", "#8FD9FF", true),
         new DataCardDef("pm10", "PM10", "PM10 可吸入颗粒物浓度", "µg/m³", "#B3A6FF", true),
         new DataCardDef("hcho", "甲醛", "室内甲醛浓度", "mg/m³", "#FFB066", true),
-        new DataCardDef("tvoc", "TVOC", "挥发性有机物浓度", "mg/m³", "#7BE3C4", true),
+        new DataCardDef("tvoc", "TVOC", "挥发性有机物指数", "指数", "#7BE3C4", true),
         new DataCardDef("co2", "二氧化碳", "室内二氧化碳浓度", "ppm", "#FFC07A", true),
     };
 

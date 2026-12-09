@@ -120,19 +120,15 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>桌面组件总开关：关掉只收起窗口，分区与外观配置都保留。</summary>
     [ObservableProperty] private bool _desktopWidgetsEnabled = true;
 
-    /// <summary>总开关是否关着：数据看板编辑弹窗据此提示「打开任意一张会同时开启桌面组件」。</summary>
     /// <summary>
     /// 摄像头实时画面与桌面监控分区在 macOS 上照常可用（内置画面源 + 系统解码）；
     /// 桌面数据卡也已在 macOS 落地（NSWindow 桌面层 + 自建磨砂层）。
     /// </summary>
     public bool SupportsCameraLive => true;
 
-    public bool IsDesktopWidgetsOff => !DesktopWidgetsEnabled;
-
     partial void OnDesktopWidgetsEnabledChanged(bool value)
     {
         DesktopHost.SetEnabled(value);
-        OnPropertyChanged(nameof(IsDesktopWidgetsOff));
         Log(value ? "桌面组件已显示" : "桌面组件已收起");
         RestartMediaTrackPolling();
     }

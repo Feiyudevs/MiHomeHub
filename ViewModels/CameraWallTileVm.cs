@@ -25,14 +25,50 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _resumeAfterYield;
     private bool _disposed;
 
-    public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped)
+    public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
+        bool secondLens = false, bool autoStart = true)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
+        SecondLens = secondLens;
         IsUserStopped = startStopped;
+        // 摄像头台数多于同时在播的预算时，排在后面的格子先不开播，等用户自己点（点哪路就挤掉一路）
+        IsQueued = !startStopped && !autoStart;
         Device.PropertyChanged += OnDeviceChanged;
+        if (secondLens)
+        {
+            // 第二颗镜头这一路只负责出画面：云台归第一路，镜头也不再切（两路本来就都在屏上）
+            Ptz.Enabled = false;
+            Lens.Enabled = false;
+        }
+        else
+        {
+            // 大屏上切镜头：本来想播却失败的格子，切完直接按新镜头重试；
+            // 用户手动停着的只记选择，不擅自开播
+            Lens.Restart = async second =>
+            {
+                var resume = IsCameraLive || IsCameraConnecting || (!IsUserStopped && Device.IsOnline);
+                if (IsCameraLive || IsCameraConnecting) StopCameraLive();
+                CameraGo2Rtc.SetLens(Did, second);
+                if (resume && !IsYielded) await StartCameraLive();
+            };
+            Lens.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(CameraLensSwitch.Visible))
+                    OnPropertyChanged(nameof(ShowLensSwitch));
+            };
+        }
         // 上次没停过的自动开播；上次停着的留一枚播放键，等用户自己点
-        if (!startStopped && Device.IsOnline) _ = StartCameraLive();
+        if (!startStopped && autoStart && Device.IsOnline) _ = StartCameraLive();
     }
+
+    /// <summary>这一格的设置键：双摄两路各记各的（静音、停着），流名天然唯一。</summary>
+    public string SettingsKey => StreamName;
+
+    /// <summary>台数多于同时在播的预算：这一格先排队，等用户点播放。</summary>
+    [ObservableProperty] private bool _isQueued;
+
+    /// <summary>这一路是用户自己点开的：预算不够时先停自动开的那几路，不抢用户刚点的。</summary>
+    public bool IsUserStarted { get; set; }
 
     // ===== 大屏这一格自己的状态 =====
 
@@ -44,13 +80,14 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     public bool IsOnline => Device.IsOnline;
 
-    public string Name => Device.Name;
+    public string Name => SecondLens ? $"{Device.Name} · 镜头 2" : Device.Name;
 
     public string RoomName => string.IsNullOrWhiteSpace(Device.RoomName) || Device.RoomName == "未分配房间"
         ? ""
         : Device.RoomName;
 
-    public bool CanMute => !Device.IsCameraVideoOnly;
+    /// <summary>第二颗镜头这一路没有音轨可用（声音只挂在设备那条主会话上）。</summary>
+    public bool CanMute => !Device.IsCameraVideoOnly && !SecondLens;
 
     /// <summary>让位给独立窗时这一格没有自己的流，声音键也不该还能点。</summary>
     public bool MuteEnabled => CanMute && !IsYielded;
@@ -69,8 +106,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     public bool ShowLoading => IsCameraConnecting && !IsYielded;
 
-    /// <summary>用户手动停着：画面中间留一枚播放键。</summary>
-    public bool ShowPlayPrompt => IsUserStopped && !IsYielded;
+    /// <summary>用户手动停着（或排队等点播）：画面中间留一枚播放键。</summary>
+    public bool ShowPlayPrompt => (IsUserStopped || IsQueued) && !IsYielded;
 
     /// <summary>想播但没播起来（离线 / 取流失败 / 中途断流）：给原因和重试。</summary>
     public bool ShowFailure => !IsYielded && !IsUserStopped && !IsCameraLive && (!IsOnline || CameraLiveHint.Length > 0);
@@ -83,9 +120,13 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         IsCameraConnecting ? "正在连接…" :
         IsCameraLive ? (string.IsNullOrEmpty(CameraLiveBadge) ? "播放中" : CameraLiveBadge) :
         IsUserStopped ? "已停止" :
+        IsQueued ? "未开播，点播放" :
         string.IsNullOrEmpty(CameraLiveHint) ? "未打开" : CameraLiveHint;
 
     public bool ShowLiveBadges => HasVideo && !IsYielded;
+
+    /// <summary>镜头切换键：双摄才露；第二颗镜头那格不露（两路本来就都在屏上），让位给独立窗时也不露。</summary>
+    public bool ShowLensSwitch => Lens.Visible && !SecondLens && !IsYielded;
 
     // ===== 播放 / 停止 =====
 
@@ -102,12 +143,15 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         {
             StopCameraLive();
             SetUserStopped(true);
-            AppSettingsStore.SetCameraWallStopped(Did, true);
+            AppSettingsStore.SetCameraWallStopped(SettingsKey, true);
             return;
         }
 
         SetUserStopped(false);
-        AppSettingsStore.SetCameraWallStopped(Did, false);
+        // 用户自己点的这一路：预算不够时先挤掉自动开的那几路，不挤它
+        IsQueued = false;
+        IsUserStarted = true;
+        AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
         if (!Device.IsOnline) return;
         _ = StartCameraLive();
     }
@@ -118,10 +162,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     {
         if (IsYielded || !Device.IsOnline) return;
         SetUserStopped(false);
-        AppSettingsStore.SetCameraWallStopped(Did, false);
+        IsQueued = false;
+        IsUserStarted = true;
+        AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
         if (!IsCameraLive && !IsCameraConnecting)
         {
-            CameraGo2Rtc.ResetStream(Did);
+            CameraGo2Rtc.ResetStream(StreamName);
             _ = StartCameraLive();
         }
     }
@@ -137,7 +183,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     {
         if (!MuteEnabled) return;
         ToggleCameraSoundCommand.Execute(null);
-        AppSettingsStore.SetCameraWallMuted(Did, StartMuted);
+        AppSettingsStore.SetCameraWallMuted(SettingsKey, StartMuted);
     }
 
     // ===== 与单路独立窗互斥 =====
@@ -149,6 +195,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     public void YieldToPlayerWindow()
     {
         if (_disposed || IsYielded) return;
+        // 第二颗镜头这一路和独立窗不是同一条流：窗开它的，这格照播，不用让位
+        if (SecondLens) return;
         _resumeAfterYield = IsCameraLive || IsCameraConnecting;
         IsYielded = true;
         if (IsCameraLive || IsCameraConnecting) StopCameraLive();
@@ -161,6 +209,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     public void SyncWithPlayerWindow()
     {
         if (_disposed) return;
+        // 第二颗镜头那格不归独立窗管：两条流各自独立，照常播
+        if (SecondLens) return;
 
         var open = CameraPlayerHost.IsOpenFor(Did);
         if (open == IsYielded) return;
@@ -195,12 +245,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(ShowFailure));
                 OnPropertyChanged(nameof(FailureText));
                 OnPropertyChanged(nameof(ShowPlayPrompt));
-                // 恢复联网时自动补一次连接，用户本来就想看这一路
-                if (Device.IsOnline && !IsUserStopped && !IsYielded &&
+                // 恢复联网时自动补一次连接，用户本来就想看这一路（排队等点播的格子不抢流）
+                if (Device.IsOnline && !IsUserStopped && !IsQueued && !IsYielded &&
                     !IsCameraLive && !IsCameraConnecting)
                 {
                     // 离线期间画面源里可能还挂着半条会话，先摘掉再重补
-                    CameraGo2Rtc.ResetStream(Did);
+                    CameraGo2Rtc.ResetStream(StreamName);
                     _ = StartCameraLive();
                 }
                 break;
@@ -227,10 +277,18 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
         OnPropertyChanged(nameof(ShowLiveBadges));
+        OnPropertyChanged(nameof(ShowLensSwitch));
         OnPropertyChanged(nameof(StatusText));
     }
 
     partial void OnIsUserStoppedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowPlayPrompt));
+        OnPropertyChanged(nameof(ShowFailure));
+        OnPropertyChanged(nameof(StatusText));
+    }
+
+    partial void OnIsQueuedChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
@@ -255,6 +313,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(ShowPlayPrompt));
                 OnPropertyChanged(nameof(ShowFailure));
                 OnPropertyChanged(nameof(ShowLiveBadges));
+                OnPropertyChanged(nameof(ShowLensSwitch));
                 OnPropertyChanged(nameof(StatusText));
                 break;
             case nameof(CameraLiveBadge):

@@ -138,7 +138,7 @@ public partial class MainViewModel
         if (!force && (DateTime.Now - _scaleFetchAt).TotalMinutes < 30) return;
         if (string.IsNullOrEmpty(client.UserId)) return;
 
-        var device = _allDevices.FirstOrDefault(IsScaleDevice);
+        var device = TrendDevices.FirstOrDefault(IsScaleDevice);
         if (device is null) return;
 
         _scaleBusy = true;

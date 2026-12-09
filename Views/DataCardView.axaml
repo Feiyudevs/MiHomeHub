@@ -184,7 +184,7 @@
     <!-- 小卡：194×100（也用于空气卡）。宽度比大卡对折再少 6，两张并排正好 400；
          内距从 12 收到 10，文字区宽度与原来持平。标题 / 主数值 / 一行脚注，没有曲线。 -->
     <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
             <Border Width="6" Height="6" CornerRadius="3" Background="{Binding AccentBrush}"
                     VerticalAlignment="Center" />
             <Grid Grid.Column="1" ColumnDefinitions="Auto,*" Margin="7,0,0,0" VerticalAlignment="Center">
@@ -195,8 +195,16 @@
                            VerticalAlignment="Center" Foreground="{DynamicResource DskText3Brush}"
                            TextTrimming="CharacterEllipsis" />
             </Grid>
+            <!-- 来源下拉：和首页空气小卡 / 大卡同一份设置，悬停才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管） -->
+            <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" Glass="True"
+                              ShowMeta="False" MaxWidth="72" Margin="4,0,4,0" VerticalAlignment="Center"
+                              TopmostPopup="True"
+                              IsVisible="{Binding CanPickSource}"
+                              Options="{Binding SourceOptions}"
+                              SelectedValue="{Binding SourceValue, Mode=TwoWay}"
+                              ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
             <!-- 小卡同样给一枚「⋯」，位置贴右上角，读数和脚注都在它下面 -->
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4"
                         VerticalAlignment="Top" HorizontalAlignment="Right">
                 <Viewbox Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center"
                          Margin="4,2,0,0"

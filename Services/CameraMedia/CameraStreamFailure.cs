@@ -5,6 +5,22 @@ using System;
 
 namespace MiHomeHub.Services.CameraMedia;
 
+/// <summary>画面源日志里最近一次失败断在哪一段：比 HTTP 状态码更接近真相。</summary>
+public enum CameraStreamFaultKind
+{
+    /// <summary>日志里没有可用的失败记录。</summary>
+    None,
+
+    /// <summary>鉴权 / 云端接口报错：登录态过期，或取流组件版本落后于摄像机的新协议。</summary>
+    Auth,
+
+    /// <summary>TCP 根本没连上：拨号超时、端口被拒、地址不可达。</summary>
+    NoPort,
+
+    /// <summary>TCP 连上了，但摄像机一个包都没回，或者握到一半被掐断。</summary>
+    NoReply,
+}
+
 /// <summary>内置画面源拒绝出流时，这次失败属于哪一类。</summary>
 public enum CameraStreamFailureKind
 {

@@ -83,15 +83,29 @@ public static class CameraGo2Rtc
     private const string PreferredQuality = "3";
     private const string FallbackQuality = "2";
 
-    private sealed class StreamEntry
+    private sealed record StreamEntry
     {
         public string Model { get; init; } = "";
         public string Ip { get; init; } = "";
+        /// <summary>这一路对应的设备 did：流名可能带镜头后缀，源地址里的 did 仍要写设备自己的。</summary>
+        public string Did { get; init; } = "";
+        /// <summary>这一路是双摄设备的第二颗镜头（源地址带 channel=2）。</summary>
+        public bool Second { get; init; }
         /// <summary>摄像头只有视频轨（大多数触屏音箱），配置里要带 audio=0。</summary>
         public bool VideoOnly { get; init; }
         /// <summary>家庭屏 6 这类设备：画面源要先主动发 cmdAudioStart，音轨才会出来。</summary>
         public bool StartAudio { get; init; }
     }
+
+    /// <summary>
+    /// 画面源里的流名：双摄的两颗镜头各占一路，第二颗加后缀。
+    /// 两路是两条独立的 P2P 会话，大屏上才能同屏铺开、不用来回切。
+    /// </summary>
+    public static string StreamName(string did, bool second)
+        => second ? did + SecondSuffix : did;
+
+    /// <summary>第二颗镜头的流名后缀。设备 did 是数字串，不会撞上这个后缀。</summary>
+    private const string SecondSuffix = "-lens2";
 
     /// <summary>
     /// 这台摄像头的声音在当前机器上能不能接上。
@@ -118,6 +132,61 @@ public static class CameraGo2Rtc
     /// <summary>取流组件在数据目录里的位置：放行防火墙时要指名这个文件。</summary>
     public static string ExePath => Path.Combine(AppPaths.Dir, "camera", ExeName);
 
+    /// <summary>
+    /// 画面源日志尾部最近一次失败，按断在哪一段分三档：鉴权被拒、端口没连上、连上了不回话。
+    /// 这份日志是所有摄像头共用的，所以只在刚写过（窗口内）才认，
+    /// 免得拿上一次的旧错误去解释这一次打不开。
+    /// </summary>
+    public static (CameraStreamFaultKind Kind, string Line) RecentStreamFault(TimeSpan window)
+    {
+        try
+        {
+            var path = Path.Combine(AppPaths.Dir, "camera", "go2rtc.log");
+            if (!File.Exists(path)) return (CameraStreamFaultKind.None, "");
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > window) return (CameraStreamFaultKind.None, "");
+
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            var take = (int)Math.Min(fs.Length, 8192);
+            if (take <= 0) return (CameraStreamFaultKind.None, "");
+            fs.Seek(-take, SeekOrigin.End);
+
+            var text = new StreamReader(fs, Encoding.UTF8).ReadToEnd();
+            var lines = text.Split('\n');
+            for (var i = lines.Length - 1; i >= 0; i--)
+            {
+                var line = lines[i].Trim();
+                if (line.Length == 0) continue;
+                // 只看报错行：日志里 INFO 的地址、端口不参与归因
+                if (!line.Contains("error", StringComparison.OrdinalIgnoreCase)) continue;
+                var lower = line.ToLowerInvariant();
+
+                var kind = CameraStreamFaultKind.None;
+                if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
+                    || lower.Contains("auth error") || lower.Contains("auth:"))
+                    kind = CameraStreamFaultKind.Auth;
+                // 「拨号」失败：连都没连上（被拦的出站也是长这样，所以这一档要把防火墙留在话里）
+                else if (lower.Contains("dial tcp") || lower.Contains("connection refused")
+                         || lower.Contains("no route to host") || lower.Contains("unreachable"))
+                    kind = CameraStreamFaultKind.NoPort;
+                // 「读」超时 / 对端掐断：三次握手成了，摄像机却不回包
+                else if (lower.Contains("read raw") || lower.Contains("read media") || lower.Contains("read tcp")
+                         || lower.Contains("i/o timeout") || lower.Contains("forcibly closed")
+                         || lower.Contains("connection reset") || lower.Contains("broken pipe")
+                         || lower.Contains("eof"))
+                    kind = CameraStreamFaultKind.NoReply;
+
+                if (kind == CameraStreamFaultKind.None) continue;
+                return (kind, line.Length > 200 ? line[..200] : line);
+            }
+        }
+        catch
+        {
+            // 日志读不到就不参与归因，按原来的网络体检说
+        }
+        return (CameraStreamFaultKind.None, "");
+    }
+
     /// <summary>声音走 RTSP 那条路：只有它带音频轨（mp4 里只有视频）。</summary>
     public static string RtspUrl
     {
@@ -129,9 +198,11 @@ public static class CameraGo2Rtc
     /// 米家摄像头的 P2P 握手只认设备自己的局域网地址，画面源没有云中转那一说，
     /// 连上了就是局域网在传；查不到这一路（没在播）按不是。
     /// </summary>
-    public static async Task<bool> IsLanAsync(string did, string? localIp, CancellationToken ct = default)
+    public static async Task<bool> IsLanAsync(string did, string? localIp, bool second = false,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(did)) return false;
+        var name = StreamName(did, second);
 
         var baseUrl = BaseUrl;
         if (baseUrl.Length > 0)
@@ -143,7 +214,7 @@ public static class CameraGo2Rtc
                 {
                     var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(body);
-                    if (doc.RootElement.TryGetProperty(did, out var stream)
+                    if (doc.RootElement.TryGetProperty(name, out var stream)
                         && stream.TryGetProperty("producers", out var producers)
                         && producers.ValueKind == JsonValueKind.Array)
                     {
@@ -242,23 +313,33 @@ public static class CameraGo2Rtc
             foreach (var c in cameras)
             {
                 if (string.IsNullOrEmpty(c.Did) || string.IsNullOrEmpty(c.LocalIp)) continue;
-                Streams[c.Did] = new StreamEntry
+                var entry = new StreamEntry
                 {
+                    Did = c.Did,
                     Model = c.Model,
                     Ip = c.LocalIp,
                     VideoOnly = c.IsCameraVideoOnly,
                     StartAudio = c.IsCameraAudioStart,
                 };
+                // 单路看（详情 / 独立窗）：按本机记的镜头选哪一颗
+                Streams[StreamName(c.Did, false)] = entry with { Second = false };
+                // 双摄：第二颗镜头也登记一路，大屏要用它同屏铺开；没被拉流时画面源不会去握手，不占资源
+                if (IsDualLens(c)) Streams[StreamName(c.Did, true)] = entry with { Second = true };
             }
         }
     }
+
+    /// <summary>这台要不要当双摄处理：用户选择 ?? 型号默认（和大屏、切换键同一套判断）。</summary>
+    public static bool IsDualLens(MijiaDevice device)
+        => device.IsCamera &&
+           (AppSettingsStore.GetCameraDualLensChoice(device.Did) ?? device.IsCameraDualLensDefault);
 
     /// <summary>
     /// 确保画面源在跑，并把这台摄像机的流登记进去。返回可直接播放的 api 根地址。
     /// 失败时给出可读原因，界面直接显示。
     /// </summary>
     public static async Task<(bool ok, string baseUrl, string error)> EnsureAsync(
-        MijiaDevice device, CancellationToken ct = default)
+        MijiaDevice device, CancellationToken ct = default, bool secondLens = false)
     {
         var host = MijiaAuth.LoadOrEmpty();
         var uid = host.Auth.UserId;
@@ -268,16 +349,20 @@ public static class CameraGo2Rtc
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
             return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
         if (string.IsNullOrEmpty(ip))
-            return (false, "", "这台摄像机没有局域网地址：先在米家里打开一次，让设备列表带上 localip。");
+            return (false, "", "实时画面只支持局域网直连：这台摄像机还没有局域网地址，先在米家 App 里打开一次画面，再回来重试。");
 
         string exe;
         try { exe = EnsureBinary(); }
         catch (Exception ex) { return (false, "", $"释放内置画面源失败：{ex.GetBaseException().Message}"); }
 
+        var name = StreamName(device.Did, secondLens);
+
         lock (Gate)
         {
-            Streams[device.Did] = new StreamEntry
+            Streams[name] = new StreamEntry
             {
+                Did = device.Did,
+                Second = secondLens,
                 Model = device.Model,
                 Ip = ip,
                 VideoOnly = device.IsCameraVideoOnly,
@@ -291,9 +376,9 @@ public static class CameraGo2Rtc
             // 进程活着、但配置里没有这一路：先用它的接口把流补进去。
             // 不能为了补一路重启：重启会把正在播的其余几路一起掐断，重连又要等一轮 P2P 握手，
             // 大屏上就表现为「另外两格一直正在连接」。接口补不进去才退回重启。
-            if (alive && !Configured.Contains(device.Did))
+            if (alive && !Configured.Contains(name))
             {
-                if (!TryAddStreamLocked(device.Did, Streams[device.Did], uid))
+                if (!TryAddStreamLocked(Streams[name], uid))
                 {
                     StopLocked();
                     alive = false;
@@ -327,20 +412,47 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>
+    /// 退出登录时删掉画面源配置：go2rtc.yaml 里的流地址带着摄像机会话令牌，
+    /// 留在公共电脑上等于把家里的摄像头权限白送；下次打开画面会重新生成。
+    /// </summary>
+    public static void ClearAccountConfig()
+    {
+        lock (Gate)
+        {
+            Configured.Clear();
+            // 先收进程再删配置：Windows 上被占用的文件删不掉，留一份带令牌的 yaml 就等于没清
+            StopLocked();
+            try
+            {
+                var dir = Path.Combine(AppPaths.Dir, "camera");
+                foreach (var name in new[] { "go2rtc.yaml", "go2rtc.pid" })
+                {
+                    var path = Path.Combine(dir, name);
+                    if (File.Exists(path)) File.Delete(path);
+                }
+            }
+            catch
+            {
+                // 删不掉不影响退出流程
+            }
+        }
+    }
+
+    /// <summary>
     /// 把这一路从画面源里摘掉（同时停掉它那条 P2P 会话），下一次 EnsureAsync 会重新补回来。
     /// 摄像头偶发「上一条连接还没放掉」时，重试前先摘一次，比反复打开同一个卡住的流有效。
     /// </summary>
-    public static void ResetStream(string did)
+    public static void ResetStream(string streamName)
     {
-        if (string.IsNullOrEmpty(did)) return;
+        if (string.IsNullOrEmpty(streamName)) return;
         lock (Gate)
         {
-            Configured.Remove(did);
+            Configured.Remove(streamName);
             if (_baseUrl.Length == 0) return;
             try
             {
                 using var resp = Http.DeleteAsync(
-                    $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(did)}").GetAwaiter().GetResult();
+                    $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(streamName)}").GetAwaiter().GetResult();
             }
             catch
             {
@@ -398,8 +510,8 @@ public static class CameraGo2Rtc
         Configured.Clear();
     }
 
-    /// <summary>从程序资源里释放画面源可执行文件，版本变了就覆盖。</summary>
-    private static string EnsureBinary()
+    /// <summary>从程序资源里释放画面源可执行文件，版本变了就覆盖。一键放行也要先有这份文件才能加规则。</summary>
+    public static string EnsureBinary()
     {
         var dir = Path.Combine(AppPaths.Dir, "camera");
         Directory.CreateDirectory(dir);
@@ -448,17 +560,18 @@ public static class CameraGo2Rtc
     /// 画面源已经在跑时，用它的 HTTP 接口把这一路补进配置（不重启进程）。
     /// 成功返回 true；接口不认 / 超时返回 false，调用方再退回重启。
     /// </summary>
-    private static bool TryAddStreamLocked(string did, StreamEntry entry, string uid)
+    private static bool TryAddStreamLocked(StreamEntry entry, string uid)
     {
+        var name = StreamName(entry.Did, entry.Second);
         if (_baseUrl.Length == 0) return false;
         try
         {
-            var src = StreamUrl(did, entry, uid);
-            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(did)}&src={Uri.EscapeDataString(src)}";
+            var src = StreamUrl(entry, uid);
+            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(name)}&src={Uri.EscapeDataString(src)}";
             using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
             if (resp.IsSuccessStatusCode)
             {
-                Configured.Add(did);
+                Configured.Add(name);
                 return true;
             }
 
@@ -468,8 +581,8 @@ public static class CameraGo2Rtc
             if (!check.IsSuccessStatusCode) return false;
             var body = check.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             using var doc = JsonDocument.Parse(body);
-            if (!doc.RootElement.TryGetProperty(did, out _)) return false;
-            Configured.Add(did);
+            if (!doc.RootElement.TryGetProperty(name, out _)) return false;
+            Configured.Add(name);
             return true;
         }
         catch
@@ -479,19 +592,38 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
-    private static string StreamUrl(string did, StreamEntry entry, string uid)
+    private static string StreamUrl(StreamEntry entry, string uid)
     {
+        var name = StreamName(entry.Did, entry.Second);
         var sb = new StringBuilder();
         sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
-            .Append("?did=").Append(did).Append("&model=").Append(entry.Model);
+            .Append("?did=").Append(entry.Did).Append("&model=").Append(entry.Model);
         // 码流档位：不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p
-        sb.Append("&subtype=").Append(QualityFor(did));
+        sb.Append("&subtype=").Append(QualityFor(name));
+        // 双镜头摄像头的第二颗：画面源认 channel 参数（非 0 即切第二颗镜头）。
+        // 单路看时哪颗按本机记的选择，第二路流永远固定第二颗（大屏同屏用）。
+        if (entry.Second || AppSettingsStore.GetCameraLens(entry.Did)) sb.Append("&channel=2");
         // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
         // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
         if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) sb.Append("&audio=0");
         // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
         else if (entry.StartAudio) sb.Append("&startaudio=1");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// 换镜头（双摄摄像头）：记下选择，并把单路那一路的源地址换成另一颗镜头。
+    /// 旧会话随替换停掉，调用方负责重新取流；没在播时只记选择，下次开播生效。
+    /// </summary>
+    public static void SetLens(string did, bool second)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        AppSettingsStore.SetCameraLens(did, second);
+        lock (Gate)
+        {
+            if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(StreamName(did, false), out var entry))
+                ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
+        }
     }
 
     // ── 码流档位 ──────────────────────────────────────────────
@@ -564,7 +696,7 @@ public static class CameraGo2Rtc
 
             Quality[did] = FallbackQuality;
             if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(did, out var entry))
-                ReplaceStreamLocked(did, StreamUrl(did, entry, _uid));
+                ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
             return true;
         }
     }
@@ -605,22 +737,23 @@ public static class CameraGo2Rtc
         }
     }
 
-    /// <summary>把画面源里这一路换成新的源地址（换码流档位用）。</summary>
-    private static bool ReplaceStreamLocked(string did, string src)
+    /// <summary>把画面源里这一路换成新的源地址（换码流档位 / 换镜头用）。</summary>
+    private static bool ReplaceStreamLocked(StreamEntry entry, string src)
     {
+        var name = StreamName(entry.Did, entry.Second);
         try
         {
             using (var del = Http.DeleteAsync(
-                       $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(did)}").GetAwaiter().GetResult())
+                       $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(name)}").GetAwaiter().GetResult())
             {
                 // 删不掉也继续，PUT 会覆盖同名流
             }
 
-            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(did)}&src={Uri.EscapeDataString(src)}";
+            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(name)}&src={Uri.EscapeDataString(src)}";
             using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
             if (resp.IsSuccessStatusCode)
             {
-                Configured.Add(did);
+                Configured.Add(name);
                 return true;
             }
         }
@@ -654,10 +787,11 @@ public static class CameraGo2Rtc
         else
         {
             yaml.Append("streams:\n");
-            foreach (var (did, entry) in Streams)
+            foreach (var entry in Streams.Values)
             {
-                yaml.Append("  ").Append(did).Append(": \"").Append(StreamUrl(did, entry, uid)).Append("\"\n");
-                Configured.Add(did);
+                var name = StreamName(entry.Did, entry.Second);
+                yaml.Append("  ").Append(name).Append(": \"").Append(StreamUrl(entry, uid)).Append("\"\n");
+                Configured.Add(name);
             }
         }
 

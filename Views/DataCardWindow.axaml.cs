@@ -85,7 +85,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         Height = Math.Max(1, vm.Height);
 
         // 先把卡片包进「卡片 + 四周八条热区」，再挂拖动事件：
-        // 热区条只负责光标与视觉，命中判定统一由 WidgetResize.HitZone 的几何计算分发。
+        // 热区条只负责光标与命中，不画任何辅助线；命中判定统一由 WidgetResize.HitZone 的几何计算分发。
         // 小卡（194×100）同样能拉 —— 光标与能力必须一致，否则边上给箭头却拖不动。
         _overlay = WidgetResize.AttachOverlay(this, Card);
         _overlay.SetEnabled(!_vm.IsLocked);

@@ -282,13 +282,23 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void ApplyDesignSize()
     {
-        var designW = _savedPlacement is { Width: > 0 } p ? p.Width : UiMetrics.DesignWindowWidth;
-        var designH = _savedPlacement is { Height: > 0 } q ? q.Height : UiMetrics.DesignWindowHeight;
+        var designW = _savedPlacement is { Width: > 0 } p ? p.Width : DefaultDesignWidth;
+        var designH = _savedPlacement is { Height: > 0 } q ? q.Height : DefaultDesignHeight;
         var f = _uiScale > 0 ? _uiScale : 1.0;
         Width = WindowSizeLimits.ClampWidth(designW * f, MinWidth);
         Height = WindowSizeLimits.ClampHeight(designH * f, MinHeight);
         _normalSize = new Size(Width, Height);
     }
+
+    /// <summary>
+    /// 默认窗口尺寸的设计口径：Windows 的窗口就是卡片（投影在影子窗里）；
+    /// macOS 没有那圈投影留白，沿用整块 1280×800 设计版面。
+    /// </summary>
+    private static double DefaultDesignWidth =>
+        OperatingSystem.IsMacOS() ? UiMetrics.DesignWindowWidth : UiMetrics.DesignCardWidth;
+
+    private static double DefaultDesignHeight =>
+        OperatingSystem.IsMacOS() ? UiMetrics.DesignWindowHeight : UiMetrics.DesignCardHeight;
 
     private void ApplySavedPlacement()
     {
@@ -301,6 +311,20 @@ public partial class MainWindow : CustomWindow
             _homeSig = saved.ScreenSig;
             _homePosition = new PixelPoint(saved.X, saved.Y);
             _hasHome = true;
+
+            // 旧版坐标是「外框左上角」，新版窗口左上角就是卡片：把落点补回那圈 34 DIP 留白，
+            // 升级后卡片停在原来的位置，而不是整体向左上跳一格。
+            // 旧留白在 ApplyUiScale 里按界面缩放因子缩过，再乘屏幕 DPI 才是物理偏移。
+            if (saved.NeedsOriginShift)
+            {
+                saved.NeedsOriginShift = false;
+                var anchorScreen = Screens.ScreenFromPoint(_homePosition) ?? Screens.Primary;
+                var screenScale = anchorScreen?.Scaling ?? 1d;
+                if (screenScale <= 0) screenScale = 1d;
+                var layoutScale = saved.Scale > 0 ? saved.Scale : _uiScale;
+                var offset = (int)Math.Round(UiMetrics.DesignShadowMargin * layoutScale * screenScale);
+                _homePosition = new PixelPoint(_homePosition.X + offset, _homePosition.Y + offset);
+            }
         }
 
         // 窗口真正显示后才拿得到它落在哪块屏：先按那块屏校一次因子，
@@ -400,16 +424,17 @@ public partial class MainWindow : CustomWindow
             ? UiMetrics.DesignCornerRadius
             : UiMetrics.DesignCornerRadius * factor;
 
-        // 最小尺寸是「正文」口径：留白按因子补在外面（mac 上没有留白）
-        var pad = OperatingSystem.IsMacOS() ? 0d : ShadowMargin * 2;
+        // 最小尺寸是「正文」口径：只有内容还带透明留白时才把留白补在外面。
+        // 影子窗模式下 EffectiveShadowMargin == 0，窗口本身就是卡片，不再加 pad。
+        var pad = EffectiveShadowMargin * 2;
         MinWidth = UiMetrics.DesignMinWidth * factor + pad;
         MinHeight = UiMetrics.DesignMinHeight * factor + pad;
         RefreshSurfaceGeometry();
 
         if (applyDefaultSize)
         {
-            Width = WindowSizeLimits.ClampWidth(UiMetrics.DesignWindowWidth * factor, MinWidth);
-            Height = WindowSizeLimits.ClampHeight(UiMetrics.DesignWindowHeight * factor, MinHeight);
+            Width = WindowSizeLimits.ClampWidth(DefaultDesignWidth * factor, MinWidth);
+            Height = WindowSizeLimits.ClampHeight(DefaultDesignHeight * factor, MinHeight);
             _normalSize = new Size(Width, Height);
         }
         else if (resize && Math.Abs(old - factor) > 0.001 && !_isMaximized)
@@ -670,7 +695,7 @@ public partial class MainWindow : CustomWindow
                 Width = restoreW;
                 Height = restoreH;
                 // 同理：画布跟几何一次写完，缩回去的第一帧就是最终版面
-                SetCanvasFor(restoreW, restoreH, OperatingSystem.IsMacOS() ? 0 : ShadowMargin);
+                SetCanvasFor(restoreW, restoreH, ContentInset);
                 canvasWritten = true;
             }
             // 尺寸先回到普通边界再放回留白，避免还原瞬间卡片被工作区裁一圈
@@ -736,8 +761,9 @@ public partial class MainWindow : CustomWindow
         // 最大化时留白为 0，光标在窗口里的坐标就等于在卡片上的坐标
         var maxWidth = _maximizedSize.Width > 0 ? _maximizedSize.Width : Width;
         var fraction = maxWidth > 0.5 ? Math.Clamp(grab.X / maxWidth, 0d, 1d) : 0.5;
-        // 此刻 _surfaceMaximized 还没撤，EffectiveShadowMargin 仍是 0，按声明值直接取
-        var margin = OperatingSystem.IsMacOS() ? 0d : ShadowMargin;
+        // 此刻 _surfaceMaximized 还没撤，EffectiveShadowMargin 仍是 0，按声明值直接取。
+        // 影子窗模式下内容没有留白，还原落点就是卡片左上角。
+        var margin = ContentInset;
         var cardWidth = Math.Max(1d, restoreWidth - margin * 2);
         return new PixelPoint(
             cursor.X - (int)Math.Round((margin + fraction * cardWidth) * scale),
@@ -775,9 +801,9 @@ public partial class MainWindow : CustomWindow
     private bool _resizeLite;
 
     /// <summary>
-    /// 拖边框改尺寸时整窗每帧都要重绘，先卸掉两处最贵的全窗特效：
-    /// 24px 模糊的窗口投影、页面顶部的渐变 OpacityMask（Skia 会为它建一整块离屏图层再合成）。
-    /// 松手立刻装回去，静止观感不变。纯移动不触发（移动不重排内容，卸了反而白闪一下）。
+    /// 拖边框改尺寸时整窗每帧都要重绘，先卸掉页面顶部的渐变 OpacityMask（Skia 会为它建一整块离屏图层再合成）。
+    /// 投影已经由独立影子窗承载，不再参与主窗重绘；影子窗保持可见，松手后只补记最终落位。
+    /// 纯移动不触发（移动不重排内容，卸了反而白闪一下）。
     /// </summary>
     protected override void OnResizeInteractionChanged(bool resizing)
     {

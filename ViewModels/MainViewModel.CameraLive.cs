@@ -99,6 +99,7 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowAction))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsBlock))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsNotice))]
+    [NotifyPropertyChangedFor(nameof(ShowCameraFirewallAllow))]
     private CameraNoteCard? _cameraNotice;
 
     public bool CameraNoticeShow => CameraNotice is not null;
@@ -111,6 +112,36 @@ public partial class MainViewModel
     public bool CameraNoticeShowAction => !string.IsNullOrWhiteSpace(CameraNotice?.Action);
     public bool CameraNoticeIsBlock => CameraNotice?.Tone == CameraNoteTone.Block;
     public bool CameraNoticeIsNotice => CameraNotice?.Tone == CameraNoteTone.Notice;
+
+    /// <summary>防火墙里真有一条拦着取流组件的规则（或出站默认被改成阻止）：一键放行入口常驻，直到真放行才收。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCameraFirewallAllow))]
+    private bool _cameraFirewallNeedAllow;
+
+    /// <summary>
+    /// 常驻的「一键放行防火墙」：只有真被拦着时才挂出来，不跟着诊断卡走——
+    /// 诊断卡换成别的原因、或画面停下来之后，放行这件事仍然没办完。
+    /// 诊断卡自己已经带放行按钮时这里让位，避免同一屏出现两枚一样的按钮。
+    /// </summary>
+    public bool ShowCameraFirewallAllow =>
+        CameraFirewallNeedAllow && ShowCameraPanel && !(CameraNotice?.CanAutoFix ?? false);
+
+    private int _firewallAllowCheckVersion;
+
+    /// <summary>后台重查一次「要不要放行」；带版本号，放行成功后在途的旧结果不会把按钮又挂回来。</summary>
+    private void RefreshCameraFirewallAllow()
+    {
+        if (!PlatformInfo.IsWindows) { CameraFirewallNeedAllow = false; return; }
+        var version = ++_firewallAllowCheckVersion;
+        _ = Task.Run(() =>
+        {
+            var need = CameraFirewallCheck.NeedsAllow();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (version == _firewallAllowCheckVersion) CameraFirewallNeedAllow = need;
+            });
+        });
+    }
 
     [RelayCommand]
     private Task CopyCameraIssueFile() => CopyTextAsync(CameraNotice?.File ?? "");
@@ -148,6 +179,37 @@ public partial class MainViewModel
 
     /// <summary>云台方向键：抽屉、放大窗共用这一份（按住连发、松开停）。</summary>
     public CameraPtzPad Ptz { get; } = new();
+
+    /// <summary>双镜头切换：抽屉这份决定显不显示切换键，换镜头后按新源重连。</summary>
+    public CameraLensSwitch Lens { get; } = new();
+
+    /// <summary>抽屉里这台是不是双摄（切换键的可见性）；单摄不露，独立窗接管时也不露——那一路归那扇窗管。</summary>
+    public bool ShowCameraLensSwitch => Lens.Visible && !IsCameraTheater;
+
+    /// <summary>镜头切换接线：只在抽屉里看过画面，重连也走抽屉这条流。</summary>
+    private string _cameraLensDid = "";
+    private bool _cameraLensHooked;
+
+    private void ConfigureCameraLens()
+    {
+        _cameraLensDid = DrawerDevice?.Did ?? "";
+        Lens.Log = Log;
+        Lens.Configure(DrawerDevice);
+        Lens.Restart = async second =>
+        {
+            var resume = IsCameraLive || IsCameraConnecting;
+            if (resume) StopCameraLiveCore("");
+            CameraGo2Rtc.SetLens(_cameraLensDid, second);
+            if (resume) await StartCameraLive();
+        };
+        if (_cameraLensHooked) return;
+        _cameraLensHooked = true;
+        Lens.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(CameraLensSwitch.Visible))
+                OnPropertyChanged(nameof(ShowCameraLensSwitch));
+        };
+    }
 
     // ===== 本机电池：实时画面一直在收流、解码，靠电池撑着会很费电 =====
 
@@ -209,9 +271,13 @@ public partial class MainViewModel
     partial void OnDrawerDeviceChanged(MijiaDevice? value)
     {
         OnPropertyChanged(nameof(ShowCameraPanel));
+        OnPropertyChanged(nameof(ShowCameraFirewallAllow));
+        OnPropertyChanged(nameof(ShowCameraLensSwitch));
         OnPropertyChanged(nameof(ShowPowerWarn));
         OnPropertyChanged(nameof(PowerWarnText));
         OnPropertyChanged(nameof(HasCustomDrawerName));
+        // 打开摄像头详情就摸一次防火墙：还没放行的话，不用等播放失败就能看到一键放行
+        if (value is { IsCamera: true }) RefreshCameraFirewallAllow();
         // 「没有开关指令，仅列出状态」也要按新设备重判：遥控上一台没有、这一台有虚拟按键
         OnPropertyChanged(nameof(ShowReadOnlyHint));
         // 手势可用性跟着规格走：换一台只支持单击 / 双击的遥控，长按要置灰
@@ -221,6 +287,8 @@ public partial class MainViewModel
         // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位
         HookCameraWindowHost();
         RefreshCameraTheater();
+        // 双镜头：换设备按这台的设置决定切换键露不露，镜头选择照本机记的来
+        ConfigureCameraLens();
         // 「全部按键独立 / 恢复整台卡片」按这台自己的选择换文案
         OnPropertyChanged(nameof(SplitSwitchKeysActionText));
     }
@@ -311,6 +379,8 @@ public partial class MainViewModel
         CameraNotice = null;
         // 这台电脑要用电池撑一路实时画面：把耗电提示挂上，插拔电源自动跟着变
         StartHostPowerWatch();
+        // 开播前再对一次防火墙状态：用户可能刚在系统里改过开关
+        RefreshCameraFirewallAllow();
         Log($"{d.Name} 开始连接内置画面");
 
         var ensure = await CameraGo2Rtc.EnsureAsync(d).ConfigureAwait(true);
@@ -321,6 +391,10 @@ public partial class MainViewModel
             Log($"{d.Name} 内置画面失败：{ensure.error}");
             return;
         }
+
+        // 第一次打开画面时，取流组件还没被防火墙放行就直接申请一次（只弹一次管理员确认），
+        // 别让用户自己去翻「允许应用通过防火墙」。用户取消了还有界面上的按钮兜底。
+        await TryAutoAllowCameraFirewallAsync().ConfigureAwait(true);
 
         _cameraStreamDid = d.Did;
         _cameraStreamIp = d.LocalIp ?? "";
@@ -351,16 +425,35 @@ public partial class MainViewModel
         StopCameraLiveCore("");
     }
 
+    private bool _cameraFirewallAutoTried;
+
+    /// <summary>
+    /// 每个进程只自动申请一次放行：只有防火墙里真压着一条拦取流组件的规则、
+    /// 或本机把出站默认改成了阻止时才走一遍（管理员确认一次）。用户取消就退回到界面上的常驻按钮。
+    /// 普通电脑默认出站全放行，不该为它弹管理员确认。
+    /// </summary>
+    private async Task TryAutoAllowCameraFirewallAsync()
+    {
+        if (_cameraFirewallAutoTried || !PlatformInfo.IsWindows) return;
+        _cameraFirewallAutoTried = true;
+        if (!CameraFirewallCheck.NeedsAllow()) return;
+        Log("取流组件还没被防火墙放行，自动申请一次放行");
+        await FixCameraFirewall().ConfigureAwait(true);
+    }
+
     /// <summary>
     /// 一键放行：走一次管理员确认，把取流组件名下的规则清掉再加重建（出站 + 入站放行），
-    /// 成功就自动重连。只在诊断指向防火墙 / 安全软件时才露出来。
-    /// 第三方安全软件不进 Windows 防火墙的规则表，这条对它无效——那种情况界面会直接点名那个软件。
+    /// 成功就自动重连。真被拦着时入口常驻；诊断卡指向防火墙时卡里也有一枚。
+    /// 第三方安全软件不进 Windows 防火墙的规则表，这条对它无效——那种情况界面的补充行会点名那个软件。
     /// </summary>
     [RelayCommand]
     private async Task FixCameraFirewall()
     {
         var (ok, error) = await Task.Run(() =>
         {
+            // 还没播过也要能放行：先把取流组件释放出来，netsh 才有文件可指
+            try { CameraGo2Rtc.EnsureBinary(); }
+            catch (Exception ex) { return (false, ex.GetBaseException().Message); }
             var done = CameraFirewallCheck.TryAddAllowRules(
                 CameraGo2Rtc.ExePath, Environment.ProcessPath ?? "", out var message);
             return (done, message);
@@ -370,10 +463,19 @@ public partial class MainViewModel
         {
             CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "没能放行防火墙",
                 string.IsNullOrEmpty(error) ? "管理员确认被取消了。" : error);
+            RefreshCameraFirewallAllow();
             return;
         }
 
+        // 放行已办成：作废在途的旧检查，常驻入口立刻收掉
+        _firewallAllowCheckVersion++;
+        CameraFirewallNeedAllow = false;
         CameraNotice = null;
+        if (IsCameraLive)
+        {
+            ShowCameraCaptureToast("已给取流组件放行", done: true);
+            return;
+        }
         ShowCameraCaptureToast("已给取流组件放行，正在重新连接", done: true);
         await StartCameraLive();
     }
@@ -397,7 +499,11 @@ public partial class MainViewModel
     }
 
     /// <summary>抽屉这块小画面该不该让位：这台摄像头已经有独立窗开着。</summary>
-    public void RefreshCameraTheater() => IsCameraTheater = CameraPlayerHost.IsOpenFor(DrawerDevice?.Did);
+    public void RefreshCameraTheater()
+    {
+        IsCameraTheater = CameraPlayerHost.IsOpenFor(DrawerDevice?.Did);
+        OnPropertyChanged(nameof(ShowCameraLensSwitch));
+    }
 
     /// <summary>
     /// 声音单独走内置画面源的 RTSP：mp4 里只有视频，音频是那条单独的音轨。
@@ -807,6 +913,8 @@ public partial class MainViewModel
                 CameraLiveStatus = "未打开";
                 StopHostPowerWatch();
                 _uiTimer?.Stop();
+                // 诊断卡之后可能被别的原因顶掉：放行状态单独再对一次，没放行就一直留着入口
+                RefreshCameraFirewallAllow();
                 Log($"内置画面解码失败：{error}");
             });
             decoder.Dispose();

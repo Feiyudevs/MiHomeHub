@@ -52,6 +52,16 @@ public partial class CameraPlayerVm : ObservableObject
         // 云台转向只认正在播的那条会话；方向盘按这台自己的选择决定露不露
         Ptz.Log = log;
         Ptz.Configure(device);
+        // 镜头切换：换镜头要停旧流再按新源重连；本来停着就只记选择，下次开播生效
+        Lens.Log = log;
+        Lens.Configure(device);
+        Lens.Restart = async second =>
+        {
+            var resume = IsCameraLive || IsCameraConnecting;
+            if (resume) StopCore("");
+            CameraGo2Rtc.SetLens(Did, second);
+            if (resume) await StartCameraLive();
+        };
         // 窗一开先把电源状态摸一次：电池摄像机 / 这台电脑在用电池，进窗就该看到提示
         RefreshHostPower();
     }
@@ -114,6 +124,32 @@ public partial class CameraPlayerVm : ObservableObject
     // ===== 云台 =====
 
     public CameraPtzPad Ptz { get; } = new();
+
+    // ===== 双镜头切换 =====
+
+    /// <summary>双摄摄像头的镜头切换；单摄不显示。大屏瓦片继承这份，重连策略自己再覆一层。</summary>
+    public CameraLensSwitch Lens { get; } = new();
+
+    /// <summary>
+    /// 这一路是不是双摄设备的第二颗镜头（大屏同屏铺开时用）：
+    /// 取流走带后缀的那条流，云台 / 镜头切换 / 声音都不归它管。
+    /// </summary>
+    public bool SecondLens
+    {
+        get => _secondLens;
+        set
+        {
+            if (_secondLens == value) return;
+            _secondLens = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(StreamName));
+        }
+    }
+
+    private bool _secondLens;
+
+    /// <summary>画面源里这一路的流名（第二颗镜头带后缀）。</summary>
+    public string StreamName => CameraGo2Rtc.StreamName(_device.Did, SecondLens);
 
     partial void OnIsCameraLiveChanged(bool value)
     {
@@ -220,7 +256,7 @@ public partial class CameraPlayerVm : ObservableObject
         StartHostPowerWatch();
         _log($"{_device.Name} 独立窗开始连接");
 
-        var ensure = await CameraGo2Rtc.EnsureAsync(_device).ConfigureAwait(true);
+        var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens).ConfigureAwait(true);
         if (!ensure.ok)
         {
             CameraLiveHint = ensure.error;
@@ -231,13 +267,13 @@ public partial class CameraPlayerVm : ObservableObject
             return;
         }
 
-        _streamVideoOnly = _device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(_device);
-        var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(_device.Did)}";
+        _streamVideoOnly = _device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(_device) || SecondLens;
+        var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(StreamName)}";
         _cts = new CancellationTokenSource();
-        var token = _cts.Token;
+        var cts = _cts;
         _starting = false;
 
-        var thread = new Thread(() => DecodeLoop(url, token))
+        var thread = new Thread(() => DecodeLoop(url, cts))
         {
             IsBackground = true,
             Name = "CameraPlayerDecode",
@@ -311,7 +347,7 @@ public partial class CameraPlayerVm : ObservableObject
     {
         if (_streamVideoOnly) return;
         var rtsp = CameraGo2Rtc.RtspUrl;
-        var name = _device.Did;
+        var name = StreamName;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
 
         var player = new CameraAudioPlayer();
@@ -613,8 +649,9 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 解码 =====
 
-    private void DecodeLoop(string url, CancellationToken token)
+    private void DecodeLoop(string url, CancellationTokenSource cts)
     {
+        var token = cts.Token;
         var decoder = new CameraVideoDecoder(url, _device.LocalIp, _device.IsBatteryCamera);
         if (!decoder.Open(out var error))
         {
@@ -693,7 +730,9 @@ public partial class CameraPlayerVm : ObservableObject
         {
             if (token.IsCancellationRequested)
             {
-                if (IsCameraLive || IsCameraConnecting) StopCore("");
+                // 只收自己这一路：换镜头这类「停完立刻重开」的场景，新流已经挂上，
+                // 旧线程晚到的收尾不能把新画面一起停掉
+                if (ReferenceEquals(_cts, cts) && (IsCameraLive || IsCameraConnecting)) StopCore("");
             }
             else
             {

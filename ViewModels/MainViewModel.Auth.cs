@@ -20,6 +20,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.CameraMedia;
 using MiHomeHub.Services.Telemetry;
 using QRCoder;
 
@@ -38,14 +39,32 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _isSupportOpen;
 
     [ObservableProperty] private bool _isLoggedIn;
-    /// <summary>本地还留着 passToken，可一键登录、不必再扫码。</summary>
-    [ObservableProperty] private bool _canQuickLogin;
-    /// <summary>设置·账户：未登录且本机有凭证时显示「一键登录」。</summary>
-    public bool ShowQuickLoginAction => !IsLoggedIn && CanQuickLogin;
-    /// <summary>设置·账户：未登录且无凭证时显示「扫码登录」。</summary>
-    public bool ShowQrLoginAction => !IsLoggedIn && !CanQuickLogin;
+    /// <summary>设置·账户：未登录时显示「扫码登录」。</summary>
+    public bool ShowQrLoginAction => !IsLoggedIn;
     /// <summary>登录/扫码进行中：拦重复点，避免二次请求把抽屉状态打乱。</summary>
     private bool _authBusy;
+
+    /// <summary>
+    /// 扫码登录时的「仅本次生效」：勾上后凭证只留在内存，也不写设备缓存，
+    /// 关掉应用或退出登录就什么都不剩，适合在公共电脑上临时看一下家里设备。
+    /// </summary>
+    [ObservableProperty] private bool _tempLogin;
+
+    /// <summary>账户区的凭证说明：临时登录时说清楚不会留存。</summary>
+    public string CredentialHint => MijiaAuth.PersistToDisk
+        ? "凭证加密保存在本机 · 不上传第三方"
+        : "临时登录 · 关闭应用后需重新扫码";
+
+    partial void OnTempLoginChanged(bool value)
+    {
+        _auth.PersistCredentials = !value;
+        OnPropertyChanged(nameof(CredentialHint));
+        if (value)
+        {
+            // 勾上就代表「这台机器不留登录数据」：旧凭证与设备缓存当场清掉，不必等退出
+            if (!IsLoggedIn) QrHint = "本次登录不保存，关闭应用后需重新扫码";
+        }
+    }
 
     /// <summary>
     /// 退出登录时桌面分区窗被整批收起（<see cref="DesktopHost.HideAll"/>），
@@ -85,7 +104,6 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// 登录入口：只打开登录面板并露出可点的按钮，不自动发网络请求。
-    /// 有 passToken 显示「一键登录」；没有则显示「获取二维码」。
     /// 此前一进来就生成二维码、长轮询又占住命令，关掉后再点会点不动。
     /// </summary>
     [RelayCommand]
@@ -94,15 +112,16 @@ public partial class MainViewModel : ObservableObject
         IsSettingsOpen = false;
         IsLoginOpen = true;
         ClearQrImage();
-        CanQuickLogin = _auth.CanQuickLogin();
-        QrHint = CanQuickLogin
-            ? "本机已有登录凭证，点击一键登录即可"
-            : "本机无保存凭证，请获取二维码后用米家 App 扫码";
+        QrHint = TempLogin
+            ? "勾了仅本次生效：扫码后不保存，关闭应用需重新登录"
+            : _auth.HasValidAuth()
+                ? "已登录，无需重复扫码"
+                : "点击获取二维码，用米家 App 扫码登录";
     }
 
     /// <summary>
     /// 启动自动登录：last 会话过期也直接用 passToken 换新 serviceToken，
-    /// 只有换不到才把登录面板露出来让用户决定（一键登录 / 扫码）。
+    /// 只有换不到才把登录面板露出来让用户扫码。
     /// </summary>
     private async Task AutoLoginAsync()
     {
@@ -128,63 +147,11 @@ public partial class MainViewModel : ObservableObject
         }
 
         if (_auth.HasValidAuth()) return;
-        CanQuickLogin = _auth.CanQuickLogin();
         IsLoginOpen = true;
-        QrHint = CanQuickLogin
-            ? "自动登录失败，可一键登录或扫码"
-            : "请获取二维码后用米家 App 扫码登录";
+        QrHint = "登录已失效，请重新扫码登录";
     }
 
-    /// <summary>一键登录：用已保存的 passToken 换 serviceToken，免扫码。</summary>
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task QuickLoginAsync()
-    {
-        IsSettingsOpen = false;
-        IsLoginOpen = true;
-        if (_authBusy)
-        {
-            QrHint = "正在登录，请稍候…";
-            return;
-        }
-        if (!_auth.CanQuickLogin())
-        {
-            CanQuickLogin = false;
-            QrHint = "本机无登录凭证，请扫码登录";
-            return;
-        }
-
-        var ct = BeginAuth();
-        QrHint = "正在一键登录…";
-        try
-        {
-            if (!await _auth.RefreshServiceTokenAsync(ct))
-            {
-                var detail = _auth.LastRefreshError ?? "未知错误";
-                QrHint = ct.IsCancellationRequested ? "已取消" : "一键登录失败，可改用扫码登录";
-                if (!ct.IsCancellationRequested) Log($"一键登录失败：{detail}");
-                return;
-            }
-
-            FinishLogin("quick");
-            Log("一键登录成功");
-            await InitClientAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            QrHint = "已取消";
-        }
-        catch (Exception ex)
-        {
-            QrHint = $"一键登录出错：{ex.Message}";
-            Log($"一键登录出错：{ex.Message}");
-        }
-        finally
-        {
-            if (_authCts is null || _authCts.Token == ct) _authBusy = false;
-        }
-    }
-
-    /// <summary>强制走扫码（登录抽屉里「获取二维码 / 改用扫码」）。</summary>
+    /// <summary>开始扫码（登录抽屉里唯一入口）。</summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task QrLoginAsync()
     {
@@ -261,9 +228,8 @@ public partial class MainViewModel : ObservableObject
     private void FinishLogin(string mode)
     {
         CancelAuth();
-        CanQuickLogin = _auth.CanQuickLogin();
         IsLoggedIn = true;
-        StatusText = "已登录";
+        StatusText = MijiaAuth.PersistToDisk ? "已登录" : "已登录 · 临时";
         QrHint = "登录成功";
         ClearQrImage();
         IsLoginOpen = false;
@@ -276,28 +242,29 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 一键退出登录：清会话与本地设备缓存，页面设备全部重置；
-    /// 保留 passToken，下次可一键登录、不必再扫码。
+    /// 退出登录：会话与本机登录数据一起清掉——凭证文件删除（连 passToken）、
+    /// 设备缓存与摄像头串流配置一并清空，下次必须重新扫码。
     /// </summary>
     [RelayCommand]
     private void Logout()
     {
         if (_authBusy) return;
         _auth.Logout();
+        // 临时登录开关跟着复位：退出后回到「默认保存」的常态
+        TempLogin = false;
+        CameraGo2Rtc.ClearAccountConfig();
         DeviceCacheStore.Clear();
         _desktopRestorePending = true;
         ResetSessionUi();
-        CanQuickLogin = _auth.CanQuickLogin();
         IsLoggedIn = false;
         StatusText = "未登录";
         IsDrawerOpen = false;
         IsSettingsOpen = false;
         IsLoginOpen = true;
         ClearQrImage();
-        QrHint = CanQuickLogin
-            ? "已退出登录，本机仍可一键登录"
-            : "已退出登录，请重新扫码";
-        Log("已退出登录，设备列表已重置");
+        QrHint = "已退出登录，本机登录数据已清除，需重新扫码";
+        OnPropertyChanged(nameof(CredentialHint));
+        Log("已退出登录，本机登录数据已清除");
     }
 
     /// <summary>断开客户端并清空页面上的设备/房间/场景/家庭，回到未登录空态。</summary>
@@ -326,6 +293,9 @@ public partial class MainViewModel : ObservableObject
         foreach (var d in _allDevices)
             d.Icon = null;
         _allDevices.Clear();
+        // 其他家庭的数据源设备跟着会话一起清掉，重新登录后再按开关补拉
+        _extraSourceDevices.Clear();
+        _extraSourcesHomeId = "";
         _selectedRoom = "全部";
         _detailDevice = null;
         _lightCommitTimer?.Dispose();
@@ -338,6 +308,10 @@ public partial class MainViewModel : ObservableObject
         ClearSpecPanel();
 
         Devices.Clear();
+        OfflineDevices.Clear();
+        HasOfflineDevices = false;
+        OfflineSectionText = "";
+        OfflineSectionExpanded = true;
         HomeGroups.Clear();
         Rooms.Clear();
         SceneItems.Clear();

@@ -65,15 +65,17 @@ public partial class MainViewModel : ObservableObject
     private static readonly StringComparer DeviceNameComparer =
         StringComparer.Create(CultureInfo.GetCultureInfo("zh-CN"), ignoreCase: true);
 
-    /// <summary>字母开头（A–Z/a–z）的名称排最前，其余（汉字、数字等）靠后；各组内仍按拼音序。
+    /// <summary>离线的默认沉到最后，在线的按名称走在前面；字母开头（A–Z/a–z）的名称排最前，
+    /// 其余（汉字、数字等）靠后，各组内仍按拼音序。
     /// 按键卡按父设备 + 路序排，自定义键名不会把同一个开关的几路拆散。</summary>
     private static IOrderedEnumerable<MijiaDevice> OrderDevices(IEnumerable<MijiaDevice> src) =>
-        src.OrderBy(d => StartsLatin(d.CardSortName) ? 0 : 1)
+        src.OrderBy(d => d.IsOnline ? 0 : 1)
+           .ThenBy(d => StartsLatin(d.CardSortName) ? 0 : 1)
            .ThenBy(d => d.CardSortName, DeviceNameComparer);
 
     /// <summary>
-    /// 房间宫格的排序：拖过的房间按记下的卡片顺序排，没记录的（含新加的设备）接在末尾按名称排。
-    /// 顺序只影响显示，不动米家的房间与设备归属。
+    /// 房间宫格的排序：先按在线状态分组（离线的默认沉到最后），在线的一组里拖过的按记下的卡片顺序排，
+    /// 没记录的（含新加的设备）接在末尾按名称排。顺序只影响显示，不动米家的房间与设备归属。
     /// </summary>
     private static IEnumerable<MijiaDevice> OrderRoomDevices(IEnumerable<MijiaDevice> src, string room)
     {
@@ -84,7 +86,8 @@ public partial class MainViewModel : ObservableObject
         for (var i = 0; i < saved.Count; i++) rank[saved[i]] = i;
 
         return src
-            .OrderBy(d => rank.TryGetValue(d.CardKey, out var r) ? r : int.MaxValue)
+            .OrderBy(d => d.IsOnline ? 0 : 1)
+            .ThenBy(d => rank.TryGetValue(d.CardKey, out var r) ? r : int.MaxValue)
             .ThenBy(d => StartsLatin(d.CardSortName) ? 0 : 1)
             .ThenBy(d => d.CardSortName, DeviceNameComparer);
     }
@@ -150,6 +153,12 @@ public partial class MainViewModel : ObservableObject
     private bool _backgroundPolling;
     private int _pollTick;
     private long _lastPollErrorLogAt;
+    /// <summary>在线位对齐进行中：设备列表请求在途时不叠加。</summary>
+    private bool _onlineFlagsRefreshing;
+    /// <summary>最近一次在线位对齐的时刻（TickCount64）。启动时刚拉过整份列表，第一次对齐从一分钟后再开始。</summary>
+    private long _lastOnlineFlagsAt = Environment.TickCount64;
+    /// <summary>在线位对齐的最小间隔：设备列表只在启动 / 手动刷新时拉过，蓝牙设备重连后得自己跟上。</summary>
+    private const long OnlineFlagsIntervalMs = 60_000;
     /// <summary>最近一次「悬停分区」的即时刷新时刻（TickCount64），用于 1 秒去重。</summary>
     private long _lastHoverRefreshAt;
     /// <summary>快节拍窗口的截止时刻（TickCount64）；0 表示不在快节拍里。</summary>
@@ -230,9 +239,9 @@ public partial class MainViewModel : ObservableObject
     partial void OnGo2rtcBaseChanged(string value) => AppSettingsStore.SetGo2rtcBase(value);
     partial void OnCameraMuteOnOpenChanged(bool value) => AppSettingsStore.SetCameraMuteOnOpen(value);
 
-    // ===== 中枢网关「自动化极客版」：端口固定 80（实时通道 8082），只有 IP 需要确定 =====
+    // ===== 自动化极客版：端口随设备类型走（独立网关 80，内置中枢的路由器 8086），只有 IP 需要确定 =====
 
-    /// <summary>极客版网页用的网关 IP；改动即按 did 写回 app.json，下次打开不用重填。</summary>
+    /// <summary>极客版网页用的地址（IP 或 IP:端口）；改动即按 did 写回 app.json，下次打开不用重填。</summary>
     [ObservableProperty] private string _hubGeekIp = "";
 
     /// <summary>极客版卡片的结果/提示文字（打开成功、扫描结果、登录码说明）。</summary>
@@ -241,13 +250,59 @@ public partial class MainViewModel : ObservableObject
     /// <summary>「登录码在哪看」三步引导默认收起，普通用户点一下才展开。</summary>
     [ObservableProperty] private bool _isHubGeekHelpExpanded;
 
+    /// <summary>
+    /// 这台设备要不要露出极客版卡片：独立中枢网关直接露；
+    /// 路由器先探它 8086 端口上有没有极客版页面，探到才露（普通路由器不显示这块）。
+    /// </summary>
+    [ObservableProperty] private bool _isHubGeekAvailable;
+
+    /// <summary>当前这台是「路由器内置的中枢」：端口、取登录码的路径都和独立网关不一样。</summary>
+    [ObservableProperty] private bool _hubGeekOnRouter;
+
+    partial void OnHubGeekOnRouterChanged(bool value)
+    {
+        OnPropertyChanged(nameof(HubGeekIntro));
+        OnPropertyChanged(nameof(HubGeekPlaceholder));
+        OnPropertyChanged(nameof(HubGeekPortTip));
+        OnPropertyChanged(nameof(HubGeekHelpStep1));
+        OnPropertyChanged(nameof(HubGeekHelpStep2));
+    }
+
+    /// <summary>卡片标题下那句说明。</summary>
+    public string HubGeekIntro => HubGeekOnRouter
+        ? "路由器内置的中枢，登录码在米家 App 现取。"
+        : "网关自带的网页编辑器，登录码在米家 App 现取。";
+
+    /// <summary>地址栏的占位样例：路由器要带端口。</summary>
+    public string HubGeekPlaceholder => HubGeekOnRouter ? "192.168.31.1:8086" : "192.168.31.25";
+
+    /// <summary>地址栏悬停提示：端口这类细节只在悬停时出现。</summary>
+    public string HubGeekPortTip => HubGeekOnRouter
+        ? "内置中枢的路由器走 8086 端口（80 是路由器后台），不用另装客户端"
+        : "浏览器直接访问网关 80 端口（实时通道 8082），不用另装客户端";
+
+    /// <summary>「登录码在哪看」第一步：进哪个页面取码。</summary>
+    public string HubGeekHelpStep1 => HubGeekOnRouter
+        ? "手机打开米家 App，进这台路由器的设备页 → 「设置」 → 最底下「中枢功能」。"
+        : "手机打开米家 App，进这台网关的设备页 → 右上角「…」 → 中枢功能。";
+
+    /// <summary>「登录码在哪看」第二步：那一栏里能看到什么。</summary>
+    public string HubGeekHelpStep2 => HubGeekOnRouter
+        ? "「自动化极客版」一栏显示 IP:8086 和 6 位登录码；过期了点「重新获取登录码」。"
+        : "「自动化极客版」一栏显示 IP 和 6 位登录码；过期了点「重新获取登录码」。";
+
     /// <summary>可点击的极客版地址：http://IP（80 端口浏览器默认，不显示端口更干净）。</summary>
     public string HubGeekAddress => HubGeek.BuildUrl(HubGeekIp);
+
+    /// <summary>抽屉换设备时正在装载地址：这期间的回填不写盘，免得先清空把上次记下的地址抹掉。</summary>
+    private bool _hubGeekLoading;
 
     partial void OnHubGeekIpChanged(string value)
     {
         OnPropertyChanged(nameof(HubGeekAddress));
-        if (DrawerDevice is { IsHub: true } d) AppSettingsStore.SetHubIp(d.Did, value);
+        // 卡片露着的这台才值得记：装载期与未露出时的回填都不写盘
+        if (!_hubGeekLoading && IsHubGeekAvailable && DrawerDevice is { } d)
+            AppSettingsStore.SetHubIp(d.Did, value);
     }
 
     // ── 更新（「关于」页）：检查 GitHub Release → 下载安装包 → 静默安装 ──
@@ -645,6 +700,28 @@ public partial class MainViewModel : ObservableObject
     partial void OnHiddenSectionExpandedChanged(bool value) =>
         OnPropertyChanged(nameof(HiddenSectionAngle));
 
+    /// <summary>当前离线的设备：和「已隐藏」一样折在列表末尾的「离线」区，不占房间宫格。</summary>
+    public ObservableCollection<MijiaDevice> OfflineDevices { get; } = new();
+
+    /// <summary>是否有离线设备（没有时整块区域不出现）。</summary>
+    [ObservableProperty] private bool _hasOfflineDevices;
+
+    /// <summary>「离线」区是否展开；默认展开，掉线设备一眼可见，用户收起后才保持收起。</summary>
+    [ObservableProperty] private bool _offlineSectionExpanded = true;
+
+    /// <summary>「离线」标题：带上台数，收起时也能看出掉了几台。</summary>
+    [ObservableProperty] private string _offlineSectionText = "";
+
+    /// <summary>折叠箭头的旋转角：收起时指向右（-90），展开时朝下（0）。</summary>
+    public double OfflineSectionAngle => OfflineSectionExpanded ? 0 : -90;
+
+    partial void OnOfflineSectionExpandedChanged(bool value) =>
+        OnPropertyChanged(nameof(OfflineSectionAngle));
+
+    /// <summary>点列表末尾的「离线」标题行：展开 ⇄ 收起。</summary>
+    [RelayCommand]
+    private void ToggleOfflineSection() => OfflineSectionExpanded = !OfflineSectionExpanded;
+
     public ObservableCollection<DeviceGroup> HomeGroups { get; } = new();
 
     /// <summary>用户手动收起的房间名：刷新设备重建分组时沿用，已收起的房间不会自己弹开。</summary>
@@ -928,17 +1005,18 @@ public partial class MainViewModel : ObservableObject
                 if (ThemeStore.IsSystem) IsDark = !ThemeStore.IsLight;
             };
         }
+        // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
+        foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
         _auth = MijiaAuth.LoadOrEmpty();
-        CanQuickLogin = _auth.CanQuickLogin();
         if (_auth.HasValidAuth())
         {
             IsLoggedIn = true;
             StatusText = "已登录";
             _ = InitClientAsync();
         }
-        else if (CanQuickLogin)
+        else if (_auth.CanQuickLogin())
         {
-            // 存过 passToken：启动直接静默换新 serviceToken，不必再点「一键登录」
+            // 存过 passToken：启动直接静默换新 serviceToken，不必每次重新扫码
             _ = AutoLoginAsync();
         }
         else
@@ -1059,6 +1137,9 @@ public partial class MainViewModel : ObservableObject
         {
             _pollTick++;
             await RefreshStatesAsync(includeMetrics: _pollTick % 4 == 1);
+            // 在线位跟着状态一起对齐：设备列表只在启动 / 手动刷新时拉过，
+            // 蓝牙设备被网关重新连上后 isOnline 会一直停在旧值，界面就永远显示离线
+            await RefreshOnlineFlagsAsync();
             // 事件型传感器自带 20 秒节流：每拍都问，实际查询频率由节流决定，
             // 设成 60 秒也不会让「有人 / 无人」慢到两分钟
             await PollSensorEventsAsync();
@@ -1316,17 +1397,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>刷新家庭列表时回填 SelectedHome，避免触发一次多余的设备重拉。</summary>
     private bool _suppressHomeReload;
 
-    partial void OnIsLoggedInChanged(bool value)
-    {
-        OnPropertyChanged(nameof(ShowQuickLoginAction));
-        OnPropertyChanged(nameof(ShowQrLoginAction));
-    }
-
-    partial void OnCanQuickLoginChanged(bool value)
-    {
-        OnPropertyChanged(nameof(ShowQuickLoginAction));
-        OnPropertyChanged(nameof(ShowQrLoginAction));
-    }
+    partial void OnIsLoggedInChanged(bool value) => OnPropertyChanged(nameof(ShowQrLoginAction));
 
     partial void OnIsLoadingChanged(bool value)
     {
@@ -1547,6 +1618,8 @@ public partial class MainViewModel : ObservableObject
                 try
                 {
                     HomeName = homeName;
+                    // 换家庭后先丢掉上一家的额外数据源：新家的设备已经在主列表里，留着会重复
+                    ResetExtraSourcesForHome(home.Id);
                     // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
                     _allDevices = MergeDevices(_allDevices, fresh);
                     ApplyRoomOverrides(_allDevices);
@@ -1582,8 +1655,14 @@ public partial class MainViewModel : ObservableObject
             // 真机图按型号取：磁盘缓存命中秒出，过期后对比产品库再决定是否重下
             _ = LoadIconsAsync(devices);
 
+            // 家里的路由器有没有内置中枢：设备列表到手先探一次，遥控按键那句提醒要早知道「家里有中枢」
+            _ = WarmUpHomeHubsAsync(devices);
+
             // 规格解析较慢（每种型号一次请求），放后台跑，完成后再刷新状态与读数
             _ = ResolveSpecsThenRefreshAsync(devices, gen);
+
+            // 开关开着时补拉其他家庭的数据源设备（已经在手上的不重复请求）
+            EnsureAllHomesSourcesLoaded();
 
             Log($"「{homeName}」已加载 {_allDevices.Count} 个设备、{SceneItems.Count} 个场景");
             TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
@@ -1830,7 +1909,8 @@ public partial class MainViewModel : ObservableObject
         var now = Environment.TickCount64;
 
         // 取数清单的规则都收在 DeviceStateReader 里：离线 / 抑制窗口 / 通道 / 窗帘 / 空调 / 温湿度 / 水表 / 抽屉外显
-        var query = DeviceStateReader.BuildQuery(_allDevices, DrawerDevice, includeMetrics, now);
+        // 开了「所有家庭的数据源」时，额外拉进来的设备也要一起回读，卡片才有实时读数
+        var query = DeviceStateReader.BuildQuery(TrendDevices, DrawerDevice, includeMetrics, now);
         if (query.Count == 0) return;
 
         Dictionary<(string Did, int Siid, int Piid), object?> map;
@@ -1849,7 +1929,82 @@ public partial class MainViewModel : ObservableObject
             return;
         }
         if (_client == null) return;
-        await Dispatcher.UIThread.InvokeAsync(() => ApplyStates(map, includeMetrics, now));
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            ApplyStates(map, includeMetrics, now);
+            ApplyExtraSourceStates(map, includeMetrics, now);
+        });
+    }
+
+    /// <summary>
+    /// 每隔约一分钟只对齐一次设备列表里的在线位（不重建卡片、不换实例）。
+    /// 蓝牙 / 蓝牙 Mesh 设备能不能连通由网关实时上报，掉线和重连都会变；
+    /// 只靠启动那一次列表的话，设备重连后界面会一直停在离线，卡片上的开关也点不动。
+    /// </summary>
+    private async Task RefreshOnlineFlagsAsync()
+    {
+        if (_client is not { } client || SelectedHome == null || _onlineFlagsRefreshing) return;
+        var now = Environment.TickCount64;
+        if (now - _lastOnlineFlagsAt < OnlineFlagsIntervalMs) return;
+        var home = client.FindHome(SelectedHome.Id);
+        if (home == null) return;
+
+        // 个人蓝牙设备（蓝牙灯、传感器）不在家庭清单里，只走「我的设备」接口：
+        // 列表里确实有这类设备时才顺带对齐一次，没有的用户不多发一次请求
+        var needPersonal = _allDevices.Any(d => string.Equals(d.HomeId, "shared", StringComparison.Ordinal));
+
+        _onlineFlagsRefreshing = true;
+        _lastOnlineFlagsAt = now;
+        try
+        {
+            var fresh = await client.GetDevicesAsync(home);
+            var online = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var d in fresh)
+                if (!string.IsNullOrEmpty(d.Did)) online[d.Did] = d.IsOnline;
+
+            List<MijiaDevice>? personal = null;
+            if (needPersonal)
+            {
+                try
+                {
+                    personal = await client.GetSharedDevicesAsync();
+                    // 家庭清单是主来源，个人清单只补家庭里没有的那几台
+                    foreach (var d in personal)
+                        if (!string.IsNullOrEmpty(d.Did)) online.TryAdd(d.Did, d.IsOnline);
+                }
+                catch
+                {
+                    // 「我的设备」拉不到不影响家庭设备对齐，下一分钟再说
+                }
+            }
+
+            if (online.Count == 0 || _client == null) return;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (personal != null) _sharedDevices = personal;
+                var changed = 0;
+                foreach (var d in _allDevices)
+                    if (!string.IsNullOrEmpty(d.Did) && online.TryGetValue(d.Did, out var on)
+                        && d.SetOnlineFromPoll(on)) changed++;
+                if (changed == 0) return;
+                Log($"在线状态已对齐：{changed} 台设备状态变化");
+                // 掉线 / 重连要把卡片挪进挪出末尾的「离线」区，统计数字也跟着变
+                ApplyFilter();
+                RebuildHomeGroups();
+                UpdateStats();
+            });
+        }
+        catch (Exception ex)
+        {
+            // 网络抖动不动在线位，下一分钟再试
+            if (Environment.TickCount64 - _lastPollErrorLogAt > 60_000)
+                Log($"同步设备在线状态失败：{ex.Message}");
+        }
+        finally
+        {
+            _onlineFlagsRefreshing = false;
+        }
     }
 
     private void ApplyStates(Dictionary<(string Did, int Siid, int Piid), object?> map,
@@ -2273,7 +2428,8 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// 空气读数回填：规格里能报 PM2.5 / PM10 / 甲醛 / TVOC / 二氧化碳的设备，
-    /// 把原始值归一成卡片口径（甲醛、TVOC 一律 mg/m³）后记进 <see cref="MijiaDevice.AirReadings"/>。
+    /// 把原始值归一成卡片口径（甲醛统一折成 mg/m³；TVOC 是米家 VOC 指数，原样保留）后
+    /// 记进 <see cref="MijiaDevice.AirReadings"/>。
     /// 跟卡片外显配置无关：首页那排空气小卡统一读这份，用户在设备卡上没勾甲醛也照读。
     /// </summary>
     private static bool ApplyAirReadings(MijiaDevice d,
@@ -2414,9 +2570,9 @@ public partial class MainViewModel : ObservableObject
 
         if (isPurifier)
         {
-            if (spec.FindProp("cumu-flow-out") is { } cumu && TryGet(cumu, out var ml))
+            if (spec.CumuOutProp is { } cumu && TryGet(cumu, out var ml))
             {
-                var liters = Math.Round(ml / 1000, 3);
+                var liters = Math.Round(CumuOutLiters(cumu, ml), 3);
                 if (d.WaterLiters is not { } oldL || Math.Abs(oldL - liters) >= 0.001)
                 {
                     d.WaterLiters = liters;
@@ -2438,7 +2594,7 @@ public partial class MainViewModel : ObservableObject
                 }
             }
 
-            var single = spec.FindProp("single-water");
+            var single = spec.UsageWaterProp;
             if (single != null && TryGet(single, out var singleLiters))
             {
                 if (!d.UsesSingleWater)
@@ -2464,12 +2620,12 @@ public partial class MainViewModel : ObservableObject
                 }
             }
 
-            // 用气：usage-report 的 single-gas 单位是 0.001 m³（规格里误写成 L），
-            // 同样只在「洗完一单」后变化，变一次就把整单气量累进合成气表。
-            var singleGas = spec.FindProp("single-gas");
+            // 用气：老机型 single-gas 按 0.001 m³ 上报，标准模板 gas-consumption 本身就是 m³，
+            // 倍率由规格推出来；同样只在「洗完一单」后变化，变一次就把整单气量累进合成气表。
+            var singleGas = spec.UsageGasProp;
             if (singleGas != null && TryGet(singleGas, out var singleGasRaw))
             {
-                var gasM3 = Math.Round(singleGasRaw * 0.001, 3);
+                var gasM3 = Math.Round(singleGasRaw * spec.UsageGasToM3, 3);
                 if (!d.GasMeterInit)
                 {
                     d.GasMeterInit = true;
@@ -2522,16 +2678,17 @@ public partial class MainViewModel : ObservableObject
                     d.LastSessionWaterLevelLiters = levelNow;
                 }
             }
-            if (spec.FindProp("discharge-water") is { } flow && TryGet(flow, out var flowRaw))
+            if (spec.WaterFlowProp is { } flow && TryGet(flow, out var flowRaw))
             {
-                var lpm = Math.Round(flowRaw * 0.1, 1);
+                // 老机型的 discharge-water 按 0.1 L/min 上报，标准模板的 water-flow 直接是 L/min
+                var lpm = Math.Round(flowRaw * (flow.Name == "discharge-water" ? 0.1 : 1), 1);
                 if (d.WaterFlowLpm is not { } oldFlow || Math.Abs(oldFlow - lpm) >= 0.1)
                 {
                     d.WaterFlowLpm = lpm;
                     changed = true;
                 }
             }
-            if (spec.FindProp("input-water-temp") is { } input && TryGet(input, out var inputTemp))
+            if (spec.InputWaterTempProp is { } input && TryGet(input, out var inputTemp))
             {
                 if (d.InputWaterTempC is not { } oldIn || Math.Abs(oldIn - inputTemp) >= 0.1)
                 {
@@ -2553,8 +2710,11 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        // 两类设备都可能把水温放在 temperature 里；数值本身就是 ℃，不再按 0.1 缩
-        if (spec.FindProp("temperature") is { } temp && TryGet(temp, out var waterTemp))
+        // 两类设备都可能把水温放在 temperature 里；usage-report 里那条是「记录时的水温」，不能顶替当前水温
+        var tempProp = spec.Properties.FirstOrDefault(p =>
+                p.Readable && p.Name == "temperature" && p.ServiceName == "water-heater")
+            ?? spec.FindProp("temperature");
+        if (tempProp is { } temp && TryGet(temp, out var waterTemp))
         {
             if (d.WaterTempC is not { } oldT || Math.Abs(oldT - waterTemp) >= 0.1)
             {
@@ -2584,6 +2744,22 @@ public partial class MainViewModel : ObservableObject
         }
 
         return changed;
+    }
+
+    /// <summary>
+    /// 净水器累计制水量折成升：规格写 mL 的按千分位折，写 L 的直接用；
+    /// 老的 cumu-flow-out 一向按毫升上报（规格里常不写单位），较新的
+    /// accumulated-pure-water-output 多数按升；没写单位又大得离谱的按毫升兜底。
+    /// </summary>
+    private static double CumuOutLiters(SpecPropertyDef p, double raw)
+    {
+        var unit = (p.Unit ?? "").ToLowerInvariant();
+        if (unit.Contains("ml") || unit.Contains("毫升")) return raw / 1000;
+        if (unit.Contains("m³") || unit.Contains("立方米")) return raw * 1000;
+        if (unit is "l" || unit.Contains("升")) return raw;
+        if (p.Name == "cumu-flow-out") return raw / 1000;
+        // 家用净水器一辈子也就几万升，上十万的数只可能是毫升
+        return raw > 200_000 ? raw / 1000 : raw;
     }
 
     /// <summary>把轮询到的空调模式 / 目标温度 / 风速回填到设备实例（与规格面板无关的三态直读）。</summary>
@@ -2998,9 +3174,14 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        // 父卡先把键位补齐：规格解析晚到时也照样能逐路控制，不会因为子卡藏起来而丢操作
+        // 父卡先把键位补齐，并把米家给每一路起的名字贴上去（「餐厅灯」这类改过名的键）：
+        // 规格解析晚到时也照样能逐路控制，不会因为子卡藏起来而丢操作
         foreach (var (parentDid, children) in childrenByParent)
-            byDid[parentDid]?.EnsureFallbackChannels(children);
+        {
+            if (!byDid.TryGetValue(parentDid, out var parent)) continue;
+            parent.ApplyChildChannelNames(children);
+            parent.EnsureFallbackChannels(children);
+        }
 
         _visibleDevices = _allDevices.Where(d =>
         {
@@ -3116,7 +3297,10 @@ public partial class MainViewModel : ObservableObject
             .Where(d => (_selectedRoom == "全部" || d.RoomName == _selectedRoom) && MatchesSearch(d))
             .ToList();
 
-        var list = OrderDevices(scoped.Where(d => !d.IsHidden)).ToList();
+        var visible = scoped.Where(d => !d.IsHidden).ToList();
+        // 离线的单独归到列表末尾的「离线」区（和「已隐藏」同一套折叠交互），不占房间宫格
+        var list = OrderDevices(visible.Where(d => d.IsOnline)).ToList();
+        var offline = OrderDevices(visible.Where(d => !d.IsOnline)).ToList();
         var hidden = OrderDevices(scoped.Where(d => d.IsHidden)).ToList();
 
         // 集合没变就别重建：Clear+Add 会让每张卡片重新绑定数据、重排文字，
@@ -3129,12 +3313,25 @@ public partial class MainViewModel : ObservableObject
             foreach (var d in list) Devices.Add(d);
         }
 
+        if (!SameSequence(OfflineDevices, offline))
+        {
+            OfflineDevices.Clear();
+            foreach (var d in offline) OfflineDevices.Add(d);
+        }
+
         if (!SameSequence(HiddenDevices, hidden))
         {
             HiddenDevices.Clear();
             foreach (var d in hidden) HiddenDevices.Add(d);
         }
         var collectMs = Environment.TickCount64 - collectStarted;
+
+        HasOfflineDevices = offline.Count > 0;
+        OfflineSectionText = $"离线 · {offline.Count} 台设备";
+        // 搜索命中收起区里的设备时自动展开，否则会看起来「搜不到」
+        if (offline.Count > 0 && !string.IsNullOrEmpty(SearchText)) OfflineSectionExpanded = true;
+        // 掉线设备默认摊开看得到；整块消失了才回到默认展开，用户手动收起的选择在重新出现前保留
+        if (!HasOfflineDevices) OfflineSectionExpanded = true;
 
         HasHiddenDevices = hidden.Count > 0;
         HiddenSectionText = $"已隐藏 · {hidden.Count} 台设备";
@@ -3143,7 +3340,7 @@ public partial class MainViewModel : ObservableObject
         // 最后一台也恢复了就收起折叠区，下次再隐藏从收起态开始
         if (!HasHiddenDevices) HiddenSectionExpanded = false;
 
-        HasDevices = Devices.Count > 0 || HiddenDevices.Count > 0;
+        HasDevices = Devices.Count > 0 || OfflineDevices.Count > 0 || HiddenDevices.Count > 0;
         var bannerStarted = Environment.TickCount64;
         UpdateBanner();
         var bannerMs = Environment.TickCount64 - bannerStarted;
@@ -3174,7 +3371,7 @@ public partial class MainViewModel : ObservableObject
 
         var groups = new List<DeviceGroup>();
         foreach (var g in _cardDevices
-                     .Where(d => !d.IsHidden)
+                     .Where(d => !d.IsHidden && d.IsOnline)
                      .GroupBy(d => d.RoomName)
                      .OrderByDescending(g => g.Count()))
         {
@@ -3221,9 +3418,34 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设备列表到位后套一层本地房间覆盖：只改本机显示，不碰米家数据。</summary>
     private static void ApplyRoomOverrides(IEnumerable<MijiaDevice> devices)
     {
-        foreach (var d in devices)
-            if (AppSettingsStore.TryGetRoomOverride(d.Did, out var room))
-                d.SetRoomName(room);
+        var all = devices as IList<MijiaDevice> ?? devices.ToList();
+
+        foreach (var d in all)
+        {
+            if (AppSettingsStore.TryGetRoomOverride(d.Did, out var room)) { d.SetRoomName(room); continue; }
+            // 多键开关拆出来的 <parent>.sN 是独立卡片：手动归过房间的是父开关，
+            // 子按键跟着父房间走，否则一整排按键留在「未分配房间」。
+            if (MijiaClient.SplitBaseDid(d.Did) is { } baseDid &&
+                AppSettingsStore.TryGetRoomOverride(baseDid, out var parentRoom))
+                d.SetRoomName(parentRoom);
+        }
+
+        // 灯组这类虚拟设备：本机没单独归过、云端也没给房间时，按成员房间的多数票兜底。
+        var byDid = new Dictionary<string, MijiaDevice>(all.Count, StringComparer.Ordinal);
+        foreach (var d in all)
+            if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
+        foreach (var g in all.Where(x => x.IsGroup && x.GroupMembers.Count > 0))
+        {
+            if (!string.IsNullOrWhiteSpace(g.RoomName) && g.RoomName != "未分配房间") continue;
+            var votes = g.GroupMembers
+                .Select(m => byDid.TryGetValue(m, out var dev) ? dev.RoomName : null)
+                .Where(name => !string.IsNullOrWhiteSpace(name) && name != "未分配房间")
+                .GroupBy(name => name!, StringComparer.Ordinal)
+                .OrderByDescending(x => x.Count())
+                .ThenBy(x => x.Key, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (votes != null) g.SetRoomName(votes.Key);
+        }
     }
 
     /// <summary>设备列表到位后套一层本机改名：只改本机显示，不碰米家数据。
@@ -3436,6 +3658,44 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 灯组里需要单独列出的成员灯。组卡只反映整组，两种情况会漏信息：
+    /// - 整组离线时，组里其实还有能控的灯（蓝牙 Mesh 掉了一盏，云端把整组判离线）；
+    /// - 整组在线时，某一盏掉线（蓝牙灯没连上网关），清单里看不出是哪一盏。
+    /// 这里把这两种成员补进灯光清单（不计盏数，盏数仍按组算）。
+    /// 组本身不可见 / 不是灯、成员已经上屏（按键独立卡）都不重复列。
+    /// </summary>
+    private List<MijiaDevice> GroupMemberLightRows()
+    {
+        var result = new List<MijiaDevice>();
+        if (!_visibleDevices.Any(d => d.IsGroup && d.IsLightLike && d.GroupMembers.Count > 0)) return result;
+
+        var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+        foreach (var d in _allDevices)
+            if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
+        var listed = _cardDevices.Select(d => d.Did).ToHashSet(StringComparer.Ordinal);
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in _visibleDevices)
+        {
+            if (!group.IsGroup || !group.IsLightLike || group.IsHidden) continue;
+            // 组在线：只补掉线的那几盏；组离线：整组成员都摊出来，里面能控的还能单独开关
+            var allMembers = !group.IsOnline;
+            foreach (var did in group.GroupMembers)
+            {
+                if (string.IsNullOrEmpty(did) || !seen.Add(did)) continue;
+                if (!byDid.TryGetValue(did, out var member)) continue;
+                if (member.IsHidden) continue;
+                if (member.IsOnline && !allMembers) continue;
+                if (!member.IsLightLike && !member.CanStandInForLight) continue;
+                // 已经单独铺成卡（按键独立）的成员不重复列
+                if (listed.Contains(did)) continue;
+                result.Add(member);
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
     /// 同步统计卡弹窗的清单（弹窗开着时轮询与开关动作都会走到这里，设备状态变了列表跟着变）。
     /// 同实例同顺序时不重建：Clear+Add 会让每张卡重新绑定并重排文字，
     /// 而重排在字体缓存里只增不减，每轮刷新整批重建会把内存一直顶上去。
@@ -3450,11 +3710,16 @@ public partial class MainViewModel : ObservableObject
         var pool = kind == StatListKind.Offline
             ? _visibleDevices
             : _cardDevices.Where(d => !d.IsHidden).ToList();
+        // 灯组的成员灯不单独上屏（组卡代表整组），但整组离线、或组里某一盏掉线时，
+        // 清单里就看不出哪一盏还能控 / 哪一盏掉了。这里把该露出来的成员补进灯光清单：
+        // 只作可见性，不计盏数（盏数仍按组算），重连后这一行自己消失。
+        var offlineMembers = kind == StatListKind.Lights ? GroupMemberLightRows() : new List<MijiaDevice>();
+        var memberRows = offlineMembers.Count == 0 ? null : new HashSet<MijiaDevice>(offlineMembers);
         var all = kind switch
         {
             // 灯光清单：真灯 + 手动标成灯具的插座 / 通断器 / 开关；亮着的排上面。
             // 绑定了真实灯的无线按键也列进来（它是用户平时按的那个键），但灯数仍按那盏灯算一次
-            StatListKind.Lights => OrderDevices(pool.Where(d => d.IsLightLike || d.IsBoundLightKey))
+            StatListKind.Lights => OrderDevices(pool.Where(d => d.IsLightLike || d.IsBoundLightKey).Concat(offlineMembers))
                 .OrderBy(d => d.IsOnline && IsLitLightCard(d) ? 0 : 1).ToList(),
             StatListKind.Curtains => OnFirst("curtain", pool),
             StatListKind.Ac => OnFirst("ac", pool),
@@ -3499,7 +3764,9 @@ public partial class MainViewModel : ObservableObject
         // 灯光按「盏」数：多键墙开标了几个键就算几盏，与统计卡数字同一口径；
         // 绑定了真实灯的按键本身不添盏，但它单独列成一张卡，这里按 1 条算，免得「已打开 0 盏」下面还摆着亮着的卡片
         Func<MijiaDevice, int> unitOf = kind == StatListKind.Lights
-            ? d => Math.Max(d.LightUnitCount, d.IsBoundLightKey ? 1 : 0)
+            ? d => memberRows != null && memberRows.Contains(d)
+                ? 0
+                : Math.Max(d.LightUnitCount, d.IsBoundLightKey ? 1 : 0)
             : _ => 1;
         var units = list.Sum(unitOf);
         // 两段小标题按段内的量词数算：灯按盏，窗帘 / 空调按副 / 台
@@ -3668,7 +3935,7 @@ public partial class MainViewModel : ObservableObject
     private (double? Value, MijiaDevice? Device) PickEnvSource(string did, Func<MijiaDevice, double?> read)
     {
         if (string.IsNullOrEmpty(did)) return (null, null);
-        var device = _allDevices.FirstOrDefault(d => d.TargetDid == did);
+        var device = TrendDevices.FirstOrDefault(d => d.TargetDid == did);
         if (device is null) return (null, null);
         return read(device) is { } value ? (value, device) : (null, device);
     }
@@ -4125,6 +4392,7 @@ public partial class MainViewModel : ObservableObject
         IsMusicOpen = false;
         IsHomeOpen = false;
         IsLogOpen = false;
+        IsDeviceReplaceOpen = false;
     }
 
     [RelayCommand]
@@ -6410,9 +6678,26 @@ public partial class MainViewModel : ObservableObject
     /// <summary>日志只保留最近约 80 行，避免常驻托盘时 LogText 无限膨胀拖慢绑定。</summary>
     private const int MaxLogLines = 80;
 
-    /// <summary>关于页版本号：取程序集版本，随 package.cmd -Bump 变化，避免手写常亮。</summary>
-    public string AppVersionText { get; } =
-        $"版本 {typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"} · by Feiyu";
+    /// <summary>关于页版本号：取程序集版本，随 package.cmd -Bump 变化，避免手写常亮。
+    /// 测试包（-Channel test，InformationalVersion 带 -testN）额外标 testN，一眼区分。</summary>
+    public string AppVersionText { get; } = BuildVersionText();
+
+    private static string BuildVersionText()
+    {
+        var asm = typeof(MainViewModel).Assembly;
+        var version = asm.GetName().Version?.ToString(3) ?? "1.0.0";
+        var info = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(asm)?.InformationalVersion;
+        var test = System.Text.RegularExpressions.Regex.Match(info ?? string.Empty, @"-test(\d*)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (test.Success)
+        {
+            var no = test.Groups[1].Value;
+            var label = no.Length > 0 ? $"test{no}" : "test";
+            return $"版本 {version} {label} · by Feiyu";
+        }
+        return $"版本 {version} · by Feiyu";
+    }
 
     /// <summary>关于页「开源仓库」链接：两个平台都指向本仓库
     /// （GPL-3.0 第 6 节要求能拿到与二进制对应的完整源码，macOS 移植分支也在本仓库）。</summary>
@@ -6588,6 +6873,24 @@ public partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void CloseUpdateDetails() => IsUpdateDetailsOpen = false;
+
+    /// <summary>
+    /// 「跳过此版本」：记下这个版本，之后不再自动提示、标题栏也不挂提示条；
+    /// 手动点「检查更新」或来了更高版本仍会照常提示。
+    /// </summary>
+    [RelayCommand]
+    private void SkipUpdateVersion()
+    {
+        IsUpdateDetailsOpen = false;
+        if (_pendingUpdate?.Version is not { Length: > 0 } version) return;
+        if (_pendingUpdate.Force) return; // 强制更新的版本不给跳过
+
+        UpdateService.SkipVersion(version);
+        IsUpdateBannerVisible = false;
+        IsUpdateAvailable = false;
+        UpdateStatusText = $"{version} 已跳过，需要时点「检查更新」仍可装";
+        Log($"已跳过版本 {version}");
+    }
 
     [RelayCommand]
     private void ExitApp() => RequestExit?.Invoke();

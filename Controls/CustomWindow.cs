@@ -17,20 +17,17 @@ using MiHomeHub.Services.Windows;
 namespace MiHomeHub.Controls;
 
 /// <summary>
-/// 自定义窗体基类：无边框 + 大圆角 + 自绘描边 / 投影（文档路线 B，不含毛玻璃与系统投影）。
+/// 自定义窗体基类：无边框 + 大圆角 + 自绘描边；投影可交给独立影子窗（<see cref="UseShadowHost"/>）。
 ///
 /// 分工：
 /// 1. 本类负责「窗口级」——透明分层窗、DWM 退出非客户区、清 Win32 frame 样式位、状态变化后持续自愈，
-///    以及把影子留白区的鼠标命中改成「圆角卡片边缘缩放 / 留白穿透」。
-/// 2. 派生窗体负责「内容级」——三层 Border：
-///    投影层（兄弟 Border，BoxShadow，IsHitTestVisible=False）、
-///    外形层（Background + BorderThickness 描边 + CornerRadius，⚠️ 不要开 ClipToBounds：
-///    圆角裁剪是 1 位掩膜不带抗锯齿，会把描边和圆角边切成硬台阶）、
+///    以及把边缘缩放热区放在卡片边缘、卡片外的透明区穿透。
+/// 2. 派生窗体负责「内容级」——三层 Border：外形层（Background + BorderThickness 描边 + CornerRadius）、
 ///    裁剪层（CornerRadius 比外形层小一个描边宽度，ClipToBounds 只裁子内容，台阶落在同色背景上看不见）。
-///    派生窗在 <see cref="OnSurfaceGeometryChanged"/> 里把三层的 Margin / CornerRadius 跟着
-///    <see cref="EffectiveShadowMargin"/> / <see cref="EffectiveCornerRadius"/> 更新。
+///    投影层在传统模式（<see cref="UseShadowHost"/> = false）下是兄弟 Border，Margin 走
+///    <see cref="EffectiveShadowMargin"/>；主窗用影子窗模式后，客户区 == 卡片，投影层归零并隐藏。
 ///
-/// 最大化（含自行实现的「铺满工作区」）时留白与圆角必须一起归零，否则四角会露出桌面。
+/// 最大化（含自行实现的「铺满工作区」）时圆角必须一起归零，否则四角会露出桌面。
 /// </summary>
 public class CustomWindow : Window
 {
@@ -52,6 +49,15 @@ public class CustomWindow : Window
     /// </summary>
     private PixelRect? _pinnedOuter;
 
+    // 独立影子窗：主窗客户区 == 卡片，投影由另一个顶层窗承载。
+    // 几何 / Z 序 / 显隐都在本类的 WndProc 与看门狗里同步，派生窗不用管。
+    private ShadowWindow? _shadowWindow;
+    private nint _shadowHwnd;
+    private bool _shadowRepinPending;
+    private bool _shadowRepinCircuitOpen;
+    private int _shadowRepinFailures;
+    private bool _shadowRepinning;
+
     /// <summary>诊断开关：置位后只做首帧压框，不再自愈（见 <see cref="RepairDisabled"/>）。</summary>
     private static bool? _repairDisabled;
 
@@ -71,6 +77,18 @@ public class CustomWindow : Window
     /// <summary>窗口内留给投影 / 描边的透明留白（DIP）。0 表示不留白（也等于不要自绘投影）。</summary>
     public double ShadowMargin { get; set; } = 34d;
 
+    /// <summary>
+    /// 投影改由独立影子窗承载：主窗客户区就是卡片，<see cref="ShadowMargin"/> 只作为影子窗的外扩量。
+    /// 默认关闭，只有主窗开启。
+    /// </summary>
+    public bool UseShadowHost { get; set; }
+
+    /// <summary>
+    /// 主窗内容真正要让出的边距：影子窗模式下为 0（客户区 == 卡片）。
+    /// 还原落点、画布换算等需要「卡片相对窗口」的地方统一用它，不要直接读 <see cref="ShadowMargin"/>。
+    /// </summary>
+    public double ContentInset => UseShadowHost ? 0d : ShadowMargin;
+
     /// <summary>卡片边缘触发缩放的带宽（DIP），落在留白区里，不抢正文点击。</summary>
     public double ResizeBand { get; set; } = 8d;
 
@@ -89,7 +107,8 @@ public class CustomWindow : Window
     /// macOS 上也没有 DWM 那种自带阴影，留白只剩下一圈透明空隙（用户反馈「整个界面外圈有一圈看不见的外框」），
     /// 所以 macOS 直接不留白：卡片贴窗口边，缩放带也跟着贴到窗口边缘。
     /// </summary>
-    public double EffectiveShadowMargin => IsSurfaceMaximized || OperatingSystem.IsMacOS() ? 0d : ShadowMargin;
+    public double EffectiveShadowMargin =>
+        IsSurfaceMaximized || OperatingSystem.IsMacOS() || UseShadowHost ? 0d : ShadowMargin;
 
     public CustomWindow()
     {
@@ -129,7 +148,11 @@ public class CustomWindow : Window
     }
 
     /// <summary>让派生窗重算内容级留白 / 圆角（构造完成、状态变化、最大化切换后调用）。</summary>
-    protected void RefreshSurfaceGeometry() => OnSurfaceGeometryChanged();
+    protected void RefreshSurfaceGeometry()
+    {
+        OnSurfaceGeometryChanged();
+        UpdateShadowChrome();
+    }
 
     /// <summary>
     /// 立即把系统外框压干净。改窗口几何前先调一次：Avalonia 的 Width/Height 是客户区尺寸，
@@ -196,6 +219,8 @@ public class CustomWindow : Window
                 WindowChrome.EnsureStyles(_hwnd, CanResize);
             RequestRepair();
         }
+        // 拖动期间只让 FollowShadow 跟几何；松手补一次位置 / 显隐 / Z 序对账。
+        SyncShadowAfterMove();
         OnResizeInteractionChanged(false);
     }
 
@@ -212,6 +237,7 @@ public class CustomWindow : Window
     {
         base.OnOpened(e);
         AttachChrome();
+        AttachShadowHost();
     }
 
     /// <summary>
@@ -427,10 +453,14 @@ public class CustomWindow : Window
         {
             Dispatcher.UIThread.Post(RepairNow);
         }
+
+        if (change.Property == IsVisibleProperty || change.Property == WindowStateProperty)
+            UpdateShadowVisibility();
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        DetachShadowHost();
         DetachChrome();
         base.OnClosed(e);
     }
@@ -509,6 +539,7 @@ public class CustomWindow : Window
         // 窗口不可见时它唯一的作用就是在坏掉的 DWM 上反复试探。
         if (!IsVisible || WindowState == WindowState.Minimized) return;
         RepairNow();
+        SyncShadowAfterMove();
     }
 
     /// <summary>
@@ -627,6 +658,12 @@ public class CustomWindow : Window
             uMsg == DesktopNative.WM_SYSCOMMAND)
             _pinnedOuter = null;
 
+        // 最小化是唯一一个「用户明确要求把窗口收起来」的系统命令：
+        // 在动画开始前就把影子藏掉，避免影子窗留在桌面上单独演一段。
+        if (uMsg == DesktopNative.WM_SYSCOMMAND
+            && ((int)wParam & DesktopNative.SC_MASK) == DesktopNative.SC_MINIMIZE)
+            HideShadow();
+
         // 拖拽期间系统每帧都在提交新矩形：这里只负责判断「开始改尺寸了」，绝不改写几何。
         // 一旦回写尺寸，拖边框时就会看到窗口和自己的边框抢方向，表现为回弹 / 抖动。
         if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && _inSizeMove)
@@ -727,6 +764,11 @@ public class CustomWindow : Window
             return WindowIcons.Get(large: kind == 1);
         }
 
+        // 影子窗按最终 WINDOWPOS（含上面钉框 / 纠缩放边的结果）同帧搬过去。
+        // 必须在 CallWindowProc 之前：放行主窗后再搬，DWM 已经按旧位置合成过一帧。
+        if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && lParam != nint.Zero)
+            FollowShadow(lParam);
+
         var result = _oldWndProc != nint.Zero
             ? DesktopNative.CallWindowProcW(_oldWndProc, hWnd, uMsg, wParam, lParam)
             : DesktopNative.DefWindowProcW(hWnd, uMsg, wParam, lParam);
@@ -736,6 +778,8 @@ public class CustomWindow : Window
         // SetWindowPos(FRAMECHANGED) 只修样式，修完下轮检查全绿，不会递归。
         if (uMsg == DesktopNative.WM_SIZE || uMsg == DesktopNative.WM_WINDOWPOSCHANGED)
         {
+            // 主窗几何已经落定：影子窗对账一次（位置 / 显隐 / Z 序）。
+            SyncShadowAfterMove();
             // 这两个消息在拖拽 / 缩放时每帧都来，而且它们本身就是 DWM 合成流程发出来的。
             // 样式位是纯 user32 的几微秒操作，就地压掉 —— Avalonia 刚在 WM_SIZE 里把 CAPTION/BORDER
             // 算回来，晚一帧清就会看到系统标题栏闪一下；DWM 那一半只投递（RequestRepair），
@@ -759,9 +803,28 @@ public class CustomWindow : Window
             if (!_repairing && WindowChrome.NeedsStyleRepair(hWnd, CanResize))
                 WindowChrome.EnsureStyles(hWnd, CanResize);
             RequestRepair();
+            SyncShadowAfterMove();
             // 松手一律通知一次：缩放要解冻内容，纯移动也要让派生窗补记最终落位。
             OnResizeInteractionChanged(false);
         }
+
+        if (uMsg == DesktopNative.WM_SHOWWINDOW)
+        {
+            if (wParam == nint.Zero) HideShadow();
+            else SyncShadowAfterMove();
+        }
+
+        // 主窗被激活后，别的顶层窗可能被提到它下面/上面；合帧校验一次 Z 序。
+        // 拖拽期间不要重挂：影子窗每帧改 Z 序会让 DWM 反复重排，肉眼就是闪。
+        if (uMsg == DesktopNative.WM_ACTIVATE && ((int)wParam & 0xFFFF) != 0 && !_inSizeMove)
+        {
+            // 熔断只针对某一段连续失败；重新激活说明 Z 序环境变了，给它一次新的机会。
+            ResetShadowRepinGuard();
+            RequestShadowRepin();
+        }
+
+        if (uMsg == DesktopNative.WM_DPICHANGED || uMsg == DesktopNative.WM_DISPLAYCHANGE)
+            Dispatcher.UIThread.Post(SyncShadowAfterMove, DispatcherPriority.Background);
 
         return result;
     }
@@ -793,6 +856,276 @@ public class CustomWindow : Window
         _delayedRepairs.Add(DispatcherTimer.RunOnce(() => SetSurfaceBounds(rect), TimeSpan.FromMilliseconds(160)));
     }
 
+    // ---------------------------------------------------------------------
+    // 独立影子窗：几何同帧跟随、Z 序守卫、显隐同步
+    // ---------------------------------------------------------------------
+
+    private void AttachShadowHost()
+    {
+        if (!UseShadowHost || !OperatingSystem.IsWindows() || _shadowWindow is not null) return;
+        if (_hwnd == nint.Zero) return;
+
+        var cardW = ClientSize.Width > 1 ? ClientSize.Width : Width;
+        var cardH = ClientSize.Height > 1 ? ClientSize.Height : Height;
+        var margin = ShadowMargin;
+        if (cardW <= 1 || cardH <= 1 || margin <= 0) return;
+
+        var shadow = new ShadowWindow();
+        shadow.SetChrome(margin, SurfaceCornerRadius);
+        shadow.Width = cardW + margin * 2;
+        shadow.Height = cardH + margin * 2;
+        if (TryGetShadowRect(out var x, out var y, out _, out _))
+            shadow.Position = new PixelPoint(x, y);
+
+        try { shadow.Show(); }
+        catch
+        {
+            try { shadow.Close(); } catch { /* 平台没起来 */ }
+            return;
+        }
+        _shadowWindow = shadow;
+        _shadowHwnd = shadow.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (_shadowHwnd == nint.Zero)
+        {
+            shadow.Close();
+            _shadowWindow = null;
+            return;
+        }
+
+        SyncShadowGeometry(force: true);
+        RepinShadowNow();
+        UpdateShadowVisibility();
+    }
+
+    private void DetachShadowHost()
+    {
+        var shadow = _shadowWindow;
+        _shadowWindow = null;
+        _shadowHwnd = nint.Zero;
+        _shadowRepinPending = false;
+        _shadowRepinCircuitOpen = false;
+        _shadowRepinFailures = 0;
+        if (shadow is null) return;
+        try { shadow.Close(); } catch { /* 关闭阶段窗口可能已经不可用 */ }
+    }
+
+    private void UpdateShadowChrome()
+    {
+        if (!UseShadowHost || !OperatingSystem.IsWindows()) return;
+        _shadowWindow?.SetChrome(ShadowMargin, SurfaceCornerRadius);
+        UpdateShadowVisibility();
+    }
+
+    private void UpdateShadowVisibility()
+    {
+        if (!UseShadowHost || !OperatingSystem.IsWindows() || _shadowWindow is null) return;
+        var show = IsVisible && WindowState != WindowState.Minimized && !IsSurfaceMaximized
+                   && !DesktopNative.IsIconic(_hwnd);
+        if (show) ShowShadow();
+        else HideShadow();
+    }
+
+    private void ShowShadow()
+    {
+        if (_shadowWindow is null || _shadowHwnd == nint.Zero) return;
+        if (!_shadowWindow.IsVisible)
+        {
+            // 先把 Avalonia 侧的尺寸 / 位置摆到目标值，再 Show：否则隐藏期间换过缩放档，
+            // Show 的第一帧会按旧 Width/Height 出一帧，随后才被 SetWindowPos 纠正。
+            if (TryGetShadowRect(out var x, out var y, out var width, out var height))
+            {
+                var scale = DpiScale(_shadowHwnd != nint.Zero ? _shadowHwnd : _hwnd);
+                _shadowWindow.Width = width / scale;
+                _shadowWindow.Height = height / scale;
+                _shadowWindow.Position = new PixelPoint(x, y);
+            }
+            try { _shadowWindow.Show(); }
+            catch { return; }
+            _shadowHwnd = _shadowWindow.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+            if (_shadowHwnd == nint.Zero) return;
+            ResetShadowRepinGuard();
+        }
+        SyncShadowGeometry(force: true);
+        RepinShadowNow();
+    }
+
+    private void HideShadow()
+    {
+        if (_shadowWindow is { IsVisible: true })
+        {
+            try { _shadowWindow.Hide(); } catch { /* 关闭阶段 */ }
+        }
+        ResetShadowRepinGuard();
+    }
+
+    /// <summary>按主窗当前客户区（物理像素）反推影子窗外框；留白按主窗 DPI 换成像素。</summary>
+    private bool TryGetShadowRect(out int x, out int y, out int width, out int height)
+    {
+        x = y = width = height = 0;
+        if (_hwnd == nint.Zero) return false;
+        if (!DesktopNative.GetClientRect(_hwnd, out var client)) return false;
+        var origin = new DesktopNative.POINT();
+        if (!DesktopNative.ClientToScreen(_hwnd, ref origin)) return false;
+        var m = (int)Math.Round(ShadowMargin * DpiScale(_hwnd));
+        x = origin.X - m;
+        y = origin.Y - m;
+        width = client.Right - client.Left + m * 2;
+        height = client.Bottom - client.Top + m * 2;
+        return width > 0 && height > 0;
+    }
+
+    private void SyncShadowGeometry(bool force = false)
+    {
+        if (_shadowHwnd == nint.Zero || _shadowWindow is null || !_shadowWindow.IsVisible) return;
+        if (IsSurfaceMaximized || !IsVisible || WindowState == WindowState.Minimized) return;
+        if (!TryGetShadowRect(out var x, out var y, out var width, out var height)) return;
+        if (!force
+            && DesktopNative.GetWindowRect(_shadowHwnd, out var current)
+            && current.Left == x && current.Top == y
+            && current.Right - current.Left == width
+            && current.Bottom - current.Top == height)
+            return;
+        DesktopNative.SetWindowPos(_shadowHwnd, nint.Zero, x, y, width, height,
+            DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOOWNERZORDER
+            | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOSENDCHANGING);
+    }
+
+    /// <summary>主窗几何真正落定后对账一次：显隐、位置、Z 序。</summary>
+    private void SyncShadowAfterMove()
+    {
+        if (!UseShadowHost || !OperatingSystem.IsWindows() || _shadowWindow is null) return;
+        // 拖拽 / 缩放循环里 FollowShadow 已经按每个 WINDOWPOS 同帧搬过影子。
+        // 这里再对账会重复 SetWindowPos；更不能重挂 Z 序，否则分层窗每帧重新排序会闪。
+        // 松手后 WM_EXITSIZEMOVE / EndManualMove 会补一次完整对账。
+        if (_inSizeMove) return;
+        if (!IsVisible || WindowState == WindowState.Minimized || IsSurfaceMaximized
+            || DesktopNative.IsIconic(_hwnd))
+        {
+            HideShadow();
+            return;
+        }
+        if (!_shadowWindow.IsVisible) ShowShadow();
+        else
+        {
+            SyncShadowGeometry();
+            RequestShadowRepin();
+        }
+    }
+
+    /// <summary>
+    /// WM_WINDOWPOSCHANGING：在放行主窗之前，按「即将生效」的外框把影子窗搬到同位。
+    /// 这样两者在同一条消息里完成几何更新，DWM 同一帧合成，不会出现肉眼可见的一帧错位。
+    /// </summary>
+    private void FollowShadow(nint lParam)
+    {
+        if (!UseShadowHost || _shadowHwnd == nint.Zero || _shadowWindow is null
+            || !_shadowWindow.IsVisible || lParam == nint.Zero)
+            return;
+        if (IsSurfaceMaximized || !IsVisible || DesktopNative.IsIconic(_hwnd)) return;
+
+        var pos = Marshal.PtrToStructure<DesktopNative.WINDOWPOS>(lParam);
+        var x = pos.x;
+        var y = pos.y;
+        var cx = pos.cx;
+        var cy = pos.cy;
+        if ((pos.flags & (DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE)) != 0)
+        {
+            if (!DesktopNative.GetWindowRect(_hwnd, out var current)) return;
+            if ((pos.flags & DesktopNative.SWP_NOMOVE) != 0)
+            {
+                x = current.Left;
+                y = current.Top;
+            }
+            if ((pos.flags & DesktopNative.SWP_NOSIZE) != 0)
+            {
+                cx = current.Right - current.Left;
+                cy = current.Bottom - current.Top;
+            }
+        }
+        if (cx <= 0 || cy <= 0) return;
+
+        // WINDOWPOS 是外层矩形；客户区要扣掉 WS_THICKFRAME 的缩放边。
+        var pad = FramePad(_hwnd);
+        var cardX = x + pad.X / 2;
+        var cardY = y + pad.Y / 2;
+        var cardW = cx - pad.X;
+        var cardH = cy - pad.Y;
+        if (cardW <= 0 || cardH <= 0) return;
+
+        var m = (int)Math.Round(ShadowMargin * DpiScale(_hwnd));
+        var sx = cardX - m;
+        var sy = cardY - m;
+        var sw = cardW + m * 2;
+        var sh = cardH + m * 2;
+        if (DesktopNative.GetWindowRect(_shadowHwnd, out var shadow)
+            && shadow.Left == sx && shadow.Top == sy
+            && shadow.Right - shadow.Left == sw
+            && shadow.Bottom - shadow.Top == sh)
+            return;
+        DesktopNative.SetWindowPos(_shadowHwnd, nint.Zero, sx, sy, sw, sh,
+            DesktopNative.SWP_NOZORDER | DesktopNative.SWP_NOOWNERZORDER
+            | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOSENDCHANGING);
+    }
+
+    /// <summary>把影子窗插到主窗正下方；不要用 owned 窗口（系统强制 owned 在 owner 上方）。</summary>
+    private void RepinShadowNow()
+    {
+        if (_shadowRepinning || _hwnd == nint.Zero || _shadowHwnd == nint.Zero) return;
+        _shadowRepinning = true;
+        try
+        {
+            DesktopNative.SetWindowPos(_shadowHwnd, _hwnd, 0, 0, 0, 0,
+                DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE
+                | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOOWNERZORDER
+                | DesktopNative.SWP_NOSENDCHANGING);
+        }
+        finally
+        {
+            _shadowRepinning = false;
+        }
+    }
+
+    private bool IsShadowDirectlyBelow()
+    {
+        if (_hwnd == nint.Zero || _shadowHwnd == nint.Zero) return false;
+        return DesktopNative.GetWindow(_hwnd, DesktopNative.GW_HWNDNEXT) == _shadowHwnd;
+    }
+
+    /// <summary>Z 序校验合帧到下一轮 Dispatcher，连续 3 次没落到正下方就熔断，避免每帧空转。</summary>
+    private void RequestShadowRepin()
+    {
+        if (!UseShadowHost || _shadowHwnd == nint.Zero || _shadowWindow is null
+            || !_shadowWindow.IsVisible || _shadowRepinPending || _shadowRepinCircuitOpen)
+            return;
+
+        _shadowRepinPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _shadowRepinPending = false;
+            if (_shadowHwnd == nint.Zero || _shadowWindow is null || !_shadowWindow.IsVisible) return;
+            if (IsShadowDirectlyBelow())
+            {
+                _shadowRepinFailures = 0;
+                return;
+            }
+            RepinShadowNow();
+            if (IsShadowDirectlyBelow())
+            {
+                _shadowRepinFailures = 0;
+                return;
+            }
+            if (++_shadowRepinFailures < 3) return;
+            _shadowRepinCircuitOpen = true;
+            DesktopLog.Write("[shadow] Z 序守卫熔断：连续 3 次落位未达成，停止自动重挂");
+        }, DispatcherPriority.Background);
+    }
+
+    private void ResetShadowRepinGuard()
+    {
+        _shadowRepinFailures = 0;
+        _shadowRepinCircuitOpen = false;
+    }
+
     private static double DpiScale(nint hwnd)
     {
         var dpi = DesktopNative.GetDpiForWindow(hwnd);
@@ -813,13 +1146,15 @@ public class CustomWindow : Window
     }
 
     /// <summary>
-    /// 命中测试：卡片内 → 默认（HTCLIENT）；卡片边缘带宽内 → 缩放；影子留白其余区域 → 穿透（HTTRANSPARENT）。
-    /// 最大化（留白为 0）时整窗都交给客户端，不做任何改写。
+    /// 命中测试：卡片内 → 默认（HTCLIENT）；卡片边缘带宽内 → 缩放；最大化 → 不改写。
+    /// 影子窗模式下卡片就是客户区，边缘带宽直接落在窗口边上。
     /// </summary>
     private int? HitTest(nint hwnd, nint lParam)
     {
+        // 影子窗模式下 EffectiveShadowMargin == 0，但边缘仍然要能拖大小：
+        // 不能再用 margin <= 0 判断，只排除最大化。
+        if (IsSurfaceMaximized || ResizeBand <= 0d) return null;
         var margin = EffectiveShadowMargin;
-        if (margin <= 0d || ResizeBand <= 0d) return null;
 
         // 卡片是放在客户区里的，客户区相对外层还差一圈缩放边（WS_THICKFRAME 的 7px），
         // 所以命中区要从客户区原点算，不能直接用窗口外框。

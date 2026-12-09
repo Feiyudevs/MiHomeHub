@@ -149,7 +149,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBrush}">
+    <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource BgBrush}">
         <!-- 顶栏：身份 + 台数，右侧是窗口键（macOS 亮自绘红绿灯，右上角三键藏掉） -->
         <Grid x:Name="TitleRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10"
               Background="Transparent"
@@ -201,8 +201,28 @@
             </StackPanel>
         </Grid>
 
+        <!-- 防火墙真拦着取流组件：一屏都会卡在「正在连接」，顶上给一条提示带一键放行 -->
+        <Border Grid.Row="1" IsVisible="{Binding ShowFirewallNotice}" Margin="20,0,20,10"
+                CornerRadius="12" Padding="14,10" BorderThickness="1"
+                Background="{DynamicResource StatTileAmberBgBrush}"
+                BorderBrush="{DynamicResource StatTileAmberLineBrush}">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="2,0,0,0"
+                         Fill="{DynamicResource DangerBrush}" />
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="防火墙还没放行实时画面" FontSize="12.5" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock FontSize="11" Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap"
+                               Text="{Binding FirewallHint}" />
+                </StackPanel>
+                <Button Grid.Column="2" Classes="SegBtn" VerticalAlignment="Center"
+                        Content="一键放行" IsEnabled="{Binding !FirewallBusy}"
+                        Command="{Binding AllowFirewallCommand}" />
+            </Grid>
+        </Border>
+
         <!-- 整屏宫格：列数由 VM 按台数算，格子等宽等高铺满 -->
-        <Border Grid.Row="1" Margin="20,0,20,18" CornerRadius="18" ClipToBounds="True"
+        <Border Grid.Row="2" Margin="20,0,20,18" CornerRadius="18" ClipToBounds="True"
                 Background="{DynamicResource CamStageBrush}"
                 BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
             <Panel>
@@ -319,6 +339,19 @@
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
+                                                <!-- 双镜头：一格里的这颗在播，就地点一下换另一颗；核对完状态才知道有没有这一路 -->
+                                                <Button Classes="WallPill" IsVisible="{Binding ShowLensSwitch}"
+                                                        Command="{Binding Lens.SwitchCommand}"
+                                                        ToolTip.Tip="{Binding Lens.SwitchTip}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                                        <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4"
+                                                              Width="9" Height="6" Stretch="None"
+                                                              Stroke="#E8EAF0" StrokeThickness="1.1"
+                                                              StrokeLineCap="Round" StrokeJoin="Round"
+                                                              VerticalAlignment="Center" />
+                                                        <TextBlock Text="{Binding Lens.Label}" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
                                                 <Button Classes="WallIc" Click="OnTileExpandClick"
                                                         IsEnabled="{Binding IsOnline}"
                                                         ToolTip.Tip="放大到独立窗口">

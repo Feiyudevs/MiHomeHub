@@ -15,6 +15,7 @@ param(
     [switch]$PublicBuild,
     [string]$Notes = "",
     [ValidateSet("stable", "test")][string]$Channel = "stable",
+    [int]$TestNo = 0,
     [int]$ExpiresDays = 0
 )
 
@@ -65,6 +66,22 @@ if (-not [regex]::IsMatch($targetVersion, '^\d+\.\d+\.\d+$')) {
     throw "Invalid version '$targetVersion' (expected major.minor.patch)"
 }
 
+# 测试包序号：显式 -TestNo 优先，否则取同版本下一个空号（1.1.3-test2）。
+$isTest = $Channel -eq "test"
+$buildTestNo = 0
+if ($isTest) {
+    if ($TestNo -gt 0) {
+        $buildTestNo = $TestNo
+    } else {
+        $releaseRoot = Join-Path $root "publish\release"
+        $pattern = "^{0}-test(\d+)$" -f [regex]::Escape($targetVersion)
+        $used = @(Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match $pattern } |
+            ForEach-Object { [int]$Matches[1] })
+        $buildTestNo = if ($used.Count -gt 0) { ($used | Measure-Object -Maximum).Maximum + 1 } else { 1 }
+    }
+}
+
 # ---- update notes: 优先用版本目录里的 RELEASE-NOTES.md（与 release.ps1 同一套口径） ----
 # 这份文件随仓库提交，CI 打包时也能拿到手写的对外说明，不会退回整段 changelog。
 $notesFile = Join-Path $root "publish\release\$targetVersion\RELEASE-NOTES.md"
@@ -94,7 +111,7 @@ if (-not $Notes) {
 }
 
 if (-not $SkipMainPublish) {
-    & $publishScript -Rid $Rid -Configuration Release
+    & $publishScript -Rid $Rid -Configuration Release -BuildChannel $Channel -BuildTestNo $buildTestNo
     if ($LASTEXITCODE -ne 0) { throw "publish-sc.ps1 failed with exit code $LASTEXITCODE" }
 }
 
@@ -167,9 +184,11 @@ if ($LASTEXITCODE -ne 0) { throw "MiHomeHub.Setup publish failed with exit code 
 $shellExe = Join-Path $shellOut "MiHomeHub-Setup.exe"
 if (-not (Test-Path -LiteralPath $shellExe)) { throw "installer shell not found: $shellExe" }
 
-$releaseDir = Join-Path $root "publish\release\$targetVersion"
+# 测试包：文件名与目录都带 testN，和正式包并存不覆盖（1.1.3-test2）。
+$setupLabel = if ($isTest) { "$targetVersion-test$buildTestNo" } else { $targetVersion }
+$releaseDir = Join-Path $root "publish\release\$setupLabel"
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-$setupName = "MiHomeHub-Setup-$targetVersion-$Rid.exe"
+$setupName = "MiHomeHub-Setup-$setupLabel-$Rid.exe"
 $setupPath = Join-Path $releaseDir $setupName
 Copy-Item -LiteralPath $shellExe -Destination $setupPath -Force
 
@@ -178,6 +197,17 @@ $hash = Get-Sha256 $setupPath
 Write-Host ""
 Write-Host "Installer: $setupPath ($sizeMb MB)"
 Write-Host "SHA256:    $hash"
+
+if ($isTest) {
+    # 测试包只交付单个安装包：不出更新清单，避免和正式 update.json 混在一起。
+    Write-Host "Manifest:  测试包不生成 update.json（单安装包交付）"
+    Remove-DirWithRetry $payloadDir
+    Remove-DirWithRetry $shellOut
+    Remove-DirWithRetry (Join-Path $stageRoot "obj-$runId")
+    try { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue } catch { }
+    $setupPath
+    return
+}
 
 # ---- update manifest: consumed by the in-app updater ----
 # 清单文件名按架构分：win-x64 沿用仓库根的 update.json（兼容已发布的旧版与 jsDelivr 镜像），

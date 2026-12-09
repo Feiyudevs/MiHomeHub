@@ -217,6 +217,43 @@ public static class DesktopHost
     }
 
     /// <summary>
+    /// 「替换设备」：桌面分区里引用旧 did 的卡片全部指向新设备，监控分区的钉住摄像头也一起改。
+    /// 新设备已经在同一个分区里时不重复加，直接去掉旧的那张。
+    /// 返回改动处数；没初始化桌面（本实例不贴卡）时返回 0，让上层如实报「没改」。
+    /// </summary>
+    public static int ReplaceDevice(string oldDid, string newDid, IReadOnlyCollection<string>? onlyGroupIds = null)
+    {
+        if (_layout == null || string.IsNullOrEmpty(oldDid) || string.IsNullOrEmpty(newDid)) return 0;
+
+        var changed = 0;
+        foreach (var group in _layout.Groups)
+        {
+            if (onlyGroupIds != null && !onlyGroupIds.Contains(group.Id)) continue;
+
+            for (var i = group.Dids.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(group.Dids[i], oldDid, StringComparison.Ordinal)) continue;
+
+                changed++;
+                group.Dids.RemoveAt(i);
+                if (!group.Dids.Contains(newDid, StringComparer.Ordinal))
+                    group.Dids.Insert(i, newDid);
+            }
+
+            if (string.Equals(group.CameraDid, oldDid, StringComparison.Ordinal))
+            {
+                group.CameraDid = newDid;
+                changed++;
+            }
+        }
+
+        if (changed == 0) return 0;
+        Save();
+        SyncDevices();
+        return changed;
+    }
+
+    /// <summary>
     /// 把设备加入已有分区（「添加到桌面组件」弹窗里点分区行）。
     /// 已在该分区里就不重复加，只把分区亮出来提示它在哪。
     /// </summary>
@@ -359,7 +396,31 @@ public static class DesktopHost
         else if (!_layout.Enabled) SetEnabled(true);
     }
 
+    /// <summary>
+    /// 打开分区 / 数据卡窗并贴到桌面。建窗、贴桌面层、挂合成层全在这一拍同步做完，
+    /// 所以这里给整段打一个阶段标记：真卡住时 crash.log 里的 ui-stall 会直接写明是这一拍。
+    /// </summary>
     private static void OpenWindow(DesktopZoneVm vm)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        RuntimeDiagnostics.Phase("zone.open");
+        try
+        {
+            OpenWindowCore(vm);
+        }
+        finally
+        {
+            RuntimeDiagnostics.Phase("idle");
+            var spent = sw.ElapsedMilliseconds;
+            if (spent >= SlowOpenMs)
+                RuntimeDiagnostics.Note($"zone.open 慢 {spent}ms type={vm.GetType().Name} name={vm.Name}");
+        }
+    }
+
+    /// <summary>建窗 / 上屏超过这个时长就记一条（正常一台 20~60ms，见 <see cref="OpenWindow"/>）。</summary>
+    private const int SlowOpenMs = 200;
+
+    private static void OpenWindowCore(DesktopZoneVm vm)
     {
         if (Windows.ContainsKey(vm.Model.Id)) return;
         // 最后一道闸：桌面归属不在这个实例手里就绝不建窗（ShowAll 已拦，这里兜住其它入口）

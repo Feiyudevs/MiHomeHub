@@ -49,30 +49,39 @@ internal static class GroupProbe
 
         var client = new MijiaClient(auth);
         var homes = await client.GetHomesAsync(forceRefresh: true);
-        var home = homes.FirstOrDefault();
-        if (home == null) { W("!! 没有家庭"); Finish(dir); return; }
-        W($"家庭：{home.Name} id={home.Id}");
+        if (homes.Count == 0) { W("!! 没有家庭"); Finish(dir); return; }
 
-        var raw = await client.GetRawHomeDeviceListAsync(home);
-        File.WriteAllText(Path.Combine(dir, "home-device-list.json"),
-            JsonSerializer.Serialize(raw, Pretty));
-
-        if (raw.TryGetProperty("device_info", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        var totalGroups = 0;
+        foreach (var home in homes)
         {
+            // 多家庭时只翻第一个家会漏掉其它家的灯组，排查设备组问题就没数据可看
+            W($"家庭：{home.Name} id={home.Id}");
+
+            var raw = await client.GetRawHomeDeviceListAsync(home);
+            var file = homes.Count == 1 ? "home-device-list.json" : $"home-device-list-{home.Id}.json";
+            File.WriteAllText(Path.Combine(dir, file), JsonSerializer.Serialize(raw, Pretty));
+
+            if (!raw.TryGetProperty("device_info", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            {
+                W("  !! 响应里没有 device_info");
+                continue;
+            }
+
             var groups = 0;
             foreach (var d in arr.EnumerateArray())
             {
                 var did = d.TryGetProperty("did", out var didEl) ? didEl.ToString() : "";
                 if (!did.StartsWith("group.", StringComparison.OrdinalIgnoreCase)) continue;
                 groups++;
-                W($"组设备：{did} name={(d.TryGetProperty("name", out var n) ? n.ToString() : "")}");
+                W($"  组设备：{did} name={(d.TryGetProperty("name", out var n) ? n.ToString() : "")}");
                 // 打印这条记录的全部字段名，成员信息藏在哪个键上一眼就能看见
                 var props = d.EnumerateObject().Select(p => p.Name).ToList();
-                W($"  字段：{string.Join(", ", props)}");
+                W($"    字段：{string.Join(", ", props)}");
             }
-            W($"组设备共 {groups} 个");
+            totalGroups += groups;
+            W($"  组设备共 {groups} 个，本家庭设备 {arr.GetArrayLength()} 台");
         }
-        else W("!! 响应里没有 device_info");
+        W($"全部家庭组设备共 {totalGroups} 个");
 
         Finish(dir);
     }

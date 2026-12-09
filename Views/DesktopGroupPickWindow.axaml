@@ -123,17 +123,12 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <TextBlock Text="还没有分区，点下方「新建分区」开始"
+            <TextBlock Text="还没有分区，点左下角「新建分区」开始"
                        FontSize="12" HorizontalAlignment="Center" Margin="0,6,0,0"
                        Foreground="{DynamicResource Text2Brush}"
                        IsVisible="{Binding IsEmpty}" />
 
-            <!-- ===== 新建分区：默认只露一个入口按钮，点了才展开输入框 ===== -->
-            <Button Classes="AddChip" Height="30" Padding="12,0" Margin="0,2,0,0"
-                    HorizontalAlignment="Left" Cursor="Hand"
-                    Content="＋ 新建分区"
-                    Click="OnShowCreateClick"
-                    IsVisible="{Binding !IsCreating}" />
+            <!-- ===== 新建分区：入口固定在底部操作条左下角（见 Footer），这里只放展开后的名称输入 ===== -->
             <StackPanel Spacing="7" IsVisible="{Binding IsCreating}">
                 <TextBlock Text="新分区名称" FontSize="12"
                            Foreground="{DynamicResource Text2Brush}" />
@@ -150,12 +145,20 @@
         <ctl:DialogPopup.Footer>
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
-                <Grid ColumnDefinitions="*,Auto,Auto">
-                    <TextBlock Text="勾选的分区会一起加入" FontSize="10.5" VerticalAlignment="Center"
-                               Foreground="{DynamicResource Text3Brush}" />
-                    <Button Grid.Column="1" Classes="BtnGhost" Content="取消" Margin="0,0,8,0"
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                    <!-- 「新建分区」钉在弹窗左下角：分区列表再长、再滚动，这个入口也一直在原位 -->
+                    <Button Classes="AddChip" Height="30" Padding="12,0"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" Cursor="Hand"
+                            Content="＋ 新建分区"
+                            Click="OnShowCreateClick"
+                            IsVisible="{Binding !IsCreating}" />
+                    <TextBlock Grid.Column="1" Text="勾选的分区会一起加入" FontSize="10.5"
+                               Margin="12,0,0,0" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Text3Brush}"
+                               IsVisible="{Binding !IsCreating}" />
+                    <Button Grid.Column="2" Classes="BtnGhost" Content="取消" Margin="0,0,8,0"
                             Click="OnCancelClick" />
-                    <Button Grid.Column="2" Classes="BtnPrimary" Content="确定"
+                    <Button Grid.Column="3" Classes="BtnPrimary" Content="确定"
                             Command="{Binding ConfirmCommand}" />
                 </Grid>
             </Border>

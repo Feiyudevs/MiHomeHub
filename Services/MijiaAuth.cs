@@ -39,7 +39,7 @@ public class MijiaAuth
     /// <summary>
     /// 换 serviceToken 专用：UseCookies=false，只带我们拼的 passport Cookie。
     /// 共享 CookieContainer 会把上次登录的 serviceToken/过期会话掺进下次 serviceLogin，
-    /// 表现为退出后再一键登录必失败、只能改扫码。
+    /// 表现为退出后用旧会话续期必失败、只能改扫码。
     /// </summary>
     private static HttpClient NewRefreshClient() => new(new HttpClientHandler
     {
@@ -62,6 +62,43 @@ public class MijiaAuth
     }
 
     private static readonly string AuthPath = Path.Combine(AppPaths.Dir, "auth.json");
+
+    /// <summary>
+    /// 进程级开关：这次登录允不允许把账号数据写到本机。
+    /// 公共电脑上勾「仅本次生效」时为 false，凭证只活在内存里，关掉应用就没了；
+    /// 设备列表、小爱令牌这些能反推出家里有什么的缓存也跟着不落盘。
+    /// </summary>
+    public static bool PersistToDisk { get; private set; } = true;
+
+    /// <summary>
+    /// 是否把凭证保存在本机。置 false 会立刻删掉已有凭证与设备缓存（含上一次正常登录留下的），
+    /// 保证这台机器上不会同时留着旧登录和临时登录两份数据。
+    /// </summary>
+    public bool PersistCredentials
+    {
+        get => PersistToDisk;
+        set
+        {
+            if (PersistToDisk == value) return;
+            PersistToDisk = value;
+            if (value) return;
+            DeleteStored();
+            DeviceCacheStore.Clear();
+        }
+    }
+
+    /// <summary>删掉本机凭证文件；文件不在或删不掉都不影响运行（删不掉只记日志）。</summary>
+    public static void DeleteStored()
+    {
+        try
+        {
+            if (File.Exists(AuthPath)) File.Delete(AuthPath);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[auth] 删除本机凭证失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
 
     public static MijiaAuth LoadOrEmpty()
     {
@@ -119,24 +156,25 @@ public class MijiaAuth
             && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < Auth.ExpireTime;
     }
 
-    /// <summary>是否还留着 passToken，可走一键登录、无需重新扫码。</summary>
+    /// <summary>是否还留着 passToken：有就能在启动时静默换新 serviceToken，不必重新扫码。</summary>
     public bool CanQuickLogin() => !string.IsNullOrEmpty(Auth.PassToken);
 
     /// <summary>
-    /// 退出登录：清掉会话凭证（serviceToken / ssecurity），保留 passToken 与设备标识，
-    /// 下次可一键换新 serviceToken，不必再扫码。
+    /// 退出登录：会话、passToken 与设备标识一并清掉，凭证文件直接删除，
+    /// 本机不留任何登录数据，下次必须重新扫码（公共电脑上退出即无痕）。
     /// </summary>
     public void Logout()
     {
-        Auth.ServiceToken = "";
-        Auth.SSecurity = "";
-        Auth.ExpireTime = 0;
-        Save();
+        Auth = new AuthData();
+        DeleteStored();
         ResetHttp();
     }
 
     public void Save()
     {
+        // 临时登录（仅本次生效）：凭证只留在内存，一个字节都不落盘
+        if (!PersistToDisk) return;
+
         var dir = Path.GetDirectoryName(AuthPath)!;
         Directory.CreateDirectory(dir);
         var json = JsonSerializer.Serialize(Auth, new JsonSerializerOptions { WriteIndented = true });

@@ -16,9 +16,10 @@ namespace MiHomeHub.Services.CameraMedia;
 /// </summary>
 internal static class CameraFirewallCheck
 {
-    public readonly record struct Result(bool Enabled, bool HasBlockRule, string Suite, string Detail)
+    public readonly record struct Result(bool Enabled, bool HasBlockRule, bool HasAllowRule, string Suite, string Detail,
+        bool OutboundBlocked = false)
     {
-        public static readonly Result Unknown = new(false, false, "", "");
+        public static readonly Result Unknown = new(false, false, false, "", "");
     }
 
     /// <summary>常见国产 / 国外安全软件的主进程名（小写）：规则不在 Windows 防火墙里，但一样会拦 UDP。</summary>
@@ -74,7 +75,7 @@ internal static class CameraFirewallCheck
         return "";
     }
 
-    public static Result Probe()
+    public static Result Probe(bool detectSuite = true)
     {
         if (!OperatingSystem.IsWindows()) return Result.Unknown;
 
@@ -90,25 +91,37 @@ internal static class CameraFirewallCheck
             var profile = (profiles & 4) != 0 ? 4 : (profiles & 2) != 0 ? 2 : 1;
             var enabled = (bool)policy.FirewallEnabled[profile];
 
+            // 少数机器把出站默认动作改成了「阻止」：那种电脑上，没有放行规则就等于被拦。
+            // 这是 COM 的参数化属性，取不到就按「没改」处理，别让整个探测失败。
+            var outboundBlocked = false;
+            try { outboundBlocked = (int)policy.DefaultOutboundAction[profile] == 0; }
+            catch { }
+
             var blocked = false;
+            var allowed = false;
             var seen = 0;
 
             foreach (dynamic rule in policy.Rules)
             {
-                // 规则表可以上千条，出站 + 阻止 + 命中本程序才值得看，扫不完就算了
+                // 规则表可以上千条，命中本程序的才值得看，扫不完就算了
                 if (++seen > 4000) break;
                 try
                 {
-                    if ((int)rule.Direction != 2) continue;   // NET_FW_RULE_DIR_OUT
-                    if ((int)rule.Action != 0) continue;      // NET_FW_RULE_ACTION_BLOCK
-
                     if (rule.ApplicationName is not string app || app.Length == 0) continue;
-                    if (app.Contains("go2rtc", StringComparison.OrdinalIgnoreCase)
-                        || app.Contains("MiHomeHub", StringComparison.OrdinalIgnoreCase))
-                    {
-                        blocked = true;
-                        break;
-                    }
+                    if (!app.Contains("go2rtc", StringComparison.OrdinalIgnoreCase)
+                        && !app.Contains("MiHomeHub", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    var dir = (int)rule.Direction;
+                    var action = (int)rule.Action;
+                    if (dir == 2 && action == 0) blocked = true;   // NET_FW_RULE_DIR_OUT + ACTION_BLOCK
+
+                    // 放行只认「出站 + 允许 + 启用」且路径就是当前这份取流组件：
+                    // 旧版本 / 别的目录留下的同名规则对现在这个 exe 不生效，不能算已放行
+                    if (dir == 2 && action == 1 && (bool)rule.Enabled
+                        && string.Equals(app, CameraGo2Rtc.ExePath, StringComparison.OrdinalIgnoreCase))
+                        allowed = true;
+
+                    if (blocked && allowed) break;
                 }
                 catch
                 {
@@ -116,16 +129,32 @@ internal static class CameraFirewallCheck
                 }
             }
 
-            var suite = DetectSecuritySuite();
-            var detail = $"防火墙={(enabled ? "开" : "关")} 阻止规则={(blocked ? "有" : "无")}"
+            var suite = detectSuite ? DetectSecuritySuite() : "";
+            var detail = $"防火墙={(enabled ? "开" : "关")} 阻止规则={(blocked ? "有" : "无")} 放行规则={(allowed ? "有" : "无")}"
+                         + (outboundBlocked ? " 出站默认=阻止" : "")
                          + (suite.Length > 0 ? $" 安全软件={suite}" : "");
-            return new Result(enabled, blocked, suite, detail);
+            return new Result(enabled, blocked, allowed, suite, detail, outboundBlocked);
         }
         catch
         {
             // 防火墙服务没开 / COM 被策略禁用：当作查不到，不影响上面的话术
             return Result.Unknown;
         }
+    }
+
+    /// <summary>
+    /// 取流组件现在是不是真被拦着：只有一条对当前 exe 生效的「阻止」规则
+    /// （或本机把出站默认动作改成了阻止、又没有放行规则）才算。
+    /// 普通电脑默认出站全放行，没有专门给本 exe 的放行规则是正常状态——
+    /// 拿这个当「被拦」会让几乎每台机器都亮起「一键放行」，把人引去关防火墙白折腾。
+    /// 查不到防火墙状态时按「不需要」处理，不拿猜测去打扰用户。
+    /// </summary>
+    public static bool NeedsAllow()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var r = Probe(detectSuite: false);
+        if (r.HasBlockRule) return true;
+        return r.Enabled && r.OutboundBlocked && !r.HasAllowRule;
     }
 
     /// <summary>

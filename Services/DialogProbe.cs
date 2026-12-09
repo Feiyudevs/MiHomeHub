@@ -57,6 +57,9 @@ internal static class DialogProbe
 
             var scaleDetail = new Views.ScaleDetailDialogView { DataContext = vm };
             sb.AppendLine("ScaleDetailDialogView InitializeComponent OK");
+
+            var replace = new Views.DeviceReplaceDialogView { DataContext = vm };
+            sb.AppendLine("DeviceReplaceDialogView InitializeComponent OK");
         }
         catch (Exception ex)
         {

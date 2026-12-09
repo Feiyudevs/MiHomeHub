@@ -140,39 +140,161 @@ public class MijiaClient : IDisposable
             fetch_cariot = true, limit = 300, app_ver = 7, plat_form = 0
         });
         _homes = r.GetProperty("homelist").Deserialize<List<MijiaHome>>() ?? new();
+
+        // 第一页的 300 是全账号共享的总配额（不是每家庭 300）：家庭一多，设备最多的那户
+        // 房间条目会被整体砍掉尾部，App 里分好房间的设备在本地就成了「未分配房间」。
+        // 续页只能走专用接口 get_dev_room_page（在 gethome_merged 上翻页服务端一律忽略）。
+        await MergeRoomPagesAsync(r).ConfigureAwait(false);
+
         // 家庭列表变了，did → 家庭 的归属表跟着作废，下次合并时重建
         _deviceHomeMap = null;
         return _homes;
     }
 
+    /// <summary>列表接口的续页上限：接口异常时最多翻这么多页，避免死循环。</summary>
+    private const int MaxListPages = 20;
+
+    /// <summary>响应里的游标字段（max_id / start_id）字符串、数字两种形态都见过，统一取成字符串。</summary>
+    private static string ReadCursor(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var v)) return "";
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number => v.ToString(),
+            _ => ""
+        };
+    }
+
+    /// <summary>只认 JSON true 或数字 1 的开关字段（has_more 这类，两种形态都见过）。</summary>
+    private static bool ReadFlag(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var v)) return false;
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.Number => v.TryGetInt32(out var n) && n != 0,
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// 房间表续页：按 has_more / max_id 循环 /v2/homeroom/get_dev_room_page，
+    /// 把被 300 配额砍掉的 did 并回第一页的房间。续页的 roomlist 只有 id 没有名字，
+    /// 所以只能按「家庭 id → 房间 id」找回去，名字沿用第一页那份。
+    /// </summary>
+    private async Task MergeRoomPagesAsync(JsonElement first)
+    {
+        var cursor = ReadCursor(first, "max_id");
+        var more = ReadFlag(first, "has_more");
+        for (var page = 0; page < MaxListPages && more && cursor.Length > 0; page++)
+        {
+            JsonElement res;
+            try
+            {
+                var raw = await RequestRawAsync("/v2/homeroom/get_dev_room_page",
+                    new { start_id = cursor, limit = 150 }).ConfigureAwait(false);
+                res = raw.TryGetProperty("result", out var inner) ? inner : raw;
+            }
+            catch
+            {
+                // 续页拿不到就停在第一页：房间表不完整也比整个家庭列表拿不回来强
+                return;
+            }
+
+            if (res.TryGetProperty("info", out var info) && info.ValueKind == JsonValueKind.Array)
+                foreach (var h in info.EnumerateArray())
+                    MergeRoomPage(h);
+
+            var next = ReadCursor(res, "max_id");
+            if (!ReadFlag(res, "has_more") || next.Length == 0 || next == cursor) return;
+            cursor = next;
+        }
+    }
+
+    /// <summary>续页返回的一户：按家庭 / 房间 id 并回第一页，只补 did。</summary>
+    private void MergeRoomPage(JsonElement homeEl)
+    {
+        var homeId = ReadCursor(homeEl, "id");
+        var home = homeId.Length == 0 ? null : _homes.FirstOrDefault(h => h.Id == homeId);
+        if (home == null) return;
+        if (!homeEl.TryGetProperty("roomlist", out var rooms) || rooms.ValueKind != JsonValueKind.Array) return;
+
+        foreach (var roomEl in rooms.EnumerateArray())
+        {
+            var roomId = ReadCursor(roomEl, "id");
+            var room = roomId.Length == 0 ? null : home.Rooms.FirstOrDefault(x => x.Id == roomId);
+            if (room == null) continue;   // 第一页里没有的房间不给编名字，宁可留空也不瞎归
+            if (!roomEl.TryGetProperty("dids", out var dids) || dids.ValueKind != JsonValueKind.Array) continue;
+            foreach (var d in dids.EnumerateArray())
+            {
+                var did = d.ValueKind == JsonValueKind.String ? d.GetString() : d.ToString();
+                if (!string.IsNullOrEmpty(did) && !room.Dids.Contains(did)) room.Dids.Add(did);
+            }
+        }
+    }
+
+    /// <summary>home_device_list 一页的设备上限：服务端按这个数封顶。</summary>
+    private const int HomeDevicePageSize = 200;
+
     public async Task<List<MijiaDevice>> GetDevicesAsync(MijiaHome home)
     {
-        var r = await RequestAsync("/home/home_device_list", new
+        // 一页最多 200 台：大房子（250+ 台）要按 start_did 续页，否则尾部的小爱、灯组、
+        // 蓝牙设备被静默丢掉，界面上就是「设备少了」，还容易被误判成账号不对。
+        var list = new List<MijiaDevice>();
+        var raws = new List<JsonElement>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var startDid = "";
+
+        for (var page = 0; page < MaxListPages; page++)
         {
-            home_owner = home.Uid,
-            home_id = long.Parse(home.Id),
-            limit = 200,
-            start_did = "",
-            get_split_device = true,
-            support_smart_home = true,
-            get_cariot_device = true,
-            get_third_device = true
-        });
-        var list = r.TryGetProperty("device_info", out var d)
-            ? d.Deserialize<List<MijiaDevice>>() ?? new()
-            : new List<MijiaDevice>();
+            var r = await RequestAsync("/home/home_device_list", new
+            {
+                home_owner = home.Uid,
+                home_id = long.Parse(home.Id),
+                limit = HomeDevicePageSize,
+                start_did = startDid,
+                get_split_device = true,
+                support_smart_home = true,
+                get_cariot_device = true,
+                get_third_device = true
+            });
+
+            var added = 0;
+            var lastDid = "";
+            if (r.TryGetProperty("device_info", out var pageArr) && pageArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in pageArr.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.Object) continue;
+                    var did = el.TryGetProperty("did", out var de) ? de.ToString() : "";
+                    if (did.Length > 0) lastDid = did;
+                    var dev = el.Deserialize<MijiaDevice>();
+                    if (dev == null || string.IsNullOrEmpty(dev.Did)) continue;
+                    if (!seen.Add(dev.Did)) continue;
+                    list.Add(dev);
+                    raws.Add(el.Clone());
+                    added++;
+                }
+            }
+
+            // 还有下一页：服务端说还有，或这一页拿满了；start_did 不往前推就停
+            // （服务端忽略游标时会一直回同一页，靠这条兜住）。
+            var more = ReadFlag(r, "has_more") || added >= HomeDevicePageSize;
+            if (!more || lastDid.Length == 0 || lastDid == startDid) break;
+            startDid = lastDid;
+        }
 
         // 设备组（灯组等多设备虚拟设备）的成员 did 只出现在原始响应的
         // extra.member_list.member_ship 里，DTO 不映射，这里补上：
         // 场景里的组动作（type=4）要靠它把「1 个设备组」展开成真实设备数。
         // 同一轮把设备自己的封面图（devPicInfo.logo / icon）也补上：型号产品图查不到时靠它。
-        if (r.TryGetProperty("device_info", out var rawArr) && rawArr.ValueKind == JsonValueKind.Array)
         {
             var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
             foreach (var x in list)
                 if (!string.IsNullOrEmpty(x.Did)) byDid[x.Did] = x;
 
-            foreach (var el in rawArr.EnumerateArray())
+            foreach (var el in raws)
             {
                 if (el.ValueKind != JsonValueKind.Object) continue;
                 var did = el.TryGetProperty("did", out var de) ? de.ToString() : "";
@@ -378,6 +500,34 @@ public class MijiaClient : IDisposable
         return all;
     }
 
+    /// <summary>「我的设备」清单（device_list_page）的请求字段：共享设备与个人蓝牙设备都从这份清单来。</summary>
+    private static readonly Dictionary<string, object?> PersonalDeviceListFields = new()
+    {
+        ["ssid"] = "<unknown ssid>",
+        ["bssid"] = "02:00:00:00:00:00",
+        ["getVirtualModel"] = true,
+        ["getHuamiDevices"] = 1,
+        ["get_split_device"] = true,
+        ["support_smart_home"] = true,
+        ["get_cariot_device"] = true,
+        ["get_third_device"] = true,
+        ["get_phone_device"] = true,
+        ["get_miwear_device"] = true
+    };
+
+    /// <summary>每次请求拿一份新的请求体：翻页时只在副本上加 start_did，别动共享模板。</summary>
+    private static Dictionary<string, object?> PersonalDeviceListPayload(string startDid = "")
+    {
+        var payload = new Dictionary<string, object?>(PersonalDeviceListFields.Count + 1);
+        foreach (var (key, value) in PersonalDeviceListFields) payload[key] = value;
+        if (startDid.Length > 0) payload["start_did"] = startDid;
+        return payload;
+    }
+
+    /// <summary>诊断用：原样取回「我的设备」清单，确认这份接口有没有在线位（个人蓝牙设备只走这里）。</summary>
+    internal Task<JsonElement> GetPersonalDeviceListRawAsync()
+        => RequestAsync("/v2/home/device_list_page", PersonalDeviceListPayload());
+
     /// <summary>
     /// 共享设备 + 个人蓝牙设备。接口把所有「有 owner 的设备」返回来：
     /// - owner 非空 → 别人共享给我的设备，标成「共享设备」；
@@ -387,67 +537,76 @@ public class MijiaClient : IDisposable
     /// </summary>
     public async Task<List<MijiaDevice>> GetSharedDevicesAsync()
     {
-        var r = await RequestAsync("/v2/home/device_list_page", new
-        {
-            ssid = "<unknown ssid>",
-            bssid = "02:00:00:00:00:00",
-            getVirtualModel = true,
-            getHuamiDevices = 1,
-            get_split_device = true,
-            support_smart_home = true,
-            get_cariot_device = true,
-            get_third_device = true,
-            get_phone_device = true,
-            get_miwear_device = true
-        });
-        if (!r.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            return new List<MijiaDevice>();
-
+        // 这条接口一页只给 300 台：账号设备多了，排在尾部的（客厅/书房小爱、共享、第三方）
+        // 会被静默截掉，所以按 start_did 接着翻，按 did 去重。
         var list = new List<MijiaDevice>();
-        foreach (var item in arr.EnumerateArray())
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var startDid = "";
+
+        for (var page = 0; page < MaxListPages; page++)
         {
-            // 个人设备（我的设备里的冲牙器/牙刷）可能根本没有 owner 字段，
-            // 不能因此直接丢弃；没有 owner 就按「自家设备」处理。
-            var ownerEl = item.TryGetProperty("owner", out var owner) ? owner : default;
-            var shared = ownerEl.ValueKind switch
-            {
-                JsonValueKind.Object or JsonValueKind.Array => true,
-                JsonValueKind.String => !string.IsNullOrEmpty(ownerEl.GetString()),
-                JsonValueKind.Number => ownerEl.GetDouble() != 0,
-                JsonValueKind.True => true,
-                _ => false
-            };
-            var d = item.Deserialize<MijiaDevice>();
-            if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+            var r = await RequestAsync("/v2/home/device_list_page", PersonalDeviceListPayload(startDid));
+            if (!r.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array) break;
 
-            // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
-            // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。
-            d.SharedOwnerUid = ReadOwnerUid(ownerEl);
-            d.SourceHomeId = item.TryGetProperty("home_id", out var hid) ? hid.ToString() : "";
-
-            if (!shared)
+            var added = 0;
+            var lastDid = "";
+            foreach (var item in arr.EnumerateArray())
             {
-                // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
-                // 牙刷、冲牙器这类蓝牙设备有一部分没有下发布 spec_type，只认 blt. 前缀，
-                // 否则会被当成非智能设备直接丢掉、永远进不了列表。
-                var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
-                                  d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
-                var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
-                if (!hasMiotSpec && !isBle) continue;
-                var model = d.Model ?? "";
-                if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("wear", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("band", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("pad", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("tablet", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                // 个人设备（我的设备里的冲牙器/牙刷）可能根本没有 owner 字段，
+                // 不能因此直接丢弃；没有 owner 就按「自家设备」处理。
+                var ownerEl = item.TryGetProperty("owner", out var owner) ? owner : default;
+                var shared = ownerEl.ValueKind switch
+                {
+                    JsonValueKind.Object or JsonValueKind.Array => true,
+                    JsonValueKind.String => !string.IsNullOrEmpty(ownerEl.GetString()),
+                    JsonValueKind.Number => ownerEl.GetDouble() != 0,
+                    JsonValueKind.True => true,
+                    _ => false
+                };
+                var d = item.Deserialize<MijiaDevice>();
+                var rawDid = item.TryGetProperty("did", out var de) ? de.ToString() : "";
+                if (rawDid.Length > 0) lastDid = rawDid;
+                if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+
+                // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
+                // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。
+                d.SharedOwnerUid = ReadOwnerUid(ownerEl);
+                d.SourceHomeId = item.TryGetProperty("home_id", out var hid) ? hid.ToString() : "";
+
+                if (!shared)
+                {
+                    // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
+                    // 牙刷、冲牙器这类蓝牙设备有一部分没有下发布 spec_type，只认 blt. 前缀，
+                    // 否则会被当成非智能设备直接丢掉、永远进不了列表。
+                    var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
+                                      d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
+                    var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
+                    if (!hasMiotSpec && !isBle) continue;
+                    var model = d.Model ?? "";
+                    if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("wear", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("band", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("pad", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("tablet", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+
+                if (!seen.Add(d.Did)) continue;
+                d.HomeId = "shared";
+                d.CustomIconUrl = ExtractDeviceArtwork(item) ?? d.CustomIconUrl;
+                d.SetRoomName(shared ? "共享设备" : "未分配房间");
+                list.Add(d);
+                added++;
             }
 
-            d.HomeId = "shared";
-            d.CustomIconUrl = ExtractDeviceArtwork(item) ?? d.CustomIconUrl;
-            d.SetRoomName(shared ? "共享设备" : "未分配房间");
-            list.Add(d);
+            // 还有下一页：服务端明确说没有就停，没给 has_more 就看这一页有没有新设备；
+            // start_did 不往前推同样停，防止服务端忽略游标时死循环。
+            var hasMoreField = r.TryGetProperty("has_more", out _);
+            var more = hasMoreField ? ReadFlag(r, "has_more") : added > 0;
+            if (!more || added == 0 || lastDid.Length == 0 || lastDid == startDid) break;
+            startDid = lastDid;
         }
         return list;
     }
@@ -600,7 +759,7 @@ public class MijiaClient : IDisposable
     }
 
     /// <summary>&lt;parent&gt;.sN（N 是纯数字）才返回父 did；group.xxx、blt.3.x 不拆。</summary>
-    private static string? SplitBaseDid(string did)
+    internal static string? SplitBaseDid(string did)
     {
         var dot = did.LastIndexOf(".s", StringComparison.Ordinal);
         if (dot <= 0) return null;

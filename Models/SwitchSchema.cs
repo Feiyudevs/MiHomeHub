@@ -14,8 +14,15 @@ public sealed partial class SwitchChannelState : ObservableObject
     public int Siid { get; init; }
     public int Piid { get; init; } = 1;
 
-    /// <summary>展示名：规格描述；多路同名时由设备侧补路序。</summary>
+    /// <summary>展示名：米家键名优先，规格描述兜底；多路同名时由设备侧补路序。</summary>
     [ObservableProperty] private string _label = "";
+
+    /// <summary>
+    /// 规格里的出厂键名（「左键」「右键」）：用户在米家改过键名时 <see cref="Label"/> 会被子设备名顶掉，
+    /// 这里留着兜底，重新贴名字时不用再回规格里找。
+    /// </summary>
+    [JsonIgnore]
+    public string SpecLabel { get; init; } = "";
 
     /// <summary>用户在本机给这一路起的名字；空表示沿用 <see cref="Label"/>。</summary>
     [ObservableProperty] private string? _customName;

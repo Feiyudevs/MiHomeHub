@@ -42,6 +42,8 @@ public static class DeviceCacheStore
     public static void Save(IReadOnlyList<MijiaDevice> devices)
     {
         if (devices.Count == 0) return;
+        // 临时登录（仅本次生效）：设备名与房间名也不落盘
+        if (!MijiaAuth.PersistToDisk) return;
         try
         {
             Directory.CreateDirectory(Dir);

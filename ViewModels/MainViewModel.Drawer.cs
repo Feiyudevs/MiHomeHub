@@ -165,8 +165,9 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowRemoteGeekHint));
     }
 
-    /// <summary>当前家里有没有中枢网关：有它才可能存在「自动化极客版」里绑的本地自动化。</summary>
-    private bool HomeHasHub => _allDevices.Any(d => d.IsHub);
+    /// <summary>当前家里有没有中枢（独立中枢网关，或内置中枢的路由器）：
+    /// 有它才可能存在「自动化极客版」里绑的本地自动化。</summary>
+    private bool HomeHasHub => _allDevices.Any(d => d.CanOpenGeek);
 
     /// <summary>上次记过账的遥控设备 + 场景数，避免同一条缺口反复刷日志。</summary>
     private string _remoteGapLogged = "";
@@ -1199,18 +1200,94 @@ public partial class MainViewModel : ObservableObject
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
 
-        // 中枢网关：云端设备列表带 localip 时直接用它，没带就回落上次手填/扫描到的地址
-        if (device.IsHub)
-        {
-            HubGeekIp = !string.IsNullOrWhiteSpace(device.LocalIp)
-                ? HubGeek.NormalizeIp(device.LocalIp)
-                : AppSettingsStore.GetHubIp(device.Did);
-            HubGeekHint = "";
-            IsHubGeekHelpExpanded = false;
-        }
+        // 自动化极客版：独立网关立刻露出，内置中枢的路由器要先探 8086 端口
+        PrepareHubGeek(device);
 
         AttachDrawerDetail(device);
         UpdateDrawerScenes();
+        // 米家里的按键名可能刚改过：每次打开都按最新清单对一次，不用等下一轮设备刷新
+        RefreshChannelNamesFromCloud(device);
+    }
+
+    /// <summary>本次运行里「按名称」拉清单的那条请求：连开几台开关时共用一趟，不重复打接口。</summary>
+    private Task<List<MijiaDevice>>? _channelNameRefreshTask;
+    private string _channelNameRefreshHomeId = "";
+
+    /// <summary>
+    /// 打开详情时按云端最新的设备清单对一次键名：米家把改过的键名存在 .sN 子设备名里，
+    /// 只在设备列表刷新时取会慢一拍。切到别的家庭 / 没有登录时直接跳过，失败保持原样。
+    /// </summary>
+    private void RefreshChannelNamesFromCloud(MijiaDevice device)
+    {
+        if (_client is not { } client) return;
+        // 只有带按键的设备需要这份名字：普通灯 / 插座没有子设备键名
+        if (!device.IsSwitchDevice && device.CategoryName != "switch" && device.Channels.Count == 0 &&
+            !device.IsSplitChild) return;
+        if (SelectedHome is not { } home) return;
+
+        if (_channelNameRefreshTask is { IsCompleted: false } running && _channelNameRefreshHomeId == home.Id)
+        {
+            _ = ApplyChannelRefreshAsync(running);
+            return;
+        }
+
+        // 云端家庭列表里已经没有这个家庭（切家 / 强刷还没回来）就跳过，下一次打开详情再对
+        if (client.FindHome(home.Id) is not { } homeModel) return;
+
+        var task = client.GetDevicesAsync(homeModel);
+        _channelNameRefreshTask = task;
+        _channelNameRefreshHomeId = home.Id;
+        _ = ApplyChannelRefreshAsync(task);
+    }
+
+    /// <summary>清单回来后只对名字：云端原名、每路键名一起对齐，不动在线位、开关态和别的字段。</summary>
+    private async Task ApplyChannelRefreshAsync(Task<List<MijiaDevice>> task)
+    {
+        List<MijiaDevice> fresh;
+        try
+        {
+            fresh = await task;
+        }
+        catch (Exception ex)
+        {
+            Log($"刷新按键名失败：{ex.Message}");
+            return;
+        }
+
+        // 子设备的 did 还没拆过：ChannelSiid / TargetDid 只在 ParseDid 里填，
+        // 不先走一遍这一步，按父设备归组会得到空表，名字永远贴不上去
+        foreach (var d in fresh) d.ApplyLegacyDefaults();
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+            foreach (var d in _allDevices)
+                if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
+
+            // 云端原名先对齐：拆出来的按键卡和父卡标题都按它显示，本机改过名的仍用本机名
+            foreach (var next in fresh)
+            {
+                if (string.IsNullOrEmpty(next.Did)) continue;
+                if (!byDid.TryGetValue(next.Did, out var current)) continue;
+                if (!string.IsNullOrWhiteSpace(next.Name) &&
+                    !string.Equals(current.CloudName, next.Name, StringComparison.Ordinal))
+                    current.CloudName = next.Name;
+            }
+            ApplyNameOverrides(_allDevices);
+
+            // 每台开关的每一路键名（.sN 子设备名）贴回去
+            var childrenByParent = fresh
+                .Where(d => d.ChannelSiid > 0)
+                .GroupBy(d => d.TargetDid, StringComparer.Ordinal)
+                .ToList();
+            var renamed = 0;
+            foreach (var group in childrenByParent)
+            {
+                if (!byDid.TryGetValue(group.Key, out var parent)) continue;
+                if (parent.ApplyChildChannelNames(group.ToList())) renamed++;
+            }
+            if (renamed > 0) Log($"已按米家最新名称刷新 {renamed} 台开关的按键名");
+        });
     }
 
     /// <summary>
@@ -3238,20 +3315,159 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void ToggleCameraSetup() => IsCameraSetupExpanded = !IsCameraSetupExpanded;
 
-    // ===== 中枢网关：自动化极客版（网关自托管的网页，端口固定 80） =====
+    // ===== 自动化极客版（设备自托管的网页：独立网关 80，内置中枢的路由器 8086） =====
 
     /// <summary>正在局域网扫描极客版网页，防止连点重复扫。</summary>
     private bool _findingHub;
 
+    /// <summary>本次抽屉的探测序号：换设备后旧探测的结果直接丢掉，免得张冠李戴。</summary>
+    private int _hubGeekProbeSeq;
+
+    /// <summary>
+    /// 设备列表到手后先探一次：家里的路由器要是内置中枢，遥控按键那句提醒才说得准
+    /// （「云端没绑」而不是「米家里没绑」）。认到就记在设备上，本次运行不再重复探。
+    /// </summary>
+    private static async Task WarmUpHomeHubsAsync(IReadOnlyList<MijiaDevice> devices)
+    {
+        var routers = devices.Where(d => d.IsRouter && !d.HasRouterHub).ToList();
+        if (routers.Count == 0) return;
+
+        var gateway = "";
+        var probed = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var router in routers)
+        {
+            var host = HubGeek.HostOf(router.LocalIp);
+            if (host.Length == 0)
+            {
+                // 云端没带 localip 时探本机默认网关：内置中枢的路由器就是它
+                if (gateway.Length == 0) gateway = HubGeek.LocalGatewayIp();
+                host = gateway;
+            }
+            if (host.Length == 0) continue;
+
+            if (!probed.TryGetValue(host, out var hit))
+            {
+                hit = await HubGeek.DetectAsync(host) > 0;
+                probed[host] = hit;
+            }
+            if (!hit) continue;
+
+            var target = router;
+            await Dispatcher.UIThread.InvokeAsync(() => target.HasRouterHub = true);
+        }
+    }
+
+    /// <summary>
+    /// 打开抽屉时准备极客版卡片：独立中枢网关立刻露出；
+    /// 路由器等探测结果回来再定——认到极客版就预填地址，同网络确认没有中枢就不露，
+    /// 连不上（多半不同一个网络）则露出来让用户自己填。
+    /// </summary>
+    private void PrepareHubGeek(MijiaDevice device)
+    {
+        var seq = ++_hubGeekProbeSeq;
+        var saved = AppSettingsStore.GetHubIp(device.Did);
+        _hubGeekLoading = true;
+        try
+        {
+            HubGeekHint = "";
+            IsHubGeekHelpExpanded = false;
+            IsHubGeekAvailable = false;
+            HubGeekOnRouter = false;
+            HubGeekIp = "";
+
+            if (device.IsHub)
+            {
+                // 云端设备列表带 localip 时直接用它，没带就回落上次手填 / 扫描到的地址
+                HubGeekIp = !string.IsNullOrWhiteSpace(device.LocalIp)
+                    ? HubGeek.NormalizeAddress(device.LocalIp)
+                    : saved;
+                IsHubGeekAvailable = true;
+                return;
+            }
+        }
+        finally
+        {
+            _hubGeekLoading = false;
+        }
+
+        if (!device.IsRouter) return;
+        // 路由器：先记下上次的地址，再依次探云端 localip 与本机默认网关
+        // （内置中枢的路由器本身就是家里那个网关，云端没给 localip 时靠它兜底）
+        _ = DetectRouterHubAsync(device, saved, seq);
+    }
+
+    /// <summary>
+    /// 探这台路由器有没有内置中枢，按三种结论分别处理：
+    /// 认到极客版页面 → 按实际端口预填地址；同网络里 8086 应答但不是极客版 → 普通路由器，不露卡片；
+    /// 一个端口都不应答 → 判不出来，露出来并提示可能不在同一个网络，让用户自己填。
+    /// </summary>
+    private async Task DetectRouterHubAsync(MijiaDevice device, string saved, int seq)
+    {
+        var candidates = new List<string>();
+        if (HubGeek.HostOf(device.LocalIp) is { Length: > 0 } cloudHost) candidates.Add(cloudHost);
+        if (HubGeek.HostOf(saved) is { Length: > 0 } savedHost && !candidates.Contains(savedHost))
+            candidates.Add(savedHost);
+        // 云端地址过期 / 没带时用本机默认网关兜底：内置中枢的路由器就是家里那个网关
+        if (HubGeek.LocalGatewayIp() is { Length: > 0 } gatewayHost && !candidates.Contains(gatewayHost))
+            candidates.Add(gatewayHost);
+
+        foreach (var host in candidates)
+        {
+            var probe = await HubGeek.ProbeAsync(host);
+            if (seq != _hubGeekProbeSeq) return;   // 已经换到别的设备，结果作废
+
+            if (probe.IsHub)
+            {
+                device.HasRouterHub = true;
+                HubGeekOnRouter = true;
+                IsHubGeekAvailable = true;
+                HubGeekIp = HubGeek.Qualify(host, probe.Port);
+                Log($"{device.Name}：路由器内置中枢，极客版在 {HubGeekIp}");
+                return;
+            }
+
+            if (probe.Status == HubGeek.GeekProbeStatus.NoHub)
+            {
+                // 这台在同一个网络里应答了，但页面上没有极客版：确确实实是台普通路由器，不必多露一块
+                Log($"{device.Name}：路由器没有内置中枢（8086 上没有极客版页面）");
+                return;
+            }
+            // 连不上：判不出来，换下一个地址再试
+        }
+
+        if (seq != _hubGeekProbeSeq) return;
+
+        // 一个都连不上：电脑多半不在这台路由器的网络上，只能让用户自己填，
+        // 地址先按上次记下的 / 云端 localip / 本机网关预填成 8086。预填不写盘（_hubGeekLoading），
+        // 别把猜的地址当成用户填过的记下来。
+        _hubGeekLoading = true;
+        try
+        {
+            HubGeekOnRouter = true;
+            IsHubGeekAvailable = true;
+            HubGeekIp = saved.Length > 0
+                ? saved
+                : candidates.Count > 0 ? HubGeek.Qualify(candidates[0], HubGeek.RouterWebPort) : "";
+        }
+        finally
+        {
+            _hubGeekLoading = false;
+        }
+
+        HubGeekHint = "没连到这台路由器：电脑和它可能不在同一个网络。地址可以照米家 App「中枢功能」里显示的 IP:8086 自己填，填完点「打开极客版」再试。";
+    }
+
     [RelayCommand]
     private void OpenHubGeek()
     {
-        if (DrawerDevice is not { IsHub: true } d) return;
+        if (DrawerDevice is not { } d || !IsHubGeekAvailable) return;
         var url = HubGeek.BuildUrl(HubGeekIp);
         if (url.Length == 0)
         {
-            HubGeekHint = "还不知道网关 IP：点「自动查找」，或在上面手动填一次（米家 App 中枢功能页里能看到）。";
-            Log($"{d.Name} 极客版未打开：缺少网关 IP");
+            HubGeekHint = HubGeekOnRouter
+                ? "还不知道路由器地址：点「自动查找」，或按米家 App 中枢功能页里显示的 IP:8086 手动填一次。"
+                : "还不知道网关 IP：点「自动查找」，或在上面手动填一次（米家 App 中枢功能页里能看到）。";
+            Log($"{d.Name} 极客版未打开：缺少地址");
             return;
         }
 
@@ -3269,7 +3485,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task FindHubGateway()
     {
-        if (DrawerDevice is not { IsHub: true } d || _findingHub) return;
+        if (DrawerDevice is not { } d || _findingHub || !IsHubGeekAvailable) return;
 
         _findingHub = true;
         HubGeekHint = "正在局域网里找极客版网页（约十几秒）…";
@@ -3278,13 +3494,23 @@ public partial class MainViewModel : ObservableObject
             var found = await HubGeek.FindAsync();
             if (found == null)
             {
-                HubGeekHint = "这个网段里没扫到极客版网页。可以按米家 App 里显示的 IP 手动填一次，或确认电脑和网关在同一网络。";
+                HubGeekHint = HubGeekOnRouter
+                    ? "这个网段里没扫到极客版网页。内置中枢的路由器在 8086 端口，可以按米家 App 里显示的 IP:8086 手动填一次，或确认电脑和路由器在同一网络。"
+                    : "这个网段里没扫到极客版网页。可以按米家 App 里显示的 IP 手动填一次，或确认电脑和网关在同一网络。";
                 Log($"{d.Name} 极客版：局域网未找到");
                 return;
             }
 
+            // 扫到 8086 说明是路由器内置的中枢：这台就认下来，家里也算「有中枢」
+            if (HubGeek.PortOf(found) == HubGeek.RouterWebPort)
+            {
+                HubGeekOnRouter = true;
+                d.HasRouterHub = true;
+            }
+
+            IsHubGeekAvailable = true;
             HubGeekIp = found;
-            HubGeekHint = $"已找到网关：{found}。点「打开极客版」即可，登录码去米家 App 里取。";
+            HubGeekHint = $"已找到：{found}。点「打开极客版」即可，登录码去米家 App 里取。";
             Log($"{d.Name} 极客版：局域网找到 {found}");
         }
         finally

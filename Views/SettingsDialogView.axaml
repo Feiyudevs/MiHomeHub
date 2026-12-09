@@ -816,15 +816,12 @@
                                 <TextBlock Text="{Binding StatusText}" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}"
                                            TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="凭证仅保存在本机 · 不上传第三方" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="{Binding CredentialHint}" Classes="Hint Sub" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <!-- 已登录：一键退出；未登录：一键登录或扫码 -->
+                            <!-- 已登录：一键退出；未登录：扫码 -->
                             <Button Grid.Column="2" Classes="BtnGhost" Content="退出登录" VerticalAlignment="Center"
                                     Command="{Binding LogoutCommand}"
                                     IsVisible="{Binding IsLoggedIn}" />
-                            <Button Grid.Column="2" Classes="BtnGhost" Content="一键登录" VerticalAlignment="Center"
-                                    Command="{Binding QuickLoginCommand}"
-                                    IsVisible="{Binding ShowQuickLoginAction}" />
                             <Button Grid.Column="2" Classes="BtnGhost" Content="扫码登录" VerticalAlignment="Center"
                                     Command="{Binding QrLoginCommand}"
                                     IsVisible="{Binding ShowQrLoginAction}" />

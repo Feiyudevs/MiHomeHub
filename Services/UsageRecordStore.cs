@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
+using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
@@ -37,15 +38,15 @@ public sealed class UsageRecord
 /// <summary>
 /// 热水器的「使用记录」：读米家云端保存的设备事件历史。
 ///
-/// 米家 App 里那页「使用记录」就是这条链路——插件对 usage-report 服务的
-/// set-usage-record 事件（siid.eiid = 7.1）调 getDeviceData，每次用水结束上报一条
-/// {用水 L, 用气 L, 用时 s, 目标温度}。这里用同一套登录态直接取，按时间倒序分页，
-/// 在本地留一份缓存（最多 12000 条，够画近半年），断网/刚启动时先用缓存。
+/// 米家 App 里那页「使用记录」就是这条链路——usage-report 服务的 usage-record 事件，
+/// 每次用水结束上报一条 {用水, 用气, 用时, 目标温度}。事件键（siid.eiid）和四个出参的
+/// 含义按设备规格取：标准模板是 water-consumption / gas-consumption / used-time / temperature，
+/// 早期机型叫 single-water / single-gas 且键落在 7.1 —— 只认一种写法，换型号就整台读不到。
+/// 这里用同一套登录态直接取，按时间倒序分页，在本地留一份缓存（最多 12000 条，够画近半年）。
 /// </summary>
 public static class UsageRecordStore
 {
     private const string Uri = "/user/get_user_device_data";
-    private const string EventKey = "7.1";
     private const int PageLimit = 1000;
 
     /// <summary>一次补齐最多翻几页：近半年大约九千多条，十二页留足余量。</summary>
@@ -125,7 +126,7 @@ public static class UsageRecordStore
     /// 不够就往前翻页补齐；合并后写回缓存。
     /// </summary>
     public static async Task<IReadOnlyList<UsageRecord>> EnsureAsync(
-        MijiaClient client, string did, long uid, DateTime from, DateTime to)
+        MijiaClient client, string did, long uid, DateTime from, DateTime to, DeviceSpec? spec = null)
     {
         var cached = Cached(did).ToList();
         var needBackfill = !Covers(did, from);
@@ -138,7 +139,7 @@ public static class UsageRecordStore
 
         for (var i = 0; i < pages; i++)
         {
-            var page = await FetchPageAsync(client, did, uid, start, end);
+            var page = await FetchPageAsync(client, did, uid, start, end, spec);
             if (page.Count == 0)
             {
                 // 这一段确实没有更早的记录了：覆盖范围算到查询起点
@@ -187,55 +188,68 @@ public static class UsageRecordStore
         a is null || b < a.Value ? b : a;
 
     private static async Task<List<UsageRecord>> FetchPageAsync(
-        MijiaClient client, string did, long uid, DateTime from, DateTime to)
+        MijiaClient client, string did, long uid, DateTime from, DateTime to, DeviceSpec? spec)
     {
         if (to <= from) return new List<UsageRecord>();
+
+        // 规格在就别猜：没有 usage-report 记录事件的机型不去打一个不相干的 7.1
+        var eventKey = spec is null ? "7.1" : spec.UsageRecordEventKey;
+        if (string.IsNullOrEmpty(eventKey)) return new List<UsageRecord>();
 
         var ret = await client.RequestRawAsync(Uri, new
         {
             did,
             uid = uid.ToString(CultureInfo.InvariantCulture),
             type = "event",
-            key = EventKey,
+            key = eventKey,
             time_start = new DateTimeOffset(from).ToUnixTimeSeconds(),
             time_end = new DateTimeOffset(to).ToUnixTimeSeconds(),
             limit = PageLimit
         });
 
         if (!IsOk(ret)) return new List<UsageRecord>();
-        return Parse(ret);
+        return Parse(ret, spec);
     }
 
     private static bool IsOk(JsonElement ret) =>
         ret.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number && c.GetInt32() == 0;
 
     /// <summary>把事件数组拆成一条条记录；同一时间同一组数值只留一条。</summary>
-    private static List<UsageRecord> Parse(JsonElement ret)
+    private static List<UsageRecord> Parse(JsonElement ret, DeviceSpec? spec)
     {
         var list = new List<UsageRecord>();
         if (!ret.TryGetProperty("result", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return list;
 
+        var roles = UsageRoles(spec);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in arr.EnumerateArray())
         {
             if (!item.TryGetProperty("time", out var t) || t.ValueKind != JsonValueKind.Number) continue;
-            if (!item.TryGetProperty("value", out var v) || v.ValueKind != JsonValueKind.String) continue;
+            if (!item.TryGetProperty("value", out var v)) continue;
 
-            var fields = ParseFields(v.GetString() ?? "");
-            if (fields is null) continue;
+            // 云端一般给 JSON 字符串，个别机型直接给数组，两种都收
+            var rawValue = v.ValueKind switch
+            {
+                JsonValueKind.String => v.GetString() ?? "",
+                JsonValueKind.Array => v.GetRawText(),
+                _ => ""
+            };
+
+            var fields = ParseFields(rawValue, roles, spec);
+            if (fields is not { } f) continue;
 
             var unix = t.GetInt64();
-            var sig = $"{unix}|{fields[0]}|{fields[1]}|{fields[2]}|{fields[3]}";
+            var sig = $"{unix}|{f.WaterL}|{f.GasL}|{f.Seconds}|{f.TargetTemp}";
             if (!seen.Add(sig)) continue;
 
             list.Add(new UsageRecord
             {
                 Time = DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime,
-                WaterL = fields[0],
-                GasL = fields[1],
-                Seconds = fields[2],
-                TargetTemp = fields[3]
+                WaterL = f.WaterL,
+                GasL = f.GasL,
+                Seconds = f.Seconds,
+                TargetTemp = f.TargetTemp
             });
         }
 
@@ -243,28 +257,133 @@ public static class UsageRecordStore
         return list;
     }
 
-    /// <summary>value 是 [{piid:1,value:22},{piid:2,value:46},{piid:3,value:427},{piid:4,value:48}] 这种数组。</summary>
-    private static int[]? ParseFields(string raw)
+    /// <summary>使用记录里的四类出参。</summary>
+    private enum UsageField
+    {
+        Water,
+        Gas,
+        Time,
+        Temp
+    }
+
+    /// <summary>
+    /// 事件出参 piid → 含义。规格里有 usage-report 就按属性名认；
+    /// 认不出来（老机型/规格缺失）退回位置约定：piid 1 水、2 气、3 用时、4 温度。
+    /// 值为 null 表示忽略这个 piid。
+    /// </summary>
+    private static Dictionary<int, (UsageField Field, double Factor)> UsageRoles(DeviceSpec? spec)
+    {
+        var map = new Dictionary<int, (UsageField, double)>();
+        if (spec is not { } s) return map;
+
+        foreach (var p in s.UsageRecordArgs)
+        {
+            var field = FieldOf(p.Name);
+            if (field is null) continue;
+            // used-time 按分钟上报，记录里统一存秒
+            var factor = field == UsageField.Time ? TimeFactor(p) : 1;
+            map[p.Piid] = (field.Value, factor);
+        }
+        return map;
+    }
+
+    private static UsageField? FieldOf(string name) => name switch
+    {
+        "single-water" or "water-consumption" or "water-used" => UsageField.Water,
+        "single-gas" or "gas-consumption" or "gas-used" => UsageField.Gas,
+        "used-time" or "usage-time" or "work-time" or "duration" => UsageField.Time,
+        "temperature" or "target-temperature" => UsageField.Temp,
+        _ => null
+    };
+
+    private static double TimeFactor(SpecPropertyDef prop)
+    {
+        var unit = prop.Unit ?? "";
+        if (unit.Contains("分钟") || unit.Contains("minute")) return 60;
+        // 规格里写了秒就按秒（米家标准模板的 used-time 单位就是 seconds）
+        if (unit.Contains("秒") || unit.Contains("second")) return 1;
+        return prop.Name == "used-time" ? 60 : 1;
+    }
+
+    /// <summary>
+    /// value 是 [{piid:1,value:22},{piid:2,value:46},{piid:3,value:427},{piid:4,value:48}] 这种数组。
+    /// 水按升、气折成升（1 m³ = 1000 L）、用时统一成秒。
+    /// </summary>
+    private static (int WaterL, int GasL, int Seconds, int TargetTemp)? ParseFields(
+        string raw, Dictionary<int, (UsageField Field, double Factor)> roles, DeviceSpec? spec)
     {
         if (raw.Length == 0) return null;
         try
         {
             using var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
-            var vals = new int[4];
+
+            double water = 0, gas = 0, seconds = 0, temp = 0;
+            var gasToM3 = spec?.UsageGasToM3 ?? 0.001;
+
             foreach (var p in doc.RootElement.EnumerateArray())
             {
                 if (!p.TryGetProperty("piid", out var pi) || pi.ValueKind != JsonValueKind.Number) continue;
-                if (!p.TryGetProperty("value", out var va) || va.ValueKind != JsonValueKind.Number) continue;
-                var idx = pi.GetInt32() - 1;
-                if (idx is >= 0 and < 4) vals[idx] = va.GetInt32();
+                if (!TryNumber(p, out var value)) continue;
+
+                var piid = pi.GetInt32();
+                if (!roles.TryGetValue(piid, out var role))
+                {
+                    if (PositionalField(piid) is not { } fallback) continue;
+                    role = fallback;
+                }
+
+                var (field, factor) = role;
+
+                switch (field)
+                {
+                    case UsageField.Water:
+                        water = value;
+                        break;
+                    case UsageField.Gas:
+                        gas = value;
+                        break;
+                    case UsageField.Time:
+                        seconds = value * factor;
+                        break;
+                    case UsageField.Temp:
+                        temp = value;
+                        break;
+                }
             }
-            return vals;
+
+            return ((int)Math.Round(water),
+                (int)Math.Round(gas * gasToM3 * 1000),
+                (int)Math.Round(seconds),
+                (int)Math.Round(temp));
         }
         catch
         {
             return null;
         }
+    }
+
+    private static (UsageField, double)? PositionalField(int piid) => piid switch
+    {
+        1 => (UsageField.Water, 1),
+        2 => (UsageField.Gas, 1),
+        3 => (UsageField.Time, 1),
+        4 => (UsageField.Temp, 1),
+        _ => null
+    };
+
+    private static bool TryNumber(JsonElement p, out double value)
+    {
+        value = 0;
+        if (!p.TryGetProperty("value", out var va)) return false;
+        if (va.ValueKind == JsonValueKind.Number) { value = va.GetDouble(); return true; }
+        if (va.ValueKind == JsonValueKind.String &&
+            double.TryParse(va.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+        {
+            value = d;
+            return true;
+        }
+        return false;
     }
 
     private static List<UsageRecord> Merge(List<UsageRecord> fetched, List<UsageRecord> cached)

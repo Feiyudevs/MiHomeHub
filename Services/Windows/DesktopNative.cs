@@ -60,6 +60,8 @@ internal static class DesktopNative
     public const int DWMWA_NCRENDERING_POLICY = 2;
     public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     public const int DWMWA_CLOAK = 13;
+    /// <summary>从 Aero Peek / 任务栏预览里排除，影子窗不该被当成一个可切换的窗口。</summary>
+    public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;
     public const int DWMNCRP_DISABLED = 1;
@@ -85,8 +87,12 @@ internal static class DesktopNative
     public const int MDT_EFFECTIVE_DPI = 0;
 
     public const uint GW_HWNDPREV = 3;
+    /// <summary>Z 序里紧跟在给定窗口后面的那个窗口；用来校验影子窗是否正贴在主窗下方。</summary>
+    public const uint GW_HWNDNEXT = 2;
 
     // ---- 窗口消息（Z 序 / 激活） ----
+    public const uint WM_ACTIVATE = 0x0006;
+    public const uint WM_SHOWWINDOW = 0x0018;
     public const uint WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_NCHITTEST = 0x0084;
     /// <summary>别的进程（任务栏 / 托盘 / Alt+Tab / 外壳工具）来问窗口图标。</summary>
@@ -99,6 +105,8 @@ internal static class DesktopNative
     public const uint WM_ENTERSIZEMOVE = 0x0231;
     public const uint WM_EXITSIZEMOVE = 0x0232;
     public const int MA_NOACTIVATE = 3;
+    public const int SC_MASK = 0xFFF0;
+    public const int SC_MINIMIZE = 0xF020;
 
     // ---- WM_NCHITTEST 返回值 ----
     public const int HTTRANSPARENT = -1;

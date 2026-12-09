@@ -157,41 +157,51 @@
         <ctl:DialogPopup.Footer>
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
-                <Grid ColumnDefinitions="Auto,*,Auto">
-                    <!-- 更新频率放在按钮行最左边：勾完卡顺手就能改节奏，不再占列表里一整格；
-                         解释收进悬停提示，这一行只留名字和一个下拉 -->
-                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
-                                ToolTip.Tip="看板读数与曲线多久重算一次，调慢后数字不会一直跳；只影响这块看板，设备卡与首页统计仍按原来的节奏刷新">
-                        <TextBlock Text="更新频率" FontSize="13" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <ctl:OptionPicker VerticalAlignment="Center"
-                                          Options="{Binding BoardRefreshOptions}"
-                                          SelectedValue="{Binding SelectedBoardRefresh, Mode=TwoWay}" />
-                    </StackPanel>
-                    <!-- 恢复默认收到「完成」左边：两颗操作钮连成一组靠右，左边整段让给设置 -->
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Classes="BtnGhost" Height="34" Content="恢复默认"
-                                Command="{Binding ResetTrendCardChoicesCommand}"
-                                ToolTip.Tip="只清掉首页的显隐选择和排序，桌面组件上的卡不动" />
-                        <Button Classes="BtnPrimary" Height="34" Content="完成"
-                                Command="{Binding FinishTrendCardEditCommand}" />
-                    </StackPanel>
-                </Grid>
+                <!-- 恢复默认收到「完成」左边：两颗操作钮连成一组靠右 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8"
+                            VerticalAlignment="Center">
+                    <Button Classes="BtnGhost" Height="34" Content="恢复默认"
+                            Command="{Binding ResetTrendCardChoicesCommand}"
+                            ToolTip.Tip="只清掉首页的显隐选择和排序，桌面组件上的卡不动" />
+                    <Button Classes="BtnPrimary" Height="34" Content="完成"
+                            Command="{Binding FinishTrendCardEditCommand}" />
+                </StackPanel>
             </Border>
         </ctl:DialogPopup.Footer>
         <!-- 列表底部留一段空隙：这层 padding 算在滚动内容里，滚到底能看到最后一排卡和这点留白，
              不是把正文区截短（截短的话最后一张卡会卡在可视区下沿） -->
         <StackPanel Spacing="12" Margin="0,0,0,16">
+            <!-- 一行两项：左边「所有家庭的数据源」开关，右边看板自己的刷新频率。
+                 说明都收进悬停提示，这一行只留名字和控件 -->
+            <Border Classes="Card" Padding="12,10">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Text="所有家庭的数据源" FontSize="13.5"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <ToggleButton Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding DataBoardAllHomes, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanSwitchHome}"
+                                      ToolTip.Tip="打开后加载其他家庭的设备，供卡片选择数据来源" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
+                                VerticalAlignment="Center"
+                                ToolTip.Tip="看板读数与曲线多久重算一次，调慢后数字不会一直跳；只影响这块看板，设备卡与首页统计仍按原来的节奏刷新">
+                        <TextBlock Text="刷新频率" FontSize="13" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <ctl:OptionPicker VerticalAlignment="Center"
+                                          Options="{Binding BoardRefreshOptions}"
+                                          SelectedValue="{Binding SelectedBoardRefresh, Mode=TwoWay}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <TextBlock Text="正在加载其他家庭的设备…" Classes="Hint Sub" Margin="2,-4,0,0"
+                       IsVisible="{Binding IsLoadingAllHomesSources}" />
             <!-- 首页整块隐藏时，桌面开关照常可用；「首页」先停用并在这里说清楚，避免点了没反应 -->
             <Border Background="{DynamicResource AmberSoftBrush}" CornerRadius="10" Padding="12,10"
                     IsVisible="{Binding IsDataBoardHidden}">
                 <TextBlock Text="首页「数据看板」当前整体隐藏：下面的「首页」开关先停用，它只决定重新打开后显示哪些卡；「桌面」照常可用。"
                            FontSize="12.5" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
             </Border>
-            <!-- 桌面组件总开关关着时提前说一声：打开任意一张「桌面」会顺手把总开关也打开 -->
-            <TextBlock Text="桌面组件当前已收起，打开任一「桌面」会同时把桌面组件显示出来。"
-                       Classes="Hint Sub" Margin="2,0,0,0" TextWrapping="Wrap"
-                       IsVisible="{Binding IsDesktopWidgetsOff}" />
             <!-- 左右两列：左列大卡、右列空气小卡。首页上它们本来就在两处，拖动排序也各管各的。
                  右列比左列窄得有限：每行右侧要摆「首页」「桌面」两枚开关，右列太窄时说明会被挤成两行
                  （甲醛、TVOC 这类带单位的说明尤其明显），留够一行文字的宽度再让开关站住。 -->

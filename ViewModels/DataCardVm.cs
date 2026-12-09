@@ -207,6 +207,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.CanPickGasSource,
         DataCardCatalog.Tds => Main.CanPickWaterQualitySource,
         DataCardCatalog.Scale => Main.CanPickScaleMember,
+        "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.CanPickSource ?? false,
         _ => false,
     };
 
@@ -222,6 +223,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.GasSources,
         DataCardCatalog.Tds => Main.WaterQualitySources,
         DataCardCatalog.Scale => Main.ScaleSources,
+        "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SourceOptions ?? Array.Empty<OptionItem>(),
         _ => Array.Empty<OptionItem>(),
     };
 
@@ -236,6 +238,7 @@ public partial class DataCardVm : DesktopZoneVm
             DataCardCatalog.Gas => Main.SelectedGasSource,
             DataCardCatalog.Tds => Main.SelectedWaterQualitySource,
             DataCardCatalog.Scale => Main.SelectedScaleMember,
+            "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SelectedSource ?? "",
             _ => "",
         };
         set
@@ -261,6 +264,9 @@ public partial class DataCardVm : DesktopZoneVm
                 case DataCardCatalog.Gas: Main.SelectedGasSource = value; break;
                 case DataCardCatalog.Tds: Main.SelectedWaterQualitySource = value; break;
                 case DataCardCatalog.Scale: Main.SelectedScaleMember = value; break;
+                case "pm25": case "pm10": case "hcho": case "tvoc": case "co2":
+                    if (_air is not null) _air.SelectedSource = value;
+                    break;
             }
         }
     }

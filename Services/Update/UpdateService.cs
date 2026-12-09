@@ -195,6 +195,45 @@ internal static class UpdateService
 
     private static string StateFile => Path.Combine(AppPaths.Dir, "update", "state.json");
 
+    /// <summary>「跳过此版本」记下的版本号（单独一份文件，不与 24 小时缓存混在一起）。</summary>
+    private static string SkipFile => Path.Combine(AppPaths.Dir, "update", "skipped.txt");
+
+    /// <summary>
+    /// 用户点过「跳过此版本」的版本：只挡自动提示与缓存判定，手动「检查更新」照样能看到。
+    /// 来了更高版本自然不等，强制更新也不受它影响。
+    /// </summary>
+    public static string? SkippedVersion
+    {
+        get
+        {
+            try
+            {
+                if (!File.Exists(SkipFile)) return null;
+                var text = File.ReadAllText(SkipFile).Trim();
+                return text.Length > 0 ? text : null;
+            }
+            catch { return null; }
+        }
+    }
+
+    public static void SkipVersion(string version)
+    {
+        var normalized = SetupFiles.NormalizeVersion(version);
+        if (normalized is null) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SkipFile)!);
+            File.WriteAllText(SkipFile, normalized, new UTF8Encoding(false));
+        }
+        catch { /* 写不进去也只是下次还会提示 */ }
+    }
+
+    private static bool IsSkipped(string version)
+    {
+        var skipped = SetupFiles.NormalizeVersion(SkippedVersion ?? "");
+        return skipped is not null && SetupFiles.CompareVersions(version, skipped) == 0;
+    }
+
     /// <summary>
     /// 本地联调口子：把更新源指到某个目录（放 update.json + 安装包）或任意 HTTP 基地址。
     /// 优先读环境变量 <c>MIHOMEHUB_UPDATE_SOURCE</code>，其次读
@@ -308,7 +347,7 @@ internal static class UpdateService
             return UpdateCheckResult.Failed("检查更新失败：" + (errors.FirstOrDefault() ?? "无法连接更新服务器"));
 
         WriteState(manifest);
-        return Evaluate(manifest);
+        return Evaluate(manifest, ignoreSkip: force);
     }
 
     /// <summary>
@@ -325,7 +364,7 @@ internal static class UpdateService
         return SetupFiles.CompareVersions(githubVersion, backendVersion) > 0 ? github : backend;
     }
 
-    private static UpdateCheckResult Evaluate(UpdateManifest manifest)
+    private static UpdateCheckResult Evaluate(UpdateManifest manifest, bool ignoreSkip = false)
     {
         var latest = SetupFiles.NormalizeVersion(manifest.Version);
         if (latest is null)
@@ -341,8 +380,14 @@ internal static class UpdateService
 
         var cmp = SetupFiles.CompareVersions(latest, CurrentVersion);
         if (cmp > 0)
+        {
+            // 用户点过「跳过此版本」：不再自动提示，也不再挂标题栏提示条；
+            // 手动检查更新（ignoreSkip）或后台标了强制更新时照常给出。
+            if (!ignoreSkip && !manifest.Force && IsSkipped(latest))
+                return new UpdateCheckResult(UpdateState.UpToDate, null, $"{latest} 已跳过，需要时点「检查更新」仍可装");
             return new UpdateCheckResult(UpdateState.Available, manifest,
                 manifest.Force ? $"发现新版本 {latest}（强制更新）" : $"发现新版本 {latest}");
+        }
         if (cmp < 0)
             return new UpdateCheckResult(UpdateState.UpToDate, null, $"{CurrentVersion} 比服务器上的版本还新");
         return new UpdateCheckResult(UpdateState.UpToDate, null, "已是最新版本");

@@ -155,15 +155,24 @@ public static class DeviceStateReader
     {
         var isPurifier = d.CategoryName == "water-purifier";
         var names = isPurifier
-            ? new[] { "cumu-flow-out", "tds-out", "tds-in", "temperature" }
-            : new[] { "water-level", "single-water", "single-gas", "discharge-water", "input-water-temp", "temperature", "status" };
+            ? new[] { "cumu-flow-out", "accumulated-pure-water-output", "ro-flow-total", "tds-out", "tds-in", "temperature" }
+            : new[]
+            {
+                "water-level", "single-water", "single-gas", "water-consumption", "gas-consumption",
+                "discharge-water", "water-flow", "input-water-temp", "input-water-temperature",
+                "temperature", "status"
+            };
 
         foreach (var name in names)
         {
             // status 只认热水器主服务里的那一个
             var prop = name == "status"
                 ? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == name && p.ServiceName == "water-heater")
-                : spec.FindProp(name);
+                // usage-report 里也有个 temperature（记录时的水温），不能顶替热水器的当前水温
+                : name == "temperature" && !isPurifier
+                    ? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == name && p.ServiceName == "water-heater")
+                        ?? spec.FindProp(name)
+                    : spec.FindProp(name);
             if (prop != null) yield return prop;
         }
     }

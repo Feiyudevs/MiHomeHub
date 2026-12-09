@@ -53,20 +53,23 @@ public sealed class DeviceEnergy
 /// 米家「电量统计」云接口（app/v2/user/statistics）：设备只报累计耗电量（power-consumption）时，
 /// 规格本身给不出当天逐小时用了多少，米家 App 里的用电统计走的是云端统计表，这里照同一套口径取。
 ///
-/// key 因型号而异：插座/空调多数是「siid.piid」，一部分空调是固定字面量 powerCost；
-/// 每台设备第一次探测成功后按型号把 key 记进 energy-keys.json，之后不再试错。
-/// 统计维度也分：多数机型只申请了按天，按小时会回 -8（invalid params），所以先按天取、再试小时。
+/// 换算口径（key / 按天数据的维度 / 倍率）一律取 <see cref="EnergyStatTable"/>：这三样只有米家各型号的
+/// 插件包里有官方写法，MIoT 规格不可靠（规格写 kWh 的插座实际是 1e-5 度/格）。表里没有的型号直接不显示电量，
+/// 不再按规格 / 值域 / 量级修倍率——那种"修正"每次冷启动都能修出另一个数。
+///
+/// <c>energy-keys.json</c> 只记这台机器上某型号实际认的 key（老电量空调是 8.6 这种），倍率不允许落盘改。
 /// </summary>
 public static class EnergyStatsService
 {
     private const string HourType = "stat_hour_v3";
-    private const string DayType = "stat_day_v3";
+
+    /// <summary>一台家用设备一天不可能超过这个度数；超过说明表里的口径和数据对不上，宁可不用。</summary>
+    private const double ImpossibleDayKwh = 3000;
 
     private static readonly string KeyFile = Path.Combine(AppPaths.Dir, "energy-keys.json");
     private static readonly Dictionary<string, string> KeyByModel = LoadKeys();
     private static readonly HashSet<string> Logged = new(StringComparer.Ordinal);
     private static readonly HashSet<string> LoggedFail = new(StringComparer.Ordinal);
-    private static readonly HashSet<string> Suspected = new(StringComparer.Ordinal);
     private static readonly SemaphoreSlim Gate = new(2);
 
     /// <summary>这台设备上次探测成功、可直接用的统计 key；没探测过就是 null。</summary>
@@ -74,8 +77,8 @@ public static class EnergyStatsService
         d.Model is { Length: > 0 } model && KeyByModel.TryGetValue(model, out var key) ? key : null;
 
     /// <summary>
-    /// 按型号给出要试的统计 key：power-consumption / electric-power 的 siid.piid，加上空调常见的 powerCost。
-    /// 规格里一个用电属性都没有的设备（灯、开关）直接返回空——它们本来就没有统计表。
+    /// 规格里的用电属性能拼出的统计 key，只用来在取不到数据时写一行日志（说明试过哪些），
+    /// 不再拿它当取数依据。
     /// </summary>
     public static IReadOnlyList<string> CandidateKeys(MijiaDevice d)
     {
@@ -99,122 +102,71 @@ public static class EnergyStatsService
         return keys;
     }
 
-    /// <summary>这台设备是否可能有用电统计（型号已探测到 key，或规格里有用电属性）。
-    /// 中控屏的功耗是整机/回路总功率，不是被控负载，不参与全屋用电统计。</summary>
+    /// <summary>这台设备是否会出用电数据：不是中控屏、不在"口径未定"名单里，且要么有官方口径、要么规格能给 key。</summary>
     public static bool MightHaveStats(MijiaDevice d) =>
-        !CardMetricsCatalog.IsControlPanel(d) &&
-        (CachedKey(d) != null || CandidateKeys(d).Count > 0);
+        !CardMetricsCatalog.IsControlPanel(d) && EnergyStatTable.CanUse(d.Model)
+        && (EnergyStatTable.For(d.Model) != null || CandidateKeys(d).Count > 0);
+
+    /// <summary>
+    /// 这台设备能不能进用电卡：能问到云端统计（<see cref="MightHaveStats"/>），或者自己能报瞬时功率。
+    /// 只有"累计耗电量"一条属性、又拼不出 key 的型号不进来——那种设备只能靠本地差分，算出来的数既不是云端也不是 App。
+    /// </summary>
+    public static bool CanShowEnergy(MijiaDevice d) =>
+        !CardMetricsCatalog.IsControlPanel(d) && EnergyStatTable.CanUse(d.Model)
+        && (EnergyStatTable.For(d.Model) != null || CandidateKeys(d).Count > 0 || d.PowerWatts.HasValue);
 
     /// <summary>
     /// 取一台设备今天（含历史与昨天对比）的云端用电；historyDays 最多 365（接口只留一年）。
-    /// counterKwh 是设备当前累计电量的兜底值（设备还没回读时用本地历史里最后一笔），
-    /// 用来判断云端「日档」是否根本不像当日度数。
+    /// counterKwh 只用在"数据可疑"的日志里做对照，不参与倍率修正。
     /// </summary>
     public static async Task<DeviceEnergy?> FetchTodayAsync(MijiaClient client, MijiaDevice d, int historyDays = 365,
         double? counterKwh = null)
     {
         if (string.IsNullOrEmpty(d.TargetDid)) return null;
+
         var model = d.Model ?? "";
-        var key = CachedKey(d);
-        var lastCode = 0;
-        var lastMessage = "";
-
-        StatSeries? day = null;
-
-        if (key != null)
+        if (!EnergyStatTable.CanUse(model))
         {
-            var cached = await ReadAsync(client, d, key, DayType, historyDays);
-            if (cached.Ok) day = cached;
-            else
-            {
-                lastCode = cached.Code;
-                lastMessage = cached.Message;
-            }
+            if (LoggedFail.Add("blocked|" + model))
+                Log($"口径未定：{d.Name}（{model}）规格与云端对不上、官方系数还没核对完 → 先不显示电量");
+            return null;
         }
 
-        if (day is null)
+        // 官方口径表管的是「这个型号的 key 有没有被改过、按哪个维度、原始值怎么折成度」；
+        // 表里没有的型号照规格取 key——规格里的 siid.piid 就是设备的属性号，统计接口认的正是它
+        // （浦安达保护器规格给 3.1，和插件里写死的 3.1 完全一致）。
+        var official = EnergyStatTable.For(model);
+        var (day, key, dayType) = await ReadDayAsync(client, d, official, historyDays);
+        if (day is null || key is null || dayType is null)
         {
-            foreach (var candidate in CandidateKeys(d))
-            {
-                if (candidate == key) continue;
-                await Gate.WaitAsync();
-                try
-                {
-                    var probe = await ReadAsync(client, d, candidate, DayType, historyDays);
-                    lastCode = probe.Code;
-                    lastMessage = probe.Message;
-                    if (!probe.Ok) continue;
-
-                    if (model.Length > 0 && KeyByModel.TryGetValue(model, out var old) && old != candidate)
-                        Log($"改用电量统计 key：{model} {old} → {candidate}");
-                    Remember(model, candidate);
-                    key = candidate;
-                    day = probe;
-                    break;
-                }
-                finally
-                {
-                    Gate.Release();
-                }
-            }
+            if (LoggedFail.Add("no-data|" + model))
+                Log($"无云统计：{d.Name}（{model}）试过 {string.Join("/", KeysToTry(d, official))}"
+                    + $"（维度 {(official?.DayType ?? EnergyStatTable.Day)}）");
+            return null;
         }
 
-        if (day is null || key is null)
+        // 倍率：官方口径表优先；表里没有的型号按规格里这条属性自己的单位倍率（kWh 就是 1，0.01 度/Wh 编码才缩），
+        // 不再做「日档比累计电量还大就自动 /1000」那种运行期修正——它会每次启动改出一个不同的数。
+        var scale = official?.Scale ?? SpecScaleOf(d, key);
+        var maxDayKwh = day.Items.Count == 0 ? 0 : day.Items.Max(i => i.Value) * scale;
+        if (maxDayKwh > ImpossibleDayKwh)
         {
-            if (LoggedFail.Add(model))
-                Log($"无云统计：{d.Name}（{model}）试过 {string.Join("/", CandidateKeys(d))} code={lastCode} {lastMessage}");
+            var counter = d.EnergyKwh ?? counterKwh;
+            if (LoggedFail.Add("impossible|" + model))
+                Log($"云统计口径对不上：{d.Name}（{model}）日档最高 {maxDayKwh:0.##} 度"
+                    + (counter is { } c ? $"（设备累计 {c:0.##} 度）" : "")
+                    + $"，key={key} 倍率={scale:0.######} 维度={dayType} → 不采用");
             return null;
         }
 
         var energy = new DeviceEnergy { Did = d.TargetDid };
         var today = DateTime.Now.Date;
-        // 云端统计跟设备计数器同一套单位：规格写 0.01 度 / 1Wh 的机型要按倍率缩回来，
-        // 否则一个月用电会被放大 100 / 1000 倍（用户看到 61921 度这种数字）
-        var scale = CounterScaleOf(d, key);
-
-        // 规格给的倍率不一定对得上云端存的口径：有的型号（chuangmi.plug.212a01 补光灯插座）
-        // 云端日档是 0.001Wh 级的细单位，按规格 0.001 度算就把一天 0.39 度放大成 385 度。
-        // 用设备自己报的累计电量当尺子：单日用量不可能比它这一辈子用的电还多；
-        // 对不上就先按 1000 倍往下修一档，还是对不上才当这份数据不能用。
-        // 启动那一刻设备还没回读，就用本地历史里最后一笔计数器顶上。
-        double MaxDayKwh(double s)
-        {
-            var max = 0.0;
-            foreach (var (_, value) in day.Items)
-            {
-                var kwh = NormalizeKwh(value, s);
-                if (kwh > max) max = kwh;
-            }
-            return max;
-        }
-
-        var maxDayKwh = MaxDayKwh(scale);
-        var knownCounter = d.EnergyKwh ?? counterKwh;
-        if (knownCounter is { } counterValue && maxDayKwh > Math.Max(50, counterValue * 3))
-        {
-            var retryScale = scale / 1000.0;
-            var retryMax = MaxDayKwh(retryScale);
-            if (retryMax <= Math.Max(50, counterValue * 3))
-            {
-                if (Suspected.Add(model))
-                    Log($"云统计倍率修正：{d.Name}（{model}）{scale:0.######} → {retryScale:0.######}"
-                        + $"（单日最高 {maxDayKwh:0.##} → {retryMax:0.##} 度，累计电量 {counterValue:0.##} 度，key={key}）");
-                scale = retryScale;
-            }
-            else
-            {
-                if (Suspected.Add(model))
-                    Log($"云统计可疑：{d.Name}（{model}）日档最高 {maxDayKwh:0.##} 度，而累计电量只有 {counterValue:0.##} 度"
-                        + $"（key={key} 倍率={scale:0.###} 条数={day.Items.Count}）→ 不采用，退回本地采样");
-                return null;
-            }
-        }
 
         // 日统计：今天的值就是今天用了多少度；昨天那一笔留着对比；其余日子进历史
         var seenDays = new HashSet<DateTime>();
         foreach (var (time, value) in day.Items)
         {
-            var kwh = NormalizeKwh(value, scale);
+            var kwh = value * scale;
             var date = time.Date;
             if (date == today)
             {
@@ -234,7 +186,7 @@ public static class EnergyStatsService
         if (hourly.Ok)
             foreach (var (time, value) in hourly.Items)
                 if (time.Date == today)
-                    energy.HourlyKwh[time.Hour] = NormalizeKwh(value, scale);
+                    energy.HourlyKwh[time.Hour] = value * scale;
 
         // 只有小时统计、没有日统计时，把小时值加起来当今天的总量
         if (!energy.HasData && energy.HasHourly)
@@ -248,27 +200,77 @@ public static class EnergyStatsService
             var sample = string.Join("/", energy.HourlyKwh.Where(v => !double.IsNaN(v)).Take(6).Select(v => $"{v:0.##}"));
             var daysText = string.Join("/", energy.Days.TakeLast(8).Select(x => $"{x.Date:M-dd}={x.Kwh:0.##}"));
             var monthTotal = energy.Days.Where(x => x.Date >= today.AddDays(-29)).Sum(x => x.Kwh);
-            Log($"统计可用：{d.Name} 型号={model} key={key} 倍率={scale:0.###} 今日={energy.TodayKwh:0.##} 昨日={energy.YesterdayKwh:0.##}"
-                + $" 天数={day.Items.Count} 合计={energy.Days.Sum(x => x.Kwh):0.##} 近30天={monthTotal:0.##} 日档={daysText} 小时样本={sample}");
+            Log($"统计可用：{d.Name} 型号={model} key={key} 维度={dayType} 倍率={scale:0.######}"
+                + $" 今日={energy.TodayKwh:0.##} 昨日={energy.YesterdayKwh:0.##}"
+                + $" 天数={day.Items.Count} 合计={energy.Days.Sum(x => x.Kwh):0.##} 近30天={monthTotal:0.##}"
+                + $" 日档={daysText} 小时样本={sample}");
         }
 
         return energy;
     }
 
-    private static Task<StatSeries> ReadAsync(MijiaClient client, MijiaDevice d, string key,
-        string dataType, int historyDays)
+    /// <summary>按天数据要试的 key 顺序：官方口径（本机记住过的 key → 官方 key → 老电量机型后备 key），
+    /// 表里没有型号时退回规格能拼出的那些。</summary>
+    private static List<string> KeysToTry(MijiaDevice d, EnergyStatSpec? official)
     {
-        var now = DateTime.Now;
-        var days = Math.Clamp(historyDays, 1, 365);
-        var from = dataType == DayType ? now.Date.AddDays(-(days - 1)) : now.Date;
-        return client.GetStatisticsAsync(d.TargetDid, key, dataType, from, now);
+        var order = new List<string>(5);
+        if (CachedKey(d) is { Length: > 0 } cached) order.Add(cached);
+        if (official is { } spec)
+        {
+            if (!order.Contains(spec.Key)) order.Add(spec.Key);
+            if (spec.AltKey is { Length: > 0 } alt && !order.Contains(alt)) order.Add(alt);
+        }
+        else
+        {
+            foreach (var key in CandidateKeys(d))
+                if (!order.Contains(key)) order.Add(key);
+        }
+        return order;
+    }
+
+    /// <summary>按官方口径取按天数据；表里没有的型号照规格的候选 key 试。</summary>
+    private static async Task<(StatSeries? Day, string? Key, string? Type)> ReadDayAsync(MijiaClient client, MijiaDevice d,
+        EnergyStatSpec? official, int historyDays)
+    {
+        var order = KeysToTry(d, official);
+        if (order.Count == 0) return (null, null, null);
+
+        // 官方维度认不到（个别固件没申请这个维度，回 -8）时按标准按天维度再试一次：
+        // 宁可少算也不要整台设备没电，倍率仍然只认表里的官方系数
+        var officialType = official?.DayType ?? EnergyStatTable.Day;
+        var types = officialType == EnergyStatTable.Day
+            ? new[] { officialType }
+            : new[] { officialType, EnergyStatTable.Day };
+
+        foreach (var type in types)
+        {
+            foreach (var key in order)
+            {
+                await Gate.WaitAsync();
+                StatSeries probe;
+                try
+                {
+                    probe = await ReadAsync(client, d, key, type, historyDays);
+                }
+                finally
+                {
+                    Gate.Release();
+                }
+
+                if (!probe.Ok) continue;
+                if (key != official?.Key) Remember(d.Model ?? "", key);
+                return (probe, key, type);
+            }
+        }
+
+        return (null, null, null);
     }
 
     /// <summary>
-    /// 这个统计 key 对应的计数器倍率。key 落在功率（electric-power）上时统计值就是瓦数，
-    /// 不要再乘倍率；只有耗电量计数器（0.01 度 / 瓦时编码）才需要缩。
+    /// 规格给这条属性的单位倍率：耗电量计数器按规格自己的 UnitScale（0.01 度 / 瓦时编码的机型需要缩），
+    /// 功率属性的统计值本身就是瓦数，不缩。
     /// </summary>
-    private static double CounterScaleOf(MijiaDevice d, string key)
+    private static double SpecScaleOf(MijiaDevice d, string key)
     {
         if (d.Spec is not { } spec) return 1;
         var rawKey = key.StartsWith("prop.", StringComparison.OrdinalIgnoreCase) ? key[5..] : key;
@@ -278,19 +280,21 @@ public static class EnergyStatsService
         return 1;
     }
 
-    /// <summary>
-    /// 统计接口的原始值可能是 0.01 度定点数；按量级判断，超过 1 万度/天说明是定点编码，按百分之一缩回。
-    /// 规格描述的倍率优先（0.01 / 0.001），没写时才走量级兜底。
-    /// </summary>
-    public static double NormalizeKwh(double value, double scale = 1)
+    private static Task<StatSeries> ReadAsync(MijiaClient client, MijiaDevice d, string key,
+        string dataType, int historyDays)
     {
-        if (scale > 0 && scale != 1) return value * scale;
-        return value > 10_000 ? value / 100 : value;
+        var now = DateTime.Now;
+        var days = Math.Clamp(historyDays, 1, 365);
+        var daily = dataType is EnergyStatTable.Day or EnergyStatTable.Week;
+        var from = daily ? now.Date.AddDays(-(days - 1)) : now.Date;
+        return client.GetStatisticsAsync(d.TargetDid, key, dataType, from, now);
     }
 
     private static void Remember(string model, string key)
     {
         if (model.Length == 0) return;
+        if (KeyByModel.TryGetValue(model, out var old) && old == key) return;
+        if (KeyByModel.TryGetValue(model, out old)) Log($"改用电量统计 key：{model} {old} → {key}");
         KeyByModel[model] = key;
         try
         {
@@ -316,7 +320,7 @@ public static class EnergyStatsService
         }
     }
 
-    /// <summary>探测结果写进日志文件，方便核对哪些型号拿不到统计表、值域是否合理。</summary>
+    /// <summary>探测结果写进日志文件，方便核对哪些型号对不上口径、哪些还没收录。</summary>
     private static void Log(string message)
     {
         try

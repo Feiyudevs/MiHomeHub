@@ -1219,6 +1219,8 @@ public sealed class MinaClient : IDisposable
 
     private static void SaveToken(MinaToken token)
     {
+        // 临时登录（仅本次生效）：小爱令牌同样不落盘
+        if (!MijiaAuth.PersistToDisk) return;
         try
         {
             var json = JsonSerializer.Serialize(token, new JsonSerializerOptions { WriteIndented = true });

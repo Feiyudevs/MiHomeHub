@@ -594,7 +594,7 @@ public partial class OptionPicker : UserControl
     private void SyncCardPickOpen(bool open)
     {
         var card = this.GetVisualAncestors().OfType<Border>()
-            .FirstOrDefault(b => b.Classes.Contains("TrendCard"));
+            .FirstOrDefault(b => b.Classes.Contains("TrendCard") || b.Classes.Contains("AirCard"));
         if (card is null) return;
 
         if (open)

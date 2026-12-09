@@ -20,8 +20,7 @@ public partial class ScenesView : UserControl
         DetachedFromVisualTree += (_, _) => BindTimerHost(null);
     }
 
-    private void BindTimerHost(MainViewModel? vm)
-    {
+    private void BindTimerHost(MainViewModel? vm)    {
         if (ReferenceEquals(_timerHostVm, vm)) return;
         if (_timerHostVm != null) _timerHostVm.TimerEditorOpened -= OnTimerEditorOpened;
         _timerHostVm = vm;

@@ -119,11 +119,21 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public long SharedOwnerUid { get; set; }
 
     [JsonPropertyName("isOnline")] public bool IsOnline { get; set; }
+
+    /// <summary>
+    /// 米家的链路类型（pid）：0 = Wi-Fi、6 = 蓝牙直连、16 = 蓝牙 Mesh、17 = 设备组、21 = Zigbee。
+    /// 蓝牙设备能不能连通由网关上报，云端在线位偶发滞后，排障时要靠它区分链路。
+    /// </summary>
+    [JsonPropertyName("pid")] public int Pid { get; set; }
+
+    /// <summary>蓝牙链路（蓝牙直连 / 蓝牙 Mesh）：在线位由网关上报，不能按 Wi-Fi 设备那样当成准的。</summary>
+    [JsonIgnore] public bool IsBluetoothLink => Pid is 6 or 16;
+
     [JsonPropertyName("spec_type")] public string SpecType { get; set; } = "";
 
     /// <summary>
     /// 局域网 IP：设备列表原始响应里带 localip（Wi-Fi / 网线接入的设备才有）。
-    /// 中枢网关的「自动化极客版」网页就在这个 IP 的 80 端口，界面直接用它拼地址。
+    /// 中枢网关的「自动化极客版」网页就在这个 IP 上，界面直接用它拼地址。
     /// </summary>
     [JsonPropertyName("localip")] public string LocalIp { get; set; } = "";
 
@@ -751,6 +761,14 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>有没有水表读数：首页用水卡只挑这些设备，没有水表的普通设备不占位置。</summary>
     [JsonIgnore] public bool HasWaterMeter => WaterLiters.HasValue;
 
+    /// <summary>
+    /// 能不能报用水量：本地水表已经读到，或规格里有 usage-report 的耗水量/耗气量
+    /// （燃气热水器按次上报，等第一单洗完才出数，卡片不能等到那时才认这台设备）。
+    /// </summary>
+    [JsonIgnore] public bool HasWaterUsage =>
+        HasWaterMeter || (CategoryName == "water-heater" && Spec is { } s &&
+                          (s.UsageWaterProp != null || s.UsageGasProp != null));
+
     // ===== 用气读数：燃气热水器的「单次用气」累加成只增气表 =====
 
     /// <summary>累计用气量（m³）：把热水器每次完成的「单次用气」累加成一个只增不减的气表。</summary>
@@ -767,6 +785,13 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>有没有气表读数：首页用气卡只挑这些设备。</summary>
     [JsonIgnore] public bool HasGasMeter => GasM3.HasValue;
+
+    /// <summary>
+    /// 能不能报用气量：本地气表已经读到，或规格里带 usage-report 的耗气量。
+    /// 电热水器没有耗气属性，不会被算成气源。
+    /// </summary>
+    [JsonIgnore] public bool HasGasUsage =>
+        HasGasMeter || (CategoryName == "water-heater" && Spec?.UsageGasProp != null);
 
     // ===== 耗材（滤芯/刷头 life-level、电量 battery-level/charge-progress 百分比） =====
 
@@ -850,6 +875,12 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>多路开关/虚拟子设备的每一路可写 on。无规格时为空的集合。</summary>
     [JsonIgnore] public ObservableCollection<SwitchChannelState> Channels { get; } = new();
+
+    /// <summary>
+    /// 米家给每一路起的键名（来自 .sN 子设备名，siid → 键名）；空表示这一路没改过名，
+    /// 沿用规格里的「左键 / 右键」。设备实例随设备列表换代，不落盘。
+    /// </summary>
+    [JsonIgnore] private readonly Dictionary<int, string> _childChannelNames = new();
 
     /// <summary>
     /// 下发/查询真正要打的 did：虚拟子设备 did 形如 &lt;parent&gt;.sN，
@@ -1376,6 +1407,89 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
+    /// 米家把多键开关拆出的 .sN 子设备：名字就是用户在米家里改过的键名（「餐厅灯」「左键-主卧双开」），
+    /// 规格里只有「左键 / 右键」这类出厂描述。子设备名到手后记到 siid 上，再贴回已有通道。
+    /// 返回这一趟有没有哪一路真的换了名字。
+    /// </summary>
+    public bool ApplyChildChannelNames(IEnumerable<MijiaDevice> children)
+    {
+        var changed = false;
+        foreach (var child in children)
+        {
+            if (child.ChannelSiid <= 0) continue;
+            var key = KeyNameFromChild(child);
+            if (key.Length == 0) continue;
+            if (_childChannelNames.TryGetValue(child.ChannelSiid, out var old) &&
+                string.Equals(old, key, StringComparison.Ordinal)) continue;
+            _childChannelNames[child.ChannelSiid] = key;
+            changed = true;
+        }
+        if (changed) ApplyChannelBaseLabels();
+        return changed;
+    }
+
+    /// <summary>子设备名 → 这一路的键名：去掉米家拼在前后的父设备名，只留键名本身。</summary>
+    private string KeyNameFromChild(MijiaDevice child)
+    {
+        var raw = (string.IsNullOrWhiteSpace(child.CloudName) ? child.Name : child.CloudName).Trim();
+        if (raw.Length == 0) return "";
+        var label = TrimParentName(raw, Name);
+        // 本机给父设备改过名时，子设备名里拼的还是云端原名，按这份再截一次
+        if (!string.IsNullOrWhiteSpace(CloudName) &&
+            !string.Equals(CloudName, Name, StringComparison.Ordinal))
+            label = TrimParentName(label, CloudName);
+        return label;
+    }
+
+    /// <summary>
+    /// 去掉「父名-」/「-父名」这种前缀 / 后缀。只在父名前后带分隔符时才截，
+    /// 避免「客厅」把子键「客厅灯」截成「灯」；整串就是父名（米家里没给这一路起名）时返回空。
+    /// </summary>
+    private static string TrimParentName(string label, string parent)
+    {
+        parent = parent?.Trim() ?? "";
+        if (label.Length == 0 || parent.Length == 0) return label;
+        if (string.Equals(label, parent, StringComparison.Ordinal)) return "";
+        if (label.Length <= parent.Length) return label;
+
+        if (label.StartsWith(parent, StringComparison.Ordinal) && IsNameSeparator(label[parent.Length]))
+        {
+            var rest = label[parent.Length..].TrimStart(' ', '-', '—', '·', '_');
+            if (rest.Length > 0) return rest;
+        }
+        else if (label.EndsWith(parent, StringComparison.Ordinal) &&
+                 IsNameSeparator(label[label.Length - parent.Length - 1]))
+        {
+            var head = label[..^parent.Length].TrimEnd(' ', '-', '—', '·', '_');
+            if (head.Length > 0) return head;
+        }
+        return label;
+    }
+
+    /// <summary>
+    /// 每一路的基准名：米家键名优先，规格描述兜底；多路同名时按顺序补「1 / 2 / 3」路序。
+    /// 规格重建、子设备名到手后都走这一遍。
+    /// </summary>
+    private void ApplyChannelBaseLabels()
+    {
+        foreach (var channel in Channels)
+        {
+            var label = _childChannelNames.TryGetValue(channel.Siid, out var cloud) && cloud.Length > 0
+                ? cloud
+                : channel.SpecLabel;
+            if (string.IsNullOrEmpty(label)) label = $"路 {channel.Siid}";
+            if (!string.Equals(channel.Label, label, StringComparison.Ordinal)) channel.Label = label;
+        }
+
+        // 多路墙开的规格 description 常都是「开关」，补上路序才能分辨
+        if (Channels.Count > 1 && Channels.Select(c => c.Label).Distinct().Count() < Channels.Count)
+        {
+            var n = 0;
+            foreach (var c in Channels) c.Label = $"{c.Label} {++n}";
+        }
+    }
+
+    /// <summary>
     /// 按本机保存的绑定关系把真实设备挂回每一路。设备列表刷新、规格重解析后都要重走一遍；
     /// 被绑定设备可能已不在列表里，这时保留 did、设备置空，界面上显示「绑定失效」。
     /// </summary>
@@ -1643,11 +1757,39 @@ public partial class MijiaDevice : ObservableObject
     public bool IsCameraPtzDefault => IsCamera && PtzCameraModels.Contains(Model.ToLowerInvariant());
 
     /// <summary>
-    /// 是否中枢网关（xiaomi.gateway.hub1 等）：只有它在局域网里自带「自动化极客版」网页，
+    /// 已知双镜头（双摄）型号：只用来给默认值，不是准入名单。
+    /// 云端规格里没有镜头数，型号认不全，最终以用户的选择为准（<see cref="AppSettingsStore.GetCameraDualLensChoice"/>）。
+    /// </summary>
+    private static readonly HashSet<string> DualLensCameraModels = new(StringComparer.Ordinal)
+    {
+        "mxiang.camera.c500ch",  // 小米智能摄像机 C500 双摄版
+        "isa.camera.hlmax",      // 小米室外摄像机 CW500 双摄版
+    };
+
+    /// <summary>按型号推出的默认：已知双摄型号默认显示镜头切换，其余默认关。</summary>
+    [JsonIgnore]
+    public bool IsCameraDualLensDefault => IsCamera && DualLensCameraModels.Contains(Model.ToLowerInvariant());
+
+    /// <summary>
+    /// 是否中枢网关（xiaomi.gateway.hub1 等）：局域网里自带「自动化极客版」网页（80 端口），
     /// 抽屉里给它一个可点击的入口。其他网关（多模网关、音箱网关）没有这个页面。
     /// </summary>
     [JsonIgnore]
     public bool IsHub => Model.ToLowerInvariant().Contains("gateway.hub");
+
+    /// <summary>
+    /// 路由器里认出「内置中枢网关」（BE6500 Pro / BE10000 Pro / 全屋路由 Pro 的主路由 …）：
+    /// 型号认不全，只能运行时探一次——在它 8086 端口上认到极客版登录页就记在这里，本次运行不再探。
+    /// 找到后它和独立网关一样能开极客版，家里也算「有中枢」。
+    /// </summary>
+    [property: JsonIgnore]
+    [ObservableProperty] private bool _hasRouterHub;
+
+    /// <summary>这台设备能不能开「自动化极客版」：独立中枢网关，或是探到了内置中枢的路由器。</summary>
+    [JsonIgnore]
+    public bool CanOpenGeek => IsHub || HasRouterHub;
+
+    partial void OnHasRouterHubChanged(bool value) => OnPropertyChanged(nameof(CanOpenGeek));
 
     /// <summary>抽屉里的整机电源开关卡片（开关类走多路通道卡片，不重复显示）。</summary>
     [JsonIgnore] public bool IsPower => HasPower;
@@ -2553,6 +2695,13 @@ public partial class MijiaDevice : ObservableObject
             OnPropertyChanged(nameof(ShowCardPower));
         }
 
+        // 链路类型（pid）：缓存里没有的老数据是 0，刷新后补上，排障才分得清蓝牙 / Wi-Fi
+        if (Pid != other.Pid)
+        {
+            Pid = other.Pid;
+            OnPropertyChanged(nameof(IsBluetoothLink));
+        }
+
         if (!string.Equals(SpecType, other.SpecType, StringComparison.Ordinal))
         {
             SpecType = other.SpecType;
@@ -2575,6 +2724,21 @@ public partial class MijiaDevice : ObservableObject
             // 卡片副标题 = 房间 + 读数，房间变了要一起通知，否则卡片文字不刷新
             SetRoomName(other.RoomName);
         }
+    }
+
+    /// <summary>
+    /// 只对齐在线位（轮询期间从设备列表同步）：卡片、统计、全屋清单都绑在 IsOnline 上，
+    /// 这里连同受它影响的派生属性一起通知，蓝牙设备被网关重新连上后界面能自己变回在线。
+    /// 返回是否真的发生了变化。
+    /// </summary>
+    public bool SetOnlineFromPoll(bool online)
+    {
+        if (IsOnline == online) return false;
+        IsOnline = online;
+        OnPropertyChanged(nameof(IsOnline));
+        OnPropertyChanged(nameof(ShowCardPower));
+        OnPropertyChanged(nameof(ValveStateText));
+        return true;
     }
 
     /// <summary>
@@ -2622,12 +2786,9 @@ public partial class MijiaDevice : ObservableObject
 
         if (Channels.Count > 0)
         {
+            // 键名先按米家子设备名贴（用户改过的「餐厅灯」），没有才用规格里的「左键」；
             // 多路墙开的规格 description 常都是「开关」，补上路序才能分辨
-            if (Channels.Count > 1 && Channels.Select(c => c.Label).Distinct().Count() < Channels.Count)
-            {
-                var n = 0;
-                foreach (var c in Channels) c.Label = $"{c.Label} {++n}";
-            }
+            ApplyChannelBaseLabels();
             HasPower = false;
             RebuildChannelIndexes();
         }
@@ -2706,6 +2867,10 @@ public partial class MijiaDevice : ObservableObject
         }
     }
 
+    /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板。</summary>
+    private static readonly string[] SpeakerExcludeTokens =
+        { ".controller.", "control-panel", ".tv.", "television", "display" };
+
     /// <summary>
     /// 按规格判定音箱能力：音量属性与播放/文本指令动作，决定抽屉控制栏与语音悬浮球入口。
     /// </summary>
@@ -2724,8 +2889,11 @@ public partial class MijiaDevice : ObservableObject
         var next = spec.FindAction("next");
         var playingState = spec.PlayingState;
 
-        // 只认音箱大类或真的带文本指令；电视也有 volume + play/pause，不能按「音量+播放」误判成音箱
-        IsSpeaker = isSpeakerCategory || text != null;
+        // 只认真音箱：中控屏、电视、显示面板的规格里同样带 speaker 服务 + 文本指令，
+        // 光看「有服务 + 有指令」会把这些一起算进来。先按型号挡掉显示/面板类，
+        // 剩下的还要求「有 speaker 服务 且 有文本指令」——电视的 volume/play 也算不出音箱。
+        var looksLikeDisplay = SpeakerExcludeTokens.Any(t => Model.Contains(t, StringComparison.OrdinalIgnoreCase));
+        IsSpeaker = !looksLikeDisplay && (isSpeakerCategory || (spec.HasService("speaker") && text != null));
 
         SpeakerVolumeSiid = volume?.Siid ?? 0;
         SpeakerVolumePiid = volume?.Piid ?? 0;
@@ -2946,12 +3114,14 @@ public partial class MijiaDevice : ObservableObject
     private SwitchChannelState NewChannel(SpecPropertyDef def, DeviceSpec spec)
     {
         var mode = spec.FindSwitchMode(def.Siid);
+        var label = string.IsNullOrEmpty(def.Desc) ? $"路 {def.Siid}" : def.Desc;
 
         return new SwitchChannelState
         {
             Siid = def.Siid,
             Piid = def.Piid,
-            Label = string.IsNullOrEmpty(def.Desc) ? $"路 {def.Siid}" : def.Desc,
+            Label = label,
+            SpecLabel = label,
             Device = this,
             ModePiid = mode?.Piid ?? 0,
             IsMarkedLight = _lightMarks.Contains(def.Siid)
@@ -3005,30 +3175,17 @@ public partial class MijiaDevice : ObservableObject
     public void EnsureFallbackChannels(IEnumerable<MijiaDevice> children)
     {
         if (Spec != null || Channels.Count > 0) return;
+        ApplyChildChannelNames(children);
         foreach (var child in children.Where(c => c.ChannelSiid > 0).OrderBy(c => c.ChannelSiid))
         {
-            var label = string.IsNullOrWhiteSpace(child.Name) ? $"路 {child.ChannelSiid}" : child.Name.Trim();
-            // 子卡名常是「左键-主卧双开」这种带父名的格式：父卡胶囊里只留「左键」，别把整串重复一遍。
-            // 只在父名前后带分隔符时才截，避免「客厅」把子键「客厅灯」截成「灯」
-            if (!string.IsNullOrWhiteSpace(Name))
-            {
-                if (label.StartsWith(Name, StringComparison.Ordinal) &&
-                    label.Length > Name.Length && IsNameSeparator(label[Name.Length]))
-                {
-                    var rest = label[Name.Length..].TrimStart(' ', '-', '—', '·', '_');
-                    if (rest.Length > 0) label = rest;
-                }
-                else if (label.EndsWith(Name, StringComparison.Ordinal) &&
-                         label.Length > Name.Length && IsNameSeparator(label[label.Length - Name.Length - 1]))
-                {
-                    var head = label[..^Name.Length].TrimEnd(' ', '-', '—', '·', '_');
-                    if (head.Length > 0) label = head;
-                }
-            }
+            // 子卡名常是「左键-主卧双开」这种带父名的格式：父卡胶囊里只留「左键」，别把整串重复一遍
+            var label = KeyNameFromChild(child);
+            if (label.Length == 0) label = $"路 {child.ChannelSiid}";
             Channels.Add(new SwitchChannelState
             {
                 Siid = child.ChannelSiid,
                 Label = label,
+                SpecLabel = label,
                 Device = this,
                 IsOn = child.IsOn
             });

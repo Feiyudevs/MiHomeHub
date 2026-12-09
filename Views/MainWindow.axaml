@@ -27,10 +27,11 @@
         x:DataType="vm:MainViewModel"
         Title="MiHomeHub"
         Icon="/Assets/logo.ico"
-        Width="1280" Height="800"
+        Width="1212" Height="732"
         MinWidth="980" MinHeight="620"
         SurfaceCornerRadius="20"
         ShadowMargin="34"
+        UseShadowHost="True"
         KeyDown="OnKeyDown">
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
@@ -497,6 +498,8 @@
         <views:UpdateRequiredDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 更新详情弹窗（标题栏「查看详情」打开，可稍后再装） ================= -->
         <views:UpdateDetailsDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <!-- ================= 换设备弹窗（把自动化里的旧设备一次性换成新设备） ================= -->
+        <views:DeviceReplaceDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 操作日志弹窗（走 DialogPopup 基类：遮罩 + 居中卡片，跨满整个窗口） ================= -->
         <views:LogDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 切换渲染管线后的重启确认（压在设置弹窗之上） ================= -->
@@ -509,18 +512,20 @@
          必须定义在房间行模板之前：StaticResource 按文档顺序查找。 -->
     </Window.Resources>
     <!-- ================= 自绘窗体表面（自定义窗体，无毛玻璃） =================
-         外层留白（Margin 由 CustomWindow 按 ShadowMargin 写入）用来放自绘投影；
-         投影必须画在与裁切不同的 Border 上：同一个 Border 开 ClipToBounds 会把 BoxShadow 裁光。
+         投影由独立影子窗承载（Controls/ShadowWindow.cs），主窗客户区就是卡片：
+         系统看到的窗口大小 = 卡片大小，不再把 34 DIP 投影算进去。
+         这里的 SurfaceShadow 只作为非影子窗模式的回退，影子窗模式下由
+         MainWindow.OnSurfaceGeometryChanged 隐藏，两个 Border 的 Margin 都是 0。
          圆角外形由外层 Border 画（背景 + 1px 描边），内容裁剪交给内层 Border。
-         最大化时 CustomWindow 把两层的 Margin / CornerRadius 一起归零，铺满工作区。 -->
+         最大化时 CustomWindow 把圆角归零，铺满工作区。 -->
     <Grid x:Name="SurfaceHost">
-        <Border x:Name="SurfaceShadow" Margin="34" CornerRadius="20"
+        <Border x:Name="SurfaceShadow" Margin="0" CornerRadius="20"
                 IsHitTestVisible="False"
                 BoxShadow="0 8 24 0 #4D11182B" />
         <!-- 外层只画「背景 + 描边」，不能开 ClipToBounds：圆角裁剪是 1 位掩膜（不带抗锯齿），
              会把描边和圆角边的抗锯齿一起切成硬台阶。内容裁剪下放给内层 SurfaceClip，
              它的圆角比外层小 1（正好落在描边内侧），切出来的台阶盖在同色背景上，看不见。 -->
-        <Border x:Name="RootSurface" Margin="34" CornerRadius="20"
+        <Border x:Name="RootSurface" Margin="0" CornerRadius="20"
                 Background="{DynamicResource BgBrush}"
                 BorderBrush="{DynamicResource WindowLineBrush}"
                 BorderThickness="1">
@@ -531,7 +536,7 @@
                      它参与测量 / 排布，命中测试与打字光标不会错位（RenderTransform 不参与排布，容易留坑）。
                      画布尺寸由 MainWindow.SyncScaleCanvas 按窗口尺寸同步，这里不写死。 -->
                 <LayoutTransformControl x:Name="UiScaleHost">
-                    <Panel x:Name="UiScaleCanvas" Width="1280" Height="800">
+                    <Panel x:Name="UiScaleCanvas" Width="1212" Height="732">
                         <ContentControl x:Name="SurfaceContentHost" />
                     </Panel>
                 </LayoutTransformControl>

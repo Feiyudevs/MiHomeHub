@@ -33,11 +33,14 @@ public static class CameraPlayerHost
     /// 打开（或唤起）这台摄像头的窗。已经在开着就只激活、不重开。
     /// 调用方负责把自己那边的小画面停掉，避免同一个摄像头解两路。
     /// <paramref name="startMuted"/> 为空时按全局「打开时静音」；从监控大屏放大时传这一格当前的状态。
+    /// <paramref name="secondLens"/> 从大屏「镜头 2」那格放大时传 true：窗里就播第二颗镜头。
     /// </summary>
-    public static void Open(MainViewModel main, MijiaDevice device, bool? startMuted = null)
+    public static void Open(MainViewModel main, MijiaDevice device, bool? startMuted = null, bool secondLens = false)
     {
         if (string.IsNullOrEmpty(device.Did)) return;
 
+        // 一台摄像头只开一扇窗：已经在开就直接唤起。镜头不同也不另开（两路同屏是在大屏里，
+        // 窗里两扇抢同一条会话只会互相踢）
         if (Windows.TryGetValue(device.Did, out var existing))
         {
             existing.ShowCentered();
@@ -46,6 +49,7 @@ public static class CameraPlayerHost
 
         var did = device.Did;
         var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted);
+        vm.SecondLens = secondLens;
         var window = new CameraPlayerWindow { DataContext = vm };
         Windows[did] = window;
 

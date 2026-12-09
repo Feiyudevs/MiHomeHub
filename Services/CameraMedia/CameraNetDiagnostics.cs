@@ -158,7 +158,8 @@ internal static class CameraNetDiagnostics
     public static CameraDiagnosis Describe(string? cameraIp, CameraStreamFailure failure, bool batteryPowered = false)
     {
         if (string.IsNullOrEmpty(cameraIp) || !IPAddress.TryParse(cameraIp, out _))
-            return new CameraDiagnosis("画面没打开", failure.Text, "", "没有可用的设备地址", false);
+            return new CameraDiagnosis("画面没打开", failure.Text, "", "没有可用的设备地址", false,
+                Note: "实时画面只支持局域网直连，不支持外网远程查看。");
 
         var locals = LocalIPv4();
         var same = SameSubnet(cameraIp, locals, out var localSummary);
@@ -180,7 +181,7 @@ internal static class CameraNetDiagnostics
             var others = string.Join(" · ", ips.Where(ip => ip != primaryIp));
             return new CameraDiagnosis(
                 "摄像机和电脑不在同一个局域网",
-                "实时画面走局域网直连，不经过云端，跨网段连不上。",
+                "实时画面只支持局域网直连，不经过云端，也不支持外网远程查看；电脑和摄像机连在同一个网络里才能看。",
                 "", log, false,
                 Detail: CameraNoteDetail.AddressPair,
                 AddressA: cameraIp,
@@ -201,41 +202,57 @@ internal static class CameraNetDiagnostics
                 Note: batteryPowered ? "电池供电的机型休眠时也会这样。" : "",
                 Action: "回首页刷新一次设备列表，拿到新地址再试。");
 
+        // 画面源自己的日志比 ping / 防火墙都更接近真相，先按它分三档说。
+        // 这一条必须先认，否则「地址能通 + 防火墙开着」会把用户引到放行规则上白折腾。
+        var (fault, faultLine) = CameraGo2Rtc.RecentStreamFault(TimeSpan.FromMinutes(5));
+
+        // 本机上真会掐这条连接的两件事：跑着的安全软件、被改成「阻止」的出站默认动作。
+        // 他们只进「补充」那一行，不抢主因——装了不等于就是它拦的。
+        var blockers = new List<string>();
+        if (firewall.Suite.Length > 0)
+            blockers.Add($"本机在跑「{firewall.Suite}」，它的网络防护也可能掐这条连接。");
+        if (firewall.OutboundBlocked && !firewall.HasAllowRule)
+            blockers.Add("本机把出站默认动作改成了「阻止」，取流组件也没有放行规则。");
+        var blockerNote = string.Join(" ", blockers);
+        var streamLog = faultLine.Length > 0 ? log + " stream=" + faultLine : log;
+
         // 防火墙里有针对本程序的「阻止」规则：这条最确定，直接点名
         if (firewall.HasBlockRule)
             return new CameraDiagnosis(
                 "防火墙里有规则专门拦着本程序",
                 $"摄像机 {cameraIp} 在线，但 Windows 防火墙里有一条阻止规则，画面数据根本发不出去。",
-                CameraGo2Rtc.ExePath, log, true, true,
+                CameraGo2Rtc.ExePath, streamLog, true, true,
                 Detail: CameraNoteDetail.File,
                 Note: "也可以到「安全中心 → 防火墙和网络保护 → 允许应用通过防火墙」手动放行。");
 
-        // 地址能通、端口不回：拦在出站 UDP 上的可能最大。实测过：防火墙关掉就能连。
-        if (pingOk || arpOk)
+        switch (fault)
         {
-            // 先按 Windows 防火墙说：它是本机唯一能一键改回来的那一层。
-            // 「装了火绒 / 360」只说明它在跑，不代表就是它拦的——放在补充一句里，别抢主因。
-            if (firewall.Enabled)
-            {
-                var extra = firewall.Suite.Length > 0
-                    ? $"本机在跑「{firewall.Suite}」：放行后仍连不上，就到它的白名单里放行同一个文件。"
-                    : "";
+            // 云端 / 鉴权那一步就被拒了：跟本机网络无关
+            case CameraStreamFaultKind.Auth:
                 return new CameraDiagnosis(
-                    "Windows 防火墙没放行实时画面",
-                    $"摄像机 {cameraIp} 能通，但取流组件不在允许列表里，画面出不去。",
-                    CameraGo2Rtc.ExePath, log, true, true,
-                    Detail: CameraNoteDetail.File,
-                    Note: extra);
-            }
+                    "取流组件和摄像机没握上手",
+                    "摄像机的地址是通的，卡在鉴权那一步：多半是登录态过期了，或者取流组件落后于摄像机的新协议。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "先在设置里退出登录、重新扫码，再点一次「打开实时画面」；还不行就把这条日志发给作者。");
 
-            // 防火墙是关的，才轮到安全软件
-            if (firewall.Suite.Length > 0)
+            // 端口都没连上：地址变了，或者路上有东西把非常规端口吞了
+            case CameraStreamFaultKind.NoPort:
                 return new CameraDiagnosis(
-                    $"「{firewall.Suite}」拦住了实时画面",
-                    "Windows 防火墙是关着的，多半是它的网络防护把取流组件的 UDP 拦了。",
-                    CameraGo2Rtc.ExePath, log, true, false,
-                    Detail: CameraNoteDetail.File,
-                    Action: "在它的白名单里放行下面这个文件；没有白名单就先退出它，再点一次「打开实时画面」。");
+                    "摄像机的画面端口连不上",
+                    $"摄像机 {cameraIp} 在线，但它那个画面端口连不上，这一路根本发不出去。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "先退出安全软件的网络防护再试；还这样就回首页刷新一次设备列表，地址可能变了。");
+
+            // 连上了、摄像机不回包：这是设备侧的事，防火墙不背这个锅
+            case CameraStreamFaultKind.NoReply:
+                return new CameraDiagnosis(
+                    "摄像机的画面通道没回话",
+                    $"这台电脑已经连到摄像机 {cameraIp} 上了，是摄像机那边没应握手——不是防火墙拦的。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "先彻底退出手机米家 App 再点一次；还不行就断电重启一次摄像机，等它连回 Wi-Fi 再试。");
         }
 
         // 地址上有设备，但画面通道不理人：路由器隔离
@@ -243,16 +260,18 @@ internal static class CameraNetDiagnostics
             return new CameraDiagnosis(
                 "摄像机的画面通道没有回应",
                 "地址上有设备，但局域网画面通道不通。多半是路由器开了 AP 隔离 / 客户端隔离。",
-                "", log, false,
+                "", streamLog, false,
                 Detail: CameraNoteDetail.AddressTag,
                 AddressA: cameraIp,
                 Tag: mac,
                 Action: "到路由器里关掉 AP 隔离 / 客户端隔离，再点一次。");
 
+        // 地址通、日志里也没留下可读的原因：不再把锅甩给防火墙，本机因素只留在补充里
         return new CameraDiagnosis(
-            "画面握手被拒",
-            "地址能通、防火墙也没拦，多半是米家 App 正占着这台设备的会话。",
-            "", log, false,
-            Action: "把米家 App 里的实时画面退出来，再点一次「打开实时画面」。");
+            "画面没打开",
+            "摄像机的地址是通的，这一路画面就是没取上来。",
+            "", streamLog, false,
+            Note: blockerNote,
+            Action: "先把手机米家 App 里的这台画面退出来再点一次；还这样就把日志发给作者。");
     }
 }

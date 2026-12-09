@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using MiHomeHub.Models;
+using MiHomeHub.Services.Scenes;
 
 namespace MiHomeHub.Services.Timers;
 
@@ -90,6 +91,37 @@ public sealed class HomeTimerRunner : IDisposable
     }
 
     public void Save() => _save(_timers);
+
+    /// <summary>
+    /// 「替换设备」：把定时任务里指向旧设备的动作换到新设备上，属性编号按映射走。
+    /// 上层已经确认每条动作都能映射（映射不了的不让替换），这里只做改写。
+    /// 返回改了几条定时。
+    /// </summary>
+    public int ReplaceDevice(DeviceReplaceMapping map, IReadOnlyCollection<string>? onlyIds = null)
+    {
+        var changed = 0;
+        foreach (var timer in _timers)
+        {
+            if (onlyIds != null && !onlyIds.Contains(timer.Id)) continue;
+
+            var touched = false;
+            foreach (var action in timer.Actions)
+            {
+                if (!string.Equals(action.Did, map.OldDid, StringComparison.Ordinal)) continue;
+                if (!map.TryMapProp(action.Siid, action.Piid, out var siid, out var piid)) continue;
+
+                action.Did = map.NewDid;
+                action.DeviceName = map.NewName;
+                action.Siid = siid;
+                action.Piid = piid;
+                touched = true;
+            }
+            if (touched) changed++;
+        }
+
+        if (changed > 0) Save();
+        return changed;
+    }
 
     /// <summary>新增或更新一条（按 id 覆盖）。</summary>
     public void Upsert(HomeTimer timer)

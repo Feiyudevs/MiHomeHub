@@ -21,8 +21,8 @@ public sealed record AirGrade(double Max, string Label, AirTone Tone);
 
 /// <summary>
 /// 首页「数据看板」里的一张空气小卡：一个指标、一个读数、一个档位。
-/// 判定阈值按国标常用口径（GB/T 18883 甲醛 0.08、TVOC 0.60 mg/m³，PM 按 AQI 分级），
-/// 只用来配色和写一句「优 / 达标 / 超标」，不做正式空气质量报告。
+/// 判定阈值按国标 / 米家口径（GB/T 18883 甲醛 0.08 mg/m³、颗粒物按 AQI 六级、
+/// TVOC 按米家 VOC 指数四档），只用来配色和写一句「优 / 达标 / 超标」，不做正式空气质量报告。
 /// </summary>
 public sealed class AirMetric
 {
@@ -52,13 +52,13 @@ public sealed class AirMetric
     /// <summary>中文说明，只进悬停提示与预览说明。</summary>
     public string Subject { get; }
 
-    /// <summary>展示单位：颗粒物 µg/m³、甲醛与 TVOC mg/m³、二氧化碳 ppm。</summary>
+    /// <summary>展示单位：颗粒物 µg/m³、甲醛 mg/m³、二氧化碳 ppm；TVOC 是米家指数，只写「指数」。</summary>
     public string Unit { get; }
 
-    /// <summary>小数位：颗粒物与二氧化碳取整，甲醛三位、TVOC 两位。</summary>
+    /// <summary>小数位：颗粒物、二氧化碳与 TVOC 取整，甲醛三位。</summary>
     public int Decimals { get; }
 
-    /// <summary>规格按 µg/m³ 报、而卡片按 mg/m³ 展示的指标（甲醛、TVOC）要做千分之一折算。</summary>
+    /// <summary>规格按 µg/m³ 报、而卡片按 mg/m³ 展示的指标（甲醛）要做千分之一折算。</summary>
     public bool NormalizeMicro { get; }
 
     /// <summary>没有对应设备时铺的示例读数。</summary>
@@ -69,7 +69,7 @@ public sealed class AirMetric
 
 /// <summary>
 /// 空气指标表：首页空气小卡、轮询请求、读数回填三处共用同一份定义。
-/// 单位一律按展示口径归一（甲醛 / TVOC 按 mg/m³，颗粒物 µg/m³，二氧化碳 ppm），
+/// 单位一律按展示口径归一（甲醛按 mg/m³，颗粒物 µg/m³，二氧化碳 ppm，TVOC 是米家指数不折单位），
 /// 这样卡片上的阈值判定不必再关心厂商规格写的是哪种单位。
 /// </summary>
 public static class AirMetrics
@@ -81,8 +81,9 @@ public static class AirMetrics
             new AirGrade(35, "优", AirTone.Good),
             new AirGrade(75, "良", AirTone.Good),
             new AirGrade(115, "轻度污染", AirTone.Mild),
-            new AirGrade(250, "中度污染", AirTone.Poor),
-            new AirGrade(double.PositiveInfinity, "重度污染", AirTone.Poor)
+            new AirGrade(150, "中度污染", AirTone.Mild),
+            new AirGrade(250, "重度污染", AirTone.Poor),
+            new AirGrade(double.PositiveInfinity, "严重污染", AirTone.Poor)
         });
 
     public static readonly AirMetric Pm10 = new(
@@ -92,8 +93,9 @@ public static class AirMetrics
             new AirGrade(50, "优", AirTone.Good),
             new AirGrade(150, "良", AirTone.Good),
             new AirGrade(250, "轻度污染", AirTone.Mild),
-            new AirGrade(420, "中度污染", AirTone.Poor),
-            new AirGrade(double.PositiveInfinity, "重度污染", AirTone.Poor)
+            new AirGrade(350, "中度污染", AirTone.Mild),
+            new AirGrade(420, "重度污染", AirTone.Poor),
+            new AirGrade(double.PositiveInfinity, "严重污染", AirTone.Poor)
         });
 
     public static readonly AirMetric Hcho = new(
@@ -105,13 +107,19 @@ public static class AirMetrics
             new AirGrade(double.PositiveInfinity, "超标", AirTone.Poor)
         });
 
+    /// <summary>
+    /// TVOC 报的是米家 VOC 指数，不是 mg/m³ 浓度：米家「关于 VOC」把 1–40 记作优、41–60 良、
+    /// 61–80 中、≥81 差，净化器、空气检测仪回的就是这个指数（个位数很常见）。
+    /// 以前按 GB/T 18883 的 0.60 mg/m³ 去卡，指数 8 被当成 8 mg/m³，卡上直接误报「超标」。
+    /// </summary>
     public static readonly AirMetric Tvoc = new(
-        "tvoc", "tvoc", "TVOC", "TVOC 挥发性有机物", "mg/m³", 2, true, 0.72,
+        "tvoc", "tvoc", "TVOC", "TVOC 挥发性有机物", "指数", 0, false, 12,
         new[]
         {
-            new AirGrade(0.60, "达标", AirTone.Good),
-            new AirGrade(1.00, "偏高", AirTone.Mild),
-            new AirGrade(double.PositiveInfinity, "超标", AirTone.Poor)
+            new AirGrade(40, "优", AirTone.Good),
+            new AirGrade(60, "良", AirTone.Good),
+            new AirGrade(80, "中", AirTone.Mild),
+            new AirGrade(double.PositiveInfinity, "差", AirTone.Poor)
         });
 
     public static readonly AirMetric Co2 = new(
@@ -142,16 +150,21 @@ public static class AirMetrics
                 yield return (metric, prop);
     }
 
-    /// <summary>把规格原始值折算成卡片展示的单位：按 µg/m³ 报的甲醛 / TVOC 收成 mg/m³。</summary>
+    /// <summary>
+    /// 把规格原始值折算成卡片展示的单位：按 µg/m³ 报的甲醛收成 mg/m³。
+    /// 单位写了 µg/m³ / μg/m³ / ug/m 的直接折；规格压根没写单位（或写成 none）时看量程——
+    /// mg/m³ 口径的甲醛量程都在 0–2 之间，量程上限过 10 的一定是 µg/m³，不折就会把
+    /// 42 µg/m³ 读成 42 mg/m³、卡上误报「超标」。
+    /// </summary>
     public static double Normalize(AirMetric metric, SpecPropertyDef prop, double raw)
     {
         if (!metric.NormalizeMicro) return raw;
-        var unit = prop.Unit ?? "";
-        var lower = unit.ToLowerInvariant();
+        var lower = (prop.Unit ?? "").ToLowerInvariant();
         var micro = lower.Contains("µg", StringComparison.Ordinal)
             || lower.Contains("μg", StringComparison.Ordinal)
             || lower.Contains("ug/m", StringComparison.Ordinal)
             || lower.Contains("microgram", StringComparison.Ordinal);
+        if (!micro && prop.HasRange && prop.Max > 10) micro = true;
         return micro ? raw / 1000 : raw;
     }
 
