@@ -183,7 +183,7 @@ public static class DeviceReplaceLocal
                     if (step.Type == HotkeyTargetType.Device && !string.IsNullOrEmpty(step.Id))
                         set.Add(step.Id);
         }
-        catch { }
+        catch { /* 快捷键配置读不出来就跳过这一路引用 */ }
 
         try
         {
@@ -194,7 +194,7 @@ public static class DeviceReplaceLocal
                 if (!string.IsNullOrEmpty(group.CameraDid)) set.Add(group.CameraDid);
             }
         }
-        catch { }
+        catch { /* 桌面分区配置读不出来就跳过这一路引用 */ }
 
         try
         {
@@ -202,7 +202,7 @@ public static class DeviceReplaceLocal
                 foreach (var action in timer.Actions)
                     if (!string.IsNullOrEmpty(action.Did)) set.Add(action.Did);
         }
-        catch { }
+        catch { /* 定时任务读不出来就跳过这一路引用 */ }
 
         foreach (var did in AppSettingsStore.ReferencedDeviceDids())
             if (!string.IsNullOrEmpty(did)) set.Add(did);

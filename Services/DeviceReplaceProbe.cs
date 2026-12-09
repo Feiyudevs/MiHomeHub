@@ -44,7 +44,7 @@ internal static class DeviceReplaceProbe
     {
         _dir = Path.Combine(AppPaths.Dir, "replace-probe");
         Directory.CreateDirectory(_dir);
-        foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { } }
+        foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { /* 上次残留的文件被占用就跳过 */ } }
 
         W($"MiHomeHub 换设备探针  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         W($"输出目录：{_dir}");
@@ -320,7 +320,7 @@ internal static class DeviceReplaceProbe
 
     private static void Dump(string file, JsonNode node)
     {
-        try { File.WriteAllText(Path.Combine(_dir, file), node.ToJsonString(Pretty), Encoding.UTF8); } catch { }
+        try { File.WriteAllText(Path.Combine(_dir, file), node.ToJsonString(Pretty), Encoding.UTF8); } catch { /* 转储失败只影响这份报文，探针继续 */ }
     }
 
     private static void W(string line) => Log.AppendLine(line);
@@ -332,6 +332,6 @@ internal static class DeviceReplaceProbe
             File.WriteAllText(Path.Combine(_dir, "summary.txt"), Log.ToString(), Encoding.UTF8);
             File.WriteAllText(Path.Combine(_dir, "done.flag"), DateTime.Now.ToString("O"));
         }
-        catch { }
+        catch { /* 落盘失败不影响探针退出，日志里已有结论 */ }
     }
 }

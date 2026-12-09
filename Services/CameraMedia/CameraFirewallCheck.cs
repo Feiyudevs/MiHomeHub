@@ -95,7 +95,7 @@ internal static class CameraFirewallCheck
             // 这是 COM 的参数化属性，取不到就按「没改」处理，别让整个探测失败。
             var outboundBlocked = false;
             try { outboundBlocked = (int)policy.DefaultOutboundAction[profile] == 0; }
-            catch { }
+            catch { /* 这条策略取不到就按「没改」处理，不让整个探测失败 */ }
 
             var blocked = false;
             var allowed = false;

@@ -269,7 +269,7 @@ public sealed class DeviceReplaceRunner
             backup.LocalPrefsApplied = prefsApplied;
             WriteBackupFile(backupPath, backup);
         }
-        catch { }
+        catch { /* 备份没写进去不阻断替换，撤销时按「无本机改动」处理 */ }
     }
 
     public static DeviceReplaceBackup? LoadBackup(string path) => ReadBackup(path);
@@ -378,6 +378,6 @@ public sealed class DeviceReplaceRunner
                 .ToList();
             foreach (var file in files) File.Delete(file);
         }
-        catch { }
+        catch { /* 旧备份删不掉就留着，只是目录大一点 */ }
     }
 }

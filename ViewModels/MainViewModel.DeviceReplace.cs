@@ -583,8 +583,8 @@ public partial class MainViewModel : ObservableObject
 
         DeviceSpec? forwardSpec = null;
         DeviceSpec? backSpec = null;
-        try { forwardSpec = await DeviceSpecService.GetAsync(_client!, forward); } catch { }
-        try { backSpec = await DeviceSpecService.GetAsync(_client!, back); } catch { }
+        try { forwardSpec = await DeviceSpecService.GetAsync(_client!, forward); } catch { /* 规格查不到就退化成只按型号还原 */ }
+        try { backSpec = await DeviceSpecService.GetAsync(_client!, back); } catch { /* 同上：拿不到规格不影响撤销 */ }
 
         return new DeviceReplaceMapping
         {
@@ -617,16 +617,16 @@ public partial class MainViewModel : ObservableObject
 
         DeviceSpec? oldSpec = null;
         DeviceSpec? newSpec = null;
-        try { newSpec = await DeviceSpecService.GetAsync(_client!, newDevice); } catch { }
+        try { newSpec = await DeviceSpecService.GetAsync(_client!, newDevice); } catch { /* 规格站没查到时只按型号匹配属性 */ }
 
         if (oldDevice != null)
         {
-            try { oldSpec = await DeviceSpecService.GetAsync(_client!, oldDevice); } catch { }
+            try { oldSpec = await DeviceSpecService.GetAsync(_client!, oldDevice); } catch { /* 同上：旧设备规格拿不到就不做属性映射 */ }
         }
         else if (!string.IsNullOrEmpty(oldModel))
         {
             var probe = new MijiaDevice { Did = oldDid, Name = oldName, Model = oldModel };
-            try { oldSpec = await DeviceSpecService.GetAsync(_client!, probe); } catch { }
+            try { oldSpec = await DeviceSpecService.GetAsync(_client!, probe); } catch { /* 旧设备已删除，规格站没有就只能同型号替换 */ }
         }
 
         return new DeviceReplaceMapping
