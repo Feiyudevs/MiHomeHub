@@ -1468,6 +1468,28 @@ public class MijiaClient : IDisposable
     public async Task SendTextDirectiveWithFlagAsync(string did, int siid, int aiid, string text, object silentFlag)
         => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silentFlag });
 
+    /// <summary>
+    /// 按设备规格下发小爱文本指令：静默标志是布尔还是整数由规格声明决定，
+    /// 被云端判「值错误」时换下一种写法再试（负 code 表示设备没执行，重试不会重复执行）。
+    /// </summary>
+    public async Task SendTextDirectiveAsync(MijiaDevice device, string text, bool silent)
+    {
+        var flags = device.TextDirectiveSilentFlags(silent);
+        for (var i = 0; i < flags.Count; i++)
+        {
+            try
+            {
+                await SendTextDirectiveWithFlagAsync(device.TargetDid, device.TextDirectiveSiid,
+                    device.TextDirectiveAiid, text, flags[i]);
+                return;
+            }
+            catch (DeviceActionRejectedException ex) when (ex.IsParamValueRejected && i < flags.Count - 1)
+            {
+                // 这种写法这台固件不认，换下一种
+            }
+        }
+    }
+
     private static object? ReadValue(JsonElement v) => v.ValueKind switch
     {
         JsonValueKind.True => true,

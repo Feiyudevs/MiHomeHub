@@ -815,6 +815,65 @@
             <Setter Property="BorderBrush" Value="{DynamicResource TrendScaleBrush}" />
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
         </Style>
+        <!-- 用电卡标题旁的倍率入口：和「查看详情」同一套——平时完全收起，指针压到卡片才浮现，
+             不常显、不抢读数；点开就是「电量统计」弹窗。外形照着卡角的数据来源下拉（24 高小胶囊、
+             同款底与细边），宽度随内容走，地方够写「电量倍率」，挤了只留「倍率」两个字
+             （由模板按标题列实测宽切换）。悬停用覆盖层透明度，不做颜色插值，避免深浅之间闪灰 -->
+        <Style Selector="Button.TrendHoverBtn">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="10.5" />
+            <!-- 与下拉触发器上的文字同色：那边最终生效的是主文字色（.pill 的第三档灰被后定义的 TextBlock.Cur 样式盖过），
+                 这里照抄同一个色，别自己再压一档 -->
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Background="{TemplateBinding Background}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0"
+                                    Background="{DynamicResource HoverBrush}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrendCard:pointerover Button.TrendHoverBtn, Border.TrendCard.pick-open Button.TrendHoverBtn">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.TrendHoverBtn:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.TrendHoverBtn:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
         <!-- 体重数值本身就是详情入口：不带按钮外壳，只保留手型和悬停反馈 -->
         <Style Selector="Button.TrendValueBtn">
             <Setter Property="Background" Value="Transparent" />

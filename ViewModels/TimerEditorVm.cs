@@ -272,6 +272,13 @@ public sealed partial class TimerEditorVm : ObservableObject
     public bool DraftIsOption => DraftValue?.IsOption == true;
     public bool DraftIsText => DraftValue?.IsText == true;
 
+    /// <summary>选中的是开关量拆出来的「开 / 关」固定动作：值已在属性那一步定好，不再摆值控件。</summary>
+    [ObservableProperty] private bool _draftFixedSwitch;
+
+    public bool ShowDraftValueEditor => HasDraftValue && !DraftFixedSwitch;
+
+    partial void OnDraftFixedSwitchChanged(bool value) => OnPropertyChanged(nameof(ShowDraftValueEditor));
+
     [ObservableProperty] private bool _isBusy;
 
     [ObservableProperty] private string _draftHint = "先选设备，再选要改的属性";
@@ -293,6 +300,7 @@ public sealed partial class TimerEditorVm : ObservableObject
     partial void OnDraftValueChanged(SceneActionEditItem? value)
     {
         OnPropertyChanged(nameof(HasDraftValue));
+        OnPropertyChanged(nameof(ShowDraftValueEditor));
         OnPropertyChanged(nameof(DraftIsBool));
         OnPropertyChanged(nameof(DraftIsNumber));
         OnPropertyChanged(nameof(DraftIsOption));
@@ -314,6 +322,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         _spec = null;
         CapabilityOptions.Clear();
         DraftValue = null;
+        DraftFixedSwitch = false;
         OnPropertyChanged(nameof(HasCapabilities));
 
         if (device == null)
@@ -348,11 +357,29 @@ public sealed partial class TimerEditorVm : ObservableObject
             return;
         }
 
-        foreach (var p in _spec.Properties
-                     .Where(p => p.Writable && (p.IsBool || p.IsNumeric || p.IsText))
-                     .OrderBy(p => p.ServiceDesc, StringComparer.CurrentCulture)
-                     .ThenBy(p => p.Piid))
+        foreach (var p in _spec.ActionWritableProperties())
         {
+            // 开关量：属性本身保留「开关」，另加「开 / 关」两条固定动作，和自动化「添加动作」同一套口径
+            if (p.IsBool)
+            {
+                CapabilityOptions.Add(new OptionItem
+                {
+                    Label = p.Desc,
+                    Value = $"{p.Siid}.{p.Piid}",
+                    Meta = p.ServiceDesc
+                });
+                foreach (var on in new[] { true, false })
+                {
+                    CapabilityOptions.Add(new OptionItem
+                    {
+                        Label = SwitchActionLabel(p.Desc, on),
+                        Value = $"{p.Siid}.{p.Piid}#{(on ? 1 : 0)}",
+                        Meta = p.ServiceDesc
+                    });
+                }
+                continue;
+            }
+
             CapabilityOptions.Add(new OptionItem
             {
                 Label = string.IsNullOrEmpty(p.Unit) ? p.Desc : $"{p.Desc}（{p.Unit}）",
@@ -368,8 +395,10 @@ public sealed partial class TimerEditorVm : ObservableObject
             return;
         }
 
-        // 编辑已有动作时优先回填它自己的属性；找不到就提示重选，别把值套到别的属性上
-        var preferred = restore is { } a ? $"{a.Siid}.{a.Piid}" : null;
+        // 编辑已有动作时优先回填它自己的属性；开关量按开 / 关对上拆出去的那一条
+        var preferred = restore is { } a
+            ? (a.Kind == "bool" ? $"{a.Siid}.{a.Piid}#{(a.BoolValue ? 1 : 0)}" : $"{a.Siid}.{a.Piid}")
+            : null;
         var picked = preferred == null
             ? CapabilityOptions.FirstOrDefault()
             : CapabilityOptions.FirstOrDefault(o =>
@@ -393,16 +422,26 @@ public sealed partial class TimerEditorVm : ObservableObject
             return;
         }
 
-        DraftHint = "选好属性和值，点「加入动作」";
+        DraftHint = "选好要做的动作，点「加入动作」";
     }
 
     private void BuildDraft()
     {
         DraftValue = null;
         _prop = null;
+        DraftFixedSwitch = false;
 
         var key = SelectedCapabilityKey?.ToString() ?? "";
         if (_spec == null || _device == null || key.Length == 0) return;
+
+        // 开关量的候选带「#1 / #0」后缀：同一个属性拆成开、关两条固定动作
+        bool? fixedOn = null;
+        var hash = key.IndexOf('#');
+        if (hash >= 0)
+        {
+            fixedOn = key[(hash + 1)..] == "1";
+            key = key[..hash];
+        }
 
         var seg = key.Split('.');
         if (seg.Length != 2 || !int.TryParse(seg[0], out var siid) || !int.TryParse(seg[1], out var piid))
@@ -413,7 +452,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         _prop = prop;
 
         JsonNode? value;
-        if (prop.IsBool) value = JsonValue.Create(true);
+        if (prop.IsBool) value = JsonValue.Create(fixedOn ?? true);
         else if (prop.Options.Count > 0) value = JsonValue.Create((long)prop.Options[0].Value);
         else if (prop.IsNumeric) value = JsonValue.Create(prop.HasRange ? Math.Round(prop.Min) : 0);
         else value = JsonValue.Create("");
@@ -426,7 +465,18 @@ public sealed partial class TimerEditorVm : ObservableObject
             ["value"] = value
         };
 
+        DraftFixedSwitch = fixedOn.HasValue;
         DraftValue = SceneActionEditItem.Create(write, _device.Name, prop);
+    }
+
+    /// <summary>开关量在属性下拉里的写法：「开关」只留开 / 关，「夜灯开关」写成「夜灯 开 / 夜灯 关」。</summary>
+    private static string SwitchActionLabel(string desc, bool on)
+    {
+        var name = (desc ?? "").Trim();
+        if (name.EndsWith("开关", StringComparison.Ordinal)) name = name[..^2].Trim();
+        if (name is "开/关" or "开 / 关") name = "";
+        var word = on ? "开" : "关";
+        return name.Length == 0 ? word : $"{name} {word}";
     }
 
     /// <summary>把已有动作的值回填到当前草稿（类型按规格走，不按旧 kind 硬套）。</summary>

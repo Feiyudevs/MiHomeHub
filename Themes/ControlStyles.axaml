@@ -1063,9 +1063,39 @@
             <Setter Property="Background" Value="{DynamicResource NavDropLineBrush}"/>
             <Setter Property="CornerRadius" Value="1"/>
         </Style>
+        <!-- ======== 卡片宫格拖拽排序（首页房间 / 智能页场景 / 桌面分区共用一套） ======== -->
+        <!-- 被拎起的那张卡：浮到最上层；拖动全程由页面宿主接管指针，卡内控件不再收事件 -->
+        <!-- 落点线：只有一条，贴着目标卡会让位的那条边。多列宫格竖着画（竖向渐变收口），
+             单列排列横着画（横向渐变收口），方向与笔刷都由拖拽引擎在代码里切；
+             引擎把它放在窗口浮层里，所以不会被面板圆角裁掉、也不会被跟手卡片盖住 -->
+        <Style Selector="Rectangle.CardDropBar">
+            <Setter Property="IsVisible" Value="False"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Fill" Value="{DynamicResource AccentDropVLineBrush}"/>
+            <Setter Property="RadiusX" Value="1.5"/>
+            <Setter Property="RadiusY" Value="1.5"/>
+        </Style>
+        <!-- 竖线：插在左右两侧；横线：单列排列插在上下两行之间 -->
+        <Style Selector="Rectangle.CardDropBar.v">
+            <Setter Property="Fill" Value="{DynamicResource AccentDropVLineBrush}"/>
+        </Style>
+        <Style Selector="Rectangle.CardDropBar.h">
+            <Setter Property="Fill" Value="{DynamicResource NavDropLineBrush}"/>
+        </Style>
+        <!-- 拖拽源：卡片被拎起来后，原位那张占位卡套一圈虚线，一眼看出「这张现在在手上」。
+             用实色主题色，不用落点线那支带透明收口的渐变笔刷：渐变在上下两端是透明的，横边会看不见 -->
+        <Style Selector="Rectangle.CardDragRing">
+            <Setter Property="IsVisible" Value="False"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Fill" Value="Transparent"/>
+            <Setter Property="Stroke" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="StrokeThickness" Value="1.7"/>
+            <Setter Property="StrokeDashArray" Value="4,3"/>
+            <Setter Property="RadiusX" Value="16"/>
+            <Setter Property="RadiusY" Value="16"/>
+        </Style>
         <!-- 侧栏分组小标题 -->
-        <Style Selector="TextBlock.NavCaption">
-            <Setter Property="FontSize" Value="10.5"/>
+        <Style Selector="TextBlock.NavCaption">            <Setter Property="FontSize" Value="10.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
             <Setter Property="Margin" Value="22,14,10,6"/>

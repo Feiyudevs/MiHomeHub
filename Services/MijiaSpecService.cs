@@ -31,6 +31,9 @@ public static class MijiaSpecService
         var schema = new AcControlSchema();
         try
         {
+            // 官方枚举表先就绪，空调模式/风速档位才能拿到官方中文；最多等 3 秒，慢网不阻塞面板
+            try { await MiotStdLib.EnsureLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch { }
             var url = "http://miot-spec.org/miot-spec-v2/instance?type=" + Uri.EscapeDataString(specType);
             var json = await Http.GetStringAsync(url);
             using var doc = JsonDocument.Parse(json);
@@ -50,6 +53,7 @@ public static class MijiaSpecService
 
             if (airSvc is { } airSvcEl)
             {
+                var airSvcType = airSvcEl.GetProperty("type").GetString();
                 schema.ModeSiid = airSvcEl.GetProperty("iid").GetInt32();
                 schema.TempSiid = airSvcEl.GetProperty("iid").GetInt32();
                 foreach (var p in airSvcEl.GetProperty("properties").EnumerateArray())
@@ -60,7 +64,7 @@ public static class MijiaSpecService
                         || type.Contains(":property:ir-mode:", StringComparison.Ordinal))
                     {
                         schema.ModePiid = piid;
-                        FillAcModes(p, schema.Modes);
+                        FillAcModes(p, schema.Modes, airSvcType);
                     }
                     else if (type.Contains(":property:target-temperature:", StringComparison.Ordinal)
                              || type.Contains(":property:ir-temperature:", StringComparison.Ordinal))
@@ -111,7 +115,7 @@ public static class MijiaSpecService
                     if (type.Contains(":property:fan-level:", StringComparison.Ordinal))
                     {
                         schema.FanPiid = p.GetProperty("iid").GetInt32();
-                        FillOptions(p, schema.Fans);
+                        FillOptions(p, schema.Fans, fanSvc.GetProperty("type").GetString(), "fan-level");
                     }
                 }
             }
@@ -134,21 +138,25 @@ public static class MijiaSpecService
             ? type.Split(':').ElementAtOrDefault(3) ?? ""
             : "";
 
-    /// <summary>空调模式枚举：红外规格只带英文 description，按空调场景固定中文化（Fan 是送风而非风扇）。</summary>
-    private static void FillAcModes(JsonElement prop, List<AcOptionItem> into)
+    /// <summary>空调模式枚举：红外规格只带英文 description，优先查官方枚举表，再走固定中文化（Fan 是送风而非风扇）。</summary>
+    private static void FillAcModes(JsonElement prop, List<AcOptionItem> into, string? serviceType)
     {
         if (!prop.TryGetProperty("value-list", out var vl) || vl.ValueKind != JsonValueKind.Array) return;
+        var propName = (prop.TryGetProperty("type", out var pt) ? pt.GetString() ?? "" : "")
+            .Split(':').ElementAtOrDefault(3) ?? "mode";
         foreach (var item in vl.EnumerateArray())
         {
             var value = item.GetProperty("value").GetInt32();
-            var raw = item.TryGetProperty("comment", out var c) && c.GetString() is { Length: > 0 } s ? s
-                : item.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "";
-            into.Add(new AcOptionItem { Value = value, Label = AcModeLabel(value, raw) });
+            var desc = item.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "";
+            var raw = !SpecZh.RawEnglish && item.TryGetProperty("comment", out var c) && c.GetString() is { Length: > 0 } s ? s : desc;
+            var official = MiotStdLib.Value(serviceType, propName, desc);
+            into.Add(new AcOptionItem { Value = value, Label = AcModeLabel(value, raw, official) });
         }
     }
 
-    private static string AcModeLabel(int value, string raw)
+    private static string AcModeLabel(int value, string raw, string? official)
     {
+        if (!string.IsNullOrWhiteSpace(official)) return official;
         var key = raw.Trim().ToLowerInvariant();
         switch (key)
         {
@@ -159,19 +167,24 @@ public static class MijiaSpecService
             case "fan": return "送风";
         }
         var localized = SpecZh.LocalizeValue(raw);
-        return string.IsNullOrWhiteSpace(localized) ? $"模式{value}" : localized;
+        return string.IsNullOrWhiteSpace(localized)
+            ? (SpecZh.Disabled ? $"Mode {value}" : $"模式{value}")
+            : localized;
     }
 
-    /// <summary>解析 value-list 为可选段，优先用中文 comment，其次 description（英文的按词表翻中文）。</summary>
-    private static void FillOptions(JsonElement prop, List<AcOptionItem> into)
+    /// <summary>解析 value-list 为可选段：官方枚举表 → 中文 comment → description（英文的按词表翻中文）。</summary>
+    private static void FillOptions(JsonElement prop, List<AcOptionItem> into, string? serviceType, string propertyName)
     {
         if (!prop.TryGetProperty("value-list", out var vl) || vl.ValueKind != JsonValueKind.Array) return;
         foreach (var item in vl.EnumerateArray())
         {
             var value = item.GetProperty("value").GetInt32();
-            var raw = item.TryGetProperty("comment", out var c) && c.GetString() is { Length: > 0 } s ? s
-                : item.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "";
-            var label = string.IsNullOrWhiteSpace(raw) ? $"档{value}" : SpecZh.LocalizeValue(raw);
+            var desc = item.TryGetProperty("description", out var d) ? d.GetString() ?? "" : "";
+            var raw = !SpecZh.RawEnglish && item.TryGetProperty("comment", out var c) && c.GetString() is { Length: > 0 } s ? s : desc;
+            var official = MiotStdLib.Value(serviceType, propertyName, desc);
+            var label = official ?? (string.IsNullOrWhiteSpace(raw)
+                ? (SpecZh.Disabled ? $"Level {value}" : $"档{value}")
+                : SpecZh.LocalizeValue(raw));
             into.Add(new AcOptionItem { Value = value, Label = label });
         }
     }

@@ -323,6 +323,7 @@ public partial class MainViewModel : ObservableObject
         if (d == null || !d.HasEnergyCounter) return;
 
         var now = DateTime.Now;
+        var ratio = EnergyScaleStore.RatioOf(d.TargetDid, EnergyStatsService.AppliedScaleOf(d));
         double? watts = null;
         var how = "";
 
@@ -333,8 +334,8 @@ public partial class MainViewModel : ObservableObject
             var hours = (now - started).TotalHours;
             if (hours >= MinPowerSpanHours && nowKwh > startKwh)
             {
-                watts = (nowKwh - startKwh) / hours * 1000;
-                how = $"本次开 {SpanText(started, now)}，用电 {nowKwh - startKwh:0.00} 度";
+                watts = (nowKwh - startKwh) / hours * 1000 * ratio;
+                how = $"本次开 {SpanText(started, now)}，用电 {(nowKwh - startKwh) * ratio:0.00} 度";
             }
         }
 
@@ -342,15 +343,15 @@ public partial class MainViewModel : ObservableObject
         if (watts == null && !d.IsOn && d.LastRunWatts is { } last && d.LastRunEnd is { } end
             && (now - end).TotalHours <= 12)
         {
-            watts = last;
+            watts = last * ratio;
             how = $"上次运行 {SpanText(d.LastRunStart, end)}";
         }
 
         // 3) 兜底：本地历史里只取「整小时有用电增量」的时段折算，空转的小时整段丢掉
         if (watts == null && ActiveHourPower(d.TargetDid, now) is { } active)
         {
-            watts = active.Watts;
-            how = $"最近 24 小时的开机时段（{active.Hours} 个小时），用电 {active.Kwh:0.00} 度";
+            watts = active.Watts * ratio;
+            how = $"最近 24 小时的开机时段（{active.Hours} 个小时），用电 {active.Kwh * ratio:0.00} 度";
         }
 
         if (watts is not { } value)
@@ -1091,18 +1092,17 @@ public partial class MainViewModel : ObservableObject
         return names.Select(n => new OptionItem { Label = n, Value = n }).ToList();
     }
 
-    /// <summary>这一路当前实际归到的房间：本机单独设过优先，否则跟随父设备；都没有时显示未分配。</summary>
+    /// <summary>这一路当前实际归到的房间：本机单独设过优先，其次米家给这一路分的房间，再跟随父设备。</summary>
     public string GetChannelRoomName(SwitchChannelState? channel)
     {
-        if (channel?.Device is not { } device) return "";
-        var room = AppSettingsStore.GetChannelRoom(device.TargetDid, channel.Siid);
-        if (string.IsNullOrWhiteSpace(room)) room = device.RoomName;
+        if (channel is null) return "";
+        var room = channel.RoomName;
         return string.IsNullOrWhiteSpace(room) ? "未分配房间" : room;
     }
 
     /// <summary>
-    /// 只改一路的房间：和父设备房间相同就清掉本机覆盖，让这个键以后继续跟着父设备走；
-    /// 不同才写入 channelRooms。父卡按键行、拆出去的卡片都同步刷新。
+    /// 只改一路的房间：选回这一路的默认房间（米家分配 / 父设备）就清掉本机覆盖，
+    /// 以后继续跟着米家走；不同才写入 channelRooms。父卡按键行、拆出去的卡片都同步刷新。
     /// </summary>
     private void ApplyChannelRoom(SwitchChannelState channel, string? room)
     {
@@ -1111,11 +1111,12 @@ public partial class MainViewModel : ObservableObject
 
         var value = (room ?? "").Trim();
         if (value.Length > 15) value = value[..15];
-        var followParent = value.Length == 0 ||
-                           string.Equals(value, parent.RoomName, StringComparison.Ordinal);
-        var effective = followParent ? parent.RoomName : value;
+        // 选回这一路的默认房间（米家分配 / 父设备）就清掉本机覆盖，以后继续跟着米家走
+        var followDefault = value.Length == 0 ||
+                            string.Equals(value, channel.DefaultRoom, StringComparison.Ordinal);
+        var effective = followDefault ? channel.DefaultRoom : value;
 
-        AppSettingsStore.SetChannelRoom(parent.TargetDid, channel.Siid, followParent ? null : value);
+        AppSettingsStore.SetChannelRoom(parent.TargetDid, channel.Siid, followDefault ? null : value);
 
         foreach (var d in _allDevices)
         {
@@ -1195,7 +1196,7 @@ public partial class MainViewModel : ObservableObject
         // 换设备后名称 / 房间弹窗回到收起态，不继承上一台展开的样子
         IsDrawerInfoPopupOpen = false;
         // 灯具归类：这台已经按每一路拆成独立卡片时默认展开，少点一次；其他设备仍回到折叠
-        IsDrawerLightMarkPanelOpen = CanSplitIntoChannelCards(device) && IsSwitchSplit(device);
+        IsDrawerLightMarkPanelOpen = CanSplitIntoChannelCards(device) && IsSplitOnScreen(device);
         // 每次打开都回到默认折叠，不继承上一台设备的展开态
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
@@ -1709,6 +1710,26 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 打开一台设备：与 <see cref="TurnOffDeviceAsync"/> 同一条下发路径，只把目标态换成「开」。
+    /// 多路设备逐路开，其余按整机开关开。
+    /// </summary>
+    private async Task TurnOnDeviceAsync(MijiaDevice device)
+    {
+        if (device.Channels.Count > 1)
+        {
+            foreach (var channel in device.Channels.Where(c => !c.IsOn).ToList())
+            {
+                channel.IsOn = true;
+                await ToggleChannelAsync(channel);
+            }
+            return;
+        }
+
+        device.IsOn = true;
+        await ToggleDeviceAsync(device);
+    }
+
+    /// <summary>
     /// 抽屉打开时订阅当前设备的亮度/色温变化（滑动防抖后提交），并异步回填设备可控属性。
     /// 用同一实例反复打开也会重新订阅，避免 ObservableProperty 相同值不触发而漏刷新。
     /// </summary>
@@ -1778,7 +1799,7 @@ public partial class MainViewModel : ObservableObject
                         device.ApplySpec(spec);
                         if (ReferenceEquals(DrawerDevice, device)) BuildSpecPanel(device);
                         // 抽屉里补到规格后才知道这台开关有几路：列表里的按键卡要跟着摊开
-                        if (CanSplitIntoChannelCards(device) && IsSwitchSplit(device))
+                        if (CanSplitIntoChannelCards(device) && IsSplitOnScreen(device))
                         {
                             RebuildVisibleDevices();
                             ApplyFilter();
@@ -2117,7 +2138,7 @@ public partial class MainViewModel : ObservableObject
             {
                 tile.IsDailyEnergy = true;
                 tile.TitleOverride = "日耗电量";
-                tile.ValueText = FormatDailyKwh(_cloudEnergy[device.TargetDid].TodayKwh);
+                tile.ValueText = FormatDailyKwh(CloudTodayOf(device.TargetDid) ?? 0);
             }
             tile.IsShown = selected.Contains(tile.Name);
             DrawerMetricTiles.Add(tile);
@@ -2142,7 +2163,7 @@ public partial class MainViewModel : ObservableObject
     private bool UseDailyEnergy(MijiaDevice device) =>
         _cloudEnergy.TryGetValue(device.TargetDid, out var energy)
         && energy.HasData
-        && (device.EnergyKwh is not { } counter || energy.TodayKwh > counter + 0.005);
+        && (device.EnergyKwh is not { } counter || (CloudTodayOf(device.TargetDid) ?? 0) > counter + 0.005);
 
     /// <summary>今日电量文案：超过 100 度不显示小数，小于 100 保留到两位。</summary>
     private static string FormatDailyKwh(double kwh) =>
@@ -2166,7 +2187,7 @@ public partial class MainViewModel : ObservableObject
                 }
                 if (daily)
                 {
-                    tile.ValueText = FormatDailyKwh(_cloudEnergy[device.TargetDid].TodayKwh);
+                    tile.ValueText = FormatDailyKwh(CloudTodayOf(device.TargetDid) ?? 0);
                     continue;
                 }
             }

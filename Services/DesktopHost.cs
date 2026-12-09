@@ -36,12 +36,6 @@ public static class DesktopHost
     /// </summary>
     private static int _visibleWindowCount;
 
-    /// <summary>
-    /// 运行期临时隐藏（双击桌面切换）：与设置里的总开关分开，
-    /// 不写回 desktop.json，下次启动仍按 <see cref="DesktopLayout.Enabled"/> 显示。
-    /// </summary>
-    private static bool _hiddenByUser;
-
     /// <summary>「桌面在别的实例手里」只往主界面日志提示一次，避免每次开关都刷一行。</summary>
     private static bool _notOwnerLogged;
 
@@ -87,11 +81,11 @@ public static class DesktopHost
 
     public static bool Enabled => _layout.Enabled;
 
-    /// <summary>双击桌面临时收起中（不代表设置里的总开关）。</summary>
-    public static bool HiddenByUser => _hiddenByUser;
+    /// <summary>此刻桌面上是否真有分区在显示（总开关开着）。</summary>
+    public static bool WidgetsVisible => _layout.Enabled;
 
-    /// <summary>此刻桌面上是否真有分区在显示（总开关开着且没被临时收起）。</summary>
-    public static bool WidgetsVisible => _layout.Enabled && !_hiddenByUser;
+    /// <summary>配置里是否还有分区（含媒体 / 空调 / 监控这类默认分区被关掉的情况也算法分区）。</summary>
+    public static bool HasGroups => _layout.Groups.Count > 0;
 
     /// <summary>
     /// 桌面上是否真有组件窗显示着。组件常驻桌面层、按设计永远抢不到前台
@@ -504,7 +498,9 @@ public static class DesktopHost
         }
         EnsureMediaGroup();
         EnsureAcGroup();
-        foreach (var model in _layout.Groups.ToList())
+        // 数据卡先上桌：它们只是一张卡面，建窗最轻，开屏时还能先用骨架占位；
+        // 设备分区建窗慢，排在后面慢慢补，不会把上次就在的数据卡拖到启动末尾才出现。
+        foreach (var model in _layout.Groups.ToList().OrderBy(m => m.IsData ? 0 : 1))
         {
             if (model.IsMedia && _layout.MediaHidden) continue;
             if (model.IsAc && _layout.AcHidden) continue;
@@ -557,7 +553,7 @@ public static class DesktopHost
 
     /// <summary>
     /// 退出登录会把分区窗全部收起（见 <see cref="HideAll"/>），重新登录后按原布局整批放回桌面。
-    /// 总开关关着、或用户双击桌面临时收起时保持收起——那种收起是运行期状态，不该被一次登录顶回来。
+    /// 总开关关着（设置里关掉、托盘或双击桌面收起的都算）时保持收起，不该被一次登录顶回来。
     /// 设备分区的内容会由主视图模型在设备到手后经 <see cref="SyncDevices"/> 重绑。
     /// </summary>
     public static void RestoreAfterLogin()
@@ -570,8 +566,6 @@ public static class DesktopHost
     /// <summary>总开关：关掉只收起窗口，配置与分区内容保留。</summary>
     public static void SetEnabled(bool on)
     {
-        // 设置页重新打开时清掉「双击临时隐藏」，让开关与真实可见性重新对齐
-        _hiddenByUser = false;
         _layout.Enabled = on;
         if (on) ShowAll();
         else HideAll();
@@ -582,31 +576,18 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 双击桌面空白：显示 / 隐藏所有分区。
-    /// 只改运行期状态，不动配置里的总开关；总开关关着时没有可切换的内容。
+    /// 双击桌面空白：收起 / 放回所有分区。
+    /// 拨的就是设置页那枚总开关，收起的决定写进 desktop.json —— 下次启动保持收起，
+    /// 不再像以前那样只对本次运行有效、重启又自己冒回来。
     /// </summary>
     public static void ToggleVisibilityFromDesktop()
     {
-        if (_main == null || !_layout.Enabled) return;
-
-        if (_hiddenByUser)
-        {
-            _hiddenByUser = false;
-            ShowAll();
-            _main.AppendLog("桌面组件已显示");
-        }
-        else
-        {
-            _hiddenByUser = true;
-            HideAll();
-            _main.AppendLog("桌面组件已隐藏");
-        }
+        if (_main == null) return;
+        _main.DesktopWidgetsEnabled = !WidgetsVisible;
     }
 
     /// <summary>
-    /// 托盘菜单的「显示 / 隐藏桌面组件」：直接拨设置页那枚总开关，隐藏 / 显示都写进 desktop.json，
-    /// 下次启动按这次的选择摆放。托盘是常驻入口，跟着运行期临时状态走的话，重启就会自己冒回来。
-    /// （双击桌面的临时收起仍只改运行期状态，见 <see cref="ToggleVisibilityFromDesktop"/>。）
+    /// 托盘菜单的「显示 / 隐藏桌面组件」：同样拨总开关并落盘，与双击桌面共用一条路径。
     /// </summary>
     public static void ToggleFromTray()
     {

@@ -35,6 +35,9 @@ internal sealed class Program
         // 所有只读诊断探针集中在这里：命中就执行并退出（见 Services/Diagnostics/ProbeLauncher）。
         if (ProbeLauncher.RunIfRequested(args)) return;
 
+        // 官方中文规格库先在后台预热，设备面板打开时直接命中；失败不影响启动。
+        _ = System.Threading.Tasks.Task.Run(MiotStdLib.WarmupAsync);
+
         // 窗口尺寸自检（--self-test）：要开真窗口做回归，但不碰单实例互斥体，
         // 否则用户正开着应用时自检会被顶掉、只留下一个唤起信号。
         // 滚动取证（--scroll-probe）同理：自己开一扇窗逐帧推滚动，不抢用户的实例。

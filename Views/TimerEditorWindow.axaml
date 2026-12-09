@@ -291,12 +291,13 @@
 
                         <StackPanel Spacing="6" IsEnabled="{Binding HasCapabilities}">
                             <TextBlock Classes="SecLabel" Text="属性" />
-                            <ctl:OptionPicker Classes="wide"
+                            <ctl:OptionPicker Classes="wide" MetaStrong="True"
                                               Options="{Binding CapabilityOptions}"
                                               SelectedValue="{Binding SelectedCapabilityKey, Mode=TwoWay}" />
                         </StackPanel>
 
-                        <StackPanel Spacing="6" IsVisible="{Binding HasDraftValue}">
+                        <!-- 值：开关量已经在属性里拆成「开 / 关」，这里只服务数值 / 枚举 / 文本 -->
+                        <StackPanel Spacing="6" IsVisible="{Binding ShowDraftValueEditor}">
                             <TextBlock Classes="SecLabel" Text="值" />
                             <Panel>
                                 <ToggleButton Classes="Switch" HorizontalAlignment="Left"

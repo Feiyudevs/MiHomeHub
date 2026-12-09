@@ -274,6 +274,9 @@ public sealed partial class SpecOptionVm : ObservableObject, IPickOption
 
     [ObservableProperty] private bool _isSelected;
 
+    /// <summary>规格下拉从来不进多选模式，这枚多选框不会出现。</summary>
+    public bool ShowCheck { get; set; }
+
     public string Label => Def.Label;
     public int Value => Def.Value;
     public string? Meta => null;

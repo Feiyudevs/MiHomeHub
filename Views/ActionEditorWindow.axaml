@@ -71,14 +71,14 @@
             <StackPanel Spacing="6" IsVisible="{Binding IsActionKindDevice}"
                         IsEnabled="{Binding HasActionCapabilities}">
                 <TextBlock Classes="SecLabel" Text="③ 属性" />
-                <ctl:OptionPicker Classes="wide"
+                <ctl:OptionPicker Classes="wide" MetaStrong="True"
                                   Options="{Binding ActionCapabilityOptions}"
                                   SelectedValue="{Binding SelectedActionCapabilityKey, Mode=TwoWay}" />
             </StackPanel>
 
-            <StackPanel Spacing="6" IsVisible="{Binding IsActionKindDevice}">
-                <TextBlock Classes="SecLabel"
-                           IsVisible="{Binding HasActionDraft}" Text="④ 值" />
+            <!-- ④ 值：开关量已经在上一步拆成「开 / 关」固定动作，这里只服务数值 / 枚举 / 文本 -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowActionValueSection}">
+                <TextBlock Classes="SecLabel" Text="④ 值" />
                 <Panel>
                     <ToggleButton Classes="Switch" HorizontalAlignment="Left"
                                   IsVisible="{Binding DraftIsBool}"

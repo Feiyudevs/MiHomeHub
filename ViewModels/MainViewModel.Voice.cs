@@ -53,21 +53,11 @@ public partial class MainViewModel : ObservableObject
     public VoiceReplyMode CurrentVoiceReplyMode => VoiceReplyPolicy.Parse(VoiceReplyModeKey);
 
     /// <summary>
-    /// 试过、确认不收「出声下发」的音箱（TargetDid）：老固件只认静默标志 true，
-    /// 传 false 云端回 -704220043 值错误。记下来这一轮就别再白试一次。
+    /// 试过、确认不收「出声下发」的音箱（TargetDid）：几种静默标志的写法都被云端判值错误，
+    /// 说明这台固件只肯静默执行。记下来这一轮就别再白试一次。
     /// 只记内存：固件升级后重启应用会重新试。
     /// </summary>
     private readonly HashSet<string> _noSpeakDids = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// 出声下发时第二个参数依次试的写法：布尔 false 最常见；有的固件把标志收成了
-    /// 字符串或数字（同样是值错误子码），换个写法可能就通了。
-    /// 顺序即优先级，第一个被接受的就记住，这台设备以后直接用。
-    /// </summary>
-    private static readonly object[] SpeakFlags = { false, "false", 0 };
-
-    /// <summary>每台设备当前可用的第二个参数下标（<see cref="SpeakFlags"/>）。</summary>
-    private readonly Dictionary<string, int> _speakFlagIndex = new(StringComparer.Ordinal);
 
     /// <summary>浮层底部那行说明：跟着档位变，不用去设置里猜现在用的是哪一档。</summary>
     public string VoiceReplyModeHint => CurrentVoiceReplyMode switch
@@ -454,7 +444,7 @@ public partial class MainViewModel : ObservableObject
                 Log($"{d.Name} 不收出声下发，已退回静默");
             }
 
-            await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, silent: true);
+            await client.SendTextDirectiveAsync(d, text, silent: true);
             // 浮层只回显发下去的内容本身，静默还是出声是内部行为，不写在提示里
             SetVoiceHint(muted ? text : $"{text}（这台音箱只能静默）", false);
             if (muted) Log($"已让小爱静默执行：{text}");
@@ -472,31 +462,37 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 出声下发：第二个参数按 <see cref="SpeakFlags"/> 依次试，被云端判「值错误」就换下一种，
-    /// 通了就记住这台用哪种写法。全都不收返回 false，由调用方退回静默。
+    /// 出声下发：静默标志按规格声明的类型先试（bool 传 false、uint8 传 1），
+    /// 被云端判「值错误」再依次换兼容写法；全都不收返回 false，由调用方退回静默。
     /// 只有「参数值非法」才换写法——其它错误（离线、超时、没执行）换写法只会在设备上重复执行。
     /// </summary>
     private async Task<bool> TrySendSpeakingAsync(MijiaClient client, MijiaDevice d, string text)
     {
-        var start = _speakFlagIndex.TryGetValue(d.TargetDid, out var known) ? known : 0;
-        for (var i = start; i < SpeakFlags.Length; i++)
+        var flags = d.TextDirectiveSilentFlags(silent: false);
+        for (var i = 0; i < flags.Count; i++)
         {
             try
             {
                 await client.SendTextDirectiveWithFlagAsync(
-                    d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, SpeakFlags[i]);
-                if (start != i) Log($"{d.Name} 出声下发改用 {SpeakFlags[i]} 通过");
-                _speakFlagIndex[d.TargetDid] = i;
+                    d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, text, flags[i]);
+                if (i > 0) Log($"{d.Name} 出声下发改用 {FlagText(flags[i])} 通过");
                 return true;
             }
             catch (DeviceActionRejectedException ex) when (ex.IsParamValueRejected)
             {
-                if (i == SpeakFlags.Length - 1) return false;
-                Log($"{d.Name} 不收静默标志 {SpeakFlags[i]}（{ex.Code}），换一种写法再试");
+                if (i == flags.Count - 1) return false;
+                Log($"{d.Name} 不收静默标志 {FlagText(flags[i])}（{ex.Code}），换一种写法再试");
             }
         }
         return false;
     }
+
+    /// <summary>日志里的标志写法：布尔按 true/false，其余按原值。</summary>
+    private static string FlagText(object flag) => flag switch
+    {
+        bool b => b ? "true" : "false",
+        _ => flag.ToString() ?? ""
+    };
 
     private void SetVoiceHint(string text, bool isError)
     {
@@ -1019,7 +1015,7 @@ public partial class MainViewModel : ObservableObject
             {
                 try
                 {
-                    await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label, silent: true);
+                    await client.SendTextDirectiveAsync(d, label, silent: true);
                     sent = true;
                 }
                 catch (Exception ex)
@@ -1091,7 +1087,7 @@ public partial class MainViewModel : ObservableObject
                 {
                     try
                     {
-                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "播放音乐", silent: true);
+                        await client.SendTextDirectiveAsync(d, "播放音乐", silent: true);
                         d.IsPlaying = true;
                         d.PlayingState = 1;
                         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
@@ -1127,14 +1123,14 @@ public partial class MainViewModel : ObservableObject
             {
                 if (d.PlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.PlaySiid, d.PlayAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
-                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "继续播放", silent: true);
+                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d, "继续播放", silent: true);
                 else return await TryMinaPlayOperationAsync(d, "play");
             }
             else
             {
                 if (d.PauseSiid > 0) await client.RunActionAsync(d.TargetDid, d.PauseSiid, d.PauseAiid);
                 else if (d.TogglePlaySiid > 0) await client.RunActionAsync(d.TargetDid, d.TogglePlaySiid, d.TogglePlayAiid);
-                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "暂停播放", silent: true);
+                else if (d.HasTextDirective) await client.SendTextDirectiveAsync(d, "暂停播放", silent: true);
                 else return await TryMinaPlayOperationAsync(d, "pause");
             }
             return true;

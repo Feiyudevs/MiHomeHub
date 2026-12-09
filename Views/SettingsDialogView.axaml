@@ -252,7 +252,7 @@
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
                                           IsChecked="{Binding HideSwitches}" />
                         </Grid>
-                        <!-- 按键独立：多键开关拆成一路一张卡，列表里就能逐路开关，不用每次都进详情 -->
+                        <!-- 按键独立：多键开关 / 带按键的面板拆成一路一张卡，列表里就能逐路开关，不用每次都进详情 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
                                 <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -266,7 +266,7 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="按键独立成卡片" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="双键 / 多键开关在列表里一个键一张卡，直接在卡片上开关"
+                                <TextBlock Text="双键 / 多键开关、带按键的面板在列表里一个键一张卡，直接在卡片上开关"
                                            Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
                             </StackPanel>
                             <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"

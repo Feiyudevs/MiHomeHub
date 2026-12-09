@@ -1198,7 +1198,7 @@
                                         IsVisible="{Binding DrawerDevice.ShowSplitSwitchAction}"
                                         Content="{Binding SplitSwitchKeysActionText}"
                                         Command="{Binding ToggleSplitSwitchKeysCommand}"
-                                        ToolTip.Tip="把这台多键开关的每一路拆成独立卡片，直接在列表里开关（只对这一台生效）" />
+                                        ToolTip.Tip="把这台的每一路按键拆成独立卡片，直接在列表里开关（只对这一台生效）" />
                                 <Button Grid.Column="1" Classes="BtnGhost" Height="30"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                                         FontSize="11.5"

@@ -68,6 +68,10 @@ public static class EnergyStatsService
 
     private static readonly string KeyFile = Path.Combine(AppPaths.Dir, "energy-keys.json");
     private static readonly Dictionary<string, string> KeyByModel = LoadKeys();
+
+    /// <summary>每台设备上一次取数时实际用的倍率。没收录的型号可能按规格单位或 powerCost 兜底，
+    /// 只有这里记得住「这次到底乘了几」，弹窗的原始倍率要跟它一致。</summary>
+    private static readonly Dictionary<string, double> AppliedScale = new(StringComparer.Ordinal);
     private static readonly HashSet<string> Logged = new(StringComparer.Ordinal);
     private static readonly HashSet<string> LoggedFail = new(StringComparer.Ordinal);
     private static readonly SemaphoreSlim Gate = new(2);
@@ -116,6 +120,34 @@ public static class EnergyStatsService
         && (EnergyStatTable.For(d.Model) != null || CandidateKeys(d).Count > 0 || d.PowerWatts.HasValue);
 
     /// <summary>
+    /// 这台设备的原始倍率（原始值 × 倍率 = 度）：官方口径表优先；表里没收录的按规格里耗电量属性的单位倍率
+    /// （规格写 kWh 的多数是 1，0.01 度/Wh 编码的才缩）；连属性都没有就当 1。
+    /// 已经取过数的设备用 <see cref="AppliedScaleOf"/>，那个和看板上的数字严格一致。
+    /// </summary>
+    public static double OriginalScaleOf(MijiaDevice d)
+    {
+        if (EnergyStatTable.For(d.Model) is { } official) return official.Scale;
+        if (d.Spec is { } spec)
+            foreach (var p in spec.Properties)
+                if (p.Name is "power-consumption" or "energy-consumption")
+                    return p.UnitScale > 0 ? p.UnitScale : 1;
+        return 1;
+    }
+
+    /// <summary>原始倍率是不是官方口径表给的；false 表示按规格兜底或默认 1，拿不准，要和米家对一段电量。</summary>
+    public static bool HasOfficialScale(MijiaDevice d) => EnergyStatTable.For(d.Model) is not null;
+
+    /// <summary>
+    /// 这台设备「现在实际在用」的倍率：取过一次数就按当时算出的（和缓存里的电量完全一致），
+    /// 还没取过再按官方表 / 规格兜底。弹窗默认填它，保证和看板上的数字是同一个口径。
+    /// </summary>
+    public static double AppliedScaleOf(MijiaDevice d)
+    {
+        if (d.TargetDid is { Length: > 0 } did && AppliedScale.TryGetValue(did, out var scale)) return scale;
+        return OriginalScaleOf(d);
+    }
+
+    /// <summary>
     /// 取一台设备今天（含历史与昨天对比）的云端用电；historyDays 最多 365（接口只留一年）。
     /// counterKwh 只用在"数据可疑"的日志里做对照，不参与倍率修正。
     /// </summary>
@@ -161,6 +193,7 @@ public static class EnergyStatsService
 
         var energy = new DeviceEnergy { Did = d.TargetDid };
         var today = DateTime.Now.Date;
+        AppliedScale[d.TargetDid] = scale;
 
         // 日统计：今天的值就是今天用了多少度；昨天那一笔留着对比；其余日子进历史
         var seenDays = new HashSet<DateTime>();

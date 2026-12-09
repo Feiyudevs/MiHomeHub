@@ -155,23 +155,14 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         emptySubtitle: "勾选设备或场景加入托盘常用");
 
     /// <summary>
-    /// 点整张卡片：先把本机状态翻过来再下发 —— 与主界面一致，那边是电源键的 TwoWay 绑定先翻好
-    /// <see cref="MijiaDevice.IsOn"/>、命令再按当前值下发；这里没有那层绑定，不翻就等于把现在的状态
-    /// 又发了一遍，点了看不出任何变化。
-    /// 没有开关可拨的（阀门、传感器这类）改成弹控制面板，免得点了没反应。
+    /// 点整张卡片 = 打开设备详情，不再直接拨开关：卡右侧本来就有电源键，想开关按那颗键；
+    /// 整卡一点就换状态太容易误触（只想看一眼参数，结果把设备关了）。场景卡不走这里，点整卡仍是执行。
     /// </summary>
     [RelayCommand]
     private void Tap(MijiaDevice? device)
     {
         if (device == null) return;
-        if (!device.ShowCardPower)
-        {
-            OpenPanel(device);
-            return;
-        }
-        if (device.IsBusy) return;
-        device.IsOn = !device.IsOn;
-        _main.ToggleDeviceCommand.Execute(device);
+        OpenPanel(device);
     }
 
     /// <summary>

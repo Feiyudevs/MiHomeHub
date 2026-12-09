@@ -214,6 +214,13 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>体重卡的成员下拉和首页一样显示成员备注；其余来源下拉只显示设备名。</summary>
     public bool SourceShowMeta => _def.Key == DataCardCatalog.Scale;
 
+    /// <summary>用电 / 用水 / 用气可以多台叠加：来源下拉是多选，勾哪几台就只叠哪几台。</summary>
+    public bool SourceMulti => _def.Key is DataCardCatalog.Power or DataCardCatalog.Water or DataCardCatalog.Gas;
+
+    public string SourceAllLabel => "全部设备（叠加）";
+
+    public string SourceSummary => "叠加 {0} 台";
+
     public IReadOnlyList<OptionItem> SourceOptions => _def.Key switch
     {
         DataCardCatalog.Temp => Main.TempSources,
@@ -372,6 +379,12 @@ public partial class DataCardVm : DesktopZoneVm
     public override string EmptyHint => "";
 
     public override bool IsEmpty => false;
+
+    /// <summary>
+    /// 开屏首轮同步还没结束：卡窗已经贴在原位，但先铺一层骨架，不从「—」或示例读数起步；
+    /// 同步收尾后由首页看板把真实内容（或明确的预览态）一次换上。
+    /// </summary>
+    public bool IsLoading => Main.IsBootSyncing;
 
     protected override string DangerText => "移除数据卡";
 
@@ -534,6 +547,14 @@ public partial class DataCardVm : DesktopZoneVm
     private void OnMainPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not { } n) return;
+        // 开屏同步的起收尾要同时切骨架显隐并补一拍内容，不等下一次读数
+        if (n is nameof(MainViewModel.IsBootSyncing) or nameof(MainViewModel.SyncPending))
+        {
+            // 先按收尾这一拍的最终值铺好，再收起骨架：避免底色透出来时还挂着旧的「—」
+            Refresh();
+            OnPropertyChanged(nameof(IsLoading));
+            return;
+        }
         if (!IsTrendSignal(n)) return;
         QueueRefresh();
     }

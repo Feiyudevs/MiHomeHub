@@ -193,6 +193,10 @@
                     <!-- 分区标题栏图钉的开启态：品牌紫提亮一档，压得住卡片底色 -->
                     <SolidColorBrush x:Key="PinBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#247C5CFC"/>
+                    <!-- 动作属性下拉里的服务名胶囊（强副标题档）：淡紫底 + 半透明描边，
+                         同名属性多时靠它区分，比普通房间胶囊更立得住 -->
+                    <SolidColorBrush x:Key="MetaTagFillBrush" Color="#339B8CFF"/>
+                    <SolidColorBrush x:Key="MetaTagLineBrush" Color="#669B8CFF"/>
                     <!-- 侧栏选中底 + 左侧竖条：两支同色系（品牌紫），比全局 AccentBrush 的亮紫再压深一档。
                          底色比 AccentSoftBrush 再压重一档，压在半透明卡面上选中行才立得住；
                          竖条是同一支紫的实心档，缩到 3×18 也读得出是「当前页」 -->
@@ -211,6 +215,13 @@
                     <!-- 卡片拖拽落点的框线：淡填充 + 亮描边，同属主色系 -->
                     <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
                     <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <!-- 卡片拖拽竖向落点线：多列宫格插在左右两侧时用，两端透明收口 -->
+                    <LinearGradientBrush x:Key="AccentDropVLineBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#008B7CFF" Offset="0"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.16"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.84"/>
+                        <GradientStop Color="#008B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
                     <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
                     <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：全应用统一走品牌主色 #7C5CFC 的实心档（与电源键开启态同色相）。
@@ -642,6 +653,9 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PinBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#1F6D5BE3"/>
+                    <!-- 动作属性下拉里的服务名胶囊（强副标题档）：与深色段同一套做法，浅底上紫味更淡 -->
+                    <SolidColorBrush x:Key="MetaTagFillBrush" Color="#1F6D5BE3"/>
+                    <SolidColorBrush x:Key="MetaTagLineBrush" Color="#4D6D5BE3"/>
                     <!-- 侧栏选中底 + 左侧竖条：与深色主题同一套做法，浅底上底色压到 20% 紫，
                          竖条用实心品牌紫 #7C5CFC，和底色同色系 -->
                     <SolidColorBrush x:Key="NavSelBgBrush" Color="#336D5BE3"/>
@@ -654,6 +668,13 @@
                     <SolidColorBrush x:Key="GlassAccentTextStrongBrush" Color="#D8CEFF"/>
                     <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
                     <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <!-- 卡片拖拽竖向落点线：与深色段同一档，多列宫格插在左右两侧时用 -->
+                    <LinearGradientBrush x:Key="AccentDropVLineBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#008B7CFF" Offset="0"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.16"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.84"/>
+                        <GradientStop Color="#008B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
                     <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
                     <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：浅底上直接用取色到的实心紫 #7C5CFC，悬停亮一档、按压深一档 -->

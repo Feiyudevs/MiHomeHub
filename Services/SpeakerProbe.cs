@@ -187,6 +187,17 @@ internal static class SpeakerProbe
         return map.TryGetValue((did, 3, 1), out var v) ? Show(v) : "<null>";
     }
 
+    /// <summary>动作入参的 piid / 属性名 / 类型，用来核对静默标志该传布尔还是整数。</summary>
+    private static string InputText(DeviceSpec spec, SpecActionDef action)
+    {
+        if (action.Inputs.Count == 0) return "";
+        var parts = action.Inputs.Select(piid =>
+            spec.FindProp(action.Siid, piid) is { } prop
+                ? $"{piid}:{prop.Name}/{prop.Format}"
+                : piid.ToString());
+        return " [" + string.Join(", ", parts) + "]";
+    }
+
     /// <summary>
     /// 文本指令探针：给指定 did（留空则全部音箱）下发 execute-text-directive，
     /// 把云端原始回包（含每条 code / message）落盘，区分「没送到设备」还是「送到了但设备不执行」。
@@ -249,17 +260,24 @@ internal static class SpeakerProbe
             foreach (var a in spec.Actions.Where(a => a.Name.Contains("text", StringComparison.Ordinal) ||
                                                       a.Name.Contains("music", StringComparison.Ordinal) ||
                                                       a.Name is "play" or "pause" or "wake-up" or "play-radio"))
-                W($"   action siid={a.Siid} aiid={a.Aiid} name={a.Name} 入参={a.InputCount}");
+                W($"   action siid={a.Siid} aiid={a.Aiid} name={a.Name} 入参={a.InputCount}{InputText(spec, a)}");
 
             if (text_ == null) { W("   !! 规格里没有 execute-text-directive，App 会判「不支持文本指令」"); continue; }
 
-            // 一次下发三种入参形态，看云端 code 是否不同（成功一般是 0）
-            var variants = new (string Label, object Args)[]
+            var silentArg = SpeakerTextDirective.SilentArg(spec);
+            W(silentArg == null
+                ? "   静默入参：规格没声明"
+                : $"   静默入参：siid={silentArg.Siid} piid={silentArg.Piid} format={silentArg.Format} " +
+                  $"值表=[{string.Join(" / ", silentArg.Options.Select(o => $"{o.Value}={o.RawLabel}"))}]");
+
+            // 按规格声明的类型各下发一次（布尔 / 整数），外加不传第二参数的形态
+            var variants = new List<(string Label, object Args)>();
+            foreach (var silent in new[] { false, true })
             {
-                ("[文本,false]", new object[] { text, false }),
-                ("[文本,true]", new object[] { text, true }),
-                ("[文本]", new object[] { text }),
-            };
+                var flag = SpeakerTextDirective.SilentFlags(silentArg, silent)[0];
+                variants.Add(($"静默={silent} [{text},{flag}]", new object[] { text, flag }));
+            }
+            variants.Add(($"[{text}]", new object[] { text }));
 
             // 探针里的设备没经过 ApplySpec，TargetDid 还是空的，直接打 did 即可（音箱没有虚拟子设备）
             var target = string.IsNullOrEmpty(d.TargetDid) ? d.Did : d.TargetDid;

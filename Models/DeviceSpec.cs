@@ -155,6 +155,13 @@ public sealed class SpecActionDef
     public required string Desc { get; init; }
     public required string ServiceDesc { get; init; }
     public int InputCount { get; init; }
+
+    /// <summary>
+    /// 入参属性 piid（同一服务内），顺序就是下发时 in 数组的顺序。
+    /// 必须保留顺序和类型：小爱文本指令的第二个入参在规格里有的型号是 bool、有的是 uint8，
+    /// 传错类型整条动作会被云端按「值错误」拒掉。
+    /// </summary>
+    public List<int> Inputs { get; init; } = new();
 }
 
 /// <summary>规格里的一个事件。arguments 是同一服务里作为出参的属性 piid 列表。</summary>
@@ -298,6 +305,62 @@ public sealed class DeviceSpec
     public SpecPropertyDef? AnyWritableOn =>
         Properties.FirstOrDefault(p => p.Writable && p.IsBool && p.IsOn);
 
+    /// <summary>
+    /// 「添加动作」里可写属性的顺序：总开关 → 其它开关 → 常用控制（亮度 / 色温 / 模式 / 风速 / 温度…）
+    /// → 其余布尔项 → 其它设置项。同名属性出现在多个服务里时，带开关的服务排在前面，
+    /// 真正的总开关服务（switch / outlet）最前；同分保持规格里的原始顺序。
+    /// </summary>
+    public List<SpecPropertyDef> ActionWritableProperties()
+    {
+        var writable = Properties
+            .Where(p => p.Writable && (p.IsBool || p.IsNumeric || p.IsText))
+            .ToList();
+
+        // 服务重要度：0 = 真总开关服务；1 = 带可写开关的服务；2 = 其余
+        var serviceRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in writable.Where(p => p.IsBool && p.IsOn))
+        {
+            var rank = p.InSwitchService ? 0 : 1;
+            if (!serviceRank.TryGetValue(p.ServiceName, out var old) || rank < old)
+                serviceRank[p.ServiceName] = rank;
+        }
+
+        return writable
+            .Select((p, index) => (Prop: p, Index: index))
+            .OrderBy(x => ActionPropRank(x.Prop))
+            .ThenBy(x => serviceRank.TryGetValue(x.Prop.ServiceName, out var r) ? r : 2)
+            .ThenBy(x => x.Index)
+            .Select(x => x.Prop)
+            .ToList();
+    }
+
+    /// <summary>动作属性的重要度：0 总开关/分路开关、1 常用控制、2 其它开关、3 其它设置。</summary>
+    private static int ActionPropRank(SpecPropertyDef p)
+    {
+        if (p.IsBool && p.IsOn) return 0;
+        if (IsCommonActionProp(p)) return 1;
+        if (p.IsBool) return 2;
+        return 3;
+    }
+
+    /// <summary>「加进自动化里最常写」的一批属性（空调温度、灯亮度色温、窗帘开合、音量都在内）。</summary>
+    private static readonly string[] CommonActionNames =
+    {
+        "brightness", "color-temperature", "color-temp", "color", "mode",
+        "target-temperature", "temperature", "fan-speed", "fan-level", "wind-speed",
+        "speed", "swing", "horizontal-swing", "vertical-swing", "position",
+        "volume", "mute", "scene", "humidity", "target-humidity"
+    };
+
+    private static bool IsCommonActionProp(SpecPropertyDef p)
+    {
+        if (CommonActionNames.Contains(p.Name)) return true;
+        var desc = p.Desc;
+        return desc.Contains("亮度") || desc.Contains("色温") || desc.Contains("模式")
+            || desc.Contains("风速") || desc.Contains("温度") || desc.Contains("音量")
+            || desc.Contains("开合") || desc.Contains("湿度");
+    }
+
     public SpecPropertyDef? FindMetric(string name)
     {
         var p = Properties.FirstOrDefault(x => x.Readable && x.Name == name);
@@ -408,6 +471,12 @@ public sealed class DeviceSpec
 
     public SpecActionDef? FindAction(params string[] names) =>
         Actions.FirstOrDefault(a => names.Contains(a.Name, StringComparer.Ordinal));
+
+    /// <summary>动作的第 index 个入参属性（in 里放的是同一服务的 piid），解析不到返回 null。</summary>
+    public SpecPropertyDef? ActionInput(SpecActionDef action, int index) =>
+        index >= 0 && index < action.Inputs.Count
+            ? Properties.FirstOrDefault(p => p.Siid == action.Siid && p.Piid == action.Inputs[index])
+            : null;
 
     /// <summary>
     /// 某一路开关的工作模式属性（switch.mode）。只认值表里带无线 / 凌动的，

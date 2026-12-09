@@ -484,6 +484,8 @@
         <views:EnvDetailDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 「数据看板」卡片显隐弹窗（标题旁「编辑」唤出） ================= -->
         <views:TrendCardDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <!-- ================= 电量统计倍率弹窗（标题旁「电量倍率」唤出） ================= -->
+        <views:EnergyScaleDialogView Grid.Row="0" Grid.RowSpan="2" />
         <!-- ================= 预览数据说明弹窗（首次遇到预览卡自动弹，点卡片「预览」标识也能唤出） ================= -->
         <views:TrendPreviewDialogView Grid.Row="0" Grid.RowSpan="2" />
         <views:ScaleDetailDialogView Grid.Row="0" Grid.RowSpan="2" />

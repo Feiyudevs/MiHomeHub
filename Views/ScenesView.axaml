@@ -1,12 +1,15 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+﻿<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              xmlns:views="clr-namespace:MiHomeHub.Views"
              x:Class="MiHomeHub.Views.ScenesView">
     <!-- 右 16 内距 + 底 20 内距：右侧是给页面滚动条让出的空白（Carousel 右外距 6 + 16 = 原 22，正文宽度不变），
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
-    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20">
+    <!-- 拖拽排序挂在这一层：整个智能页一个引擎，场景与自动化各自在自己的分段里换位 -->
+    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20"
+                ctl:CardDragSort.Enabled="True">
         <!-- 页头：图标徽章 + 标题说明，右侧「点击卡片可编辑」提示（无底无边）+ 刷新 -->
         <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,0,0,16">
             <StackPanel Orientation="Horizontal" Spacing="12">
@@ -166,8 +169,9 @@
             </StackPanel>
         </Grid>
 
-        <!-- 分段一：手动场景 -->
-        <Panel IsVisible="{Binding IsSceneTabManual}">
+        <!-- 分段一：手动场景（长按可拖动排序，落点线画在分段自己的浮层里） -->
+        <Panel IsVisible="{Binding IsSceneTabManual}"
+               ctl:CardDragSort.Zone="scene">
             <ItemsControl ItemsSource="{Binding SceneViewItems}" ItemTemplate="{StaticResource SceneBigTemplate}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -185,14 +189,54 @@
                               Description="换个关键词试试，清空标题栏搜索即恢复全部" />
         </Panel>
 
-        <!-- 分段二：自动化（如果…就…） -->
+        <!-- 分段二：自动化（如果…就…）。按触发方式分组：组头可收起，组内启用在前、按时间组走时间轴 -->
         <Panel IsVisible="{Binding IsSceneTabAutomation}">
-            <ItemsControl ItemsSource="{Binding AutomationViewItems}" ItemTemplate="{StaticResource SceneBigTemplate}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
+            <ItemsControl ItemsSource="{Binding AutomationGroups}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:AutomationGroup">
+                        <StackPanel>
+                            <!-- 组头与首页房间标题同一套手势：整行可点、不给底色，悬停只提亮文字与箭头 -->
+                            <Button Classes="RoomHead" Margin="8,18,8,0"
+                                    HorizontalAlignment="Left"
+                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ToggleAutomationGroupCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="展开 / 收起这一组">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <Viewbox Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                                             RenderTransformOrigin="50%,50%">
+                                        <Viewbox.RenderTransform>
+                                            <RotateTransform Angle="{Binding ChevronAngle}">
+                                                <RotateTransform.Transitions>
+                                                    <Transitions>
+                                                        <DoubleTransition Property="Angle" Duration="0:0:0.09" />
+                                                    </Transitions>
+                                                </RotateTransform.Transitions>
+                                            </RotateTransform>
+                                        </Viewbox.RenderTransform>
+                                        <Panel Width="24" Height="24">
+                                            <Path Classes="RoomChev" StrokeThickness="1.92"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoChevron}" />
+                                        </Panel>
+                                    </Viewbox>
+                                    <TextBlock Classes="RoomName" Text="{Binding Title}" />
+                                    <Border Classes="TabBadge">
+                                        <TextBlock Text="{Binding CountText}" FontSize="10.5" FontWeight="Bold"
+                                                   Foreground="{DynamicResource Text3Brush}" />
+                                    </Border>
+                                </StackPanel>
+                            </Button>
+                            <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SceneBigTemplate}"
+                                          IsVisible="{Binding IsExpanded}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
             </ItemsControl>
             <views:EmptyState IsVisible="{Binding ShowAutomationEmpty}"
                               Icon="{StaticResource GeoBolt}"

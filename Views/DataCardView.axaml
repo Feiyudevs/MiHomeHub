@@ -46,9 +46,20 @@
             <Setter Property="Height" Value="20" />
             <Setter Property="CornerRadius" Value="6" />
         </Style>
+
+        <!-- 开屏骨架的占位块：卡面是半透明玻璃，全局那套 SkelBar 压上去会发黑，
+             这里跟媒体分区一样用主题自适应的 DskSwitchBrush，纸白与深色两套底都读得出 -->
+        <Style Selector="Border.CardSkelBar">
+            <Setter Property="Height" Value="11" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
+        </Style>
     </UserControl.Styles>
 
     <Panel>
+    <!-- 真内容：开屏首轮同步还没收尾时整块收起，先由下面的骨架占住同样的版式，
+         避免卡片从「—」或示例数据起步、读数一到再整体换一遍。 -->
+    <Panel IsVisible="{Binding !IsLoading}">
     <!-- 大卡：400×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
          数值行（大数字 + 单位，右侧两行小字）、曲线吃掉剩余高度。 -->
     <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
@@ -90,6 +101,9 @@
                               TopmostPopup="True"
                               IsVisible="{Binding CanPickSource}"
                               Options="{Binding SourceOptions}"
+                              Multi="{Binding SourceMulti}"
+                              AllLabel="{Binding SourceAllLabel}"
+                              MultiSummary="{Binding SourceSummary}"
                               SelectedValue="{Binding SourceValue, Mode=TwoWay}"
                               ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
             <!-- 卡片菜单的显式入口：和右键同一份菜单（切大小 / 外观设置 / 关闭 / 移除）。
@@ -201,6 +215,9 @@
                               TopmostPopup="True"
                               IsVisible="{Binding CanPickSource}"
                               Options="{Binding SourceOptions}"
+                              Multi="{Binding SourceMulti}"
+                              AllLabel="{Binding SourceAllLabel}"
+                              MultiSummary="{Binding SourceSummary}"
                               SelectedValue="{Binding SourceValue, Mode=TwoWay}"
                               ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
             <!-- 小卡同样给一枚「⋯」，位置贴右上角，读数和脚注都在它下面 -->
@@ -268,4 +285,64 @@
     </Grid>
 
     </Panel>
+
+    <!-- 开屏骨架：与真卡同外边距、同曲线高度，先把上次就在的卡按原尺寸占住；
+         右上角菜单键照常可点，加载期也能切换大小或收起。 -->
+    <Panel IsVisible="{Binding IsLoading}">
+        <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Width="13" Height="13" CornerRadius="4" VerticalAlignment="Center"
+                        Background="{DynamicResource DskSwitchBrush}" />
+                <Border Grid.Column="1" Classes="CardSkelBar" Width="52" Margin="6,0,0,0"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Classes="CardMore" Click="OnMoreClick" ToolTip.Tip="卡片菜单"
+                        HorizontalAlignment="Right">
+                    <Path Data="M5,12 A1.6,1.6 0 1 0 8.2,12 A1.6,1.6 0 1 0 5,12 M10.4,12 A1.6,1.6 0 1 0 13.6,12 A1.6,1.6 0 1 0 10.4,12 M15.8,12 A1.6,1.6 0 1 0 19,12 A1.6,1.6 0 1 0 15.8,12"
+                          Width="14" Height="14" Stretch="Uniform"
+                          Fill="{DynamicResource DskText2Brush}" />
+                </Button>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,8,0,0">
+                <Border Classes="CardSkelBar" Width="74" Height="24" CornerRadius="7"
+                        VerticalAlignment="Bottom" />
+                <StackPanel Grid.Column="2" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                    <Border Classes="CardSkelBar" Width="60" Height="8" CornerRadius="4" />
+                    <Border Classes="CardSkelBar" Width="46" Height="8" CornerRadius="4" />
+                </StackPanel>
+            </Grid>
+            <Border Grid.Row="2" Margin="0,8,0,10" CornerRadius="10" Opacity="0.45"
+                    Background="{DynamicResource DskSwitchBrush}" />
+        </Grid>
+
+        <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Width="6" Height="6" CornerRadius="3" VerticalAlignment="Center"
+                        Background="{DynamicResource DskSwitchBrush}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="7,0,0,0"
+                            VerticalAlignment="Center">
+                    <Border Classes="CardSkelBar" Width="36" />
+                    <Border Classes="CardSkelBar" Width="22" Height="8" CornerRadius="4" />
+                </StackPanel>
+                <Button Grid.Column="2" Classes="CardMore sm" Click="OnMoreClick" ToolTip.Tip="卡片菜单"
+                        HorizontalAlignment="Right">
+                    <Path Data="M5,12 A1.6,1.6 0 1 0 8.2,12 A1.6,1.6 0 1 0 5,12 M10.4,12 A1.6,1.6 0 1 0 13.6,12 A1.6,1.6 0 1 0 10.4,12 M15.8,12 A1.6,1.6 0 1 0 19,12 A1.6,1.6 0 1 0 15.8,12"
+                          Width="12" Height="12" Stretch="Uniform"
+                          Fill="{DynamicResource DskText2Brush}" />
+                </Button>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,6,0,0">
+                <Border Classes="CardSkelBar" Width="56" Height="24" CornerRadius="7"
+                        VerticalAlignment="Bottom" />
+                <Border Grid.Column="2" Classes="CardSkelBar" Width="28" Height="14" CornerRadius="5"
+                        VerticalAlignment="Center" />
+            </Grid>
+            <Border Grid.Row="2" Classes="CardSkelBar" Width="78" Height="8" Margin="0,6,0,0"
+                    HorizontalAlignment="Left" />
+        </Grid>
+
+        <Canvas IsHitTestVisible="False">
+            <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
+        </Canvas>
+    </Panel>
+</Panel>
 </UserControl>

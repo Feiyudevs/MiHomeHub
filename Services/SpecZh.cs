@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace MiHomeHub.Services;
@@ -15,6 +16,18 @@ namespace MiHomeHub.Services;
 /// </summary>
 public static class SpecZh
 {
+    /// <summary>
+    /// 对照规格原文用的临时开关，只在启动时读一次，删掉标记文件重启即恢复：
+    /// 数据目录放 spec-zh-off → 关掉下面这套词表，英文 description 原样显示，规格自带的中文 comment 仍保留；
+    /// 放 spec-raw-en → 连中文 comment 也不看，界面回到纯英文原文。
+    /// </summary>
+    public static bool Disabled { get; } =
+        File.Exists(Path.Combine(AppPaths.Dir, "spec-zh-off")) ||
+        File.Exists(Path.Combine(AppPaths.Dir, "spec-raw-en"));
+
+    /// <summary>纯英文原文：忽略规格里的中文 comment，只按英文 description 显示。</summary>
+    public static bool RawEnglish { get; } = File.Exists(Path.Combine(AppPaths.Dir, "spec-raw-en"));
+
     /// <summary>文本里有汉字就当作已经是中文，不再走翻译。</summary>
     public static bool HasCjk(string? text)
     {
@@ -35,6 +48,7 @@ public static class SpecZh
         var s = text?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
         if (HasCjk(s)) return s;
+        if (Disabled) return null;
 
         var key = Normalize(s);
         if (Phrases.TryGetValue(key, out var phrase)) return phrase;
@@ -57,6 +71,7 @@ public static class SpecZh
     {
         var s = shortName?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
+        if (Disabled) return null;
         return Names.TryGetValue(s, out var zh) ? zh : null;
     }
 
@@ -69,6 +84,7 @@ public static class SpecZh
         var s = label?.Trim() ?? "";
         if (s.Length == 0) return s;
         if (HasCjk(s)) return s;
+        if (Disabled) return s;
 
         if (Values.TryGetValue(Normalize(s), out var v)) return v;
 

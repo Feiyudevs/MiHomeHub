@@ -22,6 +22,13 @@ internal sealed class ShadowWindow : Window
 {
     private readonly Border _shadow;
 
+    /// <summary>
+    /// 命中测试穿透钩子。WS_EX_TRANSPARENT 只管绘制顺序，不参与鼠标命中 ——
+    /// WindowFromPoint 照样会落到这层窗上，点击就被阴影吃掉。真正穿透靠 WM_NCHITTEST 回 HTTRANSPARENT。
+    /// 挂在 Avalonia 自己的 WndProc 链上（不用子类化），Avalonia 重置 GWL_WNDPROC 也不会丢。
+    /// </summary>
+    private Win32Properties.CustomWndProcHookCallback? _hitTestHook;
+
     public ShadowWindow()
     {
         SystemDecorations = SystemDecorations.None;
@@ -69,11 +76,40 @@ internal sealed class ShadowWindow : Window
         exValue &= ~(nuint)DesktopNative.WS_EX_APPWINDOW;
         exValue |= DesktopNative.WS_EX_TOOLWINDOW
             | DesktopNative.WS_EX_NOACTIVATE
+            | DesktopNative.WS_EX_LAYERED
             | DesktopNative.WS_EX_TRANSPARENT;
         DesktopNative.SetWindowLongPtr(hwnd, DesktopNative.GWL_EXSTYLE, (nint)exValue);
+
+        // LAYERED 是穿透的前提：分层窗口的命中测试才会按 WS_EX_TRANSPARENT 跳过整窗；
+        // 非分层窗口上这个样式只影响绘制顺序（实测点击照样落在窗上）。
+        // alpha 写 255 = 内容原样显示，只是借「分层」这个身份。
+        DesktopNative.SetLayeredWindowAttributes(hwnd, 0, 255, DesktopNative.LWA_ALPHA);
+        // 样式位改完要让系统重算一次非客户区/命中缓存，否则新样式要等下一次几何变化才生效
+        DesktopNative.SetWindowPos(hwnd, nint.Zero, 0, 0, 0, 0,
+            DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOZORDER
+            | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOACTIVATE
+            | DesktopNative.SWP_FRAMECHANGED);
 
         var peek = 1;
         DesktopNative.DwmSetWindowAttribute(hwnd, DesktopNative.DWMWA_EXCLUDED_FROM_PEEK,
             ref peek, sizeof(int));
+
+        // 双保险：命中测试再直接回 HTTRANSPARENT（分层 + TRANSPARENT 生效时系统根本不会问到这里）
+        if (_hitTestHook is null)
+        {
+            _hitTestHook = OnHitTest;
+            try { Win32Properties.AddWndProcHookCallback(this, _hitTestHook); }
+            catch { _hitTestHook = null; }
+        }
+    }
+
+    private nint OnHitTest(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg == DesktopNative.WM_NCHITTEST)
+        {
+            handled = true;
+            return new nint(DesktopNative.HTTRANSPARENT);
+        }
+        return nint.Zero;
     }
 }

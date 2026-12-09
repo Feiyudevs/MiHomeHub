@@ -838,6 +838,12 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public int TextDirectiveSiid { get; private set; }
     [JsonIgnore] public int TextDirectiveAiid { get; private set; }
 
+    /// <summary>
+    /// 文本指令的静默标志入参：规格声明成 bool 还是 uint8 决定下发 true/false 还是 0/1。
+    /// 小爱音箱mini（lx01）这类是 uint8，传布尔会被云端判值错误。
+    /// </summary>
+    [JsonIgnore] public SpecPropertyDef? TextDirectiveSilentArg { get; private set; }
+
     /// <summary>播放状态回读（playing-state）：1 播放中、0 停止、2 暂停。</summary>
     [JsonIgnore] public int PlayingStateSiid { get; private set; }
     [JsonIgnore] public int PlayingStatePiid { get; private set; }
@@ -848,6 +854,10 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>是否支持 execute-text-directive（小爱语音指令依赖这个动作）。</summary>
     [JsonIgnore] public bool HasTextDirective => TextDirectiveSiid > 0 && TextDirectiveAiid > 0;
+
+    /// <summary>静默标志的候选写法：规格声明类型优先，其余是旧固件的兼容写法。</summary>
+    public IReadOnlyList<object> TextDirectiveSilentFlags(bool silent) =>
+        SpeakerTextDirective.SilentFlags(TextDirectiveSilentArg, silent);
 
     /// <summary>按设备规格解析出的控制参数；为空表示还没拿到规格，走旧版 siid=2/piid=1 兜底。</summary>
     [property: JsonIgnore] [ObservableProperty] private DeviceSpec? _spec;
@@ -881,6 +891,12 @@ public partial class MijiaDevice : ObservableObject
     /// 沿用规格里的「左键 / 右键」。设备实例随设备列表换代，不落盘。
     /// </summary>
     [JsonIgnore] private readonly Dictionary<int, string> _childChannelNames = new();
+
+    /// <summary>
+    /// 米家把每一路（.sN 子设备）分到的房间（siid → 房间名）；空表示没单独分、跟父设备走。
+    /// 和键名一样不落盘：设备列表刷新时重新从子设备贴回来。
+    /// </summary>
+    [JsonIgnore] private readonly Dictionary<int, string> _childChannelRooms = new();
 
     /// <summary>
     /// 下发/查询真正要打的 did：虚拟子设备 did 形如 &lt;parent&gt;.sN，
@@ -1255,7 +1271,8 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(CardPowerIsKey));
         OnPropertyChanged(nameof(CardPowerTip));
 
-        var room = AppSettingsStore.GetChannelRoom(parent.TargetDid, channel.Siid);
+        // 本机单独改过房间 → 米家给这一路分的房间 → 父设备房间，三层口径和灯具归类一致
+        var room = channel.RoomName;
         if (string.IsNullOrWhiteSpace(room)) room = parent.RoomName;
         if (!string.Equals(RoomName, room, StringComparison.Ordinal))
             SetRoomName(room);
@@ -1414,9 +1431,20 @@ public partial class MijiaDevice : ObservableObject
     public bool ApplyChildChannelNames(IEnumerable<MijiaDevice> children)
     {
         var changed = false;
+        var roomsChanged = false;
         foreach (var child in children)
         {
             if (child.ChannelSiid <= 0) continue;
+
+            // 房间和键名分开记：子设备没单独起名时，分到别的房间这件事仍要能带到按键卡上
+            var room = ChildChannelRoom(child);
+            if (!_childChannelRooms.TryGetValue(child.ChannelSiid, out var oldRoom) ||
+                !string.Equals(oldRoom, room, StringComparison.Ordinal))
+            {
+                _childChannelRooms[child.ChannelSiid] = room;
+                roomsChanged = true;
+            }
+
             var key = KeyNameFromChild(child);
             if (key.Length == 0) continue;
             if (_childChannelNames.TryGetValue(child.ChannelSiid, out var old) &&
@@ -1424,8 +1452,32 @@ public partial class MijiaDevice : ObservableObject
             _childChannelNames[child.ChannelSiid] = key;
             changed = true;
         }
-        if (changed) ApplyChannelBaseLabels();
+        if (changed)
+        {
+            ApplyChannelBaseLabels();
+        }
+        else if (roomsChanged)
+        {
+            ApplyChildChannelRooms();
+        }
         return changed;
+    }
+
+    /// <summary>子设备在米家里的房间；「未分配房间」等于没分，统一记成空串。</summary>
+    private static string ChildChannelRoom(MijiaDevice child)
+    {
+        var room = child.RoomName?.Trim() ?? "";
+        return room.Length == 0 || room == "未分配房间" ? "" : room;
+    }
+
+    /// <summary>把子设备分到的房间贴到已有通道上；规格重建 / 子设备晚到时各走一遍。</summary>
+    private void ApplyChildChannelRooms()
+    {
+        foreach (var channel in Channels)
+        {
+            var room = _childChannelRooms.TryGetValue(channel.Siid, out var saved) ? saved : "";
+            channel.CloudRoom = room;
+        }
     }
 
     /// <summary>子设备名 → 这一路的键名：去掉米家拼在前后的父设备名，只留键名本身。</summary>
@@ -1487,6 +1539,9 @@ public partial class MijiaDevice : ObservableObject
             var n = 0;
             foreach (var c in Channels) c.Label = $"{c.Label} {++n}";
         }
+
+        // 键名贴完再把米家给这一路分的房间贴回去：房间和名字分开记，任何一个晚到都能补
+        ApplyChildChannelRooms();
     }
 
     /// <summary>
@@ -1894,8 +1949,9 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>阀门状态文案说的是水路，不是设备的开 / 关：通水中 / 已断水。</summary>
     [JsonIgnore] public string ValveStateText => !IsOnline ? "离线" : ValveWaterOn ? "通水中" : "已断水";
 
-    /// <summary>详情底部「全部按键独立」只对真正的墙壁开关有意义：阀门没有按键，不给这个入口。</summary>
-    [JsonIgnore] public bool ShowSplitSwitchAction => IsSwitchDevice && !IsValveDevice;
+    /// <summary>详情底部「全部按键独立」：多键开关、屏下带实体按键的家庭面板都值得拆；阀门没有按键，不给这个入口。</summary>
+    [JsonIgnore] public bool ShowSplitSwitchAction =>
+        !IsValveDevice && (IsSwitchDevice || (Channels.Count > 1 && CardMetricsCatalog.IsControlPanel(this)));
 
     /// <summary>
     /// 详情页按键墙的列数：照原厂面板的键位排，不按窗口宽度自适应。
@@ -1936,6 +1992,20 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool IsKeyPanel => IsSwitchDevice && (Spec == null || Spec.HasService("switch-sensor"));
+
+    /// <summary>
+    /// 能不能按「一路一张卡」铺开：多键开关，以及带实体按键的带屏中控 / 家庭面板。
+    /// 家庭面板的屏幕下就是三路实体键，跟墙开一样需要一路一张卡直接在列表里开关；
+    /// 多路插座、窗帘电机虽然也有通道，但整台仍是「一个东西」，不拆。
+    /// </summary>
+    [JsonIgnore]
+    public bool CanSplitIntoKeyCards =>
+        !string.IsNullOrEmpty(Did)
+        && !IsGroup
+        && !IsSplitChild
+        && !HasNoCardPower
+        && Channels.Count > 1
+        && (IsSwitchDevice || CardMetricsCatalog.IsControlPanel(this));
 
     // ===== 无线遥控 / 旋钮按键 =====
     // 这类设备云端没有可写属性，只会回报按键事件，米家的自动化绑在事件上。
@@ -2909,6 +2979,7 @@ public partial class MijiaDevice : ObservableObject
         NextAiid = next?.Aiid ?? 0;
         TextDirectiveSiid = text?.Siid ?? 0;
         TextDirectiveAiid = text?.Aiid ?? 0;
+        TextDirectiveSilentArg = SpeakerTextDirective.SilentArg(spec);
         PlayingStateSiid = playingState?.Siid ?? 0;
         PlayingStatePiid = playingState?.Piid ?? 0;
     }
@@ -3145,6 +3216,7 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(HasChannels));
         OnPropertyChanged(nameof(ChannelColumns));
         OnPropertyChanged(nameof(ChannelCountText));
+        OnPropertyChanged(nameof(ShowSplitSwitchAction));
         OnPropertyChanged(nameof(CanMarkAsLight));
         OnPropertyChanged(nameof(ShowLightPanel));
         OnPropertyChanged(nameof(PowerCardTitle));
@@ -3187,7 +3259,8 @@ public partial class MijiaDevice : ObservableObject
                 Label = label,
                 SpecLabel = label,
                 Device = this,
-                IsOn = child.IsOn
+                IsOn = child.IsOn,
+                CloudRoom = ChildChannelRoom(child)
             });
         }
 

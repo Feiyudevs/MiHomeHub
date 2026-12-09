@@ -30,6 +30,10 @@ internal static class DesktopNative
     public const uint WS_EX_APPWINDOW = 0x00040000;
     public const uint WS_EX_TOPMOST = 0x00000008;
     public const uint WS_EX_TRANSPARENT = 0x00000020;
+    /// <summary>分层窗口：命中测试会跳过透明区域。覆盖层点击穿透必须带它，单独 WS_EX_TRANSPARENT 不参与命中。</summary>
+    public const uint WS_EX_LAYERED = 0x00080000;
+    /// <summary>SetLayeredWindowAttributes 的 alpha 标志（按整窗 alpha 混合）。</summary>
+    public const uint LWA_ALPHA = 0x00000002;
     public const uint WS_EX_DLGMODALFRAME = 0x00000001;
     public const uint WS_EX_WINDOWEDGE = 0x00000100;
     public const uint WS_EX_CLIENTEDGE = 0x00000200;
@@ -219,6 +223,23 @@ internal static class DesktopNative
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindowVisible(nint hWnd);
+
+    /// <summary>
+    /// 禁用窗口后系统在命中测试阶段直接跳过它（隐藏 / 禁用窗口都不参与 WindowFromPoint）。
+    /// 影子窗只画投影，用这个彻底退出输入链路 —— WM_NCHITTEST 的 HTTRANSPARENT 只对同线程窗口有效，
+    /// 跨进程的桌面和其他应用不会接手，点击就被吞掉。
+    /// </summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EnableWindow(nint hWnd, bool bEnable);
+
+    /// <summary>
+    /// 分层窗口按整窗 alpha 混合。影子窗用 alpha=255（内容不变）：
+    /// 目的是让窗口成为「分层窗口」，命中测试才会按 WS_EX_TRANSPARENT 跳过它。
+    /// </summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetLayeredWindowAttributes(nint hWnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);

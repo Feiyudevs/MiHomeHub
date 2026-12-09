@@ -8,6 +8,7 @@ using System.Windows.Input;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Controls;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 
@@ -19,7 +20,7 @@ namespace MiHomeHub.ViewModels;
 /// 分区里的设备卡与主窗口列表是同一张（<see cref="IDeviceCardHost"/>），只是点卡片弹控制窗；
 /// 场景卡只在分区里出现，点整卡即执行，下发逻辑同样复用主视图模型。
 /// </summary>
-public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTarget
+public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTarget, ICardReorderSink
 {
     public ObservableCollection<MijiaDevice> Devices { get; } = new();
 
@@ -229,6 +230,15 @@ public partial class DesktopGroupVm : DesktopZoneVm, IDeviceCardHost, IPickerTar
         if (!Reorder(Devices, from, to)) return;
         Model.Dids = RemergeOrder(Model.Dids, Devices.Select(d => d.CardKey));
         DesktopHost.Save();
+    }
+
+    /// <summary>
+    /// 统一拖拽引擎的落点回调：设备面与场景面各自成面，只在按下时的这一面里换顺序。
+    /// </summary>
+    public void CardReorder(object? zone, int from, int to, System.Collections.IList source)
+    {
+        if (zone is "device") MoveDevice(from, to);
+        else if (zone is "scene") MoveScene(from, to);
     }
 
     public void MoveScene(int from, int to)

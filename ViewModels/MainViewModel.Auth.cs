@@ -315,6 +315,11 @@ public partial class MainViewModel : ObservableObject
         HomeGroups.Clear();
         Rooms.Clear();
         SceneItems.Clear();
+        AutomationItems.Clear();
+        SceneViewItems.Clear();
+        AutomationViewItems.Clear();
+        AutomationGroups.Clear();
+        _automationMeta.Clear();
         HomeOptions.Clear();
         EnvReadings.Clear();
         ConsumableItems.Clear();
@@ -392,6 +397,7 @@ public partial class MainViewModel : ObservableObject
         BannerOn = 0;
         BannerOffline = 0;
         BannerLightOn = 0;
+        BannerLightTotal = 0;
 
         // 退出登录后立即强制回收：压缩 LOH、执行完整 GC，并请示 Windows 收缩工作集，
         // 让内存立即回落，不再等待 30 秒空闲自动回收或下一次 GC。

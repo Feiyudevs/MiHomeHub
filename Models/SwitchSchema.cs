@@ -27,11 +27,40 @@ public sealed partial class SwitchChannelState : ObservableObject
     /// <summary>用户在本机给这一路起的名字；空表示沿用 <see cref="Label"/>。</summary>
     [ObservableProperty] private string? _customName;
 
+    /// <summary>
+    /// 米家把这一路（.sN 子设备）分到的房间；空表示米家没单独分，跟着父设备走。
+    /// 多键开关的键分在不同房间时，拆出来的按键卡要靠它落到各自房间，厨房这类房间才不会整间消失。
+    /// </summary>
+    [JsonIgnore]
+    public string CloudRoom
+    {
+        get => _cloudRoom;
+        set
+        {
+            var next = value?.Trim() ?? "";
+            if (string.Equals(_cloudRoom, next, StringComparison.Ordinal)) return;
+            _cloudRoom = next;
+            OnPropertyChanged(nameof(RoomName));
+            OnPropertyChanged(nameof(RoomHint));
+        }
+    }
+
+    private string _cloudRoom = "";
+
     /// <summary>胶囊、按键墙和拆出去的卡片统一用这个名字。</summary>
     public string DisplayName => string.IsNullOrWhiteSpace(CustomName) ? Label : CustomName;
 
     /// <summary>
-    /// 这一路实际归到的房间：本机单独设过就用本机房间，否则跟随父设备。
+    /// 没设本机覆盖时的默认房间：米家给这一路分的房间优先，没有才跟随父设备。
+    /// 本机改房间时选回这一间就等于清掉覆盖，以后继续跟着米家的分配走。
+    /// </summary>
+    [JsonIgnore]
+    public string DefaultRoom => Device is { } device
+        ? (string.IsNullOrWhiteSpace(CloudRoom) ? device.RoomName : CloudRoom)
+        : "";
+
+    /// <summary>
+    /// 这一路实际归到的房间：本机单独设过就用本机房间，否则用 <see cref="DefaultRoom"/>。
     /// 灯具归类里每一行都显示它，改完房间能立刻在按键下面看到结果。
     /// </summary>
     [JsonIgnore]
@@ -41,7 +70,7 @@ public sealed partial class SwitchChannelState : ObservableObject
         {
             if (Device is not { } device) return "";
             var room = AppSettingsStore.GetChannelRoom(device.TargetDid, Siid);
-            return string.IsNullOrWhiteSpace(room) ? device.RoomName : room;
+            return string.IsNullOrWhiteSpace(room) ? DefaultRoom : room;
         }
     }
 

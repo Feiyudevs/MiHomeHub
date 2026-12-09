@@ -74,6 +74,10 @@ public static class DeviceSpecService
     {
         try
         {
+            // 官方中文表先就绪：首次启动会读盘/拉一次，之后同进程直接命中；
+            // 最多等 3 秒，网络慢就先按现有数据解析，后台拉完下次打开再命中
+            try { await MiotStdLib.EnsureLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch { }
             var root = await client.GetSpecAsync(device.Did);
             var spec = ParseRoot(root);
             if (spec.Valid)
@@ -255,16 +259,18 @@ public static class DeviceSpecService
             if (siid <= 0) continue;
             // 中文 comment 优先（如「灯带」「布窗」「运动状态切换」）；只带英文 description 的设备
             // （chuangmi 摄像机这类贴牌机）先查短名表，再按词表翻译，翻不出来才保留英文
-            var svcComment = ReadText(svc, "comment");
+            var svcComment = SpecZh.RawEnglish ? null : ReadText(svc, "comment");
             var svcDescText = ReadText(svc, "description");
-            var serviceDesc = SpecZh.Localize(svcComment) ?? SpecZh.TranslateName(serviceName)
+            var serviceDesc = SpecZh.Localize(svcComment)
+                ?? MiotStdLib.Service(typeEl.GetString())
+                ?? SpecZh.TranslateName(serviceName)
                 ?? SpecZh.Localize(svcDescText) ?? svcDescText ?? serviceName;
 
             if (svc.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Array)
             {
                 foreach (var p in props.EnumerateArray())
                 {
-                    var prop = ParseProperty(p, siid, serviceName, serviceDesc);
+                    var prop = ParseProperty(p, siid, serviceName, serviceDesc, typeEl.GetString());
                     if (prop != null) spec.Properties.Add(prop);
                 }
             }
@@ -313,8 +319,10 @@ public static class DeviceSpecService
         }
 
         // 事件名不做 CleanLabel：中文 comment 里常有「（除钥匙）」这类关键区分信息
-        var desc = SpecZh.Localize(ReadText(e, "comment")) ?? SpecZh.Localize(ReadText(e, "description"))
-            ?? parts[3];
+        var eventComment = SpecZh.RawEnglish ? null : ReadText(e, "comment");
+        var desc = SpecZh.Localize(eventComment)
+            ?? MiotStdLib.Event(t.GetString())
+            ?? SpecZh.Localize(ReadText(e, "description")) ?? parts[3];
         return new SpecEventDef
         {
             Siid = siid,
@@ -327,7 +335,8 @@ public static class DeviceSpecService
         };
     }
 
-    private static SpecPropertyDef? ParseProperty(JsonElement p, int siid, string serviceName, string serviceDesc)
+    private static SpecPropertyDef? ParseProperty(JsonElement p, int siid, string serviceName,
+        string serviceDesc, string? serviceType)
     {
         if (p.ValueKind != JsonValueKind.Object) return null;
         if (!p.TryGetProperty("type", out var t)) return null;
@@ -358,9 +367,12 @@ public static class DeviceSpecService
 
         // 中文 comment 优先；纯英文描述走短名表 / 词表翻译。CounterScale 仍用英文原文判单位，
         // 否则「耗电量（单位:1Wh）」被翻成中文后括号里的倍率说明被 CleanLabel 削掉，换算就失真。
-        var comment = ReadText(p, "comment");
+        var comment = SpecZh.RawEnglish ? null : ReadText(p, "comment");
         var descText = ReadText(p, "description");
-        var rawDesc = SpecZh.Localize(comment) ?? SpecZh.TranslateName(name)
+        // 中文 comment（机型自己的叫法）优先；没有就查官方标准库；再退短名表/词表/英文原文
+        var rawDesc = SpecZh.Localize(comment)
+            ?? MiotStdLib.Property(t.GetString())
+            ?? SpecZh.TranslateName(name)
             ?? SpecZh.Localize(descText) ?? descText ?? name;
         // 属性描述也可能带括号技术说明和末尾数字，统一清理
         var desc = CleanLabel(rawDesc);
@@ -409,9 +421,14 @@ public static class DeviceSpecService
             {
                 if (!item.TryGetProperty("value", out var v) || v.ValueKind != JsonValueKind.Number) continue;
                 var value = v.TryGetInt32(out var iv) ? iv : (int)v.GetDouble();
-                var rawLabel = ReadText(item, "comment") ?? ReadText(item, "description") ?? "";
+                var rawLabel = (SpecZh.RawEnglish ? null : ReadText(item, "comment"))
+                    ?? ReadText(item, "description") ?? "";
+                var itemDesc = ReadText(item, "description");
+                // 官方枚举表按英文标签查；查不到再走手写 Values 词表
+                var officialLabel = MiotStdLib.Value(serviceType, name, itemDesc ?? rawLabel)
+                    ?? MiotStdLib.Value(serviceType, name, rawLabel);
                 // 英文标签（Auto / Not Recording / 1920_1080_20）先中文化
-                var localizedLabel = SpecZh.LocalizeValue(rawLabel);
+                var localizedLabel = officialLabel ?? SpecZh.LocalizeValue(rawLabel);
                 // 清理标签：去掉括号内的技术说明和末尾的数字 ID
                 var label = CleanLabel(localizedLabel);
                 // 规格里没写 comment/description 时只剩值本身，而 CleanLabel 会把纯数字标签整段削空，
@@ -438,18 +455,32 @@ public static class DeviceSpecService
         var aiid = a.TryGetProperty("iid", out var aiidEl) ? aiidEl.GetInt32() : 0;
         if (aiid <= 0) return null;
 
-        var inputs = a.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array
-            ? inEl.GetArrayLength() : 0;
+        var inputs = new List<int>();
+        if (a.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var arg in inEl.EnumerateArray())
+            {
+                // 规格站给的是 piid 数字；个别设备给对象，取 iid
+                if (arg.ValueKind == JsonValueKind.Number && arg.TryGetInt32(out var piid) && piid > 0)
+                    inputs.Add(piid);
+                else if (arg.ValueKind == JsonValueKind.Object &&
+                         arg.TryGetProperty("iid", out var ai) && ai.GetInt32() > 0)
+                    inputs.Add(ai.GetInt32());
+            }
+        }
 
         return new SpecActionDef
         {
             Siid = siid,
             Aiid = aiid,
             Name = parts[3],
-            Desc = SpecZh.Localize(ReadText(a, "comment")) ?? SpecZh.TranslateName(parts[3])
+            Desc = SpecZh.Localize(SpecZh.RawEnglish ? null : ReadText(a, "comment"))
+                ?? MiotStdLib.Action(t.GetString())
+                ?? SpecZh.TranslateName(parts[3])
                 ?? SpecZh.Localize(ReadText(a, "description")) ?? ReadText(a, "description") ?? parts[3],
             ServiceDesc = serviceDesc,
-            InputCount = inputs
+            InputCount = inputs.Count,
+            Inputs = inputs
         };
     }
 
@@ -648,6 +679,12 @@ public static class DeviceSpecService
     {
         if (string.IsNullOrEmpty(label)) return label;
 
+        // 官方属性中文常是一整句（「画面翻转角度,用于摄像机倒装时…」），
+        // 先按逗号/句号/分号截到第一个短语义，再走后面的括号与关键词清理
+        var sentenceIndex = label.IndexOfAny(new[] { ',', '，', '。', '；', ';' });
+        if (sentenceIndex > 0)
+            label = label[..sentenceIndex];
+
         // 去掉第一个左括号及其后面的内容（包括全角和半角括号）
         var parenIndex = label.IndexOfAny(new[] { '(', '（' });
         if (parenIndex >= 0)
@@ -670,10 +707,13 @@ public static class DeviceSpecService
             }
         }
 
-        // 去掉末尾的数字和空格
+        // 去掉末尾单独的数字 ID（「某某 123」），但保留语义里的数字：
+        // PM2.5、Lever0、848*1024 这些不能被削成 PM2.、Lever、848*
         label = label.TrimEnd();
-        while (label.Length > 0 && (char.IsDigit(label[^1]) || label[^1] == ' '))
-            label = label[..^1];
+        var lastSpace = label.LastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace < label.Length - 1 &&
+            label[(lastSpace + 1)..].All(char.IsDigit))
+            label = label[..lastSpace].TrimEnd();
 
         // 限制长度，超出部分用省略号
         const int maxLength = 12;

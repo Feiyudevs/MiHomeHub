@@ -66,12 +66,13 @@ internal static class DesktopDoubleClickHook
     }
 
     /// <summary>
-    /// 现在该不该挂着这个钩子：桌面分区总开关开着（桌面上有东西可切）、且没关掉「双击桌面切换」。
-    /// 两条都不成立时钩子纯属空转——它拦的是全系统的鼠标事件，白挂着只会给每一下点击加一层开销。
+    /// 现在该不该挂着这个钩子：桌面分区总开关开着，或者配置里还有分区只是被双击收起
+    /// （收起也写进了总开关，钩子得留着才接得住「再双击放回来」），且没关掉「双击桌面切换」。
+    /// 一张分区都没有时钩子纯属空转——它拦的是全系统的鼠标事件，白挂着只会给每一下点击加一层开销。
     /// 桌面不在本实例手里（另一份 MiHomeHub 正显示桌面组件）时同样不挂：这里没有卡窗可切，
     /// 几份构建各挂一条全局钩子只会一起空转。
     /// </summary>
-    private static bool ShouldRun => DesktopOwner.IsOwner && DesktopHost.Enabled && AppSettingsStore.DoubleClickDesktopToggles;
+    private static bool ShouldRun => DesktopOwner.IsOwner && (DesktopHost.Enabled || DesktopHost.HasGroups) && AppSettingsStore.DoubleClickDesktopToggles;
 
     /// <summary>按当前开关状态装 / 卸钩子：总开关和「双击桌面切换」任一关掉就卸掉。</summary>
     public static void Sync()

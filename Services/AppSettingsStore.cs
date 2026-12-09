@@ -341,6 +341,12 @@ public static class AppSettingsStore
     /// <summary>首页趋势卡的排列顺序（key 数组）；空表示还没拖过，按默认顺序铺。</summary>
     private static List<string> _trendCardOrder = new();
 
+    /// <summary>
+    /// 智能页卡片的手动顺序：key = "scene" / "automation"，value = scene_id 数组。
+    /// 缺键表示还没拖过，按创建时间倒序铺；拖过之后新同步来的场景接在末尾。
+    /// </summary>
+    private static Dictionary<string, string[]> _sceneOrder = new(StringComparer.Ordinal);
+
     /// <summary>用户是否把整个「数据看板」从首页隐藏（与单卡显隐独立；隐藏后可从设置重新打开）。</summary>
     public static bool DataBoardHidden { get; private set; }
 
@@ -608,6 +614,19 @@ public static class AppSettingsStore
                             !keys.Contains(value))
                             keys.Add(value);
                     if (keys.Count > 0) _roomDeviceOrder[item.Name] = keys.ToArray();
+                }
+            }
+            if (root.TryGetProperty("sceneOrder", out var sord) && sord.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in sord.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var ids = new List<string>();
+                    foreach (var id in item.Value.EnumerateArray())
+                        if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } value &&
+                            !ids.Contains(value))
+                            ids.Add(value);
+                    if (ids.Count > 0) _sceneOrder[item.Name] = ids.ToArray();
                 }
             }
             if (root.TryGetProperty("lightRanges", out var lr) && lr.ValueKind == JsonValueKind.Object)
@@ -1053,9 +1072,31 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>「恢复默认」一次清掉显隐、排序和整块隐藏：三件事只写一次盘，避免异步写互相覆盖。</summary>
-    public static void ClearTrendCardLayout()
+    /// <summary>这个分段（场景 / 自动化）记下的手动顺序；没拖过返回空数组。</summary>
+    public static IReadOnlyList<string> GetSceneOrder(bool automation) =>
+        _sceneOrder.TryGetValue(automation ? "automation" : "scene", out var keys)
+            ? keys
+            : Array.Empty<string>();
+
+    /// <summary>记住智能页拖出来的顺序；传空 = 回到按创建时间自动排。顺序没变就不重复写盘。</summary>
+    public static void SetSceneOrder(bool automation, IEnumerable<string> keys)
     {
+        var key = automation ? "automation" : "scene";
+        var next = keys.Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (next.Length == 0)
+        {
+            if (_sceneOrder.Remove(key)) Save();
+            return;
+        }
+        if (_sceneOrder.TryGetValue(key, out var old) && old.SequenceEqual(next)) return;
+        _sceneOrder[key] = next;
+        Save();
+    }
+
+    /// <summary>「恢复默认」一次清掉显隐、排序和整块隐藏：三件事只写一次盘，避免异步写互相覆盖。</summary>
+    public static void ClearTrendCardLayout()    {
         if (_trendCards.Count == 0 && _trendCardOrder.Count == 0 && !DataBoardHidden) return;
         _trendCards.Clear();
         _trendCardOrder.Clear();
@@ -1436,6 +1477,7 @@ public static class AppSettingsStore
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
             roomDeviceOrder = _roomDeviceOrder,
+            sceneOrder = _sceneOrder,
             go2rtcBase = Go2rtcBase,
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,

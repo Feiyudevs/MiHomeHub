@@ -1,4 +1,4 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+﻿<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
@@ -89,31 +89,10 @@
         <Style Selector="ItemsControl.reorder ctl|DeviceCardButton.DevCard:pointerover /template/ Rectangle#DragHint">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <!-- 拖起来的那张：淡成虚影、取消悬停上浮，虚线框一直亮着；落到哪一格由宫格上的竖线指示 -->
-        <Style Selector="ItemsControl ContentPresenter.dragging ctl|DeviceCardButton.DevCard">
-            <Setter Property="Opacity" Value="0.4" />
-            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
-            <Setter Property="Cursor" Value="SizeAll" />
-        </Style>
-        <Style Selector="ItemsControl ContentPresenter.dragging ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
+        <!-- 拖起来的那张：抬到最上层、放大跟手（与首页 / 智能页同一套），虚线框一直亮着；
+             落到哪一格由宫格上的落点线指示 -->
+        <Style Selector="ItemsControl ContentPresenter.drag-lift ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
             <Setter Property="Opacity" Value="1" />
-        </Style>
-        <!-- 落位提示两层：半透明框罩住即将被替换的那张卡，落点线说明插在框的哪一边。
-             框在 Canvas 里排在线的下面，线压在框沿上才不会被半透明底染灰 -->
-        <Style Selector="Rectangle.DropFrame">
-            <Setter Property="RadiusX" Value="16" />
-            <Setter Property="RadiusY" Value="16" />
-            <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Fill" Value="{DynamicResource AccentDropFillBrush}" />
-            <Setter Property="Stroke" Value="{DynamicResource AccentDropLineBrush}" />
-            <Setter Property="StrokeThickness" Value="1.4" />
-        </Style>
-        <!-- 落点线：直角、无圆角。方向由宫格自行决定（单列画横线落在两行之间，
-             多列画竖线落在两列之间），代码里改 Width/Height 来切方向 -->
-        <Style Selector="Rectangle.DropBar">
-            <Setter Property="Width" Value="3" />
-            <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Fill" Value="{DynamicResource AccentBrush}" />
         </Style>
     </UserControl.Styles>
 
@@ -211,11 +190,11 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel>
+    <StackPanel ctl:CardDragSort.Enabled="True" ctl:CardDragSort.Trigger="Drag">
         <!-- 设备宫格：直接复用主窗口列表那张设备卡（图标 | 名称·房间 | 开关），
              点卡片走宿主契约弹控制窗，开关也直接下发。
-             外面这层 Grid 只为叠一条落点竖线：Canvas 不吃命中，拖动逻辑本身在代码里挂到 ItemsControl 上 -->
-        <Grid>
+             外面这层 Grid 是一面宫格（Zone 认分区），落点线由拖拽引擎画在窗口浮层里 -->
+        <Grid ctl:CardDragSort.Zone="device">
             <ItemsControl Name="DeviceItems"
                           Classes.reorder="{Binding CanReorderDevices}"
                           ItemsSource="{Binding Devices}"
@@ -232,13 +211,9 @@
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
-            <Canvas IsHitTestVisible="False">
-                <Rectangle Name="DeviceDropFrame" Classes="DropFrame" />
-                <Rectangle Name="DeviceDropBar" Classes="DropBar" />
-            </Canvas>
         </Grid>
         <!-- 场景宫格排在设备之后，卡片宽度与设备卡同档，两块拼起来仍是一整面 -->
-        <Grid>
+        <Grid ctl:CardDragSort.Zone="scene">
             <ItemsControl Name="SceneItems"
                           Classes.reorder="{Binding CanReorderScenes}"
                           ItemsSource="{Binding Scenes}"
@@ -250,10 +225,6 @@
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
-            <Canvas IsHitTestVisible="False">
-                <Rectangle Name="SceneDropFrame" Classes="DropFrame" />
-                <Rectangle Name="SceneDropBar" Classes="DropBar" />
-            </Canvas>
         </Grid>
         <!-- 空状态：把「添加设备」按钮直接放在提示文字上方，比标题栏中钮更直观；仅设备分区（本面板）出现 -->
         <StackPanel IsVisible="{Binding IsEmpty}" Spacing="9" Margin="2,8,2,16"

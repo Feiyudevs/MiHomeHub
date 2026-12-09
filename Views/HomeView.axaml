@@ -1,4 +1,4 @@
-<UserControl 
+﻿<UserControl 
     xmlns="https://github.com/avaloniaui"
              
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -10,6 +10,8 @@
     xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              
     xmlns:views="clr-namespace:MiHomeHub.Views"
+             
+    xmlns:conv="clr-namespace:MiHomeHub.Converters"
              x:Class="MiHomeHub.Views.HomeView">
     <UserControl.Styles>
         <!-- 趋势卡右上角的数据来源下拉平时不露面：卡片悬停才淡进来，静止时那一角是空的，
@@ -205,29 +207,6 @@
         <Style Selector="ItemsControl ContentPresenter.drag-lift ctl|DeviceCardButton.DevCard /template/ Border#Shadow">
             <Setter Property="BoxShadow" Value="0 16 38 0 #40000000, 0 4 10 0 #26000000" />
         </Style>
-        <!-- 落点那一张：淡下去，给上面的落点框让位，一眼看出松手会落在哪 -->
-        <Style Selector="ItemsControl ContentPresenter.drop-target">
-            <Setter Property="Opacity" Value="0.42" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <!-- 落点框：圆角跟卡片一致，主色淡底 + 细描边，拖动时只画这一只框 -->
-        <Style Selector="Rectangle.DeviceDrop">
-            <Setter Property="IsVisible" Value="False" />
-            <Setter Property="RadiusX" Value="16" />
-            <Setter Property="RadiusY" Value="16" />
-            <Setter Property="Fill" Value="{DynamicResource AccentDropFillBrush}" />
-            <Setter Property="Stroke" Value="{DynamicResource AccentDropLineBrush}" />
-            <Setter Property="StrokeThickness" Value="1.6" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" Easing="CubicEaseOut" />
-                </Transitions>
-            </Setter>
-        </Style>
     </UserControl.Styles>
     <UserControl.Resources>
         <!-- 三张趋势卡抽成模板：常规状态排进宫格，只剩一张时同一份模板也能挪到与快捷场景并排的位置 -->
@@ -365,7 +344,7 @@
                                           Data="{StaticResource GeoBolt}" />
                                 </Panel>
                             </Viewbox>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            <StackPanel x:Name="PowerTitleRow" Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                         Margin="6,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Classes="TrendLab" Text="{Binding PowerTitle}" />
                                 <Border Classes="TrendChip" IsVisible="{Binding HasPowerDelta}">
@@ -379,6 +358,24 @@
                                                Foreground="{DynamicResource AmberTextBrush}" />
                                 </Button>
                             </StackPanel>
+                            <!-- 鼠标压到卡上才浮现：直接打开「电量统计」倍率弹窗。浮在标题列右侧，
+                                 不占布局宽度，平时不会把标题和胶囊挤出一道空档。
+                                 标题列够宽就写「电量倍率」，挤了退回「倍率」两个字，保证字始终读得出来 -->
+                            <Button Grid.Column="1" Classes="TrendHoverBtn" HorizontalAlignment="Right"
+                                    Margin="0,0,6,0"
+                                    Command="{Binding OpenEnergyScaleCommand}"
+                                    ToolTip.Tip="电量倍率：每台设备按原始倍率折算，和米家同口径">
+                                <Panel>
+                                    <TextBlock Text="电量倍率"
+                                               IsVisible="{Binding #PowerTitleRow.Bounds.Width,
+                                                           Converter={x:Static conv:WidthCompareConverter.Instance},
+                                                           ConverterParameter='>=160'}" />
+                                    <TextBlock Text="倍率"
+                                               IsVisible="{Binding #PowerTitleRow.Bounds.Width,
+                                                           Converter={x:Static conv:WidthCompareConverter.Instance},
+                                                           ConverterParameter='&lt;160'}" />
+                                </Panel>
+                            </Button>
                             <!-- 先选看几天，再选看哪台：范围放在来源下拉左边 -->
                             <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
                                               MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
@@ -386,13 +383,14 @@
                                               Options="{Binding PowerRangeOptions}"
                                               SelectedValue="{Binding SelectedPowerRange, Mode=TwoWay}"
                                               ToolTip.Tip="看今天的逐小时，或最近几天 / 半年 / 一年每天用了几度" />
-                            <!-- 用电与众不同的一项：列表末尾的「全部设备（叠加）」把全屋各表加在一起 -->
+                            <!-- 用电能叠多台：下拉改多选，勾哪几台就只叠哪几台 -->
                             <ctl:OptionPicker Grid.Column="3" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
                                               MaxWidth="136" VerticalAlignment="Center"
                                               IsVisible="{Binding CanPickPowerSource}"
                                               Options="{Binding PowerSources}"
+                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
                                               SelectedValue="{Binding SelectedPowerSource, Mode=TwoWay}"
-                                              ToolTip.Tip="选哪台计量设备，或看全部设备的叠加" />
+                                              ToolTip.Tip="勾选要叠加的设备，不勾就是全部叠加" />
                         </Grid>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
@@ -461,8 +459,9 @@
                                               MaxWidth="136" VerticalAlignment="Center"
                                               IsVisible="{Binding CanPickWaterSource}"
                                               Options="{Binding WaterSources}"
+                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
                                               SelectedValue="{Binding SelectedWaterSource, Mode=TwoWay}"
-                                              ToolTip.Tip="选哪台热水器 / 净水器，或看全部水表叠加" />
+                                              ToolTip.Tip="勾选要叠加的热水器 / 净水器，不勾就是全部叠加" />
                         </Grid>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
@@ -533,8 +532,9 @@
                                               MaxWidth="136" VerticalAlignment="Center"
                                               IsVisible="{Binding CanPickGasSource}"
                                               Options="{Binding GasSources}"
+                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
                                               SelectedValue="{Binding SelectedGasSource, Mode=TwoWay}"
-                                              ToolTip.Tip="选哪台燃气热水器，或看全部气表叠加" />
+                                              ToolTip.Tip="勾选要叠加的热水器，不勾就是全部叠加" />
                         </Grid>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
@@ -779,7 +779,9 @@
     </UserControl.Resources>
     <!-- 右 16 内距 + 底 20 内距：右侧是给页面滚动条让出的空白（Carousel 右外距 6 + 16 = 原 22，正文宽度不变），
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
-    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20">
+    <!-- 拖拽排序挂在这一层：整个页面一个引擎，房间之间的卡片可以互相拖 -->
+    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20"
+                ctl:CardDragSort.Enabled="True">
         <!-- Hero：透明底；左侧问候+概览按钮，右侧统计卡+环境概览。
              左列 Auto、右列 *：统计卡整行占宽更大，反过来写会把问候语挤到裁字，右侧也就没有换行的余量。
              底边只留 16：下面紧接「数据看板」，两段之间的空白不再叠两次 -->
@@ -1097,11 +1099,19 @@
                     </Viewbox>
                     <TextBlock Classes="SecTitle" Margin="0" Text="数据看板" VerticalAlignment="Center" />
                 </StackPanel>
-                <!-- 标题旁的编辑入口：点开弹窗逐张勾选首页要铺哪些卡 -->
-                <Button Grid.Column="1" Classes="BtnGhost" Content="编辑" Height="26" Padding="10,0"
-                        FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center"
-                        Command="{Binding OpenTrendCardEditCommand}"
-                        ToolTip.Tip="选择首页显示哪几张卡片" />
+                <!-- 标题旁的两个入口：编辑管卡片显隐，电量倍率管每台设备的用电折算 -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            Margin="8,0,0,0" VerticalAlignment="Center">
+                    <Button Classes="BtnGhost" Content="编辑" Height="26" Padding="10,0"
+                            FontSize="11.5"
+                            Command="{Binding OpenTrendCardEditCommand}"
+                            ToolTip.Tip="选择首页显示哪几张卡片" />
+                    <Button Classes="BtnGhost" Content="电量倍率" Height="26" Padding="10,0"
+                            FontSize="11.5"
+                            IsVisible="{Binding HasMetering}"
+                            Command="{Binding OpenEnergyScaleCommand}"
+                            ToolTip.Tip="每台计量设备的用电读数可以乘一个倍率修正" />
+                </StackPanel>
                 <TextBlock Grid.Column="3" Text="{Binding EnvTrendCaption}"
                            FontSize="11" Foreground="{DynamicResource Text3Brush}"
                            VerticalAlignment="Center" />
@@ -1162,6 +1172,11 @@
                         <Button Classes="BtnGhost" Content="编辑" Height="26" Padding="10,0" FontSize="11.5"
                                 VerticalAlignment="Center" Command="{Binding OpenTrendCardEditCommand}"
                                 ToolTip.Tip="选择首页显示哪几张卡片" />
+                        <Button Classes="BtnGhost" Content="电量倍率" Height="26" Padding="10,0" FontSize="11.5"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding HasMetering}"
+                                Command="{Binding OpenEnergyScaleCommand}"
+                                ToolTip.Tip="每台计量设备的用电读数可以乘一个倍率修正" />
                     </StackPanel>
                     <TextBlock Grid.Column="1" Text="{Binding EnvTrendCaption}"
                                FontSize="11" Foreground="{DynamicResource Text3Brush}"
@@ -1319,9 +1334,8 @@
         <ItemsControl ItemsSource="{Binding HomeGroups}" IsVisible="{Binding !ShowSkeleton}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="m:DeviceGroup">
-                    <!-- 长按拖拽排序：Grid 只负责对齐，落点框盖在宫格上（Canvas 不吃命中）；
-                         拖起来的那张卡由 CardLongPressDrag 接管，松手写回本机顺序 -->
-                    <Grid ctl:CardReorderHost.Enabled="True">
+                    <!-- 拖拽排序：这一格是一面宫格（Zone 绑房间对象），落点线与跟手卡片由引擎画在窗口浮层里 -->
+                    <Grid ctl:CardDragSort.Zone="{Binding}">
                     <StackPanel>
                         <!-- 房间标题行整行可点：收起后只留这一行，卡片区整块让位。
                              标题与卡片之间只留卡片自带的 8 外距，标题贴着这一排卡片；
@@ -1369,11 +1383,13 @@
                                     </Viewbox>
                                 </StackPanel>
                             </Button>
-                            <!-- 这屋还有灯开着：标题右端一枚「N 盏灯亮着」+「一键全关」，收起房间后也照样能一眼看到 -->
+                            <!-- 这屋有灯：标题右端是「N 盏灯亮着」+ 一键全开 / 全关，
+                                 灯全关时只留「一键全开」，收起房间后也照样能点 -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                         VerticalAlignment="Center" Margin="12,0,0,0"
-                                        IsVisible="{Binding HasLightOn}">
+                                        IsVisible="{Binding HasLight}">
                                 <Border Classes="RoomLightPill"
+                                        IsVisible="{Binding HasLightOn}"
                                         ToolTip.Tip="这个房间里还亮着的灯（在线且开）">
                                     <StackPanel Orientation="Horizontal" Spacing="5">
                                         <Panel Width="14" Height="14" VerticalAlignment="Center">
@@ -1392,7 +1408,14 @@
                                     </StackPanel>
                                 </Border>
                                 <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                                        Content="一键全开"
+                                        IsVisible="{Binding HasLightOff}"
+                                        Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).TurnOnRoomLightsCommand}"
+                                        CommandParameter="{Binding}"
+                                        ToolTip.Tip="打开这个房间里还关着的灯" />
+                                <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
                                         Content="一键全关"
+                                        IsVisible="{Binding HasLightOn}"
                                         Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).TurnOffRoomLightsCommand}"
                                         CommandParameter="{Binding}"
                                         ToolTip.Tip="关闭这个房间里所有开着的灯" />
@@ -1411,9 +1434,6 @@
                             </ItemsControl.ItemsPanel>
                         </ctl:RecyclingItemsControl>
                     </StackPanel>
-                    <Canvas IsHitTestVisible="False" ClipToBounds="False">
-                        <Rectangle x:Name="DeviceDropFrame" Classes="DeviceDrop" />
-                    </Canvas>
                     </Grid>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>

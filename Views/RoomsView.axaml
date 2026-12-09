@@ -22,7 +22,8 @@
     </UserControl.Styles>
     <!-- 右 16 内距 + 底 20 内距：右侧是给页面滚动条让出的空白（Carousel 右外距 6 + 16 = 原 22，正文宽度不变），
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
-    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20">
+    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20"
+                ctl:CardDragSort.Enabled="True">
     <!-- 房间横幅：不铺底色，标题与统计直接落在页面背景上（不再用 BannerBrush） -->
     <Border CornerRadius="20" Padding="22,20" Margin="0,0,0,18">
         <Grid ColumnDefinitions="Auto,*,Auto">
@@ -92,10 +93,10 @@
                            Foreground="{DynamicResource TextBrush}" />
                 <TextBlock Text="{Binding BannerDesc}" FontSize="13.5" Margin="0,7,0,0"
                            Foreground="{DynamicResource Text2Brush}" TextWrapping="Wrap" />
-                <!-- 这个房间还有灯开着：数量 + 一键全关；「全部」时统计全屋 -->
+                <!-- 这个房间有灯：数量 + 一键全开 / 全关；「全部」时统计全屋 -->
                 <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,14,0,0"
-                            IsVisible="{Binding HasBannerLightOn}">
-                    <Border Classes="RoomLightPill">
+                            IsVisible="{Binding HasBannerLights}">
+                    <Border Classes="RoomLightPill" IsVisible="{Binding HasBannerLightOn}">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <Panel Width="14" Height="14" VerticalAlignment="Center">
                                 <Ellipse Width="18" Height="18" Fill="{DynamicResource LampGlowBrush}" />
@@ -113,7 +114,13 @@
                         </StackPanel>
                     </Border>
                     <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
+                            Content="一键全开"
+                            IsVisible="{Binding HasBannerLightOff}"
+                            Command="{Binding TurnOnSelectedRoomLightsCommand}"
+                            ToolTip.Tip="打开当前房间（全部时为全屋）里还关着的灯" />
+                    <Button Classes="BtnGhost" Height="26" Padding="10,0" FontSize="12"
                             Content="一键全关"
+                            IsVisible="{Binding HasBannerLightOn}"
                             Command="{Binding TurnOffSelectedRoomLightsCommand}"
                             ToolTip.Tip="关闭当前房间（全部时为全屋）里所有开着的灯" />
                 </StackPanel>
@@ -154,15 +161,18 @@
             </ItemsPanelTemplate>
         </ItemsControl.ItemsPanel>
     </ItemsControl>
-    <ctl:RecyclingItemsControl ItemsSource="{Binding Devices}" IsVisible="{Binding !ShowSkeleton}"
-                  ItemTemplate="{StaticResource DeviceCardTemplate}">
-        <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-                <!-- 虚拟化自适应网格：仅生成视口内可见的卡片容器 -->
-                <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" />
-            </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-    </ctl:RecyclingItemsControl>
+    <!-- 设备宫格：和首页房间宫格共用一个拖拽分区（Key = 房间），排序落盘后两边立刻对齐 -->
+    <Panel ctl:CardDragSort.Zone="{Binding RoomDragZone}">
+        <ctl:RecyclingItemsControl ItemsSource="{Binding Devices}" IsVisible="{Binding !ShowSkeleton}"
+                      ItemTemplate="{StaticResource DeviceCardTemplate}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <!-- 虚拟化自适应网格：仅生成视口内可见的卡片容器 -->
+                    <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ctl:RecyclingItemsControl>
+    </Panel>
     <TextBlock Classes="Hint" Text="该房间暂无匹配设备" HorizontalAlignment="Center"
                Margin="0,40" IsVisible="{Binding ShowEmptyHint}" />
     <!-- 离线：和「已隐藏」同一套折叠，默认收起，始终沉在列表末尾 -->

@@ -510,7 +510,7 @@
                 Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
-            <Grid Margin="7" RowDefinitions="Auto,*,Auto">
+            <Grid Margin="7,7,7,0" RowDefinitions="Auto,Auto,*">
                 <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto">
                     <TextBlock x:Name="QuickTitle" Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
                                Foreground="{DynamicResource TextBrush}"
@@ -536,7 +536,15 @@
                     </Button>
                 </Grid>
 
-                <Panel Grid.Row="1">
+                <!-- 操作提示挂在标题下面，内容区独占剩余高度，才能一路滚到最底 -->
+                <TextBlock Grid.Row="1" Text="点卡片看详情或执行 · 右键更多" FontSize="10.5"
+                           Margin="10,0,10,3"
+                           Foreground="{DynamicResource Text3Brush}" />
+
+                <Panel Grid.Row="2">
+                    <!-- 列表一路铺到卡片底边，底部不再留一截内边距：
+                         圆角交给这层裁，最后一张卡滚到底就是完整的一张，不会被半途截在半空 -->
+                    <Border CornerRadius="0,0,10,10" ClipToBounds="True">
                     <ScrollViewer VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   IsVisible="{Binding !Quick.IsEmpty}">
@@ -894,6 +902,7 @@
                         </ItemsControl>
                         </StackPanel>
                     </ScrollViewer>
+                    </Border>
 
                     <!-- 空态：整张卡只有这一句 + 一颗加号按钮 -->
                     <StackPanel IsVisible="{Binding Quick.IsEmpty}" Spacing="8"
@@ -908,10 +917,6 @@
                         </Button>
                     </StackPanel>
                 </Panel>
-
-                <TextBlock Grid.Row="2" Text="点卡片开关或执行 · 右键更多" FontSize="10.5"
-                           Margin="10,2,10,4" TextAlignment="Center"
-                           Foreground="{DynamicResource Text3Brush}" />
             </Grid>
         </Border>
 

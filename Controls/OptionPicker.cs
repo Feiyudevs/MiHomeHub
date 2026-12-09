@@ -53,6 +53,19 @@ public partial class OptionPicker : UserControl
     public static readonly StyledProperty<bool> ShowMetaProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(ShowMeta), defaultValue: true);
 
+    /// <summary>
+    /// 行尾副标题加强档：动作属性里同名项很多（多个「开关」「功率阈值」），
+    /// 服务名是唯一能区分的一项，这一档把它做成带描边的胶囊、字重加一档。
+    /// </summary>
+    public static readonly StyledProperty<bool> MetaStrongProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(MetaStrong));
+
+    public bool MetaStrong
+    {
+        get => GetValue(MetaStrongProperty);
+        set => SetValue(MetaStrongProperty, value);
+    }
+
     /// <summary>浮层是否置顶。桌面数据卡贴在桌面最底层，普通浮层会被桌面图标层压住、点不到选项；
     /// 只有这类宿主需要打开，普通页面保持默认（不压在其他应用上）。</summary>
     public static readonly StyledProperty<bool> TopmostPopupProperty =
@@ -62,6 +75,36 @@ public partial class OptionPicker : UserControl
     /// 压在用户自选的彩色卡面上不发灰，也不把品牌紫糊在上面。</summary>
     public static readonly StyledProperty<bool> GlassProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(Glass));
+
+    /// <summary>多选：每行是个开关，点一下勾 / 取消，浮层不关；SelectedValue 用逗号分隔的 Value 串。</summary>
+    public static readonly StyledProperty<bool> MultiProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(Multi));
+
+    /// <summary>多选时一个都没特别勾（= 全部默认项）触发器上显示的文字。</summary>
+    public static readonly StyledProperty<string> AllLabelProperty =
+        AvaloniaProperty.Register<OptionPicker, string>(nameof(AllLabel), defaultValue: "全部设备（叠加）");
+
+    /// <summary>多选时勾了不止一项的触发器文字，{0} 是项数。</summary>
+    public static readonly StyledProperty<string> MultiSummaryProperty =
+        AvaloniaProperty.Register<OptionPicker, string>(nameof(MultiSummary), defaultValue: "已选 {0} 项");
+
+    public bool Multi
+    {
+        get => GetValue(MultiProperty);
+        set => SetValue(MultiProperty, value);
+    }
+
+    public string AllLabel
+    {
+        get => GetValue(AllLabelProperty);
+        set => SetValue(AllLabelProperty, value);
+    }
+
+    public string MultiSummary
+    {
+        get => GetValue(MultiSummaryProperty);
+        set => SetValue(MultiSummaryProperty, value);
+    }
 
     public bool Glass
     {
@@ -112,8 +155,12 @@ public partial class OptionPicker : UserControl
         CompactProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncCompact());
         PillProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPill());
         ShowMetaProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        MetaStrongProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncMetaStrong());
         TopmostPopupProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPopupTopmost());
         GlassProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncGlass());
+        MultiProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        AllLabelProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        MultiSummaryProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
     }
 
     public OptionPicker()
@@ -175,11 +222,19 @@ public partial class OptionPicker : UserControl
         Panel.AddHandler(Button.ClickEvent, OnItemClick);
         Panel.AddHandler(PointerPressedEvent, OnItemPointerPressed, RoutingStrategies.Tunnel, true);
 
+        // 多选的一键全选：回到「全部默认项」（空串），浮层留着
+        AllRow.Click += (_, _) =>
+        {
+            if (!Multi) return;
+            SetCurrentValue(SelectedValueProperty, "");
+        };
+
         ActualThemeVariantChanged += (_, _) => SyncTheme();
         SyncTheme();
         SyncCompact();
         SyncPill();
         SyncGlass();
+        SyncMetaStrong();
 
         // 出现 / 消失纵向滚动条时，再决定要不要给右侧房间胶囊让出 14px
         Scroller.PropertyChanged += (_, e) =>
@@ -260,6 +315,16 @@ public partial class OptionPicker : UserControl
     {
         Trigger.Classes.Set("glass", Glass);
         Panel.Classes.Set("glass", Glass);
+    }
+
+    /// <summary>
+    /// 强副标题的类同样挂在触发器与浮层上，而不是控件自己身上：
+    /// 控件自己的 Styles 只覆盖子树，以自身类型打头的选择器匹配不到自己（同 Compact / Pill）。
+    /// </summary>
+    private void SyncMetaStrong()
+    {
+        Trigger.Classes.Set("meta-strong", MetaStrong);
+        Panel.Classes.Set("meta-strong", MetaStrong);
     }
 
     // ---------- 抓屏磨砂：玻璃档浮层的底不是一层固定色，而是「它盖住的那块画面」糊出来的 ----------
@@ -353,6 +418,13 @@ public partial class OptionPicker : UserControl
 
     private void SyncSelection()
     {
+        if (Multi)
+        {
+            SyncMultiSelection();
+            return;
+        }
+
+        AllRow.IsVisible = false;
         string? current = null;
         string? meta = null;
         if (Options is IEnumerable items)
@@ -360,6 +432,7 @@ public partial class OptionPicker : UserControl
             foreach (var raw in items)
             {
                 if (raw is not IPickOption option) continue;
+                option.ShowCheck = false;
                 option.IsSelected = Equals(option.Value, SelectedValue);
                 if (option.IsSelected)
                 {
@@ -375,29 +448,170 @@ public partial class OptionPicker : UserControl
         Room.IsVisible = ShowMeta && !string.IsNullOrEmpty(meta);
     }
 
+    /// <summary>
+    /// 多选：SelectedValue 是逗号分隔的 Value 串，空串 = 全部默认项（见 <see cref="MiHomeHub.Models.OptionItem.IsDefaultOn"/>）。
+    /// 触发器只报口径：全选就说 AllLabel，勾一台报设备名，多台报「叠加 N 台」。
+    /// </summary>
+    private void SyncMultiSelection()
+    {
+        var chosen = new List<IPickOption>();
+        var all = new List<IPickOption>();
+        var explicitPick = false;
+
+        if (Options is IEnumerable items)
+            foreach (var item in items)
+                if (item is IPickOption option) all.Add(option);
+
+        var total = all.Count;
+        if (total > 0)
+        {
+            var raw = SelectedValue as string ?? SelectedValue?.ToString() ?? "";
+            HashSet<string>? picked = null;
+            if (raw.Length > 0)
+            {
+                picked = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .ToHashSet(StringComparer.Ordinal);
+                explicitPick = picked.Count > 0;
+            }
+
+            foreach (var option in all)
+            {
+                var value = PickValueOf(option);
+                option.IsSelected = picked is null ? option.IsDefaultOn : picked.Contains(value);
+                // 选项多于一项才摆多选框：只有一台设备时没有「选哪几台」可言
+                option.ShowCheck = total > 1;
+                if (option.IsSelected) chosen.Add(option);
+            }
+        }
+
+        // 一键全选行：和列表项同一套行样式；当前就是全部叠加时勾上
+        AllRow.IsVisible = total > 1;
+        AllRow.Classes.Set("is-on", total > 0 && !explicitPick);
+
+        // 只有一台设备时「全部叠加」就是它本身，直接报它的名字，不用一句笼统的全选
+        if (!explicitPick && total == 1 && chosen.Count == 1)
+        {
+            ShowChosen(chosen[0]);
+            return;
+        }
+
+        if (chosen.Count == 0)
+            Cur.Text = AllLabel;
+        else if (chosen.Count == 1)
+        {
+            ShowChosen(chosen[0]);
+            return;
+        }
+        else
+            Cur.Text = string.Format(MultiSummary, chosen.Count);
+
+        RoomTx.Text = "";
+        Room.IsVisible = false;
+    }
+
+    private void ShowChosen(IPickOption option)
+    {
+        Cur.Text = option.Label;
+        RoomTx.Text = option.Meta ?? "";
+        Room.IsVisible = ShowMeta && !string.IsNullOrEmpty(option.Meta);
+    }
+
+    private static string PickValueOf(IPickOption option) =>
+        option.Value as string ?? option.Value?.ToString() ?? "";
+
     private void OnItemClick(object? sender, RoutedEventArgs args)
     {
+        // 「全选」行有自己的 Click，别让它落进单行提交 / 关闭浮层那条路
+        if (IsInAllRow(args.Source as Visual)) return;
+
         // Click 的 Source 在不同模板下可能是文字/内容层，不一定是按钮本身；
         // 往上找带 IPickOption 的那个按钮，避免菜单关了却没写回选中值。
         if (ItemButtonOf(args.Source as Visual) is { Tag: IPickOption option })
         {
             if (DataContext is SpecPropVm vm) vm.Arm();
+            // 多选每点一下就是一个开关：写回新的逗号串，浮层留着继续勾。
+            // 按下时已经翻过一次（桌面浮层收不到 Click 的兜底），这里把同一行紧跟的 Click 吃掉，别翻回去
+            if (Multi)
+            {
+                if (ReferenceEquals(option, _multiPressed) &&
+                    (DateTime.UtcNow - _multiPressedAt).TotalMilliseconds < 500)
+                {
+                    _multiPressed = null;
+                    return;
+                }
+                ToggleMulti(option);
+                return;
+            }
             SetCurrentValue(SelectedValueProperty, option.Value);
         }
         Pop.IsOpen = false;
     }
 
     /// <summary>按下就落选：桌面浮层压在桌面上时，按钮的 Click 偶发收不到；
-    /// 直接按指针命中的行提交，菜单随即可关闭，不依赖按钮的点击语义。</summary>
+    /// 直接按指针命中的行提交，菜单随即可关闭（多选除外，它要留在场上接着勾）。</summary>
     private void OnItemPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(Panel).Properties.IsLeftButtonPressed) return;
         if (ItemButtonOf(e.Source as Visual) is not { Tag: IPickOption option }) return;
 
         if (DataContext is SpecPropVm vm) vm.Arm();
+        if (Multi)
+        {
+            _multiPressed = option;
+            _multiPressedAt = DateTime.UtcNow;
+            ToggleMulti(option);
+            e.Handled = true;
+            return;
+        }
         SetCurrentValue(SelectedValueProperty, option.Value);
         Pop.IsOpen = false;
         e.Handled = true;
+    }
+
+    /// <summary>多选里按下过的那一行（同一行紧跟的 Click 要吞掉，避免一次点击翻两次）。</summary>
+    private IPickOption? _multiPressed;
+
+    private DateTime _multiPressedAt;
+
+    private bool IsInAllRow(Visual? source)
+    {
+        for (var visual = source; visual is not null; visual = visual.GetVisualParent())
+        {
+            if (ReferenceEquals(visual, AllRow)) return true;
+            if (visual is TopLevel) break;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 多选里点了一行：把当前勾选集合翻转这一项。
+    /// 结果正好等于「全部默认项」时回写空串，让口径回到默认（以后新增设备也会自动跟进来）；
+    /// 一项都不剩就不动 —— 叠加卡至少要留一台设备。
+    /// </summary>
+    private void ToggleMulti(IPickOption option)
+    {
+        var all = new List<IPickOption>();
+        var defaults = new HashSet<string>(StringComparer.Ordinal);
+        var checkedValues = new HashSet<string>(StringComparer.Ordinal);
+        if (Options is IEnumerable items)
+        {
+            foreach (var raw in items)
+            {
+                if (raw is not IPickOption o) continue;
+                all.Add(o);
+                var value = PickValueOf(o);
+                if (o.IsDefaultOn) defaults.Add(value);
+                if (o.IsSelected) checkedValues.Add(value);
+            }
+        }
+
+        var hit = PickValueOf(option);
+        if (!checkedValues.Remove(hit)) checkedValues.Add(hit);
+        if (checkedValues.Count == 0) return;
+
+        var joined = string.Join(",", all.Select(PickValueOf).Where(checkedValues.Contains));
+        var isDefault = checkedValues.Count == defaults.Count && checkedValues.SetEquals(defaults);
+        SetCurrentValue(SelectedValueProperty, isDefault ? "" : joined);
     }
 
     private static Button? ItemButtonOf(Visual? source)
