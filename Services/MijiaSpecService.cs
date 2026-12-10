@@ -33,7 +33,7 @@ public static class MijiaSpecService
         {
             // 官方枚举表先就绪，空调模式/风速档位才能拿到官方中文；最多等 3 秒，慢网不阻塞面板
             try { await MiotStdLib.EnsureLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
-            catch { }
+            catch { /* 标准库没就绪就用静态词表兜底，不阻塞空调面板 */ }
             var url = "http://miot-spec.org/miot-spec-v2/instance?type=" + Uri.EscapeDataString(specType);
             var json = await Http.GetStringAsync(url);
             using var doc = JsonDocument.Parse(json);

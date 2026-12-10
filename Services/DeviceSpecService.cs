@@ -77,7 +77,7 @@ public static class DeviceSpecService
             // 官方中文表先就绪：首次启动会读盘/拉一次，之后同进程直接命中；
             // 最多等 3 秒，网络慢就先按现有数据解析，后台拉完下次打开再命中
             try { await MiotStdLib.EnsureLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
-            catch { }
+            catch { /* 标准库没就绪就按现有规格解析，后台拉完下次打开再命中 */ }
             var root = await client.GetSpecAsync(device.Did);
             var spec = ParseRoot(root);
             if (spec.Valid)
