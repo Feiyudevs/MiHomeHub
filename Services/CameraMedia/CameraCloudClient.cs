@@ -587,7 +587,7 @@ public sealed class CameraCloudClient : IDisposable
             {
                 return Convert.FromHexString(s);
             }
-            catch { }
+            catch { /* 不是十六进制就按下面的 base64 继续解 */ }
         }
 
         s = s.Replace('-', '+').Replace('_', '/');

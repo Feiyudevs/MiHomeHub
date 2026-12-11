@@ -351,7 +351,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         catch (Exception ex)
         {
             DesktopLog.Write($"[desktop-zone] 解除 cloak 失败：{ex.Message}");
-            try { DesktopEmbed.SetCloaked(h, false); } catch { }
+            try { DesktopEmbed.SetCloaked(h, false); } catch { /* 兜底解除 cloak 失败：分区已经露出来了，多留一层遮挡也只是视觉问题 */ }
         }
     }
 
@@ -1160,6 +1160,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         base.OnSizeChanged(e);
         _frame.Sync();
+        // 拖动 / 拉伸期间材质整块跳过，但圆角区域得跟着新矩形走：
+        // 否则 Win10 上窗口已经放大、内容也重排了，屏上还被旧区域裁在原框里
+        _frame.SyncShape();
         // 高度动画期间每一帧都在改尺寸：不再逐帧重打圆角 / 材质（结束时会统一补一次），
         // 只让玻璃宿主跟住几何，少掉几十次 DWM 背景重采。
         if (!_heightAnimating) ScheduleChrome();
@@ -1449,6 +1452,6 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             _frame.SuppressForHide();
             DesktopEmbed.SetCloaked(h, true);
         }
-        catch { }
+        catch { /* 收起时 cloak 失败也照样 Hide，最多残留一帧底 */ }
     }
 }

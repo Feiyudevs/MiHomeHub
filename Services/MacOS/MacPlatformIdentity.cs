@@ -102,7 +102,7 @@ internal static class MacPlatformIdentity
     /// <summary>退回方案：<c>~/Library/Application Support/Feiyu/MiHomeHub/device.key</c>，权限 0600。</summary>
     private static byte[] ReadOrCreateDeviceKey()
     {
-        var path = Path.Combine(AppPaths.Dir, DeviceKeyFile);
+        var path = Path.Combine(AppPaths.DataDir, DeviceKeyFile);
         try
         {
             if (File.Exists(path))
@@ -111,7 +111,7 @@ internal static class MacPlatformIdentity
                 if (existing.Length >= 32) return existing;
             }
 
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(AppPaths.DataDir);
             var fresh = RandomNumberGenerator.GetBytes(32);
             var temp = path + ".tmp";
             File.WriteAllBytes(temp, fresh);

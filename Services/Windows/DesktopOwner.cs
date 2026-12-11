@@ -142,7 +142,7 @@ internal static class DesktopOwner
     {
         try
         {
-            var path = Path.Combine(AppPaths.Dir, "desktop-owner.lock");
+            var path = Path.Combine(AppPaths.DataDir, "desktop-owner.lock");
             _lockFile = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             IsOwner = true;
             return true;

@@ -9,7 +9,7 @@ namespace MiHomeHub.Services.CameraMedia;
 /// <summary>
 /// 摄像头取流的失败记录：每次打开、每次自动重试都落一行。
 /// 用户再来反馈「监控打不开」时，让他把
-/// %APPDATA%\Feiyu\MiHomeHub\camera\camera.log 发过来，就能看到画面源的原始报错。
+/// %APPDATA%\Feiyu\MiHomeHub\logs\camera.log 发过来，就能看到画面源的原始报错。
 /// 只记设备编号和报错原文；取流地址里的账号是 ***，不会被写进来。
 /// </summary>
 internal static class CameraOpenLog
@@ -17,7 +17,7 @@ internal static class CameraOpenLog
     private const long MaxBytes = 512 * 1024;
     private static readonly object Gate = new();
 
-    private static string FilePath => System.IO.Path.Combine(AppPaths.Dir, "camera", "camera.log");
+    private static string FilePath => System.IO.Path.Combine(AppPaths.LogsDir, "camera.log");
 
     public static void Write(string message)
     {

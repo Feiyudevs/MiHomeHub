@@ -39,6 +39,15 @@ public sealed class FanControlSchema
     /// <summary>档位是离散档（有 value-list），界面出分段按钮。</summary>
     public bool HasLevels => LevelPiid > 0 && Levels.Count > 0;
 
+    /// <summary>档位超过 4 档时一行放不下，界面改成下拉。</summary>
+    public bool LevelUsePicker => Levels.Count > 4;
+
+    /// <summary>4 档以内仍用分段按钮。</summary>
+    public bool LevelUseButtons => Levels.Count <= 4;
+
+    /// <summary>风速下拉项（与分段按钮同一份值，命令也共用一条）。</summary>
+    public List<OptionItem> LevelPickerOptions { get; } = new();
+
     /// <summary>
     /// 无级调速（speed-level，部分型号与挡位并存，如 dmaker.fan.p9 的 1–100）。
     /// 和挡位是两条独立属性，界面给滑杆，不替换挡位按钮。
@@ -61,4 +70,20 @@ public sealed class FanControlSchema
     public int ModeSiid { get; set; }
     public int ModePiid { get; set; }
     public List<AcOptionItem> Modes { get; } = new();
+
+    /// <summary>模式超过 4 档时一行放不下，界面上改成下拉，不再铺出参差的第二行。</summary>
+    public bool ModeUsePicker => Modes.Count > 4;
+
+    /// <summary>4 档以内仍用分段按钮，点一下就能切。</summary>
+    public bool ModeUseButtons => Modes.Count <= 4;
+
+    /// <summary>下拉项（OptionPicker 只要 Label + Value，与分段按钮共用同一份值）。</summary>
+    public List<OptionItem> PickerOptions { get; } = new();
+
+    /// <summary>
+    /// 风扇自己的开关：风扇灯的风扇服务里那条 on。普通风扇的 on 就是整机电源，这里留空，不重复出开关。
+    /// </summary>
+    public int OnSiid { get; set; }
+    public int OnPiid { get; set; }
+    public bool HasOn => OnPiid > 0;
 }

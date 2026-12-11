@@ -19,7 +19,7 @@ internal static class MediaProbe
 {
     public static async Task RunAsync(string? did, long? seekMs = null, string? seekMedia = null, bool playFirst = false, bool playlist = false, int? playIndex = null, string? act = null)
     {
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var outPath = Path.Combine(dir, "media.txt");
         var sb = new StringBuilder();

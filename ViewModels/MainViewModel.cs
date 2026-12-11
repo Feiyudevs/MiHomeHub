@@ -214,6 +214,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>搜索防抖：连续输入只在静默 250ms 后重滤一次，避免每键全量 Clear+Add。</summary>
     private IDisposable? _searchDebounce;
 
+    /// <summary>
+    /// 开关状态回填后延迟写一次设备缓存。缓存里的 isOn 必须是最后一次读到的真值：
+    /// 只在启动时写的话，写进去的还是上次启动、状态回读之前的旧快照，下次开屏又会先亮一下再灭。
+    /// </summary>
+    private IDisposable? _deviceCacheSaveTimer;
+
     /// <summary>状态轮询：10 秒一拍，每 4 拍顺带刷新温湿度读数。</summary>
     private DispatcherTimer? _pollTimer;
     private bool _polling;
@@ -341,6 +347,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>摄像头告警多久查一次云端事件（秒），和设备状态刷新节奏互不影响。</summary>
     [ObservableProperty] private int _cameraAlertPollSeconds = AppSettingsStore.CameraAlertPollSeconds;
 
+    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹告警，免得打断。</summary>
+    [ObservableProperty] private bool _cameraAlertPauseFullscreen = AppSettingsStore.CameraAlertPauseFullscreen;
+
     /// <summary>摄像头告警检查间隔下拉：默认 5 秒，调快更及时、云端请求也更多。</summary>
     public IReadOnlyList<OptionItem> CameraAlertPollOptions { get; } =
     [
@@ -380,6 +389,8 @@ public partial class MainViewModel : ObservableObject
         // 正在监听就当场换节拍，不用关掉再打开开关
         _cameraEventWatch?.SetPollSeconds(AppSettingsStore.CameraAlertPollSeconds);
     }
+    partial void OnCameraAlertPauseFullscreenChanged(bool value)
+        => AppSettingsStore.SetCameraAlertPauseFullscreen(value);
     partial void OnCameraEventAlertsChanged(bool value)
     {
         AppSettingsStore.SetCameraEventAlerts(value);
@@ -1777,6 +1788,13 @@ public partial class MainViewModel : ObservableObject
                 .ToList();
         if (cached.Count == 0) return;
         foreach (var d in cached) d.ApplyLegacyDefaults();
+        // 老格式缓存里的 isOn 是一份会被反复写回的旧快照，灯类设备按未知处理：
+        // 开屏不先点亮，等这一轮真实状态回读回来再按真值显示。
+        if (DeviceCacheStore.LastLoadWasLegacy)
+        {
+            foreach (var d in cached)
+                if (d.IsLight) d.IsOn = false;
+        }
         Dispatcher.UIThread.Post(() =>
         {
             _allDevices = cached;
@@ -1797,6 +1815,21 @@ public partial class MainViewModel : ObservableObject
         });
         Log($"已加载本地缓存的 {cached.Count} 个设备");
         _ = LoadIconsAsync(cached);
+    }
+
+    /// <summary>
+    /// 开关状态变了就把设备缓存补写一遍（合并 1.5 秒内的连续变化）。
+    /// 只靠启动时那一次保存的话，落盘的是状态回读之前的旧快照，下次开屏还是会先显示旧状态。
+    /// </summary>
+    private void ScheduleDeviceCacheSave()
+    {
+        _deviceCacheSaveTimer?.Dispose();
+        _deviceCacheSaveTimer = DispatcherTimer.RunOnce(() =>
+        {
+            var snapshot = _allDevices.ToList();
+            if (snapshot.Count > 0)
+                _ = Task.Run(() => DeviceCacheStore.Save(snapshot));
+        }, TimeSpan.FromSeconds(1.5));
     }
 
     /// <summary>刷新：先刷家庭列表，再只拉「当前选中家庭」的设备（不是所有家庭混在一起）。</summary>
@@ -1889,6 +1922,41 @@ public partial class MainViewModel : ObservableObject
             Log($"正在拉取家庭「{homeName}」的设备…");
             var fresh = await LoadHomeDevicesAsync(home);
             foreach (var d in fresh) d.ApplyLegacyDefaults();
+
+            // 接口偶尔只回一小撮（共享设备归属判定拿不到家庭信息时最常见）：直接替换会让首页
+            // 只剩一两台设备，还会把残缺清单写进缓存。这个家在缓存里明显更多时先重试一次，
+            // 仍然偏少就把缓存里缺的设备补回来，等下一次完整清单再收敛。
+            var cachedSnapshot = _allDevices;
+            var sameHomeCount = cachedSnapshot.Count(d => string.Equals(d.HomeId, home.Id, StringComparison.Ordinal));
+            if (sameHomeCount >= 6 && fresh.Count * 4 < sameHomeCount)
+            {
+                Log($"设备清单疑似不完整（{fresh.Count}/{sameHomeCount} 台），重试一次");
+                await Task.Delay(500);
+                try
+                {
+                    var retry = await LoadHomeDevicesAsync(home);
+                    foreach (var d in retry) d.ApplyLegacyDefaults();
+                    if (retry.Count > fresh.Count) fresh = retry;
+                }
+                catch (Exception ex)
+                {
+                    Log("重试拉取设备失败：" + ex.Message);
+                }
+
+                if (fresh.Count * 4 < sameHomeCount)
+                {
+                    var seen = fresh.Select(d => d.Did).ToHashSet(StringComparer.Ordinal);
+                    var kept = cachedSnapshot
+                        .Where(d => string.Equals(d.HomeId, home.Id, StringComparison.Ordinal) && !seen.Contains(d.Did))
+                        .ToList();
+                    if (kept.Count > 0)
+                    {
+                        Log($"仍只拿到 {fresh.Count} 台，先保留缓存里的 {kept.Count} 台");
+                        fresh = fresh.Concat(kept).ToList();
+                    }
+                }
+            }
+
             var gen = ++_loadGeneration;
 
             // 网络请求的 await 会在线程池回来，ObservableCollection 的增删必须切回 UI 线程，
@@ -2402,6 +2470,18 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
 
+                // 晾衣架高度回读：手机 / 遥控器把衣架动过，本机的读数要跟上
+                if (d.IsAirer && d.AirerSchema is { HasPosition: true } airer &&
+                    map.TryGetValue((d.TargetDid, airer.PositionSiid, airer.PositionPiid), out var apos) && apos != null)
+                {
+                    var pos = Math.Clamp(ToInt(apos), 0, 100);
+                    if (Math.Abs(d.AirerPosition - pos) >= 1)
+                    {
+                        d.AirerPosition = pos;
+                        changed = true;
+                    }
+                }
+
                 // 音箱音量回读；拖动滑杆期间设备在抑制窗口内，不会走到这里
                 if (d.IsSpeaker && d.SpeakerVolumeSiid > 0 &&
                     map.TryGetValue((d.TargetDid, d.SpeakerVolumeSiid, d.SpeakerVolumePiid), out var vv) && vv != null)
@@ -2498,7 +2578,12 @@ public partial class MainViewModel : ObservableObject
             // 等规格解析后用真 iid 校正再灭，正是要消掉的那一下闪。
             var armingNow = lightConfirmed && !_lightStateKnown;
             if (lightConfirmed) _lightStateKnown = true;
-            if (touched) UpdateStats();
+            if (touched)
+            {
+                UpdateStats();
+                // 读到新的开关真值：把缓存补写一遍，下次启动不用再按旧快照先亮一下
+                ScheduleDeviceCacheSave();
+            }
             else if (armingNow) SyncRoomLightBulbs();
             // 空气读数在快拍里也能到货：变了就单独刷一次小卡，不用等下一拍慢速重算；
             // 但小卡属于「数据看板」，开了「更新频率」时要跟着看板的节奏走
@@ -2543,7 +2628,7 @@ public partial class MainViewModel : ObservableObject
         {
             // 中控屏的整机/回路功耗不往卡片上挂，旧配置里勾过也不再显示
             if (CardMetricsCatalog.IsControlPanel(d) && CardMetricsCatalog.IsPowerMetric(name)) continue;
-            var prop = CardMetricsCatalog.FindSelectedMetric(spec, name);
+            var prop = CardMetricsCatalog.FindSelectedMetric(d, name);
             if (prop == null) continue;
             var metricKey = CardMetricsCatalog.StandardMetricName(prop.Name) ?? name;
             var hasRaw = map.TryGetValue((d.TargetDid, prop.Siid, prop.Piid), out var raw) && raw != null;
@@ -2606,6 +2691,8 @@ public partial class MainViewModel : ObservableObject
 
             var value = ToDouble(raw);
             var text = CardMetricsCatalog.FormatRaw(prop, raw);
+            // 电水壶报的是水温，卡片上单写「55℃」会被当成室温
+            if (d.IsKettle && metricKey == "temperature") text = $"水温 {text}";
             if (!d.CardMetricTexts.TryGetValue(metricKey, out var old) || old != text)
             {
                 d.CardMetricTexts[metricKey] = text;
@@ -2614,8 +2701,8 @@ public partial class MainViewModel : ObservableObject
 
             if (metricKey == "temperature")
             {
-                // 热水器/净水器的 temperature 是水温：记到 WaterTempC，不能混进室温
-                if (d.IsWaterDevice) d.WaterTempC = value;
+                // 热水器/净水器/电水壶的 temperature 是水温：记到 WaterTempC，不能混进室温
+                if (d.IsWaterDevice || d.IsKettle) d.WaterTempC = value;
                 else d.TemperatureC = CardMetricsCatalog.NormalizeTemperature(value);
             }
             else if (metricKey is "relative-humidity" or "humidity")
@@ -2697,8 +2784,8 @@ public partial class MainViewModel : ObservableObject
         var spec = d.Spec;
         if (spec == null) return false;
 
-        // 热水器/净水器只有水温，没有室温：环境概览与温度趋势不该被一缸 45℃ 的热水拉高
-        if (d.IsWaterDevice) return false;
+        // 热水器/净水器只有水温、电水壶的也是水温：环境概览与温度趋势不该被一壶开水拉高
+        if (d.IsWaterDevice || d.IsKettle) return false;
 
         var changed = false;
 
@@ -3223,9 +3310,6 @@ public partial class MainViewModel : ObservableObject
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             _scenes = scenes;
-            // TEMP-BIND-DEBUG：等规格解析完再跑，Spec 没到手时按键事件号算不出来
-            _ = Task.Delay(TimeSpan.FromSeconds(25))
-                .ContinueWith(_ => Dispatcher.UIThread.Post(DumpBindDebug));
 
             RenderSceneLists(scenes);
 
@@ -3817,6 +3901,8 @@ public partial class MainViewModel : ObservableObject
     private void RebuildHomeGroups()
     {
         var groups = BuildHomeGroups();
+        RuntimeDiagnostics.Note(
+            $"home groups {groups.Count} cards={_cardDevices.Count} online={_cardDevices.Count(d => d.IsOnline)} have={HomeGroups.Count}");
         if (SameGroups(HomeGroups, groups))
         {
             // 内容没变：正在补的队列也不用再走了，剩下的组本来就已经在页面上

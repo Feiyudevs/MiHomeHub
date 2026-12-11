@@ -759,7 +759,21 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public double? WaterFlowLpm { get; set; }
 
     /// <summary>热水器当前水温（℃）。这类设备的 temperature 是水温，不是室温。</summary>
-    [JsonIgnore] public double? WaterTempC { get; set; }
+    [JsonIgnore]
+    public double? WaterTempC
+    {
+        get => _waterTempC;
+        set
+        {
+            if (_waterTempC == value) return;
+            _waterTempC = value;
+            // 详情首屏的「当前水温」与目标水温并排显示，读数变了要立刻跟上
+            OnPropertyChanged(nameof(WaterTempText));
+            OnPropertyChanged(nameof(HasWaterTempReading));
+        }
+    }
+
+    private double? _waterTempC;
 
     /// <summary>热水器进水温度（℃）。</summary>
     [JsonIgnore] public double? InputWaterTempC { get; set; }
@@ -1003,11 +1017,12 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>
     /// 详情页是否显示亮度 / 色温面板：灯永远显示；浴霸按规格里有亮度或色温才显示
     /// （浴霸的灯和照明开关是同一路，开关本身走整机电源 / 照明按钮）。
+    /// 风扇灯、晾衣架这类设备自己的灯也在 light 服务里，同样按规格把滑杆放出来。
     /// </summary>
     [JsonIgnore]
     public bool ShowLightPanel => IsBathHeater
         ? LightSchema is { HasBrightness: true } or { HasColorTemp: true }
-        : IsLight;
+        : IsLight || LightSchema is { Valid: true };
 
     /// <summary>整机电源实际落在灯服务上（浴霸的开关就是照明）。</summary>
     [JsonIgnore]
@@ -1427,7 +1442,7 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public bool CanMarkAsLight =>
         !IsLight && IconKey != "light" && !HasNoCardPower && !IsCurtainLike && !IsAc && !IsFan
-        && !IsCamera && !IsSpeaker && !IsHub && !IsWaterDevice && !IsValveDevice
+        && !IsCamera && !IsSpeaker && !IsHub && !IsWaterDevice && !IsValveDevice && !IsAirer
         && (Channels.Count > 0 || HasPower || HasActionPower);
 
     /// <summary>
@@ -1437,7 +1452,7 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public bool CanStandInForLight =>
         !IsLightLike && !IsCurtainLike && !IsAc && !IsFan && !IsCamera && !IsSpeaker && !IsHub
-        && !IsWaterDevice && !IsBathHeater
+        && !IsWaterDevice && !IsBathHeater && !IsAirer
         && (HasPower || (Channels.Count == 1 && !Channels[0].IsWirelessKey));
 
     /// <summary>按本机保存的标注回填状态；无线按键以「有没有绑真实设备」为准，绑了就是这个键标的灯。</summary>
@@ -1697,6 +1712,20 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public bool IsWaterDevice => Category is "water-heater" or "water-purifier";
 
     /// <summary>
+    /// 是否电水壶（恒温电水壶一类）：kettle 服务里的 temperature 是水温，
+    /// 卡片与详情读数卡按「水温」外显，同样不能混进室温。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsKettle
+    {
+        get
+        {
+            if (Category == "kettle") return true;
+            return Category.Length == 0 && Model.Contains("kettle", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
     /// 是否窗帘（决定抽屉显示打开/暂停/关闭面板）。
     /// 有些窗帘型号列表里没带 spec_type，这时按 model 兜底（090615.curtain.*、lumi.curtain.*、
     /// mijia.curtain.* 等），否则整台设备会被当成不可控，怎么点都没有入口。
@@ -1749,6 +1778,43 @@ public partial class MijiaDevice : ObservableObject
             return Category.Length == 0 && (m.Contains(".fan.") || m.StartsWith("dmaker.fan", StringComparison.Ordinal));
         }
     }
+
+    /// <summary>
+    /// 规格里自带一块独立的风扇服务：风扇灯（吊扇灯）的大类常写成 light，
+    /// 风速 / 摆风 / 风扇开关都在这块服务里，只看大类会把它当成一盏普通灯。
+    /// </summary>
+    private static bool HasFanService(DeviceSpec spec) =>
+        spec.HasService("fan") || spec.HasService("ceiling-fan");
+
+    /// <summary>
+    /// 详情页是否出风扇面板：风扇类设备，或规格里带风扇服务的风扇灯（空调、浴霸的风速各有专用面板）。
+    /// </summary>
+    [JsonIgnore]
+    public bool HasFanPanel => FanSchema is { Valid: true } && !IsAc && !IsBathHeater;
+
+    /// <summary>风扇类设备但规格里没解析到可写参数：面板只留一句提示，不给空卡片。</summary>
+    [JsonIgnore] public bool ShowFanSchemaHint => IsFan && FanSchema is not { Valid: true };
+
+    /// <summary>
+    /// 是否晾衣架：大类 airer；个别型号没带 spec_type，按型号段兜底。
+    /// 首屏给升 / 停 / 降三键，灯光复用下面的灯光面板。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsAirer
+    {
+        get
+        {
+            if (Category.Contains("airer", StringComparison.Ordinal)) return true;
+            var m = Model.ToLowerInvariant();
+            return Category.Length == 0 && m.Contains(".airer.", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// 是否燃气 / 电热水器（只认 water-heater 大类，净水器不算）：
+    /// 首屏给目标水温与洗浴模式，不必再翻高级设置。
+    /// </summary>
+    [JsonIgnore] public bool IsWaterHeater => Category == "water-heater";
 
     /// <summary>
     /// 是否路由器：详情顶部固定补一枚「重启」快捷动作。
@@ -2503,6 +2569,15 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>上下摆风是否开启。</summary>
     [property: JsonIgnore] [ObservableProperty] private bool _swingVOn;
 
+    /// <summary>风扇自己的开关：风扇灯的风扇服务 on（不是整机电源那条时才有这个开关）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _fanOn;
+
+    partial void OnFanSchemaChanged(FanControlSchema? value)
+    {
+        OnPropertyChanged(nameof(HasFanPanel));
+        OnPropertyChanged(nameof(ShowFanSchemaHint));
+    }
+
     partial void OnFanLevelChanged(int value)
     {
         if (_fanSchema == null) return;
@@ -2513,6 +2588,126 @@ public partial class MijiaDevice : ObservableObject
     {
         if (_fanSchema == null) return;
         foreach (var o in _fanSchema.Modes) o.IsSelected = o.Value == value;
+    }
+
+    // ===== 晾衣架：升 / 停 / 降与设定高度（siid/piid 与取值由设备规格解析） =====
+
+    /// <summary>该晾衣架的升降参数；不是晾衣架或规格里没有电机指令时为 null。</summary>
+    [property: JsonIgnore] [ObservableProperty] private AirerControlSchema? _airerSchema;
+
+    /// <summary>当前位置（0–100 百分比）；只报三档位置的型号不用。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _airerPosition;
+
+    /// <summary>设定高度滑杆当前值（0–100），松手后提交 target-position。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _airerTarget;
+
+    partial void OnAirerSchemaChanged(AirerControlSchema? value)
+    {
+        OnPropertyChanged(nameof(HasAirerPanel));
+        OnPropertyChanged(nameof(CanSetAirerPosition));
+        OnPropertyChanged(nameof(AirerPositionText));
+    }
+
+    partial void OnAirerPositionChanged(double value) => OnPropertyChanged(nameof(AirerPositionText));
+
+    partial void OnAirerTargetChanged(double value) => OnPropertyChanged(nameof(AirerTargetText));
+
+    /// <summary>详情页是否出晾衣架面板（规格里认到了电机指令才出）。</summary>
+    [JsonIgnore] public bool HasAirerPanel => IsAirer && AirerSchema is { Valid: true };
+
+    /// <summary>规格里带可写设定高度才给滑杆；只报三档位置的型号只有下面那三个键。</summary>
+    [JsonIgnore] public bool CanSetAirerPosition => HasAirerPanel && AirerSchema is { HasTarget: true };
+
+    /// <summary>当前高度读数；没有百分比回读的型号返回空串（那一行直接不显示）。</summary>
+    [JsonIgnore] public string AirerPositionText =>
+        AirerSchema is { HasPosition: true } ? $"{AirerPosition:0}%" : "";
+
+    /// <summary>滑杆右侧的设定高度读数。</summary>
+    [JsonIgnore] public string AirerTargetText => $"{AirerTarget:0}%";
+
+    /// <summary>用一轮读取结果回填高度读数与设定高度。</summary>
+    public void ApplyAirerStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (AirerSchema is not { } schema) return;
+        if (schema.HasPosition &&
+            map.TryGetValue((TargetDid, schema.PositionSiid, schema.PositionPiid), out var pos) && pos != null)
+        {
+            var value = Math.Clamp(ToDouble(pos), 0, 100);
+            if (Math.Abs(AirerPosition - value) >= 1) AirerPosition = value;
+        }
+        if (schema.HasTarget &&
+            map.TryGetValue((TargetDid, schema.TargetSiid, schema.TargetPiid), out var target) && target != null)
+        {
+            var value = Math.Clamp(ToDouble(target), schema.TargetMin, schema.TargetMax);
+            if (Math.Abs(AirerTarget - value) >= 1) AirerTarget = value;
+        }
+    }
+
+    // ===== 热水器：目标水温与洗浴模式（siid/piid 与量程由设备规格解析） =====
+
+    /// <summary>该热水器的常用控制；不是热水器或规格里没有可用项时为 null。</summary>
+    [property: JsonIgnore] [ObservableProperty] private WaterHeaterControlSchema? _waterHeaterSchema;
+
+    /// <summary>目标水温（℃）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _waterHeaterTargetTemp = 40;
+
+    /// <summary>当前洗浴模式（枚举值，0 表示该型号没有模式属性）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _waterHeaterMode;
+
+    partial void OnWaterHeaterSchemaChanged(WaterHeaterControlSchema? value)
+    {
+        OnPropertyChanged(nameof(HasWaterHeaterPanel));
+        OnPropertyChanged(nameof(WaterHeaterTargetTempInput));
+    }
+
+    partial void OnWaterHeaterTargetTempChanged(double value) =>
+        OnPropertyChanged(nameof(WaterHeaterTargetTempInput));
+
+    partial void OnWaterHeaterModeChanged(int value)
+    {
+        if (_waterHeaterSchema == null) return;
+        foreach (var o in _waterHeaterSchema.Modes) o.IsSelected = o.Value == value;
+    }
+
+    /// <summary>详情页是否出热水器面板。</summary>
+    [JsonIgnore] public bool HasWaterHeaterPanel => IsWaterHeater && WaterHeaterSchema is { Valid: true };
+
+    /// <summary>当前水温读数，没有回读时为「—」。</summary>
+    [JsonIgnore] public string WaterTempText => WaterTempC is { } t ? $"{t:0.#}℃" : "—";
+
+    /// <summary>有没有当前水温读数（没有就不显示「当前水温」那一行）。</summary>
+    [JsonIgnore] public bool HasWaterTempReading => WaterTempC.HasValue;
+
+    /// <summary>目标水温步进器写入点，由详情抽屉接到下发逻辑。</summary>
+    [JsonIgnore] public Action<double>? WaterHeaterTargetTempSink { get; set; }
+
+    /// <summary>步进器读到的当前目标水温；写回时转给 <see cref="WaterHeaterTargetTempSink"/>。</summary>
+    [JsonIgnore]
+    public double WaterHeaterTargetTempInput
+    {
+        get => WaterHeaterTargetTemp;
+        set => WaterHeaterTargetTempSink?.Invoke(value);
+    }
+
+    /// <summary>下发失败或设备回读后把界面拨回真实值。</summary>
+    public void RefreshWaterHeaterTargetTempInput() => OnPropertyChanged(nameof(WaterHeaterTargetTempInput));
+
+    /// <summary>用一轮读取结果回填目标水温、洗浴模式与当前水温。</summary>
+    public void ApplyWaterHeaterStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (WaterHeaterSchema is not { } schema) return;
+        if (schema.HasTargetTemp &&
+            map.TryGetValue((TargetDid, schema.TempSiid, schema.TempPiid), out var tv) && tv != null)
+        {
+            var temp = ToDouble(tv);
+            // 少数规格按 0.1℃ 上报（420 表示 42℃）：超出量程一个数量级才折回去，量程内的值原样用
+            if (temp > schema.TempMax && temp / 10 >= schema.TempMin) temp /= 10;
+            temp = Math.Clamp(temp, schema.TempMin, schema.TempMax);
+            if (temp >= 1 && Math.Abs(WaterHeaterTargetTemp - temp) > 0.01) WaterHeaterTargetTemp = temp;
+        }
+        if (schema.HasModes &&
+            map.TryGetValue((TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
+            WaterHeaterMode = ToInt(mv);
     }
 
     // ===== 灯：亮度 / 色温（siid-piid 与值域由设备规格解析） =====
@@ -2652,6 +2847,7 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>规格重建后让界面重新读量程与显隐。</summary>
     partial void OnLightSchemaChanged(LightControlSchema? value)
     {
+        OnPropertyChanged(nameof(ShowLightPanel));
         OnPropertyChanged(nameof(HasColorTemp));
         OnPropertyChanged(nameof(HasLightChoices));
         OnPropertyChanged(nameof(SpecColorTempMin));
@@ -2791,12 +2987,19 @@ public partial class MijiaDevice : ObservableObject
             foreach (var o in p.Options)
             {
                 if (string.IsNullOrWhiteSpace(o.Label)) continue;
-                group.Options.Add(new LightChoiceOption
+                var option = new LightChoiceOption
                 {
                     Value = o.Value,
                     Label = o.Label,
                     Group = group
-                });
+                };
+                // 选中态是逐项布尔，下拉要的是「当前那一项」：任一项变了就通知组重算显示值
+                option.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(LightChoiceOption.IsSelected)) group.RaiseSelectionChanged();
+                };
+                group.Options.Add(option);
+                group.PickerOptions.Add(new OptionItem { Value = option, Label = option.Label });
             }
             if (group.Options.Count >= 2) schema.Choices.Add(group);
         }
@@ -3128,10 +3331,13 @@ public partial class MijiaDevice : ObservableObject
         if (IsRouter) HasPower = false;
 
         ApplySpeaker(spec);
-        if (IsFan) ApplyFan(spec);
+        // 风扇灯（大类常是 light）的风速 / 摆风在独立风扇服务里，按规格挂面板，不能只看大类
+        if (IsFan || (!IsAc && !IsBathHeater && HasFanService(spec))) ApplyFan(spec);
         ApplyLight(spec);
         ApplyCurtain(spec);
+        ApplyAirer(spec);
         ApplyBathHeater(spec);
+        ApplyWaterHeater(spec);
         ApplyRouter(spec);
         ApplyConsumables(spec);
         // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺
@@ -3166,6 +3372,13 @@ public partial class MijiaDevice : ObservableObject
                 BathHeaterSchema.IsLightService(p.ServiceName));
             if (light != null) return light;
         }
+        // 风扇灯 / 吊扇灯：风扇服务里也有一条 on，整机开关留给主灯，风扇的开归风扇面板
+        if (!IsAc && HasFanService(spec))
+        {
+            var light = spec.Properties.FirstOrDefault(p =>
+                p.Writable && p.IsBool && p.IsOn && p.ServiceName is "light" or "lamp");
+            if (light != null) return light;
+        }
         return spec.AnyWritableOn;
     }
 
@@ -3186,6 +3399,151 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>按规格重建路由器常用开关与连接信息；不是路由器时清空。</summary>
     private void ApplyRouter(DeviceSpec spec) =>
         RouterSchema = MiHomeHub.Models.RouterSchema.Build(this, spec);
+
+    /// <summary>
+    /// 按规格重建晾衣架的升降参数：电机指令的 siid/piid 与升 / 降 / 停取值，
+    /// 以及可选的当前高度与设定高度。不是晾衣架或规格里没有电机指令时清空。
+    /// </summary>
+    private void ApplyAirer(DeviceSpec spec)
+    {
+        if (!IsAirer)
+        {
+            AirerSchema = null;
+            return;
+        }
+
+        static bool IsAirerService(string name) => name.Contains("airer", StringComparison.Ordinal);
+
+        var motor = spec.Properties.FirstOrDefault(p =>
+                        p.Writable && p.Name == "motor-control" && IsAirerService(p.ServiceName))
+                    ?? spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "motor-control");
+        if (motor == null)
+        {
+            AirerSchema = null;
+            return;
+        }
+
+        var schema = new AirerControlSchema
+        {
+            Valid = true,
+            MotorSiid = motor.Siid,
+            MotorPiid = motor.Piid
+        };
+
+        // 升 / 降 / 停的取值各型号顺序不同（0 1 2 谁是谁都有：hyd 是 0 暂停，杜亚是 0 升），
+        // 按枚举标签认，一个都对不上才回落到标准的 1 升 / 2 降
+        var up = false;
+        var down = false;
+        foreach (var option in motor.Options)
+        {
+            var text = $"{option.RawLabel} {option.Label}".ToLowerInvariant();
+            if (text.Contains("暂停", StringComparison.Ordinal) || text.Contains("停止", StringComparison.Ordinal) ||
+                text.Contains("pause", StringComparison.Ordinal) || text.Contains("stop", StringComparison.Ordinal))
+                schema.PauseValue = option.Value;
+            else if (text.Contains("升", StringComparison.Ordinal) || text.Contains("up", StringComparison.Ordinal))
+            {
+                schema.UpValue = option.Value;
+                up = true;
+            }
+            else if (text.Contains("降", StringComparison.Ordinal) || text.Contains("down", StringComparison.Ordinal))
+            {
+                schema.DownValue = option.Value;
+                down = true;
+            }
+        }
+        if (!up && !down)
+        {
+            schema.UpValue = 1;
+            schema.DownValue = 2;
+        }
+
+        // 位置：只有 0–100 的百分比才出读数与滑杆；只报「上限位 / 中间 / 下限位」三档的型号不铺
+        static bool IsPercent(SpecPropertyDef p) => p.Options.Count == 0 && p.HasRange && p.Max > 2;
+
+        var position = spec.Properties.FirstOrDefault(p =>
+                           p.Readable && p.Name == "current-position" &&
+                           IsAirerService(p.ServiceName) && IsPercent(p))
+                       ?? spec.Properties.FirstOrDefault(p =>
+                           p.Readable && p.Name == "current-position" && IsPercent(p));
+        if (position != null)
+        {
+            schema.HasPosition = true;
+            schema.PositionSiid = position.Siid;
+            schema.PositionPiid = position.Piid;
+        }
+
+        var target = spec.Properties.FirstOrDefault(p =>
+                         p.Writable && p.Name == "target-position" && IsAirerService(p.ServiceName))
+                     ?? spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "target-position");
+        if (target != null)
+        {
+            schema.HasTarget = true;
+            schema.TargetSiid = target.Siid;
+            schema.TargetPiid = target.Piid;
+            if (target.HasRange)
+            {
+                schema.TargetMin = target.Min;
+                schema.TargetMax = target.Max;
+            }
+        }
+
+        AirerSchema = schema;
+    }
+
+    /// <summary>
+    /// 按规格重建热水器的目标水温与洗浴模式；不是热水器或规格里没有可用项时清空。
+    /// 目标温度只认 water-heater 服务里可写的那条：usage-report 里的同名属性是「这一次用了多少度」的历史回显，不能拿来下发。
+    /// </summary>
+    private void ApplyWaterHeater(DeviceSpec spec)
+    {
+        if (!IsWaterHeater)
+        {
+            WaterHeaterSchema = null;
+            return;
+        }
+
+        static bool IsHeaterService(string name) => name.Contains("water-heater", StringComparison.Ordinal);
+
+        var schema = new WaterHeaterControlSchema();
+        var temp = spec.Properties.FirstOrDefault(p =>
+                       p.Writable && p.IsNumeric && p.Name == "target-temperature" && IsHeaterService(p.ServiceName))
+                   ?? spec.Properties.FirstOrDefault(p => p.Writable && p.IsNumeric && p.Name == "target-temperature");
+        if (temp != null)
+        {
+            schema.HasTargetTemp = true;
+            schema.TempSiid = temp.Siid;
+            schema.TempPiid = temp.Piid;
+            if (temp.HasRange)
+            {
+                schema.TempMin = temp.Min;
+                schema.TempMax = temp.Max;
+                schema.TempStep = temp.Step <= 0 ? 1 : temp.Step;
+            }
+            // 默认 40℃ 落在量程外时先挪到区间中点，别让步进器一开始就顶在边界
+            if (WaterHeaterTargetTemp < schema.TempMin || WaterHeaterTargetTemp > schema.TempMax)
+            {
+                var mid = Math.Round((schema.TempMin + schema.TempMax) / 2 / schema.TempStep) * schema.TempStep;
+                WaterHeaterTargetTemp = Math.Clamp(mid, schema.TempMin, schema.TempMax);
+            }
+        }
+
+        var mode = spec.Properties.FirstOrDefault(p =>
+            p.Writable && p.IsNumeric && p.Options.Count > 0 && p.Name == "mode" && IsHeaterService(p.ServiceName));
+        if (mode != null)
+        {
+            schema.ModeSiid = mode.Siid;
+            schema.ModePiid = mode.Piid;
+            foreach (var o in mode.Options)
+            {
+                schema.Modes.Add(new AcOptionItem { Value = o.Value, Label = o.Label });
+                schema.PickerOptions.Add(new OptionItem { Value = o.Value, Label = o.Label });
+            }
+        }
+
+        WaterHeaterSchema = schema.Valid ? schema : null;
+        if (schema.Valid)
+            foreach (var o in schema.Modes) o.IsSelected = o.Value == WaterHeaterMode;
+    }
 
     /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板、投影。</summary>
     private static readonly string[] SpeakerExcludeTokens =
@@ -3273,7 +3631,10 @@ public partial class MijiaDevice : ObservableObject
             if (level.Options.Count > 0)
             {
                 foreach (var o in level.Options)
+                {
                     schema.Levels.Add(new AcOptionItem { Value = o.Value, Label = o.Label });
+                    schema.LevelPickerOptions.Add(new OptionItem { Value = o.Value, Label = o.Label });
+                }
             }
             else if (level.HasRange)
             {
@@ -3321,16 +3682,29 @@ public partial class MijiaDevice : ObservableObject
         }
 
         var mode = spec.Properties.FirstOrDefault(p => p.Writable && p.IsNumeric && p.Options.Count > 0 &&
-            p.Name is "mode" or "fan-mode" && p.ServiceName.StartsWith("fan", StringComparison.Ordinal));
+            p.Name is "mode" or "fan-mode" && p.ServiceName.Contains("fan", StringComparison.Ordinal));
         if (mode != null)
         {
             schema.ModeSiid = mode.Siid;
             schema.ModePiid = mode.Piid;
             foreach (var o in mode.Options)
+            {
                 schema.Modes.Add(new AcOptionItem { Value = o.Value, Label = o.Label });
+                schema.PickerOptions.Add(new OptionItem { Value = o.Value, Label = o.Label });
+            }
         }
 
-        schema.Valid = schema.LevelPiid > 0 || schema.HasSpeed || schema.HasSwingH || schema.HasSwingV || schema.ModePiid > 0;
+        // 风扇灯：风扇服务里还有一条 on，风扇面板单独给开关；普通风扇的 on 就是整机电源，不重复出
+        var fanOn = spec.Properties.FirstOrDefault(p => p.Writable && p.IsBool && p.IsOn &&
+            p.ServiceName.Contains("fan", StringComparison.Ordinal));
+        if (fanOn != null && !(HasPower && fanOn.Siid == PowerSiid && fanOn.Piid == PowerPiid))
+        {
+            schema.OnSiid = fanOn.Siid;
+            schema.OnPiid = fanOn.Piid;
+        }
+
+        schema.Valid = schema.LevelPiid > 0 || schema.HasSpeed || schema.HasSwingH || schema.HasSwingV ||
+                       schema.ModePiid > 0 || schema.HasOn;
         FanSchema = schema.Valid ? schema : null;
         if (schema.Valid) ApplyFanValuesCache();
     }
@@ -3491,6 +3865,10 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(RemoteKeyPanelTitle));
         OnPropertyChanged(nameof(RemoteGestureMask));
         OnPropertyChanged(nameof(CanSetCurtainPosition));
+        OnPropertyChanged(nameof(HasFanPanel));
+        OnPropertyChanged(nameof(HasAirerPanel));
+        OnPropertyChanged(nameof(CanSetAirerPosition));
+        OnPropertyChanged(nameof(HasWaterHeaterPanel));
         NotifyLightMarkChanged();
     }
 

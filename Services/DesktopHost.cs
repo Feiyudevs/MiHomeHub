@@ -527,6 +527,8 @@ public static class DesktopHost
             counted = true;
             Interlocked.Increment(ref _visibleWindowCount);
             DesktopLog.Write($"[data-card] open ok id={vm.Model.Id} hwnd=0x{win.Handle:X}");
+            // 有卡片上桌了才开始核对「显示桌面」有没有把桌面盖到卡片上来
+            WatchDesktopLayer();
         }
         catch (Exception ex)
         {
@@ -1619,7 +1621,7 @@ public static class DesktopHost
         vm.Model.Shown = false;
         if (Windows.Remove(vm.Model.Id, out var win))
         {
-            try { win.Close(); } catch { }
+            try { win.Close(); } catch { /* 窗口已在销毁途中：关不掉也不影响从列表里摘掉 */ }
         }
         Groups.Remove(vm);
         vm.Detach();
@@ -1985,6 +1987,48 @@ public static class DesktopHost
 
     private static IDisposable? _effectsTimer;
     private static bool _lastEffects = true;
+
+    /// <summary>
+    /// 「显示桌面」之后卡片被桌面盖住的低频兜底（仅 Windows）。
+    /// <para>
+    /// Win10 的 Win+D / 任务栏「显示桌面」不是最小化窗口，而是把桌面窗抬到所有普通窗口之上；
+    /// 桌面组件停在 Z 序最底，于是整块被桌面盖住，看起来就像全部消失了。
+    /// 这里每 150ms 扫一次 Z 序，发现被盖住就立刻抬回桌面之上；
+    /// 顺带把被系统最小化的卡片（没有最小化语义）按原位置还原。
+    /// </para>
+    /// </summary>
+    private static void WatchDesktopLayer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        _desktopLayerWatch ??= DispatcherTimer.Run(() =>
+        {
+            try { ReassertDesktopLayer(); }
+            catch (Exception ex) { DesktopLog.Write($"[desktop] 桌面层级核对失败：{ex.Message}"); }
+            return true;
+        }, TimeSpan.FromMilliseconds(150));
+    }
+
+    private static IDisposable? _desktopLayerWatch;
+
+    private static void ReassertDesktopLayer()
+    {
+        if (Windows.Count == 0) return;
+        var wins = Windows.Values.ToList();
+
+        var handles = new List<nint>(wins.Count);
+        foreach (var win in wins)
+        {
+            var h = win.Handle;
+            if (h == nint.Zero || !DesktopNative.IsWindow(h)) continue;
+            if (DesktopNative.IsIconic(h))
+                DesktopNative.ShowWindow(h, DesktopNative.SW_SHOWNOACTIVATE);
+            handles.Add(h);
+        }
+        if (handles.Count == 0) return;
+
+        if (DesktopEmbed.LiftAboveShellDesktop(handles))
+            DesktopLog.Write("[desktop] 显示桌面把组件盖住了，已抬回桌面之上");
+    }
 
     /// <summary>
     /// 外观变更：重算所有分区的画刷，并在停手后让窗口重打一次磨砂（落盘由调用方按节流决定）。

@@ -26,7 +26,7 @@ namespace MiHomeHub.Controls;
 ///
 /// 数据由外部绑定注入（<see cref="Forecast"/> / <see cref="CityName"/> / <see cref="UpdatedText"/>），
 /// 主程序只维护一份 Open-Meteo 预报（MainViewModel.Weather），首页数据看板与桌面天气卡共用它。
-/// 布局只改文本与可见性、按实际宽度重画曲线，不动宿主卡片几何（几何变化 = 玻璃重采 = 闪）。
+/// 布局只改文本与可见性、按实际量到的宽高重画曲线，不动宿主卡片几何（几何变化 = 玻璃重采 = 闪）。
 /// </summary>
 public partial class WeatherCardControl : UserControl
 {
@@ -103,7 +103,6 @@ public partial class WeatherCardControl : UserControl
     // 曲线几何按版式切换：完整版（桌面 400×200）与紧凑版（首页看板）各一组；
     // 只用字段不用常量，Compact 变了就地重排、重画，不动宿主卡片几何。
     private double _hourChartHeight = 92;
-    private double _hourPlotTop = 16, _hourPlotBottom = 76;
     private double _weekChartHeight = 104;
     private double _hiTop = 16, _hiBottom = 46, _loTop = 60, _loBottom = 86;
     private static readonly int[] HourAxisHours = { 0, 6, 12, 18 };
@@ -142,14 +141,15 @@ public partial class WeatherCardControl : UserControl
         BuildListRows();
         BuildTodayChart();
 
-        // 先按自然高度量一遍指标区：紧凑版收起 / 展开就是在这两个高度之间走过渡
+        // 先按自然高度量一遍指标区：紧凑版收起 / 展开就是在这两个高度之间走过渡。
+        // 量完把高度还原成自动：大卡里指标区必须按实际内容占位，写死高度会把最后一行挤出卡面。
         if (MetricsGrid is not null)
         {
             MetricsGrid.Height = double.NaN;
             MetricsGrid.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var h = MetricsGrid.DesiredSize.Height;
             if (h > 1) _metricsHeight = Math.Ceiling(h);
-            MetricsGrid.Height = _metricsHeight;
+            MetricsGrid.Height = double.NaN;
         }
 
         // 悬停判定挂在真正吃鼠标的那层：RootCard 有透明底，:pointerover 本来就走它
@@ -234,26 +234,21 @@ public partial class WeatherCardControl : UserControl
         if (RootCard is not null) RootCard.Classes.Set("compact", compact);
 
         _hourChartHeight = compact ? 46 : 92;
-        _hourPlotTop = compact ? 14 : 16;
-        _hourPlotBottom = compact ? 30 : 76;
 
         _weekChartHeight = compact ? 56 : 104;
-        _hiTop = compact ? 16 : 16;
-        _hiBottom = compact ? 28 : 46;
-        _loTop = compact ? 32 : 60;
-        _loBottom = compact ? 40 : 86;
+        // 看板紧凑版一周曲线的三条温度带；大卡按实际高度等比摊开（见 DrawWeekChart）
+        _hiTop = 16;
+        _hiBottom = 28;
+        _loTop = 32;
+        _loBottom = 40;
 
-        // 紧凑版：曲线占满剩下的高度，指标区平时高度 0（鼠标移入展开），
-        // 高度一变 Canvas 量出新高就重画，曲线跟着一起收 / 放。
+        // 曲线行始终吃满剩下的高度：桌面卡拉大拉小都跟着缩放，看板上指标区平时收起、
+        // 鼠标移入展开，Canvas 量出新高就重画，曲线跟着一起收 / 放。
         if (TodayPanel is not null && TodayPanel.RowDefinitions.Count > 0)
-            TodayPanel.RowDefinitions[0].Height = compact
-                ? new GridLength(1, GridUnitType.Star)
-                : new GridLength(_hourChartHeight);
+            TodayPanel.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
         if (TodayPanel is not null)
-            TodayPanel.VerticalAlignment = compact
-                ? Avalonia.Layout.VerticalAlignment.Stretch
-                : Avalonia.Layout.VerticalAlignment.Center;
-        if (HourCanvas is not null) HourCanvas.Height = compact ? double.NaN : _hourChartHeight;
+            TodayPanel.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
+        if (HourCanvas is not null) HourCanvas.Height = double.NaN;
         if (MetricsGrid is not null && !compact)
         {
             MetricsGrid.Height = double.NaN;
@@ -267,9 +262,18 @@ public partial class WeatherCardControl : UserControl
             EnsureMetricsTransitions();
         }
 
-        if (ListGrid is not null && ListGrid.RowDefinitions.Count > 2)
-            ListGrid.RowDefinitions[2].Height = new GridLength(_weekChartHeight);
-        if (_weekCanvas is not null) _weekCanvas.Height = _weekChartHeight;
+        // 一周视图同理：曲线那一行在大卡里吃满剩余高度，看板上仍是固定的一档。
+        if (ListGrid is not null)
+        {
+            if (ListGrid.RowDefinitions.Count > 2)
+                ListGrid.RowDefinitions[2].Height = compact
+                    ? new GridLength(_weekChartHeight)
+                    : new GridLength(1, GridUnitType.Star);
+            ListGrid.VerticalAlignment = compact
+                ? Avalonia.Layout.VerticalAlignment.Center
+                : Avalonia.Layout.VerticalAlignment.Stretch;
+        }
+        if (_weekCanvas is not null) _weekCanvas.Height = compact ? _weekChartHeight : double.NaN;
 
         for (var k = 0; k < _hourAxis.Length; k++)
             if (_hourAxis[k] is { } axis) Canvas.SetTop(axis, _hourChartHeight - 13);
@@ -413,7 +417,7 @@ public partial class WeatherCardControl : UserControl
         var canvas = new Canvas
         {
             IsHitTestVisible = false,
-            Height = _weekChartHeight,
+            Height = double.NaN,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
         };
         Grid.SetRow(canvas, 2);
@@ -700,15 +704,11 @@ public partial class WeatherCardControl : UserControl
         double hourW = HourChartWidth;
         double plotW = HourPlotWidthOf(hourW);
 
-        // 紧凑版的曲线高度跟着版面走（指标区收起时更高、展开时变矮），底部留 13 给刻度字
+        // 曲线高度跟着版面走：桌面卡拉大拉小、看板上指标收起展开都会变，
+        // 顶部留一档给「逐时」小字，底部留一档给刻度字。
         double chartH = HourCanvas is { } hc && hc.Bounds.Height > 1 ? hc.Bounds.Height : _hourChartHeight;
-        double plotTop = _hourPlotTop;
-        double plotBottom = _hourPlotBottom;
-        if (Compact)
-        {
-            plotTop = 14;
-            plotBottom = Math.Max(plotTop + 10, chartH - 13);
-        }
+        double plotTop = Compact ? 14 : 16;
+        double plotBottom = Math.Max(plotTop + 10, chartH - (Compact ? 13 : 16));
 
         double min = double.MaxValue, max = double.MinValue;
         for (int i = 0; i < n; i++)
@@ -835,6 +835,26 @@ public partial class WeatherCardControl : UserControl
 
         double cellW = WeekChartWidth / 7.0;
 
+        // 曲线高度跟着版面走：大卡拉高拉矮时三条温度带按原比例摊开（上留白 16、下留白 18，
+        // 高 / 中缝 / 低 30:14:26），看板紧凑版仍是固定那组数。
+        double chartH = _weekCanvas is { } wc && wc.Bounds.Height > 1 ? wc.Bounds.Height : _weekChartHeight;
+        double hiTop, hiBottom, loTop, loBottom;
+        if (Compact)
+        {
+            hiTop = _hiTop;
+            hiBottom = _hiBottom;
+            loTop = _loTop;
+            loBottom = _loBottom;
+        }
+        else
+        {
+            double avail = Math.Max(14, chartH - 34);
+            hiTop = 16;
+            hiBottom = hiTop + avail * 30 / 70;
+            loTop = hiBottom + avail * 14 / 70;
+            loBottom = loTop + avail * 26 / 70;
+        }
+
         double gmin = double.MaxValue, gmax = double.MinValue;
         for (int i = 0; i < n; i++)
         {
@@ -850,8 +870,8 @@ public partial class WeatherCardControl : UserControl
         {
             var d = days![i];
             double x = cellW / 2 + i * cellW;
-            double hiY = _hiTop + (1 - Norm(d.Tmax, gmin, range)) * (_hiBottom - _hiTop);
-            double loY = _loTop + (1 - Norm(d.Tmin, gmin, range)) * (_loBottom - _loTop);
+            double hiY = hiTop + (1 - Norm(d.Tmax, gmin, range)) * (hiBottom - hiTop);
+            double loY = loTop + (1 - Norm(d.Tmin, gmin, range)) * (loBottom - loTop);
             hiPts.Add(new Point(x, hiY));
             loPts.Add(new Point(x, loY));
 

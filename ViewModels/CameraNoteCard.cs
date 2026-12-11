@@ -27,5 +27,6 @@ public sealed record CameraNoteCard(
     public string FileName => string.IsNullOrEmpty(File) ? "" : System.IO.Path.GetFileName(File);
 
     internal static CameraNoteCard From(CameraNetDiagnostics.CameraDiagnosis d) => new(
-        d.Tone, d.Title, d.Body, d.Detail, d.AddressA, d.AddressB, d.Tag, d.Note, d.Action, d.File, d.CanAutoFix);
+        d.Tone, d.Title, d.Body, d.Detail, d.AddressA, d.AddressB, d.Tag, d.Note, d.Action, d.File,
+        d.CanAutoFix, d.CanOpenCameraSettings);
 }

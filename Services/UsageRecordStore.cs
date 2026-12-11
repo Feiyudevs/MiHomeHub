@@ -55,7 +55,7 @@ public static class UsageRecordStore
     /// <summary>缓存留最近这么多条（近半年逐单记录用）。</summary>
     private const int CacheKeep = 12000;
 
-    private static readonly string CachePath = Path.Combine(AppPaths.Dir, "usage-records.json");
+    private static readonly string CachePath = Path.Combine(AppPaths.DataDir, "usage-records.json");
     private static readonly object Gate = new();
 
     private static Dictionary<string, CacheEntry>? _cache;
@@ -440,6 +440,7 @@ public static class UsageRecordStore
         try
         {
             var json = JsonSerializer.Serialize(_cache, new JsonSerializerOptions { WriteIndented = false });
+            Directory.CreateDirectory(AppPaths.DataDir);
             File.WriteAllText(CachePath, json, new UTF8Encoding(false));
         }
         catch

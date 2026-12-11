@@ -15,13 +15,13 @@ namespace MiHomeHub.Services.CameraMedia;
 /// 云端事件列表只读探针：拉一天的事件，把**服务端原始 JSON** 和解析结果各落一份文件，
 /// 用来核对事件类型字段（云端给的 eventType 有时是 Undefined 这类原始枚举名）。
 /// 用法：MiHomeHub.exe --camera-event-probe &lt;did&gt; &lt;model&gt; [yyyyMMdd]
-/// 落盘：%APPDATA%\Feiyu\MiHomeHub\camera-events-raw.json / camera-events-probe.txt
+/// 落盘：%APPDATA%\Feiyu\MiHomeHub\diagnostics\camera-events-raw.json / camera-events-probe.txt
 /// </summary>
 internal static class CameraEventProbe
 {
     public static async Task RunAsync(string? did, string? model, string? dayText)
     {
-        var outDir = AppPaths.Dir;
+        var outDir = AppPaths.DiagnosticsDir;
         Directory.CreateDirectory(outDir);
         var summaryPath = Path.Combine(outDir, "camera-events-probe.txt");
         var rawPath = Path.Combine(outDir, "camera-events-raw.json");

@@ -22,7 +22,7 @@ public enum ThemeMode
 /// <summary>主题偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\theme.json，与 auth.json 同目录。</summary>
 public static class ThemeStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "theme.json");
 
     /// <summary>未选过、或偏好文件损坏时都是深色。</summary>

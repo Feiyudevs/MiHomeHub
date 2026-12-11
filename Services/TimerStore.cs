@@ -24,7 +24,7 @@ public sealed class TimerStoreData
 /// </summary>
 public static class TimerStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.Dir, "timers.json");
+    private static readonly string FilePath = Path.Combine(AppPaths.ConfigDir, "timers.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -71,7 +71,7 @@ public static class TimerStore
             var payload = JsonSerializer.Serialize(new TimerStoreData { Items = items.ToList() }, Options);
             lock (IOLock)
             {
-                Directory.CreateDirectory(AppPaths.Dir);
+                Directory.CreateDirectory(AppPaths.ConfigDir);
                 var tmp = FilePath + ".tmp";
                 File.WriteAllText(tmp, payload);
                 File.Move(tmp, FilePath, true);

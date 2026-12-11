@@ -25,7 +25,7 @@ public static class EnergyScaleStore
     /// <summary>倍率上限：再大一定是误输入。</summary>
     public const double MaxScale = 10000;
 
-    private static readonly string FilePath = Path.Combine(AppPaths.Dir, "energy-scale.json");
+    private static readonly string FilePath = Path.Combine(AppPaths.DataDir, "energy-scale.json");
 
     private static readonly Dictionary<string, double> ByDid = Load();
 
@@ -84,7 +84,7 @@ public static class EnergyScaleStore
         {
             try
             {
-                Directory.CreateDirectory(AppPaths.Dir);
+                Directory.CreateDirectory(AppPaths.DataDir);
                 File.WriteAllText(FilePath, payload);
             }
             catch

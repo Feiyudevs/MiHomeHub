@@ -11,7 +11,7 @@ namespace MiHomeHub.Services;
 /// <summary>窗口位置与大小持久化在 %APPDATA%\Feiyu\MiHomeHub\window.json，与 theme.json 同目录。</summary>
 public static class WindowPlacementStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "window.json");
 
     public sealed class Placement

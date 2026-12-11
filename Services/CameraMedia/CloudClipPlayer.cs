@@ -111,14 +111,14 @@ public sealed class CloudClipPlayer : IDisposable
         _decoder = null;
         _relay = null;
 
-        try { cts?.Cancel(); } catch { }
+        try { cts?.Cancel(); } catch { /* 已经停过：重复取消没有副作用 */ }
 
         // 解码线程还在用 libde265 句柄时不能立刻 free：并发释放会在原生层触发访问冲突闪退。
         // 先等它自己退出；原生卡住时最多等一小段，超时再兜底释放。
-        try { thread?.Join(1500); } catch { }
+        try { thread?.Join(1500); } catch { /* 线程已结束或禁止等待都无所谓，后面照常释放 */ }
         StopAudio();
-        try { decoder?.Dispose(); } catch { }
-        try { relay?.Stop(); } catch { }
+        try { decoder?.Dispose(); } catch { /* 解码线程已退出，重复释放抛异常可忽略 */ }
+        try { relay?.Stop(); } catch { /* 本地转发已断开，停止失败不影响收尾 */ }
         cts?.Dispose();
     }
 
@@ -303,9 +303,9 @@ public sealed class CloudClipPlayer : IDisposable
             _audioPlayer = null;
         }
 
-        try { thread?.Join(400); } catch { }
-        try { player?.Dispose(); } catch { }
-        try { source?.Dispose(); } catch { }
+        try { thread?.Join(400); } catch { /* 音频线程卡住也不能阻塞播放收尾 */ }
+        try { player?.Dispose(); } catch { /* 音频输出已随线程停止，重复释放忽略 */ }
+        try { source?.Dispose(); } catch { /* 音频源已随线程停止，重复释放忽略 */ }
 
         if (AudioAvailable)
         {

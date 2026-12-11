@@ -35,7 +35,6 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private readonly object _frameLock = new();
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _playCts;
-    private CancellationTokenSource? _exportCts;
     private CameraVideoDecoder? _decoder;
     private bool _closed;
     private bool _suppressEventSeek;
@@ -45,6 +44,11 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private Stopwatch? _playClock;
     private CameraAudioSource? _audio;
     private CameraAudioPlayer? _audioPlayer;
+    private CameraMp4Recorder? _recorder;
+    private CameraWavRecorder? _wavRecorder;
+    private DispatcherTimer? _recordTimer;
+    private DispatcherTimer? _toastTimer;
+    private DateTime _dayStripStart;
     /// <summary>用户想不想听回看的声音；换段重建音轨时沿用，不每段回到默认。</summary>
     private bool _soundWanted;
     /// <summary>每次接声音各自一个号：晚接上的音轨发现号变了就自己收掉，别留成没人管的孤儿。</summary>
@@ -68,6 +72,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         _selectedDate = DateTime.Today;
         DateText = _selectedDate.ToString("yyyy年M月d日");
         DayOfWeekText = _selectedDate.ToString("dddd");
+        ResetDayStrip(_selectedDate);
 
         _uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Render,
             (_, _) => PumpFrame());
@@ -110,6 +115,11 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     [ObservableProperty] private string _dayOfWeekText = "";
     [ObservableProperty] private bool _canGoNext;
 
+    // ===== 日期横条 =====
+
+    /// <summary>时间轴上方那条日期：默认铺到最近两个月，左右滚动看更早的日期。</summary>
+    public ObservableCollection<SdDayChip> DayChips { get; } = new();
+
     [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private string _listStatus = "正在读 SD 卡…";
     [ObservableProperty] private SdEventItem? _selectedEvent;
@@ -118,7 +128,6 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _isBuffering;
     [ObservableProperty] private bool _isPlaying;
-    [ObservableProperty] private bool _isExporting;
     [ObservableProperty] private bool _hasVideo;
     [ObservableProperty] private string _stageStatus = "点左边的事件或片段开始回看";
     [ObservableProperty] private string _positionText = "0:00";
@@ -126,6 +135,16 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     [ObservableProperty] private double _progressValue;
     [ObservableProperty] private int _speed = 1;
     [ObservableProperty] private DateTime? _cursor;
+
+    // ===== 截图 / 录像 =====
+
+    [ObservableProperty] private bool _isRecording;
+
+    /// <summary>录像按钮上的字：没录是「录像」，录起来是已录时长；等关键帧时是「等待」。</summary>
+    [ObservableProperty] private string _recordLabel = "录像";
+
+    /// <summary>截图 / 录像的结果，浮在画面右下角几秒。</summary>
+    [ObservableProperty] private string _captureToast = "";
 
     // ===== 声音 =====
 
@@ -149,6 +168,10 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     /// </summary>
     private static readonly int[] SupportedSpeeds = [1, 4, 16];
 
+    /// <summary>日期横条一次铺多少天；够划过两个月，再早的日期从日历跳。</summary>
+    private const int DayStripDays = 60;
+    private static readonly DateTime DayStripEarliest = new(2000, 1, 1);
+
     public bool IsEmpty => !IsLoading && (DayFiles == null || DayFiles.Count == 0);
     public bool ShowPausedOverlay => HasVideo && !IsPlaying && !IsBuffering;
     public bool ShowEmptyStage => !HasVideo && !IsBuffering;
@@ -162,6 +185,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         DateText = value.ToString("yyyy年M月d日");
         DayOfWeekText = value.ToString("dddd");
         CanGoNext = value.Date < DateTime.Today;
+        SyncDayStrip(value);
         _ = LoadDayAsync();
     }
 
@@ -222,6 +246,48 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private void Today() => SelectedDate = DateTime.Today;
 
     [RelayCommand]
+    private void PickDay(SdDayChip? chip)
+    {
+        if (chip == null || chip.Date == SelectedDate.Date) return;
+        SelectedDate = chip.Date;
+    }
+
+    /// <summary>换日期时把横条对齐到那天：还在横条里就只挪高亮，不整条重排。</summary>
+    private void SyncDayStrip(DateTime focus)
+    {
+        if (DayChips.Count > 0 && focus.Date >= DayChips[0].Date && focus.Date <= DayChips[^1].Date)
+        {
+            foreach (var chip in DayChips) chip.IsSelected = chip.Date == focus.Date;
+            return;
+        }
+        ResetDayStrip(focus);
+    }
+
+    /// <summary>
+    /// 横条一次铺两个月、一直排到今天；选中日期更早时改成以它为中心铺，
+    /// 左右浏览靠横条自己滚，不再靠箭头翻页。
+    /// </summary>
+    private void ResetDayStrip(DateTime focus)
+    {
+        var start = DateTime.Today.AddDays(1 - DayStripDays);
+        if (focus.Date < start) start = focus.Date.AddDays(-7);
+        if (start < DayStripEarliest) start = DayStripEarliest;
+        _dayStripStart = start;
+        RebuildDayChips();
+    }
+
+    private void RebuildDayChips()
+    {
+        DayChips.Clear();
+        for (var i = 0; i < DayStripDays; i++)
+        {
+            var day = _dayStripStart.AddDays(i);
+            if (day > DateTime.Today) break;
+            DayChips.Add(new SdDayChip(day) { IsSelected = day == SelectedDate.Date });
+        }
+    }
+
+    [RelayCommand]
     private Task Refresh() => LoadDayAsync();
 
     // ===== 读取 =====
@@ -229,11 +295,6 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private async Task LoadDayAsync()
     {
         if (_closed) return;
-        if (IsExporting)
-        {
-            StageStatus = "导出中，稍等完成再切日期";
-            return;
-        }
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
@@ -419,11 +480,6 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     public Task SeekAsync(DateTime target)
     {
         if (_closed) return Task.CompletedTask;
-        if (IsExporting)
-        {
-            StageStatus = "导出中，稍等完成再切";
-            return Task.CompletedTask;
-        }
         var file = FindFile(target);
         if (file == null)
         {
@@ -611,6 +667,8 @@ public partial class CameraSdVm : ObservableObject, IDisposable
                 _playCts = null;
                 _playClock = null;
                 if (token.IsCancellationRequested) return;
+                // 这一段自然播完：还在录就顺手收尾，别把录像挂在这一段上
+                StopRecording(notify: true);
                 IsPlaying = false;
                 IsBuffering = false;
                 StageStatus = "这段播放结束";
@@ -643,6 +701,8 @@ public partial class CameraSdVm : ObservableObject, IDisposable
             if (token.IsCancellationRequested) { player.Dispose(); return; }
             var candidate = new CameraAudioSource();
             candidate.Pcm += player.Add;
+            // 录像的 WAV 跟播放共用一个声音源：静音只影响喇叭，不影响录像
+            candidate.Pcm += OnRecordPcm;
             if (candidate.Start(rtsp, name, out error))
             {
                 source = candidate;
@@ -680,8 +740,8 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     private void StopAudio()
     {
         _audioGeneration++;
-        try { _audio?.Dispose(); } catch { }
-        try { _audioPlayer?.Dispose(); } catch { }
+        try { _audio?.Dispose(); } catch { /* 音频源已停：重复释放忽略 */ }
+        try { _audioPlayer?.Dispose(); } catch { /* 音频输出已停：重复释放忽略 */ }
         _audio = null;
         _audioPlayer = null;
         // 可能在解码线程上收尾，界面属性统一回界面线程改
@@ -784,199 +844,208 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     private async Task StopPlaybackCoreAsync(string status)
     {
-        try { _playCts?.Cancel(); } catch { }
+        // 先收录像：播放一停，正在录的这段就到此为止
+        StopRecording(notify: true);
+        try { _playCts?.Cancel(); } catch { /* 已经停过：重复取消没有副作用 */ }
         _playCts = null;
         _playClock = null;
         StopAudio();
         IsPlaying = false;
         IsBuffering = false;
         if (status.Length > 0) StageStatus = status;
-        await Task.CompletedTask;
-        try { CameraGo2Rtc.StopPlayback(_device.Did); } catch { }
+        await CameraGo2Rtc.StopPlaybackAsync(_device.Did);
     }
 
-    // ===== 导出 =====
+    // ===== 截图 / 录像 =====
 
-    /// <summary>
-    /// 把当前这一整段（约 1 分钟）导出成 MP4。摄像机只给一条回放会话，
-    /// 所以先收掉正在播的这路，再从这段开头重新拉一遍，只解封装、不重编码。
-    /// </summary>
     [RelayCommand]
-    private async Task ExportCurrent()
+    private void TakeSnapshot()
     {
-        if (IsExporting) return;
-        var file = _currentFile ?? (Cursor is { } c ? FindFile(c) : null);
-        if (file == null)
+        if (_bitmap == null || _bitmapWidth <= 0 || _bitmapHeight <= 0)
         {
-            StageStatus = "先点时间轴或左边的事件选一段录像";
+            ShowCaptureToast("画面还没出来，等一两秒再截");
             return;
         }
 
-        IsExporting = true;
-        _exportCts?.Cancel();
-        _exportCts?.Dispose();
-        _exportCts = new CancellationTokenSource();
-        var cts = _exportCts;
+        var dir = Path.Combine(CameraCapturePaths.PicturesDir(), "SD回看");
+        var file = Path.Combine(dir,
+            $"{CameraCapturePaths.FileStem(_device.Name)}_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
         try
         {
-            await StopPlaybackCoreAsync($"正在导出 {file.LocalStart:HH:mm:ss} 这一段…").ConfigureAwait(true);
-
-            var dir = Path.Combine(CameraCapturePaths.VideosDir(), "SD回看");
-            var target = Path.Combine(dir,
-                $"{CameraCapturePaths.FileStem(_device.Name)}_{file.LocalStart:yyyyMMdd_HHmmss}.mp4");
-
-            var progress = new Progress<int>(done =>
-                StageStatus = $"正在导出 {Math.Min(done, file.Duration)}/{file.Duration} 秒…");
-            var result = await Task.Run(() => ExportFileAsync(file, target, cts.Token, progress), cts.Token)
-                .ConfigureAwait(true);
-            StageStatus = "已导出：" + CameraCapturePaths.Shorten(result.Path);
-            _log($"{_device.Name} SD 回看导出：{result.Path}（{result.Frames} 帧 / 内容 {result.Span:F1}s / 用时 {result.Elapsed:F1}s）");
-        }
-        catch (OperationCanceledException)
-        {
-            StageStatus = "已取消导出";
+            Directory.CreateDirectory(dir);
+            _bitmap.Save(file);
+            ShowCaptureToast("截图已保存：" + CameraCapturePaths.Shorten(file));
+            _log($"{_device.Name} SD 回看截图：{file}");
         }
         catch (Exception ex)
         {
-            StageStatus = "导出失败：" + FriendlyError(ex.GetBaseException().Message);
-            _log($"{_device.Name} SD 回看导出失败：{ex.GetBaseException().Message}");
-        }
-        finally
-        {
-            try { CameraGo2Rtc.StopPlayback(_device.Did); } catch { }
-            IsExporting = false;
+            ShowCaptureToast("截图失败：" + ex.GetBaseException().Message);
+            _log($"{_device.Name} SD 回看截图失败：{ex.GetBaseException().Message}");
         }
     }
 
-    /// <summary>
-    /// 导出用 16 倍速拉：设备全速把整段推下来（米家 App 下载也是这个速度），
-    /// 但高倍速下它会把帧时间戳一起压缩，所以先收齐采样、再按帧把整段时长铺回去，最后封装成 MP4。
-    /// </summary>
-    private const int ExportSpeed = 16;
-
-    private async Task<(string Path, int Frames, double Span, double Elapsed)> ExportFileAsync(
-        CameraSdFile file, string target, CancellationToken ct, IProgress<int> progress)
+    [RelayCommand]
+    private void ToggleRecording()
     {
-        var start = await CameraGo2Rtc.StartPlaybackAsync(_device, file.Start, ExportSpeed, 0, ct)
-            .ConfigureAwait(false);
-        if (!start.ok) throw new InvalidOperationException(start.error);
-
-        var url = $"{start.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(start.streamName)}";
-        using var source = new Fmp4LiveSource();
-        // 关窗 / 取消时把流关掉，卡在阻塞读里的一帧才能立刻退出
-        using var cancel = ct.Register(() => source.Dispose());
-        if (!source.Open(url, out var openError))
-            throw new InvalidOperationException(
-                source.Failure.Kind != CameraStreamFailureKind.None ? source.Failure.Text : openError);
-        if (source.Extradata is not { Length: > 0 } extradata)
-            throw new InvalidOperationException("这一路没有编码参数，导不出文件");
-
-        var (width, height) = source.Codec == Fmp4LiveSource.VideoCodec.Hevc
-            ? HvcC.ReadSize(extradata)
-            : AvcC.ReadSize(extradata);
-        var timescale = Math.Max(1, source.Timescale);
-
-        // 先收齐采样再封装：高倍速下的时间戳不能用，得按帧重铺
-        var packets = new List<(byte[] Data, long Dts, int Dur, bool Key, int Cto)>();
-        long firstDts = -1;
-        long lastDts = -1;
-        var lastDur = 0;
-        var reported = -1;
-        var clock = Stopwatch.StartNew();
-        var lastPacketMs = 0L;
-        var limit = TimeSpan.FromSeconds(file.Duration + 30);
-
-        // 设备推完文件有时不关连接：连续几秒没有新包就把流掐掉，别让读一直挂着
-        using var idleCts = new CancellationTokenSource();
-        var idle = Task.Run(async () =>
+        if (IsRecording)
         {
-            try
-            {
-                while (!idleCts.IsCancellationRequested)
-                {
-                    await Task.Delay(500, idleCts.Token).ConfigureAwait(false);
-                    if (clock.ElapsedMilliseconds - Volatile.Read(ref lastPacketMs) > 3000)
-                    {
-                        source.Dispose();
-                        return;
-                    }
-                }
-            }
-            catch
-            {
-                // 收尾时正常取消
-            }
+            StopRecording(notify: true);
+            return;
+        }
+        StartRecording();
+    }
+
+    /// <summary>从按下这一刻开始录正在播的回放流：解封装原样写 MP4，1× 时把声音一起存成同名 WAV。</summary>
+    private void StartRecording()
+    {
+        var decoder = _decoder;
+        if (decoder == null || !IsPlaying)
+        {
+            ShowCaptureToast("回放播放中才能录");
+            return;
+        }
+        if (_recorder != null) return;
+
+        var w = _bitmapWidth > 0 ? _bitmapWidth : decoder.Width;
+        var h = _bitmapHeight > 0 ? _bitmapHeight : decoder.Height;
+        var dir = Path.Combine(CameraCapturePaths.VideosDir(), "SD回看");
+        var stem = $"{CameraCapturePaths.FileStem(_device.Name)}_SD_{DateTime.Now:yyyyMMdd_HHmmss}";
+        var file = Path.Combine(dir, stem + ".mp4");
+
+        // 声音只在 1× 回放里接得到；快放没有音轨，录完就是纯画面
+        var withAudio = Speed == 1 && !_device.IsCameraVideoOnly;
+        var recorder = new CameraMp4Recorder();
+        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, withAudio, out var error))
+        {
+            recorder.Dispose();
+            ShowCaptureToast("录像没打开：" + error);
+            _log($"{_device.Name} SD 回看录像没打开：{error}");
+            return;
+        }
+
+        _recorder = recorder;
+        // 没有可用的 AAC 编码器时才退回同名 WAV
+        if (withAudio && !recorder.AudioEnabled)
+        {
+            _wavRecorder = new CameraWavRecorder(Path.Combine(dir, stem + ".wav"));
+            if (!string.IsNullOrEmpty(recorder.AudioError)) _log($"{_device.Name} SD 回看声音另存为 WAV：{recorder.AudioError}");
+        }
+
+        decoder.SampleCaptured += OnSampleCaptured;
+        IsRecording = true;
+        RecordLabel = "等待";
+        _recordTimer?.Stop();
+        _recordTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal,
+            (_, _) => UpdateRecordLabel());
+        _recordTimer.Start();
+        ShowCaptureToast("开始录像，正在等关键帧");
+        _log($"{_device.Name} SD 回看开始录像：{file}");
+    }
+
+    private void OnSampleCaptured(byte[] data, long dts, int dur, bool key, int cto)
+    {
+        var recorder = _recorder;
+        if (recorder == null) return;
+        recorder.AddSample(data, dts, dur, key, cto);
+        // 画面真正落盘之后才开 WAV：两边都从同一个关键帧起算，不会差出一截
+        if (recorder.HasData) _wavRecorder?.EnsureStarted();
+    }
+
+    private void OnRecordPcm(byte[] pcm)
+    {
+        _recorder?.AddPcm(pcm);
+        _wavRecorder?.AddPcm(pcm);
+    }
+
+    private void UpdateRecordLabel()
+    {
+        if (!IsRecording) return;
+        var started = _recorder?.StartedAtUtc;
+        if (started == null)
+        {
+            RecordLabel = "等待";
+            return;
+        }
+
+        var span = DateTime.UtcNow - started.Value;
+        RecordLabel = span.TotalHours >= 1
+            ? $"{(int)span.TotalHours}:{span.Minutes:00}"
+            : $"{span.Minutes:00}:{span.Seconds:00}";
+    }
+
+    private void StopRecording(bool notify)
+    {
+        _recordTimer?.Stop();
+        _recordTimer = null;
+        if (!IsRecording)
+        {
+            _wavRecorder?.Dispose();
+            _wavRecorder = null;
+            return;
+        }
+
+        IsRecording = false;
+        RecordLabel = "录像";
+
+        var decoder = _decoder;
+        if (decoder != null) decoder.SampleCaptured -= OnSampleCaptured;
+
+        var recorder = _recorder;
+        _recorder = null;
+        var wav = _wavRecorder;
+        _wavRecorder = null;
+
+        if (recorder == null)
+        {
+            wav?.Dispose();
+            return;
+        }
+
+        var path = "";
+        try { path = recorder.Finish(); }
+        catch (Exception ex) { _log($"{_device.Name} SD 回看录像收尾失败：{ex.GetBaseException().Message}"); }
+        var error = recorder.LastError;
+        recorder.Dispose();
+
+        var wavPath = "";
+        if (wav != null)
+        {
+            try { wavPath = wav.Finish(); }
+            catch (Exception ex) { _log($"{_device.Name} SD 回看音频收尾失败：{ex.GetBaseException().Message}"); }
+            if (!string.IsNullOrEmpty(wav.LastError)) _log($"{_device.Name} SD 回看音频：{wav.LastError}");
+            wav.Dispose();
+        }
+
+        if (!string.IsNullOrEmpty(path))
+        {
+            var extra = string.IsNullOrEmpty(wavPath) ? "" : "（同名 .wav）";
+            ShowCaptureToast("录像已保存：" + CameraCapturePaths.Shorten(path) + extra);
+            _log($"{_device.Name} SD 回看录像已保存：{path}");
+            if (!string.IsNullOrEmpty(wavPath)) _log($"{_device.Name} SD 回看音频已保存：{wavPath}");
+            return;
+        }
+
+        // 视频没成，音频也别留成孤儿
+        if (!string.IsNullOrEmpty(wavPath)) { try { File.Delete(wavPath); } catch { /* 删不掉也不影响回放 */ } }
+        if (notify)
+        {
+            ShowCaptureToast(string.IsNullOrEmpty(error)
+                ? "这次没录到画面：还没等到关键帧就停了"
+                : "录像失败：" + error);
+        }
+    }
+
+    private void ShowCaptureToast(string text)
+    {
+        if (_closed) return;
+        CaptureToast = text;
+        _toastTimer?.Stop();
+        _toastTimer = new DispatcherTimer(TimeSpan.FromSeconds(4), DispatcherPriority.Normal, (_, _) =>
+        {
+            _toastTimer?.Stop();
+            CaptureToast = "";
         });
-
-        try
-        {
-            while (!ct.IsCancellationRequested && clock.Elapsed < limit)
-            {
-                if (!source.TryReadPacket(out var packet)) break;
-                if (firstDts < 0) firstDts = packet.Dts;
-                lastDts = packet.Dts;
-                lastDur = (int)Math.Min(packet.Duration, int.MaxValue);
-                packets.Add((packet.Data, packet.Dts, lastDur, packet.Key, packet.Cto));
-                Volatile.Write(ref lastPacketMs, clock.ElapsedMilliseconds);
-
-                var elapsed = (packet.Dts - firstDts) / (double)timescale;
-                if (elapsed >= file.Duration) break;
-
-                var done = (int)elapsed;
-                if (done != reported)
-                {
-                    reported = done;
-                    progress.Report(done);
-                }
-            }
-        }
-        finally
-        {
-            idleCts.Cancel();
-        }
-        ct.ThrowIfCancellationRequested();
-
-        // 设备给的时间轴：正常时就是整段长度，高倍速下会被压缩
-        var span = firstDts < 0 || lastDts < 0
-            ? 0
-            : (lastDts - firstDts + lastDur) / (double)timescale;
-
-        if (packets.Count < file.Duration * 3)
-        {
-            throw new InvalidOperationException(
-                $"只拿到 {packets.Count} 帧（这一段 {file.Duration} 秒），没有导出");
-        }
-
-        using var recorder = new CameraMp4Recorder();
-        if (!recorder.Start(target, source.Codec, extradata, width, height, timescale, out var startError))
-            throw new InvalidOperationException(startError);
-
-        if (span >= file.Duration * 0.6)
-        {
-            foreach (var p in packets)
-                recorder.AddSample(p.Data, p.Dts, p.Dur, p.Key, p.Cto);
-        }
-        else
-        {
-            // 时间戳被压缩：按帧把整段时长平均铺回去，画面顺序不变
-            var perFrame = (long)Math.Round(file.Duration * (double)timescale / packets.Count);
-            if (perFrame <= 0) perFrame = Math.Max(1, timescale / 15);
-            long dts = 0;
-            foreach (var p in packets)
-            {
-                var cto = p.Dur > 0 ? (int)Math.Round(p.Cto * (double)perFrame / p.Dur) : p.Cto;
-                recorder.AddSample(p.Data, dts, (int)perFrame, p.Key, cto);
-                dts += perFrame;
-            }
-            span = dts / (double)timescale;
-        }
-
-        var saved = recorder.Finish();
-        if (string.IsNullOrEmpty(saved))
-            throw new InvalidOperationException(
-                string.IsNullOrEmpty(recorder.LastError) ? "没读到画面数据" : recorder.LastError);
-
-        return (saved, packets.Count, span, clock.Elapsed.TotalSeconds);
+        _toastTimer.Start();
     }
 
     // ===== 帧 =====
@@ -1026,14 +1095,17 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         if (_closed) return;
         _closed = true;
         _loadCts?.Cancel();
-        try { _playCts?.Cancel(); } catch { }
-        try { _exportCts?.Cancel(); } catch { }
+        try { _playCts?.Cancel(); } catch { /* 已经停过：重复取消没有副作用 */ }
+        StopRecording(notify: false);
         StopAudio();
         _uiTimer?.Stop();
         _uiTimer = null;
         _tickTimer?.Stop();
         _tickTimer = null;
+        _toastTimer?.Stop();
+        _toastTimer = null;
         _sd.Dispose();
-        try { CameraGo2Rtc.StopPlayback(_device.Did); } catch { }
+        // Dispose 是同步的，删流交给后台：这一下最坏要等画面源 15 秒超时，不能压在这里
+        _ = CameraGo2Rtc.StopPlaybackAsync(_device.Did);
     }
 }

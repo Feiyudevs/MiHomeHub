@@ -181,8 +181,8 @@ internal sealed class MacAudioInput : IDisposable
 
         if (_queue != IntPtr.Zero)
         {
-            try { AudioQueueStop(_queue, true); } catch { }
-            try { AudioQueueDispose(_queue, true); } catch { }
+            try { AudioQueueStop(_queue, true); } catch { /* 队列没起来或已停：停止失败忽略 */ }
+            try { AudioQueueDispose(_queue, true); } catch { /* 原生队列重复释放会抛，忽略 */ }
             _queue = IntPtr.Zero;
         }
     }

@@ -73,7 +73,8 @@ public static class CameraLiveProbe
         Console.WriteLine($"帧尺寸：{w}x{h}");
 
         var bgra = new byte[w * h * 4];
-        var outPath = Path.Combine(AppPaths.Dir, "camera", "live-probe.bmp");
+        var outPath = Path.Combine(AppPaths.DiagnosticsDir, "live-probe.bmp");
+        Directory.CreateDirectory(AppPaths.DiagnosticsDir);
         var sw = Stopwatch.StartNew();
         var cpu0 = Process.GetCurrentProcess().TotalProcessorTime;
         var got = 0;
@@ -318,7 +319,7 @@ public static class CameraLiveProbe
         if (play && player != null)
             Console.WriteLine($"播放：已交给系统输出 {player.PlayedBytes} 字节（{player.PlayedBytes / 2.0 / CameraAudioSource.SampleRate:F2}s）");
 
-        var path = Path.Combine(AppPaths.Dir, "camera", "audio-probe.wav");
+        var path = Path.Combine(AppPaths.DiagnosticsDir, "audio-probe.wav");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var pcm = all.ToArray();
         using (var fs = File.Create(path))

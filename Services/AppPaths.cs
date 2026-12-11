@@ -9,16 +9,40 @@ namespace MiHomeHub.Services;
 /// <summary>
 /// 应用数据根目录：Windows 是 %APPDATA%\Feiyu\MiHomeHub，
 /// macOS 是 ~/Library/Application Support/Feiyu/MiHomeHub（同一套 SpecialFolder.ApplicationData）。
-/// 登录态、设备列表缓存、图标缓存、主题与窗口位置都放在这里。
+/// 根目录只留子目录：配置在 config、登录与设备数据在 data、其余按用途分目录。
 /// </summary>
 public static class AppPaths
 {
     public static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Feiyu", "MiHomeHub");
 
+    /// <summary>用户设置与界面偏好：app / 主题 / 快捷键 / 窗口位置 / 桌面布局 / 定时 / 天气城市 / 隐私开关。</summary>
+    public static readonly string ConfigDir = Path.Combine(Dir, "config");
+
+    /// <summary>登录态、设备缓存与历史记录：auth / devices / 能耗口径 / 使用记录 / 崩溃待上报队列。</summary>
+    public static readonly string DataDir = Path.Combine(Dir, "data");
+
+    /// <summary>运行日志目录：崩溃、卡死、取流失败、能耗核对都收在这里。</summary>
+    public static readonly string LogsDir = Path.Combine(Dir, "logs");
+
+    /// <summary>诊断探针产物目录：手动跑 --xxx-probe 落下的原始响应与样张，可随时整目录删除。</summary>
+    public static readonly string DiagnosticsDir = Path.Combine(Dir, "diagnostics");
+
     /// <summary>改名前的数据目录（MiHome），仅用于一次性迁移。</summary>
     public static readonly string LegacyDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Feiyu", "MiHome");
+
+    private static readonly string[] ConfigFiles =
+    {
+        "app.json", "desktop.json", "theme.json", "iconstyle.json", "hotkeys.json",
+        "window.json", "tray-quick.json", "timers.json", "weather-city.json", "telemetry.json",
+    };
+
+    private static readonly string[] DataFiles =
+    {
+        "auth.json", "devices.json", "mina.json", "env-history.json", "usage-records.json",
+        "energy-keys.json", "energy-scale.json", "crash-pending.jsonl",
+    };
 
     /// <summary>
     /// 品牌改名后首次启动：把旧目录里的登录态、设备缓存、图标、桌面布局与偏好整体搬过来。
@@ -29,13 +53,63 @@ public static class AppPaths
         try
         {
             if (!Directory.Exists(LegacyDir)) return;
-            if (File.Exists(Path.Combine(Dir, "auth.json")) || File.Exists(Path.Combine(Dir, "devices.json")))
+            if (File.Exists(Path.Combine(DataDir, "auth.json"))
+                || File.Exists(Path.Combine(DataDir, "devices.json"))
+                || File.Exists(Path.Combine(Dir, "auth.json"))
+                || File.Exists(Path.Combine(Dir, "devices.json")))
                 return;
             CopyDirectory(LegacyDir, Dir);
         }
         catch
         {
             // 迁移失败就当没有旧数据：用户重新登录即可，不能因此起不来。
+        }
+    }
+
+    /// <summary>
+    /// 旧版本把所有配置平铺在数据根目录；升级后一次性挪进 config / data。
+    /// 目标位置已有同名文件时不动，由后台整理线程清掉旧文件。失败的下次启动再试。
+    /// </summary>
+    public static void TryMigrateLayout()
+    {
+        try
+        {
+            Directory.CreateDirectory(ConfigDir);
+            Directory.CreateDirectory(DataDir);
+        }
+        catch
+        {
+            return;
+        }
+
+        MoveRootFiles(ConfigFiles, ConfigDir);
+        MoveRootFiles(DataFiles, DataDir);
+    }
+
+    private static void MoveRootFiles(string[] names, string targetDir)
+    {
+        foreach (var name in names)
+        {
+            try
+            {
+                var source = Path.Combine(Dir, name);
+                if (!File.Exists(source)) continue;
+                var target = Path.Combine(targetDir, name);
+                if (!File.Exists(target))
+                {
+                    File.Move(source, target);
+                    continue;
+                }
+
+                // 两个位置都有：旧版本进程可能还在往根目录写，保留较新的那份，然后清掉根目录副本
+                if (File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(target))
+                    File.Copy(source, target, overwrite: true);
+                File.Delete(source);
+            }
+            catch
+            {
+                // 单个文件被占用就留到下次启动再挪
+            }
         }
     }
 

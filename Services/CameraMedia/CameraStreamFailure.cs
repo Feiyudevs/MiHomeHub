@@ -57,7 +57,7 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
 
     /// <summary>握手类失败的通用说法：绝大多数「打不开画面」都是这一句能盖住的。</summary>
     public const string TransientText =
-        "连不上摄像机：这次握手没成功。先确认它在线、和这台电脑连的是同一个 Wi-Fi；米家 App 里正看着这台的话，先退出来。";
+        "连不上摄像机：这次握手没成功。先确认它在线；不在同一个网络时，观看方式要选「局域网 + 云端」。米家 App 里正看着这台的话，先退出来。";
 
     /// <summary>只有「换一次握手可能就好了」的才值得自动重试，配置类错误重试多少次都一样。</summary>
     public bool Retryable => Kind is CameraStreamFailureKind.Transient;
@@ -81,6 +81,12 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             return new(CameraStreamFailureKind.StreamMissing,
                 "程序里没有这台摄像机的画面配置（设备列表刚刷新过就会这样）。退出设备详情再进来重试。",
                 raw);
+
+        // 画面源自己没加载起来（刚升级完、重启时正好在改写配置）会回 "unsupported scheme"，
+        // 不是机型不支持：这种重试一次多半就好，别让用户被告知「机型不支持」。
+        if (lower.Contains("unsupported scheme"))
+            return new(CameraStreamFailureKind.Transient,
+                "内置画面源没有正常启动（刚升级完常见）。再点一次打开；还这样就重启一下程序。", raw);
 
         if (lower.Contains("unknown model") || lower.Contains("unsupported"))
             return new(CameraStreamFailureKind.Unsupported,

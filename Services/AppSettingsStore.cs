@@ -12,10 +12,10 @@ using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 
-/// <summary>窗口行为偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\app.json，与 theme.json 同目录。</summary>
+/// <summary>窗口行为偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\config\app.json，与 theme.json 同目录。</summary>
 public static class AppSettingsStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "app.json");
 
     public static bool AutoStart { get; private set; } = true;
@@ -196,6 +196,8 @@ public static class AppSettingsStore
     /// 只收 1 / 5 / 10 / 15 / 30 / 60 这几档：再快云端压力大，再慢弹提示就跟不上事发现场了。
     /// </summary>
     public static int CameraAlertPollSeconds { get; private set; } = 5;
+    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹摄像头告警；默认开，回来再提醒。</summary>
+    public static bool CameraAlertPauseFullscreen { get; private set; } = true;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
 
@@ -497,6 +499,8 @@ public static class AppSettingsStore
                 var secs = camAlertPoll.GetInt32();
                 if (secs is 1 or 5 or 10 or 15 or 30 or 60) CameraAlertPollSeconds = secs;
             }
+            if (root.TryGetProperty("cameraAlertPauseFullscreen", out var camAlertFullscreen))
+                CameraAlertPauseFullscreen = camAlertFullscreen.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
             if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
@@ -863,6 +867,14 @@ public static class AppSettingsStore
         };
         if (CameraAlertPollSeconds == value) return;
         CameraAlertPollSeconds = value;
+        Save();
+    }
+
+    /// <summary>改「全屏时不提醒」：前台在游戏 / 全屏视频里时摄像头告警只记日志不弹提示。</summary>
+    public static void SetCameraAlertPauseFullscreen(bool on)
+    {
+        if (CameraAlertPauseFullscreen == on) return;
+        CameraAlertPauseFullscreen = on;
         Save();
     }
     public static void SetCardShadow(bool on)
@@ -1622,6 +1634,7 @@ public static class AppSettingsStore
             cameraAlertDismiss = CameraAlertDismiss,
             cameraAlertDids = CameraAlertDids,
             cameraAlertPollSeconds = CameraAlertPollSeconds,
+            cameraAlertPauseFullscreen = CameraAlertPauseFullscreen,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
             cameraWallMuted = _cameraWallMuted,

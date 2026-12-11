@@ -40,8 +40,8 @@ public sealed class CloudClipRelay : IDisposable
 
     public void Stop()
     {
-        try { _cts?.Cancel(); } catch { }
-        try { _listener?.Stop(); } catch { }
+        try { _cts?.Cancel(); } catch { /* 已经停过：重复取消没有副作用 */ }
+        try { _listener?.Stop(); } catch { /* 监听可能已被关闭，Stop 抛异常忽略 */ }
         _listener = null;
         _cts?.Dispose();
         _cts = null;

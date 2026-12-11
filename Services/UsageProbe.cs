@@ -39,7 +39,7 @@ internal static class UsageProbe
 
     public static async Task RunAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "usage-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "usage-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -202,7 +202,7 @@ internal static class UsageProbe
 
     private static JsonObject? FindTarget()
     {
-        var path = Path.Combine(AppPaths.Dir, "devices.json");
+        var path = Path.Combine(AppPaths.DataDir, "devices.json");
         if (!File.Exists(path)) return null;
         try
         {

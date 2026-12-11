@@ -357,7 +357,7 @@ internal sealed class GlassBackdropHost : IDisposable
             // 等 PrimeForShow 和卡片首帧同一拍再打开（窗口保持可见，采样不丢）。
             if (_seatSuppressOnAttach)
             {
-                try { ZonexGlassSetContentVisible(_handle, 0); } catch { }
+                try { ZonexGlassSetContentVisible(_handle, 0); } catch { /* 合成层刚建好，关内容失败最多闪一帧模糊底 */ }
                 _contentSuppressed = true;
             }
             ZonexGlassResize(_handle, wUnit, hUnit);

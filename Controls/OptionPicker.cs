@@ -37,6 +37,14 @@ public partial class OptionPicker : UserControl
     public static readonly StyledProperty<IEnumerable?> OptionsProperty =
         AvaloniaProperty.Register<OptionPicker, IEnumerable?>(nameof(Options));
 
+    /// <summary>
+    /// 单选取值后要执行的命令，参数就是被点那一项的 Value。
+    /// 详情页里「选项多就收成下拉」的行靠它直接复用分段按钮的同一条命令，
+    /// 不用给每种面板再补一个「选中值 → 下发」的中转属性。
+    /// </summary>
+    public static readonly StyledProperty<System.Windows.Input.ICommand?> CommandProperty =
+        AvaloniaProperty.Register<OptionPicker, System.Windows.Input.ICommand?>(nameof(Command));
+
     public static readonly StyledProperty<object?> SelectedValueProperty =
         AvaloniaProperty.Register<OptionPicker, object?>(nameof(SelectedValue),
             defaultBindingMode: BindingMode.TwoWay);
@@ -169,6 +177,12 @@ public partial class OptionPicker : UserControl
     {
         get => GetValue(SelectedValueProperty);
         set => SetValue(SelectedValueProperty, value);
+    }
+
+    public System.Windows.Input.ICommand? Command
+    {
+        get => GetValue(CommandProperty);
+        set => SetValue(CommandProperty, value);
     }
 
     static OptionPicker()
@@ -617,9 +631,23 @@ public partial class OptionPicker : UserControl
                 ToggleMulti(option);
                 return;
             }
-            SetCurrentValue(SelectedValueProperty, option.Value);
+            CommitPick(option);
         }
         Pop.IsOpen = false;
+    }
+
+    /// <summary>
+    /// 单选取值：写回 SelectedValue，并在真正变了以后执行 Command。
+    /// 详情页里「选项多就收成下拉」的那些行靠这个直接复用分段按钮的同一个命令；
+    /// 按下与 Click 两条路都会走到这里，值没变就不重复下发。
+    /// </summary>
+    private void CommitPick(IPickOption option)
+    {
+        var changed = !Equals(GetValue(SelectedValueProperty), option.Value);
+        SetCurrentValue(SelectedValueProperty, option.Value);
+        if (!changed) return;
+        if (Command is { } command && command.CanExecute(option.Value))
+            command.Execute(option.Value);
     }
 
     /// <summary>按下就落选：桌面浮层压在桌面上时，按钮的 Click 偶发收不到；
@@ -638,7 +666,7 @@ public partial class OptionPicker : UserControl
             e.Handled = true;
             return;
         }
-        SetCurrentValue(SelectedValueProperty, option.Value);
+        CommitPick(option);
         Pop.IsOpen = false;
         e.Handled = true;
     }

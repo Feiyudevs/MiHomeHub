@@ -59,6 +59,11 @@ public static class DeviceStateReader
             // 外显字段里近实时的那部分（功率/电压/电流等）每拍都读，卡片读数才跟得上
             foreach (var p in CardMetricsCatalog.FastProps(d)) Add((did, p.Siid, p.Piid));
 
+            // 电水壶的当前水温：kettle 服务里的 temperature 不在环境类服务里，走不了下面的
+            // 温湿度慢拍，每拍单独读一次，卡片副标题与详情读数卡才跟手
+            if (d.IsKettle && d.Spec?.FindKettleTemperature() is { } kettleTemp)
+                Add((did, kettleTemp.Siid, kettleTemp.Piid));
+
             // 人体 / 人在传感器：有人状态与照度每拍读一次（主页卡片默认外显照度，详情状态卡也要跟手）；
             // 无人时长是设备到达设定值才上报，跟着同一批读回即可
             if (d.IsBodySensor && d.Spec is { } sensorSpec)
@@ -112,6 +117,9 @@ public static class DeviceStateReader
                 // 浴霸顶部功能按钮（照明 / 夜灯 / 取暖 / 吹风 / 换气）跟着每拍回读
                 if (d.IsBathHeater && d.BathSchema is { } bath)
                     foreach (var (siid, piid) in bath.PollKeys()) Add((did, siid, piid));
+                // 晾衣架高度：手机端把衣架升 / 降过，本机的读数要跟上
+                if (d.AirerSchema is { HasPosition: true } airer)
+                    Add((did, airer.PositionSiid, airer.PositionPiid));
                 // 路由器常用开关与连接状态（WiFi / 访客 / 指示灯 / 上网方式 / IP / 在线时长）
                 if (d.RouterSchema is { } router)
                     foreach (var (siid, piid) in router.PollKeys()) Add((did, siid, piid));

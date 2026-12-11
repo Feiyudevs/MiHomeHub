@@ -11,7 +11,7 @@ namespace MiHomeHub.Services;
 /// <summary>侧栏图标样式偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\iconstyle.json，与 theme.json 同目录。</summary>
 public static class IconStyleStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "iconstyle.json");
 
     /// <summary>true = 厚涂玻璃 SVG；false = 细线描边。</summary>

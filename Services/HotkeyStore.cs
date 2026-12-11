@@ -25,7 +25,7 @@ public sealed class HotkeyStoreData
 /// </summary>
 public static class HotkeyStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.Dir, "hotkeys.json");
+    private static readonly string FilePath = Path.Combine(AppPaths.ConfigDir, "hotkeys.json");
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -71,7 +71,7 @@ public static class HotkeyStore
                 {
                     // 排队期间又改过一次：本次结果已过期，直接放弃，让后一次落盘
                     if (version != Volatile.Read(ref _pendingVersion)) return;
-                    Directory.CreateDirectory(AppPaths.Dir);
+                    Directory.CreateDirectory(AppPaths.ConfigDir);
                     File.WriteAllText(FilePath, payload);
                 }
             }

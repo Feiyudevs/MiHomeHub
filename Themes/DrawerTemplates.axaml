@@ -36,6 +36,13 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetFanModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
+        <!-- 热水器洗浴模式：与风扇、空调同一套分段按钮，命令换成热水器自己的 -->
+        <DataTemplate x:Key="WaterHeaterModeOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetWaterHeaterModeCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
         <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
         <DataTemplate x:Key="BathHeatLevelOptionTemplate" x:DataType="m:AcOptionItem">
             <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"

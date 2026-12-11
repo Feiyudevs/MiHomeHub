@@ -44,6 +44,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>窗帘动画时长滑杆的防抖保存定时器：本地偏好，只写盘不连设备。</summary>
     private IDisposable? _curtainTravelTimer;
 
+    /// <summary>晾衣架高度滑杆的防抖提交定时器。</summary>
+    private IDisposable? _airerTargetTimer;
+
     /// <summary>正在程序化回填滑杆（抽屉打开、开关指令、停稳回填），期间不把变化当成用户拖动。</summary>
     private bool _curtainTargetSyncing;
 
@@ -1806,11 +1809,13 @@ public partial class MainViewModel : ObservableObject
             _detailDevice.PropertyChanged -= _detailHandler;
             _detailDevice.AcTargetTempSink = null;
             _detailDevice.BathTargetTempSink = null;
+            _detailDevice.WaterHeaterTargetTempSink = null;
         }
         _detailDevice = device;
         // 目标温度步进器写进来的绝对值交给这里校准并下发（设备自己不知道网络那层）
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
+        device.WaterHeaterTargetTempSink = temp => _ = ApplyWaterHeaterTargetTempAsync(device, temp);
         _detailHandler = (_, e) =>
         {
             // 只读提示 / 虚拟按键都取决于规格解析结果：HasRemoteKeys 变了就要重算
@@ -1841,6 +1846,8 @@ public partial class MainViewModel : ObservableObject
                 ScheduleFanSpeedCommit(device);
             else if (e.PropertyName is nameof(MijiaDevice.CurtainTarget))
                 ScheduleCurtainTargetCommit(device);
+            else if (e.PropertyName is nameof(MijiaDevice.AirerTarget))
+                ScheduleAirerTargetCommit(device);
             else if (e.PropertyName is nameof(MijiaDevice.CurtainTravelSeconds))
                 ScheduleCurtainTravelSave(device);
         };
@@ -1934,10 +1941,9 @@ public partial class MainViewModel : ObservableObject
                     Log($"未获取到 {device.Name} 的空调控制参数，暂时无法下发");
                 }
             }
-            else if (device.IsFan)
-            {
-                await LoadFanStateAsync(client, device);
-            }
+
+            // 风扇灯（大类常是 light）的风速服务与灯光面板并存，不能塞进上面的 else 链
+            if (device.HasFanPanel) await LoadFanStateAsync(client, device);
         }
         catch (Exception ex)
         {
@@ -1962,6 +1968,7 @@ public partial class MainViewModel : ObservableObject
         if (schema.ModePiid > 0) query.Add((device.TargetDid, schema.ModeSiid, schema.ModePiid));
         if (schema.HasSwingH) query.Add((device.TargetDid, schema.SwingHSiid, schema.SwingHPiid));
         if (schema.HasSwingV) query.Add((device.TargetDid, schema.SwingVSiid, schema.SwingVPiid));
+        if (schema.HasOn) query.Add((device.TargetDid, schema.OnSiid, schema.OnPiid));
         if (query.Count == 0) return;
 
         var map = await client.ReadPropsAsync(query);
@@ -1979,6 +1986,8 @@ public partial class MainViewModel : ObservableObject
                 device.SwingHOn = sv is true;
             if (schema.HasSwingV && map.TryGetValue((device.TargetDid, schema.SwingVSiid, schema.SwingVPiid), out var tv))
                 device.SwingVOn = tv is true;
+            if (schema.HasOn && map.TryGetValue((device.TargetDid, schema.OnSiid, schema.OnPiid), out var ov))
+                device.FanOn = ov is true;
             UpdateStats();
         });
     }
@@ -2018,6 +2027,24 @@ public partial class MainViewModel : ObservableObject
         if (device.IsBathHeater && device.BathSchema is { } bath)
             foreach (var (siid, piid) in bath.PollKeys())
                 query.Add((device.TargetDid, siid, piid));
+        // 晾衣架：当前高度与设定高度（打开抽屉就有读数，不用等电机先动一次）
+        if (device.AirerSchema is { } airer)
+        {
+            if (airer.HasPosition) query.Add((device.TargetDid, airer.PositionSiid, airer.PositionPiid));
+            if (airer.HasTarget) query.Add((device.TargetDid, airer.TargetSiid, airer.TargetPiid));
+        }
+        // 热水器：目标水温、洗浴模式与当前水温
+        if (device.WaterHeaterSchema is { } heater)
+        {
+            if (heater.HasTargetTemp) query.Add((device.TargetDid, heater.TempSiid, heater.TempPiid));
+            if (heater.HasModes) query.Add((device.TargetDid, heater.ModeSiid, heater.ModePiid));
+            if (device.Spec is { } heaterSpec)
+            {
+                var waterTemp = heaterSpec.Properties.FirstOrDefault(p =>
+                    p.Readable && p.Name == "temperature" && p.ServiceName == "water-heater");
+                if (waterTemp != null) query.Add((device.TargetDid, waterTemp.Siid, waterTemp.Piid));
+            }
+        }
         // 路由器常用开关与连接状态：打开抽屉就立刻读一轮
         if (device.RouterSchema is { } router)
             foreach (var (siid, piid) in router.PollKeys())
@@ -2061,6 +2088,9 @@ public partial class MainViewModel : ObservableObject
                 device.IsOn = pv is true;
             // 浴霸的夜灯档依赖照明：先把上面的 IsOn 回填好，再判夜灯亮没亮
             device.ApplyBathStates(map);
+            // 晾衣架高度 / 热水器目标水温与洗浴模式：同一批读数里一起回填
+            device.ApplyAirerStates(map);
+            device.ApplyWaterHeaterStates(map);
             UpdateDrawerMetricTiles(device, map);
             // 打开抽屉这一批值里就带着有人状态与照度，先回填一次，不等下一拍轮询
             ApplySensorState(device, map);
@@ -2233,6 +2263,11 @@ public partial class MainViewModel : ObservableObject
             {
                 tile.TitleOverride = CardMetricsCatalog.StateMetricTitle(tile.Name);
             }
+            // 电水壶的温度是水温：标题写「水温」，别和室温混在一起
+            else if (CardMetricsCatalog.IsKettleWaterTemp(device, p))
+            {
+                tile.TitleOverride = "水温";
+            }
             // 计数器不可信的设备（第三方插座会归零），一打开就按云端今天的电量铺，别先闪一下假底数
             if (IsCounterMetric(p) && UseDailyEnergy(device))
             {
@@ -2399,10 +2434,20 @@ public partial class MainViewModel : ObservableObject
         if (device.ShowLightPanel && device.LightSchema is { HasChoices: true } lightChoices &&
             lightChoices.Choices.Any(g => g.Siid == p.Siid && g.Piid == p.Piid)) return false;
         if (device.IsAc && p.Name is "mode" or "target-temperature" or "fan-level") return false;
-        // 风扇的档位/摆风/模式已由专门面板展示（含摆风开关），高级设置里不再重复
-        if (device.IsFan && p.Name is "fan-level" or "speed-level" or "wind-level" or "mode"
+        // 风扇（含风扇灯）的档位/摆风/模式/风扇开关已由专门面板展示，高级设置里不再重复
+        if (device.HasFanPanel && p.Name is "fan-level" or "speed-level" or "wind-level" or "mode"
             or "fan-mode" or "horizontal-swing" or "vertical-swing" or "swing") return false;
+        if (device.HasFanPanel && device.FanSchema is { HasOn: true } fanOn &&
+            p.Siid == fanOn.OnSiid && p.Piid == fanOn.OnPiid) return false;
         if (device.IsCurtainLike && p.Name is "motor-control" or "current-position" or "target-position")
+            return false;
+        // 晾衣架的升降三键与高度滑杆已在首屏面板里
+        if (device.HasAirerPanel && p.Name is "motor-control" or "current-position" or "target-position")
+            return false;
+        // 热水器的目标水温与洗浴模式已提到首屏，高级设置里不再重复一条下拉
+        if (device.HasWaterHeaterPanel && device.WaterHeaterSchema is { } heater &&
+            ((heater.HasTargetTemp && p.Siid == heater.TempSiid && p.Piid == heater.TempPiid) ||
+             (heater.HasModes && p.Siid == heater.ModeSiid && p.Piid == heater.ModePiid)))
             return false;
 
         // 规格没给描述（Desc 退化成短名）的多是厂商内部参数（lock-state、light-mode-one），不铺面板
@@ -3468,8 +3513,9 @@ public partial class MainViewModel : ObservableObject
             var host = HubGeek.HostOf(router.LocalIp);
             if (host.Length == 0)
             {
-                // 云端没带 localip 时探本机默认网关：内置中枢的路由器就是它
-                if (gateway.Length == 0) gateway = HubGeek.LocalGatewayIp();
+                // 云端没带 localip 时探本机默认网关：内置中枢的路由器就是它。
+                // 网卡枚举放后台：USB 网卡上这一下能到几百毫秒，别压界面线程
+                if (gateway.Length == 0) gateway = await Task.Run(() => HubGeek.LocalGatewayIp());
                 host = gateway;
             }
             if (host.Length == 0) continue;
@@ -3537,7 +3583,9 @@ public partial class MainViewModel : ObservableObject
         if (HubGeek.HostOf(saved) is { Length: > 0 } savedHost && !candidates.Contains(savedHost))
             candidates.Add(savedHost);
         // 云端地址过期 / 没带时用本机默认网关兜底：内置中枢的路由器就是家里那个网关
-        if (HubGeek.LocalGatewayIp() is { Length: > 0 } gatewayHost && !candidates.Contains(gatewayHost))
+        // （网卡枚举走后台，见 WarmUpHomeHubsAsync 的同一处说明）
+        var gatewayHost = await Task.Run(() => HubGeek.LocalGatewayIp());
+        if (gatewayHost.Length > 0 && !candidates.Contains(gatewayHost))
             candidates.Add(gatewayHost);
 
         foreach (var host in candidates)
@@ -3666,7 +3714,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task SetFanLevel(int level)
     {
-        if (_client == null || DrawerDevice is not { IsFan: true } d || !d.IsOnline)
+        if (_client == null || DrawerDevice is not { HasFanPanel: true } d || !d.IsOnline)
         {
             Log("风扇离线或未选中，指令未下发");
             return;
@@ -3692,7 +3740,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task SetFanMode(int mode)
     {
-        if (_client == null || DrawerDevice is not { IsFan: true } d || !d.IsOnline) return;
+        if (_client == null || DrawerDevice is not { HasFanPanel: true } d || !d.IsOnline) return;
         if (d.FanSchema is not { Valid: true } s || s.ModePiid <= 0) return;
         d.FanMode = mode;
         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
@@ -3711,7 +3759,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task ToggleFanSwing(string? axis)
     {
-        if (_client == null || DrawerDevice is not { IsFan: true } d || !d.IsOnline)
+        if (_client == null || DrawerDevice is not { HasFanPanel: true } d || !d.IsOnline)
         {
             Log("风扇离线或未选中，指令未下发");
             return;
@@ -3772,8 +3820,182 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    // ===== 窗帘：点击驱动的固定时长开合动画 =====
+    // ===== 风扇灯：风扇服务自己的开关（整机电源留给主灯） =====
 
+    /// <summary>风扇开关：按钮先翻本地态（TwoWay 绑定），下发失败再翻回来。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task ToggleFanPower()
+    {
+        if (_client == null || DrawerDevice is not { HasFanPanel: true } d)
+        {
+            Log("风扇离线或未选中，指令未下发");
+            return;
+        }
+        if (d.FanSchema is not { HasOn: true } s) return;
+        var value = d.FanOn;
+        if (!d.IsOnline)
+        {
+            d.FanOn = !value;
+            Log($"{d.Name} 离线，指令未下发");
+            return;
+        }
+
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.OnSiid, s.OnPiid, value);
+            Log($"{d.Name} 风扇 → {(value ? "开" : "关")}");
+        }
+        catch (Exception ex)
+        {
+            d.FanOn = !value;
+            Log($"风扇开关失败：{ex.Message}");
+        }
+    }
+
+    // ===== 晾衣架：升 / 停 / 降与设定高度 =====
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task AirerUpAsync() => SendAirerMotorAsync(1, "上升");
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task AirerPauseAsync() => SendAirerMotorAsync(0, "暂停");
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task AirerDownAsync() => SendAirerMotorAsync(2, "下降");
+
+    /// <summary>升降三键共用：取值按规格枚举换算（各型号 0/1/2 的顺序不同）。</summary>
+    private async Task SendAirerMotorAsync(int direction, string label)
+    {
+        if (_client == null || DrawerDevice is not { IsAirer: true } d || !d.IsOnline)
+        {
+            Log("晾衣架离线或未选中，指令未下发");
+            return;
+        }
+        if (d.AirerSchema is not { Valid: true } s)
+        {
+            Log($"{d.Name} 缺少升降参数，指令未下发");
+            return;
+        }
+
+        var value = direction switch
+        {
+            1 => s.UpValue,
+            2 => s.DownValue,
+            _ => s.PauseValue
+        };
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.MotorSiid, s.MotorPiid, value);
+            Log($"{d.Name} → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"晾衣架控制失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>滑杆停 500ms 再提交一次设定高度，拖动过程中不连发请求。</summary>
+    private void ScheduleAirerTargetCommit(MijiaDevice device)
+    {
+        if (!device.CanSetAirerPosition) return;
+        _airerTargetTimer?.Dispose();
+        _airerTargetTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _airerTargetTimer = null;
+            _ = CommitAirerTargetAsync(device, device.AirerTarget);
+        }, TimeSpan.FromMilliseconds(500));
+    }
+
+    /// <summary>把滑杆上的高度写进 target-position；本地读数先跟手，失败再拨回。</summary>
+    private async Task CommitAirerTargetAsync(MijiaDevice device, double value)
+    {
+        if (_client is not { } client || !device.CanSetAirerPosition || device.AirerSchema is not { } s) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，高度未下发");
+            return;
+        }
+
+        var target = (int)Math.Round(Math.Clamp(value, s.TargetMin, s.TargetMax));
+        if (Math.Abs(target - device.AirerPosition) < 1 && device.AirerSchema is { HasPosition: true }) return;
+
+        var before = device.AirerPosition;
+        device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await client.SetPropAsync(device.TargetDid, s.TargetSiid, s.TargetPiid, target);
+            if (s.HasPosition) device.AirerPosition = target;
+            Log($"{device.Name} 高度 → {target}%");
+        }
+        catch (Exception ex)
+        {
+            if (s.HasPosition) device.AirerPosition = before;
+            Log($"晾衣架高度设置失败：{ex.Message}");
+        }
+    }
+
+    // ===== 热水器：目标水温与洗浴模式 =====
+
+    /// <summary>热水器目标水温：步进器写进来的绝对值在这里校准（步长与范围取设备规格）并立即下发。</summary>
+    private async Task ApplyWaterHeaterTargetTempAsync(MijiaDevice d, double target)
+    {
+        if (_client == null || !d.IsWaterHeater || !d.IsOnline)
+        {
+            Log("热水器离线或未选中，指令未下发");
+            d.RefreshWaterHeaterTargetTempInput();
+            return;
+        }
+        if (d.WaterHeaterSchema is not { HasTargetTemp: true } s)
+        {
+            Log($"{d.Name} 缺少目标水温参数，温度未下发");
+            d.RefreshWaterHeaterTargetTempInput();
+            return;
+        }
+
+        var step = s.TempStep > 0 ? s.TempStep : 1;
+        var next = Math.Round(target / step) * step;
+        next = Math.Clamp(next, s.TempMin, s.TempMax);
+        if (Math.Abs(next - d.WaterHeaterTargetTemp) < 0.001) return;
+
+        var prev = d.WaterHeaterTargetTemp;
+        d.WaterHeaterTargetTemp = next;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.TempSiid, s.TempPiid, (int)Math.Round(next));
+            Log($"{d.Name} 水温 → {next:0.#}℃");
+        }
+        catch (Exception ex)
+        {
+            // 云端拒收就把显示拨回上一次的值，别停在设备从未采纳的位置
+            d.WaterHeaterTargetTemp = prev;
+            d.RefreshWaterHeaterTargetTempInput();
+            Log($"设置热水器水温失败：{ex.Message}");
+        }
+    }
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task SetWaterHeaterMode(int mode)
+    {
+        if (_client == null || DrawerDevice is not { IsWaterHeater: true } d || !d.IsOnline) return;
+        if (d.WaterHeaterSchema is not { HasModes: true } s) return;
+
+        d.WaterHeaterMode = mode;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, s.ModeSiid, s.ModePiid, mode);
+            Log($"{d.Name} 洗浴模式 → {AcOptionLabel(s.Modes, mode, "模式")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置洗浴模式失败：{ex.Message}");
+        }
+    }
+
+    // ===== 窗帘：点击驱动的固定时长开合动画 =====
     /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响（逻辑见 CurtainAnimator）。</summary>
     private readonly CurtainAnimator _curtainAnimator = new();
 
@@ -3978,53 +4200,5 @@ public partial class MainViewModel : ObservableObject
         _curtainTargetSyncing = true;
         try { device.CurtainTarget = Math.Clamp(value, 0.0, 100.0); }
         finally { _curtainTargetSyncing = false; }
-    }
-
-    // TEMP-BIND-DEBUG 排查「标注为灯」自动绑定，定位完删掉
-    public void LogBindAttempt(string text)
-    {
-        try
-        {
-            File.AppendAllText(Path.Combine(AppPaths.Dir, "bind-debug.log"),
-                $"{DateTime.Now:HH:mm:ss} {text}{Environment.NewLine}");
-        }
-        catch
-        {
-            // 诊断用
-        }
-    }
-
-    // TEMP-BIND-DEBUG 排查「标注为灯」自动绑定，定位完删掉
-    private void DumpBindDebug()
-    {
-        try
-        {
-            var lines = new List<string>
-            {
-                $"=== {DateTime.Now:HH:mm:ss} devices={_allDevices.Count} scenes={_scenes.Count}"
-            };
-            foreach (var d in _allDevices)
-            {
-                if (d.Channels.Count == 0) continue;
-                foreach (var ch in d.Channels)
-                {
-                    var key = SwitchKeyRunner.ClickKey(d, ch);
-                    if (key is null) continue;
-                    var autos = SwitchKeyRunner.FindAutomations(_scenes, d, key);
-                    var dids = new HashSet<string>(StringComparer.Ordinal);
-                    CollectSceneTargets(autos, dids, new HashSet<string>(StringComparer.Ordinal), 0);
-                    var resolved = FindKeyClickBindTargets(ch);
-                    lines.Add($"[{d.Name} did={d.TargetDid} ch={ch.Siid} wireless={ch.IsWirelessKey}] key={key} " +
-                              $"autos={autos.Count}:{string.Join("|", autos.Select(a => a.Name))} " +
-                              $"dids={dids.Count}:{string.Join(",", dids)} " +
-                              $"targets={resolved.Count}:{string.Join("|", resolved.Select(x => $"{x.Name}/{x.Did}/group={x.IsGroup}/light={x.IsLightLike}/ch={x.Channels.Count}"))}");
-                }
-            }
-            File.AppendAllLines(Path.Combine(AppPaths.Dir, "bind-debug.log"), lines);
-        }
-        catch
-        {
-            // 诊断用，失败不影响主流程
-        }
     }
 }

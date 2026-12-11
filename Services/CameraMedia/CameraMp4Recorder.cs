@@ -12,6 +12,8 @@ namespace MiHomeHub.Services.CameraMedia;
 /// 实时画面录像：把流里已经拆好的采样原样封装成 MP4。
 /// 采样本来就是长度前缀格式，参数集放进 avcC / hvcC，画面直接写 mdat——
 /// 不重编码，画质与摄像机原流一致，录制时几乎不占 CPU。
+/// 有声音时再带上一条 AAC 音轨（系统 Media Foundation 编码，见 CameraAacEncoder），
+/// 成片是音画同文件的单个 MP4；没有编码器时调用方继续用同名 WAV。
 /// 从关键帧开始写，结尾补 moov，成片用系统播放器 / 剪辑软件可直接打开。
 /// </summary>
 public sealed class CameraMp4Recorder : IDisposable
@@ -22,15 +24,26 @@ public sealed class CameraMp4Recorder : IDisposable
     private readonly List<int> _durations = new();
     private readonly List<int> _ctos = new();
     private readonly List<bool> _keys = new();
+    private readonly List<long> _offsets = new();
+
+    private readonly List<long> _audioOffsets = new();
+    private readonly List<int> _audioSizes = new();
+    private readonly List<long> _audioDts = new();
+    private readonly List<int> _audioDurations = new();
+    private readonly List<CameraAudioFrame> _audioFrames = new();
+    private ICameraAudioEncoder? _audio;
+    private int _audioRate = CameraAudioSource.SampleRate;
+    private int _audioBitrate = 32000;
+    private byte[] _audioConfig = Array.Empty<byte>();
 
     private FileStream? _fs;
     private long _mdatStart;
-    private long _dataStart;
     private long _baseDts = -1;
     private long _nextDts;
     private int _lastDuration;
     private bool _failed;
     private bool _disposed;
+    private bool _audioWriteFailed;
 
     private byte[] _extradata = Array.Empty<byte>();
     private int _width;
@@ -41,6 +54,12 @@ public sealed class CameraMp4Recorder : IDisposable
     public string FilePath { get; private set; } = "";
     public string LastError { get; private set; } = "";
 
+    /// <summary>声音编码器没起来时的原因；此时 AudioEnabled 为 false，调用方回退 WAV。</summary>
+    public string AudioError { get; private set; } = "";
+
+    /// <summary>这次录像能不能把声音一起装进 MP4。</summary>
+    public bool AudioEnabled => _audio != null;
+
     /// <summary>第一个采样真正落盘的时间（UTC）；还在等关键帧时为空。</summary>
     public DateTime? StartedAtUtc { get; private set; }
 
@@ -50,7 +69,7 @@ public sealed class CameraMp4Recorder : IDisposable
     }
 
     public bool Start(string filePath, Fmp4LiveSource.VideoCodec codec, byte[]? extradata,
-        int width, int height, int timescale, out string error)
+        int width, int height, int timescale, bool withAudio, out string error)
     {
         error = "";
         if (extradata == null || extradata.Length < 7)
@@ -78,13 +97,14 @@ public sealed class CameraMp4Recorder : IDisposable
             _timescale = timescale > 0 ? timescale : 90000;
             FilePath = filePath;
 
+            if (withAudio) TryStartAudio();
+
             WriteFtyp(_fs);
             _mdatStart = _fs.Position;
             // mdat 用 64 位长度（size=1 + largesize），长录像超过 4GB 也不会写坏
             WriteU32(_fs, 1);
             WriteAscii(_fs, "mdat");
             WriteU64(_fs, 0);
-            _dataStart = _fs.Position;
             return true;
         }
         catch (Exception ex)
@@ -94,6 +114,22 @@ public sealed class CameraMp4Recorder : IDisposable
             _fs = null;
             return false;
         }
+    }
+
+    /// <summary>准备声音编码器；失败只记原因，录像本身照常开始（回去用 WAV）。</summary>
+    private void TryStartAudio()
+    {
+        var encoder = CameraAudioEncoderFactory.TryCreate(CameraAudioSource.SampleRate, out var error);
+        if (encoder == null)
+        {
+            AudioError = error;
+            return;
+        }
+
+        _audio = encoder;
+        _audioRate = encoder.SampleRate > 0 ? encoder.SampleRate : CameraAudioSource.SampleRate;
+        _audioBitrate = encoder.Bitrate > 0 ? encoder.Bitrate : 32000;
+        _audioConfig = encoder.AudioSpecificConfig;
     }
 
     /// <summary>解码线程按流顺序喂采样；不是关键帧之前的一律丢掉，成片从关键帧开始。</summary>
@@ -115,8 +151,10 @@ public sealed class CameraMp4Recorder : IDisposable
             if (nd < _nextDts) nd = _nextDts;
             var dur = duration > 0 ? duration : _lastDuration > 0 ? _lastDuration : Math.Max(1, _timescale / 15);
 
+            long offset;
             try
             {
+                offset = _fs.Position;
                 _fs.Write(data, 0, data.Length);
             }
             catch (Exception ex)
@@ -126,6 +164,7 @@ public sealed class CameraMp4Recorder : IDisposable
                 return;
             }
 
+            _offsets.Add(offset);
             _sizes.Add(data.Length);
             _dts.Add(nd);
             _durations.Add(dur);
@@ -134,6 +173,44 @@ public sealed class CameraMp4Recorder : IDisposable
             StartedAtUtc ??= DateTime.UtcNow;
             _nextDts = nd + dur;
             _lastDuration = dur;
+        }
+    }
+
+    /// <summary>
+    /// 音频线程喂 PCM（16k / 16bit / 单声道）。画面还没落盘时整段丢掉——
+    /// 声音和画面都从同一个关键帧起算，不会把点击录像之前的声音录进去。
+    /// </summary>
+    public void AddPcm(byte[] pcm)
+    {
+        if (pcm.Length < 2) return;
+        lock (_lock)
+        {
+            if (_disposed || _failed || _fs == null || _audio == null) return;
+            if (_sizes.Count == 0) return;
+
+            _audioFrames.Clear();
+            try { _audio.Encode(pcm, _audioFrames); } catch { return; }
+            foreach (var frame in _audioFrames) WriteAudioFrame(_fs!, frame);
+        }
+    }
+
+    private void WriteAudioFrame(FileStream fs, CameraAudioFrame frame)
+    {
+        if (_audioWriteFailed || frame.Data.Length == 0) return;
+        try
+        {
+            var offset = fs.Position;
+            fs.Write(frame.Data, 0, frame.Data.Length);
+            _audioOffsets.Add(offset);
+            _audioSizes.Add(frame.Data.Length);
+            _audioDts.Add(frame.Dts);
+            _audioDurations.Add(frame.Duration);
+        }
+        catch (Exception ex)
+        {
+            // 声音写坏了只丢声音，画面照样收尾，别把整段录像废掉
+            _audioWriteFailed = true;
+            AudioError = "写声音失败：" + ex.GetBaseException().Message;
         }
     }
 
@@ -156,6 +233,17 @@ public sealed class CameraMp4Recorder : IDisposable
 
             try
             {
+                // 编码器里还压着的最后几帧先取出来写进 mdat，声音才不会缺尾巴
+                var audio = _audio;
+                _audio = null;
+                if (audio != null)
+                {
+                    _audioFrames.Clear();
+                    try { audio.Drain(_audioFrames); } catch { }
+                    foreach (var frame in _audioFrames) WriteAudioFrame(fs, frame);
+                    audio.Dispose();
+                }
+
                 // mdat 的结束位置要在写 moov 之前记下，否则长度会把 moov 也包进去
                 var mdatEnd = fs.Position;
                 var moov = BuildMoov();
@@ -194,16 +282,25 @@ public sealed class CameraMp4Recorder : IDisposable
 
     private byte[] BuildMoov()
     {
-        var mediaDuration = _dts[^1] + _durations[^1];
-        var ms = (long)Math.Round(mediaDuration * 1000.0 / _timescale);
-        if (ms < 1) ms = 1;
-        if (ms > uint.MaxValue) ms = uint.MaxValue;
-        var media = (uint)Math.Min(mediaDuration, uint.MaxValue);
+        var videoDuration = _dts[^1] + _durations[^1];
+        var videoMs = Math.Max(1, (long)Math.Round(videoDuration * 1000.0 / _timescale));
+        var audioDuration = _audioDts.Count > 0 ? _audioDts[^1] + _audioDurations[^1] : 0;
+        var audioMs = audioDuration > 0 ? (long)Math.Round(audioDuration * 1000.0 / _audioRate) : 0;
+        var movieMs = Math.Min(Math.Max(videoMs, audioMs), uint.MaxValue);
 
         var mvhd = Box("mvhd", Cat(
-            B32(0), B32(0), B32(0), B32(1000), B32((uint)ms),
+            B32(0), B32(0), B32(0), B32(1000), B32((uint)movieMs),
             B32(0x00010000), B16(0x0100), B16(0), B64(0),
-            Matrix(), Zeros(24), B32(2)));
+            Matrix(), Zeros(24), B32(_audioSizes.Count > 0 ? 3u : 2u)));
+
+        var traks = new List<byte[]> { BuildVideoTrak(videoMs, videoDuration) };
+        if (_audioSizes.Count > 0) traks.Add(BuildAudioTrak(audioMs, audioDuration));
+        return Box("moov", Cat(mvhd, Cat(traks.ToArray())));
+    }
+
+    private byte[] BuildVideoTrak(long ms, long mediaDuration)
+    {
+        var media = (uint)Math.Min(mediaDuration, uint.MaxValue);
 
         var tkhd = Box("tkhd", Cat(
             B32(3), B32(0), B32(0), B32(1), B32(0), B32((uint)ms), B64(0),
@@ -225,12 +322,71 @@ public sealed class CameraMp4Recorder : IDisposable
         var entry = Box(_hevc ? "hvc1" : "avc1",
             Cat(VisualEntry(), Box(_hevc ? "hvcC" : "avcC", _extradata)));
         var stsd = Box("stsd", Cat(B32(0), B32(1), entry));
-        var stbl = Box("stbl", Cat(stsd, BuildStts(), BuildCtts(), BuildStsc(), BuildStsz(), BuildStco(), BuildStss()));
+        var stbl = Box("stbl", Cat(stsd, BuildStts(_dts, _durations), BuildCtts(), BuildStsc(),
+            BuildStsz(_sizes), BuildStco(_offsets), BuildStss()));
         var minf = Box("minf", Cat(vmhd, dinf, stbl));
         var mdia = Box("mdia", Cat(mdhd, hdlr, minf));
-        var trak = Box("trak", Cat(tkhd, mdia));
+        return Box("trak", Cat(tkhd, mdia));
+    }
 
-        return Box("moov", Cat(mvhd, trak));
+    /// <summary>声音轨：mp4a + esds（AAC-LC 解码参数），轨道号固定 2。</summary>
+    private byte[] BuildAudioTrak(long ms, long mediaDuration)
+    {
+        var tkhd = Box("tkhd", Cat(
+            B32(3), B32(0), B32(0), B32(2), B32(0), B32((uint)ms), B64(0),
+            B16(0), B16(0), B16(0x0100), B16(0),
+            Matrix(), B32(0), B32(0)));
+
+        var mdhd = Box("mdhd", Cat(
+            B32(0), B32(0), B32(0), B32((uint)_audioRate),
+            B32((uint)Math.Min(mediaDuration, uint.MaxValue)), B16(0x55C4), B16(0)));
+
+        var hdlr = Box("hdlr", Cat(
+            B32(0), B32(0), Ascii("soun"), Zeros(12), Ascii("SoundHandler"), B8(0)));
+
+        var smhd = Box("smhd", Cat(B32(0), B16(0), B16(0)));
+
+        var dref = Box("dref", Cat(B32(0), B32(1), Box("url ", B32(1))));
+        var dinf = Box("dinf", dref);
+
+        var entry = Box("mp4a", Cat(
+            Zeros(6), B16(1), B16(0), B16(0), B32(0),
+            B16(1), B16(16), B16(0), B16(0),
+            B32((uint)_audioRate << 16), BuildEsds()));
+        var stsd = Box("stsd", Cat(B32(0), B32(1), entry));
+        var stbl = Box("stbl", Cat(stsd, BuildStts(_audioDts, _audioDurations), BuildStsc(),
+            BuildStsz(_audioSizes), BuildStco(_audioOffsets)));
+        var minf = Box("minf", Cat(smhd, dinf, stbl));
+        var mdia = Box("mdia", Cat(mdhd, hdlr, minf));
+        return Box("trak", Cat(tkhd, mdia));
+    }
+
+    /// <summary>esds：告诉播放器这是 MPEG-4 AAC，并带上解 16k 单声道所需的 AudioSpecificConfig。</summary>
+    private byte[] BuildEsds()
+    {
+        var bitrate = (uint)Math.Max(_audioBitrate, 1);
+        var config = _audioConfig.Length > 0 ? _audioConfig : new byte[] { 0x14, 0x08 };
+        var decoderSpecific = Desc(0x05, config);
+        var decoderConfig = Desc(0x04, Cat(
+            new[] { (byte)0x40 },   // objectTypeIndication：MPEG-4 Audio
+            new[] { (byte)0x15 },   // streamType：音频流
+            new[] { (byte)(bitrate >> 16), (byte)(bitrate >> 8), (byte)bitrate },
+            B32(bitrate),           // maxBitrate
+            B32(bitrate),           // avgBitrate
+            decoderSpecific));
+        var slConfig = Desc(0x06, new byte[] { 0x02 });
+        var es = Desc(0x03, Cat(B16(0), B8(0), decoderConfig, slConfig));
+
+        var b = new Buf();
+        b.U32(0);
+        b.Bytes(es);
+        return Box("esds", b.ToArray());
+    }
+
+    private static byte[] Desc(byte tag, byte[] body)
+    {
+        // 这几个描述符都远小于 128 字节，长度用单字节写法
+        return Cat(B8(tag), B8((byte)body.Length), body);
     }
 
     /// <summary>视觉采样条目的固定 78 字节字段，后面直接接 avcC / hvcC。</summary>
@@ -243,14 +399,14 @@ public sealed class CameraMp4Recorder : IDisposable
             B16(1), Zeros(32), B16(0x0018), B16(0xFFFF));
     }
 
-    private byte[] BuildStts()
+    private static byte[] BuildStts(List<long> dts, List<int> durations)
     {
         var entries = new List<(int count, int delta)>();
-        for (var i = 0; i < _sizes.Count; i++)
+        for (var i = 0; i < dts.Count; i++)
         {
-            var delta = i + 1 < _sizes.Count
-                ? (int)(_dts[i + 1] - _dts[i])
-                : _durations[i];
+            var delta = i + 1 < dts.Count
+                ? (int)(dts[i + 1] - dts[i])
+                : durations[i];
             if (delta <= 0) delta = 1;
             if (entries.Count > 0 && entries[^1].delta == delta)
                 entries[^1] = (entries[^1].count + 1, delta);
@@ -269,8 +425,9 @@ public sealed class CameraMp4Recorder : IDisposable
         return Box("stts", b.ToArray());
     }
 
-    private byte[] BuildStsc()
-        => Box("stsc", Cat(B32(0), B32(1), B32(1), B32((uint)_sizes.Count), B32(1)));
+    /// <summary>每个样本单独占一个 chunk：音视频按到达顺序交错写进 mdat，播放器不用来回跳。</summary>
+    private static byte[] BuildStsc()
+        => Box("stsc", Cat(B32(0), B32(1), B32(1), B32(1), B32(1)));
 
     /// <summary>
     /// 有 B 帧的流要把显示时间和解码时间的差值写进 ctts，否则成片帧序会乱；
@@ -311,18 +468,24 @@ public sealed class CameraMp4Recorder : IDisposable
         return Box("ctts", b.ToArray());
     }
 
-    private byte[] BuildStsz()
+    private static byte[] BuildStsz(List<int> sizes)
     {
         var b = new Buf();
         b.U32(0);
         b.U32(0);
-        b.U32((uint)_sizes.Count);
-        foreach (var s in _sizes) b.U32((uint)s);
+        b.U32((uint)sizes.Count);
+        foreach (var s in sizes) b.U32((uint)s);
         return Box("stsz", b.ToArray());
     }
 
-    private byte[] BuildStco()
-        => Box("stco", Cat(B32(0), B32(1), B32((uint)_dataStart)));
+    private static byte[] BuildStco(List<long> offsets)
+    {
+        var b = new Buf();
+        b.U32(0);
+        b.U32((uint)offsets.Count);
+        foreach (var offset in offsets) b.U32((uint)offset);
+        return Box("stco", b.ToArray());
+    }
 
     private byte[] BuildStss()
     {

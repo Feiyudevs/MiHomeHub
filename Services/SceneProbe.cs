@@ -46,7 +46,7 @@ internal static class SceneProbe
 
     public static async Task RunAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "scene-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scene-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -364,7 +364,7 @@ internal static class SceneProbe
     /// </summary>
     public static async Task RunEnableAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "scene-probe-enable");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scene-probe-enable");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -467,7 +467,7 @@ internal static class SceneProbe
     /// </summary>
     public static async Task RunEditAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "scene-probe-edit");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scene-probe-edit");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -675,7 +675,7 @@ internal static class SceneProbe
     // ===================================================================
     public static async Task RunCloneAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "scene-probe-clone");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scene-probe-clone");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { } }
 
@@ -939,7 +939,7 @@ internal static class SceneProbe
     // ===================================================================
     public static async Task RunOrderAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "scene-probe-order");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scene-probe-order");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { } }
 

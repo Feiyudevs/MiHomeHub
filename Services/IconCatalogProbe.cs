@@ -26,8 +26,8 @@ internal static class IconCatalogProbe
 
         using var client = new MijiaClient(auth);
         var raw = await client.RequestRawAsync("/v2/device/switch_subclass", new { });
-        var path = Path.Combine(AppPaths.Dir, "icon-catalog.json");
-        Directory.CreateDirectory(AppPaths.Dir);
+        var path = Path.Combine(AppPaths.DiagnosticsDir, "icon-catalog.json");
+        Directory.CreateDirectory(AppPaths.DiagnosticsDir);
         await File.WriteAllTextAsync(path, raw.GetRawText());
         Console.WriteLine("已写入：" + path);
     }

@@ -46,7 +46,7 @@ internal static class CrashReporter
     private static int _sessionCount;
     private static int _backfillStarted;
 
-    private static string QueuePath => Path.Combine(AppPaths.Dir, QueueFileName);
+    private static string QueuePath => Path.Combine(AppPaths.DataDir, QueueFileName);
 
     /// <summary>
     /// 记一条崩溃并尝试上报。只从异常处理路径调用，任何失败都必须吞掉，
@@ -229,7 +229,7 @@ internal static class CrashReporter
 
     private static void WriteLinesLocked(List<string> lines)
     {
-        Directory.CreateDirectory(AppPaths.Dir);
+        Directory.CreateDirectory(AppPaths.DataDir);
         if (lines.Count == 0)
         {
             if (File.Exists(QueuePath)) File.Delete(QueuePath);

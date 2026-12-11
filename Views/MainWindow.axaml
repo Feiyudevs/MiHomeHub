@@ -598,6 +598,14 @@
                 </DataTemplate>
             </ctl:DeferredView.ContentTemplate>
         </ctl:DeferredView>
+        <!-- ================= 导入用户数据备份（设置·关于里唤出，压在设置弹窗之上） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" When="{Binding IsUserDataImportOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:UserDataImportDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 设备「编辑」弹窗（名称 / 房间 / 图标；以整个主窗口为基准居中） ================= -->
         <views:DeviceInfoPopup x:Name="DeviceInfoPopup" Grid.Row="0" Grid.RowSpan="2" ZIndex="300" />
     </Grid>

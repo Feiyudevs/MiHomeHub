@@ -36,7 +36,7 @@ internal static class GroupProbe
 
     public static async Task RunAsync()
     {
-        var dir = Path.Combine(AppPaths.Dir, "group-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "group-probe");
         Directory.CreateDirectory(dir);
         Sb.Clear();
 

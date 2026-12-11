@@ -15,7 +15,7 @@ namespace MiHomeHub.Services;
 /// </summary>
 public static class DeviceCacheStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.DataDir;
     private static readonly string FilePath = Path.Combine(Dir, "devices.json");
 
     private static readonly JsonSerializerOptions Json = new()
@@ -24,13 +24,41 @@ public static class DeviceCacheStore
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never
     };
 
+    /// <summary>缓存格式版本：2 起带外层对象，1 是裸数组。</summary>
+    private const int FormatVersion = 2;
+
+    /// <summary>上次 <see cref="Load"/> 读到的是不是老格式裸数组。</summary>
+    public static bool LastLoadWasLegacy { get; private set; }
+
+    /// <summary>落盘形状。老版本直接写裸数组，没有版本号。</summary>
+    private sealed class Payload
+    {
+        public int Version { get; set; } = FormatVersion;
+
+        public List<MijiaDevice> Devices { get; set; } = new();
+    }
+
     public static List<MijiaDevice>? Load()
     {
+        LastLoadWasLegacy = false;
         try
         {
             if (!File.Exists(FilePath)) return null;
-            var list = JsonSerializer.Deserialize<List<MijiaDevice>>(File.ReadAllText(FilePath), Json);
-            return list is { Count: > 0 } ? list : null;
+            var text = File.ReadAllText(FilePath);
+            if (string.IsNullOrWhiteSpace(text)) return null;
+
+            // 老格式：裸数组。里面的 isOn 是「上次启动、状态回读之前」写下的快照，
+            // 而且每次启动都会在回读前被原样写回，所以永远是同一份旧状态——
+            // 开屏灯先亮一下再灭就是它。交给调用方按未知处理。
+            if (text.TrimStart().StartsWith('['))
+            {
+                LastLoadWasLegacy = true;
+                var legacy = JsonSerializer.Deserialize<List<MijiaDevice>>(text, Json);
+                return legacy is { Count: > 0 } ? legacy : null;
+            }
+
+            var payload = JsonSerializer.Deserialize<Payload>(text, Json);
+            return payload?.Devices is { Count: > 0 } devices ? devices : null;
         }
         catch
         {
@@ -47,7 +75,8 @@ public static class DeviceCacheStore
         try
         {
             Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(devices, Json));
+            var payload = JsonSerializer.Serialize(new Payload { Devices = devices.ToList() }, Json);
+            File.WriteAllText(FilePath, payload);
         }
         catch
         {

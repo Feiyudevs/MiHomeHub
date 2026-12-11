@@ -56,7 +56,7 @@ public sealed class EnvHistoryStore
     }
 
     /// <summary>正式数据目录下的历史文件（%APPDATA%\Feiyu\MiHomeHub\env-history.json）。</summary>
-    public static EnvHistoryStore ForAppData() => new(Path.Combine(AppPaths.Dir, "env-history.json"));
+    public static EnvHistoryStore ForAppData() => new(Path.Combine(AppPaths.DataDir, "env-history.json"));
 
     public IReadOnlyList<EnvPoint> Points => _points;
 

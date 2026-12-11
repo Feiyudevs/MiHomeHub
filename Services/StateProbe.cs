@@ -22,7 +22,7 @@ internal static class StateProbe
 {
     public static async Task RunAsync(IReadOnlyList<(string Did, int Siid, int Piid)> keys, int datasource = 1)
     {
-        var dir = Path.Combine(AppPaths.Dir, "state-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "state-probe");
         Directory.CreateDirectory(dir);
         var lines = new List<string> { $"MiHomeHub 属性回读探针  {DateTime.Now:yyyy-MM-dd HH:mm:ss}  datasource={datasource}" };
 

@@ -397,6 +397,24 @@
                                               IsChecked="{Binding CameraEventAlerts}" />
                             </StackPanel>
                         </Grid>
+                        <!-- 全屏游戏 / 看全屏视频时不弹告警，免得打断 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoMax}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="全屏时不提醒" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="玩游戏、看全屏视频时先不弹提示" Classes="Hint Sub" Margin="0,2,0,0"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
+                                          IsChecked="{Binding CameraAlertPauseFullscreen}" />
+                        </Grid>
                         <!-- 哪几台摄像头的事件要弹提示：多选下拉，空 = 全部，一台不勾 = 都不提醒 -->
                         <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasCameraAlertPick}">
                             <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
@@ -988,6 +1006,36 @@
                                 <Button Classes="BtnPrimary" Height="34" Content="立即更新"
                                         Command="{Binding InstallUpdateCommand}"
                                         IsVisible="{Binding IsUpdateAvailable}" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 数据与备份：把命名、排序、桌面布局、自定义图标导出成一个文件，换电脑再导入 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="16">
+                        <TextBlock Text="数据与备份" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoSliders}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="跨电脑同步" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="命名、排序、桌面布局、自定义图标打包成一个文件；登录态不在其中，新电脑扫码即可"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <Button Classes="BtnGhost" Height="34" Content="导出备份"
+                                        Click="OnExportUserData" />
+                                <Button Classes="BtnGhost" Height="34" Content="导入备份"
+                                        Click="OnPickUserDataImport" />
                             </StackPanel>
                         </Grid>
                     </StackPanel>

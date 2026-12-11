@@ -145,7 +145,8 @@ internal static class CameraNetDiagnostics
         string Tag = "",
         string Note = "",
         string Action = "",
-        CameraNoteTone Tone = CameraNoteTone.Block)
+        CameraNoteTone Tone = CameraNoteTone.Block,
+        bool CanOpenCameraSettings = false)
     {
         /// <summary>只有一行字的地方（日志、终端窗口、独立播放窗）用这个。</summary>
         public string Text => Body.Length == 0 ? Title : Title + "。" + Body;
@@ -159,7 +160,7 @@ internal static class CameraNetDiagnostics
     {
         if (string.IsNullOrEmpty(cameraIp) || !IPAddress.TryParse(cameraIp, out _))
             return new CameraDiagnosis("画面没打开", failure.Text, "", "没有可用的设备地址", false,
-                Note: "实时画面只支持局域网直连，不支持外网远程查看。");
+                Note: "没拿到这台摄像机的地址：回首页刷新一次设备列表，再点「打开实时画面」。");
 
         var locals = LocalIPv4();
         var same = SameSubnet(cameraIp, locals, out var localSummary);
@@ -167,10 +168,12 @@ internal static class CameraNetDiagnostics
         var arpOk = same && TryArp(cameraIp, out mac);
         var pingOk = same && arpOk && Ping(cameraIp);
         var firewall = same ? CameraFirewallCheck.Probe() : CameraFirewallCheck.Result.Unknown;
+        var (fault, faultLine) = CameraGo2Rtc.RecentStreamFault(TimeSpan.FromMinutes(5));
         var log = $"设备地址={cameraIp} 本机={localSummary} 同网段={same} "
                   + (same ? $"arp={(arpOk ? mac : "无应答")} ping={(arpOk ? (pingOk ? "通" : "不通") : "未测")}" : "arp=未测")
                   + (firewall.Detail.Length > 0 ? " " + firewall.Detail : "")
                   + (batteryPowered ? " 电池机=是" : "");
+        var streamLog = faultLine.Length > 0 ? log + " stream=" + faultLine : log;
 
         if (!same)
         {
@@ -179,19 +182,36 @@ internal static class CameraNetDiagnostics
             var primaryIp = ips.FirstOrDefault(ip => !ip.StartsWith("169.254.", StringComparison.Ordinal))
                             ?? (ips.Count > 0 ? ips[0] : "");
             var others = string.Join(" · ", ips.Where(ip => ip != primaryIp));
-            return new CameraDiagnosis(
-                "摄像机和电脑不在同一个局域网",
-                "实时画面只支持局域网直连，不经过云端，也不支持外网远程查看；电脑和摄像机连在同一个网络里才能看。",
-                "", log, false,
-                Detail: CameraNoteDetail.AddressPair,
-                AddressA: cameraIp,
-                AddressB: primaryIp.Length > 0 ? primaryIp : "没有可用网卡",
-                Note: others.Length > 0 ? "其它网卡 " + others : "",
-                Action: "把电脑连到摄像机所在的 Wi-Fi，再点一次「打开实时画面」。");
+
+            // 观看方式只开了局域网：不是网络坏了，是设置挡着，直接把「去哪儿改」摆出来
+            if (!CameraGo2Rtc.ForceCloud
+                && AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan)
+                return new CameraDiagnosis(
+                    "观看方式只允许局域网",
+                    "这台电脑不在摄像机所在的网络，画面又只允许局域网直连，连不过去。",
+                    "", streamLog, false,
+                    Detail: CameraNoteDetail.AddressPair,
+                    AddressA: cameraIp,
+                    AddressB: primaryIp.Length > 0 ? primaryIp : "没有可用网卡",
+                    Note: others.Length > 0 ? "其它网卡 " + others : "",
+                    Action: "到设置 → 设备 → 摄像头 → 观看方式 改成「局域网 + 云端」，在外面也能看。",
+                    CanOpenCameraSettings: true);
+
+            // 云端通道已经开了、日志里也没留下可读的原因：按「网络侧连不过去」说，不再拿局域网说事
+            if (fault == CameraStreamFaultKind.None)
+                return new CameraDiagnosis(
+                    "当前网络连不到摄像机",
+                    $"这台电脑不在摄像机 {cameraIp} 所在的局域网，云端中继也没接上。公司网络、代理或 VPN 常常会这样。",
+                    "", streamLog, false,
+                    Detail: CameraNoteDetail.AddressPair,
+                    AddressA: cameraIp,
+                    AddressB: primaryIp.Length > 0 ? primaryIp : "没有可用网卡",
+                    Note: others.Length > 0 ? "其它网卡 " + others : "",
+                    Action: "换一个网络（例如手机热点）再点一次；在家里连同一个 Wi-Fi 会直接走局域网。");
         }
 
         // ARP 都没人应：这个地址上根本没有设备，八成是 DHCP 换了地址
-        if (!arpOk)
+        if (same && !arpOk)
             return new CameraDiagnosis(
                 "这个地址上没有设备应答",
                 "本机网段里连 ARP 都没人回，摄像机的 IP 多半变了，或者它现在不连在这张网上。",
@@ -204,8 +224,6 @@ internal static class CameraNetDiagnostics
 
         // 画面源自己的日志比 ping / 防火墙都更接近真相，先按它分三档说。
         // 这一条必须先认，否则「地址能通 + 防火墙开着」会把用户引到放行规则上白折腾。
-        var (fault, faultLine) = CameraGo2Rtc.RecentStreamFault(TimeSpan.FromMinutes(5));
-
         // 本机上真会掐这条连接的两件事：跑着的安全软件、被改成「阻止」的出站默认动作。
         // 他们只进「补充」那一行，不抢主因——装了不等于就是它拦的。
         var blockers = new List<string>();
@@ -214,7 +232,6 @@ internal static class CameraNetDiagnostics
         if (firewall.OutboundBlocked && !firewall.HasAllowRule)
             blockers.Add("本机把出站默认动作改成了「阻止」，取流组件也没有放行规则。");
         var blockerNote = string.Join(" ", blockers);
-        var streamLog = faultLine.Length > 0 ? log + " stream=" + faultLine : log;
 
         // 防火墙里有针对本程序的「阻止」规则：这条最确定，直接点名
         if (firewall.HasBlockRule)
@@ -231,13 +248,13 @@ internal static class CameraNetDiagnostics
             case CameraStreamFaultKind.Auth:
                 return new CameraDiagnosis(
                     "取流组件和摄像机没握上手",
-                    "摄像机的地址是通的，卡在鉴权那一步：多半是登录态过期了，或者取流组件落后于摄像机的新协议。",
+                    "卡在鉴权那一步：多半是登录态过期了，或者取流组件落后于摄像机的新协议。",
                     "", streamLog, false,
                     Note: blockerNote,
                     Action: "先在设置里退出登录、重新扫码，再点一次「打开实时画面」；还不行就把这条日志发给作者。");
 
             // 端口都没连上：地址变了，或者路上有东西把非常规端口吞了
-            case CameraStreamFaultKind.NoPort:
+            case CameraStreamFaultKind.NoPort when same:
                 return new CameraDiagnosis(
                     "摄像机的画面端口连不上",
                     $"摄像机 {cameraIp} 在线，但它那个画面端口连不上，这一路根本发不出去。",
@@ -246,7 +263,7 @@ internal static class CameraNetDiagnostics
                     Action: "先退出安全软件的网络防护再试；还这样就回首页刷新一次设备列表，地址可能变了。");
 
             // 连上了、摄像机不回包：这是设备侧的事，防火墙不背这个锅
-            case CameraStreamFaultKind.NoReply:
+            case CameraStreamFaultKind.NoReply when same:
                 return new CameraDiagnosis(
                     "摄像机的画面通道没回话",
                     $"这台电脑已经连到摄像机 {cameraIp} 上了，是摄像机那边没应握手——不是防火墙拦的。",
@@ -263,6 +280,15 @@ internal static class CameraNetDiagnostics
                     Note: blockerNote,
                     Action: "换一个网络（例如手机热点）再点一次；回到家里连同一个 Wi-Fi 时会直接走局域网，不用打洞。");
         }
+
+        // 人不在那个网络里，日志里也没说清是哪一段断的：按「网络侧连不过去」说，别再提局域网直连
+        if (!same)
+            return new CameraDiagnosis(
+                "当前网络连不到摄像机",
+                $"这台电脑不在摄像机 {cameraIp} 所在的局域网，云端中继也没接上。公司网络、代理或 VPN 常常会这样。",
+                "", streamLog, false,
+                Note: blockerNote,
+                Action: "换一个网络（例如手机热点）再点一次；回到家里连同一个 Wi-Fi 会直接走局域网。");
 
         // 地址上有设备，但画面通道不理人：路由器隔离
         if (!pingOk)

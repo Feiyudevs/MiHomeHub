@@ -77,7 +77,7 @@ public sealed class MinaClient : IDisposable
         "https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=micoapi&_locale=zh_CN";
     private static readonly TimeSpan TokenTtl = TimeSpan.FromDays(7);
     private static readonly TimeSpan DeviceTtl = TimeSpan.FromMinutes(10);
-    private static readonly string TokenPath = Path.Combine(AppPaths.Dir, "mina.json");
+    private static readonly string TokenPath = Path.Combine(AppPaths.DataDir, "mina.json");
 
     private readonly MijiaAuth _auth;
     private readonly HttpClient _http;
@@ -1226,7 +1226,7 @@ public sealed class MinaClient : IDisposable
             var json = JsonSerializer.Serialize(token, new JsonSerializerOptions { WriteIndented = true });
             var protectedText = DpapiStore.Protect(json);
             if (string.IsNullOrEmpty(protectedText)) return;
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(AppPaths.DataDir);
             File.WriteAllText(TokenPath, protectedText);
         }
         catch

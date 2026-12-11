@@ -17,6 +17,11 @@ internal sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // 数据目录先归位：旧 MiHome 目录 → 新 MiHomeHub，旧平铺文件 → config / data。
+        // 必须早于安装器与所有 Store：它们都按新路径读配置，晚一步就会看不到用户原有设置。
+        AppPaths.TryMigrateLegacy();
+        AppPaths.TryMigrateLayout();
+
         // 安装/卸载入口必须早于单实例、托盘与所有探针：--setup / --uninstall 参数由这里接管。
         // macOS 不做程序内安装（走 .app/.dmg 打包分发），整个 Setup 分支在非 Windows 上跳过。
         if (OperatingSystem.IsWindows() && SetupEntry.TryRun(args)) return;
@@ -25,8 +30,8 @@ internal sealed class Program
         if (OperatingSystem.IsWindows() && SetupEntry.Active && SetupEntry.Options is { Silent: true } silentOptions)
             Environment.Exit(SilentSetup.Run(silentOptions));
 
-        // 品牌改名后首次启动：把旧 MiHome 目录的登录态/缓存/偏好搬到 MiHomeHub（仅迁移一次）
-        AppPaths.TryMigrateLegacy();
+        // 日志、诊断产物、缩略图缓存都收在固定子目录，这里在后台做一次整理并每 6 小时复查
+        Services.StorageHousekeeping.Start();
 
         // 崩溃与「界面卡死」都落到 crash.log：常驻托盘的应用出问题时，用户只能描述
         // 「卡死 / 闪退」，没有现场信息就无从定位。这里尽量早挂上，连启动期异常一起收。

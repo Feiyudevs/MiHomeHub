@@ -60,7 +60,7 @@ internal static class EnvProbe
 
     public static async Task RunAsync(string? filter, IReadOnlyList<(int Siid, int Piid)> explicitKeys)
     {
-        _dir = Path.Combine(AppPaths.Dir, "env-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "env-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -247,7 +247,7 @@ internal static class EnvProbe
     /// <summary>挑设备：带关键字时按型号/名称/did 过滤；不带就用默认型号。</summary>
     private static List<JsonObject> FindTargets(string? filter)
     {
-        var path = Path.Combine(AppPaths.Dir, "devices.json");
+        var path = Path.Combine(AppPaths.DataDir, "devices.json");
         if (!File.Exists(path)) return new List<JsonObject>();
 
         JsonArray? arr;

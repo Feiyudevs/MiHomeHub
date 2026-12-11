@@ -7,6 +7,7 @@ using System.Linq;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.ViewModels;
 
@@ -77,6 +78,13 @@ public partial class MainViewModel
 
     private void OnCameraAlert(CameraCloudEvent ev, MijiaDevice device, Avalonia.Media.Imaging.Bitmap? thumb)
     {
+        // 前台在游戏 / 全屏视频里就先不打扰：事件留在云端，退出全屏后回看照样能看到
+        if (CameraAlertPauseFullscreen && PlatformInfo.IsWindows && ForegroundFullScreen.IsActive())
+        {
+            Log($"{device.Name}：全屏中，{ev.TypeText} 提示先不弹");
+            return;
+        }
+
         HotkeyToast.Show(
             $"{device.Name} · {ev.TypeText}",
             $"{ev.TimeText} 检测到{ev.TypeText}",

@@ -369,6 +369,16 @@ public sealed class CameraVideoDecoder : IDisposable
             CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
                                 + $"耗时={took}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
 
+            // 局域网这一路连不上：摄像机对握手一声不吭（「手机能看、电脑连不上」多半是这类），
+            // 先让画面源改走云端通道再试一次——新固件不再守 32108，端口只有云端知道。
+            // 同一内网里换过去画面还是直连，不会中继出去，所以「仅局域网」也允许换。
+            if (attempt == 1 && last.Kind == CameraStreamFailureKind.Transient
+                && CameraGo2Rtc.TrySwitchToCloud(StreamName))
+            {
+                Thread.Sleep(400);
+                continue;
+            }
+
             // 新机型的高清未必在 3：母婴看护版在 4 / 5，老机型在 2，档不对时摄像机直接不给流。
             // 这类失败换一档往往立刻就好，先换档再试，换档不占用重试次数。
             // 但整整一个握手超时才回来的失败是设备离线 / 不在同一网络，换档没用，
@@ -397,14 +407,19 @@ public sealed class CameraVideoDecoder : IDisposable
     }
 
     /// <summary>日志里用来对上设备：src= 后面那段 did。</summary>
-    private string DeviceTag()
+    private string DeviceTag() => StreamName.Length > 0 ? "did=" + StreamName : "";
+
+    /// <summary>这一路在画面源里的流名（取流地址的 src 参数）。</summary>
+    private string StreamName
     {
-        var i = _url.IndexOf("src=", StringComparison.Ordinal);
-        if (i < 0) return "";
-        var did = _url[(i + 4)..];
-        var amp = did.IndexOf('&');
-        if (amp >= 0) did = did[..amp];
-        return "did=" + did;
+        get
+        {
+            var i = _url.IndexOf("src=", StringComparison.Ordinal);
+            if (i < 0) return "";
+            var name = _url[(i + 4)..];
+            var amp = name.IndexOf('&');
+            return amp >= 0 ? name[..amp] : name;
+        }
     }
 
     private bool OpenAvc(out string error)
@@ -540,7 +555,7 @@ public sealed class CameraVideoDecoder : IDisposable
     {
         try { _source?.Dispose(); } catch { }
         _source = null;
-        try { _vt?.Dispose(); } catch { }
+        try { _vt?.Dispose(); } catch { /* 旧 mac 解码器释放失败也不影响按新档重建 */ }
         _vt = null;
         _eof = false;
         _frameCount = 0;

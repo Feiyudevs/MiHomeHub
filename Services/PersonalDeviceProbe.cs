@@ -22,7 +22,7 @@ internal static class PersonalDeviceProbe
 {
     public static async Task RunAsync()
     {
-        var dir = Path.Combine(AppPaths.Dir, "personal-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "personal-probe");
         Directory.CreateDirectory(dir);
         var lines = new List<string> { $"MiHomeHub 我的设备清单探针  {DateTime.Now:yyyy-MM-dd HH:mm:ss}" };
 

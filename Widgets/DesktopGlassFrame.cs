@@ -248,6 +248,25 @@ internal sealed class DesktopGlassFrame : IDisposable
             scale, RadiusDip, 0u);
     }
 
+    /// <summary>
+    /// 拖动 / 拉伸期间只重裁一下窗口形状（圆角 RGN），不碰材质。
+    /// <para>
+    /// 降载期间 <see cref="ApplyChrome"/> 整块跳过（省掉逐帧的 DWM 重采），但 Win10 没有合成层，
+    /// 圆角是靠窗口区域（<c>SetWindowRgn</c>）裁出来的，区域不会自己跟着窗口矩形变。拉伸时窗口已经
+    /// 按新尺寸布局、内容跟着重排，屏上却还被按下那一刻的区域裁在原框里 —— 看着就是
+    /// 「外框不跟手，只有里面的内容在缩放」。这里只补区域这一下（一次 CreateRoundRectRgn +
+    /// SetWindowRgn，不碰亚克力、不触发 DWM 重采），降载该省的照旧。
+    /// </para>
+    /// </summary>
+    internal void SyncShape()
+    {
+        // Win11 的圆角由 DWM 按窗口矩形实时裁，天然跟手；只有降载窗口的 RGN 路径缺这一下
+        if (_closed || !_dragLite || UsesNativeGlass) return;
+        var h = _handle();
+        if (h == nint.Zero) return;
+        try { DesktopEmbed.RoundCorners(h, RadiusDip); } catch { }
+    }
+
     /// <summary>上一次补挂窗口级模糊的时间戳（节流用，见 <see cref="ReapplyAcrylic"/>）。</summary>
     private long _lastAcrylicAtMs;
 
@@ -307,7 +326,7 @@ internal sealed class DesktopGlassFrame : IDisposable
     internal void SuppressForHide()
     {
         if (_closed) return;
-        try { _host?.SuppressContent(); } catch { }
+        try { _host?.SuppressContent(); } catch { /* 宿主已销毁时没内容可关，收起流程继续 */ }
     }
 
     /// <summary>宿主翻到卡内容上面时重新钉回正下方。</summary>

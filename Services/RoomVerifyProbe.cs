@@ -30,7 +30,7 @@ internal static class RoomVerifyProbe
 
     public static async Task RunAsync()
     {
-        var dir = Path.Combine(AppPaths.Dir, "room-verify");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "room-verify");
         Directory.CreateDirectory(dir);
         Sb.Clear();
 

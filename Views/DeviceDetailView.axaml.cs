@@ -81,10 +81,6 @@ public partial class DeviceDetailView : UserControl
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
 
         var auto = vm.FindKeyClickBindTargets(channel);
-        // TEMP-BIND-DEBUG
-        vm.LogBindAttempt($"[click] {channel.Device?.Name} did={channel.Device?.TargetDid} ch={channel.Siid} " +
-                          $"bound={channel.IsBound} skipped={_autoBindSkipped.Contains(ChannelKey(channel))} auto={auto.Count}:" +
-                          string.Join("|", auto.Select(d => $"{d.Name}/{d.Did}/g={d.IsGroup}")));
         if (!channel.IsBound && !_autoBindSkipped.Contains(ChannelKey(channel)))
         {
             // 这一键的单击自动化里控制的那盏灯最可靠：只有一个灯组就直接绑它（灯组才是米家里
@@ -93,7 +89,6 @@ public partial class DeviceDetailView : UserControl
             var groups = lamps.Where(d => d.IsGroup).ToList();
             var autoLamp = groups.Count == 1 ? groups[0]
                 : groups.Count == 0 && lamps.Count == 1 ? lamps[0] : null;
-            vm.LogBindAttempt($"[pick] lamps={lamps.Count} groups={groups.Count} pick={autoLamp?.Name ?? "-"}");
             if (autoLamp is not null)
             {
                 vm.BindChannelLight(channel, autoLamp);

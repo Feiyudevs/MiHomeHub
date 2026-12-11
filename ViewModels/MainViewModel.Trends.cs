@@ -3226,7 +3226,7 @@ public partial class MainViewModel
             _diagDaysSig = body;
 
             System.IO.File.WriteAllText(
-                System.IO.Path.Combine(AppPaths.Dir, "energy-days.log"),
+                System.IO.Path.Combine(AppPaths.LogsDir, "energy-days.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} 范围 {days} 天（至 {end:M/d}）设备 {sources.Count}{Environment.NewLine}{body}");
         }
         catch

@@ -11,7 +11,7 @@ using Avalonia.Threading;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 现场取证：崩溃、以及「界面卡死」都落一份日志到 <c>%APPDATA%\Feiyu\MiHomeHub\crash.log</c>。
+/// 现场取证：崩溃、以及「界面卡死」都落一份日志到 <c>%APPDATA%\Feiyu\MiHomeHub\logs\crash.log</c>。
 ///
 /// 托盘常驻类程序出问题时用户只能描述「卡死了 / 闪退了」，没有栈就完全无从定位；
 /// 这里把托管异常、UI 线程多久没响应、卡了多长时间和当时的系统信息一起记下来。
@@ -61,7 +61,7 @@ internal static class RuntimeDiagnostics
     private static long _phaseAt;
     private static string _phase = "idle";
 
-    private static string LogPath => Path.Combine(AppPaths.Dir, FileName);
+    private static string LogPath => Path.Combine(AppPaths.LogsDir, FileName);
 
     /// <summary>挂上托管异常记录。只碰 AppDomain / TaskScheduler，可以在 Avalonia 初始化之前调用。</summary>
     public static void Install()
@@ -231,7 +231,7 @@ internal static class RuntimeDiagnostics
         {
             try
             {
-                Directory.CreateDirectory(AppPaths.Dir);
+                Directory.CreateDirectory(AppPaths.LogsDir);
                 if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
                 {
                     // 只留后一半：现场最重要的是最近几次

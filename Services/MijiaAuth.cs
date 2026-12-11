@@ -61,7 +61,7 @@ public class MijiaAuth
         _http = NewClient();
     }
 
-    private static readonly string AuthPath = Path.Combine(AppPaths.Dir, "auth.json");
+    private static readonly string AuthPath = Path.Combine(AppPaths.DataDir, "auth.json");
 
     /// <summary>
     /// 进程级开关：这次登录允不允许把账号数据写到本机。
@@ -188,6 +188,7 @@ public class MijiaAuth
             return;
         }
 
+        Directory.CreateDirectory(AppPaths.DataDir);
         File.WriteAllText(AuthPath, protectedText);
         if (OperatingSystem.IsMacOS())
         {

@@ -781,6 +781,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                _cameraRecorder?.AddPcm(pcm);
                 _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
             };
@@ -1056,8 +1057,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
         var stem = $"{CameraCapturePaths.FileStem(CameraName)}_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
         var file = Path.Combine(dir, stem + ".mp4");
 
+        // 画面没有音轨的摄像头不接声音；有声音的让录像自己把 AAC 一起封进 MP4
+        var videoOnly = _camera != null && (!CameraGo2Rtc.AudioAvailableFor(_camera) || _camera.IsCameraVideoOnly);
         var recorder = new CameraMp4Recorder();
-        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, out var error))
+        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, !videoOnly, out var error))
         {
             recorder.Dispose();
             ShowCaptureToast("录像没打开：" + error);
@@ -1066,10 +1069,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
         }
 
         _cameraRecorder = recorder;
-        // 画面没有音轨的摄像头不建 WAV；有声音的等视频真正开始时再开文件
-        var videoOnly = _camera != null && (!CameraGo2Rtc.AudioAvailableFor(_camera) || _camera.IsCameraVideoOnly);
-        if (!videoOnly)
+        // 没有可用的 AAC 编码器时才退回同名 WAV（等视频真正开始时再开文件）
+        if (!videoOnly && !recorder.AudioEnabled)
+        {
             _cameraWavRecorder = new CameraWavRecorder(Path.Combine(dir, stem + ".wav"));
+            if (!string.IsNullOrEmpty(recorder.AudioError)) Main.AppendLog($"桌面录像声音另存为 WAV：{recorder.AudioError}");
+        }
 
         decoder.SampleCaptured += OnSampleCaptured;
         IsCameraRecording = true;

@@ -301,7 +301,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         catch (Exception ex)
         {
             DesktopLog.Write($"[data-card] 解除 cloak 失败 metric={_vm.MetricKey}：{ex.Message}");
-            try { DesktopEmbed.SetCloaked(h, false); } catch { }
+            try { DesktopEmbed.SetCloaked(h, false); } catch { /* 兜底解除 cloak 失败：窗口已经露出来了，多留一层遮挡也只是视觉问题 */ }
         }
     }
 
@@ -615,6 +615,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
 
         _frame.Sync();
+        // 拖动 / 拉伸期间材质整块跳过，圆角区域仍要跟着新矩形走（Win10 上区域不会自己变宽）
+        _frame.SyncShape();
 
         // 退回亚克力时圆角 Region 必须随尺寸重裁；原生玻璃只跟随矩形，不必重打
         if (!_frame.UsesNativeGlass && !_closing)
@@ -687,7 +689,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             _frame.SuppressForHide();
             DesktopEmbed.SetCloaked(h, true);
         }
-        catch { }
+        catch { /* 收起时 cloak 失败也照样 Hide，最多残留一帧底 */ }
     }
 
     // ================= 拖动 / 缩放 =================

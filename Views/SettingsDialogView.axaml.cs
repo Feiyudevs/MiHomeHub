@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -116,5 +117,61 @@ public partial class SettingsDialogView : UserControl
     private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
+    }
+
+    /// <summary>导出用户数据：挑好保存位置后交给 VM 打包，导出完在资源管理器里选中文件。</summary>
+    private async void OnExportUserData(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return;
+
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "导出用户数据",
+            SuggestedFileName = $"MiHomeHub-userdata-{DateTime.Now:yyyyMMdd-HHmm}.zip",
+            DefaultExtension = "zip",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("MiHomeHub 备份") { Patterns = new[] { "*.zip" } },
+            },
+        });
+        if (file is null) return;
+
+        var path = file.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            vm.Log("导出位置只支持本机文件夹");
+            return;
+        }
+        vm.ExportUserData(path);
+    }
+
+    /// <summary>导入用户数据：选好备份文件后先列出类别让用户确认，确认页再真正写盘。</summary>
+    private async void OnPickUserDataImport(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return;
+
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择用户数据备份",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("MiHomeHub 备份") { Patterns = new[] { "*.zip" } },
+            },
+        });
+        if (files.Count == 0) return;
+
+        var path = files[0].TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            vm.Log("备份文件只支持本机路径");
+            return;
+        }
+        vm.PrepareUserDataImport(path);
     }
 }

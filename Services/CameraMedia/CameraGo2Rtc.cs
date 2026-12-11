@@ -62,8 +62,12 @@ public static class CameraGo2Rtc
     /// <summary>要写进画面源配置的摄像头：did → 型号 / 局域网地址。</summary>
     private static readonly Dictionary<string, StreamEntry> Streams = new(StringComparer.Ordinal);
 
-    /// <summary>当前进程的配置里已经有哪些 did；新来一台不在其中才需要重启画面源。</summary>
-    private static readonly HashSet<string> Configured = new(StringComparer.Ordinal);
+    /// <summary>
+    /// 当前进程的配置里已经有哪些流、各自写的是哪条源地址（流名 → 源地址）。
+    /// 新来一台不在其中才需要重启画面源；设备换了局域网地址、或用户改了观看方式，
+    /// 靠这里对比出地址变了，就地换掉那一路，不用重启。
+    /// </summary>
+    private static readonly Dictionary<string, string> Configured = new(StringComparer.Ordinal);
 
     /// <summary>画面源当前用来握手的账号 id，换档时要重写这一路的源地址。</summary>
     private static string _uid = "";
@@ -223,8 +227,12 @@ public static class CameraGo2Rtc
         return (true, name, ensure.baseUrl, "");
     }
 
-    /// <summary>收起这台的 SD 回看流；实时流下次打开画面时会自己补回来。</summary>
-    public static void StopPlayback(string did)
+    /// <summary>
+    /// 收起这台的 SD 回看流；实时流下次打开画面时会自己补回来。
+    /// 异步：画面源被杀 / 卡住时这一下最坏要等 HttpPlayback 的 15 秒超时，
+    /// 同步等会把调用方的界面一起冻住（关回放窗时最容易被撞上）。
+    /// </summary>
+    public static async Task StopPlaybackAsync(string did)
     {
         if (string.IsNullOrEmpty(did)) return;
         var name = PlaybackStreamName(did);
@@ -233,8 +241,8 @@ public static class CameraGo2Rtc
         if (baseUrl.Length == 0) return;
         try
         {
-            using var resp = HttpPlayback.DeleteAsync(
-                $"{baseUrl}/api/streams?src={Uri.EscapeDataString(name)}").GetAwaiter().GetResult();
+            using var resp = await HttpPlayback.DeleteAsync(
+                $"{baseUrl}/api/streams?src={Uri.EscapeDataString(name)}").ConfigureAwait(false);
         }
         catch
         {
@@ -255,7 +263,7 @@ public static class CameraGo2Rtc
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
         ? "1.9.15-x6a-audio2-talk3-cloud4"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd2-cloud4";
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud5";
 
     private static string VersionStamp => Version;
 
@@ -279,7 +287,7 @@ public static class CameraGo2Rtc
     {
         try
         {
-            var path = Path.Combine(AppPaths.Dir, "camera", "go2rtc.log");
+            var path = Path.Combine(AppPaths.LogsDir, "go2rtc.log");
             if (!File.Exists(path)) return (CameraStreamFaultKind.None, "");
             if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > window) return (CameraStreamFaultKind.None, "");
 
@@ -523,15 +531,34 @@ public static class CameraGo2Rtc
             try { alive = _process is { HasExited: false }; }
             catch { alive = false; }
 
-            // 进程活着、但配置里没有这一路：先用它的接口把流补进去。
-            // 不能为了补一路重启：重启会把正在播的其余几路一起掐断，重连又要等一轮 P2P 握手，
-            // 大屏上就表现为「另外两格一直正在连接」。接口补不进去才退回重启。
-            if (alive && !Configured.Contains(name))
+            // 进程活着就用它的接口补流，不为了补一路重启：重启会把正在播的其余几路一起掐断，
+            // 重连又要等一轮 P2P 握手，大屏上就表现为「另外两格一直正在连接」。
+            if (alive)
             {
-                if (!TryAddStreamLocked(Streams[name], uid))
+                var entry = Streams[name];
+                var desired = StreamUrl(entry, uid, forceCloud: IsCloudFallbackLocked(name));
+                if (!Configured.TryGetValue(name, out var current))
                 {
-                    StopLocked();
-                    alive = false;
+                    if (!TryAddStreamLocked(entry, uid))
+                    {
+                        StopLocked();
+                        alive = false;
+                    }
+                }
+                // 设备换了局域网地址、或者观看方式从局域网改成云端（反之亦然）：这一路要按新地址重写。
+                // 不重写的话画面源会一直拿旧的 IP / 通道去连，用户刷新设备列表、改成云端都不生效，
+                // 看起来就是「怎么都打不开」。
+                else if (!string.Equals(current, desired, StringComparison.Ordinal))
+                {
+                    if (!ReplaceStreamLocked(entry, desired))
+                    {
+                        StopLocked();
+                        alive = false;
+                    }
+                    else
+                    {
+                        CameraOpenLog.Write($"画面源换了这一路的地址 {name}（设备地址或观看方式变了）");
+                    }
                 }
             }
 
@@ -721,7 +748,7 @@ public static class CameraGo2Rtc
             using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
             if (resp.IsSuccessStatusCode)
             {
-                Configured.Add(name);
+                Configured[name] = src;
                 return true;
             }
 
@@ -732,7 +759,7 @@ public static class CameraGo2Rtc
             var body = check.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             using var doc = JsonDocument.Parse(body);
             if (!doc.RootElement.TryGetProperty(name, out _)) return false;
-            Configured.Add(name);
+            Configured[name] = src;
             return true;
         }
         catch
@@ -758,6 +785,36 @@ public static class CameraGo2Rtc
             return (false,
                 "当前只允许局域网查看；要远程看，到设置 → 设备 → 摄像头 → 观看方式 改成「局域网 + 云端」。");
         return (true, "");
+    }
+
+    /// <summary>
+    /// 局域网这一路怎么都连不上（摄像机对握手一声不吭，或者缓存地址上根本没设备）时，
+    /// 把它换成云端通道再试一次。云端只是替我们问一句「摄像机现在在哪个端口」，
+    /// 画面还是这台电脑和摄像机之间直连，所以同一内网里照样不出去。
+    /// 不在同一网络、又选了「仅局域网」的，绝不偷偷把画面中继出去。
+    /// 返回是否真的换了通道，换了才值得重试。
+    /// </summary>
+    public static bool TrySwitchToCloud(string streamName)
+    {
+        if (ForceCloud) return false;
+        if (string.IsNullOrEmpty(streamName)) return false;
+        lock (Gate)
+        {
+            if (_baseUrl.Length == 0) return false;
+            if (!Streams.TryGetValue(streamName, out var entry)) return false;
+            // 已经在走云端的不用换；选了「仅局域网」但人就在这个内网里，仍然允许换
+            // （直连不出网），只有真正远程时才遵守「仅局域网」。
+            if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewCloud) return false;
+            if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !OnSameLan(entry.Ip))
+                return false;
+            var src = StreamUrl(entry, _uid, forceCloud: true);
+            if (Configured.TryGetValue(streamName, out var current)
+                && string.Equals(current, src, StringComparison.Ordinal)) return false;
+            if (!ReplaceStreamLocked(entry, src)) return false;
+            CloudFallback[streamName] = AppSettingsStore.CameraViewScope;
+            CameraOpenLog.Write($"局域网连不上 {streamName}，先改走云端通道再试一次");
+            return true;
+        }
     }
 
     /// <summary>本机是否有和摄像头同网段的 IPv4：有就走局域网直连（快，不依赖云），
@@ -811,8 +868,18 @@ public static class CameraGo2Rtc
         _ => ForceCloud || !OnSameLan(cameraIp),
     };
 
+    /// <summary>
+    /// 局域网怎么都连不上、已经改走云端的那几路：流名 → 当时的观看方式。
+    /// 有了它，重开时不会又被改回局域网去白等一轮；用户一改观看方式作废，重新按他的选择来。
+    /// </summary>
+    private static readonly Dictionary<string, int> CloudFallback = new(StringComparer.Ordinal);
+
+    /// <summary>这一路现在是不是「因为局域网连不上才走云端」。</summary>
+    private static bool IsCloudFallbackLocked(string name)
+        => CloudFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope;
+
     /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
-    private static string StreamUrl(StreamEntry entry, string uid)
+    private static string StreamUrl(StreamEntry entry, string uid, bool forceCloud = false)
     {
         var name = StreamName(entry.Did, entry.Second);
         var sb = new StringBuilder();
@@ -820,7 +887,7 @@ public static class CameraGo2Rtc
             .Append("?did=").Append(entry.Did).Append("&model=").Append(entry.Model);
         // 不在摄像头那个局域网里：让画面源走云信令拿到设备公网地址再打洞，
         // 相机地址只作占位，真正连哪由云端告诉它。
-        if (UseCloud(entry.Ip)) sb.Append("&p2p=cloud");
+        if (forceCloud || UseCloud(entry.Ip)) sb.Append("&p2p=cloud");
         // 码流档位：一律显式写，值由「按实测画面择优」定下来。
         // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));
@@ -846,7 +913,7 @@ public static class CameraGo2Rtc
         lock (Gate)
         {
             if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(StreamName(did, false), out var entry))
-                ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
+                ReplaceStreamLocked(entry, StreamUrl(entry, _uid, forceCloud: IsCloudFallbackLocked(StreamName(did, false))));
         }
     }
 
@@ -1145,7 +1212,7 @@ public static class CameraGo2Rtc
             using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
             if (resp.IsSuccessStatusCode)
             {
-                Configured.Add(name);
+                Configured[name] = src;
                 return true;
             }
         }
@@ -1182,8 +1249,9 @@ public static class CameraGo2Rtc
             foreach (var entry in Streams.Values)
             {
                 var name = StreamName(entry.Did, entry.Second);
-                yaml.Append("  ").Append(name).Append(": \"").Append(StreamUrl(entry, uid)).Append("\"\n");
-                Configured.Add(name);
+                var src = StreamUrl(entry, uid, forceCloud: IsCloudFallbackLocked(name));
+                yaml.Append("  ").Append(name).Append(": \"").Append(src).Append("\"\n");
+                Configured[name] = src;
             }
         }
 
@@ -1191,7 +1259,8 @@ public static class CameraGo2Rtc
         File.WriteAllText(configPath, yaml.ToString(), new UTF8Encoding(false));
         TryRestrict(configPath);
 
-        var logPath = Path.Combine(dir, "go2rtc.log");
+        var logPath = Path.Combine(AppPaths.LogsDir, "go2rtc.log");
+        try { Directory.CreateDirectory(AppPaths.LogsDir); } catch { /* 写不进去就退化成不落盘 */ }
         if (File.Exists(logPath))
         {
             try

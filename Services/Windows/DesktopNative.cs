@@ -57,6 +57,8 @@ internal static class DesktopNative
     public static readonly nint HWND_TOPMOST = new(-1);
 
     public const int SW_HIDE = 0;
+    /// <summary>按上次的位置/尺寸显示但不激活：从最小化还原桌面组件时用，绝不抢前台焦点。</summary>
+    public const int SW_SHOWNOACTIVATE = 4;
 
     // ---- DWM ----
     /// <summary>只读：当前是否在渲染非客户区（1 = 开）。DWMWA_NCRENDERING_POLICY 本身只能写。</summary>
@@ -425,6 +427,10 @@ internal static class DesktopNative
 
     [DllImport("user32.dll")]
     public static extern nint GetWindow(nint hWnd, uint uCmd);
+
+    /// <summary>Z 序最上面的顶层窗（hWnd 传空时取桌面）——用来从顶往下扫一遍窗口链。</summary>
+    [DllImport("user32.dll")]
+    public static extern nint GetTopWindow(nint hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

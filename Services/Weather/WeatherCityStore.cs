@@ -27,7 +27,7 @@ public static class WeatherCityStore
     /// <summary>一个城市：显示名 + 坐标。</summary>
     public sealed record City(string Name, double Lat, double Lon);
 
-    private static readonly string FilePath = Path.Combine(AppPaths.Dir, "weather-city.json");
+    private static readonly string FilePath = Path.Combine(AppPaths.ConfigDir, "weather-city.json");
 
     /// <summary>常用城市（点开弹窗时直接铺出来，按下即换，不用先搜）。</summary>
     public static readonly IReadOnlyList<City> Popular =
@@ -78,7 +78,7 @@ public static class WeatherCityStore
         {
             try
             {
-                Directory.CreateDirectory(AppPaths.Dir);
+                Directory.CreateDirectory(AppPaths.ConfigDir);
                 File.WriteAllText(FilePath, payload);
             }
             catch

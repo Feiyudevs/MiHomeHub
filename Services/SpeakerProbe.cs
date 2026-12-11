@@ -21,7 +21,7 @@ internal static class SpeakerProbe
 {
     public static async Task RunAsync()
     {
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var outPath = Path.Combine(dir, "summary.txt");
         var sb = new StringBuilder();
@@ -148,7 +148,7 @@ internal static class SpeakerProbe
     /// </summary>
     public static async Task RunPauseTestAsync(string did)
     {
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var sb = new StringBuilder();
         void W(string s)
@@ -209,7 +209,7 @@ internal static class SpeakerProbe
     {
         if (string.IsNullOrWhiteSpace(text)) text = "现在几点了";
 
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var sb = new StringBuilder();
         void W(string s)
@@ -331,7 +331,7 @@ internal static class SpeakerProbe
     /// </summary>
     public static async Task RunSpecRawAsync(string did)
     {
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var sb = new StringBuilder();
         var auth = MijiaAuth.LoadOrEmpty();

@@ -38,7 +38,7 @@ internal static class ScaleProbe
 
     public static async Task RunAsync(string? didArg)
     {
-        _dir = Path.Combine(AppPaths.Dir, "scale-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "scale-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {
@@ -297,7 +297,7 @@ internal static class ScaleProbe
 
     private static JsonObject? FindTarget(string? didArg)
     {
-        var path = Path.Combine(AppPaths.Dir, "devices.json");
+        var path = Path.Combine(AppPaths.DataDir, "devices.json");
         if (!File.Exists(path)) return null;
         try
         {

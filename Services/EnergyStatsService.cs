@@ -66,7 +66,7 @@ public static class EnergyStatsService
     /// <summary>一台家用设备一天不可能超过这个度数；超过说明表里的口径和数据对不上，宁可不用。</summary>
     private const double ImpossibleDayKwh = 3000;
 
-    private static readonly string KeyFile = Path.Combine(AppPaths.Dir, "energy-keys.json");
+    private static readonly string KeyFile = Path.Combine(AppPaths.DataDir, "energy-keys.json");
     private static readonly Dictionary<string, string> KeyByModel = LoadKeys();
 
     /// <summary>每台设备上一次取数时实际用的倍率。没收录的型号可能按规格单位或 powerCost 兜底，
@@ -353,17 +353,28 @@ public static class EnergyStatsService
         }
     }
 
+    /// <summary>口径核对记录最多留 512 KB，超出就从空的开始，避免常驻程序把盘写满。</summary>
+    private const long LogMaxBytes = 512 * 1024;
+    private static readonly object LogGate = new();
+
     /// <summary>探测结果写进日志文件，方便核对哪些型号对不上口径、哪些还没收录。</summary>
     private static void Log(string message)
     {
-        try
+        lock (LogGate)
         {
-            File.AppendAllText(Path.Combine(AppPaths.Dir, "energy-stats.log"),
-                $"{DateTime.Now:HH:mm:ss} {message}{Environment.NewLine}");
-        }
-        catch
-        {
-            // 日志失败不影响取数
+            try
+            {
+                Directory.CreateDirectory(AppPaths.LogsDir);
+                var path = Path.Combine(AppPaths.LogsDir, "energy-stats.log");
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > LogMaxBytes) info.Delete();
+                File.AppendAllText(path,
+                    $"{DateTime.Now:HH:mm:ss} {message}{Environment.NewLine}");
+            }
+            catch
+            {
+                // 日志失败不影响取数
+            }
         }
     }
 }

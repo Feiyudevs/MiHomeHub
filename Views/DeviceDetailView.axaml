@@ -854,7 +854,7 @@
                 <!-- 取暖档位：弱暖 / 强暖 / 恒温，按型号规格出几档 -->
                 <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasHeatLevels}">
                     <TextBlock Text="取暖档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                    <Border Classes="SegTrack">
+                    <Border Classes="SegTrack" HorizontalAlignment="Left">
                         <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.HeatLevels}"
                                       ItemTemplate="{StaticResource BathHeatLevelOptionTemplate}">
                             <ItemsControl.ItemsPanel>
@@ -868,7 +868,7 @@
                 <!-- 吹风 / 换气档位 -->
                 <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasFanLevels}">
                     <TextBlock Text="风速" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                    <Border Classes="SegTrack">
+                    <Border Classes="SegTrack" HorizontalAlignment="Left">
                         <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.FanLevels}"
                                       ItemTemplate="{StaticResource BathFanLevelOptionTemplate}">
                             <ItemsControl.ItemsPanel>
@@ -882,7 +882,7 @@
                 <!-- 吹风档位（部分机型独立于换气档位） -->
                 <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasBlowLevels}">
                     <TextBlock Text="吹风档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                    <Border Classes="SegTrack">
+                    <Border Classes="SegTrack" HorizontalAlignment="Left">
                         <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.BlowLevels}"
                                       ItemTemplate="{StaticResource BathBlowLevelOptionTemplate}">
                             <ItemsControl.ItemsPanel>
@@ -896,7 +896,7 @@
                 <!-- 换气档位 -->
                 <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.BathSchema.HasVentLevels}">
                     <TextBlock Text="换气档位" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                    <Border Classes="SegTrack">
+                    <Border Classes="SegTrack" HorizontalAlignment="Left">
                         <ItemsControl ItemsSource="{Binding DrawerDevice.BathSchema.VentLevels}"
                                       ItemTemplate="{StaticResource BathVentLevelOptionTemplate}">
                             <ItemsControl.ItemsPanel>
@@ -985,6 +985,54 @@
                               CommandParameter="{Binding DrawerDevice}" />
             </Grid>
         </Border>
+        <!-- 燃气 / 电热水器：目标水温与洗浴模式是每天都要动的两项，直接放首屏；
+             当前水温并排显示，调温时不用再去别处找读数 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasWaterHeaterPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.WaterHeaterSchema.HasTargetTemp}">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="目标水温" FontSize="12.5"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <TextBlock Classes="Hint" IsVisible="{Binding DrawerDevice.HasWaterTempReading}"
+                                   Text="{Binding DrawerDevice.WaterTempText, StringFormat='当前 {0}'}"
+                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <!-- 与空调目标温度同一个步进器：双击数字即可手输 -->
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.WaterHeaterTargetTempInput, Mode=TwoWay}"
+                                       Minimum="{Binding DrawerDevice.WaterHeaterSchema.TempMin}"
+                                       Maximum="{Binding DrawerDevice.WaterHeaterSchema.TempMax}"
+                                       Step="{Binding DrawerDevice.WaterHeaterSchema.TempStep}"
+                                       Unit="℃" ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                </Grid>
+                <!-- 洗浴模式：4 档以内铺分段按钮；燃气热水器常见 6 档，一行放不下就收成下拉 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.WaterHeaterSchema.HasModes}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="洗浴模式" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                          IsVisible="{Binding DrawerDevice.WaterHeaterSchema.ModeUsePicker}"
+                                          Options="{Binding DrawerDevice.WaterHeaterSchema.PickerOptions}"
+                                          SelectedValue="{Binding DrawerDevice.WaterHeaterMode}"
+                                          Command="{Binding SetWaterHeaterModeCommand}" />
+                    </Grid>
+                    <Border Classes="SegTrack" HorizontalAlignment="Left"
+                            IsVisible="{Binding DrawerDevice.WaterHeaterSchema.ModeUseButtons}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.WaterHeaterSchema.Modes}"
+                                      ItemTemplate="{StaticResource WaterHeaterModeOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+            </StackPanel>
+        </Border>
         <!-- 运行功率：只报累计电量的设备（空调、浴霸）没有瞬时瓦数，
              点一下按开机时段的电量差折算平均功率，待机与关机的时间不进分母 -->
         <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasEnergyCounter}">
@@ -1019,7 +1067,7 @@
                     <TextBlock Classes="Hint" TextWrapping="Wrap"
                                Text="只上报按键：点一下等于替你按一次，跑米家里绑在这一键的自动化" />
                 </StackPanel>
-                <Border Classes="SegTrack" IsVisible="{Binding ShowRemoteGestureTabs}">
+                <Border Classes="SegTrack" HorizontalAlignment="Left" IsVisible="{Binding ShowRemoteGestureTabs}">
                     <UniformGrid Columns="3">
                         <Button Classes="SegBtn" Content="单击" Classes.is-on="{Binding IsRemoteGestureClick}"
                                 IsEnabled="{Binding CanRemoteGestureClick}"
@@ -1506,6 +1554,49 @@
                 </StackPanel>
             </Border>
         </StackPanel>
+        <!-- 晾衣架：升 / 停 / 降三键，规格带可写设定高度时再给一条高度滑杆；
+             灯光的亮度与色温跟普通灯共用下面那块灯光面板，不在这里重做一套 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasAirerPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="11">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="晾衣架" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" FontSize="12.5" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Text2Brush}"
+                               IsVisible="{Binding DrawerDevice.AirerSchema.HasPosition}"
+                               Text="{Binding DrawerDevice.AirerPositionText}" />
+                </Grid>
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.CanSetAirerPosition}">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="高度" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Accent2Brush}"
+                                   Text="{Binding DrawerDevice.AirerTargetText}" />
+                    </Grid>
+                    <Slider Classes="PillSlider"
+                            Minimum="{Binding DrawerDevice.AirerSchema.TargetMin}"
+                            Maximum="{Binding DrawerDevice.AirerSchema.TargetMax}"
+                            TickFrequency="1"
+                            Value="{Binding DrawerDevice.AirerTarget, Mode=TwoWay}" />
+                </StackPanel>
+                <Border Classes="SegTrack">
+                    <UniformGrid Columns="3">
+                        <Button Classes="SegBtn" Content="上升" VerticalAlignment="Center"
+                                Command="{Binding AirerUpCommand}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                        <Button Classes="SegBtn" Content="暂停" VerticalAlignment="Center"
+                                Command="{Binding AirerPauseCommand}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                        <Button Classes="SegBtn" Content="下降" VerticalAlignment="Center"
+                                Command="{Binding AirerDownCommand}"
+                                IsEnabled="{Binding !DrawerDevice.IsBusy}" />
+                    </UniformGrid>
+                </Border>
+            </StackPanel>
+        </Border>
         <!-- 灯光：亮度 + 色温（拖动松手后生效）；浴霸的照明也共用这块面板 -->
         <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.ShowLightPanel}">
             <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
@@ -1611,10 +1702,20 @@
                     <DataTemplate x:DataType="m:LightChoiceGroup">
                         <Border Classes="DrCard">
                             <StackPanel Spacing="9">
-                                <TextBlock Text="{Binding Title}" FontSize="12.5"
-                                           VerticalAlignment="Center"
-                                           Foreground="{DynamicResource Text2Brush}" />
-                                <Border Classes="SegTrack">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                    <TextBlock Text="{Binding Title}" FontSize="12.5"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource Text2Brush}" />
+                                    <!-- 光效常常七八档，一行放不下就收成下拉，不再铺出参差的两三行 -->
+                                    <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                                      IsVisible="{Binding UsePicker}"
+                                                      Options="{Binding PickerOptions}"
+                                                      SelectedValue="{Binding SelectedValue}"
+                                                      Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetLightChoiceCommand}" />
+                                </Grid>
+                                <!-- 轨道收成内容宽度：几档就占几档，右侧不再拖出一条空底色 -->
+                                <Border Classes="SegTrack" HorizontalAlignment="Left"
+                                        IsVisible="{Binding !UsePicker}">
                                     <ItemsControl ItemsSource="{Binding Options}"
                                                   ItemTemplate="{StaticResource LightChoiceOptionTemplate}">
                                         <ItemsControl.ItemsPanel>
@@ -1643,12 +1744,12 @@
                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14" IsEnabled="{Binding DrawerDevice.IsOnline}">
                         <TextBlock Text="模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
                                    VerticalAlignment="Center" />
-                        <Border Classes="SegTrack" Grid.Column="1">
+                        <Border Classes="SegTrack" Grid.Column="1" HorizontalAlignment="Left">
                             <ItemsControl ItemsSource="{Binding DrawerDevice.AcSchema.Modes}"
                                           ItemTemplate="{StaticResource AcModeOptionTemplate}">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
-                                        <!-- 列数 = 模式数：4 个模式就 4 列，右侧不留空格 -->
+                                        <!-- 列数 = 模式数，轨道收成内容宽度：几个模式就占几格，右侧不拖空底色 -->
                                         <UniformGrid Columns="{Binding DrawerDevice.AcSchema.Modes.Count}" />
                                     </ItemsPanelTemplate>
                                 </ItemsControl.ItemsPanel>
@@ -1712,23 +1813,47 @@
             <TextBlock Classes="Hint" Text="未获取到该空调的控制参数，暂无法调节"
                        IsVisible="{Binding DrawerDevice.AcSchema, Converter={x:Static ObjectConverters.IsNull}}" />
         </StackPanel>
-        <!-- 风扇：风速档 + 摆风 + 模式（全部按设备规格生成，不同型号服务/piid 都不同） -->
-        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsFan}">
+        <!-- 风扇：风速档 + 摆风 + 模式（全部按设备规格生成，不同型号服务/piid 都不同）。
+             风扇灯的大类常是 light，风速服务单独一块，这里同样给面板 -->
+        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.HasFanPanel}">
             <StackPanel Spacing="12"
                         Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                         IsEnabled="{Binding DrawerDevice.IsOnline}"
                         IsVisible="{Binding DrawerDevice.FanSchema, Converter={x:Static ObjectConverters.IsNotNull}}">
+                <!-- 风扇灯：风扇服务自己的开关；普通风扇的 on 就是整机电源，这条不出现 -->
+                <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.FanSchema.HasOn}">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="风扇" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                      IsChecked="{Binding DrawerDevice.FanOn, Mode=TwoWay}"
+                                      IsEnabled="{Binding DrawerDevice.IsOnline}"
+                                      Command="{Binding ToggleFanPowerCommand}" />
+                    </Grid>
+                </Border>
                 <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.FanSchema.HasLevels}">
                     <StackPanel Spacing="7" IsEnabled="{Binding DrawerDevice.IsOnline}">
-                        <TextBlock Text="风速" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                        <ItemsControl ItemsSource="{Binding DrawerDevice.FanSchema.Levels}"
-                                      ItemTemplate="{StaticResource FanLevelOptionTemplate}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="风速" FontSize="12.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <!-- 档位超过 4 档一行放不下：收成下拉 -->
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              IsVisible="{Binding DrawerDevice.FanSchema.LevelUsePicker}"
+                                              Options="{Binding DrawerDevice.FanSchema.LevelPickerOptions}"
+                                              SelectedValue="{Binding DrawerDevice.FanLevel}"
+                                              Command="{Binding SetFanLevelCommand}" />
+                        </Grid>
+                        <Border Classes="SegTrack" HorizontalAlignment="Left"
+                                IsVisible="{Binding DrawerDevice.FanSchema.LevelUseButtons}">
+                            <ItemsControl ItemsSource="{Binding DrawerDevice.FanSchema.Levels}"
+                                          ItemTemplate="{StaticResource FanLevelOptionTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </Border>
                     </StackPanel>
                 </Border>
                 <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.FanSchema.HasLevelRange}">
@@ -1791,15 +1916,27 @@
                 </Border>
                 <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.FanSchema.HasModes}">
                     <StackPanel Spacing="7" IsEnabled="{Binding DrawerDevice.IsOnline}">
-                        <TextBlock Text="模式" FontSize="12.5" Foreground="{DynamicResource Text2Brush}" />
-                        <ItemsControl ItemsSource="{Binding DrawerDevice.FanSchema.Modes}"
-                                      ItemTemplate="{StaticResource FanModeOptionTemplate}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel Orientation="Horizontal" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                        </ItemsControl>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="模式" FontSize="12.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <!-- 模式超过 4 档一行放不下：收成下拉，不再铺出参差的第二行 -->
+                            <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                              IsVisible="{Binding DrawerDevice.FanSchema.ModeUsePicker}"
+                                              Options="{Binding DrawerDevice.FanSchema.PickerOptions}"
+                                              SelectedValue="{Binding DrawerDevice.FanMode}"
+                                              Command="{Binding SetFanModeCommand}" />
+                        </Grid>
+                        <Border Classes="SegTrack" HorizontalAlignment="Left"
+                                IsVisible="{Binding DrawerDevice.FanSchema.ModeUseButtons}">
+                            <ItemsControl ItemsSource="{Binding DrawerDevice.FanSchema.Modes}"
+                                          ItemTemplate="{StaticResource FanModeOptionTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel Orientation="Horizontal" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </Border>
                     </StackPanel>
                 </Border>
                 <TextBlock Classes="Hint" Foreground="{DynamicResource Accent2Brush}"
@@ -1807,7 +1944,7 @@
                            IsVisible="{Binding !DrawerDevice.IsOn}" />
             </StackPanel>
             <TextBlock Classes="Hint" Text="未获取到该风扇的控制参数，暂无法调节"
-                       IsVisible="{Binding DrawerDevice.FanSchema, Converter={x:Static ObjectConverters.IsNull}}" />
+                       IsVisible="{Binding DrawerDevice.ShowFanSchemaHint}" />
         </StackPanel>
         <!-- 摄像头：画面由程序自带的解码链在本机直接解开，不用浏览器、播放器，也不依赖系统 HEVC 组件 -->
         <StackPanel Spacing="12" IsVisible="{Binding ShowCameraPanel}">

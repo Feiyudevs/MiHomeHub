@@ -386,6 +386,16 @@ public sealed class DeviceSpec
     }
 
     /// <summary>
+    /// 电水壶的当前水温：kettle 服务里的 temperature。水壶的温度是水温而不是室温，
+    /// 走不了 <see cref="FindAmbientMetric"/>，由卡片外显与轮询单独放行。
+    /// 个别第三方水壶把服务名写成 heat-kettle 之类，按只读 temperature 兜底。
+    /// </summary>
+    public SpecPropertyDef? FindKettleTemperature() =>
+        Properties.FirstOrDefault(p => p.Readable && p.Name == "temperature" &&
+            p.ServiceName.Contains("kettle", StringComparison.OrdinalIgnoreCase))
+        ?? Properties.FirstOrDefault(p => p.Readable && !p.Writable && p.Name == "temperature");
+
+    /// <summary>
     /// 同一指标在不同厂商规格里的短名别名。米家标准名常带 `-density` 后缀
     /// （如 pm2.5-density、hcho-density），这里统一归到卡片与轮询使用的标准键。
     /// </summary>

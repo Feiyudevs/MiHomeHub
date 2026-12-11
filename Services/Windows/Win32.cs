@@ -869,6 +869,13 @@ internal static partial class Win32
     [LibraryImport("user32.dll")]
     public static partial nint GetForegroundWindow();
 
+    /// <summary>
+    /// 系统对当前前台状态的通知判定（QUERY_USER_NOTIFICATION_STATE）：
+    /// 3 = 独占全屏（D3D 游戏）、4 = 演示模式（全屏放映）。返回 HRESULT，0 才算拿到。
+    /// </summary>
+    [LibraryImport("shell32.dll")]
+    public static partial int SHQueryUserNotificationState(out int state);
+
     // 激活三件套：前台（跨进程）/ 本线程 active 窗 / 键盘焦点。
     // 只 SetForegroundWindow 时，带过 WS_EX_NOACTIVATE 的窗口会「前台但不算 active」，
     // Avalonia 的 IME 光标矩形就取不到位置（候选窗跑到屏幕右上角）。

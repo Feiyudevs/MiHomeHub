@@ -41,7 +41,7 @@ internal static class CreateProbe
 
     public static async Task RunAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "create-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "create-probe");
         Directory.CreateDirectory(_dir);
         Sb.Clear();
 

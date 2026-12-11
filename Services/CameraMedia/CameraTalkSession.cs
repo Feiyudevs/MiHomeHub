@@ -184,7 +184,7 @@ public sealed class CameraTalkSession : IDisposable
         Interlocked.Exchange(ref _stopRequested, 1);
         if (Interlocked.Exchange(ref _stopped, 1) != 0) return;
 
-        try { _cts.Cancel(); } catch { }
+        try { _cts.Cancel(); } catch { /* 已经取消过：重复取消没有副作用 */ }
         _frames.Writer.TryComplete();
         StopMic();
 
@@ -257,7 +257,7 @@ public sealed class CameraTalkSession : IDisposable
                 catch (Exception ex)
                 {
                     last = ex;
-                    try { wave?.Dispose(); } catch { }
+                    try { wave?.Dispose(); } catch { /* 麦克风没起来，释放半成品失败就交给进程退出 */ }
                 }
             }
 
@@ -328,7 +328,7 @@ public sealed class CameraTalkSession : IDisposable
             catch (Exception ex)
             {
                 last = ex;
-                try { wave?.Dispose(); } catch { }
+                try { wave?.Dispose(); } catch { /* 麦克风没起来，释放半成品失败就交给进程退出 */ }
             }
         }
 
@@ -401,13 +401,13 @@ public sealed class CameraTalkSession : IDisposable
         _waveIn = null;
         if (wave != null)
         {
-            try { wave.StopRecording(); } catch { }
-            try { wave.Dispose(); } catch { }
+            try { wave.StopRecording(); } catch { /* 麦克风已经停了或没开起来，停止失败忽略 */ }
+            try { wave.Dispose(); } catch { /* 停止设备时抛异常也不影响松开对讲 */ }
         }
 
         var mac = _macIn;
         _macIn = null;
-        try { mac?.Dispose(); } catch { }
+        try { mac?.Dispose(); } catch { /* mac 输入已释放时重复释放会抛，忽略 */ }
 
         lock (_carryGate)
         {

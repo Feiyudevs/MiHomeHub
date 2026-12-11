@@ -100,7 +100,7 @@ internal static class TelemetryService
 
     private static readonly HttpClient Http = CreateClient();
 
-    public static string ConfigFile => Path.Combine(AppPaths.Dir, "telemetry.json");
+    public static string ConfigFile => Path.Combine(AppPaths.ConfigDir, "telemetry.json");
 
     /// <summary>本机是否已有「明确选择过」的统计开关记录：有就说明用户做过选择，安装器不再改动。</summary>
     public static bool HasSavedChoice => ReadSavedChoice();
@@ -117,7 +117,7 @@ internal static class TelemetryService
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(AppPaths.ConfigDir);
             if (ReadSavedChoice()) return false;
             if (!adoptUnchosen && File.Exists(ConfigFile)) return false;
 
@@ -556,7 +556,7 @@ internal static class TelemetryService
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(AppPaths.ConfigDir);
             File.WriteAllText(ConfigFile, JsonSerializer.Serialize(_config, Json), new UTF8Encoding(false));
         }
         catch { /* 写不进去不影响本次运行 */ }

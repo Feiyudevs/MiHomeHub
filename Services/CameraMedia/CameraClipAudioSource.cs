@@ -109,15 +109,15 @@ public sealed class CameraClipAudioSource : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        try { _resampler?.Dispose(); } catch { }
-        try { _mf?.Dispose(); } catch { }
-        try { _mac?.Dispose(); } catch { }
+        try { _resampler?.Dispose(); } catch { /* 收尾释放：失败也没有资源能再补救 */ }
+        try { _mf?.Dispose(); } catch { /* 收尾释放：失败也没有资源能再补救 */ }
+        try { _mac?.Dispose(); } catch { /* 收尾释放：失败也没有资源能再补救 */ }
         TryDelete(_path);
     }
 
     private static void TryDelete(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
+        try { if (File.Exists(path)) File.Delete(path); } catch { /* 临时音频还被别的进程占着就留给系统清理 */ }
     }
 }
 
@@ -304,11 +304,11 @@ internal sealed class ExtAudioFileReader : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        try { if (_file != IntPtr.Zero) ExtAudioFileDispose(_file); } catch { }
+        try { if (_file != IntPtr.Zero) ExtAudioFileDispose(_file); } catch { /* 原生句柄已失效时释放会抛，忽略 */ }
         _file = IntPtr.Zero;
-        try { if (_bufferList != IntPtr.Zero) Marshal.FreeHGlobal(_bufferList); } catch { }
+        try { if (_bufferList != IntPtr.Zero) Marshal.FreeHGlobal(_bufferList); } catch { /* 原生内存重复释放时抛，忽略 */ }
         _bufferList = IntPtr.Zero;
-        try { if (_data != IntPtr.Zero) Marshal.FreeHGlobal(_data); } catch { }
+        try { if (_data != IntPtr.Zero) Marshal.FreeHGlobal(_data); } catch { /* 原生内存重复释放时抛，忽略 */ }
         _data = IntPtr.Zero;
     }
 }

@@ -147,8 +147,8 @@ internal static class ScrollProbe
         Console.WriteLine("[scroll-probe] " + text.Replace("\n", "\n[scroll-probe] "));
         try
         {
-            Directory.CreateDirectory(AppPaths.Dir);
-            File.AppendAllText(Path.Combine(AppPaths.Dir, "scroll-probe.log"),
+            Directory.CreateDirectory(AppPaths.DiagnosticsDir);
+            File.AppendAllText(Path.Combine(AppPaths.DiagnosticsDir, "scroll-probe.log"),
                 $"{DateTime.Now:HH:mm:ss} {text}{Environment.NewLine}");
         }
         catch

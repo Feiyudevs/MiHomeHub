@@ -27,7 +27,17 @@ public static class MemoryTrimmer
     [DllImport("/usr/lib/libSystem.dylib")]
     private static extern int malloc_zone_pressure_relief(IntPtr zone, nuint goal);
 
-    private static DateTimeOffset _lastTrim = DateTimeOffset.MinValue;
+    /// <summary>上一次完整回收的 UTC ticks（0 = 从未回收），用 Interlocked 读写，避免并发撕裂。</summary>
+    private static long _lastTrimTicks;
+
+    /// <summary>
+    /// 所有回收共用的串行闸：两条线程同时跑完整 GC 会一起停在同一段 STW 里，
+    /// 界面卡顿翻倍；工作集也会刚被一条压下去、又被另一条重新打回来。
+    /// </summary>
+    private static readonly SemaphoreSlim TrimGate = new(1, 1);
+
+    /// <summary>界面卸载回收的节流判定闸：保证「6 秒内只做一轮」不会两条线程一起通过。</summary>
+    private static readonly object ReleasedTrimLock = new();
 
     /// <summary>
     /// 回收内存：压缩 LOH、执行完整 GC，并请示操作系统收缩工作集。
@@ -39,13 +49,21 @@ public static class MemoryTrimmer
     internal static bool TryTrim(out TimeSpan retryAfter)
     {
         retryAfter = TimeSpan.Zero;
-        var remaining = TimeSpan.FromSeconds(10) - (DateTimeOffset.UtcNow - _lastTrim);
+        var now = DateTimeOffset.UtcNow.UtcTicks;
+        var last = Interlocked.Read(ref _lastTrimTicks);
+        var remaining = TimeSpan.FromSeconds(10) - TimeSpan.FromTicks(now - last);
         if (remaining > TimeSpan.Zero)
         {
             retryAfter = remaining;
             return false;
         }
-        DoTrim();
+        // 两条线程同时到这一步时只有一条能占住这次回收机会，另一条按节流处理
+        if (Interlocked.CompareExchange(ref _lastTrimTicks, now, last) != last)
+        {
+            retryAfter = TimeSpan.FromSeconds(10);
+            return false;
+        }
+        DoTrim(markThrottle: false);
         return true;
     }
 
@@ -72,12 +90,29 @@ public static class MemoryTrimmer
         {
             if (delayMilliseconds > 0) Thread.Sleep(delayMilliseconds);
             // 主界面收起和桌面组件收起经常前后脚各来一次：6 秒内只做一轮完整 GC。
-            // 以前这里是「已有请求在跑就直接丢弃」，撞上时后一条会被整个吞掉，看起来像没回收。
-            var now = DateTime.UtcNow.Ticks;
-            if (now - Interlocked.Read(ref _lastReleasedTrimTicks) < TimeSpan.FromSeconds(6).Ticks) return;
-            Interlocked.Exchange(ref _lastReleasedTrimTicks, now);
-            TrimBackground();
+            // 节流放在拿到串行闸之后再判：排队期间已经跑过一轮的话这一条直接作废，
+            // 既不会两条线程同时 GC，也不会把先后两次收起放大成两轮回收。
+            if (!TryEnterReleasedTrim()) return;
+            try { TrimBackground(); }
+            finally { TrimGate.Release(); }
         });
+    }
+
+    /// <summary>拿到回收串行闸，并确认这一轮没被 6 秒节流挡掉；返回 true 时调用方负责 Release。</summary>
+    private static bool TryEnterReleasedTrim()
+    {
+        TrimGate.Wait();
+        lock (ReleasedTrimLock)
+        {
+            var now = DateTime.UtcNow.Ticks;
+            if (now - _lastReleasedTrimTicks < TimeSpan.FromSeconds(6).Ticks)
+            {
+                TrimGate.Release();
+                return false;
+            }
+            _lastReleasedTrimTicks = now;
+            return true;
+        }
     }
 
     /// <summary>
@@ -211,7 +246,7 @@ public static class MemoryTrimmer
         }
     }
 
-    /// <summary>上一次「界面卸载」回收的时间（UtcTicks），用于把前后脚到达的重复请求合并成一次。</summary>
+    /// <summary>上一次「界面卸载」回收的时间（UtcTicks），用于把前后脚到达的重复请求合并成一次；读写都在 ReleasedTrimLock 内。</summary>
     private static long _lastReleasedTrimTicks;
 
     /// <summary>
@@ -273,17 +308,25 @@ public static class MemoryTrimmer
         }, TimeSpan.FromMilliseconds(delayMilliseconds));
     }
 
-    private static void DoTrim(bool blocking = false, bool releaseUnusedMemory = false, bool compactLoh = true)
+    private static void DoTrim(bool blocking = false, bool releaseUnusedMemory = false, bool compactLoh = true, bool markThrottle = true)
     {
-        _lastTrim = DateTimeOffset.UtcNow;
+        if (markThrottle)
+            Interlocked.Exchange(ref _lastTrimTicks, DateTimeOffset.UtcNow.UtcTicks);
 
-        // 在后台线程执行，避免阻塞 UI（阻塞式除外，由调用方确保处于空闲态）
+        // 所有回收都得先过串行闸，避免和界面卸载那轮 GC 撞在一起
         if (!blocking)
         {
-            Task.Run(() => RunTrim(blocking: false, releaseUnusedMemory, compactLoh));
+            Task.Run(() =>
+            {
+                TrimGate.Wait();
+                try { RunTrim(blocking: false, releaseUnusedMemory, compactLoh); }
+                finally { TrimGate.Release(); }
+            });
             return;
         }
-        RunTrim(blocking: true, releaseUnusedMemory, compactLoh);
+        TrimGate.Wait();
+        try { RunTrim(blocking: true, releaseUnusedMemory, compactLoh); }
+        finally { TrimGate.Release(); }
     }
 
     private static void RunTrim(bool blocking, bool releaseUnusedMemory, bool compactLoh)

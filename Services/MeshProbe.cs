@@ -24,7 +24,7 @@ internal static class MeshProbe
 {
     public static async Task RunAsync()
     {
-        var dir = Path.Combine(AppPaths.Dir, "mesh-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "mesh-probe");
         Directory.CreateDirectory(dir);
         var lines = new List<string> { $"MiHomeHub 蓝牙设备诊断  {DateTime.Now:yyyy-MM-dd HH:mm:ss}" };
 

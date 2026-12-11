@@ -219,6 +219,7 @@ public static class CardMetricsCatalog
         "purifier" => "净化器",
         "vacuum" => "扫地机",
         "waterheater" => "热水器",
+        "kettle" => "电水壶",
         "speaker" => "音箱",
         "television" => "电视",
         "control-panel" => "中控屏",
@@ -263,7 +264,7 @@ public static class CardMetricsCatalog
         foreach (var name in EffectiveNames(d))
         {
             if (IsControlPanel(d) && IsPowerMetric(name)) continue;
-            var p = FindSelectedMetric(spec, name);
+            var p = FindSelectedMetric(d, name);
             if (p == null) continue;
             // 照度是传感器读数：个别机型在 access 里多写了 write，不能因此把它从卡片/轮询里剔除；
             // 门窗传感器的光照只有弱 / 强两档（带 value-list），同样要让它上卡片
@@ -321,8 +322,10 @@ public static class CardMetricsCatalog
             if (standard == ContactMetric) continue;
             // 中控屏的「功耗参数」测的是整机/回路总功率，不是某一路灯的负载，别铺成设备耗电
             if (IsControlPanel(d) && IsPowerMetric(standard)) continue;
-            // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数
-            if (standard is "temperature" or "relative-humidity" or "humidity" && !p.IsAmbientService)
+            // 温度/湿度只认环境类服务：插座的机身温度、浴霸的 PTC 进风温度不是房间读数；
+            // 电水壶例外，kettle 服务里的 temperature 就是水温
+            if (standard is "temperature" or "relative-humidity" or "humidity" && !p.IsAmbientService &&
+                !IsKettleWaterTemp(d, p))
                 continue;
             // 同一指标只在读数卡里出现一次（power / electric-power 这类别名并存时不重复铺卡）；
             // 打包属性里的功率/电压共用同一个 siid.piid，但指标不同，都要保留
@@ -353,6 +356,22 @@ public static class CardMetricsCatalog
         if (safetyPrefix.Count > 0) list.InsertRange(0, safetyPrefix);
         return list;
     }
+
+    /// <summary>
+    /// 按设备取外显属性：电水壶的温度在 kettle 服务里，是水温而不是室温，单独放行；
+    /// 其余仍按规格的环境类服务认。
+    /// </summary>
+    public static SpecPropertyDef? FindSelectedMetric(MijiaDevice d, string name)
+    {
+        if (d.Spec is not { } spec) return null;
+        if (name == "temperature" && d.IsKettle)
+            return spec.FindKettleTemperature() ?? FindSelectedMetric(spec, name);
+        return FindSelectedMetric(spec, name);
+    }
+
+    /// <summary>这一项是不是电水壶的水温（kettle 服务里的 temperature）。</summary>
+    public static bool IsKettleWaterTemp(MijiaDevice d, SpecPropertyDef p) =>
+        d.IsKettle && ReferenceEquals(p, d.Spec?.FindKettleTemperature());
 
     /// <summary>按标准键找属性，先认标准名，再认 `-density` 等厂商别名；温度/湿度只认环境服务。</summary>
     public static SpecPropertyDef? FindSelectedMetric(DeviceSpec spec, string name)

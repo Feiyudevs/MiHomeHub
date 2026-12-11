@@ -11,10 +11,10 @@ using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
-/// <summary>桌面组件布局持久化：%APPDATA%\Feiyu\MiHomeHub\desktop.json（与 theme.json / app.json 同目录）。</summary>
+/// <summary>桌面组件布局持久化：%APPDATA%\Feiyu\MiHomeHub\config\desktop.json（与 theme.json / app.json 同目录）。</summary>
 public static class DesktopGroupStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "desktop.json");
 
     private static readonly JsonSerializerOptions Options = new()

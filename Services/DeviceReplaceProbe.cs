@@ -42,7 +42,7 @@ internal static class DeviceReplaceProbe
 
     public static async Task RunAsync()
     {
-        _dir = Path.Combine(AppPaths.Dir, "replace-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "replace-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { /* 上次残留的文件被占用就跳过 */ } }
 

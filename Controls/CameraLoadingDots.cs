@@ -43,8 +43,14 @@ public class CameraLoadingDots : Control
 
     public CameraLoadingDots()
     {
-        // 30fps 足够：脉动本身是慢曲线，60fps 只是白白多画一倍圆
-        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, OnTick);
+        // 30fps 足够：脉动本身是慢曲线，60fps 只是白白多画一倍圆。
+        // 这里只配置、不启动：三参数构造重载会顺手 Start()，而被模板构造、
+        // 还没挂上可视树的实例收不到 OnDetachedFromVisualTree，33ms 的定时器
+        // 会一直通过 OnTick 强引用整棵旧控件树，主界面收起后也回收不掉。
+        _timer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(33),
+        };
         for (var c = 0; c < Cols; c++)
             _columnBrushes[c] = new SolidColorBrush(ColumnColor(c));
 
@@ -90,6 +96,9 @@ public class CameraLoadingDots : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        // 每次挂回来都重新订阅一次（Detach 时已经退订），避免重复或漏挂
+        _timer.Tick -= OnTick;
+        _timer.Tick += OnTick;
         _clock.Start();
         _timer.Start();
     }
@@ -97,6 +106,8 @@ public class CameraLoadingDots : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _timer.Stop();
+        // 一起退订：timer 的事件处理器会强引用本控件，断开后旧树才是一整块可回收的孤岛
+        _timer.Tick -= OnTick;
         _clock.Stop();
         base.OnDetachedFromVisualTree(e);
     }

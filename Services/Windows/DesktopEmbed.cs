@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text;
 using Avalonia.Media;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.Services.Windows;
@@ -164,6 +166,81 @@ internal static class DesktopEmbed
             Debug.WriteLine($"[desktop] Attach 失败: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>
+    /// 「显示桌面」（Win+D / 任务栏右下角按钮）之后的兜底：Win10 会把桌面窗整体抬到普通窗口最上面，
+    /// 贴桌面的卡片虽然停在 Z 序最底，仍会被这块抬起来的桌面完整盖住 —— 用户看到的就是「组件全没了」。
+    /// <para>
+    /// 这里从 Z 序最上面往下扫一遍：只要发现桌面窗排在卡片之前（＝盖住了卡片），
+    /// 就把被盖住的卡片按它们原本的上下顺序重新插到桌面窗正上方，让它们继续露在桌面上。
+    /// 桌面随后自己落回底部（「显示打开的窗口」/ 切回别的窗口）时，系统会把普通窗口排回卡片之上，
+    /// 所以这里不需要、也不应该再把卡片压回去。
+    /// </para>
+    /// </summary>
+    /// <returns>真的抬过一次返回 true。</returns>
+    public static bool LiftAboveShellDesktop(IReadOnlyList<nint> cards)
+    {
+        if (OperatingSystem.IsMacOS() || cards.Count == 0) return false;
+
+        // 图钉置顶的卡片本来就在桌面之上，混进来只会把非置顶卡片一起带进置顶带
+        var pending = new HashSet<nint>();
+        foreach (var h in cards)
+        {
+            if (h == nint.Zero || !DesktopNative.IsWindow(h)) continue;
+            var ex = (uint)DesktopNative.GetWindowLongPtr(h, DesktopNative.GWL_EXSTYLE);
+            if ((ex & DesktopNative.WS_EX_TOPMOST) != 0) continue;
+            pending.Add(h);
+        }
+        if (pending.Count == 0) return false;
+
+        nint shell = nint.Zero;
+        var covered = new List<nint>();
+        for (var w = DesktopNative.GetTopWindow(nint.Zero); w != nint.Zero;
+             w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDNEXT))
+        {
+            if (IsShellDesktopWindow(w))
+            {
+                if (shell == nint.Zero) shell = w;
+                continue;
+            }
+            if (!pending.Remove(w)) continue;
+            // 桌面还没在这条链上出现 → 这张卡仍在桌面之上，不用动
+            if (shell != nint.Zero) covered.Add(w);
+            if (pending.Count == 0) break;   // 在册卡片都认完了，后面的 Z 序与判断无关
+        }
+        if (covered.Count == 0) return false;
+
+        // 插到「桌面正上方那个窗口」的下面 = 紧贴桌面之上；它是置顶窗时不能用，
+        // 否则卡片会被带进置顶带（之后会一直浮在所有普通窗口之上），改从非置顶层最上方开始插。
+        var anchor = DesktopNative.GetWindow(shell, DesktopNative.GW_HWNDPREV);
+        if (anchor != nint.Zero
+            && ((uint)DesktopNative.GetWindowLongPtr(anchor, DesktopNative.GWL_EXSTYLE)
+                & DesktopNative.WS_EX_TOPMOST) != 0)
+            anchor = DesktopNative.HWND_TOP;
+
+        using (AllowZOrderChange())
+        {
+            // covered 是「上 → 下」的顺序：逐张插到前一张下面，卡片之间原本的叠放顺序保持不变
+            foreach (var h in covered)
+            {
+                DesktopNative.SetWindowPos(h, anchor, 0, 0, 0, 0,
+                    DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+                    | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_SHOWWINDOW);
+                anchor = h;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>这个顶层窗是不是桌面外壳（Progman / 图标所在的 WorkerW / SHELLDLL_DefView）。</summary>
+    private static bool IsShellDesktopWindow(nint w)
+    {
+        var root = DesktopNative.GetAncestor(w, DesktopNative.GA_ROOT);
+        if (root == nint.Zero) root = w;
+        var sb = new StringBuilder(64);
+        if (DesktopNative.GetClassNameW(root, sb, sb.Capacity) <= 0) return false;
+        return sb.ToString() is "Progman" or "WorkerW" or "SHELLDLL_DefView";
     }
 
     /// <summary>压回桌面底（不改尺寸/位置/激活态）。</summary>

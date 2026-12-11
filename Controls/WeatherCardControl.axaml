@@ -7,17 +7,21 @@
          桌面 DataCardWindow 的 TrendCard 外壳），文字与曲线用主题资源随深浅主题走，
          这样它和旁边几张数据卡是同一套卡面，而不是一张自带的深色卡。
          设计尺寸 400×200：左侧今日实况 + 右侧「今天 / 一周」，右侧两块面板横向填满
-         剩余宽度（星号列 + 拉伸 Canvas），曲线按实际量出的宽度重画。
+         剩余宽度（星号列 + 拉伸 Canvas），纵向也让曲线行吃满剩余高度，曲线按实际量到的
+         宽高重画 —— 卡片拉伸时曲线跟着一起缩放。
          换城市 / 刷新 / 切视图只改文本与可见性，绝不改宿主卡片的几何。 -->
     <UserControl.Styles>
+        <!-- 指标名与读数并排在同一行：名称取第三档文字色、读数加粗用主文字色 -->
         <Style Selector="TextBlock.MetricLabel">
-            <Setter Property="FontSize" Value="7.5" />
+            <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="TextBlock.MetricValue">
-            <Setter Property="FontSize" Value="8.5" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
         <!-- 顶行右侧那一组（更新时间 / 今天·一周 / 设置）平时淡出，鼠标压在卡上才淡入。
@@ -42,10 +46,8 @@
             <Setter Property="Margin" Value="0,0,0,10" />
         </Style>
         <Style Selector="Grid.WeatherMetrics">
-            <Setter Property="Margin" Value="0,10,0,0" />
-        </Style>
-        <Style Selector="StackPanel.MetricRow2">
-            <Setter Property="Margin" Value="0,8,0,0" />
+            <!-- 底部留 12：卡面 20px 圆角会切掉贴着底边的字 -->
+            <Setter Property="Margin" Value="0,10,0,12" />
         </Style>
         <Style Selector="Border.WeatherCardRoot.compact Grid.WeatherTop">
             <Setter Property="Margin" Value="0,0,0,8" />
@@ -56,8 +58,12 @@
                  免得从「自动高度」开始插值算不出来）；上面的曲线随高度收起、展开。 -->
             <Setter Property="ClipToBounds" Value="True" />
         </Style>
-        <Style Selector="Border.WeatherCardRoot.compact StackPanel.MetricRow2">
-            <Setter Property="Margin" Value="0,2,0,0" />
+        <!-- 看板卡本身窄，指标字号比桌面卡收一档 -->
+        <Style Selector="Border.WeatherCardRoot.compact TextBlock.MetricLabel">
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact TextBlock.MetricValue">
+            <Setter Property="FontSize" Value="12" />
         </Style>
 
         <!-- 逐时的刻度字（0时 / 6时 …）同理：看板上平时淡出，鼠标移入和指标一起出现 -->
@@ -227,24 +233,25 @@
                                Margin="0,2,0,0" />
                 </StackPanel>
 
-                <!-- 一周视图：7 天列 + 跨 7 列 Canvas（代码里建曲线） -->
+                <!-- 一周视图：7 天列 + 跨 7 列 Canvas（代码里建曲线）。
+                     曲线那一行吃满剩余高度：卡片拉大拉小，高低温曲线跟着一起缩放。 -->
                 <Grid Grid.Column="1"
                       x:Name="ListGrid"
                       ColumnDefinitions="*,*,*,*,*,*,*"
-                      RowDefinitions="Auto,Auto,104,Auto"
-                      VerticalAlignment="Center"
+                      RowDefinitions="Auto,Auto,*,Auto"
+                      VerticalAlignment="Stretch"
                       HorizontalAlignment="Stretch"
                       IsVisible="False" />
 
-                <!-- 今天细节视图（默认）：逐时曲线 + 8 个当天指标 -->
+                <!-- 今天细节视图（默认）：逐时曲线 + 8 个当天指标。
+                     曲线行同样是星号：卡片拉高拉矮，曲线按实际高度重画。 -->
                 <Grid Grid.Column="1"
                       x:Name="TodayPanel"
-                      RowDefinitions="92,Auto"
-                      VerticalAlignment="Center"
+                      RowDefinitions="*,Auto"
+                      VerticalAlignment="Stretch"
                       HorizontalAlignment="Stretch">
                     <Grid Grid.Row="0">
                         <Canvas x:Name="HourCanvas"
-                                Height="92"
                                 IsHitTestVisible="False" />
                         <TextBlock Text="逐时"
                                    FontSize="9"
@@ -252,46 +259,49 @@
                                    VerticalAlignment="Top" />
                     </Grid>
 
+                    <!-- 指标区：名称与读数并排一行，四列两行摊开。
+                         每格用 Grid（名称 Auto、读数星号）：读数拿到剩余宽度，不会被串行量成窄条截断。
+                         风的格子多分一点宽度放「风 · 南 1 km/h」。 -->
                     <Grid Grid.Row="1"
                           x:Name="MetricsGrid"
                           Classes="WeatherMetrics"
                           RowDefinitions="Auto,Auto"
-                          ColumnDefinitions="*,*,*,*"
+                          ColumnDefinitions="0.9*,1*,1.4*,0.9*"
                           ColumnSpacing="10"
+                          RowSpacing="8"
                           HorizontalAlignment="Stretch">
-                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="1">
+                        <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="体感" />
-                            <TextBlock Classes="MetricValue" Name="TxtFeels" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="1">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtFeels" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="湿度" />
-                            <TextBlock Classes="MetricValue" Name="TxtHumidity" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="0" Grid.Column="2" Spacing="1">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtHumidity" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="0" Grid.Column="2" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Name="TxtWindLabel" Text="风" />
-                            <TextBlock Classes="MetricValue" Name="TxtWind" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="0" Grid.Column="3" Spacing="1">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtWind" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="0" Grid.Column="3" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="紫外线" />
-                            <TextBlock Classes="MetricValue" Name="TxtUv" Text="--" />
-                        </StackPanel>
-
-                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtUv" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="1" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="日出" />
-                            <TextBlock Classes="MetricValue" Name="TxtSunrise" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtSunrise" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="日落" />
-                            <TextBlock Classes="MetricValue" Name="TxtSunset" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="2" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtSunset" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="1" Grid.Column="2" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="降水" />
-                            <TextBlock Classes="MetricValue" Name="TxtPrecip" Text="--" />
-                        </StackPanel>
-                        <StackPanel Grid.Row="1" Grid.Column="3" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtPrecip" Text="--" />
+                        </Grid>
+                        <Grid Grid.Row="1" Grid.Column="3" ColumnDefinitions="Auto,*" ColumnSpacing="4">
                             <TextBlock Classes="MetricLabel" Text="云量" />
-                            <TextBlock Classes="MetricValue" Name="TxtCloud" Text="--" />
-                        </StackPanel>
+                            <TextBlock Grid.Column="1" Classes="MetricValue" Name="TxtCloud" Text="--" />
+                        </Grid>
                     </Grid>
                 </Grid>
             </Grid>

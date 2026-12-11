@@ -16,7 +16,7 @@ namespace MiHomeHub.Services;
 /// </summary>
 public static class TrayQuickStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "tray-quick.json");
 
     private static readonly JsonSerializerOptions Options = new()

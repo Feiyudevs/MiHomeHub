@@ -639,6 +639,7 @@ public partial class MainViewModel
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                _cameraRecorder?.AddPcm(pcm);
                 _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
                 silentSamples += pcm.Length / 2;
@@ -927,7 +928,7 @@ public partial class MainViewModel
         var file = Path.Combine(dir, stem + ".mp4");
 
         var recorder = new CameraMp4Recorder();
-        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, out var error))
+        if (!recorder.Start(file, decoder.Codec, decoder.Extradata, w, h, decoder.Timescale, !_cameraStreamVideoOnly, out var error))
         {
             recorder.Dispose();
             ShowCameraCaptureToast("录像没打开：" + error);
@@ -936,9 +937,12 @@ public partial class MainViewModel
         }
 
         _cameraRecorder = recorder;
-        // 画面没有音轨的摄像头不建 WAV；有声音的等视频真正开始时再开文件
-        if (!_cameraStreamVideoOnly)
+        // 声音直接编进 MP4；没有可用的 AAC 编码器时才退回同名 WAV（等视频真正开始时再开文件）
+        if (!_cameraStreamVideoOnly && !recorder.AudioEnabled)
+        {
             _cameraWavRecorder = new CameraWavRecorder(Path.Combine(dir, stem + ".wav"));
+            if (!string.IsNullOrEmpty(recorder.AudioError)) Log($"录像声音另存为 WAV：{recorder.AudioError}");
+        }
         decoder.SampleCaptured += OnCameraSampleCaptured;
         IsCameraRecording = true;
         CameraRecordLabel = "等待";
