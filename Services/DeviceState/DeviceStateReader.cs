@@ -112,6 +112,9 @@ public static class DeviceStateReader
                 // 浴霸顶部功能按钮（照明 / 夜灯 / 取暖 / 吹风 / 换气）跟着每拍回读
                 if (d.IsBathHeater && d.BathSchema is { } bath)
                     foreach (var (siid, piid) in bath.PollKeys()) Add((did, siid, piid));
+                // 路由器常用开关与连接状态（WiFi / 访客 / 指示灯 / 上网方式 / IP / 在线时长）
+                if (d.RouterSchema is { } router)
+                    foreach (var (siid, piid) in router.PollKeys()) Add((did, siid, piid));
             }
 
             if (includeMetrics)
@@ -142,7 +145,7 @@ public static class DeviceStateReader
     /// <summary>窗帘「是否拉开」只能靠当前位置判断；返回按规格解析出的位置属性，读不到位置时返回 null。</summary>
     public static (int Siid, int Piid)? CurtainPositionKey(MijiaDevice device)
     {
-        if (!device.IsCurtain) return null;
+        if (!device.IsCurtainLike) return null;
         var schema = device.CurtainSchema;
         if (schema is { HasPosition: false }) return null;
         var siid = schema is { HasPosition: true } ? schema.PositionSiid : 2;

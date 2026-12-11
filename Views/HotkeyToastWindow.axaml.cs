@@ -29,7 +29,10 @@ public partial class HotkeyToastWindow : Window
     private readonly TranslateTransform _lift = new();
     private readonly ScaleTransform _progressScale = new();
     private readonly Geometry? _boltIcon;
+    private readonly Geometry? _cameraIcon;
 
+    private Action? _onClicked;
+    private Action? _dismiss;
     private bool _repositionQueued;
 
     public HotkeyToastWindow()
@@ -37,6 +40,22 @@ public partial class HotkeyToastWindow : Window
         InitializeComponent();
 
         _boltIcon = IconPath.Data;
+        _cameraIcon = Geometry.Parse(
+            "M12,4.5 A7.5,7.5 0 1 1 12,19.5 A7.5,7.5 0 1 1 12,4.5 M12,9 A3,3 0 1 1 12,15 A3,3 0 1 1 12,9");
+        // 可点击的提示走 Card 命中；普通提示 IsHitTestVisible=false，不挡鼠标
+        Card.PointerReleased += (_, _) =>
+        {
+            var action = _onClicked;
+            if (action == null) return;
+            _onClicked = null;
+            _dismiss?.Invoke();
+            action();
+        };
+        CloseButton.Click += (_, _) =>
+        {
+            _onClicked = null;
+            _dismiss?.Invoke();
+        };
         Card.RenderTransform = _lift;
         ProgressFill.RenderTransform = _progressScale;
 
@@ -46,21 +65,43 @@ public partial class HotkeyToastWindow : Window
     }
 
     /// <summary>写入两行文案、开关状态与左侧图标：第一行是任务名，第二行是这次执行结果。</summary>
+    /// <paramref name="onClick"/> 非空 = 这条提示可点，窗口临时放开命中测试。
+    /// <paramref name="persistent"/> 常驻模式：放开命中测试让用户点 ×，隐藏倒计时进度条。
     public void SetContent(string head, string body, HotkeyToastKind kind,
-        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt)
+        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, Action? dismiss = null,
+        bool persistent = false, Avalonia.Media.Imaging.Bitmap? thumbnail = null)
     {
         HeadText.Text = head;
         BodyText.Text = body;
-        IconPath.Data = glyph == HotkeyToastGlyph.Clock ? ClockIcon : _boltIcon;
+        // 有事件截图就盖在图标位显示截图，否则回到图标
+        ThumbImage.Source = thumbnail;
+        ThumbBox.IsVisible = thumbnail != null;
+        IconTile.IsVisible = thumbnail == null;
+        IconPath.Data = glyph switch
+        {
+            HotkeyToastGlyph.Clock => ClockIcon,
+            HotkeyToastGlyph.Camera => _cameraIcon,
+            _ => _boltIcon
+        };
         StateText.Text = kind switch
         {
             HotkeyToastKind.On => "已开启",
             HotkeyToastKind.Off => "已关闭",
             HotkeyToastKind.Warn => "部分完成",
             HotkeyToastKind.Failed => "未执行",
+            HotkeyToastKind.Alert => "点击查看",
             _ => "已完成"
         };
 
+        _onClicked = onClick;
+        _dismiss = dismiss;
+        // 常驻要能点 × 关闭，所以和「卡片可点」一样放开命中测试
+        IsHitTestVisible = onClick != null || persistent;
+        CloseButton.IsVisible = persistent;
+        ProgressTrack.IsVisible = !persistent;
+        Card.Cursor = onClick != null ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) : null;
+
+        Card.Classes.Set("alert", kind == HotkeyToastKind.Alert);
         Card.Classes.Set("on", kind == HotkeyToastKind.On);
         Card.Classes.Set("off", kind == HotkeyToastKind.Off);
         Card.Classes.Set("warn", kind == HotkeyToastKind.Warn);

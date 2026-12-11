@@ -19,8 +19,8 @@ namespace MiHomeHub.Services.DeviceCommands;
 /// </summary>
 public sealed class CurtainAnimator
 {
-    /// <summary>满程开合时间（秒）。画面只按这个固定时长走，不跟设备的实时开合度；
-    /// 从半开继续时按剩余距离等比例缩短。</summary>
+    /// <summary>满程开合时间（秒）的默认值。每台窗帘可以按自己的轨道长度在 2–20 秒里单独调，
+    /// 实际时长取 <see cref="MijiaDevice.CurtainTravelSeconds"/>；从半开继续时按剩余距离等比例缩短。</summary>
     public const double FullTravelSeconds = 6.0;
 
     private readonly Dictionary<string, CancellationTokenSource> _running = new(StringComparer.Ordinal);
@@ -38,8 +38,13 @@ public sealed class CurtainAnimator
     /// <summary>这台窗帘此刻是否正在跑动画（轮询回读时要跳过它的位置键，别把动画打断）。</summary>
     public bool IsRunning(string? did) => !string.IsNullOrEmpty(did) && _running.ContainsKey(did);
 
-    /// <summary>开始一次开合：从画面当前位置走到目标，满程 6 秒，距离短按比例缩短。</summary>
-    public void Start(MijiaDevice device, int target)
+    /// <summary>
+    /// 开始一次开合：从画面当前位置走到目标，满程时长按这台窗帘自己的设置（默认 6 秒），
+    /// 距离短按比例缩短。
+    /// <paramref name="holdMotion"/> 为 true 时走完动画不把状态改成已开 / 已关——
+    /// 电机可能还在走，等云端停稳上报后由 <see cref="CurtainSettle"/> 收口。
+    /// </summary>
+    public void Start(MijiaDevice device, int target, bool holdMotion = false)
     {
         var did = device.TargetDid;
         if (_running.TryGetValue(did, out var old))
@@ -64,7 +69,7 @@ public sealed class CurtainAnimator
 
         var cts = new CancellationTokenSource();
         _running[did] = cts;
-        _ = RunAsync(device, start, target, cts);
+        _ = RunAsync(device, start, target, cts, holdMotion);
     }
 
     /// <summary>暂停：画面立刻停在当前位置，状态改成「已暂停」（已经在两端就保持已开 / 已关）。</summary>
@@ -91,11 +96,13 @@ public sealed class CurtainAnimator
         device.IsOn = device.CurtainPosition > 0;
     }
 
-    private async Task RunAsync(MijiaDevice device, double start, int target, CancellationTokenSource cts)
+    private async Task RunAsync(MijiaDevice device, double start, int target, CancellationTokenSource cts,
+        bool holdMotion)
     {
         var ct = cts.Token;
         var distance = Math.Abs(target - start);
-        var durationMs = Math.Max(350.0, FullTravelSeconds * 1000.0 * distance / 100.0);
+        var fullTravel = Math.Clamp(device.CurtainTravelSeconds, 2.0, 20.0);
+        var durationMs = Math.Max(350.0, fullTravel * 1000.0 * distance / 100.0);
         var startedAt = _now();
         var finished = false;
 
@@ -124,7 +131,9 @@ public sealed class CurtainAnimator
             {
                 _running.Remove(device.TargetDid);
                 if (device.CurtainPosition != target) device.CurtainPosition = target;
-                device.CurtainMotion = 0;
+                // 有位置回读的型号：画面走到目标只代表「本地动画结束」，电机可能还在走，
+                // 状态保持打开中 / 关闭中，等停稳上报再收口
+                if (!holdMotion) device.CurtainMotion = 0;
                 device.IsOn = target > 0;
             }
             cts.Dispose();

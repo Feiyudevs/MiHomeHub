@@ -110,12 +110,34 @@ public sealed class CameraVideoDecoder : IDisposable
     private int _cropRows;
     /// <summary>上一次写进日志的裁切行数：同一条流只记一次，不刷屏。</summary>
     private int _cropLogged;
+    /// <summary>上一次写进日志的缺块行数。</summary>
+    private int _voidLogged;
+    /// <summary>底部参考帧：只保留画面下方一段，缺块时按同一位置补回去。</summary>
+    private byte[]? _patch;
+    private int _patchW;
+    private int _patchH;
+    private int _patchRows;
+    private int _patchTop;
+    private bool _patchReady;
     private bool _eof;
+    private bool _disposed;
     private int _frameCount;
-    /// <summary>这次播放开始的时间：高清档连上了却迟迟解不出画面时，用来判断该退低档。</summary>
+    /// <summary>被判定为损坏、没有上屏的帧数：云端录像本身坏了的那段花屏帧记在这里。</summary>
+    private int _damagedFrames;
+    /// <summary>色度空白占比超过这个值，说明大片区域根本没解出来，按损坏帧处理。</summary>
+    private const double DamagedVoidThreshold = 0.20;
+    /// <summary>非空白色度里离中性灰过远的占比超过这个值，说明整帧是随机色花屏，按损坏帧处理。</summary>
+    private const double DamagedCrazyThreshold = 0.06;
+    /// <summary>这一档开始取流的时间：到点还没画面就交给择优机换下一档。</summary>
     private long _openedAt;
-    /// <summary>本次播放已经退过一次低档，不再反复退。</summary>
-    private bool _qualityRetried;
+    /// <summary>这一路开播时还没定稿：需要边播边按实测画面选最高清的那一档。</summary>
+    private bool _probeActive;
+    /// <summary>本轮择优的起点：预算用完就按目前量到的最好一档收尾，不再磨。</summary>
+    private long _probeStartedAt;
+    /// <summary>单档等首帧：普通机型 8 秒，电池机唤醒要十几秒，给到 20 秒。</summary>
+    private long TierWaitMs => _batteryPowered ? 20_000 : 8_000;
+    /// <summary>整轮择优的预算：算上每档重连，最多让用户多等这么久（只在第一次播这台时发生）。</summary>
+    private const long ProbeBudgetMs = 45_000;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
 
     public CameraVideoDecoder(string url, string? cameraIp = null, bool batteryPowered = false)
@@ -185,30 +207,12 @@ public sealed class CameraVideoDecoder : IDisposable
             _codec = source.Codec;
             AttachSource(source);
 
-            if (OperatingSystem.IsMacOS())
-            {
-                // macOS：HEVC / H.264 都交给系统 VideoToolbox，随包的 dll 在这条路上用不上
-                var macSize = _codec == Fmp4LiveSource.VideoCodec.Hevc
-                    ? HvcC.ReadSize(source.Extradata!)
-                    : AvcC.ReadSize(source.Extradata!);
-                _width = macSize.width;
-                _height = macSize.height;
+            if (!PrepareDecoder(out error)) return false;
 
-                _vt = new VideoToolboxDecoder(_codec, source.ParameterSets, source.NalLengthSize, _width, _height);
-                if (!_vt.Open(out var vtError))
-                {
-                    _vt = null;
-                    error = vtError;
-                    return false;
-                }
-                if (Debug)
-                    Console.WriteLine($"[dec] VideoToolbox 就绪 {(_codec == Fmp4LiveSource.VideoCodec.Hevc ? "HEVC" : "H.264")} {_width}x{_height}");
-                _openedAt = Environment.TickCount64;
-                return true;
-            }
-
-            if (!InitSoftwareDecoder(out error)) return false;
             _openedAt = Environment.TickCount64;
+            // 没定稿的摄像头要在播放过程中把各档量一遍，取最高清那一档
+            _probeStartedAt = _openedAt;
+            _probeActive = CameraGo2Rtc.NeedsQualityProbe(_did);
             return true;
         }
         catch (Exception ex)
@@ -217,6 +221,37 @@ public sealed class CameraVideoDecoder : IDisposable
             Dispose();
             return false;
         }
+    }
+
+    /// <summary>
+    /// 按当前这一路的编码建解码器：macOS 交给系统 VideoToolbox，Windows 用随包的 libde265 / OpenH264。
+    /// 换码流档位重开时也走这里（换档后编码和尺寸都可能跟着变）。
+    /// </summary>
+    private bool PrepareDecoder(out string error)
+    {
+        error = "";
+        if (OperatingSystem.IsMacOS())
+        {
+            // macOS：HEVC / H.264 都交给系统 VideoToolbox，随包的 dll 在这条路上用不上
+            var macSize = _codec == Fmp4LiveSource.VideoCodec.Hevc
+                ? HvcC.ReadSize(_source!.Extradata!)
+                : AvcC.ReadSize(_source!.Extradata!);
+            _width = macSize.width;
+            _height = macSize.height;
+
+            _vt = new VideoToolboxDecoder(_codec, _source.ParameterSets, _source.NalLengthSize, _width, _height);
+            if (!_vt.Open(out var vtError))
+            {
+                _vt = null;
+                error = vtError;
+                return false;
+            }
+            if (Debug)
+                Console.WriteLine($"[dec] VideoToolbox 就绪 {(_codec == Fmp4LiveSource.VideoCodec.Hevc ? "HEVC" : "H.264")} {_width}x{_height}");
+            return true;
+        }
+
+        return InitSoftwareDecoder(out error);
     }
 
     /// <summary>按当前流的编码建软解器：HEVC 走 libde265，H.264 走 OpenH264。</summary>
@@ -228,6 +263,12 @@ public sealed class CameraVideoDecoder : IDisposable
         _fullHeight = 0;
         _cropRows = 0;
         _cropLogged = 0;
+        _voidLogged = 0;
+        _damagedFrames = 0;
+        _patch = null;
+        _patchW = 0;
+        _patchH = 0;
+        _patchReady = false;
 
         if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
         {
@@ -313,20 +354,13 @@ public sealed class CameraVideoDecoder : IDisposable
         // 整体给 28 秒，再久界面就是在空转，不如早点把原因交给用户
         var budget = Environment.TickCount64 + 28_000;
         CameraStreamFailure last = CameraStreamFailure.None;
-        var downgraded = false;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             var attemptStarted = Environment.TickCount64;
             var source = new Fmp4LiveSource();
             if (source.Open(_url, out var raw))
-            {
-                // 退低档后真的出流了才把结果记下来，下次不用再白试高清档
-                if (downgraded)
-                    CameraGo2Rtc.ConfirmFallbackQuality(_did,
-                        last.Kind != CameraStreamFailureKind.Transient);
                 return source;
-            }
 
             last = source.Failure;
             source.Dispose();
@@ -335,17 +369,14 @@ public sealed class CameraVideoDecoder : IDisposable
             CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
                                 + $"耗时={took}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
 
-            // 新机型把高清档放在 3，老机型在 3 上是坏的编码参数（连上就断、出不了参数集）。
-            // 这类失败换一档往往立刻就好，先退到 2 再试一次。
+            // 新机型的高清未必在 3：母婴看护版在 4 / 5，老机型在 2，档不对时摄像机直接不给流。
+            // 这类失败换一档往往立刻就好，先换档再试，换档不占用重试次数。
             // 但整整一个握手超时才回来的失败是设备离线 / 不在同一网络，换档没用，
             // 而且会让界面白等两轮，所以只在「很快被拒」的时候换档。
-            if (!downgraded && took < 12_000 && last.Kind != CameraStreamFailureKind.StreamMissing
-                && CameraGo2Rtc.TryDowngradeQuality(_did))
+            if (took < 12_000 && last.Kind != CameraStreamFailureKind.StreamMissing && AdvanceTier(false))
             {
-                downgraded = true;
-                if (Debug) Console.WriteLine($"[dec] 高清档打不开（{last.Raw}），退到 Subtype=2 重试");
                 Thread.Sleep(600);
-                attempt--;   // 换档不算一次重试：外网 / 单次尝试的机型也得给这一档机会
+                attempt--;
                 continue;
             }
 
@@ -355,9 +386,6 @@ public sealed class CameraVideoDecoder : IDisposable
             if (Debug) Console.WriteLine($"[dec] 第 {attempt} 次取流失败，重试：{last.Raw}");
             Thread.Sleep(attempt * 600);
         }
-
-        // 低档也打不开：多半是设备离线 / 不在同一网络，不能拿这次失败把这台机型钉死在低档
-        if (downgraded) CameraGo2Rtc.RevertQuality(_did);
 
         // 失败到底是地址变了、不在同一个网络，还是被会话占着：在这里分开说清楚，别让用户去猜
         var diagnosis = CameraNetDiagnostics.Describe(_cameraIp, last, _batteryPowered);
@@ -448,16 +476,21 @@ public sealed class CameraVideoDecoder : IDisposable
 
         while (!ct.IsCancellationRequested)
         {
-            if (TakePicture(ref bgra)) return true;
+            if (TakePicture(ref bgra))
+            {
+                // 择优期间解出的第一帧只用来量尺寸，不交给界面，免得画面尺寸来回跳
+                if (ProbeStep(true)) continue;
+                return true;
+            }
 
-            // 高清档连上了却一张画面都解不出来：编码参数不认这台机型，退低档重开一次。
-            // 电池摄像机唤醒慢，这个判断只在流已经出了 moov、10 秒还没有一张图时才算数。
-            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > 10_000 && TryRetryLowerQuality())
+            // 这一档连上了却一张画面都解不出来：可能不是这台机型的高清档，换一档重开。
+            // 电池摄像机唤醒慢，这个判断只在流已经出了 moov、单档等待到点时才算数。
+            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
                 continue;
 
             if (_eof)
             {
-                if (TryRetryLowerQuality()) continue;
+                if (ProbeStep(false)) continue;
                 return false;
             }
 
@@ -474,25 +507,51 @@ public sealed class CameraVideoDecoder : IDisposable
     }
 
     /// <summary>
-    /// 高清档解不出画面 / 流刚开就断：换成低一档重新取一次。只做一次，失败就按原样结束。
+    /// 择优检查：<paramref name="measured"/> 为 true 表示这一档量到了画面（尺寸取 <see cref="_width"/>×
+    /// <see cref="_height"/>），为 false 表示这一档没打通或到点没画面。
+    /// 返回 true = 已换到下一档并把这一路重开，调用方 continue。
     /// </summary>
-    private bool TryRetryLowerQuality()
+    private bool ProbeStep(bool measured) => AdvanceTier(measured) && ReopenAtCurrentTier();
+
+    /// <summary>
+    /// 把这一档的结果交给档位机，由它决定定稿还是换下一档（画面不够大就继续往上试）。
+    /// 预算用完就收尾：宁可停在目前最好的一档，也别一直「正在连接」。
+    /// </summary>
+    private bool AdvanceTier(bool measured)
     {
-        if (_qualityRetried || OperatingSystem.IsMacOS()) return false;
-        if (!CameraGo2Rtc.TryDowngradeQuality(_did)) return false;
-        _qualityRetried = true;
+        if (!_probeActive || _did.Length == 0) return false;
 
-        if (Debug) Console.WriteLine($"[dec] 高清档没有画面，退到 Subtype=2 重开");
+        if (Environment.TickCount64 - _probeStartedAt > ProbeBudgetMs)
+        {
+            CameraGo2Rtc.SettleQuality(_did);
+            _probeActive = false;
+            return false;
+        }
 
+        var switched = CameraGo2Rtc.NoteQualityResult(_did,
+            measured && _frameCount > 0 ? _width : 0,
+            measured && _frameCount > 0 ? _height : 0);
+        _probeActive = CameraGo2Rtc.NeedsQualityProbe(_did);
+        return switched;
+    }
+
+    /// <summary>换档后重开这一路：流和解码器都按新档重建，界面继续停在「正在连接」。</summary>
+    private bool ReopenAtCurrentTier()
+    {
         try { _source?.Dispose(); } catch { }
         _source = null;
+        try { _vt?.Dispose(); } catch { }
+        _vt = null;
         _eof = false;
+        _frameCount = 0;
+
+        if (Debug) Console.WriteLine($"[dec] 换档重开 did={_did} subtype={CameraGo2Rtc.QualityFor(_did)}");
 
         var source = OpenSource(out var error);
         if (source == null)
         {
-            if (Debug) Console.WriteLine($"[dec] 退低档后仍打不开：{error}");
-            CameraGo2Rtc.RevertQuality(_did);
+            if (Debug) Console.WriteLine($"[dec] 换档后打不开：{error}");
+            _eof = true;
             return false;
         }
 
@@ -500,18 +559,16 @@ public sealed class CameraVideoDecoder : IDisposable
         _source = source;
         AttachSource(source);
 
-        if (!InitSoftwareDecoder(out var initError))
+        if (!PrepareDecoder(out var initError))
         {
-            if (Debug) Console.WriteLine($"[dec] 退低档后重新初始化解码器失败：{initError}");
+            if (Debug) Console.WriteLine($"[dec] 换档后解码器没起来：{initError}");
             try { source.Dispose(); } catch { }
             _source = null;
-            CameraGo2Rtc.RevertQuality(_did);
+            _eof = true;
             return false;
         }
 
         _openedAt = Environment.TickCount64;
-        // 高清档连上了却解不出画面，是这台机型不认那一档，退低档的结果值得记下来
-        CameraGo2Rtc.ConfirmFallbackQuality(_did, strong: true);
         return true;
     }
 
@@ -528,9 +585,16 @@ public sealed class CameraVideoDecoder : IDisposable
                 bgra = buf0;
                 SyncMacSize();
                 _frameCount++;
+                if (ProbeStep(true)) continue;
                 return true;
             }
-            if (_eof) return false;
+            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
+                continue;
+            if (_eof)
+            {
+                if (ProbeStep(false)) continue;
+                return false;
+            }
 
             if (!_source!.TryReadPacket(out var packet))
             {
@@ -546,6 +610,7 @@ public sealed class CameraVideoDecoder : IDisposable
                 bgra = buf;
                 SyncMacSize();
                 _frameCount++;
+                if (ProbeStep(true)) continue;
                 return true;
             }
         }
@@ -566,12 +631,12 @@ public sealed class CameraVideoDecoder : IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > 10_000 && TryRetryLowerQuality())
+            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
                 continue;
 
             if (_eof)
             {
-                if (TryRetryLowerQuality()) continue;
+                if (ProbeStep(false)) continue;
                 return false;
             }
 
@@ -581,7 +646,11 @@ public sealed class CameraVideoDecoder : IDisposable
                 return false;
             }
 
-            if (DecodeAvc(packet.Data, ref bgra)) return true;
+            if (DecodeAvc(packet.Data, ref bgra))
+            {
+                if (ProbeStep(true)) continue;
+                return true;
+            }
         }
 
         return false;
@@ -590,36 +659,30 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>把一帧的 Annex B 数据拆成单个 NAL 推进解码器，再跑一次解码。</summary>
     private void FeedAnnexB(byte[] data)
     {
-        var p = 0;
-        while (p + 3 <= data.Length)
+        var search = 0;
+        while (true)
         {
-            if (!(data[p] == 0 && data[p + 1] == 0 && data[p + 2] == 1))
-            {
-                p++;
-                continue;
-            }
+            var code = FindStartCode(data, search, out _, out var nalStart);
+            if (code < 0) break;
 
-            p += 3;
-            if (p < data.Length && data[p] == 0) p++; // 四字节起始码多出来的那个 0
-            var start = p;
-            if (start >= data.Length) break;
+            var next = FindStartCode(data, nalStart, out var nextCodeStart, out _);
+            var end = next >= 0 ? nextCodeStart : data.Length;
+            // 4 字节起始码前面那个 0 不属于上一个 NAL；尾部填充 0 也一起裁掉
+            while (end > nalStart && data[end - 1] == 0) end--;
 
-            var next = start;
-            while (next + 3 <= data.Length)
+            if (end > nalStart)
             {
-                if (data[next] == 0 && data[next + 1] == 0 && data[next + 2] == 1) break;
-                next++;
-            }
-
-            var len = Math.Min(next, data.Length) - start;
-            if (len > 0)
-            {
+                var len = end - nalStart;
                 // push 只认裸 NAL，必须从 start 拷出来，不能把整包从 0 位置传进去
                 var nal = new byte[len];
-                Buffer.BlockCopy(data, start, nal, 0, len);
-                de265_push_NAL(_hevc, nal, len, 0, IntPtr.Zero);
+                Buffer.BlockCopy(data, nalStart, nal, 0, len);
+                var push = de265_push_NAL(_hevc, nal, len, 0, IntPtr.Zero);
+                if (Debug && _frameCount < 1)
+                    Console.WriteLine($"[dec] push nal type={(nal[0] >> 1) & 0x3F} len={len} ret={push}");
             }
-            p = next;
+
+            if (next < 0) break;
+            search = next;
         }
 
         // 一个访问单元推完后跑解码，直到解码器说“还要更多输入”
@@ -628,6 +691,9 @@ public sealed class CameraVideoDecoder : IDisposable
             var err = de265_decode(_hevc, out var more);
             // 8 = DE265_ERROR_WAITING_FOR_INPUT_DATA，属于正常“还得再喂数据”
             if (err == 8) break;
+            // 1000 以上是警告（PPS/SPS 头不规范等），libde265 仍会继续解；
+            // 当成硬错误会吃掉整段云端录像，表现为一帧都不出。
+            if (err >= 1000) continue;
             if (err != 0)
             {
                 if (Debug) Console.WriteLine($"[dec] decode err {err}");
@@ -635,6 +701,21 @@ public sealed class CameraVideoDecoder : IDisposable
             }
             if (more == 0) break;
         }
+    }
+
+    /// <summary>找 Annex B 起始码；codeStart 是起始码第一个 0，nalStart 是 NAL 头。</summary>
+    internal static int FindStartCode(byte[] data, int from, out int codeStart, out int nalStart)
+    {
+        codeStart = -1;
+        nalStart = -1;
+        for (var p = from; p + 3 <= data.Length; p++)
+        {
+            if (data[p] != 0 || data[p + 1] != 0 || data[p + 2] != 1) continue;
+            codeStart = p > from && data[p - 1] == 0 ? p - 1 : p;
+            nalStart = p + 3;
+            return p;
+        }
+        return -1;
     }
 
     /// <summary>OpenH264 解一个访问单元；有画面就转成 BGRA 并返回 true。</summary>
@@ -664,8 +745,6 @@ public sealed class CameraVideoDecoder : IDisposable
         var h = info.UsrData.Height;
         if (w <= 0 || h <= 0) return false;
 
-        if (w != _width || h != _height) { _width = w; _height = h; }
-
         var yStride = info.UsrData.Stride0;
         var uvStride = info.UsrData.Stride1;
         if (yStride <= 0 || uvStride <= 0) return false;
@@ -675,6 +754,17 @@ public sealed class CameraVideoDecoder : IDisposable
 
         ConvertYuv420((byte*)dst[0], yStride, (byte*)dst[1], uvStride, (byte*)dst[2], uvStride,
             bgra, w, h);
+
+        // AVC 丢包时 OpenH264 也可能留下同样的空行，走同一套补/裁
+        if (w != _fullWidth || h != _fullHeight)
+        {
+            _fullWidth = w;
+            _fullHeight = h;
+            _cropRows = 0;
+        }
+        h -= RepairBottomArtifact(bgra, w, h);
+        if (w != _width || h != _height) { _width = w; _height = h; }
+
         if (Debug && _frameCount < 5)
             Console.WriteLine($"[dec] avc frame {_frameCount} {w}x{h} y={yStride} uv={uvStride}");
         _frameCount++;
@@ -699,31 +789,33 @@ public sealed class CameraVideoDecoder : IDisposable
             var vPlane = de265_get_image_plane(img, 2, out var vStride);
             if (yPlane == IntPtr.Zero || uPlane == IntPtr.Zero || vPlane == IntPtr.Zero) return false;
 
+            MeasurePlanes(uPlane, uStride, vPlane, vStride, w, h, out var voidRatio, out var crazyRatio);
+
+            // 云端录像本身损坏时，libde265 会把坏片放大成整帧随机色马赛克，后面每一帧都跟着坏。
+            // 这种帧不覆盖上一帧画面，保留上一张继续走时间轴，比露一片马赛克好看。首帧没有历史可留，照常出图。
+            if (_frameCount > 0 && (voidRatio >= DamagedVoidThreshold || crazyRatio >= DamagedCrazyThreshold))
+            {
+                _damagedFrames++;
+                if (Debug) Console.WriteLine($"[dec] 跳过损坏帧 #{_frameCount} void={voidRatio:F3} crazy={crazyRatio:F3}");
+                _frameCount++;
+                return true;
+            }
+
             // 首帧尺寸可能比参数集里的大：不扩缓冲就会写越界（AccessViolation）
             var need = w * h * 4;
             if (bgra.Length < need) bgra = new byte[need];
 
             ConvertYuv420((byte*)yPlane, yStride, (byte*)uPlane, uStride, (byte*)vPlane, vStride, bgra, w, h);
 
-            // 解码空出来的底部几行是亮绿色，整帧丢会卡住整路；只把绿边裁掉。
-            // 裁掉的行数按这一路见过的最大值固定下来，避免每帧高度跳 2 行、画面跟着抖。
+            // 丢包时没解出来的底部会留在 YUV 全 0（转出来是一片亮绿）。
+            // 全宽的细绿边直接裁；半宽或缺得多的块不裁（裁了画面会跳），按上一帧补齐。
             if (w != _fullWidth || h != _fullHeight)
             {
                 _fullWidth = w;
                 _fullHeight = h;
                 _cropRows = 0;
             }
-            var crop = BottomGreenRows(bgra, w, h);
-            // 上限按 h/8 给：4K 机的编码高度常比画面多一两行 CTU，绿边可能超过 30 行；
-            // 再大就不像是「补不出来的空行」了，宁可留着也不要一裁裁掉半屏。
-            if (crop > _cropRows && crop <= Math.Max(4, h / 8)) _cropRows = crop;
-            if (_cropRows > 0) h -= _cropRows;
-
-            if (_cropRows > 0 && _cropRows != _cropLogged)
-            {
-                _cropLogged = _cropRows;
-                CameraOpenLog.Write($"画面尺寸 {_fullWidth}x{_fullHeight}，底部绿边裁掉 {_cropRows} 行");
-            }
+            h -= RepairBottomArtifact(bgra, w, h);
 
             if (w != _width || h != _height) { _width = w; _height = h; }
 
@@ -738,53 +830,239 @@ public sealed class CameraVideoDecoder : IDisposable
         }
     }
 
+    /// <summary>被判定为损坏、没有上屏的帧数（云端录像本身坏掉的那段花屏帧）。</summary>
+    public int DamagedFrames => _damagedFrames;
+
     /// <summary>
-    /// 从画面底部往上找连续的绿色空行，返回要裁掉的行数。
-    /// 绿边不一定正好贴着最底：它下面可能还有几行黑边，所以先往上找最近的一条绿行，再向上数连续段。
+    /// 转 BGRA 之前按色度平面统计：空白区域占比（U/V 都是 0）、离群色度占比（离中性灰过远的非空白采样点）。
+    /// 随机色花屏的色度值接近均匀分布，离群占比会明显高于真实画面；大片没解出来的区域则空白占比很高。
     /// </summary>
-    private static int BottomGreenRows(byte[] bgra, int w, int h)
+    private static unsafe void MeasurePlanes(IntPtr uPlane, int uStride, IntPtr vPlane, int vStride, int w, int h, out double voidRatio, out double crazyRatio)
     {
-        var samples = Math.Max(1, w / 4);
-        var threshold = Math.Max(2, samples / 100); // 一行里 1% 的采样点是绿的就认为这行是绿边
-        var maxScan = Math.Min(96, h / 4);
-
-        int GreenCount(int y)
+        var cw = (w + 1) / 2;
+        var ch = (h + 1) / 2;
+        long voids = 0, crazy = 0, sampled = 0;
+        var u = (byte*)uPlane;
+        var v = (byte*)vPlane;
+        for (var row = 0; row < ch; row++)
         {
-            var offset = y * w * 4;
-            var green = 0;
-            for (var x = 0; x < w; x += 4)
+            var ur = u + row * uStride;
+            var vr = v + row * vStride;
+            for (var col = 0; col < cw; col++)
             {
-                var i = offset + x * 4;
-                if (bgra[i] < 32 && bgra[i + 1] > 80 && bgra[i + 2] < 32) green++;
+                var uu = ur[col];
+                var vv = vr[col];
+                if (uu == 0 && vv == 0) { voids++; continue; }
+                if ((row & 1) == 0 && (col & 1) == 0)
+                {
+                    sampled++;
+                    var du = Math.Abs(uu - 128);
+                    var dv = Math.Abs(vv - 128);
+                    if (du * du + dv * dv > 4900) crazy++;
+                }
             }
-            return green;
         }
+        voidRatio = (double)voids / (cw * ch);
+        crazyRatio = sampled == 0 ? 0 : (double)crazy / sampled;
+    }
 
-        var lastGreen = -1;
-        for (var y = h - 1; y >= h - maxScan; y--)
+    /// <summary>
+    /// 丢包时没解出来的底部会留在 YUV 全 0（转出来正好是 <c>0,135,0</c> 的亮绿）。
+    /// 全宽、不高的绿边直接裁掉；半宽的缺块或很高的缺块不裁——裁了画面会上下跳，
+    /// 改用上一帧同一位置的像素补回去，没有历史就沿用缺块上方最后一行。
+    /// 返回要裁掉的行数（0 = 保持整幅画面）。
+    /// </summary>
+    private int RepairBottomArtifact(byte[] bgra, int w, int h)
+    {
+        var band = FindBottomVoidBand(bgra, w, h, out var fullRowRatio);
+
+        if (band > 0)
         {
-            if (GreenCount(y) < threshold) continue;
-            lastGreen = y;
-            break;
+            // 全宽的空行是编码器没填的整行，裁掉最干净；半宽的块裁了会丢掉旁边的真实画面
+            if (fullRowRatio >= 0.9 && band <= Math.Max(4, h / 6))
+            {
+                if (band > _cropRows) _cropRows = band;
+            }
+            else
+            {
+                PatchVoidRows(bgra, w, h, h - band);
+            }
         }
-        if (lastGreen < 0) return 0;
 
-        var top = lastGreen;
+        var crop = Math.Min(_cropRows, Math.Max(0, h - 2));
+        if (crop > 0)
+        {
+            // 已经按老办法裁过一条的流：裁切之外新长出来的缺块也要补掉
+            var visible = h - crop;
+            var bandTop = h - band;
+            if (band > 0 && bandTop < visible)
+                PatchVoidRows(bgra, w, h, bandTop, visible);
+        }
+
+        RememberCleanBottom(bgra, w, h, h - crop);
+
+        if (band > 0 && (band != _voidLogged || crop != _cropLogged))
+        {
+            _voidLogged = band;
+            _cropLogged = crop;
+            CameraOpenLog.Write(crop > 0
+                ? $"{DeviceTag()} 画面尺寸 {w}x{h}，底部绿边裁掉 {crop} 行"
+                : $"{DeviceTag()} 画面尺寸 {w}x{h}，底部缺块 {band} 行，已按上一帧补齐");
+        }
+
+        return crop;
+    }
+
+    /// <summary>
+    /// 从画面底部往上找连续的空像素行，返回缺块高度；<paramref name="fullRowRatio"/> 是全宽行占缺块的比例。
+    /// 绿边不一定正好贴着最底：下面可能还有几行黑边，所以允许中间断两三行。
+    /// </summary>
+    private static int FindBottomVoidBand(byte[] bgra, int w, int h, out double fullRowRatio)
+    {
+        fullRowRatio = 0;
+        var step = 8;
+        var samples = Math.Max(1, (w + step - 1) / step);
+        var maxScan = h;
+        var top = h;
         var gap = 0;
-        for (var y = lastGreen; y >= h - maxScan; y--)
+        var greenRows = 0;
+        var fullRows = 0;
+
+        int RowVoidCount(int y)
         {
-            if (GreenCount(y) >= threshold)
-            {
-                top = y;
-                gap = 0;
-            }
-            else if (++gap > 2)
-            {
-                break;
-            }
+            var row = y * w * 4;
+            var count = 0;
+            for (var x = 0; x < w; x += step)
+                if (IsDecoderVoid(bgra, row + x * 4)) count++;
+            return count;
         }
 
-        return h - top;
+        for (var y = h - 1; y >= h - maxScan && y >= 0; y--)
+        {
+            var fraction = (double)RowVoidCount(y) / samples;
+            if (fraction < 0.2)
+            {
+                if (++gap > 3) break;
+                continue;
+            }
+
+            gap = 0;
+            top = y;
+            greenRows++;
+            if (fraction >= 0.9) fullRows++;
+        }
+
+        var band = h - top;
+        if (band < 2) return 0;
+        fullRowRatio = greenRows == 0 ? 0 : (double)fullRows / band;
+        return band;
+    }
+
+    /// <summary>解码器没写过的像素：YUV 全 0 → BGRA 就是 0,135,0 的纯绿。</summary>
+    private static bool IsDecoderVoid(byte[] p, int i)
+        => p[i] <= 10 && p[i + 1] >= 118 && p[i + 1] <= 152 && p[i + 2] <= 10;
+
+    /// <summary>把一段里的空像素补掉：优先用上一帧同位置，其次沿用缺块上方最后一行。</summary>
+    private void PatchVoidRows(byte[] bgra, int w, int h, int from, int toExclusive = -1)
+    {
+        if (toExclusive < 0) toExclusive = h;
+        if (from >= toExclusive) return;
+
+        EnsurePatch(w, h);
+        var rowBytes = w * 4;
+        var fallbackTop = Math.Max(0, from - 1);
+        var fallbackRow = fallbackTop * rowBytes;
+        var history = _patchReady;
+
+        for (var y = from; y < toExclusive; y++)
+        {
+            var row = y * rowBytes;
+            var patchRow = (y - _patchTop) * rowBytes;
+            var useHistory = history && y >= _patchTop && y < _patchTop + _patchRows;
+
+            for (var x = 0; x < w; x++)
+            {
+                var i = row + x * 4;
+                if (!IsDecoderVoid(bgra, i)) continue;
+
+                if (useHistory)
+                {
+                    var j = patchRow + x * 4;
+                    if (!IsDecoderVoid(_patch!, j))
+                    {
+                        bgra[i] = _patch![j];
+                        bgra[i + 1] = _patch[j + 1];
+                        bgra[i + 2] = _patch[j + 2];
+                        bgra[i + 3] = 255;
+                        continue;
+                    }
+                }
+                else if (history && y < _patchTop)
+                {
+                    // 缺块比参考条还高（整帧都空）：用参考条顶行往上顶着，别留一片黑
+                    var j = x * 4;
+                    if (!IsDecoderVoid(_patch!, j))
+                    {
+                        bgra[i] = _patch![j];
+                        bgra[i + 1] = _patch[j + 1];
+                        bgra[i + 2] = _patch[j + 2];
+                        bgra[i + 3] = 255;
+                        continue;
+                    }
+                }
+
+                if (y > fallbackTop)
+                {
+                    var k = fallbackRow + x * 4;
+                    if (!IsDecoderVoid(bgra, k))
+                    {
+                        bgra[i] = bgra[k];
+                        bgra[i + 1] = bgra[k + 1];
+                        bgra[i + 2] = bgra[k + 2];
+                        bgra[i + 3] = 255;
+                        continue;
+                    }
+                }
+
+                // 整帧都缺（极少见）时至少别再是绿色
+                bgra[i] = 0;
+                bgra[i + 1] = 0;
+                bgra[i + 2] = 0;
+                bgra[i + 3] = 255;
+            }
+        }
+    }
+
+    /// <summary>参考帧按条存：只留画面下方一段，3K 一路约 6MB，不跟整帧一起涨。</summary>
+    private void EnsurePatch(int w, int h)
+    {
+        var rows = Math.Min(h, Math.Max(64, h / 3));
+        if (_patch != null && _patchW == w && _patchH == h && _patchRows == rows) return;
+
+        _patch = new byte[w * rows * 4];
+        _patchW = w;
+        _patchH = h;
+        _patchRows = rows;
+        _patchTop = h - rows;
+        _patchReady = false;
+    }
+
+    /// <summary>把这一帧底部还没裁掉的部分留作下一帧的参考。</summary>
+    private void RememberCleanBottom(byte[] bgra, int w, int h, int visibleH)
+    {
+        EnsurePatch(w, h);
+        var rowBytes = w * 4;
+        var top = Math.Max(_patchTop, 0);
+        var bottom = Math.Min(visibleH, h);
+        if (bottom <= top)
+        {
+            _patchReady = false;
+            return;
+        }
+
+        Buffer.BlockCopy(bgra, top * rowBytes, _patch!, (top - _patchTop) * rowBytes,
+            (bottom - top) * rowBytes);
+        _patchReady = true;
     }
 
     /// <summary>BT.709 limited range 的 4:2:0 8bit → BGRA，按行并行。</summary>
@@ -823,6 +1101,8 @@ public sealed class CameraVideoDecoder : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         try { _source?.Dispose(); } catch { }
         try { _vt?.Dispose(); } catch { }
         try { if (_hevc != IntPtr.Zero) de265_free_decoder(_hevc); } catch { }

@@ -1,9 +1,10 @@
 ﻿# Self-contained single-file publish (distribution size follows this script)
-# Usage: .\scripts\publish-sc.ps1 [-Rid win-x64] [-BuildChannel stable|test] [-BuildTestNo N]
+# Usage: .\scripts\publish-sc.ps1 [-Rid win-x64] [-BuildChannel stable|test] [-BuildStage alpha|beta|rc] [-BuildTestNo N]
 param(
     [string]$Rid = "win-x64",
     [string]$Configuration = "Release",
     [ValidateSet("stable", "test")][string]$BuildChannel = "stable",
+    [ValidateSet("alpha", "beta", "rc")][string]$BuildStage = "beta",
     [int]$BuildTestNo = 1
 )
 
@@ -27,6 +28,7 @@ dotnet publish $proj `
     -p:DebugType=none `
     -p:DebugSymbols=false `
     -p:BuildChannel=$BuildChannel `
+    -p:BuildStage=$BuildStage `
     -p:BuildTestNo=$BuildTestNo `
     -o $out
 

@@ -5,6 +5,9 @@
 `shared.md`（两个平台都能感知的改动）。发版时由 `scripts/changelog.ps1 -Seal` 一次封存
 全部平台，按 `Windows / macOS / 共用` 分组写进本文件，请勿手工调整版本顺序。
 
+对外发版文案单独写在 `unreleased/release-notes.md`（边改边写、一句话一条），封存时原样生成
+`publish/release/<版本>/RELEASE-NOTES.md` 与 `changelog/release-notes/<版本>.md`，更新弹窗与 GitHub Release 都用它；本文件只留逐条明细归档。
+
 版本号与 tag 是全平台共享的：一个版本节里同时记录 Windows 与 macOS 的变化，
 更新弹窗按 `-Notes -Platform windows|macos` 各取自己那一份。
 

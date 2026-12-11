@@ -495,6 +495,18 @@
         <Style Selector="ToggleButton.Switch:checked /template/ Ellipse#Thumb">
             <Setter Property="Canvas.Left" Value="20"/>
         </Style>
+        <!-- 未回读：滑块停中间、轨道回到中性色，不把「不知道」画成「关闭」 -->
+        <Style Selector="ToggleButton.Switch.unknown">
+            <Setter Property="Background" Value="{DynamicResource SwitchOffBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource ThumbBrush}"/>
+            <Setter Property="Opacity" Value="0.72"/>
+        </Style>
+        <Style Selector="ToggleButton.Switch.unknown /template/ Border#Track">
+            <Setter Property="BorderBrush" Value="{DynamicResource SwitchOffStrokeBrush}"/>
+        </Style>
+        <Style Selector="ToggleButton.Switch.unknown /template/ Ellipse#Thumb">
+            <Setter Property="Canvas.Left" Value="12"/>
+        </Style>
         <Style Selector="ToggleButton.Switch:disabled">
             <Setter Property="Opacity" Value="0.4"/>
         </Style>
@@ -1545,14 +1557,14 @@
              两处都自带控模板 —— 用 Fluent 默认模板时，hover 会由主题铺一层偏白的底，
              在深色窗头上看着就是「闪一下白」；这里自己画 Border#Bd，hover 只加一层很淡的白 ======== -->
         <Style Selector="Button.PlayerIc">
-            <Setter Property="Height" Value="34"/>
-            <Setter Property="Padding" Value="12,0"/>
-            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}"/>
             <Setter Property="Foreground" Value="{DynamicResource PlayerIcFgBrush}"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Focusable" Value="False"/>
@@ -1792,6 +1804,27 @@
         </Style>
         <Style Selector="TextBox /template/ TextBlock#PART_FloatingWatermark">
             <Setter Property="Foreground" Value="{DynamicResource WatermarkBrush}"/>
+        </Style>
+        <!-- 胶囊内输入框：主窗口与桌面独立窗共用同一套无边框外观。
+             必须放在通用 TextBox 的聚焦样式之后：Avalonia 会按样式声明顺序覆盖同优先级规则，
+             放前面会被后面的 TextBox:focus 重新描出一圈，桌面窗于是出现双层边框。 -->
+        <Style Selector="TextBox.SearchInline">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="2,0,10,0"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="TextBox.SearchInline /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.SearchInline:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
         </Style>
         <!-- 数字框 / 时间框内部的 TextBox 自带边框，会和外框叠成双层，统一压平 -->
         <Style Selector="NumericUpDown /template/ TextBox">

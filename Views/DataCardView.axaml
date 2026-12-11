@@ -57,8 +57,18 @@
     </UserControl.Styles>
 
     <Panel>
+    <!-- 天气卡：1:1 复用 Zonex 天气组件（今日实况 + 逐时 / 一周曲线），绑定首页同一份预报。
+         外边距与下面几张数据卡一致（14,12,14,0），卡面由外壳 TrendCard 统一给。 -->
+    <Border IsVisible="{Binding ShowWeatherCard}" Margin="14,12,14,0">
+        <ctl:WeatherCardControl Forecast="{Binding Main.WeatherForecast}"
+                                CityName="{Binding Main.WeatherCity}"
+                                UpdatedText="{Binding Main.WeatherCardUpdatedText}"
+                                ChangeCityRequested="OnWeatherCardChangeCity" />
+    </Border>
+
     <!-- 真内容：开屏首轮同步还没收尾时整块收起，先由下面的骨架占住同样的版式，
          避免卡片从「—」或示例数据起步、读数一到再整体换一遍。 -->
+    <Panel IsVisible="{Binding !ShowWeatherCard}">
     <Panel IsVisible="{Binding !IsLoading}">
     <!-- 大卡：400×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
          数值行（大数字 + 单位，右侧两行小字）、曲线吃掉剩余高度。 -->
@@ -343,6 +353,7 @@
         <Canvas IsHitTestVisible="False">
             <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
         </Canvas>
+    </Panel>
     </Panel>
 </Panel>
 </UserControl>

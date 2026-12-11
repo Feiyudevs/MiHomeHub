@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MiHomeHub.Models;
+using MiHomeHub.Services.CameraMedia;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 
@@ -43,20 +45,23 @@ public static class CameraPlayerHost
         // 窗里两扇抢同一条会话只会互相踢）
         if (Windows.TryGetValue(device.Did, out var existing))
         {
+            if (existing.DataContext is CameraPlayerVm existingVm && existingVm.IsReview) existingVm.ShowLive();
             existing.ShowCentered();
             return;
         }
 
         var did = device.Did;
-        var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted);
+        var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted,
+            () => main.CamerasForWall);
         vm.SecondLens = secondLens;
         var window = new CameraPlayerWindow { DataContext = vm };
         Windows[did] = window;
+        // 回看里换一台：窗口不重开，就地换设备（见 SwitchReviewDevice）
+        vm.SwitchCamera = target => SwitchReviewDevice(window, main, target);
 
         window.Closed += (_, _) =>
         {
-            if (Windows.TryGetValue(did, out var current) && ReferenceEquals(current, window))
-                Windows.Remove(did);
+            Unregister(window);
             // 窗关掉：这一路自己的解码、声音、录像一起收掉（录到一半的先落盘）
             vm.Dispose();
             Changed?.Invoke();
@@ -69,11 +74,91 @@ public static class CameraPlayerHost
         _ = vm.StartCameraLive();
     }
 
+    /// <summary>
+    /// 在这台摄像头的同一扇窗里打开回看。窗还没开就先建窗，但不开实时流；
+    /// 已经开着就只切内容，不另开一扇回看窗。
+    /// </summary>
+    /// <paramref name="focusEvent">非空时打开云回看后自动定位到这条事件并播放。</paramref>
+    public static void OpenReview(MainViewModel main, MijiaDevice device, CameraReviewMode mode,
+        CameraCloudEvent? focusEvent = null)
+    {
+        if (string.IsNullOrEmpty(device.Did)) return;
+
+        if (Windows.TryGetValue(device.Did, out var existing))
+        {
+            if (existing.DataContext is CameraPlayerVm vm) vm.EnterReview(mode, focusEvent);
+            existing.ShowCentered();
+            return;
+        }
+
+        var did = device.Did;
+        var player = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen,
+            cameras: () => main.CamerasForWall);
+        var window = new CameraPlayerWindow { DataContext = player };
+        Windows[did] = window;
+        // 回看里的摄像头下拉：换一台就地换，不重开窗口
+        player.SwitchCamera = target => SwitchReviewDevice(window, main, target);
+
+        window.Closed += (_, _) =>
+        {
+            Unregister(window);
+            player.Dispose();
+            Changed?.Invoke();
+        };
+
+        player.EnterReview(mode, focusEvent);
+        window.ShowCentered((Windows.Count - 1) * 28);
+        Changed?.Invoke();
+    }
+
     /// <summary>按设备关窗。</summary>
     public static void CloseFor(string? did)
     {
         if (did is not { Length: > 0 }) return;
         if (Windows.TryGetValue(did, out var window)) window.Close();
+    }
+
+    /// <summary>
+    /// 回看窗里换一台摄像头：同一扇窗就地换设备、重建回看内容，仍停在原来的云 / SD 模式。
+    /// <para>
+    /// 目标那台已经有一扇窗开着（实时或回看）时不另解一路：把那扇唤起并按同一模式切过去，
+    /// 当前这扇收掉——一台摄像头始终只有一扇窗。
+    /// </para>
+    /// </summary>
+    private static void SwitchReviewDevice(CameraPlayerWindow window, MainViewModel main, string did)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (window.DataContext is not CameraPlayerVm vm) return;
+        if (string.Equals(did, vm.Did, StringComparison.Ordinal)) return;
+
+        if (main.CameraByDid(did) is not { } target) return;
+
+        var mode = vm.Review is { IsSd: true } ? CameraReviewMode.Sd : CameraReviewMode.Cloud;
+
+        if (Windows.TryGetValue(did, out var existing) && !ReferenceEquals(existing, window))
+        {
+            if (existing.DataContext is CameraPlayerVm opened) opened.EnterReview(mode);
+            existing.ShowCentered();
+            // 当前这扇已经没有意义：那台的窗已经在了，收掉它，别留两扇看同一台
+            window.Close();
+            main.Log(target.Name + " 回看已在另一扇窗口打开，切到那一扇");
+            return;
+        }
+
+        // 先摘掉旧 did 的登记再换设备：换完 vm.Did 就是新那台了
+        var previousDid = vm.Did;
+        Windows.Remove(previousDid);
+        vm.SwitchDevice(target, mode);
+        Windows[target.Did] = window;
+        main.Log($"回看窗口已切换到 {target.Name}（{(mode == CameraReviewMode.Cloud ? "云回看" : "SD 卡")}）");
+        Changed?.Invoke();
+    }
+
+    /// <summary>按窗口实例注销：回看里换设备后，登记用的 did 已经不是开窗时那个了。</summary>
+    private static void Unregister(CameraPlayerWindow window)
+    {
+        foreach (var key in Windows.Where(p => ReferenceEquals(p.Value, window)).Select(p => p.Key).ToList())
+            Windows.Remove(key);
     }
 
     /// <summary>退出程序前收尾：先把每扇窗里正录着的那一段补完 moov，再统一关窗。</summary>

@@ -322,7 +322,8 @@ internal sealed class GlassBackdropHost : IDisposable
 
         // 从「保留窗口、摘掉内容」的状态恢复：窗口一直可见，采样没丢，直接打开内容即可，
         // 千万不要在这里再 Reassert/重采（那正是「先亮一帧再闪进模糊」的来源）。
-        if (_contentSuppressed)
+        // 落位（SeatBehind）这一拍不算恢复：那时卡还 cloak 着，内容必须保持关着（见 _seatSuppressOnAttach）。
+        if (_contentSuppressed && !_seatSuppressOnAttach)
         {
             _contentSuppressed = false;
             if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
@@ -350,6 +351,15 @@ internal sealed class GlassBackdropHost : IDisposable
             _attachedScale = _scale;
             _lastWUnit = wUnit;
             _lastHUnit = hUnit;
+            // ⭐ 落位这一拍：合成层刚建好、内容默认是打开的，而后面还要建材质图（几十毫秒）。
+            // 这段时间里宿主窗口已经上屏了，DWM 会把那块只有磨砂、没有卡片的底板真合成出去 ——
+            // 一块接一块建窗时，用户看到的就是「连续闪几次模糊底」。所以一挂上就先关内容，
+            // 等 PrimeForShow 和卡片首帧同一拍再打开（窗口保持可见，采样不丢）。
+            if (_seatSuppressOnAttach)
+            {
+                try { ZonexGlassSetContentVisible(_handle, 0); } catch { }
+                _contentSuppressed = true;
+            }
             ZonexGlassResize(_handle, wUnit, hUnit);
         }
         else
@@ -520,13 +530,31 @@ internal sealed class GlassBackdropHost : IDisposable
         {
             if (_unified) return false;
             if (!Win32.GetWindowRect(owner, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
-            var ok = Sync(owner, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale,
-                (int)Math.Round(radiusDip), 0u);
+            // 这一拍建合成层时就把内容关掉（见 Sync 里的 _seatSuppressOnAttach）：
+            // 落位只负责「摆好 + 采好背景」，任何一帧都不该让磨砂单独上屏。
+            _seatSuppressOnAttach = true;
+            bool ok;
+            try
+            {
+                ok = Sync(owner, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale,
+                    (int)Math.Round(radiusDip), 0u);
+            }
+            finally
+            {
+                _seatSuppressOnAttach = false;
+            }
             if (ok) SuppressContent();
             return ok;
         }
         catch { return false; }
     }
+
+    /// <summary>
+    /// 落位（SeatBehind）这一拍要把宿主内容关着：合成层一挂上默认是可见的，
+    /// 而紧接着还要建材质图、重采背景（几十毫秒），这段时间宿主已经上屏 ——
+    /// 一块接一块建窗时用户看到的就是「连续闪几次模糊底，卡片才出来」。
+    /// </summary>
+    private bool _seatSuppressOnAttach;
 
     /// <summary>
     /// 「显示桌面」预热：在卡片窗解除 cloak **之前**把磨砂打开。

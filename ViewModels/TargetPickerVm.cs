@@ -483,6 +483,7 @@ public partial class TargetPickerVm : ObservableObject
             case "switch": return "开关";
             case "socket": return "插座";
             case "curtain": return "窗帘";
+            case "window": return "开窗器";
             case "ac": return "空调";
         }
         return device.IsSpeaker ? "音箱" : "设备";

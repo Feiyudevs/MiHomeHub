@@ -43,9 +43,12 @@ public sealed class Fmp4LiveSource : IDisposable
     private (long start, List<(long off, int size, bool key, long dur, int cto)> items)? _pending;
 
     private readonly List<int> _frameSampleSizes = new();
+    /// <summary>视频轨的 track_ID：云端 fMP4 同时带视频和 AAC 音轨，拆包只取视频。</summary>
+    private int _videoTrackId = 1;
 
     /// <summary>这一路已经给解码器送过参数集（第一帧的前置或样本自带的都算）。</summary>
     private bool _paramsSent;
+    private int _sampleLog;
 
     /// <summary>最近一次打开失败的原因；成功时是 <see cref="CameraStreamFailure.None"/>。</summary>
     public CameraStreamFailure Failure { get; private set; } = CameraStreamFailure.None;
@@ -267,17 +270,39 @@ public sealed class Fmp4LiveSource : IDisposable
         if (Debug) Console.WriteLine("[src] moov children");
         DumpChildren(payload, payload + size);
         var end = payload + size;
+        var trackId = 1;
         foreach (var (type, ps, psize) in Children(payload, end))
         {
             if (type != "trak") continue;
+            trackId = ParseTrackId(ps, psize) ?? trackId;
             var sub = Children(ps, ps + psize);
             int? mdia = null;
             foreach (var (t2, p2, s2) in sub)
             {
                 if (t2 == "mdia") { mdia = p2; ParseMdia(p2, p2 + s2); }
             }
-            if (Extradata != null) return;
+            if (Extradata != null)
+            {
+                _videoTrackId = trackId;
+                if (Debug) Console.WriteLine($"[src] video track={_videoTrackId}");
+                return;
+            }
+            trackId++;
         }
+    }
+
+    /// <summary>读 trak/tkhd 里的 track_ID，失败时返回 null 由调用方按顺序编号。</summary>
+    private int? ParseTrackId(int start, int end)
+    {
+        foreach (var (type, ps, _) in Children(start, end))
+        {
+            if (type != "tkhd") continue;
+            var version = _buf[ps];
+            var p = ps + 4 + (version == 1 ? 16 : 8);
+            if (p + 4 > _buf.Length) return null;
+            return (int)ReadU32(p);
+        }
+        return null;
     }
 
     private void ParseMdia(int start, int end)
@@ -359,16 +384,23 @@ public sealed class Fmp4LiveSource : IDisposable
             long trafBase = baseData;
             var samples = new List<(int size, bool key, long dur, int cto)>();
             int? dataOffset = null;
+            var videoTrack = true;
 
             foreach (var (t2, p2, s2) in Children(ps, ps + psize))
             {
+                if (!videoTrack) continue;
                 switch (t2)
                 {
                     case "tfhd":
                     {
                         var flags = ReadFlags(p2);
                         var track = (int)ReadU32(p2 + 4);
-                        if (track != 1 && _frameSampleSizes.Count > 0) { /* 仍按视频轨处理 */ }
+                        if (Debug) Console.WriteLine($"[src] traf track={track} video={_videoTrackId}");
+                        if (_videoTrackId > 0 && track != _videoTrackId)
+                        {
+                            videoTrack = false;
+                            break;
+                        }
                         var q = p2 + 8;
                         if ((flags & 0x01) != 0) { trafBase = (long)ReadU64(q); q += 8; }
                         if ((flags & 0x02) != 0) q += 4;
@@ -462,6 +494,8 @@ public sealed class Fmp4LiveSource : IDisposable
             // 所以只在这一路的第一帧补一次（解码器还没拿到参数集的时候），之后一律以样本自带的为准：
             // 4K 机型的 hvcC 和样本尺寸差得更多，每个关键帧都重新前置会让底部留出绿边。
             var extra = MissingParameterSets(sample);
+            if (Debug && _sampleLog < 3)
+                Console.WriteLine($"[src] prepend params {extra.Length}B");
             ms.Write(extra, 0, extra.Length);
             _paramsSent = true;
         }
@@ -471,16 +505,23 @@ public sealed class Fmp4LiveSource : IDisposable
         }
 
         var p = 0;
+        var nalLog = 0;
+        if (Debug && _sampleLog < 3)
+            Console.WriteLine($"[src] sample#{_sampleLog} key={key} bytes={sample.Length} head={sample[0]:X2}{sample[1]:X2}{sample[2]:X2}{sample[3]:X2}{sample[4]:X2}{sample[5]:X2}");
         while (p + NalLengthSize <= sample.Length)
         {
             var len = 0;
             for (var i = 0; i < NalLengthSize; i++) len = (len << 8) | sample[p + i];
             p += NalLengthSize;
             if (len <= 0 || p + len > sample.Length) break;
+            if (Debug && _sampleLog < 3 && nalLog < 4)
+                Console.WriteLine($"[src] sample#{_sampleLog} key={key} len={sample.Length} nal={len}");
+            nalLog++;
             ms.Write(StartCode, 0, StartCode.Length);
             ms.Write(sample, p, len);
             p += len;
         }
+        _sampleLog++;
 
         return ms.ToArray();
     }
@@ -503,31 +544,24 @@ public sealed class Fmp4LiveSource : IDisposable
         }
 
         using var ms = new MemoryStream(ParameterSets.Length);
-        var q = 0;
-        while (q + 3 <= ParameterSets.Length)
+        var search = 0;
+        while (true)
         {
-            if (!(ParameterSets[q] == 0 && ParameterSets[q + 1] == 0 && ParameterSets[q + 2] == 1))
-            {
-                q++;
-                continue;
-            }
+            var code = CameraVideoDecoder.FindStartCode(ParameterSets, search, out _, out var nalStart);
+            if (code < 0) break;
 
-            var start = q + 3;
-            if (start < ParameterSets.Length && ParameterSets[start] == 0) start++;
-            var next = start;
-            while (next + 3 <= ParameterSets.Length)
-            {
-                if (ParameterSets[next] == 0 && ParameterSets[next + 1] == 0 && ParameterSets[next + 2] == 1) break;
-                next++;
-            }
+            var next = CameraVideoDecoder.FindStartCode(ParameterSets, nalStart, out var nextCodeStart, out _);
+            var end = next >= 0 ? nextCodeStart : ParameterSets.Length;
+            while (end > nalStart && ParameterSets[end - 1] == 0) end--;
 
-            var len = Math.Min(next, ParameterSets.Length) - start;
-            if (len > 0 && !present.Contains(NalType(ParameterSets[start])))
+            if (end > nalStart && !present.Contains(NalType(ParameterSets[nalStart])))
             {
                 ms.Write(StartCode, 0, StartCode.Length);
-                ms.Write(ParameterSets, start, len);
+                ms.Write(ParameterSets, nalStart, end - nalStart);
             }
-            q = next;
+
+            if (next < 0) break;
+            search = next;
         }
 
         return ms.ToArray();
@@ -563,6 +597,8 @@ public sealed class Fmp4LiveSource : IDisposable
                 }
             }
             ParameterSets = sets.ToArray();
+            if (Debug)
+                Console.WriteLine($"[src] params={Convert.ToHexString(ParameterSets)}");
         }
         catch
         {

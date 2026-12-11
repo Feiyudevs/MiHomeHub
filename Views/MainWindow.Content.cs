@@ -43,6 +43,16 @@ public partial class MainWindow
     private bool _presentingHiddenFrame;
     private bool _changingMainContent;
 
+    // 四个页面按需实例化：null 表示这一页还没建（首帧只建当前页，其余在首帧后空闲帧里逐个补）。
+    // 这一层引用同时是「旧树是否还被保活」的开关：ReleaseMainContent 会清空它，
+    // 否则窗口收起时被拆掉的旧页面会被这个数组拉住、回收不掉。
+    private readonly Control?[] _pageViews = new Control?[4];
+    private static readonly string[] PageHostNames =
+        ["HomePageHost", "RoomsPageHost", "ScenesPageHost", "HotkeysPageHost"];
+    private DispatcherTimer? _pagePrebuildTimer;
+    private int _pagePrebuildCursor;
+    private int _pagePrebuildSkips;
+
     private bool IsMainContentLoaded => _mainContentRoot is not null;
     private T? FindMainControl<T>(string name) where T : Control => _mainContentScope?.Find<T>(name);
 
@@ -55,6 +65,7 @@ public partial class MainWindow
     private Border? DeviceMask => FindMainControl<Border>("DeviceMask");
     private Border? DeviceMaskLight => FindMainControl<Border>("DeviceMaskLight");
     private DeviceDrawerView? DeviceDrawerView => FindMainControl<DeviceDrawerView>("DeviceDrawerView");
+    private DeviceInfoPopup? DeviceInfoPopup => FindMainControl<DeviceInfoPopup>("DeviceInfoPopup");
     private VoicePanelView? VoicePanelView => FindMainControl<VoicePanelView>("VoicePanelView");
     private MusicPanelView? MusicPanelView => FindMainControl<MusicPanelView>("MusicPanelView");
     private HomePanelView? HomePanelView => FindMainControl<HomePanelView>("HomePanelView");
@@ -144,15 +155,20 @@ public partial class MainWindow
         _changingMainContent = true;
         MiHomeHub.Services.RuntimeDiagnostics.Phase("content.build");
         var buildSw = System.Diagnostics.Stopwatch.StartNew();
+        long loadMs = 0, attachMs = 0;
         try
         {
             var built = TemplateContent.Load(template.Content)
                 ?? throw new InvalidOperationException("Main window content could not be constructed.");
+            loadMs = buildSw.ElapsedMilliseconds;
             var root = built.Result;
             root.DataContext = DataContext;
             _mainContentRoot = root;
             _mainContentScope = built.NameScope;
             SurfaceContentHost.Content = root;
+            attachMs = buildSw.ElapsedMilliseconds;
+            // 开屏只付当前页的钱：没选中的三页留空，首帧之后再由 SchedulePagePrebuild 补
+            EnsurePage(Vm?.SelectedNavIndex ?? 0);
             WireNavSlider();
             WireRoomReorder();
             WirePageTopFade();
@@ -165,6 +181,7 @@ public partial class MainWindow
                 if (vm.IsHomeOpen) { AlignHomePanel(); HomePanelView?.Animate(true); }
                 if (vm.IsVoiceOpen) { AlignVoicePanel(); VoicePanelView?.Animate(true); }
                 if (vm.IsMusicOpen) { AlignMusicPanel(); MusicPanelView?.Animate(true); }
+                SchedulePagePrebuild(vm.SelectedNavIndex);
             }, DispatcherPriority.Loaded);
         }
         catch (Exception ex)
@@ -176,9 +193,91 @@ public partial class MainWindow
         {
             _changingMainContent = false;
             MiHomeHub.Services.RuntimeDiagnostics.Phase("idle");
+            // load / attach 分开记：首帧前的大头到底是实例化整棵树，还是绑上视觉树那一拍
             if (buildSw.ElapsedMilliseconds > 200)
-                MiHomeHub.Services.RuntimeDiagnostics.Note($"content.build {buildSw.ElapsedMilliseconds}ms");
+                MiHomeHub.Services.RuntimeDiagnostics.Note(
+                    $"content.build {buildSw.ElapsedMilliseconds}ms load={loadMs} attach={attachMs - loadMs}");
         }
+    }
+
+    /// <summary>
+    /// 建第 <paramref name="index"/> 页并塞进它的宿主，已经建过就直接返回。
+    /// 开屏只建当前页；另外三页由 <see cref="SchedulePagePrebuild"/> 在首帧之后逐页补上。
+    /// </summary>
+    internal void EnsurePage(int index)
+    {
+        if (index < 0 || index >= _pageViews.Length) return;
+        if (_pageViews[index] is not null) return;
+        if (_mainContentScope is null) return;
+        if (FindMainControl<ContentControl>(PageHostNames[index]) is not { } host) return;
+
+        Control page = index switch
+        {
+            0 => new HomeView(),
+            1 => new RoomsView(),
+            2 => new ScenesView(),
+            _ => new HotkeysView(),
+        };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _pageViews[index] = page;
+        host.Content = page;
+        // 每页多少钱单独记一笔：以后要判断「开屏慢」是首页本身贵还是这层调度没排好，直接看这条
+        if (sw.ElapsedMilliseconds >= 40)
+            RuntimeDiagnostics.Note($"page.build {index} {sw.ElapsedMilliseconds}ms");
+    }
+
+    /// <summary>
+    /// 首帧之后把还没建的页面补上：每次定时器只建一页，建完立刻把控制权交回消息循环。
+    /// 这样既不会让开屏背四页的成本，也不会在用户第一次切页时才现建、卡那一下。
+    /// 没有先建当前页（用户已经切走）时优先建离开的那页，避免来回切还空白。
+    /// </summary>
+    private void SchedulePagePrebuild(int current)
+    {
+        _pagePrebuildCursor = Math.Clamp(current, 0, _pageViews.Length - 1);
+        _pagePrebuildSkips = 0;
+        _pagePrebuildTimer ??= new DispatcherTimer(DispatcherPriority.Background)
+        {
+            // 650ms 起跳：躲开开屏最忙的那一段（首屏布局 + 桌面卡落位）；
+            // 每页建完隔这么久再建下一页，中间够消息循环把布局和输入处理完。
+            Interval = TimeSpan.FromMilliseconds(650),
+        };
+        _pagePrebuildTimer.Tick -= OnPagePrebuildTick;
+        _pagePrebuildTimer.Tick += OnPagePrebuildTick;
+        _pagePrebuildTimer.Start();
+    }
+
+    private void StopPagePrebuild()
+    {
+        _pagePrebuildTimer?.Stop();
+        _pagePrebuildTimer = null;
+    }
+
+    private void OnPagePrebuildTick(object? sender, EventArgs e)
+    {
+        // 树被拆了（收进托盘）/ 窗口被关掉：没必要再建
+        if (_mainContentRoot is null || _memoryTrimmersClosed)
+        {
+            StopPagePrebuild();
+            return;
+        }
+        // 首拉还没收尾（设备/场景/读数正在回填，布局最忙）时先让路：
+        // 预建是为了「切过去不卡」，不该反过来把开屏这一下拖出一次长卡顿。
+        // 最多让路 20 次（约 13 秒），之后不管加载状态都补建，别让页面一直缺着。
+        if (Vm is { SyncPending: true } && _pagePrebuildSkips < 20)
+        {
+            _pagePrebuildSkips++;
+            return;
+        }
+        _pagePrebuildSkips = 0;
+        for (var step = 0; step < _pageViews.Length; step++)
+        {
+            var index = (_pagePrebuildCursor + step) % _pageViews.Length;
+            if (_pageViews[index] is not null) continue;
+            EnsurePage(index);
+            _pagePrebuildCursor = index + 1;
+            return;
+        }
+        StopPagePrebuild();
     }
 
     private void ReleaseMainContent()
@@ -198,6 +297,8 @@ public partial class MainWindow
                 if (control is ComboBox combo) combo.IsDropDownOpen = false;
                 if (control is Button button) button.Flyout?.Hide();
             }
+            StopPagePrebuild();
+            Array.Clear(_pageViews, 0, _pageViews.Length);
             _mainContentRoot = null;
             _mainContentScope = null;
             SurfaceContentHost.Content = null;
@@ -244,6 +345,9 @@ public partial class MainWindow
         {
             var navStarted = Vm?.NavSwitchStartedAtMs ?? Environment.TickCount64;
             var navIndex = Vm?.SelectedNavIndex ?? 0;
+            // 目标页要是还没建（用户比空闲预建更快地切过去），就在这一拍同步建出来：
+            // 早于 Carousel 重新布局，不会看到一帧空白页。
+            EnsurePage(navIndex);
             // 入场动画必须在卡片上屏之前挂好：Layout 优先级（高于 Render）先把新页的
             // 容器实例化、布局跑完，Render 再动手，于是这一帧还没有「亮着的卡片」，
             // 也就不会出现「整页设备先闪一下、再从头淡入」的观感。
@@ -562,7 +666,7 @@ public partial class MainWindow
     private long _lastEnterAt;
 
     /// <summary>
-    /// 切页/切房间后让该页各列表里的卡片依次从右侧向左移入并淡入（最多错开 10 张，避免长列表拖太久）。
+    /// 切页/切房间后让该页各列表里的卡片轻轻上浮淡入（最多错开 10 张，避免长列表拖太久）。
     /// 设备这类可回收列表自己管入场（<see cref="RecyclingItemsControl.BeginEnterReveal"/>）：
     /// 这一帧之后才实例化的容器也会在准备阶段就归零，不会先亮一次再重放。
     /// </summary>

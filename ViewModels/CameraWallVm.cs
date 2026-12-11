@@ -67,39 +67,72 @@ public partial class CameraWallVm : ObservableObject
 
     public bool ShowFirewallNotice => FirewallNeedAllow;
 
+    /// <summary>大屏判断需要放行：把每一格失败时的「放行」一起挂出来 / 收起。</summary>
+    partial void OnFirewallNeedAllowChanged(bool value)
+    {
+        foreach (var tile in Tiles) tile.FirewallAllowOffered = value;
+    }
+
+    /// <summary>等管理员确认期间，每一格的放行键一起置灰。</summary>
+    partial void OnFirewallBusyChanged(bool value)
+    {
+        foreach (var tile in Tiles) tile.FirewallBusy = value;
+    }
+
     /// <summary>提示条下面那行：不在放行流程里就给默认说明，放行中 / 失败才换成实际结果。</summary>
     public string FirewallHint => FirewallMessage.Length > 0
         ? FirewallMessage
         : "放行后这一屏会自动重连；被第三方安全软件拦着的，还得在它那里单独放行。";
 
     private int _firewallCheckVersion;
-    private long _firewallCheckedAt;
+    private long _firewallFailureCheckedAt;
+    private bool _firewallFailureCheckedOnce;
 
     /// <summary>
     /// 格子因为取流失败停在提示上时再看一次：大屏开着之后才改防火墙、或者一开始没拦后来拦上的，
-    /// 也能自己把放行入口挂出来。限 3 秒一次，一屏同时掉线不会把检查打成一串。
+    /// 也能自己把放行入口挂出来。第一次失败一定查——进大屏时那次严格检查可能刚跑过，
+    /// 不能被 3 秒节流挡掉；之后一屏同时掉线不会把检查打成一串。
     /// </summary>
     private void RefreshFirewallAllowOnTileFailure()
     {
         if (!PlatformInfo.IsWindows || FirewallNeedAllow) return;
-        if (Environment.TickCount64 - _firewallCheckedAt < 3000) return;
-        RefreshFirewallAllow();
+        if (_firewallFailureCheckedOnce &&
+            Environment.TickCount64 - _firewallFailureCheckedAt < 3000) return;
+        _firewallFailureCheckedOnce = true;
+        _firewallFailureCheckedAt = Environment.TickCount64;
+        RefreshFirewallAllow(offerOnFailure: true);
     }
 
     /// <summary>后台查一次要不要放行；带版本号，放行成功后晚到的旧结果不会把提示又挂回来。</summary>
-    private void RefreshFirewallAllow()
+    /// <param name="offerOnFailure">
+    /// 取流失败后放宽到「防火墙开着、取流组件没有放行规则」就挂出按钮；
+    /// 进大屏时的常驻检查仍只认明确被拦，避免没坏的时候也顶着一条提示。
+    /// </param>
+    private void RefreshFirewallAllow(bool offerOnFailure = false)
     {
         if (!PlatformInfo.IsWindows) return;
         var version = ++_firewallCheckVersion;
-        _firewallCheckedAt = Environment.TickCount64;
         _ = Task.Run(() =>
         {
-            var need = CameraFirewallCheck.NeedsAllow();
+            var need = offerOnFailure
+                ? CameraFirewallCheck.ShouldOfferOnFailure()
+                : CameraFirewallCheck.NeedsAllow();
             Dispatcher.UIThread.Post(() =>
             {
                 if (version == _firewallCheckVersion) FirewallNeedAllow = need;
             });
         });
+    }
+
+    /// <summary>
+    /// 失败时挂出来的放行提示，等屏上没有在线格子还在失败时收回：
+    /// 可能只是那一路自己缓过来了，没必要一直顶着。真被拦着的会由严格检查重新挂回来。
+    /// </summary>
+    private void RecheckFirewallAfterRecovery()
+    {
+        if (!FirewallNeedAllow) return;
+        if (Tiles.Any(t => t.IsOnline && t.ShowFailure)) return;
+        RefreshFirewallAllow();
     }
 
     /// <summary>
@@ -126,7 +159,8 @@ public partial class CameraWallVm : ObservableObject
             if (!ok)
             {
                 FirewallMessage = string.IsNullOrEmpty(error) ? "管理员确认被取消了" : error;
-                RefreshFirewallAllow();
+                // 取消 / 失败也把入口留着，用户想再试一次不用等下一次掉线
+                RefreshFirewallAllow(offerOnFailure: true);
                 return;
             }
 
@@ -274,6 +308,10 @@ public partial class CameraWallVm : ObservableObject
         var autoStart = Tiles.Count(t => t.IsCameraLive || t.IsCameraConnecting) < MaxAutoPlay;
 
         var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart);
+        // 格子上的「放行」转给大屏统一执行；状态先按当前这一屏对齐
+        tile.AllowFirewallAsync = AllowFirewall;
+        tile.FirewallAllowOffered = FirewallNeedAllow;
+        tile.FirewallBusy = FirewallBusy;
         tile.PropertyChanged += OnTileChanged;
         return tile;
     }
@@ -290,12 +328,17 @@ public partial class CameraWallVm : ObservableObject
                 ApplyAutoBudget();
         }
 
-        // 有格子因为取流失败停在提示上：顺手对一次防火墙（有没有放行、有没有被安全软件拦）
+        // 有在线格子因为取流失败停在提示上：顺手对一次防火墙（有没有放行、有没有被安全软件拦）。
+        // 离线格子不算，那和防火墙无关。
         if (e.PropertyName is nameof(CameraWallTileVm.ShowFailure)
-            && sender is CameraWallTileVm { ShowFailure: true })
+            && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true })
         {
             RefreshFirewallAllowOnTileFailure();
         }
+
+        // 失败的那几格自己恢复了：失败时挂出来的放行提示没用了，收回
+        if (e.PropertyName is nameof(CameraWallTileVm.IsCameraLive) && sender is CameraWallTileVm { IsCameraLive: true })
+            RecheckFirewallAfterRecovery();
     }
 
     private void RefreshSubtitle()

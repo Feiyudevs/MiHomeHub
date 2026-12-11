@@ -113,6 +113,18 @@ internal sealed class DesktopGlassFrame : IDisposable
             return false;
         }
 
+        // Win10 没有 DWMWA_USE_HOSTBACKDROPBRUSH（Windows 11 Build 22000 起才有）：
+        // 合成层采不到宿主背后的画面，只会画出一整块纯黑的「玻璃」——
+        // 用户反馈的「Win10 上桌面卡片背景纯黑、怎么调浓度都是黑」就是这条路。
+        // 这一代系统整卡退回窗口级 DWM 模糊（ACCENT），圆角仍由 RGN 按 20 收口，
+        // 底色 / 浓度照旧走卡面自己的半透明画刷，拖动、缩放全程实时。
+        if (!DesktopEmbed.HostBackdropSupported)
+        {
+            _failed = true;
+            DesktopLog.Write($"[{_tag}] 无 HostBackdropBrush（Win11 22000+ 才有，当前 build={Environment.OSVersion.Version.Build}）→ 改用窗口级磨砂");
+            return false;
+        }
+
         try
         {
             _host = new GlassBackdropHost(HostMarginDip, GlassBlurDip, hookOwner: false, desktopLayer: false,
@@ -182,15 +194,22 @@ internal sealed class DesktopGlassFrame : IDisposable
         }
         else
         {
-            // 宿主不可用（DLL 缺失 / 宿主没建起来 / 系统关掉透明效果）：底色与圆角全部自己来。
+            // 宿主不可用（Win10 / DLL 缺失 / 系统关掉透明效果）：底色与圆角全部自己来。
             // 圆角走 RGN 保 20px 外观 —— 这一档没有合成层磨砂要裁，RGN 的硬边看不出来；
             // 而 DWM 圆角最多 8px，卡片形状会突然变方，系统切换一次透明效果就像换了一套组件。
-            // 窗口级亚克力只在真能磨砂时上（GlassOn），系统关掉透明效果时它只会退化成实心/发黑。
+            // 窗口级模糊只在真能磨砂时上（GlassOn），系统关掉透明效果时它只会退化成实心/发黑。
             _card.CornerRadius = new CornerRadius(RadiusDip);
-            DesktopEmbed.ClearAcrylic(h);
-            if (DesktopPalette.GlassOn(look) && DesktopPalette.TintOpacity(look) > 0)
-                DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
+            // 先收 RGN 再上模糊：区域是窗口的最终形状，DWM 按它裁整扇窗（含背后那层模糊），
+            // 四角才不会露出一块方的磨砂。反过来先上模糊再改区域，有些驱动会留一帧方角。
             DesktopEmbed.RoundCorners(h, RadiusDip);
+            if (DesktopPalette.GlassOn(look))
+            {
+                DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
+                // 记一笔时间：紧接着的 Sync() 不必再补一次同样的属性
+                _lastAcrylicAtMs = Environment.TickCount64;
+            }
+            else
+                DesktopEmbed.ClearAcrylic(h);
         }
 
         Sync();
@@ -199,7 +218,15 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>把卡片矩形同步给玻璃宿主：宿主自己会做几何去重，拖动里每帧调用也不会重采背景。</summary>
     internal bool Sync()
     {
-        if (_closed || _host is null || _dragLite) return false;
+        if (_closed || _dragLite) return false;
+        if (_host is null)
+        {
+            // Win10：没有合成层，磨砂是卡窗自己那层 DWM 模糊。几何 / 显隐一变就补挂一次
+            // （显示桌面、换屏、Explorer 重启之后 DWM 会把 accent 丢掉），节流在 ReapplyAcrylic 里。
+            ReapplyAcrylic();
+            return false;
+        }
+
         var h = _handle();
         if (h == nint.Zero) return false;
 
@@ -221,6 +248,38 @@ internal sealed class DesktopGlassFrame : IDisposable
             scale, RadiusDip, 0u);
     }
 
+    /// <summary>上一次补挂窗口级模糊的时间戳（节流用，见 <see cref="ReapplyAcrylic"/>）。</summary>
+    private long _lastAcrylicAtMs;
+
+    /// <summary>
+    /// 重新挂一次窗口级 DWM 模糊（仅 Win10 / 回退路径）。原生玻璃宿主走自己的
+    /// <see cref="GlassBackdropHost.ReassertHostBackdropBrush"/>，不经过这里。
+    /// <para>
+    /// 贴桌面 / 显示桌面还原 / 换分辨率 / Explorer 重启之后，DWM 会把窗口的 accent 丢掉，
+    /// 卡面就只剩那层半透明底色（壁纸直接透上来、一点磨砂都没有）。这里补回，
+    /// 并做 500ms 节流 —— 拖动时每帧写一次属性会打断 DWM 那条模糊链。
+    /// </para>
+    /// </summary>
+    internal void ReapplyAcrylic(bool force = false)
+    {
+        if (_closed || _dragLite || UsesNativeGlass) return;
+        var now = Environment.TickCount64;
+        if (!force && now - _lastAcrylicAtMs < 500) return;
+        var h = _handle();
+        if (h == nint.Zero) return;
+        try
+        {
+            var look = DesktopHost.Look;
+            _lastAcrylicAtMs = now;
+            if (DesktopPalette.GlassOn(look))
+                DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
+        }
+        catch
+        {
+            // 补模糊失败最多是卡面少一层磨砂，绝不能把还原 / 布局流程搞崩
+        }
+    }
+
     /// <summary>卡窗还 cloak 着时先把宿主摆好、采好背景，再把内容压住，避免首帧闪动。</summary>
     internal bool SeatBehind()
     {
@@ -238,6 +297,17 @@ internal sealed class DesktopGlassFrame : IDisposable
         var h = _handle();
         if (h == nint.Zero) return;
         _host.PrimeForShow(h);
+    }
+
+    /// <summary>
+    /// 收起时立刻把玻璃内容摘掉（磨砂 / 投影一起关）：宿主是独立顶层窗，
+    /// 只 cloak 卡窗管不到它，它会自己留在桌面上亮一块空磨砂。
+    /// 只写一次可见性，比销毁宿主便宜两个数量级 —— 收起的第一步就是这一下。
+    /// </summary>
+    internal void SuppressForHide()
+    {
+        if (_closed) return;
+        try { _host?.SuppressContent(); } catch { }
     }
 
     /// <summary>宿主翻到卡内容上面时重新钉回正下方。</summary>

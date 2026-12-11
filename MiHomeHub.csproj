@@ -20,13 +20,17 @@
     <Version>1.1.3</Version>
     <AssemblyVersion>1.1.3.0</AssemblyVersion>
     <FileVersion>1.1.3.0</FileVersion>
-    <!-- 构建通道：stable 正式包 / test 测试包。只影响 InformationalVersion 后缀，
-         供界面上把版本号标成 test2 之类的测试号；AssemblyVersion / FileVersion 不受影响，
-         更新比较与统计仍按纯版本号走。 -->
+    <!-- 构建通道：stable 正式包 / test 测试包。测试包按 SemVer 预发布写版本号：
+         1.1.3-alpha.1 < 1.1.3-alpha.2 < 1.1.3-beta.1 < 1.1.3-rc.1 < 1.1.3。
+         alpha 留给自己验证，beta 给小部分用户（默认），rc 是候选；关于页、exe 产品版本、
+         安装包名用同一串；AssemblyVersion / FileVersion 保持纯数字，更新比较与统计仍按纯版本号走。 -->
     <BuildChannel Condition="'$(BuildChannel)' == ''">stable</BuildChannel>
+    <BuildStage Condition="'$(BuildStage)' == ''">beta</BuildStage>
     <BuildTestNo Condition="'$(BuildTestNo)' == ''">1</BuildTestNo>
     <InformationalVersion Condition="'$(BuildChannel)' != 'test'">$(Version)</InformationalVersion>
-    <InformationalVersion Condition="'$(BuildChannel)' == 'test'">$(Version)-test$(BuildTestNo)</InformationalVersion>
+    <InformationalVersion Condition="'$(BuildChannel)' == 'test'">$(Version)-$(BuildStage).$(BuildTestNo)</InformationalVersion>
+    <!-- 不往版本串尾部追 +commit，产品版本保持 1.1.3 / 1.1.3-alpha.1 原样 -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>MiHomeHub</Product>
     <AssemblyTitle>MiHomeHub</AssemblyTitle>
     <Company>Feiyu</Company>
@@ -118,6 +122,8 @@
     <Compile Remove="installer\**\bin\**" />
     <!-- tests 是独立测试工程（引用主工程），源码不要被主工程的 **/*.cs 通配卷进来 -->
     <Compile Remove="tests\**" />
+    <!-- scratch 下的临时探针/参考工程各自有 Main 和 obj 生成文件，不能混进主程序 -->
+    <Compile Remove="scratch\**" />
   </ItemGroup>
 
   <ItemGroup>

@@ -79,10 +79,26 @@ public partial class MainViewModel
 
     /// <summary>声音按钮上的字：接上了显示开 / 静音，没接上就还是「声音」。</summary>
     public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
+
+    // ===== 对讲（点击开关） =====
+
+    [ObservableProperty] private bool _canCameraTalk;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraTalkLabel))]
+    private bool _isCameraTalking;
+
+    [ObservableProperty] private string _cameraTalkHint = "";
+
+    public bool CameraTalkSupported => DrawerDevice?.IsCameraTalkSupported == true;
+    public string CameraTalkLabel => IsCameraTalking ? "结束对讲" : "对讲";
     [ObservableProperty] private string _cameraLiveStatus = "未打开";
     [ObservableProperty] private string _cameraLiveBadge = "";
-    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网传输」。</summary>
+    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网监控」。</summary>
     [ObservableProperty] private bool _cameraLan;
+    /// <summary>画面已经出图、且不是局域网直连：标「云端监控」。</summary>
+    public bool CameraCloud => IsCameraLive && !CameraLan;
+    partial void OnCameraLanChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
     private CameraLanProbe? _lanProbe;
     private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
     /// <summary>
@@ -97,6 +113,7 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowFile))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowNote))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowAction))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowSettings))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsBlock))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsNotice))]
     [NotifyPropertyChangedFor(nameof(ShowCameraFirewallAllow))]
@@ -110,6 +127,8 @@ public partial class MainViewModel
         CameraNotice is { Detail: CameraNoteDetail.File } file && !string.IsNullOrEmpty(file.File);
     public bool CameraNoticeShowNote => !string.IsNullOrWhiteSpace(CameraNotice?.Note);
     public bool CameraNoticeShowAction => !string.IsNullOrWhiteSpace(CameraNotice?.Action);
+    /// <summary>这张提示要挂「去修改设置」：只有「仅局域网挡住了云端访问」这一类才挂。</summary>
+    public bool CameraNoticeShowSettings => CameraNotice?.CanOpenCameraSettings == true;
     public bool CameraNoticeIsBlock => CameraNotice?.Tone == CameraNoteTone.Block;
     public bool CameraNoticeIsNotice => CameraNotice?.Tone == CameraNoteTone.Notice;
 
@@ -276,14 +295,14 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(ShowPowerWarn));
         OnPropertyChanged(nameof(PowerWarnText));
         OnPropertyChanged(nameof(HasCustomDrawerName));
+        OnPropertyChanged(nameof(CameraTalkSupported));
+        RefreshCameraTalkState();
         // 打开摄像头详情就摸一次防火墙：还没放行的话，不用等播放失败就能看到一键放行
         if (value is { IsCamera: true }) RefreshCameraFirewallAllow();
         // 「没有开关指令，仅列出状态」也要按新设备重判：遥控上一台没有、这一台有虚拟按键
         OnPropertyChanged(nameof(ShowReadOnlyHint));
-        // 手势可用性跟着规格走：换一台只支持单击 / 双击的遥控，长按要置灰
-        OnPropertyChanged(nameof(CanRemoteGestureClick));
-        OnPropertyChanged(nameof(CanRemoteGestureDouble));
-        OnPropertyChanged(nameof(CanRemoteGestureLong));
+        // 手势可用性跟着规格走：换一台只支持单击的遥控，整条手势选择器要收掉
+        RaiseRemoteGestureStates();
         // 换到的这台可能已经有独立窗开着（刚从它的详情里点过放大），小画面要让位
         HookCameraWindowHost();
         RefreshCameraTheater();
@@ -311,7 +330,20 @@ public partial class MainViewModel
     }
 
     /// <summary>画面播没在播决定方向键有没有会话可用；播起来 / 停下时同步给方向盘。</summary>
-    partial void OnIsCameraLiveChanged(bool value) => Ptz.SetLive(value);
+    partial void OnIsCameraLiveChanged(bool value)
+    {
+        Ptz.SetLive(value);
+        RefreshCameraTalkState();
+        OnPropertyChanged(nameof(CameraCloud));
+    }
+
+    partial void OnIsCameraConnectingChanged(bool value) => RefreshCameraTalkState();
+
+    private void RefreshCameraTalkState()
+    {
+        CanCameraTalk = CameraTalkSupported && IsCameraLive && !IsCameraConnecting;
+        if (!CanCameraTalk && IsCameraTalking) StopCameraTalkCore("画面已停止，对讲已结束");
+    }
 
     /// <summary>设置页显示的保存位置：没改过就写默认说明，改过就铺完整路径。</summary>
     public string CameraCaptureDirDisplay => string.IsNullOrEmpty(AppSettingsStore.CameraCaptureDir)
@@ -342,6 +374,9 @@ public partial class MainViewModel
     private CameraVideoDecoder? _cameraDecoder;
     private CameraAudioSource? _cameraAudio;
     private CameraAudioPlayer? _audioPlayer;
+    private CameraTalkSession? _cameraTalk;
+    private CameraTalkSession? _cameraTalkPending;
+    private DispatcherTimer? _cameraTalkFirstFrameTimer;
     private CameraMp4Recorder? _cameraRecorder;
     private CameraWavRecorder? _cameraWavRecorder;
     private DispatcherTimer? _cameraRecordTimer;
@@ -351,6 +386,11 @@ public partial class MainViewModel
     /// <summary>这一路有没有音轨：触屏音箱的摄像头只有画面，别去接声音空转重试。</summary>
     private bool _cameraStreamVideoOnly;
     private CancellationTokenSource? _cameraCts;
+    /// <summary>
+    /// 每开播 / 停止各加一：EnsureAsync 可能要等几秒，这期间用户又把画面停了的话，
+    /// 晚回来的结果不能再把流挂上；异常也不会让按钮永久卡在「正在连接」。
+    /// </summary>
+    private int _cameraStartGeneration;
     private WriteableBitmap? _cameraBitmap;
     private int _cameraBitmapWidth;
     private int _cameraBitmapHeight;
@@ -370,6 +410,7 @@ public partial class MainViewModel
     {
         if (DrawerDevice is not { IsCamera: true } d) return;
         if (IsCameraLive) return;
+        var generation = ++_cameraStartGeneration;
 
         CameraNeedHevc = false;
         IsCameraLive = true;
@@ -383,40 +424,77 @@ public partial class MainViewModel
         RefreshCameraFirewallAllow();
         Log($"{d.Name} 开始连接内置画面");
 
-        var ensure = await CameraGo2Rtc.EnsureAsync(d).ConfigureAwait(true);
-        if (!ensure.ok)
+        // 只开了局域网、人又不在家里：先别连，直接把「去哪儿改」摆出来
+        var scope = CameraGo2Rtc.CheckViewScope(d.LocalIp);
+        if (!scope.ok)
         {
-            CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面没打开", ensure.error);
-            IsCameraLive = false;
-            Log($"{d.Name} 内置画面失败：{ensure.error}");
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面没打开",
+                "当前设为「仅局域网」，这台电脑不在摄像机所在网络。",
+                Action: "改成「局域网 + 云端」，就能在外面看。",
+                CanOpenCameraSettings: true);
+            FailCameraOpen("未打开");
+            Log($"{d.Name} 未打开：观看方式只允许局域网");
             return;
         }
 
-        // 第一次打开画面时，取流组件还没被防火墙放行就直接申请一次（只弹一次管理员确认），
-        // 别让用户自己去翻「允许应用通过防火墙」。用户取消了还有界面上的按钮兜底。
-        await TryAutoAllowCameraFirewallAsync().ConfigureAwait(true);
-
-        _cameraStreamDid = d.Did;
-        _cameraStreamIp = d.LocalIp ?? "";
-        Lan.Reset();
-        CameraLan = false;
-        _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
-        // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
-        Ptz.Configure(d);
-        var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
-        _cameraCts = new CancellationTokenSource();
-        var token = _cameraCts.Token;
-
-        var thread = new Thread(() => DecodeLoop(url, d.LocalIp, d.IsBatteryCamera, token))
+        try
         {
-            IsBackground = true,
-            Name = "CameraLiveDecode",
-        };
-        // Media Foundation 必须在 MTA 线程上跑，主线程是 STA 会卡在消息泵上。
-        // macOS 没有 COM 公寓模型，调 SetApartmentState 直接抛 PlatformNotSupportedException，
-        // 那里用系统 VideoToolbox 解，普通后台线程就够。
-        if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
-        thread.Start();
+            var ensure = await CameraGo2Rtc.EnsureAsync(d).ConfigureAwait(true);
+            // 等画面源的这会儿用户已经把画面停了：这一轮作废
+            if (generation != _cameraStartGeneration) return;
+            if (!ensure.ok)
+            {
+                CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面没打开", ensure.error);
+                FailCameraOpen("未打开");
+                Log($"{d.Name} 内置画面失败：{ensure.error}");
+                return;
+            }
+
+            // 第一次打开画面时，取流组件还没被防火墙放行就直接申请一次（只弹一次管理员确认），
+            // 别让用户自己去翻「允许应用通过防火墙」。用户取消了还有界面上的按钮兜底。
+            await TryAutoAllowCameraFirewallAsync().ConfigureAwait(true);
+            if (generation != _cameraStartGeneration) return;
+
+            _cameraStreamDid = d.Did;
+            _cameraStreamIp = d.LocalIp ?? "";
+            Lan.Reset();
+            CameraLan = false;
+            _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
+            // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
+            Ptz.Configure(d);
+            var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(d.Did)}";
+            _cameraCts = new CancellationTokenSource();
+            var token = _cameraCts.Token;
+
+            var thread = new Thread(() => DecodeLoop(url, d.LocalIp, d.IsBatteryCamera, token))
+            {
+                IsBackground = true,
+                Name = "CameraLiveDecode",
+            };
+            // Media Foundation 必须在 MTA 线程上跑，主线程是 STA 会卡在消息泵上。
+            // macOS 没有 COM 公寓模型，调 SetApartmentState 直接抛 PlatformNotSupportedException，
+            // 那里用系统 VideoToolbox 解，普通后台线程就够。
+            if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+        }
+        catch (Exception ex)
+        {
+            if (generation != _cameraStartGeneration) return;
+            var message = $"连接画面出错：{ex.GetBaseException().Message}";
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面没打开", message);
+            FailCameraOpen("未打开");
+            Log($"{d.Name} 内置画面连接出错：{ex.GetBaseException().Message}");
+        }
+    }
+
+    /// <summary>连接阶段失败：收干净转圈和耗电监听，让播放键能再点一次。</summary>
+    private void FailCameraOpen(string status)
+    {
+        IsCameraLive = false;
+        IsCameraConnecting = false;
+        CameraLiveStatus = status;
+        CameraLiveBadge = "";
+        StopHostPowerWatch();
     }
 
     [RelayCommand]
@@ -495,6 +573,29 @@ public partial class MainViewModel
         if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
 
         CameraPlayerHost.Open(this, d);
+        RefreshCameraTheater();
+    }
+
+    /// <summary>抽屉头上的「SD 卡回看」：看卡里的全天录像。</summary>
+    [RelayCommand]
+    private void OpenCameraSd()
+    {
+        if (DrawerDevice is not { IsCamera: true } d) return;
+        HookCameraWindowHost();
+        // 回看和实时画面共用一扇窗：抽屉里的小画面先停，别和回看抢会话。
+        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
+        CameraPlayerHost.OpenReview(this, d, CameraReviewMode.Sd);
+        RefreshCameraTheater();
+    }
+
+    /// <summary>抽屉头上的「回看」：按天拉云端事件，在同一扇窗里播。</summary>
+    [RelayCommand]
+    private void OpenCameraCloud()
+    {
+        if (DrawerDevice is not { IsCamera: true } d) return;
+        HookCameraWindowHost();
+        if (IsCameraLive || IsCameraConnecting) StopCameraLiveCore("");
+        CameraPlayerHost.OpenReview(this, d, CameraReviewMode.Cloud);
         RefreshCameraTheater();
     }
 
@@ -591,9 +692,9 @@ public partial class MainViewModel
         {
             if (!ReferenceEquals(_cameraAudio, source)) return;
             CameraSoundAvailable = true;
-            // 默认静音：谁也不想打开监控就被屋里说话声顶一下；想听就点一下「声音」
-            CameraSoundOn = !CameraMuteOnOpen;
-            player.Muted = CameraMuteOnOpen;
+            // 对讲期间默认双向；其余时候仍按「打开时静音」的偏好
+            CameraSoundOn = IsCameraTalking || !CameraMuteOnOpen;
+            player.Muted = !CameraSoundOn;
         });
     }
 
@@ -631,6 +732,137 @@ public partial class MainViewModel
         }
         _audioPlayer.Muted = !CameraSoundOn;
         Log(CameraSoundOn ? "摄像机声音：开" : "摄像机声音：静音");
+    }
+
+    // ===== 对讲：点击开关 =====
+
+    [RelayCommand]
+    private async Task StartCameraTalk()
+    {
+        if (IsCameraTalking || _cameraTalk != null || _cameraTalkPending != null) return;
+        if (!CanCameraTalk)
+        {
+            CameraTalkHint = "画面还没接上，稍等一下再说话";
+            return;
+        }
+        if (string.IsNullOrEmpty(_cameraStreamDid) || string.IsNullOrEmpty(CameraGo2Rtc.BaseUrl))
+        {
+            CameraTalkHint = "画面源还没起来";
+            return;
+        }
+
+        var session = new CameraTalkSession(_cameraStreamDid, CameraGo2Rtc.BaseUrl,
+            msg => Dispatcher.UIThread.Post(() => Log(msg)));
+        session.Preempted += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_cameraTalk, session)) return;
+            _cameraTalk = null;
+            IsCameraTalking = false;
+            RestoreCameraSoundAfterTalk();
+            CameraTalkHint = "同一台设备在另一处开始说话了";
+        });
+        session.Failed += message => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_cameraTalkPending, session))
+            {
+                _cameraTalkPending = null;
+                CameraTalkHint = message;
+                ShowCameraCaptureToast(message);
+                Log($"{DrawerDevice?.Name} 对讲中断：{message}");
+                return;
+            }
+            if (!ReferenceEquals(_cameraTalk, session)) return;
+            _cameraTalk = null;
+            IsCameraTalking = false;
+            RestoreCameraSoundAfterTalk();
+            CameraTalkHint = message;
+            ShowCameraCaptureToast(message);
+        });
+
+        CameraTalkHint = "";
+        _cameraTalkPending = session;
+        var error = await session.StartAsync();
+        if (!ReferenceEquals(_cameraTalkPending, session))
+        {
+            session.Dispose();
+            return;
+        }
+        _cameraTalkPending = null;
+        if (error == CameraTalkSession.TalkCanceled)
+        {
+            session.Dispose();
+            return;
+        }
+        if (error.Length > 0)
+        {
+            session.Dispose();
+            CameraTalkHint = error;
+            ShowCameraCaptureToast(error);
+            Log($"{DrawerDevice?.Name} 对讲没打开：{error}");
+            return;
+        }
+
+        _cameraTalk = session;
+        IsCameraTalking = true;
+        // 双向对讲：说话时保留摄像头声音；外放建议戴耳机，不想听时点顶栏声音键静音
+        EnsureCameraTalkSound();
+
+        _cameraTalkFirstFrameTimer?.Stop();
+        _cameraTalkFirstFrameTimer = new DispatcherTimer(TimeSpan.FromSeconds(2.5), DispatcherPriority.Normal, (_, _) =>
+        {
+            _cameraTalkFirstFrameTimer?.Stop();
+            _cameraTalkFirstFrameTimer = null;
+            if (!ReferenceEquals(_cameraTalk, session) || session.HasAudio) return;
+            StopCameraTalkCore("没有收到麦克风声音：检查系统「麦克风」权限，或换一个输入设备");
+        });
+        _cameraTalkFirstFrameTimer.Start();
+        Log($"{DrawerDevice?.Name} 开始对讲");
+    }
+
+    [RelayCommand]
+    private void StopCameraTalk() => StopCameraTalkCore("");
+
+    /// <summary>对讲开关：点一下开始，再点一下结束；连接中再点会取消这一轮。</summary>
+    [RelayCommand]
+    private void ToggleCameraTalk()
+    {
+        if (IsCameraTalking || _cameraTalk != null || _cameraTalkPending != null) StopCameraTalkCore("");
+        else _ = StartCameraTalk();
+    }
+
+    private void StopCameraTalkCore(string hint)
+    {
+        _cameraTalkFirstFrameTimer?.Stop();
+        _cameraTalkFirstFrameTimer = null;
+
+        var pending = _cameraTalkPending;
+        _cameraTalkPending = null;
+        pending?.Stop();
+
+        var talk = _cameraTalk;
+        _cameraTalk = null;
+        talk?.Dispose();
+
+        if (IsCameraTalking) Log($"{DrawerDevice?.Name} 结束对讲");
+        IsCameraTalking = false;
+        RestoreCameraSoundAfterTalk();
+        if (hint.Length > 0)
+        {
+            CameraTalkHint = hint;
+            ShowCameraCaptureToast(hint);
+        }
+    }
+
+    private void RestoreCameraSoundAfterTalk()
+    {
+        if (_audioPlayer != null) _audioPlayer.Muted = !CameraSoundOn;
+    }
+
+    /// <summary>对讲开始时把抽屉小画面的声音接上；音轨晚到也会按 IsCameraTalking 出声。</summary>
+    private void EnsureCameraTalkSound()
+    {
+        CameraSoundOn = true;
+        if (_audioPlayer != null) _audioPlayer.Muted = false;
     }
 
     /// <summary>截图：直接把界面上正在显示的那一帧存成 PNG，不重新取流。</summary>
@@ -854,8 +1086,11 @@ public partial class MainViewModel
 
     private void StopCameraLiveCore(string hint)
     {
+        // 还在路上的那一轮开播作废（EnsureAsync 晚回来也不能再挂流）
+        _cameraStartGeneration++;
         // 只停动作，不动「这台要不要方向键」的选择：用户下次播放还按他自己的设置来
         Ptz.Stop();
+        StopCameraTalkCore("");
         StopHostPowerWatch();
         try { _cameraCts?.Cancel(); } catch { }
         StopCameraRecording(notify: false);
@@ -993,6 +1228,11 @@ public partial class MainViewModel
                 CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面中断",
                     "摄像机可能离线，或者网络断开了。", Action: "点「打开实时画面」重连。");
                 IsCameraLive = false;
+                // 一帧都没来就断了的时候转圈还挂着，播放键就被盖在下面，看起来像点不动
+                IsCameraConnecting = false;
+                CameraLiveStatus = "未打开";
+                CameraLiveBadge = "";
+                StopHostPowerWatch();
                 _uiTimer?.Stop();
             }
         });

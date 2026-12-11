@@ -34,13 +34,13 @@ public partial class MainViewModel
 
     partial void OnAirCardCountChanged(int value)
     {
-        OnPropertyChanged(nameof(ShowAirRow));
+        // 小卡进的是和看板大卡同一张混排网格：数量变了会影响「并排快捷场景」那条合并行的去留。
+        OnPropertyChanged(nameof(ShowTrendQuickRow));
+        OnPropertyChanged(nameof(ShowTrendSolo));
+        OnPropertyChanged(nameof(ShowQuickScenesSolo));
         OnPropertyChanged(nameof(TrendCardCount));
         OnPropertyChanged(nameof(DataBoardVisible));
     }
-
-    /// <summary>空气小卡那一排的显示条件：整段在、首拉骨架已退场、至少有一枚小卡开着。</summary>
-    public bool ShowAirRow => ShowEnvTrend && !ShowTrendSkeleton && AirCardCount > 0;
 
     /// <summary>
     /// 重算五枚小卡的读数、档位与来源。每拍跟着 <c>RefreshTrendCards</c> 走一次，

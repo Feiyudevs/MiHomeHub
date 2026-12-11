@@ -1,7 +1,9 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:conv="clr-namespace:MiHomeHub.Converters"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
         x:Class="MiHomeHub.Views.CameraPlayerWindow"
         x:DataType="vm:CameraPlayerVm"
         Title="实时画面"
@@ -25,6 +27,137 @@
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
             <Setter Property="BorderBrush" Value="#1FFFFFFF" />
         </Style>
+        <!-- 镜头 / 云台、云回看 / SD 卡这些开关亮着时：实心主色胶囊 + 白字白图标，不再叠紫描边 -->
+        <Style Selector="Button.PlayerIc.On /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.PlayerIc.On">
+            <Setter Property="Foreground" Value="{DynamicResource AccentInkBrush}" />
+        </Style>
+        <Style Selector="Button.PlayerIc.On Path">
+            <Setter Property="Stroke" Value="{DynamicResource AccentInkBrush}" />
+        </Style>
+        <Style Selector="Button.PlayerIc.On:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <!-- 「更多」收起来的菜单项：一行一枚，圆角高亮，和窗口里其它浮层同一套配色 -->
+        <Style Selector="Button.PlayerMoreItem">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerMoreItem:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.PlayerMoreItem:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.PlayerMoreItem:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <!-- 回看标题下那枚摄像头下拉：一枚淡底胶囊，点开才是一张菜单 -->
+        <Style Selector="Button.ReviewCam">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MenuLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Left" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.ReviewCam:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <!-- 菜单开着时胶囊保持亮底，和下面那张卡连成一体 -->
+        <Style Selector="Button.ReviewCam:flyout-open /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.ReviewCam:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.ReviewCam:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <!-- 下拉里当前这台：名字走主色，右边一枚勾 -->
+        <Style Selector="Button.PlayerMoreItem.current">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 空态中央的大播放键：本窗自己一份玻璃圆钮（抽屉与桌面卡各自有一份局部样式，不跨窗复用） -->
+        <Style Selector="Button.PlayerPlay">
+            <Setter Property="Width" Value="54" />
+            <Setter Property="Height" Value="54" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="27" />
+            <Setter Property="Background" Value="{DynamicResource CamPlayRingBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="27" Background="{TemplateBinding Background}"
+                            BorderBrush="{DynamicResource CamPlayLineBrush}" BorderThickness="1">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PlayerPlay:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource CamPlayRingHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CamPlayLineHoverBrush}" />
+        </Style>
+        <Style Selector="Button.PlayerPlay:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource CamPlayRingBrush}" />
+        </Style>
         <!-- 录像中：顶栏那颗键换成红色底，一眼能看出正在录 -->
         <Style Selector="Button.PlayerIc.RecOn /template/ Border#Bd">
             <Setter Property="Background" Value="#26E2483D" />
@@ -36,6 +169,14 @@
         </Style>
         <Style Selector="Button.PlayerIc.RecOn">
             <Setter Property="Foreground" Value="#FFB4AB" />
+        </Style>
+        <!-- 对讲中：橙色底，和录像的红色分开 -->
+        <Style Selector="Button.PlayerIc.TalkOn /template/ Border#Bd">
+            <Setter Property="Background" Value="#33FF9F43" />
+            <Setter Property="BorderBrush" Value="#66FFB259" />
+        </Style>
+        <Style Selector="Button.PlayerIc.TalkOn">
+            <Setter Property="Foreground" Value="#FFD9A25F" />
         </Style>
     </Window.Styles>
 
@@ -62,9 +203,16 @@
                 </Border>
             </StackPanel>
 
-            <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="3" VerticalAlignment="Center">
+            <StackPanel Grid.Column="1" Margin="12,0,12,0" Spacing="3" VerticalAlignment="Center"
+                        ClipToBounds="True">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock Text="{Binding CameraWindowTitle}" FontSize="15.5" FontWeight="SemiBold"
+                    <TextBlock x:Name="TitleText" Text="{Binding CameraWindowTitle}" FontSize="15.5" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" MaxWidth="420"
+                               IsVisible="{Binding !IsReview}"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <TextBlock Text="摄像头回看" FontSize="15.5" FontWeight="SemiBold"
+                               IsVisible="{Binding IsReview}" MaxWidth="300"
+                               TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <Border IsVisible="{Binding IsCameraLive}" CornerRadius="5" Padding="6,1"
                             Background="#1AA855F7" VerticalAlignment="Center">
@@ -76,24 +224,9 @@
                         <TextBlock Text="REC" FontSize="10" FontWeight="SemiBold"
                                    Foreground="#FF8A80" />
                     </Border>
-                    <!-- 双镜头开关：和详情页同一枚小图标，开了画面上才有「镜头 1 / 镜头 2」切换键 -->
-                    <Button Classes="CamPtzChip" Classes.On="{Binding Lens.Enabled}" VerticalAlignment="Center"
-                            Command="{Binding Lens.ToggleCommand}" ToolTip.Tip="双镜头切换：显示 / 隐藏">
-                        <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
-                              Width="11" Height="11" Stretch="None"
-                              StrokeThickness="1.05" StrokeLineCap="Round" StrokeJoin="Round"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Button>
-                    <!-- 云台方向键开关：和详情页同一枚小图标，开了右下角才有方向盘 -->
-                    <Button Classes="CamPtzChip" Classes.On="{Binding Ptz.Enabled}" VerticalAlignment="Center"
-                            Command="{Binding Ptz.ToggleCommand}" ToolTip.Tip="云台方向键：显示 / 隐藏">
-                        <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
-                              Width="11" Height="11" Stretch="None"
-                              StrokeThickness="1.15" StrokeLineCap="Round"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Button>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                            IsVisible="{Binding !IsReview}">
                     <TextBlock Text="{Binding CameraLiveStatus}" FontSize="12"
                                Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
                     <Border IsVisible="{Binding IsCameraLive}" CornerRadius="6" Padding="7,2"
@@ -101,11 +234,16 @@
                         <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11.5"
                                    Foreground="{DynamicResource Text3Brush}" />
                     </Border>
-                    <!-- 局域网直连：画面源连的是设备自己的内网地址，不经过云端 -->
+                    <!-- 取流路径：局域网直连还是云端中转，一眼看清 -->
                     <Border IsVisible="{Binding CameraLan}" CornerRadius="6" Padding="7,2"
                             VerticalAlignment="Center" Background="{DynamicResource Surface4Brush}"
-                            ToolTip.Tip="画面在局域网内直连传输，不经过云端">
-                        <TextBlock Text="局域网传输" FontSize="11.5" Foreground="{DynamicResource LanTagBrush}" />
+                            ToolTip.Tip="画面在局域网内直连，不经过云端">
+                        <TextBlock Text="局域网监控" FontSize="11.5" Foreground="{DynamicResource LanTagBrush}" />
+                    </Border>
+                    <Border IsVisible="{Binding CameraCloud}" CornerRadius="6" Padding="7,2"
+                            VerticalAlignment="Center" Background="{DynamicResource Surface4Brush}"
+                            ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                        <TextBlock Text="云端监控" FontSize="11.5" Foreground="{DynamicResource Accent2Brush}" />
                     </Border>
                     <!-- 耗电提示压在标题栏里，不进画面：电池摄像机 / 这台电脑在用电池 -->
                     <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
@@ -123,36 +261,174 @@
                         </Grid>
                     </Border>
                 </StackPanel>
+                <!-- 回看里的设备名兼作摄像头下拉：家里不止一台时才给箭头 -->
+                <Panel IsVisible="{Binding IsReview}">
+                    <TextBlock Text="{Binding Review.DeviceName}" FontSize="12"
+                               IsVisible="{Binding !ShowReviewCameraPicker}"
+                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                    <Button x:Name="ReviewCamButton" Classes="ReviewCam" IsVisible="{Binding ShowReviewCameraPicker}"
+                            ToolTip.Tip="换一台摄像头看回看">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <TextBlock Text="{Binding Review.DeviceName}" FontSize="12" VerticalAlignment="Center" />
+                            <Path Data="M6 9 L12 15 L18 9" Width="7" Height="3.5" Stretch="Fill"
+                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft" Opened="OnReviewCamFlyoutOpened">
+                                <Border Background="{DynamicResource MenuBgBrush}"
+                                        BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
+                                        CornerRadius="14" Padding="5" MinWidth="216"
+                                        BoxShadow="{DynamicResource CardShadowHover}">
+                                    <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl ItemsSource="{Binding CameraPicks}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Spacing="1" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:CameraPickItem">
+                                                    <Button Classes="PlayerMoreItem" Classes.current="{Binding IsCurrent}"
+                                                            Tag="{Binding Did}" Click="OnReviewCamPick">
+                                                        <Grid ColumnDefinitions="16,*,Auto,Auto" ColumnSpacing="9">
+                                                            <Path Width="12" Height="12" Stretch="Uniform"
+                                                                  Data="{StaticResource GeoCamera}"
+                                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.1"
+                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="1" Text="{Binding Label}"
+                                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                            <Border Grid.Column="2" CornerRadius="5" Padding="5,1"
+                                                                    Background="{DynamicResource Surface4Brush}"
+                                                                    IsVisible="{Binding Meta, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                                                <TextBlock Text="{Binding Meta}" FontSize="10.5"
+                                                                           Foreground="{DynamicResource Text3Brush}" />
+                                                            </Border>
+                                                            <Path Grid.Column="3" Data="M0,3.4 L2.6,6 L7,1.2"
+                                                                  Width="7" Height="6" Stretch="Fill"
+                                                                  Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.4"
+                                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                                  IsVisible="{Binding IsCurrent}" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </Border>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </Panel>
             </StackPanel>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button Classes="PlayerIc" Command="{Binding TakeCameraSnapshotCommand}"
-                        IsEnabled="{Binding IsCameraLive}" ToolTip.Tip="保存当前画面为 PNG">
-                    <StackPanel Orientation="Horizontal" Spacing="7">
-                        <Panel Width="12" Height="10" VerticalAlignment="Center">
-                            <Path Data="M1,0 H11 A1,1 0 0 1 12,1 V9 A1,1 0 0 1 11,10 H1 A1,1 0 0 1 0,9 V1 A1,1 0 0 1 1,0 Z"
-                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1" />
-                            <Ellipse Width="4" Height="4" Fill="{DynamicResource PlayerIcFgBrush}"
-                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Panel>
-                        <TextBlock Text="截图" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+            <!-- 顶栏操作区：一台摄像头能做的事全在这一行。
+                 宽度不够时后面的键自动收进「更多」菜单（顺序由左到右，越靠右越先收）。 -->
+            <StackPanel x:Name="ActionStrip" Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                        VerticalAlignment="Center">
+                <StackPanel x:Name="LiveActions" Orientation="Horizontal" Spacing="6"
+                            VerticalAlignment="Center" IsVisible="{Binding !IsReview}">
+                <!-- 双镜头开关：和详情页那枚小图标一个含义，开了画面上才有「镜头 1 / 镜头 2」切换键 -->
+                <Border x:Name="SlotLens" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Classes.On="{Binding Lens.Enabled}"
+                            Command="{Binding Lens.ToggleCommand}" ToolTip.Tip="双镜头切换：显示 / 隐藏">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                                  Width="11" Height="11" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.05"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="镜头" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
 
-                <Button Classes="PlayerIc" Classes.RecOn="{Binding IsCameraRecording}"
-                        Command="{Binding ToggleCameraRecordingCommand}"
-                        IsEnabled="{Binding IsCameraLive}" ToolTip.Tip="开始 / 停止录像">
-                    <StackPanel Orientation="Horizontal" Spacing="7">
-                        <Ellipse Width="9" Height="9" Fill="#FF5A4E" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding CameraRecordLabel}" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+                <!-- 云台方向键开关：开了右下角才有方向盘 -->
+                <Border x:Name="SlotPtz" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Classes.On="{Binding Ptz.Enabled}"
+                            Command="{Binding Ptz.ToggleCommand}" ToolTip.Tip="云台方向键：显示 / 隐藏">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                                  Width="11" Height="11" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15" StrokeLineCap="Round"
+                                  VerticalAlignment="Center" />
+                            <TextBlock Text="云台" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
 
-                <Button Classes="PlayerIc" Command="{Binding ToggleCameraSoundCommand}"
+                <Border x:Name="SlotSd" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Command="{Binding OpenSdReviewCommand}"
+                            ToolTip.Tip="SD 卡 24 小时回看">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M0,2 H8 V10 H0 Z M2,2 V0 H6 V2 M2,5 H6 M2,7.5 H5"
+                                  Width="9" Height="11" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.05"
+                                  StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="SD 卡" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+
+                <Border x:Name="SlotCloud" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Command="{Binding OpenCloudReviewCommand}"
+                            ToolTip.Tip="按天看云端事件与录像">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M6,0.6 A5.4,5.4 0 1 1 6,11.4 A5.4,5.4 0 1 1 6,0.6 M6,2.4 V6 L8.6,7.6"
+                                  Width="12" Height="12" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="回看" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+
+                <Border x:Name="SlotSnap" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Command="{Binding TakeCameraSnapshotCommand}"
+                            IsEnabled="{Binding IsCameraLive}" ToolTip.Tip="保存当前画面为 PNG">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Panel Width="12" Height="10" VerticalAlignment="Center">
+                                <Path Data="M1,0 H11 A1,1 0 0 1 12,1 V9 A1,1 0 0 1 11,10 H1 A1,1 0 0 1 0,9 V1 A1,1 0 0 1 1,0 Z"
+                                      Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1" />
+                                <Ellipse Width="4" Height="4" Fill="{DynamicResource PlayerIcFgBrush}"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Panel>
+                            <TextBlock Text="截图" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+
+                <Border x:Name="SlotRec" VerticalAlignment="Center">
+                    <Button Classes="PlayerIc" Classes.RecOn="{Binding IsCameraRecording}"
+                            Command="{Binding ToggleCameraRecordingCommand}"
+                            IsEnabled="{Binding IsCameraLive}" ToolTip.Tip="开始 / 停止录像">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Ellipse Width="9" Height="9" Fill="#FF5A4E" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding CameraRecordLabel}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+
+                <Border x:Name="SlotTalk" VerticalAlignment="Center">
+                    <Button x:Name="TalkButton" Classes="PlayerIc" Classes.TalkOn="{Binding IsTalking}"
+                            Command="{Binding ToggleTalkCommand}"
+                            IsVisible="{Binding TalkSupported}" IsEnabled="{Binding CanTalk}"
+                            ToolTip.Tip="点击说话，再点结束（双向）">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
+                                  Width="12" Height="12" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding TalkLabel}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Border>
+
+                <Button x:Name="SoundButton" Classes="PlayerIc" Command="{Binding ToggleCameraSoundCommand}"
                         IsEnabled="{Binding CameraSoundAvailable}"
                         Classes.SndProminent="{Binding CameraSoundOn}"
                         ToolTip.Tip="声音开关">
-                    <StackPanel Orientation="Horizontal" Spacing="7">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
                         <Panel Width="13" Height="11" VerticalAlignment="Center"
                                Classes="SndIc"
                                Classes.SndOn="{Binding CameraSoundOn}"
@@ -172,23 +448,174 @@
                     </StackPanel>
                 </Button>
 
-                <Button Classes="PlayerIc" Command="{Binding StopCameraLiveCommand}"
+                <Button x:Name="StopButton" Classes="PlayerIc" Command="{Binding StopCameraLiveCommand}"
                         IsVisible="{Binding IsCameraLive}" ToolTip.Tip="停止画面">
-                    <StackPanel Orientation="Horizontal" Spacing="7">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
                         <Path Data="M0,0 L9,0 L9,9 L0,9 Z" Width="9" Height="9"
                               Fill="{DynamicResource PlayerIcFgBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="停止" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
 
-                <Button Classes="PlayerIc" Command="{Binding StartCameraLiveCommand}"
+                <Button x:Name="PlayButton" Classes="PlayerIc" Command="{Binding StartCameraLiveCommand}"
                         IsVisible="{Binding !IsCameraLive}" ToolTip.Tip="打开实时画面">
-                    <StackPanel Orientation="Horizontal" Spacing="7">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
                         <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z" Width="9" Height="11"
                               Fill="{DynamicResource PlayerIcFgBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="播放" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+
+                <!-- 放不下时把一部分键收到这里 -->
+                <Button x:Name="MoreButton" Classes="PlayerIc" IsVisible="False" ToolTip.Tip="更多操作">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Path Data="M1,2 H8 M1,4.5 H8 M1,7 H8" Width="9" Height="9" Stretch="None"
+                              Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15"
+                              StrokeLineCap="Round" VerticalAlignment="Center" Margin="0,0.5,0,0" />
+                        <TextBlock Text="更多" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedRight">
+                            <Border Background="{DynamicResource MenuBgBrush}"
+                                    BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
+                                    CornerRadius="14" Padding="5" MinWidth="188"
+                                    BoxShadow="{DynamicResource CardShadowHover}">
+                                <StackPanel Spacing="1">
+                                    <Button x:Name="MoreLens" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding Lens.ToggleCommand}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                                                  Width="12" Height="12" Stretch="None"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.05"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="双镜头" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text3Brush}"
+                                                       Text="{Binding Lens.Enabled, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='已开|已关'}" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MorePtz" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding Ptz.ToggleCommand}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                                                  Width="12" Height="12" Stretch="None"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.15"
+                                                  StrokeLineCap="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="云台方向键" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource Text3Brush}"
+                                                       Text="{Binding Ptz.Enabled, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='已开|已关'}" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MoreSd" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding OpenSdReviewCommand}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Path Data="M0,2 H8 V10 H0 Z M2,2 V0 H6 V2 M2,5 H6 M2,7.5 H5"
+                                                  Width="9" Height="11" Stretch="None"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.05"
+                                                  StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="SD 卡回看" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MoreCloud" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding OpenCloudReviewCommand}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Path Data="M6,0.6 A5.4,5.4 0 1 1 6,11.4 A5.4,5.4 0 1 1 6,0.6 M6,2.4 V6 L8.6,7.6"
+                                                  Width="12" Height="12" Stretch="None"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.15"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="云端回看" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MoreSnap" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding TakeCameraSnapshotCommand}"
+                                            IsEnabled="{Binding IsCameraLive}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Panel Width="12" Height="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Path Data="M1,0 H11 A1,1 0 0 1 12,1 V9 A1,1 0 0 1 11,10 H1 A1,1 0 0 1 0,9 V1 A1,1 0 0 1 1,0 Z"
+                                                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1" />
+                                                <Ellipse Width="4" Height="4" Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Panel>
+                                            <TextBlock Grid.Column="1" Text="截图" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MoreRec" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding ToggleCameraRecordingCommand}"
+                                            IsEnabled="{Binding IsCameraLive}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Ellipse Width="8" Height="8" Fill="#FF5A4E"
+                                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center"
+                                                       Text="{Binding IsCameraRecording, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='停止录像|录像'}" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="MoreTalk" Classes="PlayerMoreItem" Click="OnMoreItemClick"
+                                            Command="{Binding ToggleTalkCommand}"
+                                            IsEnabled="{Binding CanTalk}">
+                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                            <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
+                                                  Width="12" Height="12" Stretch="None"
+                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.15"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center"
+                                                       Text="{Binding IsTalking, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='结束对讲|开始对讲'}" />
+                                        </Grid>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+                </StackPanel>
+
+                <StackPanel x:Name="ReviewActions" Orientation="Horizontal" Spacing="6"
+                            VerticalAlignment="Center" IsVisible="{Binding IsReview}">
+                    <Button Classes="PlayerIc" Classes.On="{Binding Review.IsCloud}"
+                            Command="{Binding Review.ShowCloudCommand}" ToolTip.Tip="按天看云端事件">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M6,0.6 A5.4,5.4 0 1 1 6,11.4 A5.4,5.4 0 1 1 6,0.6 M6,2.4 V6 L8.6,7.6"
+                                  Width="12" Height="12" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="云回看" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="PlayerIc" Classes.On="{Binding Review.IsSd}"
+                            Command="{Binding Review.ShowSdCommand}" ToolTip.Tip="看 SD 卡里的全天录像">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M0,2 H8 V10 H0 Z M2,2 V0 H6 V2 M2,5 H6 M2,7.5 H5"
+                                  Width="9" Height="11" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.05"
+                                  StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="SD 卡" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="PlayerIc" Command="{Binding Review.RefreshCommand}"
+                            ToolTip.Tip="刷新当前回看">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M1,4 A4,4 0 1 1 2.2,8.6 M1,1 V4.4 H4.4"
+                                  Width="10" Height="10" Stretch="None"
+                                  Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.15"
+                                  StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
+                            <TextBlock Text="刷新" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="PlayerIc" Command="{Binding ExitReviewCommand}"
+                            ToolTip.Tip="回到实时画面">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
+                                  Width="9" Height="11" Stretch="Fill"
+                                  Fill="{DynamicResource PlayerIcFgBrush}" VerticalAlignment="Center" />
+                            <TextBlock Text="实时" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
 
                 <Border x:Name="WinCaptionDivider" Width="1" Height="18" Background="#1AFFFFFF"
                         VerticalAlignment="Center" />
@@ -216,6 +643,7 @@
 
         <!-- 画面：圆角黑底，16:9 居中，满宽不出黑边 -->
         <Border Grid.Row="1" Margin="20,0,20,18" CornerRadius="16" ClipToBounds="True"
+                IsVisible="{Binding !IsReview}"
                 Background="{DynamicResource CamStageBrush}" BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1"
                 PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
             <Panel>
@@ -228,16 +656,27 @@
                         <ctl:CameraLoadingView IsVisible="{Binding IsCameraConnecting}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-                        <StackPanel IsVisible="{Binding !IsCameraLive}" Spacing="14"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Border Width="54" Height="54" CornerRadius="27" Background="{DynamicResource CamPlayRingBrush}"
-                                    BorderBrush="{DynamicResource CamPlayLineBrush}" BorderThickness="1" HorizontalAlignment="Center">
-                                <Path Data="M0,3 Q0,0 2.56,1.56 L11.44,6.94 Q14,8.5 11.44,10.06 L2.56,15.44 Q0,17 0,14 Z" Width="14" Height="17"
-                                      Fill="{DynamicResource CamPlayGlyphBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
+                        <StackPanel IsVisible="{Binding !IsCameraLive}" Spacing="12"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520">
+                            <!-- 圆钮本身就是播放键：以前这里只是个装饰，点了没反应 -->
+                            <Button Classes="PlayerPlay" HorizontalAlignment="Center"
+                                    Command="{Binding StartCameraLiveCommand}" ToolTip.Tip="打开实时画面">
+                                <Path Data="M0,3 Q0,0 2.56,1.56 L11.44,6.94 Q14,8.5 11.44,10.06 L2.56,15.44 Q0,17 0,14 Z"
+                                      Width="14" Height="17" Fill="{DynamicResource CamPlayGlyphBrush}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Button>
                             <TextBlock Text="画面还没有打开" FontSize="13" Foreground="{DynamicResource CamIdleTextBrush}"
                                        HorizontalAlignment="Center" />
-                            <Button Classes="SegBtn" Content="打开实时画面" HorizontalAlignment="Center"
+                            <!-- 没打开的原因（连不上 / 解码失败 / 中途断流）：空态里直接写出来 -->
+                            <TextBlock Text="{Binding CameraLiveError}" FontSize="11.5"
+                                       Foreground="{DynamicResource AmberTextBrush}"
+                                       TextWrapping="Wrap" TextAlignment="Center"
+                                       IsVisible="{Binding CameraLiveError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                       HorizontalAlignment="Center" />
+                            <Button Classes="SegBtn" Height="34" Padding="18,0"
+                                    Background="{DynamicResource Surface4Brush}"
+                                    HorizontalAlignment="Center"
+                                    Content="打开实时画面"
                                     Command="{Binding StartCameraLiveCommand}" />
                         </StackPanel>
 
@@ -326,5 +765,15 @@
                 </Border>
             </Panel>
         </Border>
+
+        <!-- 回看：和实时画面共用这一扇窗，只换内容 -->
+        <Grid Grid.Row="1" IsVisible="{Binding IsReview}">
+            <Grid IsVisible="{Binding Review.IsCloud}">
+                <views:CameraCloudView DataContext="{Binding Review.Cloud}" />
+            </Grid>
+            <Grid IsVisible="{Binding Review.IsSd}">
+                <views:CameraSdView DataContext="{Binding Review.Sd}" />
+            </Grid>
+        </Grid>
     </Grid>
 </Window>

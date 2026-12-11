@@ -287,39 +287,75 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             if (_frame.UsesNativeGlass) _frame.SeatBehind();
             DesktopEmbed.ForcePresent(_hwnd);
         }
-        finally
+        catch
         {
+            // 中途失败也不能把卡关在 cloak 里（那扇窗就永远看不见了）
             DesktopEmbed.SetCloaked(_hwnd, false);
+            throw;
         }
 
-        if (_frame.UsesNativeGlass)
-        {
-            _frame.PrimeForShow();
-            if (!_frame.Sync())
-            {
-                // 刚解除 cloak 时 DWM 属性可能还没同步，等到下一帧再复查一次
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
-                }, DispatcherPriority.Render);
-            }
-            else
-            {
-                _frame.RepinBehindOwner();
-            }
-        }
-
-        // 上次退出前钉住的分区：开机直接回到置顶态
-        if (_vm.IsTopmost)
-        {
-            Topmost = true;
-            DesktopEmbed.PinTop(_hwnd);
-            _frame.RepinBehindOwner();
-        }
+        // 解除 cloak 推到消息循环的下一轮（Background，排在布局与渲染之后）：
+        // 那时这块窗的首帧已经真的画完，磨砂宿主和卡面才会在同一帧合成出去。
+        // 以前在这里同步解除，卡片窗可见了、Avalonia 还没画，屏上先出来的只有原生那层磨砂 ——
+        // 一连建十几块窗，用户看到的就是「先连闪几次模糊底，卡片才冒出来」。
+        ScheduleReveal();
 
         StartGuard();
         StartMaterialSettle();
     }
+
+    /// <summary>解除 cloak 的那一拍（见 <see cref="AttachDesktop"/> 里的说明）。</summary>
+    private void ScheduleReveal()
+    {
+        if (_revealScheduled) return;
+        _revealScheduled = true;
+        Dispatcher.UIThread.Post(RevealAfterFirstFrame, DispatcherPriority.Background);
+    }
+
+    /// <summary>首帧画完之后：先开磨砂内容，再解除 cloak，两者同一帧上屏。</summary>
+    private void RevealAfterFirstFrame()
+    {
+        _revealScheduled = false;
+        var h = _hwnd;
+        if (h == nint.Zero || !IsVisible) return;
+
+        try
+        {
+            if (_frame.UsesNativeGlass) _frame.PrimeForShow();
+            DesktopEmbed.SetCloaked(h, false);
+
+            if (_frame.UsesNativeGlass)
+            {
+                if (!_frame.Sync())
+                {
+                    // 刚解除 cloak 时 DWM 属性可能还没同步，等到下一帧再复查一次
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
+                    }, DispatcherPriority.Render);
+                }
+                else
+                {
+                    _frame.RepinBehindOwner();
+                }
+            }
+
+            // 上次退出前钉住的分区：开机直接回到置顶态
+            if (_vm.IsTopmost)
+            {
+                Topmost = true;
+                DesktopEmbed.PinTop(h);
+                _frame.RepinBehindOwner();
+            }
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[desktop-zone] 解除 cloak 失败：{ex.Message}");
+            try { DesktopEmbed.SetCloaked(h, false); } catch { }
+        }
+    }
+
+    private bool _revealScheduled;
 
     /// <summary>
     /// macOS 版贴桌面。Windows 那套「owner=Progman + 压底 + NOACTIVATE + DWM 圆角/玻璃宿主」
@@ -1392,4 +1428,27 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     /// <summary>从菜单「重命名」触发：复用标题栏的内联编辑（与双击名称同一套逻辑）。</summary>
     public void BeginRename() => Root.BeginRename();
+
+    /// <summary>
+    /// 收起的第一步：立刻从屏上消失，但先不销毁（销毁由 DesktopHost 分批做）。
+    /// 磨砂宿主是独立顶层窗，只 cloak 卡窗管不到它，所以先摘内容再 cloak。
+    /// </summary>
+    public void HideNow()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            // Mac 没有 cloak：直接收窗，宿主是同一扇窗上的 effect view，跟着一起走
+            Hide();
+            return;
+        }
+
+        var h = Hwnd;
+        if (h == nint.Zero) return;
+        try
+        {
+            _frame.SuppressForHide();
+            DesktopEmbed.SetCloaked(h, true);
+        }
+        catch { }
+    }
 }

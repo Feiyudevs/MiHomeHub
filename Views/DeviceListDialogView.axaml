@@ -48,6 +48,48 @@
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
             <Setter Property="Margin" Value="2,0,0,10" />
         </Style>
+
+        <!-- 批量全开 / 全关：胶囊按钮，底常驻（不是只在悬停才露出来），
+             高度多高圆角就取一半；没得开 / 没得关时只变灰。 -->
+        <Style Selector="Button.StatPill">
+            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Background" Value="{DynamicResource GhostBtnBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.StatPill /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16"/>
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.StatPill:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource GhostBtnHoverBrush}" />
+        </Style>
+        <Style Selector="Button.StatPill:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.StatPill:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource GhostBtnHoverBrush}" />
+        </Style>
+        <Style Selector="Button.StatPill:disabled">
+            <Setter Property="Opacity" Value="0.38" />
+        </Style>
     </UserControl.Styles>
 
     <!-- 高度写死：切房间页签、开关灯让卡片在两段之间移动时弹窗不再一截一截地变高变矮；
@@ -76,26 +118,46 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
         </ctl:DialogPopup.SubHeader>
-        <!-- 类型卡的全关：挨着关闭钮放，批量下发只打清单里「在线且开」的那几台 -->
+        <!-- 标题栏的全开 / 全关：全屋口径，停在某一间房时也能一键管整屋；
+             同样固定摆着，没得开 / 没得关时只变灰、不消失 -->
         <ctl:DialogPopup.HeaderActions>
-            <Button Classes="HeaderAct" Command="{Binding CloseAllStatDevicesCommand}"
-                    IsVisible="{Binding CanCloseAllStatDevices}"
-                    ToolTip.Tip="{Binding CloseAllStatTip}">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.4"
-                          StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          Data="{StaticResource GeoPower}"/>
-                    <TextBlock Text="全关" VerticalAlignment="Center"
-                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                </StackPanel>
-            </Button>
+            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,0,0"
+                        IsVisible="{Binding ShowStatBatchActions}">
+                <Button Classes="StatPill" Height="32" CornerRadius="16" Padding="15,0"
+                        Content="全开"
+                        Command="{Binding TurnOnAllStatDevicesCommand}"
+                        IsEnabled="{Binding CanTurnOnAllStatDevices}"
+                        ToolTip.Tip="{Binding TurnOnAllStatTip}" />
+                <Button Classes="StatPill" Height="32" CornerRadius="16" Padding="15,0"
+                        Content="全关"
+                        Command="{Binding TurnOffAllStatDevicesCommand}"
+                        IsEnabled="{Binding CanTurnOffAllStatDevices}"
+                        ToolTip.Tip="{Binding TurnOffAllStatTip}" />
+            </StackPanel>
         </ctl:DialogPopup.HeaderActions>
         <!-- 内容底部留一截空白：滚到最底时最后一行不贴着裁切边，看着不像被切掉 -->
         <StackPanel Margin="0,0,0,10">
-            <!-- 已打开：开着的排上面，关掉一台就掉到下面那段去 -->
-            <TextBlock Classes="StatSection" Text="{Binding StatOnHeader}"
-                       IsVisible="{Binding ShowStatOnHeader}" />
+            <!-- 已打开：开着的排上面，关掉一台就掉到下面那段去。
+                 房间那对「全开 / 全关」贴着第一段标题的右端：有这一段就挂这段，全关着时挂下面的「未打开」 -->
+            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6"
+                  IsVisible="{Binding ShowStatOnHeader}">
+                <TextBlock Classes="StatSection" Margin="2,0,0,0" VerticalAlignment="Center"
+                           Text="{Binding StatOnHeader}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            VerticalAlignment="Center"
+                            IsVisible="{Binding ShowStatBatchOnHeader}">
+                    <Button Classes="StatPill" Height="28" CornerRadius="14" Padding="13,0" FontSize="12"
+                            Content="全开"
+                            Command="{Binding TurnOnStatRoomCommand}"
+                            IsEnabled="{Binding CanTurnOnStatRoom}"
+                            ToolTip.Tip="{Binding TurnOnStatRoomTip}" />
+                    <Button Classes="StatPill" Height="28" CornerRadius="14" Padding="13,0" FontSize="12"
+                            Content="全关"
+                            Command="{Binding TurnOffStatRoomCommand}"
+                            IsEnabled="{Binding CanTurnOffStatRoom}"
+                            ToolTip.Tip="{Binding TurnOffStatRoomTip}" />
+                </StackPanel>
+            </Grid>
             <ItemsControl ItemsSource="{Binding StatOnDevices}" ItemTemplate="{StaticResource DeviceCardTemplate}"
                           IsVisible="{Binding HasStatOnDevices}">
                 <ItemsControl.ItemsPanel>
@@ -105,9 +167,25 @@
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
             <!-- 未打开：含离线的（离线发不出指令，算「没开」） -->
-            <TextBlock Classes="StatSection" Text="{Binding StatOffHeader}"
-                       IsVisible="{Binding ShowStatOffHeader}"
-                       Margin="0,16,0,10" />
+            <Grid ColumnDefinitions="*,Auto" Margin="0,16,0,6"
+                  IsVisible="{Binding ShowStatOffHeader}">
+                <TextBlock Classes="StatSection" Margin="2,0,0,0" VerticalAlignment="Center"
+                           Text="{Binding StatOffHeader}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            VerticalAlignment="Center"
+                            IsVisible="{Binding ShowStatBatchOffHeader}">
+                    <Button Classes="StatPill" Height="28" CornerRadius="14" Padding="13,0" FontSize="12"
+                            Content="全开"
+                            Command="{Binding TurnOnStatRoomCommand}"
+                            IsEnabled="{Binding CanTurnOnStatRoom}"
+                            ToolTip.Tip="{Binding TurnOnStatRoomTip}" />
+                    <Button Classes="StatPill" Height="28" CornerRadius="14" Padding="13,0" FontSize="12"
+                            Content="全关"
+                            Command="{Binding TurnOffStatRoomCommand}"
+                            IsEnabled="{Binding CanTurnOffStatRoom}"
+                            ToolTip.Tip="{Binding TurnOffStatRoomTip}" />
+                </StackPanel>
+            </Grid>
             <ItemsControl ItemsSource="{Binding StatOffDevices}" ItemTemplate="{StaticResource DeviceCardTemplate}"
                           IsVisible="{Binding HasStatOffDevices}">
                 <ItemsControl.ItemsPanel>

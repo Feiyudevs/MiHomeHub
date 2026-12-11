@@ -20,9 +20,7 @@
                         VerticalAlignment="Center">
                     <ctl:VoiceBars Width="16" Height="16" HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
-                                   BarBrush="{DynamicResource Accent2Brush}"
-                                   IsActive="{Binding IsVoiceActive}"
-                                   IsBusy="{Binding IsVoiceSending}" />
+                                   BarBrush="{DynamicResource Accent2Brush}" />
                 </Border>
                 <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center" Spacing="1">
                     <TextBlock Text="小爱同学" FontSize="13.5" FontWeight="Normal"

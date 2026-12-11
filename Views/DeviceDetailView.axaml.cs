@@ -29,6 +29,13 @@ public partial class DeviceDetailView : UserControl
         InitializeComponent();
     }
 
+    /// <summary>窗帘动画时长气泡：开合状态同步给主 VM，点外面时先收气泡、再关详情。</summary>
+    private void OnCurtainPopoverOpened(object? sender, EventArgs e)
+        => (DataContext as MainViewModel)?.SetDrawerPopoverOpen(true);
+
+    private void OnCurtainPopoverClosed(object? sender, EventArgs e)
+        => (DataContext as MainViewModel)?.SetDrawerPopoverOpen(false);
+
     private static string ChannelKey(SwitchChannelState channel) =>
         $"{channel.Device?.TargetDid}:{channel.Siid}";
 

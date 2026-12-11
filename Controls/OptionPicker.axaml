@@ -103,8 +103,9 @@
             <Setter Property="TextBlock.FontSize" Value="12.5" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="5" />
-            <!-- 选项多时收成内部滚动，浮层本身不再无限拉长 -->
-            <Setter Property="MaxHeight" Value="300" />
+            <!-- 这里的上限只是「常规最多长到多高」：常见设备数（十来台）以内不该出滚动条，
+                 所以给得比内容高；真长到超出屏幕由代码按屏幕可用高度再收一道（FitPanelHeight） -->
+            <Setter Property="MaxHeight" Value="460" />
             <!-- Popup 是独立顶层窗口，投影只会画到自己的边界：留一圈透明边距给它展开 -->
             <Setter Property="Margin" Value="16" />
             <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
@@ -265,11 +266,12 @@
         </Style>
         <!-- ======== 小号档（Compact = True）：浮层比标准档再收一圈 ========
              卡片角上的小胶囊弹出一行 32 高、12.5 字的菜单太占地方，这里把行高、字号、
-             内距、最大高度一起压下来；行数超过 6 条仍走内部滚动，浮层不会拉得比卡片还长 -->
+             内距一起压下来；上限只用来兜住极长的列表（十台以内不出滚动条，
+             真超了按屏幕可用高度再收，见 FitPanelHeight） ======== -->
         <Style Selector="Border.PickPanel.mini">
             <Setter Property="Padding" Value="4" />
             <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="MaxHeight" Value="188" />
+            <Setter Property="MaxHeight" Value="340" />
         </Style>
         <Style Selector="Border.PickPanel.mini Button.PickItem">
             <Setter Property="Height" Value="26" />

@@ -222,6 +222,7 @@ internal static class RuntimeDiagnostics
         text.AppendLine($"args={string.Join(' ', Environment.GetCommandLineArgs())}");
         if (exception is not null) text.AppendLine(exception.ToString());
         WriteRaw(text.ToString().TrimEnd());
+        if (exception is not null) Telemetry.CrashReporter.Report(kind, exception);
     }
 
     private static void WriteRaw(string text)

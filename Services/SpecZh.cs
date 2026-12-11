@@ -515,6 +515,7 @@ public static class SpecZh
         ["switch"] = "开关",
         ["outlet"] = "插座",
         ["curtain"] = "窗帘",
+        ["window-opener"] = "开窗器",
         ["air-conditioner"] = "空调",
         ["fan"] = "风扇",
         ["humidifier"] = "加湿器",

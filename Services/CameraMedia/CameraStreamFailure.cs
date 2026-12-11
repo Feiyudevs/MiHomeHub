@@ -19,6 +19,9 @@ public enum CameraStreamFaultKind
 
     /// <summary>TCP 连上了，但摄像机一个包都没回，或者握到一半被掐断。</summary>
     NoReply,
+
+    /// <summary>不在摄像机那个局域网里，云端信令 / 打洞没打通（对称 NAT、公司代理、VPN）。</summary>
+    Remote,
 }
 
 /// <summary>内置画面源拒绝出流时，这次失败属于哪一类。</summary>

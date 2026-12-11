@@ -99,18 +99,25 @@ internal sealed class SetupService
             ? (SetupPaths.FindInstalledRoot() ?? Root)
             : Root;
 
-        var installed = SetupFiles.VersionOf(SetupPaths.AppExe(root));
-        var package = SetupFiles.VersionOf(Path.Combine(_options.TempDir, SetupProtocol.ExeName));
+        var installedExe = SetupPaths.AppExe(root);
+        var packageExe = Path.Combine(_options.TempDir, SetupProtocol.ExeName);
+        // 升级判断按纯数字版本；界面上展示的版本优先带 -betaN 的产品版本。
+        var installed = SetupFiles.VersionOf(installedExe);
+        var package = SetupFiles.VersionOf(packageExe);
         var upgrade = installed is not null && package is not null
                       && SetupFiles.CompareVersions(package, installed) > 0;
-        return new SetupPreview(root, installed, package, upgrade);
+        return new SetupPreview(
+            root,
+            SetupFiles.DisplayVersionOf(installedExe) ?? installed,
+            SetupFiles.DisplayVersionOf(packageExe) ?? package,
+            upgrade);
     }
 
     /// <summary>预览用的假现场：不读注册表、不读安装目录，固定展示默认安装位置。</summary>
     private SetupPreview BuildPreview()
     {
         var root = Root;
-        var current = SetupFiles.VersionOf(Environment.ProcessPath) ?? "1.0.0";
+        var current = SetupFiles.DisplayVersionOf(Environment.ProcessPath!) ?? "1.0.0";
         if (_options.Mode == SetupMode.Uninstall)
             return new SetupPreview(root, current, null, false);
 
@@ -137,7 +144,7 @@ internal sealed class SetupService
     private async Task<SetupResult> PreviewInstallAsync(IProgress<SetupProgress>? progress)
     {
         var root = Root;
-        var current = SetupFiles.VersionOf(Environment.ProcessPath) ?? "1.0.0";
+        var current = SetupFiles.DisplayVersionOf(Environment.ProcessPath!) ?? "1.0.0";
         var preview = Preview();
 
         SetupLog.Info("preview-install", "start", $"variant={_options.PreviewVariant} root={root}");
@@ -230,7 +237,7 @@ internal sealed class SetupService
         {
             Report(progress, 0.02, "正在检查安装环境…");
             SetupPaths.ValidateTargetRoot(root);
-            installedVersion = SetupFiles.VersionOf(SetupPaths.AppExe(root));
+            installedVersion = SetupFiles.DisplayVersionOf(SetupPaths.AppExe(root));
 
             setupLock = AcquireLock(root);
 
@@ -275,7 +282,7 @@ internal sealed class SetupService
             newMoved = true;
 
             Report(progress, 0.78, "正在登记卸载信息与快捷方式…");
-            var version = SetupFiles.VersionOf(SetupPaths.AppExe(root)) ?? "0.0.0";
+            var version = SetupFiles.DisplayVersionOf(SetupPaths.AppExe(root)) ?? "0.0.0";
             // 静默更新沿用现有桌面快捷方式状态：不能因为更新把用户建过的快捷方式删掉
             var keepDesktop = desktopShortcut
                               || (_options.Silent && File.Exists(_integration.DesktopLnkPath));

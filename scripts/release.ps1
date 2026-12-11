@@ -7,13 +7,14 @@
 #   .\scripts\release.ps1 -Version 1.2.0
 #   .\scripts\release.ps1 -Inno               # legacy: build the Inno Setup installer instead
 #   .\scripts\release.ps1 -SkipInstaller      # publish only, no installer
-#   .\scripts\release.ps1 -Channel test -TestNo 2       # 测试包：安装包名 1.1.3-test2（同版本可出多个）
-#   .\scripts\release.ps1 -Channel test                 # 不传 -TestNo 时自动取同版本下一个序号
+#   .\scripts\release.ps1 -Channel test -TestNo 2       # 测试包：安装包名 1.1.3-beta.2（同版本可出多个）
+#   .\scripts\release.ps1 -Channel test                 # 不传 -TestNo 时自动取同阶段下一个序号（beta.1 → beta.2）
+#   .\scripts\release.ps1 -Channel test -Stage alpha    # 自己验证用 alpha；给小部分用户的测试包用默认 beta
 #   .\scripts\release.ps1 -PublicBuild         # 纯开源包：安装包不带 MiHomeHub.settings.local.json（无后台/无统计）
 #   .\scripts\release.ps1 -AllowMissingChangelog  # 有代码改动但没写变更说明时不拦截（默认会报错）
 #   .\scripts\release.ps1 -NoChangelogSeal        # 打包后不封存变更说明到 changelog/released.md
 #
-# Output: 正式包 publish\release\<version>\；测试包 publish\release\<version>-testN\（只含单个 Setup）
+# Output: 正式包 publish\release\<version>\；测试包 publish\release\<version>-<stage>.<n>\（只含单个 Setup）
 param(
     [string]$Version,
     [ValidateSet("none", "patch", "minor", "major")][string]$Bump = "none",
@@ -23,6 +24,7 @@ param(
     [switch]$PublicBuild,
     [string]$Notes = "",
     [ValidateSet("stable", "test")][string]$Channel = "stable",
+    [ValidateSet("alpha", "beta", "rc")][string]$Stage = "beta",
     [int]$TestNo = 0,
     [int]$ExpiresDays = 0,
     [switch]$AllowMissingChangelog,
@@ -196,23 +198,25 @@ if ($Version) {
 }
 
 $isTest = $Channel -eq "test"
-# 测试包用独立的版本目录与文件名（1.1.3-test2），正式包仍写 1.1.3，彼此不覆盖。
-# 不传 -TestNo 时自动取同版本下一个序号，方便同一版本连续出测试包。
+# 测试包的版本号按 SemVer 预发布直接带阶段与序号（1.1.3-beta.2）：
+# alpha < beta < rc < 正式；默认 beta（给小部分用户），自己验证用 -Stage alpha。
+# 目录、安装包名、关于页、安装器显示同一串，正式包仍写 1.1.3，彼此不覆盖。
+# 不传 -TestNo 时自动取「同版本 + 同阶段」的下一个序号，换阶段从 .1 重新数。
 $buildTestNo = 0
 if ($isTest) {
     if ($TestNo -gt 0) {
         $buildTestNo = $TestNo
     } else {
         $releaseRoot = Join-Path $root "publish\release"
-        $pattern = "^{0}-test(\d+)$" -f [regex]::Escape($targetVersion)
+        $pattern = "^{0}-{1}\.(\d+)$" -f [regex]::Escape($targetVersion), [regex]::Escape($Stage)
         $used = @(Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match $pattern } |
             ForEach-Object { [int]$Matches[1] })
         $buildTestNo = if ($used.Count -gt 0) { ($used | Measure-Object -Maximum).Maximum + 1 } else { 1 }
     }
 }
-$releaseLabel = if ($isTest) { "$targetVersion-test$buildTestNo" } else { $targetVersion }
-Write-Host "Release version: $targetVersion (was $currentVersion) [$(if ($isTest) { "测试包 test$buildTestNo" } else { '正式包' })]"
+$releaseLabel = if ($isTest) { "$targetVersion-$Stage.$buildTestNo" } else { $targetVersion }
+Write-Host "Release version: $targetVersion (was $currentVersion) [$(if ($isTest) { "测试包 $Stage.$buildTestNo" } else { '正式包' })]"
 
 # ---- 版本目录（提前建好）：正式目录里手写 RELEASE-NOTES.md，打包时读到就用作对外文案 ----
 $versionDir = Join-Path $root "publish\release\$targetVersion"
@@ -222,20 +226,22 @@ if (-not (Test-Path -LiteralPath $releaseDir)) {
 }
 $releaseNotesPath = Join-Path $versionDir "RELEASE-NOTES.md"
 
-# ---- changelog: 先拦截漏写说明，再取本次更新说明（放在改版本号之前，避免半途失败留下脏版本） ----
+# ---- changelog: 先拦截漏写说明，再把实时发版文案落成版本目录的 RELEASE-NOTES.md ----
 # 测试包是单发给测试用户的，不带对外说明，也不参与 changelog 检查/封存。
 $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
 $hasChangelog = (Test-Path -LiteralPath $changeScript) -and -not $isTest
 if (-not $isTest) {
+    if ($hasChangelog) {
+        & $changeScript -Check -AllowMissing:$AllowMissingChangelog
+        # changelog/unreleased/release-notes.md 有内容就先生成，打包读它写 update.json 的 notes
+        & $changeScript -ReleaseNotes -Version $targetVersion
+    }
     if (-not $Notes -and (Test-Path -LiteralPath $releaseNotesPath)) {
         $Notes = Convert-NotesMarkdown (Read-FileText $releaseNotesPath)
         if ($Notes) { Write-Host "Release notes: 取自 $releaseNotesPath（$($Notes.Length) 字）" }
     }
-    if ($hasChangelog) {
-        & $changeScript -Check -AllowMissing:$AllowMissingChangelog
-        if (-not $Notes) {
-            $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
-        }
+    if (-not $Notes -and $hasChangelog) {
+        $Notes = (@(& $changeScript -Notes -Version $targetVersion) -join "`n")
     }
     if ($Notes) { Write-Host "Update notes: $($Notes.Length) chars" }
 } else {
@@ -251,7 +257,7 @@ Update-InstallerVersion $iss $targetVersion
 $exePath = Join-Path $publishDir $exeName
 Stop-PublishInstance $exePath
 
-& $publishScript -Rid $Rid -Configuration Release -BuildChannel $Channel -BuildTestNo $buildTestNo
+& $publishScript -Rid $Rid -Configuration Release -BuildChannel $Channel -BuildStage $Stage -BuildTestNo $buildTestNo
 if ($LASTEXITCODE -ne 0) { throw "publish-sc.ps1 failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $exePath)) { throw "published exe not found: $exePath" }
 
@@ -276,7 +282,7 @@ if (-not $SkipInstaller) {
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
     } else {
         # Default: built-in installer (self-contained shell + embedded payload, no admin required)
-        & $setupScript -Rid $Rid -Version $targetVersion -SkipMainPublish -Notes $Notes -Channel $Channel -TestNo $buildTestNo -ExpiresDays $ExpiresDays -PublicBuild:$PublicBuild
+        & $setupScript -Rid $Rid -Version $targetVersion -SkipMainPublish -Notes $Notes -Channel $Channel -Stage $Stage -TestNo $buildTestNo -ExpiresDays $ExpiresDays -PublicBuild:$PublicBuild
         if ($LASTEXITCODE -ne 0) { throw "package-setup.ps1 failed with exit code $LASTEXITCODE" }
     }
 

@@ -36,17 +36,17 @@ SkiaSharp、ShimSkiaSharp、Svg.Skia、HarfBuzzSharp、System.Reactive 等，
 
 | 组件 | 版本 | 用途 | 许可证 |
 | --- | --- | --- | --- |
-| go2rtc | 1.9.15（内置构建含本地补丁：x6a 音频 + 云台转向，见 `Assets/camera/go2rtc-mihomehub.patch`） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
+| go2rtc | 1.9.15（内置构建含本地补丁：x6a 音频 + 云台转向 + 摄像头对讲，见 `Assets/camera/go2rtc-mihomehub.patch`） | 米家 P2P / MISS 协议桥接，输出本地 fMP4 / RTSP | MIT |
 | VideoToolbox | 系统框架（macOS 10.13+） | macOS 上的 HEVC / H.264 内置解码 | 随系统提供 |
 | libde265 | 1.0.15 | HEVC 软解 | LGPL-2.1 |
 | OpenH264 | 2.4.1（Cisco win64 二进制） | H.264 软解 | BSD-2-Clause |
 | MinGW 运行库（libgcc / libstdc++ / libwinpthread） | — | libde265 的 Windows 运行依赖 | GPL-3.0 with GCC exception / BSD 类 |
-| Concentus | 2.2.3（NuGet） | 摄像机 Opus 音轨解码（纯 C#，无原生库） | BSD-3-Clause |
+| Concentus | 2.2.3（NuGet） | 摄像机 Opus 音轨解码与对讲 Opus 编码（纯 C#，无原生库） | BSD-3-Clause |
 
 参考链接：
 
 - go2rtc：https://github.com/AlexxIT/go2rtc
-  本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，并为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风）。Windows 与 macOS 的内置构建都编译自同一份打了补丁的源码（macOS 为 amd64 / arm64 两份），改动仍按 MIT 许可随本程序分发。
+  本地补丁：`startaudio=1` 时补发 MISS `cmdAudioStart`，为 CS2 3 号音频通道建立接收队列（家庭屏 6 麦克风），修正 `cs2.Conn.WritePacket` 把包头复制两次导致下发音箱没有声音的问题，并新增本机 `POST /api/xiaomi/speaker`（开喇叭 / 40ms 音频帧 / 停喇叭）供摄像头对讲使用。Windows 与 macOS 的内置构建都编译自同一份打了补丁的源码（macOS 为 amd64 / arm64 两份），改动仍按 MIT 许可随本程序分发。
 - libde265：https://github.com/strukturag/libde265
 - OpenH264：https://github.com/cisco/openh264
 - Concentus：https://github.com/lostromb/concentus

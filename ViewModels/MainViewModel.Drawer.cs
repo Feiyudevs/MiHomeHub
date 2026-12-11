@@ -38,6 +38,15 @@ public partial class MainViewModel : ObservableObject
     /// <summary>风扇无级调速滑杆的防抖提交定时器。</summary>
     private IDisposable? _fanSpeedCommitTimer;
 
+    /// <summary>窗帘开合度滑杆的防抖提交定时器：拖动过程中不连发请求。</summary>
+    private IDisposable? _curtainTargetTimer;
+
+    /// <summary>窗帘动画时长滑杆的防抖保存定时器：本地偏好，只写盘不连设备。</summary>
+    private IDisposable? _curtainTravelTimer;
+
+    /// <summary>正在程序化回填滑杆（抽屉打开、开关指令、停稳回填），期间不把变化当成用户拖动。</summary>
+    private bool _curtainTargetSyncing;
+
     /// <summary>当前详情设备及其属性订阅，用于把亮度/色温变化提交回设备。</summary>
     private MijiaDevice? _detailDevice;
     private PropertyChangedEventHandler? _detailHandler;
@@ -87,6 +96,32 @@ public partial class MainViewModel : ObservableObject
     public bool CanRemoteGestureClick => DrawerDevice?.SupportsRemoteGesture(0) == true;
     public bool CanRemoteGestureDouble => DrawerDevice?.SupportsRemoteGesture(1) == true;
     public bool CanRemoteGestureLong => DrawerDevice?.SupportsRemoteGesture(2) == true;
+
+    /// <summary>
+    /// 只有一种手势时整条选择器不出现：像领普推窗器这类设备规格里只有 click，
+    /// 摆一排点不动的灰块在用户眼里就是「按钮坏了」，不如干脆不给。
+    /// </summary>
+    public bool ShowRemoteGestureTabs => new[] { 0, 1, 2 }.Count(CanSupportRemoteGesture) > 1;
+
+    private bool CanSupportRemoteGesture(int gesture) => DrawerDevice?.SupportsRemoteGesture(gesture) == true;
+
+    /// <summary>规格到手、或从云端自动化补认到手势后重算手势条的可见性与置灰。</summary>
+    private void RaiseRemoteGestureStates()
+    {
+        OnPropertyChanged(nameof(CanRemoteGestureClick));
+        OnPropertyChanged(nameof(CanRemoteGestureDouble));
+        OnPropertyChanged(nameof(CanRemoteGestureLong));
+        OnPropertyChanged(nameof(ShowRemoteGestureTabs));
+
+        // 当前挑中的手势在这台设备上不存在（只有单击那类）：收回到有的那一档，别让状态悬在半空
+        if (DrawerDevice == null || CanSupportRemoteGesture(RemoteGesture)) return;
+        for (var gesture = 0; gesture <= 2; gesture++)
+        {
+            if (!CanSupportRemoteGesture(gesture)) continue;
+            RemoteGesture = gesture;
+            return;
+        }
+    }
 
     /// <summary>按键网格列数：1–2 键一行一颗，3–4 键一行两颗，更多键一行三颗。</summary>
     public int RemoteKeyColumns => DrawerRemoteKeys.Count switch
@@ -171,6 +206,28 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>上次记过账的遥控设备 + 场景数，避免同一条缺口反复刷日志。</summary>
     private string _remoteGapLogged = "";
+
+    /// <summary>上次记过手势缺口的遥控设备 + 手势位，避免同一台反复刷日志。</summary>
+    private string _remoteGestureGapLogged = "";
+
+    /// <summary>
+    /// 手势缺口留一条日志：把这台设备在规格里声明的按键事件原样列出来。
+    /// 用户说「双击长按点不了」时，凭这条就能判断是规格真没有，还是我们没认出来。
+    /// </summary>
+    private void LogRemoteGestureGap(MijiaDevice device)
+    {
+        if (device.RemoteGestureMask == 0b111) return;
+
+        var signature = $"{device.Did}/{device.RemoteGestureMask:X}";
+        if (signature == _remoteGestureGapLogged) return;
+        _remoteGestureGapLogged = signature;
+
+        var events = device.Spec?.Events is { Count: > 0 } list
+            ? string.Join(" ", list.Select(e => $"event.{e.Siid}.{e.Eiid}({e.Name})"))
+            : "没解析到事件";
+        var supported = new[] { 0, 1, 2 }.Count(device.SupportsRemoteGesture);
+        Log($"{device.Name}（{device.Model}）只认到 {supported} 种按键手势，规格事件：{events}");
+    }
 
     /// <summary>
     /// 遥控类设备对一次账：云端自动化里触发源是这台设备、却没认到任何「键 × 手势」上的，逐条记进日志。
@@ -1310,6 +1367,9 @@ public partial class MainViewModel : ObservableObject
         // 取消对详情设备的 PropertyChanged 订阅，避免抽屉反复打开/关闭时累积事件处理器
         if (_detailDevice is { } detailDev && _detailHandler is { } handler)
         {
+            // 动画时长是本地偏好：抽屉关得快时，别把还在防抖里的最后一次改动丢掉
+            if (_curtainTravelTimer is not null && detailDev.IsCurtainLike)
+                AppSettingsStore.SetCurtainTravelSeconds(detailDev.Did, detailDev.CurtainTravelSeconds);
             detailDev.PropertyChanged -= handler;
             detailDev.AcTargetTempSink = null;
             detailDev.BathTargetTempSink = null;
@@ -1322,6 +1382,10 @@ public partial class MainViewModel : ObservableObject
         _fanCommitTimer = null;
         _fanSpeedCommitTimer?.Dispose();
         _fanSpeedCommitTimer = null;
+        _curtainTargetTimer?.Dispose();
+        _curtainTargetTimer = null;
+        _curtainTravelTimer?.Dispose();
+        _curtainTravelTimer = null;
         _actionConfirmTimer?.Dispose();
         _actionConfirmTimer = null;
         DrawerSpecAdvancedGroups.Clear();
@@ -1331,6 +1395,8 @@ public partial class MainViewModel : ObservableObject
         HasAdvancedPanel = false;
         HasAdvancedActions = false;
         HasDrawerMetricTiles = false;
+        // 详情收起时气泡一定也跟着没了：状态留在「开着」会挡住下一次点外面
+        if (IsDrawerPopoverOpen) SetDrawerPopoverOpen(false);
         DrawerSpecActionColumns = 3;
         IsAdvancedExpanded = false;
         IsSmartSceneExpanded = false;
@@ -1392,7 +1458,7 @@ public partial class MainViewModel : ObservableObject
         device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            if (device.IsCurtain)
+            if (device.IsCurtainLike)
             {
                 await _client.SetCurtainAsync(device.TargetDid, device.IsOn, device.CurtainSchema);
             }
@@ -1751,9 +1817,7 @@ public partial class MainViewModel : ObservableObject
             if (e.PropertyName is nameof(MijiaDevice.HasRemoteKeys) or nameof(MijiaDevice.IsControllable))
             {
                 OnPropertyChanged(nameof(ShowReadOnlyHint));
-                OnPropertyChanged(nameof(CanRemoteGestureClick));
-                OnPropertyChanged(nameof(CanRemoteGestureDouble));
-                OnPropertyChanged(nameof(CanRemoteGestureLong));
+                RaiseRemoteGestureStates();
                 if (ReferenceEquals(DrawerDevice, device) && e.PropertyName == nameof(MijiaDevice.HasRemoteKeys))
                 {
                     if (!_remoteGesturePicked) RemoteGesture = PickRemoteGesture(device);
@@ -1766,7 +1830,7 @@ public partial class MainViewModel : ObservableObject
                 OnPropertyChanged(nameof(ShowPowerWarn));
                 OnPropertyChanged(nameof(PowerWarnText));
             }
-            if (_loadingDetail || _resyncingLight || _applyingStates) return;
+            if (_loadingDetail || _resyncingLight || _applyingStates || _curtainTargetSyncing) return;
             if (e.PropertyName is nameof(MijiaDevice.Brightness) or nameof(MijiaDevice.ColorTemp))
                 ScheduleLightCommit(device, e.PropertyName);
             else if (e.PropertyName is nameof(MijiaDevice.SpeakerVolume))
@@ -1775,6 +1839,10 @@ public partial class MainViewModel : ObservableObject
                 ScheduleFanLevelCommit(device);
             else if (e.PropertyName is nameof(MijiaDevice.FanSpeed))
                 ScheduleFanSpeedCommit(device);
+            else if (e.PropertyName is nameof(MijiaDevice.CurtainTarget))
+                ScheduleCurtainTargetCommit(device);
+            else if (e.PropertyName is nameof(MijiaDevice.CurtainTravelSeconds))
+                ScheduleCurtainTravelSave(device);
         };
         device.PropertyChanged += _detailHandler;
         _ = LoadDetailAsync(device);
@@ -1814,6 +1882,8 @@ public partial class MainViewModel : ObservableObject
             }
 
             await LoadSpecPanelValuesAsync(device);
+            // 路由器云端属性常常读不回来：本地 Web 接口能补 WiFi 名称与局域网地址，单独跑，不挡抽屉
+            if (device.IsRouter) _ = LoadRouterLocalAsync(device);
             if (!device.IsOnline) return;
 
             if (device.ShowLightPanel)
@@ -1828,7 +1898,7 @@ public partial class MainViewModel : ObservableObject
                         device.ApplyLightChoiceValue(ls.ModeSiid, ls.ModePiid, mode);
                 }
             }
-            else if (device.IsCurtain)
+            else if (device.IsCurtainLike)
             {
                 // 只在本次会话第一次打开时读一次初值；之后画面只认点击后的本地动画，
                 // 不再让云端的开合度回填（设备往往要到停稳才上报，读数会落后一大截）。
@@ -1842,6 +1912,8 @@ public partial class MainViewModel : ObservableObject
                         device.CurtainPositionInitialized = true;
                     }
                 }
+                // 滑杆从当前位置起步；规格里没有可写设定位置时这张滑杆根本不显示
+                device.CurtainTarget = device.CurtainPosition;
             }
             else if (device.IsAc)
             {
@@ -1946,6 +2018,10 @@ public partial class MainViewModel : ObservableObject
         if (device.IsBathHeater && device.BathSchema is { } bath)
             foreach (var (siid, piid) in bath.PollKeys())
                 query.Add((device.TargetDid, siid, piid));
+        // 路由器常用开关与连接状态：打开抽屉就立刻读一轮
+        if (device.RouterSchema is { } router)
+            foreach (var (siid, piid) in router.PollKeys())
+                query.Add((device.TargetDid, siid, piid));
         foreach (var ch in device.Channels)
         {
             query.Add((device.TargetDid, ch.Siid, ch.Piid));
@@ -1990,6 +2066,30 @@ public partial class MainViewModel : ObservableObject
             ApplySensorState(device, map);
             UpdateStats();
         });
+    }
+
+    /// <summary>路由器本地 Web 接口兜底：云端读不到时补 WiFi 名称与局域网地址，不阻塞抽屉。</summary>
+    private async Task LoadRouterLocalAsync(MijiaDevice device)
+    {
+        if (device.RouterSchema is not { Valid: true } schema) return;
+        try
+        {
+            var info = await RouterLocalProbe.ProbeAsync(device.TargetDid);
+            if (info == null) return;
+            var names = new[] { info.Wifi24, info.Wifi5 }
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(DrawerDevice, device) || !ReferenceEquals(device.RouterSchema, schema)) return;
+                schema.ApplyLocal(info.Ip, names.Length > 0 ? string.Join(" / ", names) : null, true);
+            });
+        }
+        catch
+        {
+            // 本地接口不通就算了，云端链路照常
+        }
     }
 
     /// <summary>只读属性只有在有信息量时才列出：布尔/枚举状态、温湿度等读数、电源类指标。</summary>
@@ -2141,9 +2241,11 @@ public partial class MainViewModel : ObservableObject
                 tile.ValueText = FormatDailyKwh(CloudTodayOf(device.TargetDid) ?? 0);
             }
             tile.IsShown = selected.Contains(tile.Name);
+            // 路由器云端读数常常回不来：先别铺三张「—」，等首轮读到再露出来
+            tile.IsVisible = !device.IsRouter;
             DrawerMetricTiles.Add(tile);
         }
-        HasDrawerMetricTiles = DrawerMetricTiles.Count > 0;
+        HasDrawerMetricTiles = DrawerMetricTiles.Any(t => t.IsVisible);
         // 只有事件的人体传感器：打开详情就查一次事件记录，读数卡不用先挂一会儿「—」
         if (device.IsEventOnlySensor) _ = PollSensorEventsAsync(force: true);
         var label = CardMetricsCatalog.TypeLabel(device);
@@ -2208,7 +2310,10 @@ public partial class MainViewModel : ObservableObject
             if (!map.TryGetValue((device.TargetDid, tile.Def.Siid, tile.Def.Piid), out var raw) || raw == null)
                 continue;
             tile.ValueText = CardMetricsCatalog.FormatRaw(tile.Def, raw);
+            // 路由器卡片先收起；第一项真读数到了再露出来
+            if (tile.ValueText != "—") tile.IsVisible = true;
         }
+        HasDrawerMetricTiles = DrawerMetricTiles.Any(t => t.IsVisible);
     }
 
     /// <summary>切换一张读数卡的「主页可见」状态；写回按类型保存，并让同类设备立刻按新配置刷新。</summary>
@@ -2280,6 +2385,9 @@ public partial class MainViewModel : ObservableObject
         // 浴霸顶部功能按钮 / 档位 / 目标温度已经覆盖的属性，高级设置不再重复铺一条
         if (device.IsBathHeater && device.BathSchema is { } bath && bath.Covers(p)) return false;
 
+        // 路由器的连接信息与常用开关已在专用卡片里，高级设置不再重复铺一遍
+        if (device.IsRouter && device.RouterSchema is { } router && router.Covers(p)) return false;
+
         // 整机电源/多路通道已在专门卡片里展示
         if (device.HasPower && p.Siid == device.PowerSiid && p.Piid == device.PowerPiid) return false;
         if (p.InSwitchService) return false;
@@ -2294,7 +2402,7 @@ public partial class MainViewModel : ObservableObject
         // 风扇的档位/摆风/模式已由专门面板展示（含摆风开关），高级设置里不再重复
         if (device.IsFan && p.Name is "fan-level" or "speed-level" or "wind-level" or "mode"
             or "fan-mode" or "horizontal-swing" or "vertical-swing" or "swing") return false;
-        if (device.IsCurtain && p.Name is "motor-control" or "current-position" or "target-position")
+        if (device.IsCurtainLike && p.Name is "motor-control" or "current-position" or "target-position")
             return false;
 
         // 规格没给描述（Desc 退化成短名）的多是厂商内部参数（lock-state、light-mode-one），不铺面板
@@ -3630,6 +3738,40 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>路由器常用开关：按钮先翻本地态（TwoWay 绑定），下发失败再翻回来。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task ToggleRouterSwitch(RouterSwitchState? sw)
+    {
+        if (sw?.Device is not { } d) return;
+        if (_client is not { } client || !d.IsOnline)
+        {
+            sw.IsOn = !sw.IsOn;
+            Log($"{d.Name} 离线，指令未下发");
+            return;
+        }
+        if (sw.IsBusy) return;
+
+        var value = sw.IsOn;
+        sw.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await client.SetPropAsync(d.TargetDid, sw.Siid, sw.Piid, value);
+            sw.IsKnown = true;
+            d.RouterSchema?.RefreshSwitchKnowledge();
+            Log($"{d.Name} {sw.Label} → {(value ? "开" : "关")}");
+        }
+        catch (Exception ex)
+        {
+            sw.IsOn = !value;
+            Log($"设置 {d.Name} · {sw.Label} 失败：{ex.Message}");
+        }
+        finally
+        {
+            sw.IsBusy = false;
+        }
+    }
+
     // ===== 窗帘：点击驱动的固定时长开合动画 =====
 
     /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响（逻辑见 CurtainAnimator）。</summary>
@@ -3708,37 +3850,134 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>窗帘电机三键共用：0 停 / 1 开 / 2 关，同一设备由 IsBusy 拦连点。</summary>
+    /// <summary>窗帘 / 开窗器电机三键共用：0 停 / 1 开 / 2 关，同一设备由 IsBusy 拦连点。</summary>
     private async Task SendCurtainMotorAsync(int motor, string label)
     {
-        if (_client == null || DrawerDevice is not { IsCurtain: true } d || !d.IsOnline)
+        if (_client == null || DrawerDevice is not { IsCurtainLike: true } d || !d.IsOnline)
         {
-            Log("窗帘离线或未选中，指令未下发");
+            Log("窗帘 / 开窗器离线或未选中，指令未下发");
             return;
         }
         if (d.IsBusy) return;
         d.IsBusy = true;
 
         var before = d.CurtainPosition;
+        // 有当前位置回读的型号才等停稳；没有的只能按本地动画收口
+        var canTrack = d.CurtainSchema is { HasPosition: true };
         // 先把画面动起来，不等云端回包：点击的手感是即时的
-        if (motor == MijiaClient.CurtainPause) _curtainAnimator.Pause(d);
-        else _curtainAnimator.Start(d, motor == MijiaClient.CurtainOpen ? 100 : 0);
+        if (motor == MijiaClient.CurtainPause)
+        {
+            var wasMoving = _curtainAnimator.IsRunning(d.TargetDid);
+            _curtainAnimator.Pause(d);
+            // 运动中按暂停：等电机停稳上报真实位置，别让出发前的旧读数把画面拽回去
+            if (wasMoving && canTrack)
+                CurtainSettle.Arm(d, (int)Math.Round(d.CurtainPosition), paused: true, Environment.TickCount64);
+        }
+        else
+        {
+            var target = motor == MijiaClient.CurtainOpen ? 100 : 0;
+            SetCurtainTargetSilently(d, target);
+            _curtainAnimator.Start(d, target, holdMotion: canTrack);
+            if (canTrack) CurtainSettle.Arm(d, target, paused: false, Environment.TickCount64);
+            AccelerateCurtainStateSync(d);
+        }
 
         try
         {
             await _client.SetCurtainMotorAsync(d.TargetDid, motor, d.CurtainSchema);
-            Log($"{d.Name} 窗帘 → {label}");
+            Log($"{d.Name} {d.CurtainPanelTitle} → {label}");
         }
         catch (Exception ex)
         {
-            if (motor != MijiaClient.CurtainPause) _curtainAnimator.Restore(d, before);
-            Log($"窗帘控制失败：{ex.Message}");
+            if (motor != MijiaClient.CurtainPause)
+            {
+                _curtainAnimator.Restore(d, before);
+                SetCurtainTargetSilently(d, before);
+            }
+            CurtainSettle.Clear(d);
+            Log($"{d.CurtainPanelTitle}控制失败：{ex.Message}");
         }
         finally
         {
             d.IsBusy = false;
             UpdateStats();
         }
+    }
+
+    /// <summary>动画时长只存本机：停 400ms 写一次偏好，拖动过程中不连续落盘。</summary>
+    private void ScheduleCurtainTravelSave(MijiaDevice device)
+    {
+        if (!device.IsCurtainLike || string.IsNullOrEmpty(device.Did)) return;
+        _curtainTravelTimer?.Dispose();
+        _curtainTravelTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _curtainTravelTimer = null;
+            AppSettingsStore.SetCurtainTravelSeconds(device.Did, device.CurtainTravelSeconds);
+        }, TimeSpan.FromMilliseconds(400));
+    }
+
+    /// <summary>滑杆停 500ms 再提交一次目标开合度，拖动过程中不连发请求。</summary>
+    private void ScheduleCurtainTargetCommit(MijiaDevice device)
+    {
+        if (!device.CanSetCurtainPosition) return;
+        _curtainTargetTimer?.Dispose();
+        _curtainTargetTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _curtainTargetTimer = null;
+            _ = CommitCurtainTargetAsync(device);
+        }, TimeSpan.FromMilliseconds(500));
+    }
+
+    /// <summary>
+    /// 把滑杆上的开合度写进 target-position：先按目标铺动画，写成功后由轮询在停稳时回填真实位置
+    /// （等待期内旧读数不覆盖画面，口径见 <see cref="CurtainSettle"/>）。
+    /// </summary>
+    private async Task CommitCurtainTargetAsync(MijiaDevice device)
+    {
+        if (_client is not { } client || !device.IsCurtainLike || !device.CanSetCurtainPosition) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，开合度未下发");
+            return;
+        }
+
+        var target = (int)Math.Round(Math.Clamp(device.CurtainTarget, 0, 100));
+        SetCurtainTargetSilently(device, target);
+        var before = device.CurtainPosition;
+        if (Math.Abs(target - before) < 1 && !_curtainAnimator.IsRunning(device.TargetDid)) return;
+
+        if (device.IsBusy) return;
+        device.IsBusy = true;
+        var canTrack = device.CurtainSchema is { HasPosition: true };
+        _curtainAnimator.Start(device, target, holdMotion: canTrack);
+        if (canTrack) CurtainSettle.Arm(device, target, paused: false, Environment.TickCount64);
+        AccelerateCurtainStateSync(device);
+
+        try
+        {
+            await client.SetCurtainPositionAsync(device.TargetDid, target, device.CurtainSchema);
+            Log($"{device.Name} 开合度 → {target}%");
+        }
+        catch (Exception ex)
+        {
+            _curtainAnimator.Restore(device, before);
+            CurtainSettle.Clear(device);
+            SetCurtainTargetSilently(device, before);
+            Log($"开合度设置失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+            UpdateStats();
+        }
+    }
+
+    /// <summary>程序化改滑杆值：抽屉回填、跟随开关指令与停稳位置，不触发一次反向下发。</summary>
+    private void SetCurtainTargetSilently(MijiaDevice device, double value)
+    {
+        _curtainTargetSyncing = true;
+        try { device.CurtainTarget = Math.Clamp(value, 0.0, 100.0); }
+        finally { _curtainTargetSyncing = false; }
     }
 
     // TEMP-BIND-DEBUG 排查「标注为灯」自动绑定，定位完删掉

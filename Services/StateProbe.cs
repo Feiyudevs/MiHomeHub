@@ -15,16 +15,16 @@ namespace MiHomeHub.Services;
 /// 用来核对「云端说离线」和「实际能不能读到值」是不是一回事
 /// （蓝牙 / 蓝牙 Mesh 设备的 isOnline 由网关上报，可能和真实可达性对不上）。
 ///
-/// 用法：MiHomeHub.exe --state-probe &lt;did&gt; [siid.piid ...]（默认读 2.1）
+/// 用法：MiHomeHub.exe --state-probe &lt;did&gt; [siid.piid ...] [--ds=2]（默认读 2.1，datasource=1）
 /// 输出：控制台 + %APPDATA%\Feiyu\MiHomeHub\state-probe\summary.txt
 /// </summary>
 internal static class StateProbe
 {
-    public static async Task RunAsync(IReadOnlyList<(string Did, int Siid, int Piid)> keys)
+    public static async Task RunAsync(IReadOnlyList<(string Did, int Siid, int Piid)> keys, int datasource = 1)
     {
         var dir = Path.Combine(AppPaths.Dir, "state-probe");
         Directory.CreateDirectory(dir);
-        var lines = new List<string> { $"MiHomeHub 属性回读探针  {DateTime.Now:yyyy-MM-dd HH:mm:ss}" };
+        var lines = new List<string> { $"MiHomeHub 属性回读探针  {DateTime.Now:yyyy-MM-dd HH:mm:ss}  datasource={datasource}" };
 
         var auth = MijiaAuth.LoadOrEmpty();
         if (string.IsNullOrEmpty(auth.Auth.ServiceToken))
@@ -46,7 +46,7 @@ internal static class StateProbe
             string text;
             try
             {
-                var r = await client.GetPropAsync(did, siid, piid);
+                var r = await client.GetPropAsync(did, siid, piid, datasource);
                 text = r.ValueKind == JsonValueKind.Undefined ? "(空)" : r.ToString();
             }
             catch (Exception ex)

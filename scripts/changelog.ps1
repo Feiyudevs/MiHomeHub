@@ -13,17 +13,24 @@
 #   .\scripts\changelog.ps1 -Notes -Platform windows           # 输出纯文本说明（给 update.json 的 notes）
 #   .\scripts\changelog.ps1 -Notes -Platform macos -OutFile notes.txt
 #   .\scripts\changelog.ps1 -Notes -Platform all -Format md    # 给 GitHub Release 正文（按平台分组）
-#   .\scripts\changelog.ps1 -Seal -Version 1.0.4               # 三个文件整段封存进 released.md，并生成 mac 说明快照
-#   .\scripts\changelog.ps1 -Seal -Bump patch -DryRun          # 只看封存结果，不写文件
+#   .\scripts\changelog.ps1 -ReleaseNotes -Version 1.0.4      # 实时发版文案落成版本目录的 RELEASE-NOTES.md
+#   .\scripts\changelog.ps1 -ReleaseNotes -DryRun             # 只看生成结果，不写文件
+#   .\scripts\changelog.ps1 -Seal -Version 1.0.4              # 三个文件整段封存进 released.md，并生成 mac 说明快照
+#   .\scripts\changelog.ps1 -Seal -Bump patch -DryRun         # 只看封存结果，不写文件
 #   .\scripts\changelog.ps1 -Draft                            # 用上个 tag 以来的 git log 生成待润色草稿
 #
 # 约定：
 #   「新增/优化/修复」对外（更新弹窗 + GitHub Release），「内部」只进 changelog/released.md。
 #   -Notes 必须带 -Platform：Windows 用户不该看到 Mac 专属条目，反之亦然。
 #   -Seal 一次封存全部平台（一个 tag 就是一个版本），只在整合后的 main 上执行。
+#   最终对外文案是 changelog/unreleased/release-notes.md：边改边写，封存时自动写成
+#   publish/release/<版本>/RELEASE-NOTES.md（更新弹窗 notes 与 GitHub Release 正文都读它）
+#   和 changelog/release-notes/<版本>.md（入库留档，CI 在 tag 上读它），之后清空给下一版。
+#   它没写内容时，对外说明仍回落到「新增/优化/修复」明细。
 param(
     [switch]$Check,
     [switch]$Notes,
+    [switch]$ReleaseNotes,
     [switch]$Seal,
     [switch]$Draft,
     [string]$Version,
@@ -44,6 +51,13 @@ $unreleasedDir = Join-Path $root "changelog/unreleased"
 $legacyPath = Join-Path $root "changelog/unreleased.md"
 $projectPath = Join-Path $root "MiHomeHub.csproj"
 $macNotesDir = Join-Path $root "build/macos"
+$liveNotesPath = Join-Path $unreleasedDir "release-notes.md"
+# 每版最终文案留一份可提交的副本：publish/ 被 gitignore，CI 在 tag 上只能读仓库里的文件
+$archiveNotesDir = Join-Path $root "changelog/release-notes"
+
+# 实时发版文案的预算：最终会进更新弹窗与 Release 正文，超了就开始丢重点。
+$LiveNotesMaxItems = 16
+$LiveNotesMaxChars = 600
 
 $Sections = @("新增", "优化", "修复", "内部")
 $PublicSections = @("新增", "优化", "修复")
@@ -336,8 +350,66 @@ function Get-BlocksFor([string]$version) {
     return $blocks
 }
 
+# ---- 实时发版文案：changelog/unreleased/release-notes.md ----
+# 结构：一行 "# 主题"（只列功能名）+ 新增 / 优化 / 修复 三段，每条一句话；「内部」不写这里。
+function Get-LiveNotes {
+    if (-not (Test-Path -LiteralPath $liveNotesPath)) { return $null }
+    $text = Read-Text $liveNotesPath
+    $title = $null
+    $inComment = $false
+    foreach ($raw in ($text -split "`r?`n")) {
+        $t = $raw.Trim()
+        if ($inComment) { if ($t.Contains("-->")) { $inComment = $false }; continue }
+        if ($t.StartsWith("<!--")) { if (-not $t.Contains("-->")) { $inComment = $true }; continue }
+        if ($t -match "^#\s+(.+)$") { $title = $Matches[1].Trim(); break }
+    }
+    return [pscustomobject]@{ Title = $title; Entries = (Parse-Entries $text) }
+}
+
+function Get-LiveNotesStats($notes) {
+    $chars = 0
+    foreach ($s in $PublicSections) {
+        foreach ($item in $notes.Entries[$s]) { $chars += $item.Length }
+    }
+    return [pscustomobject]@{ Count = (Get-PublicCount $notes.Entries); Chars = $chars }
+}
+
+function Test-LiveNotesBudget($notes) {
+    $stats = Get-LiveNotesStats $notes
+    if ($stats.Count -gt $LiveNotesMaxItems -or $stats.Chars -gt $LiveNotesMaxChars) {
+        Write-Warning ("[changelog] 发版文案 $($stats.Count) 条 / $($stats.Chars) 字，超过 $LiveNotesMaxItems 条 / $LiveNotesMaxChars 字：" +
+            "更新弹窗要折叠好几次。按主题再合两条，细节留在 changelog/unreleased/ 明细里。")
+    }
+    return $stats
+}
+
+function Format-LiveNotesMarkdown($notes, [string]$version) {
+    $head = if ($notes.Title) { "# MiHomeHub $version：$($notes.Title)" } else { "# MiHomeHub $version" }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($head + "`n`n")
+    foreach ($s in $PublicSections) {
+        if ($notes.Entries[$s].Count -eq 0) { continue }
+        [void]$sb.Append("## $s`n`n")
+        foreach ($item in $notes.Entries[$s]) { [void]$sb.Append("- $item`n") }
+        [void]$sb.Append("`n")
+    }
+    return ($sb.ToString().TrimEnd() + "`n")
+}
+
+function Get-VersionNotesPath([string]$version) {
+    return (Join-Path $root "publish\release\$version\RELEASE-NOTES.md")
+}
+
+# 写两处：版本目录给本地打包 / 发布直接读，changelog/release-notes 给 CI 与仓库留档。
+function Write-ReleaseNotesCopy($notes, [string]$version) {
+    $md = Format-LiveNotesMarkdown $notes $version
+    $targets = @((Get-VersionNotesPath $version), (Join-Path $archiveNotesDir "$version.md"))
+    foreach ($p in $targets) { Write-Text $p $md }
+    return $targets
+}
+
 # ---- 模式：查看状态（默认） ----
-if (-not ($Check -or $Notes -or $Seal -or $Draft)) {
+if (-not ($Check -or $Notes -or $ReleaseNotes -or $Seal -or $Draft)) {
     $blocks = Get-UnreleasedBlocks
     $total = 0
     $pub = 0
@@ -357,6 +429,13 @@ if (-not ($Check -or $Notes -or $Seal -or $Draft)) {
     Write-Host "未发布条目: $total 条（对外 $pub 条 / 内部 $($total - $pub) 条）"
     if ($total -eq 0) {
         Write-Host "提示: 还没有未发布条目，改完代码请追加到 changelog/unreleased/ 对应文件（windows / macos / shared）。"
+    }
+    $liveNotes = Get-LiveNotes
+    if ($liveNotes -and (Get-PublicCount $liveNotes.Entries) -gt 0) {
+        $liveStats = Get-LiveNotesStats $liveNotes
+        Write-Host "发版文案:   $($liveStats.Count) 条 / $($liveStats.Chars) 字（changelog/unreleased/release-notes.md）"
+    } else {
+        Write-Host "发版文案:   还没写（changelog/unreleased/release-notes.md，发版时给更新弹窗和 Release 用）"
     }
     return
 }
@@ -402,7 +481,43 @@ if ($Check) {
     }
 
     $pub = (Get-PublicCount $blocks["windows"]) + (Get-PublicCount $blocks["macos"]) + (Get-PublicCount $blocks["shared"])
-    Write-Host "[changelog] OK: 未发布 $total 条（对外 $pub 条）"
+    $liveNotes = Get-LiveNotes
+    $hasLiveNotes = $liveNotes -and (Get-PublicCount $liveNotes.Entries) -gt 0
+    $liveStats = $null
+    if ($files.Count -gt 0 -and $pub -gt 0 -and -not $hasLiveNotes) {
+        Write-Warning ("未发布区有 $pub 条对外明细，但 changelog/unreleased/release-notes.md 还没有发版文案：" +
+            "更新弹窗和 GitHub Release 会退回整段明细，发版前记得按用户视角收一遍。")
+    } elseif ($hasLiveNotes) {
+        $liveStats = Test-LiveNotesBudget $liveNotes
+    }
+    $livePart = if ($liveStats) { "，发版文案 $($liveStats.Count) 条 / $($liveStats.Chars) 字" } else { "" }
+    Write-Host "[changelog] OK: 未发布 $total 条（对外 $pub 条$livePart）"
+    return
+}
+
+# ---- 模式：实时发版文案落成版本目录的 RELEASE-NOTES.md ----
+# 打包读这份写 update.json 的 notes，发布时也拿它当 GitHub Release 正文。
+if ($ReleaseNotes) {
+    $liveNotes = Get-LiveNotes
+    if (-not $liveNotes -or (Get-PublicCount $liveNotes.Entries) -eq 0) {
+        Write-Host "[changelog] changelog/unreleased/release-notes.md 还没有内容，本次沿用 changelog 明细生成更新说明。"
+        return
+    }
+    if (-not $Version -and -not $DryRun) {
+        throw "写版本目录的 RELEASE-NOTES.md 必须带 -Version（例如 -Version 1.1.4）；只看预览可用 -DryRun。"
+    }
+    $version = if ($Version) { $Version.Trim().TrimStart([char[]]"vV") } else { Read-ProjectVersion $projectPath }
+    $liveStats = Test-LiveNotesBudget $liveNotes
+    if ($DryRun -and -not $Version) {
+        Write-Host "[changelog] 未指定 -Version，按 csproj 当前版本 $version 预览。"
+    }
+    if ($DryRun) {
+        Write-Host "==== 将写入 publish/release/$version/RELEASE-NOTES.md 与 changelog/release-notes/$version.md（$($liveStats.Count) 条 / $($liveStats.Chars) 字） ===="
+        Write-Output (Format-LiveNotesMarkdown $liveNotes $version)
+        return
+    }
+    $targets = Write-ReleaseNotesCopy $liveNotes $version
+    Write-Host "[changelog] 发版文案已写入 $($targets -join '、')（$($liveStats.Count) 条 / $($liveStats.Chars) 字）"
     return
 }
 
@@ -454,6 +569,17 @@ if ($Seal) {
     $text = Read-Text $archivePath
     $nl = Detect-NewLine $text
 
+    # 实时发版文案：有内容就落成本版本的 RELEASE-NOTES.md（update.json 的 notes 与 Release 正文都读它）
+    $liveNotes = Get-LiveNotes
+    $liveNotesStats = $null
+    $liveNotesTarget = $null
+    if ($liveNotes -and (Get-PublicCount $liveNotes.Entries) -gt 0) {
+        $liveNotesStats = Test-LiveNotesBudget $liveNotes
+        $liveNotesTarget = Get-VersionNotesPath $targetVersion
+    } else {
+        $liveNotes = $null
+    }
+
     # 一个版本块里按平台分组：### Windows / ### macOS / ### 共用，各自带 #### 分段
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("## [$targetVersion] - $day$nl$nl")
@@ -482,7 +608,7 @@ if ($Seal) {
     }
 
     # 清空未发布区：删掉 "- " 条目行，保留顶部说明与四个分段标题（注释内的示例行不动）
-    function Reset-File([string]$path) {
+    function Reset-File([string]$path, [switch]$DropTitle) {
         if (-not (Test-Path -LiteralPath $path)) { return $null }
         $template = Read-Text $path
         $resetLines = New-Object System.Collections.ArrayList
@@ -500,6 +626,10 @@ if ($Seal) {
                 continue
             }
             if ($t -match "^[*-]\s+") { continue }
+            # 发版文案的「# 主题」属于这一版，下一版重新写
+            if ($DropTitle -and $t -match "^#\s+") { continue }
+            # 删掉标题 / 条目后别留下连着几行的空行
+            if (-not $t -and $resetLines.Count -gt 0 -and -not ([string]$resetLines[$resetLines.Count - 1]).Trim()) { continue }
             [void]$resetLines.Add($raw)
         }
         return ((($resetLines -join $nl).TrimEnd()) + $nl)
@@ -524,6 +654,10 @@ if ($Seal) {
             Write-Host "==== 将写入 $macNotesPath（macOS 更新说明快照） ===="
             Write-Output $macNotes
         }
+        if ($liveNotes) {
+            Write-Host "==== 将写入 $liveNotesTarget 与 changelog/release-notes/$targetVersion.md（发版文案，$($liveNotesStats.Count) 条 / $($liveNotesStats.Chars) 字） ===="
+            Write-Output (Format-LiveNotesMarkdown $liveNotes $targetVersion)
+        }
         Write-Host "==== 版本 $targetVersion（csproj 当前 $currentVersion），共 $total 条 ===="
         return
     }
@@ -534,9 +668,15 @@ if ($Seal) {
         if ($reset) { Write-Text $p $reset }
     }
     if ($macNotes) { Write-Text $macNotesPath $macNotes }
+    if ($liveNotes) {
+        [void](Write-ReleaseNotesCopy $liveNotes $targetVersion)
+        $liveReset = Reset-File $liveNotesPath -DropTitle
+        if ($liveReset) { Write-Text $liveNotesPath $liveReset }
+    }
 
     Write-Host ("[changelog] 已封存 $targetVersion 到 changelog/released.md（共用 $(Get-TotalCount $blocks['shared']) 条 / " +
         "Windows $(Get-TotalCount $blocks['windows']) 条 / macOS $(Get-TotalCount $blocks['macos']) 条），未发布区已清空。")
     if ($macNotes) { Write-Host "[changelog] macOS 更新说明快照: $macNotesPath" }
+    if ($liveNotes) { Write-Host "[changelog] 发版文案: $liveNotesTarget + changelog/release-notes/$targetVersion.md（实时稿已重置为下一版空白稿）" }
     return
 }

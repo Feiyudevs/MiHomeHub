@@ -138,10 +138,9 @@ public partial class MainViewModel
         RaiseTrendRowFlags();
     }
 
-    /// <summary>整个区块去留变化时，首拉骨架与「单卡并排」的显示条件跟着翻转。</summary>
+    /// <summary>整个区块去留变化时，「单卡并排」的显示条件跟着翻转。</summary>
     partial void OnShowEnvTrendChanged(bool value)
     {
-        OnPropertyChanged(nameof(ShowTrendSkeleton));
         RaiseTrendRowFlags();
     }
 
@@ -149,20 +148,18 @@ public partial class MainViewModel
     public int BigTrendCardCount =>
         (TempCardShown ? 1 : 0) + (HumCardShown ? 1 : 0) + (PowerCardShown ? 1 : 0)
         + (WaterCardShown ? 1 : 0) + (GasCardShown ? 1 : 0) + (QualityCardShown ? 1 : 0)
-        + (ScaleCardShown ? 1 : 0);
+        + (ScaleCardShown ? 1 : 0) + (WeatherCardShown ? 1 : 0);
 
     /// <summary>数据看板里的全部卡片：大趋势卡 + 空气小卡。决定整段去留与「全关」确认。</summary>
     public int TrendCardCount => BigTrendCardCount + AirCardCount;
 
-    /// <summary>只剩一张温度/湿度/用电卡、又有快捷场景时，两者并排；水/气卡较宽，不挤进 300 宽的单卡位。</summary>
+    /// <summary>只剩一张温度/湿度/用电卡、又有快捷场景时，两者并排；水/气卡较宽，不挤进 300 宽的单卡位。
+    /// 只要还开着空气小卡就不合并：小卡要和大卡铺在同一张看板网格里，合并行放不下。</summary>
     public bool ShowTrendQuickRow =>
-        ShowEnvTrend && !ShowTrendSkeleton && BigTrendCardCount == 1 && ShowQuickScenes
+        ShowEnvTrend && BigTrendCardCount == 1 && AirCardCount == 0 && ShowQuickScenes
         && (TempCardShown || HumCardShown || PowerCardShown);
 
-    /// <summary>趋势网格的列数上限：一张卡独占一行，两张并排，三张及以上按三列均分。</summary>
-    public int TrendGridColumns => Math.Max(1, Math.Min(3, BigTrendCardCount));
-
-    /// <summary>趋势区（标题行 + 卡片网格）独占一行：有卡可铺时才出现。</summary>
+    /// <summary>趋势区（标题行 + 卡片网格）独占一行：数据就绪、整块可见时才出现，开屏期间不占位。</summary>
     public bool ShowTrendSolo => ShowEnvTrend && !ShowTrendQuickRow;
 
     /// <summary>快捷场景正常铺在趋势区下方；并到同一行后交给合并区渲染，这里让位。</summary>
@@ -172,11 +169,9 @@ public partial class MainViewModel
     {
         OnPropertyChanged(nameof(BigTrendCardCount));
         OnPropertyChanged(nameof(TrendCardCount));
-        OnPropertyChanged(nameof(TrendGridColumns));
         OnPropertyChanged(nameof(ShowTrendQuickRow));
         OnPropertyChanged(nameof(ShowTrendSolo));
         OnPropertyChanged(nameof(ShowQuickScenesSolo));
-        OnPropertyChanged(nameof(ShowAirRow));
         OnPropertyChanged(nameof(DataBoardVisible));
         OnPropertyChanged(nameof(TempCardShown));
         OnPropertyChanged(nameof(HumCardShown));
@@ -185,6 +180,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(GasCardShown));
         OnPropertyChanged(nameof(QualityCardShown));
         OnPropertyChanged(nameof(ScaleCardShown));
+        OnPropertyChanged(nameof(WeatherCardShown));
         OnPropertyChanged(nameof(HasVisibleTrendPreview));
     }
 
@@ -210,6 +206,7 @@ public partial class MainViewModel
     public bool GasCardShown => CardShown("gas");
     public bool QualityCardShown => CardShown("tds");
     public bool ScaleCardShown => CardShown("scale");
+    public bool WeatherCardShown => CardShown("weather");
 
     /// <summary>
     /// 首页是否显示「数据看板」整块：用户主动隐藏整块、或者把所有卡片全关掉时为 false。
@@ -240,24 +237,23 @@ public partial class MainViewModel
     /// <summary>用户是否主动把「数据看板」整块隐藏：编辑弹窗据此停用「首页」开关并说明原因。</summary>
     public bool IsDataBoardHidden => AppSettingsStore.DataBoardHidden;
 
-    /// <summary>整块显隐或卡片数量变化后，同步首页区块、骨架和设置开关。</summary>
+    /// <summary>整块显隐或卡片数量变化后，同步首页区块和设置开关。</summary>
     private void RefreshDataBoardVisibility()
     {
         ShowEnvTrend = DataBoardVisible;
         OnPropertyChanged(nameof(DataBoardVisible));
         OnPropertyChanged(nameof(IsDataBoardHidden));
-        OnPropertyChanged(nameof(ShowTrendSkeleton));
         RaiseTrendRowFlags();
     }
 
     /// <summary>首页上排的大趋势卡。编辑弹窗里排在左列，顺序只管左列内部。</summary>
     private static readonly string[] BigTrendCardKeys =
-        { "temp", "hum", "power", "water", "gas", "tds", "scale" };
+        { "weather", "temp", "hum", "power", "water", "gas", "tds", "scale" };
 
     /// <summary>首页大卡下方那一排的空气小卡。编辑弹窗里排在右列，顺序与大卡互不影响。</summary>
     private static readonly string[] SmallTrendCardKeys = { "pm25", "pm10", "hcho", "tvoc", "co2" };
 
-    /// <summary>数据看板默认顺序：先是七张大卡，后面接五枚空气小卡。</summary>
+    /// <summary>数据看板默认顺序：天气卡打头，后面接其余大卡，最后是五枚空气小卡。</summary>
     private static readonly string[] DefaultTrendCardOrder =
         BigTrendCardKeys.Concat(SmallTrendCardKeys).ToArray();
 
@@ -342,6 +338,7 @@ public partial class MainViewModel
         "gas" => HasGasMeter,
         "tds" => HasWaterQuality,
         "scale" => HasScale,
+        "weather" => true, // 天气走在线预报，不依赖设备
         _ when AirMetrics.ByKey(key) is { } air => HasAirMetric(air.Standard),
         _ => false
     };
@@ -569,6 +566,7 @@ public partial class MainViewModel
         TrendCardOptions.Add(new TrendCardOptionItem("gas", "用气", "燃气热水器的用气量", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("tds", "水质", "净水器出水 TDS 与滤芯余量", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("scale", "体重", "体重、体脂率与体重曲线", OnTrendCardToggled, OnTrendCardDesktopToggled));
+        TrendCardOptions.Add(new TrendCardOptionItem("weather", "天气", "一周天气与逐时温度（在线数据，无需设备）", OnTrendCardToggled, OnTrendCardDesktopToggled));
         // 空气小卡：一项一枚，只报当前数值与一句档位，没有对应设备的卡铺示例数据
         TrendCardOptions.Add(new TrendCardOptionItem("pm25", "PM2.5", "PM2.5 细颗粒物浓度", OnTrendCardToggled, OnTrendCardDesktopToggled));
         TrendCardOptions.Add(new TrendCardOptionItem("pm10", "PM10", "PM10 可吸入颗粒物浓度", OnTrendCardToggled, OnTrendCardDesktopToggled));
@@ -1349,14 +1347,26 @@ public partial class MainViewModel
     /// </summary>
     private readonly record struct SourcePick(bool AllHome, string[] Dids)
     {
+        /// <summary>
+        /// 「一台都不勾」的口径（多选下拉全取消）。空串在这套卡里是「全部设备叠加」，
+        /// 两者必须是两个值，否则全取消会立刻被理解成全选。字符串与
+        /// <see cref="Controls.OptionPicker.MultiNoneValue"/> 的默认值一致。
+        /// </summary>
+        public const string None = "none";
+
         public static SourcePick Parse(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return new SourcePick(true, Array.Empty<string>());
+            // 全取消：不叠加任何设备
+            if (value.Trim() == None) return new SourcePick(false, Array.Empty<string>());
             var list = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             return list.Length == 0 ? new SourcePick(true, Array.Empty<string>()) : new SourcePick(false, list);
         }
 
         public bool IsSingle => !AllHome && Dids.Length == 1;
+
+        /// <summary>一台都不勾（全取消）：卡片上要说「没勾设备」，不能报成「全部设备」。</summary>
+        public bool Empty => !AllHome && Dids.Length == 0;
 
         /// <summary>只勾了一台时是它的 did；全选或多选是空串（实时说明按叠加口径写）。</summary>
         public string SingleDid => IsSingle ? Dids[0] : "";
@@ -1375,6 +1385,9 @@ public partial class MainViewModel
     {
         // 刚启动时候选还没到货：先别判定「设备没了」，否则每次启动都会丢一遍多选
         if (devices.Count == 0) return value;
+
+        // 全取消是用户自己选的空口径：设备列表刷新后要留着，别回落成「全部叠加」
+        if (value.Trim() == SourcePick.None) return value;
 
         var pick = SourcePick.Parse(value);
         if (pick.AllHome) return "";
@@ -1948,11 +1961,13 @@ public partial class MainViewModel
             ? "未发现能回读用电的设备（插座报功率、空调报累计电量的才会有）"
             : ShowPowerChart
                 ? ""
-                : pick.AllHome
-                    ? "今天刚开始记 · 采到读数就出柱状图"
-                    : pick.IsSingle
-                        ? "这台设备今天还没采到用电读数"
-                        : "所选设备今天还没采到用电读数";
+                : pick.Empty
+                    ? "没勾设备 · 展开下拉勾一台"
+                    : pick.AllHome
+                        ? "今天刚开始记 · 采到读数就出柱状图"
+                        : pick.IsSingle
+                            ? "这台设备今天还没采到用电读数"
+                            : "所选设备今天还没采到用电读数";
 
         PowerTrendSeries = ShowPowerChart ? bars : Array.Empty<double>();
 
@@ -1968,6 +1983,8 @@ public partial class MainViewModel
                         : device.EnergyKwh is { } kwhNow
                             ? $"累计 {kwhNow:0.##} 度"
                             : "";
+        else if (pick.Empty)
+            PowerTrendNow = "";
         else
         {
             var liveWatts = sources.Where(d => d.IsOnline && d.PowerWatts.HasValue)
@@ -3136,11 +3153,13 @@ public partial class MainViewModel
             ? "未发现能回读用电的设备（插座报功率、空调报累计电量的才会有）"
             : any
                 ? ""
-                : pick.AllHome
-                    ? "这段时间还没有用电记录"
-                    : pick.IsSingle
-                        ? "这台设备这段时间还没有用电记录"
-                        : "所选设备这段时间还没有用电记录";
+                : pick.Empty
+                    ? "没勾设备 · 展开下拉勾一台"
+                    : pick.AllHome
+                        ? "这段时间还没有用电记录"
+                        : pick.IsSingle
+                            ? "这台设备这段时间还没有用电记录"
+                            : "所选设备这段时间还没有用电记录";
         PowerTrendSeries = ShowPowerChart ? bars : Array.Empty<double>();
 
         var focus = -1;

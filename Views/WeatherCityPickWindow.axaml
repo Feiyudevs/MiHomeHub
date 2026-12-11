@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        x:Class="MiHomeHub.Views.WeatherCityPickWindow"
+        x:DataType="vm:MainViewModel"
+        Title="切换城市"
+        Width="526" Height="716"
+        SystemDecorations="None" CanResize="False"
+        ShowInTaskbar="False" Topmost="True" ShowActivated="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias">
+
+    <Window.Resources>
+        <!-- 这扇窗只铺一张卡片，没有「压暗软件本体」的对象：遮罩留着接收卡片外的点击（点外面即收起），
+             但别真的画出一圈暗边，所以把全局遮罩刷成透明 -->
+        <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
+    </Window.Resources>
+
+    <!-- 窗外四周留 48 的透明边：卡片自己的投影（模糊 40 / 下偏 16）要画在窗口边界以内 -->
+    <ctl:DialogPopup x:Name="Card"
+                     CardWidth="430" CardMaxHeight="620"
+                     Title="切换城市"
+                     IsOpen="True">
+        <views:WeatherCityPickerView x:Name="Picker" />
+    </ctl:DialogPopup>
+</Window>

@@ -105,10 +105,18 @@ internal static class SceneDraftFactory
     /// <summary>
     /// 造一条设备写属性动作（set_properties）。
     /// <paramref name="write"/> 是 <c>{did, siid, piid, value}</c> 节点，由界面上的值控件就地改写。
+    /// 多键开关在设备列表里可能选到 .sN 子设备：报文统一写父 did + 通道 siid，
+    /// 和本应用逐路下发（<see cref="MijiaClient.SetChannelAsync"/>）走同一套口径。
     /// </summary>
     public static JsonObject BuildDevicePropAction(
         MijiaDevice device, SpecPropertyDef prop, JsonObject write, int order)
     {
+        // 通道子设备（Did = 父.sN）统一落到父 did：payload 和 value 两处都写同一个，
+        // 云端按 value 里的 did 定位设备，只改一处会对不上
+        var targetDid = string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
+        var value = (JsonObject)write.DeepClone();
+        value["did"] = targetDid;
+
         return new JsonObject
         {
             ["group_id"] = 0,
@@ -122,10 +130,10 @@ internal static class SceneDraftFactory
                 ["command"] = "set_properties",
                 ["delay_time"] = 0,
                 ["device_name"] = device.Name,
-                ["did"] = device.Did,
+                ["did"] = targetDid,
                 ["model"] = device.Model,
                 ["uid"] = device.Uid.ToString(),
-                ["value"] = new JsonArray(write.DeepClone())
+                ["value"] = new JsonArray(value)
             },
             ["protocol_type"] = 2,
             // from=1 + 非零 sa_id 是云端唯一接受的组合（2026-11-08 --create-probe 实锤：

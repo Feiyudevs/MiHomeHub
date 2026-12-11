@@ -244,31 +244,65 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             // 确实收到了一次真 WM_SIZE，解除 cloak 时首帧已经画好 —— 不会出现「卡窗先亮成透明洞」。
             DesktopEmbed.ForcePresent(_hwnd);
         }
-        finally
+        catch
         {
-            // Z 序已在上面压好，这里只解除 cloak，不再写任何几何
+            // 中途失败也不能把卡关在 cloak 里（那扇窗就永远看不见了）
             DesktopEmbed.SetCloaked(_hwnd, false);
+            throw;
         }
 
-        if (_frame.UsesNativeGlass)
-        {
-            _frame.PrimeForShow();
-            if (!_frame.Sync())
-            {
-                // 刚解除 cloak 时 DWM 属性可能还没同步，先别急着判死：等到下一帧再复查一次
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
-                }, DispatcherPriority.Render);
-            }
-            else
-            {
-                _frame.RepinBehindOwner();
-            }
-        }
+        // 解除 cloak 推到消息循环下一轮（Background，排在布局与渲染之后）：那时这张卡的首帧
+        // 才真的画完，磨砂和卡面同一帧上屏。以前在这里同步解除，卡窗可见了但 Avalonia 还没画，
+        // 一整批卡连着建时屏上先出来的只有那层原生磨砂 —— 就是用户说的「连闪几次模糊底」。
+        ScheduleReveal();
 
         // 首帧已在 cloak 期间推好，这里只开内容、不再动几何
         StartGuard();
+    }
+
+    /// <summary>解除 cloak 的那一拍（见 <see cref="AttachDesktop"/> 里的说明）。</summary>
+    private void ScheduleReveal()
+    {
+        if (_revealScheduled) return;
+        _revealScheduled = true;
+        Dispatcher.UIThread.Post(RevealAfterFirstFrame, DispatcherPriority.Background);
+    }
+
+    private bool _revealScheduled;
+
+    /// <summary>首帧画完之后：先开磨砂内容，再解除 cloak，两者同一帧上屏。</summary>
+    private void RevealAfterFirstFrame()
+    {
+        _revealScheduled = false;
+        var h = _hwnd;
+        if (h == nint.Zero || !IsVisible) return;
+
+        try
+        {
+            if (_frame.UsesNativeGlass) _frame.PrimeForShow();
+            DesktopEmbed.SetCloaked(h, false);
+
+            if (_frame.UsesNativeGlass)
+            {
+                if (!_frame.Sync())
+                {
+                    // 刚解除 cloak 时 DWM 属性可能还没同步，先别急着判死：等到下一帧再复查一次
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
+                    }, DispatcherPriority.Render);
+                }
+                else
+                {
+                    _frame.RepinBehindOwner();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[data-card] 解除 cloak 失败 metric={_vm.MetricKey}：{ex.Message}");
+            try { DesktopEmbed.SetCloaked(h, false); } catch { }
+        }
     }
 
     // ================= macOS 贴桌面 =================
@@ -634,6 +668,28 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// <summary>数据卡没有名称浮层，右键菜单也不提供重命名。</summary>
     public void BeginRename() { }
 
+    /// <summary>
+    /// 收起的第一步：立刻从屏上消失，但先不销毁（销毁由 DesktopHost 分批做）。
+    /// 磨砂宿主是独立顶层窗，只 cloak 卡窗管不到它，所以先摘内容再 cloak。
+    /// </summary>
+    public void HideNow()
+    {
+        if (IsMac)
+        {
+            Hide();
+            return;
+        }
+
+        var h = Hwnd;
+        if (h == nint.Zero) return;
+        try
+        {
+            _frame.SuppressForHide();
+            DesktopEmbed.SetCloaked(h, true);
+        }
+        catch { }
+    }
+
     // ================= 拖动 / 缩放 =================
 
     /// <summary>全局光标位置（物理像素，左上角原点）：Windows 走 user32，macOS 走 CoreGraphics。</summary>
@@ -660,6 +716,30 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             return;
         }
         if (!point.Properties.IsLeftButtonPressed) return;
+
+        // 天气卡的「今天 / 一周」也按几何位置兜底：桌面嵌入后 Button 的 Click 来源
+        // 有时退化成整张卡，被下面 Drag 分支吃掉；命中页签就直接切控件状态。
+        if (WeatherTabButtonAt(e.GetPosition(this)) is { } tabButton)
+        {
+            tabButton.FindAncestorOfType<WeatherCardControl>()?.SelectView(tabButton.Name == "TabToday");
+            e.Handled = true;
+            return;
+        }
+
+        // 天气卡齿轮也按几何位置兜底：透明悬停层里的 Button 在某些命中路径上拿不到 Click，
+        // 但用户看到齿轮亮起后就应当立刻开城市窗，不能变成拖卡。
+        if (WeatherCityButtonAt(e.GetPosition(this)) is { } cityButton)
+        {
+            var topLeft = cityButton.PointToScreen(new Point(0, 0));
+            var bottomRight = cityButton.PointToScreen(new Point(cityButton.Bounds.Width, cityButton.Bounds.Height));
+            DesktopHost.OpenWeatherCity(new PixelRect(
+                topLeft.X, topLeft.Y,
+                Math.Max(1, bottomRight.X - topLeft.X),
+                Math.Max(1, bottomRight.Y - topLeft.Y)));
+            e.Handled = true;
+            return;
+        }
+
         // 桌面卡贴在最底层，下拉按钮自己的 Click 会被本窗的拖动命中链吃掉：
         // 先在卡面坐标里判断落点是否在某个下拉上，命中就直接开合，且不再进入拖动。
         if (PickerAt(e.GetPosition(this)) is { } picker)
@@ -743,6 +823,35 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             var origin = picker.TranslatePoint(new Point(0, 0), this);
             if (origin is null) continue;
             if (new Rect(origin.Value, picker.Bounds.Size).Contains(point)) return picker;
+        }
+        return null;
+    }
+
+    /// <summary>卡面坐标命中的天气卡视图页签：与齿轮同一套几何兜底。</summary>
+    private Button? WeatherTabButtonAt(Point point)
+    {
+        if (!_vm.IsWeatherCard) return null;
+        foreach (var button in Card.GetVisualDescendants().OfType<Button>())
+        {
+            if (!button.Classes.Contains("WeatherSeg") || !button.IsEffectivelyVisible) continue;
+            var origin = button.TranslatePoint(new Point(0, 0), this);
+            if (origin is null) continue;
+            if (new Rect(origin.Value, button.Bounds.Size).Contains(point)) return button;
+        }
+        return null;
+    }
+
+    /// <summary>卡面坐标命中的天气卡齿轮：悬停层只是透明度变化，按钮一直占位，
+    /// 因此按实际 Bounds 命中即可，不依赖 PointerPressed 的 Source 是否退化成卡片。</summary>
+    private Button? WeatherCityButtonAt(Point point)
+    {
+        if (!_vm.IsWeatherCard) return null;
+        foreach (var button in Card.GetVisualDescendants().OfType<Button>())
+        {
+            if (!button.Classes.Contains("WeatherGear") || !button.IsEffectivelyVisible) continue;
+            var origin = button.TranslatePoint(new Point(0, 0), this);
+            if (origin is null) continue;
+            if (new Rect(origin.Value, button.Bounds.Size).Contains(point)) return button;
         }
         return null;
     }

@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
 
@@ -357,8 +358,27 @@ public sealed partial class TimerEditorVm : ObservableObject
             return;
         }
 
+        // 多开开关每一路的键名：几路都叫「开关」，不带键名时属性下拉一模一样
+        var keyNames = DeviceActionKeys.ChannelNames(_device, _spec);
+
         foreach (var p in _spec.ActionWritableProperties())
         {
+            // 多开开关：每一路单列「左键 开 / 左键 关」，和自动化「添加动作」同一套口径
+            var keyName = DeviceActionKeys.DisplayNameOf(keyNames, p.Siid, p.Piid);
+            if (p.IsBool && p.IsOn && keyName.Length > 0)
+            {
+                foreach (var on in new[] { true, false })
+                {
+                    CapabilityOptions.Add(new OptionItem
+                    {
+                        Label = $"{keyName} {(on ? "开" : "关")}",
+                        Value = $"{p.Siid}.{p.Piid}#{(on ? 1 : 0)}",
+                        Meta = "开关"
+                    });
+                }
+                continue;
+            }
+
             // 开关量：属性本身保留「开关」，另加「开 / 关」两条固定动作，和自动化「添加动作」同一套口径
             if (p.IsBool)
             {
@@ -466,7 +486,8 @@ public sealed partial class TimerEditorVm : ObservableObject
         };
 
         DraftFixedSwitch = fixedOn.HasValue;
-        DraftValue = SceneActionEditItem.Create(write, _device.Name, prop);
+        var keyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(_device, _spec), siid, piid);
+        DraftValue = SceneActionEditItem.Create(write, _device.Name, prop, keyName);
     }
 
     /// <summary>开关量在属性下拉里的写法：「开关」只留开 / 关，「夜灯开关」写成「夜灯 开 / 夜灯 关」。</summary>
@@ -554,6 +575,7 @@ public sealed partial class TimerEditorVm : ObservableObject
             Siid = prop.Siid,
             Piid = prop.Piid,
             PropName = prop.Desc,
+            KeyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(device, _spec), prop.Siid, prop.Piid),
             Unit = prop.Unit,
             Kind = draft.IsBool ? "bool" : draft.IsOption ? "option" : draft.IsNumber ? "number" : "text",
             BoolValue = draft.BoolValue,

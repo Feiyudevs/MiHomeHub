@@ -509,6 +509,12 @@
                          （外壳与菜单项模板内联在 Templates.axaml，这里只配色） ======== -->
                     <SolidColorBrush x:Key="MenuBgBrush" Color="#1E2431"/>
                     <SolidColorBrush x:Key="MenuLineBrush" Color="#1AFFFFFF"/>
+                    <!-- 日期弹层（回看日历）：选日期是贴着卡片展开的，底色跟着卡面走（CardBrush 叠在页面底上的实际色），
+                         不用右键菜单那块偏蓝的深板，免得弹层像另一个界面的浮窗 -->
+                    <SolidColorBrush x:Key="ReviewPopupBrush" Color="#1B1D24"/>
+                    <!-- 右键菜单浮层投影：菜单是临时浮层，要比卡片投影更沉一点才压得住画面。
+                         模糊半径 20 + 下移 6，模板里留了 22/16/22/30 的透明边给整圈阴影收尾 -->
+                    <BoxShadows x:Key="MenuShadow">0 6 20 0 #66000000</BoxShadows>
                     <!-- 菜单项文字：单独开键而不复用 TextBrush，桌面分区才能在自己面板的
                          Resources 里就地覆盖成浅色，不波及主窗口列表。图标描边直接绑同一支。 -->
                     <SolidColorBrush x:Key="MenuTextBrush" Color="#EEF1F6"/>
@@ -948,6 +954,9 @@
                     <!-- ======== 右键菜单（设备卡）：浅色下用纯白浮层 + 极淡描边 ======== -->
                     <SolidColorBrush x:Key="MenuBgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="MenuLineBrush" Color="#140F172A"/>
+                    <SolidColorBrush x:Key="ReviewPopupBrush" Color="#FFFFFF"/>
+                    <!-- 浅色下投影带一点蓝黑，纯黑会发灰 -->
+                    <BoxShadows x:Key="MenuShadow">0 6 20 0 #330F172A</BoxShadows>
                     <SolidColorBrush x:Key="MenuTextBrush" Color="#0F172A"/>
                     <!-- ======== 下拉框（ComboBox）：与输入框同一套淡底 + 极淡描边，浮层用纯白板 ======== -->
                     <SolidColorBrush x:Key="ComboBoxBackground" Color="#0F0F172A"/>

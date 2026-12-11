@@ -1,10 +1,12 @@
-// Copyright (C) 2026 Feiyu
+﻿// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.ViewModels;
 
@@ -38,4 +40,15 @@ public partial class HomeView : UserControl
             vm.ToggleTrendPreview();
         }
     }
+
+    // ───────────────────────── 天气胶囊：点击弹出城市选择弹窗 ─────────────────────────
+    // 弹窗正文、搜索防抖、Esc / 点选城市都搬到了 WeatherCityDialogView；
+    // 胶囊这里只负责把弹窗打开，避免再出现「鼠标移过去自动弹浮层、往下列表挪就被收掉」的问题。
+
+    private void OnWeatherChipPressed(object? sender, PointerPressedEventArgs e)
+        => (DataContext as MainViewModel)?.OpenWeatherPickerCommand.Execute(null);
+
+    /// <summary>天气卡右上角的设置（齿轮）：和天气胶囊走同一条入口，开主界面里的城市弹窗。</summary>
+    private void OnWeatherCardChangeCity(object? sender, EventArgs e)
+        => (DataContext as MainViewModel)?.OpenWeatherPickerCommand.Execute(null);
 }

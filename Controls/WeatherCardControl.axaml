@@ -1,0 +1,300 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MiHomeHub.Controls.WeatherCardControl"
+             RenderOptions.TextRenderingMode="Antialias">
+    <!-- 版式 1:1 还原 Zonex 天气组件（Widgets/Weather/WeatherWidgetWindow.axaml），
+         但卡面不自己画底：底色 / 圆角 / 投影一律由宿主卡片给（首页 TrendCard、
+         桌面 DataCardWindow 的 TrendCard 外壳），文字与曲线用主题资源随深浅主题走，
+         这样它和旁边几张数据卡是同一套卡面，而不是一张自带的深色卡。
+         设计尺寸 400×200：左侧今日实况 + 右侧「今天 / 一周」，右侧两块面板横向填满
+         剩余宽度（星号列 + 拉伸 Canvas），曲线按实际量出的宽度重画。
+         换城市 / 刷新 / 切视图只改文本与可见性，绝不改宿主卡片的几何。 -->
+    <UserControl.Styles>
+        <Style Selector="TextBlock.MetricLabel">
+            <Setter Property="FontSize" Value="7.5" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
+        </Style>
+        <Style Selector="TextBlock.MetricValue">
+            <Setter Property="FontSize" Value="8.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+
+        <!-- 顶行右侧那一组（更新时间 / 今天·一周 / 设置）平时淡出，鼠标压在卡上才淡入。
+             用 Opacity 不用 IsVisible：位置一直占着，悬停时下面的曲线不会跳一下；
+             和旁边数据卡右上角的下拉是同一套 0.16s 淡入。 -->
+        <Style Selector="Border.WeatherCardRoot Border.WeatherHoverBar">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.WeatherCardRoot:pointerover Border.WeatherHoverBar">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+
+        <!-- 首页看板把卡高收在同一条线上（与旁边数据卡一致），这里把逐时 / 一周的图压矮一档、
+             指标区收一收上下留白；桌面天气卡仍是 400×200 的完整版式，不挂 compact。
+             留白写在样式里、不写在元素上：元素上的 Margin 是本地值，会盖掉 compact 这一档。 -->
+        <Style Selector="Grid.WeatherTop">
+            <Setter Property="Margin" Value="0,0,0,10" />
+        </Style>
+        <Style Selector="Grid.WeatherMetrics">
+            <Setter Property="Margin" Value="0,10,0,0" />
+        </Style>
+        <Style Selector="StackPanel.MetricRow2">
+            <Setter Property="Margin" Value="0,8,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact Grid.WeatherTop">
+            <Setter Property="Margin" Value="0,0,0,8" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact Grid.WeatherMetrics">
+            <Setter Property="Margin" Value="0,2,0,0" />
+            <!-- 看板上平时把小字收起来，鼠标移进卡片才展开（高度 / 透明度的过渡在代码里挂，
+                 免得从「自动高度」开始插值算不出来）；上面的曲线随高度收起、展开。 -->
+            <Setter Property="ClipToBounds" Value="True" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact StackPanel.MetricRow2">
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+
+        <!-- 逐时的刻度字（0时 / 6时 …）同理：看板上平时淡出，鼠标移入和指标一起出现 -->
+        <Style Selector="Border.WeatherCardRoot.compact TextBlock.HourAxis">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.18" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact:pointerover TextBlock.HourAxis">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+
+        <!-- 顶行的三个小按钮都用 Button 而不是 Border：桌面数据卡窗口在隧道路由阶段
+             按几何位置判拖动，只给 Button / ToggleButton / OptionPicker 让路，
+             纯 Border 上的 PointerPressed 会被整张卡的拖动吃掉（点了没反应）。
+             这里自绘模板，外观和原来那套 Border 完全一样。 -->
+        <Style Selector="Button.WeatherSeg">
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="5"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <!-- 设置（齿轮）：和「今天 / 一周」同一套浅底小方块，悬停再提一档 -->
+        <Style Selector="Button.WeatherGear">
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="6" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WeatherGear:pointerover">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Button.WeatherGear Path">
+            <Setter Property="Stroke" Value="{DynamicResource DskText2Brush}" />
+            <Setter Property="StrokeThickness" Value="1.6" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.WeatherGear:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 透明底只做一件事：给 :pointerover 留一整块能吃到鼠标的区域。
+         卡片真正看得见的底色仍由外壳（TrendCard）画，这里不会盖住它。 -->
+    <Border x:Name="RootCard" Classes="WeatherCardRoot" Background="Transparent">
+        <Grid RowDefinitions="Auto,*">
+            <!-- 顶行：左城市名，右整组（更新时间 + 切换 + 设置）。下边留 10 的空隙，
+                 别让「一周」和下面那排星期标签挤在一起。 -->
+            <Grid Grid.Row="0" Classes="WeatherTop" ColumnDefinitions="Auto,*">
+                <TextBlock x:Name="TxtCity"
+                           Text="北京"
+                           FontSize="11.5"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource DskTextBrush}" />
+
+                <Border x:Name="HoverBar" Grid.Column="1" Classes="WeatherHoverBar"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Background="Transparent">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtUpdated"
+                                   Text=""
+                                   FontSize="10.5"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource DskText3Brush}" />
+
+                        <Border x:Name="ViewSwitch"
+                                CornerRadius="7"
+                                Background="{DynamicResource SurfaceBrush}"
+                                Padding="2"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button x:Name="TabToday" Classes="WeatherSeg"
+                                        Click="OnTabTodayClick">
+                                    <TextBlock x:Name="TxtTabToday"
+                                               Text="今天"
+                                               FontSize="10"
+                                               Foreground="{DynamicResource DskText3Brush}" />
+                                </Button>
+                                <Button x:Name="TabWeek" Classes="WeatherSeg"
+                                        Click="OnTabWeekClick">
+                                    <TextBlock x:Name="TxtTabWeek"
+                                               Text="一周"
+                                               FontSize="10"
+                                               Foreground="{DynamicResource DskText3Brush}" />
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 设置：点开城市选择。首页看板开内嵌弹窗，桌面卡开独立小窗，
+                             由宿主决定（控件只抛 ChangeCityRequested）。 -->
+                        <Button x:Name="CityButton" Classes="WeatherGear"
+                                ToolTip.Tip="更换城市"
+                                Click="OnCityButtonClick">
+                            <Viewbox Width="12" Height="12">
+                                <Panel Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoGear}" Stretch="Uniform" />
+                                </Panel>
+                            </Viewbox>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 左：今日实况；右：逐时（默认）或一周纵列（互斥可见） -->
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+                <StackPanel Grid.Column="0"
+                            VerticalAlignment="Center"
+                            Margin="0,4,10,4">
+                    <TextBlock x:Name="TxtTemp"
+                               Text="--°"
+                               FontSize="30"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource DskTextBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,3,0,0">
+                        <TextBlock x:Name="TxtIcon"
+                                   Text=""
+                                   FontSize="14"
+                                   Foreground="{DynamicResource DskTextBrush}" />
+                        <TextBlock x:Name="TxtDesc"
+                                   Text="暂无数据"
+                                   FontSize="13"
+                                   Foreground="{DynamicResource DskText2Brush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock x:Name="TxtHiLo"
+                               Text=""
+                               FontSize="11"
+                               Foreground="{DynamicResource DskText2Brush}"
+                               Margin="0,5,0,0" />
+                    <TextBlock x:Name="TxtPop"
+                               Text=""
+                               FontSize="9.5"
+                               Foreground="{DynamicResource DskText3Brush}"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+
+                <!-- 一周视图：7 天列 + 跨 7 列 Canvas（代码里建曲线） -->
+                <Grid Grid.Column="1"
+                      x:Name="ListGrid"
+                      ColumnDefinitions="*,*,*,*,*,*,*"
+                      RowDefinitions="Auto,Auto,104,Auto"
+                      VerticalAlignment="Center"
+                      HorizontalAlignment="Stretch"
+                      IsVisible="False" />
+
+                <!-- 今天细节视图（默认）：逐时曲线 + 8 个当天指标 -->
+                <Grid Grid.Column="1"
+                      x:Name="TodayPanel"
+                      RowDefinitions="92,Auto"
+                      VerticalAlignment="Center"
+                      HorizontalAlignment="Stretch">
+                    <Grid Grid.Row="0">
+                        <Canvas x:Name="HourCanvas"
+                                Height="92"
+                                IsHitTestVisible="False" />
+                        <TextBlock Text="逐时"
+                                   FontSize="9"
+                                   Foreground="{DynamicResource DskText3Brush}"
+                                   VerticalAlignment="Top" />
+                    </Grid>
+
+                    <Grid Grid.Row="1"
+                          x:Name="MetricsGrid"
+                          Classes="WeatherMetrics"
+                          RowDefinitions="Auto,Auto"
+                          ColumnDefinitions="*,*,*,*"
+                          ColumnSpacing="10"
+                          HorizontalAlignment="Stretch">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="1">
+                            <TextBlock Classes="MetricLabel" Text="体感" />
+                            <TextBlock Classes="MetricValue" Name="TxtFeels" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="1">
+                            <TextBlock Classes="MetricLabel" Text="湿度" />
+                            <TextBlock Classes="MetricValue" Name="TxtHumidity" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="2" Spacing="1">
+                            <TextBlock Classes="MetricLabel" Name="TxtWindLabel" Text="风" />
+                            <TextBlock Classes="MetricValue" Name="TxtWind" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="0" Grid.Column="3" Spacing="1">
+                            <TextBlock Classes="MetricLabel" Text="紫外线" />
+                            <TextBlock Classes="MetricValue" Name="TxtUv" Text="--" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Classes="MetricLabel" Text="日出" />
+                            <TextBlock Classes="MetricValue" Name="TxtSunrise" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Classes="MetricLabel" Text="日落" />
+                            <TextBlock Classes="MetricValue" Name="TxtSunset" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="2" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Classes="MetricLabel" Text="降水" />
+                            <TextBlock Classes="MetricValue" Name="TxtPrecip" Text="--" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="3" Spacing="1" Classes="MetricRow2">
+                            <TextBlock Classes="MetricLabel" Text="云量" />
+                            <TextBlock Classes="MetricValue" Name="TxtCloud" Text="--" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

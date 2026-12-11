@@ -133,7 +133,7 @@ public partial class SetupWindow : Window
             SetHint("安装不会改动你已有的桌面布局与设置");
             BtnPrimary.Content = "安装";
         }
-        else if (package is not null && SetupFiles.CompareVersions(package, installed) > 0)
+        else if (_preview.IsUpgrade && package is not null)
         {
             SetHint("设置和数据都会保留；会先让正在运行的 MiHomeHub 退出");
             BtnPrimary.Content = $"更新到 {package}";

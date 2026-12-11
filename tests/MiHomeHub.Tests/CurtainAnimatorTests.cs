@@ -77,6 +77,33 @@ public class CurtainAnimatorTests
     }
 
     [Fact]
+    public void CustomTravelSeconds_ScalesDuration()
+    {
+        var d = Curtain(0);
+        d.CurtainTravelSeconds = 12;     // 长轨道：满程 12 秒
+        var (animator, delays) = Instant();
+
+        animator.Start(d, 100);
+
+        Assert.Equal(100, d.CurtainPosition, 3);
+        // 12 秒 / 16ms = 750 帧
+        Assert.InRange(delays(), 745, 755);
+    }
+
+    [Fact]
+    public void TravelSeconds_IsClampedToRange()
+    {
+        var d = Curtain(0);
+        d.CurtainTravelSeconds = 0.5;    // 低于下限，按 2 秒走
+        var (animator, delays) = Instant();
+
+        animator.Start(d, 100);
+
+        Assert.Equal(100, d.CurtainPosition, 3);
+        Assert.InRange(delays(), 120, 130);
+    }
+
+    [Fact]
     public void HalfTravel_IsAboutHalfTheFrames()
     {
         var d = Curtain(25);

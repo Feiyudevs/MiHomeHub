@@ -23,7 +23,7 @@
                             <!-- 高光带的扫动动画写在 App.axaml 的 Border.SkelShine.run 样式里：
                                  run 类跟骨架可见性同开关，收起时动画必须一起停，否则合成器满帧空转 -->
                             <Border Classes="SkelShine"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ShowSkeleton}" />
+                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
                         </Canvas>
                     </Panel>
                 </Border>
@@ -43,7 +43,7 @@
                         </Grid>
                         <Canvas IsHitTestVisible="False">
                             <Border Classes="SkelShine"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ShowSceneSkeleton}" />
+                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
                         </Canvas>
                     </Panel>
                 </Border>
@@ -67,7 +67,7 @@
                         <Canvas IsHitTestVisible="False">
                             <!-- 窄版高光：统计卡比设备卡小得多，416px 的扫程绝大部分在卡外，几乎看不见扫动 -->
                             <Border Classes="SkelShineSm"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ShowSkeleton}" />
+                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
                         </Canvas>
                     </Panel>
                 </Border>
@@ -83,58 +83,26 @@
                     </StackPanel>
                 </Border>
             </DataTemplate>
-            <!-- 趋势卡骨架：与温度/湿度/用电三张真卡同圆角同内衬同高度，首拉期间先占住图表行，
-                 读数到货后整块换成真卡；图表区比文字条淡一档，留出「这里会画曲线」的层次。
-                 内衬与图表行高度要跟 Border.TrendCard / 真卡里的 72 保持一致，改一处要改三处 -->
-            <DataTemplate x:Key="TrendSkeletonTemplate" x:DataType="x:String">
-                <Border CornerRadius="16" Padding="16,12,16,10" Margin="8" ClipToBounds="False"
-                        Background="{DynamicResource SkelCardBrush}"
-                        BoxShadow="{DynamicResource CardShadow}">
-                    <Panel ClipToBounds="True">
-                        <Grid RowDefinitions="Auto,Auto,*">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <Border Width="13" Height="13" CornerRadius="4" VerticalAlignment="Center"
-                                        Background="{DynamicResource SkelBarBrush}" />
-                                <Border Grid.Column="1" Classes="SkelBar" Width="56" Height="11"
-                                        Margin="6,0,0,0" HorizontalAlignment="Left" />
-                            </Grid>
-                            <Grid Grid.Row="1" Margin="0,6,0,0" ColumnDefinitions="Auto,*,Auto">
-                                <Border Classes="SkelBar" Width="72" Height="24" CornerRadius="7" VerticalAlignment="Bottom" />
-                                <!-- 大数字右侧那两行小字（舒适度 / 全天高低）的占位 -->
-                                <Border Grid.Column="2" Classes="SkelBar" Width="64" Height="8"
-                                        CornerRadius="4" HorizontalAlignment="Right" VerticalAlignment="Bottom" />
-                            </Grid>
-                            <Border Grid.Row="2" MinHeight="72" Margin="0,8,0,0" CornerRadius="10" Opacity="0.45"
-                                    Background="{DynamicResource SkelBarBrush}" />
-                        </Grid>
-                        <Canvas IsHitTestVisible="False">
-                            <Border Classes="SkelShine"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ShowTrendSkeleton}" />
-                        </Canvas>
-                    </Panel>
-                </Border>
-            </DataTemplate>
             <!-- 设备卡右键菜单项（CardMenuItem）：Fluent 默认 MenuItem 的悬停高亮是直角、铺满整行，
-                 与圆角外壳不搭。这里给一份精简主题：高亮画在圆角 8 的 ItemRoot 上，底色统一用品牌主色柔色档。
-                 注意 MenuItem 的悬停伪类是 :selected（它没有 :pointerover），按压是 :pressed。
+                 与圆角外壳不搭，所以项本身不画底，只负责文字配色；悬停底色由外壳里的
+                 MenuPillPanel 那块「悬停胶囊」统一绘制（指针滑到哪项，胶囊就整块滑到哪项，
+                 尺寸不变、只有位移有动画）。注意 MenuItem 的悬停伪类是 :selected。
                  主题直接内联在本字典里、由菜单项用 Theme 静态引用 —— 不走样式匹配，弹出层里也稳。 -->
             <ControlTheme x:Key="CardMenuItem" TargetType="MenuItem">
-                <!-- 静息底 = 悬停紫的零透明版本，悬停时只淡入同一层色（避免从黑透明插值闪灰） -->
-                <Setter Property="Background" Value="{DynamicResource SelBgFromBrush}"/>
                 <Setter Property="Foreground" Value="{DynamicResource MenuTextBrush}"/>
-                <Setter Property="Padding" Value="9,6"/>
-                <Setter Property="MinHeight" Value="30"/>
-                <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="Padding" Value="12,7"/>
+                <Setter Property="MinHeight" Value="34"/>
+                <Setter Property="CornerRadius" Value="9"/>
                 <Setter Property="Template">
                     <ControlTemplate>
                         <Border Name="ItemRoot"
-                                Background="{TemplateBinding Background}"
+                                Background="Transparent"
                                 CornerRadius="{TemplateBinding CornerRadius}"
-                                Padding="{TemplateBinding Padding}"
-                                MinHeight="{TemplateBinding MinHeight}">
+                                MinHeight="{TemplateBinding MinHeight}"
+                                Padding="{TemplateBinding Padding}">
                             <Grid ColumnDefinitions="Auto,*,Auto">
                                 <ContentControl Grid.Column="0" Name="PART_Icon"
-                                                Width="14" Height="14" Margin="0,0,8,0"
+                                                Width="16" Height="16" Margin="0,0,10,0"
                                                 HorizontalContentAlignment="Center"
                                                 VerticalContentAlignment="Center"
                                                 IsVisible="{Binding Icon, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static ObjectConverters.IsNotNull}}"
@@ -146,27 +114,83 @@
                         </Border>
                     </ControlTemplate>
                 </Setter>
-                <!-- 选中底是实心紫，图标要跟文字一起翻白：描边直接绑 MenuItem.Foreground，
-                     基础档是 MenuTextBrush、选中档是 SelTextBrush，两头都由下面两条已验证生效的规则供给，
-                     绝不会出现描边为空、图标整只消失的情况 -->
-                <!-- 悬停（MenuItem 用 :selected）与按下换底色：走淡变，右键菜单扫过时不闪 -->
-                <Style Selector="^ /template/ Border#ItemRoot">
-                    <Setter Property="Transitions">
-                        <Transitions>
-                            <BrushTransition Property="Background" Duration="0:0:0.16"/>
-                        </Transitions>
-                    </Setter>
-                </Style>
-                <!-- 文字与图标跟着底色一起翻白：颜色直接换，不做过渡 -->
+                <!-- 胶囊是实心主色，悬停项的文字和图标一起翻白 -->
                 <Style Selector="^:selected">
                     <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}"/>
                 </Style>
-                <Style Selector="^:selected /template/ Border#ItemRoot">
-                    <Setter Property="Background" Value="{DynamicResource SelBgBrush}"/>
+                <!-- 收拾类动作（隐藏、移除）：常态红字，悬停时胶囊换淡红，文字保持红 -->
+                <Style Selector="^.danger">
+                    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
                 </Style>
-                <Style Selector="^:pressed /template/ Border#ItemRoot">
-                    <Setter Property="Background" Value="{DynamicResource SelBgPressBrush}"/>
+                <Style Selector="^.danger:selected">
+                    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
                 </Style>
+            </ControlTheme>
+            <!-- 右键菜单外壳共用一个主题：圆角 14 + 1px 细描边 + 一圈透明边。
+                 投影只能画在 ContextMenu 自己的边界以内，所以留白必须写在模板的 MenuShell 上：
+                 四周留白要大于阴影「模糊 + 下移」的范围，否则阴影会在窗口边缘被硬切。
+                 Popup 窗口按整块（含留白）布局，留白会把菜单往右下推，HorizontalOffset /
+                 VerticalOffset 用负值把本体拉回锚点，展开位置与以前一致。
+                 各视图直接用 Theme="{StaticResource CardContextMenu}" 本地引用，不依赖弹出层里的样式匹配。 -->
+            <ControlTheme x:Key="CardContextMenu" TargetType="ContextMenu">
+                <Setter Property="Padding" Value="5"/>
+                <Setter Property="MinWidth" Value="184"/>
+                <Setter Property="FontSize" Value="12.5"/>
+                <Setter Property="HorizontalOffset" Value="-22"/>
+                <Setter Property="VerticalOffset" Value="-16"/>
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Panel>
+                            <Border Name="MenuShell" Margin="22,16,22,30"
+                                    CornerRadius="14"
+                                    Background="{DynamicResource MenuBgBrush}"
+                                    BorderBrush="{DynamicResource MenuLineBrush}"
+                                    BorderThickness="1"
+                                    BoxShadow="{DynamicResource MenuShadow}"
+                                    Padding="{TemplateBinding Padding}">
+                                <!-- 悬停胶囊：整块面积固定，只跟着指针在项之间滑动（尺寸不变，只有位移有动画）。
+                                     底色两套都由面板属性从这里给：常态主色、危险项淡红，滑到哪项用哪套。 -->
+                                <ctl:MenuPillPanel PillBrush="{DynamicResource SelBgBrush}"
+                                                   DangerPillBrush="{DynamicResource DangerSoftBrush}">
+                                    <Border Name="PART_HoverPill"
+                                            Height="34"
+                                            CornerRadius="9"
+                                            Background="{DynamicResource SelBgBrush}"
+                                            VerticalAlignment="Top"
+                                            HorizontalAlignment="Stretch"
+                                            IsHitTestVisible="False"
+                                            Opacity="0">
+                                        <Border.Transitions>
+                                            <Transitions>
+                                                <DoubleTransition Property="Opacity" Duration="0:0:0.1"/>
+                                            </Transitions>
+                                        </Border.Transitions>
+                                        <Border.RenderTransform>
+                                            <TranslateTransform Y="0">
+                                                <TranslateTransform.Transitions>
+                                                    <Transitions>
+                                                        <DoubleTransition Property="Y"
+                                                                          Duration="0:0:0.16"
+                                                                          Easing="CubicEaseOut"/>
+                                                    </Transitions>
+                                                </TranslateTransform.Transitions>
+                                            </TranslateTransform>
+                                        </Border.RenderTransform>
+                                    </Border>
+                                    <ItemsPresenter Name="PART_ItemsPresenter"/>
+                                </ctl:MenuPillPanel>
+                            </Border>
+                        </Panel>
+                    </ControlTemplate>
+                </Setter>
+            </ControlTheme>
+            <!-- 菜单分组线：比正文淡一档，左右缩进跟菜单项内衬对齐，只负责把动作分堆 -->
+            <ControlTheme x:Key="CardMenuSeparator" TargetType="Separator">
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Border Height="1" Margin="10,5" Background="{DynamicResource MenuLineBrush}"/>
+                    </ControlTemplate>
+                </Setter>
             </ControlTheme>
             <!-- 设备卡（§8.6）：图标 | 名称 + 房间·状态；「更多」浮在设备图标正中（悬停浮现，点击开菜单）、
                  右侧电源键固定居中。主窗口列表与桌面分区共用这一张卡：动作统一交给所在窗口 DataContext 的
@@ -174,21 +198,9 @@
                  菜单同理（右键 / 「更多」都开它），文案 / 图标 / 动作都由宿主给。 -->
             <!-- 设备菜单按需创建，右键、菜单键和更多按钮共享。 -->
             <DataTemplate x:Key="DeviceCardMenuTemplate" x:DataType="m:MijiaDevice">
-                <!-- 外壳视觉（圆角 12 + 细描边 + 5px 内边距）直接写成本地 Template：
-                     弹出层的样式应用时机不可控，本地值最稳，不依赖样式是否命中 -->
-                <ContextMenu Padding="4" MinWidth="0" FontSize="11.5"
+                <!-- 外壳形状走 CardContextMenu 共享主题（圆角、投影、内衬都在那里） -->
+                <ContextMenu Theme="{StaticResource CardContextMenu}"
                              IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).CardMenuCommand, Converter={x:Static ObjectConverters.IsNotNull}}">
-                    <ContextMenu.Template>
-                        <ControlTemplate>
-                            <Border Name="MenuShell" CornerRadius="12"
-                                    Background="{DynamicResource MenuBgBrush}"
-                                    BorderBrush="{DynamicResource MenuLineBrush}"
-                                    BorderThickness="1"
-                                    Padding="{TemplateBinding Padding}">
-                                <ItemsPresenter Name="PART_ItemsPresenter"/>
-                            </Border>
-                        </ControlTemplate>
-                    </ContextMenu.Template>
                     <!-- 第一项固定「设备详情」：与点卡片本体同一个动作（宿主 OpenCardCommand）；
                          第二项由宿主给文案/图标/命令（主窗口=添加到桌面组件，分区=从分区移除） -->
                     <MenuItem Theme="{StaticResource CardMenuItem}"
@@ -196,7 +208,7 @@
                               Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).OpenCardCommand}"
                               CommandParameter="{Binding}">
                         <MenuItem.Icon>
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -213,7 +225,7 @@
                               Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).EditCardInfoCommand}"
                               CommandParameter="{Binding}">
                         <MenuItem.Icon>
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -223,6 +235,9 @@
                             </Viewbox>
                         </MenuItem.Icon>
                     </MenuItem>
+                    <!-- 分组线跟着上一项一起收起：分区宿主没有「更改设备信息」时不留一条空线 -->
+                    <Separator Theme="{StaticResource CardMenuSeparator}"
+                               IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).EditCardInfoCommand, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <MenuItem Theme="{StaticResource CardMenuItem}"
                               Header="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).CardMenuText}"
                               Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).CardMenuCommand}"
@@ -230,7 +245,7 @@
                         <MenuItem.Icon>
                             <!-- 图标按 24 网格画好再交给 Viewbox 缩放：Path 单独用 Stretch 时按几何包围盒对齐，
                                  只有横线的「－」会算出零高度而错位，套一层正方网格才稳定 -->
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -241,14 +256,18 @@
                         </MenuItem.Icon>
                     </MenuItem>
                     <!-- 第三项只给主列表：隐藏 / 恢复这台设备。桌面分区宿主返回 null，整项收起。
-                         文案按设备当前状态切换，隐藏后同一张卡片右键就是「取消隐藏」 -->
+                         文案按设备当前状态切换，隐藏后同一张卡片右键就是「取消隐藏」；
+                         只有「隐藏」才标红，「取消隐藏」是恢复动作，按普通项走 -->
+                    <Separator Theme="{StaticResource CardMenuSeparator}"
+                               IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).HideCardCommand, Converter={x:Static ObjectConverters.IsNotNull}}" />
                     <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Classes.danger="{Binding !IsHidden}"
                               Header="{Binding IsHidden, Converter={x:Static conv:BoolTextConverter.Instance}, ConverterParameter='取消隐藏|隐藏此设备'}"
                               IsVisible="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).HideCardCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
                               Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).HideCardCommand}"
                               CommandParameter="{Binding}">
                         <MenuItem.Icon>
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -421,24 +440,13 @@
             <!-- 场景卡右键菜单：换自定义图标 / 回到默认画法；与房间行同一套弹窗。
                  必须定义在用到它的迷你卡/大卡之前：StaticResource 是文档顺序查找。 -->
             <DataTemplate x:Key="SceneIconMenuTemplate" x:DataType="m:SceneCardItem">
-                <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                    <ContextMenu.Template>
-                        <ControlTemplate>
-                            <Border Name="MenuShell" CornerRadius="12"
-                                    Background="{DynamicResource MenuBgBrush}"
-                                    BorderBrush="{DynamicResource MenuLineBrush}"
-                                    BorderThickness="1"
-                                    Padding="{TemplateBinding Padding}">
-                                <ItemsPresenter Name="PART_ItemsPresenter"/>
-                            </Border>
-                        </ControlTemplate>
-                    </ContextMenu.Template>
+                <ContextMenu Theme="{StaticResource CardContextMenu}">
                     <MenuItem Theme="{StaticResource CardMenuItem}"
                               Header="自定义图标…"
                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditSceneIconCommand}"
                               CommandParameter="{Binding}">
                         <MenuItem.Icon>
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -454,7 +462,7 @@
                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ResetSceneIconCommand}"
                               CommandParameter="{Binding}">
                         <MenuItem.Icon>
-                            <Viewbox Width="12" Height="12" Stretch="Uniform"
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -470,7 +478,10 @@
             <!-- 场景迷你卡（首页条）：横向「图标 / 名称+摘要 / 执行」三列，与场景大卡同构；
                  点卡片本身不执行，只有右侧播放按钮执行 -->
             <DataTemplate x:Key="SceneMiniTemplate" x:DataType="m:SceneCardItem">
+                <!-- 场景首次拉取是「一整块」到货的，铺上来的那一下加一层轻上浮淡入，
+                     不然一排卡片会像被同时按下开关一样硬闪出来 -->
                 <Border CornerRadius="16" Margin="8" MinHeight="72"
+                        ctl:CardEnter.Enabled="True"
                         Background="{DynamicResource CardBrush}"
                         ctl:LazyContextMenu.MenuTemplate="{StaticResource SceneIconMenuTemplate}"
                         ToolTip.Tip="点右侧播放钮执行，右键可换图标"

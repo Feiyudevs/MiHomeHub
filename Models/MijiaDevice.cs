@@ -188,7 +188,7 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>从自定义图标存储重新读一次；设备刷新、实例复用或图标被清除后都走这里。</summary>
     public void ReloadCustomIcon()
     {
-        // 拆出来的按键卡先看这一路自己的图，没选过才跟父设备（与 SyncChannelCard 同一口径）
+        // 拆出来的按键卡单独选过图就用这一路的，没选过仍跟父设备的整机图标走
         var channelIcon = IsChannelCard ? ChannelCardChannel?.ChannelIcon : SingleKeyChannel?.ChannelIcon;
         CustomIcon = channelIcon ?? CustomIconStore.Get(CustomIconStore.DeviceScope, Did);
         // 单键开关整台就是这一路：卡片换图后，灯具归类那一行也要跟着换
@@ -255,6 +255,39 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public bool CurtainPositionInitialized { get; set; }
 
+    /// <summary>抽屉里开合度滑杆的值（0–100）：用户拖到哪里就写到哪里；轮询停稳后回填真实位置。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _curtainTarget;
+
+    /// <summary>这台窗帘走完整个开合行程的动画时长（秒，2–20）：轨道长短差别很大，
+    /// 6 秒只是默认值；每台单独调，按本机偏好保存。</summary>
+    [property: JsonIgnore] [ObservableProperty] private double _curtainTravelSeconds = 6.0;
+
+    /// <summary>
+    /// 下发开合指令后的「等停稳」截止时刻（TickCount64）：云端只在电机停稳后上报当前位置，
+    /// 这段时间里读到的仍是出发前的位置，不能拿来覆盖画面。
+    /// </summary>
+    [JsonIgnore] public long CurtainHoldUntilMs { get; set; }
+
+    /// <summary>这次开合的目标与出发位置：回读等于出发位置说明还在路上，等读到目标或别的停位才收口。</summary>
+    [JsonIgnore] public int CurtainHoldTarget { get; set; }
+    [JsonIgnore] public double CurtainHoldBase { get; set; }
+
+    /// <summary>这次落位等待是用户按了暂停：旧位置读回来时继续显示「已暂停」，不翻成打开中。</summary>
+    [JsonIgnore] public bool CurtainHoldPaused { get; set; }
+
+    /// <summary>规格里有没有可写的设定位置（target-position）：没有就藏掉抽屉里的开合度滑杆。</summary>
+    [JsonIgnore] public bool CanSetCurtainPosition => IsCurtainLike && CurtainSchema is { HasTarget: true };
+
+    /// <summary>面板标题：窗帘写「窗帘」，开窗器写「开窗器」。</summary>
+    [JsonIgnore] public string CurtainPanelTitle => IsWindowOpener ? "开窗器" : "窗帘";
+
+    /// <summary>开 / 关两枚键的文案：开窗器说开窗 / 关窗，别让人对着「打开」猜开的是哪扇。</summary>
+    [JsonIgnore] public string CurtainOpenLabel => IsWindowOpener ? "开窗" : "打开";
+    [JsonIgnore] public string CurtainCloseLabel => IsWindowOpener ? "关窗" : "关闭";
+
+    /// <summary>开合度滑杆的标签：开窗器说「开度」。</summary>
+    [JsonIgnore] public string CurtainPositionLabel => IsWindowOpener ? "开度" : "开合度";
+
     /// <summary>窗帘电机与当前位置的实际 siid/piid（按设备规格解析）；规格没到手时为 null，走旧版默认布局。</summary>
     [JsonIgnore]
     public CurtainControlSchema? CurtainSchema { get; private set; }
@@ -273,7 +306,7 @@ public partial class MijiaDevice : ObservableObject
     {
         OnPropertyChanged(nameof(CurtainStateText));
         // 卡片的开关就是「拉开 / 拉上」：位置一过 0 就算打开，跟轮询里的口径一致
-        if (IsCurtain) IsOn = value > 0;
+        if (IsCurtainLike) IsOn = value > 0;
     }
 
     partial void OnCurtainMotionChanged(int value) =>
@@ -951,6 +984,23 @@ public partial class MijiaDevice : ObservableObject
     public void NotifyBathStateChanged() => OnPropertyChanged(nameof(BathStatusText));
 
     /// <summary>
+    /// 路由器控制模型：WiFi / 访客 WiFi / 指示灯 / 双频合一，以及上网方式、IP、在线时长、
+    /// WiFi 名称、信道、运行状态。全部按设备规格生成；不是路由器或规格里无可控项时为 null。
+    /// </summary>
+    [property: JsonIgnore] [ObservableProperty] private RouterSchema? _routerSchema;
+
+    partial void OnRouterSchemaChanged(RouterSchema? value) => OnPropertyChanged(nameof(HasRouterPanel));
+
+    /// <summary>详情页是否出路由器专用区（有常用开关或连接信息才出）。</summary>
+    [JsonIgnore] public bool HasRouterPanel => IsRouter && RouterSchema is { Valid: true };
+
+    /// <summary>用一轮读取结果回填路由器开关与连接信息。</summary>
+    public void ApplyRouterStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        RouterSchema?.Apply(this, map);
+    }
+
+    /// <summary>
     /// 详情页是否显示亮度 / 色温面板：灯永远显示；浴霸按规格里有亮度或色温才显示
     /// （浴霸的灯和照明开关是同一路，开关本身走整机电源 / 照明按钮）。
     /// </summary>
@@ -1255,11 +1305,13 @@ public partial class MijiaDevice : ObservableObject
             OnPropertyChanged(nameof(IsOnline));
             OnPropertyChanged(nameof(ShowCardPower));
         }
-        // 拆分出来的按键卡不跟父设备的实拍照：卡片一律画单键面板，避免一张卡看着像管整台
-        if (Icon is not null) Icon = null;
-        // 拆出来的按键卡优先用这一路自己的图标，没选过才跟父设备
-        var channelIcon = channel.ChannelIcon;
-        var desiredIcon = channelIcon ?? parent.CustomIcon;
+        // 按键卡跟父设备用同一个图标口径：父设备那块面板的真机图照旧显示，
+        // 没真机图时由 DeviceIconConverter 按父设备的 IconKey 画同款矢量图
+        var desiredPhoto = parent.Icon;
+        if (!ReferenceEquals(Icon, desiredPhoto))
+            Icon = desiredPhoto;
+        // 拆出来的按键卡单独选过图就用这一路的，没选过仍跟父设备整机图走
+        var desiredIcon = channel.ChannelIcon ?? parent.CustomIcon;
         if (!ReferenceEquals(CustomIcon, desiredIcon))
             CustomIcon = desiredIcon;
         // 无线 / 凌动按键没有持久的开合状态：卡片只保留「按一下」的入口，不再跟着云端 on 亮灭；
@@ -1374,7 +1426,7 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool CanMarkAsLight =>
-        !IsLight && IconKey != "light" && !HasNoCardPower && !IsCurtain && !IsAc && !IsFan
+        !IsLight && IconKey != "light" && !HasNoCardPower && !IsCurtainLike && !IsAc && !IsFan
         && !IsCamera && !IsSpeaker && !IsHub && !IsWaterDevice && !IsValveDevice
         && (Channels.Count > 0 || HasPower || HasActionPower);
 
@@ -1384,7 +1436,7 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool CanStandInForLight =>
-        !IsLightLike && !IsCurtain && !IsAc && !IsFan && !IsCamera && !IsSpeaker && !IsHub
+        !IsLightLike && !IsCurtainLike && !IsAc && !IsFan && !IsCamera && !IsSpeaker && !IsHub
         && !IsWaterDevice && !IsBathHeater
         && (HasPower || (Channels.Count == 1 && !Channels[0].IsWirelessKey));
 
@@ -1662,6 +1714,28 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
+    /// 是否开窗器（领普 WD2 一类智能平开推窗器）：规格大类 window-opener，
+    /// 电机服务同名、属性仍是 motor-control / current-position / target-position，
+    /// 所以抽屉直接复用窗帘那块面板，只是文案换成开窗 / 关窗。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsWindowOpener
+    {
+        get
+        {
+            if (Category.Contains("window-opener", StringComparison.Ordinal)) return true;
+            var m = Model.ToLowerInvariant();
+            return Category.Length == 0 && m.Contains(".wopener.", StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// 有位置反馈的电机类（窗帘 / 开窗器）：面板、位置回读、本地动画共用一套。
+    /// 只影响「怎么控」，窗帘专属的统计、图标仍按 <see cref="IsCurtain"/> 走。
+    /// </summary>
+    [JsonIgnore] public bool IsCurtainLike => IsCurtain || IsWindowOpener;
+
+    /// <summary>
     /// 是否风扇类（落地扇 / 循环扇 / 塔扇 / 吊扇）：抽屉里按规格显示档位、摆风、模式。
     /// 大类写 fan 或带 fan 的都算；个别型号 spec_type 缺失时按 model 兜底（dmaker.fan / zhimi.fan）。
     /// </summary>
@@ -1738,6 +1812,21 @@ public partial class MijiaDevice : ObservableObject
     /// </summary>
     [JsonIgnore]
     public bool IsCameraVideoOnly => CameraDisplayModels.Contains(Model.ToLowerInvariant()) && !IsCameraAudioStart;
+
+    /// <summary>
+    /// 要不要为它试码流档位：真摄像机 / 可视门铃 / 门锁猫眼才有「子码流 / 主码流」这一说。
+    /// 触屏音箱、家庭屏这类只是把画面当一路视频源，档位参数对它们没意义，试了只是白等几轮。
+    /// </summary>
+    [JsonIgnore]
+    public bool SupportsQualityProbe => IsCamera && !IsCameraVideoOnly && !IsCameraAudioStart;
+
+    /// <summary>
+    /// 能不能对这个设备「点一下开始对讲」：真摄像机 / 门铃 / 猫眼默认可以，
+    /// 触屏音箱这类只有画面轨的设备先不开（喇叭和麦克风都不是监控对讲的用法）。
+    /// 具体机型能不能出声仍要实测，失败时界面会给出原因。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCameraTalkSupported => IsCamera && !IsCameraVideoOnly && !IsCameraAudioStart;
 
     /// <summary>
     /// 规格里有没有电池：有 battery 服务或电量属性（battery-level / charge-progress …）。
@@ -1971,7 +2060,7 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public string ChannelCountText => Channels.Count > 0 ? $"{Channels.Count} 键" : "";
 
     /// <summary>卡片开关的聚合态（多路时任意一路开即视为开）。</summary>
-    [JsonIgnore] public bool IsControllable => IsCurtain || HasPower || Channels.Count > 0 || HasActionPower;
+    [JsonIgnore] public bool IsControllable => IsCurtainLike || HasPower || Channels.Count > 0 || HasActionPower;
 
     /// <summary>设备组（米家把多盏灯等打包成一个虚拟设备，did 形如 group.xxx）。</summary>
     [JsonIgnore] public bool IsGroup => Did.StartsWith("group.", StringComparison.OrdinalIgnoreCase);
@@ -2098,13 +2187,41 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>事件名 → 手势：0 单击、1 双击、2 长按；不认识的返回 -1。</summary>
-    private static int RemoteGestureOfEvent(string name) => name switch
+    private static int RemoteGestureOfEvent(string name)
     {
-        "click" or "single-click" or "single_click" or "button-click" => 0,
-        "double-click" or "double_click" or "double-click-event" => 1,
-        "long-press" or "long_press" or "long-click" or "long-press-start" => 2,
-        _ => -1
-    };
+        var label = RemoteGestureOfLabel(name);
+        if (label >= 0) return label;
+        return name switch
+        {
+            "click" or "single-click" or "single_click" or "button-click" or "short-press" => 0,
+            "double-click" or "double_click" or "double-click-event" or "double-press" or "double_press" => 1,
+            "long-press" or "long_press" or "long-click" or "long-press-start" or "long_press_start"
+                or "hold" => 2,
+            _ => -1
+        };
+    }
+
+    /// <summary>
+    /// 枚举 / 事件名里的文字 → 手势：各厂商的事件编号习惯不一样（有的双击是 2、有的从 1 起算、
+    /// 有的把长按拆成开始与结束），规格描述里的「单击 / 双击 / 长按」比数字可靠。
+    /// 长按的「松开 / 结束」不算独立手势，返回 -1。
+    /// </summary>
+    private static int RemoteGestureOfLabel(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return -1;
+        if (text.Contains('松') || text.Contains("结束") || text.Contains("释放")) return -1;
+        if (text.Contains("双击") || text.Contains("双按")) return 1;
+        if (text.Contains("长按")) return 2;
+        if (text.Contains("单击") || text.Contains("短按") || text.Contains("点击")) return 0;
+
+        var lower = text.ToLowerInvariant();
+        if (lower.Contains("let-go") || lower.Contains("release") ||
+            lower.Contains("-end") || lower.Contains("_end")) return -1;
+        if (lower.Contains("double")) return 1;
+        if (lower.Contains("long-press") || lower.Contains("long_press") || lower.Contains("hold")) return 2;
+        if (lower.Contains("single") || lower.Contains("click")) return 0;
+        return -1;
+    }
 
     /// <summary>规格到手后解析按键；没有就清空，避免换规格残留上一台的键位。</summary>
     private void BuildRemoteKeys(DeviceSpec spec)
@@ -2144,10 +2261,20 @@ public partial class MijiaDevice : ObservableObject
         _remoteButtonEventSiid = evt.Siid;
         _remoteEventTypePiid = eventProp.Piid;
 
-        // 手势认 event-type 的可选值；规格没列全时按 0/1/2 三档处理
+        // 手势认 event-type 的可选值：先读枚举文字（各家编号习惯不一，有的从 1 起算，
+        // 有的把长按拆成「开始 / 结束」两条），文字没线索才按数字推；规格没列全时按三档全开
+        var zeroBased = eventProp.Options.Any(o => o.Value == 0);
         var mask = 0;
         foreach (var option in eventProp.Options)
-            if (option.Value is >= 0 and <= 2) mask |= 1 << option.Value;
+        {
+            var gesture = RemoteGestureOfLabel(option.Label);
+            if (gesture < 0) gesture = RemoteGestureOfLabel(option.RawLabel);
+            if (gesture < 0)
+                gesture = zeroBased
+                    ? option.Value is >= 0 and <= 2 ? option.Value : -1
+                    : option.Value is >= 1 and <= 3 ? option.Value - 1 : -1;
+            if (gesture >= 0) mask |= 1 << gesture;
+        }
         _remoteGestureMask = mask == 0 ? 0b111 : mask;
 
         var options = typeProp?.Options.OrderBy(o => o.Value).ToList() ?? new List<SpecOptionDef>();
@@ -2231,6 +2358,92 @@ public partial class MijiaDevice : ObservableObject
             if (string.IsNullOrEmpty(_remoteKeys[i].Name))
                 _remoteKeys[i].Name = RemoteKeyName(null, i, _remoteKeys.Count);
         }
+    }
+
+    /// <summary>
+    /// 规格里没写、但云端自动化里确实绑了的手势：从触发条件反补进键位表。
+    /// 领普推窗器这类规格只声明一条 click（双击 / 长按压根没列），米家里却能把它们绑成自动化；
+    /// 绑过的就是真的，比按规格猜可靠。一条都没绑过就不放开，别让人点了没反应。
+    /// </summary>
+    /// <returns>补到了新东西：界面要重算手势条。</returns>
+    public bool LearnRemoteGestures(IEnumerable<MijiaScene>? scenes)
+    {
+        if (!HasRemoteKeys || scenes == null) return false;
+        var did = TargetDid ?? Did;
+        if (string.IsNullOrEmpty(did)) return false;
+
+        var changed = false;
+        foreach (var scene in scenes)
+        {
+            if (!scene.IsAutomation) continue;
+            foreach (var trigger in scene.Triggers)
+            {
+                if (!string.Equals(trigger.Src, "device", StringComparison.Ordinal)) continue;
+                if (!MijiaScene.SameDid(trigger.DeviceDid, did)) continue;
+                if (!TryParseEventKey(trigger.Key, out var siid, out var eiid)) continue;
+
+                foreach (var key in _remoteKeys)
+                {
+                    if (key.Siid != siid) continue;
+                    var gesture = key.Protocol == RemoteKeyProtocol.ButtonEvent
+                        ? ButtonEventGesture(key, trigger)
+                        : SensorEventGesture(key, trigger, eiid);
+                    if (gesture is < 0 or > 2) continue;
+
+                    if (key.Protocol == RemoteKeyProtocol.SensorEvent)
+                    {
+                        // 这一档已经认给别的事件号就不改口；同一事件号也不能同时算两种手势，
+                        // 否则「双击」会去命中单击那条自动化
+                        if (key.GestureEiids[gesture] > 0) continue;
+                        if (key.GestureEiids.Any(x => x == eiid)) continue;
+                        key.GestureEiids[gesture] = eiid;
+                        changed = true;
+                    }
+
+                    if ((_remoteGestureMask & (1 << gesture)) != 0) continue;
+                    _remoteGestureMask |= 1 << gesture;
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed) OnPropertyChanged(nameof(RemoteGestureMask));
+        return changed;
+    }
+
+    /// <summary>统一 button-event 写法：手势看触发条件里 event-type 的值，没带值时退到触发名文字。</summary>
+    private int ButtonEventGesture(RemoteKeyDef key, SceneTrigger trigger)
+    {
+        if (_remoteEventTypePiid > 0 && key.Siid == _remoteButtonEventSiid)
+        {
+            foreach (var prop in trigger.SubProps)
+            {
+                if (prop.Siid != key.Siid || prop.Piid != _remoteEventTypePiid) continue;
+                return int.TryParse(prop.Value, out var value) && value is >= 0 and <= 2 ? value : -1;
+            }
+        }
+        return RemoteGestureOfLabel(trigger.Name);
+    }
+
+    /// <summary>
+    /// 一事件一手势的写法：事件号本身就代表手势。规格里没这一档时，只认触发条件名字里的
+    /// 「双击 / 长按」文字，或照米家的标准编号推（单击确实落在 1 号事件，2、3 号才是双击、长按）。
+    /// </summary>
+    private static int SensorEventGesture(RemoteKeyDef key, SceneTrigger trigger, int eiid)
+    {
+        var byLabel = RemoteGestureOfLabel(trigger.Name);
+        if (byLabel >= 0) return byLabel;
+        return key.GestureEiids[0] == 1 && eiid is 2 or 3 ? eiid - 1 : -1;
+    }
+
+    /// <summary>event.&lt;siid&gt;.&lt;eiid&gt;（个别写法中间还带 model）取后两段。</summary>
+    private static bool TryParseEventKey(string? key, out int siid, out int eiid)
+    {
+        siid = eiid = 0;
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var parts = key.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3 || parts[0] != "event") return false;
+        return int.TryParse(parts[^2], out siid) && int.TryParse(parts[^1], out eiid);
     }
 
     /// <summary>卡片副标题：房间 + 读数（有读数时），段间用「·」紧连，一行放得下就不折行。</summary>
@@ -2612,20 +2825,23 @@ public partial class MijiaDevice : ObservableObject
     }
 
     /// <summary>
-    /// 按规格解析窗帘的电机指令与当前位置布局。
+    /// 按规格解析窗帘 / 开窗器的电机指令与当前位置布局。
     /// 各型号 iid 不统一：平头熊 crus6 是 2/1 与 2/3，米家 1S 一类把 motor-control 放在 2/2、
     /// 当前位置放在 2/6；写死旧布局会把指令发到只读的 fault 属性上，云端拒收。
+    /// 开窗器（领普 WD2）的电机服务叫 window-opener，属性名与窗帘同款，走同一套解析。
     /// </summary>
     private void ApplyCurtain(DeviceSpec spec)
     {
-        if (!IsCurtain)
+        if (!IsCurtainLike)
         {
             CurtainSchema = null;
             return;
         }
 
+        static bool IsMotorService(string name) => name is "curtain" or "window-opener";
+
         var motor = spec.Properties.FirstOrDefault(p =>
-                        p.Writable && p.Name == "motor-control" && p.ServiceName == "curtain")
+                        p.Writable && p.Name == "motor-control" && IsMotorService(p.ServiceName))
                     ?? spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "motor-control");
         if (motor == null)
         {
@@ -2641,31 +2857,55 @@ public partial class MijiaDevice : ObservableObject
             MotorPiid = motor.Piid,
         };
 
-        // 开 / 关 / 停的取值各型号也可能不同（常见 0/1/2，也有 1/2/3），按规格枚举认
+        // 开 / 关 / 停的取值各型号也可能不同（常见 0/1/2，也有 1/2/3），按规格枚举认。
+        // 开窗器的枚举写「0 暂停 / 1 开窗 / 2 关窗 / 3 开窗、关窗、停」，一个值兼做正反转的不能当单一方向认。
         foreach (var option in motor.Options)
         {
             var text = $"{option.RawLabel} {option.Label}".ToLowerInvariant();
-            if (text.Contains("pause") || text.Contains("暂停") || text.Contains("停止") || text.Contains("stop"))
+            var isPause = text.Contains("pause") || text.Contains("暂停") || text.Contains("停止") || text.Contains("stop");
+            var isOpen = text.Contains("open") || text.Contains("打开") || text.Contains("拉开") || text.Contains("开窗");
+            var isClose = text.Contains("close") || text.Contains("关闭") || text.Contains("拉上") || text.Contains("关窗");
+            if (isPause)
+            {
                 schema.PauseValue = option.Value;
-            else if (text.Contains("open") || text.Contains("打开") || text.Contains("拉开"))
-                schema.OpenValue = option.Value;
-            else if (text.Contains("close") || text.Contains("关闭") || text.Contains("拉上"))
-                schema.CloseValue = option.Value;
+                continue;
+            }
+            if (isOpen && isClose) continue;
+            if (isOpen) schema.OpenValue = option.Value;
+            else if (isClose) schema.CloseValue = option.Value;
         }
 
         // 当前位置优先 current-position；只给 target-position 的型号拿它兜底，
         // 至少不会再把 status（0 停 / 1 开 / 2 关）当成开合度读回来。
         var position = spec.Properties.FirstOrDefault(p =>
-                           p.Readable && p.Name == "current-position" && p.ServiceName == "curtain")
+                           p.Readable && p.Name == "current-position" && IsMotorService(p.ServiceName))
                        ?? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == "current-position")
                        ?? spec.Properties.FirstOrDefault(p =>
-                           p.Readable && p.Name == "target-position" && p.ServiceName == "curtain")
+                           p.Readable && p.Name == "target-position" && IsMotorService(p.ServiceName))
                        ?? spec.Properties.FirstOrDefault(p => p.Readable && p.Name == "target-position");
         if (position != null)
         {
             schema.HasPosition = true;
             schema.PositionSiid = position.Siid;
             schema.PositionPiid = position.Piid;
+        }
+
+        // 设定位置：标准里是 read+write，写到几电机就走到几。
+        // 只认可写的那条，只读的同名属性（个别型号把它当状态回显）不能拿来下发；
+        // 量程按规格的 value-range，缺省 0–100。
+        var target = spec.Properties.FirstOrDefault(p =>
+                         p.Writable && p.Name == "target-position" && IsMotorService(p.ServiceName))
+                     ?? spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "target-position");
+        if (target != null)
+        {
+            schema.HasTarget = true;
+            schema.TargetSiid = target.Siid;
+            schema.TargetPiid = target.Piid;
+            if (target.HasRange)
+            {
+                schema.TargetMin = target.Min;
+                schema.TargetMax = target.Max;
+            }
         }
 
         CurtainSchema = schema;
@@ -2693,6 +2933,7 @@ public partial class MijiaDevice : ObservableObject
                 case "outlet":
                 case "smart-outlet": return "socket";
                 case "curtain": return "curtain";
+                case "window-opener": return "window";
                 case "air-conditioner": return "ac";
                 case "bath-heater": return "light"; // 浴霸的整机开关主要控照明，按灯归类与统计
                 case "fan": return "fan";
@@ -2707,6 +2948,7 @@ public partial class MijiaDevice : ObservableObject
             if (m.Contains("relay")) return "socket";
             if (m.Contains("switch")) return "switch";
             if (m.Contains("curtain")) return "curtain";
+            if (m.Contains(".wopener.") || m.Contains("window-opener")) return "window";
             if (m.Contains("airc") || m.Contains("air-conditioner")) return "ac";
             return "device";
         }
@@ -2882,11 +3124,15 @@ public partial class MijiaDevice : ObservableObject
             HasPower = false;
         }
 
+        // 路由器的 on 是 WiFi / 指示灯，不是整机电源：卡片与抽屉都不出电源键
+        if (IsRouter) HasPower = false;
+
         ApplySpeaker(spec);
         if (IsFan) ApplyFan(spec);
         ApplyLight(spec);
         ApplyCurtain(spec);
         ApplyBathHeater(spec);
+        ApplyRouter(spec);
         ApplyConsumables(spec);
         // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺
         BuildRemoteKeys(spec);
@@ -2937,9 +3183,29 @@ public partial class MijiaDevice : ObservableObject
         }
     }
 
-    /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板。</summary>
+    /// <summary>按规格重建路由器常用开关与连接信息；不是路由器时清空。</summary>
+    private void ApplyRouter(DeviceSpec spec) =>
+        RouterSchema = MiHomeHub.Models.RouterSchema.Build(this, spec);
+
+    /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板、投影。</summary>
     private static readonly string[] SpeakerExcludeTokens =
-        { ".controller.", "control-panel", ".tv.", "television", "display" };
+        { ".controller.", "control-panel", ".tv.", "television", "display", "projector" };
+
+    /// <summary>
+    /// 真正算音箱的设备大类：只有语音类。中控屏是 control-panel、电视是 television、
+    /// 投影是 projector，各自在别的大类里，不会因为规格里带 speaker 服务就混进来。
+    /// </summary>
+    private static bool IsSpeakerCategory(string category) =>
+        category.Equals("speaker", StringComparison.OrdinalIgnoreCase) ||
+        category.Equals("voice-assistant", StringComparison.OrdinalIgnoreCase) ||
+        category.EndsWith("speaker", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>大类没下发（规格还没到）时按型号认音箱：小爱全系都在 wifispeaker / speaker 型号里。</summary>
+    private static bool LooksLikeSpeakerModel(string model) =>
+        model.Contains("wifispeaker", StringComparison.OrdinalIgnoreCase) ||
+        model.Contains(".speaker.", StringComparison.OrdinalIgnoreCase) ||
+        model.Contains("ai-speaker", StringComparison.OrdinalIgnoreCase) ||
+        model.Contains("xiaomi.sound", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 按规格判定音箱能力：音量属性与播放/文本指令动作，决定抽屉控制栏与语音悬浮球入口。
@@ -2947,8 +3213,6 @@ public partial class MijiaDevice : ObservableObject
     private void ApplySpeaker(DeviceSpec spec)
     {
         var category = Category;
-        var isSpeakerCategory = category is "speaker" or "voice-assistant" ||
-                                category.Contains("speaker", StringComparison.Ordinal);
 
         var volume = spec.SpeakerVolume;
         var text = spec.FindAction("execute-text-directive");
@@ -2959,11 +3223,12 @@ public partial class MijiaDevice : ObservableObject
         var next = spec.FindAction("next");
         var playingState = spec.PlayingState;
 
-        // 只认真音箱：中控屏、电视、显示面板的规格里同样带 speaker 服务 + 文本指令，
-        // 光看「有服务 + 有指令」会把这些一起算进来。先按型号挡掉显示/面板类，
-        // 剩下的还要求「有 speaker 服务 且 有文本指令」——电视的 volume/play 也算不出音箱。
+        // 只认真音箱，判据以设备大类为准：中控屏、电视、投影的规格里同样带 speaker 服务 + 文本指令，
+        // 光看「有服务 + 有指令」会把它们一起算成音箱。大类没下发时才退到型号认小爱系列。
         var looksLikeDisplay = SpeakerExcludeTokens.Any(t => Model.Contains(t, StringComparison.OrdinalIgnoreCase));
-        IsSpeaker = !looksLikeDisplay && (isSpeakerCategory || (spec.HasService("speaker") && text != null));
+        IsSpeaker = !looksLikeDisplay &&
+                    (IsSpeakerCategory(category) ||
+                     (category.Length == 0 && LooksLikeSpeakerModel(Model)));
 
         SpeakerVolumeSiid = volume?.Siid ?? 0;
         SpeakerVolumePiid = volume?.Piid ?? 0;
@@ -3225,6 +3490,7 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(HasRemoteKeys));
         OnPropertyChanged(nameof(RemoteKeyPanelTitle));
         OnPropertyChanged(nameof(RemoteGestureMask));
+        OnPropertyChanged(nameof(CanSetCurtainPosition));
         NotifyLightMarkChanged();
     }
 

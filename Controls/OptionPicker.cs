@@ -88,6 +88,29 @@ public partial class OptionPicker : UserControl
     public static readonly StyledProperty<string> MultiSummaryProperty =
         AvaloniaProperty.Register<OptionPicker, string>(nameof(MultiSummary), defaultValue: "已选 {0} 项");
 
+    /// <summary>
+    /// 多选里「一台都不勾」写回去的值。空串在本控件之外另有含义（叠加卡里空串＝全部设备），
+    /// 所以全取消要用一个单独的值，由调用方按自己的口径解析。
+    /// </summary>
+    public static readonly StyledProperty<string> MultiNoneValueProperty =
+        AvaloniaProperty.Register<OptionPicker, string>(nameof(MultiNoneValue), defaultValue: "none");
+
+    /// <summary>多选时一台都没勾，触发器上显示的文字。</summary>
+    public static readonly StyledProperty<string> NoneLabelProperty =
+        AvaloniaProperty.Register<OptionPicker, string>(nameof(NoneLabel), defaultValue: "未选设备");
+
+    public string MultiNoneValue
+    {
+        get => GetValue(MultiNoneValueProperty);
+        set => SetValue(MultiNoneValueProperty, value);
+    }
+
+    public string NoneLabel
+    {
+        get => GetValue(NoneLabelProperty);
+        set => SetValue(NoneLabelProperty, value);
+    }
+
     public bool Multi
     {
         get => GetValue(MultiProperty);
@@ -161,6 +184,8 @@ public partial class OptionPicker : UserControl
         MultiProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         AllLabelProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MultiSummaryProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        MultiNoneValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        NoneLabelProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
     }
 
     public OptionPicker()
@@ -188,6 +213,7 @@ public partial class OptionPicker : UserControl
             // 免得指针一离开卡片，那份占位的收尾逻辑把刚开出来的浮层又合回去
             ClearRevealHold();
             Panel.MinWidth = Trigger.Bounds.Width;
+            FitPanelHeight();
             Trigger.Classes.Add("open");
             // 控件自己也挂一个 .open：宿主（如首页趋势卡）靠它把「悬停才露面的触发器」在浮层开着时留住
             Classes.Set("open", true);
@@ -222,11 +248,12 @@ public partial class OptionPicker : UserControl
         Panel.AddHandler(Button.ClickEvent, OnItemClick);
         Panel.AddHandler(PointerPressedEvent, OnItemPointerPressed, RoutingStrategies.Tunnel, true);
 
-        // 多选的一键全选：回到「全部默认项」（空串），浮层留着
+        // 多选的一键全选是个开关：没勾满就一键勾满（回到「全部设备」空串口径），
+        // 已经勾满时再点一下就是全取消 —— 写 MultiNoneValue，浮层留着
         AllRow.Click += (_, _) =>
         {
             if (!Multi) return;
-            SetCurrentValue(SelectedValueProperty, "");
+            SetCurrentValue(SelectedValueProperty, _multiAllOn ? MultiNoneValue : "");
         };
 
         ActualThemeVariantChanged += (_, _) => SyncTheme();
@@ -254,7 +281,26 @@ public partial class OptionPicker : UserControl
     private void UpdateScrollPadding()
     {
         var hasBar = Scroller.Extent.Height > Scroller.Viewport.Height + 0.5;
-        List.Margin = new Thickness(0, 0, hasBar ? 14 : 0, 3);
+        var inset = hasBar ? 14 : 0;
+        List.Margin = new Thickness(0, 0, inset, 3);
+        // 「全选」行不在滚动区里，右侧要补同一道让位：否则出现滚动条时它比下面每行宽出 14px，
+        // 左右边缘跟列表对不齐（列表有这个内距、它没有）
+        AllRow.Margin = new Thickness(0, 0, inset, 2);
+    }
+
+    /// <summary>
+    /// 浮层的最大高度按屏幕可用高度再收一道。样式里给的（标准 460 / 小号 340）是「常规上限」，
+    /// 设备几十台时内容会超过屏幕，这里压进屏幕内继续滚；选项不多时上限远大于内容，不会出滚动条。
+    /// </summary>
+    private void FitPanelHeight()
+    {
+        var top = TopLevel.GetTopLevel(this);
+        var screen = top is Window win ? top.Screens.ScreenFromWindow(win) : null;
+        screen ??= top?.Screens.Primary;
+        if (screen is null) return;
+
+        var cap = screen.WorkingArea.Height / Math.Max(1, screen.Scaling) * 0.82;
+        if (cap > 40) Panel.MaxHeight = Math.Min(Panel.MaxHeight, cap);
     }
 
     /// <summary>临时布局诊断：定位列表滚不到底时 extent / viewport / 各行高的偏差。</summary>
@@ -449,14 +495,16 @@ public partial class OptionPicker : UserControl
     }
 
     /// <summary>
-    /// 多选：SelectedValue 是逗号分隔的 Value 串，空串 = 全部默认项（见 <see cref="MiHomeHub.Models.OptionItem.IsDefaultOn"/>）。
-    /// 触发器只报口径：全选就说 AllLabel，勾一台报设备名，多台报「叠加 N 台」。
+    /// 多选：SelectedValue 是逗号分隔的 Value 串，空串 = 全部默认项（见 <see cref="MiHomeHub.Models.OptionItem.IsDefaultOn"/>），
+    /// <see cref="MultiNoneValue"/> = 一台都不勾（全选再点一下）。
+    /// 触发器只报口径：全选就说 AllLabel，一台不勾说 NoneLabel，勾一台报设备名，多台报「叠加 N 台」。
     /// </summary>
     private void SyncMultiSelection()
     {
         var chosen = new List<IPickOption>();
         var all = new List<IPickOption>();
         var explicitPick = false;
+        var none = false;
 
         if (Options is IEnumerable items)
             foreach (var item in items)
@@ -466,8 +514,11 @@ public partial class OptionPicker : UserControl
         if (total > 0)
         {
             var raw = SelectedValue as string ?? SelectedValue?.ToString() ?? "";
+            // 全取消是个独立口径：空串在调用方那边另有含义，别把两者混成同一个状态
+            none = raw.Length > 0 && raw.Trim() == MultiNoneValue;
+
             HashSet<string>? picked = null;
-            if (raw.Length > 0)
+            if (raw.Length > 0 && !none)
             {
                 picked = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .ToHashSet(StringComparer.Ordinal);
@@ -477,16 +528,37 @@ public partial class OptionPicker : UserControl
             foreach (var option in all)
             {
                 var value = PickValueOf(option);
-                option.IsSelected = picked is null ? option.IsDefaultOn : picked.Contains(value);
+                option.IsSelected = none ? false
+                    : picked is null ? option.IsDefaultOn
+                    : picked.Contains(value);
                 // 选项多于一项才摆多选框：只有一台设备时没有「选哪几台」可言
                 option.ShowCheck = total > 1;
                 if (option.IsSelected) chosen.Add(option);
             }
+
+            // 「全选」勾不勾，看当前勾到的这一组是不是就等于默认那组（全部设备叠加）。
+            // 手动勾成同一组也算（ToggleMulti 会把它归一回空串），不能只看显式/默认两种口径
+            var on = chosen.Select(PickValueOf).ToHashSet(StringComparer.Ordinal);
+            var onByDefault = all.Where(o => o.IsDefaultOn).Select(PickValueOf).ToHashSet(StringComparer.Ordinal);
+            _multiAllOn = !none && on.Count > 0 && on.SetEquals(onByDefault);
+        }
+        else
+        {
+            _multiAllOn = false;
         }
 
         // 一键全选行：和列表项同一套行样式；当前就是全部叠加时勾上
         AllRow.IsVisible = total > 1;
-        AllRow.Classes.Set("is-on", total > 0 && !explicitPick);
+        AllRow.Classes.Set("is-on", _multiAllOn);
+
+        // 全取消：卡上就是「一台都不叠」，触发器照实说，不报成「全部设备」
+        if (none)
+        {
+            Cur.Text = NoneLabel;
+            RoomTx.Text = "";
+            Room.IsVisible = false;
+            return;
+        }
 
         // 只有一台设备时「全部叠加」就是它本身，直接报它的名字，不用一句笼统的全选
         if (!explicitPick && total == 1 && chosen.Count == 1)
@@ -508,6 +580,9 @@ public partial class OptionPicker : UserControl
         RoomTx.Text = "";
         Room.IsVisible = false;
     }
+
+    /// <summary>当前是不是「全部设备叠加」：全选行据此决定这一下是勾满还是全取消。</summary>
+    private bool _multiAllOn;
 
     private void ShowChosen(IPickOption option)
     {
@@ -586,7 +661,7 @@ public partial class OptionPicker : UserControl
     /// <summary>
     /// 多选里点了一行：把当前勾选集合翻转这一项。
     /// 结果正好等于「全部默认项」时回写空串，让口径回到默认（以后新增设备也会自动跟进来）；
-    /// 一项都不剩就不动 —— 叠加卡至少要留一台设备。
+    /// 一项都不剩就是全取消，写 <see cref="MultiNoneValue"/>，别强行回落成「全部叠加」。
     /// </summary>
     private void ToggleMulti(IPickOption option)
     {
@@ -607,7 +682,11 @@ public partial class OptionPicker : UserControl
 
         var hit = PickValueOf(option);
         if (!checkedValues.Remove(hit)) checkedValues.Add(hit);
-        if (checkedValues.Count == 0) return;
+        if (checkedValues.Count == 0)
+        {
+            SetCurrentValue(SelectedValueProperty, MultiNoneValue);
+            return;
+        }
 
         var joined = string.Join(",", all.Select(PickValueOf).Where(checkedValues.Contains));
         var isDefault = checkedValues.Count == defaults.Count && checkedValues.SetEquals(defaults);

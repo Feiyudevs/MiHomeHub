@@ -163,6 +163,11 @@ public partial class App : Application
             Services.RuntimeDiagnostics.Phase("idle");
             Services.RuntimeDiagnostics.Note(
                 $"startup build: vm={startupVmMs}ms window={startupWindowMs}ms desktop={startupSw.ElapsedMilliseconds}ms");
+
+            // 桌面分区放到首帧之后再一块一块放回（见 DesktopHost.ShowAllOnStartup）：
+            // 在这里同步建就是把主界面的显示往后推 2~4 秒，用户只看到「点了没反应」。
+            if (Services.DesktopHost.Enabled)
+                Dispatcher.UIThread.Post(Services.DesktopHost.ShowAllOnStartup, DispatcherPriority.Background);
             if (window.DataContext is MainViewModel mainVm)
             {
                 mainVm.DesktopWidgetsEnabled = Services.DesktopHost.Enabled;
@@ -177,8 +182,9 @@ public partial class App : Application
             Services.RuntimeDiagnostics.StartStallSampler();
             // 启动期不做阻塞式内存整理：窗口刚打开就做完整压缩 GC + 收缩工作集，页面会被系统
             // 立刻换出，紧接着首帧渲染又全部换入（实测启动后几秒硬缺页 300~700 次/秒），
-            // 这段时间整机跟着发虚。延后到首屏稳定再回收，占用峰值只高一小会儿。
-            Services.Windows.MemoryTrimmer.TrimDelayed(6000);
+            // 这段时间整机跟着发虚。延后到首屏稳定再回收，且只在界面已经收起来时才真做
+            // （完整 GC 会让界面线程停 300~650ms，用户正看着界面时那一下就白挨了）。
+            Services.Windows.MemoryTrimmer.TrimWhenHidden(5000);
             desktop.MainWindow.AddHandler(Thumb.DragStartedEvent, OnThumbDragStarted,
                 RoutingStrategies.Bubble, handledEventsToo: true);
             desktop.MainWindow.AddHandler(Thumb.DragCompletedEvent, OnThumbDragCompleted,
@@ -187,6 +193,29 @@ public partial class App : Application
 
             // 单实例：重复启动的进程会发信号过来，弹出主界面
             Services.Windows.SingleInstance.BeginWatch(() => ShowMainWindow(window));
+
+            // 演示/联调：数据目录里放 demo-alert.trigger 就在启动后弹一条示例告警，
+            // 用来直观看到「告警提醒」长什么样。弹完即删，不留常驻副作用。
+            try
+            {
+                var demoFlag = System.IO.Path.Combine(Services.AppPaths.Dir, "demo-alert.trigger");
+                if (System.IO.File.Exists(demoFlag))
+                {
+                    System.IO.File.Delete(demoFlag);
+                    var demoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                    demoTimer.Tick += (_, _) =>
+                    {
+                        demoTimer.Stop();
+                        if (window.DataContext is MainViewModel demoVm)
+                            demoVm.ShowDemoCameraAlert();
+                    };
+                    demoTimer.Start();
+                }
+            }
+            catch
+            {
+                // 演示标记读写失败不影响正常启动
+            }
 
             // macOS：点 Dock 图标要把收进菜单栏的主界面叫回来。
             // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
@@ -369,6 +398,9 @@ public partial class App : Application
             if (DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(5)) return;
             // 刚点过托盘菜单：菜单交互也会让应用短暂上前台，这时不要弹窗
             if (DateTime.UtcNow - _trayMenuOpenedAt < TimeSpan.FromSeconds(3)) return;
+            // 用户刚收起主界面：收起后几秒内还会有一次系统性激活（窗口收尾重绘、浮层关闭、
+            // 空间切换），那不是「点了 Dock 图标」，不能拿它把窗口再叫出来。
+            if (DateTime.UtcNow - window.LastHiddenUtc < TimeSpan.FromSeconds(8)) return;
             if (window.IsVisible) return;
             Services.DesktopLog.Write("macOS activation → show main window");
             ShowMainWindow(window);

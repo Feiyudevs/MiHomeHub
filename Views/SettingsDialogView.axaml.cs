@@ -112,4 +112,9 @@ public partial class SettingsDialogView : UserControl
     {
         if (DataContext is MainViewModel vm) vm.ResetCameraCaptureDir();
     }
+
+    private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
+    }
 }

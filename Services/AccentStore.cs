@@ -19,12 +19,19 @@ namespace MiHomeHub.Services;
 /// 只改写「色相落在品牌紫窗口内」的色键——中性灰（#0F172A 一类，色相 222 附近）、
 /// 语义色（绿 / 蓝 / 橙 / 粉）全部原样不动。
 ///
+/// 另一条硬约束写在最后：压着纯白文字 / 白图标的实色块（主按钮、实心填充、菜单选中底、电源键开启态）
+/// 无论主色挑得多亮，都要压到与白字 4.5:1 以上，白字才不会糊进色块里。
+///
 /// 首次改写前会把原始色值抓一份快照，之后反复换色都从快照重算，不会越改越偏。
 /// </summary>
 public static class AccentStore
 {
-    /// <summary>默认主色：品牌紫。#8B7CFF 为深色主题档，浅色主题档由同一支色相派生。</summary>
-    public const string DefaultHex = "#8B7CFF";
+    /// <summary>
+    /// 默认主色：品牌紫。取的是「实心紫压白字读得出来」那一档（对白色 4.78:1），
+    /// 与 <see cref="ViewModels.AccentVm.PresetHexes"/> 首支同值；设计稿的原始色值仍在 Brushes.axaml 里，
+    /// 选默认色时走原值还原。
+    /// </summary>
+    public const string DefaultHex = "#7159F0";
 
     // 品牌紫窗口：只认紫到靛这一段。窗口外是中性灰与语义色。
     private const double HueMin = 238;
@@ -79,11 +86,10 @@ public static class AccentStore
                 // 逐个 key 赋值会让每个色键各触发一轮全界面 DynamicResource 重算，
                 // 几十个键叠起来就是切个主色卡一两秒；整批写回只剩每个主题一次刷新。
                 var batches = new Dictionary<ResourceDictionary, List<KeyValuePair<object, object?>>>();
+                var computed = new List<(Slot Slot, object? Value)>(Slots.Count);
+
                 foreach (var slot in Slots)
                 {
-                    if (!batches.TryGetValue(slot.Dictionary, out var batch))
-                        batches[slot.Dictionary] = batch = new List<KeyValuePair<object, object?>>();
-
                     object? value = slot.Original;
                     if (!isDefault)
                     {
@@ -94,7 +100,23 @@ public static class AccentStore
 
                         value = Rebuild(slot.Original, useLight ? light : dark) ?? slot.Original;
                     }
-                    batch.Add(new KeyValuePair<object, object?>(slot.Key, value));
+                    computed.Add((slot, value));
+                }
+
+                // 上面压着纯白字 / 白图标的实色块：主色再亮也得压到 4.5:1 以上，
+                // 否则白字直接糊在色块里（青、绿、橙这些在高亮度时只有 2:1 出头）。
+                // 按「色族」整体等比压深，按钮的常态 / 悬停 / 按压才不会各自压成同一档、按下去看不出反馈。
+                var scales = InkScales(computed);
+                foreach (var (slot, value) in computed)
+                {
+                    if (!batches.TryGetValue(slot.Dictionary, out var batch))
+                        batches[slot.Dictionary] = batch = new List<KeyValuePair<object, object?>>();
+
+                    var final = slot.InkFamily >= 0 && value is not null
+                        ? ApplyInkScale(value!, scales[(slot.Variant, slot.InkFamily)])
+                        : value;
+
+                    batch.Add(new KeyValuePair<object, object?>(slot.Key, final));
                 }
 
                 // SetItems 内部写完统一 RaiseResourcesChanged，宿主会自己广播给界面；
@@ -133,6 +155,9 @@ public static class AccentStore
         public required object Key { get; init; }
         public required object Original { get; init; }
         public required ThemeVariant Variant { get; init; }
+
+        /// <summary>所属「白字色族」下标；-1 表示不压白字（普通强调色、软底、阴影…）。</summary>
+        public required int InkFamily { get; init; }
     }
 
     /// <summary>一次换色的换算参数：色相偏移、饱和度比例、明度位移。</summary>
@@ -185,18 +210,29 @@ public static class AccentStore
             foreach (var key in new List<object>(dictionary.Keys))
             {
                 var value = dictionary[key];
-                if (value is null || !CarriesAccent(value)) continue;
+                if (value is null || !CarriesAccent(value, key)) continue;
                 Slots.Add(new Slot
                 {
                     Dictionary = dictionary,
                     Key = key,
                     Original = value,
                     Variant = variant,
+                    InkFamily = InkFamilyOf(key),
                 });
             }
         }
 
         _captured = Slots.Count > 0;
+    }
+
+    private static bool CarriesAccent(object value, object key)
+    {
+        // 淡入起点（SelBgFromBrush 这类）自己 alpha 是 0，按 RGB 判一次：
+        // 否则悬停色被压深后，淡入第一帧还是原来那支浅色，手快能看到闪一下
+        if (value is ISolidColorBrush fade && fade.Color.A == 0 && InkFamilyOf(key) >= 0)
+            return IsAccent(Color.FromArgb(255, fade.Color.R, fade.Color.G, fade.Color.B));
+
+        return CarriesAccent(value);
     }
 
     private static bool CarriesAccent(object value) => value switch
@@ -333,6 +369,240 @@ public static class AccentStore
 
         result = FromHsl(hue, mappedSaturation, mappedLuminance, color.A);
         return true;
+    }
+
+    // ===== 白字可读性 =====
+
+    /// <summary>
+    /// 上面压纯白文字 / 白图标的实色块，按色族分组：同一族里是「常态 / 悬停 / 按压 / 淡入起点」，
+    /// 要整体等比压深才留得住这几档之间的深浅差，逐支各压各的会全塌成同一档、按下去看不出反馈。
+    /// <para>
+    /// 反过来，<c>AccentInkBrush</c> / <c>SelTextBrush</c> 这类本身就是那支白字，不在名单里。
+    /// </para>
+    /// </summary>
+    private static readonly string[][] InkFamilies =
+    [
+        ["AccentFillBrush", "AccentFillHoverBrush", "AccentFillPressBrush"],
+        ["MainActionBrush", "MainActionHoverBrush", "MainActionPressBrush"],
+        ["PrimaryBtnBrush"],
+        ["BrandBrush"],
+        ["SelBgBrush", "SelBgHoverBrush", "SelBgPressBrush", "SelBgFromBrush"],
+        ["PowerOnBrush"],
+    ];
+
+    private static readonly Dictionary<string, int> InkFamilyIndex = BuildInkFamilyIndex();
+
+    private static Dictionary<string, int> BuildInkFamilyIndex()
+    {
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < InkFamilies.Length; i++)
+            foreach (var name in InkFamilies[i]) map[name] = i;
+        return map;
+    }
+
+    private static int InkFamilyOf(object key)
+        => key is string name && InkFamilyIndex.TryGetValue(name, out var index) ? index : -1;
+
+    /// <summary>白字下限：WCAG AA 正文档 4.5:1。</summary>
+    private const double MinInkContrast = 4.5;
+
+    /// <summary>压深目标：比 4.5 多留一点，抵消 8 位取整的误差。</summary>
+    private const double InkTargetContrast = 4.62;
+
+    /// <summary>
+    /// 每个「主题变体 × 色族」要压掉的感知明度（OKLab 的 L）。
+    /// 族里最吃紧那支定档，同族其他支一起减同样多 —— 减法而不是乘法，
+    /// 常态 / 悬停 / 按压之间的深浅差才一点不歪。
+    /// </summary>
+    private static Dictionary<(ThemeVariant Variant, int Family), double> InkScales(
+        List<(Slot Slot, object? Value)> computed)
+    {
+        var scales = new Dictionary<(ThemeVariant, int), double>();
+        foreach (var (slot, value) in computed)
+        {
+            if (slot.InkFamily < 0 || value is null) continue;
+
+            var id = (slot.Variant, slot.InkFamily);
+            var delta = 0.0;
+            foreach (var color in InkColors(value!)) delta = Math.Max(delta, DeepenDelta(color));
+
+            if (!scales.TryGetValue(id, out var current) || delta > current) scales[id] = delta;
+        }
+        return scales;
+    }
+
+    private static IEnumerable<Color> InkColors(object value)
+    {
+        switch (value)
+        {
+            case Color color:
+                yield return color;
+                break;
+
+            case LinearGradientBrush gradient:
+                foreach (var stop in gradient.GradientStops) yield return stop.Color;
+                break;
+
+            case ISolidColorBrush solid:
+                yield return solid.Color;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 单支颜色要压掉多少感知明度才能让白字过线：二分找「刚好过线的那一档」。
+    /// 已经在线上面的返回 0，不白压。
+    /// </summary>
+    private static double DeepenDelta(Color color)
+    {
+        if (ContrastWithWhite(color) >= MinInkContrast) return 0;
+
+        var lch = ToOklch(color);
+
+        var low = 0.0;           // 原样：不够
+        var high = lch.L;        // 压到全黑：肯定够
+        for (var i = 0; i < 22; i++)
+        {
+            var mid = (low + high) / 2;
+            var candidate = FromOklchInGamut(Math.Max(0, lch.L - mid), lch.C, lch.Hue, color.A);
+            if (ContrastWithWhite(candidate) >= InkTargetContrast) high = mid;
+            else low = mid;
+        }
+        return high;
+    }
+
+    private static object? ApplyInkScale(object value, double delta)
+    {
+        if (delta <= 0.0005) return value;
+
+        switch (value)
+        {
+            case Color color:
+                return Deepened(color, delta);
+
+            case LinearGradientBrush gradient:
+                {
+                    var brush = new LinearGradientBrush
+                    {
+                        StartPoint = gradient.StartPoint,
+                        EndPoint = gradient.EndPoint,
+                        Opacity = gradient.Opacity,
+                    };
+                    foreach (var stop in gradient.GradientStops)
+                        brush.GradientStops.Add(new GradientStop(Deepened(stop.Color, delta), stop.Offset));
+                    return brush;
+                }
+
+            case ISolidColorBrush solid:
+                return new SolidColorBrush(Deepened(solid.Color, delta), solid.Opacity);
+
+            default:
+                return value;
+        }
+    }
+
+    /// <summary>
+    /// 在 OKLab 里只压明度、不动色相和彩度：压完是同一支颜色的深一档，
+    /// 不会像线性 RGB 等比乘法那样越压越灰，也不会像压 HSL 明度那样把饱和度顶满。
+    /// </summary>
+    private static Color Deepened(Color color, double delta)
+    {
+        var lch = ToOklch(color);
+        return FromOklchInGamut(Math.Max(0, lch.L - delta), lch.C, lch.Hue, color.A);
+    }
+
+    /// <summary>
+    /// 与纯白的对比度（1~21）：按 WCAG 相对亮度的定义算，透明位不参与。
+    /// </summary>
+    private static double ContrastWithWhite(Color color)
+        => 1.05 / (RelativeLuminance(color) + 0.05);
+
+    private static double RelativeLuminance(Color color)
+        => 0.2126 * Linearize(color.R) + 0.7152 * Linearize(color.G) + 0.0722 * Linearize(color.B);
+
+    private static double Linearize(byte channel)
+    {
+        var s = channel / 255.0;
+        return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+    }
+
+    /// <summary>线性 RGB 取回 sRGB（<see cref="Linearize"/> 的反向）。</summary>
+    private static double Encode(double linear)
+    {
+        if (linear <= 0.0031308) return linear * 12.92;
+        return 1.055 * Math.Pow(linear, 1 / 2.4) - 0.055;
+    }
+
+    // ===== OKLab =====
+
+    /// <summary>OKLCH：L 是感知明度、C 是彩度、Hue 是色相（度）。</summary>
+    private readonly record struct Oklch(double L, double C, double Hue);
+
+    private static Oklch ToOklch(Color color)
+    {
+        var r = Linearize(color.R);
+        var g = Linearize(color.G);
+        var b = Linearize(color.B);
+
+        var l = Math.Cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+        var m = Math.Cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+        var s = Math.Cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+
+        var lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+        var a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+        var bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+
+        var chroma = Math.Sqrt(a * a + bb * bb);
+        var hue = chroma < 1e-6 ? 0 : Math.Atan2(bb, a) * 180 / Math.PI;
+        if (hue < 0) hue += 360;
+
+        return new Oklch(lightness, chroma, hue);
+    }
+
+    /// <summary>
+    /// OKLCH 回到 sRGB：超出色域时把彩度往回收（色相与明度不动），
+    /// 直到落回可显示范围 —— 直接截断通道会把色相掰歪。
+    /// </summary>
+    private static Color FromOklchInGamut(double lightness, double chroma, double hue, byte alpha)
+    {
+        var current = chroma;
+        for (var i = 0; i < 14; i++)
+        {
+            if (TryFromOklch(lightness, current, hue, alpha, out var color)) return color;
+            current *= 0.75;
+        }
+        TryFromOklch(lightness, 0, hue, alpha, out var gray);
+        return gray;
+    }
+
+    private static bool TryFromOklch(double lightness, double chroma, double hue, byte alpha, out Color color)
+    {
+        var rad = hue * Math.PI / 180;
+        var a = chroma * Math.Cos(rad);
+        var bb = chroma * Math.Sin(rad);
+
+        var l = lightness + 0.3963377774 * a + 0.2158037573 * bb;
+        var m = lightness - 0.1055613458 * a - 0.0638541728 * bb;
+        var s = lightness - 0.0894841775 * a - 1.2914855480 * bb;
+
+        var l3 = l * l * l;
+        var m3 = m * m * m;
+        var s3 = s * s * s;
+
+        var r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+        var g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+        var b = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+
+        const double tolerance = 0.0005;
+        var inGamut = r >= -tolerance && r <= 1 + tolerance
+                      && g >= -tolerance && g <= 1 + tolerance
+                      && b >= -tolerance && b <= 1 + tolerance;
+
+        color = Color.FromArgb(alpha, Channel(r), Channel(g), Channel(b));
+        return inGamut;
+
+        static byte Channel(double linear)
+            => (byte)Math.Clamp(Math.Round(Encode(Math.Clamp(linear, 0, 1)) * 255), 0, 255);
     }
 
     // ===== HSL =====

@@ -20,7 +20,8 @@ public sealed record CameraNoteCard(
     string Note = "",
     string Action = "",
     string File = "",
-    bool CanAutoFix = false)
+    bool CanAutoFix = false,
+    bool CanOpenCameraSettings = false)
 {
     /// <summary>文件块主行只放文件名，完整路径放第二行。</summary>
     public string FileName => string.IsNullOrEmpty(File) ? "" : System.IO.Path.GetFileName(File);

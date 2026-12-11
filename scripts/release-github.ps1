@@ -58,6 +58,12 @@ if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $versionNotes)
     $NotesFile = $versionNotes
     Write-Host "Release notes: 取自 $versionNotes"
 }
+# publish/ 不入库：本地没留版本目录时读 changelog/release-notes 里封存的那份
+$archivedNotes = Join-Path $root "changelog/release-notes/$targetVersion.md"
+if (-not $Notes -and -not $NotesFile -and (Test-Path -LiteralPath $archivedNotes)) {
+    $NotesFile = $archivedNotes
+    Write-Host "Release notes: 取自 $archivedNotes"
+}
 if (-not $Notes -and -not $NotesFile) {
     $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
     if (Test-Path -LiteralPath $changeScript) {

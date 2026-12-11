@@ -274,6 +274,7 @@ public partial class MainViewModel : ObservableObject
         _client = null;
         // 退出登录时硬停轮询（不要走桌面容错的降频路径），避免 _client=null 后 timer 仍空转唤醒
         StopPolling();
+        StopCameraEventWatch();
         _mediaTrackTimer?.Stop();
         _mediaProgressTimer?.Stop();
         _mediaTrackPolling = false;
@@ -348,6 +349,15 @@ public partial class MainViewModel : ObservableObject
         IsTrendCardEditOpen = false;
         IsStatListOpen = false;
         HasStatDevices = false;
+        ShowStatBatchActions = false;
+        CanTurnOnAllStatDevices = false;
+        CanTurnOffAllStatDevices = false;
+        CanTurnOnStatRoom = false;
+        CanTurnOffStatRoom = false;
+        ShowStatBatchOnHeader = false;
+        ShowStatBatchOffHeader = false;
+        _statAllDevices = new List<MijiaDevice>();
+        _statScopeDevices = new List<MijiaDevice>();
         StatListSubtitle = null;
         StatListEmptyText = "";
         EnvTemperatureText = "—";

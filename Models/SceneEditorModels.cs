@@ -38,6 +38,12 @@ public sealed partial class SceneActionEditItem : ObservableObject
     public required string PropName { get; init; }
     public string Unit { get; init; } = "";
 
+    /// <summary>
+    /// 多开开关这一路的键名（「左键」「开关 2」）：同一台开关的几路在规格里都叫「开关」，
+    /// 不带键名时场景里只看得到「打开 / 关闭」，分不清动的是哪一键。非通道属性为空。
+    /// </summary>
+    public string KeyName { get; init; } = "";
+
     public bool IsBool { get; private init; }
     public bool IsNumber { get; private init; }
     public bool IsOption { get; private init; }
@@ -62,7 +68,14 @@ public sealed partial class SceneActionEditItem : ObservableObject
     /// <summary>初始赋值期间不写回节点，避免构造时就触发 Apply。</summary>
     private bool _ready;
 
-    public string Title => string.IsNullOrEmpty(Unit) ? PropName : $"{PropName}（{Unit}）";
+    public string Title
+    {
+        get
+        {
+            var name = string.IsNullOrEmpty(KeyName) ? PropName : $"{KeyName} {PropName}";
+            return string.IsNullOrEmpty(Unit) ? name : $"{name}（{Unit}）";
+        }
+    }
     public string DeviceText => DeviceName;
 
     partial void OnBoolValueChanged(bool value) => Apply(() => Node["value"] = JsonValue.Create(value));
@@ -130,7 +143,11 @@ public sealed partial class SceneActionEditItem : ObservableObject
     {
         get
         {
-            if (IsBool) return BoolValue ? "打开" : "关闭";
+            if (IsBool)
+            {
+                var word = BoolValue ? "打开" : "关闭";
+                return string.IsNullOrEmpty(KeyName) ? word : $"{KeyName} {word}";
+            }
             if (IsOption) return Summary;
             if (IsNumber)
             {
@@ -144,8 +161,10 @@ public sealed partial class SceneActionEditItem : ObservableObject
 
     /// <summary>
     /// 由原始写节点构造。规格可用时按规格决定控件类型，否则退回 JSON 值本身的类型。
+    /// <paramref name="keyName"/> 是多开开关这一路的键名，其它属性留空。
     /// </summary>
-    public static SceneActionEditItem Create(JsonObject node, string deviceName, SpecPropertyDef? def)
+    public static SceneActionEditItem Create(JsonObject node, string deviceName, SpecPropertyDef? def,
+        string keyName = "")
     {
         var value = node["value"];
         var kind = value?.GetValueKind() ?? JsonValueKind.Null;
@@ -163,6 +182,7 @@ public sealed partial class SceneActionEditItem : ObservableObject
             DeviceName = deviceName,
             PropName = def?.Desc ?? $"属性 {node["siid"]}.{node["piid"]}",
             Unit = def?.Unit ?? "",
+            KeyName = keyName,
             IsBool = isBool,
             IsNumber = isNumber,
             IsOption = isOption,

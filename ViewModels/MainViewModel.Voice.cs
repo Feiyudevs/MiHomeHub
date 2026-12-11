@@ -136,9 +136,6 @@ public partial class MainViewModel : ObservableObject
     /// <summary>独立的小爱语音弹窗（快捷键唤出）是否开着；与标题栏浮层共用一套指令状态。</summary>
     [ObservableProperty] private bool _isVoicePopupOpen;
 
-    /// <summary>声纹条动画：标题栏浮层或独立弹窗任一打开都算「在听」。</summary>
-    public bool IsVoiceActive => IsVoiceOpen || IsVoicePopupOpen;
-
     /// <summary>由独立弹窗挂上：标题栏浮层打开时把弹窗收起，两种形态不叠在一起。</summary>
     public Action? CloseVoicePopupRequested { get; set; }
 
@@ -168,7 +165,6 @@ public partial class MainViewModel : ObservableObject
     // 标题栏三个胶囊浮层同宽同位，互斥展开，避免叠在一起
     partial void OnIsVoiceOpenChanged(bool value)
     {
-        OnPropertyChanged(nameof(IsVoiceActive));
         if (value)
         {
             IsMusicOpen = false;
@@ -180,7 +176,6 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnIsVoicePopupOpenChanged(bool value)
     {
-        OnPropertyChanged(nameof(IsVoiceActive));
         if (value) IsVoiceOpen = false;
     }
 
@@ -232,10 +227,10 @@ public partial class MainViewModel : ObservableObject
             ? _allDevices.FirstOrDefault(d => d.IsSpeaker && d.Did == did)
             : null;
 
-    /// <summary>重建默认音箱候选：优先保留上次的 did，没有则取第一台并落盘。</summary>
+    /// <summary>重建默认音箱候选：优先保留上次的 did，没有则取第一台并落盘。隐藏的设备不进候选。</summary>
     private void RefreshSpeakers()
     {
-        var speakers = OrderDevices(_allDevices.Where(d => d.IsSpeaker)).ToList();
+        var speakers = OrderDevices(_allDevices.Where(d => d.IsSpeaker && !d.IsHidden)).ToList();
         HasSpeaker = speakers.Count > 0;
         var wanted = AppSettingsStore.DefaultSpeakerDid;
 
@@ -338,6 +333,8 @@ public partial class MainViewModel : ObservableObject
 
         CameraGo2Rtc.Prime(cameras);
         UpdateDesktopCameraBinding();
+        // 设置里「哪些摄像头弹告警提示」的候选跟同一份设备表走：增删设备后下拉立刻对得上
+        ReloadCameraAlertPick();
     }
 
     /// <summary>候选/选中项变化后重推监控分区绑定面，让桌面卡换到新的那台摄像头。</summary>

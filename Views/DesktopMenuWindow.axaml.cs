@@ -62,6 +62,16 @@ public partial class DesktopMenuWindow : Window
         Close();
     }
 
+    /// <summary>
+    /// 菜单收起时把「一键智能排序」的确认态撤掉：点了第一下又没点第二下就关掉菜单，
+    /// 下次打开还得是静息文案，红字的确认态不能留到下一轮。
+    /// </summary>
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        Target?.ResetSortConfirm();
+    }
+
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
@@ -148,7 +158,7 @@ public partial class DesktopMenuWindow : Window
                 break;
             case "smartsort":
                 vm.SmartSortCommand.Execute(null);
-                // 第一次点只是进入确认态（文案变成「确认重排？」），菜单留着让用户再点一次；
+                // 第一次点只是进入确认态（文案变成「确认重排布局？」），菜单留着让用户再点一次；
                 // 真正重排后才关掉。
                 if (!vm.IsAwaitingSmartSortConfirm) Close();
                 break;

@@ -7,12 +7,20 @@
     <!-- 摄像头连接中的加载态：星点阵列 + 可换文案。
          每列一个色相，按「行 + 列」拉开时间差，亮光斜着扫过整片点阵。
          抽屉详情、独立播放窗、桌面卡片共用这一份。
-         点阵由 ctl:CameraLoadingDots 自己按时间画（见类注释），不在 XAML 里挂一堆关键帧动画。 -->
-    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
-        <ctl:CameraLoadingDots Width="112" Height="66" HorizontalAlignment="Center" />
-        <TextBlock Text="{Binding #Root.Label}"
-                   FontSize="12.5" Foreground="{DynamicResource CamLoadTextBrush}"
-                   HorizontalAlignment="Center" TextAlignment="Center"
-                   TextWrapping="Wrap" MaxWidth="230" />
-    </StackPanel>
+         点阵由 ctl:CameraLoadingDots 自己按时间画（见类注释），不在 XAML 里挂一堆关键帧动画。
+         —— 加载态是压在实时画面/亮场景上的，浅色点阵和灰字直接铺在亮画面里会糊掉，
+         所以整块套一张半透明深底小卡：点阵和文案都落在这层底上，画面再亮也看得清。 -->
+    <Border HorizontalAlignment="Center" VerticalAlignment="Center"
+            CornerRadius="16" Padding="16,13"
+            Background="#B80B0D12"
+            BorderBrush="#28FFFFFF" BorderThickness="1"
+            BoxShadow="0 8 24 0 #59000000">
+        <StackPanel Spacing="9">
+            <ctl:CameraLoadingDots Width="112" Height="66" HorizontalAlignment="Center" />
+            <TextBlock Text="{Binding #Root.Label}"
+                       FontSize="12.5" Foreground="#E9ECF3"
+                       HorizontalAlignment="Center" TextAlignment="Center"
+                       TextWrapping="Wrap" MaxWidth="230" />
+        </StackPanel>
+    </Border>
 </UserControl>

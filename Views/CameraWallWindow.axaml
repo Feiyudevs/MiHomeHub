@@ -67,6 +67,10 @@
             <Setter Property="Background" Value="#8A000000" />
             <Setter Property="BorderBrush" Value="#40FFFFFF" />
         </Style>
+        <Style Selector="Button.WallIc.TalkOn /template/ Border#Bd">
+            <Setter Property="Background" Value="#CC7A3E12" />
+            <Setter Property="BorderBrush" Value="#80FFB259" />
+        </Style>
         <Style Selector="Button.WallIc:disabled">
             <Setter Property="Opacity" Value="0.3" />
         </Style>
@@ -206,7 +210,7 @@
                 CornerRadius="12" Padding="14,10" BorderThickness="1"
                 Background="{DynamicResource StatTileAmberBgBrush}"
                 BorderBrush="{DynamicResource StatTileAmberLineBrush}">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                 <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="2,0,0,0"
                          Fill="{DynamicResource DangerBrush}" />
                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -215,9 +219,6 @@
                     <TextBlock FontSize="11" Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap"
                                Text="{Binding FirewallHint}" />
                 </StackPanel>
-                <Button Grid.Column="2" Classes="SegBtn" VerticalAlignment="Center"
-                        Content="一键放行" IsEnabled="{Binding !FirewallBusy}"
-                        Command="{Binding AllowFirewallCommand}" />
             </Grid>
         </Border>
 
@@ -280,9 +281,17 @@
                                         <TextBlock Text="{Binding FailureText}" FontSize="11.5"
                                                    Foreground="{DynamicResource CamIdleTextBrush}"
                                                    TextWrapping="Wrap" TextAlignment="Center" />
-                                        <Button Classes="WallPill" Content="重试" HorizontalAlignment="Center"
-                                                IsVisible="{Binding IsOnline}"
-                                                Command="{Binding RetryCommand}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8"
+                                                    HorizontalAlignment="Center">
+                                            <Button Classes="WallPill" Content="放行"
+                                                    IsVisible="{Binding ShowFirewallAllow}"
+                                                    IsEnabled="{Binding !FirewallBusy}"
+                                                    Command="{Binding AllowFirewallCommand}"
+                                                    ToolTip.Tip="放行 Windows 防火墙；被第三方安全软件拦着的，还要在它那里单独放行" />
+                                            <Button Classes="WallPill" Content="重试"
+                                                    IsVisible="{Binding IsOnline}"
+                                                    Command="{Binding RetryCommand}" />
+                                        </StackPanel>
                                     </StackPanel>
 
                                     <!-- 左上：LIVE / 局域网；右上：电池耗电提示 -->
@@ -295,8 +304,13 @@
                                         </Border>
                                         <Border IsVisible="{Binding CameraLan}" CornerRadius="6" Padding="6,2"
                                                 Background="#B0000000"
-                                                ToolTip.Tip="画面在局域网内直连传输，不经过云端">
-                                            <TextBlock Text="局域网传输" FontSize="9.5" Foreground="#9BE3B5" />
+                                                ToolTip.Tip="画面在局域网内直连，不经过云端">
+                                            <TextBlock Text="局域网" FontSize="9.5" Foreground="#9BE3B5" />
+                                        </Border>
+                                        <Border IsVisible="{Binding CameraCloud}" CornerRadius="6" Padding="6,2"
+                                                Background="#B0000000"
+                                                ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                            <TextBlock Text="云端" FontSize="9.5" Foreground="#9BC4FF" />
                                         </Border>
                                     </StackPanel>
                                     <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
@@ -358,6 +372,17 @@
                                                     <Path Data="M1,5 L1,1 L5,1 M8,1 L12,1 L12,5 M12,8 L12,12 L8,12 M5,12 L1,12 L1,8"
                                                           Width="13" Height="13" Stretch="None"
                                                           Stroke="#E8EAF0" StrokeThickness="1.3"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Button>
+                                                <Button Classes="WallIc" Classes.TalkOn="{Binding IsTalking}"
+                                                        Command="{Binding ToggleTalkCommand}"
+                                                        IsVisible="{Binding TalkSupported}"
+                                                        IsEnabled="{Binding CanTalk}"
+                                                        ToolTip.Tip="点击说话，再点结束（双向）">
+                                                    <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
+                                                          Width="13" Height="13" Stretch="None"
+                                                          Stroke="#E8EAF0" StrokeThickness="1.25"
+                                                          StrokeLineCap="Round" StrokeJoin="Round"
                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                                                 </Button>
                                                 <Button Classes="WallIc" Command="{Binding ToggleMuteCommand}"

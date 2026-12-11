@@ -23,6 +23,7 @@ public static class CardMetricsCatalog
         "temperature", "relative-humidity", "humidity", "pm2.5", "pm10", "pm1", "illuminance",
         "co2", "tvoc", "hcho", "noise", "dust", "tds-in", "air-quality", "water-level",
         "electric-power", "power-consumption", "voltage", "electric-current",
+        "download-speed", "upload-speed", "connected-device-number",
         "occupancy", "contact-state",
         "smoke-state", "leak", "door-state", "gas-status"
     };
@@ -90,6 +91,9 @@ public static class CardMetricsCatalog
 
     /// <summary>人体 / 人在传感器默认外显照度：这类设备没有温湿度，卡片上最有用的是光照。</summary>
     private static readonly string[] BodySensorDefaults = { "illuminance" };
+
+    /// <summary>路由器默认外显实时网速与已连接设备数：不用点开详情就能看到家里网络在跑什么。</summary>
+    private static readonly string[] RouterDefaults = { "download-speed", "upload-speed", "connected-device-number" };
 
     /// <summary>
     /// 只有事件、没有可读属性的人体传感器：规格里没有「有人 / 无人」可读项，
@@ -198,9 +202,11 @@ public static class CardMetricsCatalog
         "light" => "灯",
         "air-conditioner" => "空调",
         "curtain" => "窗帘",
+        "window-opener" => "开窗器",
         "fan" => "风扇",
         "camera" => "摄像头",
         "bath-heater" => "浴霸",
+        "router" => "路由器",
         "sensor_ht" => "温湿度传感器",
         "motion-sensor" or "body-sensor" or "human-body-sensor" => "人体传感器",
         "occupancy-sensor" or "presence-sensor" or "human-presence-sensor" => "人在传感器",
@@ -221,12 +227,14 @@ public static class CardMetricsCatalog
 
     /// <summary>该类型的默认外显字段（用户没手动调过时用）。</summary>
     public static string[] Defaults(MijiaDevice d) =>
-        d.IsContactSensor ? ContactSensorDefaults
+        d.IsRouter ? RouterDefaults
+        : d.IsContactSensor ? ContactSensorDefaults
         : d.IsBodySensor ? BodySensorDefaults
         : Defaults(TypeKey(d));
 
     public static string[] Defaults(string typeKey) =>
-        IsSocketType(typeKey) ? SocketDefaults
+        typeKey == "router" ? RouterDefaults
+        : IsSocketType(typeKey) ? SocketDefaults
         : IsContactSensorType(typeKey) ? ContactSensorDefaults
         : IsBodySensorType(typeKey) ? BodySensorDefaults
         : IsSubmersionSensorType(typeKey) ? SubmersionDefaults
@@ -583,6 +591,8 @@ public static class CardMetricsCatalog
                 unit.Length > 0 ? unit : "度",
             "electric-power" or "power" or "surge-power" =>
                 unit.Length > 0 ? unit : "W",
+            "download-speed" or "upload-speed" => unit.Length > 0 ? unit : "MB/s",
+            "connected-device-number" => unit.Length > 0 ? unit : "台",
             "voltage" or "electric-voltage" => unit.Length > 0 ? unit : "V",
             "electric-current" or "current" => unit.Length > 0 ? unit : "A",
             "pm2.5" or "pm2.5-density" or "pm10" or "pm10-density" or "pm1" or "pm1-density" =>
@@ -639,6 +649,12 @@ public static class CardMetricsCatalog
             case "electric-current":
             case "current":
                 return value >= 1 ? $"{FormatNumber(value)}A" : $"{TrimTrailingZeros(value, 3)}A";
+            // 路由器的下载 / 上传速度规格按 MB/s 上报；小数位保留两位，0.02 这类低速不被抹成 0
+            case "download-speed":
+            case "upload-speed":
+                return $"{TrimTrailingZeros(value, 2)} MB/s";
+            case "connected-device-number":
+                return $"{value:0} 台";
             // 甲醛等小数读数常低于 0.1（如 0.003 mg/m³）；一位小数会被抹成 0。
             // 保留有效小数，去掉末尾的 0，例如 0.003、0.05、1.2；整数仍显示整数。
             case "hcho":

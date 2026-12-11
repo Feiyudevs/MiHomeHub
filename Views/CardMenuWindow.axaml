@@ -25,6 +25,20 @@
     <Border Padding="16" Background="Transparent">
     <Border x:Name="Card" Classes="PopupCard" VerticalAlignment="Top" HorizontalAlignment="Right">
         <StackPanel>
+            <!-- 天气卡专属：换城市。点开的是首页天气胶囊同一套城市弹窗（常用城市 / 搜索 / 点选即换），
+                 其它数据卡没有这一项 -->
+            <Button Classes="MItem" Tag="city" Click="OnItemClick" IsVisible="{Binding IsWeatherCard}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None"
+                                  Data="M12,21 C12,21 19,14.6 19,9.2 A7,7 0 1 0 5,9.2 C5,14.6 12,21 12,21 Z M12,6.4 A2.8,2.8 0 1 0 12,12 A2.8,2.8 0 1 0 12,6.4" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="更换城市" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
             <Button Classes="MItem" Tag="size" Click="OnItemClick"
                     IsVisible="{Binding CanChangeSize}" IsEnabled="{Binding !IsLocked}">
                 <Grid ColumnDefinitions="13,*">
@@ -65,8 +79,10 @@
                 </Grid>
             </Button>
             <!-- 一键把桌面上的分区与数据卡重新摆整齐：同类型聚在一串、大的在前，
-                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动 -->
-            <Button Classes="MItem" Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
+                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动。
+                 点第一下进入确认态（文案变「确认重排布局？」），这一项跟着转成红字红图标 -->
+            <Button Classes="MItem" Classes.danger="{Binding IsAwaitingSmartSortConfirm}"
+                    Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
                 <Grid ColumnDefinitions="13,*">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -75,7 +91,8 @@
                                   Data="M14,4 H20 V20 H14 Z M3,4 H12 V11 H3 Z M3,13 H12 V20 H3 Z" />
                         </Panel>
                     </Viewbox>
-                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
             <Button Classes="MItem" Tag="appearance" Click="OnItemClick">

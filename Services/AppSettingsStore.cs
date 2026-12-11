@@ -172,8 +172,30 @@ public static class AppSettingsStore
     /// <summary>用户单独隐藏的设备 did：主列表里折到末尾的「已隐藏」区，控制与场景不受影响。</summary>
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 摄像头实时画面的通道：0 = 仅局域网（默认）/ 1 = 仅云端 / 2 = 局域网 + 云端。
+    /// 默认只走局域网直连，不在同一网络时不自动改走云端，免得用户不知道自己被云端中继了。
+    /// </summary>
+    public static int CameraViewScope { get; private set; } = 0;
+    public const int CameraViewLan = 0;
+    public const int CameraViewCloud = 1;
+    public const int CameraViewBoth = 2;
+
     /// <summary>打开摄像头实时画面时默认静音；关掉则接上就出声。</summary>
     public static bool CameraMuteOnOpen { get; private set; } = true;
+    /// <summary>摄像头云端告警事件来了弹提示；默认开，用户可自己关。</summary>
+    public static bool CameraEventAlerts { get; private set; } = true;
+    /// <summary>右下角提示的消失方式：true = 5 秒自动消失；false = 常驻直到手动点 × 关闭。</summary>
+    public static bool ToastAutoDismiss { get; private set; } = true;
+    /// <summary>摄像头告警提示的消失方式独立设置：-1 跟随全局 / 0 常驻 / 1 五秒消失；默认常驻不自动关闭。</summary>
+    public static int CameraAlertDismiss { get; private set; } = 0;
+    /// <summary>哪些摄像头弹告警提示：逗号分隔的 did；空串 = 全部摄像头，「none」= 一台都不弹。</summary>
+    public static string CameraAlertDids { get; private set; } = "";
+    /// <summary>
+    /// 摄像头告警多久查一次云端事件（秒），默认 5 秒，与设备状态轮询互不影响。
+    /// 只收 1 / 5 / 10 / 15 / 30 / 60 这几档：再快云端压力大，再慢弹提示就跟不上事发现场了。
+    /// </summary>
+    public static int CameraAlertPollSeconds { get; private set; } = 5;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
 
@@ -401,6 +423,15 @@ public static class AppSettingsStore
     /// </summary>
     private static Dictionary<string, int[]> _lightMarks = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 每台窗帘满程开合的动画时长（秒）：key = 设备 did，value 2–20，步进 0.5。
+    /// 轨道长度差别大，统一 6 秒经常对不上；没设过的按 6 秒。
+    /// </summary>
+    private static Dictionary<string, double> _curtainTravel = new(StringComparer.Ordinal);
+
+    /// <summary>窗帘满程动画的默认时长（秒）。</summary>
+    public const double DefaultCurtainTravelSeconds = 6.0;
+
     static AppSettingsStore()
     {
         try
@@ -451,6 +482,21 @@ public static class AppSettingsStore
                 ArrangeLeftToRight = alr.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraMuteOnOpen", out var muteOnOpen)) 
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("cameraViewScope", out var viewScope) && viewScope.ValueKind == JsonValueKind.Number)
+                CameraViewScope = Math.Clamp(viewScope.GetInt32(), CameraViewLan, CameraViewBoth);
+            if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
+                CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("toastAutoDismiss", out var toastDismiss))
+                ToastAutoDismiss = toastDismiss.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("cameraAlertDismiss", out var camDismiss) && camDismiss.ValueKind == JsonValueKind.Number)
+                CameraAlertDismiss = camDismiss.GetInt32();
+            if (root.TryGetProperty("cameraAlertDids", out var camAlertDids) && camAlertDids.ValueKind == JsonValueKind.String)
+                CameraAlertDids = camAlertDids.GetString() ?? "";
+            if (root.TryGetProperty("cameraAlertPollSeconds", out var camAlertPoll) && camAlertPoll.ValueKind == JsonValueKind.Number)
+            {
+                var secs = camAlertPoll.GetInt32();
+                if (secs is 1 or 5 or 10 or 15 or 30 or 60) CameraAlertPollSeconds = secs;
+            }
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
             if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
@@ -670,6 +716,12 @@ public static class AppSettingsStore
                     if (siids.Length > 0) _lightMarks[item.Name] = siids;
                 }
             }
+            if (root.TryGetProperty("curtainTravel", out var ctv) && ctv.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in ctv.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.Number)
+                        _curtainTravel[item.Name] = NormalizeCurtainTravel(item.Value.GetDouble());
+            }
         }
         catch
         {
@@ -759,6 +811,58 @@ public static class AppSettingsStore
     public static void SetCameraMuteOnOpen(bool on)
     {
         CameraMuteOnOpen = on;
+        Save();
+    }
+
+    /// <summary>改摄像头画面的通道（仅局域网 / 仅云端 / 都能看）；下一路开播就按新选择走。</summary>
+    public static void SetCameraViewScope(int scope)
+    {
+        var value = Math.Clamp(scope, CameraViewLan, CameraViewBoth);
+        if (CameraViewScope == value) return;
+        CameraViewScope = value;
+        Save();
+    }
+
+    public static void SetCameraEventAlerts(bool on)
+    {
+        CameraEventAlerts = on;
+        Save();
+    }
+
+    public static void SetToastAutoDismiss(bool on)
+    {
+        ToastAutoDismiss = on;
+        Save();
+    }
+
+    public static void SetCameraAlertDismiss(int mode)
+    {
+        CameraAlertDismiss = mode;
+        Save();
+    }
+
+    /// <summary>改「哪些摄像头弹告警提示」：值由 <c>OptionPicker</c> 多选写回（空 = 全部 / none = 都不用）。</summary>
+    public static void SetCameraAlertDids(string dids)
+    {
+        if (CameraAlertDids == dids) return;
+        CameraAlertDids = dids;
+        Save();
+    }
+
+    /// <summary>改摄像头告警的检查间隔（秒）：只收 1 / 5 / 10 / 15 / 30 / 60，其它值钳到最近的合法档。</summary>
+    public static void SetCameraAlertPollSeconds(int seconds)
+    {
+        var value = seconds switch
+        {
+            <= 1 => 1,
+            <= 5 => 5,
+            <= 10 => 10,
+            <= 15 => 15,
+            <= 30 => 30,
+            _ => 60
+        };
+        if (CameraAlertPollSeconds == value) return;
+        CameraAlertPollSeconds = value;
         Save();
     }
     public static void SetCardShadow(bool on)
@@ -1327,6 +1431,34 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>这台窗帘满程开合的动画时长（秒）；没设过返回默认 6 秒。</summary>
+    public static double GetCurtainTravelSeconds(string did)
+        => !string.IsNullOrEmpty(did) && _curtainTravel.TryGetValue(did, out var found)
+            ? found
+            : DefaultCurtainTravelSeconds;
+
+    /// <summary>记下这台窗帘的满程动画时长；写默认值等于清掉这条记录。</summary>
+    public static void SetCurtainTravelSeconds(string did, double seconds)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = NormalizeCurtainTravel(seconds);
+        if (Math.Abs(value - DefaultCurtainTravelSeconds) < 0.01)
+        {
+            if (_curtainTravel.Remove(did)) Save();
+            return;
+        }
+        if (_curtainTravel.TryGetValue(did, out var old) && Math.Abs(old - value) < 0.01) return;
+        _curtainTravel[did] = value;
+        Save();
+    }
+
+    /// <summary>动画时长收成 2–20 秒、0.5 秒一档；配置里写坏的值也走这里兜底。</summary>
+    private static double NormalizeCurtainTravel(double seconds)
+    {
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return DefaultCurtainTravelSeconds;
+        return Math.Round(Math.Clamp(seconds, 2.0, 20.0) * 2) / 2;
+    }
+
     /// <summary>这台设备在本机偏好里有没有留下记录（名字、房间、灯光范围、摄像头设置等）。</summary>
     public static bool HasDeviceReferences(string did)
     {
@@ -1335,6 +1467,7 @@ public static class AppSettingsStore
                || _roomOverrides.ContainsKey(did)
                || _lightRanges.ContainsKey(did)
                || _lightMarks.ContainsKey(did)
+               || _curtainTravel.ContainsKey(did)
                || _cameraPtz.ContainsKey(did)
                || _cameraWallMuted.ContainsKey(did)
                || _cameraWallStopped.ContainsKey(did)
@@ -1363,6 +1496,7 @@ public static class AppSettingsStore
         foreach (var key in _roomOverrides.Keys) set.Add(key);
         foreach (var key in _lightRanges.Keys) set.Add(key);
         foreach (var key in _lightMarks.Keys) set.Add(key);
+        foreach (var key in _curtainTravel.Keys) set.Add(key);
         foreach (var key in _cameraPtz.Keys) set.Add(key);
         foreach (var key in _cameraWallMuted.Keys) set.Add(key);
         foreach (var key in _cameraWallStopped.Keys) set.Add(key);
@@ -1410,6 +1544,7 @@ public static class AppSettingsStore
         {
             RenameKey(_lightRanges, oldDid, newDid);
             RenameKey(_lightMarks, oldDid, newDid);
+            RenameKey(_curtainTravel, oldDid, newDid);
             RenameKey(_switchSplit, oldDid, newDid);
             RenameKey(_channelNames, oldDid, newDid);
             RenameKey(_channelRooms, oldDid, newDid);
@@ -1481,6 +1616,12 @@ public static class AppSettingsStore
             go2rtcBase = Go2rtcBase,
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
+            cameraViewScope = CameraViewScope,
+            cameraEventAlerts = CameraEventAlerts,
+            toastAutoDismiss = ToastAutoDismiss,
+            cameraAlertDismiss = CameraAlertDismiss,
+            cameraAlertDids = CameraAlertDids,
+            cameraAlertPollSeconds = CameraAlertPollSeconds,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
             cameraWallMuted = _cameraWallMuted,
@@ -1502,7 +1643,8 @@ public static class AppSettingsStore
             lightRanges = _lightRanges,
             roomOverrides = _roomOverrides,
             deviceNames = _deviceNames,
-            lightMarks = _lightMarks
+            lightMarks = _lightMarks,
+            curtainTravel = _curtainTravel
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() =>

@@ -34,8 +34,8 @@ public class CameraLoadingDots : Control
     private const double MaxRadius = 3.4;
 
     private const double Inset = 4;      // 边缘留一点，最大半径时不贴边
-    private const double MinAlpha = 0.14;
-    private const double MaxAlpha = 0.95;
+    private const double MinAlpha = 0.22;
+    private const double MaxAlpha = 1.0;
 
     private readonly DispatcherTimer _timer;
     private readonly Stopwatch _clock = new();

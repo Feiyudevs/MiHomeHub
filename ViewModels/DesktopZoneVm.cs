@@ -25,8 +25,12 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>「一键智能排序」的静息文案。</summary>
     private const string SmartSortText = "一键智能排序";
 
-    /// <summary>「一键智能排序」的确认文案：先说清楚会动布局，再让用户点第二下。</summary>
-    private const string SmartSortConfirmText = "确认重排？会更改当前布局";
+    /// <summary>
+    /// 「一键智能排序」的确认文案：第一次点只换成这句，再点一次才真正动布局。
+    /// 菜单是 SizeToContent，宽度由最长的那一项决定（「重置所有卡片大小」8 字）——
+    /// 这句压到 7 字以内，进入确认态才不会把整块菜单撑宽。
+    /// </summary>
+    private const string SmartSortConfirmText = "确认重排布局？";
 
     [ObservableProperty] private string _name = "新分区";
     [ObservableProperty] private bool _collapsed;
@@ -54,8 +58,10 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>危险操作按钮当前文案：第一次点只改文案，再点一次才真执行。</summary>
     [ObservableProperty] private string _dissolveLabel = "";
 
-    /// <summary>「一键智能排序」当前文案：第一次点只改文案，再点一次才真正重排。</summary>
-    [ObservableProperty] private string _sortLabel = "";
+    /// <summary>「一键智能排序」当前文案：第一次点只改文案并把这一项标红，再点一次才真正重排。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAwaitingSmartSortConfirm))]
+    private string _sortLabel = "";
 
     private IDisposable? _dissolveTimer;
     private IDisposable? _sortConfirmTimer;
@@ -152,7 +158,7 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// <summary>危险操作是否已进入「再点一次确认」态：菜单据此决定是留着还是关掉。</summary>
     public bool IsAwaitingDangerConfirm => DissolveLabel == DangerConfirmText;
 
-    /// <summary>一键智能排序是否已进入「再点一次确认」态：菜单据此决定是留着还是关掉。</summary>
+    /// <summary>一键智能排序是否已进入「再点一次确认」态：菜单据此决定是留着还是关掉，并把这一项标成危险色。</summary>
     public bool IsAwaitingSmartSortConfirm => SortLabel == SmartSortConfirmText;
 
     /// <summary>内容透明度：展开 1、折叠 0。折叠时内容已被裁掉，纯做淡出。</summary>
@@ -313,6 +319,18 @@ public abstract partial class DesktopZoneVm : ObservableObject
             _sortConfirmTimer = null;
             SortLabel = SmartSortText;
         }, TimeSpan.FromSeconds(3));
+    }
+
+    /// <summary>
+    /// 菜单收起时把「一键智能排序」退回静息文案：点了第一下却没点第二下就关掉菜单，
+    /// 下次打开必须还是「一键智能排序」（不是红字的确认态），否则看着像上一轮的提醒一直挂着。
+    /// 撤回计时也一并停掉。
+    /// </summary>
+    public void ResetSortConfirm()
+    {
+        _sortConfirmTimer?.Dispose();
+        _sortConfirmTimer = null;
+        SortLabel = SmartSortText;
     }
 
     /// <summary>

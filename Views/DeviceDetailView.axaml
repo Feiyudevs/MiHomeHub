@@ -670,6 +670,121 @@
                         Command="{Binding ResetCardMetricsCommand}" />
             </Grid>
         </StackPanel>
+        <!-- 路由器：先给连接状态，再把 WiFi / 访客 WiFi / 指示灯 / 双频合一 四枚常用开关摆出来。
+             云端读不到的行保持「—」，但开关仍可直接下发，不因为读不回就把控制也锁死 -->
+        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.HasRouterPanel}">
+            <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.RouterSchema.HasInfo}">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="连接状态" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.IsOnline}" />
+                            <TextBlock Text="在线" FontSize="11.5" Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="{Binding DrawerDevice.IsOnline}" VerticalAlignment="Center" />
+                            <TextBlock Text="离线" FontSize="11.5" Foreground="{DynamicResource AmberBrush}"
+                                       IsVisible="{Binding !DrawerDevice.IsOnline}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="14"
+                          IsVisible="{Binding DrawerDevice.RouterSchema.HasInfoValue}">
+                        <StackPanel Spacing="9">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasConnection}">
+                                <TextBlock Classes="Hint" Text="上网方式" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.ConnectionText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasIp}">
+                                <TextBlock Classes="Hint" Text="IP 地址" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.IpText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasOnlineTime}">
+                                <TextBlock Classes="Hint" Text="在线时长" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.OnlineTimeText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="9">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasWifiName}">
+                                <TextBlock Classes="Hint" Text="WiFi" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.WifiNameText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasChannel}">
+                                <TextBlock Classes="Hint" Text="信道" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.ChannelText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"
+                                  IsVisible="{Binding DrawerDevice.RouterSchema.HasRunState}">
+                                <TextBlock Classes="Hint" Text="运行状态" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Text="{Binding DrawerDevice.RouterSchema.RunStateText}"
+                                           TextTrimming="CharacterEllipsis" HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Classes="Hint" Text="路由器暂未上报连接状态"
+                               IsVisible="{Binding !DrawerDevice.RouterSchema.HasInfoValue}" />
+                </StackPanel>
+            </Border>
+            <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                    IsVisible="{Binding DrawerDevice.RouterSchema.HasSwitches}"
+                    IsEnabled="{Binding DrawerDevice.IsOnline}">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="常用" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock Classes="Hint" Text="开关状态暂未回读，点一下可尝试控制"
+                               IsVisible="{Binding DrawerDevice.RouterSchema.AllSwitchesUnknown}" />
+                    <ItemsControl ItemsSource="{Binding DrawerDevice.RouterSchema.Switches}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Spacing="10" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:RouterSwitchState">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Text="{Binding Label}" FontSize="12.5"
+                                               Foreground="{DynamicResource Text2Brush}"
+                                               VerticalAlignment="Center" />
+                                    <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                                  Classes.unknown="{Binding IsUnknown}"
+                                                  ToolTip.Tip="{Binding TipText}"
+                                                  IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                                  IsEnabled="{Binding !IsBusy}"
+                                                  Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleRouterSwitchCommand}"
+                                                  CommandParameter="{Binding}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+        </StackPanel>
         <!-- 浴霸：整机开关控的是灯，先把照明 / 夜灯 / 取暖 / 吹风 / 换气这些最常用的功能
              摆到顶部，点一下就开关；档位、目标温度与一键收尾也在这里，不用再翻高级设置 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
@@ -904,7 +1019,7 @@
                     <TextBlock Classes="Hint" TextWrapping="Wrap"
                                Text="只上报按键：点一下等于替你按一次，跑米家里绑在这一键的自动化" />
                 </StackPanel>
-                <Border Classes="SegTrack">
+                <Border Classes="SegTrack" IsVisible="{Binding ShowRemoteGestureTabs}">
                     <UniformGrid Columns="3">
                         <Button Classes="SegBtn" Content="单击" Classes.is-on="{Binding IsRemoteGestureClick}"
                                 IsEnabled="{Binding CanRemoteGestureClick}"
@@ -1299,32 +1414,91 @@
                 </ItemsControl>
             </StackPanel>
         </Border>
-        <!-- 窗帘：可视化开合 + 电机控制；开合度不再是一根拖不动、也不会动的假滑杆 -->
-        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsCurtain}"
+        <!-- 窗帘 / 开窗器：可视化开合 + 电机控制；开合度滑杆只在规格支持 target-position 时出现。
+             两台共用一套面板，标题与开关文案按设备类型换（开窗器说开窗 / 关窗） -->
+        <StackPanel Spacing="12" IsVisible="{Binding DrawerDevice.IsCurtainLike}"
                     Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                     IsEnabled="{Binding DrawerDevice.IsOnline}">
             <Border Classes="DrCard">
                 <StackPanel Spacing="11">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="窗帘" FontSize="14" FontWeight="SemiBold"
+                        <TextBlock Text="{Binding DrawerDevice.CurtainPanelTitle}" FontSize="14" FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Foreground="{DynamicResource TextBrush}" />
-                        <TextBlock Grid.Column="1" FontSize="12.5" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource Text2Brush}"
-                                   Text="{Binding DrawerDevice.CurtainStateText}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7"
+                                    VerticalAlignment="Center">
+                            <!-- 动画时长是本机偏好：收成标题行一枚小钮，点开气泡再调，不占卡片正文；
+                                 开窗器没有帘子动画，这枚钮不出现 -->
+                            <Button Classes="WinBtn" Width="24" Height="24" Padding="0"
+                                    IsVisible="{Binding !DrawerDevice.IsWindowOpener}"
+                                    ToolTip.Tip="动画时长">
+                                <Path Width="13" Height="13" Stretch="None"
+                                      Data="M1,4 H5 M8,4 H12 M1,9 H3.5 M6.5,9 H12 M6.5,2 A2,2 0 1 1 6.5,6 A2,2 0 1 1 6.5,2 M4.5,7 A2,2 0 1 1 4.5,11 A2,2 0 1 1 4.5,7"
+                                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.1"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                <Button.Flyout>
+                                    <Flyout Placement="BottomEdgeAlignedRight"
+                                            OverlayDismissEventPassThrough="False"
+                                            Opened="OnCurtainPopoverOpened"
+                                            Closed="OnCurtainPopoverClosed">
+                                        <Border Background="{DynamicResource MenuBgBrush}"
+                                                BorderBrush="{DynamicResource MenuLineBrush}"
+                                                BorderThickness="1" CornerRadius="14" Padding="14,12"
+                                                Width="228" BoxShadow="{DynamicResource CardShadowHover}">
+                                            <StackPanel Spacing="9">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Text="动画时长" FontSize="12.5"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource Text2Brush}" />
+                                                    <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource Accent2Brush}"
+                                                               Text="{Binding DrawerDevice.CurtainTravelSeconds, StringFormat='{}{0:0.#} 秒'}" />
+                                                </Grid>
+                                                <Slider Classes="PillSlider" Minimum="2" Maximum="20"
+                                                        TickFrequency="0.5" IsSnapToTickEnabled="True"
+                                                        Value="{Binding DrawerDevice.CurtainTravelSeconds, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+                            <TextBlock FontSize="12.5" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       Text="{Binding DrawerDevice.CurtainStateText}" />
+                        </StackPanel>
                     </Grid>
-                    <!-- 两片帘子随本地动画对开：点打开 / 关闭后按固定时长走完，暂停就停在当前位置 -->
+                    <!-- 两片帘子随本地动画对开：点打开 / 关闭后按固定时长走完，暂停就停在当前位置。
+                         开窗器是单扇外开窗，两片帘子对开画不对，只留下面的开度读数和三枚按键 -->
                     <ctl:CurtainVisual Height="150"
+                                       IsVisible="{Binding !DrawerDevice.IsWindowOpener}"
                                        Position="{Binding DrawerDevice.CurtainPosition}" />
+                    <!-- 指定开合度：只有规格里带可写 target-position 的型号才出现；
+                         拖完松手 500ms 提交一次，别在拖动过程中连发请求 -->
+                    <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.CanSetCurtainPosition}">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding DrawerDevice.CurtainPositionLabel}" FontSize="12.5"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text2Brush}" />
+                            <TextBlock Grid.Column="1" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Accent2Brush}"
+                                       Text="{Binding DrawerDevice.CurtainTarget, StringFormat='{}{0:0}%'}" />
+                        </Grid>
+                        <Slider Classes="PillSlider" Minimum="0" Maximum="100" TickFrequency="1"
+                                Value="{Binding DrawerDevice.CurtainTarget, Mode=TwoWay}" />
+                    </StackPanel>
                     <Border Classes="SegTrack">
                         <UniformGrid Columns="3">
-                            <Button Classes="SegBtn" Content="打开" VerticalAlignment="Center"
+                            <Button Classes="SegBtn" Content="{Binding DrawerDevice.CurtainOpenLabel}"
+                                    VerticalAlignment="Center"
                                     Command="{Binding CurtainOpenCommand}"
                                     IsEnabled="{Binding !DrawerDevice.IsBusy}" />
                             <Button Classes="SegBtn" Content="暂停" VerticalAlignment="Center"
                                     Command="{Binding CurtainPauseCommand}"
                                     IsEnabled="{Binding !DrawerDevice.IsBusy}" />
-                            <Button Classes="SegBtn" Content="关闭" VerticalAlignment="Center"
+                            <Button Classes="SegBtn" Content="{Binding DrawerDevice.CurtainCloseLabel}"
+                                    VerticalAlignment="Center"
                                     Command="{Binding CurtainCloseCommand}"
                                     IsEnabled="{Binding !DrawerDevice.IsBusy}" />
                         </UniformGrid>
@@ -1640,7 +1814,7 @@
             <Border Classes="DrCard">
                 <StackPanel Spacing="10">
                     <!-- 标题 + 右边：镜头切换、云台开关、状态、规格小标（播放时才有），都在这条标题行上 -->
-                    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto">
                         <TextBlock Text="实时画面" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                         <!-- 双镜头开关：一枚小图标，亮着＝画面上会出现「镜头 1 / 镜头 2」切换键 -->
@@ -1663,12 +1837,32 @@
                                   StrokeThickness="1.15" StrokeLineCap="Round"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Button>
+                        <!-- 云回看：按天看云端报警片段，独立窗里播，不占这块小画面 -->
+                        <Button Grid.Column="3" Classes="CamPtzChip" Margin="6,0,0,0"
+                                HorizontalAlignment="Right"
+                                Command="{Binding OpenCameraCloudCommand}"
+                                ToolTip.Tip="云回看：按天看云端事件">
+                            <Path Data="M6,0.6 A5.4,5.4 0 1 1 6,11.4 A5.4,5.4 0 1 1 6,0.6 M6,2.4 V6 L8.6,7.6"
+                                  Width="11" Height="11" Stretch="None"
+                                  StrokeThickness="1.05" StrokeLineCap="Round" StrokeJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
+                        <!-- SD 卡回看：24 小时时间轴，和云端事件是两条独立路线 -->
+                        <Button Grid.Column="4" Classes="CamPtzChip" Margin="6,0,0,0"
+                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                Command="{Binding OpenCameraSdCommand}"
+                                ToolTip.Tip="SD 卡回看：全天时间轴">
+                            <TextBlock Text="SD" FontSize="10" FontWeight="SemiBold"
+                                       Margin="0,2.5,0,0"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
                         <!-- 播放中不再单独写一行字：状态已经从画面和按钮上看得出，只留「未打开」这一个提示 -->
-                        <TextBlock Grid.Column="3" VerticalAlignment="Center" Margin="10,0,0,0"
+                        <TextBlock Grid.Column="5" VerticalAlignment="Center" Margin="10,0,0,0"
                                    Text="{Binding CameraLiveStatus}" FontSize="11.5"
                                    Foreground="{DynamicResource Text2Brush}"
                                    IsVisible="{Binding !IsCameraLive}" />
-                        <Border Grid.Column="4" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
+                        <Border Grid.Column="6" IsVisible="{Binding IsCameraLive}" Margin="8,0,0,0"
                                 VerticalAlignment="Center" CornerRadius="6" Padding="7,2"
                                 Background="{DynamicResource Surface4Brush}">
                             <TextBlock Text="{Binding CameraLiveBadge}" FontSize="11"
@@ -1728,15 +1922,22 @@
                                     </Border>
                                 </StackPanel>
 
-                                <!-- 局域网直连：压在画面左下角。标题行留给「规格」，
-                                     这条只说明取流路径，不该跟状态挤在一起抢宽度 -->
-                                <Border IsVisible="{Binding CameraLan}" HorizontalAlignment="Left"
-                                        VerticalAlignment="Bottom" Margin="10"
-                                        CornerRadius="6" Padding="7,3"
-                                        Background="#B3101116" BorderThickness="1" BorderBrush="#2EFFFFFF"
-                                        ToolTip.Tip="画面在局域网内直连传输，不经过云端">
-                                    <TextBlock Text="局域网传输" FontSize="10.5" Foreground="#9BE3B5" />
-                                </Border>
+                                <!-- 取流路径：局域网直连还是云端中转，压在画面左下角 -->
+                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left"
+                                            VerticalAlignment="Bottom" Margin="10">
+                                    <Border IsVisible="{Binding CameraLan}"
+                                            CornerRadius="6" Padding="7,3"
+                                            Background="#B3101116" BorderThickness="1" BorderBrush="#2EFFFFFF"
+                                            ToolTip.Tip="画面在局域网内直连，不经过云端">
+                                        <TextBlock Text="局域网监控" FontSize="10.5" Foreground="#9BE3B5" />
+                                    </Border>
+                                    <Border IsVisible="{Binding CameraCloud}"
+                                            CornerRadius="6" Padding="7,3"
+                                            Background="#B3101116" BorderThickness="1" BorderBrush="#2EFFFFFF"
+                                            ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                        <TextBlock Text="云端监控" FontSize="10.5" Foreground="#9BC4FF" />
+                                    </Border>
+                                </StackPanel>
 
                                 <!-- 双镜头：压在画面左上角，点一下就换到另一颗镜头（当前是哪颗直接写在上面） -->
                                 <Button IsVisible="{Binding ShowCameraLensSwitch}"
@@ -1827,9 +2028,10 @@
                         </ctl:AspectRatioBox>
                     </Border>
 
-                    <!-- 未播放时：主键 + 「打开时静音」+ 放大，和下面的五颗胶囊同一套尺寸 -->
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5" IsVisible="{Binding !IsCameraLive}">
-                        <Button Classes="SegBtn" Height="34" Background="{DynamicResource Surface4Brush}"
+                    <!-- 未播放时：主键居中、两边各一颗图标键（左「打开时静音」、右「放大」），
+                         和下面的五颗胶囊同一套尺寸。两侧固定 44，主键内容正好落在整行正中 -->
+                    <Grid ColumnDefinitions="44,*,44" ColumnSpacing="5" IsVisible="{Binding !IsCameraLive}">
+                        <Button Grid.Column="1" Classes="SegBtn" Height="34" Background="{DynamicResource Surface4Brush}"
                                 Command="{Binding StartCameraLiveCommand}">
                             <StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Center">
                                 <Path Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
@@ -1847,7 +2049,7 @@
                                   Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.2"
                                   VerticalAlignment="Center" />
                         </Button>
-                        <Button Grid.Column="1" Classes="SegBtn" Height="34" Width="44" HorizontalContentAlignment="Center"
+                        <Button Grid.Column="0" Classes="SegBtn" Height="34" Width="44" HorizontalContentAlignment="Center"
                                 Background="{DynamicResource Surface4Brush}"
                                 Classes.is-on="{Binding CameraMuteOnOpen}"
                                 IsVisible="{Binding !DrawerDevice.IsCameraVideoOnly}"
@@ -1868,8 +2070,8 @@
                             </Panel>
                         </Button>
                     </Grid>
-                    <!-- 播放中的操作行：停止 / 截图 / 录像 / 声音 / 放大，五颗纯图标键 -->
-                    <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="5" IsVisible="{Binding IsCameraLive}">
+                    <!-- 播放中的操作行：停止 / 截图 / 录像 / 声音 / 对讲 / 放大 -->
+                    <Grid ColumnDefinitions="*,*,*,*,*,*" ColumnSpacing="5" IsVisible="{Binding IsCameraLive}">
                         <Button Classes="SegBtn" Height="34" Padding="0" HorizontalContentAlignment="Center"
                                 Background="{DynamicResource Surface4Brush}"
                                 Command="{Binding StopCameraLiveCommand}" ToolTip.Tip="停止实时画面">
@@ -1912,7 +2114,21 @@
                                       IsVisible="{Binding !CameraSoundOn}" StrokeThickness="1.1" />
                             </Panel>
                         </Button>
-                        <Button Grid.Column="4" Classes="SegBtn" Height="34" Padding="0" HorizontalContentAlignment="Center"
+                        <Button x:Name="TalkButton" Grid.Column="4" Classes="SegBtn" Height="34" Padding="0"
+                                HorizontalContentAlignment="Center"
+                                Background="{DynamicResource Surface4Brush}"
+                                Classes.is-on="{Binding IsCameraTalking}"
+                                Command="{Binding ToggleCameraTalkCommand}"
+                                IsVisible="{Binding CameraTalkSupported}"
+                                IsEnabled="{Binding CanCameraTalk}"
+                                ToolTip.Tip="点击说话，再点结束（双向）">
+                            <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
+                                  Width="12" Height="12" Stretch="None"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.2"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  VerticalAlignment="Center" />
+                        </Button>
+                        <Button Grid.Column="5" Classes="SegBtn" Height="34" Padding="0" HorizontalContentAlignment="Center"
                                 Background="{DynamicResource Surface4Brush}"
                                 Command="{Binding OpenCameraPlayerWindowCommand}" ToolTip.Tip="放大到独立窗口">
                             <Path Data="M0,3.2 L0,0 L3.2,0 M6.8,0 L10,0 L10,3.2 M10,6.8 L10,10 L6.8,10 M3.2,10 L0,10 L0,6.8"
@@ -2058,6 +2274,10 @@
                                     HorizontalAlignment="Left" Content="一键放行防火墙"
                                     IsVisible="{Binding CameraNotice.CanAutoFix}"
                                     Command="{Binding FixCameraFirewallCommand}" />
+                            <Button Classes="BtnPrimary" Height="30" Padding="14,0" FontSize="12.5"
+                                    HorizontalAlignment="Left" Content="去修改观看方式"
+                                    IsVisible="{Binding CameraNoticeShowSettings}"
+                                    Command="{Binding OpenCameraSettingsCommand}" />
                         </StackPanel>
                     </Border>
 

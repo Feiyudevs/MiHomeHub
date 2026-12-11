@@ -100,7 +100,7 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="TextBlock.AirValue">
-            <Setter Property="FontSize" Value="22" />
+            <Setter Property="FontSize" Value="20" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="LetterSpacing" Value="-0.5" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
@@ -198,6 +198,74 @@
             <Setter Property="IsHitTestVisible" Value="True" />
         </Style>
 
+        <!-- ======== 天气胶囊：首页右上角一行信息，点一下弹出城市选择弹窗 ========
+             胶囊占一行（图标 / 温度 / 描述 / 最高最低 / 城市），点击展开 DialogPopup 弹窗换城市；
+             弹窗正文 / 搜索 / 列表都搬到 Views/WeatherCityDialogView.axaml，这里只留胶囊外观 -->
+        <Style Selector="Border.WeatherChip">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="10,4,9,4" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.WeatherChip:pointerover">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <!-- 图标走和首页其它图标同一套画法：24 网格细线，交给 Viewbox 缩到 16 后把描边补回去 -->
+        <Style Selector="Path.WeatherIc">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="StrokeThickness" Value="2.2" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="TextBlock.WeatherTemp">
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.WeatherDesc">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,1,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherDiv">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="12" />
+            <Setter Property="Background" Value="{DynamicResource LineStrongBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="1,0" />
+        </Style>
+        <Style Selector="TextBlock.WeatherRange">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.WeatherCity">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <!-- 搜出来的城市名长短不一（「斯普林菲尔德」这种），留一道上限免得胶囊被撑长 -->
+            <Setter Property="MaxWidth" Value="84" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="Path.WeatherChev">
+            <Setter Property="Width" Value="7.5" />
+            <Setter Property="Height" Value="3.75" />
+            <Setter Property="Stretch" Value="Fill" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="StrokeThickness" Value="1.2" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
         <!-- ======== 房间宫格：长按拖拽排序 ======== -->
         <!-- 被拎起的那张：浮到最上层，阴影抬高一层，卡内控件也不再接指针（拖动全程由宫格接管） -->
         <Style Selector="ItemsControl ContentPresenter.drag-lift">
@@ -725,6 +793,19 @@
                 </Panel>
             </Border>
         </DataTemplate>
+        <!-- 天气卡：1:1 还原 Zonex 桌面天气组件。绑定首页同一份 Open-Meteo 预报，
+             左侧今日实况、右侧「一周 / 今天细节」可切换，和桌面天气卡是同一张卡。 -->
+        <DataTemplate x:Key="WeatherCardTemplate" x:DataType="vm:MainViewModel">
+            <!-- 和旁边几张数据卡同一个 TrendCard 卡面：底色 / 圆角 / 投影 / 内边距都交给样式，
+                 卡里的文字与曲线按主题取色，深浅两套主题下都是同一套卡。 -->
+            <Border Classes="TrendCard">
+                <ctl:WeatherCardControl Forecast="{Binding WeatherForecast}"
+                                        CityName="{Binding WeatherCity}"
+                                        UpdatedText="{Binding WeatherCardUpdatedText}"
+                                        Compact="True"
+                                        ChangeCityRequested="OnWeatherCardChangeCity" />
+            </Border>
+        </DataTemplate>
         <!-- 空气小卡：一项一枚、只报一个读数——上面一行是指标名，右上角平时是档位胶囊、
              悬停换成来源下拉，读数与单位单独铺在下面一行。
              读数一直铺着；没有能测这个指标的设备时铺的是示例数据，鼠标移入才浮出「预览」小标，卡上不再写多余的字 -->
@@ -736,7 +817,7 @@
                     Classes.good="{Binding IsGood}"
                     Classes.warn="{Binding IsMild}" Classes.bad="{Binding IsPoor}">
                 <Panel>
-                    <StackPanel Spacing="7" Margin="14,11">
+                    <StackPanel Spacing="4" Margin="14,8">
                         <Grid ColumnDefinitions="*,Auto">
                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <Border Classes="AirAccent" Width="2.5" Height="12" CornerRadius="1.3" />
@@ -831,39 +912,67 @@
             </StackPanel>
             <!-- 统计：卡片色底 + 轻投影；与左侧问候顶部对齐；按钮区已移至左侧时间行下方 -->
             <StackPanel Grid.Column="1" VerticalAlignment="Top" Margin="16,0,0,0" Spacing="12">
-                <!-- 环境读数未到货且仍在首拉：先铺同尺寸胶囊占位，读数到了整行换真胶囊 -->
-                <ItemsControl ItemsSource="{Binding EnvSkeletonSlots}"
-                          ItemTemplate="{StaticResource EnvPillSkeletonTemplate}"
-                          IsVisible="{Binding ShowEnvSkeleton}" HorizontalAlignment="Right">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel Orientation="Horizontal" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                </ItemsControl>
-                <!-- 环境概览：温湿度聚合 + 耗材提醒，三枚胶囊都可点开明细；统计卡下方，底部右对齐 -->
-                <WrapPanel Margin="0,0,0,0" IsVisible="{Binding ShowEnvOverview}" HorizontalAlignment="Right">
-                    <Button Classes="EnvPill PillTemp" Margin="0,0,8,6" ToolTip.Tip="点击查看明细"
-                        Command="{Binding OpenEnvDetailCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <TextBlock Classes="EnvLab LabTemp" Text="温度" />
-                            <TextBlock Classes="EnvVal ValTemp" Text="{Binding EnvTemperatureText}" />
+                <!-- 第一行：天气胶囊紧挨着环境胶囊的左边，两者同一行右对齐、垂直居中；
+                     点天气胶囊弹出城市选择弹窗（正文在 WeatherCityDialogView） -->
+                <Grid ColumnDefinitions="Auto,Auto" HorizontalAlignment="Right">
+                    <Border Grid.Column="0" Classes="WeatherChip" VerticalAlignment="Center" Margin="0,0,8,0"
+                            PointerPressed="OnWeatherChipPressed"
+                            ToolTip.Tip="点击切换城市">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Viewbox Width="16" Height="16" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Classes="WeatherIc"
+                                          Data="{Binding WeatherCode, Converter={StaticResource WeatherIcon}}" />
+                                </Panel>
+                            </Viewbox>
+                            <TextBlock Classes="WeatherTemp" Text="{Binding WeatherTempText}" />
+                            <TextBlock Classes="WeatherDesc" Text="{Binding WeatherDescText}" />
+                            <Border Classes="WeatherDiv" IsVisible="{Binding WeatherHasData}" />
+                            <TextBlock Classes="WeatherRange" Text="{Binding WeatherRangeText}"
+                                       IsVisible="{Binding WeatherHasData}" />
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                        Margin="1,0,0,0">
+                                <TextBlock Classes="WeatherCity" Text="{Binding WeatherCity}" />
+                                <Path Classes="WeatherChev" Data="M6 9 L12 15 L18 9" />
+                            </StackPanel>
                         </StackPanel>
-                    </Button>
-                    <Button Classes="EnvPill PillHum" Margin="0,0,8,6" ToolTip.Tip="点击查看明细"
-                        Command="{Binding OpenEnvDetailCommand}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <TextBlock Classes="EnvLab LabHum" Text="湿度" />
-                            <TextBlock Classes="EnvVal ValHum" Text="{Binding EnvHumidityText}" />
-                        </StackPanel>
-                    </Button>
-                    <Button Classes="EnvPill PillCons" Margin="0,0,0,6" ToolTip.Tip="点击查看明细"
-                        Classes.is-warn="{Binding HasConsumableWarning}"
-                        Command="{Binding OpenEnvDetailCommand}">
-                        <TextBlock Classes="EnvVal ValCons" Classes.is-warn="{Binding HasConsumableWarning}"
-                               Text="{Binding ConsumablePillText}" />
-                    </Button>
-                </WrapPanel>
+                    </Border>
+                    <!-- 环境读数未到货且仍在首拉：先铺同尺寸胶囊占位，读数到了整行换真胶囊 -->
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <ItemsControl ItemsSource="{Binding EnvSkeletonSlots}"
+                                  ItemTemplate="{StaticResource EnvPillSkeletonTemplate}"
+                                  IsVisible="{Binding ShowEnvSkeleton}" HorizontalAlignment="Right">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                        <!-- 环境概览：温湿度聚合 + 耗材提醒，三枚胶囊都可点开明细；与天气同一行、右对齐 -->
+                        <WrapPanel Margin="0,0,0,0" IsVisible="{Binding ShowEnvOverview}" HorizontalAlignment="Right">
+                            <Button Height="32" Classes="EnvPill PillTemp" Margin="0,0,8,0" ToolTip.Tip="点击查看明细"
+                                Command="{Binding OpenEnvDetailCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Classes="EnvLab LabTemp" Text="温度" />
+                                    <TextBlock Classes="EnvVal ValTemp" Text="{Binding EnvTemperatureText}" />
+                                </StackPanel>
+                            </Button>
+                            <Button Height="32" Classes="EnvPill PillHum" Margin="0,0,8,0" ToolTip.Tip="点击查看明细"
+                                Command="{Binding OpenEnvDetailCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Classes="EnvLab LabHum" Text="湿度" />
+                                    <TextBlock Classes="EnvVal ValHum" Text="{Binding EnvHumidityText}" />
+                                </StackPanel>
+                            </Button>
+                            <Button Height="32" Classes="EnvPill PillCons" Margin="0,0,0,0" ToolTip.Tip="点击查看明细"
+                                Classes.is-warn="{Binding HasConsumableWarning}"
+                                Command="{Binding OpenEnvDetailCommand}">
+                                <TextBlock Classes="EnvVal ValCons" Classes.is-warn="{Binding HasConsumableWarning}"
+                                       Text="{Binding ConsumablePillText}" />
+                            </Button>
+                        </WrapPanel>
+                    </StackPanel>
+                </Grid>
                 <!-- 首拉期间统计数字还是 0，先铺四张同尺寸骨架卡，设备一到整行换真卡 -->
                 <ItemsControl ItemsSource="{Binding StatSkeletonSlots}"
                           ItemTemplate="{StaticResource StatSkeletonTemplate}"
@@ -1085,7 +1194,8 @@
              时整块都不出现，重新打开入口在「设置 → 通用 → 首页」。
              没有对应设备的卡默认铺一份示例数据，鼠标移入卡片才浮出「预览」标识；
              在这行标题上双击仍会切到整段演示数据，再双击回到真实；这层操作不写成可见文案。 -->
-        <StackPanel IsVisible="{Binding ShowTrendSolo}">
+        <StackPanel IsVisible="{Binding ShowTrendSolo}"
+                    ctl:PushInPanel.IsOpen="{Binding ShowTrendSolo}">
             <!-- 标题行与右侧说明按卡片外距 8 左右各收 8：卡片为了接住投影自带 8 外边距，
                  标题不跟着收就会比卡片左缘探出半格、说明也会越过卡片右缘，整段左右两条线对不齐 -->
             <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="8,4,8,4" Background="Transparent"
@@ -1116,9 +1226,12 @@
                            FontSize="11" Foreground="{DynamicResource Text3Brush}"
                            VerticalAlignment="Center" />
             </Grid>
-            <ctl:TrendCardPanel MinItemWidth="300" Spacing="0" MaxColumns="{Binding TrendGridColumns}"
-                                BalanceRows="True" MaxSingleItemWidth="420"
-                                Order="{Binding TrendCardOrder}" SkipInvisible="True">
+            <!-- 大卡与小卡进同一张自适应网格：列宽按 300 起算、单格最宽 460，
+                 窗口拉宽自动多排一列，把下面的卡片提上来，不会只剩一张被拉得很宽。
+                 小卡按半宽半高铺，一格最多四枚（2×2）；同一列上下两枚正好是一张大卡的高度，
+                 所以大卡和小卡可以混在同一行里，整块高度也不再被天气卡单独顶高。 -->
+            <ctl:TrendBoardPanel MinItemWidth="300" Spacing="0" MaxColumns="0" MaxItemWidth="460"
+                                 Order="{Binding TrendCardOrder}" SkipInvisible="True">
                 <!-- 温度：用户没关掉就铺，没有能报温度的传感器时铺预览数据 -->
                 <ContentControl Content="{Binding}" ContentTemplate="{StaticResource TrendTempCardTemplate}"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
@@ -1154,10 +1267,38 @@
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                                 ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="scale"
                                 IsVisible="{Binding ScaleCardShown}" />
-                </ctl:TrendCardPanel>
+                <!-- 天气：一周预报 + 逐时曲线，与桌面天气卡共用同一份在线预报 -->
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource WeatherCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="weather"
+                                IsVisible="{Binding WeatherCardShown}" />
+                <!-- 空气小卡：半宽半高，同格的头部两枚上下叠起来就是一张大卡的高度。
+                     卡的显隐与拖动顺序跟大卡共用一套 key（编辑弹窗里一起排），关掉的整枚让位 -->
+                <ContentControl Content="{Binding AirPm25}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="pm25"
+                                ctl:TrendBoardPanel.SmallCard="True" IsVisible="{Binding AirPm25.IsOn}" />
+                <ContentControl Content="{Binding AirPm10}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="pm10"
+                                ctl:TrendBoardPanel.SmallCard="True" IsVisible="{Binding AirPm10.IsOn}" />
+                <ContentControl Content="{Binding AirHcho}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="hcho"
+                                ctl:TrendBoardPanel.SmallCard="True" IsVisible="{Binding AirHcho.IsOn}" />
+                <ContentControl Content="{Binding AirTvoc}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="tvoc"
+                                ctl:TrendBoardPanel.SmallCard="True" IsVisible="{Binding AirTvoc.IsOn}" />
+                <ContentControl Content="{Binding AirCo2}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                ctl:CardEnter.Enabled="True" ctl:TrendCardPanel.CardKey="co2"
+                                ctl:TrendBoardPanel.SmallCard="True" IsVisible="{Binding AirCo2.IsOn}" />
+            </ctl:TrendBoardPanel>
         </StackPanel>
         <!-- 只剩一张趋势卡时，把它和快捷场景并到同一行：左边一张卡，右边场景铺两行 -->
-        <DockPanel IsVisible="{Binding ShowTrendQuickRow}" Margin="0,4,0,0">
+        <DockPanel IsVisible="{Binding ShowTrendQuickRow}" Margin="0,4,0,0"
+                   ctl:PushInPanel.IsOpen="{Binding ShowTrendQuickRow}">
             <StackPanel DockPanel.Dock="Left" Width="300" VerticalAlignment="Top">
                 <Grid ColumnDefinitions="*,Auto" Margin="8,0,8,4" Background="Transparent"
                       ctl:CardEnter.Enabled="True"
@@ -1229,48 +1370,7 @@
                 </ItemsControl>
             </StackPanel>
         </DockPanel>
-        <!-- 空气小卡：PM2.5 / PM10 / 甲醛 / TVOC / 二氧化碳，一项一枚，紧挨在大趋势卡下面一行。
-             卡的显隐与拖动顺序跟大卡共用一套 key（编辑弹窗里一起排），关掉的卡整枚让位 -->
-        <ctl:TrendCardPanel MinItemWidth="180" Spacing="0" MaxColumns="6" FillLastRowMinItems="4" MaxItemWidth="260"
-                            Order="{Binding TrendCardOrder}" SkipInvisible="True"
-                            IsVisible="{Binding ShowAirRow}">
-            <ContentControl Content="{Binding AirPm25}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            ctl:TrendCardPanel.CardKey="pm25" IsVisible="{Binding AirPm25.IsOn}" />
-            <ContentControl Content="{Binding AirPm10}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            ctl:TrendCardPanel.CardKey="pm10" IsVisible="{Binding AirPm10.IsOn}" />
-            <ContentControl Content="{Binding AirHcho}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            ctl:TrendCardPanel.CardKey="hcho" IsVisible="{Binding AirHcho.IsOn}" />
-            <ContentControl Content="{Binding AirTvoc}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            ctl:TrendCardPanel.CardKey="tvoc" IsVisible="{Binding AirTvoc.IsOn}" />
-            <ContentControl Content="{Binding AirCo2}" ContentTemplate="{StaticResource AirMiniCardTemplate}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            ctl:TrendCardPanel.CardKey="co2" IsVisible="{Binding AirCo2.IsOn}" />
-        </ctl:TrendCardPanel>
-        <!-- 趋势首拉骨架：环境读数到货前先铺三张图表骨架卡，到货后整块换成上面的真趋势卡 -->
-        <StackPanel IsVisible="{Binding ShowTrendSkeleton}">
-            <Grid ColumnDefinitions="*,Auto" Margin="8,4,8,4" Background="Transparent">
-                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                    <Viewbox Classes="SecIc">
-                        <Panel Width="24" Height="24">
-                            <Path Classes="SecIc" Data="{StaticResource GeoDashboard}" />
-                        </Panel>
-                    </Viewbox>
-                    <TextBlock Classes="SecTitle" Margin="0" Text="数据看板" />
-                </StackPanel>
-            </Grid>
-            <ItemsControl ItemsSource="{Binding TrendSkeletonSlots}"
-                      ItemTemplate="{StaticResource TrendSkeletonTemplate}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel MinItemWidth="300" Spacing="0" MaxColumns="3" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-            </ItemsControl>
-        </StackPanel>
+        <!-- 数据看板在读数与曲线都算好之前不占位（不再铺骨架）：就绪后整块出现，避免骨架跳成真卡的观感 -->
         <!-- 快捷场景：正常铺在趋势区下方，一行放不下的进场景页；只剩一张趋势卡时这一块并到上面同一行去 -->
         <StackPanel IsVisible="{Binding ShowQuickScenesSolo}">
             <Grid ColumnDefinitions="*,Auto" Margin="0,0,8,0">
@@ -1334,8 +1434,9 @@
         <ItemsControl ItemsSource="{Binding HomeGroups}" IsVisible="{Binding !ShowSkeleton}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="m:DeviceGroup">
-                    <!-- 拖拽排序：这一格是一面宫格（Zone 绑房间对象），落点线与跟手卡片由引擎画在窗口浮层里 -->
-                    <Grid ctl:CardDragSort.Zone="{Binding}">
+                    <!-- 拖拽排序：这一格是一面宫格（Zone 绑房间对象），落点线与跟手卡片由引擎画在窗口浮层里；
+                         整组上桌时轻上浮淡入一次，设备到货那一下不再是一排房间同时「啪」地铺满 -->
+                    <Grid ctl:CardDragSort.Zone="{Binding}" ctl:CardEnter.Enabled="True">
                     <StackPanel>
                         <!-- 房间标题行整行可点：收起后只留这一行，卡片区整块让位。
                              标题与卡片之间只留卡片自带的 8 外距，标题贴着这一排卡片；

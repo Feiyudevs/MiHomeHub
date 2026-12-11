@@ -7,12 +7,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
@@ -47,6 +49,7 @@ public static class CameraGo2Rtc
     private static string ExeName => OperatingSystem.IsMacOS() ? "go2rtc" : "go2rtc.exe";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly HttpClient HttpPlayback = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     private static readonly object Gate = new();
     private static Process? _process;
@@ -66,22 +69,63 @@ public static class CameraGo2Rtc
     private static string _uid = "";
 
     /// <summary>
-    /// 这台机器上退回过低档的摄像头：did → "2"。
+    /// 每一路画面当前用的码流档位：流名 → 择优记录。
     ///
-    /// 小米画面源的 miss 协议用 0~5 表示码流档位：老机型高清在 2，新的 4K / 母婴看护版
-    /// 高清搬到了 3，2 只给子码流（848×480、1280×704 这种）。所以默认先要 3，
-    /// 机型不吃 3（老机型的 3 编码参数是坏的）就退回 2，退成功的记下来，下次不再白试。
+    /// 小米画面源的 miss 协议用 0~5 表示档位，但哪一档是主码流各机型不一样：老机型高清在 2，
+    /// 新的 3K / 4K 搬到了 3，母婴看护版（chuangmi.camera.066a01，主码流 2880×1620）这种
+    /// 连 3 都只给子码流（1280×720）。写死一档必然有机型拿不到最高清，所以开播时按
+    /// <see cref="QualityCandidates"/> 逐档试、量真正解出来的画面尺寸，到了主码流就定稿，
+    /// 定稿结果按流名和型号记进 quality.json，下次不再白试。
     /// </summary>
-    /// <summary>这台机器上退回过低档的摄像头：did → "2"。</summary>
-    private static readonly Dictionary<string, string> Quality = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, QualityRecord> Quality = new(StringComparer.Ordinal);
 
-    /// <summary>已经写进文件、确认这台机型只吃低档的那些 did。</summary>
-    private static readonly HashSet<string> ConfirmedFallback = new(StringComparer.Ordinal);
+    /// <summary>同型号已经量出来的档位：账号里新加的同款摄像头直接从这一档起步。</summary>
+    private static readonly Dictionary<string, QualityRecord> QualityByModel = new(StringComparer.Ordinal);
+
     private static bool _qualityLoaded;
 
-    /// <summary>默认要的档位：新的高清档。老机型退回到 <see cref="FallbackQuality"/>。</summary>
+    /// <summary>试档顺序：高清大多在 3，少数机型（母婴看护版这类）在 4 / 5，老机型在 2，0 让摄像机自己定。</summary>
+    private static readonly string[] QualityCandidates = ["3", "4", "5", "2", "0"];
+
+    /// <summary>没人试过时的起始档位。</summary>
     private const string PreferredQuality = "3";
-    private const string FallbackQuality = "2";
+
+    /// <summary>
+    /// 面积到这里就算主码流（1080p 及以上）：定稿，不再往下试。
+    /// 子码流都在这条线以下（848×480、1280×720），量到这种才继续往上试档 —— 
+    /// 门槛定得太高（比如要求量到 3K 才算）会让 1080p 机和门锁猫眼白试好几轮。
+    /// </summary>
+    private const long MainTierArea = 2_000_000;
+
+    /// <summary>各档都只量到子码流时，要连量满这么多轮才认这台真的只有这么高（不落盘前每轮都重看）。</summary>
+    private const int SubTierRounds = 3;
+
+    /// <summary>电池供电的摄像机 / 门锁猫眼：一轮择优最多试这么多档，免得反复把它叫醒。</summary>
+    private const int BatteryCandidateRounds = 3;
+
+    private sealed class QualityRecord
+    {
+        /// <summary>这一路当前写进画面源配置的档位。</summary>
+        public string Current = PreferredQuality;
+
+        /// <summary>已经试过的档位，不重复试。</summary>
+        public readonly HashSet<string> Tried = new(StringComparer.Ordinal);
+
+        /// <summary>试过的档里量到的最大画面，定稿就回到那一档。</summary>
+        public long BestArea;
+        public string BestQuality = "";
+        public int BestWidth;
+        public int BestHeight;
+
+        /// <summary>本轮不再换档（进程内的止损，别一直「正在连接」）。</summary>
+        public bool Decided;
+
+        /// <summary>结论可落盘：下次启动直接按这一档开播。</summary>
+        public bool Persisted;
+
+        /// <summary>「各档都试过但仍不到主码流」的轮数，攒满 <see cref="SubTierRounds"/> 轮才认。</summary>
+        public int LowTries;
+    }
 
     private sealed record StreamEntry
     {
@@ -95,6 +139,10 @@ public static class CameraGo2Rtc
         public bool VideoOnly { get; init; }
         /// <summary>家庭屏 6 这类设备：画面源要先主动发 cmdAudioStart，音轨才会出来。</summary>
         public bool StartAudio { get; init; }
+        /// <summary>这一路要不要按实测画面择优码流档位（真摄像机 / 猫眼 / 可视门铃才需要）。</summary>
+        public bool QualityProbe { get; init; }
+        /// <summary>电池供电（电池摄像机、门锁猫眼）：唤醒一次很贵，择优只试前三档就收尾。</summary>
+        public bool Battery { get; init; }
     }
 
     /// <summary>
@@ -103,6 +151,96 @@ public static class CameraGo2Rtc
     /// </summary>
     public static string StreamName(string did, bool second)
         => second ? did + SecondSuffix : did;
+
+    /// <summary>SD 回看专用流名：和实时流分开，切时间时只换这一路，不碰直播配置。</summary>
+    public static string PlaybackStreamName(string did) => did + "-sd";
+
+    /// <summary>
+    /// 开一路 SD 回看：先确保画面源进程在跑，再摘掉这台的实时流（摄像机只允许一条会话），
+    /// 最后把 playback=&lt;起始秒&gt; 的源挂到独立流名上。返回的 streamName 直接给解码器用。
+    /// <paramref name="withAudio"/> 为 true 时让画面源把回放的音轨一起接出来（正常倍速观看用）；
+    /// 高倍速导出时设备不推音频，必须关掉，否则画面源等音轨超时会把整条流一起废掉。
+    /// </summary>
+    public static async Task<(bool ok, string streamName, string baseUrl, string error)> StartPlaybackAsync(
+        MijiaDevice device, long startUnix, int speed, int channel = 0, CancellationToken ct = default,
+        bool withAudio = false)
+    {
+        if (!device.IsCamera || string.IsNullOrEmpty(device.Did))
+            return (false, "", "", "这台不是摄像头，不能回看。");
+        if (startUnix <= 0)
+            return (false, "", "", "回看时间无效。");
+
+        var ensure = await EnsureAsync(device, ct).ConfigureAwait(false);
+        if (!ensure.ok) return (false, "", ensure.baseUrl, ensure.error);
+
+        string uid, liveName;
+        lock (Gate)
+        {
+            uid = _uid;
+            liveName = StreamName(device.Did, false);
+        }
+        if (string.IsNullOrEmpty(uid))
+            return (false, "", ensure.baseUrl, "画面源还没有拿到账号，稍后重试。");
+
+        // 回看和直播不能并行：先把实时流摘掉，摄像机会立刻放掉那条会话。
+        ResetStream(liveName);
+        await Task.Delay(250, ct).ConfigureAwait(false);
+
+        var name = PlaybackStreamName(device.Did);
+        var sb = new StringBuilder();
+        sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(device.LocalIp)
+            .Append("?did=").Append(device.Did)
+            .Append("&model=").Append(device.Model)
+            .Append("&playback=").Append(startUnix)
+            .Append("&speed=").Append(Math.Clamp(speed, 1, 16))
+            .Append("&channel=").Append(channel);
+        // 只有视频：高倍速下设备不一定推音频，画面源等音轨会报 no audio 把整条流一起废掉。
+        // 正常倍速观看时保留音频，声音由 RTSP 那条路单独接（mp4 里只有视频轨）。
+        if (!withAudio) sb.Append("&audio=0");
+        if (UseCloud(device.LocalIp)) sb.Append("&p2p=cloud");
+        var src = sb.ToString();
+
+        try
+        {
+            using (var del = await HttpPlayback.DeleteAsync(
+                       $"{ensure.baseUrl}/api/streams?src={Uri.EscapeDataString(name)}", ct)
+                       .ConfigureAwait(false))
+            {
+                // 没有旧流也继续
+            }
+            var url = $"{ensure.baseUrl}/api/streams?name={Uri.EscapeDataString(name)}" +
+                      $"&src={Uri.EscapeDataString(src)}";
+            using var resp = await HttpPlayback.PutAsync(url, null, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return (false, "", ensure.baseUrl, $"回看流没有挂上：HTTP {(int)resp.StatusCode}");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return (false, "", ensure.baseUrl, "回看流没有挂上：" + ex.GetBaseException().Message);
+        }
+
+        return (true, name, ensure.baseUrl, "");
+    }
+
+    /// <summary>收起这台的 SD 回看流；实时流下次打开画面时会自己补回来。</summary>
+    public static void StopPlayback(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        var name = PlaybackStreamName(did);
+        string baseUrl;
+        lock (Gate) baseUrl = _baseUrl;
+        if (baseUrl.Length == 0) return;
+        try
+        {
+            using var resp = HttpPlayback.DeleteAsync(
+                $"{baseUrl}/api/streams?src={Uri.EscapeDataString(name)}").GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // 画面源已经退出时删不掉也没关系
+        }
+    }
 
     /// <summary>第二颗镜头的流名后缀。设备 did 是数字串，不会撞上这个后缀。</summary>
     private const string SecondSuffix = "-lens2";
@@ -116,8 +254,8 @@ public static class CameraGo2Rtc
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
-        ? "1.9.15-x6a-audio2"
-        : "1.9.15-x6a-audio1-ptz1";
+        ? "1.9.15-x6a-audio2-talk3-cloud4"
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd2-cloud4";
 
     private static string VersionStamp => Version;
 
@@ -162,7 +300,9 @@ public static class CameraGo2Rtc
                 var lower = line.ToLowerInvariant();
 
                 var kind = CameraStreamFaultKind.None;
-                if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
+                if (lower.Contains("cs2: cloud"))
+                    kind = CameraStreamFaultKind.Remote;
+                else if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
                     || lower.Contains("auth error") || lower.Contains("auth:"))
                     kind = CameraStreamFaultKind.Auth;
                 // 「拨号」失败：连都没连上（被拦的出站也是长这样，所以这一档要把防火墙留在话里）
@@ -195,8 +335,8 @@ public static class CameraGo2Rtc
 
     /// <summary>
     /// 这台的实时画面是不是在局域网里直连传输：看画面源对它的那一路连的是不是内网地址。
-    /// 米家摄像头的 P2P 握手只认设备自己的局域网地址，画面源没有云中转那一说，
-    /// 连上了就是局域网在传；查不到这一路（没在播）按不是。
+    /// 人在外面时源地址带 p2p=cloud，这一路是云端打洞过去的，不算局域网。
+    /// 查不到这一路（没在播）按不是。
     /// </summary>
     public static async Task<bool> IsLanAsync(string did, string? localIp, bool second = false,
         CancellationToken ct = default)
@@ -267,9 +407,11 @@ public static class CameraGo2Rtc
         return false;
     }
 
-    /// <summary>xiaomi://uid:token@192.168.31.254?did=… → 取 host，内网地址（和设备自己报的局域网地址一致）才算局域网。</summary>
+    /// <summary>xiaomi://uid:token@192.168.31.254?did=… → 取 host，内网地址（和设备自己报的局域网地址一致）才算局域网。
+    /// 带 p2p=cloud 的是云端打洞，主机名只是占位，不能算局域网。</summary>
     private static bool IsLanTarget(string url, string? localIp)
     {
+        if (url.Contains("p2p=cloud", StringComparison.OrdinalIgnoreCase)) return false;
         var at = url.IndexOf('@');
         var host = at >= 0 ? url[(at + 1)..] : "";
         if (host.Length == 0)
@@ -320,6 +462,8 @@ public static class CameraGo2Rtc
                     Ip = c.LocalIp,
                     VideoOnly = c.IsCameraVideoOnly,
                     StartAudio = c.IsCameraAudioStart,
+                    QualityProbe = c.SupportsQualityProbe,
+                    Battery = c.IsBatteryCamera,
                 };
                 // 单路看（详情 / 独立窗）：按本机记的镜头选哪一颗
                 Streams[StreamName(c.Did, false)] = entry with { Second = false };
@@ -349,7 +493,11 @@ public static class CameraGo2Rtc
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
             return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
         if (string.IsNullOrEmpty(ip))
-            return (false, "", "实时画面只支持局域网直连：这台摄像机还没有局域网地址，先在米家 App 里打开一次画面，再回来重试。");
+            return (false, "", "这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
+
+        // 观看方式卡一道：只开局域网时，不在同一网络就别去云端中继
+        var scope = CheckViewScope(ip);
+        if (!scope.ok) return (false, "", scope.error);
 
         string exe;
         try { exe = EnsureBinary(); }
@@ -367,6 +515,8 @@ public static class CameraGo2Rtc
                 Ip = ip,
                 VideoOnly = device.IsCameraVideoOnly,
                 StartAudio = device.IsCameraAudioStart,
+                QualityProbe = device.SupportsQualityProbe,
+                Battery = device.IsBatteryCamera,
             };
 
             bool alive;
@@ -591,6 +741,76 @@ public static class CameraGo2Rtc
         }
     }
 
+    /// <summary>自检用：强制走云端信令，不看本机是否同网段。</summary>
+    public static bool ForceCloud { get; set; }
+
+    /// <summary>
+    /// 这一路能不能开：按「设置 → 设备 → 摄像头 → 观看方式」的通道选择先卡一道。
+    /// 只开局域网时，人在外面（和摄像机不在同一网段）直接拒绝并说清去哪儿改，
+    /// 不悄悄改走云端把画面中继出去。
+    /// </summary>
+    public static (bool ok, string error) CheckViewScope(string? cameraIp)
+    {
+        if (ForceCloud) return (true, "");
+        // 还没上报地址时交给 EnsureAsync 说「先在米家 App 里打开一次」，这里不抢话
+        if (string.IsNullOrEmpty(cameraIp)) return (true, "");
+        if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !OnSameLan(cameraIp))
+            return (false,
+                "当前只允许局域网查看；要远程看，到设置 → 设备 → 摄像头 → 观看方式 改成「局域网 + 云端」。");
+        return (true, "");
+    }
+
+    /// <summary>本机是否有和摄像头同网段的 IPv4：有就走局域网直连（快，不依赖云），
+    /// 没有就说明人在外面，要改走云端信令 + 打洞。
+    /// 代理 / VPN 的 TUN 网段（198.18/15）不参与判断——它和摄像头根本不在一个网里。
+    /// </summary>
+    public static bool OnSameLan(string? cameraIp)
+    {
+        if (!IPAddress.TryParse(cameraIp, out var cam) || cam.AddressFamily != AddressFamily.InterNetwork)
+            return false;
+        var cb = cam.GetAddressBytes();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    var b = ua.Address.GetAddressBytes();
+                    if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) continue;
+                    var mask = ua.IPv4Mask?.GetAddressBytes();
+                    if (mask == null) continue;
+                    var same = true;
+                    for (var i = 0; i < 4; i++)
+                    {
+                        if (((b[i] ^ cb[i]) & mask[i]) == 0) continue;
+                        same = false;
+                        break;
+                    }
+                    if (same) return true;
+                }
+            }
+        }
+        catch
+        {
+            // 网卡枚举失败按「不在同一网段」处理，走云端
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 这一路走不走云端信令：仅云端一律走云端打洞；仅局域网一律直连；
+    /// 都行时同网段直连、不在同一网络才回落云端。
+    /// </summary>
+    private static bool UseCloud(string? cameraIp) => AppSettingsStore.CameraViewScope switch
+    {
+        AppSettingsStore.CameraViewCloud => true,
+        AppSettingsStore.CameraViewLan => false,
+        _ => ForceCloud || !OnSameLan(cameraIp),
+    };
+
     /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
     private static string StreamUrl(StreamEntry entry, string uid)
     {
@@ -598,7 +818,11 @@ public static class CameraGo2Rtc
         var sb = new StringBuilder();
         sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
             .Append("?did=").Append(entry.Did).Append("&model=").Append(entry.Model);
-        // 码流档位：不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p
+        // 不在摄像头那个局域网里：让画面源走云信令拿到设备公网地址再打洞，
+        // 相机地址只作占位，真正连哪由云端告诉它。
+        if (UseCloud(entry.Ip)) sb.Append("&p2p=cloud");
+        // 码流档位：一律显式写，值由「按实测画面择优」定下来。
+        // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));
         // 双镜头摄像头的第二颗：画面源认 channel 参数（非 0 即切第二颗镜头）。
         // 单路看时哪颗按本机记的选择，第二路流永远固定第二颗（大屏同屏用）。
@@ -626,7 +850,7 @@ public static class CameraGo2Rtc
         }
     }
 
-    // ── 码流档位 ──────────────────────────────────────────────
+    // ── 码流档位（按实测画面择优）────────────────────────────
 
     private static string QualityFile => Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "quality.json");
 
@@ -638,19 +862,59 @@ public static class CameraGo2Rtc
         {
             var path = QualityFile;
             if (!File.Exists(path)) return;
-            var saved = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
-            if (saved == null) return;
-            foreach (var (did, quality) in saved)
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("devices", out var devices) && devices.ValueKind == JsonValueKind.Object)
             {
-                if (string.IsNullOrEmpty(did) || quality != FallbackQuality) continue;
-                Quality[did] = quality;
-                ConfirmedFallback.Add(did);
+                foreach (var item in devices.EnumerateObject())
+                {
+                    var rec = ReadRecord(item.Value);
+                    if (rec != null) Quality[item.Name] = rec;
+                }
+            }
+            if (root.TryGetProperty("models", out var models) && models.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in models.EnumerateObject())
+                {
+                    var rec = ReadRecord(item.Value);
+                    if (rec != null) QualityByModel[item.Name] = rec;
+                }
+            }
+
+            // 老版本是平铺的 {"did":"2"}：只当成「这台先从 2 起步」，仍然要重新择优，
+            // 不然当年被网络抖动钉在子码流上的机型永远翻不了身。
+            foreach (var item in root.EnumerateObject())
+            {
+                if (item.Value.ValueKind != JsonValueKind.String || Quality.ContainsKey(item.Name)) continue;
+                Quality[item.Name] = new QualityRecord { Current = item.Value.GetString() ?? PreferredQuality };
             }
         }
         catch
         {
-            // 记录读不出来就当没退回过，按默认档再试一次
+            // 记录读不出来就全档重走一遍，最多第一次慢一点
         }
+    }
+
+    private static QualityRecord? ReadRecord(JsonElement el)
+    {
+        if (el.ValueKind != JsonValueKind.Object) return null;
+        if (!el.TryGetProperty("q", out var q)) return null;
+        var quality = q.GetString();
+        if (string.IsNullOrEmpty(quality)) return null;
+
+        var rec = new QualityRecord { Current = quality, BestQuality = quality };
+        rec.Tried.Add(quality);
+        if (el.TryGetProperty("w", out var w) && w.ValueKind == JsonValueKind.Number) rec.BestWidth = w.GetInt32();
+        if (el.TryGetProperty("h", out var h) && h.ValueKind == JsonValueKind.Number) rec.BestHeight = h.GetInt32();
+        if (el.TryGetProperty("tries", out var t) && t.ValueKind == JsonValueKind.Number) rec.LowTries = t.GetInt32();
+        if (el.TryGetProperty("decided", out var d) && d.ValueKind == JsonValueKind.True)
+        {
+            rec.Persisted = true;
+            rec.Decided = true;
+        }
+        rec.BestArea = (long)rec.BestWidth * rec.BestHeight;
+        return rec;
     }
 
     private static void SaveQualityLocked()
@@ -659,82 +923,210 @@ public static class CameraGo2Rtc
         {
             var dir = Path.Combine(AppPaths.Dir, "camera");
             Directory.CreateDirectory(dir);
-            var keep = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var did in ConfirmedFallback) keep[did] = FallbackQuality;
-            File.WriteAllText(QualityFile, JsonSerializer.Serialize(keep), new UTF8Encoding(false));
+
+            var root = new JsonObject();
+            var devices = new JsonObject();
+            foreach (var (name, rec) in Quality)
+            {
+                if (rec.BestArea > 0 && (rec.Persisted || rec.LowTries > 0)) devices[name] = WriteRecord(rec);
+            }
+            var models = new JsonObject();
+            foreach (var (model, rec) in QualityByModel)
+            {
+                if (rec.Persisted && rec.BestArea > 0) models[model] = WriteRecord(rec);
+            }
+            root["devices"] = devices;
+            root["models"] = models;
+
+            File.WriteAllText(QualityFile, root.ToJsonString(), new UTF8Encoding(false));
         }
         catch
         {
-            // 记不下来最多下次多试一次低档，不阻塞播放
+            // 记不下来最多下次多试几档，不阻塞播放
         }
     }
 
-    /// <summary>这台摄像头当前的码流档位。</summary>
-    public static string QualityFor(string did)
+    private static JsonObject WriteRecord(QualityRecord rec) => new()
     {
+        ["q"] = rec.Current,
+        ["w"] = rec.BestWidth,
+        ["h"] = rec.BestHeight,
+        ["tries"] = rec.LowTries,
+        ["decided"] = rec.Persisted,
+    };
+
+    /// <summary>这一路当前的码流档位（流名，双摄带镜头后缀那一路各自记）。</summary>
+    public static string QualityFor(string streamName)
+    {
+        if (string.IsNullOrEmpty(streamName)) return PreferredQuality;
         lock (Gate)
         {
             EnsureQualityLoadedLocked();
-            return Quality.TryGetValue(did, out var quality) ? quality : PreferredQuality;
+            return RecordForLocked(streamName).Current;
         }
     }
-
-    /// <summary>这台摄像头还在用默认（高清）档：值得为它退一次低档再试。</summary>
-    public static bool IsPreferredQuality(string did) => QualityFor(did) == PreferredQuality;
 
     /// <summary>
-    /// 这一路在高清档上打不开或解不出画面：改成低档，并把画面源里这一路的地址换掉。
-    /// 只影响本次播放，退成功（真出画面）后才记进文件。
+    /// 这一路还在择优中：调用方（解码器）要为它继续试下一档。
+    /// 没在画面源登记过的流（SD 回看那一路）不受档位管，直接算定稿。
     /// </summary>
-    public static bool TryDowngradeQuality(string did)
+    public static bool NeedsQualityProbe(string streamName)
     {
-        if (string.IsNullOrEmpty(did)) return false;
+        if (string.IsNullOrEmpty(streamName)) return false;
         lock (Gate)
         {
             EnsureQualityLoadedLocked();
-            if (Quality.TryGetValue(did, out var quality) && quality == FallbackQuality) return false;
+            // SD 回看那一路没在画面源登记；触屏音箱、家庭屏这类不吃档位参数，也别去试
+            if (!Streams.TryGetValue(streamName, out var entry) || !entry.QualityProbe) return false;
+            return !RecordForLocked(streamName).Decided;
+        }
+    }
 
-            Quality[did] = FallbackQuality;
-            if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(did, out var entry))
-                ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
+    /// <summary>
+    /// 把这一档的结果交给择优机：<paramref name="width"/> × <paramref name="height"/> 是真正解出来的画面尺寸，
+    /// 这一档没打通或迟迟没出画面就传 0。量到主码流、或者各档都试过，就定稿（最佳档不是最后试的那档时换回去）。
+    /// 返回 true = 已经换到下一档、画面源配置改好了，调用方要重开这一路。
+    /// </summary>
+    public static bool NoteQualityResult(string streamName, int width, int height)
+    {
+        if (string.IsNullOrEmpty(streamName)) return false;
+        lock (Gate)
+        {
+            EnsureQualityLoadedLocked();
+            if (!Streams.TryGetValue(streamName, out var entry)) return false;
+            var rec = RecordForLocked(streamName);
+            if (rec.Decided) return false;
+
+            rec.Tried.Add(rec.Current);
+            var area = (long)Math.Max(0, width) * Math.Max(0, height);
+            if (area > rec.BestArea)
+            {
+                rec.BestArea = area;
+                rec.BestQuality = rec.Current;
+                rec.BestWidth = width;
+                rec.BestHeight = height;
+            }
+
+            var seen = area > 0 ? $"{width}×{height}" : "没出画面";
+            if (area >= MainTierArea)
+            {
+                SettleLocked(streamName, rec, entry, "已到主码流");
+                return false;
+            }
+
+            string? next = null;
+            // 电池机每唤醒一次要十几秒、也费电：一轮择优最多试三档就收尾，不把 0~5 全跑一遍
+            var rounds = entry.Battery ? BatteryCandidateRounds : QualityCandidates.Length;
+            if (rec.Tried.Count < rounds)
+            {
+                foreach (var candidate in QualityCandidates)
+                {
+                    if (rec.Tried.Contains(candidate)) continue;
+                    next = candidate;
+                    break;
+                }
+            }
+            if (next == null)
+            {
+                var capped = entry.Battery && rec.Tried.Count < QualityCandidates.Length;
+                SettleLocked(streamName, rec, entry, capped ? "电池机只试三档" : "各档都试过");
+                return false;
+            }
+
+            var from = rec.Current;
+            rec.Current = next;
+            ApplyQualityLocked(entry);
+            CameraOpenLog.Write($"清晰度择优 {entry.Did}（{entry.Model}）：{from} 档 {seen}，改试 {next} 档");
             return true;
         }
     }
 
-    /// <summary>
-    /// 退回低档后真出画面了：把结果记下来，下次直接用低档。
-    /// 只有「高清档明显不被支持」（不是临时握手失败）才写文件：
-    /// 网络抖一下就被钉在子码流上，会把好机型的画面永久降级。
-    /// </summary>
-    public static void ConfirmFallbackQuality(string did, bool strong)
+    /// <summary>择优没跑完也不等了（首帧太慢 / 总预算用完）：按目前量到的最好一档收尾。</summary>
+    public static void SettleQuality(string streamName)
     {
-        if (string.IsNullOrEmpty(did)) return;
+        if (string.IsNullOrEmpty(streamName)) return;
         lock (Gate)
         {
-            if (QualityFor(did) != FallbackQuality) return;
-            if (!strong) return;
-            ConfirmedFallback.Add(did);
-            SaveQualityLocked();
+            EnsureQualityLoadedLocked();
+            if (!Streams.TryGetValue(streamName, out var entry)) return;
+            var rec = RecordForLocked(streamName);
+            if (rec.Decided) return;
+            SettleLocked(streamName, rec, entry, "择优超时");
         }
     }
 
     /// <summary>
-    /// 退回低档仍然不行：把这次的退回撤掉，别把它当成「这台机型只支持低档」。
-    /// 之前就已经确认过是低档的机型保持低档，不跟着一起重置。
+    /// 定稿：把最佳档写回配置，再决定这个结论能不能落盘钉死。
+    /// 量到主码流当然可以；各档都试过却只量到子码流的，先算一轮、不落盘 —— 
+    /// 主码流被别的会话占着时摄像机只会回子码流，一轮就把低档钉死，画面就永久糊了。
+    /// 同一个低档结果连量满 <see cref="SubTierRounds"/> 轮才认它是真的只有这么高。
     /// </summary>
-    public static void RevertQuality(string did)
+    private static void SettleLocked(string streamName, QualityRecord rec, StreamEntry entry, string reason)
     {
-        if (string.IsNullOrEmpty(did)) return;
-        lock (Gate)
+        rec.Decided = true;
+
+        if (reason == "各档都试过") rec.LowTries++;
+
+        if (rec.BestArea > 0 && rec.BestQuality.Length > 0 && rec.BestQuality != rec.Current)
         {
-            EnsureQualityLoadedLocked();
-            if (ConfirmedFallback.Contains(did))
-            {
-                Quality[did] = FallbackQuality;
-                return;
-            }
-            Quality.Remove(did);
+            rec.Current = rec.BestQuality;
+            ApplyQualityLocked(entry);
         }
+
+        // 预算用完的收尾不算结论：那一轮各档没试完，落盘会把没试到的高清档永远挡掉
+        rec.Persisted = reason != "择优超时" &&
+                        (rec.BestArea >= MainTierArea || rec.LowTries >= SubTierRounds);
+
+        if (rec.BestArea > 0)
+        {
+            if (rec.Persisted && entry.QualityProbe)
+            {
+                QualityByModel[entry.Model] = new QualityRecord
+                {
+                    Current = rec.Current,
+                    BestArea = rec.BestArea,
+                    BestQuality = rec.BestQuality,
+                    BestWidth = rec.BestWidth,
+                    BestHeight = rec.BestHeight,
+                    Persisted = true,
+                };
+            }
+            SaveQualityLocked();
+        }
+
+        var seen = rec.BestArea > 0 ? $"{rec.BestWidth}×{rec.BestHeight}" : "全程没出画面";
+        var note = rec.Persisted ? "" : "，先不落盘，下次接着试";
+        CameraOpenLog.Write($"清晰度定稿 {entry.Did}（{entry.Model}）：用 {rec.Current} 档（{seen}，{reason}）{note}");
+    }
+
+    /// <summary>这一路当前的档位记录：新流先按同型号已量到的结果起步，同款已经量到主码流就不再试。</summary>
+    private static QualityRecord RecordForLocked(string streamName)
+    {
+        if (Quality.TryGetValue(streamName, out var existing)) return existing;
+
+        var rec = new QualityRecord();
+        if (Streams.TryGetValue(streamName, out var entry) &&
+            entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known))
+        {
+            rec.Current = known.Current;
+            rec.BestArea = known.BestArea;
+            rec.BestQuality = known.BestQuality;
+            rec.BestWidth = known.BestWidth;
+            rec.BestHeight = known.BestHeight;
+            if (known.BestQuality.Length > 0) rec.Tried.Add(known.BestQuality);
+            rec.LowTries = known.LowTries;
+            rec.Decided = known.Persisted;
+            rec.Persisted = known.Persisted;
+        }
+        Quality[streamName] = rec;
+        return rec;
+    }
+
+    /// <summary>把这一路的档位写进画面源配置（换档 / 定稿用），旧会话随之放掉。</summary>
+    private static void ApplyQualityLocked(StreamEntry entry)
+    {
+        if (_baseUrl.Length == 0 || _uid.Length == 0) return;
+        ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
     }
 
     /// <summary>把画面源里这一路换成新的源地址（换码流档位 / 换镜头用）。</summary>

@@ -51,7 +51,7 @@
                                     Command="{Binding EditDrawerDeviceIconCommand}"
                                     ToolTip.Tip="点击自定义设备图标；右键可恢复默认">
                                 <Button.ContextMenu>
-                                    <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
+                                    <ContextMenu Theme="{StaticResource CardContextMenu}">
                                         <MenuItem Theme="{StaticResource CardMenuItem}"
                                                   Header="自定义图标…"
                                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditDrawerDeviceIconCommand}" />

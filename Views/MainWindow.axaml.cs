@@ -108,6 +108,9 @@ public partial class MainWindow : CustomWindow
         // 点击小爱/音乐浮层与唤出胶囊以外的空白区域 → 收起浮层
         AddHandler(PointerPressedEvent, OnOverlayOutsidePressed, RoutingStrategies.Tunnel);
 
+        // 设备详情抽屉打开时，点侧栏导航 / 标题栏 / 面板外沿都算点到外面 → 收起抽屉
+        AddHandler(PointerPressedEvent, OnDrawerOutsidePressed, RoutingStrategies.Tunnel);
+
         // 标题栏拖动：按下只登记，越过大阈值才搬窗口（见 _titleDragPending 上的说明）
         PointerMoved += OnTitleDragMoved;
         PointerReleased += OnTitleDragReleased;
@@ -146,6 +149,9 @@ public partial class MainWindow : CustomWindow
     // 托盘「退出」才真正结束进程；点关闭按钮只是收进托盘
     private bool _allowExit;
 
+    /// <summary>主界面最近一次被收起的时刻（红点 / 关闭 / 托盘收起），供 macOS 激活巡检做抑制。</summary>
+    internal DateTime LastHiddenUtc { get; private set; }
+
     public void ExitApplication()
     {
         _allowExit = true;
@@ -155,6 +161,7 @@ public partial class MainWindow : CustomWindow
         // 先收大屏再收单路窗：反过来的话，单路窗关闭会让大屏那格以为「窗关了」又接一路流
         CameraWallHost.StopAllForShutdown();
         CameraPlayerHost.StopAllForShutdown();
+        CameraReviewHost.StopAllForShutdown();
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.Shutdown();
@@ -232,6 +239,10 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void ScheduleGpuResourceRelease()
     {
+        // 这一帧「0 透明度 Show + Hide」只为放掉 Windows 合成器里的 D3D 纹理。
+        // macOS 上 Show() 会把窗口重新 order front 并把应用拉到前台，紧接着 800ms 的
+        // 前台巡检就把它当成「点了 Dock 图标」，刚收起的主界面 4~7 秒后自己弹回来。
+        if (OperatingSystem.IsMacOS()) return;
         _gpuReleaseTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _gpuReleaseTimer.Tick -= OnGpuReleaseTick;
         _gpuReleaseTimer.Tick += OnGpuReleaseTick;
@@ -848,7 +859,12 @@ public partial class MainWindow : CustomWindow
             // GPU 纹理回收会临时 Show/Hide 一帧，不能把它当成用户唤出/收起
             if (_presentingHiddenFrame) return;
             if (IsVisible && WindowState != WindowState.Minimized) Vm?.ResumePolling();
-            else if (!IsVisible) Vm?.PausePolling();
+            else if (!IsVisible)
+            {
+                // 记下收起时刻：macOS 的「激活即唤回」要避开用户刚关窗的那几秒
+                LastHiddenUtc = DateTime.UtcNow;
+                Vm?.PausePolling();
+            }
         }
         if (change.Property == WindowStateProperty)
         {
@@ -1197,6 +1213,29 @@ public partial class MainWindow : CustomWindow
         return false;
     }
 
+    /// <summary>
+    /// 设备详情抽屉打开时，点侧栏导航行、标题栏按钮或面板留白都算「点了别处」，把抽屉收起。
+    /// 抽屉本体和它自己唤出的「编辑信息」弹窗不算外面，照常操作。
+    /// 遮罩上的按下交给遮罩自己的 PointerReleased（从统计清单点开的要退回清单那层，
+    /// 这里再调一次 CloseOverlays 会把清单一起收掉），所以整块跳过。
+    /// </summary>
+    private void OnDrawerOutsidePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (Vm is not { IsDrawerOpen: true } vm) return;
+        if (e.Source is not Visual src) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 抽屉里弹出的右键菜单 / 下拉浮层挂在独立 TopLevel 上，按在其中不算点外面
+        if (TopLevel.GetTopLevel(src) != this) return;
+        // 气泡遮罩收起时会把这一击补投到窗口上（来源是窗口本身，不是某个控件），
+        // 这种补投不能当成「点了别处」
+        if (ReferenceEquals(src, this)) return;
+        if (IsWithin(src, DeviceDrawerView)) return;
+        if (IsWithin(src, DeviceInfoPopup)) return;
+        if (IsWithin(src, DeviceMask) || IsWithin(src, DeviceMaskLight)) return;
+        RuntimeDiagnostics.Note($"outside press closes drawer: src={src.GetType().Name}");
+        vm.CloseOverlaysCommand.Execute(null);
+    }
+
     private void OnSearchBoxPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
@@ -1251,7 +1290,25 @@ public partial class MainWindow : CustomWindow
         if (SearchInput.IsKeyboardFocusWithin) SearchBox.Focus();
     }
 
-    private void OnMaskClick(object? sender, PointerReleasedEventArgs e) => Vm?.CloseOverlaysCommand.Execute(null);
+    /// <summary>按下遮罩时详情里是否有气泡开着：这一击只算「退回气泡层」，松手不再关详情。</summary>
+    private bool _maskClickLayered;
+
+    /// <summary>遮罩按下先记下当时的层级：分层关闭按「按下时」算，不能等松手再看。</summary>
+    private void OnMaskPress(object? sender, PointerPressedEventArgs e)
+        => _maskClickLayered = Vm is { IsDrawerOpen: true } vm &&
+                               (vm.IsDrawerPopoverOpen || vm.IsDrawerPopoverRecent);
+
+    private void OnMaskClick(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_maskClickLayered)
+        {
+            _maskClickLayered = false;
+            return;
+        }
+        // 按下时没走遮罩（气泡盖住了）也要按「刚刚收过气泡」算，别在同一击里把详情一起关掉
+        if (Vm is { IsDrawerOpen: true } vm && (vm.IsDrawerPopoverOpen || vm.IsDrawerPopoverRecent)) return;
+        Vm?.CloseOverlaysCommand.Execute(null);
+    }
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {

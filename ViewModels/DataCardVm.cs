@@ -55,6 +55,12 @@ public partial class DataCardVm : DesktopZoneVm
 
     public string MetricKey => _def.Key;
 
+    /// <summary>天气卡走独立的卡面布局（复用 Zonex 天气组件的 WeatherCardControl）。</summary>
+    public bool IsWeatherCard => _def.Key == DataCardCatalog.Weather;
+
+    /// <summary>天气卡不参与通用指标卡的「有值 / 空态 / 曲线」，也不许切小卡。</summary>
+    public bool ShowWeatherCard => IsWeatherCard && !IsLoading;
+
     /// <summary>标题前的线性图标：和首页 TrendCard 用同一组 24 网格几何，缩到 13 显示。</summary>
     public Geometry IconGeometry => _def.Key switch
     {
@@ -334,8 +340,8 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>默认高度 = 指标档位高度（大卡 200、空气小卡 100）。</summary>
     public override double DefaultHeightDip => DesignSize.Height;
 
-    /// <summary>数据卡的宽高都能拖，上下限由右下角把手按设计档位夹住。</summary>
-    public override bool AcceptsCustomHeight => true;
+    /// <summary>数据卡的宽高都能拖，上下限由右下角把手按设计档位夹住。天气卡版式固定，不接受自定义高度。</summary>
+    public override bool AcceptsCustomHeight => !IsWeatherCard;
 
     /// <summary>
     /// 尺寸偏离指标档位（<c>400×200</c> / <c>194×100</c>）：右键菜单「恢复默认大小」的启用条件。
@@ -369,8 +375,8 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>大卡在当前高度下显示曲线；空气小卡永远只报读数。</summary>
     public bool IsFull => !_def.Compact && Height >= 150;
 
-    /// <summary>空气卡只有一档，右键菜单不显示「切换大小」。</summary>
-    public bool CanChangeSize => !_def.Compact;
+    /// <summary>空气卡只有一档、天气卡版式固定，右键菜单不显示「切换大小」。</summary>
+    public bool CanChangeSize => !_def.Compact && !IsWeatherCard;
 
     public string SizeActionText => IsFull ? "切换小卡 194×100" : "切换大卡 400×200";
 
@@ -553,6 +559,7 @@ public partial class DataCardVm : DesktopZoneVm
             // 先按收尾这一拍的最终值铺好，再收起骨架：避免底色透出来时还挂着旧的「—」
             Refresh();
             OnPropertyChanged(nameof(IsLoading));
+            OnPropertyChanged(nameof(ShowWeatherCard));
             return;
         }
         if (!IsTrendSignal(n)) return;
@@ -616,6 +623,13 @@ public partial class DataCardVm : DesktopZoneVm
     public void Refresh()
     {
         if (!Model.Shown) return;
+
+        // 天气卡内容由 WeatherCardControl 直接绑 Main 的预报，这里只保住标题，不铺通用指标逻辑
+        if (IsWeatherCard)
+        {
+            TitleText = _def.Title;
+            return;
+        }
 
         var m = Main;
         NotifyPickers();

@@ -13,7 +13,7 @@ namespace MiHomeHub.Controls;
 /// 按用户拖动后的顺序排列卡片（<see cref="Order"/>），不真正挪动 Children。
 /// 这样换序只重排位置，不会把卡片从可视化树上摘下再挂回，入场动画不会被重放。
 /// </summary>
-public sealed class TrendCardPanel : AdaptiveGridPanel
+public class TrendCardPanel : AdaptiveGridPanel
 {
     /// <summary>卡片顺序：key 数组（temp / hum / power / water / gas / tds / scale + 五枚空气小卡
     /// pm25 / pm10 / hcho / tvoc / co2）。

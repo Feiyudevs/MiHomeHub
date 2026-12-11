@@ -253,6 +253,15 @@ internal static class CameraNetDiagnostics
                     "", streamLog, false,
                     Note: blockerNote,
                     Action: "先彻底退出手机米家 App 再点一次；还不行就断电重启一次摄像机，等它连回 Wi-Fi 再试。");
+
+            // 人不在摄像机的局域网里，云端打洞也没成：网络环境的事
+            case CameraStreamFaultKind.Remote:
+                return new CameraDiagnosis(
+                    "当前网络连不到摄像机",
+                    $"这台电脑不在摄像机 {cameraIp} 的那个局域网里，云端打洞也没打通。对称 NAT、公司网络或开着代理 / VPN 时常见。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "换一个网络（例如手机热点）再点一次；回到家里连同一个 Wi-Fi 时会直接走局域网，不用打洞。");
         }
 
         // 地址上有设备，但画面通道不理人：路由器隔离

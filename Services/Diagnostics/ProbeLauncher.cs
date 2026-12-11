@@ -28,6 +28,57 @@ internal static class ProbeLauncher
             return true;
         }
 
+        // 云端事件列表只读探针：落一份服务端原始 JSON 与类型解析结果，核对 eventType 字段。
+        var cep = Array.FindIndex(args, a => a.Equals("--camera-event-probe", StringComparison.OrdinalIgnoreCase));
+        if (cep >= 0)
+        {
+            var rest = args.Skip(cep + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : null;
+            var model = rest.Length > 1 ? rest[1] : null;
+            var day = rest.Length > 2 ? rest[2] : null;
+            Services.CameraMedia.CameraEventProbe.RunAsync(did, model, day).GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 云回看下载 / 拼接 / 解码自检（只读）：取一条事件，落一份 MP4 并数帧。
+        var ccp = Array.FindIndex(args, a => a.Equals("--camera-cloud-probe", StringComparison.OrdinalIgnoreCase));
+        if (ccp >= 0)
+        {
+            var rest = args.Skip(ccp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : null;
+            var model = rest.Length > 1 ? rest[1] : null;
+            var day = rest.Length > 2 ? rest[2] : null;
+            var index = rest.Length > 3 && int.TryParse(rest[3], out var n) ? n : 0;
+            Services.CameraMedia.CameraCloudProbe.RunAsync(did, model, day, index).GetAwaiter().GetResult();
+            return true;
+        }
+
+        // SD 回看声音自检（只读）：开一路带音频的回看流，同时接画面和音轨，数 6 秒的 PCM。
+        var csa = Array.FindIndex(args, a => a.Equals("--camera-sd-audio-probe", StringComparison.OrdinalIgnoreCase));
+        if (csa >= 0)
+        {
+            var rest = args.Skip(csa + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : null;
+            var model = rest.Length > 1 ? rest[1] : null;
+            var localIp = rest.Length > 2 ? rest[2] : null;
+            Services.CameraMedia.CameraSdAudioProbe.RunAsync(did, model, localIp).GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 外网实时观看自检（只读）：强制走云端信令 + 打洞，取一帧后退出。
+        // 在家也能跑：它会先问 CS2 服务器要设备公网地址，再和设备的局域网地址打洞。
+        var crp = Array.FindIndex(args, a => a.Equals("--camera-remote-probe", StringComparison.OrdinalIgnoreCase));
+        if (crp >= 0)
+        {
+            var rest = args.Skip(crp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : null;
+            var count = rest.Length > 1 && int.TryParse(rest[1], out var n) ? n : 30;
+            Services.CameraMedia.CameraGo2Rtc.ForceCloud = true;
+            Console.WriteLine("连接方式：云端信令 + 打洞（强制）");
+            Services.CameraMedia.CameraLiveProbe.RunAsync(did, count).GetAwaiter().GetResult();
+            return true;
+        }
+
         // 内置摄像头画面链路自检（只读）：释放内置画面源、硬解取帧、落一张样张后退出。
         var clp = Array.FindIndex(args, a => a.Equals("--camera-live-probe", StringComparison.OrdinalIgnoreCase));
         if (clp >= 0)
@@ -100,6 +151,10 @@ internal static class ProbeLauncher
         var stp = Array.FindIndex(args, a => string.Equals(a, "--state-probe", StringComparison.OrdinalIgnoreCase));
         if (stp >= 0)
         {
+            var datasource = 1;
+            var dsArg = args.FirstOrDefault(a => a.StartsWith("--ds=", StringComparison.OrdinalIgnoreCase));
+            if (dsArg != null && int.TryParse(dsArg[5..], out var ds) && ds is >= 1 and <= 3) datasource = ds;
+
             var keys = new List<(string Did, int Siid, int Piid)>();
             string? current = null;
             foreach (var token in args.Skip(stp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)))
@@ -115,7 +170,7 @@ internal static class ProbeLauncher
             }
             if (current != null) keys.Add((current, 2, 1));
             if (keys.Count == 0) keys.Add(("", 2, 1));
-            Services.StateProbe.RunAsync(keys).GetAwaiter().GetResult();
+            Services.StateProbe.RunAsync(keys, datasource).GetAwaiter().GetResult();
             return true;
         }
 

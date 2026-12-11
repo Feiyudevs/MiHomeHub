@@ -40,6 +40,31 @@ internal static class DesktopEmbed
     private static bool? _systemEffects;
 
     /// <summary>
+    /// 自持合成层的「宿主背景采样」（<c>Compositor.CreateHostBackdropBrush</c>）能不能用。
+    /// <para>
+    /// 它靠 <c>DWMWA_USE_HOSTBACKDROPBRUSH</c>（属性 17）给非 UWP 窗口开权限，而这个属性
+    /// **从 Windows 11 Build 22000 才开始支持**（见微软 DWMWINDOWATTRIBUTE 文档）。
+    /// Win10 上写进去直接失败，画刷采不到窗口背后的画面 —— 合成层画出来就是一整块纯黑，
+    /// 用户看到的就是「Win10 上卡片背景纯黑、只有拖到某一档才偶尔露出壁纸」。
+    /// </para>
+    /// <para>
+    /// 所以 Win10 不能走合成层：那里只有窗口级 DWM 模糊（<c>ACCENT_ENABLE_BLURBEHIND</c>）是稳的，
+    /// 见 <see cref="ApplyAcrylic"/>。Win11 保持原来的合成层（圆角/投影/模糊都是自己画的）。
+    /// </para>
+    /// <para>
+    /// 诊断开关 <c>MIHOMEHUB_GLASS_FALLBACK=1</c> 可在 Win11 上强制走这条回退链路，
+    /// 用来核对圆角 / 浓度 / 拖动表现 —— 只验形状与流程，Win11 的 ACCENT 是另一套实现，
+    /// 观感不等同 Win10。
+    /// </para>
+    /// </summary>
+    public static bool HostBackdropSupported => _hostBackdropSupported;
+
+    private static readonly bool _hostBackdropSupported =
+        OperatingSystem.IsWindows()
+        && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+        && Environment.GetEnvironmentVariable("MIHOMEHUB_GLASS_FALLBACK") is not ("1" or "true" or "on");
+
+    /// <summary>
     /// 系统「透明效果」是否开着（设置 → 个性化 → 颜色 → 透明效果；Win10 是「使开始菜单、任务栏…透明」）。
     /// <para>
     /// 关掉之后 DWM 不再给任何窗口提供背后采样：窗口级 ACCENT 亚克力退化成不透明实心底，
@@ -365,6 +390,13 @@ internal static class DesktopEmbed
     /// <summary>
     /// 窗口级亚克力磨砂（ACCENT blur-behind）。与 Avalonia 合成模式无关，
     /// 是分层透明窗上唯一可靠的「毛玻璃」路径。
+    /// <para>
+    /// Win10 只走 <c>ACCENT_ENABLE_BLURBEHIND</c>（老的高斯模糊档）：
+    /// 亚克力档 <c>ACRYLICBLURBEHIND</c> 在 Win10 上有一处老毛病 —— 窗口被拉伸 / 缩放之后
+    /// DWM 那张缓存纹理不再按新矩形更新，整块底色直接变纯黑，要等窗口最大化（或系统重建
+    /// 一次表面）才回来，跟用户反馈的「不拖到最大就是纯黑」完全对得上；模糊档没有这层缓存，
+    /// 跟着窗口矩形实时重算，拖动、缩放全程都在。
+    /// </para>
     /// </summary>
     public static bool ApplyAcrylic(nint hwnd, Color tint, double tintOpacity)
     {
@@ -379,6 +411,9 @@ internal static class DesktopEmbed
             // GradientColor 是 AABBGGRR（与 0xAARRGGBB 相反）
             var a = (byte)Math.Clamp((int)Math.Round(255 * tintOpacity), 0, 255);
             var color = (uint)((a << 24) | (tint.B << 16) | (tint.G << 8) | tint.R);
+            // Win10：模糊档（GradientColor 在这一档不参与着色，底色仍由卡面自己那层半透明画刷压）
+            if (!HostBackdropSupported)
+                return ApplyAccent(hwnd, DesktopNative.ACCENT_ENABLE_BLURBEHIND, color);
             return ApplyAccent(hwnd, DesktopNative.ACCENT_ENABLE_ACRYLICBLURBEHIND, color)
                    || ApplyAccent(hwnd, DesktopNative.ACCENT_ENABLE_BLURBEHIND, color);
         }

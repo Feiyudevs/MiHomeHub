@@ -601,12 +601,15 @@ public class MijiaClient : IDisposable
                 added++;
             }
 
-            // 还有下一页：服务端明确说没有就停，没给 has_more 就看这一页有没有新设备；
-            // start_did 不往前推同样停，防止服务端忽略游标时死循环。
+            // 还有下一页：服务端明确说没有就停；没给 has_more 时才看这一页有没有新设备。
+            // 游标优先用服务端自己的 next_start_did，没给才退回「上一页最后一条 did」；
+            // 游标不往前推同样停，防止服务端忽略游标时死循环。
             var hasMoreField = r.TryGetProperty("has_more", out _);
             var more = hasMoreField ? ReadFlag(r, "has_more") : added > 0;
-            if (!more || added == 0 || lastDid.Length == 0 || lastDid == startDid) break;
-            startDid = lastDid;
+            var next = ReadCursor(r, "next_start_did");
+            if (next.Length == 0) next = lastDid;
+            if (!more || next.Length == 0 || next == startDid) break;
+            startDid = next;
         }
         return list;
     }
@@ -1130,13 +1133,13 @@ public class MijiaClient : IDisposable
         }
     }
 
-    /// <summary>读属性：did + siid + piid</summary>
-    public async Task<JsonElement> GetPropAsync(string did, int siid, int piid)
+    /// <summary>读属性：did + siid + piid；datasource 默认 1，诊断口可切到 2 / 3 对比云端缓存与设备直读。</summary>
+    public async Task<JsonElement> GetPropAsync(string did, int siid, int piid, int datasource = 1)
     {
         var r = await RequestAsync("/miotspec/prop/get", new
         {
             @params = new[] { new { did, siid, piid } },
-            datasource = 1
+            datasource
         });
         return r[0];
     }
@@ -1375,7 +1378,7 @@ public class MijiaClient : IDisposable
     /// 单条失败（不支持/离线）云端会带负 code，这里跳过，不打断整批。
     /// </summary>
     public async Task<Dictionary<(string Did, int Siid, int Piid), object?>> ReadPropsAsync(
-        IReadOnlyList<(string Did, int Siid, int Piid)> props)
+        IReadOnlyList<(string Did, int Siid, int Piid)> props, int datasource = 1)
     {
         var map = new Dictionary<(string, int, int), object?>();
         for (var start = 0; start < props.Count; start += 40)
@@ -1384,7 +1387,7 @@ public class MijiaClient : IDisposable
             var r = await RequestAsync("/miotspec/prop/get", new
             {
                 @params = chunk.Select(p => new { did = p.Did, siid = p.Siid, piid = p.Piid }).ToArray(),
-                datasource = 1
+                datasource
             });
             if (r.ValueKind != JsonValueKind.Array) continue;
 
@@ -1680,6 +1683,23 @@ public class MijiaClient : IDisposable
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 把窗帘开到指定开合度（0=关、100=开）：写规格里的 target-position，电机自己走到位。
+    /// 规格没有可写设定位置的型号直接抛 NotSupported，别退化成「开一下再暂停」的估算——云端只在停稳后上报位置，
+    /// 运动中根本读不到走到哪了，靠轮询刹不住车。
+    /// </summary>
+    public async Task SetCurtainPositionAsync(string did, int position, CurtainControlSchema? schema = null)
+    {
+        if (schema is not { HasTarget: true } || schema.TargetSiid <= 0 || schema.TargetPiid <= 0)
+            throw new NotSupportedException("该窗帘不支持指定开合度");
+
+        var min = (int)Math.Round(schema.TargetMin);
+        var max = (int)Math.Round(schema.TargetMax);
+        if (max < min) (min, max) = (0, 100);
+        var value = Math.Clamp(position, min, max);
+        await SetPropAsync(did, schema.TargetSiid, schema.TargetPiid, value);
     }
 
     /// <summary>读灯开关状态</summary>

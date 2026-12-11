@@ -17,6 +17,8 @@
     <ApplicationIcon>..\..\Assets\logo.ico</ApplicationIcon>
     <Version>1.1.3</Version>
     <FileVersion>1.1.3.0</FileVersion>
+    <!-- 产品版本保持原样（测试包由 -p:Version=1.1.3-alpha.N 覆盖），不追 +commit -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

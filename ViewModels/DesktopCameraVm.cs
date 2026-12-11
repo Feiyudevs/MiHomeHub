@@ -73,6 +73,22 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private CameraAudioSource? _audioSource;
     private CameraAudioPlayer? _audioPlayer;
 
+    // ===== 对讲（点击开关） =====
+    private CameraTalkSession? _talk;
+    private CameraTalkSession? _talkPending;
+    private DispatcherTimer? _talkFirstFrameTimer;
+
+    [ObservableProperty] private bool _canTalk;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TalkLabel))]
+    private bool _isTalking;
+
+    [ObservableProperty] private string _talkHint = "";
+
+    public bool TalkSupported => _camera?.IsCameraTalkSupported == true;
+    public string TalkLabel => IsTalking ? "结束对讲" : "对讲";
+
     /// <summary>用户在这张卡上点声音键定下的意愿；null＝还没点过，开播时按设置里的「打开时静音」来。</summary>
     private bool? _soundWanted;
 
@@ -204,8 +220,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// <summary>画面已经解出帧、正在播。</summary>
     [ObservableProperty] private bool _isLive;
 
-    /// <summary>这一路的实时画面在局域网里直连传输：LIVE 角标旁挂「局域网传输」。</summary>
+    /// <summary>这一路的实时画面在局域网里直连传输：LIVE 角标旁挂「局域网」。</summary>
     [ObservableProperty] private bool _isLan;
+    /// <summary>出图后不是局域网直连，标「云端」。</summary>
+    public bool IsCloud => IsLive && !IsLan;
+    partial void OnIsLanChanged(bool value) => OnPropertyChanged(nameof(IsCloud));
     private CameraLanProbe? _lanProbe;
     private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => IsLan = v));
 
@@ -308,9 +327,21 @@ public partial class DesktopCameraVm : DesktopZoneVm
         NotifyPlaceholder();
         Ptz.SetLive(value);
         OnPropertyChanged(nameof(IsPreviewVisible));
+        OnPropertyChanged(nameof(IsCloud));
+        RefreshTalkState();
     }
 
-    partial void OnIsConnectingChanged(bool value) => NotifyPlaceholder();
+    partial void OnIsConnectingChanged(bool value)
+    {
+        NotifyPlaceholder();
+        RefreshTalkState();
+    }
+
+    private void RefreshTalkState()
+    {
+        CanTalk = TalkSupported && IsLive && !IsConnecting;
+        if (!CanTalk && IsTalking) StopTalkCore("画面已停止，对讲已结束");
+    }
 
     /// <summary>正在播或在连：控制行里的主键换成「停止」。</summary>
     public bool IsStreaming => IsLive || IsConnecting;
@@ -469,6 +500,17 @@ public partial class DesktopCameraVm : DesktopZoneVm
             return;
         }
 
+        // 桌面这一格只有一小块地方：观看方式挡住时只留最短一句，别把整段说明铺满画面
+        var scope = CameraGo2Rtc.CheckViewScope(cam.LocalIp);
+        if (!scope.ok)
+        {
+            IsConnecting = false;
+            LiveStatus = "未连接";
+            LiveHint = "只允许局域网查看，远程看请在设置里改成「局域网 + 云端」";
+            Main.AppendLog($"{cam.Name} 桌面画面未打开：观看方式只允许局域网");
+            return;
+        }
+
         try
         {
             var ensure = await CameraGo2Rtc.EnsureAsync(cam).ConfigureAwait(true);
@@ -524,6 +566,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         _cts = null;
 
         // 停画面连带停声音：声音是为这一路流接的，画面没了它就成了孤儿
+        StopTalkCore("");
         StopLiveAudio();
 
         _uiTimer?.Stop();
@@ -775,8 +818,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             }
             SoundAvailable = true;
             // 桌面上突然出声比在详情页里更扰人，默认仍按「打开时静音」；
-            // 这张卡上点过声音键的就按用户的选择，不再被全局偏好盖掉
-            var want = _soundWanted ?? !Main.CameraMuteOnOpen;
+            // 对讲开始时临时打开，这张卡上点过声音键的就按用户的选择，不再被全局偏好盖掉
+            var want = _soundWanted ?? (IsTalking || !Main.CameraMuteOnOpen);
             SoundOn = want;
             player.Muted = !want;
         });
@@ -814,6 +857,139 @@ public partial class DesktopCameraVm : DesktopZoneVm
         Main.AppendLog(IsStreaming
             ? $"{CameraName} 桌面画面：声音{(SoundOn ? "打开" : "静音")}（等音轨接上）"
             : $"{CameraName} 桌面画面：下次打开{(SoundOn ? "出声" : "静音")}");
+    }
+
+    // ===== 对讲：点击开关 =====
+
+    [RelayCommand]
+    private async Task StartTalk()
+    {
+        if (IsTalking || _talk != null || _talkPending != null) return;
+        if (!CanTalk)
+        {
+            TalkHint = "画面还没接上，稍等一下再说话";
+            return;
+        }
+        if (_camera is not { } device || string.IsNullOrEmpty(CameraGo2Rtc.BaseUrl))
+        {
+            TalkHint = "画面源还没起来";
+            return;
+        }
+
+        var session = new CameraTalkSession(device.Did, CameraGo2Rtc.BaseUrl,
+            msg => Dispatcher.UIThread.Post(() => Main.AppendLog(msg)));
+        session.Preempted += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_talk, session)) return;
+            _talk = null;
+            IsTalking = false;
+            RestoreSoundAfterTalk();
+            TalkHint = "同一台设备在另一处开始说话了";
+        });
+        session.Failed += message => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_talkPending, session))
+            {
+                _talkPending = null;
+                TalkHint = message;
+                ShowCaptureToast(message);
+                Main.AppendLog($"{CameraName} 对讲中断：{message}");
+                return;
+            }
+            if (!ReferenceEquals(_talk, session)) return;
+            _talk = null;
+            IsTalking = false;
+            RestoreSoundAfterTalk();
+            TalkHint = message;
+            ShowCaptureToast(message);
+        });
+
+        TalkHint = "";
+        _talkPending = session;
+        var error = await session.StartAsync();
+        if (!ReferenceEquals(_talkPending, session))
+        {
+            session.Dispose();
+            return;
+        }
+        _talkPending = null;
+        if (error == CameraTalkSession.TalkCanceled)
+        {
+            session.Dispose();
+            return;
+        }
+        if (error.Length > 0)
+        {
+            session.Dispose();
+            TalkHint = error;
+            ShowCaptureToast(error);
+            Main.AppendLog($"{CameraName} 对讲没打开：{error}");
+            return;
+        }
+
+        _talk = session;
+        IsTalking = true;
+        // 双向对讲：说话时保留摄像头声音；外放建议戴耳机，不想听时点卡上的声音键静音
+        EnsureTalkSound();
+
+        _talkFirstFrameTimer?.Stop();
+        _talkFirstFrameTimer = new DispatcherTimer(TimeSpan.FromSeconds(2.5), DispatcherPriority.Normal, (_, _) =>
+        {
+            _talkFirstFrameTimer?.Stop();
+            _talkFirstFrameTimer = null;
+            if (!ReferenceEquals(_talk, session) || session.HasAudio) return;
+            StopTalkCore("没有收到麦克风声音：检查系统「麦克风」权限，或换一个输入设备");
+        });
+        _talkFirstFrameTimer.Start();
+        Main.AppendLog($"{CameraName} 桌面画面：开始对讲");
+    }
+
+    [RelayCommand]
+    private void StopTalk() => StopTalkCore("");
+
+    /// <summary>对讲开关：点一下开始，再点一下结束；连接中再点会取消这一轮。</summary>
+    [RelayCommand]
+    private void ToggleTalk()
+    {
+        if (IsTalking || _talk != null || _talkPending != null) StopTalkCore("");
+        else _ = StartTalk();
+    }
+
+    private void StopTalkCore(string hint)
+    {
+        _talkFirstFrameTimer?.Stop();
+        _talkFirstFrameTimer = null;
+
+        var pending = _talkPending;
+        _talkPending = null;
+        pending?.Stop();
+
+        var talk = _talk;
+        _talk = null;
+        talk?.Dispose();
+
+        if (IsTalking) Main.AppendLog($"{CameraName} 桌面画面：结束对讲");
+        IsTalking = false;
+        RestoreSoundAfterTalk();
+        if (hint.Length > 0)
+        {
+            TalkHint = hint;
+            ShowCaptureToast(hint);
+        }
+    }
+
+    private void RestoreSoundAfterTalk()
+    {
+        if (_audioPlayer != null) _audioPlayer.Muted = !SoundOn;
+    }
+
+    /// <summary>对讲开始时把卡上的声音接上；音轨还没接好就等它接上再按 SoundOn 出声。</summary>
+    private void EnsureTalkSound()
+    {
+        if (!CanToggleSound) return;
+        _soundWanted = true;
+        SoundOn = true;
+        if (_audioPlayer != null) _audioPlayer.Muted = false;
     }
 
     // ===== 截图 / 录像：和详情页大画面同一套落盘链路，存的是这块卡正在播的那一路 =====
@@ -1087,6 +1263,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         var changedDevice = !ReferenceEquals(next, _camera);
         _camera = next;
+        if (changedDevice)
+        {
+            StopTalkCore("");
+            OnPropertyChanged(nameof(TalkSupported));
+            RefreshTalkState();
+        }
         Ptz.Configure(next);
         if (!ReferenceEquals(_subscribed, next))
         {

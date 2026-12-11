@@ -37,6 +37,12 @@ public sealed class HomeTimerAction
     [JsonPropertyName("propName")] public string PropName { get; set; } = "";
     [JsonPropertyName("unit")] public string Unit { get; set; } = "";
 
+    /// <summary>
+    /// 多开开关这一路的键名（「左键」「开关 2」）：几路在规格里都叫「开关」，
+    /// 不带键名时定时列表只写「打开 / 关闭」，分不清动的是哪一键。非开关通道为空。
+    /// </summary>
+    [JsonPropertyName("keyName")] public string KeyName { get; set; } = "";
+
     /// <summary>值类型：bool / number / option / text。</summary>
     [JsonPropertyName("kind")] public string Kind { get; set; } = "bool";
 
@@ -67,7 +73,8 @@ public sealed class HomeTimerAction
             switch (Kind)
             {
                 case "bool":
-                    return BoolValue ? "打开" : "关闭";
+                    var word = BoolValue ? "打开" : "关闭";
+                    return string.IsNullOrEmpty(KeyName) ? word : $"{KeyName} {word}";
                 case "option":
                     return string.IsNullOrWhiteSpace(OptionLabel) ? "切换模式" : OptionLabel;
                 case "text":
@@ -82,7 +89,9 @@ public sealed class HomeTimerAction
 
     /// <summary>卡片上的动作摘要：设备名 + 做了什么；开关类设备名后面不再重复属性名。</summary>
     public string SummaryText =>
-        Kind == "bool" ? $"{DeviceName}{ActionText}" : $"{DeviceName} {ActionText}";
+        Kind == "bool" && string.IsNullOrEmpty(KeyName)
+            ? $"{DeviceName}{ActionText}"
+            : $"{DeviceName} {ActionText}";
 }
 
 /// <summary>

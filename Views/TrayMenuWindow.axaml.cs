@@ -358,6 +358,8 @@ public partial class TrayMenuWindow : Window
         SpeakerPicker.CloseDropDown();
         // 收起时滑条可能正被拖着：清掉输入标记，下次轮询回填不会被当成用户改音量
         _volPointerInput = _volKeyInput = _volWheelInput = false;
+        // 悬停胶囊跟着窗口收起：下次展开时不要还亮在上次那一项上
+        MenuPill.Reset();
         Hide();
         _hiddenAt = Environment.TickCount64;
     }

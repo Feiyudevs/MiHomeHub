@@ -137,8 +137,10 @@
                 </Grid>
             </Button>
             <!-- 一键把桌面上的分区与数据卡重新摆整齐：同类型聚在一串、大的在前，
-                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动 -->
-            <Button Classes="MItem" Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
+                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动。
+                 点第一下进入确认态（文案变「确认重排布局？」），这一项跟着转成红字红图标 -->
+            <Button Classes="MItem" Classes.danger="{Binding IsAwaitingSmartSortConfirm}"
+                    Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
                 <Grid ColumnDefinitions="13,*">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -147,7 +149,8 @@
                                   Data="M14,4 H20 V20 H14 Z M3,4 H12 V11 H3 Z M3,13 H12 V20 H3 Z" />
                         </Panel>
                     </Viewbox>
-                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
             <Border Height="1" Background="#24FFFFFF" Margin="8,4" />

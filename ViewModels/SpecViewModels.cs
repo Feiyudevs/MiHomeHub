@@ -316,6 +316,9 @@ public sealed partial class MetricTileVm : ObservableObject
     /// <summary>格式化后的读数（含单位），没读到前显示占位。</summary>
     [ObservableProperty] private string _valueText = "—";
 
+    /// <summary>路由器先不铺空读数卡：读到第一项再显示，避免三张空卡排在最上面。</summary>
+    [ObservableProperty] private bool _isVisible = true;
+
     /// <summary>已显示在主页设备卡上：点亮房子图标，卡片顶部出一条强调线。</summary>
     [ObservableProperty] private bool _isShown;
 }

@@ -4,6 +4,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MiHomeHub.Views;
 
@@ -21,24 +22,28 @@ public enum HotkeyToastKind
     /// <summary>只完成了一部分（有离线 / 目标不可用 / 失败）。</summary>
     Warn,
     /// <summary>压根没执行（未登录、没有控制卡片、全部失败）。</summary>
-    Failed
+    Failed,
+    /// <summary>新告警事件（摄像头云端提醒），用琥珀色区别于执行结果。</summary>
+    Alert
 }
 
-/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟。</summary>
+/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟，摄像头事件用相机。</summary>
 public enum HotkeyToastGlyph
 {
     Bolt,
-    Clock
+    Clock,
+    Camera
 }
 
 /// <summary>
 /// 桌面 toast 的单例：快捷键与定时任务共用同一个无边框窗口，连续触发只替换文案并重置计时，
-/// 不会叠出一串窗口。上浮淡入 → 停留 2.3s（底部进度条同步收回）→ 下沉淡出 → 隐藏。
+/// 不会叠出一串窗口。上浮淡入 → 停留 5s（底部进度条同步收回）→ 下沉淡出 → 隐藏；
+/// 用户也可以在设置里改成常驻，直到点 × 或被下一条顶替才消失。
 /// </summary>
 public static class HotkeyToast
 {
-    /// <summary>停留时长，也是底部进度条走完的时间。</summary>
-    private const int HoldMs = 2300;
+    /// <summary>自动消失模式的停留时长，也是底部进度条走完的时间。</summary>
+    private const int HoldMs = 5000;
 
     /// <summary>进度条刷新间隔。</summary>
     private const int TickMs = 40;
@@ -46,21 +51,34 @@ public static class HotkeyToast
     private static HotkeyToastWindow? _window;
     private static CancellationTokenSource? _cts;
 
-    /// <summary>显示一条执行结果；任意线程可调，内部会切到 UI 线程。</summary>
+    /// <summary>
+    /// 显示一条执行结果；任意线程可调，内部会切到 UI 线程。
+    /// <paramref name="onClick"/> 非空时卡片可点：点一下收起提示并执行回调（如打开对应摄像头画面）。
+    /// </summary>
+    /// <paramref name="persistentOverride"/> 非空时覆盖全局消失方式（摄像头告警有自己的独立设置）。</paramref>
+    /// <paramref name="thumbnail"/> 可选缩略图（摄像头告警的事件截图）。</paramref>
     public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
-        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt)
+        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, bool? persistentOverride = null,
+        Bitmap? thumbnail = null)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph));
+            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, persistentOverride, thumbnail));
             return;
         }
 
-        ShowCore(head, body, kind, glyph);
+        ShowCore(head, body, kind, glyph, onClick, persistentOverride, thumbnail);
+    }
+
+    /// <summary>点可点击的提示时调用：立刻收起，避免动画倒计时把刚打开的窗盖住。</summary>
+    private static void Dismiss()
+    {
+        _cts?.Cancel();
+        _window?.Hide();
     }
 
     private static async void ShowCore(string head, string body, HotkeyToastKind kind,
-        HotkeyToastGlyph glyph)
+        HotkeyToastGlyph glyph, Action? onClick, bool? persistentOverride, Bitmap? thumbnail)
     {
         try
         {
@@ -71,7 +89,9 @@ public static class HotkeyToast
             var cts = new CancellationTokenSource();
             _cts = cts;
 
-            window.SetContent(head, body, kind, glyph);
+            // 常驻模式：摄像头告警优先用自己独立设置（-1 = 跟随全局），其余提示用全局
+            var persistent = persistentOverride ?? !AppSettingsStore.ToastAutoDismiss;
+            window.SetContent(head, body, kind, glyph, onClick, Dismiss, persistent, thumbnail);
             window.ResetMotion();
             window.Opacity = 0;
             if (!window.IsVisible) window.Show();
@@ -91,6 +111,10 @@ public static class HotkeyToast
                 window.SetLift(t);
                 await Task.Delay(22, cts.Token);
             }
+
+            // 常驻模式：淡入后就这么挂着，不倒计时也不淡出；下一条 toast 会取消本轮，
+            // 点 × 会 Dismiss 隐藏。被取消时下面的退场循环会自然跳过。
+            if (persistent) return;
 
             var elapsed = 0;
             while (elapsed < HoldMs)

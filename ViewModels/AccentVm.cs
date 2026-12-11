@@ -20,19 +20,23 @@ namespace MiHomeHub.ViewModels;
 public partial class AccentVm : ObservableObject
 {
     /// <summary>
-    /// 预设主色：八支常见档，头一支是品牌紫。都取中间亮度，
-    /// 深色主题提亮、浅色主题压深后都立得住，不会一端糊掉。
+    /// 预设主色：八支常见档，头一支是品牌紫。
+    /// <para>
+    /// 全部按「实心色块 + 纯白字」定的档：每支对白字都在 4.5:1 以上（WCAG AA 正文线）。
+    /// 早先取的是中间亮度（青、绿、橙只有 2.1~2.3:1），压上白字基本看不见，
+    /// 换成这几支压深过的，按钮、选中行、实心胶囊上的白字才读得出来。
+    /// </para>
     /// </summary>
     public static readonly string[] PresetHexes =
     [
-        "#8B7CFF", // 品牌紫
-        "#4C8DFF", // 蓝
-        "#16C1C1", // 青
-        "#3BC46B", // 绿
-        "#F0A028", // 橙
-        "#F2607A", // 珊瑚
-        "#E056C8", // 品红
-        "#8A94A6", // 石墨
+        "#7159F0", // 品牌紫
+        "#1F6FEA", // 蓝
+        "#0D7E7E", // 青
+        "#288649", // 绿
+        "#A86000", // 橙
+        "#D92A4E", // 珊瑚
+        "#C32AA6", // 品红
+        "#66728A", // 石墨
     ];
 
     public ObservableCollection<ColorSwatch> Presets { get; } = new();

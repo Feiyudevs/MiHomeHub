@@ -59,6 +59,9 @@ internal sealed class Program
             SingleInstance.SignalShowMain();
             return;
         }
+        // 上次崩溃可能没来得及发出去：这里在后台补发一遍（匿名统计关着时不产生任何请求）
+        Services.Telemetry.CrashReporter.FlushPending();
+
         // macOS：先把显示器唤醒再初始化渲染管线。显示器处在睡眠/待机时，
         // Avalonia.Native 的渲染计时器（CVDisplayLink）建不起来，平台初始化会直接抛
         // “Avalonia.Native was not able to start the RenderTimer”（-6661），

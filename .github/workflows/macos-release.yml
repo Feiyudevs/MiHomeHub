@@ -178,8 +178,16 @@ jobs:
             "$dir/SHA256SUMS-macos-$rid.txt"
           )
           # Release 不存在才创建（Windows 的 build.yml 可能已经建好）；已存在就只挂资产。
-          # 正文优先用 changelog 生成的全平台说明；没有条目时退回自动生成的提交列表。
+          # 正文优先用仓库留档的该版最终文案，其次用实时稿生成，最后退回 changelog / 提交列表。
           notes="$dir/RELEASE-NOTES.md"
+          archived="changelog/release-notes/$v.md"
+          if [[ ! -f "$notes" && -f "$archived" ]]; then
+            mkdir -p "$dir"
+            cp "$archived" "$notes"
+          fi
+          if [[ ! -s "$notes" ]] && command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -File scripts/changelog.ps1 -ReleaseNotes -Version "$v" || true
+          fi
           if [[ ! -f "$notes" ]] && command -v pwsh >/dev/null 2>&1; then
             pwsh -NoProfile -File scripts/changelog.ps1 -Notes -Version "$v" -Format md -Platform all -OutFile "$notes" || true
           fi

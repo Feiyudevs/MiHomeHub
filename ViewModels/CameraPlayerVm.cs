@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -31,8 +33,11 @@ namespace MiHomeHub.ViewModels;
 /// </summary>
 public partial class CameraPlayerVm : ObservableObject
 {
-    private readonly MijiaDevice _device;
+    private MijiaDevice _device;
     private readonly Action<string> _log;
+
+    /// <summary>回看下拉的候选来源：宿主注入（当前家庭的摄像头清单），打开下拉时现取。</summary>
+    private readonly Func<IReadOnlyList<MijiaDevice>>? _cameras;
 
     /// <summary>
     /// 这一路打开画面时要不要先静音。
@@ -41,10 +46,12 @@ public partial class CameraPlayerVm : ObservableObject
     /// </summary>
     public bool StartMuted { get; set; }
 
-    public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null)
+    public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null,
+        Func<IReadOnlyList<MijiaDevice>>? cameras = null)
     {
         _device = device;
         _log = log;
+        _cameras = cameras;
         StartMuted = startMuted ?? muteOnOpen;
         // 还没接上音轨时，声音键先按预置值落一次：停着的这一路也能看出下次开播出不出声
         CameraSoundOn = !StartMuted;
@@ -70,6 +77,14 @@ public partial class CameraPlayerVm : ObservableObject
 
     public string Did => _device.Did;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsReview))]
+    [NotifyPropertyChangedFor(nameof(ShowReviewCameraPicker))]
+    private CameraReviewVm? _review;
+
+    /// <summary>这扇窗现在显示的是回看内容，不是实时画面。</summary>
+    public bool IsReview => Review != null;
+
     // ===== 标题与画面状态 =====
 
     [ObservableProperty] private string _cameraWindowTitle = "实时画面";
@@ -84,12 +99,22 @@ public partial class CameraPlayerVm : ObservableObject
 
     [ObservableProperty] private string _cameraLiveBadge = "";
 
-    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网传输」。</summary>
+    /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网监控」。</summary>
     [ObservableProperty] private bool _cameraLan;
+
+    /// <summary>画面已经出图、且不是局域网直连：标题栏标「云端监控」。</summary>
+    public bool CameraCloud => IsCameraLive && !CameraLan;
+    partial void OnCameraLanChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
     private CameraLanProbe? _lanProbe;
     private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
 
     [ObservableProperty] private string _cameraLiveHint = "";
+
+    /// <summary>
+    /// 最近一次「没打开」的原因：连不上、解码失败、中途断流都写这里。
+    /// 独立窗的空态把它摆在播放键下面——不然点完播放又退回空态，用户不知道是为什么。
+    /// </summary>
+    [ObservableProperty] private string _cameraLiveError = "";
 
     [ObservableProperty] private IImage? _cameraLiveFrame;
 
@@ -111,6 +136,26 @@ public partial class CameraPlayerVm : ObservableObject
     [ObservableProperty] private bool _cameraSoundSilent;
 
     public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
+
+    // ===== 对讲（点击开关） =====
+
+    /// <summary>这一路能不能对讲：真摄像机 / 门铃，且不是双摄的第二颗镜头。</summary>
+    public bool TalkSupported => _device.IsCameraTalkSupported && !SecondLens;
+
+    [ObservableProperty] private bool _canTalk;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TalkLabel))]
+    private bool _isTalking;
+
+    public string TalkLabel => IsTalking ? "结束对讲" : "对讲";
+
+    /// <summary>对讲失败原因 / 状态提示；空串表示没有要说的。</summary>
+    [ObservableProperty] private string _talkHint = "";
+
+    private CameraTalkSession? _talk;
+    private CameraTalkSession? _talkPending;
+    private DispatcherTimer? _talkFirstFrameTimer;
 
     // ===== 截图 / 录像 =====
 
@@ -143,6 +188,8 @@ public partial class CameraPlayerVm : ObservableObject
             _secondLens = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(StreamName));
+            OnPropertyChanged(nameof(TalkSupported));
+            RefreshTalkState();
         }
     }
 
@@ -154,11 +201,24 @@ public partial class CameraPlayerVm : ObservableObject
     partial void OnIsCameraLiveChanged(bool value)
     {
         Ptz.SetLive(value);
+        RefreshTalkState();
+        OnPropertyChanged(nameof(CameraCloud));
         // 耗电提示只挂在真在看画面上：停止后「看完请停止」已经没有对象
         OnPropertyChanged(nameof(ShowPowerWarn));
     }
 
-    partial void OnIsCameraConnectingChanged(bool value) => OnPropertyChanged(nameof(ShowPowerWarn));
+    partial void OnIsCameraConnectingChanged(bool value)
+    {
+        RefreshTalkState();
+        OnPropertyChanged(nameof(ShowPowerWarn));
+    }
+
+    /// <summary>只有画面真接上了才能说话；停流时把正在说的收掉。</summary>
+    private void RefreshTalkState()
+    {
+        CanTalk = TalkSupported && IsCameraLive && !IsCameraConnecting;
+        if (!CanTalk && IsTalking) StopTalking("画面已停止，对讲已结束");
+    }
 
     // ===== 耗电提示 =====
 
@@ -228,7 +288,12 @@ public partial class CameraPlayerVm : ObservableObject
     private WriteableBitmap? _bitmap;
     private int _bitmapWidth;
     private int _bitmapHeight;
-    private bool _starting;
+
+    /// <summary>
+    /// 每次开播 / 停止各自加一：连接过程中用户又把画面停了（或关了窗），
+    /// 晚回来的 EnsureAsync 不能再把流挂上；反过来命令也不会因为一次异常永远卡在「正在连接」。
+    /// </summary>
+    private int _startGeneration;
 
     // 解码线程与界面之间只留最新一帧：界面慢就丢帧，不排队。
     private readonly object _frameLock = new();
@@ -243,12 +308,15 @@ public partial class CameraPlayerVm : ObservableObject
     [RelayCommand]
     public async Task StartCameraLive()
     {
-        if (IsCameraLive || _starting) return;
-        _starting = true;
+        // 正在连（IsCameraLive 在第一次 await 前就置上了）或已经在播：再点不算，
+        // 不靠额外的 _starting 标志——那个标志一旦被异常跳过就永远点不动了。
+        if (IsCameraLive || IsCameraConnecting) return;
+        var generation = ++_startGeneration;
 
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
         CameraLiveHint = "";
+        CameraLiveError = "";
         CameraLan = false;
         Lan.Reset();
         IsCameraLive = true;
@@ -256,31 +324,50 @@ public partial class CameraPlayerVm : ObservableObject
         StartHostPowerWatch();
         _log($"{_device.Name} 独立窗开始连接");
 
-        var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens).ConfigureAwait(true);
-        if (!ensure.ok)
+        try
         {
-            CameraLiveHint = ensure.error;
-            IsCameraLive = false;
-            IsCameraConnecting = false;
-            _starting = false;
-            _log($"{_device.Name} 独立窗连接失败：{ensure.error}");
-            return;
+            var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens).ConfigureAwait(true);
+            // 等画面源的这段时间里用户停了画面 / 切了镜头：这一轮作废，别再挂一条没人要的流
+            if (generation != _startGeneration) return;
+            if (!ensure.ok)
+            {
+                FailToOpen(ensure.error, $"{_device.Name} 独立窗连接失败：{ensure.error}");
+                return;
+            }
+
+            _streamVideoOnly = _device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(_device) || SecondLens;
+            var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(StreamName)}";
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+
+            var thread = new Thread(() => DecodeLoop(url, cts))
+            {
+                IsBackground = true,
+                Name = "CameraPlayerDecode",
+            };
+            // Media Foundation 必须在 MTA 线程上跑；macOS 没有公寓模型，设了会抛异常。
+            if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
         }
-
-        _streamVideoOnly = _device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(_device) || SecondLens;
-        var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(StreamName)}";
-        _cts = new CancellationTokenSource();
-        var cts = _cts;
-        _starting = false;
-
-        var thread = new Thread(() => DecodeLoop(url, cts))
+        catch (Exception ex)
         {
-            IsBackground = true,
-            Name = "CameraPlayerDecode",
-        };
-        // Media Foundation 必须在 MTA 线程上跑；macOS 没有公寓模型，设了会抛异常。
-        if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
-        thread.Start();
+            if (generation != _startGeneration) return;
+            var message = $"连接画面出错：{ex.GetBaseException().Message}";
+            FailToOpen(message, $"{_device.Name} 独立窗连接出错：{ex.GetBaseException().Message}");
+        }
+    }
+
+    /// <summary>连接阶段失败：状态收干净，把原因留在空态上，播放键还能再点一次。</summary>
+    private void FailToOpen(string error, string log)
+    {
+        CameraLiveError = error;
+        CameraLiveHint = error;
+        IsCameraLive = false;
+        IsCameraConnecting = false;
+        CameraLiveStatus = "未打开";
+        CameraLiveBadge = "";
+        StopHostPowerWatch();
+        _log(log);
     }
 
     /// <summary>用户点停止（或大屏瓦片让位给独立窗时）停掉这一路。</summary>
@@ -297,13 +384,18 @@ public partial class CameraPlayerVm : ObservableObject
     public void Dispose()
     {
         StopCore("已关闭窗口");
+        Review?.Dispose();
+        Review = null;
         _toastTimer?.Stop();
         _toastTimer = null;
     }
 
     private void StopCore(string hint)
     {
+        // 作废还在路上的那一轮开播（EnsureAsync 晚回来也不能再挂流）
+        _startGeneration++;
         Ptz.Stop();
+        StopTalking("");
         StopHostPowerWatch();
         try { _cts?.Cancel(); } catch { }
         StopRecording(notify: false);
@@ -326,6 +418,7 @@ public partial class CameraPlayerVm : ObservableObject
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
+        CameraLiveError = "";
         CameraLiveFrame = null;
         _bitmap = null;
         _bitmapWidth = 0;
@@ -423,7 +516,7 @@ public partial class CameraPlayerVm : ObservableObject
         {
             if (!ReferenceEquals(_audio, source)) return;
             CameraSoundAvailable = true;
-            // 按这一路的预置来：想听就点一下「声音」
+            // 按这一路的预置来：想听就点一下「声音」；对讲开始时会把 StartMuted 置回 false
             CameraSoundOn = !StartMuted;
             player.Muted = StartMuted;
         });
@@ -467,6 +560,276 @@ public partial class CameraPlayerVm : ObservableObject
         _audioPlayer.Muted = !CameraSoundOn;
         _log(CameraSoundOn ? "独立窗声音：开" : "独立窗声音：静音");
     }
+
+    // ===== 对讲：点击开关 =====
+
+    /// <summary>
+    /// 开始对讲：先把摄像头喇叭打开（画面源会等设备就绪），再开麦克风持续上传。
+    /// 只复用正在播的那条 P2P 会话，不另起连接。
+    /// </summary>
+    [RelayCommand]
+    private async Task StartTalk()
+    {
+        if (IsTalking || _talk != null || _talkPending != null) return;
+        if (!CanTalk)
+        {
+            TalkHint = "画面还没接上，稍等一下再说话";
+            return;
+        }
+
+        var baseUrl = CameraGo2Rtc.BaseUrl;
+        if (string.IsNullOrEmpty(baseUrl))
+        {
+            TalkHint = "画面源还没起来，先打开一次实时画面";
+            return;
+        }
+
+        var session = new CameraTalkSession(StreamName, baseUrl,
+            msg => Dispatcher.UIThread.Post(() => _log(msg)));
+        session.Preempted += () => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_talk, session)) return;
+            _talk = null;
+            IsTalking = false;
+            RestoreSoundAfterTalk();
+            TalkHint = "同一台设备在另一处开始说话了";
+        });
+        session.Failed += message => Dispatcher.UIThread.Post(() =>
+        {
+            // 上传可能在 StartAsync 返回前就断了：这时会话还在 pending，也要把错误说出来
+            if (ReferenceEquals(_talkPending, session))
+            {
+                _talkPending = null;
+                TalkHint = message;
+                ShowToast(message);
+                _log($"{_device.Name} 对讲中断：{message}");
+                return;
+            }
+            if (!ReferenceEquals(_talk, session)) return;
+            _talk = null;
+            IsTalking = false;
+            RestoreSoundAfterTalk();
+            TalkHint = message;
+            ShowToast(message);
+        });
+
+        TalkHint = "";
+        _talkPending = session;
+        var error = await session.StartAsync();
+        // 启动还没走完，用户已经松开 / 切了镜头 / 停了流
+        if (!ReferenceEquals(_talkPending, session))
+        {
+            session.Dispose();
+            return;
+        }
+        _talkPending = null;
+        if (error == CameraTalkSession.TalkCanceled)
+        {
+            session.Dispose();
+            return;
+        }
+        if (error.Length > 0)
+        {
+            session.Dispose();
+            TalkHint = error;
+            ShowToast(error);
+            _log($"{_device.Name} 对讲没打开：{error}");
+            return;
+        }
+
+        _talk = session;
+        IsTalking = true;
+        // 对讲默认双向：上行说话时保留摄像头声音。外放会形成声学回声，建议戴耳机；
+        // 不想听时点顶栏「声音」即时静音，不必结束对讲。
+        EnsureTalkSound();
+
+        // 2.5 秒还没收到任何麦克风数据：多半被系统隐私开关挡住了
+        _talkFirstFrameTimer?.Stop();
+        _talkFirstFrameTimer = new DispatcherTimer(TimeSpan.FromSeconds(2.5), DispatcherPriority.Normal, (_, _) =>
+        {
+            _talkFirstFrameTimer?.Stop();
+            _talkFirstFrameTimer = null;
+            if (!ReferenceEquals(_talk, session) || session.HasAudio) return;
+            StopTalking("没有收到麦克风声音：检查系统「麦克风」权限，或换一个输入设备");
+        });
+        _talkFirstFrameTimer.Start();
+        _log($"{_device.Name} 开始对讲");
+    }
+
+    [RelayCommand]
+    private void StopTalk() => StopTalking("");
+
+    /// <summary>对讲开关：点一下开始，再点一下结束；连接中再点会取消这一轮。</summary>
+    [RelayCommand]
+    private void ToggleTalk()
+    {
+        if (IsTalking || _talk != null || _talkPending != null) StopTalking("");
+        else _ = StartTalk();
+    }
+
+    private void StopTalking(string hint)
+    {
+        _talkFirstFrameTimer?.Stop();
+        _talkFirstFrameTimer = null;
+
+        var pending = _talkPending;
+        _talkPending = null;
+        pending?.Stop();
+
+        var talk = _talk;
+        _talk = null;
+        talk?.Dispose();
+
+        if (IsTalking) _log($"{_device.Name} 结束对讲");
+        IsTalking = false;
+        RestoreSoundAfterTalk();
+        if (hint.Length > 0)
+        {
+            TalkHint = hint;
+            ShowToast(hint);
+        }
+    }
+
+    private void RestoreSoundAfterTalk()
+    {
+        if (_audioPlayer != null) _audioPlayer.Muted = !CameraSoundOn;
+    }
+
+    /// <summary>
+    /// 开始对讲时把本机声音接上：已有播放器就取消静音；音轨还在连接就等它接上。
+    /// 声音键仍可在对讲中开关，用户不想听摄像头那头时点一下静音即可。
+    /// </summary>
+    private void EnsureTalkSound()
+    {
+        StartMuted = false;
+        CameraSoundOn = true;
+        if (_audioPlayer != null)
+        {
+            _audioPlayer.Muted = false;
+            return;
+        }
+
+        if (_audio != null && !_audio.IsRunning)
+        {
+            var token = _cts?.Token ?? new CancellationToken(canceled: true);
+            StopAudio();
+            if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
+        }
+    }
+
+    // ===== 回看里的摄像头下拉 =====
+
+    /// <summary>回看下拉里的候选：每台一份，打开下拉时按当前设备表重建。</summary>
+    public ObservableCollection<CameraPickItem> CameraPicks { get; } = new();
+
+    /// <summary>
+    /// 回看时才给下拉：家里只有一台摄像头就还是那行名字，
+    /// 不摆一个只能选自己的菜单。
+    /// </summary>
+    public bool ShowReviewCameraPicker => IsReview && CameraPicks.Count > 1;
+
+    /// <summary>下拉里选了一台：换窗里的设备与回看内容由宿主接管（要重登记窗口）。</summary>
+    public Action<string>? SwitchCamera { get; set; }
+
+    /// <summary>重建下拉候选：当前这台标成选中，名字后面带房间。</summary>
+    public void ReloadCameraPicks()
+    {
+        CameraPicks.Clear();
+        var cameras = _cameras?.Invoke();
+        if (cameras != null)
+        {
+            foreach (var cam in cameras)
+            {
+                CameraPicks.Add(new CameraPickItem
+                {
+                    Label = cam.Name,
+                    Meta = cam.RoomName is { Length: > 0 } room && room != "未分配房间" ? room : null,
+                    Did = cam.Did,
+                    IsCurrent = string.Equals(cam.Did, _device.Did, StringComparison.Ordinal),
+                });
+            }
+        }
+        OnPropertyChanged(nameof(ShowReviewCameraPicker));
+    }
+
+    /// <summary>下拉里点了一台：同一台不算，交给宿主去换。</summary>
+    public void PickCamera(string? did)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (string.Equals(did, _device.Did, StringComparison.Ordinal)) return;
+        SwitchCamera?.Invoke(did);
+    }
+
+    /// <summary>
+    /// 回看窗里就地换一台：先把这一路收干净，设备、标题、云台与镜头配置一起换，
+    /// 回看内容整块按新设备重建，仍停在原来的云 / SD 模式。
+    /// </summary>
+    public void SwitchDevice(MijiaDevice device, CameraReviewMode mode)
+    {
+        if (string.IsNullOrEmpty(device.Did)) return;
+        if (string.Equals(device.Did, _device.Did, StringComparison.Ordinal)) return;
+
+        // 声音、对讲、录像都挂在旧设备那条路上，换之前先停：留着就成了孤儿
+        StopCore("已切换摄像头");
+        _device = device;
+        SecondLens = false;
+        CameraWindowTitle = $"{device.Name} · 实时画面";
+        Ptz.Configure(device);
+        Lens.Configure(device);
+
+        OnPropertyChanged(nameof(Device));
+        OnPropertyChanged(nameof(Did));
+        OnPropertyChanged(nameof(StreamName));
+        OnPropertyChanged(nameof(TalkSupported));
+        OnPropertyChanged(nameof(PowerWarnText));
+        OnPropertyChanged(nameof(ShowPowerWarn));
+
+        var previous = Review;
+        Review = new CameraReviewVm(device, _log, mode);
+        previous?.Dispose();
+        ReloadCameraPicks();
+    }
+
+    // ===== 回看（与实时画面共用这一扇窗） =====
+
+    /// <summary>在这扇窗里切到回看：先停实时流，再按云 / SD 建回看内容。</summary>
+    public void EnterReview(CameraReviewMode mode, CameraCloudEvent? focusEvent = null)
+    {
+        // 下拉候选按当前设备表现取一次：进回看这一刻有几台就能切几台
+        ReloadCameraPicks();
+        if (Review != null)
+        {
+            Review.SwitchTo(mode);
+            // 已经开着回看时，把这条事件直接跳过去（告警提醒点进来就是这条路）
+            if (focusEvent != null) Review.FocusCloudEvent(focusEvent);
+            return;
+        }
+
+        StopCore("已切到回看");
+        Review = new CameraReviewVm(_device, _log, mode, focusEvent);
+    }
+
+    /// <summary>从回看切回实时画面：把回看整个释放，再重新开流。</summary>
+    public void ShowLive()
+    {
+        if (Review == null) return;
+        var review = Review;
+        Review = null;
+        review.Dispose();
+        _ = StartCameraLive();
+    }
+
+    /// <summary>开这台的 SD 卡回看；回看和直播不能并行，窗里先收掉实时流。</summary>
+    [RelayCommand]
+    private void OpenSdReview() => EnterReview(CameraReviewMode.Sd);
+
+    /// <summary>开这台的云回看；同一扇窗里直接切到云模式。</summary>
+    [RelayCommand]
+    private void OpenCloudReview() => EnterReview(CameraReviewMode.Cloud);
+
+    /// <summary>回看页右上角的「实时」：切回这一路的实时画面。</summary>
+    [RelayCommand]
+    private void ExitReview() => ShowLive();
 
     // ===== 截图 =====
 
@@ -657,6 +1020,7 @@ public partial class CameraPlayerVm : ObservableObject
         {
             Dispatcher.UIThread.Post(() =>
             {
+                CameraLiveError = $"打开画面失败：{error}";
                 CameraLiveHint = $"打开画面失败：{error}";
                 IsCameraLive = false;
                 IsCameraConnecting = false;
@@ -740,6 +1104,7 @@ public partial class CameraPlayerVm : ObservableObject
                 StopAudio();
                 StopRecording(notify: true);
                 CameraLiveHint = "画面中断：摄像机可能离线或网络断开。";
+                CameraLiveError = CameraLiveHint;
                 IsCameraLive = false;
                 IsCameraConnecting = false;
                 CameraLiveStatus = "未打开";

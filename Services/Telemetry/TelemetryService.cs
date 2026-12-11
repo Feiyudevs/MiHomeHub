@@ -187,6 +187,21 @@ internal static class TelemetryService
         }
     }
 
+    /// <summary>
+    /// 给崩溃上报这类旁路功能取后台参数：与匿名统计同一套地址与编号。
+    /// 返回 false 表示当前不该发送（开关关闭 / 没登记 app_id / 没地址），调用方须保持零请求。
+    /// </summary>
+    internal static bool TryGetBackend(out string endpoint, out int appId, out string deviceId)
+    {
+        var cfg = EnsureLoaded();
+        endpoint = cfg.Endpoint?.Trim() ?? "";
+        appId = cfg.AppId;
+        deviceId = "";
+        if (!cfg.Enabled || appId <= 0 || endpoint.Length == 0) return false;
+        deviceId = DeviceId;
+        return !string.IsNullOrEmpty(deviceId);
+    }
+
     /// <summary>启动时调用：读配置、补设备标识、开始前台计时与后台 flush。</summary>
     public static void Init()
     {

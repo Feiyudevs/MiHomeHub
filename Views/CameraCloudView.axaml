@@ -1,0 +1,313 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.CameraCloudView"
+             x:DataType="vm:CameraCloudVm">
+    <UserControl.Resources>
+        <!-- 事件行只压主题色：不要 Fluent 默认那条紫色选中底 -->
+        <ControlTheme x:Key="ReviewEventItem" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="5" />
+            <Setter Property="Margin" Value="0,0,0,3" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Row" CornerRadius="9"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover /template/ Border#Row">
+                <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            </Style>
+            <Style Selector="^:selected /template/ Border#Row">
+                <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentFillBrush}" />
+            </Style>
+            <Style Selector="^:selected:pointerover /template/ Border#Row">
+                <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentFillBrush}" />
+            </Style>
+        </ControlTheme>
+    </UserControl.Resources>
+    <UserControl.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+    </UserControl.Styles>
+
+    <Grid Margin="20,0,20,18" ColumnDefinitions="330,*" ColumnSpacing="14">
+        <!-- 左：日期 + 事件列表 -->
+        <Border Classes="DrCard" Padding="14,13">
+            <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                    <Button Classes="SegMini" Command="{Binding PrevDayCommand}" ToolTip.Tip="前一天">
+                        <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                    <Button Grid.Column="1" x:Name="DateButton" Classes="DateChip"
+                            HorizontalAlignment="Left" Padding="12,5"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="选择日期">
+                        <!-- 只有日期一行，钮宽度跟着内容走，箭头右边不留空 -->
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding DateText}" FontSize="14" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                            <Path Width="8" Height="4" Stretch="Fill"
+                                  Data="M6 9 L12 15 L18 9"
+                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft" OverlayDismissEventPassThrough="False"
+                                    Opened="OnDateFlyoutOpened">
+                                <!-- 顶部留 8：弹层和日期钮之间空出一道，贴太近像连在一起 -->
+                                <Border Margin="0,8,0,0"
+                                        Background="{DynamicResource ReviewPopupBrush}"
+                                        BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
+                                        CornerRadius="14" Padding="12"
+                                        BoxShadow="{DynamicResource CardShadowHover}">
+                                    <ctl:ReviewCalendar x:Name="DateCalendar"
+                                              SelectedDate="{Binding SelectedDate, Mode=TwoWay}"
+                                              DateClicked="OnCalendarDatePicked" />
+                                </Border>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                    <Button Grid.Column="2" Classes="SegMini" Command="{Binding NextDayCommand}"
+                            IsEnabled="{Binding CanGoNext}" ToolTip.Tip="后一天">
+                        <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+                    <Button Grid.Column="3" Classes="SegBtn" Content="今天" Height="26"
+                            Command="{Binding TodayCommand}" />
+                </Grid>
+
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding ListStatus}" FontSize="11.5"
+                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="云端事件" FontSize="10.5"
+                               Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                </Grid>
+
+                <Panel Grid.Row="2">
+                    <ListBox x:Name="EventList" ItemsSource="{Binding Events}"
+                             SelectedItem="{Binding SelectedEvent, Mode=TwoWay}"
+                             ItemContainerTheme="{StaticResource ReviewEventItem}"
+                             Background="Transparent" BorderThickness="0"
+                             Padding="0" Margin="0,2,0,0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:CloudEventItem">
+                                <Grid ColumnDefinitions="94,*" ColumnSpacing="10" Height="58">
+                                    <Border CornerRadius="8" ClipToBounds="True"
+                                            Background="{DynamicResource Surface4Brush}">
+                                        <Panel>
+                                            <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                                            <TextBlock Text="无预览" FontSize="10"
+                                                       Foreground="{DynamicResource Text3Brush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       IsVisible="{Binding !HasThumbnail}" />
+                                            <Border IsVisible="{Binding IsAlarm}" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Margin="4"
+                                                    CornerRadius="4" Padding="4,1" Background="#B3E2483D">
+                                                <TextBlock Text="报警" FontSize="8.5" Foreground="#FFD7D9E0" />
+                                            </Border>
+                                        </Panel>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <TextBlock Text="{Binding TimeText}" FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <Border CornerRadius="4" Padding="5,1"
+                                                    Background="{DynamicResource Surface4Brush}"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding TypeText}" FontSize="10"
+                                                           Foreground="{DynamicResource Text2Brush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding DurationText}" FontSize="10.5"
+                                                   Foreground="{DynamicResource Text3Brush}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <StackPanel IsVisible="{Binding IsEmpty}" Spacing="8"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="这一天没有云端事件" FontSize="12.5"
+                                   Foreground="{DynamicResource Text3Brush}" HorizontalAlignment="Center" />
+                        <TextBlock Text="云端只存报警片段；没开通云存或当天没报警时这里为空"
+                                   FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                   HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="240"
+                                   TextAlignment="Center" />
+                    </StackPanel>
+                </Panel>
+            </Grid>
+        </Border>
+
+        <!-- 右：画面 + 进度 -->
+        <Grid Grid.Column="1" RowDefinitions="*,Auto" RowSpacing="10">
+            <Border CornerRadius="16" ClipToBounds="True"
+                    Background="{DynamicResource CamStageBrush}"
+                    BorderBrush="{DynamicResource CamStageLineBrush}" BorderThickness="1">
+                <Panel>
+                    <ctl:CameraFrameView Frame="{Binding Frame}"
+                                         FrameVersion="{Binding FrameVersion}"
+                                         IsVisible="{Binding HasClip}" />
+
+                    <StackPanel IsVisible="{Binding ShowEmptyStage}" Spacing="12"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border Width="54" Height="54" CornerRadius="27"
+                                Background="{DynamicResource CamPlayRingBrush}"
+                                BorderBrush="{DynamicResource CamPlayLineBrush}" BorderThickness="1"
+                                HorizontalAlignment="Center">
+                            <Path Data="M6,0.6 A5.4,5.4 0 1 1 6,11.4 A5.4,5.4 0 1 1 6,0.6 M6,2.4 V6 L8.6,7.6"
+                                  Width="12" Height="12" Stretch="None"
+                                  Stroke="{DynamicResource CamPlayGlyphBrush}" StrokeThickness="1.2"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="云端回看" FontSize="13"
+                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Text="左边选一条事件，自动播放" FontSize="11"
+                                   Foreground="{DynamicResource CamIdleTextBrush}"
+                                   HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <ctl:CameraLoadingView IsVisible="{Binding IsBuffering}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+                    <Button IsVisible="{Binding ShowPausedOverlay}"
+                            Command="{Binding TogglePlayCommand}"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Width="54" Height="54" Padding="0" CornerRadius="27"
+                            Background="{DynamicResource CamPlayRingBrush}"
+                            BorderBrush="{DynamicResource CamPlayLineBrush}" BorderThickness="1"
+                            Cursor="Hand" Focusable="False">
+                        <Path Data="M0,3 Q0,0 2.56,1.56 L11.44,6.94 Q14,8.5 11.44,10.06 L2.56,15.44 Q0,17 0,14 Z"
+                              Width="14" Height="17" Stretch="Fill"
+                              Fill="{DynamicResource CamPlayGlyphBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Button>
+
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14"
+                            CornerRadius="8" Padding="10,5" Background="#B3101116"
+                            BorderThickness="1" BorderBrush="#2EFFFFFF">
+                        <TextBlock Text="{Binding StageStatus}" FontSize="11.5"
+                                   Foreground="#D7D9E0" TextWrapping="Wrap" MaxWidth="520" />
+                    </Border>
+
+                    <Border IsVisible="{Binding Toast, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14,48,14,14"
+                            CornerRadius="8" Padding="10,6" Background="#CC101116" MaxWidth="620">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                            <TextBlock Grid.Column="0" Text="{Binding Toast}" FontSize="11.5" Foreground="#D7D9E0"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <Button Grid.Column="1" Content="打开文件夹" FontSize="11" Padding="7,2"
+                                    CornerRadius="5" Background="#1FFFFFFF" BorderThickness="0"
+                                    Foreground="{DynamicResource AccentFillHoverBrush}"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding HasToastFolder}"
+                                    Command="{Binding OpenToastFolderCommand}" />
+                            <Button Grid.Column="2" Content="✕" FontSize="11" Width="20" Height="20"
+                                    Padding="0" CornerRadius="5" Background="Transparent"
+                                    BorderThickness="0" Foreground="#9AA0AE"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding DismissToastCommand}" />
+                        </Grid>
+                    </Border>
+                </Panel>
+            </Border>
+
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
+                <Button Classes="SegBtn" Width="44" Height="34" Padding="0"
+                        Command="{Binding TogglePlayCommand}"
+                        ToolTip.Tip="播放 / 暂停">
+                    <Panel Width="14" Height="14">
+                        <Path Data="M0,2 Q0,0 2.56,1.56 L11.44,6.94 Q14,8.5 11.44,10.06 L2.56,15.44 Q0,17 0,14 Z"
+                              Width="12" Height="14" Stretch="Fill" Fill="{DynamicResource Text2Brush}"
+                              IsVisible="{Binding !IsPlaying}" />
+                        <Panel IsVisible="{Binding IsPlaying}" Width="12" Height="12"
+                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Rectangle Width="3.6" Height="12" Fill="{DynamicResource Text2Brush}"
+                                       HorizontalAlignment="Left" />
+                            <Rectangle Width="3.6" Height="12" Fill="{DynamicResource Text2Brush}"
+                                       HorizontalAlignment="Right" />
+                        </Panel>
+                    </Panel>
+                </Button>
+
+                <Grid Grid.Column="1" Height="24">
+                    <ctl:SeekBar x:Name="SeekBar" Height="24" Minimum="0" Maximum="1"
+                                 TrackBrush="{DynamicResource DskSwitchBrush}"
+                                 FillBrush="{DynamicResource Accent2Brush}"
+                                 ThumbBrush="{DynamicResource SliderThumbBackground}"
+                                 ThumbBorderBrush="{DynamicResource LineBrush}"
+                                 Value="{Binding ProgressValue, Mode=OneWay}" />
+                    <Border x:Name="SeekHit" Background="Transparent" Cursor="Hand" />
+                </Grid>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="3"
+                            VerticalAlignment="Center">
+                    <TextBlock Text="{Binding PositionText}" FontSize="11.5"
+                               Foreground="{DynamicResource Text2Brush}" />
+                    <TextBlock Text="/" FontSize="11.5" Foreground="{DynamicResource Text3Brush}" />
+                    <TextBlock Text="{Binding DurationText}" FontSize="11.5"
+                               Foreground="{DynamicResource Text3Brush}" />
+                </StackPanel>
+
+                <Button Grid.Column="3" Classes="SegBtn" Height="34" Padding="8,0"
+                        Command="{Binding ToggleSoundCommand}"
+                        IsEnabled="{Binding CameraSoundAvailable}"
+                        ToolTip.Tip="声音开关">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Panel Width="13" Height="11" VerticalAlignment="Center"
+                               Classes="SndIc"
+                               Classes.SndOn="{Binding CameraSoundOn}"
+                               Classes.SndOff="{Binding !CameraSoundOn}">
+                            <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
+                            <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8" IsVisible="{Binding CameraSoundOn}"
+                                  StrokeThickness="1.1" />
+                            <Path Data="M9.9,0.7 C12.2,2.8 12.2,8.4 9.9,10.5" IsVisible="{Binding CameraSoundOn}"
+                                  StrokeThickness="1.1" />
+                            <Path Data="M8.4,1.6 L11.4,9.6 M11.4,1.6 L8.4,9.6" IsVisible="{Binding !CameraSoundOn}"
+                                  StrokeThickness="1.1" />
+                        </Panel>
+                        <TextBlock Text="{Binding CameraSoundLabel}" VerticalAlignment="Center"
+                                   Classes="SndText"
+                                   Classes.SndOn="{Binding CameraSoundOn}"
+                                   Classes.SndOff="{Binding !CameraSoundOn}" />
+                    </StackPanel>
+                </Button>
+
+                <Button Grid.Column="4" Classes="SegBtn" Height="34" Padding="12,0"
+                        Command="{Binding ExportSelectedCommand}"
+                        IsEnabled="{Binding SelectedEvent, Converter={x:Static ObjectConverters.IsNotNull}}"
+                        ToolTip.Tip="把这条件导出成 MP4">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Data="M0,0 H6 V8 H0 Z M6,1 L10,4 L6,7" Width="10" Height="9" Stretch="None"
+                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.1"
+                              StrokeJoin="Round" VerticalAlignment="Center" />
+                        <TextBlock Text="导出" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

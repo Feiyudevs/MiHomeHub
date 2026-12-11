@@ -28,9 +28,9 @@
 
     <Window.Styles>
         <Style Selector="Button.TrayItem">
-            <!-- 静息底 = 悬停紫的零透明版本：悬停时只是这层紫淡进来，
-                 不会从黑透明插值、中途闪一层灰紫 -->
-            <Setter Property="Background" Value="{DynamicResource SelBgFromBrush}" />
+            <!-- 悬停底不画在每一项上：整块菜单共用一块「滑动胶囊」（MenuPillPanel），
+                 指针滑到哪项胶囊就滑到哪项，尺寸不变、只有位移有动画。项自己只负责文字/图标配色 -->
+            <Setter Property="Background" Value="Transparent" />
             <Setter Property="Height" Value="40" />
             <Setter Property="Padding" Value="10,0" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -46,22 +46,6 @@
                     </Border>
                 </ControlTemplate>
             </Setter>
-        </Style>
-        <Style Selector="Button.TrayItem:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
-        </Style>
-        <Style Selector="Button.TrayItem:pressed /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource SelBgPressBrush}" />
-        </Style>
-        <!-- 危险项自己一套起点色：悬停是浅红，起点也用浅红的零透明版本 -->
-        <Style Selector="Button.Danger">
-            <Setter Property="Background" Value="#00FEE2E2" />
-        </Style>
-        <Style Selector="Button.Danger:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="#FEE2E2" />
-        </Style>
-        <Style Selector="Button.Danger:pressed /template/ Border#Bd">
-            <Setter Property="Background" Value="#FECACA" />
         </Style>
         <Style Selector="Button.TrayItem Path">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
@@ -135,7 +119,7 @@
         </Style>
         <!-- 悬停过渡：菜单项 / 媒体键的底、主键的透明度、媒体图标的填充色，
              都跟着鼠标淡进淡出，不再硬切 -->
-        <Style Selector="Button.TrayItem /template/ Border#Bd, Button.TrayMedia /template/ Border#Bd">
+        <Style Selector="Button.TrayMedia /template/ Border#Bd">
             <Setter Property="Transitions">
                 <Transitions>
                     <BrushTransition Property="Background" Duration="0:0:0.16" />
@@ -562,18 +546,7 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
                                         <ctl:DeviceCardButton.ContextMenu>
-                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                                                <ContextMenu.Template>
-                                                    <ControlTemplate>
-                                                        <Border CornerRadius="12"
-                                                                Background="{DynamicResource MenuBgBrush}"
-                                                                BorderBrush="{DynamicResource MenuLineBrush}"
-                                                                BorderThickness="1"
-                                                                Padding="{TemplateBinding Padding}">
-                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
-                                                        </Border>
-                                                    </ControlTemplate>
-                                                </ContextMenu.Template>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
                                                           CommandParameter="{Binding}" />
@@ -658,18 +631,7 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
                                             CommandParameter="{Binding}">
                                         <ctl:DeviceCardButton.ContextMenu>
-                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                                                <ContextMenu.Template>
-                                                    <ControlTemplate>
-                                                        <Border CornerRadius="12"
-                                                                Background="{DynamicResource MenuBgBrush}"
-                                                                BorderBrush="{DynamicResource MenuLineBrush}"
-                                                                BorderThickness="1"
-                                                                Padding="{TemplateBinding Padding}">
-                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
-                                                        </Border>
-                                                    </ControlTemplate>
-                                                </ContextMenu.Template>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
                                                           CommandParameter="{Binding}" />
@@ -738,18 +700,7 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                                                <ContextMenu.Template>
-                                                    <ControlTemplate>
-                                                        <Border CornerRadius="12"
-                                                                Background="{DynamicResource MenuBgBrush}"
-                                                                BorderBrush="{DynamicResource MenuLineBrush}"
-                                                                BorderThickness="1"
-                                                                Padding="{TemplateBinding Padding}">
-                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
-                                                        </Border>
-                                                    </ControlTemplate>
-                                                </ContextMenu.Template>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
                                                           CommandParameter="{Binding}" />
@@ -840,18 +791,7 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                                                <ContextMenu.Template>
-                                                    <ControlTemplate>
-                                                        <Border CornerRadius="12"
-                                                                Background="{DynamicResource MenuBgBrush}"
-                                                                BorderBrush="{DynamicResource MenuLineBrush}"
-                                                                BorderThickness="1"
-                                                                Padding="{TemplateBinding Padding}">
-                                                            <ItemsPresenter Name="PART_ItemsPresenter" />
-                                                        </Border>
-                                                    </ControlTemplate>
-                                                </ContextMenu.Template>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
                                                           CommandParameter="{Binding}" />
@@ -1051,96 +991,124 @@
                 <Rectangle Height="1" Margin="10,5" Fill="{DynamicResource LineBrush}"
                            IsVisible="{Binding TrayMediaSlot}" />
 
-                <Button Classes="TrayItem" Click="OnShowMainClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <!-- eye 几何包围盒是 20x14 的扁盒，Uniform 拉伸后渲染中心比文字中心高 ~1.5px，用位移补偿 -->
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoEye}">
-                                <Path.RenderTransform>
-                                    <TranslateTransform Y="1.5" />
-                                </Path.RenderTransform>
-                            </Path>
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="显示主界面" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                <!-- 菜单项整组共用一个「滑动胶囊」：指针滑到哪项，胶囊就滑到哪项，尺寸不变、只有位移有动画 -->
+                <ctl:MenuPillPanel x:Name="MenuPill"
+                                   PillBrush="{DynamicResource SelBgBrush}"
+                                   DangerPillBrush="{DynamicResource DangerSoftBrush}">
+                    <Border Name="PART_HoverPill" Height="40" CornerRadius="9"
+                            Background="{DynamicResource SelBgBrush}"
+                            VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                            IsHitTestVisible="False" Opacity="0">
+                        <Border.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.1"/>
+                            </Transitions>
+                        </Border.Transitions>
+                        <Border.RenderTransform>
+                            <TranslateTransform Y="0">
+                                <TranslateTransform.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Y"
+                                                          Duration="0:0:0.16"
+                                                          Easing="CubicEaseOut"/>
+                                    </Transitions>
+                                </TranslateTransform.Transitions>
+                            </TranslateTransform>
+                        </Border.RenderTransform>
+                    </Border>
+                    <StackPanel Spacing="1">
+                        <Button Classes="TrayItem" Click="OnShowMainClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <!-- eye 几何包围盒是 20x14 的扁盒，Uniform 拉伸后渲染中心比文字中心高 ~1.5px，用位移补偿 -->
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoEye}">
+                                        <Path.RenderTransform>
+                                            <TranslateTransform Y="1.5" />
+                                        </Path.RenderTransform>
+                                    </Path>
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="显示主界面" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnOpenCameraWallClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoGrid}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="监控大屏" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnOpenCameraWallClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoGrid}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="监控大屏" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnOpenSettingsClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoCog}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="设置" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnOpenSettingsClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoCog}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="设置" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnToggleDesktopClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoGrid}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" x:Name="DesktopText" Text="隐藏桌面组件" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnToggleDesktopClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoGrid}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" x:Name="DesktopText" Text="隐藏桌面组件" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnToggleQuickClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoTray}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" x:Name="QuickText" Text="隐藏托盘组件中心" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnToggleQuickClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoTray}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" x:Name="QuickText" Text="隐藏托盘组件中心" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnToggleThemeClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Path x:Name="SunIcon" Width="14" Height="14" Stretch="Uniform"
-                                      Data="{StaticResource GeoSun}" />
-                                <Path x:Name="MoonIcon" Width="12" Height="12" Stretch="Uniform"
-                                      Data="{StaticResource GeoMoon}" />
-                            </Panel>
-                        </Border>
-                        <TextBlock Grid.Column="1" x:Name="ThemeText" Text="切换浅色主题" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnToggleThemeClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Path x:Name="SunIcon" Width="14" Height="14" Stretch="Uniform"
+                                              Data="{StaticResource GeoSun}" />
+                                        <Path x:Name="MoonIcon" Width="12" Height="12" Stretch="Uniform"
+                                              Data="{StaticResource GeoMoon}" />
+                                    </Panel>
+                                </Border>
+                                <TextBlock Grid.Column="1" x:Name="ThemeText" Text="切换浅色主题" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Button Classes="TrayItem" Click="OnRestartClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoRestart}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="重新启动" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem" Click="OnRestartClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoRestart}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="重新启动" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
 
-                <Rectangle Height="1" Margin="10,5" Fill="{DynamicResource LineBrush}" />
+                        <Rectangle Height="1" Margin="10,5" Fill="{DynamicResource LineBrush}" />
 
-                <Button Classes="TrayItem Danger" Click="OnExitClick">
-                    <Grid ColumnDefinitions="20,*">
-                        <Border Width="20" Height="40" Grid.Column="0">
-                            <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                  Data="{StaticResource GeoPower}" />
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="退出 米家控制中心" Margin="6,0,0,0" />
-                    </Grid>
-                </Button>
+                        <Button Classes="TrayItem Danger" Click="OnExitClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoPower}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="退出 米家控制中心" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
+                    </StackPanel>
+                </ctl:MenuPillPanel>
             </StackPanel>
         </Border>
         </Grid>

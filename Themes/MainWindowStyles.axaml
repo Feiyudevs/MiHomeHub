@@ -131,20 +131,7 @@
         <Style Selector="Border.SearchBox:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
-        <!-- 胶囊内输入框：去掉 Fluent 自身底与描边，只留文字与光标 -->
-        <Style Selector="TextBox.SearchInline">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="2,0,10,0" />
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-        </Style>
-        <Style Selector="TextBox.SearchInline /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-        </Style>
+        <!-- 胶囊内输入框统一在全局 ControlStyles 中维护，主窗口不再重复覆盖。 -->
         <!-- 搜索框右端的清空钮：18px 圆点，默认透明，悬停才浮出底 -->
         <Style Selector="Button.SearchClear">
             <Setter Property="Width" Value="18" />
@@ -328,6 +315,41 @@
         </Style>
         <Style Selector="Button.SegMini:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+
+        <!-- 日期可点钮：两行日期/星期整段点开日历弹层；淡白底细描边卡片，悬停只淡一层，不闪白 -->
+        <Style Selector="Button.DateChip">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MenuLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Left" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DateChip:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
         </Style>
 
         <!-- 动作型风速 +/-：两枚独立的圆角胶囊小钮，底色/悬停与模式分段按钮一致，无描边 -->
@@ -737,7 +759,8 @@
             <Setter Property="Background" Value="{DynamicResource CardBrush}" />
             <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
             <Setter Property="Padding" Value="16,12,16,10" />
-            <!-- 七张大卡统一卡高 150：图表区行是 *，多出来的高度全部给曲线，一排排下来不会再高低参差 -->
+            <!-- 首页大卡统一卡高 150（含天气卡）：图表区行是 *，多出来的高度全部给曲线；
+                 看板网格再把整行拉成同一高度，一排排下来不会再高低参差 -->
             <Setter Property="MinHeight" Value="150" />
             <!-- 投影必须画到边框外面：Border 自己不裁、由外层留白接住 -->
             <Setter Property="ClipToBounds" Value="False" />

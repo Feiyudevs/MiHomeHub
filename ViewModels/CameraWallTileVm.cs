@@ -3,6 +3,7 @@
 
 using System;
 using System.ComponentModel;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -112,6 +113,22 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>想播但没播起来（离线 / 取流失败 / 中途断流）：给原因和重试。</summary>
     public bool ShowFailure => !IsYielded && !IsUserStopped && !IsCameraLive && (!IsOnline || CameraLiveHint.Length > 0);
 
+    /// <summary>大屏判断这一屏需要放行防火墙：失败格子在「重试」左边挂一枚「放行」。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFirewallAllow))]
+    private bool _firewallAllowOffered;
+
+    /// <summary>大屏正在等管理员确认：每一格的放行键一起置灰。</summary>
+    [ObservableProperty] private bool _firewallBusy;
+
+    public bool ShowFirewallAllow => FirewallAllowOffered && ShowFailure && IsOnline;
+
+    /// <summary>大屏统一的一键放行：格子上的按钮转给它，所有失败格子一起重连。</summary>
+    public Func<Task>? AllowFirewallAsync { get; set; }
+
+    [RelayCommand]
+    private Task AllowFirewall() => AllowFirewallAsync?.Invoke() ?? Task.CompletedTask;
+
     public string FailureText => !IsOnline ? "设备离线，恢复联网后会自动重连" : CameraLiveHint;
 
     /// <summary>底栏那行小字：在线 / 连接中 / 分辨率帧率 / 已停止 / 失败原因。</summary>
@@ -152,7 +169,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         IsQueued = false;
         IsUserStarted = true;
         AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
-        if (!Device.IsOnline) return;
+        // 「离线」只是上一次同步留下的状态，可能已经旧了：照样去连，
+        // 连不上格子里会写明原因，别让播放键点了像没反应
         _ = StartCameraLive();
     }
 
@@ -321,6 +339,10 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(ShowFailure));
                 OnPropertyChanged(nameof(FailureText));
+                break;
+            case nameof(ShowFailure):
+            case nameof(IsOnline):
+                OnPropertyChanged(nameof(ShowFirewallAllow));
                 break;
             case nameof(CameraSoundOn):
             case nameof(CameraSoundAvailable):

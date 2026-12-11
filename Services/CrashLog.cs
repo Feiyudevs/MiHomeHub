@@ -32,5 +32,8 @@ public static class CrashLog
         {
             // 写不进去就算了，不能因为记日志把进程再搞崩一次
         }
+
+        // 本地日志之外，再按「匿名使用统计」开关决定是否上报到后台崩溃聚合
+        Telemetry.CrashReporter.Report(source, ex);
     }
 }

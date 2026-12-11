@@ -158,6 +158,20 @@ internal static class CameraFirewallCheck
     }
 
     /// <summary>
+    /// 取流失败之后要不要把「一键放行」挂出来：
+    /// 只认「防火墙开着 + 当前这份取流组件没有生效的放行规则」，或者有一条专门拦它的规则。
+    /// 普通电脑默认出站全放行，没有放行规则是正常状态，所以这个方法只能在画面真打不开时用，
+    /// 不能拿它当进页面时的常驻判断，否则几乎每台机器都会顶着一条放行提示。
+    /// </summary>
+    public static bool ShouldOfferOnFailure()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var r = Probe(detectSuite: false);
+        if (r.HasBlockRule) return true;
+        return r.Enabled && !r.HasAllowRule;
+    }
+
+    /// <summary>
     /// 让用户点一下、由管理员确认后放行取流组件：
     /// 先删掉这个程序名下的所有规则（包括拦它的那条），再加出站 / 入站放行。
     /// 返回 false 表示用户取消了 UAC 或系统不允许。

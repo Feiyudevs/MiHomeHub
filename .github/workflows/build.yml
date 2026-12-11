@@ -148,16 +148,25 @@ jobs:
           path: publish/release/${{ steps.ver.outputs.version }}
           merge-multiple: true
 
-      # 仓库里提交了该版本的 RELEASE-NOTES.md 就用它，否则退回从 changelog 生成
+      # 优先用仓库里留档的该版最终文案（changelog/release-notes，publish/ 不入库），
+      # 没有再拿实时稿生成，最后才退回整段 changelog 明细。
       - name: Resolve release notes
         shell: pwsh
         run: |
           $v = "${{ steps.ver.outputs.version }}"
           $out = Join-Path $PWD "publish/release/$v/RELEASE-NOTES.md"
-          if (Test-Path -LiteralPath $out) {
-            Write-Host "使用仓库内的 RELEASE-NOTES.md"
+          $archived = Join-Path $PWD "changelog/release-notes/$v.md"
+          if (Test-Path -LiteralPath $archived) {
+            New-Item -ItemType Directory -Path (Split-Path $out) -Force | Out-Null
+            Copy-Item -LiteralPath $archived -Destination $out
+            Write-Host "使用仓库留档 changelog/release-notes/$v.md"
+          } elseif (Test-Path -LiteralPath $out) {
+            Write-Host "使用已存在的 RELEASE-NOTES.md"
           } else {
-            & .\scripts\changelog.ps1 -Notes -Version $v -Format md -Platform all -OutFile $out
+            & .\scripts\changelog.ps1 -ReleaseNotes -Version $v
+            if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -eq 0) {
+              & .\scripts\changelog.ps1 -Notes -Version $v -Format md -Platform all -OutFile $out
+            }
             if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).Length -eq 0) {
               Write-Host "::warning::changelog 没有对外条目，Release 正文使用兜底说明"
               [System.IO.File]::WriteAllText($out, "本次发布未附带变更说明。`n", (New-Object System.Text.UTF8Encoding($false)))

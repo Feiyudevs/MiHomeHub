@@ -118,23 +118,12 @@
                     Command="{Binding $parent[Window].((vm:DesktopGroupVm)DataContext).RunSceneCommand}"
                     CommandParameter="{Binding}">
                 <ctl:DeviceCardButton.ContextMenu>
-                    <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                        <ContextMenu.Template>
-                            <ControlTemplate>
-                                <Border CornerRadius="12"
-                                        Background="{DynamicResource MenuBgBrush}"
-                                        BorderBrush="{DynamicResource MenuLineBrush}"
-                                        BorderThickness="1"
-                                        Padding="{TemplateBinding Padding}">
-                                    <ItemsPresenter Name="PART_ItemsPresenter" />
-                                </Border>
-                            </ControlTemplate>
-                        </ContextMenu.Template>
+                    <ContextMenu Theme="{StaticResource CardContextMenu}">
                         <MenuItem Theme="{StaticResource CardMenuItem}" Header="从分区移除"
                                   Command="{Binding $parent[Window].((vm:DesktopGroupVm)DataContext).RemoveSceneFromZoneCommand}"
                                   CommandParameter="{Binding}">
                             <MenuItem.Icon>
-                                <Viewbox Width="12" Height="12" Stretch="Uniform"
+                                <Viewbox Width="14" Height="14" Stretch="Uniform"
                                          HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Panel Width="24" Height="24">
                                         <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"

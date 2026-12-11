@@ -28,6 +28,15 @@ public partial class DataCardView : UserControl
         e.Handled = true;
     }
 
+    /// <summary>
+    /// 天气卡右上角的设置（齿轮）：以这张卡为锚点弹独立的城市窗，不叫起主界面。
+    /// 和右键菜单里的「更换城市」走同一个入口。
+    /// </summary>
+    private void OnWeatherCardChangeCity(object? sender, EventArgs e)
+    {
+        if (sender is Control card) DesktopHost.OpenWeatherCity(ScreenRect(card));
+    }
+
     private static PixelRect ScreenRect(Control c)
     {
         var topLeft = c.PointToScreen(new Point(0, 0));

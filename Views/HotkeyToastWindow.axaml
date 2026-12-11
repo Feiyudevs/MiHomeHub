@@ -83,6 +83,38 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
+        <!-- 常驻提示的关闭按钮：右上角圆钮，只在「手动关闭」模式出现 -->
+        <Style Selector="Button.TClose">
+            <Setter Property="Width" Value="22"/>
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="11"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <!-- 直接压住模板里的 ContentPresenter：FluentTheme 默认会在 hover/pressed 时把底色
+             换成浅色（深色主题下看起来就是闪一下白），这里全部接管，只留很淡的白色覆层 -->
+        <Style Selector="Button.TClose /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="11"/>
+        </Style>
+        <Style Selector="Button.TClose:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        </Style>
+        <Style Selector="Button.TClose:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF"/>
+        </Style>
+        <Style Selector="Button.TClose:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="#33FFFFFF"/>
+        </Style>
+
         <!-- 底部进度条：提示停留倒计时，用 ScaleX 从右往左收 -->
         <Style Selector="Border.TProgTrack">
             <Setter Property="Height" Value="2"/>
@@ -138,6 +170,27 @@
             <Setter Property="Background" Value="{DynamicResource Text3Brush}"/>
         </Style>
 
+        <!-- 摄像头告警：琥珀色，状态胶囊直接写「点击查看」，提示这条能打开画面 -->
+        <Style Selector="Border.TCard.alert Border.TIc">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}"/>
+            <Setter Property="BoxShadow" Value="0 0 14 0 #33F2B45C"/>
+        </Style>
+        <Style Selector="Border.TCard.alert Path.TIc">
+            <Setter Property="Stroke" Value="{DynamicResource AmberBrush}"/>
+        </Style>
+        <Style Selector="Border.TCard.alert Border.TPill">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}"/>
+        </Style>
+        <Style Selector="Border.TCard.alert Border.TDot">
+            <Setter Property="Background" Value="{DynamicResource AmberBrush}"/>
+        </Style>
+        <Style Selector="Border.TCard.alert TextBlock.TState">
+            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}"/>
+        </Style>
+        <Style Selector="Border.TCard.alert Border.TProgFill">
+            <Setter Property="Background" Value="{DynamicResource AmberBrush}"/>
+        </Style>
+
         <!-- 部分完成：琥珀色 -->
         <Style Selector="Border.TCard.warn Border.TIc">
             <Setter Property="Background" Value="{DynamicResource ToastWarnSoftBrush}"/>
@@ -181,7 +234,7 @@
 
     <Border x:Name="Card" Classes="TCard">
         <Grid RowDefinitions="Auto,Auto">
-            <Grid ColumnDefinitions="Auto,*,Auto">
+            <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*">
                 <Border x:Name="IconTile" Classes="TIc">
                     <Viewbox Width="18" Height="18" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -190,21 +243,38 @@
                         </Panel>
                     </Viewbox>
                 </Border>
-
-                <StackPanel Grid.Column="1" Margin="11,1,0,0" Spacing="3" VerticalAlignment="Center">
-                    <TextBlock x:Name="HeadText" Classes="THead" Text="快捷键"/>
-                    <TextBlock x:Name="BodyText" Classes="TBody" Text="已执行"/>
-                </StackPanel>
-
-                <Border Grid.Column="2" Classes="TPill">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <Border Classes="TDot"/>
-                        <TextBlock x:Name="StateText" Classes="TState" Text="已完成"/>
-                    </StackPanel>
+                <!-- 摄像头告警的事件截图：有图时盖在图标位，贴角裁切 -->
+                <Border x:Name="ThumbBox" Width="36" Height="36" CornerRadius="11"
+                        IsVisible="False" ClipToBounds="True" VerticalAlignment="Top">
+                    <Image x:Name="ThumbImage" Stretch="UniformToFill" />
                 </Border>
+
+                <Grid Grid.Column="1" Margin="11,1,4,0" RowDefinitions="Auto,Auto">
+                    <!-- 标题右侧留出关闭钮的宽度，避免被压字 -->
+                    <TextBlock x:Name="HeadText" Grid.Row="0" Classes="THead" Text="快捷键"
+                               Margin="0,0,22,0"/>
+                    <!-- 正文与「点击查看」同排：徽标固定右下角 -->
+                    <Grid Grid.Row="1" Margin="0,3,0,0">
+                        <TextBlock x:Name="BodyText" Classes="TBody" Text="已执行"
+                                   Margin="0,0,62,0"/>
+                        <Border Classes="TPill" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="0,0,0,0">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Border Classes="TDot"/>
+                                <TextBlock x:Name="StateText" Classes="TState" Text="已完成"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- 关闭按钮：绝对定位在卡片右上角，横跨整行贴右；盖在最上层 -->
+                <Button x:Name="CloseButton" Classes="TClose" Content="×"
+                        IsVisible="False" Grid.ColumnSpan="2"
+                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Margin="0,-7,-7,0" />
             </Grid>
 
-            <Border Grid.Row="1" Classes="TProgTrack">
+            <Border x:Name="ProgressTrack" Grid.Row="1" Classes="TProgTrack">
                 <Border x:Name="ProgressFill" Classes="TProgFill"/>
             </Border>
         </Grid>

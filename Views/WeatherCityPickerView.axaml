@@ -1,0 +1,283 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             x:Class="MiHomeHub.Views.WeatherCityPickerView"
+             x:DataType="vm:MainViewModel">
+    <!-- 城市选择的正文（当前城市 + 搜索 + 常用城市 / 搜索结果）。
+         同一份正文有两处宿主：主界面里的 WeatherCityDialogView（DialogPopup 包一层），
+         桌面天气卡右键「更换城市」弹出的独立小窗 WeatherCityPickWindow。
+         样式与交互都留在这里，两边不再各写一套。 -->
+    <UserControl.Styles>
+        <!-- 顶部：当前城市 + 当天细节 + 更新时间 / 刷新 -->
+        <Style Selector="TextBlock.WeatherPanelCity">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.WeatherPanelDetail">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="0,5,0,0" />
+        </Style>
+        <Style Selector="TextBlock.WeatherUpd">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.WeatherRefresh">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="13" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WeatherRefresh:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Button.WeatherRefresh:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.WeatherRefresh Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="StrokeThickness" Value="1.4" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <!-- 搜索框：胶囊底 + 一枚放大镜，输入部分用全局的 SearchInline -->
+        <Style Selector="Border.WeatherSearch">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,0,5,0" />
+            <!-- 上面那组「城市 + 天气细节 + 更新时间」是一块，搜索框另起一块：
+                 原来两者只隔几像素、几乎粘住，这里留出一组独立的呼吸。 -->
+            <Setter Property="Margin" Value="0,12,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherSearch:focus-within">
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineFocusBrush}" />
+        </Style>
+        <Style Selector="Border.WeatherSearch Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+        </Style>
+        <Style Selector="TextBlock.WeatherListTitle">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="2,16,0,8" />
+        </Style>
+        <Style Selector="Button.WeatherItem">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="9" Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}">
+                        <Border.Transitions>
+                            <Transitions>
+                                <BrushTransition Property="Background" Duration="0:0:0.14" />
+                            </Transitions>
+                        </Border.Transitions>
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WeatherItem:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Button.WeatherItem:pointerover TextBlock.WeatherItemName">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.WeatherItemName">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style Selector="TextBlock.WeatherItemRegion">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <!-- 当前城市的小标：和左侧导航选中态同一个淡紫底 -->
+        <Style Selector="Border.WeatherCur">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,0" />
+            <Setter Property="Margin" Value="7,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.WeatherCur TextBlock">
+            <Setter Property="FontSize" Value="9.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="TextBlock.WeatherHint">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="2,14,0,0" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style Selector="TextBlock.WeatherBusy">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="4,2,0,2" />
+        </Style>
+        <!-- 常用城市：标签流。一枚枚小胶囊，当前城市用主色高亮 -->
+        <Style Selector="Button.WeatherTag">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="13,0" />
+            <Setter Property="Margin" Value="0,0,7,7" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <Border.Transitions>
+                            <Transitions>
+                                <BrushTransition Property="Background" Duration="0:0:0.14" />
+                                <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                            </Transitions>
+                        </Border.Transitions>
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WeatherTag:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.WeatherTag.is-current /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.WeatherTag.is-current">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel>
+        <!-- 当前城市 + 当天细节 + 更新时间 / 刷新 -->
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <TextBlock Classes="WeatherPanelCity" Text="{Binding WeatherCity}" />
+                <TextBlock Classes="WeatherPanelDetail"
+                           Text="{Binding WeatherDetailText}"
+                           IsVisible="{Binding WeatherHasData}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                <TextBlock Classes="WeatherUpd" Text="{Binding WeatherUpdatedText}" />
+                <Button Classes="WeatherRefresh" Command="{Binding RefreshWeatherNowCommand}"
+                        ToolTip.Tip="刷新天气">
+                    <Viewbox Width="12" Height="12">
+                        <Panel Width="24" Height="24">
+                            <Path Data="{StaticResource GeoRefresh}" />
+                        </Panel>
+                    </Viewbox>
+                </Button>
+            </StackPanel>
+        </Grid>
+        <!-- 搜索：敲一下就自动搜，回车立刻搜；结果要点一个才真的换城市 -->
+        <Border Classes="WeatherSearch">
+            <Grid ColumnDefinitions="Auto,*">
+                <Viewbox Width="12" Height="12" VerticalAlignment="Center">
+                    <Panel Width="24" Height="24">
+                        <Path Data="M10.5,4.5 A6,6 0 0 1 10.5,16.5 A6,6 0 0 1 10.5,4.5 Z M15,15 L20,20" />
+                    </Panel>
+                </Viewbox>
+                <TextBox Name="WeatherSearchBox" Grid.Column="1"
+                         Classes="SearchInline" FontSize="13"
+                         Text="{Binding WeatherSearchText, Mode=TwoWay}"
+                         Watermark="搜索城市，中文 / 拼音均可"
+                         KeyDown="OnWeatherSearchKey"
+                         TextChanged="OnWeatherSearchTextChanged" />
+            </Grid>
+        </Border>
+        <TextBlock Classes="WeatherListTitle" Text="{Binding WeatherListTitle}" />
+        <TextBlock Classes="WeatherBusy" Text="搜索中…"
+                   IsVisible="{Binding WeatherSearchBusy}" />
+        <!-- 常用城市：标签流，点一枚即切换；没有查询词时铺这一套 -->
+        <ItemsControl ItemsSource="{Binding WeatherCities}"
+                      IsVisible="{Binding WeatherShowingPopular}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:CityPickItem">
+                    <Button Classes="WeatherTag" Tag="{Binding}"
+                            Classes.is-current="{Binding IsCurrent}"
+                            Click="OnWeatherCityClick"
+                            Content="{Binding Name}" />
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <!-- 搜索结果：带省份归属的列表；一搜出结果就切回这套 -->
+        <ScrollViewer MaxHeight="360" HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto"
+                      IsVisible="{Binding !WeatherShowingPopular}">
+            <ItemsControl ItemsSource="{Binding WeatherCities}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="2" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:CityPickItem">
+                        <Button Classes="WeatherItem" Tag="{Binding}"
+                                Click="OnWeatherCityClick">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <TextBlock Classes="WeatherItemName" Text="{Binding Name}" />
+                                <Border Grid.Column="1" Classes="WeatherCur"
+                                        HorizontalAlignment="Left"
+                                        IsVisible="{Binding IsCurrent}">
+                                    <TextBlock Text="当前" />
+                                </Border>
+                                <TextBlock Grid.Column="2" Classes="WeatherItemRegion"
+                                           Text="{Binding Region}"
+                                           IsVisible="{Binding Region, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <TextBlock Classes="WeatherHint"
+                   Text="全国省市离线可搜；点一个候选才切换，天气读数来自 Open-Meteo" />
+    </StackPanel>
+</UserControl>
