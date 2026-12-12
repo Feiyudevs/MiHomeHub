@@ -5493,7 +5493,7 @@ public partial class MainViewModel : ObservableObject
         IsUpdateBannerVisible = false;
     }
 
-    /// <summary>标题栏「查看详情」：弹出独立的更新详情弹窗（版本说明 + 立即更新 / 稍后）。</summary>
+    /// <summary>标题栏「查看详情」：弹出独立的更新详情弹窗（版本说明 + 立即更新 / 跳过此版本）。</summary>
     [RelayCommand]
     private void OpenUpdateDetails()
     {
@@ -5507,6 +5507,24 @@ public partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void CloseUpdateDetails() => IsUpdateDetailsOpen = false;
+
+    /// <summary>
+    /// 「跳过此版本」：记下这个版本，之后不再自动提示、标题栏也不挂提示条；
+    /// 手动点「检查更新」或来了更高版本仍会照常提示。
+    /// </summary>
+    [RelayCommand]
+    private void SkipUpdateVersion()
+    {
+        IsUpdateDetailsOpen = false;
+        if (_pendingUpdate?.Version is not { Length: > 0 } version) return;
+        if (_pendingUpdate.Force) return; // 强制更新的版本不给跳过
+
+        UpdateService.SkipVersion(version);
+        IsUpdateBannerVisible = false;
+        IsUpdateAvailable = false;
+        UpdateStatusText = $"{version} 已跳过，需要时点「检查更新」仍可装";
+        Log($"已跳过版本 {version}");
+    }
 
     [RelayCommand]
     private void ExitApp() => RequestExit?.Invoke();

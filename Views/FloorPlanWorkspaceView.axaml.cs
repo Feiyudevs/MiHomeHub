@@ -159,8 +159,20 @@ public partial class FloorPlanWorkspaceView : UserControl
         if (page == FloorPlanPage.Editor && _overview is not null && editor is not null)
             editor.SyncToPlan(_overview.CurrentPlanName);
 
+        // 从编辑器退回预览：先把编辑器里还没落盘 / 还没同步的改动一次性接过来，
+        // 不等那 700ms 自动保存防抖——预览切回来就是最新一版，机位保持不动。
+        if (page == FloorPlanPage.Overview && overview is not null && editor is not null)
+        {
+            overview.AdoptScene(editor.CommitScene());
+            overview.UsePlanName(editor.CurrentPlanName);   // 空白户型首次落盘后名字也跟着换
+        }
+
         if (overview is not null) overview.IsVisible = page == FloorPlanPage.Overview;
         if (editor is not null) editor.IsVisible = page == FloorPlanPage.Editor;
+
+        // 换页时整块重绘一帧：窗口偶发会在空白处留下 1px 的旧像素（上一屏的残影），
+        // 这块区域没有任何控件覆盖，不主动作废就会一直摆在那儿
+        Dispatcher.UIThread.Post(() => Root.InvalidateVisual(), DispatcherPriority.Render);
 
         // 切回总览时补一帧：隐藏期间尺寸是 0，重新露出来得按新尺寸重画
         if (page == FloorPlanPage.Overview)

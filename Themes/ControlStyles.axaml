@@ -1684,7 +1684,7 @@
                         <!-- 遮罩：跨满宿主容器，点击即关闭（模板里挂 Mask 类，由控件识别） -->
                         <Border Classes="Mask" Background="{DynamicResource MaskBrush}"/>
                         <Border Name="DialogCard" Classes="DialogCard" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Width="{TemplateBinding CardWidth}"
+                                Width="{TemplateBinding CardWidthApplied}"
                                 Height="{TemplateBinding CardHeight}"
                                 MaxHeight="{TemplateBinding CardMaxHeight}">
                             <!-- 正文再长也只在卡片内滚：这层裁切接管原 DialogCard 上的 ClipToBounds，

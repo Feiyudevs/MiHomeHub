@@ -187,11 +187,9 @@ public sealed class FloorPlanProjector
 
         foreach (var f in scene.Furniture)
         {
-            var quarter = Math.Abs(f.Rotation % 180) > 45;
-            var w = quarter ? f.D : f.W;
-            var d = quarter ? f.W : f.D;
+            // W / D 永远是世界包围盒，正反面翻转不改变占地
             Add(f.X, f.Y, f.Z + f.H);
-            Add(f.X + w, f.Y + d, f.Z + f.H);
+            Add(f.X + f.W, f.Y + f.D, f.Z + f.H);
         }
 
         foreach (var device in scene.Devices)
@@ -1475,7 +1473,10 @@ public sealed class FloorPlanRenderer
             or FurnitureKind.PendantLamp
             or FurnitureKind.TableLamp
             or FurnitureKind.Monitor
-            or FurnitureKind.AirConditioner);
+            or FurnitureKind.AirConditioner
+            or FurnitureKind.GasWaterHeater
+            or FurnitureKind.ElectricWaterHeater
+            or FurnitureKind.RangeHood);
     }
 
     // ---------------------------------------------------------------------
@@ -3350,6 +3351,7 @@ public sealed class FloorPlanRenderer
                     break;
                 case FurnitureKind.CoffeeTable:
                 case FurnitureKind.DiningTable:
+                case FurnitureKind.Desk:
                     BuildClayTable(ops, f, ctx);
                     break;
                 case FurnitureKind.Stool:
@@ -3357,22 +3359,28 @@ public sealed class FloorPlanRenderer
                     BuildClaySeat(ops, f, ctx);
                     break;
                 case FurnitureKind.KitchenCounter:
+                case FurnitureKind.KitchenIsland:
                     BuildClayCounter(ops, f, ctx);
                     break;
                 case FurnitureKind.Fridge:
                 case FurnitureKind.WashingMachine:
+                case FurnitureKind.AirPurifier:
                     BuildClayAppliance(ops, f, ctx);
                     break;
                 case FurnitureKind.Toilet:
                     BuildClayToilet(ops, f, ctx);
                     break;
                 case FurnitureKind.Vanity:
+                case FurnitureKind.BathroomVanity:
                     BuildClayVanity(ops, f, ctx);
                     break;
                 case FurnitureKind.Shower:
                     BuildClayTray(ops, f, ctx);
                     break;
                 case FurnitureKind.AirConditioner:
+                case FurnitureKind.GasWaterHeater:
+                case FurnitureKind.ElectricWaterHeater:
+                case FurnitureKind.RangeHood:
                     BuildClaySlim(ops, f, ctx);
                     break;
                 case FurnitureKind.AirConditionerFloor:
@@ -3516,26 +3524,21 @@ public sealed class FloorPlanRenderer
     }
 
     /// <summary>
-    /// 家具的四档朝向坐标系：以包围盒中心为轴，按 0/90/180/270 顺时针把局部坐标 (u,v)
-    /// 映射回世界坐标，这样靠背、床头这些不对称细节会跟着一起转。
+    /// 家具的正面 / 反面坐标系：W / D 取世界包围盒，只把本体宽深轴落到长边或短边，
+    /// 再整体转到正面法线；靠背、床头、门板这些不对称细节都按局部 +v 为正面来画。
     /// </summary>
     private readonly record struct FurnitureFrame(double Cx, double Cy, double Length, double Depth, int Angle)
     {
         public static FurnitureFrame Of(FurnitureSpec f)
         {
-            var angle = ((int)Math.Round(f.Rotation / 90d) * 90) % 360;
-            if (angle < 0)
-            {
-                angle += 360;
-            }
-
-            var sideways = angle is 90 or 270;
+            // 朝向只由「正面 / 反面」决定，W / D 是世界包围盒，不跟着翻转交换。
+            var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
             return new FurnitureFrame(
                 f.X + f.W / 2,
                 f.Y + f.D / 2,
-                sideways ? f.D : f.W,
-                sideways ? f.W : f.D,
-                angle);
+                orient.Width,
+                orient.Depth,
+                orient.Angle);
         }
 
         public (double X, double Y) Map(double u, double v)
@@ -3721,6 +3724,12 @@ public sealed class FloorPlanRenderer
             DrawClayBox(canvas, c, fr.Box(0, 0, 0, l, d, top), body, 1.05f, 0.95f, 0.86f, 0.0);
             DrawClayBox(canvas, c, fr.Box(-0.015, -0.015, top, l + 0.015, d + 0.015, f.H),
                 Scale(body, 1.12f), 1.05f, 0.95f, 0.86f, 0.0);
+            // 正面柜门按台面长度分叶，宽了加门
+            if (top > 0.3)
+            {
+                DrawDoorPanels(canvas, c, fr, 0.05, top - 0.03,
+                    FrontPanelCount(l, 0.6, 1, 6), body);
+            }
         });
     }
 
@@ -3728,25 +3737,37 @@ public sealed class FloorPlanRenderer
     {
         var body = new SKColor(0xEC, 0xEE, 0xF0);
         var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
 
         AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
         {
-            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, fr.Length, fr.Depth, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.14);
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.14);
 
-            // 门缝细线，保持一点产品感：贴着局部 v=Depth 那面，跟着旋转走
-            var (x0, y0) = fr.Map(0.02, fr.Depth);
-            var (x1, y1) = fr.Map(fr.Length - 0.02, fr.Depth);
-            using var paint = new SKPaint
+            if (f.Kind == FurnitureKind.Fridge)
             {
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = (float)(0.7 * c.Dpi),
-                Color = Scale(body, 0.82f).WithAlpha(120)
-            };
-            canvas.DrawLine(
-                c.Projector.Project(x0, y0, f.Z + f.H * 0.55),
-                c.Projector.Project(x1, y1, f.Z + f.H * 0.55),
-                paint);
+                // 冰箱：上下两扇门，门缝在正面，把手靠近右侧；宽度变了只加宽门板，不加门
+                DrawDrawerPanels(canvas, c, fr, f.Z + 0.03, f.Z + f.H - 0.03, 2, body);
+                var handleTop = f.Z + f.H * 0.58;
+                DrawClayBox(canvas, c,
+                    fr.Box(l - 0.07, d + 0.010, handleTop - 0.16, l - 0.045, d + 0.020, handleTop + 0.02),
+                    C(0x9AA2AA), 1.2f, 0.94f, 0.8f, 0.006);
+                DrawClayBox(canvas, c,
+                    fr.Box(l - 0.07, d + 0.010, f.Z + f.H * 0.20, l - 0.045, d + 0.020, f.Z + f.H * 0.38),
+                    C(0x9AA2AA), 1.2f, 0.94f, 0.8f, 0.006);
+            }
+            else
+            {
+                // 洗衣机：正面一块门板 + 圆形舱门 + 底部控制条，舱门跟着朝向走
+                DrawDoorPanels(canvas, c, fr, f.Z + 0.04, f.Z + f.H - 0.05, 1, body);
+                DrawFrontOval(canvas, c, fr, l / 2, d + 0.012, f.Z + f.H * 0.45,
+                    Math.Min(l, f.H) * 0.28, C(0x5F6A72), 1.4, false);
+                DrawFrontOval(canvas, c, fr, l / 2, d + 0.012, f.Z + f.H * 0.45,
+                    Math.Min(l, f.H) * 0.20, new SKColor(0x2A3138), 0.6, true);
+                DrawClayBox(canvas, c,
+                    fr.Box(0.05, d + 0.010, f.Z + f.H * 0.82, l - 0.05, d + 0.018, f.Z + f.H - 0.04),
+                    Scale(body, 0.9f), 1.1f, 0.94f, 0.82f, 0.004);
+            }
         });
     }
 
@@ -3777,6 +3798,36 @@ public sealed class FloorPlanRenderer
             DrawClayBox(canvas, c, fr.Box(0, 0, 0, fr.Length, fr.Depth, top), body, 1.05f, 0.95f, 0.86f, 0.16);
             DrawClayBox(canvas, c, fr.Box(-0.01, -0.01, top, fr.Length + 0.01, fr.Depth + 0.01, f.H),
                 Scale(body, 1.06f), 1.05f, 0.95f, 0.86f, 0.22);
+            if (top > 0.3)
+            {
+                // 正面柜门一扇，朝向跟着家具走
+                DrawDoorPanels(canvas, c, fr, 0.04, top - 0.03, 1, body);
+            }
+
+            // 台盆：顶面一圈浅盆 + 靠后的龙头
+            var basinU = fr.Length * 0.5;
+            var basinV = fr.Depth * 0.44;
+            var basinRU = Math.Min(0.055, fr.Length * 0.14);
+            var basinRV = Math.Min(0.045, fr.Depth * 0.16);
+            var p0 = c.Projector.Project(fr.Map(basinU, basinV).X, fr.Map(basinU, basinV).Y, f.H + 0.004);
+            var (ux, uy) = fr.Map(basinU + basinRU, basinV);
+            var (vx, vy) = fr.Map(basinU, basinV + basinRV);
+            var pu = c.Projector.Project(ux, uy, f.H + 0.004);
+            var pv = c.Projector.Project(vx, vy, f.H + 0.004);
+            using (var basin = new SKPaint { IsAntialias = true, Color = C(0xE9EDF0) })
+                canvas.DrawOval(new SKRect(p0.X - Dist(p0, pu), p0.Y - Dist(p0, pv),
+                    p0.X + Dist(p0, pu), p0.Y + Dist(p0, pv)), basin);
+            using (var rim = new SKPaint
+                   {
+                       IsAntialias = true,
+                       Style = SKPaintStyle.Stroke,
+                       StrokeWidth = (float)(0.8 * c.Dpi),
+                       Color = C(0xB7C0C6)
+                   })
+                canvas.DrawOval(new SKRect(p0.X - Dist(p0, pu), p0.Y - Dist(p0, pv),
+                    p0.X + Dist(p0, pu), p0.Y + Dist(p0, pv)), rim);
+            DrawClayBox(canvas, c, fr.Box(fr.Length / 2 - 0.012, 0.05, f.H, fr.Length / 2 + 0.012, 0.16, f.H + 0.18),
+                C(0x9AA2AA), 1.2f, 0.94f, 0.8f, 0.006);
         });
     }
 
@@ -3793,10 +3844,23 @@ public sealed class FloorPlanRenderer
     private static void BuildClaySlim(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
         var body = new SKColor(0xEDEFF1);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = fr.Depth;
+
         AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
         {
-            DrawClayBox(canvas, c, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H),
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H),
                 body, 1.05f, 0.95f, 0.86f, 0.38);
+            // 挂机正面出风带：贴 +v 面，旋转后风口跟着朝房间
+            var z0 = f.Z + Math.Max(0.02, f.H * 0.22);
+            var z1 = z0 + Math.Max(0.04, f.H * 0.42);
+            if (d > 0.02 && z1 < f.Z + f.H - 0.01)
+            {
+                DrawClayBox(canvas, c,
+                    fr.Box(0.03, d - 0.010, z0, l - 0.03, d + 0.002, z1),
+                    new SKColor(0xD3D8DD), 1.05f, 0.95f, 0.86f, 0.006);
+            }
         });
     }
 
@@ -3843,6 +3907,33 @@ public sealed class FloorPlanRenderer
         {
             // 柜子一律直角：衣柜 / 书架 / 床头柜 / 斗柜 / 电视柜都不做圆角，轮廓干脆
             DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.0);
+
+            // 正面细节：门 / 抽屉 / 开放格都按当前长度分格，宽度变了加格，不拉长单格
+            if (f.H > 0.22)
+            {
+                switch (f.Kind)
+                {
+                    case FurnitureKind.Wardrobe:
+                        DrawDoorPanels(canvas, c, fr, f.Z, f.Z + f.H,
+                            FrontPanelCount(l, 0.55, 1, 6), body);
+                        break;
+                    case FurnitureKind.TvCabinet:
+                        DrawDoorPanels(canvas, c, fr, f.Z, f.Z + f.H,
+                            FrontPanelCount(l, 0.7, 1, 4), body);
+                        break;
+                    case FurnitureKind.Dresser:
+                        DrawDrawerPanels(canvas, c, fr, f.Z, f.Z + f.H, 3, body);
+                        break;
+                    case FurnitureKind.Nightstand:
+                        DrawDrawerPanels(canvas, c, fr, f.Z, f.Z + f.H, 1, body);
+                        break;
+                    case FurnitureKind.Bookshelf:
+                    case FurnitureKind.Shelf:
+                        DrawOpenShelves(canvas, c, fr, f.Z, f.Z + f.H, body);
+                        break;
+                }
+            }
+
             // 顶盖略浅一点，体块更有层次；固定排在柜体之后，旋转时不会被柜身盖掉
             if (f.H > 0.4)
             {
@@ -3887,11 +3978,178 @@ public sealed class FloorPlanRenderer
         }
     }
 
+    /// <summary>门叶数量：按柜子宽度分，每 0.55 m 一扇，宽了加门、窄了减门，不把单扇门拉长。</summary>
+    private static int FrontPanelCount(double length, double perPanel, int min, int max)
+    {
+        if (length <= 0.001)
+        {
+            return min;
+        }
+        return Math.Clamp((int)Math.Round(length / perPanel), min, max);
+    }
+
+    /// <summary>
+    /// 柜门：深色衬底 + 一块块独立门板，门缝是真实间隙，不是把一张门拉伸到整面。
+    /// 全部在局部坐标系里画，正面永远对着 +v，家具转到哪边门就朝哪边。
+    /// </summary>
+    private static void DrawDoorPanels(SKCanvas canvas, RenderContext ctx, FurnitureFrame fr,
+        double z0, double z1, int leaves, SKColor body)
+    {
+        var l = fr.Length;
+        var d = fr.Depth;
+        if (z1 - z0 < 0.12 || l < 0.12) return;
+
+        var uMargin = Math.Min(0.018, l * 0.04);
+        var zMargin = Math.Min(0.022, (z1 - z0) * 0.035);
+        const double gap = 0.006;
+        var usable = Math.Max(0.04, l - uMargin * 2);
+        leaves = Math.Clamp(leaves, 1, 8);
+        var leafW = (usable - gap * (leaves - 1)) / leaves;
+        if (leafW < 0.045)
+        {
+            leaves = 1;
+            leafW = usable;
+        }
+
+        // 衬底压深：门缝里透出来的是暗色，不会和门板糊成一片
+        DrawClayBox(canvas, ctx,
+            fr.Box(uMargin * 0.35, d, z0 + zMargin, l - uMargin * 0.35, d + 0.0015, z1 - zMargin),
+            Scale(body, 0.58f), 1.0f, 0.88f, 0.76f, 0.0);
+
+        for (var i = 0; i < leaves; i++)
+        {
+            var u0 = uMargin + i * (leafW + gap);
+            DrawClayBox(canvas, ctx,
+                fr.Box(u0, d + 0.0015, z0 + zMargin, u0 + leafW, d + 0.010, z1 - zMargin),
+                Scale(body, 1.05f), 1.04f, 0.96f, 0.86f, Math.Min(0.006, leafW * 0.06));
+        }
+
+        // 把手：每道门缝一处，短竖条；单门就靠右侧
+        var handleZ = z0 + (z1 - z0) * 0.55;
+        var handleHalf = Math.Min(0.055, (z1 - z0) * 0.12);
+        void Handle(double u)
+        {
+            DrawClayBox(canvas, ctx,
+                fr.Box(u - 0.006, d + 0.010, handleZ - handleHalf, u + 0.006, d + 0.019, handleZ + handleHalf),
+                C(0xB9A06A), 1.2f, 0.94f, 0.78f, 0.004);
+        }
+        if (leaves == 1)
+        {
+            Handle(l - uMargin - 0.035);
+        }
+        else
+        {
+            for (var i = 1; i < leaves; i++)
+                Handle(uMargin + i * leafW + (i - 0.5) * gap);
+        }
+    }
+
+    /// <summary>抽屉 / 对开门家电的横向分缝，把手是每格中间一根横条。</summary>
+    private static void DrawDrawerPanels(SKCanvas canvas, RenderContext ctx, FurnitureFrame fr,
+        double z0, double z1, int count, SKColor body)
+    {
+        var l = fr.Length;
+        var d = fr.Depth;
+        if (z1 - z0 < 0.1 || l < 0.1) return;
+
+        var uMargin = Math.Min(0.018, l * 0.04);
+        var zMargin = Math.Min(0.018, (z1 - z0) * 0.035);
+        const double gap = 0.006;
+        var usableH = Math.Max(0.04, (z1 - z0) - zMargin * 2);
+        count = Math.Clamp(count, 1, 6);
+        var panelH = (usableH - gap * (count - 1)) / count;
+        if (panelH < 0.035)
+        {
+            count = 1;
+            panelH = usableH;
+        }
+
+        DrawClayBox(canvas, ctx,
+            fr.Box(uMargin * 0.35, d, z0 + zMargin, l - uMargin * 0.35, d + 0.0015, z1 - zMargin),
+            Scale(body, 0.58f), 1.0f, 0.88f, 0.76f, 0.0);
+
+        for (var i = 0; i < count; i++)
+        {
+            var z = z0 + zMargin + i * (panelH + gap);
+            DrawClayBox(canvas, ctx,
+                fr.Box(uMargin, d + 0.0015, z, l - uMargin, d + 0.010, z + panelH),
+                Scale(body, 1.05f), 1.04f, 0.96f, 0.86f, 0.006);
+            var handleW = Math.Min(0.20, l * 0.34);
+            var hz = z + panelH * 0.72;
+            DrawClayBox(canvas, ctx,
+                fr.Box(l / 2 - handleW / 2, d + 0.010, hz - 0.006, l / 2 + handleW / 2, d + 0.019, hz + 0.006),
+                C(0xB9A06A), 1.2f, 0.94f, 0.78f, 0.004);
+        }
+    }
+
+    /// <summary>开放书架：深色内衬 + 一层层隔板，格数按宽度分。</summary>
+    private static void DrawOpenShelves(SKCanvas canvas, RenderContext ctx, FurnitureFrame fr,
+        double z0, double z1, SKColor body)
+    {
+        var l = fr.Length;
+        var d = fr.Depth;
+        if (z1 - z0 < 0.15 || l < 0.1) return;
+
+        var uMargin = Math.Min(0.016, l * 0.04);
+        var zMargin = Math.Min(0.02, (z1 - z0) * 0.03);
+        DrawClayBox(canvas, ctx,
+            fr.Box(uMargin, d, z0 + zMargin, l - uMargin, d + 0.0015, z1 - zMargin),
+            Scale(body, 0.5f), 1.0f, 0.86f, 0.74f, 0.0);
+
+        var shelves = Math.Clamp((int)Math.Round((z1 - z0) / 0.34), 2, 6);
+        for (var i = 1; i < shelves; i++)
+        {
+            var z = z0 + zMargin + (z1 - z0 - zMargin * 2) * i / shelves;
+            DrawClayBox(canvas, ctx,
+                fr.Box(uMargin, d + 0.0015, z - 0.010, l - uMargin, d + 0.030, z + 0.010),
+                Scale(body, 1.05f), 1.03f, 0.95f, 0.84f, 0.004);
+        }
+    }
+
+    /// <summary>正面圆形（洗衣机舱门 / 台盆）：投影后画成椭圆，跟着家具朝向走。</summary>
+    private static void DrawFrontOval(SKCanvas canvas, RenderContext ctx, FurnitureFrame fr,
+        double u, double v, double z, double radius, SKColor color, double strokeWidth, bool filled)
+    {
+        var (x, y) = fr.Map(u, v);
+        var p0 = ctx.Projector.Project(x, y, z);
+        var (ux, uy) = fr.Map(u + radius, v);
+        var pu = ctx.Projector.Project(ux, uy, z);
+        // 正面圆在竖直方向按 Z 取半径；之前误用 v 方向，投影后半径恒为 0，圆就画不出来
+        var pv = ctx.Projector.Project(x, y, z + radius);
+        var rx = Dist(p0, pu);
+        var ry = Dist(p0, pv);
+        if (rx < 0.5f || ry < 0.5f) return;
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Color = color,
+            Style = filled ? SKPaintStyle.Fill : SKPaintStyle.Stroke,
+            StrokeWidth = (float)(strokeWidth * ctx.Dpi)
+        };
+        canvas.DrawOval(new SKRect(p0.X - rx, p0.Y - ry, p0.X + rx, p0.Y + ry), paint);
+    }
+
     /// <summary>屏幕类白模：细面板 + 一块深色屏面，不画电视柜细节。</summary>
     private static void BuildScreenPanel(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        AddBox(ops, ctx, new Box3(f.X, f.Y, f.Z, f.X + f.W, f.Y + f.D, f.Z + f.H),
-            f.Color ?? C(0x1A1D22), 1.05f, 0.95f, 0.86f);
+        var fr = FurnitureFrame.Of(f);
+        var body = f.Color ?? C(0x1A1D22);
+        var l = fr.Length;
+        var d = fr.Depth;
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H), body, 1.05f, 0.95f, 0.86f, 0.06);
+            if (d > 0.012 && l > 0.08)
+            {
+                // 屏面在正面（+v）：电视 / 显示器换向后屏幕跟着转，不会还朝着原来的墙
+                var insetU = Math.Min(0.035, l * 0.05);
+                var insetZ = Math.Min(0.035, f.H * 0.06);
+                DrawClayBox(canvas, c,
+                    fr.Box(insetU, d, f.Z + insetZ, l - insetU, d + 0.006, f.Z + f.H - insetZ),
+                    C(0x0E1A24), 1.2f, 1.04f, 0.95f, 0.008);
+            }
+        });
     }
 
     private static void BuildBed(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
@@ -4310,17 +4568,28 @@ public sealed class FloorPlanRenderer
 
     private static void BuildMirror(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)
     {
-        var x0 = f.X;
-        var y0 = f.Y;
-        var x1 = f.X + f.W;
-        var z0 = f.Z;
-        var z1 = f.Z + f.H;
-        AddBox(ops, ctx, new Box3(x0, y0, z0, x1, y0 + 0.04, z1), C(0x6B4E36), 1.10f, 0.90f, 0.74f, 0.45);
-        AddBox(ops, ctx,
-            new Box3(x0 + 0.04, y0 + 0.04, z0 + 0.04, x1 - 0.04, y0 + 0.05, z1 - 0.04),
-            f.Color ?? C(0x9FC4D6), 1.22f, 1.04f, 0.95f, 0.48);
-        AddLine(ops, ctx, x0 + 0.08, y0 + 0.052, z0 + 0.10, x1 - 0.10, y0 + 0.052, z1 - 0.10,
-            new SKColor(255, 255, 255, 65), 1.4, 0.5);
+        var fr = FurnitureFrame.Of(f);
+        var l = fr.Length;
+        var d = Math.Max(0.02, fr.Depth);
+
+        AddFurnitureGroup(ops, ctx, f, (canvas, c) =>
+        {
+            DrawClayBox(canvas, c, fr.Box(0, 0, f.Z, l, d, f.Z + f.H),
+                C(0x6B4E36), 1.10f, 0.90f, 0.74f, 0.06);
+            DrawClayBox(canvas, c, fr.Box(0.035, d, f.Z + 0.035, l - 0.035, d + 0.006, f.Z + f.H - 0.035),
+                f.Color ?? C(0x9FC4D6), 1.22f, 1.04f, 0.95f, 0.008);
+            var (ax, ay) = fr.Map(0.08, d + 0.007);
+            var (bx, by) = fr.Map(l - 0.10, d + 0.007);
+            using var gloss = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = (float)(1.4 * c.Dpi),
+                Color = new SKColor(255, 255, 255, 65)
+            };
+            canvas.DrawLine(c.Projector.Project(ax, ay, f.Z + 0.10),
+                c.Projector.Project(bx, by, f.Z + f.H - 0.10), gloss);
+        });
     }
 
     private static void BuildShower(List<DrawOp> ops, FurnitureSpec f, RenderContext ctx)

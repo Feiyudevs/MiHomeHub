@@ -94,7 +94,36 @@
         <Grid x:Name="SceneHost">
             <Image x:Name="SceneImage" Stretch="Fill" />
 
-                    <Border Height="136" VerticalAlignment="Top" IsHitTestVisible="False">
+                    <!-- 3D 网页画布顶部让出 96px 给顶栏；这一条把网页自己的底色 / 暗角
+                         续到窗口最上沿，接缝与 WebView 首行像素对齐。网页加载中只铺纯底色，
+                         等遮罩开始淡出再叠暗角，避免接缝处出现色差。 -->
+                    <Border x:Name="TopBleedBase"
+                            Height="97.5"
+                            VerticalAlignment="Top"
+                            Background="#31538B"
+                            IsVisible="False"
+                            IsHitTestVisible="False">
+                        <Border.Transitions>
+                            <Transitions>
+                                <BrushTransition Property="Background" Duration="0:0:0.45" Easing="CubicEaseOut" />
+                            </Transitions>
+                        </Border.Transitions>
+                    </Border>
+                    <Image x:Name="TopBleedImage"
+                           Height="97.5"
+                           Stretch="Fill"
+                           VerticalAlignment="Top"
+                           Opacity="0"
+                           IsVisible="False"
+                           IsHitTestVisible="False">
+                        <Image.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.45" Easing="CubicEaseOut" />
+                            </Transitions>
+                        </Image.Transitions>
+                    </Image>
+
+                    <Border x:Name="TopFade" Height="136" VerticalAlignment="Top" IsHitTestVisible="False">
                         <Border.Background>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                 <GradientStop Color="#B3070B12" Offset="0" />
@@ -227,6 +256,28 @@
                             <Border Classes="BarBtn" ToolTip.Tip="编辑户型" PointerPressed="OnEditPressed">
                                 <Path Width="24" Height="24" Stretch="None" RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%" Data="{x:Static fp:PreviewIcons.PanelEditIcon}" />
                             </Border>
+                            <Panel>
+                                <Border x:Name="CeilBtn" Classes="BarBtn" ToolTip.Tip="3D 层高：墙体、家具按这个高度归一化" PointerPressed="OnCeilPressed">
+                                    <Path Width="24" Height="24" Stretch="None" RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%" Data="{x:Static fp:PreviewIcons.PanelHeightIcon}" />
+                                </Border>
+                                <Popup x:Name="CeilPopup" PlacementTarget="{Binding #CeilBtn}"
+                                       Placement="Bottom" HorizontalOffset="-96" VerticalOffset="10"
+                                       IsLightDismissEnabled="True">
+                                    <Border Background="#FA121A26" CornerRadius="12"
+                                            BorderBrush="#22FFFFFF" BorderThickness="1" Padding="14,12">
+                                        <StackPanel Spacing="6" Width="220">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Text="3D 层高" FontSize="12.5" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="CeilValueText" Grid.Column="1" Text="2.70 m"
+                                                           FontSize="12.5" Foreground="#FFC46B" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <Slider x:Name="CeilSlider" Minimum="1" Maximum="3"
+                                                    TickFrequency="0.05" IsSnapToTickEnabled="True"
+                                                    ValueChanged="OnCeilValueChanged" />
+                                        </StackPanel>
+                                    </Border>
+                                </Popup>
+                            </Panel>
                             <Border x:Name="Web3DBtn" Classes="BarBtn" ToolTip.Tip="2.5D / 3D 切换（3D 直接盖在当前预览上）" PointerPressed="OnWeb3DPressed">
                                 <Path Width="24" Height="24" Stretch="None" RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%" Data="{x:Static fp:PreviewIcons.PanelCubeIcon}" />
                             </Border>

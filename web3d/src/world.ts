@@ -3,8 +3,29 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import type { Bounds, PlanDocument, PlanOpening, PlanPoint, PlanRoom, PlanWall } from './types';
 import { Materials } from './materials';
 
-export interface RoomVisual {
-  spec: PlanRoom;
+let warmPool: THREE.CanvasTexture | null = null;
+
+/** 灯下暖光池：中心接近纯白、边缘全透明，叠在房间地面上做柔和的光晕。 */
+function warmPoolTexture(): THREE.CanvasTexture {
+  if (warmPool) return warmPool;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, 6, size / 2, size / 2, size * 0.52);
+  g.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  g.addColorStop(0.42, 'rgba(255, 255, 255, 0.86)');
+  g.addColorStop(0.75, 'rgba(255, 255, 255, 0.4)');
+  g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  warmPool = new THREE.CanvasTexture(canvas);
+  warmPool.colorSpace = THREE.SRGBColorSpace;
+  return warmPool;
+}
+
+export interface RoomVisual {  spec: PlanRoom;
   name: string;
   area: number;
   center: THREE.Vector3;
@@ -12,6 +33,8 @@ export interface RoomVisual {
   floor: THREE.Mesh;
   overlay: THREE.Mesh;
   overlayMaterial: THREE.MeshBasicMaterial;
+  /** 开灯时铺满整间房的暖沙色地面层，透明度由场景按灯态渐变。 */
+  warmMaterial: THREE.MeshBasicMaterial;
   line: THREE.Line;
 }
 
@@ -138,7 +161,7 @@ export function buildFloors(
     geometry.rotateX(Math.PI / 2);
 
     const floorMat = materials.floor(
-      room.FloorColor || '#c9ae8a',
+      room.FloorColor || '#aebccb',
       room.Pattern || 'Wood',
     );
     const mesh = new THREE.Mesh(geometry, floorMat);
@@ -148,16 +171,46 @@ export function buildFloors(
 
     const overlayGeo = new THREE.ShapeGeometry(shape, 6);
     overlayGeo.rotateX(Math.PI / 2);
+    // 暖光地面用一张中心亮、边缘散的贴图，开灯时才有灯下渐隐的光池，而不是整间糊成一块米粉。
+    overlayGeo.computeBoundingBox();
+    {
+      const bb = overlayGeo.boundingBox!;
+      const pos = overlayGeo.attributes.position;
+      const spanX = Math.max(bb.max.x - bb.min.x, 0.001);
+      const spanZ = Math.max(bb.max.z - bb.min.z, 0.001);
+      const uv = new Float32Array(pos.count * 2);
+      for (let i = 0; i < pos.count; i++) {
+        uv[i * 2] = (pos.getX(i) - bb.min.x) / spanX;
+        uv[i * 2 + 1] = (pos.getZ(i) - bb.min.z) / spanZ;
+      }
+      overlayGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    }
+
+    // 开灯暖地面：参考图里亮灯房间整间地板变成暖沙色，而不是灯下一小块光斑。
+    const warmMaterial = new THREE.MeshBasicMaterial({
+      color: 0xecc79a,
+      map: warmPoolTexture(),
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    warmMaterial.userData.target = 0;
+    const warm = new THREE.Mesh(overlayGeo.clone(), warmMaterial);
+    warm.position.y = 0.006;
+    warm.renderOrder = 1;
+    group.add(warm);
+
     const overlayMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7c5cfc,
+      color: 0x5f88d8,
       transparent: true,
       opacity: 0,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     const overlay = new THREE.Mesh(overlayGeo, overlayMaterial);
-    overlay.position.y = 0.008;
-    overlay.renderOrder = 1;
+    overlay.position.y = 0.01;
+    overlay.renderOrder = 2;
     overlay.userData.roomId = room.Id;
     group.add(overlay);
 
@@ -184,6 +237,7 @@ export function buildFloors(
       floor: mesh,
       overlay,
       overlayMaterial,
+      warmMaterial,
       line,
     });
   });
@@ -270,8 +324,13 @@ export function buildWalls(
       .filter((o) => o.b - o.a > 0.02)
       .sort((x, y) => x.a - y.a);
 
+    // 实墙顶上还要压一层和墙同宽的顶板：墙体先收掉这 2.2cm，
+    // 顶板才顶在最高处、侧面和墙面共面，不会在墙外多出一圈薄檐。
+    const CAP_H = 0.022;
+    const bodyTop = isGlass ? height : Math.max(0, height - CAP_H);
+
     const addSegment = (from: number, to: number, y0: number, y1: number) => {
-      const h = Math.min(y1, height) - y0;
+      const h = Math.min(y1, bodyTop) - y0;
       if (h < 0.012 || to - from < 0.012) return;
       // 2.5D 的玻璃墙是一层没有厚度的面。用薄盒会在每个墙端露出白色侧面，
       // 整屋看起来像一排玻璃柜；真正用平面，端头才不会冒竖线。
@@ -285,6 +344,7 @@ export function buildWalls(
         mesh.position.set(wall.At, y0 + h / 2, (from + to) / 2);
         mesh.rotation.y = Math.PI / 2;
       }
+      // 环境光/天光用阴影；房间灯的亮度另外用「房间光贴图」算，这里不必让玻璃挡光。
       mesh.castShadow = !isGlass;
       mesh.receiveShadow = !isGlass;
       wallGroup.add(mesh);
@@ -297,47 +357,53 @@ export function buildWalls(
       const top = Math.max(sill, Math.min(o.Top, height));
       if (sill > 0.015) addSegment(o.a, o.b, 0, sill);
       if (top < height - 0.015) addSegment(o.a, o.b, top, height);
-      addOpeningDetails(wallGroup, wall, o, height, materials, darkMainDoor, isGlass);
+      addOpeningDetails(wallGroup, wall, o, height, materials, darkMainDoor, isGlass, bodyMat);
       cursor = Math.max(cursor, o.b);
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
 
-    // 玻璃盒只在外圈顶部留一圈收边：墙与墙交汇处不再画竖线。
-    if (isGlass && outer) {
-      const topRail = new THREE.Mesh(
-        new THREE.BoxGeometry(b - a, 0.012, 0.018),
-        materials.railTop,
-      );
-      if (wall.AlongX) topRail.position.set((a + b) / 2, height - 0.006, wall.At);
-      else {
-        topRail.position.set(wall.At, height - 0.006, (a + b) / 2);
-        topRail.rotation.y = Math.PI / 2;
-      }
-      topRail.castShadow = false;
-      wallGroup.add(topRail);
+    // 所有墙顶压同一条高光收边：内外墙、玻璃墙与实墙亮度完全一致。
+    // 2cm 见方的细条就够，再宽就从「线」变成一条白带了。
+    // 抬高 1.5mm 压在实墙顶板之上，两个顶面不同面，才不会闪。
+    const railY = height - 0.01 + 0.0015;
+    const topRail = new THREE.Mesh(
+      new THREE.BoxGeometry(b - a, 0.02, 0.02),
+      materials.railTop,
+    );
+    if (wall.AlongX) topRail.position.set((a + b) / 2, railY, wall.At);
+    else {
+      topRail.position.set(wall.At, railY, (a + b) / 2);
+      topRail.rotation.y = Math.PI / 2;
+    }
+    topRail.castShadow = false;
+    wallGroup.add(topRail);
 
+    if (isGlass) {
       // 交汇处只留一丝极淡的竖向提示，不再描成白线。
-      for (const pos of [a + 0.003, b - 0.003]) {
-        const post = new THREE.Mesh(
-          new THREE.BoxGeometry(0.006, height, 0.01),
-          materials.rail,
-        );
-        if (wall.AlongX) post.position.set(pos, height / 2, wall.At);
-        else {
-          post.position.set(wall.At, height / 2, pos);
-          post.rotation.y = Math.PI / 2;
+      if (outer) {
+        for (const pos of [a + 0.003, b - 0.003]) {
+          const post = new THREE.Mesh(
+            new THREE.BoxGeometry(0.006, height, 0.01),
+            materials.rail,
+          );
+          if (wall.AlongX) post.position.set(pos, height / 2, wall.At);
+          else {
+            post.position.set(wall.At, height / 2, pos);
+            post.rotation.y = Math.PI / 2;
+          }
+          post.castShadow = false;
+          wallGroup.add(post);
         }
-        post.castShadow = false;
-        wallGroup.add(post);
       }
-    } else if (!isGlass) {
+    } else {
+      // 压顶和墙同宽（不再 +0.012 外挑），顶面就是墙顶，侧面顺着墙面往下走。
       const cap = new THREE.Mesh(
-        new THREE.BoxGeometry(b - a, 0.022, thickness + 0.012),
+        new THREE.BoxGeometry(b - a, CAP_H, thickness),
         materials.wallTop,
       );
-      if (wall.AlongX) cap.position.set((a + b) / 2, height - 0.011, wall.At);
+      if (wall.AlongX) cap.position.set((a + b) / 2, height - CAP_H / 2, wall.At);
       else {
-        cap.position.set(wall.At, height - 0.011, (a + b) / 2);
+        cap.position.set(wall.At, height - CAP_H / 2, (a + b) / 2);
         cap.rotation.y = Math.PI / 2;
       }
       wallGroup.add(cap);
@@ -360,6 +426,7 @@ function addOpeningDetails(
   materials: Materials,
   darkMainDoor: boolean,
   glassShell: boolean,
+  bodyMat: THREE.Material,
 ): void {
   const kind = (o.Kind || 'Door').toLowerCase();
   const isWindow = kind === 'window' || (o.Category || '').toLowerCase() === 'window';
@@ -371,14 +438,21 @@ function addOpeningDetails(
 
   if (isWindow) {
     // 极简窄边框：外框和中梃都收细，只留一道中竖梃把窗分成两列。
+    // 材质换成极淡的窗框专用料，整扇窗只隐约可见。
     const frameW = 0.012;
     const mullionW = 0.008;
     const paneH = Math.max(0.02, top - sill - frameW * 2);
     const paneW = Math.max(0.02, o.b - o.a - frameW * 2);
-    const frame = materials.frameBlue;
+    const frame = materials.frameWindow;
     const yy = sill + (top - sill) / 2;
     // 玻璃墙本身没有厚度，窗框不能按墙厚做深，否则两面向外各鼓出一截。
     const depth = glassShell ? 0.02 : thickness + 0.012;
+
+    // 整扇窗单独成组：挂上窗帘后按组隐藏，没帘的窗才保留淡轮廓。
+    // 隐藏时要把洞口的尺寸和墙料一并记下来，帘子那侧才知道用什么把洞补平。
+    const win = new THREE.Group();
+    win.userData.windowOpening = { a: o.a, b: o.b, sill, top, body: bodyMat };
+    group.add(win);
 
     const bar = (
       w: number,
@@ -395,7 +469,7 @@ function addOpeningDetails(
       }
       mesh.castShadow = false;
       mesh.receiveShadow = false;
-      group.add(mesh);
+      win.add(mesh);
     };
 
     bar(frameW, top - sill, o.a + frameW / 2, yy);
@@ -408,14 +482,14 @@ function addOpeningDetails(
 
     const pane = new THREE.Mesh(
       new THREE.PlaneGeometry(paneW, paneH),
-      glassShell ? materials.windowGlass : materials.glassSoft,
+      materials.windowGlass,
     );
     if (wall.AlongX) pane.position.set((o.a + o.b) / 2, yy, wall.At);
     else {
       pane.position.set(wall.At, yy, (o.a + o.b) / 2);
       pane.rotation.y = Math.PI / 2;
     }
-    group.add(pane);
+    win.add(pane);
 
     // 窗台压到最薄，和窄框连成一条干净的边。
     bar(o.b - o.a, 0.012, (o.a + o.b) / 2, sill + 0.006, depth + 0.02);
@@ -445,6 +519,7 @@ function addOpeningDetails(
       post.position.set(wall.At, sill + (top - sill) / 2, pos);
       post.rotation.y = Math.PI / 2;
     }
+    post.userData.doorFrame = true;   // 关「门」时连门套一起收
     group.add(post);
   }
   const header = new THREE.Mesh(
@@ -456,7 +531,27 @@ function addOpeningDetails(
     header.position.set(wall.At, top - 0.015, (o.a + o.b) / 2);
     header.rotation.y = Math.PI / 2;
   }
+  header.userData.doorFrame = true;
   group.add(header);
+
+  // 门洞补墙：关掉「显示门」时把洞口填成一段墙，视觉上就是一道完整的墙
+  const fillerH = top - sill;
+  const filler = new THREE.Mesh(
+    glassShell
+      ? new THREE.PlaneGeometry(o.b - o.a, fillerH)
+      : new THREE.BoxGeometry(o.b - o.a, fillerH, thickness),
+    bodyMat,
+  );
+  if (wall.AlongX) filler.position.set((o.a + o.b) / 2, sill + fillerH / 2, wall.At);
+  else {
+    filler.position.set(wall.At, sill + fillerH / 2, (o.a + o.b) / 2);
+    filler.rotation.y = Math.PI / 2;
+  }
+  filler.castShadow = !glassShell;
+  filler.receiveShadow = !glassShell;
+  filler.visible = false;
+  filler.userData.doorFiller = true;
+  group.add(filler);
 
   const hingeAtFrom = !o.HingeAtEnd;
   const hingePos = hingeAtFrom ? o.a : o.b;
@@ -479,6 +574,7 @@ function addOpeningDetails(
     .normalize();
 
   const pivot = new THREE.Group();
+  pivot.userData.doorLeaf = true;   // 供「显示门」开关整组隐藏
   pivot.position.set(
     wall.AlongX ? hingePos : wall.At,
     Math.max(0, o.Sill),
@@ -912,15 +1008,10 @@ export function buildBase(
   glow.rotation.x = -Math.PI / 2;
   glow.position.set(bounds.centerX, -0.31, bounds.centerZ);
   group.add(glow);
+  group.userData.glow = glow;
 
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(bounds.width + 2, bounds.depth + 2),
-    new THREE.ShadowMaterial({ opacity: 0.12 }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.set(bounds.centerX, -0.39, bounds.centerZ);
-  shadow.receiveShadow = true;
-  group.add(shadow);
+  // 房子外面不投阴影：模型是悬浮的玻璃盒子，地面上出现一片影子反而假。
+  // 室内的阴影仍然落在地板/家具上（它们各自 receiveShadow）。
 
   return group;
 }
@@ -948,25 +1039,36 @@ function glowTexture(): THREE.CanvasTexture {
 
 export interface LabelEntry {
   roomId: string;
+  /** 与左侧房间列表一致的标识：有房间 Id 用 Id，纯文字标签用 label:序号。 */
+  key: string;
+  /** 标签落点：没有房间包围盒的开放空间靠这个坐标聚焦。 */
+  x: number;
+  z: number;
   mesh: THREE.Sprite;
   texture: THREE.CanvasTexture;
+  /** 面积档位：大房间的字略大一点，和 2.5D 一致。 */
+  scale: number;
+  /** 悬停 / 选中时的放大过渡值，0–1。 */
+  hover: number;
 }
 
 export function buildRoomLabels(
   plan: PlanDocument,
   rooms: RoomVisual[],
   night: boolean,
+  /** 房间名离地高度：抬高到家具上方，避免被床、柜子挡住。 */
+  height = 0.045,
 ): { group: THREE.Group; entries: LabelEntry[] } {
   const group = new THREE.Group();
   group.name = 'labels';
   const entries: LabelEntry[] = [];
 
-  const add = (text: string, x: number, z: number, roomId: string, scale = 1) => {
+  const add = (text: string, x: number, z: number, roomId: string, key: string, scale = 1) => {
     if (!text.trim()) return;
     const made = makeLabelMesh(text, night, scale);
-    made.mesh.position.set(x, 0.045, z);
+    made.mesh.position.set(x, height, z);
     group.add(made.mesh);
-    entries.push({ roomId, mesh: made.mesh, texture: made.texture });
+    entries.push({ roomId, key, x, z, mesh: made.mesh, texture: made.texture, scale, hover: 0 });
   };
 
   rooms.forEach((room) => {
@@ -975,12 +1077,14 @@ export function buildRoomLabels(
       typeof room.spec.LabelX === 'number' && typeof room.spec.LabelY === 'number';
     const x = hasOwn ? (room.spec.LabelX as number) : room.center.x;
     const z = hasOwn ? (room.spec.LabelY as number) : room.center.z;
-    add(room.name, x, z, room.spec.Id, room.area > 24 ? 1.15 : 1);
+    add(room.name, x, z, room.spec.Id, room.spec.Id, room.area > 24 ? 1.15 : 1);
   });
 
+  let labelIndex = 0;
   for (const label of plan.RoomLabels || []) {
     if (!label.Text.trim()) continue;
-    add(label.Text, label.X, label.Y, '', 0.95);
+    add(label.Text, label.X, label.Y, '', `label:${labelIndex}`, 0.95);
+    labelIndex += 1;
   }
 
   return { group, entries };
@@ -991,27 +1095,53 @@ function makeLabelMesh(
   night: boolean,
   scale: number,
 ): { mesh: THREE.Sprite; texture: THREE.CanvasTexture } {
-  const fontSize = 64;
-  const pad = 28;
+  const fontSize = 48;
+  const spacing = 4;
+  const padX = 26;
   const canvas = document.createElement('canvas');
   const measure = canvas.getContext('2d')!;
-  const font = `600 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
+  const font = `500 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
   measure.font = font;
-  const textWidth = Math.ceil(measure.measureText(text).width);
-  canvas.width = Math.max(96, textWidth + pad * 2);
-  canvas.height = 112;
+  const chars = Array.from(text);
+  const textWidth =
+    Math.ceil(measure.measureText(text).width) + spacing * Math.max(0, chars.length - 1);
+  canvas.width = Math.max(112, textWidth + padX * 2);
+  canvas.height = 96;
   const ctx = canvas.getContext('2d')!;
   ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = night ? 'rgba(240,244,252,0.7)' : 'rgba(30,38,54,0.48)';
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 2);
+  ctx.letterSpacing = `${spacing}px`;
+
+  // 胶囊磨砂底板 + 细描边 + 轻阴影：叠在墙面 / 家具上时浅色和夜景都读得清，又不抢画面。
+  const inset = 6;
+  const w = canvas.width - inset * 2;
+  const h = canvas.height - inset * 2;
+  const radius = h / 2;
+  ctx.save();
+  ctx.shadowColor = night ? 'rgba(0, 0, 0, 0.45)' : 'rgba(36, 48, 70, 0.2)';
+  ctx.shadowBlur = 8;
+  ctx.shadowOffsetY = 2;
+  ctx.beginPath();
+  ctx.roundRect(inset, inset, w, h, radius);
+  ctx.fillStyle = night ? 'rgba(20, 28, 44, 0.6)' : 'rgba(255, 255, 255, 0.72)';
+  ctx.fill();
+  ctx.restore();
+  ctx.beginPath();
+  ctx.roundRect(inset + 0.75, inset + 0.75, w - 1.5, h - 1.5, radius);
+  ctx.strokeStyle = night ? 'rgba(160, 185, 220, 0.26)' : 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = night ? 'rgba(230, 239, 252, 0.95)' : 'rgba(45, 60, 86, 0.92)';
+  // letterSpacing 会在末字后多算一份间距，中心右移半格抵消。
+  ctx.fillText(text, canvas.width / 2 + spacing / 2, canvas.height / 2 + 1);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
 
-  const worldHeight = 0.34 * scale;
+  const worldHeight = 0.2 * scale;
   const worldWidth = (worldHeight * canvas.width) / canvas.height;
   // 2.5D 的房间名是屏幕方向的正字，不是躺在地板上的斜字。
   // 用 Sprite 始终面向相机，转到任何角度都保持可读。
@@ -1020,11 +1150,13 @@ function makeLabelMesh(
       map: texture,
       transparent: true,
       depthWrite: false,
-      depthTest: true,
-      opacity: night ? 0.82 : 0.62,
+      // 房间名始终浮在最上层、正面朝相机：不随户型旋转，也不被墙体和家具裁掉。
+      depthTest: false,
+      // 透明度已画进底板和文字里，这里不再整体压暗，避免字发灰。
+      opacity: 1,
     }),
   );
   mesh.scale.set(worldWidth, worldHeight, 1);
-  mesh.renderOrder = 3;
+  mesh.renderOrder = 5;
   return { mesh, texture };
 }

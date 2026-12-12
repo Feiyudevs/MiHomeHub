@@ -5,7 +5,9 @@
              x:Class="MiHomeHub.Views.UpdateDetailsDialogView"
              x:DataType="vm:MainViewModel">
     <!-- 更新详情：标题栏提示条点「查看详情」后的普通弹窗（可稍后再装，不阻塞使用） -->
-    <ctl:DialogPopup CardWidth="560" Title="{Binding UpdateDialogTitle}"
+    <!-- 宽度按主窗口宽度的 0.5 跟着放大（560~840），版本说明不再套固定高度的小滚动框：
+         正文直接交给弹窗自己的滚动区，窗口越高一次能看的行数越多 -->
+    <ctl:DialogPopup CardWidth="560" CardWidthRatio="0.5" Title="{Binding UpdateDialogTitle}"
                      Subtitle="升级会保留设置与登录态"
                      IsOpen="{Binding IsUpdateDetailsOpen}"
                      CloseCommand="{Binding CloseUpdateDetailsCommand}">
@@ -13,26 +15,23 @@
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
                 <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                    <Button Grid.Column="1" Classes="BtnGhost" Height="34" Content="网盘下载"
+                    <Button Grid.Column="1" Classes="BtnGhost" Height="34" Content="跳过此版本"
+                            Command="{Binding SkipUpdateVersionCommand}" Margin="0,0,8,0" />
+                    <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="网盘下载"
                             Command="{Binding OpenUrlCommand}" CommandParameter="{Binding UpdateDiskUrl}"
                             IsVisible="{Binding HasUpdateDiskUrl}" Margin="0,0,8,0" />
-                    <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="稍后"
-                            Command="{Binding CloseUpdateDetailsCommand}" />
-                    <Button Grid.Column="3" Classes="BtnPrimary" Height="34" Margin="8,0,0,0"
+                    <Button Grid.Column="3" Classes="BtnPrimary" Height="34"
                             Content="立即更新" Command="{Binding InstallUpdateCommand}" />
                 </Grid>
             </Border>
         </ctl:DialogPopup.Footer>
         <StackPanel Spacing="12">
-            <TextBlock Text="{Binding UpdateStatusText}" FontSize="13.5" FontWeight="Normal"
+            <TextBlock Text="{Binding UpdateStatusText}" FontSize="14.5" FontWeight="Normal"
                        Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap"
                        IsVisible="{Binding ShowUpdateStatusBody}" />
-            <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="12" Padding="14,12"
-                    IsVisible="{Binding UpdateNotes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto">
-                    <TextBlock Text="{Binding UpdateNotes}" Classes="Hint Sub" TextWrapping="Wrap" />
-                </ScrollViewer>
-            </Border>
+            <TextBlock Text="{Binding UpdateNotes}" Classes="Hint Sub" FontSize="14" LineHeight="24"
+                       TextWrapping="Wrap"
+                       IsVisible="{Binding UpdateNotes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <!-- 下载中：圆形进度环（与关于页卡片同一套观感） -->
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
                         IsVisible="{Binding IsUpdateBusy}">

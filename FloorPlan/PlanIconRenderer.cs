@@ -365,6 +365,101 @@ public static class PlanIconRenderer
                 using (var p = Fill(warm)) c.DrawCircle(20, 22, 2.6f, p);
                 break;
 
+            case "KitchenIsland":
+                // 岛台：一块外挑台面 + 两把吧凳，和靠墙橱柜区分开
+                Round(c, 8, 16, 48, 24, 4, body, line);
+                Round(c, 12, 22, 40, 12, 3, alt);
+                using (var p = Fill(alt)) using (var s = Stroke(line, 1.3f))
+                {
+                    c.DrawCircle(20, 47, 5, p);
+                    c.DrawCircle(20, 47, 5, s);
+                    c.DrawCircle(44, 47, 5, p);
+                    c.DrawCircle(44, 47, 5, s);
+                }
+                break;
+
+            case "BathroomVanity":
+                Round(c, 10, 16, 44, 32, 4, body, line);
+                using (var p = Fill(alt)) using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawOval(new SKRect(22, 22, 42, 36), p);
+                    c.DrawOval(new SKRect(22, 22, 42, 36), s);
+                }
+                using (var s = Stroke(line, 1.3f)) c.DrawLine(32, 36, 32, 44, s);
+                break;
+
+            case "GasWaterHeater":
+                Round(c, 20, 8, 24, 36, 5, body, line);
+                Round(c, 23, 12, 18, 14, 3, alt);
+                using (var s = Stroke(line, 1.4f))
+                {
+                    c.DrawLine(27, 44, 27, 54, s);
+                    c.DrawLine(37, 44, 37, 54, s);
+                }
+                break;
+
+            case "ElectricWaterHeater":
+                // 横桶：圆头长胶囊，和竖着的燃气热水器一眼分开
+                Round(c, 6, 22, 52, 20, 10, body, line);
+                using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(16, 24, 16, 40, s);
+                    c.DrawLine(48, 24, 48, 40, s);
+                }
+                using (var p = Fill(warm)) c.DrawCircle(44, 32, 2.4f, p);
+                break;
+
+            case "RangeHood":
+                Round(c, 12, 28, 40, 14, 3, body, line);
+                Round(c, 24, 8, 16, 20, 2, alt, line, 1.2f);
+                using (var s = Stroke(line, 1.2f)) c.DrawLine(16, 36, 48, 36, s);
+                break;
+
+            case "AirPurifier":
+                Round(c, 20, 10, 24, 44, 8, body, line);
+                using (var p = Fill(alt)) using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawOval(new SKRect(24, 14, 40, 24), p);
+                    c.DrawOval(new SKRect(24, 14, 40, 24), s);
+                }
+                using (var s = Stroke(line, 1.1f))
+                {
+                    c.DrawLine(25, 32, 39, 32, s);
+                    c.DrawLine(25, 38, 39, 38, s);
+                    c.DrawLine(25, 44, 39, 44, s);
+                }
+                break;
+
+            case "Box":
+                Round(c, 14, 14, 36, 36, 4, body, line);
+                break;
+
+            case "Cylinder":
+                using (var p = Fill(Soft(light))) c.DrawCircle(32, 32, 18, p);
+                using (var s = Stroke(line, 1.6f))
+                {
+                    c.DrawCircle(32, 32, 18, s);
+                    c.DrawOval(new SKRect(14, 20, 50, 30), s);
+                }
+                break;
+
+            case "Sphere":
+                using (var p = Fill(body)) using (var s = Stroke(line, 1.6f))
+                {
+                    c.DrawCircle(32, 32, 18, p);
+                    c.DrawCircle(32, 32, 18, s);
+                }
+                using (var s = Stroke(line, 1.2f)) c.DrawOval(new SKRect(18, 22, 46, 42), s);
+                break;
+
+            case "Disc":
+                using (var s = Stroke(line, 1.6f))
+                {
+                    c.DrawCircle(32, 32, 19, s);
+                    c.DrawCircle(32, 32, 12, s);
+                }
+                break;
+
             default:
                 Round(c, 16, 16, 32, 32, 6, body, line);
                 break;

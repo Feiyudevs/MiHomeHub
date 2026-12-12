@@ -97,6 +97,12 @@ public static class AppSettingsStore
     public static bool FloorPlanShowLabels { get; private set; } = true;
     public static bool FloorPlanShowDoors { get; private set; } = true;
 
+    /// <summary>3D 视图的层高（米）：墙体、家具、设备按它归一化。</summary>
+    public static double FloorPlanCeiling { get; private set; } = 2.7;
+
+    /// <summary>上次在总览位铺的是不是 3D 画布：记下来，下次进总览默认还是那个状态。</summary>
+    public static bool FloorPlanWeb3D { get; private set; }
+
     /// <summary>墙体模糊：null = 还没选过（跟随方案），true / false = 用户在总览里定过的。</summary>
     public static bool? FloorPlanWallBlur { get; private set; }
 
@@ -334,6 +340,10 @@ public static class AppSettingsStore
                 FloorPlanShowLabels = fpsl.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanShowDoors", out var fpsdr))
                 FloorPlanShowDoors = fpsdr.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanCeiling", out var fpch) && fpch.ValueKind == JsonValueKind.Number)
+                FloorPlanCeiling = Math.Clamp(fpch.GetDouble(), 1.0, 3.0);
+            if (root.TryGetProperty("floorPlanWeb3D", out var fp3d))
+                FloorPlanWeb3D = fp3d.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("floorPlanWallBlur", out var fpwb) &&
                 fpwb.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 FloorPlanWallBlur = fpwb.ValueKind == JsonValueKind.True;
@@ -534,6 +544,23 @@ public static class AppSettingsStore
         FloorPlanShowDevices = showDevices;
         FloorPlanShowLabels = showLabels;
         FloorPlanShowDoors = showDoors;
+        Save();
+    }
+
+    /// <summary>3D 层高：改一次记一次，下次开 3D 还是这个高度。</summary>
+    public static void SetFloorPlanCeiling(double height)
+    {
+        var value = Math.Clamp(height, 1.0, 3.0);
+        if (Math.Abs(FloorPlanCeiling - value) < 0.001) return;
+        FloorPlanCeiling = value;
+        Save();
+    }
+
+    /// <summary>记住总览位铺的是 2.5D 还是 3D 画布；只跟随用户主动点的立方体按钮。</summary>
+    public static void SetFloorPlanWeb3D(bool on)
+    {
+        if (FloorPlanWeb3D == on) return;
+        FloorPlanWeb3D = on;
         Save();
     }
 
@@ -835,6 +862,8 @@ public static class AppSettingsStore
             floorPlanShowDevices = FloorPlanShowDevices,
             floorPlanShowLabels = FloorPlanShowLabels,
             floorPlanShowDoors = FloorPlanShowDoors,
+            floorPlanCeiling = FloorPlanCeiling,
+            floorPlanWeb3D = FloorPlanWeb3D,
             floorPlanWallBlur = FloorPlanWallBlur,
             floorPlanEditorShowGrid = FloorPlanEditorShowGrid,
             floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,

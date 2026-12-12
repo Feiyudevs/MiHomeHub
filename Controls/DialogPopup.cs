@@ -34,6 +34,18 @@ public class DialogPopup : ContentControl
     public static readonly StyledProperty<double> CardWidthProperty =
         AvaloniaProperty.Register<DialogPopup, double>(nameof(CardWidth), 760);
 
+    /// <summary>
+    /// 卡片宽度按宿主宽度的比例走（0 = 关，保持 CardWidth 固定值）。
+    /// 主窗口放大后固定宽度会显得很小，设成 0.4~0.5 就能跟着窗口一起长；
+    /// 下限仍是 CardWidth，上限是它的 1.5 倍，免得大屏上被拉成一整条。
+    /// </summary>
+    public static readonly StyledProperty<double> CardWidthRatioProperty =
+        AvaloniaProperty.Register<DialogPopup, double>(nameof(CardWidthRatio), 0d);
+
+    /// <summary>模板里真正生效的卡片宽度：由 <see cref="CardWidth"/> 与 <see cref="CardWidthRatio"/> 算出来。</summary>
+    public static readonly StyledProperty<double> CardWidthAppliedProperty =
+        AvaloniaProperty.Register<DialogPopup, double>(nameof(CardWidthApplied), 0d);
+
     /// <summary>卡片固定高度（双击 0/NaN 则按内容自适应，受 CardMaxHeight 限制）。设置页用固定值避免切 Tab 时尺寸跳动。</summary>
     public static readonly StyledProperty<double> CardHeightProperty =
         AvaloniaProperty.Register<DialogPopup, double>(nameof(CardHeight), double.NaN);
@@ -90,6 +102,18 @@ public class DialogPopup : ContentControl
     {
         get => GetValue(CardWidthProperty);
         set => SetValue(CardWidthProperty, value);
+    }
+
+    public double CardWidthRatio
+    {
+        get => GetValue(CardWidthRatioProperty);
+        set => SetValue(CardWidthRatioProperty, value);
+    }
+
+    public double CardWidthApplied
+    {
+        get => GetValue(CardWidthAppliedProperty);
+        set => SetValue(CardWidthAppliedProperty, value);
     }
 
     public double CardHeight
@@ -182,21 +206,35 @@ public class DialogPopup : ContentControl
             UpdateHeaderCursor();
         }
 
-        ApplyCardMaxHeight();
+        ApplyCardSize();
     }
 
     /// <summary>
-    /// 卡片最高高度：取 CardMaxHeight，但不超过宿主高度（上下各留 12 给投影和呼吸）。
+    /// 卡片尺寸：宽度按 CardWidthRatio 跟宿主一起长（比例关掉时就是固定 CardWidth）；
+    /// 最高高度取 CardMaxHeight，但不超过宿主高度（上下各留 12 给投影和呼吸）。
     /// 正文按内容撑开，窗口够高时不必再压一条滚动条；窗口被拖小时卡片跟着收，
     /// 不会上下两头被裁掉、标题栏和按钮跑出可视区。
     /// </summary>
-    private void ApplyCardMaxHeight()
+    private void ApplyCardSize()
     {
+        var ratio = CardWidthRatio;
+
+        // 宽度：宿主宽 × 比例，夹在 [CardWidth, CardWidth × 1.5]
+        var width = CardWidth;
+        if (ratio > 0 && Bounds.Width > 0)
+            width = Math.Clamp(Bounds.Width * ratio, CardWidth, CardWidth * 1.5);
+        if (Math.Abs(CardWidthApplied - width) > 0.5)
+            CardWidthApplied = width;
+
         if (_card is null) return;
 
         var max = CardMaxHeight;
         if (Bounds.Height > 0)
+        {
+            // 跟着宿主一起放大：大窗里正文能一次多显示几行，不必挤在一条小滚动条里
+            if (ratio > 0) max = Math.Max(max, Bounds.Height * 0.72);
             max = Math.Min(max, Math.Max(240, Bounds.Height - 24));
+        }
 
         _card.MaxHeight = max;
     }
@@ -287,17 +325,19 @@ public class DialogPopup : ContentControl
         }
         else if (change.Property == BoundsProperty && _card is not null)
         {
-            // 宿主尺寸变了：卡片的上限跟着收放，挪过的卡片也收回弹窗范围内
-            ApplyCardMaxHeight();
+            // 宿主尺寸变了：卡片的宽度上限跟着收放，挪过的卡片也收回弹窗范围内
+            ApplyCardSize();
             if (CurrentCardOffset() != default)
             {
                 var offset = ClampCardOffset(CurrentCardOffset());
                 _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
             }
         }
-        else if (change.Property == CardMaxHeightProperty)
+        else if (change.Property == CardMaxHeightProperty
+                 || change.Property == CardWidthProperty
+                 || change.Property == CardWidthRatioProperty)
         {
-            ApplyCardMaxHeight();
+            ApplyCardSize();
         }
     }
 

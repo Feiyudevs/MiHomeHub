@@ -123,7 +123,26 @@ public enum FurnitureKind
     AirConditionerFloor,
     Shelf,
     WallArt,
-    Curtain
+    Curtain,
+
+    // ---------- 以下是后补的家具 / 家电 / 通用体块，全部追加在末尾，老方案里的枚举名照旧 ----------
+    /// <summary>中岛台：厨房里独立摆的一块台面，可带吧凳。</summary>
+    KitchenIsland,
+    /// <summary>浴室柜：带台盆和抽屉的落地柜，和洗手台（只有台面 + 盆）分开。</summary>
+    BathroomVanity,
+    /// <summary>燃气热水器：壁挂箱体，底下两根水管。</summary>
+    GasWaterHeater,
+    /// <summary>电热水器：壁挂横桶。</summary>
+    ElectricWaterHeater,
+    /// <summary>吸油烟机：壁挂烟机 + 上方风管。</summary>
+    RangeHood,
+    /// <summary>空气净化器：落地小方桶，正面进风、顶面出风。</summary>
+    AirPurifier,
+    /// <summary>通用体块：矩形 / 圆柱 / 圆球 / 圆盘，缺模型时先摆个体量看比例。</summary>
+    Box,
+    Cylinder,
+    Sphere,
+    Disc
 }
 
 public sealed record FurnitureSpec(
@@ -136,7 +155,10 @@ public sealed record FurnitureSpec(
     double Z = 0,
     SKColor? Color = null,
     double Rotation = 0,
-    double Glow = 1);
+    double Glow = 1,
+    bool Flipped = false,
+    /// <summary>岛台 / 餐桌要不要带凳子：false 时 3D 只出一张台面。</summary>
+    bool WithSeats = true);
 
 public enum DeviceIconKind
 {
@@ -230,7 +252,7 @@ public sealed class DeviceSpec
     public bool IsOn { get; set; }
 
     /// <summary>
-    /// 窗帘点位的帘层。非窗帘点位为空；单层窗帘只有 Blackout 一层，
+    /// 窗帘点位的帘层。非窗帘点位为空；单层窗帘只有一层，可以是布帘也可以是纱帘，
     /// 双层窗帘按 Blackout + Sheer 两层各自绑定电机、各自开合。
     /// </summary>
     public List<CurtainLayerSpec> CurtainLayers { get; init; } = new();
@@ -413,9 +435,9 @@ public static partial class FloorPlanSamples
         double h,
         double z = 0,
         SKColor? color = null,
-        double rotation = 0)
+        bool flipped = false)
     {
-        scene.Furniture.Add(new FurnitureSpec(kind, x, y, w, d, h, z, color, rotation));
+        scene.Furniture.Add(new FurnitureSpec(kind, x, y, w, d, h, z, color, Flipped: flipped));
     }
 
     private static Point2[] Rect(double x0, double y0, double x1, double y1) =>

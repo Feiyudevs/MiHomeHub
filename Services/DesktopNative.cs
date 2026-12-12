@@ -66,6 +66,7 @@ internal static class DesktopNative
     public const int DWMNCRP_ENABLED = 2;
     public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;
+    public const int DWMWCP_ROUNDSMALL = 3;
 
     // ---- SetWindowCompositionAttribute（未文档化） ----
     public const int WCA_ACCENT_POLICY = 19;
@@ -85,6 +86,7 @@ internal static class DesktopNative
     public const int MDT_EFFECTIVE_DPI = 0;
 
     public const uint GW_HWNDPREV = 3;
+
 
     // ---- 窗口消息（Z 序 / 激活） ----
     public const uint WM_MOUSEACTIVATE = 0x0021;
@@ -391,6 +393,9 @@ internal static class DesktopNative
     public static extern nint GetWindow(nint hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
+    public static extern nint GetParent(nint hWnd);
+
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsIconic(nint hWnd);
 
@@ -402,6 +407,9 @@ internal static class DesktopNative
     // ---- 区域（圆角裁切） ----
     [DllImport("gdi32.dll")]
     public static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int w, int h);
+
+    [DllImport("gdi32.dll")]
+    public static extern nint CreateRectRgn(int left, int top, int right, int bottom);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

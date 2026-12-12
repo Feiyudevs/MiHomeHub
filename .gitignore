@@ -102,3 +102,10 @@ web3d/dist/
 web3d/public/plan.local.json
 web3d/public/plan.json
 web3d/.dev.log*
+
+# 根目录调试截图与临时产物（仅本机）
+/_*.png
+/_*.html
+/_*.txt
+*.err
+.tmp_*/

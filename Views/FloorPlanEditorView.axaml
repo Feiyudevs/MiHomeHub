@@ -1701,6 +1701,19 @@
                                                         </StackPanel>
                                                     </Border>
                                                 </StackPanel>
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Classes="PanelLabel" Text="窗型" />
+                                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                                        <Border Grid.Column="0" x:Name="WindowNormal" Classes="ActBtn"
+                                                                PointerPressed="OnWindowNormal" ToolTip.Tip="保留窗台的普通窗">
+                                                            <TextBlock Text="普通窗" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="1" x:Name="WindowFloor" Classes="ActBtn"
+                                                                PointerPressed="OnWindowFloor" ToolTip.Tip="窗台到地，顶到层高下沿">
+                                                            <TextBlock Text="落地窗" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                    </Grid>
+                                                </StackPanel>
                                                 <TextBlock Classes="PanelLabel" x:Name="DoorWidthLabel" Text="宽度 900 mm" />
                                                 <NumericUpDown x:Name="DoorWidthNum" Minimum="400" Maximum="2200"
                                                                Increment="50" FormatString="0" Value="900" />

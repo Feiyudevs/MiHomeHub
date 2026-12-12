@@ -6,5 +6,5 @@
     <!-- 户型工作区：2.5D 总览 / 户型编辑器两页在同一块区域里来回跳，
          取代过去各开一扇独立窗口的做法（任务栏里不再多出好几个 MiHomeHub）。
          两页第一次用到才创建，之后一直留着，切回去时缩放、方案、选中状态都还在。 -->
-    <Panel x:Name="Root" Background="Transparent" />
+    <Panel x:Name="Root" Background="#080D14" />
 </UserControl>

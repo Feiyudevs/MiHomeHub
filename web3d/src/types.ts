@@ -51,7 +51,17 @@ export interface PlanFurniture {
   Z?: number;
   Color?: string | null;
   Rotation?: number;
+  /** true = 正面翻到另一侧；W / D 仍是世界包围盒，不交换。 */
+  Flipped?: boolean;
+  /** 岛台 / 餐桌带不带凳子：缺省按带处理，老户型不受影响。 */
+  WithSeats?: boolean;
   Glow?: number;
+}
+
+/** 窗帘点位的帘层：单层只有布帘，双层是布帘 + 纱帘各绑一台电机。 */
+export interface PlanCurtainLayer {
+  Role?: string;
+  Motors?: Array<{ Did?: string; Siid?: number }>;
 }
 
 export interface PlanDevice {
@@ -64,7 +74,7 @@ export interface PlanDevice {
   RoomId?: string;
   IsOn: boolean;
   BoundDids?: string[];
-  CurtainLayers?: unknown[];
+  CurtainLayers?: PlanCurtainLayer[] | null;
 }
 
 export interface PlanRoomLabel {
@@ -171,6 +181,8 @@ export function normalizePlan(raw: unknown): PlanDocument {
         H: Math.max(0.01, num(f.H, 0.5)),
         Z: num(f.Z),
         Rotation: num(f.Rotation),
+        Flipped: Boolean(f.Flipped),
+        WithSeats: f.WithSeats !== false,
         Glow: num(f.Glow, 1),
       }))
       .filter((f) => f.W > 0 && f.D > 0 && f.H > 0),
@@ -185,6 +197,18 @@ export function normalizePlan(raw: unknown): PlanDocument {
         Z: num(d.Z, 2.4),
         RoomId: String(d.RoomId ?? ''),
         IsOn: Boolean(d.IsOn),
+        // 帘层只认布帘 / 纱帘两种；老点位没有这个字段时给空数组，3D 里按单层布帘处理。
+        CurtainLayers: Array.isArray(d.CurtainLayers)
+          ? d.CurtainLayers
+              .map((layer) => ({
+                Role: layer?.Role === 'Sheer' ? 'Sheer' : 'Blackout',
+                Motors: Array.isArray(layer?.Motors)
+                  ? layer.Motors
+                      .map((motor) => ({ Did: String(motor?.Did ?? ''), Siid: Number(motor?.Siid) || 0 }))
+                      .filter((motor) => motor.Did)
+                  : [],
+              }))
+          : [],
       }))
       .filter((d) => Number.isFinite(d.X) && Number.isFinite(d.Y)),
     RoomLabels: Array.isArray(src.RoomLabels)

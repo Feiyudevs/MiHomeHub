@@ -105,6 +105,9 @@ public sealed class FloorPlanDocument
         /// <summary>门扇朝墙的哪一侧开：+1 为墙法线正方向，-1 为反向。</summary>
         public int Side { get; set; } = 1;
 
+        /// <summary>窗户样式：true = 落地窗（窗台到地），false = 普通窗。门忽略这一项。</summary>
+        public bool FloorWindow { get; set; }
+
         /// <summary>门窗大类：大门 / 室内门 / 窗户。老文件没有这一项，读档时按 Kind 与顶标高补上。</summary>
         public string? Category { get; set; }
 
@@ -148,9 +151,14 @@ public sealed class FloorPlanDocument
         public double Z { get; set; }
         public string? Color { get; set; }
         public double Rotation { get; set; }
+        /// <summary>正面是否翻到另一侧。只翻转门 / 靠背 / 屏幕的朝向，不改变 W / D。</summary>
+        public bool Flipped { get; set; }
 
         /// <summary>灯具光晕的扩散倍数：1 = 默认，0.4 收紧、3 = 铺得很开。</summary>
         public double Glow { get; set; } = 1;
+
+        /// <summary>岛台 / 餐桌带不带凳子：老方案没这个字段时按「带」处理。</summary>
+        public bool WithSeats { get; set; } = true;
     }
 
     /// <summary>平面图上的房间名文字：和地面区域无关，想放哪放哪，同一块地面可以放多个。</summary>
@@ -257,7 +265,8 @@ public sealed class FloorPlanDocument
                 var opening = new OpeningDto
                 {
                     From = o.From, To = o.To, Sill = o.Sill, Top = o.Top,
-                    Kind = o.Kind.ToString()
+                    Kind = o.Kind.ToString(),
+                    FloorWindow = o.Kind == OpeningKind.Window && o.Sill <= 0.02
                 };
                 opening.Category = o.IsMainDoor ? OpeningDto.CategoryMainDoor : opening.ResolveCategory();
                 dto.Openings.Add(opening);
@@ -273,6 +282,8 @@ public sealed class FloorPlanDocument
                 X = f.X, Y = f.Y, W = f.W, D = f.D, H = f.H, Z = f.Z,
                 Color = f.Color is null ? null : ColorToHex(f.Color.Value),
                 Rotation = f.Rotation,
+                Flipped = f.Flipped,
+                WithSeats = f.WithSeats,
                 Glow = Math.Clamp(f.Glow, 0.3, 3.0)
             });
 
@@ -299,6 +310,7 @@ public sealed class FloorPlanDocument
             });
 
         SeedLabelsFromRoomNames(doc);
+        doc.MigrateLegacyFurnitureOrientation();
         return doc;
     }
 
@@ -652,16 +664,23 @@ public sealed class FloorPlanDocument
                 H = h,
                 Z = f.Z,
                 Color = f.Color,
-                Rotation = f.Rotation
+                Rotation = f.Rotation,
+                Flipped = f.Flipped,
+                WithSeats = f.WithSeats
             };
             PushFurnitureOutOfWalls(placed);
 
+            // 家具颜色统一按色板走，不读方案里存的原色：
+            // 所有方案在 2.5D 里都是同一套木作 / 织物 / 家电配色，不会一套发黄一套发灰。
+            var kind = ParseEnum(f.Kind, FurnitureKind.Bed);
             scene.Furniture.Add(new FurnitureSpec(
-                ParseEnum(f.Kind, FurnitureKind.Bed),
+                kind,
                 placed.X, placed.Y, placed.W, placed.D, placed.H, placed.Z,
-                placed.Color is null ? null : HexToColor(placed.Color),
+                FloorPlanFurnitureTone.For(kind),
                 placed.Rotation,
-                Math.Clamp(f.Glow, 0.3, 3.0)));
+                Math.Clamp(f.Glow, 0.3, 3.0),
+                placed.Flipped,
+                placed.WithSeats));
         }
 
         foreach (var d in Devices)
@@ -858,7 +877,29 @@ public sealed class FloorPlanDocument
         // 旧文件没有这个字段，显式写成 null 的也兜一下
         doc.RoomLabels ??= new();
         SeedLabelsFromRoomNames(doc);
+        doc.MigrateLegacyFurnitureOrientation();
         return doc;
+    }
+
+    /// <summary>
+    /// 老户型把朝向存在 Rotation 里，而且 90 / 270 会交换 W / D。
+    /// 新版只认「正面 / 反面」：W / D 不动，用 Flipped 表示门 / 靠背在哪一侧。
+    /// 这里把旧角度折算成一次翻转，写完再把 Rotation 清零。
+    /// </summary>
+    private void MigrateLegacyFurnitureOrientation()
+    {
+        foreach (var f in Furniture)
+        {
+            if (Math.Abs(f.Rotation) < 0.1) continue;
+            var oldAngle = ((int)Math.Round(f.Rotation / 90d) * 90) % 360;
+            if (oldAngle < 0) oldAngle += 360;
+            var oldFront = FurnitureOrientation.FrontOfAngle(oldAngle);
+            var baseAngle = FurnitureOrientation.Of(f.Kind, f.W, f.D, false).Angle;
+            var baseFront = FurnitureOrientation.FrontOfAngle(baseAngle);
+            // 旧正面与新基准正面相反才翻；垂直（老数据把柜门开在窄端）时取基准正面。
+            f.Flipped = oldFront.X * baseFront.X + oldFront.Y * baseFront.Y < -0.5;
+            f.Rotation = 0;
+        }
     }
 
     /// <summary>

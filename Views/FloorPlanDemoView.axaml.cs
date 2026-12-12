@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -10,6 +11,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MiHomeHub.Controls;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Services;
@@ -98,6 +100,9 @@ public partial class FloorPlanDemoView : UserControl
     /// <summary>当前是否铺着 3D 画布（预览位原地切换，不换页）。</summary>
     private bool _web3DOn;
 
+    /// <summary>网页真实背景是否已经露出来（遮罩开始淡出）。加载中只铺网页底色，不叠暗角。</summary>
+    private bool _webLoaded;
+
     /// <summary>
     /// 按 did 批量下发开关：点设备圆点时调用；一个点位可以绑多台真机。
     /// 为空表示当前环境接不到真机，圆点只切换画面状态。
@@ -133,7 +138,17 @@ public partial class FloorPlanDemoView : UserControl
     public Func<string, int, int?>? CurtainPositionProvider { get; set; }
 
     /// <summary>按帘层下发窗帘电机：一个帘层可以有多台电机，动作 0 停 / 1 开 / 2 关。</summary>
-    public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
+    public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController
+    {
+        get => _curtainMotorController;
+        set
+        {
+            _curtainMotorController = value;
+            if (_web3DView is not null) _web3DView.CurtainMotorController = value;
+        }
+    }
+
+    private Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? _curtainMotorController;
 
     /// <summary>正在下发指令的点位：连点时忽略后一次，避免开关来回打架。</summary>
     private readonly HashSet<string> _pendingToggles = new(StringComparer.Ordinal);
@@ -163,6 +178,17 @@ public partial class FloorPlanDemoView : UserControl
         RestoreSavedPlan();
         RestoreTogglePrefs();
 
+        _ceilingHeight = AppSettingsStore.FloorPlanCeiling;
+        CeilSlider.Value = _ceilingHeight;
+        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
+        _ceilingReady = true;
+
+        _ceilTimer.Tick += (_, _) =>
+        {
+            _ceilTimer.Stop();
+            _web3DView?.SetCeilingHeight(_ceilingHeight);
+        };
+
         _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _animTimer.Tick += OnAnimTick;
 
@@ -187,7 +213,15 @@ public partial class FloorPlanDemoView : UserControl
         {
             UpdateThemeText();
             _curtainSyncTimer.Start();
-            RenderScene();
+            if (AppSettingsStore.FloorPlanWeb3D)
+            {
+                // 上次留着 3D 画布：等布局把尺寸跑出来再铺回去
+                RestoreWeb3DIfPreferred();
+            }
+            else
+            {
+                RenderScene();
+            }
             StartCurtainAnimation();
         };
         SceneHost.SizeChanged += (_, _) =>
@@ -228,7 +262,21 @@ public partial class FloorPlanDemoView : UserControl
     {
         UpdateThemeText();
         if (SyncBoundDeviceStates()) RefreshGlows();   // 切回来先对齐真机当前开关态
+        RestoreWeb3DIfPreferred();
         RenderScene();
+    }
+
+    /// <summary>
+    /// 偏好是 3D、但画布还没铺上（首次进页或被卸载收回过）：等布局把尺寸跑出来再铺回去。
+    /// WebView2 是原生子窗口，拿 0 尺寸初始化会闪一下。
+    /// </summary>
+    private void RestoreWeb3DIfPreferred()
+    {
+        if (_web3DOn || !AppSettingsStore.FloorPlanWeb3D) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsEffectivelyVisible) SetWeb3D(true);
+        }, DispatcherPriority.Loaded);
     }
 
     /// <summary>弹窗 / 拖动都要挂在真正的窗口上（本页只是窗口里的一屏）。</summary>
@@ -242,6 +290,13 @@ public partial class FloorPlanDemoView : UserControl
 
     private void RenderScene()
     {
+        // 3D 画布正盖着 2.5D 位图：只维护顶栏那条背景，别花几百毫秒去画看不见的图
+        if (_web3DOn)
+        {
+            UpdateTopBleed();
+            return;
+        }
+
         if (!RenderImage())
         {
             return;
@@ -924,6 +979,47 @@ public partial class FloorPlanDemoView : UserControl
         return button;
     }
 
+    /// <summary>当前每个窗帘点位的逐层开合度，3D 页面初始化和 900ms 同步共用。</summary>
+    private IReadOnlyDictionary<string, Dictionary<string, int>> BuildCurtainStates()
+    {
+        var curtains = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        foreach (var device in _scene.Devices)
+        {
+            if (device.CurtainLayers.Count == 0) continue;
+            var layers = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var layer in device.CurtainLayers)
+            {
+                var role = layer.Role == CurtainLayerRole.Sheer ? "Sheer" : "Blackout";
+                layers[role] = Math.Clamp(layer.OpenPercent, 0, 100);
+            }
+            if (layers.Count > 0) curtains[device.Id] = layers;
+        }
+        return curtains;
+    }
+
+    /// <summary>
+    /// 3D 控制卡传进来的帘层动作：找到同一台设备 / 同一层，走 2.5D 自己的
+    /// SendCurtainActionAsync，开合度、暂停保护和弹窗状态就不会各算一套。
+    /// </summary>
+    private async Task OnWebCurtainActionRequested(
+        string deviceId,
+        string? role,
+        CurtainMotorAction action)
+    {
+        var device = _scene.Devices.FirstOrDefault(d => d.Id == deviceId);
+        if (device is null || device.CurtainLayers.Count == 0) return;
+
+        CurtainLayerSpec? layer = null;
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            layer = device.CurtainLayers.FirstOrDefault(l =>
+                string.Equals(l.Role.ToString(), role, StringComparison.OrdinalIgnoreCase));
+            if (layer is null) return;
+        }
+
+        await SendCurtainActionAsync(device, layer, action);
+    }
+
     /// <summary>
     /// 下发一个帘层（layer 为 null = 整帘全部层）。开 / 关按 6 秒本地动画走，
     /// 暂停随时打断、停在当前画面；指令回包只做校准，不把画面瞬间拉回旧值。
@@ -1327,7 +1423,22 @@ public partial class FloorPlanDemoView : UserControl
     {
         if (!IsEffectivelyVisible) return;
         if (_rotating || _settling || _lightOverlay) return;
-        if (!SyncBoundDeviceStates())
+        var changed = SyncBoundDeviceStates();
+        // 3D 正开着：不管这次有没有变化，都把开关态和逐层开合度推过去。
+        // 开合度是 3D 控制卡“暂停”后能停在原位的依据，不能只在状态变化时发。
+        if (_web3DOn && _web3DView is not null)
+        {
+            var states = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var device in _scene.Devices)
+            {
+                if (device.BoundDids.Count == 0 && device.CurtainLayers.Count == 0) continue;
+                states[device.Id] = device.IsOn;
+            }
+            _web3DView.PushStates(states);
+            _web3DView.PushCurtainStates(BuildCurtainStates());
+        }
+
+        if (!changed)
         {
             StartCurtainAnimation();
             return;
@@ -1533,6 +1644,7 @@ public partial class FloorPlanDemoView : UserControl
         SetToggleState(DoorsToggleBtn, !_hideDoors);
         SaveTogglePrefs();
         RenderScene();
+        _web3DView?.SetDoorsVisible(!_hideDoors);
         StatusText.Text = _hideDoors ? "已隐藏门扇 · 门洞敞开" : "已显示门扇";
     }
 
@@ -1682,6 +1794,35 @@ public partial class FloorPlanDemoView : UserControl
 
     // 墙体模糊：总览顶栏说了算，记进 app.json，下次打开还是这个状态
     private bool _wallBlur = true;
+
+    // 3D 层高：墙体 / 家具按这个高度归一化，记进 app.json
+    private double _ceilingHeight = 2.7;
+    private bool _ceilingReady;
+    private readonly DispatcherTimer _ceilTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+
+    /// <summary>层高按钮：打开小滑杆；只影响 3D，2.5D 仍是 1.05m 的剖切视图。</summary>
+    private void OnCeilPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
+        CeilPopup.IsOpen = !CeilPopup.IsOpen;
+    }
+
+    private void OnCeilValueChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ceilingReady) return;
+
+        var value = Math.Round(CeilSlider.Value / 0.05) * 0.05;
+        CeilValueText.Text = $"{value:0.00} m";
+        if (Math.Abs(value - _ceilingHeight) < 0.001) return;
+
+        _ceilingHeight = value;
+        AppSettingsStore.SetFloorPlanCeiling(value);
+
+        // 拖滑杆时按下去就重建太浪费，停手 180ms 再让 3D 重算一次
+        _ceilTimer.Stop();
+        _ceilTimer.Start();
+    }
 
     private void OnSceneMoved(object? sender, PointerEventArgs e)
     {
@@ -2010,6 +2151,9 @@ public partial class FloorPlanDemoView : UserControl
     {
         e.Handled = true;
         SetWeb3D(!_web3DOn);
+        // 立方体是用户主动选的视图：记进偏好，下次打开总览默认还是这个状态
+        // （页面卸载时被动收回的那次不写盘，不能把用户的选择抹掉）
+        AppSettingsStore.SetFloorPlanWeb3D(_web3DOn);
     }
 
     /// <summary>
@@ -2027,28 +2171,156 @@ public partial class FloorPlanDemoView : UserControl
 
         if (on)
         {
+            // 网页从遮罩开始加载：顶部让位区先只铺网页纯底色，等真实背景露出来再叠暗角
+            _webLoaded = false;
+            TopBleedImage.IsVisible = false;
+            TopBleedImage.Opacity = 0;
+            TopFade.IsVisible = false;
+            UpdateTopBleed(animateBase: false);
+
             var web = EnsureWeb3D();
             web.SetNight(_themeIndex == 0);
             web.SetDevicesVisible(_showDevices);
             web.SetLabelsVisible(_showLabels);
+            web.SetDoorsVisible(!_hideDoors);
+            web.SetCeilingHeight(_ceilingHeight);
             web.OpenPlan(CurrentPlanName);
             web.IsVisible = true;
+            // WebView2 原生子窗口挂上来的那一下，顶栏空白处容易留一两像素的旧像素，
+            // 加载稳定后整块重绘两帧把它刷掉
+            _ = RepaintAfterWebAsync();
         }
         else
         {
             if (_web3DView is not null) _web3DView.IsVisible = false;
+            TopFade.IsVisible = true;
+            TopBleedBase.IsVisible = false;
+            TopBleedImage.IsVisible = false;
+            TopBleedImage.Opacity = 0;
             if (render)
             {
-                BuildOverlay();
+                // 3D 期间换过方案时 2.5D 位图没跟着重绘：收回立方体时一次性补齐
                 RenderScene();
+                RefreshGlows();
             }
         }
+    }
+
+    private void OnWebLoading()
+    {
+        if (!_web3DOn) return;
+        // 遮罩是瞬间顶满的：暗角立刻收起，只留网页底色，接缝处才不会闪一条深边
+        _webLoaded = false;
+        TopBleedImage.IsVisible = false;
+        TopBleedImage.Opacity = 0;
+        UpdateTopBleed(animateBase: false);
+    }
+
+    private void OnWebLoaded()
+    {
+        if (!_web3DOn) return;
+        // 遮罩开始淡出：把暗角按同样的节奏叠回来，和网页真实背景一起显出来
+        _webLoaded = true;
+        // 遮罩开始淡出：底色从加载色过渡到真实 body 色，暗角同步淡入
+        UpdateTopBleed(animateBase: true);
+    }
+
+    /// <summary>
+    /// 把 3D 网页自己的夜色续到 96px 顶栏让位区：底色先铺满（加载中也对得上），
+    /// 真实背景出来后叠上暗角。窗口尺寸 / 昼夜 / 方案切换都会重画这一条。
+    /// </summary>
+    private void UpdateTopBleed(bool animateBase = true)
+    {
+        if (!_web3DOn)
+        {
+            TopBleedBase.IsVisible = false;
+            TopBleedImage.IsVisible = false;
+            return;
+        }
+
+        var width = SceneHost.Bounds.Width;
+        var height = SceneHost.Bounds.Height;
+        if (width < 80 || height < FloorPlanWebBackdrop.TopInset + 80)
+        {
+            return;
+        }
+
+        var night = _themeIndex == 0;
+        // 夜景加载遮罩是 #04060B，真实 body 顶边是 #010204；两者要跟着遮罩淡出一起换，
+        // 否则顶栏底色和网页首行会差出一条线。白天两者都是 #31538B，不用动。
+        var baseColor = night
+            ? Color.Parse(_webLoaded ? "#010204" : "#04060B")
+            : Color.Parse("#31538B");
+        SetTopBleedBase(baseColor, animateBase && _webLoaded);
+        TopBleedBase.IsVisible = true;
+
+        if (!_webLoaded)
+        {
+            return;
+        }
+
+        var scaling = VisualRoot?.RenderScaling ?? 1;
+        TopBleedImage.Source = FloorPlanWebBackdrop.Render(
+            width, height - FloorPlanWebBackdrop.TopInset, night, scaling);
+        TopBleedImage.IsVisible = true;
+        if (TopBleedImage.Opacity < 1)
+        {
+            TopBleedImage.Opacity = 1;
+        }
+    }
+
+    /// <summary>
+    /// 顶栏底色单独一层：昼夜切换时按网页 body 的 0.45s 节奏过渡；
+    /// 进入 3D / 加载遮罩顶上时直接换色，免得淡变过程中和页面的瞬间换色错拍。
+    /// </summary>
+    private void SetTopBleedBase(Color color, bool animate)
+    {
+        if (!animate)
+        {
+            var transitions = TopBleedBase.Transitions;
+            TopBleedBase.Transitions = null;
+            TopBleedBase.Background = new SolidColorBrush(color);
+            TopBleedBase.Transitions = transitions;
+            return;
+        }
+
+        TopBleedBase.Background = new SolidColorBrush(color);
     }
 
     /// <summary>
     /// 3D 画布按需创建：WebView2 子窗口一挂上视觉树就会初始化，
     /// 所以等真要显示时才建，免得页面刚打开就拿着空目录去初始化。
     /// </summary>
+    private async Task RepaintAfterWebAsync()
+    {
+        await Task.Delay(1200);
+        RepaintHard();
+
+        await Task.Delay(1600);
+        RepaintHard();
+    }
+
+    /// <summary>
+    /// 3D 加载完把整块窗口连同原生子窗口一起重画一次：
+    /// WebView2 挂上/收起时合成层会留下几个像素的旧像素，只刷 Avalonia 自己不够，
+    /// 得让系统把子窗口也一起重画。
+    /// </summary>
+    private void RepaintHard()
+    {
+        if (_web3DView?.IsVisible != true) return;
+        SceneHost.InvalidateVisual();
+        InvalidateVisual();
+
+        if (!OperatingSystem.IsWindows()) return;
+        var handle = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle();
+        if (handle is null || handle.Handle == IntPtr.Zero) return;
+        // RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW；不带 ERASE，免得闪一下
+        RedrawWindow(handle.Handle, IntPtr.Zero, IntPtr.Zero, 0x0181);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr update, IntPtr region, uint flags);
+
     private FloorPlanWebView EnsureWeb3D()
     {
         if (_web3DView is not null) return _web3DView;
@@ -2056,11 +2328,16 @@ public partial class FloorPlanDemoView : UserControl
         var view = new FloorPlanWebView
         {
             IsVisible = false,
-            // 顶部让出顶栏胶囊那一条，其余铺满预览
-            Margin = new Thickness(0, 60, 0, 0)
+            // 顶部让出顶栏那一整条（胶囊底边约 90，WebView2 是原生子窗口，会盖住它下沿抢点击）
+            Margin = new Thickness(0, 96, 0, 0)
         };
         view.DevicePowerController = DevicePowerController;
         view.DevicePowerState = DevicePowerState;
+        view.CurtainMotorController = CurtainMotorController;
+        view.CurtainActionRequested = OnWebCurtainActionRequested;
+        view.CurtainStateProvider = BuildCurtainStates;
+        view.ViewLoading += (_, _) => OnWebLoading();
+        view.ViewLoaded += (_, _) => OnWebLoaded();
         // 紧贴 2.5D 画面之上、设备点/房间名覆盖层之下
         SceneHost.Children.Insert(1, view);
         _web3DView = view;
@@ -2123,13 +2400,14 @@ public partial class FloorPlanDemoView : UserControl
             var doc = planName is null
                 ? FloorPlanDocument.LoadDefault()
                 : FloorPlanDocument.Load(FloorPlanDocument.PlanPath(planName));
+            _planName = planName;
+            AppSettingsStore.SetFloorPlanPlan(planName ?? "");
+
             var scene = doc.ToScene();
             // 模糊是「怎么看」，不属于方案本身，切方案不该把它重置
             scene.WallBlur = _scene.WallBlur;
-            _planName = planName;
-            AppSettingsStore.SetFloorPlanPlan(planName ?? "");
+            // 3D 画布开着时由 ApplySceneCore 把新户型热推给网页；2.5D 位图原地重绘
             ApplySceneCore(scene, keepView: true);
-            if (_web3DOn) _web3DView?.OpenPlan(CurrentPlanName);
         }
         catch (Exception ex)
         {
@@ -2193,25 +2471,34 @@ public partial class FloorPlanDemoView : UserControl
     }
 
     /// <summary>编辑器点「2.5D 预览」推进来的场景：整体重置视角、浮层与灯光并重渲染。</summary>
-    public void ApplyScene(FloorPlanScene scene)
-    {
-        ApplySceneCore(scene);
-    }
+    public void ApplyScene(FloorPlanScene scene) => ApplySceneCore(scene);
 
     /// <summary>
-    /// 静默同步：编辑器里保存 / 自动保存时用这条，只换内容不抢前台。
-    /// 本页没显示时也照换，等切回来看到的就是最新一版；机位保留，不会被一次保存打回默认角度。
+    /// 静默同步：编辑器里保存 / 自动保存时用这条，只把内容记下。
+    /// 本页在后台，位图看不见也不该当场重绘，等切回来由 AdoptScene + Refresh 统一补一帧；
+    /// 机位保留，不会被一次保存打回默认角度。
     /// </summary>
     public void ApplySceneIfOpen(FloorPlanScene scene)
-    {
-        ApplySceneCore(scene, keepView: !IsVisible);
-    }
+        => ApplySceneCore(scene, keepView: true, render: false, notifyWeb: false);
 
     /// <summary>
-    /// 只换内容、不动窗口层级：切换方案时用这条，总览开着就静默跟着换，
-    /// 不能顺手把它 Show / Activate 出来。
+    /// 从编辑器退回预览时接管最新内容：换数据、留机位，出图交给紧接着的一次 Refresh()。
+    /// 3D 画布开着时直接热推给网页，不用等收回 2.5D。
     /// </summary>
-    private void ApplySceneCore(FloorPlanScene scene, bool keepView = false)
+    public void AdoptScene(FloorPlanScene scene)
+        => ApplySceneCore(scene, keepView: true, render: false);
+
+    /// <summary>
+    /// 只换内容、不动窗口层级：切换方案、编辑器同步时走这条，总览开着就静默跟着换，
+    /// 不能顺手把它 Show / Activate 出来。
+    /// render=false 表示这一趟只记内容，出图交给调用方随后的一次 Refresh()；
+    /// notifyWeb=false 表示 3D 画布那边先不推，等真正回到预览时再一次性热更新。
+    /// </summary>
+    private void ApplySceneCore(
+        FloorPlanScene scene,
+        bool keepView = false,
+        bool render = true,
+        bool notifyWeb = true)
     {
         // 墙体模糊是「怎么看」，由总览顶栏那个开关说了算（记在偏好里），不被方案文件里的旧值顶掉
         scene.WallBlur = _wallBlur;
@@ -2248,10 +2535,22 @@ public partial class FloorPlanDemoView : UserControl
         SetToggleState(BlurToggleBtn, _wallBlur);
 
         SyncBoundDeviceStates();
-        BuildOverlay();
-        RefreshGlows();
         UpdateStatus();
         UpdateThemeText();
+
+        // 3D 网页画布正盖在 2.5D 位图上：新内容直接热推给网页重建，
+        // 位图这会儿看不见，等收回到 2.5D 时再补一版。
+        if (_web3DOn)
+        {
+            if (notifyWeb) _web3DView?.PushScene(scene);
+            return;
+        }
+
+        // 这一趟只记内容：位图 / 浮层留给随后的一次 Refresh() 统一出图，避免同一帧连画两遍
+        if (!render) return;
+
+        BuildOverlay();
+        RefreshGlows();
         RenderScene();
     }
 
