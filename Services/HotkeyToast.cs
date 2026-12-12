@@ -76,7 +76,8 @@ public static class HotkeyToast
         public double TargetY;
         /// <summary>窗口顶边的当前位置（物理像素），滑动动画每帧逼近目标。</summary>
         public double Y;
-        public double HeightPx;
+        /// <summary>窗口客户区高度（DIP）：落点是物理像素，排布时要乘屏幕缩放。</summary>
+        public double HeightDip;
         public double WidthDip;
         public bool Persistent;
         public bool Closing;
@@ -130,7 +131,7 @@ public static class HotkeyToast
             // 这段等待全程 opacity=0，肉眼看不到；之后的淡入就不会再被高度修正顶一下
             var (settledHeight, settledWidth) = await SettleSizeAsync(entry.Window);
             if (entry.Closing) return;
-            entry.HeightPx = settledHeight;
+            entry.HeightDip = settledHeight;
             entry.WidthDip = settledWidth;
             Layout(animate: true, snap: entry);
 
@@ -209,9 +210,9 @@ public static class HotkeyToast
 
         var height = MeasureHeight(entry.Window);
         var width = MeasureWidth(entry.Window);
-        if (Math.Abs(height - entry.HeightPx) < 0.5 && Math.Abs(width - entry.WidthDip) < 0.5) return;
+        if (Math.Abs(height - entry.HeightDip) < 0.5 && Math.Abs(width - entry.WidthDip) < 0.5) return;
 
-        entry.HeightPx = height;
+        entry.HeightDip = height;
         entry.WidthDip = width;
         Layout(animate: true);
     }
@@ -318,9 +319,10 @@ public static class HotkeyToast
         {
             // 还没量到真实高度的那条（刚插入、正在透明状态下等尺寸）先不占位，
             // 免得它用估算值把已有卡片顶上去又落回来
-            if (e.HeightPx <= 1) continue;
+            if (e.HeightDip <= 1) continue;
 
-            var h = Math.Max(1, e.HeightPx);
+            // 高度是 DIP、落点是物理像素：不乘缩放，150% 屏上一张卡会往下多压半个卡身高
+            var h = Math.Max(1, e.HeightDip * scale);
             e.TargetY = cursor - h;
             cursor = e.TargetY + inset - gap;
 
@@ -373,7 +375,7 @@ public static class HotkeyToast
 
         foreach (var e in Stack)
         {
-            if (e.Closing || e.HeightPx <= 1) continue;
+            if (e.Closing || e.HeightDip <= 1) continue;
 
             var delta = e.TargetY - e.Y;
             if (Math.Abs(delta) < 0.75) e.Y = e.TargetY;
