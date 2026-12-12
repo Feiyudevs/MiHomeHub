@@ -284,7 +284,7 @@ internal sealed class MacAacEncoder : ICameraAudioEncoder
     {
         if (_disposed) return;
         _disposed = true;
-        try { AudioConverterDispose(_converter); } catch { }
+        try { AudioConverterDispose(_converter); } catch { /* 转换器可能已失效：释放失败不影响退出 */ }
     }
 
     // ── AudioToolbox ────────────────────────────────────────

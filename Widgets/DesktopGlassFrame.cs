@@ -264,7 +264,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         if (_closed || !_dragLite || UsesNativeGlass) return;
         var h = _handle();
         if (h == nint.Zero) return;
-        try { DesktopEmbed.RoundCorners(h, RadiusDip); } catch { }
+        try { DesktopEmbed.RoundCorners(h, RadiusDip); } catch { /* 拖拽降载路径：丢一次圆角最多方一帧，不打断跟手 */ }
     }
 
     /// <summary>上一次补挂窗口级模糊的时间戳（节流用，见 <see cref="ReapplyAcrylic"/>）。</summary>

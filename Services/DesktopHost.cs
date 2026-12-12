@@ -535,7 +535,7 @@ public static class DesktopHost
             DesktopLog.Write($"[data-card] 显示卡窗失败 id={vm.Model.Id}：{ex}");
             _main?.AppendLog($"桌面数据卡显示失败：{ex.Message}");
             Windows.Remove(vm.Model.Id);
-            try { win.Close(); } catch { }
+            try { win.Close(); } catch { /* 窗口没建起来：关窗失败不能掩盖原始异常 */ }
             return;
         }
 

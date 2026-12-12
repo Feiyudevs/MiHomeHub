@@ -388,14 +388,14 @@ internal sealed class CameraAacEncoder : ICameraAudioEncoder
         var mft = _mft;
         _mft = null;
         if (mft == null) return;
-        try { mft.ProcessMessage(TMessageType.MessageNotifyEndStreaming, UIntPtr.Zero); } catch { }
-        try { mft.Dispose(); } catch { }
+        try { mft.ProcessMessage(TMessageType.MessageNotifyEndStreaming, UIntPtr.Zero); } catch { /* 流可能已断：结束通知失败不影响释放 */ }
+        try { mft.Dispose(); } catch { /* 编码器已在异常路径释放过：重复释放忽略 */ }
     }
 
     /// <summary>Media Foundation 的 COM 接口要求调用线程先初始化 COM，平台本身也要 MFStartup；重复调用无害。</summary>
     private static void EnsureComInitialized()
     {
-        try { CoInitializeEx(IntPtr.Zero, 0x2 /* COINIT_MULTITHREADED */); } catch { }
+        try { CoInitializeEx(IntPtr.Zero, 0x2 /* COINIT_MULTITHREADED */); } catch { /* 已初始化过（S_FALSE）：继续用现有 apartment */ }
 
         lock (MfLock)
         {

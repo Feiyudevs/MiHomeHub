@@ -239,7 +239,7 @@ public sealed class CameraMp4Recorder : IDisposable
                 if (audio != null)
                 {
                     _audioFrames.Clear();
-                    try { audio.Drain(_audioFrames); } catch { }
+                    try { audio.Drain(_audioFrames); } catch { /* 收尾取帧失败最多少几帧尾巴，不能拖垮整个文件 */ }
                     foreach (var frame in _audioFrames) WriteAudioFrame(fs, frame);
                     audio.Dispose();
                 }

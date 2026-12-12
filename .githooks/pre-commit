@@ -1,0 +1,8 @@
+#!/bin/sh
+# 提交前先跑空 catch 守门（和 CI 的 verify 同一条规则）：新增的空 catch 在本地就拦住。
+# 新增的 catch 里写一行 /* 原因 */ 即可通过；急用时 git commit --no-verify 可跳过。
+root=$(git rev-parse --show-toplevel) || exit 0
+if command -v pwsh >/dev/null 2>&1; then ps=pwsh
+elif command -v powershell >/dev/null 2>&1; then ps=powershell
+else exit 0; fi
+"$ps" -NoProfile -ExecutionPolicy Bypass -File "$root/scripts/audit-catches.ps1" -Check
