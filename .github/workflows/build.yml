@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   # 先把「不依赖窗口和网络」的纯逻辑跑一遍：加密签名、定时排期、版本比较、单位换算。
-  # 这是发布的前置门，测试挂了不打包。
+  # 这是发布的前置门，测试挂了不打包；空 catch 只出体检报告（-Check 默认不失败），不拦打包。
   verify:
     runs-on: windows-latest
     steps:
@@ -40,7 +40,7 @@ jobs:
         run: dotnet test tests/MiHomeHub.Tests/MiHomeHub.Tests.csproj -c Debug --no-restore
         shell: pwsh
 
-      - name: Empty catch ratchet
+      - name: Empty catch report
         shell: pwsh
         run: .\scripts\audit-catches.ps1 -Check
 

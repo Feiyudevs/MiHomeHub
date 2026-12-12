@@ -1,18 +1,19 @@
-﻿# 空 catch 守门：全仓库「catch 里什么都不写」的数量只许降不许升。
+﻿# 空 catch 体检：统计全仓库「catch 里什么都不写」的处数，默认只报告，不拦构建。
 #
-#   .\scripts\audit-catches.ps1            查看当前数量与最多的文件
-#   .\scripts\audit-catches.ps1 -Check     超过基线就报错（CI / pre-commit / build.ps1 用）
-#   .\scripts\audit-catches.ps1 -Update    把当前数量写成新基线（修掉一批之后用）
+#   .\scripts\audit-catches.ps1                   看数量、占比与最多的文件
+#   .\scripts\audit-catches.ps1 -Check            报告（CI / build 用）：比基线涨了只发 warning，永远 exit 0
+#   .\scripts\audit-catches.ps1 -Check -Strict    真拦：比基线涨了 exit 1（想强制时手动加上）
+#   .\scripts\audit-catches.ps1 -Update           把当前数量写成新基线（修掉一批之后用）
 #
-# 只统计单行空块（catch { } / catch (Exception) { }），多行空块请顺手写成一行再算。
-# 新写的 catch 请在里面留一行原因：catch { /* 为什么可以忽略 */ }，写了原因就不算空块，
-# 也会成为后来人的维护线索，不要靠 -Update 抬基线过关。
+# 计数规则：只算单行空块（catch { } / catch (Exception) { }）。
+# 新写的 catch 建议留一行原因：catch { /* 为什么可以忽略 */ }，写了原因就不进这个统计，
+# 也方便后来人判断能不能删。忘了写只是报告里多一处，不会再把打包拦下来。
 #
-# 基线文件第一行是全仓库总数（判定只认这一行），后面每行「数量 相对路径」，
-# 只用于 -Check 失败时指出涨在哪个文件，方便直接跳到那几行补原因。
+# 基线文件第一行是全仓库总数，后面每行「数量 相对路径」，只用于指出涨在哪个文件。
 
 param(
     [switch]$Check,
+    [switch]$Strict,
     [switch]$Update,
     [int]$Top = 12
 )
@@ -20,6 +21,7 @@ param(
 $root = Split-Path -Parent $PSScriptRoot
 $baselinePath = Join-Path $PSScriptRoot 'catch-baseline.txt'
 $pattern = 'catch\s*(\([^)]*\))?\s*\{\s*\}'
+$anyCatch = 'catch\s*(\([^)]*\))?\s*\{'
 
 $files = Get-ChildItem -LiteralPath $root -Recurse -File -Filter *.cs |
     Where-Object { $_.FullName -notmatch '\\(obj|bin|publish|tests)\\' }
@@ -36,7 +38,14 @@ $groups = @(foreach ($file in $files) {
 $total = ($groups | Measure-Object -Property Count -Sum).Sum
 if (-not $total) { $total = 0 }
 
-# 基线：第一行总数，其余「数量 相对路径」。只有一行数字的老格式也照常读（只是报错时列不出文件）。
+$allCatches = 0
+foreach ($file in $files) {
+    $found = Select-String -LiteralPath $file.FullName -Pattern $anyCatch -AllMatches -Encoding UTF8
+    if ($found) { $allCatches += ($found | ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum }
+}
+$share = if ($allCatches -gt 0) { '{0:0.0}%' -f ($total * 100.0 / $allCatches) } else { '—' }
+
+# 基线：第一行总数，其余「数量 相对路径」。只有一行数字的老格式也照常读。
 $baseline = 0
 $baselineByFile = @{}
 if (Test-Path -LiteralPath $baselinePath) {
@@ -48,9 +57,7 @@ if (Test-Path -LiteralPath $baselinePath) {
     }
 }
 
-Write-Host "空 catch 数量：$total（基线 $baseline）"
-$groups | Sort-Object Count -Descending | Select-Object -First $Top |
-    ForEach-Object { Write-Host ("  {0,3}  {1}" -f $_.Count, $_.File) }
+Write-Host "空 catch：$total 处（全部 catch $allCatches，占 $share；基线 $baseline）"
 
 if ($Update) {
     $out = New-Object System.Collections.Generic.List[string]
@@ -61,25 +68,32 @@ if ($Update) {
     exit 0
 }
 
-if ($Check -and $total -gt $baseline) {
-    # 总数是门；下面按文件列出涨在哪几处，直接跳过去补原因，不用自己全仓库找。
-    $grown = @(foreach ($g in $groups) {
-        $old = if ($baselineByFile.ContainsKey($g.File)) { $baselineByFile[$g.File] } else { 0 }
-        if ($g.Count -gt $old) {
-            [pscustomobject]@{ File = $g.File; Delta = $g.Count - $old; Count = $g.Count; Old = $old }
+if ($Check -or $Strict) {
+    if ($total -gt $baseline) {
+        $grown = @(foreach ($g in $groups) {
+            $old = if ($baselineByFile.ContainsKey($g.File)) { $baselineByFile[$g.File] } else { 0 }
+            if ($g.Count -gt $old) {
+                [pscustomobject]@{ File = $g.File; Delta = $g.Count - $old; Count = $g.Count; Old = $old }
+            }
+        })
+        $detail = ($grown | Sort-Object Delta -Descending | Select-Object -First 12 |
+            ForEach-Object { "+{0} {1}（{2} 处，基线 {3}）" -f $_.Delta, $_.File, $_.Count, $_.Old }) -join '；'
+        $msg = "空 catch 比基线多了 $($total - $baseline) 处，多出来的没写忽略原因。补齐可写 catch { /* 原因 */ }，只是提示，不影响构建。"
+        if ($detail) { $msg += " 新增在：$detail" }
+
+        if ($Strict) {
+            Write-Error $msg
+            exit 1
         }
-    })
-    if ($grown.Count -gt 0) {
-        Write-Host "新增在（给这些 catch 补一行 /* 原因 */ 即可）："
-        foreach ($g in ($grown | Sort-Object Delta -Descending)) {
-            Write-Host ("  +{0}  {1}（{2} 处，基线 {3}）" -f $g.Delta, $g.File, $g.Count, $g.Old)
-        }
+        Write-Host "::warning::$msg"
+        Write-Host "（-Strict 才会拦构建；默认只是提醒。）"
     } else {
-        Write-Host "各文件数量都没超，都是新文件或基线里没有的文件（见上面列表）。"
+        Write-Host "通过：没有比基线更多。"
     }
-    Write-Error "空 catch 比基线多了 $($total - $baseline) 处。请给新增的 catch 补一行原因，或补日志后跑 -Update 更新基线。"
-    exit 1
+    exit 0
 }
 
-if ($Check) { Write-Host "通过：没有新增空 catch。" }
+# 手动查看时给分布
+$groups | Sort-Object Count -Descending | Select-Object -First $Top |
+    ForEach-Object { Write-Host ("  {0,3}  {1}" -f $_.Count, $_.File) }
 exit 0

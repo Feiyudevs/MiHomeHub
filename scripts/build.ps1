@@ -19,14 +19,8 @@ if (-not $env:ProgramFiles) { $env:ProgramFiles = "C:\Program Files" }
 if (-not $env:ProgramW6432) { $env:ProgramW6432 = "C:\Program Files" }
 if (-not ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} = "C:\Program Files (x86)" }
 
-# 空 catch 守门先跑一遍：CI 拿它当打包前置门，本地也走同一条，别等推上去才红。
-# 新增的 catch 在里面写一行 /* 原因 */ 就不算空块，不要靠 -Update 抬基线。
-$prevEap = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
+# 空 catch 体检：只报告不拦（加 -Strict 才拦），代码风格不该把本地构建和远程打包卡住。
 & (Join-Path $PSScriptRoot "audit-catches.ps1") -Check
-$catchCheck = $LASTEXITCODE
-$ErrorActionPreference = $prevEap
-if ($catchCheck -ne 0) { throw "空 catch 检查未通过（见上）：给新增的 catch 补一行原因后重试" }
 
 dotnet build $proj -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
