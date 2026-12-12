@@ -477,6 +477,14 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     // ===== 时间轴 / 播放 =====
 
+    /// <summary>开始拖动时间轴：先把画面停住，落点等松手再跳，拖动中不反复重开回看流。</summary>
+    public async Task PauseForScrubAsync()
+    {
+        if (_closed || (!IsPlaying && !IsBuffering)) return;
+        _pausedAt = EstimatedPosition();
+        await StopPlaybackCoreAsync("拖动定位").ConfigureAwait(true);
+    }
+
     public Task SeekAsync(DateTime target)
     {
         if (_closed) return Task.CompletedTask;

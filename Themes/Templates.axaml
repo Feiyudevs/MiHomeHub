@@ -19,12 +19,16 @@
                             </StackPanel>
                             <Border Grid.Column="2" Classes="SkelSw" VerticalAlignment="Center" />
                         </Grid>
-                        <Canvas IsHitTestVisible="False">
-                            <!-- 高光带的扫动动画写在 App.axaml 的 Border.SkelShine.run 样式里：
+                        <Grid IsHitTestVisible="False">
+                            <!-- 转圈动画写在全局 Path.SkelSpinner.run 样式里：
                                  run 类跟骨架可见性同开关，收起时动画必须一起停，否则合成器满帧空转 -->
-                            <Border Classes="SkelShine"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
-                        </Canvas>
+                            <Border Classes="SkelSpinnerBox" Width="48" Height="48"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Path Classes="SkelSpinner" Width="30" Height="30"
+                                  Data="{StaticResource GeoSpinner}"
+                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
                     </Panel>
                 </Border>
             </DataTemplate>
@@ -41,10 +45,14 @@
                             <Border Grid.Column="2" Classes="SkelSw" Width="30" Height="30"
                                     CornerRadius="15" VerticalAlignment="Center" />
                         </Grid>
-                        <Canvas IsHitTestVisible="False">
-                            <Border Classes="SkelShine"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
-                        </Canvas>
+                        <Grid IsHitTestVisible="False">
+                            <Border Classes="SkelSpinnerBox" Width="44" Height="44"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Path Classes="SkelSpinner" Width="28" Height="28"
+                                  Data="{StaticResource GeoSpinner}"
+                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
                     </Panel>
                 </Border>
             </DataTemplate>
@@ -64,11 +72,15 @@
                             </StackPanel>
                             <Border Classes="SkelBar" Width="50" Height="24" CornerRadius="7" />
                         </StackPanel>
-                        <Canvas IsHitTestVisible="False">
-                            <!-- 窄版高光：统计卡比设备卡小得多，416px 的扫程绝大部分在卡外，几乎看不见扫动 -->
-                            <Border Classes="SkelShineSm"
-                                    Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}" />
-                        </Canvas>
+                        <Grid IsHitTestVisible="False">
+                            <!-- 小卡转圈：统计卡比设备卡小得多，底托和半环都收一档 -->
+                            <Border Classes="SkelSpinnerBox" Width="36" Height="36"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Path Classes="SkelSpinner" Width="22" Height="22"
+                                  Data="{StaticResource GeoSpinner}"
+                                  Classes.run="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SkeletonShine}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
                     </Panel>
                 </Border>
             </DataTemplate>

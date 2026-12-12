@@ -1,4 +1,4 @@
-﻿diff --git a/internal/streams/producer.go b/internal/streams/producer.go
+diff --git a/internal/streams/producer.go b/internal/streams/producer.go
 index 09e2dcc..3894213 100644
 --- a/internal/streams/producer.go
 +++ b/internal/streams/producer.go
@@ -1386,7 +1386,7 @@ index 3113632..8c792af 100644
  	}
  	return 0
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
-index 2c1b395..088d792 100644
+index 2c1b395..d834e98 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
 +++ b/pkg/xiaomi/miss/cs2/conn.go
 @@ -17,26 +17,38 @@ func Dial(host, transport string) (*Conn, error) {
@@ -1508,7 +1508,19 @@ index 2c1b395..088d792 100644
  	if c.isTCP {
  		return "cs2+tcp"
  	}
-@@ -242,6 +280,33 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+@@ -216,6 +254,11 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+ 
+ 	var repeat atomic.Int32
+ 	repeat.Store(5)
++	if c.isRelay {
++		// [MiHomeHub] relay sessions link slowly: the reference relay client
++		// keeps re-sending the login for ~15s instead of giving up at 5s.
++		repeat.Store(20)
++	}
+ 
+ 	timeout := time.NewTicker(time.Second)
+ 	defer timeout.Stop()
+@@ -242,6 +285,33 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
  
  const hdrSize = 32
  
@@ -1542,7 +1554,7 @@ index 2c1b395..088d792 100644
  func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
  	data, ok := c.channels[2].Pop()
  	if !ok {
-@@ -265,7 +330,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
+@@ -265,7 +335,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
  	c.seqCh3++
  	binary.BigEndian.PutUint32(req[8:], n)
  	copy(req[offset:], hdr)
@@ -1555,17 +1567,19 @@ index 2c1b395..088d792 100644
  	return err
 diff --git a/pkg/xiaomi/miss/cs2/relay.go b/pkg/xiaomi/miss/cs2/relay.go
 new file mode 100644
-index 0000000..04efdb3
+index 0000000..a098139
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/relay.go
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,1020 @@
 +package cs2
 +
 +import (
 +	"encoding/binary"
 +	"errors"
++	"fmt"
 +	"io"
 +	"net"
++	"os"
 +	"strconv"
 +	"sync"
 +	"time"
@@ -1875,8 +1889,10 @@ index 0000000..04efdb3
 +		for _, tk := range list {
 +			body := make([]byte, 0, 28)
 +			body = append(body, tk.token[:]...)
-+			body = append(body, block[:17]...)
-+			body = append(body, 0, 0, 0, 0, 0, 0, 0)
++			// Registration must carry the full 20-byte UID. The relay matches
++			// the device on the check tail, so a 17-byte prefix never links.
++			body = append(body, block...)
++			body = append(body, 0, 0, 0, 0)
 +			p83 := buildFrame(msgRlyPkt, body)
 +			for i := 0; i < 4; i++ {
 +				_, _ = udp.WriteToUDP(p83, tk.addr)
@@ -1932,9 +1948,8 @@ index 0000000..04efdb3
 +		sessAddr = &net.UDPAddr{IP: chosen.IP, Port: int(sessPort)}
 +		ip4 := chosen.IP.To4()
 +		intro := make([]byte, 0, 40)
-+		intro = append(intro, block[:17]...)
-+		intro = append(intro, 0, 0, 0, 0)
-+		intro = append(intro, 0x02)
++		intro = append(intro, block...)
++		intro = append(intro, 0, 0x02)
 +		var pl [2]byte
 +		binary.LittleEndian.PutUint16(pl[:], sessPort)
 +		intro = append(intro, pl[:]...)
@@ -1953,8 +1968,8 @@ index 0000000..04efdb3
 +		}
 +		body := make([]byte, 0, 28)
 +		body = append(body, sessNonce[:]...)
-+		body = append(body, block[:17]...)
-+		body = append(body, 0, 0, 0, 0, 0, 0, 0)
++		body = append(body, block...)
++		body = append(body, 0, 0, 0, 0)
 +		p83Sess = buildFrame(msgRlyPkt, body)
 +		for i := 0; i < 10; i++ {
 +			_, _ = udp.WriteToUDP(p83Sess, sessAddr)
@@ -1968,8 +1983,8 @@ index 0000000..04efdb3
 +	if got73 && sessAddr != nil {
 +		ip4 := chosen.IP.To4()
 +		p := make([]byte, 0, 40)
-+		p = append(p, block[:17]...)
-+		p = append(p, 0, 0, 0, 0, 0x02)
++		p = append(p, block...)
++		p = append(p, 0, 0x02)
 +		var pl [2]byte
 +		binary.LittleEndian.PutUint16(pl[:], sessPort)
 +		p = append(p, pl[:]...)
@@ -2022,6 +2037,13 @@ index 0000000..04efdb3
 +		collect(pkt, src)
 +		switch pkt[1] {
 +		case msgRlyReady, msgMissSetup:
++			// Only the allocated session endpoint proves the camera joined.
++			// Rendezvous servers also answer 0x84 right after a session is
++			// created; treating that as ready hands back an empty stream.
++			if sessAddr == nil || !src.IP.Equal(sessAddr.IP) || src.Port != sessAddr.Port {
++				debugCloudf("relay ignoring 0x%02x from %s (session %s)", pkt[1], src, sessAddr)
++				continue
++			}
 +			sessFrom = src
 +			debugCloudf("relay connected from %s (0x%02x)", src, pkt[1])
 +		case msgRlyHelloAck:
@@ -2079,14 +2101,231 @@ index 0000000..04efdb3
 +	return rc, nil
 +}
 +
-+// DialRelay opens a relay-only session (p2p=relay): used as a fallback and as a
-+// diagnostic path to prove the relay leg works even when punching does.
++// DialRelay opens a relay-only session (p2p=relay). It follows the minimal
++// handshake of the verified third-party client: LIST_REQ1 -> RLY_TO ->
++// register/HELLO -> RLY_PORT -> RLY_REQ -> RLY_RDY. The punching extras
++// (0x20/0x41) and the 0xF9 auth are deliberately not sent here: the relay
++// reads them as a LAN probe and answers without ever linking the camera.
 +func DialRelay(p2pID string, servers []string) (*Conn, error) {
-+	conn, err := relayHandshake(p2pID, servers)
++	conn, err := relaySimple(p2pID, servers)
 +	if err != nil {
 +		return nil, err
 +	}
 +	return newConn(conn), nil
++}
++
++type relayCandidate struct {
++	addr  *net.UDPAddr
++	token [4]byte
++}
++
++func relaySimple(p2pID string, servers []string) (net.Conn, error) {
++	if len(servers) == 0 {
++		return nil, errors.New("cs2: relay: no p2p servers")
++	}
++	block, err := p2pIDBlock(p2pID)
++	if err != nil {
++		return nil, err
++	}
++	serverAddrs := make([]*net.UDPAddr, 0, len(servers))
++	for _, s := range servers {
++		if a, e := net.ResolveUDPAddr("udp4", net.JoinHostPort(s, strconv.Itoa(portP2PServer))); e == nil {
++			serverAddrs = append(serverAddrs, a)
++		}
++	}
++	if len(serverAddrs) == 0 {
++		return nil, errors.New("cs2: relay: bad p2p servers")
++	}
++
++	localIP := pickLocalIP(serverAddrs[0].IP.String())
++	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
++	if err != nil {
++		udp, err = net.ListenUDP("udp4", nil)
++		if err != nil {
++			return nil, err
++		}
++	}
++	fail := func(e error) (net.Conn, error) {
++		_ = udp.Close()
++		return nil, e
++	}
++	_ = udp.SetReadBuffer(1024 * 1024)
++
++	port := uint16(0)
++	if la, ok := udp.LocalAddr().(*net.UDPAddr); ok {
++		port = uint16(la.Port)
++	}
++
++	// 1) LIST_REQ1 carries the device UID; every rendezvous server that knows
++	// this camera answers RLY_TO with a relay endpoint and a 4-byte token.
++	req67 := buildFrame(msgRlyListReq, block)
++	for i := 0; i < 4; i++ {
++		for _, sa := range serverAddrs {
++			_, _ = udp.WriteToUDP(req67, sa)
++		}
++	}
++
++	cands := make([]*relayCandidate, 0, 8)
++	seen := make(map[string]bool)
++	buf := make([]byte, 4096)
++	deadline := time.Now().Add(2500 * time.Millisecond)
++	lastList := time.Time{}
++	for time.Now().Before(deadline) {
++		if time.Since(lastList) > 500*time.Millisecond {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(req67, sa)
++			}
++			lastList = time.Now()
++		}
++		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		n, _, e := udp.ReadFromUDP(buf)
++		if e != nil || n < 4+20 || buf[0] != magic || buf[1] != msgRlyTo {
++			continue
++		}
++		p := buf[4:]
++		cp := int(p[2]) | int(p[3])<<8
++		ip := net.IPv4(p[7], p[6], p[5], p[4])
++		if cp == 0 || ip.IsUnspecified() {
++			continue
++		}
++		c := &relayCandidate{addr: &net.UDPAddr{IP: ip, Port: cp}}
++		copy(c.token[:], p[16:20])
++		key := c.addr.String() + "/" + fmt.Sprintf("%x", c.token)
++		if seen[key] {
++			continue
++		}
++		seen[key] = true
++		cands = append(cands, c)
++	}
++	if len(cands) == 0 {
++		return fail(errors.New("cs2: relay: no candidates"))
++	}
++	debugCloudf("relay simple: %d candidates", len(cands))
++	for _, c := range cands {
++		debugCloudf("relay simple: candidate %s token=%x", c.addr, c.token)
++	}
++
++	// 2) register the UID with every candidate token, then HELLO once per
++	// address; retry the whole round a few times like the verified client.
++	var chosen *net.UDPAddr
++	for attempt := 0; attempt < 4 && chosen == nil; attempt++ {
++		for _, c := range cands {
++			body := make([]byte, 0, 28)
++			body = append(body, c.token[:]...)
++			body = append(body, block...)
++			body = append(body, 0, 0, 0, 0)
++			pkt := buildFrame(msgRlyPkt, body)
++			for i := 0; i < 4; i++ {
++				_, _ = udp.WriteToUDP(pkt, c.addr)
++			}
++		}
++		helloed := make(map[string]bool)
++		for _, c := range cands {
++			if helloed[c.addr.String()] {
++				continue
++			}
++			helloed[c.addr.String()] = true
++			_, _ = udp.WriteToUDP(buildFrame(msgRlyHello, nil), c.addr)
++		}
++
++		slice := time.Now().Add(2500 * time.Millisecond)
++		for time.Now().Before(slice) && chosen == nil {
++			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++			n, src, e := udp.ReadFromUDP(buf)
++			if e != nil || n < 4 || buf[0] != magic {
++				continue
++			}
++			if buf[1] == msgRlyHelloAck {
++				chosen = src
++				debugCloudf("relay simple: hello ack from %s", src)
++			}
++		}
++	}
++	if chosen == nil {
++		return fail(errors.New("cs2: relay: no hello ack"))
++	}
++
++	// 3) ask the relay for a session port; the answer carries a fresh 4-byte
++	// token and the port in big-endian.
++	for i := 0; i < 4; i++ {
++		_, _ = udp.WriteToUDP(buildFrame(msgRlyPort, nil), chosen)
++	}
++	var sessToken [4]byte
++	var relayAddr *net.UDPAddr
++	deadline = time.Now().Add(2500 * time.Millisecond)
++	for time.Now().Before(deadline) && relayAddr == nil {
++		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		n, src, e := udp.ReadFromUDP(buf)
++		if e != nil || n < 4+6 || buf[0] != magic || buf[1] != msgRlyPortAck {
++			continue
++		}
++		if !src.IP.Equal(chosen.IP) {
++			continue
++		}
++		p := buf[4:]
++		copy(sessToken[:], p[0:4])
++		sessPort := int(p[4])<<8 | int(p[5])
++		relayAddr = &net.UDPAddr{IP: chosen.IP, Port: sessPort}
++		debugCloudf("relay simple: session port=%d token=%x", sessPort, sessToken)
++	}
++	if relayAddr == nil {
++		return fail(errors.New("cs2: relay: no session port"))
++	}
++
++	// 4) tell the rendezvous servers to pull the camera into this session, and
++	// keep the NAT mapping on the new session port alive.
++	req80 := make([]byte, 0, 40)
++	req80 = append(req80, block...)
++	req80 = append(req80, buildAddrBlock(relayAddr.IP, relayAddr.Port)...)
++	req80 = append(req80, sessToken[:]...)
++	req80Frame := buildFrame(msgRlyReq, req80)
++
++	keepBody := make([]byte, 0, 28)
++	keepBody = append(keepBody, sessToken[:]...)
++	keepBody = append(keepBody, block...)
++	keepBody = append(keepBody, 0, 0, 0, 0)
++	keepAlive := buildFrame(msgRlyPkt, keepBody)
++
++	ready := false
++	joinDeadline := time.Now().Add(15 * time.Second)
++	for attempt := 0; attempt < 8 && !ready && time.Now().Before(joinDeadline); attempt++ {
++		for _, sa := range serverAddrs {
++			_, _ = udp.WriteToUDP(req80Frame, sa)
++		}
++		for i := 0; i < 24; i++ {
++			_, _ = udp.WriteToUDP(keepAlive, relayAddr)
++		}
++		slice := time.Now().Add(2 * time.Second)
++		for time.Now().Before(slice) && !ready {
++			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++			n, src, e := udp.ReadFromUDP(buf)
++			if e != nil || n < 4 || buf[0] != magic {
++				continue
++			}
++			if !src.IP.Equal(relayAddr.IP) || src.Port != relayAddr.Port {
++				continue
++			}
++			// Only RLY_RDY means the session is linked. A 0x28 can arrive first
++			// (or be retransmitted) and is answered by pump once the session is
++			// live; treating it as "joined" starts the CS2 login too early.
++			if buf[1] == msgRlyReady {
++				ready = true
++				debugCloudf("relay simple: ready from %s", src)
++			}
++		}
++	}
++	if !ready {
++		return fail(errors.New("cs2: relay: camera did not join"))
++	}
++
++	_ = udp.SetReadDeadline(time.Time{})
++	rc := &relayConn{
++		udp: udp, relay: relayAddr, localIP: localIP, localPort: port,
++		media: make(chan []byte, 512), done: make(chan struct{}),
++	}
++	rc.sessAddr = relayAddr
++	go rc.pump()
++	return rc, nil
 +}
 +
 +// relayHandshake is DialRelay without the cs2 wrapper, so the cloud dial can
@@ -2126,16 +2365,17 @@ index 0000000..04efdb3
 +	localIP   net.IP
 +	localPort uint16
 +
-+	servers  []*net.UDPAddr
-+	sessAddr *net.UDPAddr
-+	p83      []byte
-+	intro    []byte
-+	punch    []byte
-+	req67    []byte
-+	f9       []byte
-+	media    chan []byte
-+	done     chan struct{}
-+	once     sync.Once
++	servers   []*net.UDPAddr
++	sessAddr  *net.UDPAddr
++	p83       []byte
++	intro     []byte
++	punch     []byte
++	req67     []byte
++	f9        []byte
++	media     chan []byte
++	done      chan struct{}
++	once      sync.Once
++	connected bool
 +}
 +
 +func (c *relayConn) push(pkt []byte) {
@@ -2151,7 +2391,7 @@ index 0000000..04efdb3
 +// the camera's introduction alive, and forwards media frames to Read.
 +func (c *relayConn) pump() {
 +	buf := make([]byte, 4096)
-+	var lastSess, lastIntro, lastPunch, last67 time.Time
++	var lastIntro, lastPunch, last67 time.Time
 +	for {
 +		select {
 +		case <-c.done:
@@ -2159,13 +2399,25 @@ index 0000000..04efdb3
 +		default:
 +		}
 +		_ = c.udp.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-+		n, src, err := c.udp.ReadFromUDP(buf)
++		var n int
++		var src *net.UDPAddr
++		var err error
++		if c.connected {
++			n, err = c.udp.Read(buf)
++			src = c.relay
++		} else {
++			n, src, err = c.udp.ReadFromUDP(buf)
++		}
 +		if err == nil && n >= 4 && buf[0] == magic {
 +			switch buf[1] {
 +			case msgMissSetup:
-+				c.replySetup(buf[:n])
++				c.replySetup(buf[:n], src)
 +			case msgPing:
-+				_, _ = c.udp.WriteToUDP([]byte{magic, msgPong, 0, 0}, src)
++				if c.connected {
++					_, _ = c.udp.Write([]byte{magic, msgPong, 0, 0})
++				} else {
++					_, _ = c.udp.WriteToUDP([]byte{magic, msgPong, 0, 0}, src)
++				}
 +			case msgRlyPkt, msgRlyReq, msgRlyTo, msgRlyReady, msgRlyHelloAck, msgRlyPortAck,
 +				msgRlyListReq, 0x81, 0x69, 0x01, 0x21, 0x40:
 +				// control frames are consumed here, never handed to the worker
@@ -2177,12 +2429,6 @@ index 0000000..04efdb3
 +		}
 +
 +		now := time.Now()
-+		if c.sessAddr != nil && len(c.p83) > 0 && now.Sub(lastSess) > 250*time.Millisecond {
-+			for i := 0; i < 4; i++ {
-+				_, _ = c.udp.WriteToUDP(c.p83, c.sessAddr)
-+			}
-+			lastSess = now
-+		}
 +		if len(c.intro) > 0 && now.Sub(lastIntro) > 2*time.Second {
 +			for _, sa := range c.servers {
 +				for i := 0; i < 5; i++ {
@@ -2218,6 +2464,13 @@ index 0000000..04efdb3
 +}
 +
 +func (c *relayConn) Write(b []byte) (int, error) {
++	if c.connected {
++		n, err := c.udp.Write(b)
++		if err != nil {
++			debugCloudf("relay write error: %v", err)
++		}
++		return n, err
++	}
 +	return c.udp.WriteToUDP(b, c.relay)
 +}
 +
@@ -2231,29 +2484,119 @@ index 0000000..04efdb3
 +func (c *relayConn) SetReadDeadline(t time.Time) error  { return c.udp.SetReadDeadline(t) }
 +func (c *relayConn) SetWriteDeadline(t time.Time) error { return c.udp.SetWriteDeadline(t) }
 +
-+// replySetup answers the Xiaomi 0x28 linking request: flip the flag byte, mark
-+// the session, then fill in our local sockaddr so media comes back to us.
-+func (c *relayConn) replySetup(req []byte) {
-+	if len(req) < 84 {
++// replySetup answers the Xiaomi 0x28 linking request. The payload is 88 bytes
++// after the 4-byte relay header: flag 0xA1/0x01, session id at 4, external
++// address at 40, marker at 56, local address at 64, compact address at 80.
++func (c *relayConn) replySetup(pkt []byte, dst *net.UDPAddr) {
++	if len(pkt) < 4+88 {
 +		return
 +	}
-+	out := make([]byte, len(req))
-+	copy(out, req)
-+	out[5] = 0x02
-+	copy(out[60:64], []byte{0xFE, 0xFF, 0xFF, 0xFF})
-+	out[68], out[69] = 0x00, 0x02
-+	binary.LittleEndian.PutUint16(out[70:72], c.localPort)
-+	if v4 := c.localIP.To4(); v4 != nil {
-+		out[72], out[73], out[74], out[75] = v4[3], v4[2], v4[1], v4[0]
++	req := pkt[4:]
++	if req[0] != 0xA1 || req[1] != 0x01 {
++		return
 +	}
-+	_, _ = c.udp.WriteToUDP(out, c.relay)
++	out := make([]byte, len(pkt))
++	copy(out, pkt)
++	debugCloudf("relay simple: setup req n=%d from %s to %s", len(pkt), dst, c.relay)
++	out[5] = 0x02
++	mode := os.Getenv("GO2RTC_RELAY_SETUP")
++	write := func(b []byte) {
++		var err error
++		if c.connected {
++			_, err = c.udp.Write(b)
++		} else {
++			_, err = c.udp.WriteToUDP(b, dst)
++		}
++		if err != nil {
++			debugCloudf("relay setup write error: %v", err)
++		}
++	}
++	if mode == "flag" {
++		write(out)
++		return
++	}
++	switch mode {
++	case "tail":
++		putAddrBlock(out[4:], 64, c.localIP, c.localPort)
++		write(out)
++		return
++	case "head":
++		putAddrBlock(out[4:], 40, c.localIP, c.localPort)
++		write(out)
++		return
++	case "both":
++		putAddrBlock(out[4:], 40, c.localIP, c.localPort)
++		putCompactAddr(out[4:], 56, c.localIP, c.localPort)
++		putAddrBlock(out[4:], 64, c.localIP, c.localPort)
++		write(out)
++		return
++	case "compact":
++		putCompactAddr(out[4:], 56, c.localIP, c.localPort)
++		write(out)
++		return
++	}
++	copy(out[4+56:4+60], []byte{0xFE, 0xFF, 0xFF, 0xFF})
++	for i := 0; i < 4; i++ {
++		out[4+60+i] = req[4+3-i]
++	}
++	if mode == "sid" {
++		write(out)
++		return
++	}
++	out[4+64], out[4+65] = 0x00, 0x02
++	binary.LittleEndian.PutUint16(out[4+66:4+68], c.localPort)
++	if v4 := c.localIP.To4(); v4 != nil {
++		out[4+68], out[4+69], out[4+70], out[4+71] = v4[3], v4[2], v4[1], v4[0]
++	}
++	for i := 4 + 72; i < 4+80; i++ {
++		out[i] = 0
++	}
++	if mode == "local" {
++		write(out)
++		return
++	}
++	// Compact form of the external address the relay reported at payload 40.
++	out[4+80], out[4+81] = 0x02, 0x00
++	out[4+82] = req[40+3]
++	out[4+83] = req[40+2]
++	copy(out[4+84:4+88], []byte{req[40+7], req[40+6], req[40+5], req[40+4]})
++	debugCloudf("relay simple: setup reply=%x", out[4:])
++	for i := 0; i < 3; i++ {
++		write(out)
++	}
++}
++
++// putAddrBlock writes a PPPP 16-byte address block: AF_INET, port LE, IP reversed.
++func putAddrBlock(b []byte, off int, ip net.IP, port uint16) {
++	b[off], b[off+1] = 0x00, 0x02
++	binary.LittleEndian.PutUint16(b[off+2:off+4], port)
++	v4 := ip.To4()
++	if v4 == nil {
++		v4 = net.IPv4zero.To4()
++	}
++	b[off+4], b[off+5], b[off+6], b[off+7] = v4[3], v4[2], v4[1], v4[0]
++	for i := off + 8; i < off+16; i++ {
++		b[i] = 0
++	}
++}
++
++// putCompactAddr writes the 8-byte compact IPv4 form: 02 00 port BE, IP normal.
++func putCompactAddr(b []byte, off int, ip net.IP, port uint16) {
++	b[off], b[off+1] = 0x02, 0x00
++	b[off+2] = byte(port >> 8)
++	b[off+3] = byte(port)
++	v4 := ip.To4()
++	if v4 == nil {
++		v4 = net.IPv4zero.To4()
++	}
++	copy(b[off+4:off+8], v4)
 +}
 diff --git a/pkg/xiaomi/miss/cs2/servers.go b/pkg/xiaomi/miss/cs2/servers.go
 new file mode 100644
-index 0000000..863c236
+index 0000000..c4fc1a6
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/servers.go
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,483 @@
 +package cs2
 +
 +import (
@@ -2538,6 +2881,13 @@ index 0000000..863c236
 +	return l != nil && l[0] == ip[0] && l[1] == ip[1] && l[2] == ip[2]
 +}
 +
++// Punching budget. The phone app keeps at it long after the first few seconds,
++// because on cellular / CGNAT the camera's mapping often only answers late.
++const (
++	punchWindow = 12 * time.Second
++	punchSweep  = 6
++)
++
 +func serversHandshake(p2pID string, servers []string) (net.Conn, error) {
 +	if len(servers) == 0 {
 +		return nil, errors.New("cs2: cloud: no p2p servers")
@@ -2596,25 +2946,29 @@ index 0000000..863c236
 +	var grace time.Time
 +
 +	buf := make([]byte, 1500)
-+	deadline := time.Now().Add(8 * time.Second)
++	// The wallet-sized client (phone app) keeps punching far longer than we used
++	// to: on cellular and on CGNAT the first replies routinely arrive after ten
++	// seconds. Eight seconds was cutting real users off while the camera was
++	// still waking up.
++	deadline := time.Now().Add(punchWindow)
 +	nextReq := time.Now()
 +	nextAuth := time.Now()
 +	nextPunch := time.Now()
 +
 +	for time.Now().Before(deadline) {
-+		// The camera's NAT port drifts by a few units between wake-ups, and the
-+		// port in 0x40 is only the mapping it had at that instant. Sweep ±3 every
-+		// 250ms like the Mi Home app instead of hammering one port every 2s.
++		// The camera's NAT port drifts between wake-ups, and the port in 0x40 is
++		// only the mapping it had at that instant. Sweep wider than the phone app
++		// does (±3): CGNAT gateways here hand out ports several units apart.
 +		if time.Now().After(nextPunch) && len(candidates) > 0 {
 +			for _, c := range candidates {
-+				for dp := -3; dp <= 3; dp++ {
++				for dp := -punchSweep; dp <= punchSweep; dp++ {
 +					if c.Port+dp <= 0 {
 +						continue
 +					}
 +					_, _ = udp.WriteToUDP(punch, &net.UDPAddr{IP: c.IP, Port: c.Port + dp})
 +				}
 +			}
-+			nextPunch = time.Now().Add(250 * time.Millisecond)
++			nextPunch = time.Now().Add(300 * time.Millisecond)
 +		}
 +		if time.Now().After(nextReq) {
 +			for _, sa := range serverAddrs {

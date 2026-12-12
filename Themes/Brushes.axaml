@@ -71,8 +71,15 @@
                     <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
                     <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#1FFFFFFF"/>
-                    <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
-                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
+                    <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里给卡底、描边和文案 -->
+                    <SolidColorBrush x:Key="CamLoadPanelBrush" Color="#B80B0D12"/>
+                    <SolidColorBrush x:Key="CamLoadLineBrush" Color="#28FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#E9ECF3"/>
+                    <!-- 玻璃变体：桌面摄像头卡连接时底下是淡玻璃、不是画面，
+                         整块换成一层浅白玻璃 + 亮字，别在淡底上压一块近黑 -->
+                    <SolidColorBrush x:Key="CamLoadGlassPanelBrush" Color="#26FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#2EFFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#EFF2F8"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
                     <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
                          不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
@@ -496,15 +503,9 @@
                     <SolidColorBrush x:Key="HeroStatBlueBg" Color="#0DFFFFFF"/>
                     <SolidColorBrush x:Key="HeroBorderBrush" Color="#14FFFFFF"/>
                     <SolidColorBrush x:Key="StatPinkBrush" Color="#FF8FAB"/>
-                    <!-- 骨架占位：卡底比真卡略沉，占位块略亮，白色高光带扫过才看得出来。
-                         渐变端点必须写百分号，纯数字会被当成绝对像素，整条渐变缩成 1px。 -->
+                    <!-- 骨架占位：卡底比真卡略沉，占位块略亮。 -->
                     <SolidColorBrush x:Key="SkelCardBrush" Color="#D117181E"/>
                     <SolidColorBrush x:Key="SkelBarBrush" Color="#252730"/>
-                    <LinearGradientBrush x:Key="SkelShineBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="Transparent" Offset="0"/>
-                        <GradientStop Color="#40FFFFFF" Offset="0.5"/>
-                        <GradientStop Color="Transparent" Offset="1"/>
-                    </LinearGradientBrush>
                     <!-- ======== 右键菜单（设备卡）：Fluent 默认是直角深灰板，这里换成与卡片同族的浮层
                          （外壳与菜单项模板内联在 Templates.axaml，这里只配色） ======== -->
                     <SolidColorBrush x:Key="MenuBgBrush" Color="#1E2431"/>
@@ -560,8 +561,15 @@
                     <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
                     <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#140B1220"/>
-                    <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
-                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
+                    <!-- 连接中的加载件（Controls/CameraLoadingView）：浅色下换成近白底 + 深字，
+                         描边压深一档，白卡压在浅灰蓝舞台或亮画面上才立得住 -->
+                    <SolidColorBrush x:Key="CamLoadPanelBrush" Color="#F2FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadLineBrush" Color="#1F0B1220"/>
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#4E566A"/>
+                    <!-- 浅色下这套本来就是近白底，玻璃变体沿用同一档 -->
+                    <SolidColorBrush x:Key="CamLoadGlassPanelBrush" Color="#F2FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#1F0B1220"/>
+                    <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#4E566A"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
                     <Color x:Key="PanelTopFadeColor">#FFF7F9FC</Color>
                     <Color x:Key="PanelTopFadeClearColor">#00F7F9FC</Color>
@@ -944,11 +952,6 @@
                     <SolidColorBrush x:Key="HeroStatBlueBg" Color="#0D0F172A"/>
                     <SolidColorBrush x:Key="HeroBorderBrush" Color="#140F172A"/>
                     <SolidColorBrush x:Key="StatPinkBrush" Color="#EC4899"/>
-                    <LinearGradientBrush x:Key="SkelShineBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="Transparent" Offset="0"/>
-                        <GradientStop Color="#FFFFFFFF" Offset="0.5"/>
-                        <GradientStop Color="Transparent" Offset="1"/>
-                    </LinearGradientBrush>
                     <SolidColorBrush x:Key="SkelCardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SkelBarBrush" Color="#DDE3EE"/>
                     <!-- ======== 右键菜单（设备卡）：浅色下用纯白浮层 + 极淡描边 ======== -->

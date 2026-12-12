@@ -350,9 +350,14 @@
                     HorizontalAlignment="Left" />
         </Grid>
 
-        <Canvas IsHitTestVisible="False">
-            <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
-        </Canvas>
+        <Grid IsHitTestVisible="False">
+            <Border Classes="SkelSpinnerBox" Width="42" Height="42"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Path Classes="SkelSpinner" Width="26" Height="26"
+                  Data="{StaticResource GeoSpinner}"
+                  Classes.run="{Binding IsLoading}"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Grid>
     </Panel>
     </Panel>
 </Panel>

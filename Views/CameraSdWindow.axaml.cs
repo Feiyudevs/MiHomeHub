@@ -52,6 +52,11 @@ public partial class CameraSdWindow : Window
         if (DataContext is CameraSdVm vm) _ = vm.SeekAsync(value);
     }
 
+    private void OnScrubStarted(object? sender, EventArgs e)
+    {
+        if (DataContext is CameraSdVm vm) _ = vm.PauseForScrubAsync();
+    }
+
     private void UpdateMaxGlyph()
     {
         var maximized = WindowState == WindowState.Maximized;

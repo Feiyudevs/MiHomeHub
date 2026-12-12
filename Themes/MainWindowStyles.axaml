@@ -60,9 +60,11 @@
             <!-- 静息底用「悬停色 + 零透明」，悬停只淡入这一层色，不会先闪一层灰 -->
             <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
             <Setter Property="BorderThickness" Value="0" />
-            <!-- 撑满胶囊内高（32 − 2×1px 边框），悬停底色才不会上下悬空；左右留 14 让家庭名不贴胶囊边 -->
+            <!-- 撑满胶囊内高（32 − 2×1px 边框），悬停底色才不会上下悬空。
+                 左边距按头像算：20 px 头像在 30 高的胶囊里上下各 5，左侧也留 5 才对得齐；
+                 文字一侧再靠 Spacing 拉开，右侧仍留 14 让家庭名不贴边 -->
             <Setter Property="Height" Value="30" />
-            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="Padding" Value="5,0,14,0" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">

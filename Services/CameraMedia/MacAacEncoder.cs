@@ -52,6 +52,8 @@ internal sealed class MacAacEncoder : ICameraAudioEncoder
     public int Bitrate => _bitrate;
     public byte[] AudioSpecificConfig { get; private set; } = Array.Empty<byte>();
 
+    public string LastError { get; private set; } = "";
+
     /// <summary>找系统 AAC 编码器并配置好 16k 单声道；失败返回 null，调用方回退 WAV。</summary>
     public static MacAacEncoder? TryCreate(int sampleRate, out string error)
     {

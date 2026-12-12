@@ -47,6 +47,7 @@ app.json
 theme.json
 devices.json
 crash_*.txt
+probe-*.txt
 rename_dbg.txt
 restore_diag.log
 artifacts/

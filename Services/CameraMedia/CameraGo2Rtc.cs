@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
@@ -263,7 +264,7 @@ public static class CameraGo2Rtc
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
         ? "1.9.15-x6a-audio2-talk3-cloud4"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud5";
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud7";
 
     private static string VersionStamp => Version;
 
@@ -308,11 +309,17 @@ public static class CameraGo2Rtc
                 var lower = line.ToLowerInvariant();
 
                 var kind = CameraStreamFaultKind.None;
-                if (lower.Contains("cs2: cloud"))
-                    kind = CameraStreamFaultKind.Remote;
-                else if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
+                // 具体原因优先交给共享的识别器（同一套关键词，别在两处各养一份）
+                kind = CameraStreamFailure.GuessFault(line);
+                if (kind != CameraStreamFaultKind.None)
+                {
+                    return (kind, line.Length > 200 ? line[..200] : line);
+                }
+                if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
                     || lower.Contains("auth error") || lower.Contains("auth:"))
                     kind = CameraStreamFaultKind.Auth;
+                else if (lower.Contains("cs2: cloud"))
+                    kind = CameraStreamFaultKind.Remote;
                 // 「拨号」失败：连都没连上（被拦的出站也是长这样，所以这一档要把防火墙留在话里）
                 else if (lower.Contains("dial tcp") || lower.Contains("connection refused")
                          || lower.Contains("no route to host") || lower.Contains("unreachable"))
@@ -550,6 +557,11 @@ public static class CameraGo2Rtc
         // 观看方式卡一道：只开局域网时，不在同一网络就别去云端中继
         var scope = CheckViewScope(ip);
         if (!scope.ok) return (false, "", scope.error);
+
+        // 电池设备（门锁、电池摄像机）平时在睡：不叫醒它，打洞包发过去没人接，
+        // 中继会话建起来也没人往里推流——「云里查得到、画面怎么都打不开」多半就是它还没醒。
+        if (device.IsBatteryCamera && !OnSameLan(ip))
+            await CameraWake.EnsureAwakeAsync(device, ct).ConfigureAwait(false);
 
         string exe;
         try { exe = EnsureBinary(); }
@@ -816,6 +828,12 @@ public static class CameraGo2Rtc
     public static bool ForceCloud { get; set; }
 
     /// <summary>
+    /// 自检用：只走中继（画面源那边是 `p2p=relay`），不参与自动回退。
+    /// 只给 --camera-relay-probe 这类一次性验证用，正常播放不会碰它。
+    /// </summary>
+    public static bool ForceRelay { get; set; }
+
+    /// <summary>
     /// 这一路能不能开：按「设置 → 设备 → 摄像头 → 观看方式」的通道选择先卡一道。
     /// 只开局域网时，人在外面（和摄像机不在同一网段）直接拒绝并说清去哪儿改，
     /// 不悄悄改走云端把画面中继出去。
@@ -856,6 +874,7 @@ public static class CameraGo2Rtc
                 && string.Equals(current, src, StringComparison.Ordinal)) return false;
             if (!ReplaceStreamLocked(entry, src)) return false;
             CloudFallback[streamName] = AppSettingsStore.CameraViewScope;
+            FallbackNet[streamName] = NetSignature();
             CameraOpenLog.Write($"局域网连不上 {streamName}，先改走云端通道再试一次");
             return true;
         }
@@ -996,7 +1015,114 @@ public static class CameraGo2Rtc
 
     /// <summary>这一路现在是不是「因为局域网连不上才走云端」。</summary>
     private static bool IsCloudFallbackLocked(string name)
-        => CloudFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope;
+        => CloudFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope
+           && NetSignatureStillSame(name);
+
+    /// <summary>
+    /// 改走云端 / 中继时本机的网卡长什么样：插上网线、拔掉网线、开关手机共享都会变。
+    /// 变了就说明网络换了环境，之前「局域网连不上」这个结论不再成立，得重新直连试一次。
+    /// 不加这条，插回网线后仍会一直从云端走，门锁这种只能直连的设备就再也打不开。
+    /// </summary>
+    private static readonly Dictionary<string, string> FallbackNet = new(StringComparer.Ordinal);
+
+    private static string NetSignature()
+    {
+        var locals = CameraNetDiagnostics.LocalIPv4();
+        if (locals.Count == 0) return "";
+        return string.Join("|", locals.Select(l => l.Ip).OrderBy(ip => ip, StringComparer.Ordinal));
+    }
+
+    private static bool NetSignatureStillSame(string name)
+        => FallbackNet.TryGetValue(name, out var net) && net == NetSignature();
+
+    /// <summary>
+    /// 打洞怎么都不通、已经改走中继的那几路：流名 → 当时的观看方式。
+    /// 中继不看两边的 NAT，代价是画面绕小米云一圈，所以只在远端失败后临时用；
+    /// 只活在内存里，重开程序或回到局域网就自动回到打洞 / 直连。
+    /// </summary>
+    private static readonly Dictionary<string, int> RelayFallback = new(StringComparer.Ordinal);
+
+    /// <summary>这一路现在是不是「打洞没打通才改走中继」：用户一改观看方式、网络一换就作废。</summary>
+    private static bool IsRelayLocked(string name)
+        => RelayFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope
+           && NetSignatureStillSame(name);
+
+    /// <summary>
+    /// 实测中继这条路走不通的那几台：did → 本次运行不再尝试。
+    /// 有的固件压根不注册中继节点（握手直接回 `relay: no candidates`），
+    /// 对它们每次多试一遍就是白等十几二十秒，记住它别再试。
+    /// </summary>
+    private static readonly HashSet<string> RelayUnusable = new(StringComparer.Ordinal);
+
+    /// <summary>中继握手明确说走不通：候选地址都没有、中继节点不回握手、会话建了控制通道死。</summary>
+    public static bool RelayHopeless(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return false;
+        var lower = raw.ToLowerInvariant();
+        return lower.Contains("relay: no candidates")
+               || lower.Contains("relay: no hello ack")
+               || lower.Contains("relay: no session")
+               || lower.Contains("can't send command");
+    }
+
+    /// <summary>
+    /// 远端打洞没打通时，把这一路换成「中继」再试一次：中继只认信令服务器牵的线，
+    /// 不要求两边都能打洞，代价是画面从摄像机绕小米云到本机。
+    /// 只给真正在云端的那几路兜底——同网段直连失败转中继是白绕一圈。
+    /// 返回是否真的换了通道，换了才值得重开一次。
+    /// </summary>
+    public static bool TrySwitchToRelay(string streamName)
+    {
+        if (ForceRelay) return false;
+        if (string.IsNullOrEmpty(streamName)) return false;
+        lock (Gate)
+        {
+            if (_baseUrl.Length == 0) return false;
+            if (!Streams.TryGetValue(streamName, out var entry)) return false;
+            if (IsRelayLocked(streamName)) return false;
+            // 这台已经被证实没有中继可用（固件不注册中继节点）：别再让它白等一轮
+            if (RelayUnusable.Contains(entry.Did)) return false;
+            // 人在摄像机那个局域网里：直连才是近路，中继是绕远，不换
+            if (OnSameLan(entry.Ip)) return false;
+            // 只给「已经在走云端」的那几路兜底：不在局域网就走云端，
+            // 局域网连不上、已经改走云端的也算；同网段直连好好的时候转中继是白绕一圈。
+            if (!UseCloud(entry.Ip) && !IsCloudFallbackLocked(streamName)) return false;
+
+            var scope = AppSettingsStore.CameraViewScope;
+            RelayFallback[streamName] = scope;
+            // 这一路从此按「云端」记账：重连 / 换档 / 写配置时才会把中继带回来
+            CloudFallback[streamName] = scope;
+            FallbackNet[streamName] = NetSignature();
+            var src = StreamUrl(entry, _uid, forceCloud: true);
+            if (!ReplaceStreamLocked(entry, src))
+            {
+                RelayFallback.Remove(streamName);
+                return false;
+            }
+            CameraOpenLog.Write($"云端打洞没打通 {streamName}，改走中继再试一次");
+            return true;
+        }
+    }
+
+    /// <summary>中继这次没出画面：放掉锁定，下次重开重新从打洞抽一次（打洞每轮都是新映射）。</summary>
+    public static void DropRelay(string streamName)
+    {
+        lock (Gate) RelayFallback.Remove(streamName);
+    }
+
+    /// <summary>
+    /// 中继这条路对这台设备明确走不通：把它从云端记账里放掉、记进「本次运行不再试」，
+    /// 下次重开直接回打洞（或回到局域网直连），不再白等一轮十几二十秒。
+    /// </summary>
+    public static void GiveUpRelay(string streamName, string did, string raw)
+    {
+        lock (Gate)
+        {
+            RelayFallback.Remove(streamName);
+            if (!string.IsNullOrEmpty(did)) RelayUnusable.Add(did);
+        }
+        CameraOpenLog.Write($"中继走不通，这台之后不再试 {streamName} 原因={raw}");
+    }
 
     /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
     private static string StreamUrl(StreamEntry entry, string uid, bool forceCloud = false)
@@ -1007,7 +1133,12 @@ public static class CameraGo2Rtc
             .Append("?did=").Append(entry.Did).Append("&model=").Append(entry.Model);
         // 不在摄像头那个局域网里：让画面源走云信令拿到设备公网地址再打洞，
         // 相机地址只作占位，真正连哪由云端告诉它。
-        if (forceCloud || UseCloud(entry.Ip)) sb.Append("&p2p=cloud");
+        // 打洞一直不通的那几路记着改用中继，else 分支按云端重新组地址时会自动带回来。
+        var cloud = forceCloud || UseCloud(entry.Ip);
+        // 中继只兜「人不在摄像机那个局域网」的底：回到同一网段就该先试直连，
+        // 不能因为刚才在外面打洞失败过，回到家还绕小米云一圈
+        if (ForceRelay || (cloud && IsRelayLocked(name) && !OnSameLan(entry.Ip))) sb.Append("&p2p=relay");
+        else if (cloud) sb.Append("&p2p=cloud");
         // 码流档位：一律显式写，值由「按实测画面择优」定下来。
         // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));

@@ -26,6 +26,15 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private const int MaxBox = 32 * 1024 * 1024;
 
+    /// <summary>参数集到手之后等第一帧的时限：会话建立了却一直不出流，就在这里掐断重来。</summary>
+    public int FirstSampleTimeoutMs { get; init; } = 12_000;
+
+    /// <summary>从连上到拿到参数集的时限：电池机要等它醒，几十秒都可能。</summary>
+    public int ExtradataTimeoutMs { get; init; } = 12_000;
+
+    /// <summary>画面跑起来之后的停滞时限：摄像机不再发数据就重连，别让画面冻在那一帧。</summary>
+    private const int StallTimeoutMs = 20_000;
+
     private HttpClient? _http;
     private HttpResponseMessage? _response;
     private Stream? _stream;
@@ -48,6 +57,8 @@ public sealed class Fmp4LiveSource : IDisposable
 
     /// <summary>这一路已经给解码器送过参数集（第一帧的前置或样本自带的都算）。</summary>
     private bool _paramsSent;
+    /// <summary>已经解出过至少一个采样：之后才用「停滞」口径，之前是「首帧」口径。</summary>
+    private bool _firstSample;
     private int _sampleLog;
 
     /// <summary>最近一次打开失败的原因；成功时是 <see cref="CameraStreamFailure.None"/>。</summary>
@@ -74,7 +85,9 @@ public sealed class Fmp4LiveSource : IDisposable
         Failure = CameraStreamFailure.None;
         try
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            // 30 秒：云端打洞自己会等十几秒（服务器把设备叫醒 + NAT 端口漂移），
+            // 这里 20 秒会把还在打洞的那次请求提前掐掉，用户看到的就是「打不开」
+            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
@@ -108,12 +121,12 @@ public sealed class Fmp4LiveSource : IDisposable
         // 单次读取也设时限：画面源可能已经把 HTTP 响应头回过来了，但 P2P 一直没接上、
         // 一个字节都不往下发，不设限就会永远卡在「正在连接」。
         _readTimeoutMs = 10_000;
-        var deadline = Environment.TickCount64 + 12_000;
+        var deadline = Environment.TickCount64 + ExtradataTimeoutMs;
         while (Extradata == null)
         {
             if (Environment.TickCount64 > deadline)
             {
-                error = "12 秒内没拿到视频参数集，可能是暂不支持的编码";
+                error = $"{ExtradataTimeoutMs / 1000} 秒内没拿到视频参数集，可能是暂不支持的编码";
                 Failure = new CameraStreamFailure(CameraStreamFailureKind.Unsupported,
                     "这台摄像机的画面格式还不在支持范围内。", error);
                 return false;
@@ -131,7 +144,9 @@ public sealed class Fmp4LiveSource : IDisposable
             Drop(size);
         }
 
-        _readTimeoutMs = 0;
+        // 参数集到手不等于出画面：摄像机可能握完手就不给流了。
+        // 从这里开始每次读取都带时限，超时按「首帧没来」收尾，交给上层重连。
+        _readTimeoutMs = FirstSampleTimeoutMs;
         return Extradata is { Length: > 0 };
     }
 
@@ -144,6 +159,7 @@ public sealed class Fmp4LiveSource : IDisposable
             {
                 packet = _queue[0];
                 _queue.RemoveAt(0);
+                MarkSample();
                 return true;
             }
 
@@ -228,19 +244,44 @@ public sealed class Fmp4LiveSource : IDisposable
             }
             catch
             {
-                _stopped = true;
+                MarkReadFailure();
                 return false;
             }
 
             if (read <= 0)
             {
-                _stopped = true;
+                // 对端把流关了：这不算正常结束，按断流处理，上层据此重连
+                MarkReadFailure();
                 return false;
             }
 
             _len += read;
         }
         return true;
+    }
+
+    /// <summary>第一个采样出来了：之后按「停滞」而不是「首帧」来判断断流。</summary>
+    private void MarkSample()
+    {
+        if (_firstSample) return;
+        _firstSample = true;
+        _readTimeoutMs = StallTimeoutMs;
+    }
+
+    /// <summary>
+    /// 读取中断时记下这次属于哪一类，给界面一句能照着做的话。
+    /// 只有第一次有效：后面的收尾读取不该把已经判定的原因覆盖掉。
+    /// </summary>
+    private void MarkReadFailure()
+    {
+        _stopped = true;
+        if (Failure.Kind != CameraStreamFailureKind.None) return;
+
+        Failure = _firstSample
+            ? new CameraStreamFailure(CameraStreamFailureKind.Stalled,
+                CameraStreamFailure.StalledText, "读取中断：画面停滞后连接断开")
+            : new CameraStreamFailure(CameraStreamFailureKind.FirstFrame,
+                CameraStreamFailure.FirstFrameText, "读取中断：没等到首帧");
     }
 
     /// <summary>丢掉已处理的前 n 个字节。</summary>

@@ -187,6 +187,12 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>最后一次打开失败是不是卡在本机防火墙 / 安全软件上：界面据此给出放行入口。</summary>
     public bool FirewallSuspect { get; private set; }
 
+    /// <summary>
+    /// 最近一次流结束的原因：打开阶段失败、首帧没来、播着播着断掉都在这里。
+    /// 正常停止（用户点了停止）时保持 <see cref="CameraStreamFailure.None"/>。
+    /// </summary>
+    public CameraStreamFailure LastFailure => _source?.Failure ?? CameraStreamFailure.None;
+
     /// <summary>最后一次失败的体检结论，界面按「标题 / 说明 / 文件」三段排版。</summary>
     internal CameraNetDiagnostics.CameraDiagnosis Diagnosis { get; private set; }
 
@@ -339,7 +345,8 @@ public sealed class CameraVideoDecoder : IDisposable
         error = "";
         var maxAttempts = 3;
 
-        // 摄像机不在本机任何一个网段里时，重试只是让用户多等两轮：一次就够，赶紧把原因说清楚
+        // 摄像机不在本机任何一个网段里时只有云端一条路：打洞没打通就改走中继。
+        // 两次都给（打洞一次、中继一次），别一次失败就把「再点一次就好了」丢回给用户。
         var locals = CameraNetDiagnostics.LocalIPv4();
         var sameSubnet = false;
         var subnetNote = "";
@@ -348,7 +355,7 @@ public sealed class CameraVideoDecoder : IDisposable
             sameSubnet = CameraNetDiagnostics.SameSubnet(_cameraIp, locals, out var localSummary);
             if (!sameSubnet)
             {
-                maxAttempts = 1;
+                maxAttempts = 2;
                 subnetNote = $" 本机={localSummary}";
             }
         }
@@ -363,17 +370,23 @@ public sealed class CameraVideoDecoder : IDisposable
             if (!sameSubnet) maxAttempts = 1;
         }
 
-        // 电池摄像机唤醒要十几秒（门锁实测首字节 6~20 秒），单次等 20 秒；
-        // 整体给 28 秒，再久界面就是在空转，不如早点把原因交给用户
-        var budget = Environment.TickCount64 + 28_000;
+        // 电池摄像机唤醒要十几秒（门锁实测首字节 6~20 秒），云端打洞本身也要十几秒；
+        // 局域网那一套给 42 秒；远端要连着走完「打洞 → 中继」两轮，给 75 秒
+        var budget = Environment.TickCount64 + (sameSubnet ? 42_000 : 75_000);
         CameraStreamFailure last = CameraStreamFailure.None;
         var addressChecked = false;
         var cloudTried = false;
+        var relayTried = false;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             var attemptStarted = Environment.TickCount64;
-            var source = new Fmp4LiveSource();
+            // 电池机要先醒：只给 12 秒的话它还没睁眼就被判「不支持」，用户看到的就是「打不开」
+            var source = new Fmp4LiveSource
+            {
+                FirstSampleTimeoutMs = _batteryPowered ? 25_000 : 12_000,
+                ExtradataTimeoutMs = _batteryPowered ? 25_000 : 12_000,
+            };
             if (source.Open(_url, out var raw))
                 return source;
 
@@ -417,9 +430,28 @@ public sealed class CameraVideoDecoder : IDisposable
                 }
                 else if (CameraGo2Rtc.TrySwitchToCloud(StreamName))
                 {
+                    // 换到云端是另一段等待：打洞十几秒起步，预算跟着放开，别让它在半路被掐掉
+                    budget += 30_000;
                     Thread.Sleep(400);
                     continue;
                 }
+            }
+
+            // 云端打洞没打通（对称 NAT / 运营商级 NAT 的典型样子）：打洞不成不代表看不了，
+            // 换中继再试一次——中继不要求两边都能打洞，代价是画面绕小米云一圈。
+            // 成不成只看有没有出第一帧：中继会话建起来不等于摄像机会往里推流。
+            // 同网段内已经改走云端的那几路也算在内：局域网连不上、云端又没打穿的，最容易两头落空。
+            var onCloud = !sameSubnet || cloudTried;
+            if (!relayTried && onCloud && last.Kind == CameraStreamFailureKind.Transient
+                && CameraStreamFailure.GuessFault(last.Raw) == CameraStreamFaultKind.PunchTimeout
+                && CameraGo2Rtc.TrySwitchToRelay(StreamName))
+            {
+                relayTried = true;
+                // 换通道不占重试次数：中继这条路本来就只该给打洞失败兜一次底
+                budget += 30_000;
+                Thread.Sleep(300);
+                attempt--;
+                continue;
             }
 
             // 新机型的高清未必在 3：母婴看护版在 4 / 5，老机型在 2，档不对时摄像机直接不给流。
@@ -431,6 +463,18 @@ public sealed class CameraVideoDecoder : IDisposable
                 Thread.Sleep(600);
                 attempt--;
                 continue;
+            }
+
+            // 中继也失败：打洞和中继两条路都走过了，再重试只是让界面多转一圈
+            if (relayTried)
+            {
+                // 「没有候选节点 / 节点不回握手 / 控制通道死」是这台设备压根没有中继，
+                // 记下来本次运行不再试；其它原因只放掉锁定，下次重开重新从打洞抽一次
+                if (CameraGo2Rtc.RelayHopeless(last.Raw))
+                    CameraGo2Rtc.GiveUpRelay(StreamName, _did, last.Raw);
+                else
+                    CameraGo2Rtc.DropRelay(StreamName);
+                break;
             }
 
             var retry = last.Retryable && attempt < maxAttempts && Environment.TickCount64 < budget;

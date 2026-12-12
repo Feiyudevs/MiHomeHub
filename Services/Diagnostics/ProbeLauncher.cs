@@ -65,6 +65,23 @@ internal static class ProbeLauncher
             return true;
         }
 
+        // 中继 M2 第一步（只读）：看设备规格里有没有 p2p-stream 服务、方法号是多少。
+        var crlp = Array.FindIndex(args, a => a.Equals("--camera-relay-probe", StringComparison.OrdinalIgnoreCase));
+        if (crlp >= 0)
+        {
+            var did = PositionalAfter(args, crlp);
+            var call = args.Any(a => string.Equals(a, "--call", StringComparison.OrdinalIgnoreCase));
+            // --online：只读检查云端能不能触达设备（M2 的前置条件），不调任何方法。
+            if (args.Any(a => string.Equals(a, "--online", StringComparison.OrdinalIgnoreCase)))
+            {
+                Services.CameraMedia.CameraRelayProbe.CloudCheckAsync(did).GetAwaiter().GetResult();
+                return true;
+            }
+            Services.CameraMedia.CameraRelayProbe.RunAsync(did, call, ReadOption(args, "--mode") ?? "a",
+                ReadIntOption(args, "--wait", 2000)).GetAwaiter().GetResult();
+            return true;
+        }
+
         // 外网实时观看自检（只读）：强制走云端信令 + 打洞，取一帧后退出。
         // 在家也能跑：它会先问 CS2 服务器要设备公网地址，再和设备的局域网地址打洞。
         var crp = Array.FindIndex(args, a => a.Equals("--camera-remote-probe", StringComparison.OrdinalIgnoreCase));
@@ -178,6 +195,14 @@ internal static class ProbeLauncher
         if (args.Any(a => string.Equals(a, "--mesh-probe", StringComparison.OrdinalIgnoreCase)))
         {
             Services.MeshProbe.RunAsync().GetAwaiter().GetResult();
+            return true;
+        }
+
+        // 账号昵称 / 头像接口探针（只读）：候选路径逐个打一遍，落盘原始响应，
+        // 用来确认登录态下哪条接口能给昵称与头像。
+        if (args.Any(a => string.Equals(a, "--account-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.AccountProbe.RunAsync().GetAwaiter().GetResult();
             return true;
         }
 
@@ -388,5 +413,38 @@ internal static class ProbeLauncher
         }
 
         return false;
+    }
+
+    /// <summary>取 --name value / --name=value 这两种写法的值；都没写返回 null。</summary>
+    private static string? ReadOption(string[] args, string name)
+    {
+        var inline = Array.Find(args, a => a.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase));
+        if (inline != null) return inline[(name.Length + 1)..];
+
+        var at = Array.FindIndex(args, a => a.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (at >= 0 && at + 1 < args.Length && !args[at + 1].StartsWith("--", StringComparison.Ordinal))
+            return args[at + 1];
+        return null;
+    }
+
+    private static int ReadIntOption(string[] args, string name, int fallback)
+        => int.TryParse(ReadOption(args, name), out var value) ? value : fallback;
+
+    /// <summary>取开关后面的第一个位置参数，跳过开关本身和它吃掉的值（如 --mode b 里的 b）。</summary>
+    private static string? PositionalAfter(string[] args, int flagIndex)
+    {
+        for (var i = flagIndex + 1; i < args.Length; i++)
+        {
+            var a = args[i];
+            if (a.StartsWith("--", StringComparison.Ordinal))
+            {
+                if (string.Equals(a, "--mode", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(a, "--wait", StringComparison.OrdinalIgnoreCase))
+                    i++; // 这个开关后面跟的是值，不是位置参数
+                continue;
+            }
+            return a;
+        }
+        return null;
     }
 }

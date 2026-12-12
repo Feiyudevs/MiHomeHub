@@ -89,7 +89,7 @@
 
         <!-- 加载骨架的占位块：卡面是半透明玻璃，全局那套深色 SkelBar 压上去会成一块黑板，
              这里改用与控件常驻底同档的主题自适应色（DskSwitchBrush），浅/深两套都读得出。
-             扫光带复用全局 Border.SkelShine，run 类跟骨架同开关 —— 收起时动画必须一起停，否则合成器满帧空转 -->
+             转圈复用全局 Path.SkelSpinner，run 类跟骨架同开关 —— 收起时动画必须一起停，否则合成器满帧空转 -->
         <Style Selector="Border.DskSkelBar">
             <Setter Property="Height" Value="11" />
             <Setter Property="CornerRadius" Value="5" />
@@ -203,9 +203,14 @@
                         </StackPanel>
                     </Panel>
                 </StackPanel>
-                <Canvas IsHitTestVisible="False">
-                    <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
-                </Canvas>
+                <Grid IsHitTestVisible="False">
+                    <Border Classes="SkelSpinnerBox" Width="42" Height="42"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Path Classes="SkelSpinner" Width="26" Height="26"
+                          Data="{StaticResource GeoSpinner}"
+                          Classes.run="{Binding IsLoading}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
             </Panel>
 
             <!-- 真正没有可控制的音箱（家里没音箱 / 还没选上）才出这句话 -->

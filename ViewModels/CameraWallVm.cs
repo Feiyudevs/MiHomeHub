@@ -108,11 +108,27 @@ public partial class CameraWallVm : ObservableObject
     private void RefreshFirewallAllowOnTileFailure()
     {
         if (!PlatformInfo.IsWindows || FirewallNeedAllow) return;
+        // 只有局域网直连那一路才可能是本机防火墙拦的：远端走云端打洞 / 中继，是出站连接，
+        // 普通电脑出站默认就放行，本机防火墙管不到——这时候再挂「一键放行」只会把人引去白折腾。
+        if (!AnyFailingTileOnLan()) return;
         if (_firewallFailureCheckedOnce &&
             Environment.TickCount64 - _firewallFailureCheckedAt < 3000) return;
         _firewallFailureCheckedOnce = true;
         _firewallFailureCheckedAt = Environment.TickCount64;
         RefreshFirewallAllow(offerOnFailure: true);
+    }
+
+    /// <summary>屏上有没有「就在本机网段里、正停在取流失败提示上」的格子。</summary>
+    private bool AnyFailingTileOnLan()
+    {
+        var locals = CameraNetDiagnostics.LocalIPv4();
+        foreach (var tile in Tiles)
+        {
+            if (!tile.IsOnline || !tile.ShowFailure) continue;
+            var ip = tile.Device.LocalIp;
+            if (!string.IsNullOrEmpty(ip) && CameraNetDiagnostics.SameSubnet(ip, locals, out _)) return true;
+        }
+        return false;
     }
 
     /// <summary>后台查一次要不要放行；带版本号，放行成功后晚到的旧结果不会把提示又挂回来。</summary>
@@ -198,6 +214,40 @@ public partial class CameraWallVm : ObservableObject
         }
     }
 
+    // ===== 全部播放 / 全部停止 =====
+
+    /// <summary>还有能拉起来的格子：「全部播放」键可点。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanStopAll))]
+    private bool _canPlayAll;
+
+    /// <summary>还有正在播的格子：「全部停止」键可点。</summary>
+    public bool CanStopAll => Tiles.Any(t => t.IsStreamingNow && !t.IsYielded);
+
+    /// <summary>一键把屏上所有在线、没让位的格子拉起来。</summary>
+    [RelayCommand]
+    private void PlayAll()
+    {
+        foreach (var tile in Tiles) tile.PlayFromWall();
+        ApplyAutoBudget();
+        RefreshBatchStates();
+    }
+
+    /// <summary>一键把正在播的格子全部停下（让位给独立窗的不动）。</summary>
+    [RelayCommand]
+    private void StopAll()
+    {
+        foreach (var tile in Tiles) tile.StopFromWall();
+        RefreshBatchStates();
+    }
+
+    /// <summary>按当前格子状态刷新两个批量键的可用性。</summary>
+    private void RefreshBatchStates()
+    {
+        CanPlayAll = Tiles.Any(t => !t.IsStreamingNow && !t.IsYielded && t.IsOnline);
+        OnPropertyChanged(nameof(CanStopAll));
+    }
+
     /// <summary>
     /// 点某一格：先把这一格停下、标记让位，再打开这台摄像头的独立窗。
     /// 先停再开，独立窗取流时不会和这一格抢同一个摄像头的会话。
@@ -233,6 +283,9 @@ public partial class CameraWallVm : ObservableObject
         HasTiles = false;
         Subtitle = "";
     }
+
+    /// <summary>这一屏已经错峰开了几路远端的：每铺一格加一，重铺时从头算。</summary>
+    private int _remoteAutoStarts;
 
     private void OnDevicesReloaded()
     {
@@ -272,6 +325,7 @@ public partial class CameraWallVm : ObservableObject
             tile.DisposeTile();
         }
 
+        _remoteAutoStarts = 0;
         foreach (var entry in visible)
         {
             if (!Tiles.Any(t => t.SettingsKey == entry.Key))
@@ -288,6 +342,7 @@ public partial class CameraWallVm : ObservableObject
         // 台数多过同时解码的预算：超出的那几格先不开播，等用户自己点
         ApplyAutoBudget();
         RefreshSubtitle();
+        RefreshBatchStates();
         if (IsLayoutOpen) SyncLayoutItems();
     }
 
@@ -466,7 +521,13 @@ public partial class CameraWallVm : ObservableObject
         // 预算按屏上顺序发：排在前面的先播，后面的先排队
         var autoStart = Tiles.Count(t => t.IsCameraLive || t.IsCameraConnecting) < MaxAutoPlay;
 
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart);
+        // 远端几路同时开，等于几路同时往同一个 CGNAT 打洞、互相抢映射：错开一点再开。
+        // 局域网直连不用等，本来就不经过云端。
+        var startDelayMs = 0;
+        if (autoStart && !CameraGo2Rtc.OnSameLan(camera.LocalIp))
+            startDelayMs = _remoteAutoStarts++ * 1500;
+
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, startDelayMs);
         // 格子上的「放行」转给大屏统一执行；状态先按当前这一屏对齐
         tile.AllowFirewallAsync = AllowFirewall;
         tile.FirewallAllowOffered = FirewallNeedAllow;
@@ -484,6 +545,7 @@ public partial class CameraWallVm : ObservableObject
             or nameof(CameraWallTileVm.IsOnline))
         {
             RefreshSubtitle();
+            RefreshBatchStates();
             // 用户点了排队的格子：同时在播超过预算时换掉一路（先停自动开的）
             if (sender is CameraWallTileVm { IsCameraLive: true } or CameraWallTileVm { IsCameraConnecting: true })
                 ApplyAutoBudget();

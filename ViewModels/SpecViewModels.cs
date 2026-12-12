@@ -302,7 +302,14 @@ public sealed partial class SpecPropVm : ObservableObject
             return hit?.Label ?? v.ToString(CultureInfo.InvariantCulture);
         }
         if (raw is string s) return s;
-        return Format(Def.Decode(ToDouble(raw)) * Def.ValueScale) + Def.Unit;
+        var value = Def.Decode(ToDouble(raw)) * Def.ValueScale;
+        // 规格单位写 V、固件却按 mV 上报（227691）：折回市电范围再排版
+        if (Def.Name is "voltage" or "electric-voltage")
+            value = CardMetricsCatalog.NormalizeVoltage(value);
+        // 路由器实时网速：过 1 兆折算成 MB/s，口径与卡片一致
+        if (Def.Name is "download-speed" or "upload-speed")
+            return CardMetricsCatalog.FormatSpeed(value);
+        return Format(value) + Def.Unit;
     }
 
     private static double ToDouble(object? raw) => raw switch
@@ -354,7 +361,7 @@ public sealed partial class MetricTileVm : ObservableObject
 
     public string Title => TitleOverride ?? Def.Desc;
 
-    /// <summary>标题可以按设备换说法：累计计数器不可信的设备，这张卡改成「日耗电量」。</summary>
+    /// <summary>标题按口径换说法：设备累计计数器写「累计耗电量」，计数器不可信时改成「日耗电量」。</summary>
     [ObservableProperty] private string? _titleOverride;
 
     partial void OnTitleOverrideChanged(string? value) => OnPropertyChanged(nameof(Title));

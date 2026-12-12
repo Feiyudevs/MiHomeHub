@@ -234,6 +234,25 @@ public static class AppSettingsStore
     private static Dictionary<string, bool> _cameraWallMuted = new(StringComparer.Ordinal);
     private static Dictionary<string, bool> _cameraWallStopped = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// 桌面监控卡每台留下的声音偏好：key = 摄像头 did，值 = 上次是不是出声。
+    /// 缺键 = 还在桌面卡上点过声音键，按全局「打开时静音」兜底。
+    /// </summary>
+    private static Dictionary<string, bool> _desktopCameraSoundOn = new(StringComparer.Ordinal);
+
+    /// <summary>桌面这台上次是不是出声；null = 没在桌面卡上动过声音键。</summary>
+    public static bool? GetDesktopCameraSoundOn(string did)
+        => string.IsNullOrEmpty(did) ? null : (_desktopCameraSoundOn.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下桌面这台的声音开关状态。</summary>
+    public static void SetDesktopCameraSoundOn(string did, bool soundOn)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_desktopCameraSoundOn.TryGetValue(did, out var old) && old == soundOn) return;
+        _desktopCameraSoundOn[did] = soundOn;
+        Save();
+    }
+
     /// <summary>大屏这一路上次是不是静音；null = 没在大屏里动过。</summary>
     public static bool? GetCameraWallMuted(string did)
         => string.IsNullOrEmpty(did) ? null : (_cameraWallMuted.TryGetValue(did, out var v) ? v : null);
@@ -578,6 +597,8 @@ public static class AppSettingsStore
                 ReadBoolMap(cwm, _cameraWallMuted);
             if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cws, _cameraWallStopped);
+            if (root.TryGetProperty("desktopCameraSoundOn", out var dcso) && dcso.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(dcso, _desktopCameraSoundOn);
             if (root.TryGetProperty("cameraWallOrder", out var cwo) && cwo.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in cwo.EnumerateArray())
@@ -1560,6 +1581,7 @@ public static class AppSettingsStore
                || _cameraPtz.ContainsKey(did)
                || _cameraWallMuted.ContainsKey(did)
                || _cameraWallStopped.ContainsKey(did)
+               || _desktopCameraSoundOn.ContainsKey(did)
                || _cameraDualLens.ContainsKey(did)
                || _cameraLens.ContainsKey(did)
                || _valveWaterWhenOff.ContainsKey(did)
@@ -1589,6 +1611,7 @@ public static class AppSettingsStore
         foreach (var key in _cameraPtz.Keys) set.Add(key);
         foreach (var key in _cameraWallMuted.Keys) set.Add(key);
         foreach (var key in _cameraWallStopped.Keys) set.Add(key);
+        foreach (var key in _desktopCameraSoundOn.Keys) set.Add(key);
         foreach (var key in _cameraDualLens.Keys) set.Add(key);
         foreach (var key in _cameraLens.Keys) set.Add(key);
         foreach (var key in _valveWaterWhenOff.Keys) set.Add(key);
@@ -1624,6 +1647,7 @@ public static class AppSettingsStore
         RenameKey(_cameraPtz, oldDid, newDid);
         RenameKey(_cameraWallMuted, oldDid, newDid);
         RenameKey(_cameraWallStopped, oldDid, newDid);
+        RenameKey(_desktopCameraSoundOn, oldDid, newDid);
         RenameKey(_cameraDualLens, oldDid, newDid);
         RenameKey(_cameraLens, oldDid, newDid);
         RenameKey(_valveWaterWhenOff, oldDid, newDid);
@@ -1717,6 +1741,7 @@ public static class AppSettingsStore
             cameraPtz = _cameraPtz,
             cameraWallMuted = _cameraWallMuted,
             cameraWallStopped = _cameraWallStopped,
+            desktopCameraSoundOn = _desktopCameraSoundOn,
             cameraWallOrder = _cameraWallOrder,
             cameraWallHidden = _cameraWallHidden,
             cameraDualLens = _cameraDualLens,

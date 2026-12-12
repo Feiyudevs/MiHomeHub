@@ -27,7 +27,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _disposed;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
-        bool secondLens = false, bool autoStart = true)
+        bool secondLens = false, bool autoStart = true, int startDelayMs = 0)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
         SecondLens = secondLens;
@@ -59,7 +59,23 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
             };
         }
         // 上次没停过的自动开播；上次停着的留一枚播放键，等用户自己点
-        if (!startStopped && autoStart && Device.IsOnline) _ = StartCameraLive();
+        if (!startStopped && autoStart && Device.IsOnline) _ = StartCameraLiveDelayed(startDelayMs);
+    }
+
+    /// <summary>
+    /// 错峰自动开播：远端几路同时开，等于几路同时往同一个 CGNAT 打洞、互相抢映射，
+    /// 常常一路接上、另一路超时。排在前面的立刻开，后面的各隔一会儿再开。
+    /// </summary>
+    private async Task StartCameraLiveDelayed(int delayMs)
+    {
+        if (delayMs > 0)
+        {
+            await Task.Delay(delayMs);
+            // 等这一会儿的工夫用户可能已经点了停 / 让位给别人，别又把它拉起来
+            if (_disposed || IsUserStopped || IsQueued || IsYielded
+                || IsCameraLive || IsCameraConnecting) return;
+        }
+        await StartCameraLive();
     }
 
     /// <summary>这一格的设置键：双摄两路各记各的（静音、停着），流名天然唯一。</summary>
@@ -172,6 +188,32 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         // 「离线」只是上一次同步留下的状态，可能已经旧了：照样去连，
         // 连不上格子里会写明原因，别让播放键点了像没反应
         _ = StartCameraLive();
+    }
+
+    /// <summary>这一路现在要不要播着（正在连也算）：大屏「全部停止」时据此挑该停的。</summary>
+    public bool IsStreamingNow => IsCameraLive || IsCameraConnecting;
+
+    /// <summary>
+    /// 大屏「全部播放」：把这一路拉起来。复用单格播放的同一套判断与落盘，
+    /// 让位给独立窗、离线的格子不擅自去连。
+    /// </summary>
+    public void PlayFromWall()
+    {
+        if (IsYielded || IsStreamingNow || !Device.IsOnline) return;
+        SetUserStopped(false);
+        IsQueued = false;
+        IsUserStarted = true;
+        AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
+        _ = StartCameraLive();
+    }
+
+    /// <summary>大屏「全部停止」：把正在播的这一路停下并记成停着，下次打开还是停着。</summary>
+    public void StopFromWall()
+    {
+        if (IsYielded || !IsStreamingNow) return;
+        StopCameraLive();
+        SetUserStopped(true);
+        AppSettingsStore.SetCameraWallStopped(SettingsKey, true);
     }
 
     /// <summary>失败后的重试：把这一路从画面源摘掉重补（放掉可能卡住的旧 P2P 会话），再连一次。</summary>

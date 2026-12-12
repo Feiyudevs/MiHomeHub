@@ -60,7 +60,7 @@ public sealed class CurtainAnimator
         if (start == target)
         {
             device.CurtainMotion = 0;
-            device.IsOn = target > 0;
+            device.IsOn = target > MijiaDevice.CurtainClosedMaxPosition;
             return;
         }
 
@@ -93,7 +93,7 @@ public sealed class CurtainAnimator
         }
         device.CurtainPosition = Math.Clamp(position, 0.0, 100.0);
         device.CurtainMotion = 0;
-        device.IsOn = device.CurtainPosition > 0;
+        device.IsOn = device.CurtainPosition > MijiaDevice.CurtainClosedMaxPosition;
     }
 
     private async Task RunAsync(MijiaDevice device, double start, int target, CancellationTokenSource cts,

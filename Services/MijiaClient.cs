@@ -151,6 +151,37 @@ public class MijiaClient : IDisposable
         return _homes;
     }
 
+    /// <summary>账号名片：昵称 + 头像直链。</summary>
+    public sealed record MijiaAccountProfile(string Uid, string NickName, string AvatarUrl);
+
+    /// <summary>
+    /// 读当前账号的昵称与头像。米家没有独立的账号资料接口（/v2/user/profile 一类直接 404），
+    /// 名片挂在家庭成员列表 /v2/homeroom/member_list 的 userdetail 里，按 uid 认自己那条。
+    /// 头像是账号级的 CDN 直链：换个家庭问，返回的是同一张。
+    /// </summary>
+    public async Task<MijiaAccountProfile?> GetAccountProfileAsync(string homeId)
+    {
+        if (string.IsNullOrEmpty(homeId)) return null;
+        var r = await RequestAsync("/v2/homeroom/member_list", new
+        {
+            home_id = long.TryParse(homeId, out var id) ? id : (object)homeId
+        });
+        if (!r.TryGetProperty("userdetail", out var details) || details.ValueKind != JsonValueKind.Array)
+            return null;
+
+        foreach (var d in details.EnumerateArray())
+        {
+            if (d.ValueKind != JsonValueKind.Object) continue;
+            var uid = d.TryGetProperty("uid", out var u) ? u.ToString() : "";
+            if (uid != _auth.Auth.UserId) continue;
+            return new MijiaAccountProfile(
+                uid,
+                d.TryGetProperty("nick_name", out var n) ? n.ToString() : "",
+                d.TryGetProperty("icon", out var i) ? i.ToString() : "");
+        }
+        return null;
+    }
+
     /// <summary>列表接口的续页上限：接口异常时最多翻这么多页，避免死循环。</summary>
     private const int MaxListPages = 20;
 

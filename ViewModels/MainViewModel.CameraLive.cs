@@ -1146,108 +1146,188 @@ public partial class MainViewModel
     /// </summary>
     private void DecodeLoop(string url, string cameraIp, bool batteryPowered, CancellationToken token)
     {
-        var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
-        if (!decoder.Open(out var error))
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                // 失败原因体检时已经拆成「标题 / 说明 / 明细 / 下一步」，整张卡按它排，
-                // 不再分「是不是防火墙」两种待遇：别的毛病同样有话说。
-                CameraNotice = CameraNoteCard.From(decoder.Diagnosis);
-                // 失败必须把「正在连接」一起收掉：只关 IsCameraLive 的话，
-                // 转圈和「正在连接…」会一直压在「画面没有打开」上面不动。
-                IsCameraLive = false;
-                IsCameraConnecting = false;
-                CameraLiveStatus = "未打开";
-                StopHostPowerWatch();
-                _uiTimer?.Stop();
-                // 诊断卡之后可能被别的原因顶掉：放行状态单独再对一次，没放行就一直留着入口
-                RefreshCameraFirewallAllow();
-                Log($"内置画面解码失败：{error}");
-            });
-            decoder.Dispose();
-            return;
-        }
-
-        _cameraDecoder = decoder;
-        int w = decoder.Width, h = decoder.Height;
-        var bgra = new byte[w * h * 4];
-        var frames = 0;
-        var audioStarted = false;
-        var fpsWindow = DateTime.Now;
-
-        Dispatcher.UIThread.Post(StartFramePump);
+        var attempt = 0;
 
         while (!token.IsCancellationRequested)
         {
-            if (!decoder.TryReadFrame(ref bgra, token)) break;
+            // 重连前先把这一路从画面源摘掉重补：不然新连接可能挂回那个已经卡死的旧会话上
+            if (attempt > 0) CameraGo2Rtc.ResetStream(_cameraStreamDid);
 
-            // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
-            if (!audioStarted) { audioStarted = true; StartCameraAudio(token); }
-
-            // 局域网标签：第一次立刻查，之后 10 秒一次
-            Lan.Tick(_cameraStreamDid, _cameraStreamIp);
-
-            // 参数集里是编码高度（1088），真正解出来的画面往往裁到 1080：
-            // 按实际尺寸裁掉下面那几行空数据，否则预览底部会挂一条杂色。
-            var fw = decoder.Width;
-            var fh = decoder.Height;
-            if (fw > 0 && fh > 0 && (fw != w || fh != h))
+            var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
+            if (!decoder.Open(out var error))
             {
-                w = fw;
-                h = fh;
-                Dispatcher.UIThread.Post(() => CameraLiveBadge = $"{w}×{h}");
-            }
+                var failed = decoder.LastFailure;
+                var note = CameraNoteCard.From(decoder.Diagnosis);
+                decoder.Dispose();
+                if (token.IsCancellationRequested) break;
 
-            lock (_frameLock)
-            {
-                var need = w * h * 4;
-                if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-                Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
-                _frameWidth = w;
-                _frameHeight = h;
-                _frameDirty = true;
-            }
-
-            frames++;
-            if ((DateTime.Now - fpsWindow).TotalSeconds >= 2)
-            {
-                var fps = frames / (DateTime.Now - fpsWindow).TotalSeconds;
-                frames = 0;
-                fpsWindow = DateTime.Now;
-                var shown = $"{fps:F1}";
-                var drawn = Volatile.Read(ref _drawnFrames);
-                Dispatcher.UIThread.Post(() =>
+                // 第一次打开失败：画面源内部已经试过几轮，把体检结论直接交给抽屉；
+                // 重连中再失败，还有次数就接着等，次数用完才显示最后一次的原因
+                if (attempt == 0 || !failed.Retryable || !CameraReconnect.TryNext(attempt, out var openWait))
                 {
-                    CameraLiveBadge = $"{w}×{h} · {shown} fps";
-                    CameraLiveStatus = "播放中";
-                });
+                    PostCameraOpenFailed(token, error, note);
+                    return;
+                }
+
+                ShowCameraReconnecting(token, attempt);
+                attempt++;
+                if (!CameraReconnect.Wait(openWait, token)) break;
+                continue;
             }
+
+            _cameraDecoder = decoder;
+            int w = decoder.Width, h = decoder.Height;
+            var bgra = new byte[Math.Max(1, w * h * 4)];
+            var frames = 0;
+            var audioStarted = false;
+            var fpsWindow = DateTime.Now;
+
+            Dispatcher.UIThread.Post(StartFramePump);
+
+            while (!token.IsCancellationRequested)
+            {
+                if (!decoder.TryReadFrame(ref bgra, token)) break;
+
+                // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
+                if (!audioStarted) { audioStarted = true; StartCameraAudio(token); }
+
+                // 局域网标签：第一次立刻查，之后 10 秒一次
+                Lan.Tick(_cameraStreamDid, _cameraStreamIp);
+
+                // 参数集里是编码高度（1088），真正解出来的画面往往裁到 1080：
+                // 按实际尺寸裁掉下面那几行空数据，否则预览底部会挂一条杂色。
+                var fw = decoder.Width;
+                var fh = decoder.Height;
+                if (fw > 0 && fh > 0 && (fw != w || fh != h))
+                {
+                    w = fw;
+                    h = fh;
+                    Dispatcher.UIThread.Post(() => CameraLiveBadge = $"{w}×{h}");
+                }
+
+                lock (_frameLock)
+                {
+                    var need = w * h * 4;
+                    if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
+                    Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+                    _frameWidth = w;
+                    _frameHeight = h;
+                    _frameDirty = true;
+                }
+
+                frames++;
+                if ((DateTime.Now - fpsWindow).TotalSeconds >= 2)
+                {
+                    var fps = frames / (DateTime.Now - fpsWindow).TotalSeconds;
+                    frames = 0;
+                    fpsWindow = DateTime.Now;
+                    var shown = $"{fps:F1}";
+                    var drawn = Volatile.Read(ref _drawnFrames);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        CameraLiveBadge = $"{w}×{h} · {shown} fps";
+                        CameraLiveStatus = "播放中";
+                    });
+                }
+            }
+
+            var last = decoder.LastFailure;
+            decoder.Dispose();
+            if (ReferenceEquals(_cameraDecoder, decoder)) _cameraDecoder = null;
+            if (token.IsCancellationRequested) break;
+
+            // 断流（首帧没来、播放中卡住、连接被掐）：声音和录像先收尾，退避后重连
+            PostCameraBroken(token, last);
+
+            if (!CameraReconnect.TryNext(attempt, out var wait))
+            {
+                PostCameraGaveUp(token, last);
+                return;
+            }
+
+            ShowCameraReconnecting(token, attempt);
+            attempt++;
+            if (!CameraReconnect.Wait(wait, token)) break;
         }
 
-        decoder.Dispose();
-        if (ReferenceEquals(_cameraDecoder, decoder)) _cameraDecoder = null;
         Dispatcher.UIThread.Post(() =>
         {
-            if (token.IsCancellationRequested)
-            {
-                if (IsCameraLive) StopCameraLiveCore("");
-            }
-            else
-            {
-                // 画面断了声音也得跟着停：留着它，用户再点播放就新起一条，旧那条还在响，两层叠起来就是回声
-                StopCameraAudio();
-                StopCameraRecording(notify: true);
-                CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "画面中断",
+            if (!token.IsCancellationRequested) return;
+            if (IsCameraLive) StopCameraLiveCore("");
+        });
+    }
+
+    /// <summary>打开阶段就失败：抽屉停在失败卡上，播放键还能再点一次。</summary>
+    private void PostCameraOpenFailed(CancellationToken token, string error, CameraNoteCard note)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (token.IsCancellationRequested) return;
+            // 失败原因体检时已经拆成「标题 / 说明 / 明细 / 下一步」，整张卡按它排，
+            // 不再分「是不是防火墙」两种待遇：别的毛病同样有话说。
+            CameraNotice = note;
+            // 失败必须把「正在连接」一起收掉：只关 IsCameraLive 的话，
+            // 转圈和「正在连接…」会一直压在「画面没有打开」上面不动。
+            IsCameraLive = false;
+            IsCameraConnecting = false;
+            CameraLiveStatus = "未打开";
+            StopHostPowerWatch();
+            _uiTimer?.Stop();
+            // 诊断卡之后可能被别的原因顶掉：放行状态单独再对一次，没放行就一直留着入口
+            RefreshCameraFirewallAllow();
+            Log($"内置画面解码失败：{error}");
+        });
+    }
+
+    /// <summary>断流当下：声音和录像收尾，抽屉停在「正在重连」，别掉成失败卡。</summary>
+    private void PostCameraBroken(CancellationToken token, CameraStreamFailure failure)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (token.IsCancellationRequested) return;
+            StopCameraAudio();
+            StopCameraRecording(notify: true);
+            IsCameraLive = true;
+            IsCameraConnecting = true;
+            CameraLiveStatus = "重连中";
+            CameraLiveBadge = "";
+            Log($"内置画面断流：{failure.Kind} {failure.Raw}");
+        });
+    }
+
+    private void ShowCameraReconnecting(CancellationToken token, int attempt)
+    {
+        var text = CameraReconnect.Notice(attempt);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (token.IsCancellationRequested) return;
+            IsCameraLive = true;
+            IsCameraConnecting = true;
+            CameraLiveStatus = "重连中";
+            CameraNotice = new CameraNoteCard(CameraNoteTone.Notice, text);
+            StartFramePump();
+        });
+    }
+
+    /// <summary>重连次数用完：收干净状态，把最后一次的原因交给用户。</summary>
+    private void PostCameraGaveUp(CancellationToken token, CameraStreamFailure failure)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (token.IsCancellationRequested) return;
+            StopCameraAudio();
+            StopCameraRecording(notify: true);
+            IsCameraLive = false;
+            IsCameraConnecting = false;
+            CameraLiveStatus = "未打开";
+            CameraLiveBadge = "";
+            StopHostPowerWatch();
+            _uiTimer?.Stop();
+            CameraNotice = failure.Text.Length > 0
+                ? new CameraNoteCard(CameraNoteTone.Block, "画面中断", failure.Text, Action: "点「打开实时画面」重连。")
+                : new CameraNoteCard(CameraNoteTone.Block, "画面中断",
                     "摄像机可能离线，或者网络断开了。", Action: "点「打开实时画面」重连。");
-                IsCameraLive = false;
-                // 一帧都没来就断了的时候转圈还挂着，播放键就被盖在下面，看起来像点不动
-                IsCameraConnecting = false;
-                CameraLiveStatus = "未打开";
-                CameraLiveBadge = "";
-                StopHostPowerWatch();
-                _uiTimer?.Stop();
-            }
+            Log($"内置画面重连放弃：{failure.Kind} {failure.Raw}");
         });
     }
 

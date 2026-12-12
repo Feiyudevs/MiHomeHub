@@ -105,12 +105,20 @@
                             Command="{Binding ToggleHomeCommand}"
                             ToolTip.Tip="{Binding HomeChipTip}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <!-- 与侧栏 house 图标同一份细线几何 -->
-                            <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Stroke="{DynamicResource Text2Brush}"
-                                  Data="{x:Static svc:NavIcons.HouseLine}"
-                                  VerticalAlignment="Center" />
+                            <!-- 登录后显示账号头像；没取到头像（未登录 / 网络失败）回落成与侧栏同一份细线房子。
+                                 20 px 见方：胶囊内高 30，上下各 5，左侧同为 5，四边对齐；房子图标居中于同一方框 -->
+                            <Panel Width="20" Height="20" VerticalAlignment="Center">
+                                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Text2Brush}"
+                                      Data="{x:Static svc:NavIcons.HouseLine}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      IsVisible="{Binding !HasAccountAvatar}" />
+                                <Border CornerRadius="10" ClipToBounds="True"
+                                        IsVisible="{Binding HasAccountAvatar}">
+                                    <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill" />
+                                </Border>
+                            </Panel>
                             <TextBlock Text="{Binding HomeName}" FontSize="12"
                                        Foreground="{DynamicResource TextBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
@@ -329,7 +337,30 @@
                         <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=3}" Tag="hotkey"
                                 Content="快捷键" Click="OnGotoHotkeys" />
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Top" Classes="NavCaption" Text="{Binding RoomCount, StringFormat='房间 · {0}'}" />
+                    <!-- 房间区标题：右边挂一枚小灯泡，只要有房间还亮着灯就点亮（全屋汇总口径，
+                         具体哪间看各行自己的灯）。右边距 22 = 房间行灯泡右缘（行底色 10 外距 + 12 内距），
+                         两枚灯竖着对齐成一条线。
+                         整行必须铺一层透明底，不然 Grid/Panel 的空白处不参与命中，
+                         鼠标扫到灯泡上落在空处，ToolTip 永远等不到 pointerover（踩过一次） -->
+                    <Grid DockPanel.Dock="Top" Margin="22,14,22,6" MinHeight="14"
+                          Background="Transparent"
+                          ToolTip.Tip="{Binding LitRoomsTip}">
+                        <TextBlock Classes="NavCaption" Margin="0" VerticalAlignment="Center"
+                                   Text="{Binding RoomCount, StringFormat='房间 · {0}'}" />
+                        <Panel Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               IsVisible="{Binding AnyRoomLightOn}" IsHitTestVisible="False">
+                            <Ellipse Width="20" Height="20" Fill="{DynamicResource LampGlowBrush}" />
+                            <Viewbox Width="14" Height="14"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Fill="{DynamicResource LampBulbBrush}"
+                                          Data="{StaticResource GeoBulbGlass}" />
+                                    <Path Stroke="{DynamicResource LampBulbBaseBrush}" StrokeThickness="2"
+                                          StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
+                                </Panel>
+                            </Viewbox>
+                        </Panel>
+                    </Grid>
                     <!-- 所有房间 -->
                     <ScrollViewer x:Name="NavRoomsScroll" VerticalScrollBarVisibility="Auto" Margin="0,0,0,4">
                         <ItemsControl x:Name="NavRoomsItems" ItemsSource="{Binding Rooms}">

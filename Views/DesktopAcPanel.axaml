@@ -208,9 +208,14 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-                <Canvas IsHitTestVisible="False">
-                    <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
-                </Canvas>
+                <Grid IsHitTestVisible="False">
+                    <Border Classes="SkelSpinnerBox" Width="48" Height="48"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Path Classes="SkelSpinner" Width="30" Height="30"
+                          Data="{StaticResource GeoSpinner}"
+                          Classes.run="{Binding IsLoading}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
             </Panel>
 
             <!-- 空态提示 -->

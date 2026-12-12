@@ -55,6 +55,11 @@ public partial class CameraSdView : UserControl
         if (DataContext is CameraSdVm vm) _ = vm.SeekAsync(value);
     }
 
+    private void OnScrubStarted(object? sender, EventArgs e)
+    {
+        if (DataContext is CameraSdVm vm) _ = vm.PauseForScrubAsync();
+    }
+
     private void OnCalendarDatePicked(DateTime date)
     {
         DateCalendar.SelectedDate = date;

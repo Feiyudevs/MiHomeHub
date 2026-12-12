@@ -14,19 +14,24 @@
             <TranslateTransform Y="0" />
         </Border.RenderTransform>
         <StackPanel Spacing="10">
-            <!-- 头部：房子徽标 + 当前家庭名，规格对齐另两个浮层 -->
+            <!-- 头部：账号头像 + 当前家庭名，规格对齐另两个浮层 -->
             <Grid ColumnDefinitions="Auto,*">
-                <Border Width="34" Height="34" CornerRadius="11"
+                <Border Width="34" Height="34" CornerRadius="11" ClipToBounds="True"
                         Background="{DynamicResource AccentSoftBrush}"
                         VerticalAlignment="Center">
-                    <Viewbox Width="17" Height="17"
-                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Panel Width="24" Height="24">
-                            <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Data="{x:Static svc:NavIcons.HouseLine}" />
-                        </Panel>
-                    </Viewbox>
+                    <Panel>
+                        <Viewbox Width="17" Height="17"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 IsVisible="{Binding !HasAccountAvatar}">
+                            <Panel Width="24" Height="24">
+                                <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="{x:Static svc:NavIcons.HouseLine}" />
+                            </Panel>
+                        </Viewbox>
+                        <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill"
+                               IsVisible="{Binding HasAccountAvatar}" />
+                    </Panel>
                 </Border>
                 <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center" Spacing="1">
                     <TextBlock Text="我的家庭" FontSize="13.5" FontWeight="Normal"

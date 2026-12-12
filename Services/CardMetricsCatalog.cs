@@ -637,6 +637,22 @@ public static class CardMetricsCatalog
     /// <summary>湿度的原值可能是 0.1%（超过 100 视为已放大）。</summary>
     public static double NormalizeHumidity(double v) => v > 100 ? v / 10 : v;
 
+    /// <summary>
+    /// 电压的原值可能按 mV / 0.01V 上报，而规格单位却写 V：
+    /// 227691 要读成 227.691V、2276 要读成 227.6V。市电不会到 1000V，
+    /// 所以超过 1000 就按 10 的幂折回；已经在 1000 以内的原值不动。
+    /// </summary>
+    public static double NormalizeVoltage(double v)
+    {
+        var value = Math.Abs(v);
+        while (value >= 1000)
+        {
+            v /= 10;
+            value /= 10;
+        }
+        return v;
+    }
+
     /// <summary>把轮询读到的原始值格式化成卡片副标题里的一段文字。</summary>
     public static string FormatValue(SpecPropertyDef p, double raw)
     {
@@ -664,14 +680,14 @@ public static class CardMetricsCatalog
                 return value >= 100 ? $"{value:0}度" : $"{value:0.##}度";
             case "voltage":
             case "electric-voltage":
-                return $"{FormatNumber(value)}V";
+                return $"{FormatNumber(NormalizeVoltage(value))}V";
             case "electric-current":
             case "current":
                 return value >= 1 ? $"{FormatNumber(value)}A" : $"{TrimTrailingZeros(value, 3)}A";
-            // 路由器的下载 / 上传速度：固件按 KB/s 上报，读数原样显示单位
+            // 路由器的下载 / 上传速度：固件按 KB/s 上报，过 1 兆再折成 MB/s
             case "download-speed":
             case "upload-speed":
-                return $"{TrimTrailingZeros(value, 2)} KB/s";
+                return FormatSpeed(value);
             case "connected-device-number":
                 return $"{value:0} 台";
             // 甲醛等小数读数常低于 0.1（如 0.003 mg/m³）；一位小数会被抹成 0。
@@ -692,6 +708,18 @@ public static class CardMetricsCatalog
         }
         return $"{FormatNumber(value)}{UnitOf(p)}";
     }
+
+    /// <summary>网速改按 MB/s 显示的门槛：1 兆 = 1024 KB/s。</summary>
+    public const double SpeedMegabyteThreshold = 1024;
+
+    /// <summary>
+    /// 路由器实时网速：固件按 KB/s 上报，低于 1 兆照原值显示；过 1 兆换成 MB/s，
+    /// 换算仍按 KB 的 1024 进制（5241 → 5.12 MB/s），不按十进制 1000 折算。
+    /// </summary>
+    public static string FormatSpeed(double kbps) =>
+        kbps >= SpeedMegabyteThreshold
+            ? $"{TrimTrailingZeros(kbps / 1024, 2)} MB/s"
+            : $"{TrimTrailingZeros(kbps, 2)} KB/s";
 
     /// <summary>通用读数：一位小数；末尾是 0 就按整数显示。</summary>
     private static string FormatNumber(double value) =>

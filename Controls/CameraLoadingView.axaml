@@ -4,21 +4,44 @@
              x:Class="MiHomeHub.Controls.CameraLoadingView"
              x:Name="Root"
              IsHitTestVisible="False">
+
+    <UserControl.Styles>
+        <!-- 默认卡底：压在实时画面 / 亮场景上的那套（深色近黑半透明、浅色近白） -->
+        <Style Selector="Border#LoadPanel">
+            <Setter Property="Background" Value="{DynamicResource CamLoadPanelBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CamLoadLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBlock#LoadLabel">
+            <Setter Property="Foreground" Value="{DynamicResource CamLoadTextBrush}" />
+        </Style>
+        <!-- 玻璃变体（桌面摄像头卡片用）：那边连接时底下是淡玻璃、不是画面，
+             卡面跟着换成一档浅玻璃，整块才不会压下死黑 -->
+        <Style Selector=".Glass Border#LoadPanel">
+            <Setter Property="Background" Value="{DynamicResource CamLoadGlassPanelBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CamLoadGlassLineBrush}" />
+        </Style>
+        <Style Selector=".Glass TextBlock#LoadLabel">
+            <Setter Property="Foreground" Value="{DynamicResource CamLoadGlassTextBrush}" />
+        </Style>
+    </UserControl.Styles>
+
     <!-- 摄像头连接中的加载态：星点阵列 + 可换文案。
          每列一个色相，按「行 + 列」拉开时间差，亮光斜着扫过整片点阵。
          抽屉详情、独立播放窗、桌面卡片共用这一份。
          点阵由 ctl:CameraLoadingDots 自己按时间画（见类注释），不在 XAML 里挂一堆关键帧动画。
-         —— 加载态是压在实时画面/亮场景上的，浅色点阵和灰字直接铺在亮画面里会糊掉，
-         所以整块套一张半透明深底小卡：点阵和文案都落在这层底上，画面再亮也看得清。 -->
-    <Border HorizontalAlignment="Center" VerticalAlignment="Center"
-            CornerRadius="16" Padding="16,13"
-            Background="#B80B0D12"
-            BorderBrush="#28FFFFFF" BorderThickness="1"
-            BoxShadow="0 8 24 0 #59000000">
+         —— 加载态是压在实时画面/亮场景上的，点阵和文字直接铺在画面上会糊掉，
+         所以整块套一张半透明小卡：点阵和文案都落在这层底上，画面再亮也看得清。
+         底色/描边/文字都跟主题走（深色半透明黑底，浅色近白底深字），
+         点阵深浅也由控件按主题自己换（见 CameraLoadingDots.SyncPalette）。
+         加 Classes="Glass" 时整套换成浅玻璃（见上面 .Glass 那两条样式）。
+         这里不用 BoxShadow：部分渲染路径下投影会画成一块方角，卡底露出一截直角。 -->
+    <Border Name="LoadPanel" HorizontalAlignment="Center" VerticalAlignment="Center"
+            CornerRadius="16" Padding="16,13">
         <StackPanel Spacing="9">
             <ctl:CameraLoadingDots Width="112" Height="66" HorizontalAlignment="Center" />
-            <TextBlock Text="{Binding #Root.Label}"
-                       FontSize="12.5" Foreground="#E9ECF3"
+            <TextBlock Name="LoadLabel" Text="{Binding #Root.Label}"
+                       FontSize="12.5"
                        HorizontalAlignment="Center" TextAlignment="Center"
                        TextWrapping="Wrap" MaxWidth="230" />
         </StackPanel>

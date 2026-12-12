@@ -2268,12 +2268,14 @@ public partial class MainViewModel : ObservableObject
             {
                 tile.TitleOverride = "水温";
             }
-            // 计数器不可信的设备（第三方插座会归零），一打开就按云端今天的电量铺，别先闪一下假底数
-            if (IsCounterMetric(p) && UseDailyEnergy(device))
+            // 计数器不可信的设备（第三方插座会归零），一打开就按云端今天的电量铺，别先闪一下假底数；
+            // 计数器可信时写明「累计」，别让人把这台设备的总电量当成今天用了多少
+            if (IsCounterMetric(p))
             {
-                tile.IsDailyEnergy = true;
-                tile.TitleOverride = "日耗电量";
-                tile.ValueText = FormatDailyKwh(CloudTodayOf(device.TargetDid) ?? 0);
+                var daily = UseDailyEnergy(device);
+                tile.IsDailyEnergy = daily;
+                tile.TitleOverride = daily ? "日耗电量" : "累计耗电量";
+                if (daily) tile.ValueText = FormatDailyKwh(CloudTodayOf(device.TargetDid) ?? 0);
             }
             tile.IsShown = selected.Contains(tile.Name);
             // 路由器云端读数常常回不来：先别铺三张「—」，等首轮读到再露出来
@@ -2320,7 +2322,7 @@ public partial class MainViewModel : ObservableObject
                 if (tile.IsDailyEnergy != daily)
                 {
                     tile.IsDailyEnergy = daily;
-                    tile.TitleOverride = daily ? "日耗电量" : null;
+                    tile.TitleOverride = daily ? "日耗电量" : "累计耗电量";
                 }
                 if (daily)
                 {

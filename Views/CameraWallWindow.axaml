@@ -215,6 +215,27 @@
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- 一键全部播放 / 全部停止：把屏上各路一起拉起或停下 -->
+                <Button Classes="PlayerIc" Command="{Binding PlayAllCommand}"
+                        IsEnabled="{Binding CanPlayAll}" ToolTip.Tip="播放全部在线监控">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              Data="M0,2 Q0,0 1.65,1.01 L7.35,4.49 Q9,5.5 7.35,6.51 L1.65,9.99 Q0,11 0,9 Z"
+                              Fill="{DynamicResource PlayerIcFgBrush}"
+                              VerticalAlignment="Center" />
+                        <TextBlock Text="全部播放" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="PlayerIc" Command="{Binding StopAllCommand}"
+                        IsEnabled="{Binding CanStopAll}" ToolTip.Tip="停止全部正在播放的监控">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Path Width="10" Height="10" Stretch="Uniform"
+                              Data="M0,0 L9,0 L9,9 L0,9 Z"
+                              Fill="{DynamicResource PlayerIcFgBrush}"
+                              VerticalAlignment="Center" />
+                        <TextBlock Text="全部停止" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <!-- 布局入口：逐路拖位置、开关决定上不上屏，改完即时生效 -->
                 <Button Classes="PlayerIc" Command="{Binding OpenLayoutCommand}"
                         ToolTip.Tip="调整每路监控的位置与显示">

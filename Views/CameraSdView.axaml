@@ -572,13 +572,14 @@
             </Grid>
 
             <!-- 时间轴 -->
-            <ctl:SdTimeline Grid.Row="2" Height="86"
-                            ToolTip.Tip="滚轮缩放 · 拖动平移 · 双击复原全天"
+            <ctl:SdTimeline Grid.Row="2" Height="108"
+                            ToolTip.Tip="滚轮缩放 · 拖动定位 · 双击复原全天"
                             Files="{Binding DayFiles}"
                             Events="{Binding TimelineEvents}"
                             Day="{Binding SelectedDate}"
                             Playhead="{Binding Cursor}"
-                            SeekRequested="OnSeekRequested" />
+                            SeekRequested="OnSeekRequested"
+                            ScrubStarted="OnScrubStarted" />
 
             <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8"
                   Height="36">

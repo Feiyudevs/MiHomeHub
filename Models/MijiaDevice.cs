@@ -292,6 +292,13 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore]
     public CurtainControlSchema? CurtainSchema { get; private set; }
 
+    /// <summary>
+    /// 位置到多少就算「已经拉上」：全闭时云端不一定回报 0，米家 crus6 这类会停在 1，
+    /// 有的型号关死后还会在 0 和 1 之间跳。开关态与文案必须共用这一个口径，
+    /// 否则「已关闭」的位置被当成打开，卡片底色和按键会跟着每拍读数闪。
+    /// </summary>
+    public const double CurtainClosedMaxPosition = 1;
+
     /// <summary>抽屉里那句状态：打开中 / 关闭中 / 已暂停 / 已打开 / 已关闭 / 半开。</summary>
     [JsonIgnore]
     public string CurtainStateText => CurtainMotion switch
@@ -299,14 +306,16 @@ public partial class MijiaDevice : ObservableObject
         1 => "打开中",
         2 => "关闭中",
         3 => "已暂停",
-        _ => CurtainPosition >= 99 ? "已打开" : CurtainPosition <= 1 ? "已关闭" : "半开",
+        _ => CurtainPosition >= 99 ? "已打开"
+            : CurtainPosition <= CurtainClosedMaxPosition ? "已关闭" : "半开",
     };
 
     partial void OnCurtainPositionChanged(double value)
     {
         OnPropertyChanged(nameof(CurtainStateText));
-        // 卡片的开关就是「拉开 / 拉上」：位置一过 0 就算打开，跟轮询里的口径一致
-        if (IsCurtainLike) IsOn = value > 0;
+        // 卡片的开关就是「拉开 / 拉上」，判定与 CurtainStateText 同口径：
+        // 只有离开全闭（> 1）才算打开，避免全闭附近的读数抖动切换开关态
+        if (IsCurtainLike) IsOn = value > CurtainClosedMaxPosition;
     }
 
     partial void OnCurtainMotionChanged(int value) =>

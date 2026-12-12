@@ -255,6 +255,12 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _statusText = "未登录";
     /// <summary>标题栏展示的当前家庭名，选中项变化时同步。</summary>
     [ObservableProperty] private string _homeName = "我的家";
+    /// <summary>账号昵称（米家名片里的，账号级，与当前家庭无关）。</summary>
+    [ObservableProperty] private string _accountNickName = "";
+    /// <summary>账号头像：标题栏家庭胶囊与家庭浮层共用；取不到时为 null，界面回落成房子图标。</summary>
+    [ObservableProperty] private Bitmap? _accountAvatar;
+    public bool HasAccountAvatar => AccountAvatar is not null;
+    partial void OnAccountAvatarChanged(Bitmap? value) => OnPropertyChanged(nameof(HasAccountAvatar));
     /// <summary>当前选中的家庭；下拉切换时改这里并重拉设备。</summary>
     [ObservableProperty] private HomeOption? _selectedHome;
     [ObservableProperty] private bool _canSwitchHome;
@@ -779,6 +785,12 @@ public partial class MainViewModel : ObservableObject
     private List<MijiaDevice> _statAllDevices = new();
     private List<MijiaDevice> _statScopeDevices = new();
     [ObservableProperty] private int _roomCount;
+
+    /// <summary>全屋还有灯亮着：侧栏「房间 · N」标题右边那枚小灯泡的开关（只表示"有房间亮着"，具体哪间看各行自己的灯）。</summary>
+    [ObservableProperty] private bool _anyRoomLightOn;
+
+    /// <summary>标题灯泡的悬停提示：列出还亮着灯的房间，按侧栏顺序排；一间都没亮时为 null（提示不弹）。</summary>
+    [ObservableProperty] private string? _litRoomsTip;
     [ObservableProperty] private int _sceneCount;
     [ObservableProperty] private bool _hasDevices;
     [ObservableProperty] private bool _hasScenes;
@@ -1148,17 +1160,17 @@ public partial class MainViewModel : ObservableObject
     public bool ShowQuickScenes => HasScenes || ShowSceneSkeleton;
 
     /// <summary>
-    /// 骨架上的扫光动画是否开跑。开屏最初几百毫秒界面正忙着首屏布局与登录态/设备回填，
-    /// 十几条无限扫光（每张骨架一条）一起上屏等于让合成器按满帧重绘整棵树，
-    /// 越忙越扫、越扫越卡。这里延后 <see cref="SkeletonShineDelayMs"/> 再开：
-    /// 骨架先静静摆着占位，等第一波加载压力过去再让高光扫起来。
+    /// 骨架上的转圈动画是否开跑。开屏最初几百毫秒界面正忙着首屏布局与登录态/设备回填，
+    /// 十几条无限动画（每张骨架一条）一起上屏等于让合成器按满帧重绘整棵树，
+    /// 越忙越转、越转越卡。这里延后 <see cref="SkeletonShineDelayMs"/> 再开：
+    /// 骨架先静静摆着占位，等第一波加载压力过去再让转圈跑起来。
     /// </summary>
     public bool SkeletonShine { get; private set; }
 
     private const int SkeletonShineDelayMs = 700;
     private DispatcherTimer? _skeletonShineTimer;
 
-    /// <summary>SyncPending 翻转时同步扫光状态：开始时延后开，结束时立刻停。</summary>
+    /// <summary>SyncPending 翻转时同步转圈状态：开始时延后开，结束时立刻停。</summary>
     private void UpdateSkeletonShine()
     {
         if (!SyncPending)
@@ -1747,6 +1759,28 @@ public partial class MainViewModel : ObservableObject
         Greet = h < 5 ? "凌晨好" : h < 9 ? "早上好" : h < 12 ? "上午好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
     }
 
+    /// <summary>
+    /// 账号名片（昵称 + 头像）只给标题栏和家庭浮层用：登录后取一次，头像落本地缓存。
+    /// 头像是账号级的，切换家庭不用重取；接口失败就保持房子图标，不打扰主流程。
+    /// </summary>
+    private async Task LoadAccountProfileAsync()
+    {
+        if (_client == null || SelectedHome == null) return;
+        try
+        {
+            var profile = await _client.GetAccountProfileAsync(SelectedHome.Id);
+            if (profile == null) return;
+            await Dispatcher.UIThread.InvokeAsync(() => AccountNickName = profile.NickName);
+            if (string.IsNullOrWhiteSpace(profile.AvatarUrl)) return;
+            var bitmap = await AvatarCache.LoadAsync(profile.Uid, profile.AvatarUrl);
+            if (bitmap is not null) await Dispatcher.UIThread.InvokeAsync(() => AccountAvatar = bitmap);
+        }
+        catch (Exception ex)
+        {
+            Log("读取账号头像失败：" + ex.Message);
+        }
+    }
+
     /// <summary>换到配对的服务凭证后再建客户端（凭证顺序反了会被判 auth error）。</summary>
     private async Task InitClientAsync(bool refreshToken = true)
     {
@@ -1769,6 +1803,8 @@ public partial class MainViewModel : ObservableObject
         _client?.Dispose();
         _client = new MijiaClient(_auth);
         await LoadDevicesAsync();
+        // 头像晚一步补，不挡设备列表上屏
+        _ = LoadAccountProfileAsync();
         SyncCameraEventWatch();
 
         // 退出登录后又登录：桌面分区窗在退出时被整批收起，登录成功后按原布局放回；
@@ -2454,7 +2490,10 @@ public partial class MainViewModel : ObservableObject
                     }
                     d.SyncOnFromChannels();
                 }
-                else if (d.HasPower &&
+                // 窗帘 / 开窗器的开关态只认开合度（下面那段按位置回填）：规格里若也有一条
+                // 可写的 on，它的语义是「电机通断」而不是「拉开 / 拉上」，两条每拍互相覆盖，
+                // 卡片底色和右侧按键就会跟着轮询一闪一闪
+                else if (d.HasPower && !d.IsCurtainLike &&
                          map.TryGetValue((d.TargetDid, d.PowerSiid, d.PowerPiid), out var v))
                 {
                     if (v != null && !_lightStateKnown && d.IsLightLike) lightConfirmed = true;
@@ -4204,6 +4243,8 @@ public partial class MainViewModel : ObservableObject
         // 不会出现「缓存说亮着 → 真值关着」的亮一下又灭。
         if (!_lightStateKnown)
         {
+            AnyRoomLightOn = false;
+            LitRoomsTip = null;
             foreach (var chip in Rooms)
                 if (chip.HasLightOn) chip.HasLightOn = false;
             foreach (var group in HomeGroups)
@@ -4232,6 +4273,25 @@ public partial class MainViewModel : ObservableObject
             // 「全部」是伪房间，不对应某一间房，永远不点亮
             if (chip.IsLocked) chip.HasLightOn = false;
             else chip.HasLightOn = _litRooms.Contains(chip.Name);
+        }
+
+        // 侧栏标题右边那枚：只要还有一间房亮着就点亮，全屋灯灭就灭；悬停提示按侧栏顺序列出是哪几间
+        AnyRoomLightOn = _litRooms.Count > 0;
+        if (_litRooms.Count == 0)
+        {
+            LitRoomsTip = null;
+        }
+        else
+        {
+            var litNames = Rooms.Where(r => !r.IsLocked && _litRooms.Contains(r.Name))
+                                .Select(r => r.Name)
+                                .ToList();
+            // 侧栏里没有这间（拆键后房间名变了等）：补在后面，别让提示漏房间
+            foreach (var name in _litRooms)
+                if (!litNames.Contains(name)) litNames.Add(name);
+            LitRoomsTip = litNames.Count == 1
+                ? $"{litNames[0]}的灯还亮着"
+                : $"亮着灯：{string.Join("、", litNames)}";
         }
 
         // 首页每个房间标题：灯数变化才刷新，收起状态下也照常显示；总数没变时「一键全开」不会闪

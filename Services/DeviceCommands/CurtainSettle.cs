@@ -95,7 +95,7 @@ public static class CurtainSettle
             }
             device.CurtainMotion = 0;
             if (syncTarget) device.CurtainTarget = position;
-            var opened = position > 0;
+            var opened = position > MijiaDevice.CurtainClosedMaxPosition;
             if (device.IsOn != opened)
             {
                 device.IsOn = opened;
@@ -117,7 +117,7 @@ public static class CurtainSettle
             changed = true;
         }
         if (syncTarget) device.CurtainTarget = position;
-        var isOpen = position > 0;
+        var isOpen = position > MijiaDevice.CurtainClosedMaxPosition;
         if (device.IsOn != isOpen)
         {
             device.IsOn = isOpen;

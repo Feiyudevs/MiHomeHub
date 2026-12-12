@@ -6,6 +6,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 
 namespace MiHomeHub.Controls;
@@ -39,7 +40,8 @@ public class CameraLoadingDots : Control
 
     private readonly DispatcherTimer _timer;
     private readonly Stopwatch _clock = new();
-    private readonly IBrush[] _columnBrushes = new IBrush[Cols];
+    private readonly IBrush?[] _columnBrushes = new IBrush?[Cols];
+    private bool? _paletteLight;
 
     public CameraLoadingDots()
     {
@@ -51,21 +53,37 @@ public class CameraLoadingDots : Control
         {
             Interval = TimeSpan.FromMilliseconds(33),
         };
-        for (var c = 0; c < Cols; c++)
-            _columnBrushes[c] = new SolidColorBrush(ColumnColor(c));
+        SyncPalette();
 
         ClipToBounds = false;
     }
 
     /// <summary>
     /// 十列的色相：冷青 → 蓝 → 靛 → 紫 → 品红，收在软件主色这一流域里，
-    /// 不像原版那样整圈彩虹，放在深色画面上更稳，也不会和实时画面的颜色打架。
+    /// 不像原版那样整圈彩虹，放在画面上更稳，也不会和实时画面的颜色打架。
+    /// 浅色主题的加载卡是白底，同色相再压深一档、饱和度提一点，
+    /// 否则浅色点阵铺在白底上会发灰发糊。
     /// </summary>
-    private static Color ColumnColor(int column)
+    private static Color ColumnColor(int column, bool light)
     {
         var hue = 188 + column / (double)(Cols - 1) * 134;   // 188° ~ 322°
-        return Hsl(hue, 0.60, 0.65);
+        return Hsl(hue, light ? 0.66 : 0.60, light ? 0.52 : 0.65);
     }
+
+    /// <summary>
+    /// 按当前主题重算点阵画笔；主题没变就直接返回，避免每帧白白重建画笔。
+    /// </summary>
+    private void SyncPalette()
+    {
+        var light = ActualThemeVariant == ThemeVariant.Light;
+        if (_paletteLight == light) return;
+        _paletteLight = light;
+        for (var c = 0; c < Cols; c++)
+            _columnBrushes[c] = new SolidColorBrush(ColumnColor(c, light));
+        InvalidateVisual();
+    }
+
+    private void OnThemeVariantChanged(object? sender, EventArgs e) => SyncPalette();
 
     private static Color Hsl(double h, double s, double l)
     {
@@ -96,6 +114,10 @@ public class CameraLoadingDots : Control
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        // 主题可能在挂上来之前就换过（例如桌面卡先建后切主题），挂上时重算一次
+        ActualThemeVariantChanged -= OnThemeVariantChanged;
+        ActualThemeVariantChanged += OnThemeVariantChanged;
+        SyncPalette();
         // 每次挂回来都重新订阅一次（Detach 时已经退订），避免重复或漏挂
         _timer.Tick -= OnTick;
         _timer.Tick += OnTick;
@@ -108,6 +130,7 @@ public class CameraLoadingDots : Control
         _timer.Stop();
         // 一起退订：timer 的事件处理器会强引用本控件，断开后旧树才是一整块可回收的孤岛
         _timer.Tick -= OnTick;
+        ActualThemeVariantChanged -= OnThemeVariantChanged;
         _clock.Stop();
         base.OnDetachedFromVisualTree(e);
     }

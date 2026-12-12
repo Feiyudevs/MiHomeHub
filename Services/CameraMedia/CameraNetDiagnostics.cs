@@ -153,6 +153,37 @@ internal static class CameraNetDiagnostics
     }
 
     /// <summary>
+    /// 失败阶段码：用户来报「打不开」时，日志里这一行就够把问题归类，
+    /// 不用再靠猜是网络、账号还是设备。
+    /// </summary>
+    public static string StageCode(CameraStreamFaultKind kind) => kind switch
+    {
+        CameraStreamFaultKind.Auth => "CAM-01",
+        CameraStreamFaultKind.NoPort => "CAM-02",
+        CameraStreamFaultKind.NoReply => "CAM-03",
+        CameraStreamFaultKind.Remote => "CAM-04",
+        CameraStreamFaultKind.CloudOffline => "CAM-05",
+        CameraStreamFaultKind.CloudBlocked => "CAM-06",
+        CameraStreamFaultKind.PunchTimeout => "CAM-07",
+        CameraStreamFaultKind.CloudNoServers => "CAM-08",
+        CameraStreamFaultKind.SessionTaken => "CAM-09",
+        CameraStreamFaultKind.ControlSilent => "CAM-16",
+        _ => "CAM-00"
+    };
+
+    /// <summary>取流那一侧的阶段码：很多时候画面源的日志没有可用行，只能靠它分档。</summary>
+    public static string StageCode(CameraStreamFailureKind kind) => kind switch
+    {
+        CameraStreamFailureKind.FirstFrame => "CAM-10",
+        CameraStreamFailureKind.Stalled => "CAM-11",
+        CameraStreamFailureKind.Transient => "CAM-12",
+        CameraStreamFailureKind.AudioProbe => "CAM-13",
+        CameraStreamFailureKind.Unsupported => "CAM-14",
+        CameraStreamFailureKind.StreamMissing => "CAM-15",
+        _ => "CAM-00"
+    };
+
+    /// <summary>
     /// 把「取流失败」翻成用户能照着做的话，同时给出写进日志的体检结论。
     /// 只有在同网段时才做 ARP / ping：跨网段的地址不该往网关外发探测包。
     /// </summary>
@@ -172,7 +203,14 @@ internal static class CameraNetDiagnostics
         // 界面一切正常、只有画面打不开，所以这次体检必须把它算进来
         var cloud = CameraCloudDns.Probe();
         var (fault, faultLine) = CameraGo2Rtc.RecentStreamFault(TimeSpan.FromMinutes(5));
-        var log = $"设备地址={cameraIp} 本机={localSummary} 同网段={same} "
+        // 本次失败的原文优先：日志文件不区分设备，一分钟内连开两台就会把上一台的报错算到这一台头上
+        var ownFault = CameraStreamFailure.GuessFault(failure.Raw);
+        if (ownFault != CameraStreamFaultKind.None) fault = ownFault;
+        // 两条线各有一套阶段码：画面源日志说得出就按它算，说不出再看取流那一侧的归类
+        var stage = fault != CameraStreamFaultKind.None
+            ? StageCode(fault)
+            : StageCode(failure.Kind);
+        var log = $"阶段={stage} 设备地址={cameraIp} 本机={localSummary} 同网段={same} "
                   + (same ? $"arp={(arpOk ? mac : "无应答")} ping={(arpOk ? (pingOk ? "通" : "不通") : "未测")}" : "arp=未测")
                   + (cloud.Log.Length > 0 ? " " + cloud.Log : "")
                   + (firewall.Detail.Length > 0 ? " " + firewall.Detail : "")
@@ -269,6 +307,23 @@ internal static class CameraNetDiagnostics
                 Detail: CameraNoteDetail.File,
                 Note: "也可以到「安全中心 → 防火墙和网络保护 → 允许应用通过防火墙」手动放行。");
 
+        // 代理 / VPN 把小米云的域名接走了：TCP 请求能出去，但画面走的是 UDP 打洞，
+        // 这类 TUN 代理十有八九接不住，用户看到的就是「云端认得设备，画面打不通」。
+        if (cloud.Status == CameraCloudDns.Status.Proxy
+            && fault is CameraStreamFaultKind.PunchTimeout or CameraStreamFaultKind.CloudBlocked
+                or CameraStreamFaultKind.Remote or CameraStreamFaultKind.None)
+        {
+            return new CameraDiagnosis(
+                "本机开着代理 / VPN",
+                $"{cloud.Text}。云端这一步能过，画面还要走 UDP 打洞，代理一般接不住这种流量。",
+                "", streamLog, false,
+                Detail: same ? CameraNoteDetail.None : CameraNoteDetail.AddressPair,
+                AddressA: same ? "" : cameraIp,
+                AddressB: same ? "" : (locals.Count > 0 ? locals[0].Ip : ""),
+                Note: blockerNote,
+                Action: "把代理切到「规则 / 直连」，或让 mi.com、mijia 相关的域名直连；连着 VPN 时先关掉再点一次。");
+        }
+
         switch (fault)
         {
             // 云端 / 鉴权那一步就被拒了：跟本机网络无关
@@ -297,6 +352,60 @@ internal static class CameraNetDiagnostics
                     "", streamLog, false,
                     Note: blockerNote,
                     Action: "先彻底退出手机米家 App 再点一次；还不行就断电重启一次摄像机，等它连回 Wi-Fi 再试。");
+
+            // 云端根本没认出这台摄像机：它自己没挂在设备云上，打洞无从谈起
+            case CameraStreamFaultKind.CloudOffline:
+                return new CameraDiagnosis(
+                    "摄像机没连上小米云",
+                    "这台摄像机现在只有局域网这一条路：小米云那边查不到它，不在同一个网络时就没有别的路可走。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "在米家 App 里看这台是不是显示离线；是就断电重启一次摄像机，等它连回 Wi-Fi。路由器拦了它对小米云的出站也会这样。");
+
+            // 本机出不去：代理、VPN、公司网，跟摄像机本身没关系
+            case CameraStreamFaultKind.CloudBlocked:
+                return new CameraDiagnosis(
+                    "连不上小米的云端服务器",
+                    "这台电脑到小米云的信令服务器没连上，所以问不到摄像机的地址。代理、VPN 或公司网络常挡这一路。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "先关掉代理 / VPN 再点一次；还不行就换个网络（手机热点）试试。");
+
+            // 信令通了、包也发了，打洞和中继都没接通：对称 NAT 的典型样子
+            case CameraStreamFaultKind.PunchTimeout:
+                return new CameraDiagnosis(
+                    "云端和摄像机接不上",
+                    $"小米云能查到摄像机 {cameraIp}，打洞和中继都没接通。运营商级 NAT、对称 NAT 或公司网络常常这样。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "回到家里连同一个 Wi-Fi 会直接走局域网；在外面就换个网络（换一张手机卡的热点）再点一次。");
+
+            // 云端没给节点：接口侧的事，重试几次通常自己会好
+            case CameraStreamFaultKind.CloudNoServers:
+                return new CameraDiagnosis(
+                    "云端没给出可用的中转节点",
+                    "小米云这次没有返回能用的信令 / 中转服务器，所以这一路没法协商。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "等几分钟再点一次；一直这样就把这条日志发给作者。");
+
+            // 建起来又被放掉：多客户端抢同一路，或设备进休眠
+            case CameraStreamFaultKind.SessionTaken:
+                return new CameraDiagnosis(
+                    "摄像机把连接放掉了",
+                    $"会话已经建起来，摄像机又主动断开了。多半是米家 App 或别的客户端正在看同一台 {cameraIp}。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "把手机米家 App 里这台画面退出来，等十几秒再点一次。");
+
+            // 会话建起来，摄像机却不理控制指令：少数固件在会话被占时就是这样
+            case CameraStreamFaultKind.ControlSilent:
+                return new CameraDiagnosis(
+                    "摄像机接了会话，但没回应",
+                    $"连接已经建起来，{cameraIp} 那边却不理会控制指令。米家 App 占着这一路时常见。",
+                    "", streamLog, false,
+                    Note: blockerNote,
+                    Action: "先退出手机米家 App 里的这台画面，等十几秒再点一次；反复这样就把这条日志发给作者。");
 
             // 人不在摄像机的局域网里，云端打洞也没成：网络环境的事
             case CameraStreamFaultKind.Remote:

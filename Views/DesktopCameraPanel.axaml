@@ -37,8 +37,9 @@
             <Setter Property="Background" Value="#3AFFFFFF" />
         </Style>
 
-        <!-- 画面舞台：没开播时不要一块死黑 —— 未打开（含「已暂停」「点播放」）用卡片同档的淡底，
-             连接中 / 播放中 / 取流失败才铺黑。深浅主题各用各的色，不硬写死黑 -->
+        <!-- 画面舞台：只有真在出画面才铺黑（黑只为给画面垫底 / 补非 16:9 的黑边）。
+             未打开、连接中、已暂停、取流失败、让位给独立窗都用卡片同档的淡底，
+             上面那些提示语因此不会再挂在一块黑脸上。深浅主题各用各的色 -->
         <Style Selector="Border.CamStage">
             <Setter Property="Background" Value="{DynamicResource DskCamStageBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
@@ -71,24 +72,24 @@
             <Setter Property="Background" Value="#3DFFFFFF" />
         </Style>
 
-        <!-- 画面上的「重试」：玻璃胶囊，别在取流失败的块面上再开一个强色块 -->
+        <!-- 画面上的「重试」：玻璃胶囊，落在淡底上，所以底色和字都跟主题走 -->
         <Style Selector="Button.CamRetry">
             <Setter Property="Height" Value="26" />
             <Setter Property="Padding" Value="12,0" />
             <Setter Property="CornerRadius" Value="13" />
-            <Setter Property="Background" Value="#1FFFFFFF" />
-            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource DskCamPlayBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="#F4F4F7" />
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
             <!-- 文字在胶囊里居中：模板的 ContentPresenter 默认会被外层的行高 / 边距带偏 -->
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="Button.CamRetry:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#2EFFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
         </Style>
 
         <!-- 身份行右侧的三枚图标键（播放 / 停止、声音、放大）：和 ⋯ 一样用普通按钮底，
@@ -154,9 +155,14 @@
                         BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
                     <Border CornerRadius="14" Background="{DynamicResource DskSwitchBrush}" />
                 </Border>
-                <Canvas IsHitTestVisible="False">
-                    <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
-                </Canvas>
+                <Grid IsHitTestVisible="False">
+                    <Border Classes="SkelSpinnerBox" Width="48" Height="48"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Path Classes="SkelSpinner" Width="30" Height="30"
+                          Data="{StaticResource GeoSpinner}"
+                          Classes.run="{Binding IsLoading}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
             </Panel>
             <Border CornerRadius="12" Padding="9,8"
                     Background="{DynamicResource DskCardBrush}"
@@ -178,7 +184,7 @@
         <!-- ===== 正常内容：上面一行（身份 · 播放/停止 · 声音 · 放大 · 菜单），下面是 16:9 画面 ===== -->
         <Grid RowDefinitions="Auto,Auto" RowSpacing="8" IsVisible="{Binding ShowControls}">
             <Border Grid.Row="1" CornerRadius="14" ClipToBounds="True" BorderThickness="1"
-                    Classes="CamStage" Classes.play="{Binding ShowDarkStage}"
+                    Classes="CamStage" Classes.play="{Binding IsPreviewVisible}"
                     PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
                 <ctl:AspectRatioBox Ratio="1.7777">
                     <Panel>
@@ -194,7 +200,7 @@
                                        HorizontalAlignment="Center" />
                         </StackPanel>
 
-                        <ctl:CameraLoadingView IsVisible="{Binding ShowLoading}"
+                        <ctl:CameraLoadingView Classes="Glass" IsVisible="{Binding ShowLoading}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                         <!-- 没开播 / 手动停过：一枚播放键，点了才真取流 -->
@@ -224,9 +230,9 @@
                             </Border>
                             <StackPanel Spacing="3">
                                 <TextBlock Text="画面没打开" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="#E7E9EF" HorizontalAlignment="Center" />
+                                           Foreground="{DynamicResource DskTextBrush}" HorizontalAlignment="Center" />
                                 <TextBlock Text="{Binding LiveHint}" FontSize="10.5" LineHeight="16"
-                                           Foreground="#A8ABB6" TextWrapping="Wrap" TextAlignment="Center"
+                                           Foreground="{DynamicResource DskText3Brush}" TextWrapping="Wrap" TextAlignment="Center"
                                            MaxWidth="228" HorizontalAlignment="Center" />
                             </StackPanel>
                             <Button Classes="CamRetry" Content="重试" HorizontalAlignment="Center"

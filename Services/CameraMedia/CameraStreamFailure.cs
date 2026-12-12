@@ -22,6 +22,24 @@ public enum CameraStreamFaultKind
 
     /// <summary>不在摄像机那个局域网里，云端信令 / 打洞没打通（对称 NAT、公司代理、VPN）。</summary>
     Remote,
+
+    /// <summary>云端问了一圈，没有一台信令服务器认识这台摄像机：它自己没挂在设备云上。</summary>
+    CloudOffline,
+
+    /// <summary>本机连不上小米云的信令服务器：出站被拦、代理 / VPN、DNS 被劫持。</summary>
+    CloudBlocked,
+
+    /// <summary>云端信令通了，两边都发了包，但没打穿：对称 NAT / 运营商级 NAT 的典型样子。</summary>
+    PunchTimeout,
+
+    /// <summary>云端没给出可用的信令或中转服务器：接口侧的事，跟用户网络无关。</summary>
+    CloudNoServers,
+
+    /// <summary>会话建起来了又被摄像机放掉：多客户端抢同一路，或设备进休眠。</summary>
+    SessionTaken,
+
+    /// <summary>会话接上了，摄像机却不应控制通道（中继那条路才会见到）。</summary>
+    ControlSilent,
 }
 
 /// <summary>内置画面源拒绝出流时，这次失败属于哪一类。</summary>
@@ -34,6 +52,12 @@ public enum CameraStreamFailureKind
 
     /// <summary>音轨探测超时：画面源在等一条迟迟不来的音轨，整条流都不肯出。</summary>
     AudioProbe,
+
+    /// <summary>连上摄像机了，但一直没等到第一帧：会话建立了却不出流。</summary>
+    FirstFrame,
+
+    /// <summary>画面已经跑起来又断掉：卡住不动、或者数据流直接没了。</summary>
+    Stalled,
 
     /// <summary>画面源的配置里没有这一路。</summary>
     StreamMissing,
@@ -59,8 +83,18 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
     public const string TransientText =
         "连不上摄像机：这次握手没成功。先确认它在线；不在同一个网络时，观看方式要选「局域网 + 云端」。米家 App 里正看着这台的话，先退出来。";
 
+    /// <summary>会话建立了却一直不出画面：多数是上一次会话没放干净，重开一次往往就好。</summary>
+    public const string FirstFrameText =
+        "连上摄像机了，但它一直没出画面。多半是上一次会话还没放干净，正在重连。";
+
+    /// <summary>播着播着断了：网络抖动、摄像机休眠，或者被别的客户端抢走了会话。</summary>
+    public const string StalledText =
+        "画面卡住了：摄像机的数据断了一截。正在重连。";
+
     /// <summary>只有「换一次握手可能就好了」的才值得自动重试，配置类错误重试多少次都一样。</summary>
-    public bool Retryable => Kind is CameraStreamFailureKind.Transient;
+    public bool Retryable => Kind is CameraStreamFailureKind.Transient
+        or CameraStreamFailureKind.FirstFrame
+        or CameraStreamFailureKind.Stalled;
 
     /// <summary>把 HTTP 状态码和画面源的响应体翻成一句用户能照着做的话。</summary>
     public static CameraStreamFailure Classify(int status, string body)
@@ -104,6 +138,37 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
 
         var suffix = detail.Length == 0 ? $"HTTP {status}" : $"HTTP {status}：{detail}";
         return new(CameraStreamFailureKind.Other, $"画面源报错（{suffix}）。", raw);
+    }
+
+    /// <summary>
+    /// 从一段报文里认出断在哪一段。画面源把失败原因塞在 HTTP 响应体里，
+    /// 「这次失败」的原文比日志文件更可靠——日志文件里可能还留着别的设备的旧报错。
+    /// 认不出返回 None。
+    /// </summary>
+    public static CameraStreamFaultKind GuessFault(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return CameraStreamFaultKind.None;
+        var lower = text.ToLowerInvariant();
+
+        // 先认最具体的那几句：它们都含 "cs2"，放到后面会被笼统归成「打洞没成」，
+        // 而处置完全不一样——设备没连上云、本机连不上云、打洞失败、会话被抢。
+        if (lower.Contains("no device at servers") || lower.Contains("no servers answered")
+            || lower.Contains("relay: no candidates"))
+            return CameraStreamFaultKind.CloudOffline;
+        if (lower.Contains("can't send command"))
+            return CameraStreamFaultKind.ControlSilent;
+        if (lower.Contains("cloud: tcp dial"))
+            return CameraStreamFaultKind.CloudBlocked;
+        if (lower.Contains("punch timeout"))
+            return CameraStreamFaultKind.PunchTimeout;
+        if (lower.Contains("no p2p servers") || lower.Contains("no servers resolved")
+            || lower.Contains("no usable servers") || lower.Contains("relay: no servers")
+            || lower.Contains("relay-media did not answer"))
+            return CameraStreamFaultKind.CloudNoServers;
+        if (lower.Contains("closed by camera") || lower.Contains("unexpected channel"))
+            return CameraStreamFaultKind.SessionTaken;
+
+        return CameraStreamFaultKind.None;
     }
 
     /// <summary>连接层面的异常（请求发不出去、等回应超时）也归到值得重试的一类。</summary>

@@ -634,7 +634,7 @@ public static class DeviceSpecService
         if (name is "voltage" or "electric-voltage" && (u == "mv" || u.Contains("毫伏"))) return 0.001;
         if (name is "electric-power" or "power" or "surge-power" or "active-power"
             && IsKilowattUnit(u)) return 1000;
-        // 路由器网速按固件原值展示（KB/s），不折算成 MB/s，见 GuessUnit 里的单位兜底
+        // 路由器网速按固件原值（KB/s）存，展示时过 1 兆再由格式化层折成 MB/s
         return 1;
     }
 
