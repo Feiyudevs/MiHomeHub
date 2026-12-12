@@ -41,15 +41,27 @@ public partial class CameraWallVm : ObservableObject
         RefreshFirewallAllow();
     }
 
-    /// <summary>一屏里的每一路；顺序按「在线的排前面、再按名称」。</summary>
+    /// <summary>一屏里的每一路；顺序按用户在「布局」里排的，没排过的按「在线优先、再按名称」接在后面。</summary>
     public ObservableCollection<CameraWallTileVm> Tiles { get; } = new();
+
+    /// <summary>「布局」弹窗里的行：一路一行，拖着换位置、开关决定上不上屏。</summary>
+    public ObservableCollection<CameraWallLayoutItemVm> LayoutItems { get; } = new();
 
     /// <summary>标题下面那行：几台、几路在播、几台离线。</summary>
     [ObservableProperty] private string _subtitle = "";
 
     [ObservableProperty] private bool _hasTiles;
 
-    public string EmptyText => "家里还没有识别到摄像头";
+    /// <summary>屏上一格都没有时那句说明：真没摄像头，还是全被收起了。</summary>
+    [ObservableProperty] private string _emptyText = "家里还没有识别到摄像头";
+
+    // ===== 布局（顺序 / 显隐）=====
+
+    /// <summary>「布局」弹窗开着没有。</summary>
+    [ObservableProperty] private bool _isLayoutOpen;
+
+    /// <summary>没有摄像头可排时，弹窗里留一句说明。</summary>
+    [ObservableProperty] private bool _isLayoutEmpty = true;
 
     // ===== 防火墙放行 =====
 
@@ -212,6 +224,12 @@ public partial class CameraWallVm : ObservableObject
             tile.DisposeTile();
         }
         Tiles.Clear();
+
+        foreach (var item in LayoutItems) item.PropertyChanged -= OnLayoutItemChanged;
+        LayoutItems.Clear();
+        IsLayoutOpen = false;
+        IsLayoutEmpty = true;
+
         HasTiles = false;
         Subtitle = "";
     }
@@ -227,46 +245,187 @@ public partial class CameraWallVm : ObservableObject
     }
 
     /// <summary>
-    /// 设备表换代（切家庭 / 增删设备 / 轮询回填）后对齐宫格：
-    /// 还在一律保留原实例，画面不重连、不闪；新出现的补一格，没了的连同解码一起收掉。
+    /// 设备表换代（切家庭 / 增删设备 / 轮询回填）或布局改了之后对齐宫格：
+    /// 还在一律保留原实例，画面不重连、不闪；新出现的补一格，没了的连同解码一起收掉；
+    /// 收起的几路不上屏，屏上次序按用户排的走。
     /// </summary>
     private void Rebuild()
     {
         if (_disposed) return;
 
-        var cameras = _main.CamerasForWall;
-        // 双摄的两颗镜头各占一格：一屏全铺开，不用来回切
-        var wanted = new HashSet<string>(
-            cameras.SelectMany(c => CameraGo2Rtc.IsDualLens(c)
-                    ? new[] { CameraGo2Rtc.StreamName(c.Did, false), CameraGo2Rtc.StreamName(c.Did, true) }
-                    : new[] { CameraGo2Rtc.StreamName(c.Did, false) }),
-            StringComparer.Ordinal);
+        var entries = BuildWallEntries();
+        var cameras = entries.Select(e => e.Camera).Distinct().ToList();
 
         // 先把整屏的摄像头一次登记进画面源，再建格子。
         // 否则第一格启动画面源只带它自己，后面几格各自再补流 / 重启，
         // 先连上的那几路会被掐断，表现为「剩下两格一直正在连接」。
         CameraGo2Rtc.Prime(cameras);
 
-        foreach (var tile in Tiles.Where(t => !wanted.Contains(t.SettingsKey)).ToList())
+        // 收起的那几路不上屏：取流、解码、声音一起停，设备还在，随时能从「布局」放回来
+        var visible = entries.Where(e => !AppSettingsStore.IsCameraWallHidden(e.Key)).ToList();
+        var visibleKeys = new HashSet<string>(visible.Select(e => e.Key), StringComparer.Ordinal);
+
+        foreach (var tile in Tiles.Where(t => !visibleKeys.Contains(t.SettingsKey)).ToList())
         {
             Tiles.Remove(tile);
             tile.PropertyChanged -= OnTileChanged;
             tile.DisposeTile();
         }
 
-        foreach (var camera in cameras)
+        foreach (var entry in visible)
         {
-            if (!Tiles.Any(t => t.SettingsKey == CameraGo2Rtc.StreamName(camera.Did, false)))
-                Tiles.Add(CreateTile(camera, second: false));
-            if (CameraGo2Rtc.IsDualLens(camera)
-                && !Tiles.Any(t => t.SettingsKey == CameraGo2Rtc.StreamName(camera.Did, true)))
-                Tiles.Add(CreateTile(camera, second: true));
+            if (!Tiles.Any(t => t.SettingsKey == entry.Key))
+                Tiles.Add(CreateTile(entry.Camera, entry.Second));
         }
 
+        // 已存在的格子按用户排的次序就位：收起 / 放回、设备上线下线都不会让格子跳位置
+        SyncTileOrder(visible);
+
         HasTiles = Tiles.Count > 0;
+        EmptyText = cameras.Count > 0
+            ? "监控都已收起 · 点标题栏「布局」放回来"
+            : "家里还没有识别到摄像头";
         // 台数多过同时解码的预算：超出的那几格先不开播，等用户自己点
         ApplyAutoBudget();
         RefreshSubtitle();
+        if (IsLayoutOpen) SyncLayoutItems();
+    }
+
+    /// <summary>
+    /// 当前该上屏的每一路（收起的也算）：双摄的两颗镜头各占一格。
+    /// 排过的按用户拖出来的次序走，新加的摄像头接在后面，仍按在线优先、名称排。
+    /// </summary>
+    private List<(MijiaDevice Camera, bool Second, string Key)> BuildWallEntries()
+    {
+        var entries = new List<(MijiaDevice Camera, bool Second, string Key)>();
+        foreach (var camera in _main.CamerasForWall)
+        {
+            entries.Add((camera, false, CameraGo2Rtc.StreamName(camera.Did, false)));
+            if (CameraGo2Rtc.IsDualLens(camera))
+                entries.Add((camera, true, CameraGo2Rtc.StreamName(camera.Did, true)));
+        }
+
+        var order = AppSettingsStore.GetCameraWallOrder();
+        if (order.Count == 0) return entries;
+
+        var rank = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < order.Count; i++) rank.TryAdd(order[i], i);
+        return entries.OrderBy(e => rank.TryGetValue(e.Key, out var index) ? index : int.MaxValue).ToList();
+    }
+
+    /// <summary>把屏上的格子按这份次序摆好；移动而不是重建，画面不重连。</summary>
+    private void SyncTileOrder(List<(MijiaDevice Camera, bool Second, string Key)> entries)
+    {
+        var target = 0;
+        foreach (var entry in entries)
+        {
+            var from = IndexOfTile(entry.Key);
+            if (from < 0) continue;
+            if (from != target) Tiles.Move(from, target);
+            target++;
+        }
+    }
+
+    private int IndexOfTile(string key)
+    {
+        for (var i = 0; i < Tiles.Count; i++)
+            if (Tiles[i].SettingsKey == key) return i;
+        return -1;
+    }
+
+    /// <summary>标题栏「布局」：按当前次序把每一路（含收起的）列出来。</summary>
+    [RelayCommand]
+    private void OpenLayout()
+    {
+        SyncLayoutItems();
+        IsLayoutOpen = true;
+    }
+
+    /// <summary>关掉弹窗：顺序与显隐在改的那一下就已经生效，这里只收起。</summary>
+    [RelayCommand]
+    private void CloseLayout() => IsLayoutOpen = false;
+
+    /// <summary>恢复默认：清掉顺序与收起记录，重新按在线优先铺回全部摄像头。</summary>
+    [RelayCommand]
+    private void ResetLayout()
+    {
+        AppSettingsStore.ClearCameraWallLayout();
+        SyncLayoutItems();
+        // 行上的开关跟着回到全开；先摘回调，免得每一行各写一次盘
+        foreach (var item in LayoutItems)
+        {
+            item.PropertyChanged -= OnLayoutItemChanged;
+            item.IsVisible = true;
+            item.PropertyChanged += OnLayoutItemChanged;
+        }
+        Rebuild();
+    }
+
+    /// <summary>弹窗里拖动排完序：先落盘，屏上跟着重排。</summary>
+    public void CommitLayout()
+    {
+        AppSettingsStore.SetCameraWallOrder(LayoutItems.Select(i => i.Key));
+        Rebuild();
+    }
+
+    /// <summary>把弹窗里的行对齐到当前设备清单：还在的保留原实例（拖动中的行不被重建），没了的收掉。</summary>
+    private void SyncLayoutItems()
+    {
+        var entries = BuildWallEntries();
+        var keys = new HashSet<string>(entries.Select(e => e.Key), StringComparer.Ordinal);
+
+        foreach (var item in LayoutItems.Where(i => !keys.Contains(i.Key)).ToList())
+        {
+            item.PropertyChanged -= OnLayoutItemChanged;
+            LayoutItems.Remove(item);
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var index = IndexOfLayoutItem(entry.Key);
+            if (index >= 0)
+            {
+                if (index != i) LayoutItems.Move(index, i);
+                continue;
+            }
+
+            var item = new CameraWallLayoutItemVm(
+                entry.Key,
+                entry.Second ? $"{entry.Camera.Name} · 镜头 2" : entry.Camera.Name,
+                LayoutDetail(entry.Camera),
+                !AppSettingsStore.IsCameraWallHidden(entry.Key));
+            item.PropertyChanged += OnLayoutItemChanged;
+            LayoutItems.Insert(Math.Min(i, LayoutItems.Count), item);
+        }
+
+        IsLayoutEmpty = LayoutItems.Count == 0;
+    }
+
+    private int IndexOfLayoutItem(string key)
+    {
+        for (var i = 0; i < LayoutItems.Count; i++)
+            if (LayoutItems[i].Key == key) return i;
+        return -1;
+    }
+
+    /// <summary>行下面那行小字：房间，离线再补一句；都没有就留空。</summary>
+    private static string LayoutDetail(MijiaDevice camera)
+    {
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(camera.RoomName) && camera.RoomName != "未分配房间")
+            parts.Add(camera.RoomName);
+        if (!camera.IsOnline) parts.Add("离线");
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>弹窗里拨了某一格的显隐：先落盘，屏上立刻铺 / 收这一路。</summary>
+    private void OnLayoutItemChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(CameraWallLayoutItemVm.IsVisible)) return;
+        if (sender is not CameraWallLayoutItemVm item) return;
+        AppSettingsStore.SetCameraWallHidden(item.Key, !item.IsVisible);
+        Rebuild();
     }
 
     /// <summary>
@@ -313,6 +472,8 @@ public partial class CameraWallVm : ObservableObject
         tile.FirewallAllowOffered = FirewallNeedAllow;
         tile.FirewallBusy = FirewallBusy;
         tile.PropertyChanged += OnTileChanged;
+        // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
+        tile.SyncWithPlayerWindow();
         return tile;
     }
 
@@ -355,6 +516,9 @@ public partial class CameraWallVm : ObservableObject
         // 台数多过预算时说明一句，免得以为剩下的坏了
         var queued = Tiles.Count(t => t.IsQueued);
         if (queued > 0) text += $" · 同时在播最多 {MaxAutoPlay} 路，其余 {queued} 格点开轮换";
+        // 收起了几路也说明一句，屏上比家里少的时候不至于以为没识别到
+        var hidden = BuildWallEntries().Count(e => AppSettingsStore.IsCameraWallHidden(e.Key));
+        if (hidden > 0) text += $" · 已收起 {hidden} 路";
         Subtitle = text;
     }
 

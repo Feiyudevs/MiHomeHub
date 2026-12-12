@@ -342,8 +342,10 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>
-    /// 这台的实时画面是不是在局域网里直连传输：看画面源对它的那一路连的是不是内网地址。
-    /// 人在外面时源地址带 p2p=cloud，这一路是云端打洞过去的，不算局域网。
+    /// 这台的实时画面是不是在局域网里直连传输：看画面源对它的那一路实际连的是哪个地址。
+    /// 流跑起来时接口给的是媒体真正的对端（remote_addr）：内网地址就是直连，外网才是走了云端。
+    /// 源地址里带 p2p=cloud 只说明握手问了云端，不代表画面出了内网——同一内网里
+    /// 云端只帮忙问一句端口，画面照样直连，这种要算局域网。
     /// 查不到这一路（没在播）按不是。
     /// </summary>
     public static async Task<bool> IsLanAsync(string did, string? localIp, bool second = false,
@@ -368,7 +370,15 @@ public static class CameraGo2Rtc
                     {
                         foreach (var producer in producers.EnumerateArray())
                         {
-                            if (producer.ValueKind != JsonValueKind.Object || !producer.TryGetProperty("url", out var url)) continue;
+                            if (producer.ValueKind != JsonValueKind.Object) continue;
+                            // 媒体真正的对端地址：直连就是摄像机自己的内网地址，
+                            // 中继或打洞到公网时是外网地址。有它就以它为准。
+                            if (producer.TryGetProperty("remote_addr", out var remote)
+                                && remote.ValueKind == JsonValueKind.String
+                                && remote.GetString() is { Length: > 0 } peer
+                                && TryPeerIp(peer, out var peerIp))
+                                return IsLanAddress(peerIp, localIp);
+                            if (!producer.TryGetProperty("url", out var url)) continue;
                             var target = url.GetString() ?? "";
                             // 配置里带会话令牌，只取 @ 后面的地址部分，日志里不打整串
                             return IsLanTarget(target, localIp);
@@ -416,7 +426,7 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>xiaomi://uid:token@192.168.31.254?did=… → 取 host，内网地址（和设备自己报的局域网地址一致）才算局域网。
-    /// 带 p2p=cloud 的是云端打洞，主机名只是占位，不能算局域网。</summary>
+    /// 只在流还没跑起来、接口没给对端地址时用：源地址带 p2p=cloud 是云端信令，主机名只是占位。</summary>
     private static bool IsLanTarget(string url, string? localIp)
     {
         if (url.Contains("p2p=cloud", StringComparison.OrdinalIgnoreCase)) return false;
@@ -431,11 +441,37 @@ public static class CameraGo2Rtc
         var cut = host.IndexOfAny(new[] { '?', '/', ':' });
         if (cut >= 0) host = host[..cut];
         if (!IPAddress.TryParse(host, out var ip)) return false;
+        return IsLanAddress(ip, localIp);
+    }
 
-        if (!string.IsNullOrEmpty(localIp) && ip.ToString() == localIp) return true;
+    /// <summary>「192.168.31.254:10926」这种对端地址里取 IP（端口与 IPv6 的 %scope 都去掉）。</summary>
+    internal static bool TryPeerIp(string addr, out IPAddress ip)
+    {
+        var pct = addr.IndexOf('%');
+        var text = (pct >= 0 ? addr[..pct] : addr).Trim();
+        if (IPAddress.TryParse(text.Trim('[', ']'), out var direct) && direct != null)
+        {
+            ip = direct;
+            return true;
+        }
+        var at = text.LastIndexOf(':');
+        if (at <= 0)
+        {
+            ip = IPAddress.None;
+            return false;
+        }
+        return IPAddress.TryParse(text[..at].Trim('[', ']'), out ip);
+    }
+
+    /// <summary>这个地址是不是就在本机这一侧的网络里：摄像机自己的地址，或内网私有地址。
+    /// 代理 / VPN 的 TUN 假地址（198.18/15）不算——它和摄像机根本不在一个网里。</summary>
+    internal static bool IsLanAddress(IPAddress ip, string? cameraIp)
+    {
+        if (!string.IsNullOrEmpty(cameraIp) && ip.ToString() == cameraIp) return true;
         if (IPAddress.IsLoopback(ip)) return false;
         var b = ip.GetAddressBytes();
         if (ip.AddressFamily != AddressFamily.InterNetwork) return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal;
+        if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return false;
         return b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168);
     }
 
@@ -497,6 +533,14 @@ public static class CameraGo2Rtc
         var uid = host.Auth.UserId;
         var token = host.Auth.PassToken;
         var ip = device.LocalIp;
+
+        // 这一路刚在别处刷新过地址（局域网地址过期，已经向云端要过新的）：
+        // 别再拿设备对象上那份旧的去连，否则下一次打开又打在没人应答的地址上
+        if (RefreshedIps.TryGetValue(device.Did, out var refreshed) && refreshed.Length > 0)
+        {
+            ip = refreshed;
+            if (!string.Equals(device.LocalIp, refreshed, StringComparison.Ordinal)) device.LocalIp = refreshed;
+        }
 
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
             return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
@@ -817,6 +861,74 @@ public static class CameraGo2Rtc
         }
     }
 
+    /// <summary>
+    /// 局域网地址过期时，向云端要一次这台摄像机现在的地址，并把这一路按新地址重写。
+    /// 以前的结论是「回首页刷新一次设备列表」——把活儿丢回给用户，而他在监控大屏上没有这个入口，
+    /// 只能反复点重试，每次还是打在同一个没人应答的旧地址上。
+    /// 返回新地址；地址没变、拿不到或这台没登记时返回空串。
+    /// </summary>
+    public static string TryRefreshDeviceAddress(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return "";
+
+        string oldIp;
+        lock (Gate)
+        {
+            if (!Streams.TryGetValue(StreamName(did, false), out var entry)) return "";
+            oldIp = entry.Ip;
+        }
+
+        // 同一台一分钟内只问一次：大屏几路一起失败时不要一起打云端
+        lock (RefreshGate)
+        {
+            if (LastAddressRefresh.TryGetValue(did, out var stamp)
+                && Environment.TickCount64 - stamp < 60_000) return "";
+            LastAddressRefresh[did] = Environment.TickCount64;
+        }
+
+        var fresh = "";
+        try
+        {
+            var auth = MijiaAuth.LoadOrEmpty();
+            if (string.IsNullOrEmpty(auth.Auth.PassToken) && string.IsNullOrEmpty(auth.Auth.ServiceToken))
+                return "";
+
+            using var client = new MijiaClient(auth);
+            // 只是查个地址，不该把取流那一侧拖住：设备再多也给 8 秒
+            var task = client.GetAllDevicesAsync();
+            if (!task.Wait(TimeSpan.FromSeconds(8))) return "";
+            foreach (var device in task.Result)
+            {
+                if (!string.Equals(device.Did, did, StringComparison.Ordinal)) continue;
+                fresh = device.LocalIp ?? "";
+                break;
+            }
+        }
+        catch
+        {
+            return "";
+        }
+
+        if (fresh.Length == 0 || string.Equals(fresh, oldIp, StringComparison.Ordinal)) return "";
+
+        lock (Gate)
+        {
+            // 双摄的两颗镜头都登记过：一起换，别只换正在看的那一路
+            foreach (var name in new List<string>(Streams.Keys))
+            {
+                var entry = Streams[name];
+                if (!string.Equals(entry.Did, did, StringComparison.Ordinal)) continue;
+                var updated = entry with { Ip = fresh };
+                Streams[name] = updated;
+                if (_baseUrl.Length > 0 && _uid.Length > 0)
+                    ReplaceStreamLocked(updated, StreamUrl(updated, _uid, forceCloud: IsCloudFallbackLocked(name)));
+            }
+            RefreshedIps[did] = fresh;
+        }
+
+        return fresh;
+    }
+
     /// <summary>本机是否有和摄像头同网段的 IPv4：有就走局域网直连（快，不依赖云），
     /// 没有就说明人在外面，要改走云端信令 + 打洞。
     /// 代理 / VPN 的 TUN 网段（198.18/15）不参与判断——它和摄像头根本不在一个网里。
@@ -873,6 +985,14 @@ public static class CameraGo2Rtc
     /// 有了它，重开时不会又被改回局域网去白等一轮；用户一改观看方式作废，重新按他的选择来。
     /// </summary>
     private static readonly Dictionary<string, int> CloudFallback = new(StringComparer.Ordinal);
+
+    /// <summary>刚从云端刷新到的局域网地址：did → 地址。设备对象上的 localip 是打开首页时那一份，
+    /// 靠这张表盖住它，用户不用回首页刷新设备列表。</summary>
+    private static readonly Dictionary<string, string> RefreshedIps = new(StringComparer.Ordinal);
+
+    /// <summary>上次为哪台问过云端地址（did → TickCount）：一分钟内只问一次。</summary>
+    private static readonly Dictionary<string, long> LastAddressRefresh = new(StringComparer.Ordinal);
+    private static readonly object RefreshGate = new();
 
     /// <summary>这一路现在是不是「因为局域网连不上才走云端」。</summary>
     private static bool IsCloudFallbackLocked(string name)

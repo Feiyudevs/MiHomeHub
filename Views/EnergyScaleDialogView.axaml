@@ -8,8 +8,8 @@
     <!-- 电量统计倍率：首页「数据看板」标题旁「电量倍率」唤出。
          倍率跟米家同口径（原始值 × 倍率 = 度），默认带出设备原始倍率；只折算用电统计，设备原始读数不动。 -->
     <ctl:DialogPopup CardWidth="620" CardMaxHeight="680"
-                     Title="电量统计"
-                     Subtitle="倍率与米家同口径，默认就是设备的原始倍率"
+                     Title="电量统计倍率"
+                     Subtitle="默认就是设备原始倍率（与米家同口径）；对不上时取一段电量和米家对比，差几倍就把倍率乘几"
                      IsOpen="{Binding IsEnergyScaleOpen}"
                      CloseCommand="{Binding CloseEnergyScaleCommand}">
         <ctl:DialogPopup.Footer>
@@ -47,7 +47,8 @@
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <TextBlock Text="{Binding Meta}" Classes="Hint Sub"
                                                    IsVisible="{Binding HasMeta}" />
-                                        <TextBlock Text="{Binding TodayText}" Classes="Hint Sub" />
+                                        <TextBlock Text="{Binding ReferenceText}" Classes="Hint Sub"
+                                                   ToolTip.Tip="最近一天真有读数的用电，拿它核对倍率" />
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -82,9 +83,6 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-
-            <TextBlock Classes="Hint" TextWrapping="Wrap" Margin="2,0,2,0"
-                       Text="倍率拿不准时，取一小段电量（比如一小时或一天）和米家对比：米家是这里的几倍，就把倍率乘几。" />
         </StackPanel>
     </ctl:DialogPopup>
 </UserControl>

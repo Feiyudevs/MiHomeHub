@@ -443,7 +443,7 @@ public partial class MainViewModel
         foreach (var item in EnergyScaleItems)
         {
             item.Reset();
-            item.TodayText = TodayKwhTextOf(item.Did);
+            item.ReferenceText = ReferenceKwhTextOf(item.Did);
         }
         HasCustomEnergyScale = false;
         RefreshAfterEnergyScale();
@@ -455,7 +455,7 @@ public partial class MainViewModel
     {
         if (item is null) return;
         item.Reset();
-        item.TodayText = TodayKwhTextOf(item.Did);
+        item.ReferenceText = ReferenceKwhTextOf(item.Did);
         HasCustomEnergyScale = EnergyScaleItems.Any(i => i.IsCustom);
     }
 
@@ -475,7 +475,7 @@ public partial class MainViewModel
             var scale = EnergyScaleStore.TryGet(d.TargetDid, out var stored) ? stored : original;
             var item = new EnergyScaleItem(d.TargetDid, d.Name, SourceMeta(d), original, scale,
                 EnergyStatsService.HasOfficialScale(d), OnEnergyScaleChanged);
-            item.TodayText = TodayKwhTextOf(d);
+            item.ReferenceText = ReferenceKwhTextOf(d);
             EnergyScaleItems.Add(item);
         }
         HasCustomEnergyScale = EnergyScaleItems.Any(i => i.IsCustom);
@@ -487,31 +487,50 @@ public partial class MainViewModel
         foreach (var item in EnergyScaleItems) item.CommitText();
     }
 
-    /// <summary>某台设备今天用了多少度（已按倍率折算），给弹窗行内做预览。</summary>
-    private string TodayKwhTextOf(string did)
+    /// <summary>
+    /// 弹窗行内的参考度数：取最近一天真有读数的那天（今天就是 0 度就往前找，历史里全是零才照实写今天的 0），
+    /// 「今日 0 度」当参照没有任何意义，倍率调得对不对根本看不出来。
+    /// </summary>
+    private string ReferenceKwhTextOf(string did)
     {
-        if (CloudTodayOf(did) is { } cloud) return $"今日 {cloud:0.##} 度";
+        if (TrendDevices.FirstOrDefault(d => d.TargetDid == did) is { } device)
+            return ReferenceKwhTextOf(device);
 
-        var device = TrendDevices.FirstOrDefault(d => d.TargetDid == did);
-        if (device is null) return "今日暂无读数";
-        return TodayKwhTextOf(device);
+        // 设备不在当前列表里（刚被删掉之类）：云端历史还能读到就按云端说，读不到就直说没读数
+        return _cloudEnergy.TryGetValue(did, out var cloud) && cloud.HasData
+            ? $"今日 {cloud.TodayKwh * EnergyRatioOf(did):0.##} 度"
+            : "近期暂无读数";
     }
 
-    private string TodayKwhTextOf(MijiaDevice d)
+    private string ReferenceKwhTextOf(MijiaDevice d)
     {
-        if (CloudTodayOf(d.TargetDid) is { } cloud) return $"今日 {cloud:0.##} 度";
-
         var now = DateTime.Now;
-        var (kwh, coverage) = _envHistory.Energy(now.Date, now, d.TargetDid);
-        return coverage > 0
-            ? $"今日 {kwh * EnergyRatioOf(d):0.##} 度"
-            : "今日暂无读数";
+        var today = now.Date;
+
+        // 云端历史只留有记录的日子（最多一年），本地采样只留最近 7 天，两边合起来按日期倒着扫
+        var days = new SortedSet<DateTime>();
+        if (_cloudEnergy.TryGetValue(d.TargetDid, out var cloud))
+            foreach (var (date, _) in cloud.Days)
+                if (date <= today) days.Add(date);
+        for (var day = today; day >= today.AddDays(-(EnvHistoryStore.KeepDays - 1)); day = day.AddDays(-1))
+            days.Add(day);
+
+        double? todayKwh = null;
+        foreach (var day in days.Reverse())
+        {
+            if (DayKwhOf(d, day, day == today ? now : day.AddDays(1)) is not { } kwh) continue;
+            if (day == today) todayKwh = kwh;
+            // 零点几毫度的日子显示出来也是 0 度，不算参考
+            if (kwh > 0.005) return day == today ? $"今日 {kwh:0.##} 度" : $"{day:M-dd} {kwh:0.##} 度";
+        }
+
+        return todayKwh is { } zero ? $"今日 {zero:0.##} 度" : "近期暂无读数";
     }
 
     private void OnEnergyScaleChanged(EnergyScaleItem item)
     {
         EnergyScaleStore.Set(item.Did, item.Scale, item.OriginalScale);
-        item.TodayText = TodayKwhTextOf(item.Did);
+        item.ReferenceText = ReferenceKwhTextOf(item.Did);
         HasCustomEnergyScale = EnergyScaleItems.Any(i => i.IsCustom);
     }
 

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
@@ -164,6 +165,122 @@ public static class DesktopHost
     {
         foreach (var win in Windows.Values.ToList())
             win.ReapplyPlacement();
+    }
+
+    // ================= 家屏缺席：借屏落位 =================
+
+    /// <summary>借屏落点（物理像素，key = 分区 Id）：只给窗口临时用，不写回模型。</summary>
+    private static Dictionary<string, PixelPoint> _borrowSpots = new(StringComparer.Ordinal);
+
+    /// <summary>算这批落点时的输入指纹（当前屏 + 在显示的分区与坐标），变了就重算。</summary>
+    private static string _borrowStamp = "";
+
+    /// <summary>
+    /// 家屏不在、又没记下家屏边界的分区，建窗 / 重新落位时来问一句「该落在借屏的哪」。
+    /// 以前每个窗口各自把坐标夹进借屏工作区：原本同一列上的十几块卡会全被夹到同一条边缘、叠成一堆。
+    /// 这里把它们原来的整块排布等比搬进借屏（保持相对位置），撞到别的卡就近找空位 ——
+    /// 只算临时落点，模型坐标一个都不改，家屏接回来仍按原坐标落回去。
+    /// </summary>
+    internal static bool TryBorrowSpot(DesktopGroupModel model, out PixelPoint spot)
+    {
+        spot = default;
+        if (_main == null) return false;
+
+        EnsureBorrowSpots();
+        return _borrowSpots.TryGetValue(model.Id, out spot);
+    }
+
+    private static void EnsureBorrowSpots()
+    {
+        var monitors = MonitorLayout.All();
+        var stamp = BorrowStamp(monitors);
+        if (stamp == _borrowStamp) return;
+
+        _borrowSpots.Clear();
+        _borrowStamp = stamp;
+        if (MonitorLayout.Fallback() is not { } target) return;
+
+        var scale = target.Scaling > 0 ? target.Scaling : 1;
+        var items = new List<BorrowItem>();
+        var occupied = new List<PixelRect>();
+
+        foreach (var g in _layout.Groups)
+        {
+            if (!IsModelShown(g)) continue;
+
+            var saved = new PixelPoint((int)Math.Round(g.X), (int)Math.Round(g.Y));
+            var (wDip, hDip) = EstimateSizeDip(g);
+            var size = new PixelSize(
+                Math.Max(1, (int)Math.Round(wDip * scale)),
+                Math.Max(1, (int)Math.Round(hDip * scale)));
+
+            if (NeedsBorrowSpot(g, saved, wDip, hDip))
+                items.Add(new BorrowItem(g.Id, new PixelRect(saved, size), size));
+            else
+                occupied.Add(new PixelRect(saved, size));
+        }
+
+        if (items.Count == 0) return;
+
+        foreach (var pair in BorrowLayout.Plan(items, occupied, target.WorkArea, scale))
+            _borrowSpots[pair.Key] = pair.Value;
+
+        DesktopLog.Write($"[borrow] 借屏 {target.Signature}：{items.Count} 块分区的原排布搬进工作区");
+    }
+
+    /// <summary>
+    /// 这块卡要不要参与借屏重排：家屏还在就不用；家屏不在但记着它的边界，窗口自己会按边界等比搬；
+    /// 只有「没记签名、坐标又不在任何一块屏上」的老数据才会被夹到同一条边上，才需要重排。
+    /// </summary>
+    private static bool NeedsBorrowSpot(DesktopGroupModel g, PixelPoint saved, double wDip, double hDip)
+    {
+        if (MonitorLayout.FindBySignature(g.ScreenSig) is not null) return false;
+        if (g.ScreenSig.Length > 0) return MonitorLayout.BoundsOf(g.ScreenSig) is null;
+        return MonitorLayout.Holding(saved, wDip, hDip) is null;
+    }
+
+    /// <summary>借屏落点的输入指纹：屏的签名表 + 每块在显示分区的坐标、尺寸、家屏与显隐。</summary>
+    private static string BorrowStamp(List<MonitorInfo> monitors)
+    {
+        var sb = new StringBuilder(64 + _layout.Groups.Count * 32);
+        foreach (var m in monitors) sb.Append(m.Signature).Append('|');
+        sb.Append(_layout.MediaHidden ? '1' : '0')
+          .Append(_layout.AcHidden ? '1' : '0')
+          .Append(_layout.CameraHidden ? '1' : '0');
+
+        foreach (var g in _layout.Groups)
+        {
+            var (w, h) = EstimateSizeDip(g);
+            sb.Append(';').Append(g.Id)
+              .Append(',').Append((long)Math.Round(g.X))
+              .Append(',').Append((long)Math.Round(g.Y))
+              .Append(',').Append((long)Math.Round(w))
+              .Append(',').Append((long)Math.Round(h))
+              .Append(',').Append(g.Shown ? '1' : '0')
+              .Append(',').Append(g.ScreenSig);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 借屏落位用的尺寸（DIP）：优先量已经上屏的窗口；没开窗按模型宽度 + 这类卡的典型高度估
+    /// （监控卡 16:9 比普通分区高，别按 240 估小了）。
+    /// </summary>
+    private static (double W, double H) EstimateSizeDip(DesktopGroupModel g)
+    {
+        var w = g.Width > 1 ? g.Width : BlankZoneGuessW;
+        var h = g.IsCamera ? CameraSpotHeightDip
+            : g.Height > 1 ? g.Height
+            : BlankZoneGuessH;
+
+        if (Windows.TryGetValue(g.Id, out var win))
+        {
+            if (win.Width > 1) w = win.Width;
+            if (win.Height > 1) h = win.Height;
+        }
+
+        return (w, h);
     }
 
     private static void SyncDevices()
@@ -617,7 +734,9 @@ public static class DesktopHost
         var queue = _showQueue;
         if (queue is not { Count: > 0 })
         {
+            var drained = _showQueue != null;
             _showQueue = null;
+            if (drained) ReapplyBorrowedWindows();
             return;
         }
 
@@ -625,6 +744,21 @@ public static class DesktopHost
         // 这一拍刚建的那块窗会在本次消息循环里排上布局与渲染，
         // 下一块等它画完再建 —— 否则又会攒成一整段界面线程的同步阻塞。
         Dispatcher.UIThread.Post(PumpShowQueue, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 全部放完后再给借屏落位补排一次：分区卡的高度由内容撑开，建窗之前只能按典型值估
+    /// （十台设备的分区实际能到九百多高），估矮了别人就会摆到它脚下。
+    /// 这时每扇窗都已经量过，按实测尺寸重算一遍最准；家屏在、或压根没有借屏分区时什么都不做。
+    /// </summary>
+    private static void ReapplyBorrowedWindows()
+    {
+        if (!DesktopOwner.IsOwner || _borrowSpots.Count == 0) return;
+        foreach (var win in Windows.Values.ToList())
+        {
+            if (!win.IsExiled) continue;
+            try { win.ReapplyPlacement(); } catch { /* 单块重摆失败不动其它卡，下一轮显示变化还会再排 */ }
+        }
     }
 
     private static void ShowModel(DesktopGroupModel model)
@@ -1989,12 +2123,14 @@ public static class DesktopHost
     private static bool _lastEffects = true;
 
     /// <summary>
-    /// 「显示桌面」之后卡片被桌面盖住的低频兜底（仅 Windows）。
+    /// 「显示桌面」之后桌面层 Z 序的低频兜底（仅 Windows）。
     /// <para>
     /// Win10 的 Win+D / 任务栏「显示桌面」不是最小化窗口，而是把桌面窗抬到所有普通窗口之上；
     /// 桌面组件停在 Z 序最底，于是整块被桌面盖住，看起来就像全部消失了。
-    /// 这里每 150ms 扫一次 Z 序，发现被盖住就立刻抬回桌面之上；
+    /// 这里每 150ms 扫一次 Z 序，被盖住就抬回桌面之上；
     /// 顺带把被系统最小化的卡片（没有最小化语义）按原位置还原。
+    /// 只往回抬、不往下沉：往下沉要重钉整条桌面带的 Z 序，每块卡的磨砂都会重新采样，
+    /// 平时开关窗口 / 点最小化就会让屏上所有组件一起闪一下。
     /// </para>
     /// </summary>
     private static void WatchDesktopLayer()
@@ -2026,7 +2162,8 @@ public static class DesktopHost
         }
         if (handles.Count == 0) return;
 
-        if (DesktopEmbed.LiftAboveShellDesktop(handles))
+        var action = DesktopEmbed.SettleDesktopBand(handles);
+        if (action == DesktopBandAction.Lifted)
             DesktopLog.Write("[desktop] 显示桌面把组件盖住了，已抬回桌面之上");
     }
 

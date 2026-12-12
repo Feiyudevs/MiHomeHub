@@ -168,9 +168,13 @@ internal static class CameraNetDiagnostics
         var arpOk = same && TryArp(cameraIp, out mac);
         var pingOk = same && arpOk && Ping(cameraIp);
         var firewall = same ? CameraFirewallCheck.Probe() : CameraFirewallCheck.Result.Unknown;
+        // 云端信令那个域名（api.io.mi.com）和本程序自己的接口不是同一个：被路由器劫持时
+        // 界面一切正常、只有画面打不开，所以这次体检必须把它算进来
+        var cloud = CameraCloudDns.Probe();
         var (fault, faultLine) = CameraGo2Rtc.RecentStreamFault(TimeSpan.FromMinutes(5));
         var log = $"设备地址={cameraIp} 本机={localSummary} 同网段={same} "
                   + (same ? $"arp={(arpOk ? mac : "无应答")} ping={(arpOk ? (pingOk ? "通" : "不通") : "未测")}" : "arp=未测")
+                  + (cloud.Log.Length > 0 ? " " + cloud.Log : "")
                   + (firewall.Detail.Length > 0 ? " " + firewall.Detail : "")
                   + (batteryPowered ? " 电池机=是" : "");
         var streamLog = faultLine.Length > 0 ? log + " stream=" + faultLine : log;
@@ -197,6 +201,17 @@ internal static class CameraNetDiagnostics
                     Action: "到设置 → 设备 → 摄像头 → 观看方式 改成「局域网 + 云端」，在外面也能看。",
                     CanOpenCameraSettings: true);
 
+            // 云端接口被路由器劫持：人在外面，云端是唯一的路，这条路又断了
+            if (!cloud.CloudUsable)
+                return new CameraDiagnosis(
+                    "云端通道被路由器拦了",
+                    $"{cloud.Text}，画面源连不上小米云；这台电脑又不在摄像机的局域网里，两条路一起断了。",
+                    "", streamLog, false,
+                    Detail: CameraNoteDetail.AddressPair,
+                    AddressA: cameraIp,
+                    AddressB: primaryIp.Length > 0 ? primaryIp : "没有可用网卡",
+                    Action: "在小米路由器里关掉「安全防火墙」的摄像头防护，或把 DNS 改成 223.5.5.5 再试。");
+
             // 云端通道已经开了、日志里也没留下可读的原因：按「网络侧连不过去」说，不再拿局域网说事
             if (fault == CameraStreamFaultKind.None)
                 return new CameraDiagnosis(
@@ -210,17 +225,29 @@ internal static class CameraNetDiagnostics
                     Action: "换一个网络（例如手机热点）再点一次；在家里连同一个 Wi-Fi 会直接走局域网。");
         }
 
+        // 局域网没人应答，云端接口又被指到 127.8.0.1：两条路一起断，再怎么点重试都没用。
+        // 这种局面得让用户看见是路由器在拦，而不是让他一遍遍刷新设备列表。
+        if (same && !arpOk && !cloud.CloudUsable)
+            return new CameraDiagnosis(
+                "路由器把画面挡在外面",
+                $"{cloud.Text}；本机网段里也没人应 {cameraIp} 的 ARP。局域网和云端两条路一起断了。",
+                "", log, false,
+                Detail: CameraNoteDetail.AddressTag,
+                AddressA: cameraIp,
+                Tag: "无应答",
+                Action: "在小米路由器里关掉「摄像头安全防护」与「智能设备保险箱」，再把 DNS 改成 223.5.5.5。");
+
         // ARP 都没人应：这个地址上根本没有设备，八成是 DHCP 换了地址
         if (same && !arpOk)
             return new CameraDiagnosis(
                 "这个地址上没有设备应答",
-                "本机网段里连 ARP 都没人回，摄像机的 IP 多半变了，或者它现在不连在这张网上。",
+                "本机网段里连 ARP 都没人回，云端重新给的还是这个地址——摄像机的 IP 变了，或者它不在这张网上。",
                 "", log, false,
                 Detail: CameraNoteDetail.AddressTag,
                 AddressA: cameraIp,
                 Tag: "无应答",
                 Note: batteryPowered ? "电池供电的机型休眠时也会这样。" : "",
-                Action: "回首页刷新一次设备列表，拿到新地址再试。");
+                Action: "在路由器后台看一下这台摄像机现在分到的地址；开着「智能设备保险箱」的话先关掉。");
 
         // 画面源自己的日志比 ping / 防火墙都更接近真相，先按它分三档说。
         // 这一条必须先认，否则「地址能通 + 防火墙开着」会把用户引到放行规则上白折腾。

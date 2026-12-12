@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
@@ -82,7 +83,7 @@ public static class DeviceSpecService
             var spec = ParseRoot(root);
             if (spec.Valid)
             {
-                ApplyModelQuirks(spec, device.Model);
+                ApplyModelQuirks(spec, device);
                 return spec;
             }
         }
@@ -105,7 +106,7 @@ public static class DeviceSpecService
                 var spec = ParseRoot(doc.RootElement);
                 if (spec.Valid)
                 {
-                    ApplyModelQuirks(spec, device.Model);
+                    ApplyModelQuirks(spec, device);
                     return spec;
                 }
             }
@@ -166,9 +167,9 @@ public static class DeviceSpecService
     /// 与电压（低 12 位、0.1V）打包在 powert-set 服务的 5.1 data 里，规格只写一句「功率，电压」，
     /// 这里补两条只读读数，否则详情里永远只有开关和耗电量。
     /// </summary>
-    private static void ApplyModelQuirks(DeviceSpec spec, string? model)
+    internal static void ApplyModelQuirks(DeviceSpec spec, MijiaDevice device)
     {
-        var m = (model ?? "").Trim().ToLowerInvariant();
+        var m = (device.Model ?? "").Trim().ToLowerInvariant();
         if (m == "sixwgh.plug.v8icwf")
         {
             SetCounterScale(spec, 0.00001);
@@ -180,6 +181,25 @@ public static class DeviceSpecService
             {
                 AddPackedProp(spec, data, "electric-power", "功率", "W", 0.01, 31, 12);
                 AddPackedProp(spec, data, "voltage", "电压", "V", 0.1, 11, 0);
+            }
+        }
+
+        if (device.IsRouter) ApplyRouterQuirks(spec);
+    }
+
+    /// <summary>
+    /// 路由器规格的通病：加密强度 / 发射信号强度 / 接入方式只声明一档空名字的枚举（value=0），
+    /// 通用面板会画成一枚写「0」的胶囊，点也没得选。这类读不出人话的项直接收起来；
+    /// 能读出中文（如指示灯模式「自动」）的仍保留。
+    /// </summary>
+    private static void ApplyRouterQuirks(DeviceSpec spec)
+    {
+        foreach (var p in spec.Properties)
+        {
+            if (p.Name is "encrypted-strength" or "signal-strength" or "access-mode"
+                && p.Options.Count > 0 && !p.HasReadableOptions)
+            {
+                p.HideFromPanel = true;
             }
         }
     }
@@ -412,7 +432,10 @@ public static class DeviceSpecService
             Min = min,
             Max = max,
             Step = step,
-            HasRange = hasRange
+            HasRange = hasRange,
+            // RGB 颜色：规格写 unit=rgb，或 color 这类属性给了 24 位值域。界面走色块 + 调色盘
+            IsColor = (rawUnit ?? "").Trim().Equals("rgb", StringComparison.OrdinalIgnoreCase)
+                || (name is "color" or "light-color" or "rgb-color" && hasRange && max >= 0xFFFFFF)
         };
 
         if (p.TryGetProperty("value-list", out var vl) && vl.ValueKind == JsonValueKind.Array)
@@ -443,7 +466,52 @@ public static class DeviceSpecService
             }
         }
 
+        // 路由器这类把离散档位写成 value-range 的项：信道 1–14、带宽 20/40 全是滑杆，
+        // 既看不出档位也不好拨准。按值域生成下拉 / 分段选项，选中即下发原值。
+        if (def.Options.Count == 0 && hasRange)
+            def.Options.AddRange(RangeOptions(name, min, max, step));
+
         return def;
+    }
+
+    /// <summary>
+    /// 值域型离散档位 → 选项：WiFi 信道逐信道上屏（「信道 1」），信道带宽按 20/40 这类档位。
+    /// 只认这两个明确的路由器属性，避免把亮度/色温这类连续量也切成选项。
+    /// </summary>
+    private static List<SpecOptionDef> RangeOptions(string name, double min, double max, double step)
+    {
+        var list = new List<SpecOptionDef>();
+        if (name == "wifi-channel" && step == 1 && min >= 1 && max <= 64 && max >= min)
+        {
+            for (var v = (int)Math.Round(min); v <= (int)Math.Round(max); v++)
+            {
+                list.Add(new SpecOptionDef
+                {
+                    Value = v,
+                    Label = $"信道 {v}",
+                    RawLabel = v.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+            return list;
+        }
+
+        if (name == "wifi-bandwidth" && step > 0 && max >= min)
+        {
+            var count = (int)Math.Round((max - min) / step) + 1;
+            if (count is < 2 or > 4) return list;
+            for (var i = 0; i < count; i++)
+            {
+                var v = (int)Math.Round(min + i * step);
+                list.Add(new SpecOptionDef
+                {
+                    Value = v,
+                    Label = $"{v} MHz",
+                    RawLabel = v.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+        }
+
+        return list;
     }
 
     private static SpecActionDef? ParseAction(JsonElement a, int siid, string serviceDesc)
@@ -566,6 +634,7 @@ public static class DeviceSpecService
         if (name is "voltage" or "electric-voltage" && (u == "mv" || u.Contains("毫伏"))) return 0.001;
         if (name is "electric-power" or "power" or "surge-power" or "active-power"
             && IsKilowattUnit(u)) return 1000;
+        // 路由器网速按固件原值展示（KB/s），不折算成 MB/s，见 GuessUnit 里的单位兜底
         return 1;
     }
 
@@ -598,6 +667,10 @@ public static class DeviceSpecService
         "electric-current" or "current" => "A",
         "electric-power" or "power" or "surge-power" => "W",
         "power-consumption" or "energy-consumption" => "度",
+        // 规格里 unit 是封闭枚举，没有速率单位，路由器固件按 KB/s 上报，这里补上
+        "download-speed" or "upload-speed" => "KB/s",
+        // 访客 WiFi 限速与实时网速同一口径，也按 KB/s 展示
+        "max-upload-speed" or "max-download-speed" => "KB/s",
         "color-temperature" => "K",
         "brightness" => "%",
         "tds-in" or "tds-out" => "ppm",

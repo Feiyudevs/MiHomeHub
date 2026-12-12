@@ -193,6 +193,18 @@ internal static class PopupPlacement
     }
 
     /// <summary>
+    /// 主屏工作区与缩放：toast 堆叠要按每张卡的实测高度自己算纵向落点，
+    /// 只借这里统一挑屏口径（主屏），不再各自去碰 <see cref="Screens"/>。
+    /// </summary>
+    public static (PixelRect WorkArea, double Scale) PrimaryWorkArea(Window win)
+    {
+        var screens = ScreensOf(win);
+        var screen = screens?.Primary ?? (screens is { All.Count: > 0 } ? screens.All[0] : null);
+        var scale = screen is { Scaling: > 0 } ? screen.Scaling : win.RenderScaling;
+        return (screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080), scale > 0 ? scale : 1);
+    }
+
+    /// <summary>
     /// 把固定尺寸的弹窗夹进「当前屏幕」工作区（单位 DIP），返回收敛后的 (宽, 高)。
     /// 小屏、或 125%/150% 缩放把 1080p 折成几百 DIP 时，固定的 956×736 会顶出工作区，
     /// 卡片底部（以及滚动区最后几行）就被屏幕边缘切掉 —— 这种弹窗先过这一道再定位。

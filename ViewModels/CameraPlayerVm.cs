@@ -102,11 +102,19 @@ public partial class CameraPlayerVm : ObservableObject
     /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网监控」。</summary>
     [ObservableProperty] private bool _cameraLan;
 
-    /// <summary>画面已经出图、且不是局域网直连：标题栏标「云端监控」。</summary>
-    public bool CameraCloud => IsCameraLive && !CameraLan;
+    /// <summary>画面源已经给出取流路径：没给之前两边都不挂，免得先闪一下「云端」。</summary>
+    [ObservableProperty] private bool _cameraLanKnown;
+
+    /// <summary>画面已经出图、且确认不是局域网直连：标题栏标「云端监控」。</summary>
+    public bool CameraCloud => IsCameraLive && CameraLanKnown && !CameraLan;
     partial void OnCameraLanChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
+    partial void OnCameraLanKnownChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
     private CameraLanProbe? _lanProbe;
-    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() =>
+    {
+        CameraLan = v;
+        CameraLanKnown = true;
+    }));
 
     [ObservableProperty] private string _cameraLiveHint = "";
 
@@ -317,6 +325,7 @@ public partial class CameraPlayerVm : ObservableObject
         CameraLiveBadge = "";
         CameraLiveHint = "";
         CameraLiveError = "";
+        CameraLanKnown = false;
         CameraLan = false;
         Lan.Reset();
         IsCameraLive = true;
@@ -408,6 +417,7 @@ public partial class CameraPlayerVm : ObservableObject
         // 停掉后声音键回到「下次开播要不要出声」的预置值；不是一律清零
         CameraSoundOn = !StartMuted;
         CameraSoundSilent = false;
+        CameraLanKnown = false;
         CameraLan = false;
         Lan.Reset();
         _cts?.Dispose();

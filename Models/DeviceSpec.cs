@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace MiHomeHub.Models;
@@ -68,6 +69,25 @@ public sealed class SpecPropertyDef
     public bool HasRange { get; init; }
 
     public List<SpecOptionDef> Options { get; init; } = new();
+
+    /// <summary>
+    /// 值表里至少有一档写了人话（不是回落的纯数字）。路由器这类规格常只声明一档空名字的
+    /// 枚举（加密强度只有 0），画成胶囊/下拉也选不出别的，调用方据此把这些项收起来。
+    /// </summary>
+    public bool HasReadableOptions => Options.Any(o =>
+        !string.Equals(o.Label, o.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+
+    /// <summary>
+    /// RGB 颜色属性（unit=rgb 或 color 的 24 位值域）：界面给色块 + 调色盘，
+    /// 不再铺一条 0–16777215 的滑杆。
+    /// </summary>
+    public bool IsColor { get; init; }
+
+    /// <summary>
+    /// 这台设备的规格里读不出可用的档位名，界面不铺这一行（目前只有路由器会这样标记）。
+    /// 保留属性本身：场景/自动化仍能按数值下发。
+    /// </summary>
+    public bool HideFromPanel { get; set; }
 
     /// <summary>展示单位，规格未给出时按属性名兜底（温度 °C、湿度 % 等）。</summary>
     public string Unit { get; init; } = "";
@@ -206,10 +226,13 @@ public sealed class DeviceSpec
 
     /// <summary>
     /// 设备带摄像头：摄像机/可视门铃会声明 p2p-stream，门锁猫眼还会带 video-doorbell；
-    /// 少数机型用 camera 服务名。规格里没有这些服务的（如触屏音箱）只能按型号认。
+    /// 少数机型用 camera 服务名。新一代门锁（小米智能门锁 4 Pro 双摄版等）把镜头单独挂在
+    /// door-lock-camera 服务里，只认带「实时画面」属性的那种——只有录像没有直播的锁不算。
+    /// 规格里没有这些服务的（如触屏音箱）只能按型号认。
     /// </summary>
     public bool HasCamera =>
-        HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera");
+        HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera") ||
+        Properties.Any(p => p.ServiceName == "door-lock-camera" && p.Name == "live-video-streaming");
 
     /// <summary>
     /// 靠电池供电：规格里有 battery 服务，或带 battery-level / charge-progress 这类电量属性。

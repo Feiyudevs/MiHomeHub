@@ -6,7 +6,10 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 
@@ -52,6 +55,16 @@ public sealed partial class SpecPropVm : ObservableObject
     /// <summary>下拉选中后的即时提交，由 MainViewModel 注入，与分段按钮同一条 SetSpecChoice 链路。</summary>
     public Action<SpecPropVm, int>? ChoiceCommit { get; set; }
 
+    /// <summary>点色块后的取色回调，由 MainViewModel 注入：打开调色盘并下发 24 位 RGB。</summary>
+    public Func<SpecPropVm, Task>? ColorPick { get; set; }
+
+    /// <summary>打开调色盘挑颜色；只有真正的颜色属性会显示这枚按钮。</summary>
+    [RelayCommand]
+    private async Task PickColorAsync()
+    {
+        if (ColorPick is { } pick) await pick(this);
+    }
+
     private bool _loading;
 
     /// <summary>已经从设备回读到一次真实值；在此之前不把界面初始默认值当成用户操作下发。</summary>
@@ -75,14 +88,43 @@ public sealed partial class SpecPropVm : ObservableObject
     public string Unit => Def.Unit;
 
     public bool IsToggle => Def.Writable && Def.Kind == SpecControlKind.Toggle;
-    public bool IsSlider => Def.Writable && Def.Kind == SpecControlKind.Slider;
+
+    /// <summary>RGB 颜色：右侧显示色块 + HEX，点击打开调色盘；不再铺 1600 万档的滑杆。</summary>
+    public bool IsColor => Def.Writable && Def.IsColor;
+
+    /// <summary>普通滑杆：颜色和大范围数值不走这里。</summary>
+    public bool IsSlider => Def.Writable && Def.Kind == SpecControlKind.Slider && !IsColor && !IsStepper;
+
+    /// <summary>
+    /// 档位过宽、滑杆根本拨不准的整数（限速 1–10000 KB/s 这类）：改成可加减/手输的步进器。
+    /// 色温这类连续量仍保留滑杆，拖起来比一档一档点快。
+    /// </summary>
+    public bool IsStepper => Def.Writable && Def.Kind == SpecControlKind.Slider && !IsColor && WideRange;
+
+    private bool WideRange
+    {
+        get
+        {
+            if (!Def.HasRange || Def.Step <= 0) return false;
+            if (Def.Name.Contains("temperature", StringComparison.OrdinalIgnoreCase)) return false;
+            return (Def.Max - Def.Min) / Def.Step >= 1000;
+        }
+    }
+
     public bool IsChoice => Def.Writable && Def.Kind == SpecControlKind.Choice;
-    public bool IsValue => !IsToggle && !IsSlider && !IsChoice;
+
+    /// <summary>只有一档的枚举（指示灯模式「自动」这类）：显示成只读文字，不再摆一枚点了也没反应的胶囊。</summary>
+    public bool IsStaticChoice => IsChoice && Options.Count <= 1;
+
+    /// <summary>真正需要交互的枚举（至少两档）。</summary>
+    public bool HasChoiceControl => IsChoice && Options.Count > 1;
+
+    public bool IsValue => !IsToggle && !IsSlider && !IsStepper && !IsColor && !HasChoiceControl;
 
     /// <summary>选项超过 4 个时改用下拉菜单，避免分段按钮过多。</summary>
-    public bool IsLargeChoice => IsChoice && Options.Count > 4;
+    public bool IsLargeChoice => HasChoiceControl && Options.Count > 4;
 
-    public bool IsCompactChoice => IsChoice && Options.Count <= 4;
+    public bool IsCompactChoice => HasChoiceControl && Options.Count <= 4;
 
     /// <summary>
     /// 选项少、字也短的枚举：分成按钮直接跟在标题右侧，不再另起一行。
@@ -117,6 +159,19 @@ public sealed partial class SpecPropVm : ObservableObject
     public double Max => Def.Max;
     public double Step => Def.Step;
 
+    /// <summary>颜色原值 → #RRGGBB；色块和 HEX 文字都用它。</summary>
+    public string ColorHex => "#" + ((uint)Math.Clamp(Math.Round(Number), 0, 0xFFFFFF))
+        .ToString("X6", CultureInfo.InvariantCulture);
+
+    public IBrush ColorBrush
+    {
+        get
+        {
+            try { return new SolidColorBrush(Color.Parse(ColorHex)); }
+            catch { /* 坏值用透明兜底 */ return Brushes.Transparent; }
+        }
+    }
+
     public string SliderText
     {
         get
@@ -132,6 +187,8 @@ public sealed partial class SpecPropVm : ObservableObject
     partial void OnNumberChanged(double value)
     {
         OnPropertyChanged(nameof(SliderText));
+        OnPropertyChanged(nameof(ColorHex));
+        OnPropertyChanged(nameof(ColorBrush));
         if (_loading) return;
         // 只有用户真正拖过（Arm）才允许提交：回读原值、控件初次渲染/校准都不算操作
         if (!_armed) return;
@@ -178,6 +235,8 @@ public sealed partial class SpecPropVm : ObservableObject
                 _neutralNumber = Options[0].Value;
                 PickedValue = _neutralPicked;
                 Number = _neutralNumber;
+                // 只有一档的枚举只剩展示意义（模式「自动」），先把它铺成文字，别等第一拍回读
+                if (Options.Count == 1) ValueText = Options[0].Label;
             }
             else if (Def.HasRange)
             {

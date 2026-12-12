@@ -151,6 +151,19 @@
                                   IsEnabled="{Binding !IsBusy}"
                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleSpecCommand}"
                                   CommandParameter="{Binding}" />
+                    <!-- RGB 颜色：色块 + HEX，点一下打开调色盘；0–16777215 不铺滑杆 -->
+                    <Button Grid.Column="1" Classes="SegBtn" Height="26" Padding="8,0"
+                            Margin="10,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            IsVisible="{Binding IsColor}"
+                            ToolTip.Tip="选择颜色"
+                            Command="{Binding PickColorCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Border Width="12" Height="12" CornerRadius="6"
+                                    Background="{Binding ColorBrush}"
+                                    BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" />
+                            <TextBlock Text="{Binding ColorHex}" FontSize="11.5" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <!-- 选项过多：下拉与标题同一行，复用设置里的 OptionPicker -->
                     <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
                                       IsVisible="{Binding IsLargeChoice}"
@@ -176,6 +189,15 @@
                         SmallChange="{Binding Step}" TickFrequency="{Binding Step}"
                         Value="{Binding Number, Mode=TwoWay}"
                         IsEnabled="{Binding Device.IsOnline}" />
+                <!-- 档位过宽（限速 1–10000 KB/s）改成步进器：加减一档、双击手输，比在 1 万格里拖准 -->
+                <ctl:NumberStepper IsVisible="{Binding IsStepper}"
+                                   HorizontalAlignment="Left" VerticalAlignment="Center"
+                                   IsEnabled="{Binding Device.IsOnline}"
+                                   ctl:SliderArm.ArmControlOnPress="True"
+                                   Minimum="{Binding Min}" Maximum="{Binding Max}"
+                                   Step="{Binding Step}" Unit="{Binding Unit}"
+                                   ValueWidth="64" ValueFontSize="12.5"
+                                   Value="{Binding Number, Mode=TwoWay}" />
                 <!-- 轨道收成内容宽度，选项不满一行时右侧不再拖出一条空底色 -->
                 <Border Classes="SegTrack" IsVisible="{Binding IsOwnRowChoice}" HorizontalAlignment="Left">
                     <ItemsControl ItemsSource="{Binding Options}" ItemTemplate="{StaticResource SpecChoiceTemplate}">

@@ -151,6 +151,39 @@
         <Style Selector="Ellipse.WallDot.bad">
             <Setter Property="Fill" Value="{DynamicResource DangerBrush}" />
         </Style>
+
+        <!-- 布局弹窗的行：左边六点抓手拖动排序。交互和数据看板编辑同一套——
+             被拖的行淡出，悬停行的上 / 下沿亮一条落点线，松手才换位。 -->
+        <Style Selector="Border#Grip">
+            <Setter Property="Opacity" Value="0.6" />
+        </Style>
+        <Style Selector="Border#Grip:pointerover">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.OptionRow.dragging">
+            <Setter Property="Opacity" Value="0.4" />
+        </Style>
+        <Style Selector="Border.OptionRow Border.DropTip">
+            <Setter Property="IsVisible" Value="False" />
+            <Setter Property="Height" Value="2.5" />
+            <Setter Property="CornerRadius" Value="1.25" />
+            <Setter Property="Margin" Value="12,0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="{DynamicResource Accent2FadeBrush}" />
+            <Setter Property="ZIndex" Value="20" />
+        </Style>
+        <Style Selector="Border.OptionRow Border.DropTip.top">
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="Border.OptionRow Border.DropTip.bottom">
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+        </Style>
+        <Style Selector="Border.OptionRow.dropbefore Border.DropTip.top">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Border.OptionRow.dropafter Border.DropTip.bottom">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
     </Window.Styles>
 
     <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource BgBrush}">
@@ -182,6 +215,17 @@
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- 布局入口：逐路拖位置、开关决定上不上屏，改完即时生效 -->
+                <Button Classes="PlayerIc" Command="{Binding OpenLayoutCommand}"
+                        ToolTip.Tip="调整每路监控的位置与显示">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <Path Width="12" Height="12" Stretch="Uniform"
+                              Data="{StaticResource GeoSliders}"
+                              Stroke="{DynamicResource PlayerIcFgBrush}" StrokeThickness="1.3"
+                              StrokeLineCap="Round" VerticalAlignment="Center" />
+                        <TextBlock Text="布局" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Border x:Name="WinCaptionDivider" Width="1" Height="18" Background="#1AFFFFFF"
                         VerticalAlignment="Center" />
                 <StackPanel x:Name="WinCaptionGroup" Orientation="Horizontal" Spacing="2"
@@ -432,5 +476,87 @@
                            IsVisible="{Binding !HasTiles}" />
             </Panel>
         </Border>
+
+        <!-- 标题栏「布局」：逐路拖动排序、开关决定上不上屏；两样都即时生效、按本机记住 -->
+        <ctl:DialogPopup Grid.RowSpan="3"
+                         CardWidth="440" CardMaxHeight="600"
+                         Title="监控布局"
+                         IsOpen="{Binding IsLayoutOpen}"
+                         CloseCommand="{Binding CloseLayoutCommand}">
+            <ctl:DialogPopup.Footer>
+                <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                        Padding="0,14,0,0" Margin="28,0,22,20">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Classes="BtnGhost" Height="34" Content="恢复默认"
+                                Command="{Binding ResetLayoutCommand}"
+                                ToolTip.Tip="清掉排法与收起记录，全部摄像头按默认次序铺回来" />
+                        <Button Classes="BtnPrimary" Height="34" Content="完成"
+                                Command="{Binding CloseLayoutCommand}" />
+                    </StackPanel>
+                </Border>
+            </ctl:DialogPopup.Footer>
+            <StackPanel Spacing="8" Margin="0,0,0,16">
+                <ItemsControl x:Name="WallLayoutList" ItemsSource="{Binding LayoutItems}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Spacing="8" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:CameraWallLayoutItemVm">
+                            <Border Name="OptionRow" Classes="Card OptionRow" Padding="0">
+                                <Panel>
+                                    <Border Classes="DropTip top" />
+                                    <Border Classes="DropTip bottom" />
+                                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
+                                        <!-- 六点抓手：按住上下拖，松手后屏上的次序立刻跟着换 -->
+                                        <Border Name="Grip" Width="18" Margin="0,0,8,0"
+                                                Background="Transparent" Cursor="SizeAll"
+                                                ToolTip.Tip="按住拖动，调整这一路在大屏上的位置">
+                                            <Grid Width="8" Height="12" HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  ColumnDefinitions="*,*" RowDefinitions="*,*,*">
+                                                <Ellipse Grid.Row="0" Grid.Column="0" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Ellipse Grid.Row="0" Grid.Column="1" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Ellipse Grid.Row="1" Grid.Column="0" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Ellipse Grid.Row="1" Grid.Column="1" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Ellipse Grid.Row="2" Grid.Column="0" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                <Ellipse Grid.Row="2" Grid.Column="1" Width="2.4" Height="2.4"
+                                                         Fill="{DynamicResource Text3Brush}"
+                                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" FontSize="13.5"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
+                                                       FontSize="11.5" Margin="0,2,0,0"
+                                                       Foreground="{DynamicResource Text3Brush}" />
+                                        </StackPanel>
+                                        <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                                      IsChecked="{Binding IsVisible, Mode=TwoWay}"
+                                                      ToolTip.Tip="在监控大屏上显示这一路；关掉只收起，位置照旧留着" />
+                                    </Grid>
+                                </Panel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="家里还没有识别到摄像头" FontSize="12.5"
+                           Foreground="{DynamicResource Text3Brush}" Margin="2,4,0,0"
+                           IsVisible="{Binding IsLayoutEmpty}" />
+            </StackPanel>
+        </ctl:DialogPopup>
     </Grid>
 </Window>

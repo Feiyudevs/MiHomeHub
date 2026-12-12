@@ -91,8 +91,9 @@ public sealed class CameraVideoDecoder : IDisposable
     private unsafe delegate int AvcDecodeNoDelay(IntPtr self, byte* src, int length, IntPtr* dst, ref SBufferInfo info);
 
     private readonly string _url;
-    /// <summary>摄像机的局域网地址：只用于失败后的网络体检，取流本身走本地画面源。</summary>
-    private readonly string _cameraIp;
+    /// <summary>摄像机的局域网地址：只用于失败后的网络体检，取流本身走本地画面源。
+    /// 地址过期时会就地换成云端新给的那个。</summary>
+    private string _cameraIp;
     /// <summary>电池供电的摄像机：休眠时不接局域网连接，失败提示要按这个说。</summary>
     private readonly bool _batteryPowered;
     /// <summary>这一路的 did：换码流档位要按它改画面源的源地址。</summary>
@@ -339,21 +340,35 @@ public sealed class CameraVideoDecoder : IDisposable
         var maxAttempts = 3;
 
         // 摄像机不在本机任何一个网段里时，重试只是让用户多等两轮：一次就够，赶紧把原因说清楚
+        var locals = CameraNetDiagnostics.LocalIPv4();
+        var sameSubnet = false;
         var subnetNote = "";
         if (_cameraIp.Length > 0)
         {
-            var locals = CameraNetDiagnostics.LocalIPv4();
-            if (!CameraNetDiagnostics.SameSubnet(_cameraIp, locals, out var localSummary))
+            sameSubnet = CameraNetDiagnostics.SameSubnet(_cameraIp, locals, out var localSummary);
+            if (!sameSubnet)
             {
                 maxAttempts = 1;
                 subnetNote = $" 本机={localSummary}";
             }
         }
 
+        // 云端信令走的是 api.io.mi.com，不是本程序自己的 api.mijia.tech：小米路由器的
+        // 安全防火墙会把前者指到 127.8.0.1。这时候云端那一路必失败，认出来就别再拿它兜底，
+        // 也别让用户再白等一次握手超时。
+        var cloud = CameraCloudDns.Probe();
+        if (!cloud.CloudUsable)
+        {
+            CameraOpenLog.Write($"云端通道不可用 {DeviceTag()} {cloud.Log}");
+            if (!sameSubnet) maxAttempts = 1;
+        }
+
         // 电池摄像机唤醒要十几秒（门锁实测首字节 6~20 秒），单次等 20 秒；
         // 整体给 28 秒，再久界面就是在空转，不如早点把原因交给用户
         var budget = Environment.TickCount64 + 28_000;
         CameraStreamFailure last = CameraStreamFailure.None;
+        var addressChecked = false;
+        var cloudTried = false;
 
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
@@ -369,14 +384,42 @@ public sealed class CameraVideoDecoder : IDisposable
             CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
                                 + $"耗时={took}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
 
+            // 地址过期了：ARP 没人应就是「这个地址上没有设备」。直接问云端要它现在分到的地址，
+            // 换过去立刻重开。以前这一步丢给用户（回首页刷新设备列表），他不会知道为什么要这么做，
+            // 在监控大屏上更没有那个入口。
+            if (!addressChecked && sameSubnet && _cameraIp.Length > 0
+                && !CameraNetDiagnostics.TryArp(_cameraIp, out _))
+            {
+                addressChecked = true;
+                var fresh = CameraGo2Rtc.TryRefreshDeviceAddress(_did);
+                if (fresh.Length > 0 && !string.Equals(fresh, _cameraIp, StringComparison.Ordinal))
+                {
+                    CameraOpenLog.Write($"设备地址已更新 {DeviceTag()} {_cameraIp} → {fresh}");
+                    _cameraIp = fresh;
+                    Thread.Sleep(300);
+                    attempt--;
+                    continue;
+                }
+                // 地址没变：这个地址上确实没设备，剩下的重试只会重复同一个超时，留给换云端那一次
+                if (maxAttempts > attempt + 1) maxAttempts = attempt + 1;
+            }
+
             // 局域网这一路连不上：摄像机对握手一声不吭（「手机能看、电脑连不上」多半是这类），
             // 先让画面源改走云端通道再试一次——新固件不再守 32108，端口只有云端知道。
             // 同一内网里换过去画面还是直连，不会中继出去，所以「仅局域网」也允许换。
-            if (attempt == 1 && last.Kind == CameraStreamFailureKind.Transient
-                && CameraGo2Rtc.TrySwitchToCloud(StreamName))
+            if (!cloudTried && attempt == 1 && last.Kind == CameraStreamFailureKind.Transient)
             {
-                Thread.Sleep(400);
-                continue;
+                cloudTried = true;
+                if (!cloud.CloudUsable)
+                {
+                    // 云端域名被路由器拦着：换过去只会再等一次一模一样的超时
+                    CameraOpenLog.Write($"跳过云端通道 {DeviceTag()} {cloud.Log}");
+                }
+                else if (CameraGo2Rtc.TrySwitchToCloud(StreamName))
+                {
+                    Thread.Sleep(400);
+                    continue;
+                }
             }
 
             // 新机型的高清未必在 3：母婴看护版在 4 / 5，老机型在 2，档不对时摄像机直接不给流。

@@ -517,7 +517,7 @@ public sealed partial class TrendCardOptionItem : ObservableObject
 }
 
 /// <summary>
-/// 「电量统计」弹窗里的一行：一台计量设备 + 它自己的用电倍率。
+/// 「电量统计倍率」弹窗里的一行：一台计量设备 + 它自己的用电倍率。
 /// 倍率跟米家同口径（原始值 × 倍率 = 度），默认就是设备原始倍率，用户只在和米家对不上时再调；
 /// 输入框改动落到 <see cref="EnergyScaleStore"/>，由 ViewModel 回调重算看板，这一层不碰卡片和其他设备。
 /// </summary>
@@ -576,12 +576,12 @@ public sealed partial class EnergyScaleItem : ObservableObject
     /// <summary>和原始倍率不一致时行尾挂「恢复」。</summary>
     [ObservableProperty] private bool _isCustom;
 
-    /// <summary>改完倍率当场折算的今日用电，行内给个预览。</summary>
-    [ObservableProperty] private string _todayText = "";
+    /// <summary>行内参考度数：最近一天真有读数的那天用了多少度（今天全零就往前找），改倍率时当场重算。</summary>
+    [ObservableProperty] private string _referenceText = "";
 
-    public bool HasTodayText => TodayText.Length > 0;
+    public bool HasReferenceText => ReferenceText.Length > 0;
 
-    partial void OnTodayTextChanged(string value) => OnPropertyChanged(nameof(HasTodayText));
+    partial void OnReferenceTextChanged(string value) => OnPropertyChanged(nameof(HasReferenceText));
 
     partial void OnScaleTextChanged(string value)
     {

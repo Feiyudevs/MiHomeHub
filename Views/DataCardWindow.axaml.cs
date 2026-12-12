@@ -149,6 +149,13 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
 
         IsExiled = true;
+        // 家屏不在、又没记家屏边界时别把坐标硬夹进借屏（十几张卡会全叠在同一条边上），
+        // 让桌面托管按它们原来的排布整体搬过来（见 DesktopHost.TryBorrowSpot）
+        if (DesktopHost.TryBorrowSpot(model, out var borrowed))
+        {
+            Position = borrowed;
+            return;
+        }
         Position = MonitorLayout.MoveOnto(saved, Width, height,
             MonitorLayout.BoundsOf(model.ScreenSig), target.Value);
     }

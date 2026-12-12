@@ -316,6 +316,19 @@ public partial class MainViewModel : ObservableObject
         new() { Label = "手动关闭", Value = false }
     ];
 
+    /// <summary>右下角提示最多同时叠几张，默认 5。</summary>
+    [ObservableProperty] private int _toastStackLimit = AppSettingsStore.ToastStackLimit;
+
+    /// <summary>设置里的提示条数上限下拉：1～10 条。</summary>
+    public IReadOnlyList<OptionItem> ToastStackOptions { get; } =
+    [
+        new() { Label = "1 条", Value = 1 },
+        new() { Label = "3 条", Value = 3 },
+        new() { Label = "5 条", Value = 5 },
+        new() { Label = "8 条", Value = 8 },
+        new() { Label = "10 条", Value = 10 }
+    ];
+
     /// <summary>摄像头画面通道：0 仅局域网（默认）/ 1 仅云端 / 2 都能看。</summary>
     [ObservableProperty] private int _cameraViewScope = AppSettingsStore.CameraViewScope;
 
@@ -379,6 +392,12 @@ public partial class MainViewModel : ObservableObject
         if (CameraNotice?.CanOpenCameraSettings == true) CameraNotice = null;
     }
     partial void OnToastAutoDismissChanged(bool value) => AppSettingsStore.SetToastAutoDismiss(value);
+    partial void OnToastStackLimitChanged(int value)
+    {
+        AppSettingsStore.SetToastStackLimit(value);
+        // 调小上限时，屏幕上多出来的旧提示当场收掉
+        HotkeyToast.ApplyStackLimit();
+    }
     partial void OnCameraAlertDismissChanged(int value) => AppSettingsStore.SetCameraAlertDismiss(value);
 
     partial void OnCameraAlertDidsChanged(string value) => AppSettingsStore.SetCameraAlertDids(value);

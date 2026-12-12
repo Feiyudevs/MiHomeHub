@@ -187,6 +187,8 @@ public static class AppSettingsStore
     public static bool CameraEventAlerts { get; private set; } = true;
     /// <summary>右下角提示的消失方式：true = 5 秒自动消失；false = 常驻直到手动点 × 关闭。</summary>
     public static bool ToastAutoDismiss { get; private set; } = true;
+    /// <summary>右下角提示最多同时叠几张，默认 5；超过上限先挤掉最上面那张。</summary>
+    public static int ToastStackLimit { get; private set; } = 5;
     /// <summary>摄像头告警提示的消失方式独立设置：-1 跟随全局 / 0 常驻 / 1 五秒消失；默认常驻不自动关闭。</summary>
     public static int CameraAlertDismiss { get; private set; } = 0;
     /// <summary>哪些摄像头弹告警提示：逗号分隔的 did；空串 = 全部摄像头，「none」= 一台都不弹。</summary>
@@ -255,6 +257,58 @@ public static class AppSettingsStore
         if (string.IsNullOrEmpty(did)) return;
         if (_cameraWallStopped.TryGetValue(did, out var old) && old == stopped) return;
         _cameraWallStopped[did] = stopped;
+        Save();
+    }
+
+    /// <summary>
+    /// 监控大屏的排法与显隐：key = 这一路的流名（双摄两路各一条）。
+    /// 排法记用户拖出来的先后，显隐记哪几路被收起；两个都按流名走，换镜头、换设备名都不受影响。
+    /// </summary>
+    private static List<string> _cameraWallOrder = new();
+    private static Dictionary<string, bool> _cameraWallHidden = new(StringComparer.Ordinal);
+
+    /// <summary>大屏格子当前的排法；空表示还没排过，按在线优先、名称排。</summary>
+    public static IReadOnlyList<string> GetCameraWallOrder() => _cameraWallOrder;
+
+    /// <summary>记住大屏拖出来的格子顺序；顺序没变就不重复写盘。</summary>
+    public static void SetCameraWallOrder(IEnumerable<string> keys)
+    {
+        var next = keys.Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (next.Count == 0 || _cameraWallOrder.SequenceEqual(next)) return;
+
+        _cameraWallOrder.Clear();
+        _cameraWallOrder.AddRange(next);
+        Save();
+    }
+
+    /// <summary>大屏这一路被收起了没有：收起 = 不铺在屏上、也不取流。</summary>
+    public static bool IsCameraWallHidden(string key)
+        => !string.IsNullOrEmpty(key) && _cameraWallHidden.TryGetValue(key, out var hidden) && hidden;
+
+    /// <summary>记下大屏这一路收起 / 放回。</summary>
+    public static void SetCameraWallHidden(string key, bool hidden)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (hidden)
+        {
+            if (_cameraWallHidden.TryGetValue(key, out var old) && old) return;
+            _cameraWallHidden[key] = true;
+        }
+        else if (!_cameraWallHidden.Remove(key))
+        {
+            return;
+        }
+        Save();
+    }
+
+    /// <summary>「恢复默认」：清掉拖出来的顺序与收起记录，两件事一次写盘。</summary>
+    public static void ClearCameraWallLayout()
+    {
+        if (_cameraWallOrder.Count == 0 && _cameraWallHidden.Count == 0) return;
+        _cameraWallOrder.Clear();
+        _cameraWallHidden.Clear();
         Save();
     }
 
@@ -490,6 +544,8 @@ public static class AppSettingsStore
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("toastAutoDismiss", out var toastDismiss))
                 ToastAutoDismiss = toastDismiss.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("toastStackLimit", out var toastStack) && toastStack.ValueKind == JsonValueKind.Number)
+                ToastStackLimit = Math.Clamp(toastStack.GetInt32(), 1, 10);
             if (root.TryGetProperty("cameraAlertDismiss", out var camDismiss) && camDismiss.ValueKind == JsonValueKind.Number)
                 CameraAlertDismiss = camDismiss.GetInt32();
             if (root.TryGetProperty("cameraAlertDids", out var camAlertDids) && camAlertDids.ValueKind == JsonValueKind.String)
@@ -522,6 +578,18 @@ public static class AppSettingsStore
                 ReadBoolMap(cwm, _cameraWallMuted);
             if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cws, _cameraWallStopped);
+            if (root.TryGetProperty("cameraWallOrder", out var cwo) && cwo.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in cwo.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    if (item.GetString() is not { Length: > 0 } key) continue;
+                    if (_cameraWallOrder.Contains(key, StringComparer.Ordinal)) continue;
+                    _cameraWallOrder.Add(key);
+                }
+            }
+            if (root.TryGetProperty("cameraWallHidden", out var cwh) && cwh.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cwh, _cameraWallHidden);
             if (root.TryGetProperty("cameraDualLens", out var cdl) && cdl.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cdl, _cameraDualLens);
             if (root.TryGetProperty("cameraLens", out var cl) && cl.ValueKind == JsonValueKind.Object)
@@ -836,6 +904,15 @@ public static class AppSettingsStore
     public static void SetToastAutoDismiss(bool on)
     {
         ToastAutoDismiss = on;
+        Save();
+    }
+
+    /// <summary>改「提示最多同时显示几条」：限 1～10，默认 5；改小后多出来的提示按最旧的先收。</summary>
+    public static void SetToastStackLimit(int limit)
+    {
+        var value = Math.Clamp(limit, 1, 10);
+        if (ToastStackLimit == value) return;
+        ToastStackLimit = value;
         Save();
     }
 
@@ -1631,6 +1708,7 @@ public static class AppSettingsStore
             cameraViewScope = CameraViewScope,
             cameraEventAlerts = CameraEventAlerts,
             toastAutoDismiss = ToastAutoDismiss,
+            toastStackLimit = ToastStackLimit,
             cameraAlertDismiss = CameraAlertDismiss,
             cameraAlertDids = CameraAlertDids,
             cameraAlertPollSeconds = CameraAlertPollSeconds,
@@ -1639,6 +1717,8 @@ public static class AppSettingsStore
             cameraPtz = _cameraPtz,
             cameraWallMuted = _cameraWallMuted,
             cameraWallStopped = _cameraWallStopped,
+            cameraWallOrder = _cameraWallOrder,
+            cameraWallHidden = _cameraWallHidden,
             cameraDualLens = _cameraDualLens,
             cameraLens = _cameraLens,
             valveWaterWhenOff = _valveWaterWhenOff,

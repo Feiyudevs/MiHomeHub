@@ -18,6 +18,9 @@ public sealed partial class ScaleDetailRecordItem : ObservableObject
     /// <summary>「今天 10:10」「昨天 09:41」「9/5 10:10」这种给人看的日期。</summary>
     public string DateText { get; init; } = "";
 
+    /// <summary>记录条上那行短日期：今天 / 昨天 / 9/5；时间留给悬停提示。</summary>
+    public string ShortDateText { get; init; } = "";
+
     public string WeightText { get; init; } = "";
 
     /// <summary>这次带回了几项成分；0 表示只称了体重。</summary>
@@ -39,10 +42,19 @@ public sealed partial class ScaleDetailRecordItem : ObservableObject
                     ? record.Time.ToString("M/d HH:mm")
                     : record.Time.ToString("yyyy/M/d");
 
+        var shortDate = record.Time.Date == now.Date
+            ? "今天"
+            : record.Time.Date == now.Date.AddDays(-1)
+                ? "昨天"
+                : record.Time.Year == now.Year
+                    ? record.Time.ToString("M/d")
+                    : record.Time.ToString("yyyy/M/d");
+
         return new ScaleDetailRecordItem
         {
             Record = record,
             DateText = date,
+            ShortDateText = shortDate,
             WeightText = $"{record.WeightKg:0.0}",
             CompositionCount = record.CompositionCount
         };

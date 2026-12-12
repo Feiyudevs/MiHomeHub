@@ -11,14 +11,16 @@
          宽高重画 —— 卡片拉伸时曲线跟着一起缩放。
          换城市 / 刷新 / 切视图只改文本与可见性，绝不改宿主卡片的几何。 -->
     <UserControl.Styles>
-        <!-- 指标名与读数并排在同一行：名称取第三档文字色、读数加粗用主文字色 -->
+        <!-- 指标名与读数并排在同一行：名称取第三档文字色、读数加粗用主文字色。
+             字号收得比正文小一档：四列排开时（400 宽的大卡）每格只有五十来像素，
+             再大一档「日出 07:31」「紫外线 0.6」这类就会顶出格子被切掉。 -->
         <Style Selector="TextBlock.MetricLabel">
-            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontSize" Value="10" />
             <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="TextBlock.MetricValue">
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontSize" Value="11" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -57,13 +59,6 @@
             <!-- 看板上平时把小字收起来，鼠标移进卡片才展开（高度 / 透明度的过渡在代码里挂，
                  免得从「自动高度」开始插值算不出来）；上面的曲线随高度收起、展开。 -->
             <Setter Property="ClipToBounds" Value="True" />
-        </Style>
-        <!-- 看板卡本身窄，指标字号比桌面卡收一档 -->
-        <Style Selector="Border.WeatherCardRoot.compact TextBlock.MetricLabel">
-            <Setter Property="FontSize" Value="11" />
-        </Style>
-        <Style Selector="Border.WeatherCardRoot.compact TextBlock.MetricValue">
-            <Setter Property="FontSize" Value="12" />
         </Style>
 
         <!-- 逐时的刻度字（0时 / 6时 …）同理：看板上平时淡出，鼠标移入和指标一起出现 -->
@@ -143,12 +138,15 @@
         <Grid RowDefinitions="Auto,*">
             <!-- 顶行：左城市名，右整组（更新时间 + 切换 + 设置）。下边留 10 的空隙，
                  别让「一周」和下面那排星期标签挤在一起。 -->
-            <Grid Grid.Row="0" Classes="WeatherTop" ColumnDefinitions="Auto,*">
+            <!-- 城市名占星号列：名字长就省略，右侧那组按钮永远留在卡里，不被挤出边 -->
+            <Grid Grid.Row="0" Classes="WeatherTop" ColumnDefinitions="*,Auto">
                 <TextBlock x:Name="TxtCity"
                            Text="北京"
                            FontSize="11.5"
                            FontWeight="SemiBold"
                            VerticalAlignment="Center"
+                           Margin="0,0,8,0"
+                           TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource DskTextBrush}" />
 
                 <Border x:Name="HoverBar" Grid.Column="1" Classes="WeatherHoverBar"
@@ -253,7 +251,8 @@
                     <Grid Grid.Row="0">
                         <Canvas x:Name="HourCanvas"
                                 IsHitTestVisible="False" />
-                        <TextBlock Text="逐时"
+                        <TextBlock x:Name="TxtHourCaption"
+                                   Text="逐时"
                                    FontSize="9"
                                    Foreground="{DynamicResource DskText3Brush}"
                                    VerticalAlignment="Top" />
@@ -266,8 +265,8 @@
                           x:Name="MetricsGrid"
                           Classes="WeatherMetrics"
                           RowDefinitions="Auto,Auto"
-                          ColumnDefinitions="0.9*,1*,1.4*,0.9*"
-                          ColumnSpacing="10"
+                          ColumnDefinitions="1*,1*,1.45*,1*"
+                          ColumnSpacing="8"
                           RowSpacing="8"
                           HorizontalAlignment="Stretch">
                         <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="4">

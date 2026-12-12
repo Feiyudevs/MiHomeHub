@@ -11,6 +11,7 @@ using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Rendering;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -28,7 +29,7 @@ namespace MiHomeHub.Controls;
 /// 数据换新（新采样、换范围、换设备）时不直接跳过去：把旧的一串按新长度重采样成起点，
 /// 用短促的缓动逐帧插值到新值，曲线和柱子会从原来的形状柔和地长成新形状。
 /// </summary>
-public class TrendChart : Control
+public class TrendChart : Control, ICustomHitTest
 {
     private const double PadL = 2, PadR = 7, PadT = 3, PadB = 1;
 
@@ -361,6 +362,12 @@ public class TrendChart : Control
         if (_hoverIndex >= 0) DrawHover(context, values, stroke, width, height);
     }
 
+    /// <summary>
+    /// 整块画布都算命中区：没有柱子的那几天、曲线两头的空处也都要能悬停出读数。
+    /// 默认命中只认画出来的内容，空白格常常落不到这个控件上，0 度的日子就老是点不出来。
+    /// </summary>
+    public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point);
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
@@ -370,7 +377,19 @@ public class TrendChart : Control
         if (plotW <= 0) return;
 
         var p = e.GetPosition(this);
-        var idx = (int)Math.Round((p.X - PadL) / plotW * (values.Count - 1));
+        int idx;
+        if (IsBars)
+        {
+            // 柱子从左边第一像素起铺满整宽、每根等宽带固定间隙：按槽位找最近的一根，
+            // 不能拿曲线那套等分点算，否则鼠标压着柱心算出来的是隔壁格
+            var (barW, gap) = BarLayout(Bounds.Width, values.Count);
+            if (barW <= 0) return;
+            idx = (int)Math.Round((p.X - barW / 2) / (barW + gap));
+        }
+        else
+        {
+            idx = (int)Math.Round((p.X - PadL) / plotW * (values.Count - 1));
+        }
         idx = Math.Clamp(idx, 0, values.Count - 1);
         if (idx != _hoverIndex)
         {
@@ -664,14 +683,27 @@ public class TrendChart : Control
         context.DrawEllipse(stroke, null, end, 3, 3);
     }
 
+    /// <summary>柱状图的槽位：柱宽与柱间距。柱子从左边第一像素铺满整宽，画柱和悬停定位共用这一套。</summary>
+    private static (double BarW, double Gap) BarLayout(double width, int count)
+    {
+        const double gap = 3.0;
+        return ((width - gap * (count - 1)) / count, gap);
+    }
+
+    /// <summary>第 idx 根柱子的中心横坐标：悬停光点与指示线钉在这里，不能拿曲线的等分点。</summary>
+    private static double BarCenterX(double width, int count, int idx)
+    {
+        var (barW, gap) = BarLayout(width, count);
+        return idx * (barW + gap) + barW / 2;
+    }
+
     private void DrawBars(DrawingContext context, IReadOnlyList<double> values, IBrush stroke,
         double width, double height)
     {
         var (_, max) = Range(values);
         if (double.IsNaN(max) || max <= 0) return;
 
-        var gap = 3.0;
-        var barW = (width - gap * (values.Count - 1)) / values.Count;
+        var (barW, gap) = BarLayout(width, values.Count);
         if (barW <= 0) return;
 
         var baseBrush = TryColor(stroke) is { } c
@@ -942,15 +974,21 @@ public class TrendChart : Control
         var plotH = height - PadT - PadB;
         if (plotW <= 0 || plotH <= 0) return;
 
-        var x = PadL + plotW * idx / (values.Count - 1);
+        var x = IsBars
+            ? BarCenterX(width, values.Count, idx)
+            : PadL + plotW * idx / (values.Count - 1);
         var v = values[idx];
+        // 柱子图里没数据的日子也按 0 参与悬停：不画柱子，但光点落在基线上，读数直接写 0
+        var shown = IsBars && double.IsNaN(v) ? 0 : v;
         var y = double.NaN;
 
         if (IsBars)
         {
             var (_, max) = Range(values);
-            if (!double.IsNaN(max) && max > 0 && !double.IsNaN(v) && v > 0)
-                y = height - Math.Max(2, (height - 1) * v / max);
+            if (!double.IsNaN(max) && max > 0 && shown > 0)
+                y = height - Math.Max(2, (height - 1) * shown / max);
+            else
+                y = height - 2.5; // 这一格没有柱子（0 或没记录）：落点钉在基线上（留半个点高不裁切），一眼看出是哪一天
         }
         else
         {
@@ -980,9 +1018,11 @@ public class TrendChart : Control
             context.DrawEllipse(stroke, null, new Point(x, y), 2.6, 2.6);
         }
 
-        var text = double.IsNaN(v)
-            ? $"{TimeLabel(idx, values.Count)}  无采样"
-            : $"{TimeLabel(idx, values.Count)}  {ValueLabel(v)}";
+        var text = IsBars
+            ? $"{TimeLabel(idx, values.Count)}  {ValueLabel(shown)}"
+            : double.IsNaN(v)
+                ? $"{TimeLabel(idx, values.Count)}  无采样"
+                : $"{TimeLabel(idx, values.Count)}  {ValueLabel(v)}";
         var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(FontFamily.Default), 10.5, TipForeground ?? Brushes.White);
 

@@ -104,23 +104,28 @@
             <!-- 左：日期 + 事件 -->
             <Border Classes="DrCard" Padding="14,13">
                 <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
-                        <Button Classes="SegMini" Command="{Binding PrevDayCommand}" ToolTip.Tip="前一天">
-                            <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
-                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Button>
-                        <TextBlock Grid.Column="1" Text="{Binding DateText}" FontSize="14.5"
-                                   FontWeight="SemiBold" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource TextBrush}" />
-                        <Button Grid.Column="2" Classes="SegMini" Command="{Binding NextDayCommand}"
-                                IsEnabled="{Binding CanGoNext}" ToolTip.Tip="后一天">
-                            <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
-                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
-                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Button>
-                        <Button Grid.Column="3" Classes="SegBtn" Content="今天" Height="26"
-                                Command="{Binding TodayCommand}" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <!-- 前一天 / 日期 / 后一天 作为一组居中，两个箭头离日期一样远 -->
+                        <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="6"
+                              HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Button Classes="SegMini" Command="{Binding PrevDayCommand}" ToolTip.Tip="前一天">
+                                <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Button>
+                            <TextBlock Grid.Column="1" Text="{Binding DateText}" FontSize="14.5"
+                                       FontWeight="SemiBold" VerticalAlignment="Center"
+                                       HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <Button Grid.Column="2" Classes="SegMini" Command="{Binding NextDayCommand}"
+                                    IsEnabled="{Binding CanGoNext}" ToolTip.Tip="后一天">
+                                <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Button>
+                        </Grid>
+                        <Button Grid.Column="1" Classes="SegBtn" Content="今天" Height="26"
+                                Margin="6,0,0,0" Command="{Binding TodayCommand}" />
                     </Grid>
 
                     <Grid Grid.Row="1" ColumnDefinitions="*,Auto">

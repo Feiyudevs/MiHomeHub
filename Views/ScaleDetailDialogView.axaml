@@ -6,18 +6,18 @@
              x:Class="MiHomeHub.Views.ScaleDetailDialogView"
              x:DataType="vm:MainViewModel">
     <UserControl.Styles>
-        <!-- 左侧清单的筛选开关：默认只看带成分的称重，关掉才把「仅体重」也列出来 -->
+        <!-- 记录筛选开关：默认只看带成分的称重，关掉才把「仅体重」也列出来 -->
         <Style Selector="ToggleButton.ScaleFilter">
-            <Setter Property="Height" Value="20" />
+            <Setter Property="Height" Value="22" />
             <Setter Property="MinHeight" Value="0" />
-            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Padding" Value="9,0" />
             <Setter Property="FontSize" Value="10" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="11" />
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
@@ -40,78 +40,167 @@
             <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
-        <!-- 左侧记录行：整行可点，选中态铺一层主色底；没测成分的行也留着，
-             只把副标题写成「仅体重」，用户能顺着日期一路往前翻 -->
-        <Style Selector="Button.ScaleRecordRow">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Padding" Value="10,8" />
-            <Setter Property="CornerRadius" Value="9" />
-            <Setter Property="MinHeight" Value="0" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <!-- 记录条两端的翻页箭头：条上滚轮也能左右翻，按钮给一个看得见的入口 -->
+        <Style Selector="Button.StripNav">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" Background="{TemplateBinding Background}"
-                            CornerRadius="{TemplateBinding CornerRadius}"
-                            Padding="{TemplateBinding Padding}">
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
                         <ContentPresenter Content="{TemplateBinding Content}"
-                                          HorizontalContentAlignment="Stretch" />
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Button.ScaleRecordRow:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+        <Style Selector="Button.StripNav:pointerover /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
-        <Style Selector="Button.ScaleRecordRow.selected /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        <Style Selector="Button.StripNav:disabled">
+            <Setter Property="Opacity" Value="0.3" />
+        </Style>
+        <Style Selector="Button.StripNav Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="StrokeThickness" Value="1.8" />
         </Style>
 
-        <!-- 右侧一格成分：普通项浅底、重点项文字换成体重卡主色并放大一档；
-             这次没测到的项整格变淡、数值留「—」，不拿 0 冒充读数 -->
-        <Style Selector="Border.ScaleMetric">
+        <!-- 记录条：一块小胶囊，上面短日期、下面体重；选中铺主色淡底 -->
+        <Style Selector="Button.ScaleDateChip">
+            <Setter Property="MinWidth" Value="82" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="CornerRadius" Value="11" />
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.ScaleDateChip:pointerover /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="Button.ScaleDateChip.on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Button.ScaleDateChip.on TextBlock.ChipDate">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.ScaleDateChip.on TextBlock.ChipWeight">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.ScaleDateChip TextBlock.ChipWeight">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+
+        <!-- 指标卡：白底大数字 + 名称 + 一句状态；卡片按列数摊开，不再一张卡横着空半张 -->
+        <Style Selector="Border.ScaleMetricCard">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="12,9" />
             <Setter Property="Margin" Value="0,0,8,8" />
         </Style>
-        <Style Selector="Border.ScaleMetric TextBlock.Iv">
-            <Setter Property="FontSize" Value="18" />
+        <Style Selector="Border.ScaleMetricCard.empty">
+            <Setter Property="Opacity" Value="0.5" />
+        </Style>
+        <Style Selector="TextBlock.MetricValue">
+            <Setter Property="FontSize" Value="21" />
             <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="LetterSpacing" Value="-0.4" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
         </Style>
-        <Style Selector="Border.ScaleMetric.key TextBlock.Iv">
-            <Setter Property="FontSize" Value="21" />
-            <Setter Property="Foreground" Value="{DynamicResource TrendScaleBrush}" />
+        <Style Selector="TextBlock.MetricUnit">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Margin" Value="0,0,0,3" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
         </Style>
-        <Style Selector="Border.ScaleMetric.empty">
-            <Setter Property="Opacity" Value="0.5" />
+        <Style Selector="Border.ScaleMetricCard.key TextBlock.MetricValue">
+            <Setter Property="FontSize" Value="26" />
+        </Style>
+        <Style Selector="TextBlock.MetricLabel">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Margin" Value="0,1,0,0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="TextBlock.MetricStatus">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Margin" Value="0,1,0,0" />
+        </Style>
+        <Style Selector="TextBlock.MetricStatus.good">
+            <Setter Property="Foreground" Value="{DynamicResource GreenTextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.MetricStatus.warn">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.MetricStatus.low">
+            <Setter Property="Foreground" Value="{DynamicResource BlueBrush}" />
+        </Style>
+
+        <!-- 头部体重旁的状态：和卡片里的状态同一套三色 -->
+        <Style Selector="TextBlock.HeroStatus.good">
+            <Setter Property="Foreground" Value="{DynamicResource GreenTextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.HeroStatus.warn">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+        </Style>
+        <Style Selector="TextBlock.HeroStatus.low">
+            <Setter Property="Foreground" Value="{DynamicResource BlueBrush}" />
+        </Style>
+
+        <!-- 身体类型参考图的格子：普通格压一层淡底，命中那格铺主色 -->
+        <Style Selector="Border.BodyTypeCell">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="CornerRadius" Value="7" />
+        </Style>
+        <Style Selector="Border.BodyTypeCell TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.BodyTypeCell.on">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.BodyTypeCell.on TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
     </UserControl.Styles>
-    <!-- 体脂秤「称重详情」：左侧按时间列出最近 60 次称重，右侧是选中那次的全部身体成分 -->
-    <ctl:DialogPopup CardWidth="720" CardMaxHeight="700" Title="称重详情"
+
+    <!-- 体脂秤「体重报告」：大字体重 + 三项带状态的读数，再并排人体成分与身体类型两张参考图，
+         最后一行铺健康指标；记录条横在标题下方，点哪次就整页换成那次的读数 -->
+    <ctl:DialogPopup CardWidth="760" CardMaxHeight="820" Title="体重报告"
                      Subtitle="{Binding ScaleDetailTime}"
                      IsOpen="{Binding IsScaleDetailOpen}"
                      CloseCommand="{Binding CloseScaleDetailCommand}">
-        <ctl:DialogPopup.Footer>
-            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
-                    Padding="0,14,0,0" Margin="28,0,22,20">
+        <ctl:DialogPopup.HeaderActions>
+            <Button Classes="HeaderAct" Content="导出" Click="OnExportCsv"
+                    ToolTip.Tip="导出这位成员的称重记录（CSV）" />
+        </ctl:DialogPopup.HeaderActions>
+
+        <ctl:DialogPopup.SubHeader>
+            <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="成分只在光脚上秤、测到阻抗的那次才有；穿袜或只称重只有体重和 BMI。"
-                               Classes="Hint Sub" TextWrapping="Wrap" MaxWidth="470"
-                               VerticalAlignment="Center" />
-                    <Button Grid.Column="1" Classes="BtnPrimary" Height="34" Content="知道了"
-                            Margin="12,0,0,0" Command="{Binding CloseScaleDetailCommand}" />
-                </Grid>
-            </Border>
-        </ctl:DialogPopup.Footer>
-        <Grid ColumnDefinitions="216,*">
-            <!-- 左列：默认只列带成分的称重；关掉开关才把仅体重的记录也摊出来 -->
-            <StackPanel Spacing="6" Margin="0,0,14,0">
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{Binding ScaleDetailListTitle}" FontSize="11.5" Margin="2,0,0,2"
+                    <TextBlock Text="{Binding ScaleDetailListTitle}" FontSize="11.5" Margin="2,0,0,0"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource Text3Brush}" />
                     <ToggleButton Grid.Column="1" Classes="ScaleFilter" Content="只看有成分"
@@ -119,83 +208,256 @@
                                   IsEnabled="{Binding HasScaleCompositionRecords}"
                                   ToolTip.Tip="关掉后连只称了体重的记录一起列出" />
                 </Grid>
-                <ScrollViewer MaxHeight="392" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsControl ItemsSource="{Binding ScaleDetailRecords}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Spacing="2" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="m:ScaleDetailRecordItem">
-                                <Button Classes="ScaleRecordRow"
-                                        Classes.selected="{Binding IsSelected}"
-                                        Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SelectScaleDetailRecordCommand}"
-                                        CommandParameter="{Binding}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <StackPanel Spacing="1" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding DateText}" FontSize="12"
-                                                       Foreground="{DynamicResource TextBrush}" />
-                                            <TextBlock Text="{Binding CompositionText}" FontSize="10"
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Button x:Name="StripLeft" Classes="StripNav" Click="OnStripLeft" ToolTip.Tip="往前翻">
+                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round"
+                              Data="{StaticResource GeoArrow}" RenderTransform="rotate(180deg)" />
+                    </Button>
+                    <ScrollViewer x:Name="ScaleRecordStrip" Grid.Column="1" Margin="8,0"
+                                  HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding ScaleDetailRecords}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="8" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:ScaleDetailRecordItem">
+                                    <Button Classes="ScaleDateChip" Classes.on="{Binding IsSelected}"
+                                            ToolTip.Tip="{Binding DateText}"
+                                            Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).SelectScaleDetailRecordCommand}"
+                                            CommandParameter="{Binding}">
+                                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                            <TextBlock Classes="ChipDate" Text="{Binding ShortDateText}"
+                                                       FontSize="10.5" HorizontalAlignment="Center"
                                                        Foreground="{DynamicResource Text3Brush}" />
+                                            <StackPanel Orientation="Horizontal" Spacing="2"
+                                                        HorizontalAlignment="Center">
+                                                <TextBlock Classes="ChipWeight" Text="{Binding WeightText}"
+                                                           FontSize="15" FontWeight="SemiBold" />
+                                                <TextBlock Text="kg" FontSize="9" Margin="0,0,0,2"
+                                                           VerticalAlignment="Bottom"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                            </StackPanel>
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2"
-                                                    VerticalAlignment="Center" Margin="6,0,0,0">
-                                            <TextBlock Text="{Binding WeightText}" FontSize="14"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource TextBrush}" />
-                                            <TextBlock Text="kg" FontSize="9.5" Margin="0,0,0,2"
-                                                       VerticalAlignment="Bottom"
-                                                       Foreground="{DynamicResource Text3Brush}" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <Button x:Name="StripRight" Grid.Column="2" Classes="StripNav" Click="OnStripRight" ToolTip.Tip="往后翻">
+                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round"
+                              Data="{StaticResource GeoArrow}" />
+                    </Button>
+                </Grid>
             </StackPanel>
+        </ctl:DialogPopup.SubHeader>
 
-            <!-- 右列：选中那次的体重、成分徽标与全部指标 -->
-            <StackPanel Grid.Column="1" Spacing="12">
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-                    <TextBlock Text="{Binding ScaleDetailWeight}" FontSize="38" FontWeight="SemiBold"
-                               LetterSpacing="-1.2"
-                               Foreground="{DynamicResource TrendScaleBrush}" />
-                    <TextBlock Text="kg" FontSize="12" Margin="0,0,0,8"
-                               Foreground="{DynamicResource Text2Brush}" />
-                    <Border Classes="TrendChip" Padding="8,3" Margin="6,0,0,7">
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,10,0,0" Margin="28,0,22,16">
+                <TextBlock Text="{Binding ScaleDetailHint}"
+                           Classes="Hint Sub" TextWrapping="Wrap"
+                           VerticalAlignment="Center" />
+            </Border>
+        </ctl:DialogPopup.Footer>
+
+        <StackPanel Spacing="14">
+            <!-- 头部：大字体重 + 状态 + 较上次变化，右侧挂这次测到几项成分 -->
+            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="16" Padding="16,12">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="1">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding ScaleDetailWeight}" FontSize="40" FontWeight="SemiBold"
+                                       LetterSpacing="-1.4" VerticalAlignment="Bottom"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="kg" FontSize="12" Margin="0,0,0,7"
+                                       VerticalAlignment="Bottom"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding ScaleDetailStatus}" FontSize="11"
+                                       Classes="HeroStatus"
+                                       IsVisible="{Binding HasScaleDetailStatus}"
+                                       Classes.good="{Binding ScaleDetailStatusGood}"
+                                       Classes.warn="{Binding ScaleDetailStatusWarn}"
+                                       Classes.low="{Binding ScaleDetailStatusLow}" />
+                            <TextBlock Text="·" FontSize="11" IsVisible="{Binding HasScaleDetailStatus}"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                            <TextBlock Text="{Binding ScaleDetailDelta}" FontSize="11"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <Border Grid.Column="1" Background="{DynamicResource SurfaceBrush}" CornerRadius="9"
+                            Padding="9,4" VerticalAlignment="Center">
                         <TextBlock Text="{Binding ScaleDetailBadge}" FontSize="10.5"
                                    Foreground="{DynamicResource Text3Brush}" />
                     </Border>
-                </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 三项带状态的读数并成一行：BMI / 体脂率 / 内脏脂肪等级 -->
+            <ItemsControl ItemsSource="{Binding ScaleDetailKeyMetrics}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <UniformGrid Columns="3" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:ScaleMetricItem">
+                        <Border Classes="ScaleMetricCard" Classes.key="{Binding IsKey}"
+                                Classes.empty="{Binding IsEmpty}" MinHeight="80">
+                            <StackPanel Spacing="1">
+                                <StackPanel Orientation="Horizontal" Spacing="3">
+                                    <TextBlock Classes="MetricValue" Text="{Binding Value}" />
+                                    <TextBlock Classes="MetricUnit" Text="{Binding Unit}" />
+                                </StackPanel>
+                                <TextBlock Classes="MetricLabel" Text="{Binding Label}" />
+                                <TextBlock Classes="MetricStatus"
+                                           Classes.good="{Binding StatusGood}"
+                                           Classes.warn="{Binding StatusWarn}"
+                                           Classes.low="{Binding StatusLow}"
+                                           Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
+                            </StackPanel>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- 人体成分与身体类型并排：左图右表，两个都是一眼看完的块，不各占一整行 -->
+            <Grid ColumnDefinitions="1.4*,*" ColumnSpacing="12" RowDefinitions="Auto,*">
+                <TextBlock Text="人体成分组成" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
+                           Foreground="{DynamicResource Text3Brush}" />
+                <!-- 这次属于哪一格写在标题右上角，卡片里只留矩阵本身 -->
+                <Grid Grid.Column="1" ColumnDefinitions="Auto,*">
+                    <TextBlock Text="身体类型" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource Text3Brush}" />
+                    <TextBlock Grid.Column="1" Text="{Binding ScaleDetailBodyTypeNote}" FontSize="10"
+                               Margin="8,0,2,0" VerticalAlignment="Center" HorizontalAlignment="Right"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource Text2Brush}" />
+                </Grid>
+
+                <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" CornerRadius="12" Padding="10">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Border Width="78" Background="{DynamicResource Surface4Brush}" CornerRadius="9">
+                            <Image Source="avares://MiHomeHub/Assets/scale/body-front.png"
+                                   Height="126" Stretch="Uniform" Opacity="0.92"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ItemsControl Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
+                                      ItemsSource="{Binding ScaleDetailComposition}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="3" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:ScaleMetricItem">
+                                    <StackPanel Spacing="0" Margin="0,3">
+                                        <StackPanel Orientation="Horizontal" Spacing="2">
+                                            <TextBlock Text="{Binding Value}" FontSize="18" FontWeight="SemiBold"
+                                                       LetterSpacing="-0.3" VerticalAlignment="Bottom"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="{Binding Unit}" FontSize="9" Margin="0,0,0,2"
+                                                       VerticalAlignment="Bottom"
+                                                       Foreground="{DynamicResource Text3Brush}" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Label}" FontSize="10"
+                                                   Foreground="{DynamicResource Text3Brush}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource SurfaceBrush}"
+                        CornerRadius="12" Padding="10">
+                    <Grid ColumnDefinitions="30,*,*,*" RowDefinitions="Auto,34,34,34,Auto">
+                        <TextBlock Text="BMI" FontSize="9" Margin="0,0,0,4"
+                                   VerticalAlignment="Bottom" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <TextBlock Grid.Row="1" Text="高" FontSize="9" Margin="0,0,6,0"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <TextBlock Grid.Row="2" Text="正常" FontSize="9" Margin="0,0,6,0"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <TextBlock Grid.Row="3" Text="低" FontSize="9" Margin="0,0,6,0"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
+
+                        <ItemsControl Grid.Row="1" Grid.RowSpan="3" Grid.Column="1" Grid.ColumnSpan="3"
+                                      Height="102" VerticalAlignment="Top"
+                                      ItemsSource="{Binding ScaleDetailBodyTypes}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="3" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:ScaleBodyTypeCell">
+                                    <Border Classes="BodyTypeCell" Classes.on="{Binding IsCurrent}" Margin="1.5">
+                                        <TextBlock Text="{Binding Name}" FontSize="9.5"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Grid.Row="4" Text="体脂率" FontSize="9" Margin="0,4,6,0"
+                                   HorizontalAlignment="Right"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                        <UniformGrid Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3"
+                                     Columns="3" Margin="1.5,4,1.5,0">
+                            <TextBlock Text="&lt;10%" FontSize="9" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                            <TextBlock Text="10–20%" FontSize="9" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                            <TextBlock Text="&gt;20%" FontSize="9" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </UniformGrid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- 其余健康指标：一行四格，两行铺满 -->
+            <StackPanel Spacing="6">
+                <TextBlock Text="健康指标" FontSize="12" FontWeight="SemiBold" Margin="2,0,0,0"
+                           Foreground="{DynamicResource Text3Brush}" />
                 <ItemsControl ItemsSource="{Binding ScaleDetailMetrics}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <UniformGrid Columns="3" />
+                            <UniformGrid Columns="4" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="m:ScaleMetricItem">
-                            <Border Classes="ScaleMetric"
-                                    Classes.key="{Binding IsKey}"
-                                    Classes.empty="{Binding IsEmpty}">
-                                <StackPanel Spacing="3">
-                                    <TextBlock Text="{Binding Label}" FontSize="11"
-                                               Foreground="{DynamicResource Text3Brush}" />
-                                    <StackPanel Orientation="Horizontal" Spacing="3">
-                                        <TextBlock Classes="Iv" Text="{Binding Value}" />
-                                        <TextBlock Text="{Binding Unit}" FontSize="10.5"
-                                                   Margin="0,0,0,3"
-                                                   VerticalAlignment="Bottom"
-                                                   Foreground="{DynamicResource Text3Brush}" />
+                            <Border Classes="ScaleMetricCard" Classes.empty="{Binding IsEmpty}" MinHeight="72">
+                                <StackPanel Spacing="0">
+                                    <StackPanel Orientation="Horizontal" Spacing="2">
+                                        <TextBlock Classes="MetricValue" Text="{Binding Value}" />
+                                        <TextBlock Classes="MetricUnit" Text="{Binding Unit}" />
                                     </StackPanel>
+                                    <TextBlock Classes="MetricLabel" Text="{Binding Label}" />
+                                    <TextBlock Classes="MetricStatus"
+                                               Classes.good="{Binding StatusGood}"
+                                               Classes.warn="{Binding StatusWarn}"
+                                               Classes.low="{Binding StatusLow}"
+                                               Text="{Binding Status}" IsVisible="{Binding HasStatus}" />
                                 </StackPanel>
                             </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </StackPanel>
-        </Grid>
+
+            <TextBlock Text="本结果仅供参考，不建议作为医疗或健康状况依据。"
+                       FontSize="10" Margin="2,0,0,2"
+                       Foreground="{DynamicResource Text3Brush}" />
+        </StackPanel>
     </ctl:DialogPopup>
 </UserControl>

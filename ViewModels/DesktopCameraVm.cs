@@ -222,11 +222,18 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     /// <summary>这一路的实时画面在局域网里直连传输：LIVE 角标旁挂「局域网」。</summary>
     [ObservableProperty] private bool _isLan;
-    /// <summary>出图后不是局域网直连，标「云端」。</summary>
-    public bool IsCloud => IsLive && !IsLan;
+    /// <summary>画面源已经给出取流路径：没给之前不标云端，免得先闪一下。</summary>
+    [ObservableProperty] private bool _isLanKnown;
+    /// <summary>出图后确认不是局域网直连，标「云端」。</summary>
+    public bool IsCloud => IsLive && IsLanKnown && !IsLan;
     partial void OnIsLanChanged(bool value) => OnPropertyChanged(nameof(IsCloud));
+    partial void OnIsLanKnownChanged(bool value) => OnPropertyChanged(nameof(IsCloud));
     private CameraLanProbe? _lanProbe;
-    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => IsLan = v));
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() =>
+    {
+        IsLan = v;
+        IsLanKnown = true;
+    }));
 
     /// <summary>还在等第一帧：画面上转圈，别先给一块黑。</summary>
     [ObservableProperty]
@@ -572,6 +579,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         _uiTimer?.Stop();
         _uiTimer = null;
         _decoder = null;
+        IsLanKnown = false;
         IsLan = false;
         Lan.Reset();
 
@@ -642,6 +650,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (!audioStarted)
             {
                 audioStarted = true;
+                IsLanKnown = false;
                 IsLan = false;
                 Lan.Reset();
                 // 触屏音箱的摄像头只有视频轨，接声音只会空转重试

@@ -2402,7 +2402,8 @@ public partial class MainViewModel : ObservableObject
                     p.Arm();
                     var opt = p.Options.FirstOrDefault(o => o.Value == v);
                     if (opt is not null) _ = SetSpecChoiceAsync(opt);
-                }
+                },
+                ColorPick = PickSpecColorAsync
             };
             foreach (var opt in def.Options)
                 vm.Options.Add(new SpecOptionVm { Prop = vm, Def = opt });
@@ -2414,6 +2415,10 @@ public partial class MainViewModel : ObservableObject
 
     private static bool ShouldShowProp(MijiaDevice device, SpecPropertyDef p)
     {
+        // 规格里读不出可用档位（路由器加密强度这类只有一档空名字的枚举）：
+        // 画出来也选不出别的，直接收起；属性本身仍留给场景/自动化按数值下发
+        if (p.HideFromPanel) return false;
+
         // 虚拟子设备只是父设备的一路通道，别把父设备的灯/窗帘服务也铺到它身上
         if (device.IsVirtual && p.Siid != device.ChannelSiid) return false;
 
@@ -2472,6 +2477,18 @@ public partial class MainViewModel : ObservableObject
         return p.IsBool || p.Options.Count > 0 || MetricPropNames.Contains(p.Name);
     }
 
+    /// <summary>存储卡 / 磁盘格式化：不可逆，客户端详情页一律不给入口，交给米家 App 操作。</summary>
+    internal static bool IsFormatAction(SpecActionDef a)
+    {
+        if (a.Desc.Contains("格式化", StringComparison.Ordinal)) return true;
+        if (string.Equals(a.Name, "format", StringComparison.OrdinalIgnoreCase)) return true;
+        return a.Name.Contains("format", StringComparison.OrdinalIgnoreCase) &&
+               (a.Name.Contains("card", StringComparison.OrdinalIgnoreCase) ||
+                a.Name.Contains("storage", StringComparison.OrdinalIgnoreCase) ||
+                a.Name.Contains("disk", StringComparison.OrdinalIgnoreCase) ||
+                a.Name.Contains("memory", StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>路由器的重启动作（不同机型的短名可能写 reboot / restart，描述也可能只写英文）。</summary>
     private static bool IsRebootAction(SpecActionDef a) =>
         a.Name.Contains("reboot", StringComparison.OrdinalIgnoreCase) ||
@@ -2483,6 +2500,8 @@ public partial class MainViewModel : ObservableObject
     /// <summary>同一服务里已有开关/滑杆的动作不重复铺按钮（toggle、亮度增减）。</summary>
     private static bool ShouldShowAction(MijiaDevice device, DeviceSpec spec, SpecActionDef a)
     {
+        // 格式化存储卡 / 磁盘不可逆，任何设备都不在详情里摆这枚键，交给米家 App
+        if (IsFormatAction(a)) return false;
         if (device.IsVirtual && a.Siid != device.ChannelSiid) return false;
         if (a.Desc == a.Name) return false;
         if (device.IsCurtain && a.Name == "motion-state-toggle") return false;
@@ -2689,6 +2708,48 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"设置 {d.Name} · {prop.Title} 失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 颜色属性点色块：先打开调色盘，确认后把 #RRGGBB 转成 24 位整数下发；
+    /// 失败只记日志，色块保持在设备回读的原色，不先假装成功。
+    /// </summary>
+    private async Task PickSpecColorAsync(SpecPropVm prop)
+    {
+        if (_client == null) return;
+        var d = prop.Device;
+        if (!d.IsOnline)
+        {
+            Log($"{d.Name} 离线，指令未下发");
+            return;
+        }
+        if (prop.IsBusy) return;
+
+        var picked = await SpecColorHost.PickAsync(prop.ColorHex);
+        if (string.IsNullOrWhiteSpace(picked) || picked.Length != 7 ||
+            !uint.TryParse(picked.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb))
+        {
+            return;
+        }
+
+        prop.Arm();
+        prop.IsBusy = true;
+        d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(d.TargetDid, prop.Def.Siid, prop.Def.Piid, (int)rgb);
+            prop.SetNumberQuiet(rgb);
+            prop.ValueText = prop.ColorHex;
+            Log($"{d.Name} · {prop.Title} → {picked}");
+        }
+        catch (Exception ex)
+        {
+            Log($"设置 {d.Name} · {prop.Title} 失败：{ex.Message}");
+        }
+        finally
+        {
+            prop.IsBusy = false;
         }
     }
 

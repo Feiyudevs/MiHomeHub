@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using MiHomeHub.Controls;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
@@ -23,6 +24,9 @@ public partial class CameraWallWindow : Window
     private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
     private const string RestoreData = "M0,3 L7,3 L7,10 L0,10 Z M3,3 L3,0 L10,0 L10,7 L7,7";
 
+    private CameraWallVm? _vm;
+    private ReorderListDrag<CameraWallLayoutItemVm>? _layoutDrag;
+
     public CameraWallWindow()
     {
         InitializeComponent();
@@ -33,6 +37,20 @@ public partial class CameraWallWindow : Window
             if (e.Property != WindowStateProperty) return;
             UpdateMaxGlyph();
         };
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+
+        var vm = DataContext as CameraWallVm;
+        if (vm == _vm) return;
+
+        _vm = vm;
+        // 「布局」弹窗里的逐路拖动排序：只认行左侧的抓手，行里的开关照常点
+        _layoutDrag = vm is null
+            ? null
+            : new ReorderListDrag<CameraWallLayoutItemVm>(WallLayoutList, vm.LayoutItems, vm.CommitLayout);
     }
 
     /// <summary>

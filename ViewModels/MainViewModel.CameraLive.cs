@@ -96,11 +96,18 @@ public partial class MainViewModel
     [ObservableProperty] private string _cameraLiveBadge = "";
     /// <summary>这一路的实时画面在局域网里直连传输：徽标旁挂「局域网监控」。</summary>
     [ObservableProperty] private bool _cameraLan;
-    /// <summary>画面已经出图、且不是局域网直连：标「云端监控」。</summary>
-    public bool CameraCloud => IsCameraLive && !CameraLan;
+    /// <summary>画面源已经给出取流路径：没给之前两边都不挂，免得先闪一下「云端」。</summary>
+    [ObservableProperty] private bool _cameraLanKnown;
+    /// <summary>画面已经出图、且确认不是局域网直连：标「云端监控」。</summary>
+    public bool CameraCloud => IsCameraLive && CameraLanKnown && !CameraLan;
     partial void OnCameraLanChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
+    partial void OnCameraLanKnownChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
     private CameraLanProbe? _lanProbe;
-    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() => CameraLan = v));
+    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() =>
+    {
+        CameraLan = v;
+        CameraLanKnown = true;
+    }));
     /// <summary>
     /// 实时画面那块提示卡：打不开的原因、声音静默、截图结果都走这一份。
     /// 语气决定配色，明细决定中间排什么，界面只有一套排版。
@@ -458,6 +465,7 @@ public partial class MainViewModel
             _cameraStreamDid = d.Did;
             _cameraStreamIp = d.LocalIp ?? "";
             Lan.Reset();
+            CameraLanKnown = false;
             CameraLan = false;
             _cameraStreamVideoOnly = d.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(d);
             // 云台：这台要不要方向键按它自己的选择，会话要等画面源握手完才有，播起来置 Live
@@ -1114,6 +1122,7 @@ public partial class MainViewModel
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
+        CameraLanKnown = false;
         CameraLan = false;
         Lan.Reset();
         CameraLiveFrame = null;

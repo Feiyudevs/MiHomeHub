@@ -14,6 +14,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using MiHomeHub.Services.Weather;
 using Path = Avalonia.Controls.Shapes.Path;
 
@@ -125,6 +126,23 @@ public partial class WeatherCardControl : UserControl
     private bool _hover;
     private bool _metricsTransitionsOn;
 
+    // 尺寸自适应：卡片被压得很小的时候，放不下的那部分先换一种排法，实在排不下就整块收起来，
+    // 绝不让字被卡边切掉。0 = 八项指标四列；1 = 同一批指标改两列四行；2 = 指标收起；
+    // 3 = 右侧曲线也收起；4 = 只剩城市 / 温度 / 天气。
+    // 判据全用控件自己的宽高（卡面内距在外面），阈值按每格「指标名 + 读数」量出来的放不下点定：
+    // 四列要每格五十多像素才排得开，一般得 420 宽以上的卡；两列三百多宽的卡就够。
+    private const double MetricsFullWidth = 380;
+    private const double MetricsFullHeight = 112;
+    private const double MetricsFlowWidth = 264;
+    private const double MetricsFlowHeight = 126;
+    private const double ChartMinWidth = 224;
+    private const double ChartMinHeight = 86;
+    private const double CompactMinWidth = 196;
+    private const double CompactMinHeight = 72;
+    private int _density = -1;
+    private bool _metricsNarrow;
+    private bool _hasPop;
+
     // 卡面不自己铺底：文字与曲线全部跟着主题走。三档文字取 DskText* 主题资源（和旁边几张
     // 数据卡同一套），温度曲线保留天气卡自己的暖 / 冷两级——深色档用 Zonex 原色，
     // 浅色档换成饱和度高一点的同色相，压在白卡面上才不糊。
@@ -159,6 +177,9 @@ public partial class WeatherCardControl : UserControl
             RootCard.PointerExited += (_, _) => SetHover(false);
         }
 
+        // 首帧量到真实尺寸后按剩余空间决定露哪几块，之后桌面卡拉小 / 拉大都会跟着换档
+        SizeChanged += (_, e) => ApplyDensity(e.NewSize);
+
         RebuildPalette();
         ApplyPlaceholder();
         ApplyView();
@@ -184,6 +205,116 @@ public partial class WeatherCardControl : UserControl
         if (_hover == on) return;
         _hover = on;
         if (Compact) ApplyMetricsState(on);
+    }
+
+    /// <summary>
+    /// 按当前可用宽高换档：卡片被拖得很小时，每隔一档就整块收起一块内容，
+    /// 而不是让 Grid 把里面的字挤到卡边外、被圆角裁掉半截。
+    /// 档位只看控件宽高，不读内容，不会因为收了一块又反推回上一档（无来回抖动）。
+    /// </summary>
+    private void ApplyDensity(Size size)
+    {
+        if (size.Width < 1 || size.Height < 1) return;
+
+        var level = 0;
+        if (size.Width < MetricsFullWidth)
+        {
+            // 四列排不开：够宽够高就改成两列四行（八项一项不少），否则整块收起
+            level = size.Width >= MetricsFlowWidth && size.Height >= MetricsFlowHeight ? 1 : 2;
+        }
+        else if (size.Height < MetricsFullHeight)
+        {
+            // 宽度够、卡片却压得很矮：两行指标一样会顶到卡边，直接收起
+            level = 2;
+        }
+        if (size.Width < ChartMinWidth || size.Height < ChartMinHeight) level = 3;
+        if (size.Width < CompactMinWidth || size.Height < CompactMinHeight) level = 4;
+
+        if (level == _density) return;
+        _density = level;
+        ApplyDensityVisuals();
+    }
+
+    private void ApplyDensityVisuals()
+    {
+        ApplyMetricsFlow(_density == 1);
+
+        // 八项指标：放不下四列、又不够宽高排两列时整块收起，曲线顺势吃掉这块高度。
+        if (MetricsGrid is not null)
+        {
+            bool show = _density < 2;
+            MetricsGrid.IsVisible = show;
+            if (show)
+            {
+                if (Compact) ApplyMetricsState(_hover);
+                else
+                {
+                    MetricsGrid.Height = double.NaN;
+                    MetricsGrid.Opacity = 1;
+                }
+            }
+        }
+
+        // 逐时刻度：曲线区太窄时四档字会叠在一起，跟着右侧面板一起收；
+        // 两列指标那一档曲线只剩一条窄带，刻度与「逐时」小字也一并收起，把高度全让给曲线
+        for (var k = 0; k < _hourAxis.Length; k++)
+            if (_hourAxis[k] is { } axis) axis.IsVisible = _density != 1 && _density < 3;
+        if (TxtHourCaption is not null) TxtHourCaption.IsVisible = _density != 1;
+
+        // 右侧面板（逐时 / 一周）：再窄下去曲线和 7 列标签只剩一条缝，整块不画
+        ApplyViewVisibility();
+
+        // 左侧次要两行：卡片再矮下去只留温度与天气，保持一眼能读
+        if (TxtHiLo is not null) TxtHiLo.IsVisible = _density < 4;
+        if (TxtPop is not null) TxtPop.IsVisible = _hasPop && _density < 4;
+
+        // 顶行同理：右侧面板收起后「今天 / 一周」已无处可切，跟着收；最后连更新时间也收，
+        // 只留齿轮（换城市）
+        if (TxtUpdated is not null) TxtUpdated.IsVisible = _density < 4;
+        if (ViewSwitch is not null) ViewSwitch.IsVisible = _density < 3;
+
+        if (TodayView) DrawTodayChart(); else DrawWeekChart();
+    }
+
+    /// <summary>
+    /// 八项指标的排列：宽的时候四列两行（名称 + 读数并排），窄的时候两列四行。
+    /// 只改行列定义与每格的落位，文本和显隐都不动；换完顺手把紧凑版展开要用的自然高度重算一遍。
+    /// </summary>
+    private void ApplyMetricsFlow(bool narrow)
+    {
+        if (MetricsGrid is null || _metricsNarrow == narrow) return;
+        _metricsNarrow = narrow;
+
+        MetricsGrid.ColumnDefinitions = ColumnDefinitions.Parse(narrow ? "*,*" : "1*,1*,1.45*,1*");
+        MetricsGrid.RowDefinitions = RowDefinitions.Parse(narrow ? "Auto,Auto,Auto,Auto" : "Auto,Auto");
+        MetricsGrid.RowSpacing = narrow ? 5 : 8;
+        MetricsGrid.ColumnSpacing = narrow ? 10 : 8;
+
+        var perRow = narrow ? 2 : 4;
+        for (var i = 0; i < MetricsGrid.Children.Count; i++)
+        {
+            var cell = MetricsGrid.Children[i];
+            Grid.SetRow(cell, i / perRow);
+            Grid.SetColumn(cell, i % perRow);
+        }
+
+        // 行数变了，_metricsHeight（紧凑版悬停展开的目标高度）跟着变；
+        // 量尺寸放到下一拍，避免在布局过程里再触发一次测量。
+        if (MetricsGrid.IsVisible)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (MetricsGrid is null || _metricsNarrow != narrow || !MetricsGrid.IsVisible) return;
+                var width = MetricsGrid.Bounds.Width > 1 ? MetricsGrid.Bounds.Width : double.PositiveInfinity;
+                var height = MetricsGrid.Height;
+                MetricsGrid.Height = double.NaN;
+                MetricsGrid.Measure(new Size(width, double.PositiveInfinity));
+                if (MetricsGrid.DesiredSize.Height > 1)
+                    _metricsHeight = Math.Ceiling(MetricsGrid.DesiredSize.Height);
+                MetricsGrid.Height = height;
+                if (Compact) ApplyMetricsState(_hover);
+            });
+        }
     }
 
     /// <summary>高度 / 透明度的过渡只挂一次：先落到收起态再挂，避免第一次从自动高度插值。</summary>
@@ -261,6 +392,8 @@ public partial class WeatherCardControl : UserControl
             ApplyMetricsState(_hover);
             EnsureMetricsTransitions();
         }
+        // 版式切换不改变「放不放得下」的判定，指标区的显隐仍按当前档位来
+        if (MetricsGrid is not null) MetricsGrid.IsVisible = _density < 2;
 
         // 一周视图同理：曲线那一行在大卡里吃满剩余高度，看板上仍是固定的一档。
         if (ListGrid is not null)
@@ -532,11 +665,18 @@ public partial class WeatherCardControl : UserControl
 
     private void ApplyView()
     {
-        if (ListGrid is not null) ListGrid.IsVisible = !TodayView;
-        if (TodayPanel is not null) TodayPanel.IsVisible = TodayView;
+        ApplyViewVisibility();
         SetTabVisual(TabToday, TxtTabToday, TodayView);
         SetTabVisual(TabWeek, TxtTabWeek, !TodayView);
         if (TodayView) DrawTodayChart(); else DrawWeekChart();
+    }
+
+    /// <summary>「今天 / 一周」谁露脸；卡片小到右侧放不下时两块都不露（见 <see cref="ApplyDensity"/>）。</summary>
+    private void ApplyViewVisibility()
+    {
+        bool fits = _density < 3;
+        if (ListGrid is not null) ListGrid.IsVisible = !TodayView && fits;
+        if (TodayPanel is not null) TodayPanel.IsVisible = TodayView && fits;
     }
 
     private void SetTabVisual(Button tab, TextBlock text, bool active)
@@ -631,7 +771,8 @@ public partial class WeatherCardControl : UserControl
         var day0 = f.Days.Count > 0 ? f.Days[0] : null;
         SetText(TxtHiLo, day0 is null ? "" : $"↑{FormatTemp(day0.Tmax)}  ↓{FormatTemp(day0.Tmin)}");
         bool showPop = day0 is { Pop: > 0 };
-        TxtPop.IsVisible = showPop;
+        _hasPop = showPop;
+        TxtPop.IsVisible = showPop && _density < 4;
         if (showPop) SetText(TxtPop, $"降水概率 {day0!.Pop}%");
 
         for (int i = 0; i < 7 && i < f.Days.Count; i++)
@@ -662,15 +803,17 @@ public partial class WeatherCardControl : UserControl
 
         SetText(TxtFeels, Fmt(d.FeelsLike, "°"));
         SetText(TxtHumidity, Fmt(d.Humidity, "%"));
-        SetText(TxtWind, Fmt(d.WindKmh, " km/h"));
+        // 风向并进读数本身（「西南 11 km/h」），指标名只留一个「风」：
+        // 指标名那一列是 Auto 宽，带上「· 西南」会把后面的读数挤到卡边外
+        var speed = Fmt(d.WindKmh, " km/h");
+        var dir = WeatherData.WindDirText(d.WindDeg);
+        SetText(TxtWind, speed == "--" || dir.Length == 0 ? speed : $"{dir} {speed}");
+        SetText(TxtWindLabel, "风");
         SetText(TxtUv, Fmt(d.Uv, "", "0.#"));
         SetText(TxtPrecip, Fmt(d.PrecipMm, " mm", "0.#"));
         SetText(TxtCloud, Fmt(d.Cloud, "%"));
         SetText(TxtSunrise, d.Sunrise.Length > 0 ? d.Sunrise : "--");
         SetText(TxtSunset, d.Sunset.Length > 0 ? d.Sunset : "--");
-
-        string dir = WeatherData.WindDirText(d.WindDeg);
-        SetText(TxtWindLabel, dir.Length > 0 ? $"风 · {dir}" : "风");
     }
 
     private void ResetTodayMetrics()
@@ -705,10 +848,11 @@ public partial class WeatherCardControl : UserControl
         double plotW = HourPlotWidthOf(hourW);
 
         // 曲线高度跟着版面走：桌面卡拉大拉小、看板上指标收起展开都会变，
-        // 顶部留一档给「逐时」小字，底部留一档给刻度字。
+        // 顶部留一档给「逐时」小字，底部留一档给刻度字；两列指标那一档这两行都收了，不加留白。
         double chartH = HourCanvas is { } hc && hc.Bounds.Height > 1 ? hc.Bounds.Height : _hourChartHeight;
-        double plotTop = Compact ? 14 : 16;
-        double plotBottom = Math.Max(plotTop + 10, chartH - (Compact ? 13 : 16));
+        bool tight = _density == 1;
+        double plotTop = tight ? 4 : Compact ? 14 : 16;
+        double plotBottom = Math.Max(plotTop + 10, chartH - (tight ? 4 : Compact ? 13 : 16));
 
         double min = double.MaxValue, max = double.MinValue;
         for (int i = 0; i < n; i++)
@@ -1002,6 +1146,7 @@ public partial class WeatherCardControl : UserControl
         SetText(TxtIcon, "");
         SetText(TxtDesc, "暂无数据");
         SetText(TxtHiLo, "");
+        _hasPop = false;
         TxtPop.IsVisible = false;
         for (int i = 0; i < 7; i++)
         {

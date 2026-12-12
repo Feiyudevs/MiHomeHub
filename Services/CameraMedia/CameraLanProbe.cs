@@ -17,6 +17,7 @@ public sealed class CameraLanProbe
     private int _busy;
     private DateTime _next = DateTime.MinValue;
     private bool _value;
+    private bool _hasResult;
 
     public bool Value => _value;
 
@@ -39,7 +40,10 @@ public sealed class CameraLanProbe
             catch { lan = false; }
             finally { Interlocked.Exchange(ref _busy, 0); }
 
-            if (lan == _value) return;
+            // 云端也是 false，和初始值相同：首轮结果必须回报一次，标签才知道该挂哪边
+            var changed = !_hasResult || lan != _value;
+            _hasResult = true;
+            if (!changed) return;
             _value = lan;
             try { _onChanged(lan); }
             catch
@@ -53,6 +57,7 @@ public sealed class CameraLanProbe
     public void Reset()
     {
         _value = false;
+        _hasResult = false;
         _next = DateTime.MinValue;
     }
 }

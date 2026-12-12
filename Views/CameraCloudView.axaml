@@ -48,50 +48,54 @@
         <!-- 左：日期 + 事件列表 -->
         <Border Classes="DrCard" Padding="14,13">
             <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
-                    <Button Classes="SegMini" Command="{Binding PrevDayCommand}" ToolTip.Tip="前一天">
-                        <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Button>
-                    <Button Grid.Column="1" x:Name="DateButton" Classes="DateChip"
-                            HorizontalAlignment="Left" Padding="12,5"
-                            VerticalAlignment="Center"
-                            ToolTip.Tip="选择日期">
-                        <!-- 只有日期一行，钮宽度跟着内容走，箭头右边不留空 -->
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding DateText}" FontSize="14" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                            <Path Width="8" Height="4" Stretch="Fill"
-                                  Data="M6 9 L12 15 L18 9"
-                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  VerticalAlignment="Center" />
-                        </StackPanel>
-                        <Button.Flyout>
-                            <Flyout Placement="BottomEdgeAlignedLeft" OverlayDismissEventPassThrough="False"
-                                    Opened="OnDateFlyoutOpened">
-                                <!-- 顶部留 8：弹层和日期钮之间空出一道，贴太近像连在一起 -->
-                                <Border Margin="0,8,0,0"
-                                        Background="{DynamicResource ReviewPopupBrush}"
-                                        BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
-                                        CornerRadius="14" Padding="12"
-                                        BoxShadow="{DynamicResource CardShadowHover}">
-                                    <ctl:ReviewCalendar x:Name="DateCalendar"
-                                              SelectedDate="{Binding SelectedDate, Mode=TwoWay}"
-                                              DateClicked="OnCalendarDatePicked" />
-                                </Border>
-                            </Flyout>
-                        </Button.Flyout>
-                    </Button>
-                    <Button Grid.Column="2" Classes="SegMini" Command="{Binding NextDayCommand}"
-                            IsEnabled="{Binding CanGoNext}" ToolTip.Tip="后一天">
-                        <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Button>
-                    <Button Grid.Column="3" Classes="SegBtn" Content="今天" Height="26"
-                            Command="{Binding TodayCommand}" />
+                <Grid ColumnDefinitions="*,Auto">
+                    <!-- 前一天 / 日期 / 后一天 作为一组居中，两个箭头离日期一样远 -->
+                    <Grid ColumnDefinitions="Auto,Auto,Auto" ColumnSpacing="6"
+                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Button Classes="SegMini" Command="{Binding PrevDayCommand}" ToolTip.Tip="前一天">
+                            <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
+                        <Button Grid.Column="1" x:Name="DateButton" Classes="DateChip"
+                                HorizontalAlignment="Center" Padding="12,5"
+                                VerticalAlignment="Center"
+                                ToolTip.Tip="选择日期">
+                            <!-- 只有日期一行，钮宽度跟着内容走，箭头右边不留空 -->
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding DateText}" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                                <Path Width="8" Height="4" Stretch="Fill"
+                                      Data="M6 9 L12 15 L18 9"
+                                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      VerticalAlignment="Center" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <Flyout Placement="BottomEdgeAlignedLeft" OverlayDismissEventPassThrough="False"
+                                        Opened="OnDateFlyoutOpened">
+                                    <!-- 顶部留 8：弹层和日期钮之间空出一道，贴太近像连在一起 -->
+                                    <Border Margin="0,8,0,0"
+                                            Background="{DynamicResource ReviewPopupBrush}"
+                                            BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
+                                            CornerRadius="14" Padding="12"
+                                            BoxShadow="{DynamicResource CardShadowHover}">
+                                        <ctl:ReviewCalendar x:Name="DateCalendar"
+                                                  SelectedDate="{Binding SelectedDate, Mode=TwoWay}"
+                                                  DateClicked="OnCalendarDatePicked" />
+                                    </Border>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button Grid.Column="2" Classes="SegMini" Command="{Binding NextDayCommand}"
+                                IsEnabled="{Binding CanGoNext}" ToolTip.Tip="后一天">
+                            <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                                  Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Button>
+                    </Grid>
+                    <Button Grid.Column="1" Classes="SegBtn" Content="今天" Height="26"
+                            Margin="6,0,0,0" Command="{Binding TodayCommand}" />
                 </Grid>
 
                 <Grid Grid.Row="1" ColumnDefinitions="*,Auto">

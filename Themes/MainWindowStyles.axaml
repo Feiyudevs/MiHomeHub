@@ -316,6 +316,11 @@
         <Style Selector="Button.SegMini:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
         </Style>
+        <!-- 点不了（如日期已经到最新一天）：整枚淡下去，图标看着是灰的，不装成还能点 -->
+        <Style Selector="Button.SegMini:disabled">
+            <Setter Property="Opacity" Value="0.35" />
+            <Setter Property="Cursor" Value="Arrow" />
+        </Style>
 
         <!-- 日期可点钮：两行日期/星期整段点开日历弹层；淡白底细描边卡片，悬停只淡一层，不闪白 -->
         <Style Selector="Button.DateChip">

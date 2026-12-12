@@ -521,6 +521,25 @@
                                               Options="{Binding ToastDismissOptions}"
                                               SelectedValue="{Binding ToastAutoDismiss}" />
                         </Grid>
+                        <!-- 提示最多同时叠几条：超出的先收掉最旧的一条 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoLog}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="提示条数上限" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="同时最多叠几条，超出先收最旧的"
+                                           Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
+                                              Options="{Binding ToastStackOptions}"
+                                              SelectedValue="{Binding ToastStackLimit}" />
+                        </Grid>
                         <!-- 主色调：预设几支常用色，末尾那颗圆点进调色盘挑任意颜色；
                              选中后强调色、选中底、软背景、渐变一起换 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">

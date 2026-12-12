@@ -610,7 +610,7 @@ public static class CardMetricsCatalog
                 unit.Length > 0 ? unit : "度",
             "electric-power" or "power" or "surge-power" =>
                 unit.Length > 0 ? unit : "W",
-            "download-speed" or "upload-speed" => unit.Length > 0 ? unit : "MB/s",
+            "download-speed" or "upload-speed" => unit.Length > 0 ? unit : "KB/s",
             "connected-device-number" => unit.Length > 0 ? unit : "台",
             "voltage" or "electric-voltage" => unit.Length > 0 ? unit : "V",
             "electric-current" or "current" => unit.Length > 0 ? unit : "A",
@@ -668,10 +668,10 @@ public static class CardMetricsCatalog
             case "electric-current":
             case "current":
                 return value >= 1 ? $"{FormatNumber(value)}A" : $"{TrimTrailingZeros(value, 3)}A";
-            // 路由器的下载 / 上传速度规格按 MB/s 上报；小数位保留两位，0.02 这类低速不被抹成 0
+            // 路由器的下载 / 上传速度：固件按 KB/s 上报，读数原样显示单位
             case "download-speed":
             case "upload-speed":
-                return $"{TrimTrailingZeros(value, 2)} MB/s";
+                return $"{TrimTrailingZeros(value, 2)} KB/s";
             case "connected-device-number":
                 return $"{value:0} 台";
             // 甲醛等小数读数常低于 0.1（如 0.003 mg/m³）；一位小数会被抹成 0。

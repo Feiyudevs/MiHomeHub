@@ -5,7 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -66,7 +68,35 @@ public partial class MainViewModel
     [ObservableProperty] private string _scaleDetailWeight = "";
     [ObservableProperty] private string _scaleDetailTime = "";
     [ObservableProperty] private string _scaleDetailBadge = "";
+
+    /// <summary>体重下方那枚状态（标准 / 偏高 / 偏低…），跟 BMI 走；读不到 BMI 就不挂。</summary>
+    [ObservableProperty] private string _scaleDetailStatus = "";
+    [ObservableProperty] private bool _hasScaleDetailStatus;
+    [ObservableProperty] private bool _scaleDetailStatusGood;
+    [ObservableProperty] private bool _scaleDetailStatusWarn;
+    [ObservableProperty] private bool _scaleDetailStatusLow;
+
+    /// <summary>「相比上次下降 0.3kg」这类变化说明；第一次称重写「首次记录」。</summary>
+    [ObservableProperty] private string _scaleDetailDelta = "";
+
+    /// <summary>BMI / 体脂率两项单独一行大字，和米家报告的头部两宫格对应。</summary>
+    [ObservableProperty] private IReadOnlyList<ScaleMetricItem> _scaleDetailKeyMetrics = Array.Empty<ScaleMetricItem>();
+
+    /// <summary>人体成分组成：体水分、脂肪、骨量、蛋白质这些重量项。</summary>
+    [ObservableProperty] private IReadOnlyList<ScaleMetricItem> _scaleDetailComposition = Array.Empty<ScaleMetricItem>();
+
+    /// <summary>其余健康指标（内脏脂肪、基础代谢、肌肉率、身体年龄等）。</summary>
     [ObservableProperty] private IReadOnlyList<ScaleMetricItem> _scaleDetailMetrics = Array.Empty<ScaleMetricItem>();
+
+    /// <summary>身体类型参考图的九格（按 BMI × 体脂率铺），当前这格高亮。</summary>
+    [ObservableProperty] private IReadOnlyList<ScaleBodyTypeCell> _scaleDetailBodyTypes = Array.Empty<ScaleBodyTypeCell>();
+
+    /// <summary>参考图下面那句：这次落在哪一型，没测体脂就说暂不判断。</summary>
+    [ObservableProperty] private string _scaleDetailBodyTypeNote = "";
+
+    /// <summary>底部那行说明：平时讲成分什么时候才有，导出后就换成导出结果。</summary>
+    [ObservableProperty] private string _scaleDetailHint = ScaleDetailDefaultHint;
+    private const string ScaleDetailDefaultHint = "成分只在光脚上秤、测到阻抗的那次才有；穿袜或只称重只有体重和 BMI。";
 
     /// <summary>详情浮层左侧的记录清单：默认只列带身体成分的那几次，可切回全部。</summary>
     [ObservableProperty] private IReadOnlyList<ScaleDetailRecordItem> _scaleDetailRecords = Array.Empty<ScaleDetailRecordItem>();
@@ -472,6 +502,7 @@ public partial class MainViewModel
         _scaleDetailAll = new List<ScaleDetailRecordItem>();
         ScaleDetailOnlyComposed = true;
         _scaleDetailAll = all;
+        ScaleDetailHint = ScaleDetailDefaultHint;
         HasScaleCompositionRecords = all.Any(r => r.HasComposition);
         RebuildDetailList(keep: null);
         IsScaleDetailOpen = true;
@@ -522,47 +553,246 @@ public partial class MainViewModel
             : $"{member.Name} · {scale.Time:yyyy-MM-dd HH:mm} 称重";
         ScaleDetailBadge = scale.CompositionCount > 0
             ? $"光脚测量 · {scale.CompositionCount} 项成分"
-            : "仅体重 · 这次没有测成分";
-        ScaleDetailMetrics = BuildScaleMetrics(scale);
+            : "仅体重";
+
+        var status = BmiStatus(scale.Bmi);
+        ScaleDetailStatus = status?.Text ?? "";
+        HasScaleDetailStatus = status is not null;
+        ScaleDetailStatusGood = status?.Tone == "good";
+        ScaleDetailStatusWarn = status?.Tone == "warn";
+        ScaleDetailStatusLow = status?.Tone == "low";
+        ScaleDetailDelta = BuildScaleDelta(scale);
+
+        var groups = BuildScaleMetrics(scale);
+        ScaleDetailKeyMetrics = groups.Key;
+        ScaleDetailComposition = groups.Composition;
+        ScaleDetailMetrics = groups.Health;
+
+        var (cells, note) = BuildBodyType(scale);
+        ScaleDetailBodyTypes = cells;
+        ScaleDetailBodyTypeNote = note;
     }
+
+    /// <summary>参考图的九宫格，按「BMI 从高到低 × 体脂率从低到高」铺；两轴都读得到才高亮。</summary>
+    private static readonly string[,] BodyTypeNames =
+    {
+        { "运动员型", "偏胖", "肥胖" },
+        { "肌肉型", "健康型", "偏胖" },
+        { "苗条肌肉型", "苗条型", "隐形肥胖" }
+    };
+
+    private static (IReadOnlyList<ScaleBodyTypeCell> Cells, string Note) BuildBodyType(ScaleRecord r)
+    {
+        var row = r.Bmi <= 0 ? -1 : r.Bmi >= 24 ? 0 : r.Bmi >= 18.5 ? 1 : 2;
+        var column = r.BodyFatPercent <= 0 ? -1 : r.BodyFatPercent < 10 ? 0 : r.BodyFatPercent <= 20 ? 1 : 2;
+
+        var cells = new List<ScaleBodyTypeCell>(9);
+        for (var i = 0; i < 3; i++)
+        {
+            for (var j = 0; j < 3; j++)
+            {
+                cells.Add(new ScaleBodyTypeCell
+                {
+                    Name = BodyTypeNames[i, j],
+                    IsCurrent = i == row && j == column
+                });
+            }
+        }
+
+        // 只称了体重的那次没有体脂率，横轴定不下来，就不硬指一格
+        var note = row < 0 || column < 0
+            ? "这次没测体脂，身体类型暂不判断"
+            : $"这次属于「{BodyTypeNames[row, column]}」";
+        return (cells, note);
+    }
+
+    /// <summary>相比这次之前那次称重的变化；第一次称重就照实写「首次记录」。</summary>
+    private string BuildScaleDelta(ScaleRecord scale)
+    {
+        var same = _scaleHistory.Records
+            .Where(r => r.AccountId == scale.AccountId)
+            .OrderBy(r => r.Time)
+            .ToList();
+
+        var index = -1;
+        for (var i = 0; i < same.Count; i++)
+        {
+            if (same[i].Time != scale.Time) continue;
+            index = i;
+            break;
+        }
+        if (index <= 0) return "首次记录";
+
+        var previous = same[index - 1];
+        var diff = scale.WeightKg - previous.WeightKg;
+        if (Math.Abs(diff) < 0.05) return "与上次持平";
+
+        var days = (scale.Time.Date - previous.Time.Date).Days;
+        var when = days <= 1 ? "上次" : $"{days} 天前";
+        return $"相比{when}{(diff > 0 ? "上升" : "下降")} {Math.Abs(diff):0.0}kg";
+    }
+
+    /// <summary>体重状态：按中国成人 BMI 分段给一句，和米家报告上那枚小标同一个意思。</summary>
+    private static ScaleStatus? BmiStatus(double bmi) => bmi switch
+    {
+        <= 0 => null,
+        < 18.5 => new ScaleStatus("偏低", "low"),
+        < 24 => new ScaleStatus("标准", "good"),
+        < 28 => new ScaleStatus("偏高", "warn"),
+        _ => new ScaleStatus("肥胖", "warn")
+    };
+
+    /// <summary>内脏脂肪等级：9 级以内算标准，10–14 偏高，15 级以上提醒一下。</summary>
+    private static ScaleStatus? VisceralStatus(double level) => level switch
+    {
+        <= 0 => null,
+        <= 9 => new ScaleStatus("标准", "good"),
+        <= 14 => new ScaleStatus("偏高", "warn"),
+        _ => new ScaleStatus("警惕", "warn")
+    };
+
+    /// <summary>卡片右下角那枚状态文字，色调只有 good / warn / low 三档。</summary>
+    private readonly record struct ScaleStatus(string Text, string Tone);
 
     [RelayCommand]
     private void CloseScaleDetail() => IsScaleDetailOpen = false;
 
-    private static IReadOnlyList<ScaleMetricItem> BuildScaleMetrics(ScaleRecord r)
+    /// <summary>导出时的默认文件名：体重记录-成员-日期.csv，成员名里的非法字符换成下划线。</summary>
+    public string ScaleCsvSuggestedName()
     {
-        static ScaleMetricItem M(string label, double value, string unit, string format, bool key = false) =>
+        var member = _scaleHistory.Members.FirstOrDefault(m => m.AccountId == SelectedScaleMember);
+        var name = string.IsNullOrWhiteSpace(member?.Name) ? "成员" : member.Name.Trim();
+        foreach (var bad in Path.GetInvalidFileNameChars()) name = name.Replace(bad, '_');
+        return $"体重记录-{name}-{DateTime.Now:yyyyMMdd}.csv";
+    }
+
+    /// <summary>
+    /// 把当前成员的称重记录写成 CSV：界面挑好保存位置后调用。
+    /// 带 BOM 的 UTF-8，Excel 直接双击打开不会乱码；只读云端已有记录，不写任何数据。
+    /// </summary>
+    public void ExportScaleCsv(string path)
+    {
+        try
+        {
+            File.WriteAllText(path, BuildScaleCsv(), new UTF8Encoding(true));
+            ScaleDetailHint = "已导出：" + Path.GetFileName(path);
+            Log($"已导出称重记录：{path}");
+            RevealInExplorer(path);
+        }
+        catch (Exception ex)
+        {
+            ScaleDetailHint = "导出失败：" + ex.GetBaseException().Message;
+            Log("导出称重记录失败：" + ex.GetBaseException().Message);
+        }
+    }
+
+    private string BuildScaleCsv()
+    {
+        var member = _scaleHistory.Members.FirstOrDefault(m => m.AccountId == SelectedScaleMember);
+        var name = string.IsNullOrWhiteSpace(member?.Name) ? "成员" : member.Name.Trim();
+
+        var sb = new StringBuilder();
+        sb.AppendLine("成员,称重时间,体重(kg),BMI,体脂率(%),内脏脂肪(级),基础代谢(kcal),骨骼肌率(%),肌肉量(kg),体水分(%),蛋白质(%),骨量(kg),脂肪量(kg),去脂体重(kg),身体年龄(岁),腰臀比,标准体重(kg),水分量(kg),蛋白质重量(kg),骨骼肌指数");
+
+        // 按界面的顺序由新到旧；「只看有成分」只是浏览用的筛选，导出仍给全部记录，别把仅体重的行悄悄丢掉
+        var records = _scaleHistory.Records
+            .Where(r => r.AccountId == SelectedScaleMember)
+            .OrderByDescending(r => r.Time);
+
+        foreach (var r in records)
+        {
+            string[] cells =
+            {
+                name,
+                r.Time.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                ScaleCsvNumber(r.WeightKg, "0.0"),
+                ScaleCsvNumber(r.Bmi, "0.0"),
+                ScaleCsvNumber(r.BodyFatPercent, "0.0"),
+                ScaleCsvNumber(r.VisceralFatLevel, "0"),
+                ScaleCsvNumber(r.BasalMetabolism, "0"),
+                ScaleCsvNumber(r.SkeletalMusclePercent, "0.0"),
+                ScaleCsvNumber(r.MuscleMassKg, "0.0"),
+                ScaleCsvNumber(r.BodyWaterPercent, "0.0"),
+                ScaleCsvNumber(r.ProteinPercent, "0.0"),
+                ScaleCsvNumber(r.BoneMassKg, "0.0"),
+                ScaleCsvNumber(r.FatMassKg, "0.0"),
+                ScaleCsvNumber(r.FatFreeMassKg, "0.0"),
+                ScaleCsvNumber(r.BodyAge, "0"),
+                ScaleCsvNumber(r.WaistHipRatio, "0.00"),
+                ScaleCsvNumber(r.StandardWeightKg, "0.0"),
+                ScaleCsvNumber(r.WaterMassKg, "0.0"),
+                ScaleCsvNumber(r.ProteinMassKg, "0.0"),
+                ScaleCsvNumber(r.SkeletalMuscleIndex, "0.0")
+            };
+            sb.AppendLine(string.Join(",", cells.Select(ScaleCsvCell)));
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>这次没测到的项留空，不拿 0 冒充读数；小数点固定用「.」，别跟着系统语言变逗号。</summary>
+    private static string ScaleCsvNumber(double value, string format) =>
+        value > 0 ? value.ToString(format, CultureInfo.InvariantCulture) : "";
+
+    private static string ScaleCsvCell(string value) =>
+        value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r')
+            ? "\"" + value.Replace("\"", "\"\"") + "\""
+            : value;
+
+    /// <summary>
+    /// 按米家报告的读法分三组：带状态的三项（BMI / 体脂率 / 内脏脂肪）、人体成分组成（几项重量）、其余健康指标。
+    /// 没测到的项留「—」并变淡，不拿 0 冒充读数。
+    /// </summary>
+    private static (IReadOnlyList<ScaleMetricItem> Key, IReadOnlyList<ScaleMetricItem> Composition, IReadOnlyList<ScaleMetricItem> Health)
+        BuildScaleMetrics(ScaleRecord r)
+    {
+        static ScaleMetricItem M(string label, double value, string unit, string format,
+            bool key = false, ScaleStatus? status = null) =>
             value > 0
                 ? new ScaleMetricItem
                 {
                     Label = label,
                     Value = value.ToString(format, CultureInfo.InvariantCulture),
                     Unit = unit,
-                    IsKey = key
+                    IsKey = key,
+                    Status = status?.Text ?? "",
+                    StatusGood = status?.Tone == "good",
+                    StatusWarn = status?.Tone == "warn",
+                    StatusLow = status?.Tone == "low"
                 }
                 : new ScaleMetricItem { Label = label, Value = "—", IsKey = key, IsEmpty = true };
 
-        return new List<ScaleMetricItem>
+        // 能按通用标准判定状态的三项并成一行，别再各占一张大卡留半张空白
+        var key = new List<ScaleMetricItem>
         {
-            // 重点三项排最前：体脂率、内脏脂肪、基础代谢
+            M("BMI", r.Bmi, "", "0.0", key: true, status: BmiStatus(r.Bmi)),
             M("体脂率", r.BodyFatPercent, "%", "0.0", key: true),
-            M("内脏脂肪", r.VisceralFatLevel, "级", "0", key: true),
-            M("基础代谢", r.BasalMetabolism, "kcal", "0", key: true),
-            M("BMI", r.Bmi, "", "0.0"),
-            M("骨骼肌率", r.SkeletalMusclePercent, "%", "0.0"),
-            M("肌肉量", r.MuscleMassKg, "kg", "0.0"),
-            M("体水分", r.BodyWaterPercent, "%", "0.0"),
-            M("蛋白质", r.ProteinPercent, "%", "0.0"),
-            M("骨量", r.BoneMassKg, "kg", "0.0"),
+            M("内脏脂肪等级", r.VisceralFatLevel, "级", "0", key: true, status: VisceralStatus(r.VisceralFatLevel))
+        };
+
+        var composition = new List<ScaleMetricItem>
+        {
+            M("体水分量", r.WaterMassKg, "kg", "0.0"),
             M("脂肪量", r.FatMassKg, "kg", "0.0"),
-            M("去脂体重", r.FatFreeMassKg, "kg", "0.0"),
+            M("骨量", r.BoneMassKg, "kg", "0.0"),
+            M("蛋白质重量", r.ProteinMassKg, "kg", "0.0"),
+            M("肌肉量", r.MuscleMassKg, "kg", "0.0"),
+            M("去脂体重", r.FatFreeMassKg, "kg", "0.0")
+        };
+
+        var health = new List<ScaleMetricItem>
+        {
+            M("基础代谢率", r.BasalMetabolism, "kcal", "0"),
+            M("骨骼肌率", r.SkeletalMusclePercent, "%", "0.0"),
+            M("体水分率", r.BodyWaterPercent, "%", "0.0"),
+            M("蛋白质率", r.ProteinPercent, "%", "0.0"),
             M("身体年龄", r.BodyAge, "岁", "0"),
             M("腰臀比", r.WaistHipRatio, "", "0.00"),
             M("标准体重", r.StandardWeightKg, "kg", "0.0"),
-            M("水分量", r.WaterMassKg, "kg", "0.0"),
-            M("蛋白质重量", r.ProteinMassKg, "kg", "0.0"),
             M("骨骼肌指数", r.SkeletalMuscleIndex, "", "0.0")
         };
+
+        return (key, composition, health);
     }
 
     /// <summary>退出登录 / 切账号：清掉上一账号的称重记录，别让卡片停在别人的体重上。</summary>
