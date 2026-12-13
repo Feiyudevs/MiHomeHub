@@ -42,7 +42,7 @@ public static class CameraPlayerHost
     /// <paramref name="alert"/> 非空时按告警迷你窗开：小尺寸、只留画面 + 一行事件 + 查看详情。
     /// </summary>
     public static void Open(MainViewModel main, MijiaDevice device, bool? startMuted = null, bool secondLens = false,
-        CameraAlertNotice? alert = null)
+        CameraAlertNotice? alert = null, CameraLinkMode linkMode = CameraLinkMode.Auto)
     {
         if (string.IsNullOrEmpty(device.Did)) return;
 
@@ -59,6 +59,7 @@ public static class CameraPlayerHost
         var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted,
             () => main.CamerasForWall);
         vm.SecondLens = secondLens;
+        vm.LinkMode = linkMode;
         var window = new CameraPlayerWindow { DataContext = vm };
         Windows[did] = window;
         // 回看里换一台：窗口不重开，就地换设备（见 SwitchReviewDevice）

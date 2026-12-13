@@ -50,6 +50,27 @@ public partial class CameraWallVm : ObservableObject
     /// <summary>标题下面那行：几台、几路在播、几台离线。</summary>
     [ObservableProperty] private string _subtitle = "";
 
+    /// <summary>
+    /// 标题栏「下次连接」：入口先藏着，默认固定自动竞速。
+    /// 恢复下拉时再改回读 <see cref="AppSettingsStore.CameraWallLinkMode"/>。
+    /// </summary>
+    [ObservableProperty] private int _nextLinkMode = (int)CameraLinkMode.Auto;
+
+    public IReadOnlyList<OptionItem> LinkModeOptions { get; } =
+    [
+        new() { Label = "自动", Value = (int)CameraLinkMode.Auto },
+        new() { Label = "局域网", Value = (int)CameraLinkMode.Lan },
+        new() { Label = "打洞", Value = (int)CameraLinkMode.Punch },
+        new() { Label = "中继", Value = (int)CameraLinkMode.Relay },
+    ];
+
+    partial void OnNextLinkModeChanged(int value)
+    {
+        AppSettingsStore.SetCameraWallLinkMode(value);
+        // 屏上已有的格子一起记住新选择：它们下次点播放 / 重试时按这个走。
+        foreach (var tile in Tiles) tile.LinkMode = (CameraLinkMode)value;
+    }
+
     [ObservableProperty] private bool _hasTiles;
 
     /// <summary>屏上一格都没有时那句说明：真没摄像头，还是全被收起了。</summary>
@@ -256,7 +277,8 @@ public partial class CameraWallVm : ObservableObject
     {
         if (_disposed || tile == null || !tile.IsOnline) return;
         tile.YieldToPlayerWindow();
-        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens);
+        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens,
+            linkMode: (CameraLinkMode)NextLinkMode);
     }
 
     /// <summary>窗口关掉：每一格自己的解码、声音、录像一起收掉（录到一半的先落盘）。</summary>
@@ -527,7 +549,8 @@ public partial class CameraWallVm : ObservableObject
         if (autoStart && !CameraGo2Rtc.OnSameLan(camera.LocalIp))
             startDelayMs = _remoteAutoStarts++ * 1500;
 
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, startDelayMs);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, startDelayMs,
+            (CameraLinkMode)NextLinkMode);
         // 格子上的「放行」转给大屏统一执行；状态先按当前这一屏对齐
         tile.AllowFirewallAsync = AllowFirewall;
         tile.FirewallAllowOffered = FirewallNeedAllow;

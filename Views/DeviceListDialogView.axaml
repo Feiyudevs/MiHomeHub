@@ -135,8 +135,7 @@
                         ToolTip.Tip="{Binding TurnOffAllStatTip}" />
             </StackPanel>
         </ctl:DialogPopup.HeaderActions>
-        <!-- 内容底部留一截空白：滚到最底时最后一行不贴着裁切边，看着不像被切掉 -->
-        <StackPanel Margin="0,0,0,10">
+        <StackPanel>
             <!-- 已打开：开着的排上面，关掉一台就掉到下面那段去。
                  房间那对「全开 / 全关」贴着第一段标题的右端：有这一段就挂这段，全关着时挂下面的「未打开」 -->
             <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6"

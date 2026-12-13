@@ -27,14 +27,18 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _disposed;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
-        bool secondLens = false, bool autoStart = true, int startDelayMs = 0)
+        bool secondLens = false, bool autoStart = true, int startDelayMs = 0,
+        CameraLinkMode linkMode = CameraLinkMode.Auto)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
+        LinkMode = linkMode;
         SecondLens = secondLens;
         IsUserStopped = startStopped;
         // 摄像头台数多于同时在播的预算时，排在后面的格子先不开播，等用户自己点（点哪路就挤掉一路）
         IsQueued = !startStopped && !autoStart;
         Device.PropertyChanged += OnDeviceChanged;
+        // 云台键与方向盘跟着这一格的播放 / 悬停状态露出来
+        Ptz.PropertyChanged += OnPtzChanged;
         if (secondLens)
         {
             // 第二颗镜头这一路只负责出画面：云台归第一路，镜头也不再切（两路本来就都在屏上）
@@ -160,6 +164,15 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     /// <summary>镜头切换键：双摄才露；第二颗镜头那格不露（两路本来就都在屏上），让位给独立窗时也不露。</summary>
     public bool ShowLensSwitch => Lens.Visible && !SecondLens && !IsYielded;
+
+    /// <summary>格子右上角的云台开关：真出画面、单摄主镜头才给；第二颗镜头不归云台管。</summary>
+    public bool ShowPtzToggle => HasVideo && !SecondLens && !IsYielded;
+
+    /// <summary>
+    /// 这一格的方向盘：这台开了云台、画面真在播，且鼠标正停在这一格上才浮出来。
+    /// 一屏同时铺好几路，常驻方向盘会盖住画面；悬停才露，键位和播放窗、桌面卡是同一套。
+    /// </summary>
+    public bool ShowPtzPad => ShowPtzToggle && Ptz.Enabled && Ptz.Hover;
 
     // ===== 播放 / 停止 =====
 
@@ -330,6 +343,13 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     private void SetUserStopped(bool stopped) => IsUserStopped = stopped;
 
+    /// <summary>云台开关 / 悬停一变，这一格的方向盘和右上角那枚键跟着露 / 收。</summary>
+    private void OnPtzChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(CameraPtzPad.Enabled) or nameof(CameraPtzPad.Hover))
+            OnPropertyChanged(nameof(ShowPtzPad));
+    }
+
     partial void OnIsYieldedChanged(bool value)
     {
         OnPropertyChanged(nameof(MuteEnabled));
@@ -338,6 +358,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         OnPropertyChanged(nameof(ShowFailure));
         OnPropertyChanged(nameof(ShowLiveBadges));
         OnPropertyChanged(nameof(ShowLensSwitch));
+        OnPropertyChanged(nameof(ShowPtzToggle));
+        OnPropertyChanged(nameof(ShowPtzPad));
         OnPropertyChanged(nameof(StatusText));
     }
 
@@ -374,6 +396,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(ShowFailure));
                 OnPropertyChanged(nameof(ShowLiveBadges));
                 OnPropertyChanged(nameof(ShowLensSwitch));
+                OnPropertyChanged(nameof(ShowPtzToggle));
+                OnPropertyChanged(nameof(ShowPtzPad));
                 OnPropertyChanged(nameof(StatusText));
                 break;
             case nameof(CameraLiveBadge):
@@ -399,6 +423,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         if (_disposed) return;
         _disposed = true;
         Device.PropertyChanged -= OnDeviceChanged;
+        Ptz.PropertyChanged -= OnPtzChanged;
         Dispose();
     }
 }

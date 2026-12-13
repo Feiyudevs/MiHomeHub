@@ -17,7 +17,8 @@ namespace MiHomeHub.Services.CameraMedia;
 ///
 /// 这类设备平时在睡：不叫醒它，打洞包发过去没人接，中继会话建起来也没人往里推流——
 /// 表现出来就是「云里查得到这台设备，画面怎么都打不开」，而且时好时坏（撞上它刚好醒着就通）。
-/// 走 MIoT 的 p2p-stream.start-p2p-stream 叫一次，幂等，重复调没有副作用。
+/// 走两条路：电池门铃/猫眼先发家庭 RPC 的 wakeup / wakeup_host（米家插件就是这么叫的），
+/// 其余电池设备再试 MIoT 的 p2p-stream.start-p2p-stream 叫一次，幂等，重复调没有副作用。
 /// </summary>
 public static class CameraWake
 {
@@ -43,8 +44,10 @@ public static class CameraWake
     /// </summary>
     public static async Task<bool> EnsureAwakeAsync(MijiaDevice device, CancellationToken ct = default)
     {
-        if (!device.IsBatteryCamera) return false;
+        if (!device.IsBatteryCamera && WakeMethod(device.Model) is null) return false;
         if (SameLan(device.LocalIp)) return false;
+
+        var method = WakeMethod(device.Model);
 
         lock (Gate)
         {
@@ -52,6 +55,12 @@ public static class CameraWake
                 && Environment.TickCount64 - stamp < MinGapMs) return false;
             LastCall[device.Did] = Environment.TickCount64;
         }
+
+        // 门铃 / 猫眼的 Wi-Fi 控制器本来就报在线，真正睡的是视频主机；
+        // MIoT 规格里没有 p2p-stream 动作，只能发插件同款 wakeup_host。
+        if (method is { } wakeMethod &&
+            await WakeRpcAsync(device, device.Model, wakeMethod, ct).ConfigureAwait(false))
+            return true;
 
         var action = await ResolveAsync(device, ct).ConfigureAwait(false);
         if (action is not { } hit) return false;
@@ -75,6 +84,46 @@ public static class CameraWake
         catch (Exception ex)
         {
             CameraOpenLog.Write($"唤醒失败 {device.Name}：{ex.GetBaseException().Message}");
+            return false;
+        }
+    }
+
+    /// <summary>电池门铃 / 猫眼的唤醒方法；其他电池设备返回 null，继续走 MIoT。</summary>
+    private static string? WakeMethod(string? model)
+    {
+        if (string.IsNullOrEmpty(model)) return null;
+        if (string.Equals(model, "madv.cateye.mi3iot", StringComparison.Ordinal)) return "wakeup_host";
+        return model.Contains(".cateye.", StringComparison.Ordinal) ? "wakeup" : null;
+    }
+
+    /// <summary>
+    /// 家庭 RPC 唤醒。madv.cateye.mi3iot 要把 model 和 params.params.video 一起带上，
+    /// 其他猫眼只带 params.video；请求体和原插件一致才能真的叫醒视频主机。
+    /// </summary>
+    private static async Task<bool> WakeRpcAsync(
+        MijiaDevice device, string model, string method, CancellationToken ct)
+    {
+        var auth = MijiaAuth.LoadOrEmpty();
+        if (string.IsNullOrEmpty(auth.Auth.ServiceToken)) return false;
+
+        object request = string.Equals(model, "madv.cateye.mi3iot", StringComparison.Ordinal)
+            ? new { id = 1, method, model, @params = new { @params = new { video = "1" } } }
+            : new { id = 1, method, @params = new { video = "1" } };
+        try
+        {
+            using var client = new MijiaClient(auth);
+            await client.HomeRpcAsync(device.Did, request).ConfigureAwait(false);
+            CameraOpenLog.Write($"开流前先唤醒 {device.Name} method={method}");
+            await Task.Delay(900, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            CameraOpenLog.Write($"唤醒失败 {device.Name} method={method}：{ex.GetBaseException().Message}");
             return false;
         }
     }

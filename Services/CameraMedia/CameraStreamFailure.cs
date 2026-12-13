@@ -130,6 +130,9 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             || lower.Contains("i/o timeout")
             || lower.Contains("timed out")
             || lower.Contains("timeout")
+            // 控制通道 0x100 没等到应答：多数是链路抖动 / 中继还没把设备带进来，
+            // 再握一次往往就好，不能当成配置错误直接放弃。
+            || lower.Contains("can't send command")
             || lower.Contains("forcibly closed")
             || lower.Contains("connection reset")
             || lower.Contains("broken pipe")

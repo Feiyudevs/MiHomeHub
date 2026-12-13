@@ -180,6 +180,9 @@
                       Exclude="web3d\dist\plan.local.json;web3d\dist\plan.json;web3d\dist\plan.current.json"
                       LogicalName="web3d/%(RecursiveDir)%(Filename)%(Extension)"
                       Condition="$(CameraAssetRid.StartsWith('win')) And Exists('web3d\dist\index.html')" />
+    <!-- 各机型支持的清晰度档位（按米家 MISS 档案整理，0 自动 / 1 流畅 / 2 高清 / 3 超清）。
+         老机型只支持 0/1，盲发 3 会一直黑屏；启动时按型号取候选，不靠猜。 -->
+    <EmbeddedResource Include="Assets\camera\camera-qualities.json" LogicalName="MiHomeHub.camera.camera-qualities.json" />
     <!-- 传递依赖 Avalonia.Desktop → Tmds.DBus.Protocol 0.21.2 带高危公告
          GHSA-xrw6-gwf8-vvr9（只在 Linux 的 DBus 通路上用得上，这里只把版本抬到已修复的 0.21.3）。 -->
     <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />

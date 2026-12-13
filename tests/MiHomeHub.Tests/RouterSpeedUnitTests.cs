@@ -77,4 +77,12 @@ public class RouterSpeedUnitTests
         var prop = RouterSpec().Properties.Single(p => p.Name == "download-speed");
         Assert.Equal("KB/s", prop.Unit);
     }
+
+    [Fact]
+    public void CardTagText_MarksDownloadAndUploadDirection()
+    {
+        Assert.Equal("↓ 5.12 MB/s", CardMetricsCatalog.TagText("download-speed", "5.12 MB/s"));
+        Assert.Equal("↑ 1.2 MB/s", CardMetricsCatalog.TagText("upload-speed", "1.2 MB/s"));
+        Assert.Equal("8 台", CardMetricsCatalog.TagText("connected-device-number", "8 台"));
+    }
 }

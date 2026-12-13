@@ -12,6 +12,7 @@ namespace MiHomeHub.Services;
 /// <summary>
 /// 设备列表本地缓存，落在 %APPDATA%\Feiyu\MiHomeHub\data 下。
 /// 启动先读缓存秒开，联网成功后再写回；网络失败时继续用上次列表。
+/// 只缓存设备本身（名称 / 房间 / 型号等），开关状态不参与序列化：启动一律按关显示，等状态回读再点亮。
 /// 多账号起按账号分文件（devices-&lt;uid&gt;.json）：切号后不会把上一个账号的设备当秒开数据铺出来。
 /// </summary>
 public static class DeviceCacheStore
@@ -42,9 +43,6 @@ public static class DeviceCacheStore
     /// <summary>缓存格式版本：2 起带外层对象，1 是裸数组。</summary>
     private const int FormatVersion = 2;
 
-    /// <summary>上次 <see cref="Load"/> 读到的是不是老格式裸数组。</summary>
-    public static bool LastLoadWasLegacy { get; private set; }
-
     /// <summary>落盘形状。老版本直接写裸数组，没有版本号。</summary>
     private sealed class Payload
     {
@@ -55,7 +53,6 @@ public static class DeviceCacheStore
 
     public static List<MijiaDevice>? Load()
     {
-        LastLoadWasLegacy = false;
         try
         {
             var path = FilePath;
@@ -72,12 +69,10 @@ public static class DeviceCacheStore
             var text = File.ReadAllText(path);
             if (string.IsNullOrWhiteSpace(text)) return null;
 
-            // 老格式：裸数组。里面的 isOn 是「上次启动、状态回读之前」写下的快照，
-            // 而且每次启动都会在回读前被原样写回，所以永远是同一份旧状态——
-            // 开屏灯先亮一下再灭就是它。交给调用方按未知处理。
+            // 老格式：裸数组。里面即使带着 isOn 也会被忽略（开关状态不参与反序列化），
+            // 设备列表照常可用；开关按关显示，等状态回读再点亮。
             if (text.TrimStart().StartsWith('['))
             {
-                LastLoadWasLegacy = true;
                 var legacy = JsonSerializer.Deserialize<List<MijiaDevice>>(text, Json);
                 return legacy is { Count: > 0 } ? legacy : null;
             }

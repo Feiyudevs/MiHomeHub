@@ -171,7 +171,7 @@
     </UserControl.Styles>
 
     <ctl:DialogPopup CardWidth="672" CardMaxHeight="740"
-                     ContentMargin="28,16,6,6"
+                     ContentMargin="28,16,6,26"
                      Title="{Binding SceneEditTitle}"
                      Subtitle="{Binding SceneEditSubtitle}"
                      IsOpen="{Binding IsSceneEditorOpen}"

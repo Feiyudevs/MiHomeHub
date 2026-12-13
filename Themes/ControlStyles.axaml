@@ -138,6 +138,9 @@
             </Setter>
         </Style>
         <!-- ======== 按钮 ======== -->
+        <!-- 三套动作钮（主 / 次 / 危险）同一副骨架：高 34、内距 16、13 号字、整枚胶囊。
+             圆角 17 = 半高，和 BtnGhost、安装器主钮、图标胶囊同一套形状语言；
+             以前主钮是 10 的圆角方块，和旁边的次要钮一圆一方，并排看着像两套设计 -->
         <Style Selector="Button.BtnPrimary">
             <Setter Property="Height" Value="34"/>
             <Setter Property="Padding" Value="16,0"/>
@@ -147,7 +150,7 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource MainActionBrush}"
+                    <Border Name="Bd" CornerRadius="17" Background="{DynamicResource MainActionBrush}"
                             BoxShadow="0 2 8 #00000040"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Content="{TemplateBinding Content}"
@@ -244,7 +247,7 @@
         <Style Selector="Button.AddChip:disabled /template/ Border#Bd">
             <Setter Property="Opacity" Value="0.45"/>
         </Style>
-        <!-- 危险动作钮（删除）：结构与 BtnGhost 一致，正红文字 + 悬停淡红底 -->
+        <!-- 危险动作钮（删除）：结构和形状都跟 BtnGhost 一致，正红文字 + 悬停淡红底 -->
         <Style Selector="Button.BtnDanger">
             <Setter Property="Height" Value="34"/>
             <Setter Property="Padding" Value="16,0"/>
@@ -253,7 +256,7 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource Surface4Brush}"
+                    <Border Name="Bd" CornerRadius="17" Background="{DynamicResource Surface4Brush}"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Name="Cp" Content="{TemplateBinding Content}"
                                           TextBlock.Foreground="{DynamicResource DangerBrush}"
@@ -320,7 +323,7 @@
             <Setter Property="Width" Value="36"/>
             <Setter Property="Height" Value="36"/>
             <Setter Property="Margin" Value="2,0,0,0"/>
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TitleIconBrush}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
@@ -394,7 +397,7 @@
             <Setter Property="Width" Value="36"/>
             <Setter Property="Height" Value="36"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TitleIconBrush}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
@@ -2129,11 +2132,13 @@
                                                               Converter={x:Static ObjectConverters.IsNotNull}}"/>
                                 <!-- 右外距缩到 6：把滚动条推到卡片内侧边缘，不再压在卡片上；
                                      正文右侧补 16 内距，正文可用宽度与卡片位置都和原来完全一致 -->
-                                <ScrollViewer Name="DialogScroll" Grid.Row="2" Margin="{TemplateBinding ContentMargin}"
+                                <!-- 正文外边距由控件拆着用（DialogPopup.ApplyContentMargin）：左/上/右压在这里，
+                                     下边距挂到 DialogBody 上，属于滚动内容——滚到底才露出，不会把末行切掉 -->
+                                <ScrollViewer Name="DialogScroll" Grid.Row="2"
                                               ClipToBounds="True"
                                               VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled">
-                                    <ContentPresenter Content="{TemplateBinding Content}" Margin="0,0,16,0"/>
+                                    <ContentPresenter Name="DialogBody" Content="{TemplateBinding Content}" Margin="0,0,16,0"/>
                                 </ScrollViewer>
                                 <!-- 底部常驻操作区：正文滚到哪都在，Footer 为空时整行高度为 0、不占位 -->
                                 <ContentPresenter Grid.Row="3" Content="{TemplateBinding Footer}"

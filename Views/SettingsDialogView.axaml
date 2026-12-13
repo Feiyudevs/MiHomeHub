@@ -54,7 +54,7 @@
                      CardWidth="900"
                      CardHeight="640"
                      CardMaxHeight="640"
-                     ContentMargin="28,18,6,0">
+                     ContentMargin="28,18,6,26">
         <StackPanel Classes="SetArea">
             <!-- 顶部分栏：按「改的是什么」分，不按「出现在哪个页面」分
                  通用 = 行为与文件落点 / 设备 = 设备表与语音 / 摄像头 = 观看、告警与落点 / 外观 = 长相 / 桌面组件 = 桌面上有什么、怎么排怎么点 / 关于 = 身份、版本、更新与隐私 -->
@@ -344,7 +344,7 @@
                         <!-- 画面与存储：看哪条链路、截下来的东西存哪 -->
                         <StackPanel Spacing="12">
                             <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="默认只在内网看；摄像头和电脑不在同一网络时不会自动改走云端，要远程看就选「局域网 + 云端」">
+                                  ToolTip.Tip="默认在家走局域网直连、出门自动走云端；不想让画面出内网就选「仅局域网」">
                                 <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Panel Width="24" Height="24">
@@ -355,7 +355,7 @@
                                 <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                     <TextBlock Text="观看方式" FontSize="13.5" FontWeight="Normal"
                                                Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="默认只在内网，出门再切云端"
+                                    <TextBlock Text="在家直连，出门自动走云端"
                                                Classes="Hint Sub" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="150"

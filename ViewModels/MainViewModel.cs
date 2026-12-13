@@ -205,20 +205,14 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// 是否已经拿到过一次云端真实的开关状态（首拍状态回读成功）。
-    /// 开屏先铺本地缓存，缓存里的 IsOn 只是上次运行留下的快照，真实值要等第一拍回读；
+    /// 设备列表缓存里不存开关状态，铺上屏时一律先按「关」显示，真实值要等第一拍回读；
     /// 在这之前侧栏房间的小灯泡与首页「N 盏灯亮着」一律不点亮，
-    /// 免得缓存说「亮着」、真值却是「关着」时，灯泡亮一下又灭。
+    /// 等真值回来再一起出现。
     /// </summary>
     private bool _lightStateKnown;
 
     /// <summary>搜索防抖：连续输入只在静默 250ms 后重滤一次，避免每键全量 Clear+Add。</summary>
     private IDisposable? _searchDebounce;
-
-    /// <summary>
-    /// 开关状态回填后延迟写一次设备缓存。缓存里的 isOn 必须是最后一次读到的真值：
-    /// 只在启动时写的话，写进去的还是上次启动、状态回读之前的旧快照，下次开屏又会先亮一下再灭。
-    /// </summary>
-    private IDisposable? _deviceCacheSaveTimer;
 
     /// <summary>状态轮询：10 秒一拍，每 4 拍顺带刷新温湿度读数。</summary>
     private DispatcherTimer? _pollTimer;
@@ -356,10 +350,10 @@ public partial class MainViewModel : ObservableObject
     /// <summary>启动加载完设备后，有掉线设备就弹一条提示；点提示直接打开离线清单。</summary>
     [ObservableProperty] private bool _offlineReminderOnStart = AppSettingsStore.OfflineReminderOnStart;
 
-    /// <summary>摄像头画面通道：0 仅局域网（默认）/ 1 仅云端 / 2 都能看。</summary>
+    /// <summary>摄像头画面通道：0 仅局域网 / 1 仅云端 / 2 局域网 + 云端（默认）。</summary>
     [ObservableProperty] private int _cameraViewScope = AppSettingsStore.CameraViewScope;
 
-    /// <summary>设置页「观看方式」下拉：默认只走局域网，要远程看再换成「都能看」。</summary>
+    /// <summary>设置页「观看方式」下拉：默认局域网 + 云端（同网直连、出门自动走云端），也能手动收紧成仅局域网。</summary>
     public IReadOnlyList<OptionItem> CameraViewScopeOptions { get; } =
     [
         new() { Label = "仅局域网", Value = AppSettingsStore.CameraViewLan },
@@ -1944,7 +1938,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>换到配对的服务凭证后再建客户端（凭证顺序反了会被判 auth error）。</summary>
     private async Task InitClientAsync(bool refreshToken = true)
     {
-        // 先铺上次缓存的设备，联网成功后整表替换，避免开屏干等
+        // 先铺上次缓存的设备列表（缓存里只有设备，开关状态不落盘），联网成功后整表替换，避免开屏干等
         ApplyCachedDevices();
         // 没有缓存时 TotalCount 仍为 0，这里提前置加载态，让概览/设备骨架在刷 token 的等待期就出现
         BeginInitialSync();
@@ -1987,11 +1981,13 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>读 %APPDATA% 下的设备缓存直接上屏；没有缓存则静默跳过。</summary>
+    /// <summary>
+    /// 读 %APPDATA% 下的设备列表缓存直接上屏；没有缓存则静默跳过。
+    /// 缓存只记设备（名称 / 房间 / 型号等），开关状态从不落盘：铺上屏时一律是关，
+    /// 等这一轮的真实状态回读回来再按真值点亮。
+    /// </summary>
     private void ApplyCachedDevices()
     {
-        // 缓存里的开关状态只是上次留下的快照，不算确认：铺缓存时收回灯泡，
-        // 等这一轮的真实状态回读回来再按真值点亮。
         _lightStateKnown = false;
         var cached = DeviceCacheStore.Load();
         if (cached == null) return;
@@ -2002,13 +1998,11 @@ public partial class MainViewModel : ObservableObject
                 .Where(d => string.IsNullOrEmpty(d.HomeId) || d.HomeId == keepHome || d.HomeId == "shared")
                 .ToList();
         if (cached.Count == 0) return;
-        foreach (var d in cached) d.ApplyLegacyDefaults();
-        // 老格式缓存里的 isOn 是一份会被反复写回的旧快照，灯类设备按未知处理：
-        // 开屏不先点亮，等这一轮真实状态回读回来再按真值显示。
-        if (DeviceCacheStore.LastLoadWasLegacy)
+        foreach (var d in cached)
         {
-            foreach (var d in cached)
-                if (d.IsLight) d.IsOn = false;
+            d.ApplyLegacyDefaults();
+            // 老缓存文件里可能还带着上一版的 isOn：一律按关处理，不拿上次的状态铺屏
+            d.IsOn = false;
         }
         Dispatcher.UIThread.Post(() =>
         {
@@ -2028,23 +2022,8 @@ public partial class MainViewModel : ObservableObject
                 RefreshSpeakers();
             }, DispatcherPriority.Background);
         });
-        Log($"已加载本地缓存的 {cached.Count} 个设备");
+        Log($"已加载本地缓存的 {cached.Count} 个设备（开关按关显示）");
         _ = LoadIconsAsync(cached);
-    }
-
-    /// <summary>
-    /// 开关状态变了就把设备缓存补写一遍（合并 1.5 秒内的连续变化）。
-    /// 只靠启动时那一次保存的话，落盘的是状态回读之前的旧快照，下次开屏还是会先显示旧状态。
-    /// </summary>
-    private void ScheduleDeviceCacheSave()
-    {
-        _deviceCacheSaveTimer?.Dispose();
-        _deviceCacheSaveTimer = DispatcherTimer.RunOnce(() =>
-        {
-            var snapshot = _allDevices.ToList();
-            if (snapshot.Count > 0)
-                _ = Task.Run(() => DeviceCacheStore.Save(snapshot));
-        }, TimeSpan.FromSeconds(1.5));
     }
 
     /// <summary>刷新：先刷家庭列表，再只拉「当前选中家庭」的设备（不是所有家庭混在一起）。</summary>
@@ -2176,7 +2155,7 @@ public partial class MainViewModel : ObservableObject
 
             // 网络请求的 await 会在线程池回来，ObservableCollection 的增删必须切回 UI 线程，
             // 否则 ItemsControl 收不到集合通知，页面上就一个卡片都不显示。
-            // 设备到手就先渲染并落盘，开关状态和场景随后补，不让用户干等
+            // 设备到手就先渲染并落盘设备列表，开关状态和场景随后补，不让用户干等
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 // 整块都在 UI 线程同步跑（卡片集合、房间、场景、筛选），慢起来就是首屏那一下卡顿
@@ -2221,6 +2200,7 @@ public partial class MainViewModel : ObservableObject
 
             // 合并后的实例（旧对象被复用），后续图标/规格/状态都回填到它们身上
             var devices = _allDevices;
+            // 只落设备列表（开关状态已不进序列化），供下次启动秒开
             _ = Task.Run(() => DeviceCacheStore.Save(devices.ToList()));
 
             // 先按旧版 siid 兜底读一次状态，规格解析完再用真实 iid 校正一遍
@@ -2251,7 +2231,12 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"拉取设备失败：{ex.Message}");
-            // 断网/接口失败时若还没铺上屏，再兜一次缓存
+            TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
+            {
+                ["ok"] = false,
+                ["ms"] = (int)Math.Min(sw.ElapsedMilliseconds, 60000),
+            });
+            // 断网/接口失败时若还没铺上屏，再兜一次缓存列表（开关仍按关显示）
             if (!HasDevices) ApplyCachedDevices();
             // 这轮拿不到数据，后台读数链不会启动，骨架要在这里收尾，不能让它一直转
             FinishInitialSync();
@@ -2909,16 +2894,11 @@ public partial class MainViewModel : ObservableObject
                 touched = true;
             }
             // 只有这一拍真的读到了灯的开/关值，才认定开关状态可信：
-            // 缓存快照、没回包或兜底 siid 读回空值都不算——否则首拍假值会先把灯泡点亮一次，
+            // 缓存里不带状态、没回包或兜底 siid 读回空值都不算——否则首拍假值会先把灯泡点亮一次，
             // 等规格解析后用真 iid 校正再灭，正是要消掉的那一下闪。
             var armingNow = lightConfirmed && !_lightStateKnown;
             if (lightConfirmed) _lightStateKnown = true;
-            if (touched)
-            {
-                UpdateStats();
-                // 读到新的开关真值：把缓存补写一遍，下次启动不用再按旧快照先亮一下
-                ScheduleDeviceCacheSave();
-            }
+            if (touched) UpdateStats();
             else if (armingNow) SyncRoomLightBulbs();
             // 空气读数在快拍里也能到货：变了就单独刷一次小卡，不用等下一拍慢速重算；
             // 但小卡属于「数据看板」，开了「更新频率」时要跟着看板的节奏走
@@ -3032,6 +3012,8 @@ public partial class MainViewModel : ObservableObject
                 d.UploadKbps = CardMetricsCatalog.RawValue(prop, raw);
             var text = CardMetricsCatalog.FormatRaw(prop, raw,
                 EnergyScaleStore.RatioOf(ScaleKind.Network, d.TargetDid));
+            // 路由器下载 / 上传两枚标签都是「数字 + 单位」：套上 ↑ / ↓，卡片上一眼分清方向
+            text = CardMetricsCatalog.TagText(metricKey, text);
             // 电水壶报的是水温，卡片上单写「55℃」会被当成室温
             if (d.IsKettle && metricKey == "temperature") text = $"水温 {text}";
             if (!d.CardMetricTexts.TryGetValue(metricKey, out var old) || old != text)

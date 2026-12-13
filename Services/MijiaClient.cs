@@ -1417,6 +1417,13 @@ public class MijiaClient : IDisposable
         return map;
     }
 
+    /// <summary>
+    /// 家庭 RPC：给电池门铃/猫眼发唤醒（wakeup / wakeup_host）。
+    /// 这类设备平时在睡，规格里也没有可执行的 p2p-stream 动作，只能走这条老接口。
+    /// </summary>
+    public Task<JsonElement> HomeRpcAsync(string did, object request) =>
+        RequestAsync($"/home/rpc/{Uri.EscapeDataString(did)}", request);
+
     /// <summary>执行规格动作：米家 action 接口的 params 是单个对象，不是 prop/set 那样的数组。</summary>
     public Task RunActionAsync(string did, int siid, int aiid) =>
         RunActionWithParamsAsync(did, siid, aiid, null);

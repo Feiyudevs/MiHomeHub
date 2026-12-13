@@ -103,6 +103,33 @@ public partial class CameraWallWindow : Window
         vm.OpenTile(tile);
     }
 
+    // ===== 云台方向键：和播放窗、桌面卡共用 CameraPtzPad / CameraPtzInput =====
+
+    /// <summary>鼠标停进某一格：这一格的方向盘浮出来（开没开云台由格子自己的 Ptz.Enabled 决定）。</summary>
+    private void OnTilePointerEntered(object? sender, PointerEventArgs e)
+    {
+        if (sender is Control { DataContext: CameraWallTileVm tile }) tile.Ptz.Hover = true;
+    }
+
+    /// <summary>鼠标离开这一格：收起方向盘，正在转的也补一条停。</summary>
+    private void OnTilePointerExited(object? sender, PointerEventArgs e)
+    {
+        if (sender is Control { DataContext: CameraWallTileVm tile }) CameraPtzInput.Leave(tile.Ptz);
+    }
+
+    private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
+        => CameraPtzInput.Press(GetTilePtz(sender), sender as Border, e);
+
+    private void OnPtzReleased(object? sender, PointerReleasedEventArgs e)
+        => CameraPtzInput.Release(GetTilePtz(sender), sender as Border, e);
+
+    private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
+        => CameraPtzInput.CaptureLost(GetTilePtz(sender), sender as Border, e);
+
+    /// <summary>方向键在格子的模板里，DataContext 就是那一格的视图模型。</summary>
+    private static CameraPtzPad? GetTilePtz(object? sender)
+        => (sender as Control)?.DataContext is CameraWallTileVm tile ? tile.Ptz : null;
+
     private static bool IsWithinButton(object? source)
     {
         var current = source as Visual;

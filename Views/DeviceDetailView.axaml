@@ -1226,9 +1226,10 @@
                            Text="在网关「自动化极客版」里绑的自动化只在网关本地运行：这里读不到，点了也不会替你执行。" />
             </StackPanel>
         </Border>
-        <!-- 水阀 / 阀门类：规格里往往就是一个单路 switch（lemesh 水阀报的是 device:switch），
-             语义却是水路通断，而且通断方向不一定对应「开＝通水」。
-             不铺 240 的键帽，一张卡只用「通水 / 断水」说话，方向按本机接线点一次记住 -->
+        <!-- 水阀 / 燃气阀这类阀门：规格里往往就是一个单路 switch（lemesh 水阀报的是 device:switch），
+             语义却是阀门通断，而且通断方向不一定对应「开＝通」。
+             不铺 240 的键帽，一张卡只用「通水 / 通气」这组词说话，方向按本机接线点一次记住；
+             名字里认不出是水还是气时退回「开启 / 关闭」 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.IsValveDevice}">
             <StackPanel Spacing="11">
@@ -1243,17 +1244,17 @@
                 </Grid>
                 <Border Classes="SegTrack">
                     <UniformGrid Columns="2">
-                        <Button Classes="SegBtn" Content="通水" VerticalAlignment="Center"
+                        <Button Classes="SegBtn" Content="{Binding DrawerDevice.ValveOpenLabel}" VerticalAlignment="Center"
                                 Classes.is-on="{Binding DrawerDevice.ValveWaterOn}"
                                 Command="{Binding ValveWaterOnCommand}"
                                 IsEnabled="{Binding !DrawerDevice.IsBusy}" />
-                        <Button Classes="SegBtn" Content="断水" VerticalAlignment="Center"
+                        <Button Classes="SegBtn" Content="{Binding DrawerDevice.ValveCloseLabel}" VerticalAlignment="Center"
                                 Classes.is-on="{Binding !DrawerDevice.ValveWaterOn}"
                                 Command="{Binding ValveWaterOffCommand}"
                                 IsEnabled="{Binding !DrawerDevice.IsBusy}" />
                     </UniformGrid>
                 </Border>
-                <!-- 接线方向：同一颗继电器的开 / 关对应到通水还是断水，各家阀不一样，按设备记住。
+                <!-- 接线方向：同一颗继电器的开 / 关对应到阀门通还是断，各家阀不一样，按设备记住。
                      用一句话说清当前怎么接，只留一个「换一下」——两枚并排的选项太像动作按钮，点错就全反了 -->
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                     <TextBlock Classes="Hint" Text="接线方向" VerticalAlignment="Center" />
@@ -1262,7 +1263,7 @@
                     <Button Grid.Column="2" Classes="BtnGhost" Height="24" Padding="9,0" FontSize="11.5"
                             VerticalAlignment="Center" Content="不对？换一下"
                             Command="{Binding SwitchValveDirectionCommand}"
-                            ToolTip.Tip="本机这只阀是断电通水还是通电通水；点一次按设备记住，状态跟着反过来" />
+                            ToolTip.Tip="本机这只阀的接线方向；点一次按设备记住，状态跟着反过来" />
                 </Grid>
             </StackPanel>
         </Border>

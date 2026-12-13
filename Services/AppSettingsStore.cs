@@ -199,13 +199,20 @@ public static class AppSettingsStore
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
 
     /// <summary>
-    /// 摄像头实时画面的通道：0 = 仅局域网（默认）/ 1 = 仅云端 / 2 = 局域网 + 云端。
-    /// 默认只走局域网直连，不在同一网络时不自动改走云端，免得用户不知道自己被云端中继了。
+    /// 摄像头实时画面的通道：0 = 仅局域网 / 1 = 仅云端 / 2 = 局域网 + 云端（默认）。
+    /// 默认同网走局域网直连、不在同一网络时自动走云端，出门不用再手动切通道；
+    /// 不想让画面出内网的用户可以自己改回「仅局域网」。
     /// </summary>
-    public static int CameraViewScope { get; private set; } = 0;
+    public static int CameraViewScope { get; private set; } = CameraViewBoth;
     public const int CameraViewLan = 0;
     public const int CameraViewCloud = 1;
     public const int CameraViewBoth = 2;
+
+    /// <summary>
+    /// 监控大屏标题栏「下次连接」：0 自动 / 1 局域网 / 2 打洞 / 3 中继。
+    /// 只作用于大屏之后新开的画面，不动全局观看方式。
+    /// </summary>
+    public static int CameraWallLinkMode { get; private set; }
 
     /// <summary>打开摄像头实时画面时默认静音；关掉则接上就出声。</summary>
     public static bool CameraMuteOnOpen { get; private set; } = true;
@@ -484,20 +491,20 @@ public static class AppSettingsStore
     }
 
     /// <summary>
-    /// 阀门的水路方向：key = 阀门 did，value = true 表示「设备关闭＝通水」（常开阀，通电才断水），
-    /// false 表示「设备打开＝通水」。米家里报成单路 switch 的水阀多是靠继电器带一只阀，
-    /// 通断和通水方向不一定对应，只能按实际接线记；缺键按「关＝通水」。
+    /// 阀门的通断方向：key = 阀门 did，value = true 表示「设备关闭＝阀通」（常开阀，通电才断），
+    /// false 表示「设备打开＝阀通」。米家里报成单路 switch 的水阀、燃气阀多是靠继电器带一只阀，
+    /// 通断和阀门方向不一定对应，只能按实际接线记；缺键按「关＝通」。
     /// </summary>
     private static Dictionary<string, bool> _valveWaterWhenOff = new(StringComparer.Ordinal);
 
-    /// <summary>这台阀门是不是「关闭＝通水」；没记过时按通水在关闭侧（常开阀）兜底。</summary>
+    /// <summary>这台阀门是不是「关闭＝通」；没记过时按通在关闭侧（常开阀）兜底。</summary>
     public static bool GetValveWaterWhenOff(string did)
     {
         if (string.IsNullOrEmpty(did)) return true;
         return _valveWaterWhenOff.TryGetValue(did, out var v) ? v : true;
     }
 
-    /// <summary>记下这台阀门的水路方向。</summary>
+    /// <summary>记下这台阀门的通断方向。</summary>
     public static void SetValveWaterWhenOff(string did, bool waterWhenOff)
     {
         if (string.IsNullOrEmpty(did)) return;
@@ -643,6 +650,8 @@ public static class AppSettingsStore
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("cameraViewScope", out var viewScope) && viewScope.ValueKind == JsonValueKind.Number)
                 CameraViewScope = Math.Clamp(viewScope.GetInt32(), CameraViewLan, CameraViewBoth);
+            if (root.TryGetProperty("cameraWallLinkMode", out var wallLinkMode) && wallLinkMode.ValueKind == JsonValueKind.Number)
+                CameraWallLinkMode = Math.Clamp(wallLinkMode.GetInt32(), 0, 3);
             if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("toastDismissSeconds", out var toastDismiss) && toastDismiss.ValueKind == JsonValueKind.Number)
@@ -1047,6 +1056,15 @@ public static class AppSettingsStore
         var value = Math.Clamp(scope, CameraViewLan, CameraViewBoth);
         if (CameraViewScope == value) return;
         CameraViewScope = value;
+        Save();
+    }
+
+    /// <summary>改监控大屏「下次连接」档位：只影响大屏新开的画面。</summary>
+    public static void SetCameraWallLinkMode(int mode)
+    {
+        var value = Math.Clamp(mode, 0, 3);
+        if (CameraWallLinkMode == value) return;
+        CameraWallLinkMode = value;
         Save();
     }
 
@@ -2041,6 +2059,7 @@ public static class AppSettingsStore
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
             cameraViewScope = CameraViewScope,
+            cameraWallLinkMode = CameraWallLinkMode,
             cameraEventAlerts = CameraEventAlerts,
             toastDismissSeconds = ToastDismissSeconds,
             toastDismissCustomSeconds = ToastDismissCustomSeconds,

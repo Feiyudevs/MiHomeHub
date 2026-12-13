@@ -115,9 +115,44 @@ internal static class ProbeLauncher
             var rest = args.Skip(crp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
             var did = rest.Length > 0 ? rest[0] : null;
             var count = rest.Length > 1 && int.TryParse(rest[1], out var n) ? n : 30;
+            var priorScope = Services.AppSettingsStore.CameraViewScope;
+            Services.AppSettingsStore.SetCameraViewScope(Services.AppSettingsStore.CameraViewBoth);
             Services.CameraMedia.CameraGo2Rtc.ForceCloud = true;
             Console.WriteLine("连接方式：云端信令 + 打洞（强制）");
-            Services.CameraMedia.CameraLiveProbe.RunAsync(did, count).GetAwaiter().GetResult();
+            try
+            {
+                Services.CameraMedia.CameraLiveProbe.RunAsync(did, count).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                Services.CameraMedia.CameraGo2Rtc.ForceCloud = false;
+                Services.AppSettingsStore.SetCameraViewScope(priorScope);
+            }
+            return true;
+        }
+
+        // 远端并发自检（只读）：中继与打洞同时起跑，先到先得。
+        var crrp = Array.FindIndex(args, a => a.Equals("--camera-race-probe", StringComparison.OrdinalIgnoreCase));
+        if (crrp >= 0)
+        {
+            var rest = args.Skip(crrp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : null;
+            var count = rest.Length > 1 && int.TryParse(rest[1], out var n) ? n : 20;
+            var priorScope = Services.AppSettingsStore.CameraViewScope;
+            Services.AppSettingsStore.SetCameraViewScope(Services.AppSettingsStore.CameraViewBoth);
+            Services.CameraMedia.CameraGo2Rtc.ForceCloud = true;
+            Services.CameraMedia.CameraGo2Rtc.ForceRace = true;
+            Console.WriteLine("连接方式：中继 + 打洞并发（强制）");
+            try
+            {
+                Services.CameraMedia.CameraLiveProbe.RunAsync(did, count).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                Services.CameraMedia.CameraGo2Rtc.ForceRace = false;
+                Services.CameraMedia.CameraGo2Rtc.ForceCloud = false;
+                Services.AppSettingsStore.SetCameraViewScope(priorScope);
+            }
             return true;
         }
 

@@ -948,7 +948,7 @@ index 1e57842..a81f832 100644
  	switch r.Method {
  	case "GET":
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..8c792af 100644
+index 3113632..3282653 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
 @@ -4,10 +4,17 @@ import (
@@ -969,20 +969,40 @@ index 3113632..8c792af 100644
  	"time"
  
  	"github.com/AlexxIT/go2rtc/pkg/tutk"
-@@ -55,7 +62,27 @@ func NewClient(rawURL string) (*Client, error) {
+@@ -55,7 +62,48 @@ func NewClient(rawURL string) (*Client, error) {
  	var conn Conn
  	switch s := query.Get("vendor"); s {
  	case "cs2":
 -		conn, err = cs2.Dial(u.Host, query.Get("transport"))
 +		// p2p=cloud: the camera is not on our LAN. Ask the CS2 rendezvous
-+		// servers from init_string where it is, then punch it. Without the
-+		// flag everything stays on the LAN handshake (backward compatible).
++		// servers from init_string where it is, then punch it. p2p_race=1 also
++		// starts the relay handshake and returns whichever path first proves it
++		// has the camera. Without the flag everything stays on the LAN handshake
++		// (backward compatible).
 +		if query.Get("p2p") == "cloud" || query.Get("p2p") == "relay" {
-+			if query.Get("p2p_servers") == "" {
++			// init_string can be empty or stale for a regional account. Keep
++			// the returned servers first and append the app's fixed fallback
++			// list, so one dead list does not make every camera unreachable.
++			servers := make([]string, 0, 8)
++			seen := make(map[string]bool)
++			for _, s := range strings.Split(query.Get("p2p_servers"), ",") {
++				s = strings.TrimSpace(s)
++				if s == "" || seen[s] {
++					continue
++				}
++				seen[s] = true
++				servers = append(servers, s)
++			}
++			for _, s := range cs2.FallbackServers {
++				if !seen[s] {
++					seen[s] = true
++					servers = append(servers, s)
++				}
++			}
++			if len(servers) == 0 {
 +				err = errors.New("miss: cs2 cloud: no p2p_servers")
 +				break
 +			}
-+			servers := strings.Split(query.Get("p2p_servers"), ",")
 +			if query.Get("p2p") == "relay" {
 +				conn, err = cs2.DialRelay(query.Get("p2p_id"), servers)
 +				break
@@ -991,6 +1011,7 @@ index 3113632..8c792af 100644
 +				query.Get("p2p_id"),
 +				servers,
 +				query.Get("transport"),
++				query.Get("p2p_race") == "1",
 +			)
 +		} else {
 +			conn, err = cs2.Dial(u.Host, query.Get("transport"))
@@ -998,7 +1019,7 @@ index 3113632..8c792af 100644
  	case "tutk":
  		conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
  	default:
-@@ -72,13 +99,88 @@ func NewClient(rawURL string) (*Client, error) {
+@@ -72,13 +120,88 @@ func NewClient(rawURL string) (*Client, error) {
  		return nil, err
  	}
  
@@ -1088,7 +1109,7 @@ index 3113632..8c792af 100644
  }
  
  const (
-@@ -193,6 +295,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+@@ -193,6 +316,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
  	return c.WriteCommand(data)
  }
  
@@ -1350,7 +1371,7 @@ index 3113632..8c792af 100644
  func (c *Client) StopMedia() error {
  	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
  	return c.WriteCommand(data)
-@@ -203,17 +560,33 @@ func (c *Client) StartAudio() error {
+@@ -203,17 +581,33 @@ func (c *Client) StartAudio() error {
  	return c.WriteCommand(data)
  }
  
@@ -1567,10 +1588,10 @@ index 2c1b395..d834e98 100644
  	return err
 diff --git a/pkg/xiaomi/miss/cs2/relay.go b/pkg/xiaomi/miss/cs2/relay.go
 new file mode 100644
-index 0000000..a098139
+index 0000000..4875124
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/relay.go
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1049 @@
 +package cs2
 +
 +import (
@@ -2120,8 +2141,15 @@ index 0000000..a098139
 +}
 +
 +func relaySimple(p2pID string, servers []string) (net.Conn, error) {
++	return relaySimpleStop(p2pID, servers, nil)
++}
++
++func relaySimpleStop(p2pID string, servers []string, stop <-chan struct{}) (net.Conn, error) {
 +	if len(servers) == 0 {
 +		return nil, errors.New("cs2: relay: no p2p servers")
++	}
++	if dialStopped(stop) {
++		return nil, errDialCancelled
 +	}
 +	block, err := p2pIDBlock(p2pID)
 +	if err != nil {
@@ -2171,6 +2199,9 @@ index 0000000..a098139
 +	deadline := time.Now().Add(2500 * time.Millisecond)
 +	lastList := time.Time{}
 +	for time.Now().Before(deadline) {
++		if dialStopped(stop) {
++			return fail(errDialCancelled)
++		}
 +		if time.Since(lastList) > 500*time.Millisecond {
 +			for _, sa := range serverAddrs {
 +				_, _ = udp.WriteToUDP(req67, sa)
@@ -2185,10 +2216,14 @@ index 0000000..a098139
 +		p := buf[4:]
 +		cp := int(p[2]) | int(p[3])<<8
 +		ip := net.IPv4(p[7], p[6], p[5], p[4])
-+		if cp == 0 || ip.IsUnspecified() {
++		addr := &net.UDPAddr{IP: ip, Port: cp}
++		// Skip private candidates that are not on our own subnet: they are the
++		// camera's home LAN address and can never be reached from here. They used
++		// to eat a whole registration round and show up as "no hello ack".
++		if cp == 0 || !punchable(localIP, addr) {
 +			continue
 +		}
-+		c := &relayCandidate{addr: &net.UDPAddr{IP: ip, Port: cp}}
++		c := &relayCandidate{addr: addr}
 +		copy(c.token[:], p[16:20])
 +		key := c.addr.String() + "/" + fmt.Sprintf("%x", c.token)
 +		if seen[key] {
@@ -2209,6 +2244,9 @@ index 0000000..a098139
 +	// address; retry the whole round a few times like the verified client.
 +	var chosen *net.UDPAddr
 +	for attempt := 0; attempt < 4 && chosen == nil; attempt++ {
++		if dialStopped(stop) {
++			return fail(errDialCancelled)
++		}
 +		for _, c := range cands {
 +			body := make([]byte, 0, 28)
 +			body = append(body, c.token[:]...)
@@ -2230,6 +2268,9 @@ index 0000000..a098139
 +
 +		slice := time.Now().Add(2500 * time.Millisecond)
 +		for time.Now().Before(slice) && chosen == nil {
++			if dialStopped(stop) {
++				return fail(errDialCancelled)
++			}
 +			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 +			n, src, e := udp.ReadFromUDP(buf)
 +			if e != nil || n < 4 || buf[0] != magic {
@@ -2254,6 +2295,9 @@ index 0000000..a098139
 +	var relayAddr *net.UDPAddr
 +	deadline = time.Now().Add(2500 * time.Millisecond)
 +	for time.Now().Before(deadline) && relayAddr == nil {
++		if dialStopped(stop) {
++			return fail(errDialCancelled)
++		}
 +		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 +		n, src, e := udp.ReadFromUDP(buf)
 +		if e != nil || n < 4+6 || buf[0] != magic || buf[1] != msgRlyPortAck {
@@ -2289,6 +2333,9 @@ index 0000000..a098139
 +	ready := false
 +	joinDeadline := time.Now().Add(15 * time.Second)
 +	for attempt := 0; attempt < 8 && !ready && time.Now().Before(joinDeadline); attempt++ {
++		if dialStopped(stop) {
++			return fail(errDialCancelled)
++		}
 +		for _, sa := range serverAddrs {
 +			_, _ = udp.WriteToUDP(req80Frame, sa)
 +		}
@@ -2297,12 +2344,19 @@ index 0000000..a098139
 +		}
 +		slice := time.Now().Add(2 * time.Second)
 +		for time.Now().Before(slice) && !ready {
++			if dialStopped(stop) {
++				return fail(errDialCancelled)
++			}
 +			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 +			n, src, e := udp.ReadFromUDP(buf)
 +			if e != nil || n < 4 || buf[0] != magic {
 +				continue
 +			}
-+			if !src.IP.Equal(relayAddr.IP) || src.Port != relayAddr.Port {
++			// The 0x84 may come back from a different port on the relay host
++			// (the session server and the discovery port are not always the
++			// same). Match the host only, like the verified client does —
++			// requiring the exact port drops valid "camera joined" answers.
++			if !src.IP.Equal(relayAddr.IP) {
 +				continue
 +			}
 +			// Only RLY_RDY means the session is linked. A 0x28 can arrive first
@@ -2317,6 +2371,9 @@ index 0000000..a098139
 +	if !ready {
 +		return fail(errors.New("cs2: relay: camera did not join"))
 +	}
++	if dialStopped(stop) {
++		return fail(errDialCancelled)
++	}
 +
 +	_ = udp.SetReadDeadline(time.Time{})
 +	rc := &relayConn{
@@ -2328,34 +2385,11 @@ index 0000000..a098139
 +	return rc, nil
 +}
 +
-+// relayHandshake is DialRelay without the cs2 wrapper, so the cloud dial can
-+// race it against punching and wrap whichever answers first.
-+func relayHandshake(p2pID string, servers []string) (net.Conn, error) {
-+	if len(servers) == 0 {
-+		return nil, errors.New("cs2: relay: no p2p servers")
-+	}
-+	block, err := p2pIDBlock(p2pID)
-+	if err != nil {
-+		return nil, err
-+	}
-+	localIP := pickLocalIP(servers[0])
-+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
-+	if err != nil {
-+		udp, err = net.ListenUDP("udp", nil)
-+		if err != nil {
-+			return nil, err
-+		}
-+	}
-+	port := uint16(0)
-+	if la, ok := udp.LocalAddr().(*net.UDPAddr); ok {
-+		port = uint16(la.Port)
-+	}
-+	conn, err := dialRelay(udp, localIP, port, block, servers)
-+	if err != nil {
-+		_ = udp.Close()
-+		return nil, err
-+	}
-+	return conn, nil
++// relayHandshake is the relay leg of the cloud race. It uses the same minimal
++// handshake as DialRelay (the path verified against a real camera), and takes
++// a stop channel so a winning punch can tear it down immediately.
++func relayHandshake(p2pID string, servers []string, stop <-chan struct{}) (net.Conn, error) {
++	return relaySimpleStop(p2pID, servers, stop)
 +}
 +
 +// relayConn exposes the relay session as a net.Conn for the normal cs2 worker.
@@ -2392,6 +2426,7 @@ index 0000000..a098139
 +func (c *relayConn) pump() {
 +	buf := make([]byte, 4096)
 +	var lastIntro, lastPunch, last67 time.Time
++	var mediaSeen, ackSeen int
 +	for {
 +		select {
 +		case <-c.done:
@@ -2422,8 +2457,23 @@ index 0000000..a098139
 +				msgRlyListReq, 0x81, 0x69, 0x01, 0x21, 0x40:
 +				// control frames are consumed here, never handed to the worker
 +			case msgDrwAck:
-+				// the relay acks its own stream; the worker only needs media
++				// This is the camera's ACK for a CH0 command (0x100 login and
++				// friends). The cs2 worker is the only one that tracks
++				// cmdAck; swallowing it here makes every WriteCommand time out
++				// with "can't send command" even though the camera answered.
++				if ackSeen < 3 {
++					debugCloudf("relay ack src=%s", src)
++					ackSeen++
++				}
++				c.push(buf[:n])
 +			default:
++				// Media may arrive through the relay or directly from the camera
++				// when both ends sit on the same LAN; log the first few sources so
++				// a local test can tell the two apart.
++				if buf[1] == msgDrw && mediaSeen < 3 {
++					debugCloudf("relay media src=%s n=%d", src, n)
++					mediaSeen++
++				}
 +				c.push(buf[:n])
 +			}
 +		}
@@ -2593,10 +2643,10 @@ index 0000000..a098139
 +}
 diff --git a/pkg/xiaomi/miss/cs2/servers.go b/pkg/xiaomi/miss/cs2/servers.go
 new file mode 100644
-index 0000000..c4fc1a6
+index 0000000..e8299bf
 --- /dev/null
 +++ b/pkg/xiaomi/miss/cs2/servers.go
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,620 @@
 +package cs2
 +
 +import (
@@ -2607,10 +2657,27 @@ index 0000000..c4fc1a6
 +	"os"
 +	"strconv"
 +	"strings"
++	"sync"
 +	"time"
 +)
 +
 +var debugCloud = os.Getenv("GO2RTC_CS2_DEBUG") != ""
++
++// errDialCancelled is only used by the relay/punch race: the losing handshake
++// is closed as soon as the other path succeeds.
++var errDialCancelled = errors.New("cs2: dial cancelled")
++
++func dialStopped(stop <-chan struct{}) bool {
++	if stop == nil {
++		return false
++	}
++	select {
++	case <-stop:
++		return true
++	default:
++		return false
++	}
++}
 +
 +func debugCloudf(format string, args ...any) {
 +	if debugCloud {
@@ -2630,11 +2697,20 @@ index 0000000..c4fc1a6
 +// RESULT_INVALID_PREFIX (0xFD) for a device it does not know.
 +
 +const (
-+	msgP2PReq    = 0x20 // client -> server: where is this device?
-+	msgP2PReqAck = 0x21 // server -> client: status
-+	msgPunchTo   = 0x40 // server -> client: device sockaddr (LAN and/or WAN)
++	msgP2PReq     = 0x20 // client -> server: where is this device?
++	msgP2PReqAck  = 0x21 // server -> client: status
++	msgPunchTo    = 0x40 // server -> client: device sockaddr (LAN and/or WAN)
 +	portP2PServer = 32100
 +)
++
++// FallbackServers is the same short list the phone app falls back to when
++// miss_get_vendor returns no usable init_string servers. They answer 0x20 on
++// 32100 and keep working when a regional init_string is empty or stale.
++var FallbackServers = []string{
++	"47.236.156.107",
++	"47.88.30.183",
++	"47.88.30.225",
++}
 +
 +// cs2InitLUT is the fixed 54-byte obfuscation table of the init_string
 +// format (the same table every PPPP/CS2 implementation carries; it is a
@@ -2697,28 +2773,84 @@ index 0000000..c4fc1a6
 +// TCP would need a simultaneous TCP open from both NATed sides, which neither
 +// side implements.
 +//
-+// The relay (DialRelay) is deliberately not tried automatically: a relay
-+// session answers 0x84 as soon as it is created, but the camera only starts
-+// sending media into it after its own cloud-side wakeup, so treating that as a
-+// success hands the caller a session that never produces a frame. Punching is
-+// the path that either works end to end or fails loudly.
-+func DialServers(p2pID string, servers []string, transport string) (*Conn, error) {
++// raceRelay=true starts the relay handshake and the UDP punch at the same time
++// and returns whichever path first proves it has the camera (relay: 0x84 from
++// the session, punch: 0x42 straight from the camera). Remote playback uses
++// this: relay does not depend on either side being punchable, while a working
++// punch is usually faster. The losing handshake is cancelled and its socket
++// closed as soon as the winner returns.
++func DialServers(p2pID string, servers []string, transport string, raceRelay bool) (*Conn, error) {
 +	if transport == "tcp" {
 +		return nil, errors.New("cs2: cloud mode does not support tcp")
 +	}
-+	// Cameras sleep and re-register with a fresh NAT mapping, so a single 8s
-+	// window misses often enough to feel random. Give it one more clean
-+	// attempt on a new socket before reporting failure.
-+	conn, err := serversHandshake(p2pID, servers)
-+	if err != nil {
-+		debugCloudf("cloud retry after: %v", err)
-+		time.Sleep(900 * time.Millisecond)
-+		conn, err = serversHandshake(p2pID, servers)
++	if !raceRelay {
++		// Cameras sleep and re-register with a fresh NAT mapping, so a single
++		// 20s window misses often enough to feel random. Give it one more clean
++		// attempt on a new socket before reporting failure.
++		conn, err := serversHandshake(p2pID, servers, nil)
 +		if err != nil {
-+			return nil, err
++			debugCloudf("cloud retry after: %v", err)
++			time.Sleep(900 * time.Millisecond)
++			conn, err = serversHandshake(p2pID, servers, nil)
++			if err != nil {
++				return nil, err
++			}
++		}
++		return newConn(conn), nil
++	}
++	return dialRace(p2pID, servers)
++}
++
++type dialResult struct {
++	conn net.Conn
++	err  error
++	via  string
++}
++
++// dialRace runs relay and punch concurrently. Both paths end only when the
++// camera has answered (relay 0x84 / punch 0x42), so the first success is a
++// usable session, not just an allocated relay port.
++func dialRace(p2pID string, servers []string) (*Conn, error) {
++	results := make(chan dialResult, 2)
++	stop := make(chan struct{})
++	var stopOnce sync.Once
++	cancel := func() { stopOnce.Do(func() { close(stop) }) }
++
++	go func() {
++		conn, err := relayHandshake(p2pID, servers, stop)
++		results <- dialResult{conn: conn, err: err, via: "relay"}
++	}()
++	go func() {
++		conn, err := serversHandshake(p2pID, servers, stop)
++		results <- dialResult{conn: conn, err: err, via: "punch"}
++	}()
++
++	var firstErr error
++	for got := 1; got <= 2; got++ {
++		r := <-results
++		if r.err == nil {
++			cancel()
++			if got == 1 {
++				// The loser is still winding down; close it when it returns so
++				// its UDP socket and goroutines do not linger for the full
++				// 15-20s handshake budget.
++				go func() {
++					other := <-results
++					if other.conn != nil {
++						_ = other.conn.Close()
++					}
++				}()
++			}
++			debugCloudf("cloud dial: %s won", r.via)
++			return newConn(r.conn), nil
++		}
++		if firstErr == nil {
++			firstErr = r.err
++		} else {
++			firstErr = fmt.Errorf("%v; %v", firstErr, r.err)
 +		}
 +	}
-+	return newConn(conn), nil
++	return nil, firstErr
 +}
 +
 +// p2pIDBlock packs "PREFIX-123456-CHECK" into the 20-byte device block used by
@@ -2884,13 +3016,16 @@ index 0000000..c4fc1a6
 +// Punching budget. The phone app keeps at it long after the first few seconds,
 +// because on cellular / CGNAT the camera's mapping often only answers late.
 +const (
-+	punchWindow = 12 * time.Second
++	punchWindow = 20 * time.Second
 +	punchSweep  = 6
 +)
 +
-+func serversHandshake(p2pID string, servers []string) (net.Conn, error) {
++func serversHandshake(p2pID string, servers []string, stop <-chan struct{}) (net.Conn, error) {
 +	if len(servers) == 0 {
 +		return nil, errors.New("cs2: cloud: no p2p servers")
++	}
++	if dialStopped(stop) {
++		return nil, errDialCancelled
 +	}
 +	block, err := p2pIDBlock(p2pID)
 +	if err != nil {
@@ -2956,6 +3091,10 @@ index 0000000..c4fc1a6
 +	nextPunch := time.Now()
 +
 +	for time.Now().Before(deadline) {
++		if dialStopped(stop) {
++			_ = udp.Close()
++			return nil, errDialCancelled
++		}
 +		// The camera's NAT port drifts between wake-ups, and the port in 0x40 is
 +		// only the mapping it had at that instant. Sweep wider than the phone app
 +		// does (±3): CGNAT gateways here hand out ports several units apart.
@@ -2999,6 +3138,14 @@ index 0000000..c4fc1a6
 +		}
 +
 +		switch buf[1] {
++		case msgMissSetup:
++			// The camera can ask us to confirm the punch session with the same
++			// 0x28 link-setup request the relay path receives. Without the reply
++			// it keeps sending the request and never opens the media path.
++			if out, ok := buildPunchSetupReply(buf[:n], localIP, localPort); ok {
++				_, _ = udp.WriteToUDP(out, src)
++				debugCloudf("0x28 setup reply to %s", src)
++			}
 +		case 0x01:
 +			if n >= 12 {
 +				wanPort = binary.LittleEndian.Uint16(buf[6:8])
@@ -3035,6 +3182,10 @@ index 0000000..c4fc1a6
 +			_, _ = udp.WriteToUDP(punch, src)
 +		case msgP2PRdyUDP:
 +			debugCloudf("ready udp from=%s", src)
++			if dialStopped(stop) {
++				_ = udp.Close()
++				return nil, errDialCancelled
++			}
 +			c := &udpConn{UDPConn: udp, addr: src}
 +			_ = udp.SetReadDeadline(time.Time{})
 +			return c, nil
@@ -3060,6 +3211,9 @@ index 0000000..c4fc1a6
 +	_ = udp.Close()
 +
 +	if tcpAddr != nil {
++		if dialStopped(stop) {
++			return nil, errDialCancelled
++		}
 +		conn, err := newTCPConn(tcpAddr.String())
 +		if err == nil {
 +			debugCloudf("tcp fallback ok %s", tcpAddr)
@@ -3079,6 +3233,39 @@ index 0000000..c4fc1a6
 +		list = append(list, c.String())
 +	}
 +	return nil, fmt.Errorf("cs2: cloud: punch timeout (tried %s)", strings.Join(list, " "))
++}
++
++// buildPunchSetupReply mirrors the 0x28 link-setup answer the relay session
++// sends. The camera puts its public mapping in the request at payload 40; the
++// reply carries our local address at 64 and that public mapping at 80.
++func buildPunchSetupReply(pkt []byte, localIP net.IP, localPort uint16) ([]byte, bool) {
++	if len(pkt) < 4+88 {
++		return nil, false
++	}
++	req := pkt[4:]
++	if req[0] != 0xA1 || req[1] != 0x01 {
++		return nil, false
++	}
++	out := make([]byte, len(pkt))
++	copy(out, pkt)
++	out[5] = 0x02
++	copy(out[4+56:4+60], []byte{0xFE, 0xFF, 0xFF, 0xFF})
++	for i := 0; i < 4; i++ {
++		out[4+60+i] = req[4+3-i]
++	}
++	out[4+64], out[4+65] = 0x00, 0x02
++	binary.LittleEndian.PutUint16(out[4+66:4+68], localPort)
++	if v4 := localIP.To4(); v4 != nil {
++		out[4+68], out[4+69], out[4+70], out[4+71] = v4[3], v4[2], v4[1], v4[0]
++	}
++	for i := 4 + 72; i < 4+80; i++ {
++		out[i] = 0
++	}
++	out[4+80], out[4+81] = 0x02, 0x00
++	out[4+82] = req[40+3]
++	out[4+83] = req[40+2]
++	copy(out[4+84:4+88], []byte{req[40+7], req[40+6], req[40+5], req[40+4]})
++	return out, true
 +}
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
 index dcea284..593f6b7 100644

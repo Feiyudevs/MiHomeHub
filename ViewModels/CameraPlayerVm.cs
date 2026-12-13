@@ -46,6 +46,12 @@ public partial class CameraPlayerVm : ObservableObject
     /// </summary>
     public bool StartMuted { get; set; }
 
+    /// <summary>
+    /// 这一路下一次开流走哪条链路。大屏标题栏的「下次连接」写进来；
+    /// 已经播着的不受影响，停止后重新播放才按新选择连。
+    /// </summary>
+    public CameraLinkMode LinkMode { get; set; } = CameraLinkMode.Auto;
+
     public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null,
         Func<IReadOnlyList<MijiaDevice>>? cameras = null)
     {
@@ -358,7 +364,7 @@ public partial class CameraPlayerVm : ObservableObject
 
         try
         {
-            var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens).ConfigureAwait(true);
+            var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens, LinkMode).ConfigureAwait(true);
             // 等画面源的这段时间里用户停了画面 / 切了镜头：这一轮作废，别再挂一条没人要的流
             if (generation != _startGeneration) return;
             if (!ensure.ok)

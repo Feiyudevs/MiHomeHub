@@ -4398,7 +4398,7 @@ public partial class MainViewModel : ObservableObject
     private Task CurtainChannelCloseAsync(CurtainChannel? channel) =>
         SendCurtainMotorAsync(MijiaClient.CurtainClose, "关闭", channel);
 
-    /// <summary>阀门：按水路说话——通水 / 断水，别让人对着「打开 / 关闭」猜哪边出水。</summary>
+    /// <summary>阀门：按通断说话——水阀通水 / 断水、燃气阀通气 / 断气，别让人对着「打开 / 关闭」猜。</summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private Task ValveWaterOnAsync() =>
         SetValveAsync(DrawerDevice is { } d && !d.ValveWaterWhenOff);
@@ -4408,9 +4408,9 @@ public partial class MainViewModel : ObservableObject
         SetValveAsync(DrawerDevice is { } d && d.ValveWaterWhenOff);
 
     /// <summary>
-    /// 把这台阀门的接线方向换个头（关闭＝通水 ↔ 打开＝通水），按设备记住，不下发任何指令。
+    /// 把这台阀门的接线方向换个头（关闭＝通 ↔ 打开＝通），按设备记住，不下发任何指令。
     /// 只有一个入口：方向是「照着接线读」的说明，不是两个能按的选项——摆两枚按钮很容易被当成开关点错，
-    /// 一点错整张卡的通水 / 断水就全反过来。
+    /// 一点错整张卡的通 / 断就全反过来。
     /// </summary>
     [RelayCommand]
     private void SwitchValveDirection()
@@ -4420,7 +4420,7 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>
     /// 按目标状态开关阀门：单路走通道（和单路开关同一套下发），没有通道时回落到整机电源。
-    /// 参数是设备自己的开 / 关，水路方向由 <see cref="MijiaDevice.ValveWaterWhenOff"/> 换算；
+    /// 参数是设备自己的开 / 关，通断方向由 <see cref="MijiaDevice.ValveWaterWhenOff"/> 换算；
     /// 已经是目标状态就直接返回，按钮高亮着，不重复发一遍指令。
     /// </summary>
     private async Task SetValveAsync(bool open)
@@ -4447,7 +4447,7 @@ public partial class MainViewModel : ObservableObject
             {
                 await _client.SetPowerAsync(d, open);
             }
-            Log($"{d.Name} → {(d.ValveWaterOn ? "通水" : "断水")}");
+            Log($"{d.Name} → {d.ValveStateText}");
         }
         catch (Exception ex)
         {

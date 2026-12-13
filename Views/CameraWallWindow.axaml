@@ -17,6 +17,8 @@
          静音、停止各管各的，状态按 did 记在本机；关掉窗口只收自己的流，不影响别的窗口。 -->
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+        <!-- 云台方向盘与按键：和详情抽屉、播放窗、桌面监控卡共用一份 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/CameraPtzStyles.axaml" />
 
         <!-- 一格：播放中铺黑（画面上下留边的黑条就融进底色），停着 / 让位时用主题淡底 -->
         <Style Selector="Border.WallTile">
@@ -70,6 +72,18 @@
         <Style Selector="Button.WallIc.TalkOn /template/ Border#Bd">
             <Setter Property="Background" Value="#CC7A3E12" />
             <Setter Property="BorderBrush" Value="#80FFB259" />
+        </Style>
+        <!-- 云台键开着：主色胶囊，和播放窗底部那枚「云台」同一套亮法 -->
+        <Style Selector="Button.WallIc.On /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PlayerChipOnBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PlayerChipOnLineBrush}" />
+        </Style>
+        <Style Selector="Button.WallIc.On:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PlayerChipOnBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PlayerChipOnLineBrush}" />
+        </Style>
+        <Style Selector="Button.WallIc.On">
+            <Setter Property="Foreground" Value="{DynamicResource PlayerChipOnFgBrush}" />
         </Style>
         <Style Selector="Button.WallIc:disabled">
             <Setter Property="Opacity" Value="0.3" />
@@ -217,6 +231,15 @@
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- 下次连接：先隐藏入口；默认仍走自动竞速，已开着的画面不打断 -->
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                            IsVisible="False"
+                            ToolTip.Tip="下次连接走哪条链路；自动会按网络选，局域网 / 打洞 / 中继按所选走，已打开的画面不受影响">
+                    <TextBlock Text="下次连接" FontSize="12" Foreground="{DynamicResource Text3Brush}"
+                               VerticalAlignment="Center" />
+                    <ctl:OptionPicker Width="112" Options="{Binding LinkModeOptions}"
+                                      SelectedValue="{Binding NextLinkMode, Mode=TwoWay}" />
+                </StackPanel>
                 <!-- 一键全部播放 / 全部停止：把屏上各路一起拉起或停下 -->
                 <Button Classes="PlayerIc" Command="{Binding PlayAllCommand}"
                         IsEnabled="{Binding CanPlayAll}" ToolTip.Tip="播放全部在线监控">
@@ -309,7 +332,9 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:CameraWallTileVm">
                             <Border Classes="WallTile" Margin="5" Classes.play="{Binding HasVideo}"
-                                    Cursor="Hand" DoubleTapped="OnTileDoubleTapped">
+                                    Cursor="Hand" DoubleTapped="OnTileDoubleTapped"
+                                    PointerEntered="OnTilePointerEntered"
+                                    PointerExited="OnTilePointerExited">
                                 <Panel>
                                     <!-- 画面：CameraFrameView 自己等比铺（上下 / 左右留边融进格子底色） -->
                                     <ctl:CameraFrameView Frame="{Binding CameraLiveFrame}"
@@ -385,11 +410,75 @@
                                             <TextBlock Text="云端" FontSize="9.5" Foreground="#9BC4FF" />
                                         </Border>
                                     </StackPanel>
-                                    <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
-                                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
-                                            Padding="7,3" CornerRadius="7"
-                                            ToolTip.Tip="{Binding PowerWarnText}">
-                                        <TextBlock Text="电池供电" FontSize="10" LineHeight="13" />
+                                    <!-- 右上角：云台开关（真出画面才给）+ 电池供电提示 -->
+                                    <StackPanel Orientation="Horizontal" Spacing="6"
+                                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10">
+                                        <Button Classes="WallIc" Classes.On="{Binding Ptz.Enabled}"
+                                                IsVisible="{Binding ShowPtzToggle}"
+                                                Command="{Binding Ptz.ToggleCommand}"
+                                                ToolTip.Tip="{Binding Ptz.ToggleLabel}">
+                                            <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                                                  Width="11" Height="11" Stretch="None"
+                                                  Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.15"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Button>
+                                        <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
+                                                Padding="7,3" CornerRadius="7" VerticalAlignment="Top"
+                                                ToolTip.Tip="{Binding PowerWarnText}">
+                                            <TextBlock Text="电池供电" FontSize="10" LineHeight="13" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <!-- 云台方向键：这台开了云台、画面在播，鼠标停在这一格上才浮出来。
+                                         键位和播放窗、桌面卡同一套，按住连转、松开补停。 -->
+                                    <Border Name="PtzPad" Classes="CamPtz"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                                            CornerRadius="12" Padding="5"
+                                            Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
+                                            IsVisible="{Binding ShowPtzPad}"
+                                            Classes.PtzShown="{Binding ShowPtzPad}">
+                                        <Grid ColumnDefinitions="22,22,22" RowDefinitions="22,22,22">
+                                            <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey"
+                                                    Background="{DynamicResource CamPtzKeyBrush}" Tag="up" Cursor="Hand"
+                                                    PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                    PointerCaptureLost="OnPtzCaptureLost">
+                                                <Path Data="M0,4 L4,0 L8,4" Width="9" Height="5.5" Stretch="None"
+                                                      Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <Border Grid.Column="0" Grid.Row="1" Classes="CamPtzKey"
+                                                    Background="{DynamicResource CamPtzKeyBrush}" Tag="left" Cursor="Hand"
+                                                    PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                    PointerCaptureLost="OnPtzCaptureLost">
+                                                <Path Data="M4,0 L0,4 L4,8" Width="5.5" Height="9" Stretch="None"
+                                                      Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <Ellipse Grid.Column="1" Grid.Row="1" Width="6" Height="6"
+                                                     Fill="#33FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                     Classes.PtzDotOn="{Binding Ptz.Active, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                            <Border Grid.Column="2" Grid.Row="1" Classes="CamPtzKey"
+                                                    Background="{DynamicResource CamPtzKeyBrush}" Tag="right" Cursor="Hand"
+                                                    PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                    PointerCaptureLost="OnPtzCaptureLost">
+                                                <Path Data="M0,0 L4,4 L0,8" Width="5.5" Height="9" Stretch="None"
+                                                      Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <Border Grid.Column="1" Grid.Row="2" Classes="CamPtzKey"
+                                                    Background="{DynamicResource CamPtzKeyBrush}" Tag="down" Cursor="Hand"
+                                                    PointerPressed="OnPtzPressed" PointerReleased="OnPtzReleased"
+                                                    PointerCaptureLost="OnPtzCaptureLost">
+                                                <Path Data="M0,0 L4,4 L8,0" Width="9" Height="5.5" Stretch="None"
+                                                      Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
                                     </Border>
 
                                     <!-- 底栏：压一层渐变，名字 / 状态在左，静音与播放停止在右 -->
@@ -531,7 +620,7 @@
                     </StackPanel>
                 </Border>
             </ctl:DialogPopup.Footer>
-            <StackPanel Spacing="8" Margin="0,0,0,16">
+            <StackPanel Spacing="8">
                 <ItemsControl x:Name="WallLayoutList" ItemsSource="{Binding LayoutItems}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>

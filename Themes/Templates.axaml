@@ -396,8 +396,8 @@
                         <!-- 右列：电源键固定垂直居中；
                              多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。
                              离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。
-                             阀门这一类不画键、只写水路状态：开 / 关那枚键的亮灭是继电器状态，
-                             跟这户人家的阀是「关＝通水」还是「开＝通水」无关，一眼看错就是断水。 -->
+                             阀门这一类不画键、只写通断状态：开 / 关那枚键的亮灭是继电器状态，
+                             跟这户人家的阀是「关＝通」还是「开＝通」无关，一眼看错就全反了。 -->
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
@@ -410,12 +410,12 @@
                                           CommandParameter="{Binding}" />
                             <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
                                     IsVisible="{Binding IsValveDevice}"
-                                    ToolTip.Tip="点开卡片可通水 / 断水">
+                                    ToolTip.Tip="{Binding ValveCardTip}">
                                 <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
                                            Classes.valve-on="{Binding ValveWaterOn}"
                                            Classes.valve-offline="{Binding !IsOnline}">
                                     <TextBlock.Styles>
-                                        <!-- 断水是「家里没水」的状态，用琥珀色提醒；通水才是常态的强调色 -->
+                                        <!-- 断开是「家里不通」的状态，用琥珀色提醒；通了才是常态的强调色 -->
                                         <Style Selector="TextBlock">
                                             <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
                                         </Style>

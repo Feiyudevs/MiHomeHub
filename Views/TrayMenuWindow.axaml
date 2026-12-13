@@ -567,7 +567,7 @@
                                                            IsVisible="{Binding ShowCardRoom}" />
                                             </StackPanel>
                                             <!-- 右列：有开关的画电源键（TwoWay 先翻状态，命令再下发）；
-                                                 阀门这类不画键，只写水路状态 -->
+                                                 阀门这类不画键，只写通断状态 -->
                                             <Grid Grid.Column="2" MinWidth="32">
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
@@ -579,7 +579,7 @@
                                                               CommandParameter="{Binding}" />
                                                 <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                         IsVisible="{Binding IsValveDevice}"
-                                                        ToolTip.Tip="点开卡片可通水 / 断水">
+                                                        ToolTip.Tip="{Binding ValveCardTip}">
                                                     <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
                                                                Classes.valve-on="{Binding ValveWaterOn}"
                                                                Classes.valve-offline="{Binding !IsOnline}">
@@ -734,7 +734,7 @@
                                                               CommandParameter="{Binding}" />
                                                 <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
                                                         IsVisible="{Binding IsValveDevice}"
-                                                        ToolTip.Tip="点开卡片可通水 / 断水">
+                                                        ToolTip.Tip="{Binding ValveCardTip}">
                                                     <TextBlock Text="{Binding ValveStateText}" FontSize="10" FontWeight="SemiBold"
                                                                Classes.valve-on="{Binding ValveWaterOn}"
                                                                Classes.valve-offline="{Binding !IsOnline}">

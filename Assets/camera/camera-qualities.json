@@ -1,0 +1,496 @@
+{
+  "version": 1,
+  "models": {
+    "chuangmi.camera.021a04": [
+      1,
+      0
+    ],
+    "chuangmi.camera.026c02": [
+      1,
+      0
+    ],
+    "chuangmi.camera.026c05": [
+      1,
+      0
+    ],
+    "chuangmi.camera.029a02": [
+      1,
+      0
+    ],
+    "chuangmi.camera.029b06": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.036a02": [
+      1,
+      0
+    ],
+    "chuangmi.camera.039a01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.039a04": [
+      1,
+      0
+    ],
+    "chuangmi.camera.039c01": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.039c04": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.046a01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.046c04": [
+      1,
+      0
+    ],
+    "chuangmi.camera.046d02": [
+      1,
+      0
+    ],
+    "chuangmi.camera.049a01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.051a01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.060a02": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.061a01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.061a03": [
+      1,
+      0
+    ],
+    "chuangmi.camera.069a01": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "chuangmi.camera.070a02": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.077ac1": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.079ac1": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.079ae2": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.081ae2": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "chuangmi.camera.112ae1": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "chuangmi.camera.120ae1": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "chuangmi.camera.46e01": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ip026c": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ip029a": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ipc009": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ipc019": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ipc021": [
+      1,
+      0
+    ],
+    "chuangmi.camera.ipc022": [
+      1,
+      0
+    ],
+    "dtwl.camera.dtz3m": [
+      3,
+      1,
+      0
+    ],
+    "fnk.camera.st001": [
+      3,
+      1,
+      0
+    ],
+    "isa.camera.hlc7": [
+      1,
+      0
+    ],
+    "isa.camera.hlc9a": [
+      1,
+      0
+    ],
+    "jooan.camera.548910": [
+      1,
+      0
+    ],
+    "meijin.camera.3m01": [
+      3,
+      1,
+      0
+    ],
+    "mijia.camera.v1": [
+      1,
+      0
+    ],
+    "mijia.camera.v3": [
+      1,
+      0
+    ],
+    "mxiang.camera.c301": [
+      3,
+      1,
+      0
+    ],
+    "mxiang.camera.mod11": [
+      1,
+      0
+    ],
+    "mxiang.camera.mod13": [
+      1,
+      0
+    ],
+    "xiaomi.camera.080ao1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.083ac1": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "xiaomi.camera.083ae2": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "xiaomi.camera.090ac1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.091ac1": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "xiaomi.camera.093ac1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.096ac1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.92ac1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.c01a01": [
+      1,
+      0
+    ],
+    "xiaomi.camera.c01a02": [
+      1,
+      0
+    ],
+    "xiaomi.camera.c201": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.c302n": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.c302o": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.c500a": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.cw301": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.pc02": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.zrh": [
+      1,
+      0
+    ],
+    "xiaovv.camera.fj13": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.fj19": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.fj21": [
+      1,
+      0
+    ],
+    "xiaovv.camera.fj22": [
+      1,
+      0
+    ],
+    "xiaovv.camera.fjcam8": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.fjcam9": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.ljcam1": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.p124g": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.q330": [
+      1,
+      0
+    ],
+    "xiaovv.camera.q4": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.q9": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.xvvc08": [
+      3,
+      1,
+      0
+    ],
+    "xiaovv.camera.xvvc11": [
+      1,
+      0
+    ],
+    "xiaovv.camera.xvvc14": [
+      1,
+      0
+    ],
+    "xiaovv.camera.zrh111": [
+      1,
+      0
+    ],
+    "yunmi.camera.cwb12b": [
+      1,
+      0
+    ],
+    "isa.camera.hlzoom": [
+      1,
+      0
+    ],
+    "isa.camera.cw500": [
+      1,
+      0
+    ],
+    "isa.camera.cw501": [
+      1,
+      0
+    ],
+    "isa.camera.hlmax": [
+      1,
+      0
+    ],
+    "mxiang.camera.c500ch": [
+      1,
+      0
+    ],
+    "mxiang.camera.c500os": [
+      1,
+      0
+    ],
+    "chuangmi.camera.72ac1": [
+      1,
+      0
+    ],
+    "chuangmi.camera.072ae2": [
+      1,
+      0
+    ],
+    "xiaomi.camera.cw501d": [
+      1,
+      0
+    ],
+    "xiaomi.camera.cw5014": [
+      1,
+      0
+    ],
+    "xiaomi.camera.qp2c": [
+      1,
+      0
+    ],
+    "xiaomi.camera.4dc304": [
+      1,
+      0
+    ],
+    "chuangmi.camera.068ac1": [
+      1,
+      0
+    ],
+    "chuangmi.camera.111ae1": [
+      1,
+      0
+    ],
+    "chuangmi.camera.111ac1": [
+      1,
+      0
+    ],
+    "chuangmi.camera.075ae1": [
+      1,
+      0
+    ],
+    "xiaovv.camera.xvvc10": [
+      1,
+      0
+    ],
+    "isa.camera.500dh": [
+      3,
+      1,
+      0
+    ],
+    "isa.camera.cw300d": [
+      1,
+      0
+    ],
+    "isa.camera.cw501d": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.cw701": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.hl4g": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.501dh": [
+      1,
+      0
+    ],
+    "xiaomi.camera.082ac1": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.082ae2": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.odc302": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.odg301": [
+      3,
+      1,
+      0
+    ],
+    "chuangmi.camera.81ac1": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "xiaomi.camera.c302": [
+      3,
+      1,
+      0
+    ],
+    "xiaomi.camera.069a03": [
+      3,
+      2,
+      1,
+      0
+    ],
+    "isa.camera.hlc8": [
+      1,
+      0
+    ]
+  }
+}

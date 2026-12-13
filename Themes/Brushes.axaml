@@ -158,6 +158,9 @@
                     <SolidColorBrush x:Key="TextBrush" Color="#EEF1F6"/>
                     <SolidColorBrush x:Key="Text2Brush" Color="#99A1B3"/>
                     <SolidColorBrush x:Key="Text3Brush" Color="#646C7E"/>
+                    <!-- 标题栏六枚图标（日志 / 主题 / 设置 / 最小化 / 最大化 / 关闭）：
+                         深色下与次级文字同档，不额外提亮 -->
+                    <SolidColorBrush x:Key="TitleIconBrush" Color="#99A1B3"/>
                     <!-- 独立画面窗顶栏胶囊键的文字与图标：比次级灰再亮两档，
                          静态时也要读得出「这是能按的」，别被当成禁用态 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#D5DBE6"/>
@@ -678,6 +681,8 @@
                     <SolidColorBrush x:Key="TextBrush" Color="#0F172A"/>
                     <SolidColorBrush x:Key="Text2Brush" Color="#5A6478"/>
                     <SolidColorBrush x:Key="Text3Brush" Color="#8A93A6"/>
+                    <!-- 标题栏六枚图标：浅底上再压深一档到中性墨色，1.2px 细线不再发灰发虚 -->
+                    <SolidColorBrush x:Key="TitleIconBrush" Color="#3F4A5C"/>
                     <!-- 浅底上胶囊键同理：压到务实的中性墨色，不再发灰发淡 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#3D4759"/>
                     <!-- 浅底上的「局域网传输」标签：沉一点的绿，不发灰也不刺眼 -->

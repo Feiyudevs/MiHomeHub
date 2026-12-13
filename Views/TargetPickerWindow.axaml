@@ -262,11 +262,12 @@
                 </Grid>
 
                 <!-- ===== 按房间 / 场景 / 自动化分组 + 网格卡片 ===== -->
-                <ScrollViewer Name="BodyScroll" Grid.Row="3" Margin="28,14,6,10"
+                <ScrollViewer Name="BodyScroll" Grid.Row="3" Margin="28,14,6,0"
                               ClipToBounds="True"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Margin="0,0,16,8">
+                    <!-- 底部留白挂在内容上（不是压在滚动区外面）：滚到底才露出，最后的卡片不会被视口下沿切掉 -->
+                    <StackPanel Margin="0,0,16,26">
                         <ItemsControl ItemsSource="{Binding Groups}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:PickerGroup">
@@ -354,7 +355,7 @@
 
                 <!-- 列表底部渐隐，避免滚动时被卡片边缘一刀截断 -->
                 <Border Grid.Row="3" Height="20" VerticalAlignment="Bottom"
-                        Margin="28,0,6,10"
+                        Margin="28,0,6,0"
                         IsHitTestVisible="False"
                         Background="{DynamicResource DrawerBgBrush}">
                     <Border.OpacityMask>

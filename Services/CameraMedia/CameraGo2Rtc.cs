@@ -89,8 +89,11 @@ public static class CameraGo2Rtc
 
     private static bool _qualityLoaded;
 
-    /// <summary>试档顺序：高清大多在 3，少数机型（母婴看护版这类）在 4 / 5，老机型在 2，0 让摄像机自己定。</summary>
-    private static readonly string[] QualityCandidates = ["3", "4", "5", "2", "0"];
+    /// <summary>试档顺序：高清大多在 3，少数机型（母婴看护版这类）在 2，老机型只支持 1/0；0 让摄像机自己定。</summary>
+    private static readonly string[] QualityCandidates = ["3", "2", "1", "0"];
+
+    /// <summary>按型号从内嵌档案里取该机真正支持的档位；取不到时用通用顺序。</summary>
+    private static Dictionary<string, string[]>? _profileQualities;
 
     /// <summary>没人试过时的起始档位。</summary>
     private const string PreferredQuality = "3";
@@ -148,6 +151,8 @@ public static class CameraGo2Rtc
         public bool QualityProbe { get; init; }
         /// <summary>电池供电（电池摄像机、门锁猫眼）：唤醒一次很贵，择优只试前三档就收尾。</summary>
         public bool Battery { get; init; }
+        /// <summary>这一路这次开流走的链路；由大屏标题栏「下次连接」写入。</summary>
+        public CameraLinkMode LinkMode { get; init; } = CameraLinkMode.Auto;
     }
 
     /// <summary>
@@ -263,8 +268,8 @@ public static class CameraGo2Rtc
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
-        ? "1.9.15-x6a-audio2-talk3-cloud4"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud7";
+        ? "1.9.15-x6a-audio2-talk3-cloud8"
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud11";
 
     private static string VersionStamp => Version;
 
@@ -534,12 +539,16 @@ public static class CameraGo2Rtc
     /// 失败时给出可读原因，界面直接显示。
     /// </summary>
     public static async Task<(bool ok, string baseUrl, string error)> EnsureAsync(
-        MijiaDevice device, CancellationToken ct = default, bool secondLens = false)
+        MijiaDevice device, CancellationToken ct = default, bool secondLens = false,
+        CameraLinkMode linkMode = CameraLinkMode.Auto)
     {
         var host = MijiaAuth.LoadOrEmpty();
         var uid = host.Auth.UserId;
         var token = host.Auth.PassToken;
         var ip = device.LocalIp;
+
+        // 自检探针仍在用 ForceRelay / ForceCloud 控制通道；显式中继优先于下拉里的普通模式。
+        if (ForceRelay) linkMode = CameraLinkMode.Relay;
 
         // 这一路刚在别处刷新过地址（局域网地址过期，已经向云端要过新的）：
         // 别再拿设备对象上那份旧的去连，否则下一次打开又打在没人应答的地址上
@@ -552,11 +561,32 @@ public static class CameraGo2Rtc
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
             return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
         if (string.IsNullOrEmpty(ip))
-            return (false, "", "这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
+        {
+            // 显式选了局域网：没有地址就是没法直连，别拿 0.0.0.0 去碰运气。
+            if (linkMode == CameraLinkMode.Lan)
+                return (false, "", "当前选择局域网连接，但这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
+            // 云端设备不一定有局域网地址（换了网、路由器没上报、跨城市访问）。
+            // 只开局域网时确实没法看；允许云端时给个占位地址继续走 p2p=cloud，
+            // 不能让「没有 LAN IP」直接变成「打不开」。
+            if (linkMode == CameraLinkMode.Auto
+                && AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !ForceCloud)
+                return (false, "", "这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
+            ip = "0.0.0.0";
+        }
 
-        // 观看方式卡一道：只开局域网时，不在同一网络就别去云端中继
-        var scope = CheckViewScope(ip);
-        if (!scope.ok) return (false, "", scope.error);
+        // 观看方式卡一道：只开局域网时，不在同一网络就别去云端中继。
+        // 标题栏显式选了打洞 / 中继，就是用户明确要绕开这个限制。
+        if (linkMode == CameraLinkMode.Lan)
+        {
+            if (!OnSameLan(ip))
+                return (false, "",
+                    "当前选择局域网连接，但这台摄像机和本机不在同一网络；要远程看，把标题栏「下次连接」改成自动、打洞或中继。");
+        }
+        else if (linkMode == CameraLinkMode.Auto)
+        {
+            var scope = CheckViewScope(ip);
+            if (!scope.ok) return (false, "", scope.error);
+        }
 
         // 电池设备（门锁、电池摄像机）平时在睡：不叫醒它，打洞包发过去没人接，
         // 中继会话建起来也没人往里推流——「云里查得到、画面怎么都打不开」多半就是它还没醒。
@@ -581,6 +611,7 @@ public static class CameraGo2Rtc
                 StartAudio = device.IsCameraAudioStart,
                 QualityProbe = device.SupportsQualityProbe,
                 Battery = device.IsBatteryCamera,
+                LinkMode = linkMode,
             };
 
             bool alive;
@@ -943,6 +974,9 @@ public static class CameraGo2Rtc
     /// </summary>
     public static bool ForceRelay { get; set; }
 
+    /// <summary>自检用：远端同时起跑中继与打洞，先到先得（`p2p_race=1`）。</summary>
+    public static bool ForceRace { get; set; }
+
     /// <summary>
     /// 这一路能不能开：按「设置 → 设备 → 摄像头 → 观看方式」的通道选择先卡一道。
     /// 只开局域网时，人在外面（和摄像机不在同一网段）直接拒绝并说清去哪儿改，
@@ -974,6 +1008,8 @@ public static class CameraGo2Rtc
         {
             if (_baseUrl.Length == 0) return false;
             if (!Streams.TryGetValue(streamName, out var entry)) return false;
+            // 标题栏显式选了局域网 / 打洞 / 中继：这条链路是用户点的，不自动换。
+            if (entry.LinkMode != CameraLinkMode.Auto) return false;
             // 已经在走云端的不用换；选了「仅局域网」但人就在这个内网里，仍然允许换
             // （直连不出网），只有真正远程时才遵守「仅局域网」。
             if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewCloud) return false;
@@ -1102,11 +1138,16 @@ public static class CameraGo2Rtc
     /// 这一路走不走云端信令：仅云端一律走云端打洞；仅局域网一律直连；
     /// 都行时同网段直连、不在同一网络才回落云端。
     /// </summary>
-    private static bool UseCloud(string? cameraIp) => AppSettingsStore.CameraViewScope switch
+    private static bool UseCloud(string? cameraIp, CameraLinkMode linkMode = CameraLinkMode.Auto) => linkMode switch
     {
-        AppSettingsStore.CameraViewCloud => true,
-        AppSettingsStore.CameraViewLan => false,
-        _ => ForceCloud || !OnSameLan(cameraIp),
+        CameraLinkMode.Lan => false,
+        CameraLinkMode.Punch or CameraLinkMode.Relay => true,
+        _ => AppSettingsStore.CameraViewScope switch
+        {
+            AppSettingsStore.CameraViewCloud => true,
+            AppSettingsStore.CameraViewLan => false,
+            _ => ForceCloud || !OnSameLan(cameraIp),
+        },
     };
 
     /// <summary>
@@ -1164,15 +1205,18 @@ public static class CameraGo2Rtc
     /// </summary>
     private static readonly HashSet<string> RelayUnusable = new(StringComparer.Ordinal);
 
-    /// <summary>中继握手明确说走不通：候选地址都没有、中继节点不回握手、会话建了控制通道死。</summary>
+    /// <summary>
+    /// 中继握手明确说这条路对这台设备不成立：信令服务器没有这台设备的候选。
+    /// 「没回 hello / 没分到端口 / 控制通道没应答」都只是当次网络的抖动，
+    /// 不能据此把设备永久拉黑——尤其后者，原先正是中继应答被吞掉造成的假象。
+    /// </summary>
     public static bool RelayHopeless(string? raw)
     {
         if (string.IsNullOrEmpty(raw)) return false;
         var lower = raw.ToLowerInvariant();
         return lower.Contains("relay: no candidates")
-               || lower.Contains("relay: no hello ack")
-               || lower.Contains("relay: no session")
-               || lower.Contains("can't send command");
+               || lower.Contains("relay: no p2p servers")
+               || lower.Contains("relay: bad p2p servers");
     }
 
     /// <summary>
@@ -1189,6 +1233,8 @@ public static class CameraGo2Rtc
         {
             if (_baseUrl.Length == 0) return false;
             if (!Streams.TryGetValue(streamName, out var entry)) return false;
+            // 标题栏显式选了局域网 / 打洞 / 中继：尊重用户的选择，不能背着他换通道。
+            if (entry.LinkMode != CameraLinkMode.Auto) return false;
             if (IsRelayLocked(streamName)) return false;
             // 这台已经被证实没有中继可用（固件不注册中继节点）：别再让它白等一轮
             if (RelayUnusable.Contains(entry.Did)) return false;
@@ -1244,11 +1290,29 @@ public static class CameraGo2Rtc
         // 不在摄像头那个局域网里：让画面源走云信令拿到设备公网地址再打洞，
         // 相机地址只作占位，真正连哪由云端告诉它。
         // 打洞一直不通的那几路记着改用中继，else 分支按云端重新组地址时会自动带回来。
-        var cloud = forceCloud || UseCloud(entry.Ip);
+        var linkMode = ForceRelay ? CameraLinkMode.Relay : entry.LinkMode;
+        var cloud = linkMode switch
+        {
+            CameraLinkMode.Lan => false,
+            CameraLinkMode.Punch or CameraLinkMode.Relay => true,
+            _ => forceCloud || UseCloud(entry.Ip, linkMode),
+        };
+        // 远端实时流让中继和打洞同时起跑：中继不要求两边能打洞，先到先得；
+        // 同网段直连失败后的云端兜底仍只打洞，不走中继绕远。
+        // 下拉显式选了打洞 / 中继就不并发，按用户点的那一条走。
+        var raceRelay = linkMode == CameraLinkMode.Auto && !ForceRelay && cloud
+            && (ForceRace || (!RelayUnusable.Contains(entry.Did) && !ForceCloud
+                && (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewCloud || !OnSameLan(entry.Ip))));
         // 中继只兜「人不在摄像机那个局域网」的底：回到同一网段就该先试直连，
         // 不能因为刚才在外面打洞失败过，回到家还绕小米云一圈
-        if (ForceRelay || (cloud && IsRelayLocked(name) && !OnSameLan(entry.Ip))) sb.Append("&p2p=relay");
-        else if (cloud) sb.Append("&p2p=cloud");
+        if (linkMode == CameraLinkMode.Relay
+            || (linkMode == CameraLinkMode.Auto && cloud && IsRelayLocked(name) && !OnSameLan(entry.Ip)))
+            sb.Append("&p2p=relay");
+        else if (cloud)
+        {
+            sb.Append("&p2p=cloud");
+            if (raceRelay) sb.Append("&p2p_race=1");
+        }
         // 码流档位：一律显式写，值由「按实测画面择优」定下来。
         // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));
@@ -1383,6 +1447,52 @@ public static class CameraGo2Rtc
         ["decided"] = rec.Persisted,
     };
 
+    /// <summary>加载内嵌的机型档位表：型号 → 支持的档位（从高到低）。</summary>
+    private static Dictionary<string, string[]> ProfileQualities()
+    {
+        if (_profileQualities is { } cached) return cached;
+        var map = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        try
+        {
+            using var stream = typeof(CameraGo2Rtc).Assembly
+                .GetManifestResourceStream("MiHomeHub.camera.camera-qualities.json");
+            if (stream != null)
+            {
+                using var doc = JsonDocument.Parse(stream);
+                if (doc.RootElement.TryGetProperty("models", out var models) &&
+                    models.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var item in models.EnumerateObject())
+                    {
+                        if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                        var values = item.Value.EnumerateArray()
+                            .Where(v => v.ValueKind == JsonValueKind.Number)
+                            .Select(v => v.GetInt32().ToString())
+                            .ToArray();
+                        if (values.Length > 0) map[item.Name] = values;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 档案读不出来就退回通用顺序，不影响开流
+        }
+        return _profileQualities = map;
+    }
+
+    /// <summary>这一路该试哪些档位：有型号档案就只试它支持的，避免盲发 3 档黑屏。</summary>
+    private static string[] CandidatesFor(StreamEntry entry)
+        => entry.Model.Length > 0 && ProfileQualities().TryGetValue(entry.Model, out var values) && values.Length > 0
+            ? values
+            : QualityCandidates;
+
+    /// <summary>这一路的起始档位：型号档案里支持的最高档。</summary>
+    private static string DefaultQualityFor(string model)
+        => model.Length > 0 && ProfileQualities().TryGetValue(model, out var values) && values.Length > 0
+            ? values[0]
+            : PreferredQuality;
+
     /// <summary>这一路当前的码流档位（流名，双摄带镜头后缀那一路各自记）。</summary>
     public static string QualityFor(string streamName)
     {
@@ -1443,11 +1553,12 @@ public static class CameraGo2Rtc
             }
 
             string? next = null;
-            // 电池机每唤醒一次要十几秒、也费电：一轮择优最多试三档就收尾，不把 0~5 全跑一遍
-            var rounds = entry.Battery ? BatteryCandidateRounds : QualityCandidates.Length;
+            // 电池机每唤醒一次要十几秒、也费电：一轮择优最多试三档就收尾，不把 0~3 全跑一遍
+            var candidates = CandidatesFor(entry);
+            var rounds = entry.Battery ? Math.Min(BatteryCandidateRounds, candidates.Length) : candidates.Length;
             if (rec.Tried.Count < rounds)
             {
-                foreach (var candidate in QualityCandidates)
+                foreach (var candidate in candidates)
                 {
                     if (rec.Tried.Contains(candidate)) continue;
                     next = candidate;
@@ -1456,7 +1567,7 @@ public static class CameraGo2Rtc
             }
             if (next == null)
             {
-                var capped = entry.Battery && rec.Tried.Count < QualityCandidates.Length;
+                var capped = entry.Battery && rec.Tried.Count < candidates.Length;
                 SettleLocked(streamName, rec, entry, capped ? "电池机只试三档" : "各档都试过");
                 return false;
             }
@@ -1530,21 +1641,35 @@ public static class CameraGo2Rtc
     /// <summary>这一路当前的档位记录：新流先按同型号已量到的结果起步，同款已经量到主码流就不再试。</summary>
     private static QualityRecord RecordForLocked(string streamName)
     {
-        if (Quality.TryGetValue(streamName, out var existing)) return existing;
+        if (Quality.TryGetValue(streamName, out var existing))
+        {
+            // 旧版本可能给老机型记过 3 档；档案说它不支持就拉回最高支持档，
+            // 否则这条坏记录会一直把画面挡在黑屏。
+            if (Streams.TryGetValue(streamName, out var current))
+            {
+                var supported = CandidatesFor(current);
+                if (!supported.Contains(existing.Current)) existing.Current = supported[0];
+            }
+            return existing;
+        }
 
         var rec = new QualityRecord();
-        if (Streams.TryGetValue(streamName, out var entry) &&
-            entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known))
+        if (Streams.TryGetValue(streamName, out var entry))
         {
-            rec.Current = known.Current;
-            rec.BestArea = known.BestArea;
-            rec.BestQuality = known.BestQuality;
-            rec.BestWidth = known.BestWidth;
-            rec.BestHeight = known.BestHeight;
-            if (known.BestQuality.Length > 0) rec.Tried.Add(known.BestQuality);
-            rec.LowTries = known.LowTries;
-            rec.Decided = known.Persisted;
-            rec.Persisted = known.Persisted;
+            rec.Current = DefaultQualityFor(entry.Model);
+            if (entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known))
+            {
+                var supported = CandidatesFor(entry);
+                rec.Current = supported.Contains(known.Current) ? known.Current : supported[0];
+                rec.BestArea = known.BestArea;
+                rec.BestQuality = known.BestQuality;
+                rec.BestWidth = known.BestWidth;
+                rec.BestHeight = known.BestHeight;
+                if (known.BestQuality.Length > 0) rec.Tried.Add(known.BestQuality);
+                rec.LowTries = known.LowTries;
+                rec.Decided = known.Persisted;
+                rec.Persisted = known.Persisted;
+            }
         }
         Quality[streamName] = rec;
         return rec;

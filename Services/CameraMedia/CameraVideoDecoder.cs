@@ -135,10 +135,10 @@ public sealed class CameraVideoDecoder : IDisposable
     private bool _probeActive;
     /// <summary>本轮择优的起点：预算用完就按目前量到的最好一档收尾，不再磨。</summary>
     private long _probeStartedAt;
-    /// <summary>单档等首帧：普通机型 8 秒，电池机唤醒要十几秒，给到 20 秒。</summary>
-    private long TierWaitMs => _batteryPowered ? 20_000 : 8_000;
+    /// <summary>单档等首帧：云端建链本身就要 10-25 秒，普通机型给 35 秒，电池机再宽一些。</summary>
+    private long TierWaitMs => _batteryPowered ? 50_000 : 35_000;
     /// <summary>整轮择优的预算：算上每档重连，最多让用户多等这么久（只在第一次播这台时发生）。</summary>
-    private const long ProbeBudgetMs = 45_000;
+    private const long ProbeBudgetMs = 90_000;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
 
     public CameraVideoDecoder(string url, string? cameraIp = null, bool batteryPowered = false)
@@ -382,11 +382,11 @@ public sealed class CameraVideoDecoder : IDisposable
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             var attemptStarted = Environment.TickCount64;
-            // 电池机要先醒：只给 12 秒的话它还没睁眼就被判「不支持」，用户看到的就是「打不开」
+            // 电池机要先醒：云端建链 + 唤醒本身就要十几二十秒，给到 45 秒再判失败
             var source = new Fmp4LiveSource
             {
-                FirstSampleTimeoutMs = _batteryPowered ? 25_000 : 12_000,
-                ExtradataTimeoutMs = _batteryPowered ? 25_000 : 12_000,
+                FirstSampleTimeoutMs = _batteryPowered ? 45_000 : 30_000,
+                ExtradataTimeoutMs = _batteryPowered ? 45_000 : 30_000,
             };
             if (source.Open(_url, out var raw))
                 return source;

@@ -731,6 +731,17 @@ public static class CardMetricsCatalog
             ? $"{TrimTrailingZeros(kbps / 1024, 2)} MB/s"
             : $"{TrimTrailingZeros(kbps, 2)} KB/s";
 
+    /// <summary>
+    /// 卡片读数标签的展示文字：路由器的下载 / 上传两枚标签只差数字，分不出方向，
+    /// 前面各加一枚 ↓ / ↑。详情读数卡有标题兜底，不套这一层。
+    /// </summary>
+    public static string TagText(string metricKey, string text) => metricKey switch
+    {
+        "download-speed" => $"↓ {text}",
+        "upload-speed" => $"↑ {text}",
+        _ => text
+    };
+
     /// <summary>通用读数：一位小数；末尾是 0 就按整数显示。</summary>
     private static string FormatNumber(double value) =>
         Math.Abs(value) >= 1000 ? $"{value:0}" : $"{value:0.#}";

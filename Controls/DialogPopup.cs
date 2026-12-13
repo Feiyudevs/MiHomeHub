@@ -5,6 +5,7 @@ using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -61,7 +62,11 @@ public class DialogPopup : ContentControl
     public static readonly StyledProperty<CornerRadius> MaskCornerRadiusProperty =
         AvaloniaProperty.Register<DialogPopup, CornerRadius>(nameof(MaskCornerRadius));
 
-    /// <summary>正文滚动区外边距（左,上,右,下）。默认 28,18,6,26；设置页等想让内容贴底时把下边距设 0。</summary>
+    /// <summary>
+    /// 正文外边距（左,上,右,下）。默认 28,18,6,26。
+    /// 左/上/右是视口留白（不跟着滚）；下边距挂在滚动内容末尾，属于可滚动的内容，
+    /// 滚到底才露出，给最后一张卡留呼吸，而不是把可视区截短一行。
+    /// </summary>
     public static readonly StyledProperty<Thickness> ContentMarginProperty =
         AvaloniaProperty.Register<DialogPopup, Thickness>(nameof(ContentMargin), new Thickness(28, 18, 6, 26));
 
@@ -200,6 +205,9 @@ public class DialogPopup : ContentControl
     /// <summary>模板里的正文滚动区：每次打开都回到顶部，不留上次的滚动位置。</summary>
     private ScrollViewer? _scroll;
 
+    /// <summary>滚动区里装正文的那层：底部留白挂在它身上，留白算进滚动范围，跟着内容一起滚。</summary>
+    private ContentPresenter? _body;
+
     /// <summary>拖卡片时记下按下位置和当时的位移，移动量按差值算，不会越拖越飘。</summary>
     private Point _pressPoint;
     private Vector _pressOffset;
@@ -221,6 +229,9 @@ public class DialogPopup : ContentControl
         if (e.NameScope.Find<Border>("DialogCard") is { } card)
             _card = card;
 
+        if (e.NameScope.Find<ContentPresenter>("DialogBody") is { } body)
+            _body = body;
+
         if (e.NameScope.Find<ScrollViewer>("DialogScroll") is { } scroll)
         {
             _scroll = scroll;
@@ -231,6 +242,8 @@ public class DialogPopup : ContentControl
             scroll.ScrollChanged -= OnScrollChanged;
             scroll.ScrollChanged += OnScrollChanged;
         }
+
+        ApplyContentMargin();
 
         // 模板里的标题栏（Panel 名为 DialogHeader）负责拖动
         if (e.NameScope.Find<Control>("DialogHeader") is { } header)
@@ -248,6 +261,23 @@ public class DialogPopup : ContentControl
         }
 
         ApplyCardSize();
+    }
+
+    /// <summary>
+    /// 把正文外边距拆开用：左/上/右仍是滚动区外面的固定留白，下边距挪到滚动内容末尾。
+    /// 下边距要是压在滚动区外面（截短视口），滚到底最后一张卡还是贴边、被视口切掉半张；
+    /// 挂在内容上它就属于滚动范围，滚到底自然露出一段空白，末行完整。
+    /// </summary>
+    private void ApplyContentMargin()
+    {
+        var margin = ContentMargin;
+
+        if (_scroll is not null)
+            _scroll.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 0);
+
+        // 右侧 16 是给滚动条腾的位置（滚动区右外距只有 6，条贴在卡片内侧）
+        if (_body is not null)
+            _body.Margin = new Thickness(0, 0, 16, margin.Bottom);
     }
 
     /// <summary>
@@ -408,7 +438,11 @@ public class DialogPopup : ContentControl
         if (viewport <= 0 || extent <= 0) return;
 
         var hasTop = _scroll.Offset.Y > 0.5;
-        var hasBottom = _scroll.Offset.Y + viewport < extent - 0.5;
+
+        // 末尾那段底部留白不算「还有内容没露出来」：只差这点空白时不给底部加渐隐，
+        // 否则已经能看到最后一张卡了，它还会被蒙一层白的
+        var gap = _body?.Margin.Bottom ?? 0;
+        var hasBottom = _scroll.Offset.Y + viewport < extent - gap - 0.5;
 
         if (!hasTop && !hasBottom)
         {
@@ -485,6 +519,10 @@ public class DialogPopup : ContentControl
                  || change.Property == CardWidthRatioProperty)
         {
             ApplyCardSize();
+        }
+        else if (change.Property == ContentMarginProperty)
+        {
+            ApplyContentMargin();
         }
     }
 

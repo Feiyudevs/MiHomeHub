@@ -26,7 +26,7 @@
          这里只提供正文。抽屉和桌面分区共用，点「更改图标」仍走原来的图标选择窗。 -->
     <ctl:DialogPopup CardWidth="440" CardMaxHeight="620"
                      CanDrag="False"
-                     ContentMargin="28,16,6,8"
+                     ContentMargin="28,16,6,26"
                      Title="编辑信息"
                      Subtitle="只改本机显示，不影响米家"
                      IsOpen="True"

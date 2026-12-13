@@ -783,7 +783,7 @@ public partial class MainViewModel
 
     private static bool SetSpeedText(MijiaDevice d, string key, double kbps)
     {
-        var text = CardMetricsCatalog.FormatSpeed(kbps);
+        var text = CardMetricsCatalog.TagText(key, CardMetricsCatalog.FormatSpeed(kbps));
         if (d.CardMetricTexts.TryGetValue(key, out var old) && old == text) return false;
         d.CardMetricTexts[key] = text;
         return true;

@@ -298,11 +298,11 @@
                 </Panel>
 
                 <!-- ===== 正文 ===== -->
-                <ScrollViewer Grid.Row="1" Margin="28,14,6,8"
+                <ScrollViewer Grid.Row="1" Margin="28,14,6,0"
                               ClipToBounds="True"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Margin="0,0,16,4" Spacing="12">
+                    <StackPanel Margin="0,0,16,26" Spacing="12">
 
                         <!-- 标题输入：放在标题栏下方、分区卡上方 -->
                         <StackPanel Spacing="5">

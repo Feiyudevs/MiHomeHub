@@ -151,7 +151,7 @@
     <Panel>
     <ctl:DialogPopup CardWidth="820" Title="数据看板"
                      CardMaxHeight="720"
-                     ContentMargin="28,18,6,0"
+                     ContentMargin="28,18,6,26"
                      IsOpen="{Binding IsTrendCardEditOpen}"
                      CloseCommand="{Binding FinishTrendCardEditCommand}">
         <ctl:DialogPopup.Footer>
@@ -168,9 +168,7 @@
                 </StackPanel>
             </Border>
         </ctl:DialogPopup.Footer>
-        <!-- 列表底部留一段空隙：这层 padding 算在滚动内容里，滚到底能看到最后一排卡和这点留白，
-             不是把正文区截短（截短的话最后一张卡会卡在可视区下沿） -->
-        <StackPanel Spacing="12" Margin="0,0,0,16">
+        <StackPanel Spacing="12">
             <!-- 一行两项：左边「所有家庭的数据源」开关，右边看板自己的刷新频率。
                  说明都收进悬停提示，这一行只留名字和控件 -->
             <Border Classes="Card" Padding="12,10">
