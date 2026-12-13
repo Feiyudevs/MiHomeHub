@@ -14,6 +14,13 @@
         <PathGeometry x:Key="GeoPrevTrack">M6.5,6 H7.7 V18 H6.5 Z M17.5,6 L9.1,12 L17.5,18 Z</PathGeometry>
         <PathGeometry x:Key="GeoNextTrack">M16.8,6 H18 V18 H16.8 Z M6,6 L14.4,12 L6,18 Z</PathGeometry>
         <PathGeometry x:Key="GeoPauseIc">M8.8,6 H11.2 V18 H8.8 Z M12.8,6 H15.2 V18 H12.8 Z</PathGeometry>
+        <!-- 窗帘 / 开窗器的开合图标：按 20×20 画布、几何都以 (10,10) 为中心画好，
+             钮里用 Stretch=None 原尺寸落地 —— Unity/Uniform 缩放不会替图形居中，
+             之前就是靠缩放塞进方框，三枚图标各偏一点、高矮也不一。
+             向外两枚箭头是「打开」，相对指是「关闭」；暂停是同画布上的两根竖杠（描边，不填充） -->
+        <PathGeometry x:Key="GeoCurtainOpen">M8.6,4.4 L3.6,10 L8.6,15.6 M11.4,4.4 L16.4,10 L11.4,15.6</PathGeometry>
+        <PathGeometry x:Key="GeoCurtainClose">M3.6,4.4 L8.6,10 L3.6,15.6 M16.4,4.4 L11.4,10 L16.4,15.6</PathGeometry>
+        <PathGeometry x:Key="GeoCurtainStop">M7.7,4.4 L7.7,15.6 M12.3,4.4 L12.3,15.6</PathGeometry>
         <!-- 发送图标：纸飞机，走描边画法，浮层里的发送按钮用 -->
         <PathGeometry x:Key="GeoSend">M22,2 L11,13 M22,2 L15,22 L11,13 L2,9 Z</PathGeometry>
         <!-- 空调模式/风速动态按钮：按设备规格的 value-list 生成，选中态由设备当前值驱动 -->
@@ -36,17 +43,66 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetFanModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
-        <!-- 多路开关：抽屉里每一路一行，虚拟子设备同样落在这里 -->
-        <DataTemplate x:Key="ChannelRowTemplate" x:DataType="m:SwitchChannelState">
-            <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                <TextBlock Text="{Binding Label}" FontSize="13" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis" />
-                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+        <!-- 热水器洗浴模式：与风扇、空调同一套分段按钮，命令换成热水器自己的 -->
+        <DataTemplate x:Key="WaterHeaterModeOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetWaterHeaterModeCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
+        <DataTemplate x:Key="BathHeatLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathHeatLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathFanLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathFanLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathBlowLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathBlowLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="BathVentLevelOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetBathVentLevelCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <!-- 多路开关：详情页把「几键」按原厂面板排成按键墙，一格一个拟物按键。
+             点一下翻一次、松手回弹（凌动手感）；虚拟子设备同样落在这里 -->
+        <DataTemplate x:Key="ChannelRockerTemplate" x:DataType="m:SwitchChannelState">
+            <Grid>
+                <ToggleButton Classes="Rocker" Margin="0"
+                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                              Content="{Binding DisplayName}"
                               IsChecked="{Binding IsOn, Mode=TwoWay}"
                               IsEnabled="{Binding !IsBusy}"
+                              ToolTip.Tip="{Binding KeyHint}"
                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleChannelCommand}"
                               CommandParameter="{Binding}" />
+                <!-- 键间 1px 分隔：左缘竖线只给非首列画、上缘横线只给非首行画，面板外沿不出线 -->
+                <Border Width="1" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                        Background="{DynamicResource RockerDividerBrush}"
+                        IsVisible="{Binding !IsFirstColumn}" />
+                <Border Height="1" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                        Background="{DynamicResource RockerDividerBrush}"
+                        IsVisible="{Binding !IsFirstRow}" />
             </Grid>
+        </DataTemplate>
+        <!-- 灯光模式 / 光效：按规格值表铺分段按钮，选中态跟着设备回读走 -->
+        <DataTemplate x:Key="LightChoiceOptionTemplate" x:DataType="m:LightChoiceOption">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    MinWidth="52" Margin="2,2,0,2" HorizontalAlignment="Stretch"
+                    VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetLightChoiceCommand}"
+                    CommandParameter="{Binding}" />
         </DataTemplate>
         <!-- 通用规格面板：枚举型属性用与空调一致的分段按钮 -->
         <DataTemplate x:Key="SpecChoiceTemplate" x:DataType="vm:SpecOptionVm">
@@ -59,7 +115,7 @@
              右上角小房子 = 已显示在主页设备卡上；灰=未显示，点一下切换（同类设备一起生效） -->
         <DataTemplate x:Key="MetricTileTemplate" x:DataType="vm:MetricTileVm">
             <Button Classes="MetricTile" Classes.is-on="{Binding IsShown}"
-                    Margin="0"
+                    Margin="0" IsVisible="{Binding IsVisible}"
                     ToolTip.Tip="点一下切换：是否显示在主页设备卡"
                     Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ToggleMetricTileCommand}"
                     CommandParameter="{Binding}">
@@ -102,19 +158,55 @@
                                   IsEnabled="{Binding !IsBusy}"
                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleSpecCommand}"
                                   CommandParameter="{Binding}" />
+                    <!-- RGB 颜色：色块 + HEX，点一下打开调色盘；0–16777215 不铺滑杆 -->
+                    <Button Grid.Column="1" Classes="SegBtn" Height="26" Padding="8,0"
+                            Margin="10,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            IsVisible="{Binding IsColor}"
+                            ToolTip.Tip="选择颜色"
+                            Command="{Binding PickColorCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Border Width="12" Height="12" CornerRadius="6"
+                                    Background="{Binding ColorBrush}"
+                                    BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" />
+                            <TextBlock Text="{Binding ColorHex}" FontSize="11.5" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <!-- 选项过多：下拉与标题同一行，复用设置里的 OptionPicker -->
                     <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
                                       IsVisible="{Binding IsLargeChoice}"
                                       Options="{Binding Options}"
                                       SelectedValue="{Binding PickedValue, Mode=TwoWay}" />
+                    <!-- 选项少、字也短的枚举：分段按钮直接靠在标题右边，和上面那几行一个样子，
+                         不再单独占一整行；放不下（选项多 / 名字长）下面那份整行版本接着用 -->
+                    <Border Grid.Column="1" Classes="SegTrack" Margin="10,0,0,0"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            IsVisible="{Binding IsInlineChoice}">
+                        <ItemsControl ItemsSource="{Binding Options}" ItemTemplate="{StaticResource SpecChoiceTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
                 </Grid>
                 <Slider Classes="DrSlider" IsVisible="{Binding IsSlider}"
+                        ctl:SliderArm.ArmOnPress="True"
                         Minimum="{Binding Min}" Maximum="{Binding Max}"
                         SmallChange="{Binding Step}" TickFrequency="{Binding Step}"
                         Value="{Binding Number, Mode=TwoWay}"
                         IsEnabled="{Binding Device.IsOnline}" />
+                <!-- 档位过宽（限速 1–10000 KB/s）改成步进器：加减一档、双击手输，比在 1 万格里拖准 -->
+                <ctl:NumberStepper IsVisible="{Binding IsStepper}"
+                                   HorizontalAlignment="Left" VerticalAlignment="Center"
+                                   IsEnabled="{Binding Device.IsOnline}"
+                                   ctl:SliderArm.ArmControlOnPress="True"
+                                   Minimum="{Binding Min}" Maximum="{Binding Max}"
+                                   Step="{Binding Step}" Unit="{Binding Unit}"
+                                   ValueWidth="64" ValueFontSize="12.5"
+                                   Value="{Binding Number, Mode=TwoWay}" />
                 <!-- 轨道收成内容宽度，选项不满一行时右侧不再拖出一条空底色 -->
-                <Border Classes="SegTrack" IsVisible="{Binding IsCompactChoice}" HorizontalAlignment="Left">
+                <Border Classes="SegTrack" IsVisible="{Binding IsOwnRowChoice}" HorizontalAlignment="Left">
                     <ItemsControl ItemsSource="{Binding Options}" ItemTemplate="{StaticResource SpecChoiceTemplate}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -137,18 +229,17 @@
                 </StackPanel>
             </Border>
         </DataTemplate>
-        <!-- 规格动作：无入参动作先点一次进入确认态，再点一次才下发 -->
+        <!-- 规格动作：顶部动作格里一枚动作一格，名称即按钮，点一次直接下发 -->
         <DataTemplate x:Key="SpecActionTemplate" x:DataType="vm:SpecActionVm">
-            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-                <TextBlock Text="{Binding Title}" FontSize="13" VerticalAlignment="Center"
-                           Foreground="{DynamicResource Text2Brush}" TextTrimming="CharacterEllipsis"
-                           ToolTip.Tip="{Binding Title}" />
-                <Button Grid.Column="1" Classes="BtnGhost" Classes.confirming="{Binding IsConfirming}"
-                        Height="28" Padding="12,0" FontSize="12"
-                        Content="{Binding ButtonText}"
-                        IsEnabled="{Binding !IsBusy}"
-                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
-                        CommandParameter="{Binding}" />
-            </Grid>
+            <Button Classes="DrActionTile"
+                    IsEnabled="{Binding !IsBusy}"
+                    ToolTip.Tip="{Binding Title}"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RunSpecActionCommand}"
+                    CommandParameter="{Binding}">
+                <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           Foreground="{Binding $parent[Button].Foreground}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
         </DataTemplate>
 </ResourceDictionary>

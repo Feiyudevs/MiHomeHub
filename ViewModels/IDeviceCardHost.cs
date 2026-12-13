@@ -31,4 +31,7 @@ public interface IDeviceCardHost
 
     /// <summary>主列表才提供的「隐藏 / 恢复此设备」动作；桌面分区返回 null，菜单项随之收起。</summary>
     ICommand? HideCardCommand { get; }
+
+    /// <summary>主列表才提供的「更改设备信息」动作；桌面分区返回 null，菜单项随之收起。</summary>
+    ICommand? EditCardInfoCommand { get; }
 }

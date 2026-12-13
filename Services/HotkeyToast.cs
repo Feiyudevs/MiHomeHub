@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Layout;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MiHomeHub.Views;
 
@@ -21,104 +25,436 @@ public enum HotkeyToastKind
     /// <summary>只完成了一部分（有离线 / 目标不可用 / 失败）。</summary>
     Warn,
     /// <summary>压根没执行（未登录、没有控制卡片、全部失败）。</summary>
-    Failed
+    Failed,
+    /// <summary>新告警事件（摄像头云端提醒），用琥珀色区别于执行结果。</summary>
+    Alert
+}
+
+/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟，摄像头事件用相机，离线设备用网络。</summary>
+public enum HotkeyToastGlyph
+{
+    Bolt,
+    Clock,
+    Camera,
+    Device
 }
 
 /// <summary>
-/// 快捷键 toast 的单例：复用同一个无边框窗口，连续触发只替换文案并重置计时，
-/// 不会叠出一串窗口。上浮淡入 → 停留 2.3s（底部进度条同步收回）→ 下沉淡出 → 隐藏。
+/// 桌面 toast 的堆叠队列：每条提示一扇无边框小窗，贴设置里选的屏幕角落排，最多同时
+/// <see cref="AppSettingsStore.ToastStackLimit"/> 条（默认 5，设置里可改 1～10）。
+/// 新提示从角落滑入，旧提示平滑让位；某条到时 / 被点掉时先淡出下沉，
+/// 后面的卡片再顺势补位。每条各自倒计时、各自点 × 关闭，互不顶替。
+/// <para>
+/// 落点和告警视频小窗共用同一份设置（屏幕 / 角落 / 边距）：两者只差内容，位置完全一致。
+/// </para>
 /// </summary>
 public static class HotkeyToast
 {
-    /// <summary>停留时长，也是底部进度条走完的时间。</summary>
-    private const int HoldMs = 2300;
-
     /// <summary>进度条刷新间隔。</summary>
     private const int TickMs = 40;
 
-    private static HotkeyToastWindow? _window;
-    private static CancellationTokenSource? _cts;
+    /// <summary>两张卡片本体之间的缝（DIP）。</summary>
+    private const double CardGapDip = 10;
 
-    /// <summary>显示一条快捷键执行结果；任意线程可调，内部会切到 UI 线程。</summary>
-    public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done)
+    /// <summary>卡片在窗口里的上下留白，与 XAML 的 Margin="14,14,14,18" 对应；堆叠按它扣掉透明边。</summary>
+    private const double CardTopInsetDip = 14;
+    private const double CardBottomInsetDip = 18;
+
+    /// <summary>卡片在窗口里的左右留白（XAML 同一处 Margin 的左右两值）。</summary>
+    private const double CardInsetXDip = 14;
+
+    /// <summary>堆叠顺序：第 0 条贴着所选角落（最新），往后依次排开。</summary>
+    private static readonly List<Entry> Stack = new();
+
+    private static DispatcherTimer? _slideTimer;
+
+    /// <summary>一条提示的全部状态：自己的窗口、计时与目标落点。</summary>
+    private sealed class Entry
+    {
+        public HotkeyToastWindow Window = null!;
+        public CancellationTokenSource Cts { get; } = new();
+        /// <summary>窗口顶边的目标位置（物理像素）。</summary>
+        public double TargetY;
+        /// <summary>窗口顶边的当前位置（物理像素），滑动动画每帧逼近目标。</summary>
+        public double Y;
+        /// <summary>窗口客户区高度（DIP）：落点是物理像素，排布时要乘屏幕缩放。</summary>
+        public double HeightDip;
+        public double WidthDip;
+        public bool Persistent;
+        /// <summary>自动消失的停留时长（毫秒），常驻时为 0。</summary>
+        public int HoldMs;
+        public bool Closing;
+    }
+
+    /// <summary>
+    /// 显示一条执行结果；任意线程可调，内部会切到 UI 线程。
+    /// <paramref name="onClick"/> 非空时卡片可点：点一下收起提示并执行回调（如打开对应摄像头画面）。
+    /// </summary>
+    /// <paramref name="dismissSecondsOverride"/> 非空时覆盖全局消失方式（摄像头告警有自己的独立设置）：
+    /// 0 = 常驻到点 ×，&gt;0 = 几秒后自动消失。</paramref>
+    /// <paramref name="thumbnail"/> 可选缩略图（摄像头告警的事件截图）。</paramref>
+    public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
+        HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, int? dismissSecondsOverride = null,
+        Bitmap? thumbnail = null)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Show(head, body, kind));
+            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail));
             return;
         }
 
-        ShowCore(head, body, kind);
+        _ = ShowAsync(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail);
     }
 
-    private static async void ShowCore(string head, string body, HotkeyToastKind kind)
+    private static async Task ShowAsync(string head, string body, HotkeyToastKind kind,
+        HotkeyToastGlyph glyph, Action? onClick, int? dismissSecondsOverride, Bitmap? thumbnail)
     {
         try
         {
-            var window = EnsureWindow();
-
-            // 上一条还在淡入/停留/淡出：直接取消，让位给新文案
-            _cts?.Cancel();
-            var cts = new CancellationTokenSource();
-            _cts = cts;
-
-            window.SetContent(head, body, kind);
-            window.ResetMotion();
-            window.Opacity = 0;
-            if (!window.IsVisible) window.Show();
-            window.Topmost = true;
-
-            // 先按实测尺寸贴到右下角，再开始淡入：SizeToContent 的高度要等布局跑完才是真的，
-            // 用估算值摆会让卡片第一帧落在偏上 / 偏中的位置，等淡入到一半再跳回角落。
-            window.PositionBottomRight();
-            await Dispatcher.UIThread.InvokeAsync(window.PositionBottomRight, DispatcherPriority.Loaded);
-
-            const int enterSteps = 7;
-            for (var i = 1; i <= enterSteps; i++)
+            var seconds = Math.Max(0, dismissSecondsOverride ?? AppSettingsStore.EffectiveToastDismissSeconds);
+            var entry = new Entry
             {
-                if (cts.IsCancellationRequested) return;
-                var t = i / (double)enterSteps;
-                window.Opacity = t;
-                window.SetLift(t);
-                await Task.Delay(22, cts.Token);
-            }
+                Window = new HotkeyToastWindow(),
+                Persistent = seconds == 0,
+                HoldMs = seconds * 1000
+            };
 
-            var elapsed = 0;
-            while (elapsed < HoldMs)
-            {
-                await Task.Delay(TickMs, cts.Token);
-                elapsed += TickMs;
-                window.SetProgress(1 - elapsed / (double)HoldMs);
-            }
+            entry.Window.SetContent(head, body, kind, glyph, onClick, () => _ = CloseAsync(entry),
+                entry.Persistent, thumbnail);
+            entry.Window.ResetMotion();
+            entry.Window.Opacity = 0;
+            Stack.Insert(0, entry);
 
-            const int exitSteps = 6;
-            for (var i = exitSteps - 1; i >= 0; i--)
-            {
-                if (cts.IsCancellationRequested) return;
-                var t = i / (double)exitSteps;
-                window.Opacity = t;
-                window.SetLift(t);
-                await Task.Delay(28, cts.Token);
-            }
+            // 超出上限先把最旧的一条收掉：它自己带动画退场，不挡新卡
+            TrimOverflow();
 
-            if (!cts.IsCancellationRequested) window.Hide();
-        }
-        catch (OperationCanceledException)
-        {
-            // 被下一条 toast 顶掉，属于正常路径
+            entry.Window.SizeChanged += (_, _) => OnWindowResized(entry);
+            entry.Window.Show();
+            entry.Window.Topmost = true;
+
+            // SizeToContent 的真实高度是平台在 Show 之后异步回填的（WM_SIZE 才落到 ClientSize），
+            // 只等一帧经常还是中间值：等客户区追平内容实测高度、并且这一帧不再变化，才算落定。
+            // 这段等待全程 opacity=0，肉眼看不到；之后的淡入就不会再被高度修正顶一下
+            var (settledHeight, settledWidth) = await SettleSizeAsync(entry.Window);
+            if (entry.Closing) return;
+            entry.HeightDip = settledHeight;
+            entry.WidthDip = settledWidth;
+            Layout(animate: true, snap: entry);
+
+            // 从角落上浮淡入
+            await FadeAsync(entry, 0, 1, 10, 0, steps: 8, stepMs: 20);
+            if (entry.Closing) return;
+
+            if (!entry.Persistent) _ = CountdownAsync(entry);
         }
         catch (Exception ex)
         {
-            DesktopLog.Write($"快捷键 toast 显示失败：{ex.Message}");
+            DesktopLog.Write($"提示 toast 显示失败：{ex.Message}");
         }
     }
 
-    private static HotkeyToastWindow EnsureWindow()
+    /// <summary>
+    /// 等 SizeToContent 真正落到客户区上：客户区高度追平内容实测高度、且连续两帧不再变化才算数
+    /// （最多等约 200ms）。采样期间窗口是透明的，多等两帧也看不见；淡入开始后就不会再被高度修正顶一下。
+    /// </summary>
+    private static async Task<(double Height, double Width)> SettleSizeAsync(HotkeyToastWindow window)
     {
-        if (_window != null) return _window;
+        double contentHeight = 0;
+        double clientHeight = 0;
+        var stable = 0;
 
-        _window = new HotkeyToastWindow();
-        _window.Closed += (_, _) => _window = null;
-        return _window;
+        for (var i = 0; i < 12; i++)
+        {
+            window.UpdateLayout();
+
+            var expected = MeasureContentHeight(window);
+            var client = window.ClientSize.Height;
+            if (expected > 1) contentHeight = expected;
+
+            if (client > 1 && Math.Abs(client - clientHeight) < 0.6) stable++;
+            else stable = 0;
+            if (client > 1) clientHeight = client;
+
+            // 客户区已经追平内容高度、这一帧也不再变：就是最终尺寸
+            if (contentHeight > 1 && clientHeight > 1 && clientHeight >= contentHeight - 0.6 && stable >= 1)
+                break;
+
+            await Task.Delay(16);
+        }
+
+        // 定落点用客户区高度：卡片会被排进整块客户区，底边按它贴角才准
+        var height = clientHeight > 1 && (contentHeight <= 1 || clientHeight >= contentHeight - 0.6)
+            ? clientHeight
+            : contentHeight > 1 ? contentHeight : MeasureHeight(window);
+        var width = window.ClientSize.Width > 1 ? window.ClientSize.Width : window.Width;
+        return (height, width);
+    }
+
+    /// <summary>
+    /// 卡片内容按窗口宽度量出来的高度（含卡片 14 / 18 的外边距）：
+    /// 它才是 SizeToContent 最终会落到的客户区高度，比等平台回填 ClientSize 更早、也更稳。
+    /// </summary>
+    private static double MeasureContentHeight(HotkeyToastWindow window)
+    {
+        if (window.Content is not Layoutable content) return 0;
+
+        var width = window.Width > 1 ? window.Width : 356;
+        content.Measure(new Size(width, double.PositiveInfinity));
+
+        var height = content.DesiredSize.Height;
+        return double.IsFinite(height) && height > 1 ? height : 0;
+    }
+
+    /// <summary>
+    /// 卡片显示之后再量到尺寸变化（换行数、字体回退等）：按新高度重排，底边保持贴底，
+    /// 通过滑动动画补位而不是瞬移，避免看起来「跳一下」。
+    /// </summary>
+    private static void OnWindowResized(Entry entry)
+    {
+        // 淡入前的尺寸抖动由 ShowAsync 自己量准，这里只接可见之后的修正
+        if (entry.Closing || entry.Window.Opacity < 0.05) return;
+
+        var height = MeasureHeight(entry.Window);
+        var width = MeasureWidth(entry.Window);
+        if (Math.Abs(height - entry.HeightDip) < 0.5 && Math.Abs(width - entry.WidthDip) < 0.5) return;
+
+        entry.HeightDip = height;
+        entry.WidthDip = width;
+        Layout(animate: true);
+    }
+
+    /// <summary>停留倒计时：进度条同步收回，走完就主动退场。</summary>
+    private static async Task CountdownAsync(Entry entry)
+    {
+        try
+        {
+            var holdMs = Math.Max(TickMs, entry.HoldMs);
+            var elapsed = 0;
+            while (elapsed < holdMs)
+            {
+                await Task.Delay(TickMs, entry.Cts.Token);
+                elapsed += TickMs;
+                entry.Window.SetProgress(1 - elapsed / (double)holdMs);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        await CloseAsync(entry);
+    }
+
+    /// <summary>
+    /// 收掉一条提示：停掉自己的计时，透明度收到 0 并轻微下沉，关窗后让上面的卡片落下来补位。
+    /// 点卡片、点 ×、到点、被上限挤掉都走这里。
+    /// </summary>
+    private static async Task CloseAsync(Entry entry)
+    {
+        if (entry.Closing) return;
+        entry.Closing = true;
+        entry.Cts.Cancel();
+
+        var window = entry.Window;
+        try
+        {
+            var startOpacity = window.Opacity;
+            for (var i = 1; i <= 5; i++)
+            {
+                if (!window.IsVisible) break;
+                var t = i / 5.0;
+                window.Opacity = startOpacity * (1 - t);
+                window.SetLift(8 * t);
+                await Task.Delay(24);
+            }
+            window.Close();
+        }
+        catch (Exception ex)
+        {
+            // 窗口已经没了（用户拖走 / 系统回收）不影响队列，记一行就走
+            DesktopLog.Write($"提示 toast 收起失败：{ex.Message}");
+        }
+
+        Stack.Remove(entry);
+        Layout(animate: true);
+    }
+
+    /// <summary>按上限收掉多出来的旧提示：从最上面（最老）开始，各自带退场动画。</summary>
+    private static void TrimOverflow()
+    {
+        var limit = Math.Clamp(AppSettingsStore.ToastStackLimit, 1, 10);
+        for (var i = Stack.Count - 1; i >= limit; i--)
+            _ = CloseAsync(Stack[i]);
+    }
+
+    /// <summary>设置里把上限调小后立刻生效：多出来的旧提示当场收掉，不用等下一条。</summary>
+    public static void ApplyStackLimit()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ApplyStackLimit);
+            return;
+        }
+
+        TrimOverflow();
+        Layout(animate: true);
+    }
+
+    /// <summary>
+    /// 设置里改了提示落点（屏幕 / 角落 / 边距）：屏幕上已经开着的提示当场重排过去。
+    /// 视频小窗那边由 <see cref="CameraPlayerHost.ApplyAlertPlacement"/> 一起跟上，两者落点始终一致。
+    /// </summary>
+    public static void ApplyPlacement()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ApplyPlacement);
+            return;
+        }
+
+        Layout(animate: true);
+    }
+
+    /// <summary>
+    /// 重排每张卡的目标位置：第 0 条贴所选角落，往后按上一张卡片本体让开一条缝依次排。
+    /// 底角（左下 / 右下）从下往上叠，顶角（左上 / 右上）从上往下叠。
+    /// <paramref name="animate"/> = false 时直接落位（首帧用）；<paramref name="snap"/> 指定的那条直接落位，其余用滑动动画。
+    /// </summary>
+    private static void Layout(bool animate, Entry? snap = null)
+    {
+        if (Stack.Count == 0)
+        {
+            StopSlide();
+            return;
+        }
+
+        var first = Stack[0].Window;
+
+        var (wa, scale) = PopupPlacement.CornerWorkArea(first, AppSettingsStore.CameraAlertScreen);
+        var topCorner = AppSettingsStore.CameraAlertCorner is 0 or 1;
+        var x = PlaceX(wa, scale, Stack[0].WidthDip > 1 ? Stack[0].WidthDip : 356);
+        var gap = CardGapDip * scale;
+        var inset = (CardTopInsetDip + CardBottomInsetDip) * scale;
+        var marginY = (int)Math.Round(Math.Max(0, AppSettingsStore.CameraAlertOffsetY) * scale);
+        var topInset = (int)Math.Round(CardTopInsetDip * scale);
+        var bottomInset = (int)Math.Round(CardBottomInsetDip * scale);
+
+        // 第一张的窗口边：底角按卡片底边离屏幕底 marginY，顶角按卡片顶边离屏幕顶 marginY
+        var cursor = topCorner
+            ? (double)(wa.Y + marginY - topInset)
+            : wa.Bottom - marginY + bottomInset;
+
+        // 往后逐张排：窗口顶边 = 上一张卡片让开一条缝后的位置
+        foreach (var e in Stack)
+        {
+            // 还没量到真实高度的那条（刚插入、正在透明状态下等尺寸）先不占位，
+            // 免得它用估算值把已有卡片顶开又落回来
+            if (e.HeightDip <= 1) continue;
+
+            // 高度是 DIP、落点是物理像素：不乘缩放，150% 屏上一张卡会多压半个卡身高
+            var h = Math.Max(1, e.HeightDip * scale);
+            e.TargetY = topCorner ? cursor : cursor - h;
+            cursor = topCorner ? e.TargetY + h - inset + gap : e.TargetY + inset - gap;
+
+            if (!animate || ReferenceEquals(e, snap))
+            {
+                e.Y = e.TargetY;
+                e.Window.Position = new PixelPoint(x, (int)Math.Round(e.Y));
+            }
+        }
+
+        if (animate) StartSlide();
+    }
+
+    /// <summary>
+    /// 按所选角落定左右缘：右角贴右、左角贴左，卡片本体离屏边留出设置里的水平边距。
+    /// 所有卡片同宽，算一次即可。
+    /// </summary>
+    private static int PlaceX(PixelRect wa, double scale, double widthDip)
+    {
+        var insetX = (int)Math.Round(CardInsetXDip * scale);
+        var w = (int)Math.Ceiling(Math.Max(1, widthDip) * scale);
+        var cardW = Math.Max(1, w - insetX * 2);
+        var margin = (int)Math.Round(Math.Max(0, AppSettingsStore.CameraAlertOffsetX) * scale);
+        var right = AppSettingsStore.CameraAlertCorner is 1 or 3;
+
+        var cardX = right ? wa.Right - margin - cardW : wa.X + margin;
+        cardX = Math.Clamp(cardX, wa.X, Math.Max(wa.X, wa.Right - cardW));
+        return cardX - insetX;
+    }
+
+    private static void StartSlide()
+    {
+        if (_slideTimer != null) return;
+
+        _slideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _slideTimer.Tick += (_, _) => Step();
+        _slideTimer.Start();
+    }
+
+    private static void StopSlide()
+    {
+        _slideTimer?.Stop();
+        _slideTimer = null;
+    }
+
+    /// <summary>一帧滑动：每张窗向目标位置逼近，全部到位就停表（新目标随时可以插进来）。</summary>
+    private static void Step()
+    {
+        if (Stack.Count == 0)
+        {
+            StopSlide();
+            return;
+        }
+
+        var first = Stack[0].Window;
+
+        var (wa, scale) = PopupPlacement.CornerWorkArea(first, AppSettingsStore.CameraAlertScreen);
+        var moving = false;
+
+        foreach (var e in Stack)
+        {
+            if (e.Closing || e.HeightDip <= 1) continue;
+
+            var delta = e.TargetY - e.Y;
+            if (Math.Abs(delta) < 0.75) e.Y = e.TargetY;
+            else
+            {
+                e.Y += delta * 0.32;
+                moving = true;
+            }
+
+            var x = PlaceX(wa, scale, e.WidthDip > 1 ? e.WidthDip : 356);
+            e.Window.Position = new PixelPoint(x, (int)Math.Round(e.Y));
+        }
+
+        if (!moving) StopSlide();
+    }
+
+    /// <summary>透明度与卡片内位移一起走：入场从下沉 10 上浮淡入，退场反向。</summary>
+    private static async Task FadeAsync(Entry entry, double fromOpacity, double toOpacity,
+        double liftFrom, double liftTo, int steps, int stepMs)
+    {
+        for (var i = 1; i <= steps; i++)
+        {
+            if (entry.Closing) return;
+            var t = i / (double)steps;
+            entry.Window.Opacity = fromOpacity + (toOpacity - fromOpacity) * t;
+            entry.Window.SetLift(liftFrom + (liftTo - liftFrom) * t);
+            await Task.Delay(stepMs);
+        }
+    }
+
+    private static double MeasureHeight(HotkeyToastWindow window)
+    {
+        var h = window.ClientSize.Height;
+        if (!double.IsFinite(h) || h <= 1) h = window.Bounds.Height;
+        return double.IsFinite(h) && h > 1 ? h : 96;
+    }
+
+    private static double MeasureWidth(HotkeyToastWindow window)
+    {
+        var w = window.ClientSize.Width;
+        return double.IsFinite(w) && w > 1 ? w : window.Width;
     }
 }

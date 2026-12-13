@@ -139,6 +139,15 @@ public partial class SceneEditorView : UserControl
         if (DataContext is MainViewModel vm) vm.EditTriggerCommand.Execute(item);
     }
 
+    /// <summary>状态条件行：可编辑的整行点一下载入同一个编辑器（只允许「属性 = 值」）。</summary>
+    private void OnConditionRowPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control row || row.DataContext is not SceneTriggerRow item) return;
+        if (!item.Editable) return;
+        if (e.Source is Visual v && v.FindAncestorOfType<Button>() != null) return;
+        if (DataContext is MainViewModel vm) vm.EditConditionCommand.Execute(item);
+    }
+
     // 延时秒数与设备属性数值两处的步进都交给 ctl:NumberStepper 自己处理
     // （加减档位、量程、双击手输与校准都在控件里），这里不再各写一套。
 

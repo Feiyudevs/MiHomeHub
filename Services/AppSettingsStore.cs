@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -8,19 +8,32 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 
-/// <summary>窗口行为偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\app.json，与 theme.json 同目录。</summary>
+/// <summary>窗口行为偏好持久化在 %APPDATA%\Feiyu\MiHomeHub\config\app.json，与 theme.json 同目录。</summary>
 public static class AppSettingsStore
 {
-    private static readonly string Dir = AppPaths.Dir;
+    private static readonly string Dir = AppPaths.ConfigDir;
     private static readonly string FilePath = Path.Combine(Dir, "app.json");
 
     public static bool AutoStart { get; private set; } = true;
 
-    /// <summary>true = 点关闭收进托盘继续运行；false = 直接退出。</summary>
+    /// <summary>true = 关闭后收进托盘继续运行；false = 直接退出。</summary>
     public static bool CloseToTray { get; private set; } = true;
+
+    /// <summary>
+    /// true = 右键托盘图标时菜单左边一起弹出「托盘组件中心」（常用设备卡）；false = 只弹菜单。
+    /// 默认显示：这是一块新加的常用设备快捷区，不主动藏起来。
+    /// </summary>
+    public static bool ShowTrayQuick { get; private set; } = true;
+
+    /// <summary>
+    /// 托盘组件中心的排法：false = 单列大卡（与主界面同一张卡），true = 双列小卡。
+    /// 默认单列：先给最完整的那张卡，双列是「一屏塞更多」的可选档。
+    /// </summary>
+    public static bool TrayQuickTwoColumn { get; private set; }
 
     /// <summary>
     /// true = 开机自启拉起的实例也把主界面显示出来；false = 只在托盘里后台跑（默认）。
@@ -30,6 +43,15 @@ public static class AppSettingsStore
 
     /// <summary>小爱语音指令默认下发的音箱 did；空串表示还没选过。</summary>
     public static string DefaultSpeakerDid { get; private set; } = "";
+
+    /// <summary>
+    /// 小爱下发文本的回话方式：<c>auto</c> = 控制类静默、问答类出声（默认）；
+    /// <c>silent</c> = 一律静默；<c>speak</c> = 一律出声。
+    /// </summary>
+    public static string VoiceReplyModeKey { get; private set; } = "auto";
+
+    /// <summary>回话方式的枚举形态，调用方直接用这个判断。</summary>
+    public static VoiceReplyMode VoiceReplyMode => VoiceReplyPolicy.Parse(VoiceReplyModeKey);
 
     /// <summary>桌面空调组件绑定的空调 did；空串表示自动取第一台在线空调。</summary>
     public static string DesktopAcDid { get; private set; } = "";
@@ -112,14 +134,156 @@ public static class AppSettingsStore
     public static bool FloorPlanEditorShowDevices { get; private set; } = true;
     public static bool FloorPlanEditorShowLabels { get; private set; } = true;
 
+    /// <summary>
+    /// 房间内设备卡的手动顺序：key = 房间名，value = 卡片的 CardKey（普通设备 did、按键卡 did#siid）。
+    /// 缺这个房间 = 仍按名称自动排；列表里没出现的新设备接在末尾按名称排。
+    /// </summary>
+    private static Dictionary<string, string[]> _roomDeviceOrder = new(StringComparer.Ordinal);
+
+    /// <summary>这个房间记下的手动卡片顺序；没拖过返回空数组。</summary>
+    public static IReadOnlyList<string> GetRoomDeviceOrder(string room) =>
+        !string.IsNullOrEmpty(room) && _roomDeviceOrder.TryGetValue(room, out var keys)
+            ? keys
+            : Array.Empty<string>();
+
+    /// <summary>记住这个房间的卡片顺序；传空 = 回到按名称自动排。</summary>
+    public static void SetRoomDeviceOrder(string room, IEnumerable<string> keys)
+    {
+        if (string.IsNullOrWhiteSpace(room)) return;
+        var next = keys.Where(k => !string.IsNullOrEmpty(k)).Distinct(StringComparer.Ordinal).ToArray();
+        if (next.Length == 0)
+        {
+            if (_roomDeviceOrder.Remove(room)) Save();
+            return;
+        }
+        if (_roomDeviceOrder.TryGetValue(room, out var old) && old.SequenceEqual(next)) return;
+        _roomDeviceOrder[room] = next;
+        Save();
+    }
+
     /// <summary>true = 设备列表不显示墙壁开关 / 场景按键（多键并入所属开关）；false = 全部显示。</summary>
     public static bool HideSwitches { get; private set; }
+
+    /// <summary>
+    /// true = 多键开关在设备列表里按「一个键一张卡」铺开，直接在卡片上开关；
+    /// false = 仍是一台设备一张卡，逐路操作进详情抽屉。
+    /// </summary>
+    public static bool SplitSwitchKeys { get; private set; }
+
+    /// <summary>
+    /// 单台多键开关的「按键独立」选择：key = 设备 did，true = 拆开、false = 合并。
+    /// 缺键 = 这台没单独选过，跟设置页的全局开关走；设置页切一次会把逐台选择清空，
+    /// 详情里的那颗按钮只写这里，所以点它只影响当前这一台。
+    /// </summary>
+    private static Dictionary<string, bool> _switchSplit = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每键的本机命名：key = 父设备 did，内层 key = 通道 siid，value = 用户起的名字。
+    /// 命名只影响本机显示，父设备的灯具胶囊和拆出去的按键卡共用同一份。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelNames = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每键的本机房间：key = 父设备 did，内层 key = 通道 siid，value = 房间名。
+    /// 只影响拆出去的按键卡和首页分组，父设备仍按自己的房间显示；没设过的键跟父设备走。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelRooms = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每键绑定的真实设备：key = 父设备 did，内层 key = 通道 siid，value = 被绑定设备 did。
+    /// 无线 / 凌动按键自己没有持久通断态，绑一台能报状态的灯或插座后，卡片和灯光统计都跟那台设备走。
+    /// </summary>
+    private static Dictionary<string, Dictionary<string, string>> _channelBinds = new(StringComparer.Ordinal);
 
     /// <summary>用户单独隐藏的设备 did：主列表里折到末尾的「已隐藏」区，控制与场景不受影响。</summary>
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 摄像头实时画面的通道：0 = 仅局域网（默认）/ 1 = 仅云端 / 2 = 局域网 + 云端。
+    /// 默认只走局域网直连，不在同一网络时不自动改走云端，免得用户不知道自己被云端中继了。
+    /// </summary>
+    public static int CameraViewScope { get; private set; } = 0;
+    public const int CameraViewLan = 0;
+    public const int CameraViewCloud = 1;
+    public const int CameraViewBoth = 2;
+
     /// <summary>打开摄像头实时画面时默认静音；关掉则接上就出声。</summary>
     public static bool CameraMuteOnOpen { get; private set; } = true;
+    /// <summary>摄像头云端告警事件来了弹提示；默认开，用户可自己关。</summary>
+    public static bool CameraEventAlerts { get; private set; } = true;
+    /// <summary>
+    /// 右下角提示几秒后自动消失：0 = 常驻到手动点 × 关闭，&gt;0 = 秒数，
+    /// <see cref="DismissCustom"/> = 用 <see cref="ToastDismissCustomSeconds"/>；默认 5 秒。
+    /// </summary>
+    public static int ToastDismissSeconds { get; private set; } = 5;
+
+    /// <summary>消失方式里的「自定义」档：秒数存在 <see cref="ToastDismissCustomSeconds"/>。</summary>
+    public const int DismissCustom = -1;
+
+    /// <summary>「自定义」档的秒数，1～3600，默认 15 秒。</summary>
+    public static int ToastDismissCustomSeconds { get; private set; } = 15;
+
+    /// <summary>当前真正生效的自动消失秒数：0 = 不自动消失。</summary>
+    public static int EffectiveToastDismissSeconds =>
+        ToastDismissSeconds == DismissCustom ? ToastDismissCustomSeconds : Math.Max(0, ToastDismissSeconds);
+    /// <summary>右下角提示最多同时叠几张，默认 5；超过上限先挤掉最上面那张。</summary>
+    public static int ToastStackLimit { get; private set; } = 5;
+    /// <summary>启动加载完设备后，有掉线设备就弹一条提示；默认开，点提示直接看离线清单。</summary>
+    public static bool OfflineReminderOnStart { get; private set; } = true;
+    /// <summary>
+    /// 已经在启动提示里报过的离线设备 did：同一台一直离线，下次启动不再重复弹；
+    /// 重新连上后从这里摘掉，之后再掉线还算新掉线。
+    /// </summary>
+    public static string[] OfflineNotifiedDids { get; private set; } = Array.Empty<string>();
+    /// <summary>
+    /// 摄像头告警提示的消失方式独立设置：<see cref="CameraAlertDismissFollow"/> 跟随通用 /
+    /// <see cref="DismissCustom"/> 自定义秒数 / 0 常驻 / &gt;0 秒数；默认常驻不自动关闭。
+    /// </summary>
+    public static int CameraAlertDismiss { get; private set; } = 0;
+
+    /// <summary>告警消失方式里「跟随通用设置」的那一档。</summary>
+    public const int CameraAlertDismissFollow = -2;
+
+    /// <summary>告警「自定义」档的秒数，1～3600，默认 15 秒。</summary>
+    public static int CameraAlertDismissCustomSeconds { get; private set; } = 15;
+
+    /// <summary>
+    /// 告警提示真正生效的消失秒数：消息卡与视频小窗共用这一个口径，
+    /// 0 表示常驻到用户自己关掉。
+    /// </summary>
+    public static int EffectiveCameraAlertDismissSeconds => CameraAlertDismiss switch
+    {
+        CameraAlertDismissFollow => EffectiveToastDismissSeconds,
+        DismissCustom => CameraAlertDismissCustomSeconds,
+        _ => Math.Max(0, CameraAlertDismiss)
+    };
+    /// <summary>哪些摄像头弹告警提示：逗号分隔的 did；空串 = 全部摄像头，「none」= 一台都不弹。</summary>
+    public static string CameraAlertDids { get; private set; } = "";
+    /// <summary>
+    /// 摄像头告警多久查一次云端事件（秒），默认 5 秒，与设备状态轮询互不影响。
+    /// 只收 1 / 5 / 10 / 15 / 30 / 60 这几档：再快云端压力大，再慢弹提示就跟不上事发现场了。
+    /// </summary>
+    public static int CameraAlertPollSeconds { get; private set; } = 5;
+    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹摄像头告警；默认开，回来再提醒。</summary>
+    public static bool CameraAlertPauseFullscreen { get; private set; } = true;
+    /// <summary>
+    /// 摄像头告警来了弹什么：0 = 右下角一张带截图的消息卡 / 1 = 直接弹这一台的实时画面迷你窗（默认）。
+    /// </summary>
+    public static int CameraAlertView { get; private set; } = CameraAlertViewWindow;
+    public const int CameraAlertViewToast = 0;
+    public const int CameraAlertViewWindow = 1;
+    /// <summary>
+    /// 告警小窗弹在哪块屏：-1 = 主屏（默认），n = <c>Screens.All[n]</c>。
+    /// 显示器重新排过之后索引可能变，选不中时落回主屏。
+    /// </summary>
+    public static int CameraAlertScreen { get; private set; } = -1;
+
+    /// <summary>告警小窗贴哪个角：0 左上 / 1 右上 / 2 左下 / 3 右下（默认）。</summary>
+    public static int CameraAlertCorner { get; private set; } = 3;
+
+    /// <summary>告警小窗距所选角的内缩距离（DIP），水平 / 垂直分开调，默认 18。</summary>
+    public static int CameraAlertOffsetX { get; private set; } = 18;
+    public static int CameraAlertOffsetY { get; private set; } = 18;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
 
@@ -129,7 +293,7 @@ public static class AppSettingsStore
     /// </summary>
     public static string CameraCaptureDir { get; private set; } = "";
 
-    /// <summary>中枢网关「自动化极客版」的地址缓存：key = 网关 did，value = 局域网 IP。
+    /// <summary>中枢网关「自动化极客版」的地址缓存：key = 设备 did，value = 局域网地址（路由器带 8086 端口）。
     /// 云端设备列表带 localip 时优先用云端的；没带或换了网段时用这里记下的手动值。</summary>
     public static IReadOnlyDictionary<string, string> HubIps => _hubIps;
 
@@ -146,6 +310,111 @@ public static class AppSettingsStore
     public static bool? GetCameraPtzChoice(string did)
         => string.IsNullOrEmpty(did) ? null : (_cameraPtz.TryGetValue(did, out var v) ? v : null);
 
+    /// <summary>
+    /// 监控大屏每一路留下的状态：key = 摄像头 did。
+    /// 静音与停止分开记，下次打开大屏按上次的样子还原——不会一开窗又自己出声、自己取流。
+    /// 缺键 = 还没在这块大屏上动过，按全局「打开时静音」与自动播放兜底。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraWallMuted = new(StringComparer.Ordinal);
+    private static Dictionary<string, bool> _cameraWallStopped = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 桌面监控卡每台留下的声音偏好：key = 摄像头 did，值 = 上次是不是出声。
+    /// 缺键 = 还在桌面卡上点过声音键，按全局「打开时静音」兜底。
+    /// </summary>
+    private static Dictionary<string, bool> _desktopCameraSoundOn = new(StringComparer.Ordinal);
+
+    /// <summary>桌面这台上次是不是出声；null = 没在桌面卡上动过声音键。</summary>
+    public static bool? GetDesktopCameraSoundOn(string did)
+        => string.IsNullOrEmpty(did) ? null : (_desktopCameraSoundOn.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下桌面这台的声音开关状态。</summary>
+    public static void SetDesktopCameraSoundOn(string did, bool soundOn)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_desktopCameraSoundOn.TryGetValue(did, out var old) && old == soundOn) return;
+        _desktopCameraSoundOn[did] = soundOn;
+        Save();
+    }
+
+    /// <summary>大屏这一路上次是不是静音；null = 没在大屏里动过。</summary>
+    public static bool? GetCameraWallMuted(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraWallMuted.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下大屏这一路的静音状态。</summary>
+    public static void SetCameraWallMuted(string did, bool muted)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_cameraWallMuted.TryGetValue(did, out var old) && old == muted) return;
+        _cameraWallMuted[did] = muted;
+        Save();
+    }
+
+    /// <summary>大屏这一路上次是不是被用户停了；null = 没在大屏里动过。</summary>
+    public static bool? GetCameraWallStopped(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraWallStopped.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下大屏这一路的停止状态（用户手动停止才算，断流、让位给独立窗不算）。</summary>
+    public static void SetCameraWallStopped(string did, bool stopped)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_cameraWallStopped.TryGetValue(did, out var old) && old == stopped) return;
+        _cameraWallStopped[did] = stopped;
+        Save();
+    }
+
+    /// <summary>
+    /// 监控大屏的排法与显隐：key = 这一路的流名（双摄两路各一条）。
+    /// 排法记用户拖出来的先后，显隐记哪几路被收起；两个都按流名走，换镜头、换设备名都不受影响。
+    /// </summary>
+    private static List<string> _cameraWallOrder = new();
+    private static Dictionary<string, bool> _cameraWallHidden = new(StringComparer.Ordinal);
+
+    /// <summary>大屏格子当前的排法；空表示还没排过，按在线优先、名称排。</summary>
+    public static IReadOnlyList<string> GetCameraWallOrder() => _cameraWallOrder;
+
+    /// <summary>记住大屏拖出来的格子顺序；顺序没变就不重复写盘。</summary>
+    public static void SetCameraWallOrder(IEnumerable<string> keys)
+    {
+        var next = keys.Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (next.Count == 0 || _cameraWallOrder.SequenceEqual(next)) return;
+
+        _cameraWallOrder.Clear();
+        _cameraWallOrder.AddRange(next);
+        Save();
+    }
+
+    /// <summary>大屏这一路被收起了没有：收起 = 不铺在屏上、也不取流。</summary>
+    public static bool IsCameraWallHidden(string key)
+        => !string.IsNullOrEmpty(key) && _cameraWallHidden.TryGetValue(key, out var hidden) && hidden;
+
+    /// <summary>记下大屏这一路收起 / 放回。</summary>
+    public static void SetCameraWallHidden(string key, bool hidden)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (hidden)
+        {
+            if (_cameraWallHidden.TryGetValue(key, out var old) && old) return;
+            _cameraWallHidden[key] = true;
+        }
+        else if (!_cameraWallHidden.Remove(key))
+        {
+            return;
+        }
+        Save();
+    }
+
+    /// <summary>「恢复默认」：清掉拖出来的顺序与收起记录，两件事一次写盘。</summary>
+    public static void ClearCameraWallLayout()
+    {
+        if (_cameraWallOrder.Count == 0 && _cameraWallHidden.Count == 0) return;
+        _cameraWallOrder.Clear();
+        _cameraWallHidden.Clear();
+        Save();
+    }
+
     /// <summary>记下用户的选择；传 null = 忘掉这个选择，回到型号默认。</summary>
     public static void SetCameraPtzChoice(string did, bool? enabled)
     {
@@ -159,6 +428,81 @@ public static class AppSettingsStore
             if (_cameraPtz.TryGetValue(did, out var old) && old == enabled.Value) return;
             _cameraPtz[did] = enabled.Value;
         }
+        Save();
+    }
+
+    /// <summary>
+    /// 双镜头开关的用户选择：key = 摄像头 did。缺键按型号默认（已知双摄型号打开、其余关闭）；
+    /// 型号认不全，和云台一样最终以用户的选择为准。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraDualLens = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头的双镜头选择；null = 用户没选过，调用方按型号默认。</summary>
+    public static bool? GetCameraDualLensChoice(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraDualLens.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下双镜头开关的选择；传 null = 忘掉选择，回到型号默认。</summary>
+    public static void SetCameraDualLensChoice(string did, bool? enabled)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (enabled == null)
+        {
+            if (!_cameraDualLens.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraDualLens.TryGetValue(did, out var old) && old == enabled.Value) return;
+            _cameraDualLens[did] = enabled.Value;
+        }
+        Save();
+    }
+
+    /// <summary>
+    /// 双镜头摄像头上次看的镜头：key = did，value = true 表示第二路镜头。
+    /// 缺键 = 镜头 1；下次打开画面（详情 / 独立窗 / 大屏）照上次的来。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraLens = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头现在选的是不是第二路镜头。</summary>
+    public static bool GetCameraLens(string did)
+        => !string.IsNullOrEmpty(did) && _cameraLens.TryGetValue(did, out var v) && v;
+
+    /// <summary>记下镜头选择（true = 镜头 2）。</summary>
+    public static void SetCameraLens(string did, bool second)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (!second)
+        {
+            if (!_cameraLens.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraLens.TryGetValue(did, out var old) && old) return;
+            _cameraLens[did] = true;
+        }
+        Save();
+    }
+
+    /// <summary>
+    /// 阀门的水路方向：key = 阀门 did，value = true 表示「设备关闭＝通水」（常开阀，通电才断水），
+    /// false 表示「设备打开＝通水」。米家里报成单路 switch 的水阀多是靠继电器带一只阀，
+    /// 通断和通水方向不一定对应，只能按实际接线记；缺键按「关＝通水」。
+    /// </summary>
+    private static Dictionary<string, bool> _valveWaterWhenOff = new(StringComparer.Ordinal);
+
+    /// <summary>这台阀门是不是「关闭＝通水」；没记过时按通水在关闭侧（常开阀）兜底。</summary>
+    public static bool GetValveWaterWhenOff(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return true;
+        return _valveWaterWhenOff.TryGetValue(did, out var v) ? v : true;
+    }
+
+    /// <summary>记下这台阀门的水路方向。</summary>
+    public static void SetValveWaterWhenOff(string did, bool waterWhenOff)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_valveWaterWhenOff.TryGetValue(did, out var old) && old == waterWhenOff) return;
+        _valveWaterWhenOff[did] = waterWhenOff;
         Save();
     }
 
@@ -178,8 +522,20 @@ public static class AppSettingsStore
     /// <summary>首页趋势卡的排列顺序（key 数组）；空表示还没拖过，按默认顺序铺。</summary>
     private static List<string> _trendCardOrder = new();
 
+    /// <summary>
+    /// 智能页卡片的手动顺序：key = "scene" / "automation"，value = scene_id 数组。
+    /// 缺键表示还没拖过，按创建时间倒序铺；拖过之后新同步来的场景接在末尾。
+    /// </summary>
+    private static Dictionary<string, string[]> _sceneOrder = new(StringComparer.Ordinal);
+
     /// <summary>用户是否把整个「数据看板」从首页隐藏（与单卡显隐独立；隐藏后可从设置重新打开）。</summary>
     public static bool DataBoardHidden { get; private set; }
+
+    /// <summary>
+    /// 「所有家庭的数据源」：打开后看板的来源下拉会额外加载其他家庭的设备，
+    /// 卡片照常放到首页或桌面组件。默认关闭，只看当前家庭。
+    /// </summary>
+    public static bool DataBoardAllHomes { get; private set; }
 
     /// <summary>
     /// 「数据看板」自己的重算间隔（分钟）：0 = 跟随设备轮询（约 40 秒一次），1 / 5 / 15 = 隔这么久才重算读数与曲线。
@@ -189,6 +545,18 @@ public static class AppSettingsStore
 
     /// <summary>「预览数据」说明弹窗是否已经自动提示过：只自动弹一次，之后点卡片上的「预览」标识再看。</summary>
     public static bool TrendPreviewNoticeSeen { get; private set; }
+
+    /// <summary>
+    /// 设备状态轮询间隔（秒）：列表与详情共用这一拍，默认 10 秒。
+    /// 只收 5 / 10 / 15 / 30 / 60 这几档：再快对云端是无谓压力，再慢界面就不跟手了。
+    /// </summary>
+    public static int PollIntervalSeconds { get; private set; } = 10;
+
+    /// <summary>
+    /// 主窗口收起、桌面上还有组件分区时的降频轮询间隔（秒），默认 30 秒。
+    /// 只收 30 / 60 / 120 / 300 四档，且运行时会钳到不短于前台间隔。
+    /// </summary>
+    public static int BackgroundPollIntervalSeconds { get; private set; } = 30;
 
     /// <summary>
     /// 界面缩放：<c>auto</c> = 按当前屏幕工作区自动挑档；也可以写死成 1 / 0.95 / 0.9 / 0.85 / 0.8。
@@ -203,6 +571,26 @@ public static class AppSettingsStore
     /// 只影响本机显示，不写回米家；灯组、共享设备、个人蓝牙设备都能靠它手动归位。</summary>
     private static Dictionary<string, string> _roomOverrides = new(StringComparer.Ordinal);
 
+    /// <summary>本机设备名覆盖：key = 设备 did（多键子设备用父 did），value = 名字。
+    /// 只影响本机显示，不写回米家；刷新云端列表后仍按这份名字显示。</summary>
+    private static Dictionary<string, string> _deviceNames = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 手动标成灯具的开关：key = 设备 did，value = 通道 siid 列表；
+    /// 0 表示没有通道的整机开关（插座 / 通断器）整台算一盏灯。
+    /// 米家把「控制灯的开关」归成 socket / switch，靠这一份本机标注补回「这是一盏灯」。
+    /// </summary>
+    private static Dictionary<string, int[]> _lightMarks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 每台窗帘满程开合的动画时长（秒）：key = 设备 did，value 2–20，步进 0.5。
+    /// 轨道长度差别大，统一 6 秒经常对不上；没设过的按 6 秒。
+    /// </summary>
+    private static Dictionary<string, double> _curtainTravel = new(StringComparer.Ordinal);
+
+    /// <summary>窗帘满程动画的默认时长（秒）。</summary>
+    public const double DefaultCurtainTravelSeconds = 6.0;
+
     static AppSettingsStore()
     {
         try
@@ -214,6 +602,12 @@ public static class AppSettingsStore
                 AutoStart = a.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("closeToTray", out var c))
                 CloseToTray = c.ValueKind != JsonValueKind.False;
+            // 缺键（老配置 / 首次安装）一律按显示：这张卡是新功能，不该因为配置文件里没这一项就消失
+            if (root.TryGetProperty("showTrayQuick", out var stq))
+                ShowTrayQuick = stq.ValueKind != JsonValueKind.False;
+            // 双列是可选档，缺键 / 写坏都回落单列
+            if (root.TryGetProperty("trayQuickTwoColumn", out var tq))
+                TrayQuickTwoColumn = tq.ValueKind == JsonValueKind.True;
             // 老配置迁移：旧版「启动后显示主界面」选过 true 的人本来就想看到窗口，
             // 换到开机自启口径后照样给他显示；其余（含没选过的）一律按新默认「开机时进托盘」。
             if (root.TryGetProperty("showOnAutostart", out var so))
@@ -222,6 +616,8 @@ public static class AppSettingsStore
                 ShowOnAutostart = true;
             if (root.TryGetProperty("defaultSpeakerDid", out var s) && s.ValueKind == JsonValueKind.String)
                 DefaultSpeakerDid = s.GetString() ?? "";
+            if (root.TryGetProperty("voiceReplyMode", out var vrm) && vrm.ValueKind == JsonValueKind.String)
+                VoiceReplyModeKey = VoiceReplyPolicy.ToKey(VoiceReplyPolicy.Parse(vrm.GetString()));
             if (root.TryGetProperty("desktopAcDid", out var ad) && ad.ValueKind == JsonValueKind.String)
                 DesktopAcDid = ad.GetString() ?? "";
             if (root.TryGetProperty("cameraDid", out var cd) && cd.ValueKind == JsonValueKind.String)
@@ -245,6 +641,52 @@ public static class AppSettingsStore
                 ArrangeLeftToRight = alr.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraMuteOnOpen", out var muteOnOpen)) 
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("cameraViewScope", out var viewScope) && viewScope.ValueKind == JsonValueKind.Number)
+                CameraViewScope = Math.Clamp(viewScope.GetInt32(), CameraViewLan, CameraViewBoth);
+            if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
+                CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("toastDismissSeconds", out var toastDismiss) && toastDismiss.ValueKind == JsonValueKind.Number)
+                ToastDismissSeconds = NormalizeDismissSeconds(toastDismiss.GetInt32());
+            else if (root.TryGetProperty("toastAutoDismiss", out var oldToastDismiss))
+                // 旧版只存了开 / 关：开着就是 5 秒自动消失，关着是常驻
+                ToastDismissSeconds = oldToastDismiss.ValueKind == JsonValueKind.False ? 0 : 5;
+            if (root.TryGetProperty("toastDismissCustomSeconds", out var toastCustomSeconds) && toastCustomSeconds.ValueKind == JsonValueKind.Number)
+                ToastDismissCustomSeconds = Math.Clamp(toastCustomSeconds.GetInt32(), 1, 3600);
+            if (root.TryGetProperty("toastStackLimit", out var toastStack) && toastStack.ValueKind == JsonValueKind.Number)
+                ToastStackLimit = Math.Clamp(toastStack.GetInt32(), 1, 10);
+            if (root.TryGetProperty("offlineReminderOnStart", out var offlineReminder))
+                OfflineReminderOnStart = offlineReminder.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("offlineNotifiedDids", out var onDids) && onDids.ValueKind == JsonValueKind.Array)
+            {
+                var dids = new List<string>();
+                foreach (var item in onDids.EnumerateArray())
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } did)
+                        dids.Add(did);
+                OfflineNotifiedDids = dids.ToArray();
+            }
+            if (root.TryGetProperty("cameraAlertDismiss", out var camDismiss) && camDismiss.ValueKind == JsonValueKind.Number)
+                CameraAlertDismiss = MigrateCameraAlertDismiss(camDismiss.GetInt32());
+            if (root.TryGetProperty("cameraAlertDismissCustomSeconds", out var camDismissCustom) && camDismissCustom.ValueKind == JsonValueKind.Number)
+                CameraAlertDismissCustomSeconds = Math.Clamp(camDismissCustom.GetInt32(), 1, 3600);
+            if (root.TryGetProperty("cameraAlertDids", out var camAlertDids) && camAlertDids.ValueKind == JsonValueKind.String)
+                CameraAlertDids = camAlertDids.GetString() ?? "";
+            if (root.TryGetProperty("cameraAlertPollSeconds", out var camAlertPoll) && camAlertPoll.ValueKind == JsonValueKind.Number)
+            {
+                var secs = camAlertPoll.GetInt32();
+                if (secs is 1 or 5 or 10 or 15 or 30 or 60) CameraAlertPollSeconds = secs;
+            }
+            if (root.TryGetProperty("cameraAlertPauseFullscreen", out var camAlertFullscreen))
+                CameraAlertPauseFullscreen = camAlertFullscreen.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("cameraAlertView", out var camAlertView) && camAlertView.ValueKind == JsonValueKind.Number)
+                CameraAlertView = Math.Clamp(camAlertView.GetInt32(), CameraAlertViewToast, CameraAlertViewWindow);
+            if (root.TryGetProperty("cameraAlertScreen", out var camAlertScreen) && camAlertScreen.ValueKind == JsonValueKind.Number)
+                CameraAlertScreen = Math.Max(-1, camAlertScreen.GetInt32());
+            if (root.TryGetProperty("cameraAlertCorner", out var camAlertCorner) && camAlertCorner.ValueKind == JsonValueKind.Number)
+                CameraAlertCorner = Math.Clamp(camAlertCorner.GetInt32(), 0, 3);
+            if (root.TryGetProperty("cameraAlertOffsetX", out var camAlertOffX) && camAlertOffX.ValueKind == JsonValueKind.Number)
+                CameraAlertOffsetX = Math.Clamp(camAlertOffX.GetInt32(), 0, 600);
+            if (root.TryGetProperty("cameraAlertOffsetY", out var camAlertOffY) && camAlertOffY.ValueKind == JsonValueKind.Number)
+                CameraAlertOffsetY = Math.Clamp(camAlertOffY.GetInt32(), 0, 600);
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
             if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
@@ -262,8 +704,75 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         _cameraPtz[item.Name] = item.Value.ValueKind == JsonValueKind.True;
             }
+            if (root.TryGetProperty("cameraWallMuted", out var cwm) && cwm.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cwm, _cameraWallMuted);
+            if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cws, _cameraWallStopped);
+            if (root.TryGetProperty("desktopCameraSoundOn", out var dcso) && dcso.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(dcso, _desktopCameraSoundOn);
+            if (root.TryGetProperty("cameraWallOrder", out var cwo) && cwo.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in cwo.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    if (item.GetString() is not { Length: > 0 } key) continue;
+                    if (_cameraWallOrder.Contains(key, StringComparer.Ordinal)) continue;
+                    _cameraWallOrder.Add(key);
+                }
+            }
+            if (root.TryGetProperty("cameraWallHidden", out var cwh) && cwh.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cwh, _cameraWallHidden);
+            if (root.TryGetProperty("cameraDualLens", out var cdl) && cdl.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cdl, _cameraDualLens);
+            if (root.TryGetProperty("cameraLens", out var cl) && cl.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cl, _cameraLens);
+            if (root.TryGetProperty("valveWaterWhenOff", out var vwo) && vwo.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(vwo, _valveWaterWhenOff);
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("splitSwitchKeys", out var ssk))
+                SplitSwitchKeys = ssk.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("switchSplit", out var ssp) && ssp.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(ssp, _switchSplit);
+            if (root.TryGetProperty("channelNames", out var cn) && cn.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cn.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var names = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } name)
+                            names[pair.Name] = name;
+                    if (names.Count > 0) _channelNames[item.Name] = names;
+                }
+            }
+            if (root.TryGetProperty("channelRooms", out var cr) && cr.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cr.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var rooms = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } room)
+                            rooms[pair.Name] = room;
+                    if (rooms.Count > 0) _channelRooms[item.Name] = rooms;
+                }
+            }
+            if (root.TryGetProperty("channelBinds", out var cb) && cb.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cb.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Object) continue;
+                    var binds = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var pair in item.Value.EnumerateObject())
+                        if (pair.Value.ValueKind == JsonValueKind.String &&
+                            pair.Value.GetString() is { Length: > 0 } did)
+                            binds[pair.Name] = did;
+                    if (binds.Count > 0) _channelBinds[item.Name] = binds;
+                }
+            }
             if (root.TryGetProperty("homeId", out var hid) && hid.ValueKind == JsonValueKind.String)
                 HomeId = hid.GetString() ?? "";
             if (root.TryGetProperty("hiddenDids", out var hd) && hd.ValueKind == JsonValueKind.Array)
@@ -309,6 +818,8 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("dataBoardHidden", out var dbh))
                 DataBoardHidden = dbh.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("dataBoardAllHomes", out var dbah))
+                DataBoardAllHomes = dbah.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("dataBoardRefreshMinutes", out var dbrm) && dbrm.ValueKind == JsonValueKind.Number)
             {
                 var minutes = (int)Math.Round(dbrm.GetDouble());
@@ -316,6 +827,16 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("trendPreviewNoticeSeen", out var tpn))
                 TrendPreviewNoticeSeen = tpn.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("pollIntervalSeconds", out var pis) && pis.ValueKind == JsonValueKind.Number)
+            {
+                var secs = (int)Math.Round(pis.GetDouble());
+                if (secs is 5 or 10 or 15 or 30 or 60) PollIntervalSeconds = secs;
+            }
+            if (root.TryGetProperty("backgroundPollIntervalSeconds", out var bps) && bps.ValueKind == JsonValueKind.Number)
+            {
+                var secs = (int)Math.Round(bps.GetDouble());
+                if (secs is 30 or 60 or 120 or 300) BackgroundPollIntervalSeconds = secs;
+            }
             if (root.TryGetProperty("uiScale", out var uis))
             {
                 // 数字与字符串两种写法都收：写成 0.9 或 "0.9" / "auto" 都算
@@ -355,6 +876,32 @@ public static class AppSettingsStore
                 FloorPlanEditorShowDevices = fped.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanEditorShowLabels", out var fpel))
                 FloorPlanEditorShowLabels = fpel.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("roomDeviceOrder", out var rdo) && rdo.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in rdo.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var keys = new List<string>();
+                    foreach (var key in item.Value.EnumerateArray())
+                        if (key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 } value &&
+                            !keys.Contains(value))
+                            keys.Add(value);
+                    if (keys.Count > 0) _roomDeviceOrder[item.Name] = keys.ToArray();
+                }
+            }
+            if (root.TryGetProperty("sceneOrder", out var sord) && sord.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in sord.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var ids = new List<string>();
+                    foreach (var id in item.Value.EnumerateArray())
+                        if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } value &&
+                            !ids.Contains(value))
+                            ids.Add(value);
+                    if (ids.Count > 0) _sceneOrder[item.Name] = ids.ToArray();
+                }
+            }
             if (root.TryGetProperty("lightRanges", out var lr) && lr.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in lr.EnumerateObject())
@@ -375,11 +922,46 @@ public static class AppSettingsStore
                         item.Value.GetString() is { Length: > 0 } room)
                         _roomOverrides[item.Name] = room;
             }
+            if (root.TryGetProperty("deviceNames", out var devNames) && devNames.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in devNames.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.String &&
+                        item.Value.GetString() is { Length: > 0 } name)
+                        _deviceNames[item.Name] = name;
+            }
+            if (root.TryGetProperty("lightMarks", out var lm) && lm.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in lm.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var siids = item.Value.EnumerateArray()
+                        .Where(v => v.ValueKind == JsonValueKind.Number)
+                        .Select(v => (int)Math.Round(v.GetDouble()))
+                        .Where(v => v >= 0)
+                        .Distinct()
+                        .ToArray();
+                    if (siids.Length > 0) _lightMarks[item.Name] = siids;
+                }
+            }
+            if (root.TryGetProperty("curtainTravel", out var ctv) && ctv.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in ctv.EnumerateObject())
+                    if (item.Value.ValueKind == JsonValueKind.Number)
+                        _curtainTravel[item.Name] = NormalizeCurtainTravel(item.Value.GetDouble());
+            }
         }
         catch
         {
             // 偏好文件损坏时静默回落默认值
         }
+    }
+
+    /// <summary>读一份 did → bool 的映射（缺值 / 类型不对的项直接跳过）。</summary>
+    private static void ReadBoolMap(JsonElement element, Dictionary<string, bool> target)
+    {
+        foreach (var item in element.EnumerateObject())
+            if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                target[item.Name] = item.Value.ValueKind == JsonValueKind.True;
     }
 
     public static void SetAutoStart(bool on)
@@ -403,6 +985,22 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>托盘菜单左边那张「常用设备」卡要不要一起弹出来。</summary>
+    public static void SetShowTrayQuick(bool on)
+    {
+        if (ShowTrayQuick == on) return;
+        ShowTrayQuick = on;
+        Save();
+    }
+
+    /// <summary>托盘组件中心切单列 / 双列。</summary>
+    public static void SetTrayQuickTwoColumn(bool on)
+    {
+        if (TrayQuickTwoColumn == on) return;
+        TrayQuickTwoColumn = on;
+        Save();
+    }
+
     public static void SetShowOnAutostart(bool on)
     {
         ShowOnAutostart = on;
@@ -412,6 +1010,15 @@ public static class AppSettingsStore
     public static void SetDefaultSpeakerDid(string did)
     {
         DefaultSpeakerDid = did;
+        Save();
+    }
+
+    /// <summary>小爱的回话方式：控制类静默、问答类出声，或整档写死成静默 / 出声。</summary>
+    public static void SetVoiceReplyMode(string? key)
+    {
+        var value = VoiceReplyPolicy.ToKey(VoiceReplyPolicy.Parse(key));
+        if (VoiceReplyModeKey == value) return;
+        VoiceReplyModeKey = value;
         Save();
     }
 
@@ -431,6 +1038,176 @@ public static class AppSettingsStore
     public static void SetCameraMuteOnOpen(bool on)
     {
         CameraMuteOnOpen = on;
+        Save();
+    }
+
+    /// <summary>改摄像头画面的通道（仅局域网 / 仅云端 / 都能看）；下一路开播就按新选择走。</summary>
+    public static void SetCameraViewScope(int scope)
+    {
+        var value = Math.Clamp(scope, CameraViewLan, CameraViewBoth);
+        if (CameraViewScope == value) return;
+        CameraViewScope = value;
+        Save();
+    }
+
+    public static void SetCameraEventAlerts(bool on)
+    {
+        CameraEventAlerts = on;
+        Save();
+    }
+
+    /// <summary>改「提示几秒后消失」：0 常驻 / &gt;0 秒数 / <see cref="DismissCustom"/> 自定义档。</summary>
+    public static void SetToastDismissSeconds(int seconds)
+    {
+        var value = NormalizeDismissSeconds(seconds);
+        if (ToastDismissSeconds == value) return;
+        ToastDismissSeconds = value;
+        Save();
+    }
+
+    /// <summary>改「自定义」档的秒数：限 1～3600。</summary>
+    public static void SetToastDismissCustomSeconds(int seconds)
+    {
+        var value = Math.Clamp(seconds, 1, 3600);
+        if (ToastDismissCustomSeconds == value) return;
+        ToastDismissCustomSeconds = value;
+        Save();
+    }
+
+    /// <summary>规范消失秒数：负数只认「自定义」这一档，正数夹进 1～3600。</summary>
+    private static int NormalizeDismissSeconds(int seconds) =>
+        seconds == DismissCustom ? DismissCustom : seconds <= 0 ? 0 : Math.Clamp(seconds, 1, 3600);
+
+    /// <summary>
+    /// 旧版告警消失方式换到新口径：-1 跟随 → -2，1 五秒 → 5；
+    /// 其余按秒数收（0 常驻，负数自定义）。
+    /// </summary>
+    private static int MigrateCameraAlertDismiss(int mode) => mode switch
+    {
+        -1 => CameraAlertDismissFollow,
+        0 => 0,
+        1 => 5,
+        < 0 => DismissCustom,
+        _ => Math.Clamp(mode, 1, 3600)
+    };
+
+    /// <summary>改「提示最多同时显示几条」：限 1～10，默认 5；改小后多出来的提示按最旧的先收。</summary>
+    public static void SetToastStackLimit(int limit)
+    {
+        var value = Math.Clamp(limit, 1, 10);
+        if (ToastStackLimit == value) return;
+        ToastStackLimit = value;
+        Save();
+    }
+
+    public static void SetOfflineReminderOnStart(bool on)
+    {
+        if (OfflineReminderOnStart == on) return;
+        OfflineReminderOnStart = on;
+        Save();
+    }
+
+    /// <summary>整份换掉「已提醒离线」名单：内容没变就不写盘，轮询里每次都调也不心疼。</summary>
+    public static void SetOfflineNotifiedDids(IEnumerable<string> dids)
+    {
+        var next = dids.Where(d => !string.IsNullOrEmpty(d))
+                       .ToHashSet(StringComparer.Ordinal);
+        if (next.SetEquals(OfflineNotifiedDids)) return;
+        OfflineNotifiedDids = next.OrderBy(d => d, StringComparer.Ordinal).ToArray();
+        Save();
+    }
+
+    public static void SetCameraAlertDismiss(int mode)
+    {
+        var value = mode switch
+        {
+            CameraAlertDismissFollow => CameraAlertDismissFollow,
+            DismissCustom => DismissCustom,
+            <= 0 => 0,
+            _ => Math.Clamp(mode, 1, 3600)
+        };
+        if (CameraAlertDismiss == value) return;
+        CameraAlertDismiss = value;
+        Save();
+    }
+
+    /// <summary>改告警「自定义」档的秒数：限 1～3600。</summary>
+    public static void SetCameraAlertDismissCustomSeconds(int seconds)
+    {
+        var value = Math.Clamp(seconds, 1, 3600);
+        if (CameraAlertDismissCustomSeconds == value) return;
+        CameraAlertDismissCustomSeconds = value;
+        Save();
+    }
+
+    /// <summary>改「哪些摄像头弹告警提示」：值由 <c>OptionPicker</c> 多选写回（空 = 全部 / none = 都不用）。</summary>
+    public static void SetCameraAlertDids(string dids)
+    {
+        if (CameraAlertDids == dids) return;
+        CameraAlertDids = dids;
+        Save();
+    }
+
+    /// <summary>改摄像头告警的检查间隔（秒）：只收 1 / 5 / 10 / 15 / 30 / 60，其它值钳到最近的合法档。</summary>
+    public static void SetCameraAlertPollSeconds(int seconds)
+    {
+        var value = seconds switch
+        {
+            <= 1 => 1,
+            <= 5 => 5,
+            <= 10 => 10,
+            <= 15 => 15,
+            <= 30 => 30,
+            _ => 60
+        };
+        if (CameraAlertPollSeconds == value) return;
+        CameraAlertPollSeconds = value;
+        Save();
+    }
+
+    /// <summary>改「全屏时不提醒」：前台在游戏 / 全屏视频里时摄像头告警只记日志不弹提示。</summary>
+    public static void SetCameraAlertPauseFullscreen(bool on)
+    {
+        if (CameraAlertPauseFullscreen == on) return;
+        CameraAlertPauseFullscreen = on;
+        Save();
+    }
+
+    /// <summary>改告警弹出方式：0 = 消息卡 / 1 = 实时画面小窗。</summary>
+    public static void SetCameraAlertView(int view)
+    {
+        var value = Math.Clamp(view, CameraAlertViewToast, CameraAlertViewWindow);
+        if (CameraAlertView == value) return;
+        CameraAlertView = value;
+        Save();
+    }
+
+    /// <summary>改告警小窗落在哪块屏：-1 = 主屏，n = 该屏在系统里的索引。</summary>
+    public static void SetCameraAlertScreen(int index)
+    {
+        var value = Math.Max(-1, index);
+        if (CameraAlertScreen == value) return;
+        CameraAlertScreen = value;
+        Save();
+    }
+
+    /// <summary>改告警小窗贴哪个角：0 左上 / 1 右上 / 2 左下 / 3 右下。</summary>
+    public static void SetCameraAlertCorner(int corner)
+    {
+        var value = Math.Clamp(corner, 0, 3);
+        if (CameraAlertCorner == value) return;
+        CameraAlertCorner = value;
+        Save();
+    }
+
+    /// <summary>改告警小窗距角落的水平 / 垂直内缩（DIP），限 0～600。</summary>
+    public static void SetCameraAlertOffset(int x, int y)
+    {
+        var nx = Math.Clamp(x, 0, 600);
+        var ny = Math.Clamp(y, 0, 600);
+        if (CameraAlertOffsetX == nx && CameraAlertOffsetY == ny) return;
+        CameraAlertOffsetX = nx;
+        CameraAlertOffsetY = ny;
         Save();
     }
     public static void SetCardShadow(bool on)
@@ -504,7 +1281,140 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>单独隐藏的设备清单；写盘只存 did。</summary>
+    /// <summary>多键开关是否拆成「一个键一张卡」。</summary>
+    public static void SetSplitSwitchKeys(bool on)
+    {
+        if (SplitSwitchKeys == on && _switchSplit.Count == 0) return;
+        SplitSwitchKeys = on;
+        // 设置页这颗是「全部设备」：切一次就把逐台的单独选择清掉，不然点了没反应
+        _switchSplit.Clear();
+        Save();
+    }
+
+    /// <summary>这台多键开关是不是单独选过「按键独立」；null = 没选过，跟全局。</summary>
+    public static bool? GetSwitchSplit(string did)
+        => string.IsNullOrEmpty(did) ? null : (_switchSplit.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>单独记下这台开关拆不拆；设置页切全局时统一清空。</summary>
+    public static void SetSwitchSplit(string did, bool on)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (_switchSplit.TryGetValue(did, out var old) && old == on) return;
+        _switchSplit[did] = on;
+        Save();
+    }
+
+    /// <summary>取某一路按键的本机命名；没起过名返回空串。</summary>
+    public static string GetChannelName(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelNames.TryGetValue(did, out var names) &&
+               names.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var name)
+            ? name
+            : "";
+    }
+
+    /// <summary>给某一路按键起名 / 清名（传空 = 恢复规格里的默认名）。</summary>
+    public static void SetChannelName(string did, int siid, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (name ?? "").Trim();
+        if (value.Length > 16) value = value[..16];
+
+        if (!_channelNames.TryGetValue(did, out var names))
+        {
+            if (value.Length == 0) return;
+            names = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelNames[did] = names;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!names.Remove(key)) return;
+            if (names.Count == 0) _channelNames.Remove(did);
+        }
+        else
+        {
+            if (names.TryGetValue(key, out var old) && old == value) return;
+            names[key] = value;
+        }
+        Save();
+    }
+
+    /// <summary>取某一路按键单独归到的房间；没设过返回空串（调用方回落到父设备房间）。</summary>
+    public static string GetChannelRoom(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelRooms.TryGetValue(did, out var rooms) &&
+               rooms.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var room)
+            ? room
+            : "";
+    }
+
+    /// <summary>把某一路按键单独归到房间；传空 = 恢复跟随父设备。</summary>
+    public static void SetChannelRoom(string did, int siid, string? room)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (room ?? "").Trim();
+
+        if (!_channelRooms.TryGetValue(did, out var rooms))
+        {
+            if (value.Length == 0) return;
+            rooms = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelRooms[did] = rooms;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!rooms.Remove(key)) return;
+            if (rooms.Count == 0) _channelRooms.Remove(did);
+        }
+        else
+        {
+            if (rooms.TryGetValue(key, out var old) && old == value) return;
+            rooms[key] = value;
+        }
+        Save();
+    }
+
+    /// <summary>取某一路按键绑定的真实设备 did；没绑过返回空串。</summary>
+    public static string GetChannelBind(string did, int siid)
+    {
+        if (string.IsNullOrEmpty(did) || siid <= 0) return "";
+        return _channelBinds.TryGetValue(did, out var binds) &&
+               binds.TryGetValue(siid.ToString(CultureInfo.InvariantCulture), out var boundDid)
+            ? boundDid
+            : "";
+    }
+
+    /// <summary>给某一路按键绑定 / 解绑真实设备；传空 = 解绑。</summary>
+    public static void SetChannelBind(string did, int siid, string? boundDid)
+    {
+        if (string.IsNullOrWhiteSpace(did) || siid <= 0) return;
+        var key = siid.ToString(CultureInfo.InvariantCulture);
+        var value = (boundDid ?? "").Trim();
+
+        if (!_channelBinds.TryGetValue(did, out var binds))
+        {
+            if (value.Length == 0) return;
+            binds = new Dictionary<string, string>(StringComparer.Ordinal);
+            _channelBinds[did] = binds;
+        }
+
+        if (value.Length == 0)
+        {
+            if (!binds.Remove(key)) return;
+            if (binds.Count == 0) _channelBinds.Remove(did);
+        }
+        else
+        {
+            if (binds.TryGetValue(key, out var old) && old == value) return;
+            binds[key] = value;
+        }
+        Save();
+    }
     public static void SetHiddenDids(IEnumerable<string> dids)
     {
         HiddenDids = dids.Where(d => d.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
@@ -610,15 +1520,13 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>中枢网关极客版用的 IP；写空 = 删掉这个网关的记录（下次重开抽屉按云端 localip 兜底）。</summary>
+    /// <summary>极客版用的地址；写空 = 删掉这台设备的记录（下次重开抽屉按云端 localip 兜底）。
+    /// 内置中枢的路由器地址带端口（IP:8086），独立网关连 80 端口就只存 IP。</summary>
     public static void SetHubIp(string did, string? ip)
     {
         if (string.IsNullOrWhiteSpace(did)) return;
-        var raw = (ip ?? "").Trim();
-        // 允许直接粘「http://192.168.x.x」或带端口，统一存成裸 IP
-        if (raw.Contains("://", StringComparison.Ordinal))
-            raw = raw[(raw.IndexOf("://", StringComparison.Ordinal) + 3)..];
-        raw = raw.Split('/')[0].Split(':')[0].Trim();
+        // 允许直接粘「http://192.168.x.x」或带端口，统一收敛成 IP 或 IP:端口
+        var raw = HubGeek.NormalizeAddress(ip);
         if (raw.Length == 0)
         {
             if (_hubIps.Remove(did)) Save();
@@ -678,9 +1586,31 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>「恢复默认」一次清掉显隐、排序和整块隐藏：三件事只写一次盘，避免异步写互相覆盖。</summary>
-    public static void ClearTrendCardLayout()
+    /// <summary>这个分段（场景 / 自动化）记下的手动顺序；没拖过返回空数组。</summary>
+    public static IReadOnlyList<string> GetSceneOrder(bool automation) =>
+        _sceneOrder.TryGetValue(automation ? "automation" : "scene", out var keys)
+            ? keys
+            : Array.Empty<string>();
+
+    /// <summary>记住智能页拖出来的顺序；传空 = 回到按创建时间自动排。顺序没变就不重复写盘。</summary>
+    public static void SetSceneOrder(bool automation, IEnumerable<string> keys)
     {
+        var key = automation ? "automation" : "scene";
+        var next = keys.Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (next.Length == 0)
+        {
+            if (_sceneOrder.Remove(key)) Save();
+            return;
+        }
+        if (_sceneOrder.TryGetValue(key, out var old) && old.SequenceEqual(next)) return;
+        _sceneOrder[key] = next;
+        Save();
+    }
+
+    /// <summary>「恢复默认」一次清掉显隐、排序和整块隐藏：三件事只写一次盘，避免异步写互相覆盖。</summary>
+    public static void ClearTrendCardLayout()    {
         if (_trendCards.Count == 0 && _trendCardOrder.Count == 0 && !DataBoardHidden) return;
         _trendCards.Clear();
         _trendCardOrder.Clear();
@@ -710,6 +1640,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>记住「所有家庭的数据源」开关：下次启动仍按上次的选择加载。</summary>
+    public static void SetDataBoardAllHomes(bool all)
+    {
+        if (DataBoardAllHomes == all) return;
+        DataBoardAllHomes = all;
+        Save();
+    }
+
     /// <summary>记下「预览数据说明」已经自动提示过。</summary>
     public static void SetTrendPreviewNoticeSeen()
     {
@@ -727,6 +1665,24 @@ public static class AppSettingsStore
         var value = minutes is 1 or 5 or 15 ? minutes : 0;
         if (DataBoardRefreshMinutes == value) return;
         DataBoardRefreshMinutes = value;
+        Save();
+    }
+
+    /// <summary>前台状态轮询间隔（秒）：只认 5 / 10 / 15 / 30 / 60，其余落回 10 秒默认。</summary>
+    public static void SetPollIntervalSeconds(int seconds)
+    {
+        var value = seconds is 5 or 10 or 15 or 30 or 60 ? seconds : 10;
+        if (PollIntervalSeconds == value) return;
+        PollIntervalSeconds = value;
+        Save();
+    }
+
+    /// <summary>后台降频间隔（秒）：只认 30 / 60 / 120 / 300，其余落回 30 秒默认。</summary>
+    public static void SetBackgroundPollIntervalSeconds(int seconds)
+    {
+        var value = seconds is 30 or 60 or 120 or 300 ? seconds : 30;
+        if (BackgroundPollIntervalSeconds == value) return;
+        BackgroundPollIntervalSeconds = value;
         Save();
     }
 
@@ -837,14 +1793,219 @@ public static class AppSettingsStore
         if (!string.IsNullOrEmpty(did) && _roomOverrides.Remove(did)) Save();
     }
 
+    /// <summary>这台设备有没有本机改名；有则优先于米家下发的名字。</summary>
+    public static bool TryGetDeviceName(string did, out string name)
+    {
+        name = "";
+        if (string.IsNullOrEmpty(did) || !_deviceNames.TryGetValue(did, out var found) ||
+            string.IsNullOrEmpty(found)) return false;
+        name = found;
+        return true;
+    }
+
+    /// <summary>记住这台设备在本机显示的名字。只写本机，不调米家接口。</summary>
+    public static void SetDeviceName(string did, string name)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = (name ?? "").Trim();
+        if (value.Length == 0) return;
+        if (_deviceNames.TryGetValue(did, out var old) && old == value) return;
+        _deviceNames[did] = value;
+        Save();
+    }
+
+    /// <summary>清掉本机改名，回到米家下发的设备名。</summary>
+    public static void ClearDeviceName(string did)
+    {
+        if (!string.IsNullOrEmpty(did) && _deviceNames.Remove(did)) Save();
+    }
+
+    /// <summary>这台设备手动标了哪几路为灯具；没有标注返回空数组（0 = 整台开关）。</summary>
+    public static IReadOnlyList<int> GetLightMarks(string did)
+        => !string.IsNullOrEmpty(did) && _lightMarks.TryGetValue(did, out var found)
+            ? found
+            : Array.Empty<int>();
+
+    /// <summary>记下这台设备的灯具标注；传空 = 取消全部标注。</summary>
+    public static void SetLightMarks(string did, IEnumerable<int> siids)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = siids.Where(s => s >= 0).Distinct().OrderBy(s => s).ToArray();
+        if (value.Length == 0)
+        {
+            if (_lightMarks.Remove(did)) Save();
+            return;
+        }
+        if (_lightMarks.TryGetValue(did, out var old) && old.SequenceEqual(value)) return;
+        _lightMarks[did] = value;
+        Save();
+    }
+
+    /// <summary>这台窗帘满程开合的动画时长（秒）；没设过返回默认 6 秒。</summary>
+    public static double GetCurtainTravelSeconds(string did)
+        => !string.IsNullOrEmpty(did) && _curtainTravel.TryGetValue(did, out var found)
+            ? found
+            : DefaultCurtainTravelSeconds;
+
+    /// <summary>记下这台窗帘的满程动画时长；写默认值等于清掉这条记录。</summary>
+    public static void SetCurtainTravelSeconds(string did, double seconds)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return;
+        var value = NormalizeCurtainTravel(seconds);
+        if (Math.Abs(value - DefaultCurtainTravelSeconds) < 0.01)
+        {
+            if (_curtainTravel.Remove(did)) Save();
+            return;
+        }
+        if (_curtainTravel.TryGetValue(did, out var old) && Math.Abs(old - value) < 0.01) return;
+        _curtainTravel[did] = value;
+        Save();
+    }
+
+    /// <summary>动画时长收成 2–20 秒、0.5 秒一档；配置里写坏的值也走这里兜底。</summary>
+    private static double NormalizeCurtainTravel(double seconds)
+    {
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return DefaultCurtainTravelSeconds;
+        return Math.Round(Math.Clamp(seconds, 2.0, 20.0) * 2) / 2;
+    }
+
+    /// <summary>这台设备在本机偏好里有没有留下记录（名字、房间、灯光范围、摄像头设置等）。</summary>
+    public static bool HasDeviceReferences(string did)
+    {
+        if (string.IsNullOrEmpty(did)) return false;
+        return _deviceNames.ContainsKey(did)
+               || _roomOverrides.ContainsKey(did)
+               || _lightRanges.ContainsKey(did)
+               || _lightMarks.ContainsKey(did)
+               || _curtainTravel.ContainsKey(did)
+               || _cameraPtz.ContainsKey(did)
+               || _cameraWallMuted.ContainsKey(did)
+               || _cameraWallStopped.ContainsKey(did)
+               || _desktopCameraSoundOn.ContainsKey(did)
+               || _cameraDualLens.ContainsKey(did)
+               || _cameraLens.ContainsKey(did)
+               || _valveWaterWhenOff.ContainsKey(did)
+               || _switchSplit.ContainsKey(did)
+               || _channelNames.ContainsKey(did)
+               || _channelRooms.ContainsKey(did)
+               || _channelBinds.ContainsKey(did)
+               || _hubIps.ContainsKey(did)
+               || HiddenDids.Contains(did, StringComparer.Ordinal)
+               || string.Equals(DefaultSpeakerDid, did, StringComparison.Ordinal)
+               || string.Equals(DesktopAcDid, did, StringComparison.Ordinal)
+               || string.Equals(CameraDid, did, StringComparison.Ordinal)
+               || _roomDeviceOrder.Values.Any(list => list.Contains(did, StringComparer.Ordinal))
+               || _cardMetrics.Values.Any(list => list.Contains(did, StringComparer.Ordinal))
+               || _trendSources.Values.Any(value => string.Equals(value, did, StringComparison.Ordinal));
+    }
+
+    /// <summary>本机偏好里出现过的所有设备 did（用来给「替换设备」的旧设备候选兜底）。</summary>
+    public static IReadOnlyCollection<string> ReferencedDeviceDids()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in _deviceNames.Keys) set.Add(key);
+        foreach (var key in _roomOverrides.Keys) set.Add(key);
+        foreach (var key in _lightRanges.Keys) set.Add(key);
+        foreach (var key in _lightMarks.Keys) set.Add(key);
+        foreach (var key in _curtainTravel.Keys) set.Add(key);
+        foreach (var key in _cameraPtz.Keys) set.Add(key);
+        foreach (var key in _cameraWallMuted.Keys) set.Add(key);
+        foreach (var key in _cameraWallStopped.Keys) set.Add(key);
+        foreach (var key in _desktopCameraSoundOn.Keys) set.Add(key);
+        foreach (var key in _cameraDualLens.Keys) set.Add(key);
+        foreach (var key in _cameraLens.Keys) set.Add(key);
+        foreach (var key in _valveWaterWhenOff.Keys) set.Add(key);
+        foreach (var key in _switchSplit.Keys) set.Add(key);
+        foreach (var key in _channelNames.Keys) set.Add(key);
+        foreach (var key in _channelRooms.Keys) set.Add(key);
+        foreach (var key in _channelBinds.Keys) set.Add(key);
+        foreach (var key in _hubIps.Keys) set.Add(key);
+        foreach (var did in HiddenDids) set.Add(did);
+        if (!string.IsNullOrEmpty(DefaultSpeakerDid)) set.Add(DefaultSpeakerDid);
+        if (!string.IsNullOrEmpty(DesktopAcDid)) set.Add(DesktopAcDid);
+        if (!string.IsNullOrEmpty(CameraDid)) set.Add(CameraDid);
+        foreach (var list in _roomDeviceOrder.Values)
+            foreach (var did in list) set.Add(did);
+        foreach (var list in _cardMetrics.Values)
+            foreach (var did in list) set.Add(did);
+        foreach (var did in _trendSources.Values)
+            if (!string.IsNullOrEmpty(did)) set.Add(did);
+        return set;
+    }
+
+    /// <summary>
+    /// 把本机偏好里指向旧设备 did 的记录全部挪到新设备上。
+    /// <paramref name="includeSubChannelPrefs"/> 只在同型号时为 true：子通道名称 / 绑定、开关拆分
+    /// 这些东西跟具体的 siid 走，跨型号搬过去只会错位。
+    /// </summary>
+    public static void ReplaceDevice(string oldDid, string newDid, bool includeSubChannelPrefs)
+    {
+        if (string.IsNullOrEmpty(oldDid) || string.IsNullOrEmpty(newDid)) return;
+
+        RenameKey(_deviceNames, oldDid, newDid);
+        RenameKey(_roomOverrides, oldDid, newDid);
+        RenameKey(_cameraPtz, oldDid, newDid);
+        RenameKey(_cameraWallMuted, oldDid, newDid);
+        RenameKey(_cameraWallStopped, oldDid, newDid);
+        RenameKey(_desktopCameraSoundOn, oldDid, newDid);
+        RenameKey(_cameraDualLens, oldDid, newDid);
+        RenameKey(_cameraLens, oldDid, newDid);
+        RenameKey(_valveWaterWhenOff, oldDid, newDid);
+        RenameKey(_hubIps, oldDid, newDid);
+
+        if (includeSubChannelPrefs)
+        {
+            RenameKey(_lightRanges, oldDid, newDid);
+            RenameKey(_lightMarks, oldDid, newDid);
+            RenameKey(_curtainTravel, oldDid, newDid);
+            RenameKey(_switchSplit, oldDid, newDid);
+            RenameKey(_channelNames, oldDid, newDid);
+            RenameKey(_channelRooms, oldDid, newDid);
+            RenameKey(_channelBinds, oldDid, newDid);
+        }
+
+        if (string.Equals(DefaultSpeakerDid, oldDid, StringComparison.Ordinal)) DefaultSpeakerDid = newDid;
+        if (string.Equals(DesktopAcDid, oldDid, StringComparison.Ordinal)) DesktopAcDid = newDid;
+        if (string.Equals(CameraDid, oldDid, StringComparison.Ordinal)) CameraDid = newDid;
+
+        if (HiddenDids.Contains(oldDid, StringComparer.Ordinal))
+            HiddenDids = HiddenDids.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
+                                   .Distinct(StringComparer.Ordinal).ToArray();
+
+        foreach (var key in _roomDeviceOrder.Keys.ToList())
+            _roomDeviceOrder[key] = ReplaceInArray(_roomDeviceOrder[key], oldDid, newDid);
+        foreach (var key in _cardMetrics.Keys.ToList())
+            _cardMetrics[key] = ReplaceInArray(_cardMetrics[key], oldDid, newDid);
+        foreach (var key in _trendSources.Keys.ToList())
+            if (string.Equals(_trendSources[key], oldDid, StringComparison.Ordinal))
+                _trendSources[key] = newDid;
+
+        Save();
+    }
+
+    private static void RenameKey<T>(Dictionary<string, T> map, string oldDid, string newDid)
+    {
+        if (!map.TryGetValue(oldDid, out var value)) return;
+        map.Remove(oldDid);
+        map[newDid] = value;
+    }
+
+    private static string[] ReplaceInArray(string[] source, string oldDid, string newDid)
+        => source.Select(d => string.Equals(d, oldDid, StringComparison.Ordinal) ? newDid : d)
+                 .Distinct(StringComparer.Ordinal)
+                 .ToArray();
+
     private static void Save()
     {
         var payload = JsonSerializer.Serialize(new
         {
             autoStart = AutoStart,
             closeToTray = CloseToTray,
+            showTrayQuick = ShowTrayQuick,
+            trayQuickTwoColumn = TrayQuickTwoColumn,
             showOnAutostart = ShowOnAutostart,
             defaultSpeakerDid = DefaultSpeakerDid,
+            voiceReplyMode = VoiceReplyModeKey,
             desktopAcDid = DesktopAcDid,
             cameraDid = CameraDid,
             cardShadow = CardShadow,
@@ -855,6 +2016,11 @@ public static class AppSettingsStore
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
+            splitSwitchKeys = SplitSwitchKeys,
+            switchSplit = _switchSplit,
+            channelNames = _channelNames,
+            channelRooms = _channelRooms,
+            channelBinds = _channelBinds,
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
@@ -869,21 +2035,54 @@ public static class AppSettingsStore
             floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,
             floorPlanEditorShowDevices = FloorPlanEditorShowDevices,
             floorPlanEditorShowLabels = FloorPlanEditorShowLabels,
+            roomDeviceOrder = _roomDeviceOrder,
+            sceneOrder = _sceneOrder,
             go2rtcBase = Go2rtcBase,
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
+            cameraViewScope = CameraViewScope,
+            cameraEventAlerts = CameraEventAlerts,
+            toastDismissSeconds = ToastDismissSeconds,
+            toastDismissCustomSeconds = ToastDismissCustomSeconds,
+            toastStackLimit = ToastStackLimit,
+            offlineReminderOnStart = OfflineReminderOnStart,
+            offlineNotifiedDids = OfflineNotifiedDids,
+            cameraAlertDismiss = CameraAlertDismiss,
+            cameraAlertDismissCustomSeconds = CameraAlertDismissCustomSeconds,
+            cameraAlertDids = CameraAlertDids,
+            cameraAlertPollSeconds = CameraAlertPollSeconds,
+            cameraAlertPauseFullscreen = CameraAlertPauseFullscreen,
+            cameraAlertView = CameraAlertView,
+            cameraAlertScreen = CameraAlertScreen,
+            cameraAlertCorner = CameraAlertCorner,
+            cameraAlertOffsetX = CameraAlertOffsetX,
+            cameraAlertOffsetY = CameraAlertOffsetY,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
+            cameraWallMuted = _cameraWallMuted,
+            cameraWallStopped = _cameraWallStopped,
+            desktopCameraSoundOn = _desktopCameraSoundOn,
+            cameraWallOrder = _cameraWallOrder,
+            cameraWallHidden = _cameraWallHidden,
+            cameraDualLens = _cameraDualLens,
+            cameraLens = _cameraLens,
+            valveWaterWhenOff = _valveWaterWhenOff,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
             trendCards = _trendCards,
             trendCardOrder = _trendCardOrder,
             dataBoardHidden = DataBoardHidden,
+            dataBoardAllHomes = DataBoardAllHomes,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
+            pollIntervalSeconds = PollIntervalSeconds,
+            backgroundPollIntervalSeconds = BackgroundPollIntervalSeconds,
             uiScale = UiScale,
             lightRanges = _lightRanges,
-            roomOverrides = _roomOverrides
+            roomOverrides = _roomOverrides,
+            deviceNames = _deviceNames,
+            lightMarks = _lightMarks,
+            curtainTravel = _curtainTravel
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
         _ = Task.Run(() =>

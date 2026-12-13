@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
 
@@ -75,7 +76,11 @@ public partial class MainViewModel
             try
             {
                 var siid = motor.Siid > 0 ? motor.Siid : device.PrimaryCurtainSiid;
-                await _client.SetCurtainMotorAsync(device.TargetDid, (int)action, siid);
+                // 多电机按通道自己的 siid/piid 下发，单机走整机 schema，避免左右帘串控
+                if (device.FindCurtainChannel(siid) is { HasMotor: true } channel)
+                    await _client.SetCurtainMotorAsync(device.TargetDid, (int)action, channel);
+                else
+                    await _client.SetCurtainMotorAsync(device.TargetDid, (int)action, device.CurtainSchema);
                 if (action == CurtainMotorAction.Open) device.SetCurtainPosition(siid, 100);
                 else if (action == CurtainMotorAction.Close) device.SetCurtainPosition(siid, 0);
                 Log($"户型 · {device.Name} 窗帘 siid={siid} → {action}");
@@ -134,10 +139,14 @@ public partial class MainViewModel
                     ch.IsOn = on;
                     device.SyncOnFromChannels();
                 }
-                else if (device.IsCurtain)
+                else if (device.IsCurtainLike)
                 {
                     var siid = device.PrimaryCurtainSiid;
-                    await _client.SetCurtainAsync(device.TargetDid, on, siid);
+                    if (device.FindCurtainChannel(siid) is { HasMotor: true } channel)
+                        await _client.SetCurtainMotorAsync(device.TargetDid,
+                            on ? MijiaClient.CurtainOpen : MijiaClient.CurtainClose, channel);
+                    else
+                        await _client.SetCurtainAsync(device.TargetDid, on, device.CurtainSchema);
                     device.SetCurtainPosition(siid, on ? 100 : 0);
                 }
                 else

@@ -26,6 +26,15 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private const int MaxBox = 32 * 1024 * 1024;
 
+    /// <summary>参数集到手之后等第一帧的时限：会话建立了却一直不出流，就在这里掐断重来。</summary>
+    public int FirstSampleTimeoutMs { get; init; } = 12_000;
+
+    /// <summary>从连上到拿到参数集的时限：电池机要等它醒，几十秒都可能。</summary>
+    public int ExtradataTimeoutMs { get; init; } = 12_000;
+
+    /// <summary>画面跑起来之后的停滞时限：摄像机不再发数据就重连，别让画面冻在那一帧。</summary>
+    private const int StallTimeoutMs = 20_000;
+
     private HttpClient? _http;
     private HttpResponseMessage? _response;
     private Stream? _stream;
@@ -33,6 +42,8 @@ public sealed class Fmp4LiveSource : IDisposable
     private int _len;
     private long _base = 0;
     private bool _stopped;
+    /// <summary>首帧参数集阶段的单次读取时限；流已经跑起来后为 0（不设限）。</summary>
+    private int _readTimeoutMs;
     private long _dts;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
     private int _boxCount;
@@ -41,6 +52,17 @@ public sealed class Fmp4LiveSource : IDisposable
     private (long start, List<(long off, int size, bool key, long dur, int cto)> items)? _pending;
 
     private readonly List<int> _frameSampleSizes = new();
+    /// <summary>视频轨的 track_ID：云端 fMP4 同时带视频和 AAC 音轨，拆包只取视频。</summary>
+    private int _videoTrackId = 1;
+
+    /// <summary>这一路已经给解码器送过参数集（第一帧的前置或样本自带的都算）。</summary>
+    private bool _paramsSent;
+    /// <summary>已经解出过至少一个采样：之后才用「停滞」口径，之前是「首帧」口径。</summary>
+    private bool _firstSample;
+    private int _sampleLog;
+
+    /// <summary>最近一次打开失败的原因；成功时是 <see cref="CameraStreamFailure.None"/>。</summary>
+    public CameraStreamFailure Failure { get; private set; } = CameraStreamFailure.None;
 
     public byte[]? Extradata { get; private set; }
     public VideoCodec Codec { get; private set; } = VideoCodec.Hevc;
@@ -60,49 +82,60 @@ public sealed class Fmp4LiveSource : IDisposable
     public bool Open(string url, out string error)
     {
         error = "";
+        Failure = CameraStreamFailure.None;
         try
         {
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+            // 30 秒：云端打洞自己会等十几秒（服务器把设备叫醒 + NAT 端口漂移），
+            // 这里 20 秒会把还在打洞的那次请求提前掐掉，用户看到的就是「打不开」
+            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
             if (!resp.IsSuccessStatusCode)
             {
-                // 画面源把失败原因写在响应体里（「streams: miss: …」之类），
-                // 只把状态码抛出去等于什么都没说，排查时看不到是哪一步断的
+                // 画面源把真实原因写在响应体里（握手超时 / 音轨没起来 / 设备把连接掐了）。
+                // 「500 (Internal Server Error)」这种话对用户和排障都没用，必须把原文读出来。
                 var body = "";
-                try { body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult().Trim(); }
-                catch { /* 读不到响应体就只报状态码 */ }
-                if (body.Length > 200) body = body[..200];
+                try { body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult(); } catch { }
+                Failure = CameraStreamFailure.Classify((int)resp.StatusCode, body);
+                error = Failure.Raw.Length > 0 ? Failure.Raw : $"HTTP {(int)resp.StatusCode}";
                 resp.Dispose();
-                error = body.Length > 0
-                    ? $"画面源返回 {resp.StatusCode}：{body}"
-                    : $"画面源返回 {resp.StatusCode}";
+                _http.Dispose();
+                _http = null;
                 return false;
             }
+
             _response = resp;
             _stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
+            Failure = CameraStreamFailure.FromException(ex);
             error = ex.GetBaseException().Message;
             return false;
         }
 
         // 读到 moov 为止，此前的 styp/sidx/ftyp 直接跳过。
         // 给一个总时限：遇到不认识的编码（没有 hvcC / avcC）时不会在直播流上无限读下去。
-        var deadline = Environment.TickCount64 + 12_000;
+        // 单次读取也设时限：画面源可能已经把 HTTP 响应头回过来了，但 P2P 一直没接上、
+        // 一个字节都不往下发，不设限就会永远卡在「正在连接」。
+        _readTimeoutMs = 10_000;
+        var deadline = Environment.TickCount64 + ExtradataTimeoutMs;
         while (Extradata == null)
         {
             if (Environment.TickCount64 > deadline)
             {
-                error = "12 秒内没拿到视频参数集，可能是暂不支持的编码";
+                error = $"{ExtradataTimeoutMs / 1000} 秒内没拿到视频参数集，可能是暂不支持的编码";
+                Failure = new CameraStreamFailure(CameraStreamFailureKind.Unsupported,
+                    "这台摄像机的画面格式还不在支持范围内。", error);
                 return false;
             }
 
             if (!NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
             {
-                error = "画面源提前结束，没拿到参数集";
+                error = "画面源没有出画面：摄像机可能离线，或上一次连接还没放掉";
+                Failure = new CameraStreamFailure(CameraStreamFailureKind.Transient,
+                    CameraStreamFailure.TransientText, error);
                 return false;
             }
 
@@ -110,6 +143,9 @@ public sealed class Fmp4LiveSource : IDisposable
             Drop(size);
         }
 
+        // 参数集到手不等于出画面：摄像机可能握完手就不给流了。
+        // 从这里开始每次读取都带时限，超时按「首帧没来」收尾，交给上层重连。
+        _readTimeoutMs = FirstSampleTimeoutMs;
         return Extradata is { Length: > 0 };
     }
 
@@ -122,6 +158,7 @@ public sealed class Fmp4LiveSource : IDisposable
             {
                 packet = _queue[0];
                 _queue.RemoveAt(0);
+                MarkSample();
                 return true;
             }
 
@@ -194,23 +231,56 @@ public sealed class Fmp4LiveSource : IDisposable
             int read;
             try
             {
-                read = _stream!.Read(_buf, _len, _buf.Length - _len);
+                if (_readTimeoutMs > 0)
+                {
+                    using var cts = new CancellationTokenSource(_readTimeoutMs);
+                    read = _stream!.ReadAsync(_buf, _len, _buf.Length - _len, cts.Token).GetAwaiter().GetResult();
+                }
+                else
+                {
+                    read = _stream!.Read(_buf, _len, _buf.Length - _len);
+                }
             }
             catch
             {
-                _stopped = true;
+                MarkReadFailure();
                 return false;
             }
 
             if (read <= 0)
             {
-                _stopped = true;
+                // 对端把流关了：这不算正常结束，按断流处理，上层据此重连
+                MarkReadFailure();
                 return false;
             }
 
             _len += read;
         }
         return true;
+    }
+
+    /// <summary>第一个采样出来了：之后按「停滞」而不是「首帧」来判断断流。</summary>
+    private void MarkSample()
+    {
+        if (_firstSample) return;
+        _firstSample = true;
+        _readTimeoutMs = StallTimeoutMs;
+    }
+
+    /// <summary>
+    /// 读取中断时记下这次属于哪一类，给界面一句能照着做的话。
+    /// 只有第一次有效：后面的收尾读取不该把已经判定的原因覆盖掉。
+    /// </summary>
+    private void MarkReadFailure()
+    {
+        _stopped = true;
+        if (Failure.Kind != CameraStreamFailureKind.None) return;
+
+        Failure = _firstSample
+            ? new CameraStreamFailure(CameraStreamFailureKind.Stalled,
+                CameraStreamFailure.StalledText, "读取中断：画面停滞后连接断开")
+            : new CameraStreamFailure(CameraStreamFailureKind.FirstFrame,
+                CameraStreamFailure.FirstFrameText, "读取中断：没等到首帧");
     }
 
     /// <summary>丢掉已处理的前 n 个字节。</summary>
@@ -240,17 +310,39 @@ public sealed class Fmp4LiveSource : IDisposable
         if (Debug) Console.WriteLine("[src] moov children");
         DumpChildren(payload, payload + size);
         var end = payload + size;
+        var trackId = 1;
         foreach (var (type, ps, psize) in Children(payload, end))
         {
             if (type != "trak") continue;
+            trackId = ParseTrackId(ps, psize) ?? trackId;
             var sub = Children(ps, ps + psize);
             int? mdia = null;
             foreach (var (t2, p2, s2) in sub)
             {
                 if (t2 == "mdia") { mdia = p2; ParseMdia(p2, p2 + s2); }
             }
-            if (Extradata != null) return;
+            if (Extradata != null)
+            {
+                _videoTrackId = trackId;
+                if (Debug) Console.WriteLine($"[src] video track={_videoTrackId}");
+                return;
+            }
+            trackId++;
         }
+    }
+
+    /// <summary>读 trak/tkhd 里的 track_ID，失败时返回 null 由调用方按顺序编号。</summary>
+    private int? ParseTrackId(int start, int end)
+    {
+        foreach (var (type, ps, _) in Children(start, end))
+        {
+            if (type != "tkhd") continue;
+            var version = _buf[ps];
+            var p = ps + 4 + (version == 1 ? 16 : 8);
+            if (p + 4 > _buf.Length) return null;
+            return (int)ReadU32(p);
+        }
+        return null;
     }
 
     private void ParseMdia(int start, int end)
@@ -332,16 +424,23 @@ public sealed class Fmp4LiveSource : IDisposable
             long trafBase = baseData;
             var samples = new List<(int size, bool key, long dur, int cto)>();
             int? dataOffset = null;
+            var videoTrack = true;
 
             foreach (var (t2, p2, s2) in Children(ps, ps + psize))
             {
+                if (!videoTrack) continue;
                 switch (t2)
                 {
                     case "tfhd":
                     {
                         var flags = ReadFlags(p2);
                         var track = (int)ReadU32(p2 + 4);
-                        if (track != 1 && _frameSampleSizes.Count > 0) { /* 仍按视频轨处理 */ }
+                        if (Debug) Console.WriteLine($"[src] traf track={track} video={_videoTrackId}");
+                        if (_videoTrackId > 0 && track != _videoTrackId)
+                        {
+                            videoTrack = false;
+                            break;
+                        }
                         var q = p2 + 8;
                         if ((flags & 0x01) != 0) { trafBase = (long)ReadU64(q); q += 8; }
                         if ((flags & 0x02) != 0) q += 4;
@@ -427,11 +526,52 @@ public sealed class Fmp4LiveSource : IDisposable
     private byte[] ToAnnexB(byte[] sample, bool key)
     {
         using var ms = new MemoryStream(sample.Length + 256);
-        if (key && ParameterSets.Length > 0)
+        if (key && !_paramsSent && ParameterSets.Length > 0)
         {
-            ms.Write(ParameterSets, 0, ParameterSets.Length);
+            // hvcC 里的参数集不一定和样本一致：小米 3K 的 hvcC 是 1920×1088 的子码流 SPS，
+            // 样本里带的才是 2960×1666 的主码流 SPS。两份都喂，解码器会在每个关键帧判一次
+            // “尺寸变了”，开着「坏帧不输出」时整路都会被丢掉，表现为一直正在连接。
+            // 所以只在这一路的第一帧补一次（解码器还没拿到参数集的时候），之后一律以样本自带的为准：
+            // 4K 机型的 hvcC 和样本尺寸差得更多，每个关键帧都重新前置会让底部留出绿边。
+            var extra = MissingParameterSets(sample);
+            if (Debug && _sampleLog < 3)
+                Console.WriteLine($"[src] prepend params {extra.Length}B");
+            ms.Write(extra, 0, extra.Length);
+            _paramsSent = true;
+        }
+        else if (key)
+        {
+            _paramsSent = true;
         }
 
+        var p = 0;
+        var nalLog = 0;
+        if (Debug && _sampleLog < 3)
+            Console.WriteLine($"[src] sample#{_sampleLog} key={key} bytes={sample.Length} head={sample[0]:X2}{sample[1]:X2}{sample[2]:X2}{sample[3]:X2}{sample[4]:X2}{sample[5]:X2}");
+        while (p + NalLengthSize <= sample.Length)
+        {
+            var len = 0;
+            for (var i = 0; i < NalLengthSize; i++) len = (len << 8) | sample[p + i];
+            p += NalLengthSize;
+            if (len <= 0 || p + len > sample.Length) break;
+            if (Debug && _sampleLog < 3 && nalLog < 4)
+                Console.WriteLine($"[src] sample#{_sampleLog} key={key} len={sample.Length} nal={len}");
+            nalLog++;
+            ms.Write(StartCode, 0, StartCode.Length);
+            ms.Write(sample, p, len);
+            p += len;
+        }
+        _sampleLog++;
+
+        return ms.ToArray();
+    }
+
+    private static readonly byte[] StartCode = { 0, 0, 0, 1 };
+
+    /// <summary>样本里已经带了的参数集类型不再补，只返回 hvcC/avcC 里缺的那几个。</summary>
+    private byte[] MissingParameterSets(byte[] sample)
+    {
+        var present = new HashSet<int>();
         var p = 0;
         while (p + NalLengthSize <= sample.Length)
         {
@@ -439,15 +579,35 @@ public sealed class Fmp4LiveSource : IDisposable
             for (var i = 0; i < NalLengthSize; i++) len = (len << 8) | sample[p + i];
             p += NalLengthSize;
             if (len <= 0 || p + len > sample.Length) break;
-            ms.Write(StartCode, 0, StartCode.Length);
-            ms.Write(sample, p, len);
+            present.Add(NalType(sample[p]));
             p += len;
+        }
+
+        using var ms = new MemoryStream(ParameterSets.Length);
+        var search = 0;
+        while (true)
+        {
+            var code = CameraVideoDecoder.FindStartCode(ParameterSets, search, out _, out var nalStart);
+            if (code < 0) break;
+
+            var next = CameraVideoDecoder.FindStartCode(ParameterSets, nalStart, out var nextCodeStart, out _);
+            var end = next >= 0 ? nextCodeStart : ParameterSets.Length;
+            while (end > nalStart && ParameterSets[end - 1] == 0) end--;
+
+            if (end > nalStart && !present.Contains(NalType(ParameterSets[nalStart])))
+            {
+                ms.Write(StartCode, 0, StartCode.Length);
+                ms.Write(ParameterSets, nalStart, end - nalStart);
+            }
+
+            if (next < 0) break;
+            search = next;
         }
 
         return ms.ToArray();
     }
 
-    private static readonly byte[] StartCode = { 0, 0, 0, 1 };
+    private int NalType(byte b) => Codec == VideoCodec.Hevc ? (b >> 1) & 0x3F : b & 0x1F;
 
     /// <summary>从 hvcC 里取 NAL 长度字节数与 VPS/SPS/PPS，拼成可前置的 Annex B 段。</summary>
     private void ParseHvcC(byte[] hvcC)
@@ -477,6 +637,8 @@ public sealed class Fmp4LiveSource : IDisposable
                 }
             }
             ParameterSets = sets.ToArray();
+            if (Debug)
+                Console.WriteLine($"[src] params={Convert.ToHexString(ParameterSets)}");
         }
         catch
         {

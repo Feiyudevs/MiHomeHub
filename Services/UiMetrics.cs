@@ -20,7 +20,10 @@ namespace MiHomeHub.Services;
 /// </summary>
 public static class UiMetrics
 {
-    /// <summary>设计基准窗口（DIP）：<c>MainWindow.axaml</c> 里的 Width / Height（含投影留白）。</summary>
+    /// <summary>
+    /// 设计基准足迹（DIP）：卡片 + 两侧投影留白。只用于「这块屏放不放得下」的档位判断，
+    /// 不再等于实际窗口尺寸（投影已由独立影子窗承载）。
+    /// </summary>
     public const double DesignWindowWidth = 1280d;
     public const double DesignWindowHeight = 800d;
 
@@ -31,6 +34,10 @@ public static class UiMetrics
     /// <summary>设计基准投影留白 / 卡片圆角（DIP）。</summary>
     public const double DesignShadowMargin = 34d;
     public const double DesignCornerRadius = 20d;
+
+    /// <summary>设计基准卡片（DIP）：实际窗口客户区，<c>MainWindow.axaml</c> 的 Width / Height。</summary>
+    public const double DesignCardWidth = DesignWindowWidth - DesignShadowMargin * 2;
+    public const double DesignCardHeight = DesignWindowHeight - DesignShadowMargin * 2;
 
     /// <summary>工作区四周留的余量（DIP）：贴满会顶到菜单栏 / Dock / 任务栏。</summary>
     private const double WorkMargin = 12d;
@@ -48,7 +55,7 @@ public static class UiMetrics
     public static void Set(double factor) => Factor = Snap(factor);
 
     /// <summary>
-    /// 按工作区挑一档：取「能完整放下设计窗口」的最大档，都放不下就落到最小档。
+    /// 按工作区挑一档：取「能完整放下设计足迹（卡片 + 投影）」的最大档，都放不下就落到最小档。
     /// 工作区无效（热插拔瞬态）时维持 1.0，交给调用方跳过。
     /// </summary>
     public static double Resolve(double workWidth, double workHeight)

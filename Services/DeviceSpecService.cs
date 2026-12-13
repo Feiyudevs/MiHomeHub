@@ -4,9 +4,12 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
 
@@ -74,11 +77,15 @@ public static class DeviceSpecService
     {
         try
         {
+            // 官方中文表先就绪：首次启动会读盘/拉一次，之后同进程直接命中；
+            // 最多等 3 秒，网络慢就先按现有数据解析，后台拉完下次打开再命中
+            try { await MiotStdLib.EnsureLoadedAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+            catch { /* 标准库没就绪就按现有规格解析，后台拉完下次打开再命中 */ }
             var root = await client.GetSpecAsync(device.Did);
             var spec = ParseRoot(root);
             if (spec.Valid)
             {
-                ApplyModelQuirks(spec, device.Model);
+                ApplyModelQuirks(spec, device);
                 return spec;
             }
         }
@@ -101,7 +108,7 @@ public static class DeviceSpecService
                 var spec = ParseRoot(doc.RootElement);
                 if (spec.Valid)
                 {
-                    ApplyModelQuirks(spec, device.Model);
+                    ApplyModelQuirks(spec, device);
                     return spec;
                 }
             }
@@ -111,8 +118,131 @@ public static class DeviceSpecService
             }
         }
 
+        // 型号兜底：像 NOVO 前后双排这类第三方型号，设备级规格拿不到、列表里又可能缺 spec_type，
+        // 公开站只认带尾部 ID 的完整 urn（novo-e65:1:0000D031），只能拿型号去公开索引里反查。
+        // 索引只在前面几条路全失败时才拉，且按天缓存，不影响常规设备的启动速度。
+        if (!string.IsNullOrWhiteSpace(device.Model))
+        {
+            try
+            {
+                var type = await FindPublicTypeByModelAsync(device.Model);
+                if (!string.IsNullOrEmpty(type))
+                {
+                    var url = "https://miot-spec.org/miot-spec-v2/instance?type=" +
+                              Uri.EscapeDataString(type);
+                    var json = await Http.GetStringAsync(url);
+                    using var doc = JsonDocument.Parse(json);
+                    var spec = ParseRoot(doc.RootElement);
+                    if (spec.Valid)
+                    {
+                        ApplyModelQuirks(spec, device);
+                        return spec;
+                    }
+                }
+            }
+            catch
+            {
+                // 索引或公开站不可用：维持旧行为，整台设备按通用面板展示
+            }
+        }
+
         Cache.TryRemove(key, out _);
         return null;
+    }
+
+    // ===== 公开规格索引（型号 → 完整实例 urn） =====
+
+    private static readonly SemaphoreSlim PublicIndexLock = new(1, 1);
+    private static Dictionary<string, string>? _publicTypeByModel;
+    private static DateTime _publicIndexFetchedAt;
+
+    private static async Task<string?> FindPublicTypeByModelAsync(string model)
+    {
+        var map = await LoadPublicIndexAsync().ConfigureAwait(false);
+        return map.TryGetValue(model.Trim(), out var type) ? type : null;
+    }
+
+    /// <summary>
+    /// 拉公开规格站的 released 实例表（约 2 MB，型号 → 完整 urn），缓存到 spec-lib 一天。
+    /// 同一型号有多个版本时保留最后一条（接口按发布时间升序）。
+    /// </summary>
+    private static async Task<Dictionary<string, string>> LoadPublicIndexAsync()
+    {
+        await PublicIndexLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_publicTypeByModel is not null &&
+                DateTime.UtcNow - _publicIndexFetchedAt < TimeSpan.FromHours(24))
+                return _publicTypeByModel;
+
+            var path = Path.Combine(AppPaths.Dir, "spec-lib", "public-instances.json");
+            try
+            {
+                if (File.Exists(path) &&
+                    DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromHours(24))
+                {
+                    var cached = ParsePublicIndex(File.ReadAllText(path));
+                    if (cached.Count > 0)
+                    {
+                        _publicTypeByModel = cached;
+                        _publicIndexFetchedAt = DateTime.UtcNow;
+                        return cached;
+                    }
+                }
+            }
+            catch
+            {
+                // 缓存读坏了就走网络，不阻塞设备加载
+            }
+
+            var json = await Http.GetStringAsync("https://miot-spec.org/miot-spec-v2/instances?status=released")
+                .ConfigureAwait(false);
+            var map = ParsePublicIndex(json);
+            if (map.Count > 0)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllText(path, json);
+                }
+                catch
+                {
+                    // 写不进盘不影响本次使用
+                }
+            }
+            _publicTypeByModel = map;
+            _publicIndexFetchedAt = DateTime.UtcNow;
+            return map;
+        }
+        finally
+        {
+            PublicIndexLock.Release();
+        }
+    }
+
+    private static Dictionary<string, string> ParsePublicIndex(string json)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("instances", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return map;
+            foreach (var el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object) continue;
+                var model = el.TryGetProperty("model", out var m) ? m.GetString() : null;
+                var type = el.TryGetProperty("type", out var t) ? t.GetString() : null;
+                if (string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(type)) continue;
+                map[model.Trim()] = type;
+            }
+        }
+        catch
+        {
+            // 返回格式变了就当没有索引
+        }
+        return map;
     }
 
     /// <summary>
@@ -133,9 +263,9 @@ public static class DeviceSpecService
         var parts = specType.Split(':');
         if (parts.Length >= 8) Add(string.Join(':', parts.Take(parts.Length - 1)));
 
-        var category = device.CategoryName;
-        var isSocket = category is "outlet" or "smart-outlet" ||
-                       (category.Length == 0 && device.IconKey == "socket");
+        // 第三方插座常把 spec_type 大类写成 switch，甚至干脆没有 spec_type；
+        // 只要图标按型号认成了 socket，就照插座去公开规格站找一份带功率 / 电压的规格
+        var isSocket = device.IconKey == "socket";
         if (isSocket)
         {
             var model = (device.Model ?? "").Trim().ToLowerInvariant();
@@ -158,25 +288,55 @@ public static class DeviceSpecService
     /// <summary>
     /// 个别第三方型号的规格单位与固件上报口径对不上，解析完按型号校准：
     /// 文光汇 v8icwf 的耗电量是 0.01Wh 计数器（1/100000 度），v9wh 是 0.01 度；
-    /// v9wh 还把功率（高 20 位）、电压（低 12 位）打包在 5.1 data 里，这里补两条只读读数。
+    /// 文光汇 v9wh、鑫居 v9xjw 这类同方案（giot 规格）的插座还把功率（高 20 位、0.01W）
+    /// 与电压（低 12 位、0.1V）打包在 powert-set 服务的 5.1 data 里，规格只写一句「功率，电压」，
+    /// 这里补两条只读读数，否则详情里永远只有开关和耗电量。
     /// </summary>
-    private static void ApplyModelQuirks(DeviceSpec spec, string? model)
+    internal static void ApplyModelQuirks(DeviceSpec spec, MijiaDevice device)
     {
-        var m = (model ?? "").Trim().ToLowerInvariant();
+        var m = (device.Model ?? "").Trim().ToLowerInvariant();
         if (m == "sixwgh.plug.v8icwf")
         {
             SetCounterScale(spec, 0.00001);
         }
-        else if (m == "sixwgh.plug.v9wh")
+        else if (m is "sixwgh.plug.v9wh" or "xjzn.plug.v9xjw")
         {
             SetCounterScale(spec, 0.01);
-            if (spec.FindProp(5, 1) is { } data)
+            if (FindPackedPowerVoltage(spec) is { } data)
             {
                 AddPackedProp(spec, data, "electric-power", "功率", "W", 0.01, 31, 12);
                 AddPackedProp(spec, data, "voltage", "电压", "V", 0.1, 11, 0);
             }
         }
+
+        if (device.IsRouter) ApplyRouterQuirks(spec);
     }
+
+    /// <summary>
+    /// 路由器规格的通病：加密强度 / 发射信号强度 / 接入方式只声明一档空名字的枚举（value=0），
+    /// 通用面板会画成一枚写「0」的胶囊，点也没得选。这类读不出人话的项直接收起来；
+    /// 能读出中文（如指示灯模式「自动」）的仍保留。
+    /// </summary>
+    private static void ApplyRouterQuirks(DeviceSpec spec)
+    {
+        foreach (var p in spec.Properties)
+        {
+            if (p.Name is "encrypted-strength" or "signal-strength" or "access-mode"
+                && p.Options.Count > 0 && !p.HasReadableOptions)
+            {
+                p.HideFromPanel = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 打包了功率与电压的那条 data：按服务名找，别死认 siid——同方案的第三方型号
+    /// 服务顺序会挪；找不到时再退回 5.1（这两个已知型号都是 5.1）。
+    /// </summary>
+    private static SpecPropertyDef? FindPackedPowerVoltage(DeviceSpec spec) =>
+        spec.Properties.FirstOrDefault(p =>
+            p.Readable && p.ServiceName == "powert-set" && p.Name == "data")
+        ?? spec.FindProp(5, 1);
 
     private static void SetCounterScale(DeviceSpec spec, double scale)
     {
@@ -203,6 +363,7 @@ public static class DeviceSpecService
             RawDesc = desc,
             ServiceName = source.ServiceName,
             ServiceDesc = source.ServiceDesc,
+            ServiceLabel = source.ServiceLabel,
             Format = "uint32",
             Readable = true,
             Writable = false,
@@ -244,16 +405,22 @@ public static class DeviceSpecService
             if (siid <= 0) continue;
             // 中文 comment 优先（如「灯带」「布窗」「运动状态切换」）；只带英文 description 的设备
             // （chuangmi 摄像机这类贴牌机）先查短名表，再按词表翻译，翻不出来才保留英文
-            var svcComment = ReadText(svc, "comment");
+            var svcComment = SpecZh.RawEnglish ? null : ReadText(svc, "comment");
             var svcDescText = ReadText(svc, "description");
-            var serviceDesc = SpecZh.Localize(svcComment) ?? SpecZh.TranslateName(serviceName)
+            var serviceDesc = SpecZh.Localize(svcComment)
+                ?? MiotStdLib.Service(typeEl.GetString())
+                ?? SpecZh.TranslateName(serviceName)
                 ?? SpecZh.Localize(svcDescText) ?? svcDescText ?? serviceName;
+            // 规格原文的服务名单独留一份：净水器一机多芯，属性描述全是「滤芯剩余寿命」，
+            // 只有「复合滤芯 PPC / RO400G反渗透滤芯」这种服务名能分清谁是谁。
+            var serviceLabel = !string.IsNullOrWhiteSpace(svcComment) ? svcComment.Trim()
+                : (svcDescText ?? "").Trim();
 
             if (svc.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Array)
             {
                 foreach (var p in props.EnumerateArray())
                 {
-                    var prop = ParseProperty(p, siid, serviceName, serviceDesc);
+                    var prop = ParseProperty(p, siid, serviceName, serviceDesc, serviceLabel, typeEl.GetString());
                     if (prop != null) spec.Properties.Add(prop);
                 }
             }
@@ -271,7 +438,7 @@ public static class DeviceSpecService
             {
                 foreach (var e in events.EnumerateArray())
                 {
-                    var evt = ParseEvent(e, siid, serviceDesc);
+                    var evt = ParseEvent(e, siid, serviceName, serviceDesc);
                     if (evt != null) spec.Events.Add(evt);
                 }
             }
@@ -279,7 +446,7 @@ public static class DeviceSpecService
         return spec;
     }
 
-    private static SpecEventDef? ParseEvent(JsonElement e, int siid, string serviceDesc)
+    private static SpecEventDef? ParseEvent(JsonElement e, int siid, string serviceName, string serviceDesc)
     {
         if (e.ValueKind != JsonValueKind.Object) return null;
         if (!e.TryGetProperty("type", out var t)) return null;
@@ -302,20 +469,24 @@ public static class DeviceSpecService
         }
 
         // 事件名不做 CleanLabel：中文 comment 里常有「（除钥匙）」这类关键区分信息
-        var desc = SpecZh.Localize(ReadText(e, "comment")) ?? SpecZh.Localize(ReadText(e, "description"))
-            ?? parts[3];
+        var eventComment = SpecZh.RawEnglish ? null : ReadText(e, "comment");
+        var desc = SpecZh.Localize(eventComment)
+            ?? MiotStdLib.Event(t.GetString())
+            ?? SpecZh.Localize(ReadText(e, "description")) ?? parts[3];
         return new SpecEventDef
         {
             Siid = siid,
             Eiid = eiid,
             Name = parts[3],
+            ServiceName = serviceName,
             Desc = desc,
             ServiceDesc = serviceDesc,
             ArgPiids = args
         };
     }
 
-    private static SpecPropertyDef? ParseProperty(JsonElement p, int siid, string serviceName, string serviceDesc)
+    private static SpecPropertyDef? ParseProperty(JsonElement p, int siid, string serviceName,
+        string serviceDesc, string serviceLabel, string? serviceType)
     {
         if (p.ValueKind != JsonValueKind.Object) return null;
         if (!p.TryGetProperty("type", out var t)) return null;
@@ -346,13 +517,17 @@ public static class DeviceSpecService
 
         // 中文 comment 优先；纯英文描述走短名表 / 词表翻译。CounterScale 仍用英文原文判单位，
         // 否则「耗电量（单位:1Wh）」被翻成中文后括号里的倍率说明被 CleanLabel 削掉，换算就失真。
-        var comment = ReadText(p, "comment");
+        var comment = SpecZh.RawEnglish ? null : ReadText(p, "comment");
         var descText = ReadText(p, "description");
-        var rawDesc = SpecZh.Localize(comment) ?? SpecZh.TranslateName(name)
+        // 中文 comment（机型自己的叫法）优先；没有就查官方标准库；再退短名表/词表/英文原文
+        var rawDesc = SpecZh.Localize(comment)
+            ?? MiotStdLib.Property(t.GetString())
+            ?? SpecZh.TranslateName(name)
             ?? SpecZh.Localize(descText) ?? descText ?? name;
         // 属性描述也可能带括号技术说明和末尾数字，统一清理
         var desc = CleanLabel(rawDesc);
         var rawUnit = ReadText(p, "unit");
+        var format = ReadText(p, "format") ?? "";
         var unitScale = CounterScale(rawUnit, comment ?? descText, name,
             hasRange ? max : 0, hasRange ? step : 0);
         var isCounter = name is "power-consumption" or "energy-consumption" or "power-consume"
@@ -360,7 +535,7 @@ public static class DeviceSpecService
         var valueScale = isCounter
             ? unitScale
             : UnitValueScale(name, rawUnit) * PowerUnitScale(name, rawUnit, comment ?? descText,
-                hasRange ? max : 0, hasRange ? step : 0);
+                hasRange ? max : 0, hasRange ? step : 0, format);
 
         // 插座/浴霸等非环境服务里的 temperature 是机身温度，高级设置里别写成「温度」，
         // 免得和房间温湿度混在一起
@@ -378,6 +553,7 @@ public static class DeviceSpecService
             RawDesc = rawDesc,
             ServiceName = serviceName,
             ServiceDesc = serviceDesc,
+            ServiceLabel = serviceLabel,
             Format = ReadText(p, "format") ?? "",
             Readable = readable,
             Writable = writable,
@@ -387,7 +563,10 @@ public static class DeviceSpecService
             Min = min,
             Max = max,
             Step = step,
-            HasRange = hasRange
+            HasRange = hasRange,
+            // RGB 颜色：规格写 unit=rgb，或 color 这类属性给了 24 位值域。界面走色块 + 调色盘
+            IsColor = (rawUnit ?? "").Trim().Equals("rgb", StringComparison.OrdinalIgnoreCase)
+                || (name is "color" or "light-color" or "rgb-color" && hasRange && max >= 0xFFFFFF)
         };
 
         if (p.TryGetProperty("value-list", out var vl) && vl.ValueKind == JsonValueKind.Array)
@@ -396,19 +575,74 @@ public static class DeviceSpecService
             {
                 if (!item.TryGetProperty("value", out var v) || v.ValueKind != JsonValueKind.Number) continue;
                 var value = v.TryGetInt32(out var iv) ? iv : (int)v.GetDouble();
-                var rawLabel = ReadText(item, "comment") ?? ReadText(item, "description");
+                var rawLabel = (SpecZh.RawEnglish ? null : ReadText(item, "comment"))
+                    ?? ReadText(item, "description") ?? "";
+                var itemDesc = ReadText(item, "description");
+                // 官方枚举表按英文标签查；查不到再走手写 Values 词表
+                var officialLabel = MiotStdLib.Value(serviceType, name, itemDesc ?? rawLabel)
+                    ?? MiotStdLib.Value(serviceType, name, rawLabel);
                 // 英文标签（Auto / Not Recording / 1920_1080_20）先中文化
-                rawLabel = SpecZh.LocalizeValue(rawLabel ?? "");
+                var localizedLabel = officialLabel ?? SpecZh.LocalizeValue(rawLabel);
                 // 清理标签：去掉括号内的技术说明和末尾的数字 ID
-                var label = CleanLabel(rawLabel);
+                var label = CleanLabel(localizedLabel);
                 // 规格里没写 comment/description 时只剩值本身，而 CleanLabel 会把纯数字标签整段削空，
                 // 空标签在下拉 / 分段按钮里就是一枚没有字的胶囊，回落到原始数值
                 if (string.IsNullOrWhiteSpace(label)) label = value.ToString();
-                def.Options.Add(new SpecOptionDef { Value = value, Label = label });
+                def.Options.Add(new SpecOptionDef
+                {
+                    Value = value,
+                    Label = label,
+                    RawLabel = rawLabel
+                });
             }
         }
 
+        // 路由器这类把离散档位写成 value-range 的项：信道 1–14、带宽 20/40 全是滑杆，
+        // 既看不出档位也不好拨准。按值域生成下拉 / 分段选项，选中即下发原值。
+        if (def.Options.Count == 0 && hasRange)
+            def.Options.AddRange(RangeOptions(name, min, max, step));
+
         return def;
+    }
+
+    /// <summary>
+    /// 值域型离散档位 → 选项：WiFi 信道逐信道上屏（「信道 1」），信道带宽按 20/40 这类档位。
+    /// 只认这两个明确的路由器属性，避免把亮度/色温这类连续量也切成选项。
+    /// </summary>
+    private static List<SpecOptionDef> RangeOptions(string name, double min, double max, double step)
+    {
+        var list = new List<SpecOptionDef>();
+        if (name == "wifi-channel" && step == 1 && min >= 1 && max <= 64 && max >= min)
+        {
+            for (var v = (int)Math.Round(min); v <= (int)Math.Round(max); v++)
+            {
+                list.Add(new SpecOptionDef
+                {
+                    Value = v,
+                    Label = $"信道 {v}",
+                    RawLabel = v.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+            return list;
+        }
+
+        if (name == "wifi-bandwidth" && step > 0 && max >= min)
+        {
+            var count = (int)Math.Round((max - min) / step) + 1;
+            if (count is < 2 or > 4) return list;
+            for (var i = 0; i < count; i++)
+            {
+                var v = (int)Math.Round(min + i * step);
+                list.Add(new SpecOptionDef
+                {
+                    Value = v,
+                    Label = $"{v} MHz",
+                    RawLabel = v.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+        }
+
+        return list;
     }
 
     private static SpecActionDef? ParseAction(JsonElement a, int siid, string serviceDesc)
@@ -420,18 +654,32 @@ public static class DeviceSpecService
         var aiid = a.TryGetProperty("iid", out var aiidEl) ? aiidEl.GetInt32() : 0;
         if (aiid <= 0) return null;
 
-        var inputs = a.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array
-            ? inEl.GetArrayLength() : 0;
+        var inputs = new List<int>();
+        if (a.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var arg in inEl.EnumerateArray())
+            {
+                // 规格站给的是 piid 数字；个别设备给对象，取 iid
+                if (arg.ValueKind == JsonValueKind.Number && arg.TryGetInt32(out var piid) && piid > 0)
+                    inputs.Add(piid);
+                else if (arg.ValueKind == JsonValueKind.Object &&
+                         arg.TryGetProperty("iid", out var ai) && ai.GetInt32() > 0)
+                    inputs.Add(ai.GetInt32());
+            }
+        }
 
         return new SpecActionDef
         {
             Siid = siid,
             Aiid = aiid,
             Name = parts[3],
-            Desc = SpecZh.Localize(ReadText(a, "comment")) ?? SpecZh.TranslateName(parts[3])
+            Desc = SpecZh.Localize(SpecZh.RawEnglish ? null : ReadText(a, "comment"))
+                ?? MiotStdLib.Action(t.GetString())
+                ?? SpecZh.TranslateName(parts[3])
                 ?? SpecZh.Localize(ReadText(a, "description")) ?? ReadText(a, "description") ?? parts[3],
             ServiceDesc = serviceDesc,
-            InputCount = inputs
+            InputCount = inputs.Count,
+            Inputs = inputs
         };
     }
 
@@ -494,10 +742,12 @@ public static class DeviceSpecService
             "hours" => "小时",
             "days" => "天",
             "watt" or "watts" => "W",
-            "kilowatt" or "kilowatts" => name is "electric-power" or "power" or "surge-power" ? "W" : "kW",
+            "kilowatt" or "kilowatts" or "kw" or "千瓦" =>
+                name is "electric-power" or "power" or "surge-power" ? "W" : "kW",
             "volt" or "volts" or "mv" or "毫伏" => "V",
             "ampere" or "amperes" or "ma" or "毫安" => "A",
             "lux" => "lx",
+            "勒克斯" => "lx",
             "ppm" => "ppm",
             "microgram-per-cubic-meter" => "µg/m³",
             "mg/m3" or "mg/m³" => "mg/m³",
@@ -513,9 +763,16 @@ public static class DeviceSpecService
         var u = (unit ?? "").Trim().ToLowerInvariant();
         if (name is "electric-current" or "current" && (u == "ma" || u.Contains("毫安"))) return 0.001;
         if (name is "voltage" or "electric-voltage" && (u == "mv" || u.Contains("毫伏"))) return 0.001;
-        if (name is "electric-power" or "power" or "surge-power" && (u == "kw" || u.Contains("千瓦"))) return 1000;
+        if (name is "electric-power" or "power" or "surge-power" or "active-power"
+            && IsKilowattUnit(u)) return 1000;
+        // 路由器网速按固件原值（KB/s）存，展示时过 1 兆再由格式化层折成 MB/s
         return 1;
     }
+
+    /// <summary>功率单位是不是千瓦（kw / kilowatt / 千瓦）；kWh、千瓦时是电量单位，不能算进来。</summary>
+    private static bool IsKilowattUnit(string u) =>
+        (u == "kw" || u is "kilowatt" or "kilowatts" || u.Contains("千瓦"))
+        && !u.Contains("kwh") && !u.Contains("千瓦时");
 
     /// <summary>规格里表示「这个属性没有单位」的占位写法。</summary>
     private static bool IsPlaceholderUnit(string text) =>
@@ -533,7 +790,7 @@ public static class DeviceSpecService
         "temperature" or "target-temperature" => "℃",
         "relative-humidity" or "humidity" or "battery-level" or "battery" or "charge-progress" => "%",
         "pm2.5" or "pm2.5-density" or "pm10" or "pm10-density" or "pm1" or "pm1-density" => "µg/m³",
-        "illuminance" => "lx",
+        "illuminance" or "illumination" or "light-level" or "light-intensity" => "lx",
         "co2" or "co2-density" => "ppm",
         "hcho" or "hcho-density" => "mg/m³",
         "noise" or "noise-decibel" => "dB",
@@ -541,6 +798,10 @@ public static class DeviceSpecService
         "electric-current" or "current" => "A",
         "electric-power" or "power" or "surge-power" => "W",
         "power-consumption" or "energy-consumption" => "度",
+        // 规格里 unit 是封闭枚举，没有速率单位，路由器固件按 KB/s 上报，这里补上
+        "download-speed" or "upload-speed" => "KB/s",
+        // 访客 WiFi 限速与实时网速同一口径，也按 KB/s 展示
+        "max-upload-speed" or "max-download-speed" => "KB/s",
         "color-temperature" => "K",
         "brightness" => "%",
         "tds-in" or "tds-out" => "ppm",
@@ -587,11 +848,16 @@ public static class DeviceSpecService
     /// <summary>
     /// 瞬时功率的隐含倍率。老款插座把电功率写成 0.01W 定点数，但 unit 只写 watt、值域上限
     /// 不一定过百万；注释里写了「0.01w」的优先按注释，没写时才按值域上限兜底。
+    /// 注意值域里的 step 是分辨率（0.1W 一档），不是「每格几瓦」：只有整数格式（值本身
+    /// 就是定点计数器）才把它当倍率，否则漏电断路器这类 float、step=0.1 的功率会被
+    /// 再缩小十倍（480W 读成 48W）。
     /// </summary>
     private static double PowerUnitScale(string name, string? unit, string? rawDesc,
-        double max, double step)
+        double max, double step, string format)
     {
         if (name is not ("electric-power" or "power" or "surge-power" or "active-power")) return 1;
+        // 千瓦的 1000 倍已在 UnitValueScale 里折算，这里不再叠 step
+        if (IsKilowattUnit((unit ?? "").Trim().ToLowerInvariant())) return 1;
 
         var text = $"{unit} {rawDesc}".ToLowerInvariant()
             .Replace('，', ',').Replace('：', ':').Replace(" ", "");
@@ -600,9 +866,14 @@ public static class DeviceSpecService
         if (text.Contains("0,1w") || text.Contains("0.1w") || text.Contains("0,1瓦")
             || text.Contains("0.1瓦")) return 0.1;
         if (max >= 1_000_000) return 0.01;
-        if (step > 0 && step < 1) return step;
+        if (IsIntegerFormat(format) && step > 0 && step < 1) return step;
         return 1;
     }
+
+    /// <summary>规格里的整数格式：raw 本身就是定点计数器，sub-1 的 step 才是「每格几单位」。</summary>
+    private static bool IsIntegerFormat(string format) =>
+        format.StartsWith("uint", StringComparison.OrdinalIgnoreCase)
+        || format.StartsWith("int", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 清理值列表标签和属性描述：去掉括号内的技术说明、冒号后的详细解释、
@@ -611,6 +882,12 @@ public static class DeviceSpecService
     private static string CleanLabel(string label)
     {
         if (string.IsNullOrEmpty(label)) return label;
+
+        // 官方属性中文常是一整句（「画面翻转角度,用于摄像机倒装时…」），
+        // 先按逗号/句号/分号截到第一个短语义，再走后面的括号与关键词清理
+        var sentenceIndex = label.IndexOfAny(new[] { ',', '，', '。', '；', ';' });
+        if (sentenceIndex > 0)
+            label = label[..sentenceIndex];
 
         // 去掉第一个左括号及其后面的内容（包括全角和半角括号）
         var parenIndex = label.IndexOfAny(new[] { '(', '（' });
@@ -634,10 +911,13 @@ public static class DeviceSpecService
             }
         }
 
-        // 去掉末尾的数字和空格
+        // 去掉末尾单独的数字 ID（「某某 123」），但保留语义里的数字：
+        // PM2.5、Lever0、848*1024 这些不能被削成 PM2.、Lever、848*
         label = label.TrimEnd();
-        while (label.Length > 0 && (char.IsDigit(label[^1]) || label[^1] == ' '))
-            label = label[..^1];
+        var lastSpace = label.LastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace < label.Length - 1 &&
+            label[(lastSpace + 1)..].All(char.IsDigit))
+            label = label[..lastSpace].TrimEnd();
 
         // 限制长度，超出部分用省略号
         const int maxLength = 12;

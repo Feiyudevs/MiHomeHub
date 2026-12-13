@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -13,6 +14,12 @@ public partial class SettingsDialogView : UserControl
     public SettingsDialogView()
     {
         InitializeComponent();
+        // 显示器可能随时插拔：每次打开设置按当下的屏重建「小窗屏幕」候选
+        Loaded += (_, _) =>
+        {
+            if (DataContext is MainViewModel vm && TopLevel.GetTopLevel(this)?.Screens is { } screens)
+                vm.ReloadCameraAlertScreens(screens.All);
+        };
     }
 
     /// <summary>顶部 Tab 切换：Tag 即分栏序号，点哪个就切到哪一栏。</summary>
@@ -26,13 +33,33 @@ public partial class SettingsDialogView : UserControl
     }
 
     /// <summary>预设色块：色块在 ItemsControl 的 DataTemplate 里，DataContext 已是 ColorSwatch，
-    /// 用 Tag 带出 hex 直接调分区外观 VM 选色（避开编译绑定拿不到父级命令的问题）。</summary>
+    /// 用 Tag 带出 hex 直接调分区外观 VM 选色（避开编译绑定拿不到父级命令的问题）；
+    /// 背景 / 前景两行共用同一个模板，靠 ForText 分派到各自命令。</summary>
     private void OnSwatchClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string hex } && DataContext is MainViewModel vm)
-        {
+        if (sender is not Button { Tag: string hex } button || DataContext is not MainViewModel vm) return;
+        if (button.DataContext is ColorSwatch { ForText: true })
+            vm.DesktopAppearance.PickTextColorCommand.Execute(hex);
+        else
             vm.DesktopAppearance.PickColorCommand.Execute(hex);
-        }
+    }
+
+    /// <summary>主色调预设色块：点一下整套强调色跟着换。</summary>
+    private void OnAccentSwatchClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string hex } && DataContext is MainViewModel vm)
+            vm.Accent.PickCommand.Execute(hex);
+    }
+
+    /// <summary>主色调自定义：调色盘挑完即时生效。</summary>
+    private async void OnAccentCustomClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var picked = await ColorPickerWindow.PickAsync(owner, vm.Accent.Hex);
+        if (!string.IsNullOrWhiteSpace(picked)) vm.Accent.PickCommand.Execute(picked);
     }
 
     /// <summary>设置页内联的分区外观也能打开同一套 HSV 调色盘。</summary>
@@ -48,6 +75,21 @@ public partial class SettingsDialogView : UserControl
             : appearance.ColorHex;
         var picked = await ColorPickerWindow.PickAsync(owner, initial);
         if (!string.IsNullOrWhiteSpace(picked)) appearance.PickColorCommand.Execute(picked);
+    }
+
+    /// <summary>设置页里的前景色自定义取色：同一个调色盘。</summary>
+    private async void OnCustomTextColorClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        if (owner is null) return;
+
+        var appearance = vm.DesktopAppearance;
+        var initial = string.IsNullOrWhiteSpace(appearance.TextColorHex)
+            ? DesktopAppearanceVm.TextPresetHexes[0]
+            : appearance.TextColorHex;
+        var picked = await ColorPickerWindow.PickAsync(owner, initial);
+        if (!string.IsNullOrWhiteSpace(picked)) appearance.PickTextColorCommand.Execute(picked);
     }
 
     /// <summary>摄像头截图 / 录像的自定义保存目录：选中后立即生效，不用重启。</summary>
@@ -85,5 +127,66 @@ public partial class SettingsDialogView : UserControl
         var main = TopLevel.GetTopLevel(this) as MainWindow;
         if (DataContext is MainViewModel vm) vm.CloseOverlaysCommand.Execute(null);
         main?.OpenFloorPlan(FloorPlanPage.Overview);
+    }
+
+    private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
+    }
+
+    /// <summary>导出用户数据：挑好保存位置后交给 VM 打包，导出完在资源管理器里选中文件。</summary>
+    private async void OnExportUserData(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return;
+
+        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "导出用户数据",
+            SuggestedFileName = $"MiHomeHub-userdata-{DateTime.Now:yyyyMMdd-HHmm}.zip",
+            DefaultExtension = "zip",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("MiHomeHub 备份") { Patterns = new[] { "*.zip" } },
+            },
+        });
+        if (file is null) return;
+
+        var path = file.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            vm.Log("导出位置只支持本机文件夹");
+            return;
+        }
+        vm.ExportUserData(path);
+    }
+
+    /// <summary>导入用户数据：选好备份文件后先列出类别让用户确认，确认页再真正写盘。</summary>
+    private async void OnPickUserDataImport(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return;
+
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择用户数据备份",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("MiHomeHub 备份") { Patterns = new[] { "*.zip" } },
+            },
+        });
+        if (files.Count == 0) return;
+
+        var path = files[0].TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            vm.Log("备份文件只支持本机路径");
+            return;
+        }
+        vm.PrepareUserDataImport(path);
     }
 }

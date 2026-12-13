@@ -8,6 +8,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 
@@ -55,6 +56,7 @@ public partial class MusicPanelView : UserControl
         DetachedFromVisualTree += (_, _) =>
         {
             _volumePointerInput = _volumeKeyInput = _volumeWheelInput = false;
+            VolPopup.IsOpen = false;
             if (_seekPointerInput)
             {
                 Vm?.CancelMediaSeek();
@@ -103,7 +105,69 @@ public partial class MusicPanelView : UserControl
             _seekPointerInput = false;
             Vm?.CancelMediaSeek();
         }, RoutingStrategies.Direct, handledEventsToo: true);
+
+        // 音量浮层贴在胶囊正下方；点击面板里胶囊与浮层以外的地方就收起，
+        // 不靠 Popup 的 LightDismiss（那层透明层会把胶囊自己的点击一起吃掉，再点一下就关不掉/开不回来）。
+        VolPopup.PlacementTarget = VolBtn;
+        MusicPanel.AddHandler(PointerPressedEvent, OnPanelPressed, RoutingStrategies.Tunnel,
+            handledEventsToo: true);
     }
+
+    /// <summary>音量胶囊：点一下在下方弹出滑杆卡，再点一下收起。</summary>
+    private void OnVolumeClick(object? sender, RoutedEventArgs e)
+        => VolPopup.IsOpen = !VolPopup.IsOpen;
+
+    /// <summary>面板里按到胶囊/浮层以外的地方（含点播放键）时收起音量卡。</summary>
+    private void OnPanelPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!VolPopup.IsOpen) return;
+        if (e.Source is Visual src && IsWithin(src, VolBtn)) return;
+        if (HitTestVolumePopup(this, e.GetPosition(this))) return;
+        VolPopup.IsOpen = false;
+    }
+
+    /// <summary>
+    /// 这一下点击是不是落在音量浮层上。浮层会挂进独立的浮层宿主，
+    /// 那时它的视觉父链已经不通到本控件，只能按屏幕矩形判——绕视觉树判断会把
+    /// 拖滑条的那一下当成「点了外面」，浮层刚拖就没了。
+    /// </summary>
+    public bool HitTestVolumePopup(Visual relativeTo, Point point)
+    {
+        if (!VolPopup.IsOpen || VolPopup.Child is not Control child) return false;
+        if (child.Bounds.Width <= 0 || child.Bounds.Height <= 0) return false;
+        var p = relativeTo.PointToScreen(point);
+        var topLeft = child.PointToScreen(new Point(0, 0));
+        var bottomRight = child.PointToScreen(new Point(child.Bounds.Width, child.Bounds.Height));
+        return p.X >= topLeft.X && p.X <= bottomRight.X
+            && p.Y >= topLeft.Y && p.Y <= bottomRight.Y;
+    }
+
+    private static bool IsWithin(Visual src, Visual? container)
+    {
+        if (container == null) return false;
+        for (Visual? v = src; v != null; v = v.GetVisualParent())
+            if (v == container) return true;
+        return false;
+    }
+
+    /// <summary>窗口失活（点到别的软件上）也收起，避免音量卡孤零零挂在桌面上。</summary>
+    private Window? _hostWindow;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _hostWindow = TopLevel.GetTopLevel(this) as Window;
+        if (_hostWindow is not null) _hostWindow.Deactivated += OnHostDeactivated;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        if (_hostWindow is not null) _hostWindow.Deactivated -= OnHostDeactivated;
+        _hostWindow = null;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnHostDeactivated(object? sender, EventArgs e) => VolPopup.IsOpen = false;
 
     /// <summary>右下角列表图标：弹独立队列小窗（与桌面同一类抓屏磨砂，卡内 Popup 做不到真模糊）。</summary>
     private void OnQueueClick(object? sender, RoutedEventArgs e)
@@ -177,7 +241,11 @@ public partial class MusicPanelView : UserControl
 
     public void Animate(bool open)
     {
-        if (!open) DesktopHost.CloseQueueWindowFor(null);
+        if (!open)
+        {
+            VolPopup.IsOpen = false;
+            DesktopHost.CloseQueueWindowFor(null);
+        }
         OverlayReveal.Run(MusicPanel, open, () => Vm?.IsMusicOpen == true);
     }
 }

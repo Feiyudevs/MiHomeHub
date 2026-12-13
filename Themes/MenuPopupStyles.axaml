@@ -15,7 +15,8 @@
     <!-- 菜单卡片：入场从按钮那侧放大 8px 落位；开关由代码在首帧后加 .open 触发 -->
     <Style Selector="Border.PopupCard">
         <Setter Property="Background" Value="#A6121826" />
-        <Setter Property="BorderBrush" Value="#40FFFFFF" />
+        <!-- 描边跟主窗口同一条「窗口边」色：以前写死 #40FFFFFF，压在彩色壁纸上像糊了一圈奶白 -->
+        <Setter Property="BorderBrush" Value="{DynamicResource WindowLineBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="6" />
@@ -86,7 +87,7 @@
     <!-- 行尾房间标注：弱一档的淡紫，悬停跟着整行走 -->
     <Style Selector="Button.MItem TextBlock.MItemRoom">
         <Setter Property="FontSize" Value="10.5" />
-        <Setter Property="Foreground" Value="#AAA0E6" />
+        <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Button.MItem:pointerover TextBlock.MItemRoom">

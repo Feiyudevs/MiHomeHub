@@ -5,6 +5,7 @@ using System;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -16,7 +17,7 @@ using MiHomeHub.Services;
 namespace MiHomeHub.ViewModels;
 
 /// <summary>
-/// 图标选择弹窗的状态：左边能贴 SVG 代码 / 导入 .svg 文件，右边能选 PNG 等位图。
+/// 图标选择弹窗的状态：内置图库、贴 SVG 代码 / 导入 .svg 文件、选 PNG 等位图三种来源。
 /// 预览与校验都在这里做，窗口只负责开文件选择器和关窗。
 /// </summary>
 public partial class IconPickerVm : ObservableObject
@@ -26,25 +27,30 @@ public partial class IconPickerVm : ObservableObject
 
     private byte[]? _pngBytes;
     private string _pngName = "";
+    private readonly string? _existingBuiltinId;
+    private BuiltinIcon? _selectedBuiltin;
+    private byte[]? _builtinBytes;
+    private string _builtinName = "";
 
     public IconPickerVm(CustomIconTarget target)
     {
         _target = target;
         Title = target.Label;
-        Description = target.IsRoom
+        Description = target.Description ?? (target.IsRoom
             ? "房间图标会同时用在侧栏、房间页和首页分组标题上，保存后立即生效"
             : target.IsDevice
                 ? "设备图标会同时用在设备卡、房间列表和桌面组件上，保存后立即生效"
-                : "场景图标会同时用在智能页卡片、首页快捷场景和桌面分区上，保存后立即生效";
+                : "场景图标会同时用在智能页卡片、首页快捷场景和桌面分区上，保存后立即生效");
 
         var existing = CustomIconStore.Get(target.Scope, target.Key);
         HasExisting = existing is not null;
+        _existingBuiltinId = existing?.BuiltinId;
         if (existing is { IsSvg: true, SvgText: not null })
         {
             _svgText = existing.SvgText;
             _svgColor = existing.ColorHex ?? "";
             _preview = existing.Image;
-            _modeIndex = 0;
+            _modeIndex = 1;
         }
         else if (existing is { Kind: CustomIconKind.Png, FilePath: not null })
         {
@@ -53,7 +59,13 @@ public partial class IconPickerVm : ObservableObject
             try { _pngBytes = File.ReadAllBytes(existing.FilePath); }
             catch { _pngBytes = null; }
             _preview = existing.Image;
-            _modeIndex = 1;
+            // 来自内置图标的位图回到「内置图标」页并高亮，用户自选的 PNG 仍落在 PNG 页
+            _modeIndex = string.IsNullOrEmpty(existing.BuiltinId) ? 2 : 0;
+        }
+        else
+        {
+            // 没有任何自定义图标时先给内置图库，贴代码 / 选图片随时能切
+            _modeIndex = 0;
         }
 
         _svgDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
@@ -65,6 +77,9 @@ public partial class IconPickerVm : ObservableObject
 
         UpdateColorSelection();
         UpdateCanApply();
+
+        // 内置图库不阻塞弹窗：先让界面出来，图标下载完再铺格子
+        _ = LoadBuiltinIconsAsync();
     }
 
     /// <summary>弹窗标题，直接用「房间图标 · 客厅」这种完整说法。</summary>
@@ -77,14 +92,20 @@ public partial class IconPickerVm : ObservableObject
 
     [ObservableProperty] private int _modeIndex;
 
-    public bool IsSvgMode => ModeIndex == 0;
+    /// <summary>0 = 内置图标，1 = SVG，2 = PNG。</summary>
+    public bool IsBuiltinMode => ModeIndex == 0;
 
-    public bool IsPngMode => ModeIndex == 1;
+    public bool IsSvgMode => ModeIndex == 1;
+
+    public bool IsPngMode => ModeIndex == 2;
 
     partial void OnModeIndexChanged(int value)
     {
+        OnPropertyChanged(nameof(IsBuiltinMode));
         OnPropertyChanged(nameof(IsSvgMode));
         OnPropertyChanged(nameof(IsPngMode));
+        OnPropertyChanged(nameof(ShowPngFileName));
+        OnPropertyChanged(nameof(ShowBuiltinLabel));
         UpdateCanApply();
     }
 
@@ -189,13 +210,48 @@ public partial class IconPickerVm : ObservableObject
 
     public bool HasPngFile => !string.IsNullOrEmpty(PngFileName);
 
-    partial void OnPngFileNameChanged(string value) => OnPropertyChanged(nameof(HasPngFile));
+    /// <summary>PNG 文件名只在 PNG 页显示，切到内置图库时别把上一次的文件名带过去。</summary>
+    public bool ShowPngFileName => IsPngMode && HasPngFile;
+
+    partial void OnPngFileNameChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasPngFile));
+        OnPropertyChanged(nameof(ShowPngFileName));
+    }
 
     [ObservableProperty] private IImage? _preview;
 
     public bool HasPreview => Preview is not null;
 
     partial void OnPreviewChanged(IImage? value) => OnPropertyChanged(nameof(HasPreview));
+
+    // ===== 内置图库 =====
+
+    /// <summary>米家「更换图标」里的通用设备图标；加载失败时为空，状态行给出原因。</summary>
+    public ObservableCollection<BuiltinIconOption> BuiltinIcons { get; } = new();
+
+    public bool HasBuiltinIcons => BuiltinIcons.Count > 0;
+
+    [ObservableProperty] private bool _isBuiltinLoading;
+
+    [ObservableProperty] private string _builtinStatus = "";
+
+    public bool HasBuiltinStatus => !string.IsNullOrEmpty(BuiltinStatus);
+
+    partial void OnBuiltinStatusChanged(string value) => OnPropertyChanged(nameof(HasBuiltinStatus));
+
+    /// <summary>选中内置图标后，预览右侧显示它的米家名称；用户自选图片不显示。</summary>
+    [ObservableProperty] private string _builtinLabel = "";
+
+    public bool HasBuiltinLabel => !string.IsNullOrEmpty(BuiltinLabel);
+
+    public bool ShowBuiltinLabel => IsBuiltinMode && HasBuiltinLabel;
+
+    partial void OnBuiltinLabelChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasBuiltinLabel));
+        OnPropertyChanged(nameof(ShowBuiltinLabel));
+    }
 
     [ObservableProperty] private string _status = "";
 
@@ -220,9 +276,10 @@ public partial class IconPickerVm : ObservableObject
         _pngBytes = bytes;
         _pngName = fileName;
         PngFileName = fileName;
+        ClearBuiltinSelection();
         Preview = image;
         Status = "";
-        ModeIndex = 1;
+        ModeIndex = 2;
         UpdateCanApply();
     }
 
@@ -230,22 +287,42 @@ public partial class IconPickerVm : ObservableObject
     public void SetSvgFile(string text)
     {
         _svgDebounce.Stop();
-        ModeIndex = 0;
+        ClearBuiltinSelection();
+        ModeIndex = 1;
         SvgText = text.Trim();
         _svgDebounce.Stop();
         ValidateSvgPreview();
     }
 
     [RelayCommand]
-    private void ShowSvg() => ModeIndex = 0;
+    private void ShowBuiltin() => ModeIndex = 0;
 
     [RelayCommand]
-    private void ShowPng() => ModeIndex = 1;
+    private void ShowSvg() => ModeIndex = 1;
+
+    [RelayCommand]
+    private void ShowPng() => ModeIndex = 2;
 
     [RelayCommand]
     private void Apply()
     {
-        if (IsSvgMode)
+        if (IsBuiltinMode)
+        {
+            if (_selectedBuiltin is null || _builtinBytes is null)
+            {
+                Status = "先选一个内置图标";
+                return;
+            }
+
+            if (!CustomIconStore.SetPng(_target.Scope, _target.Key,
+                    _builtinName + ".png", _builtinBytes, out var builtinError,
+                    _selectedBuiltin.Id.ToString()))
+            {
+                Status = builtinError ?? "图标保存失败";
+                return;
+            }
+        }
+        else if (IsSvgMode)
         {
             if (string.IsNullOrWhiteSpace(SvgText))
             {
@@ -291,6 +368,75 @@ public partial class IconPickerVm : ObservableObject
     [RelayCommand]
     private void Cancel() => CloseRequested?.Invoke();
 
+    /// <summary>点内置图标格子：更新预览和高亮；应用时把原始 PNG 字节存进自定义图标目录。</summary>
+    public void SelectBuiltin(BuiltinIconOption option)
+    {
+        foreach (var item in BuiltinIcons) item.IsSelected = ReferenceEquals(item, option);
+
+        _selectedBuiltin = option.Icon;
+        _builtinBytes = option.Icon.Bytes;
+        _builtinName = option.Icon.Name;
+
+        Preview = option.Icon.Image;
+        BuiltinLabel = "米家图标 · " + option.Icon.Name;
+        Status = "";
+        UpdateCanApply();
+    }
+
+    /// <summary>改用 SVG / 自选 PNG 时，把内置图标的高亮和待保存数据一起收掉，避免应用时存错来源。</summary>
+    private void ClearBuiltinSelection()
+    {
+        _selectedBuiltin = null;
+        _builtinBytes = null;
+        _builtinName = "";
+        BuiltinLabel = "";
+        foreach (var item in BuiltinIcons) item.IsSelected = false;
+        UpdateCanApply();
+    }
+
+    /// <summary>加载内置图库；首次从米家 CDN 取图，之后读本地缓存，失败项下次打开会重试。</summary>
+    private async Task LoadBuiltinIconsAsync()
+    {
+        IsBuiltinLoading = true;
+        BuiltinStatus = "";
+        try
+        {
+            var result = await Task.Run(BuiltinIconCatalog.LoadAsync);
+            foreach (var icon in result.Icons)
+                BuiltinIcons.Add(new BuiltinIconOption(icon));
+            OnPropertyChanged(nameof(HasBuiltinIcons));
+
+            // 重开一个已用内置图标的对象：把原来那一枚继续选中，预览保持原样
+            if (!string.IsNullOrEmpty(_existingBuiltinId))
+            {
+                var current = BuiltinIcons.FirstOrDefault(o =>
+                    string.Equals(o.Id.ToString(), _existingBuiltinId, StringComparison.Ordinal));
+                if (current is not null)
+                {
+                    current.IsSelected = true;
+                    _selectedBuiltin = current.Icon;
+                    _builtinBytes = current.Icon.Bytes;
+                    _builtinName = current.Icon.Name;
+                    BuiltinLabel = "米家图标 · " + current.Icon.Name;
+                }
+            }
+
+            if (result.Icons.Count == 0)
+                BuiltinStatus = result.Hint ?? "没取到内置图标，检查网络后再打开";
+            else if (result.Failed > 0)
+                BuiltinStatus = $"有 {result.Failed} 枚图标没加载出来，检查网络后再打开";
+        }
+        catch (Exception ex)
+        {
+            BuiltinStatus = "内置图标加载失败：" + ex.Message;
+        }
+        finally
+        {
+            IsBuiltinLoading = false;
+            UpdateCanApply();
+        }
+    }
+
     private void ValidateSvgPreview()
     {
         if (string.IsNullOrWhiteSpace(SvgText))
@@ -326,10 +472,31 @@ public partial class IconPickerVm : ObservableObject
 
     private void UpdateCanApply()
     {
-        CanApply = IsSvgMode
-            ? !string.IsNullOrWhiteSpace(SvgText) && CustomIconStore.NormalizeColor(SvgColor) is not null
-            : _pngBytes is not null;
+        CanApply = ModeIndex switch
+        {
+            0 => _selectedBuiltin is not null && _builtinBytes is { Length: > 0 },
+            1 => !string.IsNullOrWhiteSpace(SvgText) && CustomIconStore.NormalizeColor(SvgColor) is not null,
+            _ => _pngBytes is not null,
+        };
     }
+}
+
+/// <summary>内置图库里的一枚格子：包住图标数据，只额外带一个选中态给界面描边。</summary>
+public partial class BuiltinIconOption : ObservableObject
+{
+    public BuiltinIconOption(BuiltinIcon icon) => Icon = icon;
+
+    public BuiltinIcon Icon { get; }
+
+    public uint Id => Icon.Id;
+
+    public string Name => Icon.Name;
+
+    public IImage Image => Icon.Image;
+
+    public string ToolTip => Icon.Name;
+
+    [ObservableProperty] private bool _isSelected;
 }
 
 /// <summary>弹窗里的一枚预设色块。</summary>

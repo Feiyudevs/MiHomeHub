@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -11,6 +11,7 @@ using Avalonia.Media;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using Path = Avalonia.Controls.Shapes.Path;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 
@@ -269,9 +270,6 @@ internal static class WidgetResize
 /// </summary>
 internal sealed class WidgetResizeOverlay
 {
-    private static readonly IBrush EdgeIdleBrush = Brushes.Transparent;
-    private static readonly IBrush EdgeHotBrush = new SolidColorBrush(Colors.White, 0.12);
-
     /// <summary>角记号常态浓度：指针在卡片上时露出来，告诉用户这里有四个角可以拉。</summary>
     private static readonly IBrush MarkIdleBrush = new SolidColorBrush(Colors.White, 0.32);
 
@@ -281,6 +279,9 @@ internal sealed class WidgetResizeOverlay
 
     /// <summary>窗口新的内容根：卡片 + 八条热区（四角在最后，所以角上的命中归角）。</summary>
     public Panel Host { get; }
+
+    /// <summary>八条热区，锁定位置时统一停用（不接光标、不再点亮）。</summary>
+    private readonly List<Border> _strips = new();
 
     internal WidgetResizeOverlay(Border card)
     {
@@ -296,7 +297,11 @@ internal sealed class WidgetResizeOverlay
                      WidgetResizeZone.Left, WidgetResizeZone.Right,
                      WidgetResizeZone.Top, WidgetResizeZone.Bottom,
                  })
-            Host.Children.Add(CreateStrip(zone));
+        {
+            var strip = CreateStrip(zone);
+            _strips.Add(strip);
+            Host.Children.Add(strip);
+        }
 
         foreach (var zone in new[]
                  {
@@ -306,7 +311,27 @@ internal sealed class WidgetResizeOverlay
         {
             var strip = CreateStrip(zone);
             strip.Child = CreateMark(zone);
+            _strips.Add(strip);
             Host.Children.Add(strip);
+        }
+    }
+
+    /// <summary>
+    /// 锁定位置时把这圈热区停掉：光标不再变成双箭头，角记号也不再露；
+    /// 卡片本身的命中不受影响（拖动由窗口的按下处理器另判，这里只收掉「边能拉」的暗示）。
+    /// </summary>
+    public void SetEnabled(bool enabled)
+    {
+        foreach (var strip in _strips)
+        {
+            strip.IsHitTestVisible = enabled;
+            if (enabled) continue;
+
+            if (strip.Child is Path corner)
+            {
+                corner.Opacity = 0;
+                corner.Stroke = MarkIdleBrush;
+            }
         }
     }
 
@@ -319,7 +344,7 @@ internal sealed class WidgetResizeOverlay
             // 由 PointerEntered / PointerExited 直接调 NSCursor（见 MacOsResizeCursor）。
             Cursor = OperatingSystem.IsMacOS() ? null : new Cursor(WidgetResize.CursorOf(zone)),
             Tag = zone,
-            // 热区条只做光标与视觉：按下事件由窗口的 tunnel 处理器接（先让下拉 / 按钮拿到）
+            // 热区条只做光标：按下事件由窗口的 tunnel 处理器接（先让下拉 / 按钮拿到）
             IsHitTestVisible = true,
         };
 
@@ -353,24 +378,17 @@ internal sealed class WidgetResizeOverlay
                 break;
         }
 
-        // 悬停反馈：边条淡淡铺一层白（看得出这条边能拉）；
+        // 悬停反馈只留光标：四条边不再铺任何高亮带（那条横贯卡片的白条太抢眼）；
         // 角记号只在指针真的压进这个角时才亮，其余三个角始终不显示 —— 四个角同时冒出来太吵。
         // 记号是在 CreateStrip 返回之后才挂上的，这里按热区判断，不能看 Child
         var isCorner = zone is WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight
             or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight;
         strip.PointerEntered += (_, _) =>
         {
-            if (isCorner)
+            if (isCorner && strip.Child is Path corner)
             {
-                if (strip.Child is Path corner)
-                {
-                    corner.Opacity = 1;
-                    corner.Stroke = MarkHotBrush;
-                }
-            }
-            else
-            {
-                strip.Background = EdgeHotBrush;
+                corner.Opacity = 1;
+                corner.Stroke = MarkHotBrush;
             }
 
             MacOsResizeCursor.Apply(zone);
@@ -379,17 +397,10 @@ internal sealed class WidgetResizeOverlay
         strip.PointerMoved += (_, _) => MacOsResizeCursor.Apply(zone);
         strip.PointerExited += (_, _) =>
         {
-            if (isCorner)
+            if (isCorner && strip.Child is Path corner)
             {
-                if (strip.Child is Path corner)
-                {
-                    corner.Opacity = 0;
-                    corner.Stroke = MarkIdleBrush;
-                }
-            }
-            else
-            {
-                strip.Background = EdgeIdleBrush;
+                corner.Opacity = 0;
+                corner.Stroke = MarkIdleBrush;
             }
 
             MacOsResizeCursor.Apply(WidgetResizeZone.None);

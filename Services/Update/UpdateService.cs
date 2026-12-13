@@ -213,7 +213,7 @@ internal static class UpdateService
     private static string SkipFile => Path.Combine(AppPaths.Dir, "update", "skipped.txt");
 
     /// <summary>
-    /// 用户点过「跳过此版本」的版本：只挡自动提示与缓存判定，手动「检查更新」照样能看到；
+    /// 用户点过「跳过此版本」的版本：只挡自动提示与缓存判定，手动「检查更新」照样能看到。
     /// 来了更高版本自然不等，强制更新也不受它影响。
     /// </summary>
     public static string? SkippedVersion
@@ -320,7 +320,7 @@ internal static class UpdateService
             }
             catch (Exception ex)
             {
-                errors.Add("后台 " + Describe(ex));
+                errors.Add("后台" + Describe(ex));
             }
         }
 
@@ -426,7 +426,7 @@ internal static class UpdateService
     /// 后台 check-update（地址与 app_id 来自本机配置）：灰度桶按 device_id 哈希，响应里带强制更新与更新说明。
     /// 没有 SHA256 字段，能对上 GitHub 同名版本时借它的校验值；对不上就按 HTTPS 直链继续。
     /// </summary>
-    private static async Task<UpdateManifest> FetchBackendManifestAsync(string baseUrl, int appId, CancellationToken ct)
+    private static async Task<UpdateManifest?> FetchBackendManifestAsync(string baseUrl, int appId, CancellationToken ct)
     {
         // 按「平台 + 内核 + 架构」报本构建所属的发行线：后台只在这条线里挑版本与灰度，
         // 不会把 Windows 包发给 macOS、也不会让另一套内核的构建拿到这一套的包。
@@ -451,11 +451,6 @@ internal static class UpdateService
         var packageUrl = root.TryGetProperty("package_url", out var p) && p.ValueKind == JsonValueKind.String
             ? p.GetString()?.Trim()
             : null;
-
-        // 后台根本没有可用版本（还没登记过任何安装包）：交给 GitHub 兜底
-        if (string.IsNullOrWhiteSpace(latest))
-            throw new InvalidOperationException("后台还没有发布版本");
-
         var rollout = root.TryGetProperty("rolloutPercent", out var rp) && rp.TryGetInt32(out var rv) ? rv : (int?)null;
         var hitKernel = root.TryGetProperty("kernel", out var k) && k.ValueKind == JsonValueKind.String
             ? k.GetString()?.Trim()
@@ -463,6 +458,23 @@ internal static class UpdateService
         var hitArch = root.TryGetProperty("arch", out var a) && a.ValueKind == JsonValueKind.String
             ? a.GetString()?.Trim()
             : null;
+
+        // 后台没给版本号有两种情况，都不是「检查失败」：
+        // should_update=false：后台判定本机已是最新时会省掉这个字段。按本机版本当基准，照常与仓库清单对账
+        //                     （仓库里有更新的版本仍会被 PickNewer 挑出来，不会被这里挡掉）。
+        // should_update=true：后台说有更新却没给版本，装了也没意义，返回 null 静默交给 GitHub 兜底。
+        if (string.IsNullOrWhiteSpace(latest))
+        {
+            if (shouldUpdate) return null;
+            return new UpdateManifest
+            {
+                Version = CurrentVersion,
+                Channel = StableChannel,
+                Source = "backend",
+                Setup = DefaultSetupName(CurrentVersion),
+                RolloutPercent = rollout,
+            };
+        }
 
         if (!shouldUpdate)
         {
@@ -731,10 +743,9 @@ internal static class UpdateService
         // 后台、直链、校验值这类说法不能出现在用户面前
         if (lastError is not null) CrashLog.Write("更新下载", lastError);
 
-        var hint = string.IsNullOrWhiteSpace(manifest.DiskUrl)
-            ? ""
-            : "；也可以点「网盘下载」手动获取安装包";
-        throw new UpdateException($"{manifest.Version} 的安装包没下载成功，请稍后重试{hint}", lastError);
+        // 网盘入口由调用方在失败后直接打开，这里只报下载本身的原因
+        throw new InvalidOperationException("下载安装包失败：" +
+                                            (lastError is null ? "没有可用的下载地址" : Describe(lastError)));
     }
 
     private static async Task DownloadToFileAsync(string url, string target, IProgress<double>? progress,

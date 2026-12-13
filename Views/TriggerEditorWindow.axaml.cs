@@ -67,6 +67,9 @@ public partial class TriggerEditorWindow : Window
         Height = Math.Max(360, size.Height);
         Position = _owner.PointToScreen(new Point(0, 0));
 
+        // 遮罩只压主窗口的圆角卡片：四周放投影的留白不该被压暗
+        OverlayWindowChrome.AlignPopup(EditorPopup, _owner);
+
         // 卡片随窗口收一点，小窗口下也不会顶到遮罩外
         EditorPopup.CardWidth = Math.Min(500, Math.Max(320, Width - EdgePadding));
         EditorPopup.CardMaxHeight = Math.Max(320, Height - EdgePadding);

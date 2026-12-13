@@ -1,0 +1,48 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.UserDataImportDialogView"
+             x:DataType="vm:MainViewModel">
+    <!-- 导入备份：先列出来源与可勾选的类别，确认后才合并写盘；写盘完成由本页重启应用 -->
+    <ctl:DialogPopup CardWidth="480" CardMaxHeight="560" Title="导入备份"
+                     IsOpen="{Binding IsUserDataImportOpen}"
+                     CloseCommand="{Binding CloseUserDataImportCommand}">
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,14,0,0" Margin="28,0,22,20">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <Button Classes="BtnGhost" Height="34" Content="取消"
+                            Command="{Binding CloseUserDataImportCommand}" />
+                    <Button Classes="BtnPrimary" Height="34" Content="导入并重启" Click="OnImport" />
+                </StackPanel>
+            </Border>
+        </ctl:DialogPopup.Footer>
+        <StackPanel Spacing="14">
+            <TextBlock Text="{Binding UserDataImportSummary}" Classes="Hint Sub" TextWrapping="Wrap"
+                       IsVisible="{Binding UserDataImportSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            <TextBlock Text="勾选要同步过来的数据。导入后会自动重启应用生效。"
+                       Classes="Hint Sub" TextWrapping="Wrap" />
+            <ItemsControl ItemsSource="{Binding UserDataImportOptions}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:UserDataImportOption">
+                        <Border Classes="Card" Padding="12,10" Margin="0,0,0,6">
+                            <Grid ColumnDefinitions="Auto,*">
+                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                          IsEnabled="{Binding IsAvailable}" VerticalAlignment="Center" />
+                                <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="{Binding Hint}" Classes="Hint Sub" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding UserDataImportError}" FontSize="12.5"
+                       Foreground="{DynamicResource DangerBrush}" TextWrapping="Wrap"
+                       IsVisible="{Binding UserDataImportError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        </StackPanel>
+    </ctl:DialogPopup>
+</UserControl>

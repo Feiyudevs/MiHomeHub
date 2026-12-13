@@ -1,0 +1,109 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             xmlns:conv="clr-namespace:MiHomeHub.Converters"
+             x:Class="MiHomeHub.Views.EnergyScaleDialogView"
+             x:DataType="vm:MainViewModel">
+    <!-- 倍率设置中心：用电 / 用水 / 用气 / 网速四类读数各自按设备调倍率。
+         首页「数据看板」标题旁、各数据卡标题旁、设备详情里的入口都落到这里；
+         用电默认是设备原始倍率（与米家同口径），其余三类默认 1×，只折算统计与显示，不改米家原始读数。 -->
+    <UserControl.Resources>
+        <conv:IntEqualsConverter x:Key="IntEq" />
+    </UserControl.Resources>
+
+    <ctl:DialogPopup CardWidth="700" CardHeight="600" CardMaxHeight="600"
+                     Title="倍率设置"
+                     Subtitle="{Binding ScaleCenterSubtitle}"
+                     IsOpen="{Binding IsScaleCenterOpen}"
+                     CloseCommand="{Binding CloseScaleCenterCommand}">
+        <StackPanel Spacing="12">
+            <!-- 四类读数分页 + 本页恢复：页签固定在顶部，恢复只清当前这一类，切换页签不会跳高度 -->
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <Border Classes="TabBar">
+                    <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding ScaleCenterTab}" Spacing="4">
+                        <Button Classes="Tab" Tag="0" Click="OnScaleTabClick" Content="用电"
+                                Classes.on="{Binding ScaleCenterTab, Converter={StaticResource IntEq}, ConverterParameter=0}" />
+                        <Button Classes="Tab" Tag="1" Click="OnScaleTabClick" Content="用水"
+                                Classes.on="{Binding ScaleCenterTab, Converter={StaticResource IntEq}, ConverterParameter=1}" />
+                        <Button Classes="Tab" Tag="2" Click="OnScaleTabClick" Content="用气"
+                                Classes.on="{Binding ScaleCenterTab, Converter={StaticResource IntEq}, ConverterParameter=2}" />
+                        <Button Classes="Tab" Tag="3" Click="OnScaleTabClick" Content="网速"
+                                Classes.on="{Binding ScaleCenterTab, Converter={StaticResource IntEq}, ConverterParameter=3}" />
+                    </ctl:SlidingTabPanel>
+                </Border>
+                <Button Grid.Column="1" Classes="BtnGhost" Height="30" Padding="10,0" FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Content="本页恢复默认"
+                        IsVisible="{Binding HasCustomScale}"
+                        Command="{Binding ResetScaleKindCommand}"
+                        ToolTip.Tip="清掉这一页的改动：用电回设备原始倍率，用水 / 用气 / 网速回 1×" />
+            </Grid>
+
+            <!-- 口径提示：默认倍率、单位换算和「差几倍填几倍」都在这条里，每页换一句 -->
+            <Border Background="{DynamicResource PickFillBrush}"
+                    BorderBrush="{DynamicResource PickLineBrush}" BorderThickness="1"
+                    CornerRadius="10" Padding="12,8">
+                <TextBlock Text="{Binding ScaleHint}" Classes="Hint" TextWrapping="Wrap" />
+            </Border>
+
+            <TextBlock Text="{Binding ScaleEmptyHint}"
+                       Classes="Hint" TextWrapping="Wrap"
+                       IsVisible="{Binding !HasScaleItems}" />
+            <ItemsControl ItemsSource="{Binding ScaleItems}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="8" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:EnergyScaleItem">
+                        <Border Classes="Card" Padding="14,11">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Name}" FontSize="13"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{Binding Meta}" Classes="Hint Sub"
+                                                   IsVisible="{Binding HasMeta}" />
+                                        <TextBlock Text="{Binding ReferenceText}" Classes="Hint Sub"
+                                                   ToolTip.Tip="最近一段有读数的值，拿它核对倍率" />
+                                    </StackPanel>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8"
+                                                HorizontalAlignment="Right">
+                                        <!-- 固定占位：倍率一旦改过这里冒出「恢复」，输入框不能被挤动 -->
+                                        <Panel Width="44" Height="28">
+                                            <Button Classes="BtnGhost" Height="28" Padding="6,0" FontSize="11.5"
+                                                    HorizontalAlignment="Right"
+                                                    Content="恢复"
+                                                    IsVisible="{Binding IsCustom}"
+                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ResetOneScaleCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="回到这台设备在这一类读数上的默认倍率" />
+                                        </Panel>
+                                        <TextBox Width="86" Height="30" Padding="0"
+                                                 TextAlignment="Center" FontSize="12.5"
+                                                 Text="{Binding ScaleText, Mode=TwoWay}"
+                                                 LostFocus="OnScaleBoxLostFocus"
+                                                 KeyDown="OnScaleBoxKeyDown"
+                                                 ToolTip.Tip="原始读数 × 这个倍率 = 显示的读数" />
+                                        <TextBlock Text="×" FontSize="12" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource Text3Brush}" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding OriginalText}" FontSize="10.5"
+                                               HorizontalAlignment="Right"
+                                               ToolTip.Tip="{Binding OriginalTip}"
+                                               Foreground="{DynamicResource Text3Brush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ctl:DialogPopup>
+</UserControl>

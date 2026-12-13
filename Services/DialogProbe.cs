@@ -17,13 +17,14 @@ namespace MiHomeHub.Services;
 /// 被弹窗宿主的事件处理器吞成「点击没反应」，这里让它落盘。
 ///
 /// 用法：MiHomeHub.exe --dialog-probe
-/// 输出：%APPDATA%\Feiyu\MiHomeHub\dialog-probe.txt
+/// 输出：%APPDATA%\Feiyu\MiHomeHub\diagnostics\dialog-probe.txt
 /// </summary>
 internal static class DialogProbe
 {
     public static void Run()
     {
-        var outPath = Path.Combine(AppPaths.Dir, "dialog-probe.txt");
+        var outPath = Path.Combine(AppPaths.DiagnosticsDir, "dialog-probe.txt");
+        Directory.CreateDirectory(AppPaths.DiagnosticsDir);
         var sb = new StringBuilder();
         sb.AppendLine($"dialog-probe  {DateTime.Now:HH:mm:ss}");
 
@@ -54,6 +55,12 @@ internal static class DialogProbe
 
             var editor = new Views.SceneEditorView { DataContext = vm };
             sb.AppendLine("SceneEditorView InitializeComponent OK");
+
+            var scaleDetail = new Views.ScaleDetailDialogView { DataContext = vm };
+            sb.AppendLine("ScaleDetailDialogView InitializeComponent OK");
+
+            var replace = new Views.DeviceReplaceDialogView { DataContext = vm };
+            sb.AppendLine("DeviceReplaceDialogView InitializeComponent OK");
         }
         catch (Exception ex)
         {

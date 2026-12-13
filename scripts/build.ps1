@@ -1,4 +1,4 @@
-﻿# One-click Release build: compile -> publish single-file exe -> launch
+# One-click Release build: compile -> publish single-file exe -> launch
 # Usage: .\scripts\build.ps1          (compile + publish + launch)
 #        .\scripts\build.ps1 -NoRun   (compile only)
 param(
@@ -37,6 +37,8 @@ if (-not (Test-Path -LiteralPath $webDist)) {
         Pop-Location
     }
 }
+# 空 catch 体检：只报告不拦（加 -Strict 才拦），代码风格不该把本地构建和远程打包卡住。
+& (Join-Path $PSScriptRoot "audit-catches.ps1") -Check
 
 dotnet build $proj -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }

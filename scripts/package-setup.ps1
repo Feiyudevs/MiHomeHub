@@ -5,6 +5,7 @@
 #   .\scripts\package-setup.ps1 -SkipMainPublish      # main exe already published by release.ps1
 #   .\scripts\package-setup.ps1 -Version 1.0.1
 #   .\scripts\package-setup.ps1 -Channel test -ExpiresDays 7   # 测试通道清单（不覆盖仓库根 update.json）
+#   .\scripts\package-setup.ps1 -Channel test -Stage beta      # 测试包版本号 1.1.3-beta.1（默认阶段；alpha 给自己）
 #   .\scripts\package-setup.ps1 -PublicBuild          # 纯开源包：清空后台地址与 app_id，也不带本机覆盖
 #
 # Output: publish\release\<version>\MiHomeHub-Setup-<version>-win-x64.exe
@@ -15,6 +16,8 @@ param(
     [switch]$PublicBuild,
     [string]$Notes = "",
     [ValidateSet("stable", "test")][string]$Channel = "stable",
+    [ValidateSet("alpha", "beta", "rc")][string]$Stage = "beta",
+    [int]$TestNo = 0,
     [int]$ExpiresDays = 0
 )
 
@@ -65,26 +68,63 @@ if (-not [regex]::IsMatch($targetVersion, '^\d+\.\d+\.\d+$')) {
     throw "Invalid version '$targetVersion' (expected major.minor.patch)"
 }
 
-# ---- update notes: 优先用版本目录里的 RELEASE-NOTES.md（与 release.ps1 同一套口径） ----
-# 这份文件随仓库提交，CI 打包时也能拿到手写的对外说明，不会退回整段 changelog。
-$notesFile = Join-Path $root "publish\release\$targetVersion\RELEASE-NOTES.md"
-if (-not $Notes -and (Test-Path -LiteralPath $notesFile)) {
+# 测试包序号：显式 -TestNo 优先，否则取「同版本 + 同阶段」下一个空号（1.1.3-alpha.2）。
+$isTest = $Channel -eq "test"
+$buildTestNo = 0
+if ($isTest) {
+    if ($TestNo -gt 0) {
+        $buildTestNo = $TestNo
+    } else {
+        $releaseRoot = Join-Path $root "publish\release"
+        $pattern = "^{0}-{1}\.(\d+)$" -f [regex]::Escape($targetVersion), [regex]::Escape($Stage)
+        $used = @(Get-ChildItem -LiteralPath $releaseRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match $pattern } |
+            ForEach-Object { [int]$Matches[1] })
+        $buildTestNo = if ($used.Count -gt 0) { ($used | Measure-Object -Maximum).Maximum + 1 } else { 1 }
+    }
+}
+
+# ---- update notes: 本地版本目录 → 仓库留档 → 实时发版文案 → changelog 明细 ----
+# publish/ 不入库：CI 打包时版本目录是空的，得读 changelog/release-notes 里封存的那份。
+function Convert-NotesFile([string]$path) {
     $lines = New-Object System.Collections.ArrayList
     $inComment = $false
-    foreach ($raw in [System.IO.File]::ReadAllLines($notesFile)) {
+    foreach ($raw in [System.IO.File]::ReadAllLines($path)) {
         $t = $raw.Trim()
         if ($inComment) { if ($t.Contains("-->")) { $inComment = $false }; continue }
         if ($t.StartsWith("<!--")) { if (-not $t.Contains("-->")) { $inComment = $true }; continue }
         if (-not $t) { continue }
         if ($t -match "^#+\s") { continue }
+        if ($t -match "^>\s*(.+)$") { $t = $Matches[1].Trim() }
         if ($t -match "^[*-]\s+(.+)$") { $t = $Matches[1].Trim() }
         elseif ($t -match "^\d+\.\s+(.+)$") { $t = $Matches[1].Trim() }
         if ($t) { [void]$lines.Add($t) }
     }
-    $Notes = ($lines -join "`n")
+    return ($lines -join "`n")
 }
 
-# ---- update notes: 没有手写说明时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
+$versionNotesFile = Join-Path $root "publish\release\$targetVersion\RELEASE-NOTES.md"
+$archivedNotesFile = Join-Path $root "changelog\release-notes\$targetVersion.md"
+if (-not $Notes -and $Channel -ne "test") {
+    $notesCandidate = $null
+    if (Test-Path -LiteralPath $versionNotesFile) { $notesCandidate = $versionNotesFile }
+    elseif (Test-Path -LiteralPath $archivedNotesFile) { $notesCandidate = $archivedNotesFile }
+    if (-not $notesCandidate) {
+        # 两个都没有：让 changelog.ps1 用实时稿生成一份（没写内容时不会产出文件）
+        $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
+        if (Test-Path -LiteralPath $changeScript) {
+            try { & $changeScript -ReleaseNotes -Version $targetVersion | Out-Null }
+            catch { Write-Warning "changelog.ps1 -ReleaseNotes 失败，更新说明回落明细: $_" }
+            if (Test-Path -LiteralPath $versionNotesFile) { $notesCandidate = $versionNotesFile }
+        }
+    }
+    if ($notesCandidate) {
+        $Notes = Convert-NotesFile $notesCandidate
+        if ($Notes) { Write-Host "Update notes: 取自 $notesCandidate（$($Notes.Length) 字）" }
+    }
+}
+
+# ---- update notes: 没有成品文案时从 changelog 读取（已封存的按版本取，未封存取未发布区） ----
 # 这个清单是 Windows 的 update.json，只取 Windows + 共用条目，Mac 专属变化不进来。
 if (-not $Notes) {
     $changeScript = Join-Path $PSScriptRoot "changelog.ps1"
@@ -94,7 +134,7 @@ if (-not $Notes) {
 }
 
 if (-not $SkipMainPublish) {
-    & $publishScript -Rid $Rid -Configuration Release
+    & $publishScript -Rid $Rid -Configuration Release -BuildChannel $Channel -BuildStage $Stage -BuildTestNo $buildTestNo
     if ($LASTEXITCODE -ne 0) { throw "publish-sc.ps1 failed with exit code $LASTEXITCODE" }
 }
 
@@ -160,16 +200,19 @@ if (-not $env:ProgramW6432) { $env:ProgramW6432 = "C:\Program Files" }
 if (-not ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} = "C:\Program Files (x86)" }
 
 $shellVersion = "$targetVersion.0"
+# 测试包的产品版本直接写 1.1.3-alpha.N（安装器文件属性与关于页同一串）；文件版本保持纯数字。
+$setupLabel = if ($isTest) { "$targetVersion-$Stage.$buildTestNo" } else { $targetVersion }
 & dotnet publish $shellProj -c Release -r $Rid -o $shellOut --nologo `
-    -p:PayloadPath=$zipPath -p:Version=$targetVersion -p:FileVersion=$shellVersion
+    -p:PayloadPath=$zipPath -p:Version=$setupLabel -p:FileVersion=$shellVersion
 if ($LASTEXITCODE -ne 0) { throw "MiHomeHub.Setup publish failed with exit code $LASTEXITCODE" }
 
 $shellExe = Join-Path $shellOut "MiHomeHub-Setup.exe"
 if (-not (Test-Path -LiteralPath $shellExe)) { throw "installer shell not found: $shellExe" }
 
-$releaseDir = Join-Path $root "publish\release\$targetVersion"
+# 测试包：文件名与目录都带「阶段.序号」，和正式包并存不覆盖（1.1.3-alpha.2）。
+$releaseDir = Join-Path $root "publish\release\$setupLabel"
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-$setupName = "MiHomeHub-Setup-$targetVersion-$Rid.exe"
+$setupName = "MiHomeHub-Setup-$setupLabel-$Rid.exe"
 $setupPath = Join-Path $releaseDir $setupName
 Copy-Item -LiteralPath $shellExe -Destination $setupPath -Force
 
@@ -178,6 +221,17 @@ $hash = Get-Sha256 $setupPath
 Write-Host ""
 Write-Host "Installer: $setupPath ($sizeMb MB)"
 Write-Host "SHA256:    $hash"
+
+if ($isTest) {
+    # 测试包只交付单个安装包：不出更新清单，避免和正式 update.json 混在一起。
+    Write-Host "Manifest:  测试包不生成 update.json（单安装包交付）"
+    Remove-DirWithRetry $payloadDir
+    Remove-DirWithRetry $shellOut
+    Remove-DirWithRetry (Join-Path $stageRoot "obj-$runId")
+    try { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue } catch { }
+    $setupPath
+    return
+}
 
 # ---- update manifest: consumed by the in-app updater ----
 # 清单文件名按架构分：win-x64 沿用仓库根的 update.json（兼容已发布的旧版与 jsDelivr 镜像），

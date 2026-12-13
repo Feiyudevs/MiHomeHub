@@ -23,7 +23,10 @@ public sealed class ScaleMember
     public bool IsPrimary => AccountCode == 1;
 }
 
-/// <summary>一次称重记录。重量必有；体脂/阻抗只有光脚测量的那几次才算得出来。</summary>
+/// <summary>
+/// 一次称重记录。重量必有；体脂/阻抗只有光脚测量的那几次才算得出来。
+/// 其余成分（肌肉、水分、骨量、内脏脂肪……）跟着体脂一起回来，光脚那次才有值。
+/// </summary>
 public sealed class ScaleRecord
 {
     public string AccountId { get; init; } = "";
@@ -33,7 +36,77 @@ public sealed class ScaleRecord
     public double BodyFatPercent { get; init; }
     public double Impedance { get; init; }
 
+    /// <summary>骨骼肌率（%）。</summary>
+    public double SkeletalMusclePercent { get; init; }
+
+    /// <summary>体水分率（%）。</summary>
+    public double BodyWaterPercent { get; init; }
+
+    /// <summary>蛋白质率（%）。</summary>
+    public double ProteinPercent { get; init; }
+
+    /// <summary>肌肉量（kg）。</summary>
+    public double MuscleMassKg { get; init; }
+
+    /// <summary>骨量（kg）。</summary>
+    public double BoneMassKg { get; init; }
+
+    /// <summary>内脏脂肪等级（1–30）。</summary>
+    public double VisceralFatLevel { get; init; }
+
+    /// <summary>基础代谢（kcal）。</summary>
+    public double BasalMetabolism { get; init; }
+
+    /// <summary>身体年龄（岁）。</summary>
+    public double BodyAge { get; init; }
+
+    /// <summary>脂肪量（kg）。</summary>
+    public double FatMassKg { get; init; }
+
+    /// <summary>去脂体重（kg）。</summary>
+    public double FatFreeMassKg { get; init; }
+
+    /// <summary>水分量（kg）。</summary>
+    public double WaterMassKg { get; init; }
+
+    /// <summary>蛋白质重量（kg）。</summary>
+    public double ProteinMassKg { get; init; }
+
+    /// <summary>腰臀比。</summary>
+    public double WaistHipRatio { get; init; }
+
+    /// <summary>标准体重（kg）。</summary>
+    public double StandardWeightKg { get; init; }
+
+    /// <summary>骨骼肌指数。</summary>
+    public double SkeletalMuscleIndex { get; init; }
+
     public bool HasComposition => BodyFatPercent > 0;
+
+    /// <summary>这次带回来几项成分（体脂、肌肉、水分等非零项）。</summary>
+    public int CompositionCount
+    {
+        get
+        {
+            var n = 0;
+            if (BodyFatPercent > 0) n++;
+            if (SkeletalMusclePercent > 0) n++;
+            if (BodyWaterPercent > 0) n++;
+            if (ProteinPercent > 0) n++;
+            if (MuscleMassKg > 0) n++;
+            if (BoneMassKg > 0) n++;
+            if (VisceralFatLevel > 0) n++;
+            if (BasalMetabolism > 0) n++;
+            if (BodyAge > 0) n++;
+            if (FatMassKg > 0) n++;
+            if (FatFreeMassKg > 0) n++;
+            if (WaterMassKg > 0) n++;
+            if (ProteinMassKg > 0) n++;
+            if (WaistHipRatio > 0) n++;
+            if (SkeletalMuscleIndex > 0) n++;
+            return n;
+        }
+    }
 }
 
 public sealed class ScaleHistory
@@ -187,36 +260,65 @@ public static class ScaleHistoryService
             using var doc = JsonDocument.Parse(dataJson);
             var data = doc.RootElement;
 
-            var weight = Num(data, "weight");
-            var bmi = Num(data, "bmi");
-            var bfp = Num(data, "bfp");
-            var impedance = Num(data, "bodyRes");
-
-            // 老记录把成分塞在 bodyResData 的字符串里
-            if (data.TryGetProperty("bodyResData", out var nested) && nested.ValueKind == JsonValueKind.String)
+            // 成分字段新旧两种摆法：老记录平铺在 data 里，新记录塞进 bodyResData 字符串。
+            // 统一按「先顶层、取不到再进嵌套」读，两代记录都能拿到同一套值。
+            JsonDocument? nestedDoc = null;
+            JsonElement? nested = null;
+            if (data.TryGetProperty("bodyResData", out var nestedEl) && nestedEl.ValueKind == JsonValueKind.String)
             {
-                var text = nested.GetString();
+                var text = nestedEl.GetString();
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     try
                     {
-                        using var inner = JsonDocument.Parse(text);
-                        if (bfp <= 0) bfp = Num(inner.RootElement, "bfp");
+                        nestedDoc = JsonDocument.Parse(text);
+                        nested = nestedDoc.RootElement;
                     }
                     catch { }
                 }
             }
 
-            if (weight <= 0) return null;
-            return new ScaleRecord
+            try
             {
-                AccountId = accountId,
-                Time = time,
-                WeightKg = weight,
-                Bmi = bmi,
-                BodyFatPercent = bfp,
-                Impedance = impedance
-            };
+                double V(string name)
+                {
+                    var v = Num(data, name);
+                    if (v == 0 && nested is { } inner) v = Num(inner, name);
+                    return v;
+                }
+
+                var weight = V("weight");
+                if (weight <= 0) return null;
+
+                return new ScaleRecord
+                {
+                    AccountId = accountId,
+                    Time = time,
+                    WeightKg = weight,
+                    Bmi = V("bmi"),
+                    BodyFatPercent = V("bfp"),
+                    Impedance = V("bodyRes"),
+                    SkeletalMusclePercent = V("slm"),
+                    BodyWaterPercent = V("bwp"),
+                    ProteinPercent = V("pp"),
+                    MuscleMassKg = V("smm"),
+                    BoneMassKg = V("bmc"),
+                    VisceralFatLevel = V("vfl"),
+                    BasalMetabolism = V("bmr"),
+                    BodyAge = V("ma"),
+                    FatMassKg = V("bfm"),
+                    FatFreeMassKg = V("ffm"),
+                    WaterMassKg = V("bwm"),
+                    ProteinMassKg = V("pm"),
+                    WaistHipRatio = V("whr"),
+                    StandardWeightKg = V("swt"),
+                    SkeletalMuscleIndex = V("smi")
+                };
+            }
+            finally
+            {
+                nestedDoc?.Dispose();
+            }
         }
         catch
         {

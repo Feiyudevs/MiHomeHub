@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Services;
 
@@ -43,7 +45,7 @@ public sealed partial class AirCardItem : ObservableObject
     /// <summary>单位：µg/m³ / mg/m³ / ppm。</summary>
     [ObservableProperty] private string _unitText;
 
-    /// <summary>档位文字：优 / 良 / 达标 / 偏高 / 超标。</summary>
+    /// <summary>档位文字：优 / 良 / 达标 / 偏高 / 中 / 差 / 超标。</summary>
     [ObservableProperty] private string _gradeText = "";
 
     /// <summary>档位配色：三档互斥，由样式类按布尔值切换颜色。</summary>
@@ -56,6 +58,15 @@ public sealed partial class AirCardItem : ObservableObject
 
     /// <summary>读数来自哪个房间 / 哪台设备，示例数据时写「示例数据」。</summary>
     [ObservableProperty] private string _sourceText = "";
+
+    /// <summary>来源下拉的候选设备：和温湿度大卡同一份 OptionItem，逐台列出。</summary>
+    [ObservableProperty] private IReadOnlyList<OptionItem> _sourceOptions = Array.Empty<OptionItem>();
+
+    /// <summary>有没有可选设备：有候选才挂下拉（整段演示时不挂）。</summary>
+    [ObservableProperty] private bool _canPickSource;
+
+    /// <summary>当前选中的来源 did；用户在下拉里选了一台由 MainViewModel 写回配置。</summary>
+    [ObservableProperty] private string _selectedSource = "";
 
     /// <summary>悬停提示：指标全称、完整读数、档位口径与来源设备。</summary>
     [ObservableProperty] private string _tipText = "";

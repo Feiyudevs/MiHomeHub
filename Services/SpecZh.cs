@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.RegularExpressions;
 
 namespace MiHomeHub.Services;
@@ -15,6 +16,18 @@ namespace MiHomeHub.Services;
 /// </summary>
 public static class SpecZh
 {
+    /// <summary>
+    /// 对照规格原文用的临时开关，只在启动时读一次，删掉标记文件重启即恢复：
+    /// 数据目录放 spec-zh-off → 关掉下面这套词表，英文 description 原样显示，规格自带的中文 comment 仍保留；
+    /// 放 spec-raw-en → 连中文 comment 也不看，界面回到纯英文原文。
+    /// </summary>
+    public static bool Disabled { get; } =
+        File.Exists(Path.Combine(AppPaths.Dir, "spec-zh-off")) ||
+        File.Exists(Path.Combine(AppPaths.Dir, "spec-raw-en"));
+
+    /// <summary>纯英文原文：忽略规格里的中文 comment，只按英文 description 显示。</summary>
+    public static bool RawEnglish { get; } = File.Exists(Path.Combine(AppPaths.Dir, "spec-raw-en"));
+
     /// <summary>文本里有汉字就当作已经是中文，不再走翻译。</summary>
     public static bool HasCjk(string? text)
     {
@@ -35,6 +48,7 @@ public static class SpecZh
         var s = text?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
         if (HasCjk(s)) return s;
+        if (Disabled) return null;
 
         var key = Normalize(s);
         if (Phrases.TryGetValue(key, out var phrase)) return phrase;
@@ -57,6 +71,7 @@ public static class SpecZh
     {
         var s = shortName?.Trim();
         if (string.IsNullOrEmpty(s)) return null;
+        if (Disabled) return null;
         return Names.TryGetValue(s, out var zh) ? zh : null;
     }
 
@@ -69,6 +84,7 @@ public static class SpecZh
         var s = label?.Trim() ?? "";
         if (s.Length == 0) return s;
         if (HasCjk(s)) return s;
+        if (Disabled) return s;
 
         if (Values.TryGetValue(Normalize(s), out var v)) return v;
 
@@ -189,7 +205,25 @@ public static class SpecZh
         ["contact state"] = "接触状态",
         ["smoke state"] = "烟雾状态",
         ["door state"] = "门状态",
-        ["leak state"] = "漏水状态"
+        ["leak state"] = "漏水状态",
+
+        // 音箱 / 语音助手：小爱音箱这类规格的服务与属性多是英文
+        ["speaker"] = "音箱",
+        ["play control"] = "播放控制",
+        ["playing state"] = "播放状态",
+        ["microphone"] = "麦克风",
+        ["intelligent speaker"] = "智能音箱",
+        ["silent execution"] = "静默执行",
+        ["silent execute"] = "静默执行",
+        ["sleep mode"] = "睡眠模式",
+        ["text content"] = "文本内容",
+        ["audio id"] = "音频 ID",
+        ["wake up"] = "唤醒",
+        ["play music"] = "播放音乐",
+        ["play radio"] = "播放电台",
+        ["stop alarm"] = "停止闹钟",
+        ["clock"] = "时钟",
+        ["voice assistant"] = "语音助手"
     };
 
     /// <summary>逐词兜底用的一般词汇。只收不会产生歧义的词，专有名词留在英文。</summary>
@@ -319,6 +353,17 @@ public static class SpecZh
         ["display"] = "显示",
         ["volume"] = "音量",
         ["mute"] = "静音",
+        ["speaker"] = "音箱",
+        ["microphone"] = "麦克风",
+        ["intelligent"] = "智能",
+        ["silent"] = "静默",
+        ["execute"] = "执行",
+        ["execution"] = "执行",
+        ["sleep"] = "睡眠",
+        ["playing"] = "播放",
+        ["text"] = "文本",
+        ["content"] = "内容",
+        ["clock"] = "时钟",
         ["alarm"] = "报警",
         ["alert"] = "报警",
         ["error"] = "故障",
@@ -396,13 +441,16 @@ public static class SpecZh
         ["idle"] = "空闲",
         ["running"] = "运行中",
         ["stopped"] = "已停止",
+        ["stop"] = "停止",
         ["paused"] = "暂停",
         ["pause"] = "暂停",
         ["play"] = "播放",
+        ["playing"] = "播放中",
         ["normal"] = "正常",
         ["abnormal"] = "异常",
         ["low"] = "低",
         ["medium"] = "中",
+        ["middle"] = "中",
         ["high"] = "高",
         ["strong"] = "强",
         ["weak"] = "弱",
@@ -467,6 +515,7 @@ public static class SpecZh
         ["switch"] = "开关",
         ["outlet"] = "插座",
         ["curtain"] = "窗帘",
+        ["window-opener"] = "开窗器",
         ["air-conditioner"] = "空调",
         ["fan"] = "风扇",
         ["humidifier"] = "加湿器",
@@ -477,6 +526,25 @@ public static class SpecZh
         ["environment"] = "环境",
         ["physical-controls-locked"] = "童锁",
         ["indicator-light"] = "指示灯",
+
+        // ---- 音箱 / 语音助手 ----
+        ["speaker"] = "音箱",
+        ["play-control"] = "播放控制",
+        ["playing-state"] = "播放状态",
+        ["microphone"] = "麦克风",
+        ["mute"] = "静音",
+        ["intelligent-speaker"] = "智能音箱",
+        ["silent-execute"] = "静默执行",
+        ["silent-execution"] = "静默执行",
+        ["sleep-mode"] = "睡眠模式",
+        ["text-content"] = "文本内容",
+        ["audio-id"] = "音频 ID",
+        ["clock"] = "时钟",
+        ["wake-up"] = "唤醒",
+        ["play-music"] = "播放音乐",
+        ["play-radio"] = "播放电台",
+        ["stop-alarm"] = "停止闹钟",
+        ["execute-text-directive"] = "执行文本指令",
 
         // ---- 属性 ----
         ["brightness"] = "亮度",
@@ -494,6 +562,20 @@ public static class SpecZh
         ["pm1"] = "PM1",
         ["pm1-density"] = "PM1",
         ["illuminance"] = "照度",
+        ["illumination"] = "光照度",
+        ["light-level"] = "光照度",
+        ["light-intensity"] = "光照度",
+        ["occupancy-status"] = "有人状态",
+        ["occupancy"] = "有人状态",
+        ["presence"] = "有人状态",
+        ["presence-status"] = "有人状态",
+        ["human-presence"] = "有人状态",
+        ["person-presence"] = "有人状态",
+        ["motion-detected"] = "移动侦测",
+        ["motion-state"] = "移动状态",
+        ["no-motion-duration"] = "无人持续时长",
+        ["no-one-duration"] = "无人持续时长",
+        ["no-person-duration"] = "无人持续时长",
         ["battery-level"] = "电量",
         ["charge-progress"] = "电量",
         ["co2"] = "二氧化碳",
@@ -512,15 +594,22 @@ public static class SpecZh
         ["air-quality"] = "空气质量",
         ["water-level"] = "水位",
         ["cumu-flow-out"] = "累计制水",
+        ["accumulated-pure-water-output"] = "累计制水",
+        ["ro-flow-total"] = "累计制水",
         ["cumu-flow-in"] = "累计进水",
         ["flow-out"] = "本次制水",
         ["flow-in"] = "本次进水",
         ["filter-used-flow"] = "滤芯已用",
         ["filter-left-flow"] = "滤芯剩余",
         ["discharge-water"] = "水流量",
+        ["water-flow"] = "水流量",
         ["input-water-temp"] = "进水温度",
+        ["input-water-temperature"] = "进水温度",
         ["single-water"] = "单次用水",
         ["single-gas"] = "单次用气",
+        ["water-consumption"] = "耗水量",
+        ["gas-consumption"] = "耗气量",
+        ["used-time"] = "使用时长",
         ["usage-time"] = "使用时长",
         ["power-consumption"] = "耗电量",
         ["electric-power"] = "功率",
@@ -557,6 +646,8 @@ public static class SpecZh
         ["mute-off"] = "取消静音",
         ["input-source-switch"] = "切换输入源",
         ["toggle-light-mode"] = "切换灯光模式",
+        ["reboot"] = "重启",
+        ["restart"] = "重启",
         ["delete-remote-control"] = "删除遥控器"
     };
 }

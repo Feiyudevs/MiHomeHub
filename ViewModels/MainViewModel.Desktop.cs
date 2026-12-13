@@ -21,14 +21,31 @@ public partial class MainViewModel : IDeviceCardHost
     public IReadOnlyList<MijiaDevice> AllDevices => _visibleDevices;
 
     /// <summary>
-    /// 按 did 取一台设备给桌面分区用：先认上屏清单里的实例（与卡片同一份状态），
+    /// 卡片清单：打开「按键独立」后多键开关按路铺开，和首页宫格看到的是同一批卡。
+    /// 选择弹窗、统计清单这些「列设备」的地方都用它，别各自退回物理设备。
+    /// </summary>
+    public IReadOnlyList<MijiaDevice> CardDevices => _cardDevices;
+
+    /// <summary>
+    /// 按 <see cref="MijiaDevice.CardKey"/> 取一张卡给桌面分区用：按键卡在缓存里直接命中，
+    /// 「did#siid」在按键独立关着时退回父设备，普通 did 沿用原来的查找。
     /// 并组后让位的灯、并键后收进父卡的子键、被「隐藏开关」收起的开关不在这份清单里，
     /// 再退回全量设备补齐 —— 分区是用户亲手挑进来的，不该因为主列表的合并规则凭空少一张卡。
     /// </summary>
-    public MijiaDevice? FindZoneDevice(string did)
+    public MijiaDevice? FindZoneDevice(string key)
     {
-        if (string.IsNullOrEmpty(did)) return null;
+        if (string.IsNullOrEmpty(key)) return null;
 
+        if (_channelCards.TryGetValue(key, out var channelCard)) return channelCard;
+
+        if (MijiaDevice.TryParseChannelKey(key, out var keyDid, out _))
+            return FindByDid(keyDid);
+
+        return FindByDid(key);
+    }
+
+    private MijiaDevice? FindByDid(string did)
+    {
         foreach (var d in _visibleDevices)
             if (string.Equals(d.Did, did, StringComparison.Ordinal)) return d;
 
@@ -55,8 +72,11 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>加号图标：这是「加入」动作。</summary>
     public Geometry CardMenuIcon => CardMenuIcons.Add;
 
-    /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（只影响主列表，控制、场景、统计照旧）。</summary>
+    /// <summary>主列表右键第三项：隐藏 / 恢复这台设备（藏起来后不再计入首页的类型卡与统计清单）。</summary>
     public ICommand? HideCardCommand => HideDeviceCommand;
+
+    /// <summary>主列表右键：打开这台设备的抽屉，并把名称 / 房间 / 图标弹窗摆到窗口中央。</summary>
+    public ICommand? EditCardInfoCommand => EditCardDeviceInfoCommand;
 
     /// <summary>
     /// 单独隐藏一台设备：从所在房间宫格里拿掉，折进列表末尾的「已隐藏」区；
@@ -71,13 +91,17 @@ public partial class MainViewModel : IDeviceCardHost
         if (hide) _hiddenDids.Add(device.Did);
         else _hiddenDids.Remove(device.Did);
         device.IsHidden = hide;
+        // 按键卡隐藏整台多键设备：父卡一并标上，其余几路跟着同步，不会只藏一张卡
+        if (device.ChannelCardParent is { } cardParent) cardParent.IsHidden = hide;
         AppSettingsStore.SetHiddenDids(_hiddenDids);
 
         ApplyFilter();
+        // 类型卡数字与统计清单都按「没隐藏的」算：藏 / 放回来要当场跟着变，不必等下一拍轮询
+        UpdateStats();
         RebuildHomeGroups();
         Log(hide
-            ? $"已隐藏设备「{device.Name}」，可在列表末尾的「已隐藏」里找回"
-            : $"已取消隐藏「{device.Name}」");
+            ? $"已隐藏设备「{device.CardName}」，可在列表末尾的「已隐藏」里找回"
+            : $"已取消隐藏「{device.CardName}」");
     }
 
     /// <summary>展开 / 收起列表末尾的「已隐藏」区。</summary>
@@ -96,19 +120,15 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>桌面组件总开关：关掉只收起窗口，分区与外观配置都保留。</summary>
     [ObservableProperty] private bool _desktopWidgetsEnabled = true;
 
-    /// <summary>总开关是否关着：数据看板编辑弹窗据此提示「打开任意一张会同时开启桌面组件」。</summary>
     /// <summary>
     /// 摄像头实时画面与桌面监控分区在 macOS 上照常可用（内置画面源 + 系统解码）；
     /// 桌面数据卡也已在 macOS 落地（NSWindow 桌面层 + 自建磨砂层）。
     /// </summary>
     public bool SupportsCameraLive => true;
 
-    public bool IsDesktopWidgetsOff => !DesktopWidgetsEnabled;
-
     partial void OnDesktopWidgetsEnabledChanged(bool value)
     {
         DesktopHost.SetEnabled(value);
-        OnPropertyChanged(nameof(IsDesktopWidgetsOff));
         Log(value ? "桌面组件已显示" : "桌面组件已收起");
         RestartMediaTrackPolling();
     }
@@ -192,9 +212,10 @@ public partial class MainViewModel : IDeviceCardHost
     public void ShowDevicePanel(MijiaDevice device)
     {
         DrawerDevice = device;
+        InfoDevice = device;
         IsDevicePanelOpen = true;
         RefreshDrawerRoomOptions(device);
-        IsDrawerRoomPanelOpen = false;
+        IsDrawerInfoPopupOpen = false;
         IsSmartSceneExpanded = false;
         BuildSpecPanel(device);
         AttachDrawerDetail(device);
@@ -206,7 +227,11 @@ public partial class MainViewModel : IDeviceCardHost
     }
 
     [RelayCommand]
-    private void CloseDevicePanel() => IsDevicePanelOpen = false;
+    private void CloseDevicePanel()
+    {
+        IsDrawerInfoPopupOpen = false;
+        IsDevicePanelOpen = false;
+    }
 
     /// <summary>
     /// 设备卡右上角的「＋」/ 右键「添加到桌面组件」：弹窗选择要加入的分区，或新建分区。

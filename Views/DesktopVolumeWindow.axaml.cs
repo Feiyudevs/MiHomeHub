@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 

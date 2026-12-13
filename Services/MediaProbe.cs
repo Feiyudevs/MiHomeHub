@@ -19,7 +19,7 @@ internal static class MediaProbe
 {
     public static async Task RunAsync(string? did, long? seekMs = null, string? seekMedia = null, bool playFirst = false, bool playlist = false, int? playIndex = null, string? act = null)
     {
-        var dir = Path.Combine(AppPaths.Dir, "speaker-probe");
+        var dir = Path.Combine(AppPaths.DiagnosticsDir, "speaker-probe");
         Directory.CreateDirectory(dir);
         var outPath = Path.Combine(dir, "media.txt");
         var sb = new StringBuilder();
@@ -221,7 +221,7 @@ internal static class MediaProbe
                     W($"  act=directive-now  miot={d.TextDirectiveSiid}/{d.TextDirectiveAiid} text=现在几点了");
                     try
                     {
-                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "现在几点了");
+                        await client.SendTextDirectiveAsync(d, "现在几点了", silent: false);
                         W("  text directive ok");
                     }
                     catch (Exception ex)
@@ -235,7 +235,7 @@ internal static class MediaProbe
                     W($"  act=directive  miot={d.TextDirectiveSiid}/{d.TextDirectiveAiid} text=播放音乐");
                     try
                     {
-                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, "播放音乐");
+                        await client.SendTextDirectiveAsync(d, "播放音乐", silent: false);
                         W("  text directive ok");
                     }
                     catch (Exception ex)
@@ -315,7 +315,7 @@ internal static class MediaProbe
                 {
                     try
                     {
-                        await client.SendTextDirectiveAsync(d.TargetDid, d.TextDirectiveSiid, d.TextDirectiveAiid, label);
+                        await client.SendTextDirectiveAsync(d, label, silent: true);
                         W("  text directive ok");
                     }
                     catch (Exception ex)

@@ -1,0 +1,107 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MiHomeHub.Controls.ReviewCalendar">
+    <UserControl.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+
+        <!-- 翻月小按钮：26 见方幽灵钮，悬停淡一层，不描彩边 -->
+        <Style Selector="Button.CalNav">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}"
+                            Padding="0">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CalNav:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.CalNav:disabled /template/ Border#Bd">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <!-- 星期头 -->
+        <Style Selector="TextBlock.CalWeekHead">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+
+        <!-- 日期格：静息淡底，悬停叠一层淡胶囊 -->
+        <Style Selector="Border.CalCell">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+        </Style>
+        <Style Selector="Border.CalCell:pointerover">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Border.CalCell TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <!-- 范围外（无监控）：不铺格子背景，只留置灰文字，悬停也不出底 -->
+        <Style Selector="Border.CalCell.is-disabled">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.CalCell.is-disabled:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.CalCell.is-disabled TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <!-- 今天：主色字加粗 -->
+        <Style Selector="Border.CalCell.is-today TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <!-- 选中：主色实心 + 白字（放在今天规则之后，同时成立时以选中为准） -->
+        <Style Selector="Border.CalCell.is-selected">
+            <Setter Property="Background" Value="{DynamicResource AccentFillBrush}" />
+        </Style>
+        <Style Selector="Border.CalCell.is-selected:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentFillHoverBrush}" />
+        </Style>
+        <Style Selector="Border.CalCell.is-selected TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AccentInkBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel Spacing="8" Width="252">
+        <!-- 头部：上 / 下月 + 居中年月 -->
+        <Grid ColumnDefinitions="Auto,*,Auto" Height="30">
+            <Button x:Name="PrevBtn" Classes="CalNav" ToolTip.Tip="上个月">
+                <Path Data="M15,5 L8,12 L15,19" Width="5.5" Height="11" Stretch="Uniform"
+                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <TextBlock x:Name="MonthLabel" Grid.Column="1" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextBrush}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Button x:Name="NextBtn" Grid.Column="2" Classes="CalNav" ToolTip.Tip="下个月">
+                <Path Data="M9,5 L16,12 L9,19" Width="5.5" Height="11" Stretch="Uniform"
+                      Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
+                      StrokeLineCap="Round" StrokeJoin="Round"
+                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+        </Grid>
+
+        <!-- 星期行：周一起头 -->
+        <StackPanel x:Name="Weekdays" Orientation="Horizontal" Spacing="2" />
+
+        <!-- 6×7 日期格，由代码生成 -->
+        <StackPanel x:Name="Days" Spacing="2" />
+    </StackPanel>
+</UserControl>

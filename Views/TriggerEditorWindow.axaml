@@ -24,7 +24,7 @@
     <ctl:DialogPopup x:Name="EditorPopup" CardWidth="500" CardMaxHeight="600"
                      CanDrag="False"
                      Title="{Binding TriggerEditorTitle}"
-                     Subtitle="设备触发按 MIoT 规格生成，定时按整点分钟任意设；点「确定」后随场景一起保存"
+                     Subtitle="{Binding TriggerEditorSubtitle}"
                      IsOpen="{Binding IsTriggerEditorOpen}"
                      CloseCommand="{Binding CancelTriggerEditorCommand}">
 
@@ -32,7 +32,7 @@
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
                 <Grid ColumnDefinitions="*,Auto,Auto">
-                    <TextBlock Text="手动 / 语音触发仍在米家 App 里改" FontSize="10.5"
+                    <TextBlock Text="{Binding TriggerEditorFooterHint}" FontSize="10.5"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource Text3Brush}" />
                     <Button Grid.Column="1" Classes="BtnGhost" Content="取消" Margin="0,0,8,0"
@@ -45,7 +45,7 @@
         </ctl:DialogPopup.Footer>
 
         <StackPanel Spacing="14">
-            <StackPanel Spacing="6">
+            <StackPanel Spacing="6" IsVisible="{Binding TriggerKindStepVisible}">
                 <TextBlock Classes="SecLabel" Text="① 触发类型" />
                 <ctl:OptionPicker Classes="wide"
                                   Options="{Binding TriggerKindOptions}"
@@ -54,7 +54,7 @@
 
             <!-- 类型 = 设备：选设备 → 选条件 → 筛选 -->
             <StackPanel Spacing="6" IsVisible="{Binding !IsTimerTriggerKind}">
-                <TextBlock Classes="SecLabel" Text="② 设备" />
+                <TextBlock Classes="SecLabel" Text="{Binding TriggerDeviceStepLabel}" />
                 <!-- 点一下弹「选择设备」窗（与桌面组件的添加设备弹窗同一套卡片网格），选完回填 -->
                 <Button Classes="DevPick" Click="OnPickDeviceClick"
                         ToolTip.Tip="从设备列表里选一台">
@@ -72,7 +72,7 @@
             </StackPanel>
 
             <StackPanel Spacing="6" IsVisible="{Binding !IsTimerTriggerKind}">
-                <TextBlock Classes="SecLabel" Text="③ 条件" />
+                <TextBlock Classes="SecLabel" Text="{Binding TriggerConditionStepLabel}" />
                 <ctl:OptionPicker Classes="wide"
                                   Options="{Binding TriggerConditionOptions}"
                                   SelectedValue="{Binding SelectedTriggerConditionKey, Mode=TwoWay}" />

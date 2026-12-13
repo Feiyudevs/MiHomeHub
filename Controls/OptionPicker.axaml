@@ -1,4 +1,4 @@
-<UserControl 
+﻿<UserControl 
     xmlns="https://github.com/avaloniaui"
              
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -7,29 +7,31 @@
     xmlns:controls="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Controls.OptionPicker">
     <UserControl.Styles>
-        <!-- ======== 触发器：圆角矩形 + 1px 细线，选中态只提亮底色，不描彩边 ======== -->
+        <!-- ======== 触发器：白底胶囊 + 极淡描边（与页面里的按钮同一套底色语言，但不叠投影——
+             下拉多嵌在行内，投影很容易被行/卡的裁切边界切成直角 ======== -->
         <Style Selector="Button.PickBtn">
             <Setter Property="MinWidth" Value="112" />
             <Setter Property="Height" Value="32" />
             <Setter Property="Padding" Value="11,0,9,0" />
+            <Setter Property="ClipToBounds" Value="False" />
             <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RaisedBtnLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalAlignment" Value="Right" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="7"
+                    <Border Name="Bd" CornerRadius="16"
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}">
                         <Panel>
                             <!-- 悬停走独立覆盖层的 Opacity，不用 BrushTransition：
-                                 底是 #08FFFFFF、hover 是 HoverBrush，两者 RGB 不同，逐通道插值会先冲成浅灰（闪白）。
+                                 底是纯白、hover 是浅淡染，逐通道插值同样会冲出一层灰（闪白）。
                                  覆盖层的色始终不变，只有透明度在动，所以不会过冲 -->
-                            <Border Name="Hov" CornerRadius="8" Opacity="0"
-                                    Background="{DynamicResource HoverBrush}">
+                            <Border Name="Hov" CornerRadius="15" Opacity="0"
+                                    Background="{DynamicResource PickHoverBrush}">
                                 <Border.Transitions>
                                     <Transitions>
                                         <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
@@ -76,6 +78,13 @@
         <Style Selector="Button.PickBtn.pill /template/ Border#Hov">
             <Setter Property="CornerRadius" Value="12" />
         </Style>
+        <!-- 小号档（24 高）：半高圆角凑成胶囊，同样不叠投影 -->
+        <Style Selector="Button.PickBtn.mini /template/ Border#Bd">
+            <Setter Property="CornerRadius" Value="12" />
+        </Style>
+        <Style Selector="Button.PickBtn.mini /template/ Border#Hov">
+            <Setter Property="CornerRadius" Value="11" />
+        </Style>
         <Style Selector="Button.PickBtn.pill TextBlock.Cur">
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
         </Style>
@@ -103,8 +112,9 @@
             <Setter Property="TextBlock.FontSize" Value="12.5" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="5" />
-            <!-- 选项多时收成内部滚动，浮层本身不再无限拉长 -->
-            <Setter Property="MaxHeight" Value="300" />
+            <!-- 这里的上限只是「常规最多长到多高」：常见设备数（十来台）以内不该出滚动条，
+                 所以给得比内容高；真长到超出屏幕由代码按屏幕可用高度再收一道（FitPanelHeight） -->
+            <Setter Property="MaxHeight" Value="460" />
             <!-- Popup 是独立顶层窗口，投影只会画到自己的边界：留一圈透明边距给它展开 -->
             <Setter Property="Margin" Value="16" />
             <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
@@ -172,13 +182,46 @@
         <Style Selector="Border.RoomTag">
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
         </Style>
+        <!-- ======== 强副标题（MetaStrong = True）：动作属性里同名项很多（多个「开关」「功率阈值」），
+             服务名是唯一能区分的一项。做成带描边的小胶囊、字重加一档，扫一眼就能分清 -->
+        <Style Selector="Border.PickPanel.meta-strong Border.RoomTag">
+            <Setter Property="Background" Value="{DynamicResource MetaTagFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MetaTagLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,0" />
+        </Style>
+        <Style Selector="Border.PickPanel.meta-strong TextBlock.Meta">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 悬停 / 选中整行翻白：胶囊底压成深墨色，白字压在主色上不会糊成一片 -->
+        <Style Selector="Border.PickPanel.meta-strong Button.PickItem:pointerover Border.RoomTag,
+                         Border.PickPanel.meta-strong Button.PickItem.is-on Border.RoomTag">
+            <Setter Property="Background" Value="#B30F1422" />
+            <Setter Property="BorderBrush" Value="#59FFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.meta-strong Button.PickItem:pointerover TextBlock.Meta,
+                         Border.PickPanel.meta-strong Button.PickItem.is-on TextBlock.Meta">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <!-- 触发器上的同一枚胶囊也加描边，和列表里对得上 -->
+        <Style Selector="Button.PickBtn.meta-strong Border.RoomTag">
+            <Setter Property="BorderBrush" Value="{DynamicResource MetaTagLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,0" />
+        </Style>
+        <Style Selector="Button.PickBtn.meta-strong TextBlock.Meta">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <!-- 触发器主文字：默认强色；挂 .muted 的实例（如托盘里的音箱选择）弱一档 -->
         <Style Selector="TextBlock.Cur">
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
         </Style>
         <Style Selector="controls|OptionPicker.muted TextBlock.Cur">
-            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
         </Style>
         <Style Selector="Button.PickItem:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
@@ -194,6 +237,32 @@
         <Style Selector="Button.PickItem.is-on TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
         </Style>
+        <!-- 多选行尾的多选框：静息只有一圈淡描边，勾上后描边翻白、露出白勾（整行底已经是品牌色） -->
+        <Style Selector="Border.Check">
+            <Setter Property="Width" Value="13" />
+            <Setter Property="Height" Value="13" />
+            <Setter Property="CornerRadius" Value="3.5" />
+            <Setter Property="BorderThickness" Value="1.2" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Path.Tick">
+            <Setter Property="Data" Value="M3 6.8 L5.4 9.2 L10 4.2" />
+            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="Button.PickItem.is-on Border.Check">
+            <Setter Property="BorderBrush" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <Style Selector="Button.PickItem:pointerover Border.Check">
+            <Setter Property="BorderBrush" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <Style Selector="Button.PickItem.is-on Path.Tick">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
         <!-- 悬停已选中的那一项：保持选中底，不能被更淡的悬停档盖过去 -->
         <Style Selector="Button.PickItem.is-on:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource SelBgBrush}" />
@@ -204,13 +273,55 @@
         <Style Selector="Button.PickItem.is-on TextBlock.Lbl">
             <Setter Property="FontWeight" Value="Normal" />
         </Style>
+        <!-- ======== 多选档（Multi = True）：勾中的行不再整行铺满品牌色 ========
+             多选一开常有好几行同时勾着，行行实心紫会把整张浮层压成一块色板、
+             比旁边卡上的读数还抢眼。这里改成「淡紫底 + 常规字 + 主色勾」：
+             底只轻轻染一层，勾没勾交给行尾那枚对勾，扫一眼仍分得清选了哪几台。 -->
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on TextBlock.Lbl">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on TextBlock.Meta">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 悬停也收成同一层淡紫：鼠标扫过时整行不再翻成实心紫（像在翻色卡） -->
+        <Style Selector="Border.PickPanel.multi Button.PickItem:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem:pointerover TextBlock.Lbl">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem:pointerover TextBlock.Meta">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <!-- 勾中的行悬停再深一档，按压回淡：始终留在淡紫这一档里，不跳回实心紫 -->
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource NavSelBgBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <!-- 多选框落在淡底上：静息一圈灰线，勾上后整枚填主色、白勾（不再靠整行变紫来报「已选」） -->
+        <Style Selector="Border.PickPanel.multi Button.PickItem:pointerover Border.Check">
+            <Setter Property="BorderBrush" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Button.PickItem.is-on Border.Check">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.multi Path.Tick">
+            <Setter Property="Stroke" Value="{DynamicResource AccentInkBrush}" />
+        </Style>
         <!-- ======== 小号档（Compact = True）：浮层比标准档再收一圈 ========
              卡片角上的小胶囊弹出一行 32 高、12.5 字的菜单太占地方，这里把行高、字号、
-             内距、最大高度一起压下来；行数超过 6 条仍走内部滚动，浮层不会拉得比卡片还长 -->
+             内距一起压下来；上限只用来兜住极长的列表（十台以内不出滚动条，
+             真超了按屏幕可用高度再收，见 FitPanelHeight） ======== -->
         <Style Selector="Border.PickPanel.mini">
             <Setter Property="Padding" Value="4" />
             <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="MaxHeight" Value="188" />
+            <Setter Property="MaxHeight" Value="340" />
         </Style>
         <Style Selector="Border.PickPanel.mini Button.PickItem">
             <Setter Property="Height" Value="26" />
@@ -253,7 +364,7 @@
             <Setter Property="Foreground" Value="#CCFFFFFF" />
         </Style>
         <Style Selector="Border.PickPanel.glass TextBlock.Meta">
-            <Setter Property="Foreground" Value="#AAA0E6" />
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
         </Style>
         <Style Selector="Border.PickPanel.glass Button.PickItem">
             <!-- 玻璃档的悬停 / 选中都叠白色：静息底也换成零透明白，淡入时只动透明度，不会从透明紫偏色 -->
@@ -276,6 +387,43 @@
         </Style>
         <Style Selector="Border.PickPanel.glass Button.PickItem.is-on:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="#33FFFFFF" />
+        </Style>
+        <!-- 玻璃档的多选框：压在半透明底上，描边与勾都用白色 -->
+        <Style Selector="Border.PickPanel.glass Border.Check">
+            <Setter Property="BorderBrush" Value="#80FFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass Path.Tick">
+            <Setter Property="Stroke" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass Button.PickItem.is-on Border.Check">
+            <Setter Property="BorderBrush" Value="#FFFFFFFF" />
+        </Style>
+        <!-- 玻璃档多选：浮层恒为深玻璃，选中本来就是白色叠层而不是实心紫，
+             这里把上面「多选档」改过的底、字色与多选框拉回白色一档，别在深底上压成暗紫 -->
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem.is-on /template/ Border#Bd,
+                         Border.PickPanel.glass.multi Button.PickItem.is-on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#33FFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem.is-on TextBlock.Lbl,
+                         Border.PickPanel.glass.multi Button.PickItem:pointerover TextBlock.Lbl">
+            <Setter Property="Foreground" Value="#F0FFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem.is-on TextBlock.Meta,
+                         Border.PickPanel.glass.multi Button.PickItem:pointerover TextBlock.Meta">
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextBrush}" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem:pointerover Border.Check">
+            <Setter Property="BorderBrush" Value="#80FFFFFF" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Button.PickItem.is-on Border.Check">
+            <Setter Property="BorderBrush" Value="#FFFFFFFF" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.PickPanel.glass.multi Path.Tick">
+            <Setter Property="Stroke" Value="#FFFFFFFF" />
         </Style>
     </UserControl.Styles>
     <Grid>
@@ -302,31 +450,55 @@
         <Popup Name="Pop" Placement="BottomEdgeAlignedRight" IsLightDismissEnabled="True"
                HorizontalOffset="16" VerticalOffset="-10" WindowManagerAddShadowHint="False">
             <Border Name="Panel" Classes="PickPanel">
-                <ScrollViewer Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <!-- 右侧 14px 留白只在出现纵向滚动条时由代码补上（overlay 滚动条压在视口右缘，
-                         给房间胶囊让位）；内容不够高、没有滚动条时不留这道空白。 -->
-                    <ItemsControl Name="List">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <StackPanel Spacing="2" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="m:IPickOption">
-                                <Button Classes="PickItem" Classes.is-on="{Binding IsSelected}" Tag="{Binding}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Classes="Lbl" Text="{Binding Label}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <Border Classes="RoomTag" Grid.Column="1" Margin="8,0,0,0"
-                                                IsVisible="{Binding Meta, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                                            <TextBlock Classes="Meta" Text="{Binding Meta}" />
-                                        </Border>
-                                    </Grid>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                <Grid RowDefinitions="Auto,*">
+                    <!-- 多选的一键全选：固定在列表上方，不跟着滚；勾上表示当前就是全部叠加 -->
+                    <Button Name="AllRow" Grid.Row="0" Classes="PickItem AllRow" Margin="0,0,0,2"
+                            IsVisible="False">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Classes="Lbl" Text="全选" />
+                            <Border Grid.Column="1" Classes="Check" Margin="8,0,0,0"
+                                    VerticalAlignment="Center">
+                                <Path Classes="Tick" Width="8" Height="6.5" Stretch="Fill"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M0.6 3.4 L2.8 5.6 L7.4 0.8" />
+                            </Border>
+                        </Grid>
+                    </Button>
+                    <ScrollViewer Name="Scroller" Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <!-- 右侧 14px 留白只在出现纵向滚动条时由代码补上（overlay 滚动条压在视口右缘，
+                             给房间胶囊让位）；内容不够高、没有滚动条时不留这道空白。 -->
+                        <ItemsControl Name="List">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Spacing="2" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:IPickOption">
+                                    <Button Classes="PickItem" Classes.is-on="{Binding IsSelected}" Tag="{Binding}">
+                                        <Grid ColumnDefinitions="*,Auto,Auto">
+                                            <TextBlock Classes="Lbl" Text="{Binding Label}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <Border Classes="RoomTag" Grid.Column="1" Margin="8,0,0,0"
+                                                    IsVisible="{Binding Meta, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                                <TextBlock Classes="Meta" Text="{Binding Meta}" />
+                                            </Border>
+                                            <!-- 多选才有的行尾多选框：选项多于一项时由代码打开 -->
+                                            <Border Grid.Column="2" Classes="Check" Margin="8,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding ShowCheck}">
+                                                <Path Classes="Tick" Width="8" Height="6.5" Stretch="Fill"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="M0.6 3.4 L2.8 5.6 L7.4 0.8" />
+                                            </Border>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Grid>
             </Border>
         </Popup>
     </Grid>

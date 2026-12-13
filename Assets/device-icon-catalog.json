@@ -1,0 +1,242 @@
+[
+  {
+    "id": 33,
+    "name": "台灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752385696TN3ThieU.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=LhXySID/UN5S/xOglnauljv+ds4="
+  },
+  {
+    "id": 29,
+    "name": "落地灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_16917524897468zqNwxsE.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=JuHOY2n4qDdylRspMAw2/gdr14c="
+  },
+  {
+    "id": 5,
+    "name": "吸顶灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752079259ZVAoGO1h.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=cYXV9haNGW+A/We0n7SN5qSXjCM="
+  },
+  {
+    "id": 4,
+    "name": "吊灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752067100javVDEIW.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=K1lRILT/nE7xvkjh0ZZG6+uMbo4="
+  },
+  {
+    "id": 1,
+    "name": "筒灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_16917483520157Mg6wb0F.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=t441ETIx3Qa7i8WC37P4vfLgHh0="
+  },
+  {
+    "id": 2,
+    "name": "射灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752050077TaMrB4Es.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=l7HGlk0z6h1ozlwhrywXQnHgvUg="
+  },
+  {
+    "id": 3,
+    "name": "灯带",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691466127159pIKrf9Tq.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=GOTqwA3XRVnLWRm8ec/sKu6eQVM="
+  },
+  {
+    "id": 35,
+    "name": "灯泡",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752516924zuTrBpL2.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=uUKMBMxaqD7GTqSPLx4aalVbXKM="
+  },
+  {
+    "id": 7,
+    "name": "床头灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752128043IxD9JVke.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=SuvBLcjOtuKNOW8u/EpzxQ48Q+g="
+  },
+  {
+    "id": 6,
+    "name": "壁灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752092077MioiHKqB.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=IDm9D6cMcK31ugsdoKsN0kRy9VM="
+  },
+  {
+    "id": 8,
+    "name": "氛围灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752276597mzg3FwFq.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=ZRD8623SKyfukyUfBYQVG4VMQ8I="
+  },
+  {
+    "id": 36,
+    "name": "夜灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_16917528671752RkhYIAP.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=7tKbv0GNJVD4a4PuyGX5mRjfhEc="
+  },
+  {
+    "id": 18,
+    "name": "磁吸轨道灯",
+    "category": "照明",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_16917527091810jLNPJq1.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=0Aoj+K+Von5wW3Zb8AB/bL1m+1Y="
+  },
+  {
+    "id": 27,
+    "name": "电视",
+    "category": "影音娱乐",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_169175257218266QYyDAW.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=BV7nC4HD1joovwTBHxUHZqIGf4c="
+  },
+  {
+    "id": 53,
+    "name": "投影仪",
+    "category": "影音娱乐",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_17268214175218xFkmLhC.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=R+3uMTqQgFk44nmXrjmVNl1TweI="
+  },
+  {
+    "id": 26,
+    "name": "电脑",
+    "category": "影音娱乐",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752559646wBgTAbbN.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=SPkwHBKu+Y9D6CSBCHLbWFHh79M="
+  },
+  {
+    "id": 28,
+    "name": "风扇",
+    "category": "环境电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752611769uizRghr3.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=wEnaSsLlxdv6n6XD3eFbEJNAVB0="
+  },
+  {
+    "id": 30,
+    "name": "电暖器",
+    "category": "环境电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_16917526276040amCovoV.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=40I2kOA3FaQ05QZ2pMY2qNeXwzs="
+  },
+  {
+    "id": 51,
+    "name": "加湿器",
+    "category": "环境电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726821145943UHTgAeC3.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=bPYJcIASKAUlAlpPxbt9FrGIVSs="
+  },
+  {
+    "id": 10,
+    "name": "排气扇",
+    "category": "卫浴",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752313304aDV3ER7s.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=FWn7Q84/EiGPv4grXDJaRkMvz3A="
+  },
+  {
+    "id": 11,
+    "name": "凉霸",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752329341aqPRBDkH.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=KOrpPb66G3lH+twNzM7aPcTeU7Q="
+  },
+  {
+    "id": 40,
+    "name": "冰箱",
+    "category": "生活电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752596554MlOfyVNS.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=YFm8SX2bLzvPi142MNiUOUjeAIY="
+  },
+  {
+    "id": 45,
+    "name": "微波炉",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819403636GQykUGaD.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=NVBqPXdrXK3VxIhObIs0Hnb3zIM="
+  },
+  {
+    "id": 46,
+    "name": "烤箱",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819524957CEyNaGrT.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=rFovj2Bukz4LSLTKedNpI0oNU3o="
+  },
+  {
+    "id": 48,
+    "name": "电磁炉",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819748131ANQnz1Gs.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=jV4nVM28kWpmIEOvXOVDs3SF2IU="
+  },
+  {
+    "id": 49,
+    "name": "电饭煲",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726820003516rmN1gMjJ.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=yX7Zv3jd9JCcdfGEluLORQQn8UU="
+  },
+  {
+    "id": 50,
+    "name": "洗碗机",
+    "category": "清洁电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726821075883HWD4ZcwU.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=8q8SKS5Py0tzCECrE5i0Z+LD+uw="
+  },
+  {
+    "id": 34,
+    "name": "饮水机",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752662255EVTbMCgZ.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=E7yeZoHctmYTns1aEFTwvW6/2no="
+  },
+  {
+    "id": 54,
+    "name": "吸油烟机",
+    "category": "厨房电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726821533036ni4bTlmY.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=OptBPZ6DAZBo0ighUBOlifquYLQ="
+  },
+  {
+    "id": 31,
+    "name": "热水器",
+    "category": "卫浴",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752583767G2Ueb7CS.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=N8GDUw3mLltuwGuyS6L2la1uRSo="
+  },
+  {
+    "id": 52,
+    "name": "马桶",
+    "category": "卫浴",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726821304956uR91ISck.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=cG4TmMSxMLgdmPyFTKhOrKWzzQs="
+  },
+  {
+    "id": 43,
+    "name": "洗衣机",
+    "category": "插座开关",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819086424TgzuhV4m.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=luiab4Ni+fI69bmH8Z3hqAUakyY="
+  },
+  {
+    "id": 12,
+    "name": "晾衣架",
+    "category": "清洁电器",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752341546mrF3VtyF.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=Y3VEqc4ua5ocdyR/1HQyxsM2z+M="
+  },
+  {
+    "id": 41,
+    "name": "电热毯",
+    "category": "个护与起居",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752638621KfBAE15f.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=YeS4B/5oz6vBwiWqGaSNjrvAKic="
+  },
+  {
+    "id": 13,
+    "name": "窗帘",
+    "category": "个护与起居",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752353413ZY9SQBRH.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=hKGHX9QM2MLD1bQIFzZa+VSWa7w="
+  },
+  {
+    "id": 44,
+    "name": "鱼缸",
+    "category": "宠物与植物",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819299752CULN7K4p.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=FusX5qX0ix+c14Xyqu4BcAjmjD4="
+  },
+  {
+    "id": 47,
+    "name": "驱蚊器",
+    "category": "个护与起居",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726819623747F8hUhklY.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=cK1YEkDYTKKCbIhtV+2vIu6J+PM="
+  },
+  {
+    "id": 32,
+    "name": "摄像头",
+    "category": "安防",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752650583aCpNKbSV.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=dsvKaDhmRUiq2HTuk6Rjgm4eTCA="
+  },
+  {
+    "id": 55,
+    "name": "路由器",
+    "category": "路由网关",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1726821677338JEH0fk0g.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=fKhvpzDGCFoKY8oOZECzdldcWio="
+  },
+  {
+    "id": 14,
+    "name": "其他",
+    "category": "其他",
+    "url": "https://cdn.cnbj1.fds.api.mi-img.com/iotweb-product-center/developer_1691752365820w7IjboD1.png?GalaxyAccessKeyId=AKVGLQWBOVIRQ3XLEW&Expires=9223372036854775807&Signature=WK2hmIF+NrKuEptnZ942QWVMmWo="
+  }
+]

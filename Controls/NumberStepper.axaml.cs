@@ -55,6 +55,16 @@ public partial class NumberStepper : UserControl
     public static readonly StyledProperty<FontWeight> ValueFontWeightProperty =
         AvaloniaProperty.Register<NumberStepper, FontWeight>(nameof(ValueFontWeight), FontWeight.SemiBold);
 
+    /// <summary>Plain 变体：跟模式分段轨道同一套浅灰底、无描边（空调目标温度用）。</summary>
+    public static readonly StyledProperty<bool> IsPlainProperty =
+        AvaloniaProperty.Register<NumberStepper, bool>(nameof(IsPlain), false);
+
+    public bool IsPlain
+    {
+        get => GetValue(IsPlainProperty);
+        set => SetValue(IsPlainProperty, value);
+    }
+
     public double Value
     {
         get => GetValue(ValueProperty);
@@ -114,6 +124,7 @@ public partial class NumberStepper : UserControl
     {
         InitializeComponent();
         SyncVisuals();
+        ApplyPlain();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -127,6 +138,17 @@ public partial class NumberStepper : UserControl
         {
             SyncVisuals();
         }
+        else if (change.Property == IsPlainProperty)
+        {
+            ApplyPlain();
+        }
+    }
+
+    /// <summary>Plain 变体：外层去掉描边、换成与模式分段轨道一致的浅灰底。</summary>
+    private void ApplyPlain()
+    {
+        if (PART_Outer == null) return;
+        PART_Outer.Classes.Set("plain", IsPlain);
     }
 
     /// <summary>把属性铺到文字上：值、单位、宽度与字号（输入框跟着用同一套，切换时不跳）。</summary>

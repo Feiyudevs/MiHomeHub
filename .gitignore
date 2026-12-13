@@ -4,8 +4,10 @@
 [Oo]ut/
 [Ll]og/
 [Ll]ogs/
+logs/
 *.log
 build.out.txt
+build-*.txt
 
 # User-specific files
 *.user
@@ -45,6 +47,7 @@ app.json
 theme.json
 devices.json
 crash_*.txt
+probe-*.txt
 rename_dbg.txt
 restore_diag.log
 artifacts/
@@ -108,4 +111,17 @@ web3d/.dev.log*
 /_*.html
 /_*.txt
 *.err
-.tmp_*/
+
+# macOS 本地打包辅助与生成物（封存时自动生成，不发布）
+build/macos/notes-*.txt
+build/macos/release-notes-macos.md
+build/macos/publish-test-build.sh
+
+# 测试 / 调试临时产物（截帧序列、探针与校验输出、临时目录，绝不入库）
+.tmp_frames/
+.tmp*/
+tmp/
+temp/
+*-out.txt
+*-check-*.txt
+room-verify*.txt

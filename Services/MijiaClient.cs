@@ -138,37 +138,192 @@ public class MijiaClient : IDisposable
             fetch_cariot = true, limit = 300, app_ver = 7, plat_form = 0
         });
         _homes = r.GetProperty("homelist").Deserialize<List<MijiaHome>>() ?? new();
+
+        // 第一页的 300 是全账号共享的总配额（不是每家庭 300）：家庭一多，设备最多的那户
+        // 房间条目会被整体砍掉尾部，App 里分好房间的设备在本地就成了「未分配房间」。
+        // 续页只能走专用接口 get_dev_room_page（在 gethome_merged 上翻页服务端一律忽略）。
+        await MergeRoomPagesAsync(r).ConfigureAwait(false);
+
+        // 家庭列表变了，did → 家庭 的归属表跟着作废，下次合并时重建
+        _deviceHomeMap = null;
         return _homes;
     }
 
+    /// <summary>账号名片：昵称 + 头像直链。</summary>
+    public sealed record MijiaAccountProfile(string Uid, string NickName, string AvatarUrl);
+
+    /// <summary>
+    /// 读当前账号的昵称与头像。米家没有独立的账号资料接口（/v2/user/profile 一类直接 404），
+    /// 名片挂在家庭成员列表 /v2/homeroom/member_list 的 userdetail 里，按 uid 认自己那条。
+    /// 头像是账号级的 CDN 直链：换个家庭问，返回的是同一张。
+    /// </summary>
+    public async Task<MijiaAccountProfile?> GetAccountProfileAsync(string homeId)
+    {
+        if (string.IsNullOrEmpty(homeId)) return null;
+        var r = await RequestAsync("/v2/homeroom/member_list", new
+        {
+            home_id = long.TryParse(homeId, out var id) ? id : (object)homeId
+        });
+        if (!r.TryGetProperty("userdetail", out var details) || details.ValueKind != JsonValueKind.Array)
+            return null;
+
+        foreach (var d in details.EnumerateArray())
+        {
+            if (d.ValueKind != JsonValueKind.Object) continue;
+            var uid = d.TryGetProperty("uid", out var u) ? u.ToString() : "";
+            if (uid != _auth.Auth.UserId) continue;
+            return new MijiaAccountProfile(
+                uid,
+                d.TryGetProperty("nick_name", out var n) ? n.ToString() : "",
+                d.TryGetProperty("icon", out var i) ? i.ToString() : "");
+        }
+        return null;
+    }
+
+    /// <summary>列表接口的续页上限：接口异常时最多翻这么多页，避免死循环。</summary>
+    private const int MaxListPages = 20;
+
+    /// <summary>响应里的游标字段（max_id / start_id）字符串、数字两种形态都见过，统一取成字符串。</summary>
+    private static string ReadCursor(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var v)) return "";
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number => v.ToString(),
+            _ => ""
+        };
+    }
+
+    /// <summary>只认 JSON true 或数字 1 的开关字段（has_more 这类，两种形态都见过）。</summary>
+    private static bool ReadFlag(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var v)) return false;
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.Number => v.TryGetInt32(out var n) && n != 0,
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// 房间表续页：按 has_more / max_id 循环 /v2/homeroom/get_dev_room_page，
+    /// 把被 300 配额砍掉的 did 并回第一页的房间。续页的 roomlist 只有 id 没有名字，
+    /// 所以只能按「家庭 id → 房间 id」找回去，名字沿用第一页那份。
+    /// </summary>
+    private async Task MergeRoomPagesAsync(JsonElement first)
+    {
+        var cursor = ReadCursor(first, "max_id");
+        var more = ReadFlag(first, "has_more");
+        for (var page = 0; page < MaxListPages && more && cursor.Length > 0; page++)
+        {
+            JsonElement res;
+            try
+            {
+                var raw = await RequestRawAsync("/v2/homeroom/get_dev_room_page",
+                    new { start_id = cursor, limit = 150 }).ConfigureAwait(false);
+                res = raw.TryGetProperty("result", out var inner) ? inner : raw;
+            }
+            catch
+            {
+                // 续页拿不到就停在第一页：房间表不完整也比整个家庭列表拿不回来强
+                return;
+            }
+
+            if (res.TryGetProperty("info", out var info) && info.ValueKind == JsonValueKind.Array)
+                foreach (var h in info.EnumerateArray())
+                    MergeRoomPage(h);
+
+            var next = ReadCursor(res, "max_id");
+            if (!ReadFlag(res, "has_more") || next.Length == 0 || next == cursor) return;
+            cursor = next;
+        }
+    }
+
+    /// <summary>续页返回的一户：按家庭 / 房间 id 并回第一页，只补 did。</summary>
+    private void MergeRoomPage(JsonElement homeEl)
+    {
+        var homeId = ReadCursor(homeEl, "id");
+        var home = homeId.Length == 0 ? null : _homes.FirstOrDefault(h => h.Id == homeId);
+        if (home == null) return;
+        if (!homeEl.TryGetProperty("roomlist", out var rooms) || rooms.ValueKind != JsonValueKind.Array) return;
+
+        foreach (var roomEl in rooms.EnumerateArray())
+        {
+            var roomId = ReadCursor(roomEl, "id");
+            var room = roomId.Length == 0 ? null : home.Rooms.FirstOrDefault(x => x.Id == roomId);
+            if (room == null) continue;   // 第一页里没有的房间不给编名字，宁可留空也不瞎归
+            if (!roomEl.TryGetProperty("dids", out var dids) || dids.ValueKind != JsonValueKind.Array) continue;
+            foreach (var d in dids.EnumerateArray())
+            {
+                var did = d.ValueKind == JsonValueKind.String ? d.GetString() : d.ToString();
+                if (!string.IsNullOrEmpty(did) && !room.Dids.Contains(did)) room.Dids.Add(did);
+            }
+        }
+    }
+
+    /// <summary>home_device_list 一页的设备上限：服务端按这个数封顶。</summary>
+    private const int HomeDevicePageSize = 200;
+
     public async Task<List<MijiaDevice>> GetDevicesAsync(MijiaHome home)
     {
-        var r = await RequestAsync("/home/home_device_list", new
+        // 一页最多 200 台：大房子（250+ 台）要按 start_did 续页，否则尾部的小爱、灯组、
+        // 蓝牙设备被静默丢掉，界面上就是「设备少了」，还容易被误判成账号不对。
+        var list = new List<MijiaDevice>();
+        var raws = new List<JsonElement>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var startDid = "";
+
+        for (var page = 0; page < MaxListPages; page++)
         {
-            home_owner = home.Uid,
-            home_id = long.Parse(home.Id),
-            limit = 200,
-            start_did = "",
-            get_split_device = true,
-            support_smart_home = true,
-            get_cariot_device = true,
-            get_third_device = true
-        });
-        var list = r.TryGetProperty("device_info", out var d)
-            ? d.Deserialize<List<MijiaDevice>>() ?? new()
-            : new List<MijiaDevice>();
+            var r = await RequestAsync("/home/home_device_list", new
+            {
+                home_owner = home.Uid,
+                home_id = long.Parse(home.Id),
+                limit = HomeDevicePageSize,
+                start_did = startDid,
+                get_split_device = true,
+                support_smart_home = true,
+                get_cariot_device = true,
+                get_third_device = true
+            });
+
+            var added = 0;
+            var lastDid = "";
+            if (r.TryGetProperty("device_info", out var pageArr) && pageArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in pageArr.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.Object) continue;
+                    var did = el.TryGetProperty("did", out var de) ? de.ToString() : "";
+                    if (did.Length > 0) lastDid = did;
+                    var dev = el.Deserialize<MijiaDevice>();
+                    if (dev == null || string.IsNullOrEmpty(dev.Did)) continue;
+                    if (!seen.Add(dev.Did)) continue;
+                    list.Add(dev);
+                    raws.Add(el.Clone());
+                    added++;
+                }
+            }
+
+            // 还有下一页：服务端说还有，或这一页拿满了；start_did 不往前推就停
+            // （服务端忽略游标时会一直回同一页，靠这条兜住）。
+            var more = ReadFlag(r, "has_more") || added >= HomeDevicePageSize;
+            if (!more || lastDid.Length == 0 || lastDid == startDid) break;
+            startDid = lastDid;
+        }
 
         // 设备组（灯组等多设备虚拟设备）的成员 did 只出现在原始响应的
         // extra.member_list.member_ship 里，DTO 不映射，这里补上：
         // 场景里的组动作（type=4）要靠它把「1 个设备组」展开成真实设备数。
         // 同一轮把设备自己的封面图（devPicInfo.logo / icon）也补上：型号产品图查不到时靠它。
-        if (r.TryGetProperty("device_info", out var rawArr) && rawArr.ValueKind == JsonValueKind.Array)
         {
             var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
             foreach (var x in list)
                 if (!string.IsNullOrEmpty(x.Did)) byDid[x.Did] = x;
 
-            foreach (var el in rawArr.EnumerateArray())
+            foreach (var el in raws)
             {
                 if (el.ValueKind != JsonValueKind.Object) continue;
                 var did = el.TryGetProperty("did", out var de) ? de.ToString() : "";
@@ -187,7 +342,11 @@ public class MijiaClient : IDisposable
                     if (!string.IsNullOrEmpty(member.Name)) dev.GroupMembers.Add(member.Name);
             }
         }
-        foreach (var x in list) x.HomeId = home.Id;
+        foreach (var x in list)
+        {
+            x.HomeId = home.Id;
+            if (string.IsNullOrWhiteSpace(x.CloudName)) x.CloudName = x.Name;
+        }
 
         // 米家自带的「更换图标」目录：设备列表里的 subclass_id 选中项，指向目录里的一张图。
         // 只有真的选了图标的设备才会带非 0 id，正常情况下一个家庭一次请求就够。
@@ -370,6 +529,34 @@ public class MijiaClient : IDisposable
         return all;
     }
 
+    /// <summary>「我的设备」清单（device_list_page）的请求字段：共享设备与个人蓝牙设备都从这份清单来。</summary>
+    private static readonly Dictionary<string, object?> PersonalDeviceListFields = new()
+    {
+        ["ssid"] = "<unknown ssid>",
+        ["bssid"] = "02:00:00:00:00:00",
+        ["getVirtualModel"] = true,
+        ["getHuamiDevices"] = 1,
+        ["get_split_device"] = true,
+        ["support_smart_home"] = true,
+        ["get_cariot_device"] = true,
+        ["get_third_device"] = true,
+        ["get_phone_device"] = true,
+        ["get_miwear_device"] = true
+    };
+
+    /// <summary>每次请求拿一份新的请求体：翻页时只在副本上加 start_did，别动共享模板。</summary>
+    private static Dictionary<string, object?> PersonalDeviceListPayload(string startDid = "")
+    {
+        var payload = new Dictionary<string, object?>(PersonalDeviceListFields.Count + 1);
+        foreach (var (key, value) in PersonalDeviceListFields) payload[key] = value;
+        if (startDid.Length > 0) payload["start_did"] = startDid;
+        return payload;
+    }
+
+    /// <summary>诊断用：原样取回「我的设备」清单，确认这份接口有没有在线位（个人蓝牙设备只走这里）。</summary>
+    internal Task<JsonElement> GetPersonalDeviceListRawAsync()
+        => RequestAsync("/v2/home/device_list_page", PersonalDeviceListPayload());
+
     /// <summary>
     /// 共享设备 + 个人蓝牙设备。接口把所有「有 owner 的设备」返回来：
     /// - owner 非空 → 别人共享给我的设备，标成「共享设备」；
@@ -379,65 +566,148 @@ public class MijiaClient : IDisposable
     /// </summary>
     public async Task<List<MijiaDevice>> GetSharedDevicesAsync()
     {
-        var r = await RequestAsync("/v2/home/device_list_page", new
-        {
-            ssid = "<unknown ssid>",
-            bssid = "02:00:00:00:00:00",
-            getVirtualModel = true,
-            getHuamiDevices = 1,
-            get_split_device = true,
-            support_smart_home = true,
-            get_cariot_device = true,
-            get_third_device = true,
-            get_phone_device = true,
-            get_miwear_device = true
-        });
-        if (!r.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array)
-            return new List<MijiaDevice>();
-
+        // 这条接口一页只给 300 台：账号设备多了，排在尾部的（客厅/书房小爱、共享、第三方）
+        // 会被静默截掉，所以按 start_did 接着翻，按 did 去重。
         var list = new List<MijiaDevice>();
-        foreach (var item in arr.EnumerateArray())
-        {
-            // 个人设备（我的设备里的冲牙器/牙刷）可能根本没有 owner 字段，
-            // 不能因此直接丢弃；没有 owner 就按「自家设备」处理。
-            var ownerEl = item.TryGetProperty("owner", out var owner) ? owner : default;
-            var shared = ownerEl.ValueKind switch
-            {
-                JsonValueKind.Object or JsonValueKind.Array => true,
-                JsonValueKind.String => !string.IsNullOrEmpty(ownerEl.GetString()),
-                JsonValueKind.Number => ownerEl.GetDouble() != 0,
-                JsonValueKind.True => true,
-                _ => false
-            };
-            var d = item.Deserialize<MijiaDevice>();
-            if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var startDid = "";
 
-            if (!shared)
+        for (var page = 0; page < MaxListPages; page++)
+        {
+            var r = await RequestAsync("/v2/home/device_list_page", PersonalDeviceListPayload(startDid));
+            if (!r.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array) break;
+
+            var added = 0;
+            var lastDid = "";
+            foreach (var item in arr.EnumerateArray())
             {
-                // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
-                // 牙刷、冲牙器这类蓝牙设备有一部分没有下发布 spec_type，只认 blt. 前缀，
-                // 否则会被当成非智能设备直接丢掉、永远进不了列表。
-                var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
-                                  d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
-                var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
-                if (!hasMiotSpec && !isBle) continue;
-                var model = d.Model ?? "";
-                if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("wear", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("band", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("pad", StringComparison.OrdinalIgnoreCase) ||
-                    model.Contains("tablet", StringComparison.OrdinalIgnoreCase))
-                    continue;
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                // 个人设备（我的设备里的冲牙器/牙刷）可能根本没有 owner 字段，
+                // 不能因此直接丢弃；没有 owner 就按「自家设备」处理。
+                var ownerEl = item.TryGetProperty("owner", out var owner) ? owner : default;
+                var shared = ownerEl.ValueKind switch
+                {
+                    JsonValueKind.Object or JsonValueKind.Array => true,
+                    JsonValueKind.String => !string.IsNullOrEmpty(ownerEl.GetString()),
+                    JsonValueKind.Number => ownerEl.GetDouble() != 0,
+                    JsonValueKind.True => true,
+                    _ => false
+                };
+                var d = item.Deserialize<MijiaDevice>();
+                var rawDid = item.TryGetProperty("did", out var de) ? de.ToString() : "";
+                if (rawDid.Length > 0) lastDid = rawDid;
+                if (d == null || string.IsNullOrEmpty(d.Did)) continue;
+
+                // 这份清单是「账号在所有家庭里能访问的设备」，归属信息要留着给合并处判断：
+                // owner 的 uid 用来认「别人共享给我的」，原始 home_id 有的话也带一份。
+                d.SharedOwnerUid = ReadOwnerUid(ownerEl);
+                d.SourceHomeId = item.TryGetProperty("home_id", out var hid) ? hid.ToString() : "";
+
+                if (!shared)
+                {
+                    // 自家个人设备：只收有 MIoT 规格的智能设备，手机/手表/平板不往里塞。
+                    // 牙刷、冲牙器这类蓝牙设备有一部分没有下发布 spec_type，只认 blt. 前缀，
+                    // 否则会被当成非智能设备直接丢掉、永远进不了列表。
+                    var hasMiotSpec = !string.IsNullOrWhiteSpace(d.SpecType) &&
+                                      d.SpecType.StartsWith("urn:miot-spec", StringComparison.OrdinalIgnoreCase);
+                    var isBle = d.Did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase);
+                    if (!hasMiotSpec && !isBle) continue;
+                    var model = d.Model ?? "";
+                    if (model.Contains("phone", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("watch", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("wear", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("band", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("pad", StringComparison.OrdinalIgnoreCase) ||
+                        model.Contains("tablet", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+
+                if (!seen.Add(d.Did)) continue;
+                d.HomeId = "shared";
+                d.CustomIconUrl = ExtractDeviceArtwork(item) ?? d.CustomIconUrl;
+                d.SetRoomName(shared ? "共享设备" : "未分配房间");
+                list.Add(d);
+                added++;
             }
 
-            d.HomeId = "shared";
-            d.CustomIconUrl = ExtractDeviceArtwork(item) ?? d.CustomIconUrl;
-            d.SetRoomName(shared ? "共享设备" : "未分配房间");
-            list.Add(d);
+            // 还有下一页：服务端明确说没有就停；没给 has_more 时才看这一页有没有新设备。
+            // 游标优先用服务端自己的 next_start_did，没给才退回「上一页最后一条 did」；
+            // 游标不往前推同样停，防止服务端忽略游标时死循环。
+            var hasMoreField = r.TryGetProperty("has_more", out _);
+            var more = hasMoreField ? ReadFlag(r, "has_more") : added > 0;
+            var next = ReadCursor(r, "next_start_did");
+            if (next.Length == 0) next = lastDid;
+            if (!more || next.Length == 0 || next == startDid) break;
+            startDid = next;
         }
         return list;
     }
+
+    /// <summary>owner 字段在不同接口版本里有对象 / 数字 / 字符串三种形态，尽力取出其中的 uid。</summary>
+    private static long ReadOwnerUid(JsonElement owner)
+    {
+        static long Parse(JsonElement v) => v.ValueKind switch
+        {
+            JsonValueKind.Number => v.TryGetInt64(out var n) ? n : 0,
+            JsonValueKind.String => long.TryParse(v.GetString(), out var n) ? n : 0,
+            _ => 0
+        };
+
+        if (owner.ValueKind != JsonValueKind.Object) return Parse(owner);
+        foreach (var name in new[] { "uid", "userId", "user_id", "id" })
+            if (owner.TryGetProperty(name, out var v))
+            {
+                var uid = Parse(v);
+                if (uid != 0) return uid;
+            }
+        return 0;
+    }
+
+    private Dictionary<string, string>? _deviceHomeMap;
+    private DateTime _deviceHomeMapAt;
+    private readonly SemaphoreSlim _deviceHomeMapGate = new(1, 1);
+
+    /// <summary>
+    /// did → 所属家庭 id。
+    /// 「共享设备」接口返回的是账号在全部家庭里能访问的设备，同一账号的第二个家也在里面，
+    /// 合并进当前家庭前只有按各家庭自己的设备列表反查归属，才能把别的家的设备挡掉。
+    /// 结果缓存 10 分钟，切家直接复用。
+    /// </summary>
+    public async Task<IReadOnlyDictionary<string, string>> GetDeviceHomeMapAsync(bool refresh = false)
+    {
+        if (!refresh && _deviceHomeMap != null && DateTime.UtcNow - _deviceHomeMapAt < TimeSpan.FromMinutes(10))
+            return _deviceHomeMap;
+
+        await _deviceHomeMapGate.WaitAsync();
+        try
+        {
+            // 等锁期间别的调用可能已经建好了，再确认一次
+            if (!refresh && _deviceHomeMap != null && DateTime.UtcNow - _deviceHomeMapAt < TimeSpan.FromMinutes(10))
+                return _deviceHomeMap;
+
+            var homes = _homes.Count > 0 ? _homes : await GetHomesAsync();
+            var tasks = homes.Select(async h =>
+            {
+                try { return (HomeId: h.Id, Devices: await GetDevicesAsync(h)); }
+                catch { return (HomeId: h.Id, Devices: new List<MijiaDevice>()); }
+            }).ToList();
+            var results = await Task.WhenAll(tasks);
+
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (homeId, devices) in results)
+                foreach (var d in devices)
+                    if (!string.IsNullOrEmpty(d.Did)) map[d.Did] = homeId;
+
+            _deviceHomeMap = map;
+            _deviceHomeMapAt = DateTime.UtcNow;
+            return map;
+        }
+        finally
+        {
+            _deviceHomeMapGate.Release();
+        }
+    }
+
 
     /// <summary>当前已缓存的家庭列表；先调 GetHomesAsync / GetAllDevicesAsync 才有内容。</summary>
     public IReadOnlyList<MijiaHome> Homes => _homes;
@@ -470,12 +740,15 @@ public class MijiaClient : IDisposable
         foreach (var d in devices)
             if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
 
+        // 云端房间表明确给了这台设备自己的房间（含灯组）：以它为准，米家 App 也是这么显示的。
+        var hasOwnRoom = new HashSet<string>(StringComparer.Ordinal);
         foreach (var d in devices)
         {
             string? name = null;
             if (full.TryGetValue(d.Did, out var exact))
             {
                 name = exact;
+                hasOwnRoom.Add(d.Did);
             }
             else if (SplitBaseDid(d.Did) is { } baseDid &&
                      (full.TryGetValue(baseDid, out var parentRoom) ||
@@ -492,11 +765,13 @@ public class MijiaClient : IDisposable
             if (name != null) d.RoomName = name;
         }
 
-        // 灯组/设备组是虚拟设备：组自己的 roomlist 条目可能与成员灯不在同一房间
-        // （米家里挪过灯、组条目没跟着更新），此时以成员的实际房间为准，
-        // 否则整组灯会被藏到错误房间，真正的房间里一盏都看不到。
+        // 灯组/设备组是虚拟设备：房间表里没有它自己的条目时（有的组根本不在 roomlist 里），
+        // 按组内成员的实际房间兜底，否则整组灯会躲进「未分配房间」。
+        // 有自己条目的组不再用成员投票覆盖：米家允许组和成员分属不同房间，
+        // 组条目才是用户在米家里看到的那间房。
         foreach (var group in devices.Where(x => x.IsGroup && x.GroupMembers.Count > 0))
         {
+            if (hasOwnRoom.Contains(group.Did)) continue;
             var memberRooms = new List<string>();
             foreach (var memberDid in group.GroupMembers)
             {
@@ -521,7 +796,7 @@ public class MijiaClient : IDisposable
     }
 
     /// <summary>&lt;parent&gt;.sN（N 是纯数字）才返回父 did；group.xxx、blt.3.x 不拆。</summary>
-    private static string? SplitBaseDid(string did)
+    internal static string? SplitBaseDid(string did)
     {
         var dot = did.LastIndexOf(".s", StringComparison.Ordinal);
         if (dot <= 0) return null;
@@ -539,7 +814,7 @@ public class MijiaClient : IDisposable
             var list = new List<MijiaScene>();
             var r = await RequestAsync(SceneListUri, new
             {
-                app_version = 12, get_type = 2, home_id = h.Id, owner_uid = h.Uid
+                app_version = SceneAppVersion, get_type = 2, home_id = h.Id, owner_uid = h.Uid
             });
             if (r.TryGetProperty("manual_scene_info_list", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
@@ -621,14 +896,21 @@ public class MijiaClient : IDisposable
 
     // ===== 场景 / 自动化全量（2026-11 探针实测结论） =====
     // 两个接口必须一起拿，各缺一半：
-    //   GetSimpleSceneList(app_version=12,get_type=2)
+    //   GetSimpleSceneList(app_version=N,get_type=2)
     //     → manual_scene_info_list / auto_scene_info_list 分类准确（12 手动 + N 自动化），
     //       且每条已带 scene_action（设备/动作/属性值）与 enable；
     //       但自动化只有 first_trigger，拿不到完整且/或条件与生效时段。
-    //   GetSceneList(app_version=12,get_type=2)
+    //   GetSceneList(app_version=N,get_type=2)
     //     → scene_info_list 是全集详情（scene_trigger / scene_condition / scene_action / timewindow / room_id），
     //       但它的 type 字段语义混乱（手动自动化混在一起），且不带 get_type 参数会漏条目。
     // 所以：分类听 Simple，详情听 SceneList，按 scene_id 合并。
+    //
+    // app_version 是**服务端的内容过滤器**（2026-12-03 实测）：同一个家庭同一个接口，
+    // v12/v13 返回 70 条自动化，v14 起 71 条——米家用新版 App 建的自动化（带条件分支、
+    // 多触发设备等新特性）在旧版本号下整条不下发，表现为「米家里有、这里没有」。
+    // 所以这里统一用 14（能拿到新特性的最低版本），不要退回 12。
+
+    private const int SceneAppVersion = 14;
 
     private const string SceneFullListUri = "/appgateway/miot/appsceneservice/AppSceneService/GetSceneList";
     private const string SceneStatusUri = "/appgateway/miot/appsceneservice/AppSceneService/SetSceneStatus";
@@ -653,7 +935,7 @@ public class MijiaClient : IDisposable
         {
             var raw = await TryRawAsync(SceneListUri, new
             {
-                app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+                app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
             });
             if (Unwrap(raw) is not { } result) continue;
 
@@ -679,7 +961,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid ?? 0;
         var r = await RequestAsync(SceneStatusUri, new
         {
-            app_version = 12,
+            app_version = SceneAppVersion,
             scene_id = scene.SceneId,
             enable,
             status = enable ? 1 : 0,
@@ -725,7 +1007,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid ?? 0;
         await RequestAsync(SceneDeleteUri, new
         {
-            app_version = 12,
+            app_version = SceneAppVersion,
             scene_id = scene.SceneId,
             home_id = scene.HomeId,
             owner_uid = owner
@@ -745,7 +1027,7 @@ public class MijiaClient : IDisposable
         var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid
                     ?? (long.TryParse(body["uid"]?.ToString(), out var u) ? u : 0);
 
-        body["app_version"] = 12;
+        body["app_version"] = SceneAppVersion;
         body["home_id"] = scene.HomeId;
         body["owner_uid"] = owner;
         if (body["uid"] == null) body["uid"] = owner.ToString();
@@ -776,11 +1058,11 @@ public class MijiaClient : IDisposable
     {
         var simpleTask = TryRawAsync(SceneListUri, new
         {
-            app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
         });
         var fullTask = TryRawAsync(SceneFullListUri, new
         {
-            app_version = 12, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
         });
         await Task.WhenAll(simpleTask, fullTask);
 
@@ -865,13 +1147,13 @@ public class MijiaClient : IDisposable
         }
     }
 
-    /// <summary>读属性：did + siid + piid</summary>
-    public async Task<JsonElement> GetPropAsync(string did, int siid, int piid)
+    /// <summary>读属性：did + siid + piid；datasource 默认 1，诊断口可切到 2 / 3 对比云端缓存与设备直读。</summary>
+    public async Task<JsonElement> GetPropAsync(string did, int siid, int piid, int datasource = 1)
     {
         var r = await RequestAsync("/miotspec/prop/get", new
         {
             @params = new[] { new { did, siid, piid } },
-            datasource = 1
+            datasource
         });
         return r[0];
     }
@@ -883,6 +1165,40 @@ public class MijiaClient : IDisposable
         {
             did, force = false, language = "zh_CN"
         });
+    }
+
+    /// <summary>
+    /// 设备事件记录里最近一次发生的时间（unix 秒）。
+    /// Ok=false 表示这次没查成（网络 / 鉴权 / 接口报错），调用方应保持上一次状态；
+    /// Ok=true 且 Latest=null 表示时间窗内确实没有事件。
+    /// 只有事件、没有可读状态的红外人体传感器靠它推「有人 / 无人」；
+    /// key 用规格里的事件编号 siid.eiid（如 2.1008 = 检测到移动）。
+    /// </summary>
+    public async Task<(bool Ok, long? Latest)> GetLatestDeviceEventAsync(
+        string did, string key, int lookbackSeconds, int limit = 20)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var ret = await RequestRawAsync("/user/get_user_device_data", new
+        {
+            did,
+            uid = _auth.Auth.UserId,
+            type = "event",
+            key,
+            time_start = now - Math.Max(60, lookbackSeconds),
+            time_end = now,
+            limit
+        });
+        if (!ret.TryGetProperty("code", out var code) || code.GetInt32() != 0) return (false, null);
+        if (!ret.TryGetProperty("result", out var arr) || arr.ValueKind != JsonValueKind.Array) return (false, null);
+
+        long? latest = null;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (!item.TryGetProperty("time", out var t) || t.ValueKind != JsonValueKind.Number) continue;
+            var value = t.GetInt64();
+            if (latest == null || value > latest) latest = value;
+        }
+        return (true, latest);
     }
 
     /// <summary>
@@ -1076,7 +1392,7 @@ public class MijiaClient : IDisposable
     /// 单条失败（不支持/离线）云端会带负 code，这里跳过，不打断整批。
     /// </summary>
     public async Task<Dictionary<(string Did, int Siid, int Piid), object?>> ReadPropsAsync(
-        IReadOnlyList<(string Did, int Siid, int Piid)> props)
+        IReadOnlyList<(string Did, int Siid, int Piid)> props, int datasource = 1)
     {
         var map = new Dictionary<(string, int, int), object?>();
         for (var start = 0; start < props.Count; start += 40)
@@ -1085,7 +1401,7 @@ public class MijiaClient : IDisposable
             var r = await RequestAsync("/miotspec/prop/get", new
             {
                 @params = chunk.Select(p => new { did = p.Did, siid = p.Siid, piid = p.Piid }).ToArray(),
-                datasource = 1
+                datasource
             });
             if (r.ValueKind != JsonValueKind.Array) continue;
 
@@ -1132,9 +1448,11 @@ public class MijiaClient : IDisposable
             var code = c.GetInt32();
             if (code >= 0) return;
             var msg = item.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
-            throw new Exception(string.IsNullOrEmpty(msg)
-                ? $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code}）"
-                : $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code} {msg}）");
+            throw new DeviceActionRejectedException(
+                string.IsNullOrEmpty(msg)
+                    ? $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code}）"
+                    : $"设备拒绝了动作 siid={siid} aiid={aiid}（code {code} {msg}）",
+                code, siid, aiid);
         }
 
         if (result.ValueKind == JsonValueKind.Array)
@@ -1153,9 +1471,41 @@ public class MijiaClient : IDisposable
     /// <summary>
     /// 小爱文本指令：execute-text-directive 的入参是 [文本, 静默执行]，
     /// 少传第二个参数云端会直接判定入参不合法，音箱不会有任何反应。
+    /// 静默执行只让音箱干活、不回一句应答（连「播放音乐」也不再念话术），
+    /// 界面下发一律走静默；自检（MediaProbe）要听应答才留不静默这条路。
     /// </summary>
-    public async Task SendTextDirectiveAsync(string did, int siid, int aiid, string text)
-        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, false });
+    public async Task SendTextDirectiveAsync(string did, int siid, int aiid, string text, bool silent = false)
+        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silent });
+
+    /// <summary>
+    /// 文本指令的「第二参数按原样下发」版：有的固件把静默标志收成了别的类型
+    /// （布尔 false 回 -704220043 值错误），子码相同但类型不同就得换写法试，
+    /// 所以这里不写死 bool，交给调用方给具体值。
+    /// </summary>
+    public async Task SendTextDirectiveWithFlagAsync(string did, int siid, int aiid, string text, object silentFlag)
+        => await RunActionWithParamsAsync(did, siid, aiid, new object[] { text, silentFlag });
+
+    /// <summary>
+    /// 按设备规格下发小爱文本指令：静默标志是布尔还是整数由规格声明决定，
+    /// 被云端判「值错误」时换下一种写法再试（负 code 表示设备没执行，重试不会重复执行）。
+    /// </summary>
+    public async Task SendTextDirectiveAsync(MijiaDevice device, string text, bool silent)
+    {
+        var flags = device.TextDirectiveSilentFlags(silent);
+        for (var i = 0; i < flags.Count; i++)
+        {
+            try
+            {
+                await SendTextDirectiveWithFlagAsync(device.TargetDid, device.TextDirectiveSiid,
+                    device.TextDirectiveAiid, text, flags[i]);
+                return;
+            }
+            catch (DeviceActionRejectedException ex) when (ex.IsParamValueRejected && i < flags.Count - 1)
+            {
+                // 这种写法这台固件不认，换下一种
+            }
+        }
+    }
 
     private static object? ReadValue(JsonElement v) => v.ValueKind switch
     {
@@ -1264,34 +1614,127 @@ public class MijiaClient : IDisposable
         await SetPropAsync(did, siid, piid, level);
     }
 
-    // ===== 窗帘电机：motor-control 只写（siid=2 / piid=1），0 停 1 开 2 关 =====
+    // ===== 窗帘电机：按设备规格下发（旧型号 2/1，米家 1S 一类在 2/2） =====
     public const int CurtainPause = 0;
     public const int CurtainOpen = 1;
     public const int CurtainClose = 2;
 
-    /// <summary>下发窗帘电机指令：0=暂停、1=打开、2=关闭；siid 用于同一台设备的第二路电机。</summary>
-    public async Task SetCurtainMotorAsync(string did, int motor, int siid = 2)
+    /// <summary>
+    /// 下发窗帘电机指令：0=暂停、1=打开、2=关闭。
+    /// siid/piid 与取值来自规格（<paramref name="schema"/>）；规格没解析到时沿用 2/1、0/1/2。
+    /// </summary>
+    public async Task SetCurtainMotorAsync(string did, int motor, CurtainControlSchema? schema = null)
     {
         if (motor is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(motor), motor, "窗帘电机指令仅支持 0/1/2");
-        await SetPropAsync(did, siid, 1, motor);
+        var siid = schema is { HasMotor: true, MotorSiid: > 0 } ? schema.MotorSiid : 2;
+        var piid = schema is { HasMotor: true, MotorPiid: > 0 } ? schema.MotorPiid : 1;
+        var value = motor switch
+        {
+            CurtainPause => schema?.PauseValue ?? 0,
+            CurtainOpen => schema?.OpenValue ?? 1,
+            CurtainClose => schema?.CloseValue ?? 2,
+            _ => 0,
+        };
+        await SetPropAsync(did, siid, piid, value);
     }
 
     /// <summary>兼容卡片快捷开关：true 打开、false 关闭（不发暂停）。</summary>
-    public Task SetCurtainAsync(string did, bool open, int siid = 2) =>
-        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose, siid);
+    public Task SetCurtainAsync(string did, bool open, CurtainControlSchema? schema = null) =>
+        SetCurtainMotorAsync(did, open ? CurtainOpen : CurtainClose, schema);
 
-    /// <summary>读窗帘当前开合度 0–100（默认 siid=2 / piid=3，只读位置百分比）。</summary>
-    public async Task<int?> GetCurtainPositionAsync(string did, int siid = 2)
+    /// <summary>下发单个分控电机（左帘 / 右帘 / 前帘 / 后帘…）：siid/piid 与开合值取该通道自己的。</summary>
+    public async Task SetCurtainMotorAsync(string did, int motor, CurtainChannel channel)
     {
+        if (motor is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(motor), motor, "窗帘电机指令仅支持 0/1/2");
+        if (channel.MotorSiid <= 0 || channel.MotorPiid <= 0)
+            throw new NotSupportedException($"未解析到{channel.Label}的电机指令");
+        var value = motor switch
+        {
+            CurtainPause => channel.PauseValue,
+            CurtainOpen => channel.OpenValue,
+            CurtainClose => channel.CloseValue,
+            _ => 0,
+        };
+        await SetPropAsync(did, channel.MotorSiid, channel.MotorPiid, value);
+    }
+
+    /// <summary>读某个分控的当前开合度 0–100；该通道没有位置能力时返回 null。</summary>
+    public async Task<int?> GetCurtainPositionAsync(string did, CurtainChannel channel)
+    {
+        if (!channel.HasPosition || channel.PositionSiid <= 0 || channel.PositionPiid <= 0) return null;
         try
         {
-            var m = await GetPropsAsync(did, (siid, 3));
-            if (!m.TryGetValue(siid * 1000 + 3, out var v) || v == null) return null;
+            var m = await GetPropsAsync(did, (channel.PositionSiid, channel.PositionPiid));
+            if (!m.TryGetValue(channel.PositionSiid * 1000 + channel.PositionPiid, out var v) || v == null) return null;
             return Math.Clamp(ToInt(v, 0), 0, 100);
         }
         catch
         {
             return null;
+        }
+    }
+
+    /// <summary>把某个分控开到指定开合度：写该通道自己的 target-position。</summary>
+    public async Task SetCurtainPositionAsync(string did, int position, CurtainChannel channel)
+    {
+        if (!channel.HasTarget || channel.TargetSiid <= 0 || channel.TargetPiid <= 0)
+            throw new NotSupportedException($"该窗帘的{channel.Label}不支持指定开合度");
+
+        var min = (int)Math.Round(channel.TargetMin);
+        var max = (int)Math.Round(channel.TargetMax);
+        if (max < min) (min, max) = (0, 100);
+        await SetPropAsync(did, channel.TargetSiid, channel.TargetPiid, Math.Clamp(position, min, max));
+    }
+
+    /// <summary>读窗帘当前开合度 0–100（位置属性的 siid/piid 按规格解析；没有位置属性时返回 null）。</summary>
+    public async Task<int?> GetCurtainPositionAsync(string did, CurtainControlSchema? schema = null)
+    {
+        if (schema is { HasPosition: false }) return null;
+        var refs = schema?.PositionRefs.ToList();
+        if (refs is not { Count: > 0 })
+            refs = new List<CurtainPositionRef> { new() { Siid = 2, Piid = 3 } };
+        var values = new List<int>();
+        foreach (var key in refs.Where(r => r.Siid > 0 && r.Piid > 0))
+        {
+            try
+            {
+                var m = await GetPropsAsync(did, (key.Siid, key.Piid));
+                if (m.TryGetValue(key.Siid * 1000 + key.Piid, out var v) && v != null)
+                    values.Add(Math.Clamp(ToInt(v, 0), 0, 100));
+            }
+            catch
+            {
+                // 某一路读不回来就按其余几路算，不因为一扇窗没上报就整台没读数
+            }
+        }
+        return values.Count > 0 ? (int)Math.Round(values.Average()) : null;
+    }
+
+    /// <summary>
+    /// 把窗帘开到指定开合度（0=关、100=开）：写规格里的 target-position，电机自己走到位。
+    /// 规格没有可写设定位置的型号直接抛 NotSupported，别退化成「开一下再暂停」的估算——云端只在停稳后上报位置，
+    /// 运动中根本读不到走到哪了，靠轮询刹不住车。
+    /// </summary>
+    public async Task SetCurtainPositionAsync(string did, int position, CurtainControlSchema? schema = null)
+    {
+        if (schema is not { HasTarget: true } || schema.TargetSiid <= 0 || schema.TargetPiid <= 0)
+            throw new NotSupportedException("该窗帘不支持指定开合度");
+
+        var min = (int)Math.Round(schema.TargetMin);
+        var max = (int)Math.Round(schema.TargetMax);
+        if (max < min) (min, max) = (0, 100);
+        var value = Math.Clamp(position, min, max);
+        await SetPropAsync(did, schema.TargetSiid, schema.TargetPiid, value);
+
+        // 一机多扇窗（易慧家系统窗的 a / b 两路）：整窗开度要每扇一起写，
+        // 只写第一路会变成一扇动、一扇不动
+        foreach (var extra in schema.ExtraTargets)
+        {
+            if (extra.Siid <= 0 || extra.Piid <= 0) continue;
+            var emin = (int)Math.Round(extra.Min);
+            var emax = (int)Math.Round(extra.Max);
+            if (emax < emin) (emin, emax) = (0, 100);
+            await SetPropAsync(did, extra.Siid, extra.Piid, Math.Clamp(position, emin, emax));
         }
     }
 
@@ -1382,3 +1825,26 @@ public class MijiaClient : IDisposable
 /// 失败时 <c>Code</c>/<c>Message</c> 带上云端原始错误，便于区分「key 不对」和「接口不可用」。</summary>
 public sealed record StatSeries(bool Ok, IReadOnlyList<(DateTime Time, double Value)> Items,
     int Code = 0, string Message = "");
+
+/// <summary>
+/// 云端按条目回负 code：设备/规格层面没收下这条动作。带上原始 code，
+/// 调用方按 code 分辨「参数值不被这台设备接受」还是「根本没执行」，不要靠匹配错误文案。
+/// 常见：-704220025 参数个数不匹配、-704220035 参数错误、-704220043 值错误。
+/// </summary>
+public sealed class DeviceActionRejectedException : Exception
+{
+    public int Code { get; }
+    public int Siid { get; }
+    public int Aiid { get; }
+
+    public DeviceActionRejectedException(string message, int code, int siid, int aiid) : base(message)
+    {
+        Code = code;
+        Siid = siid;
+        Aiid = aiid;
+    }
+
+    /// <summary>是不是「第二个入参（静默标志）这台设备不认」：值错误 / 参数错误。</summary>
+    public bool IsParamValueRejected => Code is -704220043 or -704220035;
+}
+

@@ -14,6 +14,8 @@
             <conv:NavCustomVisibleConverter x:Key="NavCustomVisible" />
             <conv:NavIconOpacityConverter x:Key="NavIconOpacity" />
             <conv:DeviceIconConverter x:Key="DeviceIcon" />
+            <!-- 首页天气胶囊：WMO 天气代码 → 天气图标 -->
+            <conv:WeatherIconConverter x:Key="WeatherIcon" />
             <!-- 场景编辑：执行顺序卡片行首图标（设备沿用设备卡同款，其余按动作类型取语义图标） -->
             <conv:SceneRowIconConverter x:Key="SceneRowIcon" />
 </ResourceDictionary>

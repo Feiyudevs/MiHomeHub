@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:views="clr-namespace:MiHomeHub.Views"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.WeatherCityDialogView"
+             x:DataType="vm:MainViewModel">
+    <!-- 主界面里的城市弹窗（点首页天气胶囊唤出）：这一层只负责「遮罩 + 卡片」的外壳，
+         正文、搜索与点选都在 WeatherCityPickerView（桌面天气卡的独立小窗用的是同一份正文） -->
+    <ctl:DialogPopup CardWidth="430" CardMaxHeight="620"
+                     Title="切换城市"
+                     IsOpen="{Binding WeatherPickerOpen}"
+                     CloseCommand="{Binding CloseWeatherPickerCommand}"
+                     KeyDown="OnDialogKeyDown">
+        <views:WeatherCityPickerView x:Name="Picker" />
+    </ctl:DialogPopup>
+</UserControl>

@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -59,6 +60,16 @@ public partial class DesktopMenuWindow : Window
         DesktopLog.Write($"[menu] Deactivated age={age:F0}ms");
         if (age < 300) return;
         Close();
+    }
+
+    /// <summary>
+    /// 菜单收起时把「一键智能排序」的确认态撤掉：点了第一下又没点第二下就关掉菜单，
+    /// 下次打开还得是静息文案，红字的确认态不能留到下一轮。
+    /// </summary>
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        Target?.ResetSortConfirm();
     }
 
     protected override void OnOpened(EventArgs e)
@@ -133,6 +144,10 @@ public partial class DesktopMenuWindow : Window
                 Close();
                 vm.OpenAppearanceCommand.Execute(null);
                 break;
+            case "bulklock":
+                Close();
+                vm.BulkLockCommand.Execute(null);
+                break;
             case "resetsize":
                 Close();
                 DesktopHost.ResetZoneSize(vm);
@@ -143,7 +158,7 @@ public partial class DesktopMenuWindow : Window
                 break;
             case "smartsort":
                 vm.SmartSortCommand.Execute(null);
-                // 第一次点只是进入确认态（文案变成「确认重排？」），菜单留着让用户再点一次；
+                // 第一次点只是进入确认态（文案变成「确认重排布局？」），菜单留着让用户再点一次；
                 // 真正重排后才关掉。
                 if (!vm.IsAwaitingSmartSortConfirm) Close();
                 break;

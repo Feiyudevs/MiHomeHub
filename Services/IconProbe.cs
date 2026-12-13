@@ -291,7 +291,8 @@ internal static class IconProbe
     {
         try
         {
-            var path = Path.Combine(AppPaths.Dir, "icon-probe.txt");
+            var path = Path.Combine(AppPaths.DiagnosticsDir, "icon-probe.txt");
+            Directory.CreateDirectory(AppPaths.DiagnosticsDir);
             File.WriteAllText(path, Sb.ToString(), new UTF8Encoding(false));
             Console.WriteLine($"已写入 {path}");
         }

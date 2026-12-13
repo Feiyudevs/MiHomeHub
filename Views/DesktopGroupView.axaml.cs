@@ -20,6 +20,7 @@ using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.Widgets;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -36,11 +37,13 @@ public partial class DesktopGroupView : UserControl
     private const double DragThreshold = 4;
 
     /// <summary>
-    /// 分区宫格单卡最小宽度（DIP），跟当前宽度档走（<see cref="DesktopCardSize.BigWidth"/>）。
-    /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」。
-    /// 实际宫格面板的 MinItemWidth 由 DesktopDevicesPanel 按同一个值设置。
+    /// 分区宫格单卡最小宽度（DIP）：与大卡的最小宽度同档（<see cref="DesktopCardSize.CardMinWidth"/>）。
+    /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」；
+    /// 实际宫格面板的 MinItemWidth 写在 DesktopDevicesPanel 的模板里，与这里同一个数。
+    /// 不能取 <see cref="DesktopCardSize.BigWidth"/>（400）：分区宽度上限只有 800，
+    /// 减掉左右内距后一个格子都放不下 400×2，宫格就永远只剩一列、拖多宽都不出第二列。
     /// </summary>
-    public static double CardMinWidth => DesktopCardSize.BigWidth;
+    public static double CardMinWidth => DesktopCardSize.CardMinWidth;
 
     private bool _pressed;
     private bool _moved;
@@ -74,9 +77,6 @@ public partial class DesktopGroupView : UserControl
     private DateTime _pointerLeftAtUtc;
     /// <summary>上次由悬停自动展开的时刻，default = 无。</summary>
     private DateTime _hoverExpandedAtUtc;
-
-    // 多个分区同时折叠/关闭时合并回收；静态回调不捕获被卸载的 View 或设备树。
-    private static IDisposable? _contentReleaseTrim;
 
     public DesktopGroupWindow? Host { get; set; }
 
@@ -191,6 +191,10 @@ public partial class DesktopGroupView : UserControl
         Header.IsVisible = _zone is { } zone && (((!zone.IsMedia && !zone.IsAc && !zone.IsCamera) || zone.Collapsed));
         if (_zone is not { ContentVisible: true } activeZone)
         {
+            // 设备分区的内容树留着：折叠时窗口已经裁到标题栏，展开时直接复用这面宫格，
+            // 不用重建（重建设备卡就是展开那一下卡顿的主因）。媒体 / 空调 / 监控折叠后仍卸载，
+            // 否则播放器与摄像头画面会在收起状态下继续跑。
+            if (_zone is DesktopGroupVm && ZoneContentHost.Child is not null) return;
             UnloadZoneContent();
             return;
         }
@@ -201,9 +205,12 @@ public partial class DesktopGroupView : UserControl
             ? Avalonia.Layout.VerticalAlignment.Stretch
             : Avalonia.Layout.VerticalAlignment.Top;
 
+        // 设备分区（设备卡 + 场景卡）套一层纵向滚动：手拉过高度之后窗口不再随内容长高，
+        // 卡片一多就顶出卡面被 ClipToBounds 裁掉，后面的设备永远看不到（也滑不到）。
+        // 没定高时窗口仍由 SizeToContent=Height 按内容撑高、量的是无限高约束，这层滚动条形同虚设。
         Control? content = activeZone switch
         {
-            DesktopGroupVm => new DesktopDevicesPanel(),
+            DesktopGroupVm => Scrollable(new DesktopDevicesPanel()),
             DesktopMediaVm => new DesktopMediaPanel(),
             DesktopAcVm => new DesktopAcPanel(),
             // 监控分区：画面走内置解码（macOS 用 VideoToolbox），两端同一套面板
@@ -214,6 +221,19 @@ public partial class DesktopGroupView : UserControl
         content.DataContext = activeZone;
         ZoneContentHost.Child = content;
     }
+
+    /// <summary>
+    /// 给分区内容套一层纵向滚动条：滚动条只在内容真的放不下时出现（全局样式是 8px 胶囊、悬停才亮）。
+    /// 横向一律关掉 —— 分区宽度由用户自己拉，卡片宫格会按宽度重排列数，不该出现左右滑。
+    /// </summary>
+    private static ScrollViewer Scrollable(Control child) => new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        // 滚到最底时最后一行卡片不贴着卡面被切一半
+        Padding = new Thickness(0, 0, 0, 2),
+        Content = child,
+    };
 
     private void UnloadZoneContent()
     {
@@ -229,13 +249,8 @@ public partial class DesktopGroupView : UserControl
         }
         content.DataContext = null;
 
-        // 保留既有 90ms 淡出时序；到这里才请求回收，旧子树不会被 GC 任务闭包保留。
-        _contentReleaseTrim?.Dispose();
-        _contentReleaseTrim = DispatcherTimer.RunOnce(static () =>
-        {
-            _contentReleaseTrim = null;
-            MemoryTrimmer.TrimReleasedUi();
-        }, TimeSpan.FromMilliseconds(250));
+        // 这里不再顺手做一次全量 GC：关闭 / 解散分区后 250ms 突然压 LOH 会暂停所有托管线程，
+        // 表现为鼠标顿几帧到半秒。内容树已经断开，交给 CLR 在后台按需回收即可。
     }
 
     /// <summary>被「加号」重复唤出时闪一下，让用户看清分区在哪。</summary>
@@ -285,6 +300,16 @@ public partial class DesktopGroupView : UserControl
     {
         if (!_pressed) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 锁定位置：只保留点击折叠 / 双击改名，不再把按下变成拖动。
+        // 手已经明显移动过就记成拖动，松手时别再当成一次单击把分区折叠掉。
+        if (_zone?.IsLocked == true)
+        {
+            var lockedPoint = e.GetPosition(this);
+            if (Math.Abs(lockedPoint.X - _pressPoint.X) >= DragThreshold
+                || Math.Abs(lockedPoint.Y - _pressPoint.Y) >= DragThreshold)
+                _moved = true;
+            return;
+        }
 
         if (!_moved)
         {
@@ -581,6 +606,8 @@ public partial class DesktopGroupView : UserControl
             Host?.EndDrag();
             return;
         }
+        // 锁定位置：整张卡面不再跟手（媒体 / 空调 / 监控分区都吃这条）
+        if (_zone?.IsLocked == true) return;
 
         if (!_bodyMoved)
         {
@@ -716,8 +743,12 @@ public partial class DesktopGroupView : UserControl
 
     // ================= 左右缘宽度拉伸 =================
 
+    /// <summary>锁定位置时四周都不接拉伸手势（热区已隐藏，这里再兜一层）。</summary>
+    private bool IsResizeLocked => DataContext is DesktopZoneVm { IsLocked: true };
+
     private void OnResizePressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         Host?.BeginResize(fromLeft: false);
         if (sender is Control c) e.Pointer.Capture(c);
@@ -742,6 +773,7 @@ public partial class DesktopGroupView : UserControl
 
     private void OnResizeLeftPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         Host?.BeginResize(fromLeft: true);
         if (sender is Control c) e.Pointer.Capture(c);
@@ -778,6 +810,7 @@ public partial class DesktopGroupView : UserControl
     /// </summary>
     private void BeginHeightResize(object? sender, PointerPressedEventArgs e, bool fromTop)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control c) return;
         Host?.BeginHeightResize(fromTop);
@@ -805,10 +838,14 @@ public partial class DesktopGroupView : UserControl
 
     private void OnCornerPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (IsResizeLocked) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control c) return;
+        // Tag 是 "TL" / "TR" / "BL" / "BR"：左边看末位 L（左上、左下都不是以 L 开头），
+        // 上边看首位 T。用 Contains 判两位，以后再调标签顺序也不会把左半边判成右边，
+        // 那样窗口不改 X、只在右缘长出宽高，指针就在角上「不跟手」。
         var tag = c.Tag as string ?? "";
-        Host?.BeginCornerResize(fromLeft: tag.StartsWith('L'), fromTop: tag.StartsWith('T'));
+        Host?.BeginCornerResize(fromLeft: tag.Contains('L'), fromTop: tag.Contains('T'));
         e.Pointer.Capture(c);
         e.Handled = true;
     }

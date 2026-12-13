@@ -49,7 +49,7 @@ internal static class TriggerProbe
     /// </summary>
     public static async Task RunTriggerTestAsync(string? wantDid)
     {
-        _dir = Path.Combine(AppPaths.Dir, "trigger-test");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "trigger-test");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { } }
 
@@ -165,7 +165,7 @@ internal static class TriggerProbe
     /// </summary>
     public static async Task RunCatalogTestAsync(string? wantDid)
     {
-        _dir = Path.Combine(AppPaths.Dir, "trigger-e2e");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "trigger-e2e");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir)) { try { File.Delete(f); } catch { } }
 
@@ -334,7 +334,7 @@ internal static class TriggerProbe
 
     public static async Task RunAsync(string? wantDid)
     {
-        _dir = Path.Combine(AppPaths.Dir, "trigger-probe");
+        _dir = Path.Combine(AppPaths.DiagnosticsDir, "trigger-probe");
         Directory.CreateDirectory(_dir);
         foreach (var f in Directory.GetFiles(_dir))
         {

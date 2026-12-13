@@ -61,6 +61,9 @@ public partial class DesktopGroupPickWindow : Window
         Height = Math.Max(360, size.Height);
         Position = _owner.PointToScreen(new Point(0, 0));
 
+        // 遮罩只压主窗口的圆角卡片：四周放投影的留白不该被压暗
+        OverlayWindowChrome.AlignPopup(Card, _owner);
+
         Card.CardWidth = Math.Min(460, Math.Max(340, Width - EdgePadding));
         Card.CardMaxHeight = Math.Max(320, Height - EdgePadding);
     }
@@ -69,9 +72,13 @@ public partial class DesktopGroupPickWindow : Window
 
     private void OnOwnerResized(object? sender, SizeChangedEventArgs e) => ApplyBounds();
 
-    /// <summary>展开新建分区后把光标放进名称输入框，直接输入即可。</summary>
+    /// <summary>
+    /// 展开新建分区后把光标放进名称输入框，直接输入即可。
+    /// 输入框在列表末尾，分区多时要先滚到位，否则点了左下角按钮看不到输入框。
+    /// </summary>
     private void FocusName() => Dispatcher.UIThread.Post(() =>
     {
+        NameBox.BringIntoView();
         NameBox.Focus();
         NameBox.SelectAll();
     }, DispatcherPriority.Input);

@@ -36,6 +36,9 @@ public class MijiaScene
     [JsonPropertyName("update_time")] public string UpdateTime { get; set; } = "";
 
     [JsonPropertyName("scene_action")] public SceneActionGroup? Action { get; set; }
+
+    /// <summary>自动化的「否则」分支（米家 14 版起支持 if/else），没有这条字段就是普通自动化。</summary>
+    [JsonPropertyName("scene_else_action")] public SceneActionGroup? ElseAction { get; set; }
     [JsonPropertyName("scene_trigger")] public SceneTriggerGroup? Trigger { get; set; }
     [JsonPropertyName("scene_condition")] public SceneConditionGroup? Condition { get; set; }
     [JsonPropertyName("timewindow")] public SceneTimeWindow? TimeWindow { get; set; }
@@ -199,6 +202,12 @@ public class SceneActionItem
     [JsonIgnore] public IReadOnlyList<ScenePropWrite> Writes => Payload?.PropWrites ?? Array.Empty<ScenePropWrite>();
 
     /// <summary>
+    /// 设备动作（command=action）：只给 siid + aiid，不写任何属性。
+    /// 灯的「开 / 关」、窗帘开合、空调模式这类都走它——按键要能真的动起来，就不能只认 set_properties。
+    /// </summary>
+    [JsonIgnore] public SceneActionRef? ActionRef => Payload?.ActionRef;
+
+    /// <summary>
     /// 设备组批量动作（type=4「全屋照明」一类）不写 payload.did，只在 value.filter_dids
     /// 里点名参与的设备；这些也是本条场景的控制对象，建索引时要一起算上。
     /// </summary>
@@ -335,6 +344,58 @@ public class SceneActionPayload
             return _writes;
         }
     }
+
+    [JsonIgnore] private SceneActionRef? _actionRef;
+    [JsonIgnore] private bool _actionRefParsed;
+
+    /// <summary>
+    /// 设备动作（command=action）：value 里是 {did, siid, aiid, in}。
+    /// 这类动作不写属性，只有 siid + aiid，走的是 /miotspec/action。
+    /// </summary>
+    [JsonIgnore]
+    public SceneActionRef? ActionRef
+    {
+        get
+        {
+            if (_actionRefParsed) return _actionRef;
+            _actionRefParsed = true;
+            if (!string.Equals(Command, "action", StringComparison.Ordinal)) return _actionRef = null;
+
+            JsonElement? body = null;
+            if (Value is { ValueKind: JsonValueKind.Object } v) body = v;
+            else if (ValueJson is { ValueKind: JsonValueKind.Object } vj) body = vj;
+            if (body is not { } e) return _actionRef = null;
+
+            if (!e.TryGetProperty("siid", out var siidEl) || siidEl.ValueKind != JsonValueKind.Number) return _actionRef = null;
+            if (!e.TryGetProperty("aiid", out var aiidEl) || aiidEl.ValueKind != JsonValueKind.Number) return _actionRef = null;
+
+            var actionDid = e.TryGetProperty("did", out var d) && d.ValueKind == JsonValueKind.String
+                ? d.GetString()
+                : null;
+            JsonElement? input = e.TryGetProperty("in", out var inEl) && inEl.ValueKind == JsonValueKind.Array
+                ? inEl.Clone()
+                : null;
+
+            return _actionRef = new SceneActionRef
+            {
+                Did = string.IsNullOrWhiteSpace(actionDid) ? Did : actionDid,
+                Siid = siidEl.GetInt32(),
+                Aiid = aiidEl.GetInt32(),
+                Input = input
+            };
+        }
+    }
+}
+
+/// <summary>一条设备动作：did + siid + aiid，可选入参（in）。</summary>
+public sealed class SceneActionRef
+{
+    public string? Did { get; init; }
+    public int Siid { get; init; }
+    public int Aiid { get; init; }
+
+    /// <summary>动作入参（原始数组）：空调温度、文本指令的文本等都放这里。</summary>
+    public JsonElement? Input { get; init; }
 }
 
 /// <summary>动作里的一条属性写入目标（A 阶段只用于展示，B 阶段可直接下发）。</summary>
@@ -390,6 +451,77 @@ public class SceneTrigger
     [JsonPropertyName("value")] public string Value { get; set; } = "";
     [JsonPropertyName("order")] public int Order { get; set; }
 
+    /// <summary>
+    /// 触发条件的出参筛选：无线按键 / 遥控器把「哪个键、哪种手势」写在 sub_props.attr 里。
+    /// 同一个 event 键能拆成多路按键，只按 key 匹配会把四键的自动化混成一堆。
+    /// </summary>
+    [JsonPropertyName("value_json")] public JsonElement? ValueJson { get; set; }
+
+    [JsonIgnore] private IReadOnlyList<SceneSubProp>? _subProps;
+
+    /// <summary>sub_props 里逐个属性的期望值；没有筛选条件时为空。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<SceneSubProp> SubProps
+    {
+        get
+        {
+            if (_subProps != null) return _subProps;
+            var list = new List<SceneSubProp>();
+            switch (ValueJson)
+            {
+                case { ValueKind: JsonValueKind.Object } obj:
+                    ReadSubProps(obj, list);
+                    break;
+                case { ValueKind: JsonValueKind.String } str:
+                    // 少数接口把 value_json 再套一层字符串
+                    var text = str.GetString();
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(text);
+                            ReadSubProps(doc.RootElement, list);
+                        }
+                        catch (JsonException) { }
+                    }
+                    break;
+            }
+            return _subProps = list;
+        }
+    }
+
+    private static void ReadSubProps(JsonElement root, List<SceneSubProp> list)
+    {
+        if (!root.TryGetProperty("sub_props", out var group) || group.ValueKind != JsonValueKind.Object) return;
+        if (!group.TryGetProperty("attr", out var attrs) || attrs.ValueKind != JsonValueKind.Array) return;
+
+        foreach (var attr in attrs.EnumerateArray())
+        {
+            if (attr.ValueKind != JsonValueKind.Object) continue;
+            if (!attr.TryGetProperty("key", out var keyEl) || keyEl.ValueKind != JsonValueKind.String) continue;
+            if (!TryParsePropKey(keyEl.GetString(), out var siid, out var piid)) continue;
+            if (!attr.TryGetProperty("value", out var valueEl)) continue;
+
+            list.Add(new SceneSubProp(siid, piid, valueEl.ValueKind switch
+            {
+                JsonValueKind.String => valueEl.GetString() ?? "",
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                _ => valueEl.GetRawText()
+            }));
+        }
+    }
+
+    /// <summary>prop.&lt;siid&gt;.&lt;piid&gt; 或 prop.&lt;model&gt;.&lt;siid&gt;.&lt;piid&gt; 取后两段。</summary>
+    private static bool TryParsePropKey(string? key, out int siid, out int piid)
+    {
+        siid = piid = 0;
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var parts = key.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3) return false;
+        return int.TryParse(parts[^2], out siid) && int.TryParse(parts[^1], out piid);
+    }
+
     /// <summary>触发源设备 did（device 类型才有）。</summary>
     [JsonIgnore] public string? DeviceDid => Extra?.Did;
 
@@ -404,6 +536,9 @@ public class SceneTrigger
         _ => string.IsNullOrEmpty(Name) ? Src : Name
     };
 }
+
+/// <summary>触发条件里的一条出参筛选（key 形如 prop.&lt;model&gt;.2.3，value 是期望值）。</summary>
+public readonly record struct SceneSubProp(int Siid, int Piid, string Value);
 
 /// <summary>触发条件的附加信息：设备名、did、型号；定时类里 Extra 可能是 cron 字符串。</summary>
 public class SceneTriggerExtra

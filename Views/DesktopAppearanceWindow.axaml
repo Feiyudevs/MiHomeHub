@@ -15,6 +15,27 @@
         Background="Transparent"
         RenderOptions.TextRenderingMode="Antialias">
 
+    <Window.Resources>
+        <!-- 预设色块模板：背景色与前景色两行共用同一份，选中环只切可见性 -->
+        <DataTemplate x:Key="ColorSwatchTemplate" x:DataType="vm:ColorSwatch">
+            <Button Classes="Swatch"
+                    Tag="{Binding Hex}" Click="OnSwatchClick"
+                    ToolTip.Tip="{Binding Hex}">
+                <Panel>
+                    <!-- 色点 -->
+                    <Border Width="20" Height="20" CornerRadius="10"
+                            Background="{Binding Brush}"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" />
+                    <!-- 选中环：只切可见性，避免再和主题样式抢属性 -->
+                    <Border Width="26" Height="26" CornerRadius="13"
+                            BorderThickness="2"
+                            BorderBrush="{DynamicResource AccentBrush}"
+                            IsVisible="{Binding IsSelected}" />
+                </Panel>
+            </Button>
+        </DataTemplate>
+    </Window.Resources>
+
     <Window.Styles>
         <!-- 预设色块：按钮本身完全透明，色点与选中环都是内层 Border。
              不依赖 Button 的 BorderBrush —— Fluent 模板把边框画在 ContentPresenter 上，
@@ -46,61 +67,75 @@
     <ctl:DialogPopup CardWidth="472" CardMaxHeight="600"
                      CanDrag="True"
                      Title="桌面组件外观"
-                     Subtitle="背景 · 透明度 · 排列"
+                     Subtitle="背景 · 前景 · 透明度 · 排列"
                      IsOpen="True" CloseCommand="{Binding CloseCommand}">
         <ctl:DialogPopup.Resources>
             <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
         </ctl:DialogPopup.Resources>
 
         <StackPanel Spacing="16">
-            <!-- 背景色 -->
+            <!-- 配色：背景色 + 前景色（文字 / 图标），恢复默认同时管这两项 -->
             <Border Classes="Card">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Text="背景" FontSize="13.5" FontWeight="Normal"
+                        <TextBlock Text="配色" FontSize="13.5" FontWeight="Normal"
                                    Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                         <Button Grid.Column="1" Classes="BtnGhost" Height="26" Padding="10,0" FontSize="11.5"
                                 Content="恢复默认" Command="{Binding RestoreDefaultCommand}" />
                     </Grid>
-                    <!-- 预设色板：Zonex 同款 7 色 + 一支纸白，点一下即设为分区底色（并自动关掉「跟随主题」）；
-                         最右的多色渐变圆点是自定义调色盘入口 -->
-                    <StackPanel Orientation="Horizontal" Spacing="7">
-                        <ItemsControl ItemsSource="{Binding Presets}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="7" />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:ColorSwatch">
-                                    <Button Classes="Swatch"
-                                            Tag="{Binding Hex}" Click="OnSwatchClick"
-                                            ToolTip.Tip="{Binding Hex}">
-                                        <Panel>
-                                            <!-- 色点 -->
-                                            <Border Width="20" Height="20" CornerRadius="10"
-                                                    Background="{Binding Brush}"
-                                                    BorderThickness="1" BorderBrush="#33FFFFFF" />
-                                            <!-- 选中环：只切可见性，避免再和主题样式抢属性 -->
-                                            <Border Width="26" Height="26" CornerRadius="13"
-                                                    BorderThickness="2"
-                                                    BorderBrush="{DynamicResource AccentBrush}"
-                                                    IsVisible="{Binding IsSelected}" />
-                                        </Panel>
-                                    </Button>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <!-- 多色渐变圆点＝自定义取色入口（和图标选择窗里那颗按钮同一套）：
-                             取过调色盘里的颜色后它才换成该颜色的实心点，选中时描边加粗 -->
-                        <Button Classes="ColorOrb"
-                                Classes.on="{Binding IsCustomColorSelected}"
-                                Background="{Binding CustomColorBrush}"
-                                Click="OnCustomColorClick"
-                                ToolTip.Tip="自定义颜色（打开调色盘）" />
-                    </StackPanel>
+                    <!-- 背景色一行：左侧标签与下面「前景色」那行对齐，色板起排位置也一致 -->
+                    <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Text="背景色" FontSize="12.5" FontWeight="Normal" Margin="0,0,10,0"
+                                   Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7">
+                            <ItemsControl ItemsSource="{Binding Presets}"
+                                          ItemTemplate="{StaticResource ColorSwatchTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="7" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <!-- 多色渐变圆点＝自定义取色入口（和图标选择窗里那颗按钮同一套）：
+                                 取过调色盘里的颜色后它才换成该颜色的实心点，选中时描边加粗 -->
+                            <Button Classes="ColorOrb"
+                                    Classes.on="{Binding IsCustomColorSelected}"
+                                    Background="{Binding CustomColorBrush}"
+                                    Click="OnCustomColorClick"
+                                    ToolTip.Tip="自定义背景色（打开调色盘）" />
+                        </StackPanel>
+                    </Grid>
                     <TextBlock Classes="Hint" Text="未选背景色时，底色随深/浅色主题自动切换"
                                IsVisible="{Binding FollowTheme}" />
+
+                    <!-- 前景色一行：桌面组件上的文字与图标统一换色，主 / 次 / 三级三档浓淡不变；
+                         右侧「跟随主题」只在自定义时出现，随主题时换成一行静态说明，不额外占高度 -->
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <TextBlock Text="前景色" FontSize="12.5" FontWeight="Normal" Margin="0,0,10,0"
+                                   Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7">
+                            <ItemsControl ItemsSource="{Binding TextPresets}"
+                                          ItemTemplate="{StaticResource ColorSwatchTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="7" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <Button Classes="ColorOrb"
+                                    Classes.on="{Binding IsCustomTextColorSelected}"
+                                    Background="{Binding CustomTextColorBrush}"
+                                    Click="OnCustomTextColorClick"
+                                    ToolTip.Tip="自定义前景色（打开调色盘）" />
+                        </StackPanel>
+                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                            <TextBlock Classes="Hint" Text="随主题" IsVisible="{Binding FollowTextTheme}"
+                                       VerticalAlignment="Center" />
+                            <Button Classes="BtnGhost" Height="24" Padding="9,0" FontSize="11"
+                                    Content="跟随主题" Command="{Binding FollowTextThemeDefaultCommand}"
+                                    IsVisible="{Binding IsCustomText}" />
+                        </Grid>
+                    </Grid>
                 </StackPanel>
             </Border>
 

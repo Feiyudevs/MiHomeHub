@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace MiHomeHub.Models;
@@ -26,7 +27,15 @@ public enum SpecControlKind
 public sealed class SpecOptionDef
 {
     public required int Value { get; init; }
+
+    /// <summary>展示用标签：中文 comment 优先，英文标签已按词表中文化。</summary>
     public required string Label { get; init; }
+
+    /// <summary>
+    /// 规格原文标签（未中文化、未清理括号）。浴霸这类按语义挑档位的设备要同时认
+    /// 「制热 / Heat」两种写法，只靠中文化后的标签会把英文规格机型的模式认丢。
+    /// </summary>
+    public string RawLabel { get; init; } = "";
 }
 
 /// <summary>规格里的一个属性（已展平，带所属服务信息）。</summary>
@@ -48,6 +57,12 @@ public sealed class SpecPropertyDef
     public required string ServiceName { get; init; }
     public required string ServiceDesc { get; init; }
 
+    /// <summary>
+    /// 规格自己给的服务名原文（如净水器的「复合滤芯 PPC」「RO400G反渗透滤芯」）：
+    /// 一机多芯时属性描述全一样，只有它分得清是哪一支。
+    /// </summary>
+    public string ServiceLabel { get; init; } = "";
+
     /// <summary>bool / int / uint8 / uint16 / uint32 / float / string …</summary>
     public required string Format { get; init; }
 
@@ -60,6 +75,25 @@ public sealed class SpecPropertyDef
     public bool HasRange { get; init; }
 
     public List<SpecOptionDef> Options { get; init; } = new();
+
+    /// <summary>
+    /// 值表里至少有一档写了人话（不是回落的纯数字）。路由器这类规格常只声明一档空名字的
+    /// 枚举（加密强度只有 0），画成胶囊/下拉也选不出别的，调用方据此把这些项收起来。
+    /// </summary>
+    public bool HasReadableOptions => Options.Any(o =>
+        !string.Equals(o.Label, o.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
+
+    /// <summary>
+    /// RGB 颜色属性（unit=rgb 或 color 的 24 位值域）：界面给色块 + 调色盘，
+    /// 不再铺一条 0–16777215 的滑杆。
+    /// </summary>
+    public bool IsColor { get; init; }
+
+    /// <summary>
+    /// 这台设备的规格里读不出可用的档位名，界面不铺这一行（目前只有路由器会这样标记）。
+    /// 保留属性本身：场景/自动化仍能按数值下发。
+    /// </summary>
+    public bool HideFromPanel { get; set; }
 
     /// <summary>展示单位，规格未给出时按属性名兜底（温度 °C、湿度 % 等）。</summary>
     public string Unit { get; init; } = "";
@@ -147,6 +181,13 @@ public sealed class SpecActionDef
     public required string Desc { get; init; }
     public required string ServiceDesc { get; init; }
     public int InputCount { get; init; }
+
+    /// <summary>
+    /// 入参属性 piid（同一服务内），顺序就是下发时 in 数组的顺序。
+    /// 必须保留顺序和类型：小爱文本指令的第二个入参在规格里有的型号是 bool、有的是 uint8，
+    /// 传错类型整条动作会被云端按「值错误」拒掉。
+    /// </summary>
+    public List<int> Inputs { get; init; } = new();
 }
 
 /// <summary>规格里的一个事件。arguments 是同一服务里作为出参的属性 piid 列表。</summary>
@@ -157,6 +198,9 @@ public sealed class SpecEventDef
 
     /// <summary>事件短名（urn 第 4 段），如 lock-event。</summary>
     public required string Name { get; init; }
+
+    /// <summary>所属服务的短名（switch-sensor / rotate-sensor 等），用来区分按键协议。</summary>
+    public required string ServiceName { get; init; }
 
     /// <summary>展示名：中文 comment 优先，缺失时退回英文 description。</summary>
     public required string Desc { get; init; }
@@ -188,10 +232,13 @@ public sealed class DeviceSpec
 
     /// <summary>
     /// 设备带摄像头：摄像机/可视门铃会声明 p2p-stream，门锁猫眼还会带 video-doorbell；
-    /// 少数机型用 camera 服务名。规格里没有这些服务的（如触屏音箱）只能按型号认。
+    /// 少数机型用 camera 服务名。新一代门锁（小米智能门锁 4 Pro 双摄版等）把镜头单独挂在
+    /// door-lock-camera 服务里，只认带「实时画面」属性的那种——只有录像没有直播的锁不算。
+    /// 规格里没有这些服务的（如触屏音箱）只能按型号认。
     /// </summary>
     public bool HasCamera =>
-        HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera");
+        HasService("p2p-stream") || HasService("video-doorbell") || HasService("camera") ||
+        Properties.Any(p => p.ServiceName == "door-lock-camera" && p.Name == "live-video-streaming");
 
     /// <summary>
     /// 靠电池供电：规格里有 battery 服务，或带 battery-level / charge-progress 这类电量属性。
@@ -207,6 +254,80 @@ public sealed class DeviceSpec
 
     public SpecEventDef? FindEvent(int siid, int eiid) =>
         Events.FirstOrDefault(e => e.Siid == siid && e.Eiid == eiid);
+
+    // ===== 热水器「使用记录」：usage-report 服务 =====
+    //
+    // 米家热水器品类模板把每次用水的记录放在 usage-report 服务：属性 water-consumption（升）/
+    // gas-consumption（m³）/ used-time（分钟）/ temperature，外加一条 usage-record 事件。
+    // 早期生态链机型（如 zimi.waterheater.h01）用的是自己的叫法 single-water / single-gas，
+    // 事件键也恰好落在 7.1。两套都要认，否则换了型号整台机器就被当成「没有水表气表」。
+
+    /// <summary>「单次用水」属性：标准模板 water-consumption，老机型 single-water，单位都是升。</summary>
+    public SpecPropertyDef? UsageWaterProp =>
+        FindProp("single-water") ?? FindProp("water-consumption") ?? FindProp("water-used");
+
+    /// <summary>「单次用气」属性：标准模板 gas-consumption（m³），老机型 single-gas（按 0.001 m³ 上报）。</summary>
+    public SpecPropertyDef? UsageGasProp =>
+        FindProp("single-gas") ?? FindProp("gas-consumption") ?? FindProp("gas-used");
+
+    /// <summary>用气原始值折算成 m³ 的倍率。</summary>
+    public double UsageGasToM3
+    {
+        get
+        {
+            if (UsageGasProp is not { } p) return 0.001;
+            var unit = p.Unit ?? "";
+            if (unit.Contains("m³") || unit.Contains("立方米")) return 1;
+            if (unit is "L" || unit.Contains("升")) return 0.001;
+            // 规格没写单位就按量程步长判：0.001 步长是按 m³ 上报，整数步长是按升上报
+            if (p.HasRange && p.Step is > 0 and <= 0.001) return 1;
+            return 0.001;
+        }
+    }
+
+    /// <summary>一条使用记录的事件（usage-record）；没有就退回服务里的第一条多参事件。</summary>
+    public SpecEventDef? UsageRecordEvent =>
+        Events.FirstOrDefault(e => e.ServiceName == "usage-report" &&
+                                   e.Name.Contains("usage-record", StringComparison.Ordinal))
+        ?? Events.FirstOrDefault(e => e.ServiceName == "usage-report" && e.ArgPiids.Count >= 2);
+
+    /// <summary>云端查询使用记录用的键 siid.eiid；规格里没有 usage-report 记录事件时为空。</summary>
+    public string? UsageRecordEventKey =>
+        UsageRecordEvent is { } evt ? $"{evt.Siid}.{evt.Eiid}" : null;
+
+    /// <summary>这台机器的规格里有没有可查的「使用记录」入口（换型号后不再靠猜 7.1）。</summary>
+    public bool HasUsageRecords => UsageRecordEvent is not null;
+
+    /// <summary>使用记录事件每个出参对应的属性（按 piid 顺序），解析不到的项不返回。</summary>
+    public List<SpecPropertyDef> UsageRecordArgs
+    {
+        get
+        {
+            var list = new List<SpecPropertyDef>();
+            if (UsageRecordEvent is not { } evt) return list;
+            foreach (var piid in evt.ArgPiids)
+                if (Properties.FirstOrDefault(p => p.Siid == evt.Siid && p.Piid == piid) is { } prop)
+                    list.Add(prop);
+            return list;
+        }
+    }
+
+    /// <summary>水流量：老机型叫 discharge-water（按 0.1 单位上报），标准模板叫 water-flow（L/min）。</summary>
+    public SpecPropertyDef? WaterFlowProp => FindProp("discharge-water") ?? FindProp("water-flow");
+
+    /// <summary>进水温度：老机型叫 input-water-temp，标准模板叫 input-water-temperature。</summary>
+    public SpecPropertyDef? InputWaterTempProp =>
+        FindProp("input-water-temp") ?? FindProp("input-water-temperature");
+
+    /// <summary>
+    /// 净水器累计制水量：老机型叫 cumu-flow-out（按毫升上报），较新的型号叫
+    /// accumulated-pure-water-output（规格里多按升，个别按毫升），RO 机型还有 ro-flow-total（升）。
+    /// 2024 年后的机型（如 1200G Pro / n1200g / q1200）改用 water-use-details 服务里的
+    /// pure-water-output（按毫升上报），不认这个名字整台净水器就被当成没有水表。
+    /// </summary>
+    public SpecPropertyDef? CumuOutProp =>
+        FindProp("cumu-flow-out") ?? FindProp("accumulated-pure-water-output")
+        ?? FindProp("ro-flow-total") ?? FindProp("pure-water-output");
 
     /// <summary>多键开关的每一路可写 on；无线按键/遥控器没有可写 on，结果为空。</summary>
     public List<SpecPropertyDef> OnChannels =>
@@ -261,6 +382,62 @@ public sealed class DeviceSpec
     public SpecPropertyDef? AnyWritableOn =>
         Properties.FirstOrDefault(p => p.Writable && p.IsBool && p.IsOn);
 
+    /// <summary>
+    /// 「添加动作」里可写属性的顺序：总开关 → 其它开关 → 常用控制（亮度 / 色温 / 模式 / 风速 / 温度…）
+    /// → 其余布尔项 → 其它设置项。同名属性出现在多个服务里时，带开关的服务排在前面，
+    /// 真正的总开关服务（switch / outlet）最前；同分保持规格里的原始顺序。
+    /// </summary>
+    public List<SpecPropertyDef> ActionWritableProperties()
+    {
+        var writable = Properties
+            .Where(p => p.Writable && (p.IsBool || p.IsNumeric || p.IsText))
+            .ToList();
+
+        // 服务重要度：0 = 真总开关服务；1 = 带可写开关的服务；2 = 其余
+        var serviceRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in writable.Where(p => p.IsBool && p.IsOn))
+        {
+            var rank = p.InSwitchService ? 0 : 1;
+            if (!serviceRank.TryGetValue(p.ServiceName, out var old) || rank < old)
+                serviceRank[p.ServiceName] = rank;
+        }
+
+        return writable
+            .Select((p, index) => (Prop: p, Index: index))
+            .OrderBy(x => ActionPropRank(x.Prop))
+            .ThenBy(x => serviceRank.TryGetValue(x.Prop.ServiceName, out var r) ? r : 2)
+            .ThenBy(x => x.Index)
+            .Select(x => x.Prop)
+            .ToList();
+    }
+
+    /// <summary>动作属性的重要度：0 总开关/分路开关、1 常用控制、2 其它开关、3 其它设置。</summary>
+    private static int ActionPropRank(SpecPropertyDef p)
+    {
+        if (p.IsBool && p.IsOn) return 0;
+        if (IsCommonActionProp(p)) return 1;
+        if (p.IsBool) return 2;
+        return 3;
+    }
+
+    /// <summary>「加进自动化里最常写」的一批属性（空调温度、灯亮度色温、窗帘开合、音量都在内）。</summary>
+    private static readonly string[] CommonActionNames =
+    {
+        "brightness", "color-temperature", "color-temp", "color", "mode",
+        "target-temperature", "temperature", "fan-speed", "fan-level", "wind-speed",
+        "speed", "swing", "horizontal-swing", "vertical-swing", "position",
+        "volume", "mute", "scene", "humidity", "target-humidity"
+    };
+
+    private static bool IsCommonActionProp(SpecPropertyDef p)
+    {
+        if (CommonActionNames.Contains(p.Name)) return true;
+        var desc = p.Desc;
+        return desc.Contains("亮度") || desc.Contains("色温") || desc.Contains("模式")
+            || desc.Contains("风速") || desc.Contains("温度") || desc.Contains("音量")
+            || desc.Contains("开合") || desc.Contains("湿度");
+    }
+
     public SpecPropertyDef? FindMetric(string name)
     {
         var p = Properties.FirstOrDefault(x => x.Readable && x.Name == name);
@@ -286,6 +463,16 @@ public sealed class DeviceSpec
     }
 
     /// <summary>
+    /// 电水壶的当前水温：kettle 服务里的 temperature。水壶的温度是水温而不是室温，
+    /// 走不了 <see cref="FindAmbientMetric"/>，由卡片外显与轮询单独放行。
+    /// 个别第三方水壶把服务名写成 heat-kettle 之类，按只读 temperature 兜底。
+    /// </summary>
+    public SpecPropertyDef? FindKettleTemperature() =>
+        Properties.FirstOrDefault(p => p.Readable && p.Name == "temperature" &&
+            p.ServiceName.Contains("kettle", StringComparison.OrdinalIgnoreCase))
+        ?? Properties.FirstOrDefault(p => p.Readable && !p.Writable && p.Name == "temperature");
+
+    /// <summary>
     /// 同一指标在不同厂商规格里的短名别名。米家标准名常带 `-density` 后缀
     /// （如 pm2.5-density、hcho-density），这里统一归到卡片与轮询使用的标准键。
     /// </summary>
@@ -303,8 +490,48 @@ public sealed class DeviceSpec
         ["electric-power"] = new[] { "power", "surge-power", "active-power" },
         ["voltage"] = new[] { "electric-voltage" },
         ["electric-current"] = new[] { "current" },
-        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" }
+        ["power-consumption"] = new[] { "energy-consumption", "power-consume", "electricity-consumption" },
+        // 人体传感器 / 人在传感器的照度在米家人体传感器品类模板里叫 illumination
+        ["illuminance"] = new[] { "illumination", "light-level", "light-intensity", "lux" }
     };
+
+    /// <summary>照度属性：人体传感器用 illumination，少数三方机型用 light-level。</summary>
+    public SpecPropertyDef? FindIllumination() => FindMetric("illuminance");
+
+    /// <summary>
+    /// 接触状态属性：门窗 / 门磁类设备的核心读数（contact-state）。
+    /// 米家约定 true 表示磁铁贴合（门窗关闭），false 表示磁铁分开（门窗打开）。
+    /// </summary>
+    public SpecPropertyDef? FindContactState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "contact-state" or "contact" or "door-state" or "window-state"
+            or "is-open" or "open-state" or "open-closed");
+
+    /// <summary>"有人/无人" 状态属性：人在传感器用 occupancy-status / presence，部分人体传感器也给一个 bool。</summary>
+    public SpecPropertyDef? FindPresenceState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "occupancy-status" or "occupancy" or "presence" or "presence-status"
+            or "human-presence" or "human-presence-status" or "person-presence"
+            or "has-person" or "someone-exists" or "person-exists");
+
+    /// <summary>移动状态属性：多数人体传感器用 motion-detected / motion-state。</summary>
+    public SpecPropertyDef? FindMotionState() => Properties.FirstOrDefault(p =>
+        p.Readable && (p.IsBool || p.IsNumeric) &&
+        p.Name is "motion-detected" or "motion-state" or "motion" or "motion-status"
+            or "movement" or "move" or "has-motion");
+
+    /// <summary>无人持续时间属性：到达设定时长后上报分钟数，有人移动时上报 0。</summary>
+    public SpecPropertyDef? FindNoMotionDuration() => Properties.FirstOrDefault(p =>
+        p.Readable && p.IsNumeric &&
+        p.Name is "no-motion-duration" or "no-one-duration" or "no-person-duration"
+            or "no-motion-time" or "no-one-time" or "unoccupied-duration"
+            or "absence-duration" or "empty-duration");
+
+    /// <summary>有人持续时间属性（人在传感器会报，单位分钟）。</summary>
+    public SpecPropertyDef? FindSomeoneDuration() => Properties.FirstOrDefault(p =>
+        p.Readable && p.IsNumeric &&
+        p.Name is "has-someone-duration" or "someone-duration" or "has-person-duration"
+            or "presence-duration" or "occupied-duration");
 
     public SpecPropertyDef? FindProp(string name) =>
         Properties.FirstOrDefault(x => x.Readable && x.Name == name);
@@ -331,4 +558,32 @@ public sealed class DeviceSpec
 
     public SpecActionDef? FindAction(params string[] names) =>
         Actions.FirstOrDefault(a => names.Contains(a.Name, StringComparer.Ordinal));
+
+    /// <summary>动作的第 index 个入参属性（in 里放的是同一服务的 piid），解析不到返回 null。</summary>
+    public SpecPropertyDef? ActionInput(SpecActionDef action, int index) =>
+        index >= 0 && index < action.Inputs.Count
+            ? Properties.FirstOrDefault(p => p.Siid == action.Siid && p.Piid == action.Inputs[index])
+            : null;
+
+    /// <summary>
+    /// 某一路开关的工作模式属性（switch.mode）。只认值表里带无线 / 凌动的，
+    /// 避免把别的同名 mode（比如指示灯模式）当成按键模式。
+    /// </summary>
+    public SpecPropertyDef? FindSwitchMode(int siid) =>
+        Properties.FirstOrDefault(p => p.Siid == siid && p.Name == "mode" && p.Options.Any(o =>
+            o.RawLabel.Contains("wireless", StringComparison.OrdinalIgnoreCase) ||
+            o.Label.Contains("无线", StringComparison.Ordinal) ||
+            o.Label.Contains("凌动", StringComparison.Ordinal)));
+
+    /// <summary>某一路的「翻转」动作（凌动按键按一次）：没有就返回 null。</summary>
+    public SpecActionDef? FindToggleAction(int siid) =>
+        Actions.FirstOrDefault(a => a.Siid == siid && a.Name == "toggle");
+
+    /// <summary>
+    /// 开机动作：红外遥控器类设备没有可写 on 属性，电源只能靠 turn-on / power-on 动作。
+    /// </summary>
+    public SpecActionDef? PowerOnAction => FindAction("turn-on", "power-on");
+
+    /// <summary>关机动作，与 <see cref="PowerOnAction"/> 成对出现。</summary>
+    public SpecActionDef? PowerOffAction => FindAction("turn-off", "power-off");
 }

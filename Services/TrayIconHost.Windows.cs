@@ -113,16 +113,46 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         {
             var mouse = (uint)(lParam.ToInt64() & 0xFFFF);
             handled = true;
+            // 这条消息在队列里等了多久 = 用户点下去到界面线程真的来处理之间隔了多久。
+            // 有它才能分清两种完全不同的故障：点击把界面卡住了，还是界面早就卡住了、点击只是排在后头。
+            var queued = unchecked((int)Environment.TickCount64 - GetMessageTime());
+            if (queued < 0) queued = 0;   // 两个计数器都是开机毫秒数，按 32 位相减防 49 天后翻负
             // 在 WndProc 里直接弹窗会重入消息循环，推迟到本轮消息处理完
-            if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => LeftClicked?.Invoke());
-            else if (mouse == WM_RBUTTONUP) Dispatcher.UIThread.Post(() => RightClicked?.Invoke());
-            else if (mouse == WM_BALLOONUSERCLICK) Dispatcher.UIThread.Post(() => BalloonClicked?.Invoke());
+            if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-left", queued, LeftClicked));
+            else if (mouse == WM_RBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-right", queued, RightClicked));
+            else if (mouse == WM_BALLOONUSERCLICK) Dispatcher.UIThread.Post(() => Run("tray-balloon", queued, BalloonClicked));
             return IntPtr.Zero;
         }
 
-        // 资源管理器重启后托盘区清空，需要重新注册
-        if (msg == _taskbarCreated) AddIcon();
+        // 资源管理器重启后托盘区清空，需要重新注册。
+        // 不能在 WndProc 里直接 Shell_NotifyIcon：这条广播是 Explorer 同步发出来的，
+        // 而 Shell_NotifyIcon 又要回头等 Explorer 处理，两边互等就是整条任务栏一起卡住。
+        // 先让这条广播返回，再在 UI 线程上补图标。
+        if (msg == _taskbarCreated) Dispatcher.UIThread.Post(AddIcon);
         return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// 真正处理一次托盘点击，并留下现场：排队时长（界面线程隔了多久才空出来）+ 处理时长。
+    /// 任一项超过 300ms 就写进 crash.log —— 出问题的机器不用开任何调试开关，日志里直接有证据。
+    /// </summary>
+    private static void Run(string phase, long queued, Action? handler)
+    {
+        if (handler is null) return;
+
+        RuntimeDiagnostics.Phase(phase);
+        var started = Environment.TickCount64;
+        try
+        {
+            handler();
+        }
+        finally
+        {
+            var spent = Environment.TickCount64 - started;
+            RuntimeDiagnostics.Phase("idle");
+            if (queued >= 300 || spent >= 300)
+                RuntimeDiagnostics.Note($"{phase} 排队 {queued}ms、处理 {spent}ms");
+        }
     }
 
     /// <summary>托盘图标在屏幕上的实际位置；图标收在溢出区且未展开时取不到，返回 null。</summary>
@@ -195,6 +225,9 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegisterWindowMessage(string name);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessageTime();
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr icon);

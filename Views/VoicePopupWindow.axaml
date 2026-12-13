@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
+        x:Class="MiHomeHub.Views.VoicePopupWindow"
+        x:DataType="vm:MainViewModel"
+        Title="小爱同学"
+        Width="436"
+        SizeToContent="Height"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        WindowStartupLocation="CenterScreen"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        PointerPressed="OnPointerPressed"
+        RenderOptions.TextRenderingMode="Antialias">
+
+    <!-- 浮层那套样式挂在 MainWindow 上，独立窗口要自己再引一次 -->
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml"/>
+    </Window.Styles>
+
+    <!-- 四周留 18px 透明边给卡片投影；卡片本体仍是小爱浮层那套样式，只是换成一个独立窗口来承载 -->
+    <Grid Margin="18">
+        <views:VoicePanelView x:Name="Panel" PopupMode="True"/>
+    </Grid>
+</Window>

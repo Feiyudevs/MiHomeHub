@@ -46,9 +46,30 @@
             <Setter Property="Height" Value="20" />
             <Setter Property="CornerRadius" Value="6" />
         </Style>
+
+        <!-- 开屏骨架的占位块：卡面是半透明玻璃，全局那套 SkelBar 压上去会发黑，
+             这里跟媒体分区一样用主题自适应的 DskSwitchBrush，纸白与深色两套底都读得出 -->
+        <Style Selector="Border.CardSkelBar">
+            <Setter Property="Height" Value="11" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
+        </Style>
     </UserControl.Styles>
 
     <Panel>
+    <!-- 天气卡：1:1 复用 Zonex 天气组件（今日实况 + 逐时 / 一周曲线），绑定首页同一份预报。
+         外边距与下面几张数据卡一致（14,12,14,0），卡面由外壳 TrendCard 统一给。 -->
+    <Border IsVisible="{Binding ShowWeatherCard}" Margin="14,12,14,0">
+        <ctl:WeatherCardControl Forecast="{Binding Main.WeatherForecast}"
+                                CityName="{Binding Main.WeatherCity}"
+                                UpdatedText="{Binding Main.WeatherCardUpdatedText}"
+                                ChangeCityRequested="OnWeatherCardChangeCity" />
+    </Border>
+
+    <!-- 真内容：开屏首轮同步还没收尾时整块收起，先由下面的骨架占住同样的版式，
+         避免卡片从「—」或示例数据起步、读数一到再整体换一遍。 -->
+    <Panel IsVisible="{Binding !ShowWeatherCard}">
+    <Panel IsVisible="{Binding !IsLoading}">
     <!-- 大卡：400×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
          数值行（大数字 + 单位，右侧两行小字）、曲线吃掉剩余高度。 -->
     <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
@@ -90,22 +111,38 @@
                               TopmostPopup="True"
                               IsVisible="{Binding CanPickSource}"
                               Options="{Binding SourceOptions}"
+                              Multi="{Binding SourceMulti}"
+                              AllLabel="{Binding SourceAllLabel}"
+                              MultiSummary="{Binding SourceSummary}"
                               SelectedValue="{Binding SourceValue, Mode=TwoWay}"
                               ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
             <!-- 卡片菜单的显式入口：和右键同一份菜单（切大小 / 外观设置 / 关闭 / 移除）。
                  挂在标题行最右，不压曲线也不挡右侧注释。 -->
-            <Button Grid.Column="4" Classes="CardMore" Margin="4,0,0,0"
-                    VerticalAlignment="Center" Click="OnMoreClick" ToolTip.Tip="卡片菜单">
-                <StackPanel Orientation="Horizontal" Spacing="2.2"
-                            HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Ellipse Width="2.2" Height="2.2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <Ellipse Width="2.2" Height="2.2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <Ellipse Width="2.2" Height="2.2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                </StackPanel>
-            </Button>
+            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4"
+                        VerticalAlignment="Center" HorizontalAlignment="Right">
+                <!-- 锁定标记占自己的位置，出现时把标题行往左让，不压在文字或菜单上 -->
+                <Viewbox Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                         Margin="4,0,0,0"
+                         IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                    <Panel Width="24" Height="24">
+                        <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource DskText2Brush}"
+                              Data="{StaticResource GeoLock}" />
+                    </Panel>
+                </Viewbox>
+                <Button Classes="CardMore"
+                        VerticalAlignment="Center" Click="OnMoreClick" ToolTip.Tip="卡片菜单">
+                    <StackPanel Orientation="Horizontal" Spacing="2.2"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse Width="2.2" Height="2.2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2.2" Height="2.2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2.2" Height="2.2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
         </Grid>
 
         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
@@ -116,16 +153,22 @@
                        VerticalAlignment="Bottom" Foreground="{DynamicResource DskText2Brush}"
                        IsVisible="{Binding HasValue}" />
             <!-- 右侧两行小字（舒适度 / 最低最高、水温 / 进水这类）：款式与首页同款，
-                 但在桌面卡上默认收起，指针压到卡面才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管） -->
+                 但在桌面卡上默认收起，指针压到卡面才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管）。
+                 一行里指标名、读数、单位原来同一个灰度，整块糊成一片；现在拆成三层：
+                 指标名压暗、数字用主色提亮并加粗、单位落回中间灰，读数一眼能挑出来。 -->
             <StackPanel Grid.Column="2" Classes="TrendAside"
                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
                         Spacing="2" Margin="0,0,0,5" IsVisible="{Binding HasValue}">
-                <TextBlock Text="{Binding NoteText}" FontSize="10.5"
-                           Foreground="{DynamicResource DskText2Brush}"
-                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
-                <TextBlock Text="{Binding FootText}" FontSize="10"
-                           Foreground="{DynamicResource DskText3Brush}"
-                           HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                <ctl:MetricText Source="{Binding NoteText}" FontSize="10.5"
+                                LabelBrush="{DynamicResource DskText3Brush}"
+                                NumberBrush="{Binding AccentBrush}"
+                                UnitBrush="{DynamicResource DskText2Brush}"
+                                HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
+                <ctl:MetricText Source="{Binding FootText}" FontSize="10"
+                                LabelBrush="{DynamicResource DskText3Brush}"
+                                NumberBrush="{DynamicResource DskText2Brush}"
+                                UnitBrush="{DynamicResource DskText3Brush}"
+                                HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <TextBlock Grid.Column="2" Text="{Binding EmptyText}" FontSize="13"
                        Foreground="{DynamicResource DskText2Brush}" TextWrapping="Wrap" MaxLines="2"
@@ -145,6 +188,7 @@
                             ShowMeanLine="{Binding ShowMeanLine}"
                             Lows="{Binding Lows}"
                             Highs="{Binding Highs}"
+                            MarkedIndices="{Binding MarkedIndices}"
                             XLabels="{Binding XLabels}"
                             Baseline="{Binding Baseline}"
                             HighlightIndex="{Binding HighlightIndex}"
@@ -164,7 +208,7 @@
     <!-- 小卡：194×100（也用于空气卡）。宽度比大卡对折再少 6，两张并排正好 400；
          内距从 12 收到 10，文字区宽度与原来持平。标题 / 主数值 / 一行脚注，没有曲线。 -->
     <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
             <Border Width="6" Height="6" CornerRadius="3" Background="{Binding AccentBrush}"
                     VerticalAlignment="Center" />
             <Grid Grid.Column="1" ColumnDefinitions="Auto,*" Margin="7,0,0,0" VerticalAlignment="Center">
@@ -175,19 +219,42 @@
                            VerticalAlignment="Center" Foreground="{DynamicResource DskText3Brush}"
                            TextTrimming="CharacterEllipsis" />
             </Grid>
+            <!-- 来源下拉：和首页空气小卡 / 大卡同一份设置，悬停才淡入（显隐由 DataCardWindow 的 .pick-hover 统一管） -->
+            <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" Glass="True"
+                              ShowMeta="False" MaxWidth="72" Margin="4,0,4,0" VerticalAlignment="Center"
+                              TopmostPopup="True"
+                              IsVisible="{Binding CanPickSource}"
+                              Options="{Binding SourceOptions}"
+                              Multi="{Binding SourceMulti}"
+                              AllLabel="{Binding SourceAllLabel}"
+                              MultiSummary="{Binding SourceSummary}"
+                              SelectedValue="{Binding SourceValue, Mode=TwoWay}"
+                              ToolTip.Tip="切换数据来源，和首页「数据看板」同步" />
             <!-- 小卡同样给一枚「⋯」，位置贴右上角，读数和脚注都在它下面 -->
-            <Button Grid.Column="2" Classes="CardMore sm" Margin="4,0,0,0"
-                    VerticalAlignment="Top" Click="OnMoreClick" ToolTip.Tip="卡片菜单">
-                <StackPanel Orientation="Horizontal" Spacing="2"
-                            HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Ellipse Width="2" Height="2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <Ellipse Width="2" Height="2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    <Ellipse Width="2" Height="2"
-                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                </StackPanel>
-            </Button>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4"
+                        VerticalAlignment="Top" HorizontalAlignment="Right">
+                <Viewbox Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center"
+                         Margin="4,2,0,0"
+                         IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                    <Panel Width="24" Height="24">
+                        <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource DskText2Brush}"
+                              Data="{StaticResource GeoLock}" />
+                    </Panel>
+                </Viewbox>
+                <Button Classes="CardMore sm"
+                        VerticalAlignment="Top" Click="OnMoreClick" ToolTip.Tip="卡片菜单">
+                    <StackPanel Orientation="Horizontal" Spacing="2"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse Width="2" Height="2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2" Height="2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2" Height="2"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
         </Grid>
 
         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*,Auto" Margin="0,4,0,0">
@@ -216,8 +283,11 @@
         </Grid>
 
         <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,3,0,0">
-            <TextBlock Text="{Binding FootText}" FontSize="9.5" Foreground="{DynamicResource DskText3Brush}"
-                       TextTrimming="CharacterEllipsis" />
+            <ctl:MetricText Source="{Binding FootText}" FontSize="9.5"
+                            LabelBrush="{DynamicResource DskText3Brush}"
+                            NumberBrush="{DynamicResource DskText2Brush}"
+                            UnitBrush="{DynamicResource DskText3Brush}"
+                            TextTrimming="CharacterEllipsis" />
             <TextBlock Grid.Column="1" Text="{Binding DeltaText}" FontSize="9.5" Margin="6,0,0,0"
                        Foreground="{DynamicResource DskText3Brush}" TextTrimming="CharacterEllipsis"
                        IsVisible="{Binding HasDelta}" />
@@ -225,4 +295,70 @@
     </Grid>
 
     </Panel>
+
+    <!-- 开屏骨架：与真卡同外边距、同曲线高度，先把上次就在的卡按原尺寸占住；
+         右上角菜单键照常可点，加载期也能切换大小或收起。 -->
+    <Panel IsVisible="{Binding IsLoading}">
+        <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Width="13" Height="13" CornerRadius="4" VerticalAlignment="Center"
+                        Background="{DynamicResource DskSwitchBrush}" />
+                <Border Grid.Column="1" Classes="CardSkelBar" Width="52" Margin="6,0,0,0"
+                        HorizontalAlignment="Left" VerticalAlignment="Center" />
+                <Button Grid.Column="2" Classes="CardMore" Click="OnMoreClick" ToolTip.Tip="卡片菜单"
+                        HorizontalAlignment="Right">
+                    <Path Data="M5,12 A1.6,1.6 0 1 0 8.2,12 A1.6,1.6 0 1 0 5,12 M10.4,12 A1.6,1.6 0 1 0 13.6,12 A1.6,1.6 0 1 0 10.4,12 M15.8,12 A1.6,1.6 0 1 0 19,12 A1.6,1.6 0 1 0 15.8,12"
+                          Width="14" Height="14" Stretch="Uniform"
+                          Fill="{DynamicResource DskText2Brush}" />
+                </Button>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,8,0,0">
+                <Border Classes="CardSkelBar" Width="74" Height="24" CornerRadius="7"
+                        VerticalAlignment="Bottom" />
+                <StackPanel Grid.Column="2" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                    <Border Classes="CardSkelBar" Width="60" Height="8" CornerRadius="4" />
+                    <Border Classes="CardSkelBar" Width="46" Height="8" CornerRadius="4" />
+                </StackPanel>
+            </Grid>
+            <Border Grid.Row="2" Margin="0,8,0,10" CornerRadius="10" Opacity="0.45"
+                    Background="{DynamicResource DskSwitchBrush}" />
+        </Grid>
+
+        <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <Border Width="6" Height="6" CornerRadius="3" VerticalAlignment="Center"
+                        Background="{DynamicResource DskSwitchBrush}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="7,0,0,0"
+                            VerticalAlignment="Center">
+                    <Border Classes="CardSkelBar" Width="36" />
+                    <Border Classes="CardSkelBar" Width="22" Height="8" CornerRadius="4" />
+                </StackPanel>
+                <Button Grid.Column="2" Classes="CardMore sm" Click="OnMoreClick" ToolTip.Tip="卡片菜单"
+                        HorizontalAlignment="Right">
+                    <Path Data="M5,12 A1.6,1.6 0 1 0 8.2,12 A1.6,1.6 0 1 0 5,12 M10.4,12 A1.6,1.6 0 1 0 13.6,12 A1.6,1.6 0 1 0 10.4,12 M15.8,12 A1.6,1.6 0 1 0 19,12 A1.6,1.6 0 1 0 15.8,12"
+                          Width="12" Height="12" Stretch="Uniform"
+                          Fill="{DynamicResource DskText2Brush}" />
+                </Button>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,6,0,0">
+                <Border Classes="CardSkelBar" Width="56" Height="24" CornerRadius="7"
+                        VerticalAlignment="Bottom" />
+                <Border Grid.Column="2" Classes="CardSkelBar" Width="28" Height="14" CornerRadius="5"
+                        VerticalAlignment="Center" />
+            </Grid>
+            <Border Grid.Row="2" Classes="CardSkelBar" Width="78" Height="8" Margin="0,6,0,0"
+                    HorizontalAlignment="Left" />
+        </Grid>
+
+        <Grid IsHitTestVisible="False">
+            <Border Classes="SkelSpinnerBox" Width="42" Height="42"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Path Classes="SkelSpinner" Width="26" Height="26"
+                  Data="{StaticResource GeoSpinner}"
+                  Classes.run="{Binding IsLoading}"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Grid>
+    </Panel>
+    </Panel>
+</Panel>
 </UserControl>

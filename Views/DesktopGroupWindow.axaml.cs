@@ -9,12 +9,15 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Widgets;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -63,15 +66,18 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     // ===== 折叠 / 展开高度动画 =====
     // 折叠后只剩标题栏 + 卡片 1px 描边：44 + 2。
     private const double CollapsedChromeHeight = 46;
-    // 高度动画时长与帧间隔：easeOutCubic，180ms 收放更顺滑，不会像瞬间跳变。
-    private const int HeightAnimationMs = 180;
+    // 高度动画时长与帧间隔：easeInOutCubic，200ms 收放更顺滑，不会像瞬间跳变。
+    private const int HeightAnimationMs = 200;
     private const int HeightAnimationTickMs = 15;
 
     private DispatcherTimer? _heightTimer;
+    private readonly System.Diagnostics.Stopwatch _heightWatch = new();
     private double _heightFrom;
     private double _heightTo;
-    private double _heightElapsed;
     private int _heightRequest;
+
+    /// <summary>高度动画进行中：跳过逐帧的圆角/材质重打与 Z 序重钉，结束时统一补一次。</summary>
+    private bool _heightAnimating;
 
     /// <summary>高度上限（DIP）：拖到屏幕外也没有意义。</summary>
     private const double MaxExpandedHeight = 1000;
@@ -115,6 +121,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _vm = vm;
         _group = vm as DesktopGroupVm;
         DataContext = vm;
+        // 自定义前景色落在窗口级资源上（见 DesktopPalette.ApplyTextResources），
+        // 建窗时就打一次，之后外观变更走 ApplyChrome / ApplyChromeMac 重打
+        ApplyTextPalette();
         Width = vm.Width;
         // 用户四角拉过这块分区：高度按存档值定死，不再由内容撑（没拉过就仍随内容长高）。
         // 折叠态不套用：收起时只该剩一条标题栏，等展开动画落定后 Height 自会接管。
@@ -190,6 +199,13 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         }
 
         IsExiled = true;
+        // 家屏不在、又没记家屏边界时别把坐标硬夹进借屏（十几块分区会全叠在同一条边上），
+        // 让桌面托管按它们原来的排布整体搬过来（见 DesktopHost.TryBorrowSpot）
+        if (DesktopHost.TryBorrowSpot(model, out var borrowed))
+        {
+            Position = borrowed;
+            return;
+        }
         Position = MonitorLayout.MoveOnto(saved, Width, height,
             MonitorLayout.BoundsOf(model.ScreenSig), target.Value);
         DesktopLog.Write($"[monitor] 分区「{model.Name}」借用 {model.ScreenSig} → {target.Value.Signature} pos={Position}");
@@ -204,11 +220,17 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         Position = new PixelPoint(x, y);
     }
 
-    /// <summary>分区高度由内容撑开，布局跑完前拿不到：按折叠/展开的典型高度估，只用于夹边与等比搬移。</summary>
+    /// <summary>
+    /// 分区高度由内容撑开，布局跑完前拿不到：按折叠/展开的典型高度估，只用于夹边与等比搬移。
+    /// <para>
+    /// 返回值一律是 DIP：<see cref="Bounds"/> 本身就是布局单位（DIP），再除一次 RenderScaling
+    /// 会把这台机器的窗口高度算成实际的 1/缩放 —— 150% 屏上只剩 2/3，落位夹边和拖高都会短一截。
+    /// 需要物理像素的地方由 <see cref="MonitorLayout.Pixels"/> 自己乘屏幕缩放。
+    /// </para>
+    /// </summary>
     private double HeightDip()
     {
-        var scale = RenderScaling > 0 ? RenderScaling : 1;
-        if (Bounds.Height > 1) return Bounds.Height / scale;
+        if (Bounds.Height > 1) return Bounds.Height;
         return _vm.Collapsed ? 40 : 240;
     }
 
@@ -278,39 +300,75 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             if (_frame.UsesNativeGlass) _frame.SeatBehind();
             DesktopEmbed.ForcePresent(_hwnd);
         }
-        finally
+        catch
         {
+            // 中途失败也不能把卡关在 cloak 里（那扇窗就永远看不见了）
             DesktopEmbed.SetCloaked(_hwnd, false);
+            throw;
         }
 
-        if (_frame.UsesNativeGlass)
-        {
-            _frame.PrimeForShow();
-            if (!_frame.Sync())
-            {
-                // 刚解除 cloak 时 DWM 属性可能还没同步，等到下一帧再复查一次
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
-                }, DispatcherPriority.Render);
-            }
-            else
-            {
-                _frame.RepinBehindOwner();
-            }
-        }
-
-        // 上次退出前钉住的分区：开机直接回到置顶态
-        if (_vm.IsTopmost)
-        {
-            Topmost = true;
-            DesktopEmbed.PinTop(_hwnd);
-            _frame.RepinBehindOwner();
-        }
+        // 解除 cloak 推到消息循环的下一轮（Background，排在布局与渲染之后）：
+        // 那时这块窗的首帧已经真的画完，磨砂宿主和卡面才会在同一帧合成出去。
+        // 以前在这里同步解除，卡片窗可见了、Avalonia 还没画，屏上先出来的只有原生那层磨砂 ——
+        // 一连建十几块窗，用户看到的就是「先连闪几次模糊底，卡片才冒出来」。
+        ScheduleReveal();
 
         StartGuard();
         StartMaterialSettle();
     }
+
+    /// <summary>解除 cloak 的那一拍（见 <see cref="AttachDesktop"/> 里的说明）。</summary>
+    private void ScheduleReveal()
+    {
+        if (_revealScheduled) return;
+        _revealScheduled = true;
+        Dispatcher.UIThread.Post(RevealAfterFirstFrame, DispatcherPriority.Background);
+    }
+
+    /// <summary>首帧画完之后：先开磨砂内容，再解除 cloak，两者同一帧上屏。</summary>
+    private void RevealAfterFirstFrame()
+    {
+        _revealScheduled = false;
+        var h = _hwnd;
+        if (h == nint.Zero || !IsVisible) return;
+
+        try
+        {
+            if (_frame.UsesNativeGlass) _frame.PrimeForShow();
+            DesktopEmbed.SetCloaked(h, false);
+
+            if (_frame.UsesNativeGlass)
+            {
+                if (!_frame.Sync())
+                {
+                    // 刚解除 cloak 时 DWM 属性可能还没同步，等到下一帧再复查一次
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
+                    }, DispatcherPriority.Render);
+                }
+                else
+                {
+                    _frame.RepinBehindOwner();
+                }
+            }
+
+            // 上次退出前钉住的分区：开机直接回到置顶态
+            if (_vm.IsTopmost)
+            {
+                Topmost = true;
+                DesktopEmbed.PinTop(h);
+                _frame.RepinBehindOwner();
+            }
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[desktop-zone] 解除 cloak 失败：{ex.Message}");
+            try { DesktopEmbed.SetCloaked(h, false); } catch { /* 兜底解除 cloak 失败：分区已经露出来了，多留一层遮挡也只是视觉问题 */ }
+        }
+    }
+
+    private bool _revealScheduled;
 
     /// <summary>
     /// macOS 版贴桌面。Windows 那套「owner=Progman + 压底 + NOACTIVATE + DWM 圆角/玻璃宿主」
@@ -390,9 +448,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         var look = DesktopHost.Look;
 
+        ApplyTextPalette();
+
         // 底色是浅色（白色预设）时整块切浅色主题：文字、图标、描边全跟着主题资源走深色版
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        // 白色卡面下的内衬跟着浓度走（深色档保持全局那套不动）
+        ApplyTileResources(look);
 
         // 卡面圆角只认 MacCorner 这一个来源：XAML 里写的是 20，效果层与 contentView 的裁剪也按 20，
         // 三者必须同值 —— 差一档就会在四个角露出毛玻璃层的方形边，看着像卡里多套了一圈细框。
@@ -490,7 +553,38 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             return;
         }
 
+        // 白色卡面下的设备卡 / 电源键内衬跟着浓度一起淡（深色档保持全局那套不动）
+        ApplyTileResources(DesktopHost.Look);
+        // 自定义前景色不依赖主题切换：每次打外观都重写一遍三支 DskText*
+        ApplyTextPalette();
         _frame.ApplyChrome();
+    }
+
+    /// <summary>
+    /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，组件里所有
+    /// <c>DynamicResource DskText*Brush</c> 自动跟着换；跟随主题时摘掉这三支键回落主题色。
+    /// </summary>
+    private void ApplyTextPalette() => DesktopPalette.ApplyTextResources(Resources, DesktopHost.Look);
+
+    /// <summary>
+    /// 浅色卡面下那几层内衬（设备卡 <c>DskCardBrush</c>、电源键 <c>DskSwitchBrush</c>）
+    /// 就地覆盖在窗口资源里，面板里的 DynamicResource 会按视觉树找到这一份。
+    /// 深色档交还给 App 级资源：从白卡切回深色时必须覆盖回去，不能留着上一份浅色覆盖。
+    /// </summary>
+    private void ApplyTileResources(DesktopAppearance look)
+    {
+        var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
+        Resources["DskCardBrush"] = DesktopPalette.PaperTileBrush(look)
+            ?? ThemeBrush("DskCardBrush", variant);
+        Resources["DskSwitchBrush"] = DesktopPalette.PaperSwitchBrush(look)
+            ?? ThemeBrush("DskSwitchBrush", variant);
+
+        static IBrush ThemeBrush(string key, ThemeVariant variant)
+        {
+            if (Application.Current?.TryGetResource(key, variant, out var res) == true && res is IBrush brush)
+                return brush;
+            return Brushes.Transparent;
+        }
     }
 
     /// <summary>
@@ -501,6 +595,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     /// </summary>
     public void ReapplyAppearance()
     {
+        // 内衬画刷只是内容层，拖动中也要跟着滑杆换；材质那一套才需要等松手
+        ApplyTileResources(DesktopHost.Look);
+
         InvalidateVisual();
         Root.InvalidateVisual();
 
@@ -667,7 +764,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         if (uMsg == DesktopNative.WM_DWMCOMPOSITIONCHANGED
             || uMsg == DesktopNative.WM_DISPLAYCHANGE
             || uMsg == DesktopEmbed.ShellReadyMessage)
-            Dispatcher.UIThread.Post(() => RefreshMaterial($"msg:0x{uMsg:X}"));
+            Dispatcher.UIThread.Post(() =>
+            {
+                // 透明效果被关掉时 DWM 不再给背景采样，玻璃宿主会糊出一块纯黑 ——
+                // 先重探系统状态，再让所有桌面卡片（含数据卡）按新状态重打底色与材质
+                DesktopEmbed.RefreshSystemEffects();
+                DesktopHost.ApplyAppearance();
+                RefreshMaterial($"msg:0x{uMsg:X}");
+            });
 
         // 拔插屏幕、以及 explorer（任务栏）就绪：让落位逻辑重新判定家屏在不在。
         // 分区常驻，这两条广播比主窗的屏幕事件更可靠。
@@ -722,7 +826,9 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             {
                 if (_dragging || _resizing) return;
                 _frame.Sync();
-                _frame.RepinBehindOwner();
+                // 高度动画每帧都会走到这里：磨砂宿主跟几何即可，
+                // 不再每帧重钉一次 Z 序（多一次 SetWindowPos 就多一次背景重采）。
+                if (!_heightAnimating) _frame.RepinBehindOwner();
             }, DispatcherPriority.Render);
         }
 
@@ -904,8 +1010,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         SizeToContent = SizeToContent.Manual;
         Height = Math.Max(CollapsedChromeHeight, start);
 
-        if (expanding)
+        // 内容树现在（设备分区折叠时也不再卸载）已经在树上，直接量自然高度即可，
+        // 不再等下一帧 Loaded —— 少一帧空窗，点下去就开始长高。
+        var target = expanding ? ExpandTargetHeight() : CollapsedChromeHeight;
+        if (expanding && target <= CollapsedChromeHeight + 0.5)
         {
+            // 首次展开、内容刚挂上还没量出高度：等这一帧布局完再量一次
             Dispatcher.UIThread.Post(() =>
             {
                 if (request != _heightRequest || _vm.Collapsed) return;
@@ -914,7 +1024,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             return;
         }
 
-        StartHeightTween(CollapsedChromeHeight);
+        StartHeightTween(target);
     }
 
     /// <summary>展开后该到多高：手拉过就是存档高度，没拉过按内容自然高。</summary>
@@ -937,7 +1047,8 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         _heightFrom = Height;
         _heightTo = Math.Max(CollapsedChromeHeight, target);
-        _heightElapsed = 0;
+        _heightWatch.Restart();
+        _heightAnimating = true;
 
         if (Math.Abs(_heightTo - _heightFrom) < 0.5)
         {
@@ -956,9 +1067,11 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     private void OnHeightAnimationTick(object? sender, EventArgs e)
     {
-        _heightElapsed += HeightAnimationTickMs;
-        var t = Math.Min(1.0, _heightElapsed / (double)HeightAnimationMs);
-        var eased = 1 - Math.Pow(1 - t, 3); // easeOutCubic
+        // 用真实经过时间算进度：定时器被系统拖慢时不会把动画拉长，反向点击也能从当前位置续接
+        var t = Math.Min(1.0, _heightWatch.Elapsed.TotalMilliseconds / HeightAnimationMs);
+        var eased = t < 0.5
+            ? 4 * t * t * t
+            : 1 - Math.Pow(-2 * t + 2, 3) / 2; // easeInOutCubic
         Height = _heightFrom + (_heightTo - _heightFrom) * eased;
 
         if (t < 1) return;
@@ -969,6 +1082,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         StopHeightAnimation();
         Height = _heightTo;
+        _heightAnimating = false;
 
         // 展开落定后交回自动高度，之后往分区里加设备仍能随内容长高；
         // 折叠保持 Manual，等 VM 卸载内容时不会先弹回全高。
@@ -992,11 +1106,14 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
                 Dispatcher.UIThread.Post(() => DesktopHost.RaiseAboveOverlaps(this), DispatcherPriority.Render);
         }
 
-        ScheduleChrome();
+        // 动画期间没逐帧重打的圆角 / 磨砂，在这里一次补回来（只付一次 DWM 重采的代价）
+        ApplyChrome();
     }
 
     private void StopHeightAnimation()
     {
+        _heightAnimating = false;
+        _heightWatch.Stop();
         if (_heightTimer is not { } timer) return;
         timer.Stop();
         timer.Tick -= OnHeightAnimationTick;
@@ -1056,20 +1173,28 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         base.OnSizeChanged(e);
         _frame.Sync();
-        ScheduleChrome();
+        // 拖动 / 拉伸期间材质整块跳过，但圆角区域得跟着新矩形走：
+        // 否则 Win10 上窗口已经放大、内容也重排了，屏上还被旧区域裁在原框里
+        _frame.SyncShape();
+        // 高度动画期间每一帧都在改尺寸：不再逐帧重打圆角 / 材质（结束时会统一补一次），
+        // 只让玻璃宿主跟住几何，少掉几十次 DWM 背景重采。
+        if (!_heightAnimating) ScheduleChrome();
     }
 
     /// <summary>尺寸/布局变化后延迟重打一次：拖动拉伸时逐帧重裁 Region 会闪。</summary>
     private void ScheduleChrome()
     {
-        _chromeTimer?.Stop();
-        _chromeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-        _chromeTimer.Tick += (_, _) =>
+        if (_chromeTimer == null)
         {
-            _chromeTimer?.Stop();
-            _chromeTimer = null;
-            ApplyChrome();
-        };
+            _chromeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+            _chromeTimer.Tick += (_, _) =>
+            {
+                _chromeTimer?.Stop();
+                _chromeTimer = null;
+                ApplyChrome();
+            };
+        }
+        _chromeTimer.Stop();
         _chromeTimer.Start();
     }
 
@@ -1079,6 +1204,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginDrag()
     {
+        if (_vm.IsLocked) return;
         // 跨平台取光标：Windows 走 user32.GetCursorPos，macOS 走 CoreGraphics 事件源，
         // 直接调 DesktopNative 在 macOS 上会 DllNotFound 把进程 abort 掉。
         if (!CursorPosition.TryGet(out var p)) return;
@@ -1106,6 +1232,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginResize(bool fromLeft = false)
     {
+        if (_vm.IsLocked) return;
         if (!CursorPosition.TryGet(out var p)) return;
         _resizing = true;
         _cornerResize = false;
@@ -1165,6 +1292,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     public void BeginCornerResize(bool fromLeft, bool fromTop, bool verticalOnly = false)
     {
+        if (_vm.IsLocked) return;
         if (_vm.Collapsed) return;
         if (!CursorPosition.TryGet(out var p)) return;
 
@@ -1180,11 +1308,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _resizeStartY = Position.Y;
 
         // SizeToContent=Height 时 Height 是 NaN：先把眼下真实高度接过来，再切成手控。
+        // Bounds 是布局单位（DIP），与 Height 同单位，直接取，不能再除 RenderScaling ——
+        // 除一次就等于「一按下窗口先缩到 1/缩放」，之后整段拖拽都比光标高出一截，看着就是不跟手。
         // 监控卡保持自动高度（16:9），不切。
         if (SupportsCustomHeight)
         {
-            var scale = RenderScaling > 0 ? RenderScaling : 1;
-            var current = Bounds.Height > 1 ? Bounds.Height / scale : HeightDip();
+            var current = Bounds.Height > 1 ? Bounds.Height : HeightDip();
             SizeToContent = SizeToContent.Manual;
             Height = Math.Max(MinExpandedHeight, current);
             _resizeStartHeight = Height;
@@ -1316,4 +1445,27 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     /// <summary>从菜单「重命名」触发：复用标题栏的内联编辑（与双击名称同一套逻辑）。</summary>
     public void BeginRename() => Root.BeginRename();
+
+    /// <summary>
+    /// 收起的第一步：立刻从屏上消失，但先不销毁（销毁由 DesktopHost 分批做）。
+    /// 磨砂宿主是独立顶层窗，只 cloak 卡窗管不到它，所以先摘内容再 cloak。
+    /// </summary>
+    public void HideNow()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            // Mac 没有 cloak：直接收窗，宿主是同一扇窗上的 effect view，跟着一起走
+            Hide();
+            return;
+        }
+
+        var h = Hwnd;
+        if (h == nint.Zero) return;
+        try
+        {
+            _frame.SuppressForHide();
+            DesktopEmbed.SetCloaked(h, true);
+        }
+        catch { /* 收起时 cloak 失败也照样 Hide，最多残留一帧底 */ }
+    }
 }

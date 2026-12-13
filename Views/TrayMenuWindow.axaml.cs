@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -14,6 +15,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -25,12 +27,16 @@ public partial class TrayMenuWindow : Window
 {
     private const double ShadowMargin = 20;
 
-    // 有音箱时多出的媒体块高度（下拉 32 + 间距 + 三键 34 + 上下留白 + 分隔线）
-    private const double MediaBlockHeight = 94;
-    // 基础高度含顶部「米家控制中心」标题行（26 + 与下一项的 1px 间距），
-    // 以及显示主界面 / 显示隐藏桌面组件 / 切换主题 / 重新启动 / 退出 五行菜单
-    private const double BaseHeight = 300;
+    /// <summary>菜单卡宽度（DIP）。两张卡各写死宽度，窗口总宽 = 常用卡 + 间距 + 菜单卡 + 两侧阴影留白。</summary>
+    private const double MenuCardWidth = 232;
+    private const double QuickCardWidth = 340;
+    private const double CardGap = 10;
 
+    /// <summary>两张卡都在时的窗口宽度。</summary>
+    private static double FullWidth => ShadowMargin * 2 + QuickCardWidth + CardGap + MenuCardWidth;
+
+    /// <summary>只弹菜单卡时的窗口宽度（关掉了「托盘组件中心」）。</summary>
+    private static double MenuOnlyWidth => ShadowMargin * 2 + MenuCardWidth;
     private readonly MainViewModel _vm;
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _slide = new();
@@ -42,7 +48,33 @@ public partial class TrayMenuWindow : Window
     // 点托盘图标时窗口会先失活隐藏，紧接着才收到 Clicked；用时间戳区分「关闭」和「重新打开」
     private long _hiddenAt;
 
+    // 音量滑条：只有真实拖动 / 键盘 / 滚轮才算用户改动，轮询回填不能被当成音量下发
+    private bool _volPointerInput;
+    private bool _volKeyInput;
+    private bool _volWheelInput;
+
+    // 上一次真正弹出来的时刻：同一次右键又来一条开窗消息时靠它挡掉，避免卡片当面再开一次
+    private long _openedAt;
+
+    /// <summary>
+    /// 钉住后卡片左上角的位置（物理像素）。同一次运行内记住：
+    /// 收起再打开、切主题重排都回到用户自己拖到的地方，而不是又跳回屏幕角落。
+    /// </summary>
+    private static PixelPoint? s_pinnedPos;
+
+    private static readonly Cursor MoveCursor = new(StandardCursorType.SizeAll);
+
+    /// <summary>true = 独立面板形态：失焦不收起、可拖动、位置固定；false = 贴着托盘弹出的菜单。</summary>
+    private bool _pinned;
+
+    /// <summary>
+    /// 用户把面板钉过、还没主动取消：再点菜单栏图标时直接还原成常驻面板，
+    /// 而不是又退回一次性的弹层。钉住按钮取消时清零。
+    /// </summary>
+    private bool _preferPinned;
+
     public event Action? ShowMainRequested;
+    public event Action? OpenCameraWallRequested;
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? ToggleThemeRequested;
     public event Action? OpenSettingsRequested;
@@ -54,12 +86,14 @@ public partial class TrayMenuWindow : Window
         InitializeComponent();
         _vm = vm;
         DataContext = vm;
+        WireVolumeSlider();
 
-        Card.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
-        Card.RenderTransformOrigin = new RelativePoint(1, 1, RelativeUnit.Relative);
+        // 入场动画挂在包住两张卡的那层网格上：两张卡要一起弹出来，分开挂会各动各的
+        Root.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
+        Root.RenderTransformOrigin = new RelativePoint(1, 1, RelativeUnit.Relative);
 
         var ease = new CubicEaseOut();
-        Card.Transitions = new Transitions
+        Root.Transitions = new Transitions
         {
             new DoubleTransition { Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(140), Easing = ease }
         };
@@ -72,15 +106,46 @@ public partial class TrayMenuWindow : Window
         {
             new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease }
         };
-        Card.Opacity = 0;
-        Deactivated += (_, _) => Dismiss();
+        Root.Opacity = 0;
+        Deactivated += (_, _) =>
+        {
+            // 独立面板形态就是不该跟着焦点跑：用户点主界面、点别的应用，它还留在原地当遥控器
+            if (_pinned) return;
+            // 「添加设备」弹窗就是从这张卡上点开的：它抢走焦点不算用户切走，菜单留在原地，
+            // 弹窗里勾选设备时常用卡能当场跟着变
+            if (DesktopHost.IsPickerOpen) return;
+            Dismiss();
+        };
+        // 拖动结束后把新位置记下来：下次从菜单里叫出来还在老地方
+        PositionChanged += (_, e) =>
+        {
+            if (!_pinned) return;
+            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            var scaling = screen is { Scaling: > 0 } s ? s.Scaling : 1;
+            var margin = (int)Math.Round(ShadowMargin * scaling);
+            s_pinnedPos = new PixelPoint(e.Point.X + margin, e.Point.Y + margin);
+        };
+        DesktopHost.PickerClosed += OnPickerClosed;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+    }
+
+    /// <summary>弹窗关掉后把焦点收回来：菜单已经失活过，再没人点它就永远收不起来了。</summary>
+    private void OnPickerClosed()
+    {
+        if (!IsVisible) return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(OnPickerClosed);
+            return;
+        }
+        Activate();
     }
 
     /// <summary>设备/音箱数据在菜单开着时到货：媒体区从骨架换成真控件，或家里其实没音箱要收掉，窗口高度跟着重排。</summary>
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MainViewModel.TrayMediaSlot)) return;
+        if (e.PropertyName != nameof(MainViewModel.TrayMediaSlot) &&
+            e.PropertyName != nameof(MainViewModel.ShowTrayQuick)) return;
         if (!IsVisible || _screen is null) return;
         // 同步收尾可能在线程池回来，窗口尺寸/位置只能在 UI 线程改
         if (!Dispatcher.UIThread.CheckAccess())
@@ -89,10 +154,49 @@ public partial class TrayMenuWindow : Window
             return;
         }
 
-        var height = _vm.TrayMediaSlot ? BaseHeight + MediaBlockHeight : BaseHeight;
-        if (Math.Abs(height - Height) < 0.5) return;
-        Height = height;
-        PlaceNear(_screen, _anchor);
+        ApplyQuickLayout();
+        // 宽度可能刚变过（组件中心开关），高度没变也要重新贴边
+        FitToContent();
+        if (_pinned) ClampPinned();
+        else if (_screen is not null) PlaceNear(_screen, _anchor);
+    }
+
+    /// <summary>
+    /// 按内容的真实尺寸量一次窗口高度。以前这里写死常量（300 / 加媒体区 94），
+    /// 只要标题行、菜单项、下拉某个尺寸微变，卡片就会短一截，最后一项「退出」被甩到卡片外面的透明区域里。
+    /// 现在高度跟着量出来的内容走，宽固定、只有高自由，文案折行也能算进去。
+    /// 左边的常用卡不参与定高：它的高度直接钉成菜单卡量出来的值（与菜单同高），
+    /// 设备再多也只在卡内滚动，不会把两张卡一起顶高。
+    /// </summary>
+    /// <returns>高度确实变了才返回 true，调用方据此决定要不要重新贴边。</returns>
+    private bool FitToContent()
+    {
+        // 量卡片本身（它没有外边距，DesiredSize 就是「内容 + 1px 边框」），
+        // 再补上四周留给阴影的 20px 就是窗口该有的高度
+        Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
+        var needed = Card.DesiredSize.Height;
+        if (!(needed > 0) || double.IsInfinity(needed)) return false;
+
+        // 常用卡按菜单卡的高度钉死：先给高度再量，ScrollViewer 才会在这个高度里滚动
+        QuickCard.Height = Math.Ceiling(needed);
+
+        var target = Math.Ceiling(needed + ShadowMargin * 2);
+        if (Math.Abs(target - Height) < 0.5) return false;
+        Height = target;
+        return true;
+    }
+
+    /// <summary>
+    /// 按「托盘组件中心」开关决定左边那张卡（连同间距）出不出现、窗口该多宽，
+    /// 并刷新菜单项文案。开关从设置页改时菜单可能正开着，所以两边都走这一处。
+    /// </summary>
+    private void ApplyQuickLayout()
+    {
+        var show = _vm.ShowTrayQuick;
+        QuickCard.IsVisible = show;
+        QuickGap.IsVisible = show;
+        Width = show ? FullWidth : MenuOnlyWidth;
+        QuickText.Text = show ? "隐藏托盘组件中心" : "显示托盘组件中心";
     }
 
     /// <summary>贴着托盘图标弹出；已经打开时再次触发就是收起。</summary>
@@ -108,22 +212,96 @@ public partial class TrayMenuWindow : Window
             _hiddenAt = 0;
             return;
         }
+        // 一次右键偶尔会来两条开窗消息（托盘区重绘、溢出区收起都会补发），
+        // 刚弹出来就再收到一次的话直接丢掉，不然卡片会当着用户的面「开第二遍」
+        if (Environment.TickCount64 - _openedAt < 250) return;
+        Open(screen, anchor);
+    }
+
+    /// <summary>
+    /// 快捷键唤出：只负责弹出。已经开着时叫到前面，不做「再按一次收起」的反向操作，
+    /// 免得用户按快捷键本来想打开，结果把正开着的菜单关掉。
+    /// </summary>
+    public void ShowNearAnchor(Screen? screen, PixelPoint anchor)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowNearAnchor(screen, anchor));
+            return;
+        }
+
+        if (IsVisible)
+        {
+            Activate();
+            return;
+        }
+
+        _hiddenAt = 0;
+        _openedAt = 0;
+        Open(screen, anchor);
+    }
+
+    /// <summary>
+    /// macOS 菜单栏图标点击：同一枚图标就是开 / 关，弹在图标正下方。
+    /// 这里不走 <see cref="ToggleNearAnchor"/> 的 280ms 防抖——那只为 Windows 托盘一条点击重复投递准备，
+    /// 状态栏 action 每次都是真点击，被挡掉就会变成「点一下没反应」。
+    /// </summary>
+    public void ToggleAtCursor()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ToggleAtCursor);
+            return;
+        }
+
+        if (IsVisible)
+        {
+            Dismiss();
+            return;
+        }
+
+        // 钉过就一直按钉住的样子回来：用户把它摆到桌角当遥控器，就不该每次又从菜单栏重新弹一次
+        if (_preferPinned)
+        {
+            ShowPinned(Screens.ScreenFromWindow(this) ?? Screens.Primary);
+            return;
+        }
+
+        var anchor = CursorPosition();
+        var screen = Screens.ScreenFromPoint(anchor) ?? Screens.Primary;
+        if (screen is null) return;
+
+        // 菜单栏图标在 WorkingArea 上方，PlaceNear 会按「上方那条边」把卡片挂到图标下面
+        _hiddenAt = 0;
+        _openedAt = 0;
         Open(screen, anchor);
     }
 
     private void Open(Screen? screen, PixelPoint anchor)
     {
         if (screen is null) return;
-        // 媒体区（含加载骨架）在不在，高度要先定下来再定位
         _screen = screen;
         _anchor = anchor;
-        Height = _vm.TrayMediaSlot ? BaseHeight + MediaBlockHeight : BaseHeight;
+        // 贴着托盘弹出的一律是弹层语义：上一次钉住过，这次右键也得恢复「点别处就收起」
+        _pinned = false;
+        UpdatePinVisual();
+        // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
         RefreshThemeEntry();
         RefreshDesktopEntry();
+        ApplyQuickLayout();
+        FitToContent();
+        DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
         PlaceNear(screen, anchor);
+        // 收起态必须在 Show 之前定好：上一次关闭时卡片停在展开态，
+        // 先 Show 再归零的话，第一帧会按满尺寸画一遍，紧接着又缩回去重放一遍入场——看着像开了两次
+        SnapToCollapsed();
+        RuntimeDiagnostics.Phase("traymenu.show");
         Show();
+        RuntimeDiagnostics.Phase("traymenu.activate");
         Activate();
-        AnimateIn();
+        RuntimeDiagnostics.Phase("idle");
+        _openedAt = Environment.TickCount64;
+        Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
     }
 
     private void RefreshThemeEntry()
@@ -142,17 +320,35 @@ public partial class TrayMenuWindow : Window
         DesktopText.Text = visible ? "隐藏桌面组件" : "显示桌面组件";
     }
 
-    private void AnimateIn()
+    /// <summary>
+    /// 把卡片拨回收起态（透明度 0、缩放 0.94、下沉 8）。这一步要关掉过渡再写值，
+    /// 否则从上次的展开值插值过去，归零这件事本身就成了一次看得见的「收起」动画。
+    /// </summary>
+    private void SnapToCollapsed()
     {
-        Card.Opacity = 0;
+        var cardTransitions = Root.Transitions;
+        var scaleTransitions = _scale.Transitions;
+        var slideTransitions = _slide.Transitions;
+        Root.Transitions = null;
+        _scale.Transitions = null;
+        _slide.Transitions = null;
+
+        Root.Opacity = 0;
         _scale.ScaleX = _scale.ScaleY = 0.94;
         _slide.Y = 8;
-        Dispatcher.UIThread.Post(() =>
-        {
-            Card.Opacity = 1;
-            _scale.ScaleX = _scale.ScaleY = 1;
-            _slide.Y = 0;
-        }, DispatcherPriority.Render);
+
+        Root.Transitions = cardTransitions;
+        _scale.Transitions = scaleTransitions;
+        _slide.Transitions = slideTransitions;
+    }
+
+    /// <summary>入场：只在窗口确实还在显示时展开，期间被收起就不用再动画了。</summary>
+    private void PlayAppear()
+    {
+        if (!IsVisible) return;
+        Root.Opacity = 1;
+        _scale.ScaleX = _scale.ScaleY = 1;
+        _slide.Y = 0;
     }
 
     private void Dismiss()
@@ -160,6 +356,10 @@ public partial class TrayMenuWindow : Window
         if (!IsVisible) return;
         // 窗口 Hide 不会带走 Popup：下拉开着时先把它一起收起，否则会留在桌面上
         SpeakerPicker.CloseDropDown();
+        // 收起时滑条可能正被拖着：清掉输入标记，下次轮询回填不会被当成用户改音量
+        _volPointerInput = _volKeyInput = _volWheelInput = false;
+        // 悬停胶囊跟着窗口收起：下次展开时不要还亮在上次那一项上
+        MenuPill.Reset();
         Hide();
         _hiddenAt = Environment.TickCount64;
     }
@@ -170,10 +370,28 @@ public partial class TrayMenuWindow : Window
         if (e.Key == Key.Escape) Dismiss();
     }
 
+    /// <summary>
+    /// 菜单只该隐藏、不该关闭：窗口一旦被真正关掉（Alt+F4、系统菜单），
+    /// 之后再 Show 会抛「Cannot re-show a closed window」，右键菜单就永远出不来了。
+    /// 应用退出（lifetime 关闭）时放行。
+    /// </summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown) return;
+        e.Cancel = true;
+        Dismiss();
+    }
+
     private void OnShowMainClick(object? sender, RoutedEventArgs e)
     {
         Dismiss();
         ShowMainRequested?.Invoke();
+    }
+
+    private void OnOpenCameraWallClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        OpenCameraWallRequested?.Invoke();
     }
 
     private void OnOpenSettingsClick(object? sender, RoutedEventArgs e)
@@ -184,14 +402,33 @@ public partial class TrayMenuWindow : Window
 
     private void OnToggleDesktopClick(object? sender, RoutedEventArgs e)
     {
-        Dismiss();
+        // 钉住的面板是常驻遥控器：切桌面组件、切主题都留在原地，用户能连着点
+        if (!_pinned) Dismiss();
         ToggleDesktopWidgetsRequested?.Invoke();
     }
 
+    /// <summary>
+    /// 「托盘组件中心」开关：菜单不收起，卡片当场出现 / 消失，
+    /// 这样用户能直接看到这一下点出来的效果，下次右键就是新的样子。
+    /// </summary>
+    private void OnToggleQuickClick(object? sender, RoutedEventArgs e)
+    {
+        _vm.ShowTrayQuick = !_vm.ShowTrayQuick;
+        ApplyQuickLayout();
+        FitToContent();
+        if (_pinned) ClampPinned();
+        else if (_screen is not null) PlaceNear(_screen, _anchor);
+    }
+
+    /// <summary>
+    /// 「切换主题」：菜单不收起，当场换色。
+    /// 主题一换整个窗口的 DynamicResource 都会跟着重算，菜单留在原地才能看见这一下的效果；
+    /// 收起的话用户只看到菜单消失、以为没点上。收起后下次右键也是新主题。
+    /// </summary>
     private void OnToggleThemeClick(object? sender, RoutedEventArgs e)
     {
-        Dismiss();
         ToggleThemeRequested?.Invoke();
+        RefreshThemeEntry();
     }
 
     private void OnRestartClick(object? sender, RoutedEventArgs e)
@@ -253,14 +490,180 @@ public partial class TrayMenuWindow : Window
         x = Math.Clamp(x, work.X + gap, Math.Max(work.X + gap, work.Right - gap - cardW));
         y = Math.Clamp(y, work.Y + gap, Math.Max(work.Y + gap, work.Bottom - gap - cardH));
 
-        Card.RenderTransformOrigin = origin;
+        Root.RenderTransformOrigin = origin;
         Position = new PixelPoint(x - margin, y - margin);
+    }
+
+    // ===== 独立面板（钉住）形态 =====
+
+    /// <summary>当前是不是独立面板形态：失焦不收起、位置可拖动。</summary>
+    public bool IsPinned => _pinned;
+
+    /// <summary>
+    /// 按独立面板展示：位置优先用上次拖到的地方，没有就落在工作区右上角。
+    /// 不贴托盘、不跟焦点走，高度按内容量一次。
+    /// </summary>
+    public void ShowPinned(Screen? screen)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowPinned(screen));
+            return;
+        }
+
+        screen ??= Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        if (screen is null) return;
+
+        _pinned = true;
+        _screen = screen;
+        UpdatePinVisual();
+        // 与弹层同一个顺序：先刷文案，再按内容定高，最后才落位，避免第一帧尺寸不对
+        RefreshThemeEntry();
+        RefreshDesktopEntry();
+        ApplyQuickLayout();
+        FitToContent();
+
+        var work = screen.WorkingArea;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var cardW = (int)Math.Round((Width - ShadowMargin * 2) * scaling);
+        var cardH = (int)Math.Round((Height - ShadowMargin * 2) * scaling);
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+        var gap = (int)Math.Round(14 * scaling);
+
+        var target = s_pinnedPos;
+        if (target is null || !FitsOnAnyScreen(target.Value, cardW, cardH))
+            target = new PixelPoint(work.Right - gap - cardW, work.Y + gap);
+
+        Position = new PixelPoint(target.Value.X - margin, target.Value.Y - margin);
+        SnapToCollapsed();
+        Show();
+        Activate();
+        Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
+        ClampPinned();
+        DesktopLog.Write($"[quickcenter] pinned at {target.Value.X},{target.Value.Y} size={Width}x{Height}");
+    }
+
+    /// <summary>钉住按钮：弹层就地转成独立面板（不换位置），再点一次收回托盘入口。</summary>
+    private void OnPinClick(object? sender, RoutedEventArgs e)
+    {
+        if (_pinned)
+        {
+            _pinned = false;
+            _preferPinned = false;
+            UpdatePinVisual();
+            Dismiss();
+            return;
+        }
+
+        _pinned = true;
+        _preferPinned = true;
+        s_pinnedPos = PinnedCardPosition();
+        UpdatePinVisual();
+        Activate();
+        DesktopLog.Write("[quickcenter] popup → pinned in place");
+    }
+
+    /// <summary>钉住按钮的副标题与光标：钉住后才把标题行变成拖动把手。</summary>
+    private void UpdatePinVisual()
+    {
+        PinText.Text = _pinned ? "已钉住" : "钉住";
+        ToolTip.SetTip(PinBtn, _pinned ? "取消钉住，收回托盘菜单" : "钉住为独立面板，切走也不收起");
+        PinBtn.Classes.Set("on", _pinned);
+        MenuTitle.Cursor = _pinned ? MoveCursor : null;
+        QuickTitle.Cursor = MenuTitle.Cursor;
+    }
+
+    /// <summary>独立面板的拖动把手：两张卡的标题行，按住就能挪窗口。</summary>
+    private void OnHeaderDragPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_pinned) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        BeginMoveDrag(e);
+    }
+
+    /// <summary>卡片左上角（物理像素）：位置统一记卡片本体，阴影外边距不参与。</summary>
+    private PixelPoint PinnedCardPosition()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        var scaling = screen is { Scaling: > 0 } s ? s.Scaling : 1;
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+        return new PixelPoint(Position.X + margin, Position.Y + margin);
+    }
+
+    /// <summary>内容尺寸变了（媒体区出现、常用卡开关）后把面板按回工作区，别让卡片探出去。</summary>
+    private void ClampPinned()
+    {
+        var screen = Screens.ScreenFromWindow(this) ?? _screen ?? Screens.Primary;
+        if (screen is null) return;
+
+        var work = screen.WorkingArea;
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        var cardW = (int)Math.Round((Width - ShadowMargin * 2) * scaling);
+        var cardH = (int)Math.Round((Height - ShadowMargin * 2) * scaling);
+        var margin = (int)Math.Round(ShadowMargin * scaling);
+
+        var card = PinnedCardPosition();
+        var x = Math.Clamp(card.X, work.X + margin, Math.Max(work.X + margin, work.Right - margin - cardW));
+        var y = Math.Clamp(card.Y, work.Y + margin, Math.Max(work.Y + margin, work.Bottom - margin - cardH));
+        if (x != card.X || y != card.Y) Position = new PixelPoint(x - margin, y - margin);
+        s_pinnedPos = new PixelPoint(x, y);
+    }
+
+    /// <summary>上次的位置是否还落在某块屏幕里：拔掉外接屏后别把面板开回看不见的地方。</summary>
+    private bool FitsOnAnyScreen(PixelPoint card, int width, int height)
+    {
+        foreach (var screen in Screens.All)
+        {
+            var work = screen.WorkingArea;
+            var overlapW = Math.Min(card.X + width, work.Right) - Math.Max(card.X, work.X);
+            var overlapH = Math.Min(card.Y + height, work.Bottom) - Math.Max(card.Y, work.Y);
+            if (overlapW > width / 2 && overlapH > height / 2) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 媒体卡里的音量条：滑杆双向绑当前音箱的 SpeakerVolume，
+    /// 只有真实拖动 / 键盘 / 滚轮引起的值变化才下发（轮询回填不算），
+    /// 提交走主视图模型那条 600ms 节流，与主界面音乐浮层、桌面媒体卡同一条路径。
+    /// </summary>
+    private void WireVolumeSlider()
+    {
+        var slider = TrayVolSlider;
+        slider.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed) _volPointerInput = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.AddHandler(PointerReleasedEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(PointerCaptureLostEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Direct, handledEventsToo: true);
+        slider.AddHandler(Thumb.DragCompletedEvent, (_, _) => _volPointerInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+                _volKeyInput = true;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.AddHandler(KeyUpEvent, (_, _) => _volKeyInput = false,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+        slider.AddHandler(PointerWheelChangedEvent, (_, _) =>
+        {
+            _volWheelInput = true;
+            Dispatcher.UIThread.Post(() => _volWheelInput = false);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        slider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Slider.ValueProperty) return;
+            if ((_volPointerInput || _volKeyInput || _volWheelInput) && _vm.MediaSpeaker is { } device)
+                _vm.ScheduleSpeakerVolumeCommit(device);
+        };
     }
 
     /// <summary>当前鼠标位置（物理像素）。跨平台：Windows 走 user32，macOS 走 CoreGraphics。</summary>
     public static PixelPoint CursorPosition()
     {
         // 全限定名：本类里已有一个同名成员 CursorPosition，裸写会解析成方法组
-        return MiHomeHub.Services.CursorPosition.TryGet(out var p) ? p : default;
+        return MiHomeHub.Services.Windows.CursorPosition.TryGet(out var p) ? p : default;
     }
 }

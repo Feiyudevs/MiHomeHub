@@ -59,6 +59,8 @@
                     <!-- ======== 摄像头实时画面：舞台与空态 ======== -->
                     <SolidColorBrush x:Key="CamStageBrush" Color="#0B0B10"/>
                     <SolidColorBrush x:Key="CamStageLineBrush" Color="#1AFFFFFF"/>
+                    <!-- 大屏每一格的描边：只留一丝，别和画面抢 -->
+                    <SolidColorBrush x:Key="WallTileLineBrush" Color="#0FFFFFFF"/>
                     <SolidColorBrush x:Key="CamPlayRingBrush" Color="#16FFFFFF"/>
                     <SolidColorBrush x:Key="CamPlayLineBrush" Color="#2EFFFFFF"/>
                     <SolidColorBrush x:Key="CamPlayRingHoverBrush" Color="#24FFFFFF"/>
@@ -71,16 +73,45 @@
                     <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
                     <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#1FFFFFFF"/>
-                    <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里只留文案色 -->
-                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#A8ADBC"/>
+                    <!-- 连接中的加载件（Controls/CameraLoadingView）：点阵颜色由控件按列算，这里给卡底、描边和文案 -->
+                    <SolidColorBrush x:Key="CamLoadPanelBrush" Color="#B80B0D12"/>
+                    <SolidColorBrush x:Key="CamLoadLineBrush" Color="#28FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#E9ECF3"/>
+                    <!-- 玻璃变体：桌面摄像头卡连接时底下是淡玻璃、不是画面，
+                         整块换成一层浅白玻璃 + 亮字，别在淡底上压一块近黑 -->
+                    <SolidColorBrush x:Key="CamLoadGlassPanelBrush" Color="#26FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#2EFFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#EFF2F8"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
                     <!-- 户型编辑器底板：与画布地面同一支颜色，工具栏 / 侧栏直接铺在画布底色上，
                          中间不再夹一层浅灰面板色 -->
                     <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#0A0A0B"/>
+                    <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
+                         不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
+                    <Color x:Key="PanelTopFadeColor">#FF0E1014</Color>
+                    <Color x:Key="PanelTopFadeClearColor">#000E1014</Color>
                     <!-- 卡片：不另设色值，改用原卡色带一点透明度（82%），透出下层底色后
                          自然沉一档，也能吃到底下的色温；色相在中性灰与冷蓝灰之间取中 -->
                     <SolidColorBrush x:Key="CardBrush" Color="#D11D1F26"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#D1272932"/>
+                    <!-- 幽灵按钮（BtnGhost）：深色沿用卡面二档的浅底，浅色下 Card2Brush 接近纯白、
+                         按钮轮廓会整块消失，这里单独给一档更实的冷灰底，
+                         首页「全部场景 / 全部设备 / 刷新」和各个弹窗的次要按钮共用 -->
+                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#D1272932"/>
+                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#272934"/>
+                    <!-- ======== 抬升按钮（浅色主题的「白底 + 投影」胶囊） ========
+                         同一组键给 PlayerIc / IconPill / IconDisc 用：浅色下是纯白底、
+                         一圈极淡描边加贴地投影，深色下沿用原来的半透白一档（不描边、不投影），
+                         两套主题观感各自保持，深色不会因为改浅色被带偏 -->
+                    <SolidColorBrush x:Key="RaisedBtnBrush" Color="#0DFFFFFF"/>
+                    <SolidColorBrush x:Key="RaisedBtnHoverBrush" Color="#14FFFFFF"/>
+                    <SolidColorBrush x:Key="RaisedBtnPressBrush" Color="#1FFFFFFF"/>
+                    <SolidColorBrush x:Key="RaisedBtnLineBrush" Color="Transparent"/>
+                    <SolidColorBrush x:Key="RaisedBtnHoverLineBrush" Color="#1FFFFFFF"/>
+                    <SolidColorBrush x:Key="TabBarLineBrush" Color="#12FFFFFF"/>
+                    <BoxShadows x:Key="RaisedBtnShadow">0 0 0 0 #00000000</BoxShadows>
+                    <BoxShadows x:Key="RaisedBtnShadowHover">0 0 0 0 #00000000</BoxShadows>
+                    <BoxShadows x:Key="RaisedBtnShadowPress">0 0 0 0 #00000000</BoxShadows>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->
                     <SolidColorBrush x:Key="CardSoftBrush" Color="#D117181E"/>
                     <!-- 卡中卡（高级设置里的规格分组）：不能复用 CardBrush —— 它是 82% 半透明，
@@ -91,6 +122,12 @@
                     <!-- 浮层专用：Popup / 独立置顶窗口背后的东西是屏幕上的其它内容（甚至桌面壁纸），
                          卡片那种半透会直接透出它们，所以这里给一支不透明的合成色（= 卡片叠在面板上的结果） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#1A1C23"/>
+                    <!-- 托盘浮层卡底：里面还要再放一层设备卡（CardBrush），底色必须比卡片深一档才分得出层次。
+                         暗色下不能用 CardSolidBrush（#1A1C23）：卡片半透白叠上去正好也是 #1A1C23，
+                         面板和卡片只差 3 个色阶、整片糊在一起。取主界面面板 PanelBrush 同档，
+                         卡片叠上去是 #1A1C23，与面板差 12 级，和主界面一个观感。
+                         浅色那档单独给一支（见 Light 段） -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#0E1014"/>
                     <!-- 搜索框底：CardBrush 50% 透明，比卡片更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#801D1F26"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
@@ -98,20 +135,20 @@
                     <!-- 下拉触发器：比搜索框再轻一档，靠浮层投影而不是描边区分层次 -->
                     <SolidColorBrush x:Key="PickFillBrush" Color="#08FFFFFF"/>
                     <SolidColorBrush x:Key="PickLineBrush" Color="#0AFFFFFF"/>
+                    <SolidColorBrush x:Key="PickHoverBrush" Color="#1FFFFFFF"/>
                     <!-- 输入框（TextBox）专用三档：底色只比卡片亮一丝（原来的 Surface4 5.9% 压上去发闷），
-                         静止描边比 LineBrush 亮一档，聚焦描边用高不透明度主色 —— AccentBrush 只有 47%，
-                         点在深色卡上会偏灰，看不出「已聚焦」 -->
+                         静止描边比 LineBrush 亮一档，聚焦描边直接走品牌主色实心档 ——
+                         之前那支偏青的天蓝已经和全应用主色脱节，1px 细线在深色卡上也要一眼看出「已聚焦」 -->
                     <SolidColorBrush x:Key="FieldBgBrush" Color="#07FFFFFF"/>
                     <SolidColorBrush x:Key="FieldBgHoverBrush" Color="#0EFFFFFF"/>
                     <SolidColorBrush x:Key="FieldLineBrush" Color="#1AFFFFFF"/>
-                    <SolidColorBrush x:Key="FieldLineFocusBrush" Color="#B884ECFF"/>
+                    <SolidColorBrush x:Key="FieldLineFocusBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="HoverBrush" Color="#272934"/>
                     <!-- 淡入起点：必须与 HoverBrush 同色、只把透明位拉满，配色改一处要改两处 -->
                     <SolidColorBrush x:Key="PlayHoverFromBrush" Color="#00272934"/>
                     <SolidColorBrush x:Key="LineBrush" Color="#12FFFFFF"/>
-                    <!-- 弹窗基类卡片描边：比全局 LineBrush 略亮一档，浮层卡片压在遮罩上轮廓更立得住 -->
-                    <SolidColorBrush x:Key="DialogLineBrush" Color="#16FFFFFF"/>
-                    <!-- 主窗口卡片外轮廓：比全局 LineBrush 深一档，窗口贴在桌面上时才立得住 -->
+                    <!-- 主窗口卡片外轮廓：比全局 LineBrush 深一档，窗口贴在桌面上时才立得住。
+                         独立窗（弹窗、浮层菜单、重命名窗）的卡片描边也统一用它，全应用只有这一种「窗口边」颜色。 -->
                     <SolidColorBrush x:Key="WindowLineBrush" Color="#15FFFFFF"/>
                     <!-- 桌面分区卡片外轮廓：比全局 LineBrush 重一档、仍轻于主窗口，透出壁纸时轮廓才立得住。
                          分区窗固定 Dark 主题，实际只走深色字典；浅色那份只为资源完整性。 -->
@@ -124,6 +161,8 @@
                     <!-- 独立画面窗顶栏胶囊键的文字与图标：比次级灰再亮两档，
                          静态时也要读得出「这是能按的」，别被当成禁用态 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#D5DBE6"/>
+                    <!-- 「局域网传输」标签：一枚安静的绿，深底上读得清又不抢画面的戏 -->
+                    <SolidColorBrush x:Key="LanTagBrush" Color="#9BE3B5"/>
                     <!-- 环境概览胶囊的读数：比主文字弱一档的柔白，压在浅底胶囊上不刺眼，
                          仍要亮于左侧「温度 / 湿度」标签（Text3Brush），读数不能读成注释 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#C9D1DF"/>
@@ -143,9 +182,24 @@
                     <SolidColorBrush x:Key="ScrollBarThumbFill" Color="#646C7E"/>
                     <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#99A1B3"/>
                     <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#C3CAD6"/>
-                    <SolidColorBrush x:Key="AccentBrush" Color="#7884ecff"/>
-                    <SolidColorBrush x:Key="Accent2Brush" Color="#a69bdfff"/>
-                    <Color x:Key="Accent2Color">#9bdfff</Color>
+                    <!-- 全局强调色：深色下直接取品牌主色提亮档，光标、选区、选中描边共用同一支紫 -->
+                    <SolidColorBrush x:Key="AccentBrush" Color="#8B7CFF"/>
+                    <!-- 次级强调：主色提亮一档（深色底上更轻），用于提示文字、图标与拖拽落点 -->
+                    <SolidColorBrush x:Key="Accent2Brush" Color="#9B8CFF"/>
+                    <Color x:Key="Accent2Color">#9B8CFF</Color>
+                    <!-- 实心填充档 + 填充上的字：深色主题沿用品牌紫，与浅色主题一一对应 -->
+                    <SolidColorBrush x:Key="AccentFillBrush" Color="#8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#9B8CFF"/>
+                    <SolidColorBrush x:Key="AccentFillPressBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="AccentInkBrush" Color="#FFFFFF"/>
+                    <!-- 主按钮：深色下仍是品牌紫渐变 + 白字 -->
+                    <LinearGradientBrush x:Key="MainActionBrush" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#7C5CFC" Offset="0"/>
+                        <GradientStop Color="#8B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MainActionHoverBrush" Color="#9B8CFF"/>
+                    <SolidColorBrush x:Key="MainActionPressBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="MainActionInkBrush" Color="#FFFFFF"/>
                     <!-- 拖拽落点线（场景执行顺序 / 数据看板卡片）：主色横向渐变，两端透明收口，
                          和侧栏拖拽落点线同一套收口比例——线只有 2.5px 高，硬端点会显得突兀 -->
                     <LinearGradientBrush x:Key="Accent2FadeBrush" StartPoint="0%,50%" EndPoint="100%,50%">
@@ -156,19 +210,50 @@
                     </LinearGradientBrush>
                     <!-- 侧栏拖拽落点线：主色横向渐变，两端透明收口（线细，硬端点会显得突兀） -->
                     <LinearGradientBrush x:Key="NavDropLineBrush" StartPoint="0%,50%" EndPoint="100%,50%">
-                        <GradientStop Color="#0084ECFF" Offset="0"/>
-                        <GradientStop Color="#7884ECFF" Offset="0.16"/>
-                        <GradientStop Color="#7884ECFF" Offset="0.84"/>
-                        <GradientStop Color="#0084ECFF" Offset="1"/>
+                        <GradientStop Color="#008B7CFF" Offset="0"/>
+                        <GradientStop Color="#788B7CFF" Offset="0.16"/>
+                        <GradientStop Color="#788B7CFF" Offset="0.84"/>
+                        <GradientStop Color="#008B7CFF" Offset="1"/>
                     </LinearGradientBrush>
                     <!-- 分区标题栏图钉的开启态：品牌紫提亮一档，压得住卡片底色 -->
                     <SolidColorBrush x:Key="PinBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#247C5CFC"/>
+                    <!-- 播放窗顶栏胶囊键的开启态（镜头 / 云台 / 云回看 / SD 卡）：
+                         深色下实心品牌紫 + 白字，在深底上最稳 -->
+                    <SolidColorBrush x:Key="PlayerChipOnBgBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="PlayerChipOnFgBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="PlayerChipOnLineBrush" Color="#00FFFFFF"/>
+                    <!-- 动作属性下拉里的服务名胶囊（强副标题档）：淡紫底 + 半透明描边，
+                         同名属性多时靠它区分，比普通房间胶囊更立得住 -->
+                    <SolidColorBrush x:Key="MetaTagFillBrush" Color="#339B8CFF"/>
+                    <SolidColorBrush x:Key="MetaTagLineBrush" Color="#669B8CFF"/>
+                    <!-- 侧栏选中底 + 左侧竖条：两支同色系（品牌紫），比全局 AccentBrush 的亮紫再压深一档。
+                         底色比 AccentSoftBrush 再压重一档，压在半透明卡面上选中行才立得住；
+                         竖条是同一支紫的实心档，缩到 3×18 也读得出是「当前页」 -->
+                    <SolidColorBrush x:Key="NavSelBgBrush" Color="#3D7C5CFC"/>
+                    <SolidColorBrush x:Key="NavSelBarBrush" Color="#8B7CFF"/>
                     <!-- 分段按钮的悬停档：品牌紫兑白的柔光（偏白、只留一点紫味）。
                          悬停要一眼看得出来，又不能重到像「已选中」——选中是实心紫（PrimaryBtnBrush），
                          这里只留一层浅白紫；配套 *From 是同色零透明起点，淡入时不会先闪灰 -->
                     <SolidColorBrush x:Key="AccentSoft2Brush" Color="#70E7E3FF"/>
                     <SolidColorBrush x:Key="AccentSoft2FromBrush" Color="#00E7E3FF"/>
+                    <!-- 玻璃浮层（深底恒定）上的强调色：房间标注胶囊、次要文字、读数胶囊。
+                         这些窗固定压在深色玻璃上，深浅主题取同一档；换主色时一起改写（见 AccentStore） -->
+                    <SolidColorBrush x:Key="GlassAccentTintBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="GlassAccentTextBrush" Color="#AAA0E6"/>
+                    <SolidColorBrush x:Key="GlassAccentTextStrongBrush" Color="#D8CEFF"/>
+                    <!-- 卡片拖拽落点的框线：淡填充 + 亮描边，同属主色系 -->
+                    <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <!-- 卡片拖拽竖向落点线：多列宫格插在左右两侧时用，两端透明收口 -->
+                    <LinearGradientBrush x:Key="AccentDropVLineBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#008B7CFF" Offset="0"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.16"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.84"/>
+                        <GradientStop Color="#008B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
+                    <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：全应用统一走品牌主色 #7C5CFC 的实心档（与电源键开启态同色相）。
                          选中 = 提亮一档的实心紫 + 互补白字；悬停是同色相压暗一档的预览，按压再亮一档。 -->
                     <SolidColorBrush x:Key="SelBgBrush" Color="#8B7CFF"/>
@@ -182,10 +267,43 @@
                     <SolidColorBrush x:Key="NavActiveTextBrush" Color="#C7BCFF"/>
                     <!-- 电源键开启态：比导航选中文字色（浅薰衣草）更深的次级主色，实心紫更压得住深色卡 -->
                     <SolidColorBrush x:Key="PowerOnBrush" Color="#7C5CFC"/>
-                    <!-- 开关开启态轨道：直接用主色实心档。原来的 AccentBrush 带 alpha 的透明天蓝，
-                         叠在深色卡上会偏青，指示灯式开关应统一走品牌紫 -->
+                    <!-- 开关开启态轨道：直接用主色实心档。带 alpha 的强调色叠在深色卡上会偏灰，
+                         指示灯式开关应统一走品牌紫 -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#8B7CFF"/>
+                    <!-- 墙开按键墙（极简无缝）：一整块白面板，键面与底板同色，只靠 1px 分隔线分键。
+                         顶部名称条是中性灰，两面都配这一档——参考图就是白面板 + 灰条 + 白字，
+                         深色主题只是把面板底板压深、投影加重，键面不要另配灰键 -->
+                    <LinearGradientBrush x:Key="RockerPlateBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#E6EAF2" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerPlateStrokeBrush" Color="#1FFFFFFF"/>
+                    <LinearGradientBrush x:Key="RockerFaceBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F8FC" Offset="0.6"/>
+                        <GradientStop Color="#F0F2F8" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="RockerFaceOnBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F3FF" Offset="0.6"/>
+                        <GradientStop Color="#EFE9FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerHeaderBrush" Color="#6B7280"/>
+                    <SolidColorBrush x:Key="RockerDividerBrush" Color="#BEC6D4"/>
+                    <SolidColorBrush x:Key="RockerFaceHoverBrush" Color="#080F172A"/>
+                    <SolidColorBrush x:Key="RockerLedOffBrush" Color="#C9CFDA"/>
+                    <SolidColorBrush x:Key="RockerLedOnBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLedGlowBrush" Color="#4D7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#6BE894"/>
+                    <!-- 声音键悬停：开着的绿提亮一档、静音的红也提亮一档。
+                         喇叭主体是填充色、声波是描边，悬停必须两支配色一起换，
+                         只改描边会变成「只有扩散线条在动」 -->
+                    <SolidColorBrush x:Key="SndOnHoverBrush" Color="#93F7BB"/>
+                    <SolidColorBrush x:Key="SndOffHoverBrush" Color="#FF8585"/>
+                    <!-- 「办成了」的提示文字：和绿色图标同色，深色底上直接用 -->
+                    <SolidColorBrush x:Key="GreenTextBrush" Color="#6BE894"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#242FD573"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#7FABFF"/>
                     <Color x:Key="BlueColor">#7FABFF</Color>
@@ -236,6 +354,8 @@
                     <!-- 窗帘走青绿、空调走天蓝：与在线（绿）、灯光（紫）拉开色相，四张卡才不会看成同色 -->
                     <SolidColorBrush x:Key="StatTealBrush" Color="#93E8DC"/>
                     <SolidColorBrush x:Key="StatCyanBrush" Color="#8FD9FF"/>
+                    <!-- 监控走暖琥珀：摄像头是「看着」的设备，与灯光紫、空调天蓝再拉开一档 -->
+                    <SolidColorBrush x:Key="StatAmberBrush" Color="#FFD9A0"/>
                     <!-- 首页趋势卡：温度暖橙、湿度天蓝、用电淡紫；填充是同色向下渐隐，压在卡底上不抢文字 -->
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#FFC07A"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#8FD9FF"/>
@@ -300,14 +420,25 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="CoolBrush" Color="#9FC9FF"/>
                     <SolidColorBrush x:Key="SurfaceBrush" Color="#0DFFFFFF"/>
-                    <SolidColorBrush x:Key="Surface4Brush" Color="#0FFFFFFF"/>
+                    <!-- 浅灰卡片底（灯具归类行 / 场景步骤 / 下拉框等共用）：原来 5.9% 白，
+                         压在深色面板上比周围跳一档，整体减淡到 3.9%，只留一层可辨认的卡面 -->
+                    <SolidColorBrush x:Key="Surface4Brush" Color="#0AFFFFFF"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#14FFFFFF"/>
-                    <!-- 房间页统计卡：底色再收到很薄一层，只当卡面标识；总数用主色系，开启/离线各用绿与琥珀 -->
-                    <SolidColorBrush x:Key="StatTileBgBrush" Color="#168B7CFF"/>
+                    <!-- 快捷键键帽：紫→蓝的低饱和彩底，压住分色的修饰键文字（浅深两套各一档） -->
+                    <LinearGradientBrush x:Key="KeyCapBgBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                        <GradientStop Offset="0" Color="#2C2540"/>
+                        <GradientStop Offset="1" Color="#1E2C42"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="KeyCapLineBrush" Color="#3B3757"/>
+                    <SolidColorBrush x:Key="KeyCapInkBrush" Color="#BCAEFF"/>
+                    <!-- 房间页统计卡：底色收到很薄一层，只当卡面标识；总数用主色系，开启/离线各用绿与琥珀。
+                         暗底上去掉描边后，底色本身也去饱和（紫 / 绿 / 琥珀各掺一档灰），
+                         卡面还是认得出颜色，但不再是一块艳色 -->
+                    <SolidColorBrush x:Key="StatTileBgBrush" Color="#10988FDE"/>
                     <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2E8B7CFF"/>
-                    <SolidColorBrush x:Key="StatTileGreenBgBrush" Color="#1136E884"/>
+                    <SolidColorBrush x:Key="StatTileGreenBgBrush" Color="#0C5CBE88"/>
                     <SolidColorBrush x:Key="StatTileGreenLineBrush" Color="#2E2FD573"/>
-                    <SolidColorBrush x:Key="StatTileAmberBgBrush" Color="#14FFC868"/>
+                    <SolidColorBrush x:Key="StatTileAmberBgBrush" Color="#0EE0C28E"/>
                     <SolidColorBrush x:Key="StatTileAmberLineBrush" Color="#2EFFC868"/>
                     <SolidColorBrush x:Key="TrackBrush" Color="#2A3040"/>
                     <SolidColorBrush x:Key="ThumbBrush" Color="#8E96A8"/>
@@ -330,13 +461,15 @@
                     <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#EDEFF6"/>
                     <!-- 胶囊滑杆（深色）：色温轨道走一整条暖→冷的渐变（百分比单位，普通数字会按像素解析导致整条只剩末端色），
                          方向必须跟着滑块值走：左端 2700K 是暖黄橙，右端 6500K 是冷蓝，K 越大越冷。
+                         两端原来压得太深，黄橙发褐、蓝发靛，整条像蒙了灰；现在整体提亮到「发光」的档位，
+                         暖端走琥珀、冷端走亮蓝，中间过渡保持低饱和，暗底上也能一眼看出冷暖方向。
                          亮度轨道只用纯色（不带渐变），靠已填段长度表达档位 -->
                     <LinearGradientBrush x:Key="ColorTempTrackBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="#C27A1B" Offset="0"/>
-                        <GradientStop Color="#CE9550" Offset="0.22"/>
-                        <GradientStop Color="#B49AB2" Offset="0.55"/>
-                        <GradientStop Color="#7585DE" Offset="0.7"/>
-                        <GradientStop Color="#3B63E2" Offset="1"/>
+                        <GradientStop Color="#E8952C" Offset="0"/>
+                        <GradientStop Color="#E6A75B" Offset="0.22"/>
+                        <GradientStop Color="#C3AACC" Offset="0.55"/>
+                        <GradientStop Color="#8698EC" Offset="0.7"/>
+                        <GradientStop Color="#4F78F2" Offset="1"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PillFillBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="MaskBrush" Color="#4A000000"/>
@@ -354,11 +487,16 @@
                         <GradientStop Color="#1A2238" Offset="0"/>
                         <GradientStop Color="#161B28" Offset="0.7"/>
                     </LinearGradientBrush>
+                    <!-- 设备卡开启态的淡主色：只负责「加色」，末端收成透明，底色始终是 CardBrush，
+                         这样它才能当一层可淡入的覆盖层，不必整块换卡面底色（换底色没法插值，切的一瞬就是硬切） -->
                     <LinearGradientBrush x:Key="DevOnBrush" StartPoint="0.1,0" EndPoint="0.5,1">
                         <GradientStop Color="#247C5CFC" Offset="0"/>
                         <GradientStop Color="#0D7C5CFC" Offset="0.55"/>
-                        <GradientStop Color="#D11D1F26" Offset="1"/>
+                        <GradientStop Color="#00000000" Offset="1"/>
                     </LinearGradientBrush>
+                    <!-- 开启态右缘那层主色：浓度写进画刷自己的 alpha（约 42%），元素只负责 0→1 的淡入淡出。
+                         主色自定义时 AccentStore 会连 alpha 一起保留，换色后浓淡不变 -->
+                    <SolidColorBrush x:Key="DevOnTintBrush" Color="#6B8B7CFF"/>
                     <!-- 首页统计卡不再单独配底色，直接跟 CardBrush；只留这一圈细描边收轮廓 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#10FFFFFF"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#1EFFFFFF"/>
@@ -382,7 +520,7 @@
                     <SolidColorBrush x:Key="DskCardBrush" Color="#0FFFFFFF"/>
                     <!-- 分区里的电源键：底也是半透明白，不能压住磨砂 -->
                     <SolidColorBrush x:Key="DskSwitchBrush" Color="#33FFFFFF"/>
-                    <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#9984ECFF"/>
+                    <SolidColorBrush x:Key="DskSwitchOnBrush" Color="#998B7CFF"/>
                     <!-- 监控卡「未打开画面」的屏底与播放键：只要一丝白，压过 DskSwitchBrush 会显灰白 -->
                     <SolidColorBrush x:Key="DskCamStageBrush" Color="#12FFFFFF"/>
                     <SolidColorBrush x:Key="DskCamPlayBrush" Color="#1FFFFFFF"/>
@@ -409,19 +547,19 @@
                     <SolidColorBrush x:Key="HeroStatBlueBg" Color="#0DFFFFFF"/>
                     <SolidColorBrush x:Key="HeroBorderBrush" Color="#14FFFFFF"/>
                     <SolidColorBrush x:Key="StatPinkBrush" Color="#FF8FAB"/>
-                    <!-- 骨架占位：卡底比真卡略沉，占位块略亮，白色高光带扫过才看得出来。
-                         渐变端点必须写百分号，纯数字会被当成绝对像素，整条渐变缩成 1px。 -->
+                    <!-- 骨架占位：卡底比真卡略沉，占位块略亮。 -->
                     <SolidColorBrush x:Key="SkelCardBrush" Color="#D117181E"/>
                     <SolidColorBrush x:Key="SkelBarBrush" Color="#252730"/>
-                    <LinearGradientBrush x:Key="SkelShineBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="Transparent" Offset="0"/>
-                        <GradientStop Color="#40FFFFFF" Offset="0.5"/>
-                        <GradientStop Color="Transparent" Offset="1"/>
-                    </LinearGradientBrush>
                     <!-- ======== 右键菜单（设备卡）：Fluent 默认是直角深灰板，这里换成与卡片同族的浮层
                          （外壳与菜单项模板内联在 Templates.axaml，这里只配色） ======== -->
                     <SolidColorBrush x:Key="MenuBgBrush" Color="#1E2431"/>
                     <SolidColorBrush x:Key="MenuLineBrush" Color="#1AFFFFFF"/>
+                    <!-- 日期弹层（回看日历）：选日期是贴着卡片展开的，底色跟着卡面走（CardBrush 叠在页面底上的实际色），
+                         不用右键菜单那块偏蓝的深板，免得弹层像另一个界面的浮窗 -->
+                    <SolidColorBrush x:Key="ReviewPopupBrush" Color="#1B1D24"/>
+                    <!-- 右键菜单浮层投影：菜单是临时浮层，要比卡片投影更沉一点才压得住画面。
+                         模糊半径 20 + 下移 6，模板里留了 22/16/22/30 的透明边给整圈阴影收尾 -->
+                    <BoxShadows x:Key="MenuShadow">0 6 20 0 #66000000</BoxShadows>
                     <!-- 菜单项文字：单独开键而不复用 TextBrush，桌面分区才能在自己面板的
                          Resources 里就地覆盖成浅色，不波及主窗口列表。图标描边直接绑同一支。 -->
                     <SolidColorBrush x:Key="MenuTextBrush" Color="#EEF1F6"/>
@@ -455,6 +593,7 @@
                     <!-- ======== 摄像头实时画面：浅色下舞台改成浅灰蓝，不再是整块黑 ======== -->
                     <SolidColorBrush x:Key="CamStageBrush" Color="#E7ECF4"/>
                     <SolidColorBrush x:Key="CamStageLineBrush" Color="#140B1220"/>
+                    <SolidColorBrush x:Key="WallTileLineBrush" Color="#0F0B1220"/>
                     <SolidColorBrush x:Key="CamPlayRingBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="CamPlayLineBrush" Color="#1F0B1220"/>
                     <SolidColorBrush x:Key="CamPlayRingHoverBrush" Color="#FDFEFF"/>
@@ -467,13 +606,41 @@
                     <SolidColorBrush x:Key="CamPtzGlyphBrush" Color="#D9F3F5FA"/>
                     <SolidColorBrush x:Key="CamPtzGlyphOnBrush" Color="#FF141821"/>
                     <SolidColorBrush x:Key="CamSpinTrackBrush" Color="#140B1220"/>
-                    <!-- 连接中的加载件：点阵颜色由控件按列算，这里只留文案色 -->
-                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#5A6072"/>
+                    <!-- 连接中的加载件（Controls/CameraLoadingView）：浅色下换成近白底 + 深字，
+                         描边压深一档，白卡压在浅灰蓝舞台或亮画面上才立得住 -->
+                    <SolidColorBrush x:Key="CamLoadPanelBrush" Color="#F2FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadLineBrush" Color="#1F0B1220"/>
+                    <SolidColorBrush x:Key="CamLoadTextBrush" Color="#4E566A"/>
+                    <!-- 浅色下这套本来就是近白底，玻璃变体沿用同一档 -->
+                    <SolidColorBrush x:Key="CamLoadGlassPanelBrush" Color="#F2FFFFFF"/>
+                    <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#1F0B1220"/>
+                    <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#4E566A"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
                     <!-- 户型编辑器底板：与浅色画布地面同色，工具栏 / 侧栏不再另铺一层 -->
                     <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#E8E9EB"/>
+                    <Color x:Key="PanelTopFadeColor">#FFF7F9FC</Color>
+                    <Color x:Key="PanelTopFadeClearColor">#00F7F9FC</Color>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="Card2Brush" Color="#F0F3F8"/>
+                    <!-- 幽灵按钮：浅色下改成纯白底 + 极淡描边 + 贴地投影（「白纸面上一块灰」反过来做），
+                         靠投影和描边把轮廓立起来，比压灰底干净；悬停只在白底上添一层极淡的冷色，
+                         不做「灰 → 更灰」的加深，避免看起来像被按住 -->
+                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#F3F6FD"/>
+                    <!-- ======== 抬升按钮（浅色主题的白底胶囊） ========
+                         纯白底 + 一圈 8% 的墨色细线（只用来点出轮廓，不抢视线）+ 一层很散的淡投影；
+                         下拉框、数值步进器、Tab 轨道、取值片共用这一套，浅色界面里所有「可点的块」长一个样 -->
+                    <SolidColorBrush x:Key="RaisedBtnBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="RaisedBtnHoverBrush" Color="#F3F6FD"/>
+                    <SolidColorBrush x:Key="RaisedBtnPressBrush" Color="#E9EFFA"/>
+                    <SolidColorBrush x:Key="RaisedBtnLineBrush" Color="#0D0F172A"/>
+                    <SolidColorBrush x:Key="RaisedBtnHoverLineBrush" Color="#170F172A"/>
+                    <!-- Tab 轨道比按钮再实一点，否则一整排标签的轮廓会散掉 -->
+                    <SolidColorBrush x:Key="TabBarLineBrush" Color="#140F172A"/>
+                    <!-- 只要一层：8px 下移、24px 大模糊、3% 出头，出来是一圈几乎看不见的雾 -->
+                    <BoxShadows x:Key="RaisedBtnShadow">0 8 24 0 #090F172A</BoxShadows>
+                    <BoxShadows x:Key="RaisedBtnShadowHover">0 12 30 0 #0E0F172A</BoxShadows>
+                    <BoxShadows x:Key="RaisedBtnShadowPress">0 0 0 0 #00000000</BoxShadows>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->
                     <SolidColorBrush x:Key="CardSoftBrush" Color="#F6F8FC"/>
                     <!-- 卡中卡（高级设置里的规格分组）：外层卡是纯白，内层压深一档分出层次。
@@ -482,25 +649,28 @@
                     <SolidColorBrush x:Key="SubCardBrush" Color="#F5F7FB"/>
                     <!-- 浮层专用：与 CardBrush 同色（浅色主题卡片本来就是实白） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#FFFFFF"/>
+                    <!-- 托盘浮层卡底：浅色下必须比里面的设备卡（CardBrush 纯白）深一档，
+                         否则设备卡和卡底同色、整张卡糊成一片白。取页面底 BgBrush 同档，
+                         卡片是白、面板是浅灰蓝，和主界面一个观感 -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#E6EAF1"/>
                     <!-- 搜索框底：Card2Brush 50% 透明，比面板更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#80F0F3F8"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
                     <SolidColorBrush x:Key="SearchLineBrush" Color="#0A0F172A"/>
                     <!-- 下拉触发器：底色 3%、边框 5%，比搜索框更轻，层次交给浮层投影 -->
-                    <SolidColorBrush x:Key="PickFillBrush" Color="#080F172A"/>
-                    <SolidColorBrush x:Key="PickLineBrush" Color="#0C0F172A"/>
+                    <SolidColorBrush x:Key="PickFillBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="PickLineBrush" Color="#0D0F172A"/>
+                    <SolidColorBrush x:Key="PickHoverBrush" Color="#F3F6FD"/>
                     <!-- 输入框三档：浅色下底色同样压淡（比 Surface4 7% 更轻），描边略深一档；
-                         聚焦描边沿用主色本身（浅底上 100% 主色已经够亮，不需要再加不透明度） -->
+                         聚焦描边沿用品牌主色本身（浅底上 100% 主色已经够亮，不需要再加不透明度） -->
                     <SolidColorBrush x:Key="FieldBgBrush" Color="#0A0F172A"/>
                     <SolidColorBrush x:Key="FieldBgHoverBrush" Color="#120F172A"/>
                     <SolidColorBrush x:Key="FieldLineBrush" Color="#1A0F172A"/>
-                    <SolidColorBrush x:Key="FieldLineFocusBrush" Color="#8E83F0"/>
+                    <SolidColorBrush x:Key="FieldLineFocusBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="HoverBrush" Color="#E8EDF5"/>
                     <SolidColorBrush x:Key="PlayHoverFromBrush" Color="#00E8EDF5"/>
                     <SolidColorBrush x:Key="LineBrush" Color="#140F172A"/>
-                    <!-- 弹窗基类卡片描边：浅色下与全局 LineBrush 同值 -->
-                    <SolidColorBrush x:Key="DialogLineBrush" Color="#140F172A"/>
-                    <!-- 主窗口卡片外轮廓：比全局 LineBrush 深一档，窗口贴在桌面上时才立得住 -->
+                    <!-- 主窗口卡片外轮廓，独立窗卡片描边同用它：比全局 LineBrush 深一档，窗口贴在桌面上时才立得住 -->
                     <SolidColorBrush x:Key="WindowLineBrush" Color="#260F172A"/>
                     <SolidColorBrush x:Key="ZoneLineBrush" Color="#1F0F172A"/>
                     <!-- 可点胶囊的悬停描边：比 LineBrush 深一档，让静止/悬停/展开三态成色阶 -->
@@ -510,6 +680,8 @@
                     <SolidColorBrush x:Key="Text3Brush" Color="#8A93A6"/>
                     <!-- 浅底上胶囊键同理：压到务实的中性墨色，不再发灰发淡 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#3D4759"/>
+                    <!-- 浅底上的「局域网传输」标签：沉一点的绿，不发灰也不刺眼 -->
+                    <SolidColorBrush x:Key="LanTagBrush" Color="#2E9E6A"/>
                     <!-- 浅底上同样把读数往下一档压，比主文字浅、比标签深 -->
                     <SolidColorBrush x:Key="EnvValBrush" Color="#3D4759"/>
                     <!-- 输入框占位文字：浅底上要压深，同样用带 alpha 的深色而不是半透明灰 -->
@@ -526,6 +698,19 @@
                     <SolidColorBrush x:Key="AccentBrush" Color="#8E83F0"/>
                     <SolidColorBrush x:Key="Accent2Brush" Color="#7E76E0"/>
                     <Color x:Key="Accent2Color">#7E76E0</Color>
+                    <!-- 实心填充档 + 填充上的字：品牌紫实心 + 白字 -->
+                    <SolidColorBrush x:Key="AccentFillBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentFillPressBrush" Color="#6A4BEA"/>
+                    <SolidColorBrush x:Key="AccentInkBrush" Color="#FFFFFF"/>
+                    <!-- 主按钮：品牌紫渐变 + 白字 -->
+                    <LinearGradientBrush x:Key="MainActionBrush" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#6D5BE3" Offset="0"/>
+                        <GradientStop Color="#8B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MainActionHoverBrush" Color="#7E76E0"/>
+                    <SolidColorBrush x:Key="MainActionPressBrush" Color="#8E83F0"/>
+                    <SolidColorBrush x:Key="MainActionInkBrush" Color="#FFFFFF"/>
                     <!-- 拖拽落点线（场景执行顺序 / 数据看板卡片）：主色横向渐变，两端透明收口 -->
                     <LinearGradientBrush x:Key="Accent2FadeBrush" StartPoint="0%,50%" EndPoint="100%,50%">
                         <GradientStop Color="#007E76E0" Offset="0"/>
@@ -542,8 +727,35 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PinBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoftBrush" Color="#1F6D5BE3"/>
+                    <!-- 播放窗顶栏胶囊键的开启态：浅色下别铺实心紫（两枚并排太吵），
+                         改成淡紫底 + 主色字，仍是「已开」，但不抢画面 -->
+                    <SolidColorBrush x:Key="PlayerChipOnBgBrush" Color="#336D5BE3"/>
+                    <SolidColorBrush x:Key="PlayerChipOnFgBrush" Color="#5740C8"/>
+                    <SolidColorBrush x:Key="PlayerChipOnLineBrush" Color="#596D5BE3"/>
+                    <!-- 动作属性下拉里的服务名胶囊（强副标题档）：与深色段同一套做法，浅底上紫味更淡 -->
+                    <SolidColorBrush x:Key="MetaTagFillBrush" Color="#1F6D5BE3"/>
+                    <SolidColorBrush x:Key="MetaTagLineBrush" Color="#4D6D5BE3"/>
+                    <!-- 侧栏选中底 + 左侧竖条：与深色主题同一套做法，浅底上底色压到 20% 紫，
+                         竖条用实心品牌紫 #7C5CFC，和底色同色系 -->
+                    <SolidColorBrush x:Key="NavSelBgBrush" Color="#336D5BE3"/>
+                    <SolidColorBrush x:Key="NavSelBarBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentSoft2Brush" Color="#33B4ADFA"/>
                     <SolidColorBrush x:Key="AccentSoft2FromBrush" Color="#00B4ADFA"/>
+                    <!-- 玻璃浮层上的强调色：与深色段同一档，浮层恒深底，不跟主题漂移 -->
+                    <SolidColorBrush x:Key="GlassAccentTintBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="GlassAccentTextBrush" Color="#AAA0E6"/>
+                    <SolidColorBrush x:Key="GlassAccentTextStrongBrush" Color="#D8CEFF"/>
+                    <SolidColorBrush x:Key="AccentDropFillBrush" Color="#2E8B7CFF"/>
+                    <SolidColorBrush x:Key="AccentDropLineBrush" Color="#A68B7CFF"/>
+                    <!-- 卡片拖拽竖向落点线：与深色段同一档，多列宫格插在左右两侧时用 -->
+                    <LinearGradientBrush x:Key="AccentDropVLineBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#008B7CFF" Offset="0"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.16"/>
+                        <GradientStop Color="#A68B7CFF" Offset="0.84"/>
+                        <GradientStop Color="#008B7CFF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <BoxShadows x:Key="AccentGlowShadow">0 5 14 0 #3D7C5CFC</BoxShadows>
+                    <BoxShadows x:Key="AccentGlowShadowSm">0 6 16 0 #2E7C5CFC</BoxShadows>
                     <!-- 菜单 / 下拉的选中底：浅底上直接用取色到的实心紫 #7C5CFC，悬停亮一档、按压深一档 -->
                     <SolidColorBrush x:Key="SelBgBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="SelBgHoverBrush" Color="#9C8BFF"/>
@@ -558,7 +770,37 @@
                     <SolidColorBrush x:Key="PowerOnBrush" Color="#9B8CFF"/>
                     <!-- 开关开启态轨道：浅底上用取色到的实心紫 #7C5CFC（与菜单选中底同档） -->
                     <SolidColorBrush x:Key="SwitchOnBrush" Color="#7C5CFC"/>
+                    <!-- 墙开按键墙（浅色 · 极简无缝）：与深色段同一套白键 + 灰名称条，
+                         差别只在底板压得浅一点、描边更收敛 -->
+                    <LinearGradientBrush x:Key="RockerPlateBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#EDF0F6" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerPlateStrokeBrush" Color="#CBD2DF"/>
+                    <LinearGradientBrush x:Key="RockerFaceBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F8FC" Offset="0.6"/>
+                        <GradientStop Color="#F1F3F9" Offset="1"/>
+                    </LinearGradientBrush>
+                    <LinearGradientBrush x:Key="RockerFaceOnBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#FFFFFF" Offset="0"/>
+                        <GradientStop Color="#F7F3FF" Offset="0.6"/>
+                        <GradientStop Color="#EFE9FF" Offset="1"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="RockerHeaderBrush" Color="#6B7280"/>
+                    <SolidColorBrush x:Key="RockerDividerBrush" Color="#D5DBE6"/>
+                    <SolidColorBrush x:Key="RockerFaceHoverBrush" Color="#080F172A"/>
+                    <SolidColorBrush x:Key="RockerLedOffBrush" Color="#C7CDDA"/>
+                    <SolidColorBrush x:Key="RockerLedOnBrush" Color="#7C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLedGlowBrush" Color="#337C5CFC"/>
+                    <SolidColorBrush x:Key="RockerLabelBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="RockerLabelOnBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="GreenBrush" Color="#4ADE80"/>
+                    <!-- 声音键悬停：浅底上不提亮、往深压一档，绿与红都更清楚 -->
+                    <SolidColorBrush x:Key="SndOnHoverBrush" Color="#1BA458"/>
+                    <SolidColorBrush x:Key="SndOffHoverBrush" Color="#C22222"/>
+                    <!-- 「办成了」的提示文字：浅底上压深一档，白底才读得清 -->
+                    <SolidColorBrush x:Key="GreenTextBrush" Color="#1F7A4D"/>
                     <SolidColorBrush x:Key="GreenSoftBrush" Color="#1F16A34A"/>
                     <SolidColorBrush x:Key="BlueBrush" Color="#60A5FA"/>
                     <Color x:Key="BlueColor">#60A5FA</Color>
@@ -612,6 +854,8 @@
                     <!-- 浅色主题同对：窗帘青绿、空调天蓝，饱和度对齐其余统计色 -->
                     <SolidColorBrush x:Key="StatTealBrush" Color="#3FAE9F"/>
                     <SolidColorBrush x:Key="StatCyanBrush" Color="#2E9FD6"/>
+                    <!-- 浅色主题同对：监控暖琥珀压深一档，白底上不糊 -->
+                    <SolidColorBrush x:Key="StatAmberBrush" Color="#C9863F"/>
                     <!-- 浅色主题同一套语义色，压深一档保证白底上的可读性 -->
                     <SolidColorBrush x:Key="TrendTempBrush" Color="#D98338"/>
                     <SolidColorBrush x:Key="TrendHumBrush" Color="#2E9FD6"/>
@@ -675,8 +919,17 @@
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="CoolBrush" Color="#3B82F6"/>
                     <SolidColorBrush x:Key="SurfaceBrush" Color="#0D0F172A"/>
-                    <SolidColorBrush x:Key="Surface4Brush" Color="#120F172A"/>
+                    <!-- 浅灰卡片底（灯具归类行 / 场景步骤 / 下拉框等共用）：浅色下原来 7.1% 墨，
+                         白底上灰得有点跳，减淡到 4.7%，只留一层能认出卡面的浅灰 -->
+                    <SolidColorBrush x:Key="Surface4Brush" Color="#0C0F172A"/>
                     <SolidColorBrush x:Key="Surface5Brush" Color="#140F172A"/>
+                    <!-- 快捷键键帽：紫→蓝的低饱和彩底，压住分色的修饰键文字（浅深两套各一档） -->
+                    <LinearGradientBrush x:Key="KeyCapBgBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                        <GradientStop Offset="0" Color="#F2EDFF"/>
+                        <GradientStop Offset="1" Color="#EAF2FF"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="KeyCapLineBrush" Color="#E1DBF8"/>
+                    <SolidColorBrush x:Key="KeyCapInkBrush" Color="#5B4BD6"/>
                     <!-- 浅色下的统计卡：白底上只铺一层极淡的同色，亮而不艳 -->
                     <SolidColorBrush x:Key="StatTileBgBrush" Color="#127B69EA"/>
                     <SolidColorBrush x:Key="StatTileBgLineBrush" Color="#2A7B69EA"/>
@@ -706,13 +959,15 @@
                     <SolidColorBrush x:Key="SliderThumbBackground" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#EDEFF6"/>
-                    <!-- 胶囊滑杆（浅色）：同一套暖→冷渐变（左 2700K 暖橙、右 6500K 冷蓝），端点压深一点保证浅底可辨 -->
+                    <!-- 胶囊滑杆（浅色）：同一套暖→冷渐变（左 2700K 暖橙、右 6500K 冷蓝）。
+                         原来为了在白卡上「压得住」把端点调得很深，结果暖端发褐、冷端发靛，整条显脏；
+                         现在换成亮琥珀与亮蓝，亮度提上来仍靠饱和度保证白底可辨，中间的过渡保持浅淡不抢眼 -->
                     <LinearGradientBrush x:Key="ColorTempTrackBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="#A86714" Offset="0"/>
-                        <GradientStop Color="#B7772E" Offset="0.22"/>
-                        <GradientStop Color="#94799F" Offset="0.55"/>
-                        <GradientStop Color="#5F72CC" Offset="0.7"/>
-                        <GradientStop Color="#2F55D4" Offset="1"/>
+                        <GradientStop Color="#F7A63C" Offset="0"/>
+                        <GradientStop Color="#F2B368" Offset="0.22"/>
+                        <GradientStop Color="#C8AEDD" Offset="0.55"/>
+                        <GradientStop Color="#98A9F5" Offset="0.7"/>
+                        <GradientStop Color="#5E86FF" Offset="1"/>
                     </LinearGradientBrush>
                     <SolidColorBrush x:Key="PillFillBrush" Color="#6D5BE3"/>
                     <SolidColorBrush x:Key="MaskBrush" Color="#340F172A"/>
@@ -733,8 +988,10 @@
                     <LinearGradientBrush x:Key="DevOnBrush" StartPoint="0.1,0" EndPoint="0.5,1">
                         <GradientStop Color="#1F6D5BE3" Offset="0"/>
                         <GradientStop Color="#0A6D5BE3" Offset="0.55"/>
-                        <GradientStop Color="#FFFFFF" Offset="1"/>
+                        <GradientStop Color="#00FFFFFF" Offset="1"/>
                     </LinearGradientBrush>
+                    <!-- 开启态右缘那层主色：浅底上不用那么浓，浓度同样写在画刷 alpha 里 -->
+                    <SolidColorBrush x:Key="DevOnTintBrush" Color="#5C7C5CFC"/>
                     <!-- 浅色下统计卡同样走 CardBrush（纯白），靠极淡描边和卡片外这一层面板灰分出边界 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#0C0F172A"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#160F172A"/>
@@ -780,25 +1037,24 @@
                     <SolidColorBrush x:Key="HeroStatBlueBg" Color="#0D0F172A"/>
                     <SolidColorBrush x:Key="HeroBorderBrush" Color="#140F172A"/>
                     <SolidColorBrush x:Key="StatPinkBrush" Color="#EC4899"/>
-                    <LinearGradientBrush x:Key="SkelShineBrush" StartPoint="0%,0%" EndPoint="100%,0%">
-                        <GradientStop Color="Transparent" Offset="0"/>
-                        <GradientStop Color="#FFFFFFFF" Offset="0.5"/>
-                        <GradientStop Color="Transparent" Offset="1"/>
-                    </LinearGradientBrush>
                     <SolidColorBrush x:Key="SkelCardBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="SkelBarBrush" Color="#DDE3EE"/>
                     <!-- ======== 右键菜单（设备卡）：浅色下用纯白浮层 + 极淡描边 ======== -->
                     <SolidColorBrush x:Key="MenuBgBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="MenuLineBrush" Color="#140F172A"/>
+                    <SolidColorBrush x:Key="ReviewPopupBrush" Color="#FFFFFF"/>
+                    <!-- 浅色下投影带一点蓝黑，纯黑会发灰 -->
+                    <BoxShadows x:Key="MenuShadow">0 6 20 0 #330F172A</BoxShadows>
                     <SolidColorBrush x:Key="MenuTextBrush" Color="#0F172A"/>
-                    <!-- ======== 下拉框（ComboBox）：与输入框同一套淡底 + 极淡描边，浮层用纯白板 ======== -->
-                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#0F0F172A"/>
-                    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#160F172A"/>
-                    <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="#160F172A"/>
+                    <!-- ======== 下拉框（ComboBox）：与按钮同一套白底胶囊（浮层仍用纯白板） ========
+                         这几个键是 Fluent 模板直接消费的，改 Background 属性压不住，只能改这里 -->
+                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#F3F6FD"/>
+                    <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="#E9EFFA"/>
                     <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="#080F172A"/>
-                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#140F172A"/>
-                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#240F172A"/>
-                    <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="#240F172A"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#0D0F172A"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#170F172A"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="#170F172A"/>
                     <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="#0C0F172A"/>
                     <SolidColorBrush x:Key="ComboBoxForeground" Color="#0F172A"/>
                     <SolidColorBrush x:Key="ComboBoxForegroundPointerOver" Color="#0F172A"/>

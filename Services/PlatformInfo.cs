@@ -18,6 +18,12 @@ internal static class PlatformInfo
     /// </summary>
     public static string Platform => OperatingSystem.IsMacOS() ? "macOS" : "Windows";
 
+    /// <summary>是不是 Windows。界面层判平台一律走这里，不直接调 OperatingSystem。</summary>
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    /// <summary>是不是 macOS。同上，界面层只认这个入口。</summary>
+    public static bool IsMacOS => OperatingSystem.IsMacOS();
+
     /// <summary>
     /// 发行线（内核）标识，编译期固定，一个构建只能是一个值。
     /// 本项目目前只有一套 Avalonia 构建，用平台默认线 <c>default</c>；

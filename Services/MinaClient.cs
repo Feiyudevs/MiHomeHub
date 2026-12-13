@@ -12,6 +12,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 
@@ -76,7 +77,7 @@ public sealed class MinaClient : IDisposable
         "https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=micoapi&_locale=zh_CN";
     private static readonly TimeSpan TokenTtl = TimeSpan.FromDays(7);
     private static readonly TimeSpan DeviceTtl = TimeSpan.FromMinutes(10);
-    private static readonly string TokenPath = Path.Combine(AppPaths.Dir, "mina.json");
+    private static readonly string TokenPath = Path.Combine(AppPaths.DataDir, "mina.json");
 
     private readonly MijiaAuth _auth;
     private readonly HttpClient _http;
@@ -1218,12 +1219,14 @@ public sealed class MinaClient : IDisposable
 
     private static void SaveToken(MinaToken token)
     {
+        // 临时登录（仅本次生效）：小爱令牌同样不落盘
+        if (!MijiaAuth.PersistToDisk) return;
         try
         {
             var json = JsonSerializer.Serialize(token, new JsonSerializerOptions { WriteIndented = true });
             var protectedText = DpapiStore.Protect(json);
             if (string.IsNullOrEmpty(protectedText)) return;
-            Directory.CreateDirectory(AppPaths.Dir);
+            Directory.CreateDirectory(AppPaths.DataDir);
             File.WriteAllText(TokenPath, protectedText);
         }
         catch

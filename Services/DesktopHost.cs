@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -12,6 +14,7 @@ using MiHomeHub.Models;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
 
@@ -29,10 +32,13 @@ public static class DesktopHost
     private static bool _initialized;
 
     /// <summary>
-    /// 运行期临时隐藏（双击桌面切换）：与设置里的总开关分开，
-    /// 不写回 desktop.json，下次启动仍按 <see cref="DesktopLayout.Enabled"/> 显示。
+    /// 此刻桌面上正显示着的分区窗数量。计时线程（匿名使用统计）只读这个数，
+    /// 不碰 Avalonia 窗口对象，避免跨线程访问 UI。
     /// </summary>
-    private static bool _hiddenByUser;
+    private static int _visibleWindowCount;
+
+    /// <summary>「桌面在别的实例手里」只往主界面日志提示一次，避免每次开关都刷一行。</summary>
+    private static bool _notOwnerLogged;
 
     /// <summary>
     /// 批量改尺寸（「重置所有卡片大小」）期间为 true：逐块重置时内部的 <see cref="Save"/>
@@ -40,7 +46,22 @@ public static class DesktopHost
     /// </summary>
     private static bool _bulkSize;
 
+    /// <summary>
+    /// 批量锁定 / 解锁期间为 true：每块组件的 IsLocked 变更都会触发一次 <see cref="Save"/>，
+    /// 逐块异步写可能让旧状态盖掉新状态，由 <see cref="SetAllLocked"/> 收尾统一落盘一次。
+    /// </summary>
+    private static bool _bulkLock;
+
     private static TargetPickerWindow? _picker;
+
+    /// <summary>
+    /// 「添加设备」弹窗此刻是否开着。托盘菜单据此判断「失活」是不是弹窗抢焦点造成的 ——
+    /// 弹窗就是从那张卡上点开的，不该因此把菜单收起来。
+    /// </summary>
+    public static bool IsPickerOpen => _picker is { IsVisible: true };
+
+    /// <summary>「添加设备」弹窗关掉时通知一声（托盘菜单用它把焦点收回来，免得菜单留在桌面上没人管）。</summary>
+    public static event Action? PickerClosed;
     private static DesktopGroupPickWindow? _groupPicker;
     private static DesktopAppearanceWindow? _appearance;
     private static IDisposable? _appearanceTimer;
@@ -51,8 +72,10 @@ public static class DesktopHost
     private static DesktopSpeakerPickWindow? _speakerPicker;
     private static DesktopRenameWindow? _rename;
     private static DesktopAcPickWindow? _acPicker;
+    private static DesktopAcReadoutWindow? _readoutPicker;
     private static DesktopCameraPickWindow? _cameraPicker;
     private static CardMenuWindow? _cardMenu;
+    private static WeatherCityPickWindow? _weatherCityPicker;
 
     public static DesktopLayout Layout => _layout;
 
@@ -60,16 +83,26 @@ public static class DesktopHost
 
     public static bool Enabled => _layout.Enabled;
 
-    /// <summary>双击桌面临时收起中（不代表设置里的总开关）。</summary>
-    public static bool HiddenByUser => _hiddenByUser;
+    /// <summary>此刻桌面上是否真有分区在显示（总开关开着）。</summary>
+    public static bool WidgetsVisible => _layout.Enabled;
 
-    /// <summary>此刻桌面上是否真有分区在显示（总开关开着且没被临时收起）。</summary>
-    public static bool WidgetsVisible => _layout.Enabled && !_hiddenByUser;
+    /// <summary>配置里是否还有分区（含媒体 / 空调 / 监控这类默认分区被关掉的情况也算法分区）。</summary>
+    public static bool HasGroups => _layout.Groups.Count > 0;
+
+    /// <summary>
+    /// 桌面上是否真有组件窗显示着。组件常驻桌面层、按设计永远抢不到前台
+    /// （<c>ShowActivated=false</c> + <c>WS_EX_NOACTIVATE</c>），
+    /// 只挂组件时前台判定永远是 false，所以"用户在用"要单独看这里。
+    /// </summary>
+    public static bool HasVisibleWindows => Volatile.Read(ref _visibleWindowCount) > 0;
 
     public static int GroupCount => Groups.Count;
 
     /// <summary>桌面上可参与「一键智能排序」的组件数量：菜单据此决定这一项亮不亮。</summary>
     public static int SortableCount => Groups.Count;
+
+    /// <summary>桌面上是否有组件锁定了位置：整组布局已钉住时排序 / 重排一律让路。</summary>
+    public static bool AnyLocked => Groups.Any(g => g.IsLocked);
 
     public static IReadOnlyList<DesktopZoneVm> GroupList => Groups;
 
@@ -86,24 +119,51 @@ public static class DesktopHost
         _initialized = true;
         _main = main;
         _layout = DesktopGroupStore.Load();
+
+        // 整块桌面只能由一个实例贴组件（多份构建位置完全重合，玻璃宿主会把对方的卡片内容糊进背景）。
+        // 抢不到的实例照常读配置、改设置，只是不建卡窗；被高优先级实例顶掉时由 OnDesktopYield 收窗。
+        if (DesktopOwner.TryAcquire(SingleInstance.IsDesktopPriority, OnDesktopYield))
+            DesktopLog.Write($"[desktop-owner] 本实例拥有桌面 priority={SingleInstance.IsDesktopPriority}");
+        else
+            DesktopLog.Write("[desktop-owner] 桌面正由另一个 MiHomeHub 实例显示，本实例不叠加卡窗");
+
         // 先按当前屏选宽度档（小屏 336 / 宽屏 400），再把旧配置的宽度归到这一档，
         // 之后建窗、落位、宫格列数全部按同一套尺寸走。
         ApplyCardSizeForScreen();
         NormalizeLayoutOnce();
         NormalizeCardWidths();
+        WatchSystemEffects();
         main.DevicesReloaded += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
         // 双击桌面空白处切换所有分区显隐（设置里可关；钩子常驻，回调里读开关）。
         // 钩子的安装时机由 App 控制：启动早期挂 WH_MOUSE_LL 会让全系统鼠标事件等本进程，见 App/DesktopDoubleClickHook。
 
-        // 上次退出时开着的分区，这次启动直接贴回桌面
-        if (_layout.Enabled)
-            ShowAll();
+        // 上次退出时开着的分区，这次启动直接贴回桌面。
+        // 注意这里**不建窗**：建窗由 App 在主界面首帧之后调 <see cref="ShowAllOnStartup"/> 一拍一块补，
+        // 否则 20 块分区会把主界面 Show 之前的 UI 线程堵住 1.7~3.9 秒（见该方法注释）。
 
         // 开机自启赶在显示器全部就绪之前落位时（屏还没被枚举到，或那次广播根本没收到），
         // 过几秒按当下的屏幕重新判定一次：家屏确实没开就留在备用屏，开了就落回原位。
-        DispatcherTimer.RunOnce(() => DisplayWatcher.Notify(), TimeSpan.FromSeconds(5));
+        // 登录早期 Avalonia 的屏幕事件并不总靠谱，副屏（HDMI / 电视）十几秒后才握手也很常见，
+        // 所以隔几拍各核对一次；屏幕没变时只是按原坐标重贴一遍，不会移动也不会落盘。
+        foreach (var delay in StartupDisplayChecks)
+            DispatcherTimer.RunOnce(() => DisplayWatcher.Notify(), TimeSpan.FromSeconds(delay));
+    }
+
+    /// <summary>启动后主动核对屏幕表的时刻（秒）：覆盖副屏晚就绪 / 广播丢失的几种时序。</summary>
+    private static readonly int[] StartupDisplayChecks = [5, 12, 25, 45];
+
+    /// <summary>
+    /// 低优先级实例被顶掉桌面：收掉自己的全部卡窗。配置与设置页开关都不动——
+    /// 几份构建共用同一份 desktop.json，在这里改开关等于连另一份的一起关掉。
+    /// 要再在这一份上看桌面组件，退出高优先级实例后重启本实例即可。
+    /// </summary>
+    private static void OnDesktopYield()
+    {
+        HideAll();
+        if (_main != null) _main.AppendLog("另一个 MiHomeHub 实例接管了桌面组件，本实例已让出");
+        DesktopDoubleClickHook.Sync();
     }
 
     /// <summary>屏幕增减：每块分区重新按家屏落位（家屏回来落回原位，家屏没了搬到备用屏）。</summary>
@@ -111,6 +171,122 @@ public static class DesktopHost
     {
         foreach (var win in Windows.Values.ToList())
             win.ReapplyPlacement();
+    }
+
+    // ================= 家屏缺席：借屏落位 =================
+
+    /// <summary>借屏落点（物理像素，key = 分区 Id）：只给窗口临时用，不写回模型。</summary>
+    private static Dictionary<string, PixelPoint> _borrowSpots = new(StringComparer.Ordinal);
+
+    /// <summary>算这批落点时的输入指纹（当前屏 + 在显示的分区与坐标），变了就重算。</summary>
+    private static string _borrowStamp = "";
+
+    /// <summary>
+    /// 家屏不在、又没记下家屏边界的分区，建窗 / 重新落位时来问一句「该落在借屏的哪」。
+    /// 以前每个窗口各自把坐标夹进借屏工作区：原本同一列上的十几块卡会全被夹到同一条边缘、叠成一堆。
+    /// 这里把它们原来的整块排布等比搬进借屏（保持相对位置），撞到别的卡就近找空位 ——
+    /// 只算临时落点，模型坐标一个都不改，家屏接回来仍按原坐标落回去。
+    /// </summary>
+    internal static bool TryBorrowSpot(DesktopGroupModel model, out PixelPoint spot)
+    {
+        spot = default;
+        if (_main == null) return false;
+
+        EnsureBorrowSpots();
+        return _borrowSpots.TryGetValue(model.Id, out spot);
+    }
+
+    private static void EnsureBorrowSpots()
+    {
+        var monitors = MonitorLayout.All();
+        var stamp = BorrowStamp(monitors);
+        if (stamp == _borrowStamp) return;
+
+        _borrowSpots.Clear();
+        _borrowStamp = stamp;
+        if (MonitorLayout.Fallback() is not { } target) return;
+
+        var scale = target.Scaling > 0 ? target.Scaling : 1;
+        var items = new List<BorrowItem>();
+        var occupied = new List<PixelRect>();
+
+        foreach (var g in _layout.Groups)
+        {
+            if (!IsModelShown(g)) continue;
+
+            var saved = new PixelPoint((int)Math.Round(g.X), (int)Math.Round(g.Y));
+            var (wDip, hDip) = EstimateSizeDip(g);
+            var size = new PixelSize(
+                Math.Max(1, (int)Math.Round(wDip * scale)),
+                Math.Max(1, (int)Math.Round(hDip * scale)));
+
+            if (NeedsBorrowSpot(g, saved, wDip, hDip))
+                items.Add(new BorrowItem(g.Id, new PixelRect(saved, size), size));
+            else
+                occupied.Add(new PixelRect(saved, size));
+        }
+
+        if (items.Count == 0) return;
+
+        foreach (var pair in BorrowLayout.Plan(items, occupied, target.WorkArea, scale))
+            _borrowSpots[pair.Key] = pair.Value;
+
+        DesktopLog.Write($"[borrow] 借屏 {target.Signature}：{items.Count} 块分区的原排布搬进工作区");
+    }
+
+    /// <summary>
+    /// 这块卡要不要参与借屏重排：家屏还在就不用；家屏不在但记着它的边界，窗口自己会按边界等比搬；
+    /// 只有「没记签名、坐标又不在任何一块屏上」的老数据才会被夹到同一条边上，才需要重排。
+    /// </summary>
+    private static bool NeedsBorrowSpot(DesktopGroupModel g, PixelPoint saved, double wDip, double hDip)
+    {
+        if (MonitorLayout.FindBySignature(g.ScreenSig) is not null) return false;
+        if (g.ScreenSig.Length > 0) return MonitorLayout.BoundsOf(g.ScreenSig) is null;
+        return MonitorLayout.Holding(saved, wDip, hDip) is null;
+    }
+
+    /// <summary>借屏落点的输入指纹：屏的签名表 + 每块在显示分区的坐标、尺寸、家屏与显隐。</summary>
+    private static string BorrowStamp(List<MonitorInfo> monitors)
+    {
+        var sb = new StringBuilder(64 + _layout.Groups.Count * 32);
+        foreach (var m in monitors) sb.Append(m.Signature).Append('|');
+        sb.Append(_layout.MediaHidden ? '1' : '0')
+          .Append(_layout.AcHidden ? '1' : '0')
+          .Append(_layout.CameraHidden ? '1' : '0');
+
+        foreach (var g in _layout.Groups)
+        {
+            var (w, h) = EstimateSizeDip(g);
+            sb.Append(';').Append(g.Id)
+              .Append(',').Append((long)Math.Round(g.X))
+              .Append(',').Append((long)Math.Round(g.Y))
+              .Append(',').Append((long)Math.Round(w))
+              .Append(',').Append((long)Math.Round(h))
+              .Append(',').Append(g.Shown ? '1' : '0')
+              .Append(',').Append(g.ScreenSig);
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 借屏落位用的尺寸（DIP）：优先量已经上屏的窗口；没开窗按模型宽度 + 这类卡的典型高度估
+    /// （监控卡 16:9 比普通分区高，别按 240 估小了）。
+    /// </summary>
+    private static (double W, double H) EstimateSizeDip(DesktopGroupModel g)
+    {
+        var w = g.Width > 1 ? g.Width : BlankZoneGuessW;
+        var h = g.IsCamera ? CameraSpotHeightDip
+            : g.Height > 1 ? g.Height
+            : BlankZoneGuessH;
+
+        if (Windows.TryGetValue(g.Id, out var win))
+        {
+            if (win.Width > 1) w = win.Width;
+            if (win.Height > 1) h = win.Height;
+        }
+
+        return (w, h);
     }
 
     private static void SyncDevices()
@@ -145,7 +321,7 @@ public static class DesktopHost
             X = x,
             Y = y
         };
-        model.Dids.Add(device.Did);
+        model.Dids.Add(device.CardKey);
 
         _layout.Groups.Add(model);
         Save();
@@ -156,6 +332,43 @@ public static class DesktopHost
         OpenWindow(vm);
         _main.AppendLog($"「{device.Name}」已加入新建分区「{vm.Name}」");
         return vm;
+    }
+
+    /// <summary>
+    /// 「替换设备」：桌面分区里引用旧 did 的卡片全部指向新设备，监控分区的钉住摄像头也一起改。
+    /// 新设备已经在同一个分区里时不重复加，直接去掉旧的那张。
+    /// 返回改动处数；没初始化桌面（本实例不贴卡）时返回 0，让上层如实报「没改」。
+    /// </summary>
+    public static int ReplaceDevice(string oldDid, string newDid, IReadOnlyCollection<string>? onlyGroupIds = null)
+    {
+        if (_layout == null || string.IsNullOrEmpty(oldDid) || string.IsNullOrEmpty(newDid)) return 0;
+
+        var changed = 0;
+        foreach (var group in _layout.Groups)
+        {
+            if (onlyGroupIds != null && !onlyGroupIds.Contains(group.Id)) continue;
+
+            for (var i = group.Dids.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(group.Dids[i], oldDid, StringComparison.Ordinal)) continue;
+
+                changed++;
+                group.Dids.RemoveAt(i);
+                if (!group.Dids.Contains(newDid, StringComparer.Ordinal))
+                    group.Dids.Insert(i, newDid);
+            }
+
+            if (string.Equals(group.CameraDid, oldDid, StringComparison.Ordinal))
+            {
+                group.CameraDid = newDid;
+                changed++;
+            }
+        }
+
+        if (changed == 0) return 0;
+        Save();
+        SyncDevices();
+        return changed;
     }
 
     /// <summary>
@@ -181,10 +394,10 @@ public static class DesktopHost
             Groups.Add(vm);
         }
 
-        if (!vm.Contains(device.Did))
+        if (!vm.Contains(device.CardKey))
         {
             vm.AddDevice(device);
-            _main.AppendLog($"「{device.Name}」已加入桌面分区「{vm.Name}」");
+            _main.AppendLog($"「{device.CardName}」已加入桌面分区「{vm.Name}」");
         }
 
         EnsureEnabled();
@@ -291,6 +504,78 @@ public static class DesktopHost
         return true;
     }
 
+    /// <summary>这张卡这次会不会在桌面上显示：收起的数据卡、关掉的媒体 / 空调 / 监控分区都不算占位置。</summary>
+    private static bool IsModelShown(DesktopGroupModel g)
+    {
+        if (g.IsData) return g.Shown;
+        if (g.IsMedia) return !_layout.MediaHidden;
+        if (g.IsAc) return !_layout.AcHidden;
+        if (g.IsCamera) return !_layout.CameraHidden;
+        return true;
+    }
+
+    /// <summary>
+    /// 落位体检：这块矩形有没有压到「当前显示着」的其它卡片（四周留一个卡间距）。
+    /// 不显示的卡、以及卡自己，都不算占用 —— 老卡重新显示时不能拿自己的旧位置把自己挡了。
+    /// </summary>
+    private static bool IsSpotClearFor(DesktopGroupModel model,
+        double x, double y, double w, double h, double gap)
+    {
+        foreach (var g in _layout.Groups)
+        {
+            if (ReferenceEquals(g, model) || !IsModelShown(g)) continue;
+            var (gx, gy, gw, gh) = OccupiedRect(g);
+            if (x < gx + gw + gap && gx < x + w + gap &&
+                y < gy + gh + gap && gy < y + h + gap)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 存过的落点还看不看得见：贴着屏幕边缘摆放是用户自己拖的，只要还露出大半就别动；
+    /// 换过屏 / 分辨率变小后整块跑到屏幕外，才跟着重摆回可见范围。
+    /// </summary>
+    private static bool IsCardSpotVisible(double x, double y, double w, double h)
+    {
+        var (vx, vy, vw, vh) = DesktopEmbed.VirtualScreen();
+        var ix = Math.Min(x + w, vx + vw) - Math.Max(x, vx);
+        var iy = Math.Min(y + h, vy + vh) - Math.Max(y, vy);
+        return ix >= w * 0.5 && iy >= h * 0.5;
+    }
+
+    /// <summary>
+    /// 一张卡上桌前的最后一道闸：既不能被别的卡压住，也不能压住别的卡。
+    /// 位置干净就原样保留（用户手动摆过的地方不乱动）；重叠或跑出屏才按落点规则另找一块空位。
+    /// </summary>
+    /// <returns>是否真的挪过位置（调用方据此补一次落盘 / 重贴窗口）。</returns>
+    private static bool EnsureCardSpotClear(DesktopGroupModel model,
+        double widthDip, double heightDip, Func<DesktopGroupModel?, (double X, double Y)> pickSpot)
+    {
+        var scale = GroupScale(model.Id);
+        var w = widthDip * scale;
+        var h = heightDip * scale;
+        var gap = GroupGapDip * scale;
+        double x = model.X, y = model.Y;
+
+        // 有家屏签名 = 位置锚在那块屏上：那块屏暂时不在只是借屏显示（窗口按签名落回去），
+        // 不能因为它在「当下这块虚拟桌面」之外就永久搬走 —— 副屏晚枚举到一次，数据卡就再也回不去原位了。
+        // 只有没签名的老数据 / 导入配置才按可见性修一次；同屏真的互相压住仍然要避开。
+        var visible = model.ScreenSig.Length > 0 || IsCardSpotVisible(x, y, w, h);
+
+        if (visible && IsSpotClearFor(model, x, y, w, h, gap)) return false;
+
+        var (nx, ny) = pickSpot(model);
+        if (Math.Abs(nx - x) <= 0.5 && Math.Abs(ny - y) <= 0.5) return false;
+        model.X = Math.Round(nx);
+        model.Y = Math.Round(ny);
+        // 挪到别处（甚至另一块屏）之后，旧的「家屏签名」不能留：卡窗落位会照它把新坐标
+        // 又搬回旧屏（PlaceOnHome），等于白挪一趟、还可能重新叠到别的卡上。清空后由窗口
+        // 按新落点重新认家屏，OpenWindowCore 再把新签名写回来。
+        model.ScreenSig = "";
+        return true;
+    }
+
     /// <summary>
     /// 加入/新建分区后把桌面组件总开关打开（走主视图模型属性，保证设置页的开关状态同步）。
     /// </summary>
@@ -301,9 +586,35 @@ public static class DesktopHost
         else if (!_layout.Enabled) SetEnabled(true);
     }
 
+    /// <summary>
+    /// 打开分区 / 数据卡窗并贴到桌面。建窗、贴桌面层、挂合成层全在这一拍同步做完，
+    /// 所以这里给整段打一个阶段标记：真卡住时 crash.log 里的 ui-stall 会直接写明是这一拍。
+    /// </summary>
     private static void OpenWindow(DesktopZoneVm vm)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        RuntimeDiagnostics.Phase("zone.open");
+        try
+        {
+            OpenWindowCore(vm);
+        }
+        finally
+        {
+            RuntimeDiagnostics.Phase("idle");
+            var spent = sw.ElapsedMilliseconds;
+            if (spent >= SlowOpenMs)
+                RuntimeDiagnostics.Note($"zone.open 慢 {spent}ms type={vm.GetType().Name} name={vm.Name}");
+        }
+    }
+
+    /// <summary>建窗 / 上屏超过这个时长就记一条（正常一台 20~60ms，见 <see cref="OpenWindow"/>）。</summary>
+    private const int SlowOpenMs = 200;
+
+    private static void OpenWindowCore(DesktopZoneVm vm)
+    {
         if (Windows.ContainsKey(vm.Model.Id)) return;
+        // 最后一道闸：桌面归属不在这个实例手里就绝不建窗（ShowAll 已拦，这里兜住其它入口）
+        if (!DesktopOwner.IsOwner) return;
 
         DesktopLog.Write($"[data-card] open begin id={vm.Model.Id} type={vm.GetType().Name} " +
                          $"shown={vm.Model.Shown} x={vm.Model.X:0} y={vm.Model.Y:0} " +
@@ -324,8 +635,16 @@ public static class DesktopHost
         }
 
         Windows[vm.Model.Id] = win;
+        // 记着这块窗有没有被计入「桌面可见」：Closed 可能在 Show 失败后也触发（下面兜底 Close），
+        // 没加上去就不能减，否则计数会变负、组件窗全关也会被当成"还在显示"。
+        var counted = false;
         win.Window.Closed += (_, _) =>
         {
+            if (counted)
+            {
+                counted = false;
+                Interlocked.Decrement(ref _visibleWindowCount);
+            }
             if (Windows.TryGetValue(vm.Model.Id, out var cur) && ReferenceEquals(cur, win))
                 Windows.Remove(vm.Model.Id);
         };
@@ -333,14 +652,18 @@ public static class DesktopHost
         try
         {
             win.Window.Show();
+            counted = true;
+            Interlocked.Increment(ref _visibleWindowCount);
             DesktopLog.Write($"[data-card] open ok id={vm.Model.Id} hwnd=0x{win.Handle:X}");
+            // 有卡片上桌了才开始核对「显示桌面」有没有把桌面盖到卡片上来
+            WatchDesktopLayer();
         }
         catch (Exception ex)
         {
             DesktopLog.Write($"[data-card] 显示卡窗失败 id={vm.Model.Id}：{ex}");
             _main?.AppendLog($"桌面数据卡显示失败：{ex.Message}");
             Windows.Remove(vm.Model.Id);
-            try { win.Close(); } catch { }
+            try { win.Close(); } catch { /* 窗口没建起来：关窗失败不能掩盖原始异常 */ }
             return;
         }
 
@@ -357,35 +680,136 @@ public static class DesktopHost
         }
     }
 
-    public static void ShowAll()
+    /// <summary>
+    /// 放回全部分区（双击桌面、托盘菜单、设置页开总开关都走这里）。
+    ///
+    /// **一律渐进**：建一块窗（XAML 树 + 贴桌面层 + 玻璃宿主 + 首帧呈现）实测 30~200ms，
+    /// 十几二十块连着做就是近一秒的同步阻塞（19 块实测 829ms）。
+    /// 这一秒里界面线程一直占着：Avalonia 排不上布局与渲染 → 卡片窗已经解除 cloak 却还是一片空白，
+    /// 而玻璃宿主是原生合成层、不受界面线程影响，于是先上屏的只有那层磨砂 ——
+    /// 用户看到的就是「双击后连续闪几次模糊底、然后卡片才一起冒出来」。
+    /// 拆成一拍一块之后，每块窗建完就交回消息循环，渲染紧接着跑完再建下一块，
+    /// 卡片跟着自己的磨砂一起出现，界面全程不冻。
+    /// </summary>
+    public static void ShowAll() => ShowAllCore();
+
+    /// <summary>
+    /// 启动路径：同样一拍建一块，主界面先上屏，分区在随后两三秒里陆续出现。
+    /// </summary>
+    public static void ShowAllOnStartup() => ShowAllCore();
+
+    private static void ShowAllCore()
     {
         if (_main == null) return;
+        if (!DesktopOwner.IsOwner)
+        {
+            // 桌面在别的实例手里（设置页打开开关 / 重新登录 / 双击桌面都会走到这里）：
+            // 只提示一次，不去动配置，更不去建窗
+            if (!_notOwnerLogged)
+            {
+                _notOwnerLogged = true;
+                _main.AppendLog("桌面组件正由另一个 MiHomeHub 实例显示，本实例不再叠加");
+            }
+            return;
+        }
         EnsureMediaGroup();
         EnsureAcGroup();
-        foreach (var model in _layout.Groups.ToList())
+
+        // 数据卡先上桌：它们只是一张卡面，建窗最轻，开屏时还能先用骨架占位；
+        // 设备分区建窗慢，排在后面慢慢补，不会把上次就在的数据卡拖到启动末尾才出现。
+        var pending = new Queue<DesktopGroupModel>();
+        foreach (var model in _layout.Groups.ToList().OrderBy(m => m.IsData ? 0 : 1))
         {
             if (model.IsMedia && _layout.MediaHidden) continue;
             if (model.IsAc && _layout.AcHidden) continue;
             // 监控分区默认关着，只有用户在设置里打开过才上桌面
             if (model.IsCamera && _layout.CameraHidden) continue;
-            // 换过屏 / 分辨率变小后存到屏幕外的监控卡，上桌前先摆回看得见的范围
-            if (model.IsCamera && EnsureCameraSpotVisible(model)) Save();
+            // 启动时绝不按「当下看到的屏」改写监控卡的存档坐标：开机自启时副屏常常晚几秒才枚举到，
+            // 那块屏暂时不在只是借屏显示（见 DesktopGroupWindow.ApplyModelPosition），
+            // 屏回来会按 ScreenSig 落回原位。以前在这里做「摆回可见范围」的硬修复，
+            // 副屏没就绪时会把监控卡永久搬到主屏并落盘，用户看到的就是每次启动位置都在变。
+            // 换过屏 / 分辨率变小这类真的看不见的情况，窗口自己的借屏逻辑也会兜住。
             // 数据卡关闭只收起窗口、保留配置；下次启动也不该自己冒出来
             if (model.IsData && !model.Shown) continue;
             if (Groups.Any(g => g.Model.Id == model.Id)) continue;
-            var vm = CreateVm(_main, model);
-            Groups.Add(vm);
-            OpenWindow(vm);
+            pending.Enqueue(model);
         }
+
+        _showQueue = pending;
+        PumpShowQueue();
+    }
+
+    /// <summary>还没上桌的分区队列（启动与双击显示共用）；收起总开关时清空，免得关掉之后还一块块往回建。</summary>
+    private static Queue<DesktopGroupModel>? _showQueue;
+
+    /// <summary>一拍建一块，然后把控制权交回消息循环（Background 优先级：渲染与输入都排在前面）。</summary>
+    private static void PumpShowQueue()
+    {
+        var queue = _showQueue;
+        if (queue is not { Count: > 0 })
+        {
+            var drained = _showQueue != null;
+            _showQueue = null;
+            if (drained) ReapplyBorrowedWindows();
+            return;
+        }
+
+        ShowModel(queue.Dequeue());
+        // 这一拍刚建的那块窗会在本次消息循环里排上布局与渲染，
+        // 下一块等它画完再建 —— 否则又会攒成一整段界面线程的同步阻塞。
+        Dispatcher.UIThread.Post(PumpShowQueue, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 全部放完后再给借屏落位补排一次：分区卡的高度由内容撑开，建窗之前只能按典型值估
+    /// （十台设备的分区实际能到九百多高），估矮了别人就会摆到它脚下。
+    /// 这时每扇窗都已经量过，按实测尺寸重算一遍最准；家屏在、或压根没有借屏分区时什么都不做。
+    /// </summary>
+    private static void ReapplyBorrowedWindows()
+    {
+        if (!DesktopOwner.IsOwner || _borrowSpots.Count == 0) return;
+        foreach (var win in Windows.Values.ToList())
+        {
+            if (!win.IsExiled) continue;
+            try { win.ReapplyPlacement(); } catch { /* 单块重摆失败不动其它卡，下一轮显示变化还会再排 */ }
+        }
+    }
+
+    private static void ShowModel(DesktopGroupModel model)
+    {
+        if (_main == null) return;
+        if (Groups.Any(g => g.Model.Id == model.Id)) return;
+        var vm = CreateVm(_main, model);
+        Groups.Add(vm);
+        OpenWindow(vm);
     }
 
     public static void HideAll()
     {
-        foreach (var win in Windows.Values.ToList())
-        {
-            try { win.Close(); } catch { /* 关窗失败不影响后续 */ }
-        }
+        // 还没轮到的那几块不必再建了（启动与双击显示的队列共用一份）
+        _showQueue = null;
+
+        // 双击桌面收起 / 关总开关都走这里：这一拍要能看清是谁在占界面线程，
+        // 真卡住时 crash.log 的 ui-stall 会直接指到这一段（以前它停在 idle 上，说不清是谁）。
+        RuntimeDiagnostics.Phase("desktop.hide");
+        var total = System.Diagnostics.Stopwatch.StartNew();
+
+        var closing = Windows.Values.ToList();
         Windows.Clear();
+
+        // ① 先让画面立刻消失：摘掉磨砂宿主的全部内容 + cloak 卡窗，一扇不到 0.5ms。
+        //    收起时贵的是销毁（实测每扇 10~15ms，19 扇合起来 170~260ms 的界面线程阻塞），
+        //    而这一下正好落在用户双击完、盯着桌面的时候 —— 看着就是「收起要卡一下」。
+        //    消失与销毁拆开之后，画面立刻干净，销毁交给后面几拍慢慢做（见 QueueClose）。
+        var step = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var win in closing)
+        {
+            try { win.HideNow(); } catch { /* 隐藏失败也照样接着关 */ }
+        }
+        var hideMs = step.ElapsedMilliseconds;
+
+        // ② 摘订阅 / 停流：很快，且必须与画面同步做（相机停流不能等窗口销毁）
+        step.Restart();
         foreach (var vm in Groups)
         {
             if (vm is DesktopMediaVm media) media.Detach();
@@ -395,13 +819,111 @@ public static class DesktopHost
             if (vm is DataCardVm card) card.Detach();
             CloseGroupDialogs(vm);
         }
+        var detachMs = step.ElapsedMilliseconds;
+
         Groups.Clear();
         NotifyGroupsChanged();
+        RuntimeDiagnostics.Phase("idle");
+
+        // 收起本身超过这个时长就记一条：现在正常只有几毫秒（画面已在 ① 消失），
+        // 明显更长说明卡在某扇窗的 cloak 或某个分区的 Detach（相机停流）上。
+        if (total.ElapsedMilliseconds >= SlowHideMs)
+            RuntimeDiagnostics.Note($"desktop.hide 慢 {total.ElapsedMilliseconds}ms " +
+                                    $"windows={closing.Count} hide={hideMs}ms detach={detachMs}ms");
+
+        // ③ 窗口本身留到后面几拍再销毁，界面线程不再被一段近 300ms 的销毁整段占住
+        if (closing.Count == 0) TrimAfterHide();
+        else QueueClose(closing);
+    }
+
+    /// <summary>待销毁的窗口：收起时先让它们不可见，再分批 <c>Close()</c>（见 <see cref="HideAll"/>）。</summary>
+    private static readonly Queue<IDesktopWindow> _pendingCloses = new();
+
+    /// <summary>一拍关几扇：每扇 10~15ms，3 扇约 40ms —— 肉眼只是一两帧的轻微顿感，不会卡住鼠标。</summary>
+    private const int ClosePerPump = 3;
+
+    private static void QueueClose(List<IDesktopWindow> closing)
+    {
+        foreach (var win in closing) _pendingCloses.Enqueue(win);
+        if (_closePumpRunning) return;
+        _closePumpRunning = true;
+        // Background：输入与渲染都排在前面，销毁只在这轮消息循环空闲时做
+        try
+        {
+            Dispatcher.UIThread.Post(PumpCloses, DispatcherPriority.Background);
+        }
+        catch
+        {
+            // 消息循环已经停了（退出途中）：当场关完，别把窗口留在桌面上
+            while (_pendingCloses.Count > 0)
+            {
+                var win = _pendingCloses.Dequeue();
+                try { win.Close(); } catch { }
+            }
+            _closePumpRunning = false;
+            TrimAfterHide();
+        }
+    }
+
+    /// <summary>
+    /// 关掉一块桌面窗（移除数据卡、关闭卡片、解散分区都走这里）。
+    /// macOS 上不在当前这一拍同步销毁：这些入口都发生在 AppKit 处理一次点击的回调里
+    /// （右键菜单点「移除数据卡」、快捷键收起、设置页拨开关），当场销毁 NSWindow 会偶发把进程带走。
+    /// 先让它从画面上消失，销毁排到后面的空闲拍，与 <see cref="HideAll"/> 同一套。
+    /// </summary>
+    private static void RetireWindow(IDesktopWindow win)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            try { win.Close(); } catch { /* 关窗失败不影响后续 */ }
+            return;
+        }
+
+        try { win.HideNow(); } catch { /* 隐藏失败也照样排队销毁 */ }
+        QueueClose(new List<IDesktopWindow> { win });
+    }
+
+    private static bool _closePumpRunning;
+
+    private static void PumpCloses()
+    {
+        for (var i = 0; i < ClosePerPump && _pendingCloses.Count > 0; i++)
+        {
+            var win = _pendingCloses.Dequeue();
+            try { win.Close(); } catch { /* 关窗失败不影响后续 */ }
+        }
+
+        if (_pendingCloses.Count > 0)
+        {
+            Dispatcher.UIThread.Post(PumpCloses, DispatcherPriority.Background);
+            return;
+        }
+        _closePumpRunning = false;
+        // 全部销毁完再回收：控件树和合成纹理这时才真成垃圾
+        TrimAfterHide();
+    }
+
+    /// <summary>收起全部窗口这一拍超过这个时长就记一条（正常几毫秒，见 <see cref="HideAll"/>）。</summary>
+    private const int SlowHideMs = 150;
+
+    /// <summary>
+    /// 分区窗关完后，窗口里的控件树和合成纹理都成了垃圾。
+    /// 主界面不在前台（双击隐藏、关掉总开关后收进托盘）时顺手回收；
+    /// 主界面还开着（设置页关开关、退出登录）就不在这里做完整 GC，免得冻住看得见的界面。
+    /// </summary>
+    private static void TrimAfterHide()
+    {
+        var main = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (main is { IsVisible: true } && main.WindowState != WindowState.Minimized) return;
+        // 等合成器把刚关掉的窗口画面放掉，再收才收得干净。
+        // 这个延迟同时是「别落在双击下一下」的安全距离：收组件的人往往一两秒内还会再双击放回来，
+        // 3 秒后他手上的动作已经结束了（回收本身不阻塞界面，见 MemoryTrimmer.TrimReleasedUi）。
+        MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 3000);
     }
 
     /// <summary>
     /// 退出登录会把分区窗全部收起（见 <see cref="HideAll"/>），重新登录后按原布局整批放回桌面。
-    /// 总开关关着、或用户双击桌面临时收起时保持收起——那种收起是运行期状态，不该被一次登录顶回来。
+    /// 总开关关着（设置里关掉、托盘或双击桌面收起的都算）时保持收起，不该被一次登录顶回来。
     /// 设备分区的内容会由主视图模型在设备到手后经 <see cref="SyncDevices"/> 重绑。
     /// </summary>
     public static void RestoreAfterLogin()
@@ -414,8 +936,6 @@ public static class DesktopHost
     /// <summary>总开关：关掉只收起窗口，配置与分区内容保留。</summary>
     public static void SetEnabled(bool on)
     {
-        // 设置页重新打开时清掉「双击临时隐藏」，让开关与真实可见性重新对齐
-        _hiddenByUser = false;
         _layout.Enabled = on;
         if (on) ShowAll();
         else HideAll();
@@ -426,31 +946,18 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 双击桌面空白：显示 / 隐藏所有分区。
-    /// 只改运行期状态，不动配置里的总开关；总开关关着时没有可切换的内容。
+    /// 双击桌面空白：收起 / 放回所有分区。
+    /// 拨的就是设置页那枚总开关，收起的决定写进 desktop.json —— 下次启动保持收起，
+    /// 不再像以前那样只对本次运行有效、重启又自己冒回来。
     /// </summary>
     public static void ToggleVisibilityFromDesktop()
     {
-        if (_main == null || !_layout.Enabled) return;
-
-        if (_hiddenByUser)
-        {
-            _hiddenByUser = false;
-            ShowAll();
-            _main.AppendLog("桌面组件已显示");
-        }
-        else
-        {
-            _hiddenByUser = true;
-            HideAll();
-            _main.AppendLog("桌面组件已隐藏");
-        }
+        if (_main == null) return;
+        _main.DesktopWidgetsEnabled = !WidgetsVisible;
     }
 
     /// <summary>
-    /// 托盘菜单的「显示 / 隐藏桌面组件」：直接拨设置页那枚总开关，隐藏 / 显示都写进 desktop.json，
-    /// 下次启动按这次的选择摆放。托盘是常驻入口，跟着运行期临时状态走的话，重启就会自己冒回来。
-    /// （双击桌面的临时收起仍只改运行期状态，见 <see cref="ToggleVisibilityFromDesktop"/>。）
+    /// 托盘菜单的「显示 / 隐藏桌面组件」：同样拨总开关并落盘，与双击桌面共用一条路径。
     /// </summary>
     public static void ToggleFromTray()
     {
@@ -479,6 +986,18 @@ public static class DesktopHost
         return false;
     }
 
+    /// <summary>
+    /// 光标是否正压在某块桌面组件上。macOS 的激活看门狗用它区分「点卡片」和「点 Dock」：
+    /// 点卡片同样会让应用上前台，那一下不能把最小化的主界面叫回来（双击卡片空白处就会中招）。
+    /// </summary>
+    public static bool IsCursorOnDesktopWidget()
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        if (Windows.Count == 0) return false;
+        if (!MacOS.MacOsCursor.TryGet(out var point)) return false;
+        return IsPointOnDesktopWidget(point.X, point.Y);
+    }
+
     /// <summary>桌面上分区增减后回调主视图模型：后台降频轮询要不要继续由它重新判定。</summary>
     private static void NotifyGroupsChanged() => _main?.RecheckBackgroundPolling();
 
@@ -491,7 +1010,7 @@ public static class DesktopHost
         Groups.Remove(vm);
         if (Windows.Remove(vm.Model.Id, out var win))
         {
-            try { win.Close(); } catch { }
+            RetireWindow(win);
         }
         if (vm is DesktopMediaVm media) media.Detach();
         if (vm is DesktopAcVm ac) ac.Detach();
@@ -1101,6 +1620,9 @@ public static class DesktopHost
             {
                 model.X = Math.Round(rx);
                 model.Y = Math.Round(ry);
+                // 换了落点就别再认旧的家屏：否则卡窗落位会按旧签名把卡片又搬回原位，
+                // 重新叠到别的卡上（见 EnsureCardSpotClear 里的同一条）
+                model.ScreenSig = "";
             }
             EnsureCameraSpotVisible(model);
         }
@@ -1135,12 +1657,15 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 把存到屏幕外的监控卡摆回可见范围：整块落在虚拟桌面以内就保持原位，
-    /// 跑到屏幕外（换过屏、分辨率变小、旧落点贴着边外扩）才在整屏里按最近空位重新落一次。
+    /// 把存到屏幕外的监控卡摆回可见范围：只修「没有家屏签名」的老数据 / 导入配置。
+    /// 有签名就说明位置是用户在那块屏上定过的 —— 那块屏暂时没开（副屏休眠、开机还没枚举到）
+    /// 属于临时借屏，窗口会按签名落回去，这里改坐标等于把用户摆的位置永久搬走。
     /// 返回是否真的挪过位置。
     /// </summary>
     private static bool EnsureCameraSpotVisible(DesktopGroupModel model)
     {
+        if (model.ScreenSig.Length > 0) return false;
+
         var scale = MonitorLayout.Fallback()?.Scaling ?? 1;
         var w = (model.Width > 0 ? model.Width : DesktopCardSize.BigWidth) * scale;
         var h = CameraSpotHeightDip * scale;
@@ -1149,6 +1674,8 @@ public static class DesktopHost
         var (x, y) = NearestFreeSpot((model.X, model.Y));
         model.X = Math.Round(x);
         model.Y = Math.Round(y);
+        // 同理：别让旧的家屏签名把刚摆回可见范围的卡又拉回屏幕外那块屏
+        model.ScreenSig = "";
         return true;
     }
 
@@ -1191,8 +1718,12 @@ public static class DesktopHost
         => Groups.OfType<DataCardVm>().FirstOrDefault(vm => vm.MetricKey == key);
 
     /// <summary>
-    /// 添加 / 重新显示一张数据卡。同一个指标 v1 只保留一张：已有配置就把它重新亮出来，
+    /// 添加 / 重新显示一张数据卡。同一个指标只保留一张：已有配置就把它重新亮出来，
     /// 不另建一张叠在上面。第一次添加时按「右列自上而下、避开所有分区」挑一个空位。
+    ///
+    /// 不管新建还是「之前存过位置」，上桌前都走一次落位体检：既不能被别的卡压住，
+    /// 也不能压住别的卡。老卡最容易踩这条 —— 它上次收起时，那块地方可能已经被别的卡占了；
+    /// 位置本来就干净（用户自己摆过的）则原样保留，不会平白挪动。
     /// </summary>
     public static DataCardVm? AddDataCard(string key)
     {
@@ -1215,15 +1746,19 @@ public static class DesktopHost
                 Y = Math.Round(y),
             };
             _layout.Groups.Add(model);
-            Save();
         }
         else
         {
             model.Shown = true;
             model.Width = model.Width > 1 ? model.Width : def.DefaultWidth;
             model.Height = model.Height > 1 ? model.Height : def.DefaultHeight;
-            Save();
         }
+
+        // 落位体检：新建的落点本来就找过空位（这一步只是兜底），重新显示的老卡靠它避开新来的邻居。
+        var w = model.Width > 1 ? model.Width : def.DefaultWidth;
+        var h = model.Height > 1 ? model.Height : def.DefaultHeight;
+        var moved = EnsureCardSpotClear(model, w, h, m => NextCardSpot(def, m));
+        Save();
 
         var vm = Groups.OfType<DataCardVm>().FirstOrDefault(v => v.Model.Id == model.Id);
         if (vm is null)
@@ -1247,6 +1782,15 @@ public static class DesktopHost
 
         EnsureEnabled();
         OpenWindow(vm);
+
+        // 位置被体检改过、而这扇窗恰好已经开着（重复点「添加」）：按新坐标重贴一次并叫到前面。
+        // 新开的窗在 Show() 里就已经按 model.X/Y 落位，这里再贴一遍是幂等的。
+        if (moved && Windows.TryGetValue(model.Id, out var win))
+        {
+            win.ReapplyPlacement();
+            win.BringToFrontTemporarily();
+        }
+
         _main.AppendLog($"桌面数据卡「{def.Title}」已显示");
         NotifyDataCardStateChanged();
         return vm;
@@ -1258,7 +1802,7 @@ public static class DesktopHost
         vm.Model.Shown = false;
         if (Windows.Remove(vm.Model.Id, out var win))
         {
-            try { win.Close(); } catch { }
+            RetireWindow(win);
         }
         Groups.Remove(vm);
         vm.Detach();
@@ -1308,6 +1852,11 @@ public static class DesktopHost
     /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 400×200，空气小卡 194×100）。</summary>
     public static void ResetDataCardSize(DataCardVm vm)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Definition.Title}」已锁定位置，先解除锁定再改大小");
+            return;
+        }
         ApplyDefaultSize(vm);
         Save();
         _main?.AppendLog($"桌面数据卡「{vm.Definition.Title}」已恢复默认大小");
@@ -1320,6 +1869,11 @@ public static class DesktopHost
     /// </summary>
     public static void ResetZoneSize(DesktopZoneVm vm)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Name}」已锁定位置，先解除锁定再改大小");
+            return;
+        }
         ApplyDefaultSize(vm);
         PersistGroup(vm);
         _main?.AppendLog($"分区「{vm.Name}」已恢复默认大小");
@@ -1366,9 +1920,45 @@ public static class DesktopHost
         _main?.AppendLog($"已把 {changed.Count} 块桌面组件恢复到默认大小");
     }
 
+    /// <summary>
+    /// 一键全部锁定 / 全部解锁：分区、媒体 / 空调 / 监控、数据卡一起处理。
+    /// 批量期间用 <see cref="_bulkLock"/> 压住逐块落盘，最后只写一次。
+    /// </summary>
+    public static void SetAllLocked(bool locked)
+    {
+        if (_main == null) return;
+
+        var targets = Groups.Where(g => g.IsLocked != locked).ToList();
+        if (targets.Count == 0)
+        {
+            _main.AppendLog(locked ? "桌面组件都已锁定位置" : "桌面上没有锁定的组件");
+            return;
+        }
+
+        _bulkLock = true;
+        try
+        {
+            foreach (var vm in targets) vm.IsLocked = locked;
+        }
+        finally
+        {
+            _bulkLock = false;
+        }
+
+        Save();
+        _main.AppendLog(locked
+            ? $"已锁定全部 {targets.Count} 块组件的位置"
+            : $"已解除全部 {targets.Count} 块组件的锁定");
+    }
+
     /// <summary>右键菜单直接把卡片切到大 / 小档；宽度也是统一档（大卡 400、小卡 194），尺寸变化由卡窗自己同步到窗口。</summary>
     public static void SetDataCardSize(DataCardVm vm, bool compact)
     {
+        if (vm.IsLocked)
+        {
+            _main?.AppendLog($"「{vm.Definition.Title}」已锁定位置，先解除锁定再切大小");
+            return;
+        }
         vm.Width = compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
         vm.Height = compact ? DesktopCardSize.SmallHeight : DesktopCardSize.BigHeight;
         Save();
@@ -1396,65 +1986,26 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 新数据卡的默认落点：优先落在本程序桌面窗口最多的那块屏上——用户把组件都摆在哪块屏，
-    /// 新卡就跟着放哪块，而不是永远回主屏；在那块屏右侧一列自上而下找空位。
+    /// 新数据卡的落点：和「一键智能排序」同一套列装箱规则（见 <see cref="ArrangeSpot"/>）——
+    /// 从右到左，先贴右沿那一列自上而下找第一个放得下的空位，整列都放不下才往左另起一列；
+    /// 落屏优先钉住的优先屏，没设就跟组件最多的那块屏。
+    ///
+    /// 空气小卡按 400 宽的一列来摆，先左半格、再右半格（194 + 12 + 194 = 400），
+    /// 与上下的大卡左右边缘对齐。
+    ///
+    /// 返回的坐标是**落位坐标**（Windows 上是物理像素，macOS 上是逻辑点），
+    /// 与 <c>DesktopGroupModel.X/Y</c>、<c>OccupiedRect</c>、窗口 <c>Position</c> 同一套单位。
+    /// <paramref name="skip"/> 给「已有配置重新上桌」用：找位时不把这张卡自己的旧位置算成占用。
     /// </summary>
-    private static (double X, double Y) NextCardSpot(DataCardDef def)
-    {
-        const double margin = 24;
-        var monitor = BusiestMonitor();
-        var area = monitor?.WorkArea ?? new PixelRect(0, 0, 1920, 1080);
-        var scale = monitor?.Scaling ?? 1;
-        var w = def.DefaultWidth * scale;
-        var h = def.DefaultHeight * scale;
-        var gap = GroupGapDip * scale;
+    private static (double X, double Y) NextCardSpot(DataCardDef def, DesktopGroupModel? skip = null)
+        => def.Compact
+            ? ArrangeSpot(def.DefaultWidth, def.DefaultHeight, DesktopCardSize.BigWidth,
+                CompactSlotOffsets(), skip)
+            : ArrangeSpot(def.DefaultWidth, def.DefaultHeight, def.DefaultWidth, SingleSlot, skip);
 
-        // 空气小卡两两横排：按一个大卡宽的列来放，先左半格、再右半格。
-        // 194 + 12 + 194 = 400，正好和上下的大卡同宽，不会在右侧排成一长条竖列。
-        if (def.Compact)
-        {
-            var left = area.Right - DesktopCardSize.BigWidth * scale - margin;
-            var right = left + w + gap;
-            for (var y = area.Y + margin; y + h <= area.Bottom - margin; y += h + gap)
-            {
-                if (IsSpotFree(left, y, w, h, gap)) return (left / scale, y / scale);
-                if (IsSpotFree(right, y, w, h, gap)) return (right / scale, y / scale);
-            }
-
-            return NearestFreeSpotOfSize(w, h,
-                (area.Right - DesktopCardSize.BigWidth * scale, area.Y + margin), scale, area);
-        }
-
-        var x = area.Right - w - margin;
-        for (var y = area.Y + margin; y + h <= area.Bottom - margin; y += h + gap)
-        {
-            if (IsSpotFree(x, y, w, h, gap)) return (x / scale, y / scale);
-        }
-
-        return NearestFreeSpotOfSize(w, h, (area.Right - w, area.Y + margin), scale, area);
-    }
-
-    /// <summary>
-    /// 本程序桌面窗口最多的那块屏：按每个窗口的中心落在哪块屏统计。分区、数据卡、媒体、空调、
-    /// 监控都算——用户把组件堆在哪块屏，新卡就跟着去哪儿。一块都数不到时回主屏。
-    /// </summary>
-    private static MonitorInfo? BusiestMonitor()
-    {
-        var monitors = MonitorLayout.All();
-        if (monitors.Count == 0) return MonitorLayout.Fallback();
-
-        var counts = WindowCounts(monitors);
-
-        var best = -1;
-        for (var i = 0; i < monitors.Count; i++)
-        {
-            if (counts[i] == 0) continue;
-            // 两块屏一样多时认主屏：更符合「默认落在常用的那块」
-            if (best < 0 || counts[i] > counts[best]
-                || (counts[i] == counts[best] && monitors[i].IsPrimary)) best = i;
-        }
-        return best >= 0 ? monitors[best] : MonitorLayout.Fallback();
-    }
+    /// <summary>空气小卡在 400 宽列里的两个半格位置：左半格、右半格（按当前大卡宽度算）。</summary>
+    private static double[] CompactSlotOffsets()
+        => [0.0, DesktopCardSize.SmallWidth + DesktopCardSize.Gap];
 
     /// <summary>每块屏上有几个本程序的桌面窗口（按窗口中心落在哪块屏统计）：新落点按它挑屏。</summary>
     private static int[] WindowCounts(List<MonitorInfo> monitors)
@@ -1490,9 +2041,10 @@ public static class DesktopHost
         return counts;
     }
 
-    /// <summary>在指定屏的工作区里找离参考点最近、且不与任何分区相交的落点（返回 DIP 坐标）。</summary>
+    /// <summary>在指定屏的工作区里找离参考点最近、且不与任何分区相交的落点（返回落位坐标，同 <c>model.X/Y</c>）。</summary>
     private static (double X, double Y) NearestFreeSpotOfSize(
-        double wPx, double hPx, (double X, double Y) fromPx, double scale, PixelRect area)
+        double wPx, double hPx, (double X, double Y) fromPx, double scale, PixelRect area,
+        DesktopGroupModel? skip = null)
     {
         const double margin = 24;
         var gap = GroupGapDip * scale;
@@ -1504,7 +2056,7 @@ public static class DesktopHost
         {
             for (var x = area.X + margin; x + wPx <= area.Right - margin; x += SpotStepPx)
             {
-                if (!IsSpotFree(x, y, wPx, hPx, gap)) continue;
+                if (!IsSpotFree(x, y, wPx, hPx, gap, skip)) continue;
 
                 var d = Math.Abs(x - fromPx.X) + Math.Abs(y - fromPx.Y);
                 if (d >= bestD) continue;
@@ -1518,14 +2070,14 @@ public static class DesktopHost
 
         var px = found ? bestX : area.X + margin;
         var py = found ? bestY : area.Y + margin;
-        return (px / scale, py / scale);
+        return (px, py);
     }
 
     public static void Save()
     {
-        // 批量改尺寸期间不落盘：每块组件都会触发一次 Save，排十几次异步写容易让旧尺寸盖掉新值，
-        // 由 ResetAllSizes 在收尾统一写一次
-        if (_bulkSize) return;
+        // 批量改尺寸 / 批量锁定期间不落盘：每块组件都会触发一次 Save，
+        // 排十几次异步写容易让旧状态盖掉新值，由调用方在收尾统一写一次
+        if (_bulkSize || _bulkLock) return;
 
         // 每次落盘顺手刷新媒体 / 空调分区的「上次落位」：等它们被关掉时模型已不在清单里，
         // 那时再读就晚了（拖动、拉伸结束都由调用方走到这里）
@@ -1545,7 +2097,111 @@ public static class DesktopHost
         }
     }
 
-    /// <summary>外观变更：重算所有分区的画刷，并在停手后让窗口重打一次磨砂（落盘由调用方按节流决定）。</summary>
+    /// <summary>
+    /// 系统「透明效果」开关的低频对账。
+    /// <para>
+    /// 关掉以后 DWM 不再提供窗口背后采样：合成层的 backdrop 会糊成一块**纯黑**（用户看到的「黑卡片」），
+    /// 窗口级亚克力也退化成实心底。分区窗自己收得到 <c>WM_DWMCOMPOSITIONCHANGED</c>，
+    /// 但数据卡等窗口不在同一条消息链上，这里统一兜住：变了就重算底色画刷并重打一次外观。
+    /// </para>
+    /// </summary>
+    private static void WatchSystemEffects()
+    {
+        _lastEffects = DesktopEmbed.SystemEffectsEnabled;
+        _effectsTimer ??= DispatcherTimer.Run(() =>
+        {
+            DesktopEmbed.RefreshSystemEffects();
+            var on = DesktopEmbed.SystemEffectsEnabled;
+            if (on == _lastEffects) return true;
+
+            _lastEffects = on;
+            DesktopLog.Write($"[appearance] 系统透明效果 {(on ? "开" : "关")} → 重打桌面卡片外观");
+            ApplyAppearance();
+            return true;
+        }, TimeSpan.FromSeconds(3));
+    }
+
+    private static IDisposable? _effectsTimer;
+    private static bool _lastEffects = true;
+
+    /// <summary>
+    /// 「显示桌面」之后桌面层 Z 序的低频兜底（仅 Windows）。
+    /// <para>
+    /// Win10 的 Win+D / 任务栏「显示桌面」不是最小化窗口，而是把桌面窗抬到所有普通窗口之上；
+    /// 桌面组件停在 Z 序最底，于是整块被桌面盖住，看起来就像全部消失了。
+    /// 这里每 150ms 扫一次 Z 序，被盖住就抬回桌面之上；
+    /// 顺带把被系统最小化的卡片（没有最小化语义）按原位置还原。
+    /// 只往回抬、不往下沉：往下沉要重钉整条桌面带的 Z 序，每块卡的磨砂都会重新采样，
+    /// 平时开关窗口 / 点最小化就会让屏上所有组件一起闪一下。
+    /// </para>
+    /// </summary>
+    private static void WatchDesktopLayer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // 先挂「桌面壳抢到前台」的即时钩子：Win10 点桌面就会激活 Progman 并把桌面带抬到卡片之上，
+        // 只靠 150ms 巡检会看到组件先被壁纸盖一下再回来（用户眼里的「闪一下」）。
+        DesktopEmbed.WatchShellActivation(OnShellActivated);
+        _desktopLayerWatch ??= DispatcherTimer.Run(() =>
+        {
+            try { ReassertDesktopLayer(); }
+            catch (Exception ex) { DesktopLog.Write($"[desktop] 桌面层级核对失败：{ex.Message}"); }
+            return true;
+        }, TimeSpan.FromMilliseconds(150));
+    }
+
+    /// <summary>
+    /// 桌面壳一抢到前台就先把卡片抬回桌面之上（见 <see cref="DesktopEmbed.WatchShellActivation"/>）。
+    /// 钩子装在 UI 线程，回调也在这条线程上；万一不是，投递过去再抬。
+    /// </summary>
+    private static void OnShellActivated()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(ReassertDesktopLayer, DispatcherPriority.Send);
+            return;
+        }
+
+        try { ReassertDesktopLayer(); }
+        catch (Exception ex) { DesktopLog.Write($"[desktop] 桌面抢前台后抬回失败：{ex.Message}"); }
+
+        // 激活与「桌面带被抬起」之间隔着一拍：再补两次迟到的核对（都在桌面壳仍是前台时才有意义，
+        // 这里不判断前后台，只是把窗口链再扫一遍，层级对的时候是空操作）。
+        DispatcherTimer.RunOnce(SettleDesktopBandQuietly, TimeSpan.FromMilliseconds(40));
+        DispatcherTimer.RunOnce(SettleDesktopBandQuietly, TimeSpan.FromMilliseconds(120));
+    }
+
+    private static void SettleDesktopBandQuietly()
+    {
+        try { ReassertDesktopLayer(); }
+        catch (Exception ex) { DesktopLog.Write($"[desktop] 桌面层级补核对失败：{ex.Message}"); }
+    }
+
+    private static IDisposable? _desktopLayerWatch;
+
+    private static void ReassertDesktopLayer()
+    {
+        if (Windows.Count == 0) return;
+        var wins = Windows.Values.ToList();
+
+        var handles = new List<nint>(wins.Count);
+        foreach (var win in wins)
+        {
+            var h = win.Handle;
+            if (h == nint.Zero || !DesktopNative.IsWindow(h)) continue;
+            if (DesktopNative.IsIconic(h))
+                DesktopNative.ShowWindow(h, DesktopNative.SW_SHOWNOACTIVATE);
+            handles.Add(h);
+        }
+        if (handles.Count == 0) return;
+
+        var action = DesktopEmbed.SettleDesktopBand(handles);
+        if (action == DesktopBandAction.Lifted)
+            DesktopLog.Write("[desktop] 显示桌面把组件盖住了，已抬回桌面之上");
+    }
+
+    /// <summary>
+    /// 外观变更：重算所有分区的画刷，并在停手后让窗口重打一次磨砂（落盘由调用方按节流决定）。
+    /// </summary>
     public static void ApplyAppearance()
     {
         var look = Look;
@@ -1684,6 +2340,12 @@ public static class DesktopHost
     {
         if (_main == null) return;
         if (Groups.Count == 0) return;
+        // 有组件锁定位置就不重排：整组布局已经钉住，硬排会和锁定件叠在一起
+        if (AnyLocked)
+        {
+            _main.AppendLog("有桌面组件已锁定位置，先解除锁定再排序");
+            return;
+        }
         // 只有一块、又没钉住优先屏时排了也不会动；钉了优先屏则照样把它搬到那块屏
         if (Groups.Count == 1 && AppSettingsStore.ArrangeScreenSig.Length == 0)
         {
@@ -1811,6 +2473,11 @@ public static class DesktopHost
     public static void RearrangeOnCurrentScreens()
     {
         if (_main == null) return;
+        if (AnyLocked)
+        {
+            _main.AppendLog("有桌面组件已锁定位置，先解除锁定再调整排列");
+            return;
+        }
         if (Groups.Count < 2)
         {
             _main.AppendLog("桌面上只有一块组件，不需要重排");
@@ -2139,13 +2806,31 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 新加的分区按「一键智能排序」的规则找落点：方向跟着设置里的「排列方向」（默认从右到左），
+    /// 新加的分区 / 大卡按「一键智能排序」的规则找落点：方向跟着设置里的「排列方向」（默认从右到左），
     /// 先贴起排边那一列自上而下找第一个放得下的空位，这一列放不下才按方向另起一列；
     /// 落屏优先钉住的优先屏，没设就跟组件最多的那块屏，其它屏依次兜底。
     /// 返回物理像素落点。
     /// </summary>
     private static (double X, double Y) ArrangeRuleSpot(
         double widthDip, double heightDip, DesktopGroupModel? skip = null)
+        => ArrangeSpot(widthDip, heightDip, widthDip, SingleSlot, skip);
+
+    /// <summary>单槽位：卡片自己占满一列（普通分区、数据大卡都是这样摆）。</summary>
+    private static readonly double[] SingleSlot = [0.0];
+
+    /// <summary>
+    /// 按一键智能排序的列装箱规则找落点，新加的分区和组件统一走这一条：
+    /// ① 列按 <paramref name="slotWidthDip"/> 的宽度从起排边一列列铺（每列里还能按
+    ///    <paramref name="offsetsDip"/> 摆一张或并排两张，空气小卡就靠这个和 400 宽的大卡对齐）；
+    /// ② **顶部优先**：同一列里从上沿开始往下试，候选点取这一列所有卡的下沿 + 间距，
+    ///    能贴着上一张卡摆就贴着，不会因为固定步长跳过刚好放得下的缝；
+    /// ③ **同一列优先**：整列从顶到底都试过（间距逐档收紧）才按方向另起一列；
+    /// ④ **靠右优先**：默认从右到左，起排列贴工作区右缘，放不下才一列列往左展开（设置里可改成从左到右）。
+    /// 落屏次序跟一键智能排序一致：优先屏 → 组件多的屏（多的优先、并列认主屏）→ 其它屏。
+    /// </summary>
+    private static (double X, double Y) ArrangeSpot(
+        double widthDip, double heightDip, double slotWidthDip, IReadOnlyList<double> offsetsDip,
+        DesktopGroupModel? skip = null)
     {
         var monitors = MonitorLayout.All();
         var leftToRight = AppSettingsStore.ArrangeLeftToRight;
@@ -2163,11 +2848,18 @@ public static class DesktopHost
         }
 
         foreach (var monitor in candidates)
-            if (ArrangeSpotOn(monitor, widthDip, heightDip, leftToRight, skip) is { } spot) return spot;
+            if (ArrangeSlotOn(monitor, widthDip, heightDip, slotWidthDip, offsetsDip, leftToRight, skip)
+                is { } spot) return spot;
 
-        // 一块屏都塞不下：退回整屏里离主机最近的空位，至少不会叠在别人的卡上
-        var area = (MonitorLayout.Fallback() ?? monitors[0]).WorkArea;
-        return NearestFreeSpot((area.Right - DesktopCardSize.BigWidth, area.Y));
+        // 一块屏都塞不下：退回起排那块屏里离起排角最近的空位，至少不会叠在别人的卡上
+        MonitorInfo? target = candidates.Count > 0 ? candidates[0] : MonitorLayout.Fallback();
+        var area = target is { } t ? t.WorkArea : new PixelRect(0, 0, 1920, 1080);
+        var scale = target is { Scaling: > 0 } s ? s.Scaling : 1;
+        var w = widthDip * scale;
+        var h = heightDip * scale;
+        var margin = ArrangeMarginDip * scale;
+        var fromX = leftToRight ? area.X + margin : area.Right - w - margin;
+        return NearestFreeSpotOfSize(w, h, (fromX, area.Y + margin), scale, area, skip);
     }
 
     /// <summary>
@@ -2175,32 +2867,40 @@ public static class DesktopHost
     /// 从左到右就贴左沿往右试；同一列里先按标准间距自上而下试，放不下再收紧间距，
     /// 这一列实在没位置才挪到下一列。
     /// </summary>
-    private static (double X, double Y)? ArrangeSpotOn(
-        MonitorInfo monitor, double widthDip, double heightDip, bool leftToRight, DesktopGroupModel? skip)
+    private static (double X, double Y)? ArrangeSlotOn(
+        MonitorInfo monitor, double widthDip, double heightDip, double slotWidthDip,
+        IReadOnlyList<double> offsetsDip, bool leftToRight, DesktopGroupModel? skip)
     {
         var area = monitor.WorkArea;
         var scale = monitor.Scaling > 0 ? monitor.Scaling : 1;
         var margin = ArrangeMarginDip * scale;
         var w = widthDip * scale;
         var h = heightDip * scale;
+        var slot = slotWidthDip * scale;
 
-        if (w + 2 * margin > area.Width || h + 2 * margin > area.Height) return null;
+        // 列宽按槽位算（不是按卡自己）：一张卡、或并排两张小卡，占的都是同一档 400 宽的一列
+        if (slot + 2 * margin > area.Width || h + 2 * margin > area.Height) return null;
 
-        var baseStep = w + GroupGapDip * scale;
-        var columns = (int)Math.Floor((area.Width - 2 * margin - w) / baseStep) + 1;
+        var baseStep = slot + GroupGapDip * scale;
+        var columns = (int)Math.Floor((area.Width - 2 * margin - slot) / baseStep) + 1;
 
         for (var col = 0; col < columns; col++)
         {
-            var x = leftToRight
+            var slotX = leftToRight
                 ? area.X + margin + col * baseStep
-                : area.Right - margin - w - col * baseStep;
+                : area.Right - margin - slot - col * baseStep;
 
             foreach (var gapFactor in ArrangeGapFactors)
             {
                 var gap = GroupGapDip * scale * gapFactor;
-                foreach (var y in ColumnCandidates(x, w, h, margin, gap, area, skip))
+                foreach (var y in ColumnCandidates(slotX, slot, h, margin, gap, area, skip))
                 {
-                    if (IsSpotFree(x, y, w, h, gap, skip)) return (x, y);
+                    foreach (var offset in offsetsDip)
+                    {
+                        var x = slotX + offset * scale;
+                        if (x < area.X + margin - 0.5 || x + w > area.Right - margin + 0.5) continue;
+                        if (IsSpotFree(x, y, w, h, gap, skip)) return (x, y);
+                    }
                 }
             }
         }
@@ -2325,12 +3025,38 @@ public static class DesktopHost
         if (_picker == null)
         {
             _picker = new TargetPickerWindow();
-            _picker.Closed += (_, _) => _picker = null;
+            _picker.Closed += (_, _) =>
+            {
+                _picker = null;
+                PickerClosed?.Invoke();
+            };
         }
         _picker.ConfigureForGroup(vm);
         // 先按工作区收尺寸（小屏 / 高缩放下 956×736 会顶出屏幕，底部内容就滚不到），再定位
         _picker.FitToWorkArea();
         // 在当前屏幕工作区居中弹出（多屏时按光标所在的那块屏）
+        PopupPlacement.CenterOnScreen(_picker, _picker.Width, _picker.Height);
+        if (!_picker.IsVisible) _picker.Show();
+        _picker.Activate();
+    }
+
+    /// <summary>
+    /// 托盘「常用设备」卡的添加弹窗：与桌面分区共用同一个弹窗与同一套勾选逻辑，
+    /// 只是写入目标换成常用清单、列表里不列场景。
+    /// </summary>
+    public static void OpenPickerFor(IPickerTarget target, string title, bool includeScenes, string? emptySubtitle = null)
+    {
+        if (_picker == null)
+        {
+            _picker = new TargetPickerWindow();
+            _picker.Closed += (_, _) =>
+            {
+                _picker = null;
+                PickerClosed?.Invoke();
+            };
+        }
+        _picker.ConfigureForTarget(target, title, includeScenes, emptySubtitle);
+        _picker.FitToWorkArea();
         PopupPlacement.CenterOnScreen(_picker, _picker.Width, _picker.Height);
         if (!_picker.IsVisible) _picker.Show();
         _picker.Activate();
@@ -2408,6 +3134,28 @@ public static class DesktopHost
         if (!_appearance.IsVisible) _appearance.Show();
         RaisePopup(_appearance);
         _appearance.Activate();
+    }
+
+    /// <summary>
+    /// 桌面天气卡菜单里的「更换城市」：弹一扇独立的城市小窗（<c>WeatherCityPickWindow</c>），
+    /// 正文、候选、搜索、点选即换和首页天气胶囊完全是同一份实现。
+    /// 这里刻意不动主界面：只准备数据（<c>PrepareWeatherPicker</c>），
+    /// 既不置开 <c>WeatherPickerOpen</c>（那是内嵌弹窗的开关），也不把托盘里的主界面叫出来。
+    /// </summary>
+    public static void OpenWeatherCity(PixelRect anchor)
+    {
+        if (_main is null) return;
+
+        _weatherCityPicker?.Close();
+
+        var win = new WeatherCityPickWindow();
+        _weatherCityPicker = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_weatherCityPicker, win)) _weatherCityPicker = null;
+        };
+        win.Open(_main, anchor);
+        RaisePopup(win);
     }
 
     /// <summary>菜单里的「重命名」：与双击名称同一套入口，浮层落在标题名称的位置上。</summary>
@@ -2540,6 +3288,27 @@ public static class DesktopHost
         RaisePopup(win);
     }
 
+    /// <summary>空调读数区：弹一个「显示读数」浮层，勾选要排到卡上的读数（与设备卡同一份配置）。</summary>
+    public static void OpenReadoutPicker(DesktopAcVm vm, PixelRect anchor)
+    {
+        if (_readoutPicker is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
+        {
+            open.Close();
+            return;
+        }
+        _readoutPicker?.Close();
+
+        var win = new DesktopAcReadoutWindow();
+        _readoutPicker = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_readoutPicker, win)) _readoutPicker = null;
+        };
+        win.Bind(vm, anchor);
+        win.Show();
+        RaisePopup(win);
+    }
+
     /// <summary>监控卡身份行：弹一个贴着的摄像头选择窗，选完只换这块卡。</summary>
     public static void OpenCameraPicker(DesktopCameraVm vm, PixelRect anchor)
     {
@@ -2568,6 +3337,7 @@ public static class DesktopHost
         if (_queue is { IsVisible: true } q && ReferenceEquals(q.Target, vm)) q.Close();
         if (_speakerPicker is { IsVisible: true } s && ReferenceEquals(s.Target, vm)) s.Close();
         if (_acPicker is { IsVisible: true } a && ReferenceEquals(a.Target, vm)) a.Close();
+        if (_readoutPicker is { IsVisible: true } rp && ReferenceEquals(rp.Target, vm)) rp.Close();
         if (_cameraPicker is { IsVisible: true } cp && ReferenceEquals(cp.Target, vm)) cp.Close();
         if (_rename is { IsVisible: true } r && ReferenceEquals(r.Target, vm)) r.Close();
         if (_cardMenu is { IsVisible: true } c && ReferenceEquals(c.Target, vm)) c.Close();

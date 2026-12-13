@@ -59,12 +59,14 @@ public sealed partial class HotkeyDraftStepVm : ObservableObject
     {
         HotkeyTargetType.Scene => "场景",
         HotkeyTargetType.Automation => "自动化",
+        HotkeyTargetType.System => "系统",
         _ => "设备",
     };
 
     public bool IsDevice => Type == HotkeyTargetType.Device;
     public bool IsScene => Type == HotkeyTargetType.Scene;
     public bool IsAutomation => Type == HotkeyTargetType.Automation;
+    public bool IsSystem => Type == HotkeyTargetType.System;
 
     /// <summary>由 MainViewModel 挂上：列表顺序调整与删除要它来做。</summary>
     public Action<HotkeyDraftStepVm>? RemoveRequested { get; set; }
@@ -89,10 +91,11 @@ public sealed partial class HotkeyDraftStepVm : ObservableObject
         foreach (var a in Actions) a.IsSelected = ReferenceEquals(a, option);
     }
 
-    /// <summary>可选动作清单：设备三种、场景只有执行、自动化三种。</summary>
+    /// <summary>可选动作清单：设备三种、场景只有执行、自动化三种、系统入口只有打开。</summary>
     public static IReadOnlyList<(HotkeyActionKind Kind, string Label)> OptionsFor(HotkeyTargetType type) => type switch
     {
         HotkeyTargetType.Scene => new[] { (HotkeyActionKind.RunScene, "执行") },
+        HotkeyTargetType.System => new[] { (HotkeyActionKind.OpenEntry, "打开") },
         HotkeyTargetType.Automation => new[]
         {
             (HotkeyActionKind.AutomationOn, "开启"),

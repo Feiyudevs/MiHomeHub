@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Models;
 
@@ -15,6 +16,17 @@ public sealed partial class HotkeyItemVm : ObservableObject
     public required HotkeyBinding Binding { get; init; }
 
     public string Id => Binding.Id;
+
+    /// <summary>启动时自动补进列表的内置系统入口卡片：常驻、不可删除。</summary>
+    public bool IsBuiltIn => Id.StartsWith("builtin:", StringComparison.Ordinal);
+
+    /// <summary>还没录组合键时开关不给拨，先编辑录制。</summary>
+    public bool CanToggle => Binding.VirtualKey > 0;
+
+    public string ToggleTip => CanToggle ? "启用 / 停用这条快捷键" : "先点铅笔录一个组合键";
+
+    /// <summary>没录组合键的键帽本身就能点开编辑窗。</summary>
+    public string KeyTip => CanToggle ? "编辑组合键" : "点一下录组合键";
 
     /// <summary>目标名称：设备名 / 场景名 / 自动化名。</summary>
     [ObservableProperty] private string _targetText = "";

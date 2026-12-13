@@ -19,6 +19,7 @@ using MiHomeHub.Controls;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -50,10 +51,27 @@ public partial class MainWindow : CustomWindow
     //（换算一次会多缩一轮，窗口越开越小）。
     private bool _uiScaleReady;
 
+    // 窗口几何 + 留白正在一次性改写：中间态的画布尺寸不参与排版，改完按最终值算一次
+    private bool _suspendCanvasSync;
+
     // 是否处于本窗口自己实现的「最大化」（正好铺满屏幕工作区）
     private bool _isMaximized;
     private PixelPoint _maximizedPosition;
     private Size _maximizedSize;
+
+    // ---- 标题栏拖动 ----
+    // 按下只登记，越过阈值才真的拖：单击不该还原窗口，也绝不能把按下变成系统的「标题栏按下」——
+    // 那样双击的第二下会被系统当成双击标题栏自己去最大化，和本窗口「铺满工作区」叠在一起，
+    // 用户看到的就是「先放大闪一下、再从小放大」。拖窗也因此自己算（系统的抓取点会错位）。
+    private const double TitleDragThreshold = 4d;
+    private bool _titleDragPending;
+    private bool _titleDragging;
+    private bool _titleDragManualMove;         // 是否由本次拖动开了 BeginManualMove
+    private bool _titleDragEnding;
+    private IPointer? _titleDragPointer;
+    private Point _titleDragPressPoint;        // 按下时的客户区坐标（DIP，最大化时等于卡片坐标）
+    private PixelPoint _titleDragPressCursor;  // 按下时的屏幕光标（物理像素）
+    private PixelPoint _titleDragWindow;       // 真正开始拖时的窗口原点
 
     // 拖动/缩放期间位置连续变化，等变化停下（视为拖动结束）才写盘
     private IDisposable? _settleTimer;
@@ -91,6 +109,14 @@ public partial class MainWindow : CustomWindow
         // 点击小爱/音乐浮层与唤出胶囊以外的空白区域 → 收起浮层
         AddHandler(PointerPressedEvent, OnOverlayOutsidePressed, RoutingStrategies.Tunnel);
 
+        // 设备详情抽屉打开时，点侧栏导航 / 标题栏 / 面板外沿都算点到外面 → 收起抽屉
+        AddHandler(PointerPressedEvent, OnDrawerOutsidePressed, RoutingStrategies.Tunnel);
+
+        // 标题栏拖动：按下只登记，越过大阈值才搬窗口（见 _titleDragPending 上的说明）
+        PointerMoved += OnTitleDragMoved;
+        PointerReleased += OnTitleDragReleased;
+        PointerCaptureLost += OnTitleDragCaptureLost;
+
         // DataContext 在窗口构造后由 App 注入，这里订阅属性变化来驱动抽屉滑入/滑出动画
         DataContextChanged += OnDataContextChanged;
 
@@ -113,6 +139,7 @@ public partial class MainWindow : CustomWindow
         Closed += (_, _) =>
         {
             _releasedContentTrimTimer?.Stop();
+            StopContentRelease();
             DisplayWatcher.Changed -= OnDisplayChanged;
             if (_observedMainViewModel is not null)
             {
@@ -126,12 +153,19 @@ public partial class MainWindow : CustomWindow
     // 托盘「退出」才真正结束进程；点关闭按钮只是收进托盘
     private bool _allowExit;
 
+    /// <summary>主界面最近一次被收起的时刻（红点 / 关闭 / 托盘收起），供 macOS 激活巡检做抑制。</summary>
+    internal DateTime LastHiddenUtc { get; private set; }
+
     public void ExitApplication()
     {
         _allowExit = true;
-        // 录像还要补 moov：退出前先把抽屉与桌面监控卡上的录像一起收尾
+        // 录像还要补 moov：退出前先把抽屉、桌面监控卡和每扇独立窗上的录像一起收尾
         (DataContext as MainViewModel)?.StopCameraForShutdown();
         DesktopHost.StopAllCameraRecordings();
+        // 先收大屏再收单路窗：反过来的话，单路窗关闭会让大屏那格以为「窗关了」又接一路流
+        CameraWallHost.StopAllForShutdown();
+        CameraPlayerHost.StopAllForShutdown();
+        CameraReviewHost.StopAllForShutdown();
         if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             desktop.Shutdown();
@@ -156,7 +190,7 @@ public partial class MainWindow : CustomWindow
 
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        DesktopLog.Write($"[closing] programmatic={e.IsProgrammatic} allowExit={_allowExit}");
+        DesktopLog.Write($"[closing] reason={e.CloseReason} programmatic={e.IsProgrammatic} allowExit={_allowExit}");
         // 去抖中的采集先落地，否则最后 120ms 内的挪动会丢
         _boundsCaptureTimer?.Dispose();
         _boundsCaptureTimer = null;
@@ -172,7 +206,12 @@ public partial class MainWindow : CustomWindow
         // 系统级的「退出」（macOS：Dock 图标右键 → 退出；也包括程序自己 Shutdown）走的是
         // 程序化关闭，不该被「关窗收进托盘」这条用户交互规则拦下来：
         // 拦下来等于应用拒绝退出，用户只能强杀进程。
-        if (e.IsProgrammatic)
+        //
+        // 判据必须看 CloseReason，不能看 e.IsProgrammatic：自绘标题栏的叉走的是 Close()，
+        // Avalonia 给它打的同样也是 programmatic=true（只是 CloseReason 为 WindowClosing），
+        // 按 IsProgrammatic 放行就等于「点叉直接退出」——主窗口一没，挂在它句柄上的托盘图标
+        // 也跟着被系统回收，剩下的独立画面窗还在跑，变成一个没有入口的僵尸进程。
+        if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)
         {
             _allowExit = true;
             _memoryTrimmersClosed = true;
@@ -190,10 +229,9 @@ public partial class MainWindow : CustomWindow
         e.Cancel = true;
         Hide();
         Vm?.PausePolling();
-        // 收进托盘后回收内存：窗口已隐藏，立即收缩工作集，降低常驻占用
-        RequestReleasedContentTrim();
-        // 安静几秒后无感回收 GPU 纹理（见下方 ScheduleGpuResourceRelease）
-        ScheduleGpuResourceRelease();
+        // 内容不在这里拆：见 UpdateMainContentLifetime / ContentKeepAlive。
+        // 立刻拆树 + 立即压工作集会跑两轮压缩 GC，正好卡在用户点托盘图标的时候；
+        // 延迟到 ContentKeepAlive 之后再由 ScheduleContentRelease 收，那时再接 GPU 那一帧。
     }
 
     // ======== 隐藏后进托盘的 GPU 纹理释放（参考 Feido ReleaseRenderCacheAsync） ========
@@ -205,6 +243,10 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void ScheduleGpuResourceRelease()
     {
+        // 这一帧「0 透明度 Show + Hide」只为放掉 Windows 合成器里的 D3D 纹理。
+        // macOS 上 Show() 会把窗口重新 order front 并把应用拉到前台，紧接着 800ms 的
+        // 前台巡检就把它当成「点了 Dock 图标」，刚收起的主界面 4~7 秒后自己弹回来。
+        if (OperatingSystem.IsMacOS()) return;
         _gpuReleaseTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _gpuReleaseTimer.Tick -= OnGpuReleaseTick;
         _gpuReleaseTimer.Tick += OnGpuReleaseTick;
@@ -255,13 +297,23 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void ApplyDesignSize()
     {
-        var designW = _savedPlacement is { Width: > 0 } p ? p.Width : UiMetrics.DesignWindowWidth;
-        var designH = _savedPlacement is { Height: > 0 } q ? q.Height : UiMetrics.DesignWindowHeight;
+        var designW = _savedPlacement is { Width: > 0 } p ? p.Width : DefaultDesignWidth;
+        var designH = _savedPlacement is { Height: > 0 } q ? q.Height : DefaultDesignHeight;
         var f = _uiScale > 0 ? _uiScale : 1.0;
         Width = WindowSizeLimits.ClampWidth(designW * f, MinWidth);
         Height = WindowSizeLimits.ClampHeight(designH * f, MinHeight);
         _normalSize = new Size(Width, Height);
     }
+
+    /// <summary>
+    /// 默认窗口尺寸的设计口径：Windows 的窗口就是卡片（投影在影子窗里）；
+    /// macOS 没有那圈投影留白，沿用整块 1280×800 设计版面。
+    /// </summary>
+    private static double DefaultDesignWidth =>
+        OperatingSystem.IsMacOS() ? UiMetrics.DesignWindowWidth : UiMetrics.DesignCardWidth;
+
+    private static double DefaultDesignHeight =>
+        OperatingSystem.IsMacOS() ? UiMetrics.DesignWindowHeight : UiMetrics.DesignCardHeight;
 
     private void ApplySavedPlacement()
     {
@@ -274,6 +326,20 @@ public partial class MainWindow : CustomWindow
             _homeSig = saved.ScreenSig;
             _homePosition = new PixelPoint(saved.X, saved.Y);
             _hasHome = true;
+
+            // 旧版坐标是「外框左上角」，新版窗口左上角就是卡片：把落点补回那圈 34 DIP 留白，
+            // 升级后卡片停在原来的位置，而不是整体向左上跳一格。
+            // 旧留白在 ApplyUiScale 里按界面缩放因子缩过，再乘屏幕 DPI 才是物理偏移。
+            if (saved.NeedsOriginShift)
+            {
+                saved.NeedsOriginShift = false;
+                var anchorScreen = Screens.ScreenFromPoint(_homePosition) ?? Screens.Primary;
+                var screenScale = anchorScreen?.Scaling ?? 1d;
+                if (screenScale <= 0) screenScale = 1d;
+                var layoutScale = saved.Scale > 0 ? saved.Scale : _uiScale;
+                var offset = (int)Math.Round(UiMetrics.DesignShadowMargin * layoutScale * screenScale);
+                _homePosition = new PixelPoint(_homePosition.X + offset, _homePosition.Y + offset);
+            }
         }
 
         // 窗口真正显示后才拿得到它落在哪块屏：先按那块屏校一次因子，
@@ -373,16 +439,17 @@ public partial class MainWindow : CustomWindow
             ? UiMetrics.DesignCornerRadius
             : UiMetrics.DesignCornerRadius * factor;
 
-        // 最小尺寸是「正文」口径：留白按因子补在外面（mac 上没有留白）
-        var pad = OperatingSystem.IsMacOS() ? 0d : ShadowMargin * 2;
+        // 最小尺寸是「正文」口径：只有内容还带透明留白时才把留白补在外面。
+        // 影子窗模式下 EffectiveShadowMargin == 0，窗口本身就是卡片，不再加 pad。
+        var pad = EffectiveShadowMargin * 2;
         MinWidth = UiMetrics.DesignMinWidth * factor + pad;
         MinHeight = UiMetrics.DesignMinHeight * factor + pad;
         RefreshSurfaceGeometry();
 
         if (applyDefaultSize)
         {
-            Width = WindowSizeLimits.ClampWidth(UiMetrics.DesignWindowWidth * factor, MinWidth);
-            Height = WindowSizeLimits.ClampHeight(UiMetrics.DesignWindowHeight * factor, MinHeight);
+            Width = WindowSizeLimits.ClampWidth(DefaultDesignWidth * factor, MinWidth);
+            Height = WindowSizeLimits.ClampHeight(DefaultDesignHeight * factor, MinHeight);
             _normalSize = new Size(Width, Height);
         }
         else if (resize && Math.Abs(old - factor) > 0.001 && !_isMaximized)
@@ -404,6 +471,8 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void SyncScaleCanvas()
     {
+        // 最大化 / 还原正在一次性改写几何：中间态的尺寸不算，改完由调用方补一次
+        if (_suspendCanvasSync) return;
         var f = _uiScale > 0 ? _uiScale : 1.0;
         if (UiScaleCanvas is null) return;
         // 客户区比 Bounds 更贴近当前几何：还原 / 拖拽后的补算不会被上一帧的布局值拖住
@@ -500,6 +569,22 @@ public partial class MainWindow : CustomWindow
     }
 
     /// <summary>
+    /// 画布尺寸跟着窗口几何一起写完，别等下一拍 <see cref="SyncScaleCanvas"/> 补。
+    /// 不这样写的话，窗口变大的那一帧是按「新客户区 + 旧画布」排出来的：内容还是普通窗口那么大，
+    /// LayoutTransformControl 把它往左上角一摆，下一帧才长满 —— 用户看到的就是
+    /// 「先把窗口挪到左上角、停一下、再放大」。硬算这个尺寸不依赖 <c>Bounds</c>，所以同步就能定下来。
+    /// </summary>
+    private void SetCanvasFor(double windowWidth, double windowHeight, double inset)
+    {
+        var f = _uiScale > 0 ? _uiScale : 1.0;
+        var width = (windowWidth - inset * 2) / f;
+        var height = (windowHeight - inset * 2) / f;
+        if (width <= 1 || height <= 1) return;
+        UiScaleCanvas.Width = width;
+        UiScaleCanvas.Height = height;
+    }
+
+    /// <summary>
     /// 系统最大化会把无边框窗口撑到工作区之外（右侧、底部溢出屏幕导致内容被裁切），
     /// 所以改为自己算边界：正好铺满当前屏幕的工作区。
     /// </summary>
@@ -526,21 +611,40 @@ public partial class MainWindow : CustomWindow
         // 还有没落盘的普通边界就补上，最大化本身不记录；此后到退出最大化前不再写
         if (_settleTimer is not null) Persist();
         _isMaximized = true;
-        // 先把系统外框压干净，再算边界：否则 Width 会被按「客户区 + frame」换算，外层溢出工作区
-        ApplyWindowChromeNow();
-        // 先撤掉投影留白与圆角，再铺满工作区；否则窗口矩形里会留一圈透明边、四角露出桌面
-        SetSurfaceMaximized(true);
-        _maximizedPosition = work.Position;
-        var maxW = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
-        var maxH = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
-        _maximizedSize = new Size(maxW, maxH);
-        Position = _maximizedPosition;
-        Width = _maximizedSize.Width;
-        Height = _maximizedSize.Height;
-        // 外层矩形再按物理像素钉死一次：正好铺满工作区，不多不少
-        SetSurfaceBounds(work);
+        // 放大同样是「撤留白 + 撑满工作区」两件事：中间态的画布尺寸不算，最后按工作区排一次版
+        _suspendCanvasSync = true;
+        try
+        {
+            // 先把最重的页面内容摘掉：撑满整屏的那一帧只画外壳，能立刻出来
+            BeginTransitionCover();
+            // 先把系统外框压干净，再算边界：否则 Width 会被按「客户区 + frame」换算，外层溢出工作区
+            ApplyWindowChromeNow();
+            // 先撤掉投影留白与圆角，再铺满工作区；否则窗口矩形里会留一圈透明边、四角露出桌面
+            SetSurfaceMaximized(true);
+            _maximizedPosition = work.Position;
+            var maxW = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+            var maxH = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+            _maximizedSize = new Size(maxW, maxH);
+            // 外层矩形按物理像素一次写完（搬位置 + 撑大是同一次 SetWindowPos，不会出现
+            // 「先跳到左上角、再放大」）。之后同步 Position / Width / Height 只是让 Avalonia 的记录对上，
+            // 它们各自算出的几何会被 WM_WINDOWPOSCHANGING 改回这个矩形，不再真的动窗口。
+            SetSurfaceBounds(work);
+            Position = _maximizedPosition;
+            Width = _maximizedSize.Width;
+            Height = _maximizedSize.Height;
+            // 画布同一次写完：这样铺满工作区的第一帧就是最终版面，不会先缩在左上角再长满
+            SetCanvasFor(_maximizedSize.Width, _maximizedSize.Height, 0);
+        }
+        finally
+        {
+            _suspendCanvasSync = false;
+            // 画布已经跟着几何写死了：这里不能再 SyncScaleCanvas —— 它读 Bounds，
+            // 而 Bounds 要等这一轮布局才更新，此刻还是旧尺寸，会把刚写好的画布改回去。
+            // 收尾由 OnSurfaceGeometryChanged 里那条 Background 的同步来做（那时 Bounds 已就位）。
+        }
         // 平台把窗口帧读回来时偶尔会把物理像素当逻辑点（尺寸凭空放大）。
         // 下一拍核对一次，尺寸不对就钉回工作区，避免用户看到「窗口突然撑爆」。
+        ScheduleUncover();
         Dispatcher.UIThread.Post(ReassertMaximizedBounds, DispatcherPriority.Background);
     }
 
@@ -567,41 +671,120 @@ public partial class MainWindow : CustomWindow
         && Math.Abs(Width - _maximizedSize.Width) <= 2
         && Math.Abs(Height - _maximizedSize.Height) <= 2;
 
-    private void RestoreFromMaximize()
+    /// <summary>
+    /// 还原到普通尺寸。
+    /// <paramref name="grabPoint"/> 非空表示「用户正按着标题栏拖」：还原落点不再用记忆里的旧位置，
+    /// 而是把同一处标题栏送到光标底下。否则窗口会先跳回上次的普通位置，鼠标还留在原处，
+    /// 拖起来就是隔空拽（用户反馈「最大化时拖窗口会瞬间缩小，但它不在鼠标位置」）。
+    /// </summary>
+    private void RestoreFromMaximize(Point? grabPoint = null)
     {
-        // 同上：先压干净外框，避免 Width/Height 被按「客户区 + frame」换算成溢出的外层矩形
-        ApplyWindowChromeNow();
-        _isMaximized = false;
-        if (_hasNormalBounds)
+        // 还原是「缩回 + 搬回 + 撤留白」三件事，中间态的画布尺寸不算数：
+        // 不然内容会先按「全屏、无留白」排一遍版，隔一帧再按「普通、有留白」排一遍，
+        // 用户看到的就是缩小的那一下抖一下 / 卡一下。这里只按最终几何排一次。
+        _suspendCanvasSync = true;
+        var canvasWritten = false;
+        try
         {
-            // 还原用的普通边界同样要夹上限：它可能来自当年跑飞的那次拖拽
-            var restoreW = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
-            var restoreH = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
-            Position = _normalPosition;
-            Width = restoreW;
-            Height = restoreH;
-            // macOS 的落位单位是逻辑点（Screen.Scaling 恒为 1），拿不到屏时也不能退回
-            // 窗口的 RenderScaling（Retina 上是 2），否则尺寸会被放大一倍。
-            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
-                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
-            if (scale <= 0) scale = 1;
-            SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
-                (int)Math.Round(_normalSize.Width * scale),
-                (int)Math.Round(_normalSize.Height * scale))));
+            // 同上：还原这一帧也先把页面内容摘掉，外壳先到位
+            BeginTransitionCover();
+            // 先压干净外框，避免 Width/Height 被按「客户区 + frame」换算成溢出的外层矩形
+            ApplyWindowChromeNow();
+            _isMaximized = false;
+            if (_hasNormalBounds)
+            {
+                // 还原用的普通边界同样要夹上限：它可能来自当年跑飞的那次拖拽
+                var restoreW = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+                var restoreH = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+                // 落点所在的屏决定换算比例：拖动还原看光标落在哪块屏，其它路径看记忆位置。
+                // macOS 的落位单位是逻辑点（Screen.Scaling 恒为 1），拿不到屏时也不能退回
+                // 窗口的 RenderScaling（Retina 上是 2），否则尺寸会被放大一倍。
+                var anchor = grabPoint is { } grab ? this.PointToScreen(grab) : _normalPosition;
+                var scale = Screens.ScreenFromPoint(anchor)?.Scaling
+                            ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
+                if (scale <= 0) scale = 1;
+                var origin = grabPoint is { } point ? GrabRestoreOrigin(point, restoreW, scale) : _normalPosition;
+                // 同样是「缩回 + 搬回」一次写完：分两步会让窗口先缩在原地、再跳回原位。
+                SetSurfaceBounds(new PixelRect(origin, new PixelSize(
+                    (int)Math.Round(_normalSize.Width * scale),
+                    (int)Math.Round(_normalSize.Height * scale))));
+                Position = origin;
+                Width = restoreW;
+                Height = restoreH;
+                // 同理：画布跟几何一次写完，缩回去的第一帧就是最终版面
+                SetCanvasFor(restoreW, restoreH, ContentInset);
+                canvasWritten = true;
+            }
+            // 尺寸先回到普通边界再放回留白，避免还原瞬间卡片被工作区裁一圈
+            SetSurfaceMaximized(false);
         }
-        // 尺寸先回到普通边界再放回留白，避免还原瞬间卡片被工作区裁一圈
-        SetSurfaceMaximized(false);
+        finally
+        {
+            _suspendCanvasSync = false;
+            // 画布尺寸已经跟着几何写死了就别再同步：此刻 Bounds 还没回来，
+            // SyncScaleCanvas 会拿旧尺寸把刚写好的画布又改回去，中间帧照样缩在左上角。
+            if (!canvasWritten) SyncScaleCanvas();
+        }
         // 同样复核一次：还原后尺寸被平台读歪的话钉回普通边界
+        ScheduleUncover();
         if (_hasNormalBounds)
             Dispatcher.UIThread.Post(() =>
             {
                 if (_isMaximized) return;
-                        var w = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+                var w = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
                 var h = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
                 if (Math.Abs(Width - w) <= 2 && Math.Abs(Height - h) <= 2) return;
                 Width = w;
                 Height = h;
             }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// 放大 / 还原时先让「撑满整屏」这一帧变便宜：把最重的页面内容（Carousel 里那一整页卡片）
+    /// 摘掉，窗口立刻就能按新尺寸出一帧（外壳：标题栏、侧栏、面板底色），
+    /// 下一拍再挂回去，卡片随后一次画完。
+    /// 这台机器整窗重画要 0.3~0.5 秒，不这么做的话，新尺寸的帧出来之前屏幕上一直是
+    /// 旧尺寸的那一帧贴在左上角 —— 用户看到的就是「先挪到左上角、停一下、再放大」。
+    /// </summary>
+    private void BeginTransitionCover()
+    {
+        if (_transitionCovered || PageCarousel is not { } carousel) return;
+        _transitionCovered = true;
+        carousel.IsVisible = false;
+    }
+
+    /// <summary>把 <see cref="BeginTransitionCover"/> 摘掉的页面挂回去（排在下一轮消息循环，让外壳先出帧）。</summary>
+    private void ScheduleUncover()
+    {
+        if (!_transitionCovered) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_transitionCovered) return;
+            _transitionCovered = false;
+            if (PageCarousel is { } carousel) carousel.IsVisible = true;
+        }, DispatcherPriority.Background);
+    }
+
+    private bool _transitionCovered;
+
+    /// <summary>
+    /// 按光标在最大化卡片上的位置，算出还原后的窗口原点：横向按光标在卡片宽度上的比例落到
+    /// 还原后的卡片上，纵向保持同样的标题栏抓取高度，并补上只有普通态才有的投影留白
+    /// （留白是客户区里的一圈透明边，不补偿的话标题栏会落在光标上方一截，还是隔空）。
+    /// </summary>
+    private PixelPoint GrabRestoreOrigin(Point grab, double restoreWidth, double scale)
+    {
+        var cursor = this.PointToScreen(grab);
+        // 最大化时留白为 0，光标在窗口里的坐标就等于在卡片上的坐标
+        var maxWidth = _maximizedSize.Width > 0 ? _maximizedSize.Width : Width;
+        var fraction = maxWidth > 0.5 ? Math.Clamp(grab.X / maxWidth, 0d, 1d) : 0.5;
+        // 此刻 _surfaceMaximized 还没撤，EffectiveShadowMargin 仍是 0，按声明值直接取。
+        // 影子窗模式下内容没有留白，还原落点就是卡片左上角。
+        var margin = ContentInset;
+        var cardWidth = Math.Max(1d, restoreWidth - margin * 2);
+        return new PixelPoint(
+            cursor.X - (int)Math.Round((margin + fraction * cardWidth) * scale),
+            cursor.Y - (int)Math.Round((margin + grab.Y) * scale));
     }
 
     /// <summary>
@@ -623,19 +806,21 @@ public partial class MainWindow : CustomWindow
         RootSurface.CornerRadius = radius;
         SurfaceClip.CornerRadius = innerRadius;
 
-        // 留白变了，可用正文区就跟着变，画布尺寸必须重算一次。
-        // 最大化还原的顺序是「先改窗口尺寸 → 再恢复留白」：尺寸那一拍算出来的是无留白画布，
-        // 比正文区大两圈留白，页面顶栏和底栏会被窗口裁掉。这里等布局跑完再补算一次。
-        Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Loaded);
+        // 留白一变，内容画布就得重算：画布 = 客户区 − 两侧留白。
+        // 之前只在 SizeChanged 里同步，而还原最大化时窗口尺寸与留白是分两步写的
+        //（SetSurfaceBounds 的 WM_SIZE 是同步回来的，那一刻留白还是最大化的 0），
+        // 结果画布按「客户区 − 0」算大一整圈，内容被居中裁掉四周 —— 用户看到的就是
+        // 「最大化再恢复后标题栏跑出卡片、右边和下边被切掉」。排到布局之后补一次。
+        Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Background);
     }
 
     private IBrush? _resizePageMask;
     private bool _resizeLite;
 
     /// <summary>
-    /// 拖边框改尺寸时整窗每帧都要重绘，先卸掉两处最贵的全窗特效：
-    /// 24px 模糊的窗口投影、页面顶部的渐变 OpacityMask（Skia 会为它建一整块离屏图层再合成）。
-    /// 松手立刻装回去，静止观感不变。纯移动不触发（移动不重排内容，卸了反而白闪一下）。
+    /// 拖边框改尺寸时整窗每帧都要重绘，先卸掉页面顶部的渐变 OpacityMask（Skia 会为它建一整块离屏图层再合成）。
+    /// 投影已经由独立影子窗承载，不再参与主窗重绘；影子窗保持可见，松手后只补记最终落位。
+    /// 纯移动不触发（移动不重排内容，卸了反而白闪一下）。
     /// </summary>
     protected override void OnResizeInteractionChanged(bool resizing)
     {
@@ -656,9 +841,9 @@ public partial class MainWindow : CustomWindow
         {
             _resizeLite = false;
             SurfaceShadow.IsVisible = EffectiveShadowMargin > 0;
-            if (PageCarousel is { } carousel)
-                carousel.OpacityMask = _resizePageMask;
+            // 不还原旧蒙版：窗口尺寸变了，蒙版的渐变端点是按旧高度拼的。由它按当前滚动位置重挂一次。
             _resizePageMask = null;
+            SyncPageTopFade();
         }
         // 纯移动也会走到这里：拖动期间的分帧事件被跳过，松手后必须补记最终落位，否则下次启动回旧位置。
         QueueCaptureNormalBounds();
@@ -680,15 +865,19 @@ public partial class MainWindow : CustomWindow
             // GPU 纹理回收会临时 Show/Hide 一帧，不能把它当成用户唤出/收起
             if (_presentingHiddenFrame) return;
             if (IsVisible && WindowState != WindowState.Minimized) Vm?.ResumePolling();
-            else if (!IsVisible) Vm?.PausePolling();
+            else if (!IsVisible)
+            {
+                // 记下收起时刻：macOS 的「激活即唤回」要避开用户刚关窗的那几秒
+                LastHiddenUtc = DateTime.UtcNow;
+                Vm?.PausePolling();
+            }
         }
         if (change.Property == WindowStateProperty)
         {
-            // 最小化到任务栏：窗口已不可见，立即收缩工作集，降低常驻占用
+            // 最小化到任务栏：内容也先留着，恢复时不用重建（见 UpdateMainContentLifetime）
             if (WindowState == WindowState.Minimized)
             {
                 Vm?.PausePolling();
-                RequestReleasedContentTrim();
                 return;
             }
             // 从最小化恢复：重启状态轮询
@@ -767,11 +956,19 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     private void QueueCaptureNormalBounds()
     {
-        if (IsInSizeMove) return;
+        if (IsInSizeMove)
+        {
+            // 拖起来了：把之前排下的那次也撤掉，别在拖动中途去枚举显示器
+            _boundsCaptureTimer?.Dispose();
+            _boundsCaptureTimer = null;
+            return;
+        }
         _boundsCaptureTimer?.Dispose();
         _boundsCaptureTimer = DispatcherTimer.RunOnce(() =>
         {
             _boundsCaptureTimer = null;
+            // 静默期里用户开始拖了：这次采集作废，松手后 EndManualMove 会重新排一次
+            if (IsInSizeMove) return;
             CaptureNormalBounds();
         }, TimeSpan.FromMilliseconds(120));
     }
@@ -830,11 +1027,87 @@ public partial class MainWindow : CustomWindow
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (e.ClickCount == 2)
         {
+            EndTitleDrag();
             ToggleMaximize();
             return;
         }
-        if (_isMaximized) RestoreFromMaximize(); // 拖动已最大化的窗口时先还原
-        BeginMoveDrag(e);
+        // 只是登记「可能要拖」：不还原、不发任何系统标题栏消息，
+        // 系统那边的标题栏双击语义（自己去最大化）就不会插进来。
+        _titleDragPending = true;
+        _titleDragging = false;
+        _titleDragPointer = e.Pointer;
+        _titleDragPressPoint = e.GetPosition(this);
+        // 此刻窗口还没动，按下点的屏幕坐标就是光标的屏幕坐标（多屏负坐标也算得对）
+        _titleDragPressCursor = this.PointToScreen(_titleDragPressPoint);
+        e.Pointer.Capture(this);
+    }
+
+    private void OnTitleDragMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_titleDragPending && !_titleDragging) return;
+
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            EndTitleDrag();
+            return;
+        }
+
+        var point = e.GetPosition(this);
+        if (_titleDragPending)
+        {
+            if (Math.Abs(point.X - _titleDragPressPoint.X) < TitleDragThreshold &&
+                Math.Abs(point.Y - _titleDragPressPoint.Y) < TitleDragThreshold)
+                return;
+
+            // 真的开始拖了才接管：最大化先按光标位置还原（标题栏落到鼠标下面），再自己搬窗口
+            if (_isMaximized) RestoreFromMaximize(_titleDragPressPoint);
+            BeginManualMove();
+            _titleDragManualMove = true;
+            _titleDragPending = false;
+            _titleDragging = true;
+            _titleDragWindow = Position;
+        }
+
+        // 位移取屏幕光标的差值：窗口跟着自己的移动换客户区原点，用客户区坐标算会越拖越歪
+        if (!CursorPosition.TryGet(out var cursor)) return;
+        var x = _titleDragWindow.X + cursor.X - _titleDragPressCursor.X;
+        var y = _titleDragWindow.Y + cursor.Y - _titleDragPressCursor.Y;
+        if (Position.X != x || Position.Y != y) Position = new PixelPoint(x, y);
+        e.Handled = true;
+    }
+
+    private void OnTitleDragReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        // EndTitleDrag 里的 EndManualMove 会走 OnResizeInteractionChanged(false)，
+        // 那条路径已经补记最终落位，这里不用再排一次采集。
+        if (_titleDragPending || _titleDragging) EndTitleDrag();
+    }
+
+    private void OnTitleDragCaptureLost(object? sender, PointerCaptureLostEventArgs e) => EndTitleDrag();
+
+    private void EndTitleDrag()
+    {
+        // 释放指针捕获会同步抬 PointerCaptureLost，这里再进来一次就会把收尾做两遍
+        if (_titleDragEnding) return;
+        _titleDragEnding = true;
+        try
+        {
+            _titleDragPending = false;
+            _titleDragging = false;
+            var pointer = _titleDragPointer;
+            _titleDragPointer = null;
+            pointer?.Capture(null);
+            // 拖动期间按「用户正在拖」对待，结束要补一次 chrome 修复并通知派生逻辑补记落位
+            if (_titleDragManualMove)
+            {
+                _titleDragManualMove = false;
+                EndManualMove();
+            }
+        }
+        finally
+        {
+            _titleDragEnding = false;
+        }
     }
 
     private void OnMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -859,8 +1132,7 @@ public partial class MainWindow : CustomWindow
         }
         Hide();
         Vm?.PausePolling();
-        RequestReleasedContentTrim();
-        ScheduleGpuResourceRelease();
+        // 同样不立刻拆树，交给 ContentKeepAlive 后的延迟回收
     }
 
     // 黄：最小化到 Dock。macOS 上 WindowState=Minimized 会真的把 NSWindow
@@ -931,7 +1203,8 @@ public partial class MainWindow : CustomWindow
         // 两页的大位图（2.5D 离屏图 / 编辑器帧缓存）先还给系统，再收一次工作集，
         // 否则关掉户型后任务管理器里的内存会一直停在打开时的高位。
         FloorPlanWorkspace?.ReleaseCaches();
-        MemoryTrimmer.TrimForceDelayed(400);
+        // 延迟一小会儿再做后台回收：让刚释放的大位图先从终结器队列里走完，压工作集才压得下去。
+        MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 400);
         Vm?.CloseOverlaysCommand.Execute(null);
         _mainContentRoot?.Focus();
     }
@@ -964,7 +1237,7 @@ public partial class MainWindow : CustomWindow
 
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
-        if (Vm != null) Vm.SelectedNavIndex = 1;
+        Vm?.ShowAllDevices();
     }
 
     private bool _searchOpen;
@@ -990,6 +1263,9 @@ public partial class MainWindow : CustomWindow
         if (IsWithin(src, HomeChipBtn) || IsWithin(src, HomePanelView)) return;
         if (IsWithin(src, XiaoAiBtn) || IsWithin(src, VoicePanelView)) return;
         if (IsWithin(src, MusicBtn) || IsWithin(src, MusicPanelView)) return;
+        // 音乐浮层里点开的音量卡挂在独立浮层宿主上，视觉父链不通到面板；
+        // 按在它上面（尤其拖滑条）不能算“点了外面”，否则整块浮层会被收掉。
+        if (MusicPanelView?.HitTestVolumePopup(this, e.GetPosition(this)) == true) return;
         vm.IsVoiceOpen = false;
         vm.IsMusicOpen = false;
         vm.IsHomeOpen = false;
@@ -1000,6 +1276,40 @@ public partial class MainWindow : CustomWindow
         if (container == null) return false;
         for (Visual? v = src; v != null; v = v.GetVisualParent())
             if (v == container) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 设备详情抽屉打开时，点侧栏导航行、标题栏按钮或面板留白都算「点了别处」，把抽屉收起。
+    /// 抽屉本体和它自己唤出的「编辑信息」弹窗不算外面，照常操作。
+    /// 遮罩上的按下交给遮罩自己的 PointerReleased（从统计清单点开的要退回清单那层，
+    /// 这里再调一次 CloseOverlays 会把清单一起收掉），所以整块跳过。
+    /// </summary>
+    private void OnDrawerOutsidePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (Vm is not { IsDrawerOpen: true } vm) return;
+        if (e.Source is not Visual src) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 抽屉里弹出的右键菜单 / 下拉浮层挂在独立 TopLevel 上，按在其中不算点外面
+        if (TopLevel.GetTopLevel(src) != this) return;
+        // 气泡遮罩收起时会把这一击补投到窗口上（来源是窗口本身，不是某个控件），
+        // 这种补投不能当成「点了别处」
+        if (ReferenceEquals(src, this)) return;
+        if (IsWithin(src, DeviceDrawerView)) return;
+        if (IsWithin(src, DeviceInfoPopup)) return;
+        if (IsWithin(src, DeviceMask) || IsWithin(src, DeviceMaskLight)) return;
+        // 模态弹窗盖在抽屉之上（根层 ZIndex 200）：按在弹窗里是在操作弹窗，不能算「点抽屉外面」——
+        // 否则这一击会先走 CloseOverlays，把抽屉连同弹窗自己一起关掉。
+        if (IsWithinDialogPopup(src)) return;
+        RuntimeDiagnostics.Note($"outside press closes drawer: src={src.GetType().Name}");
+        vm.CloseOverlaysCommand.Execute(null);
+    }
+
+    /// <summary>这一下按的是不是某个模态弹窗（DialogPopup）里的东西。</summary>
+    private static bool IsWithinDialogPopup(Visual src)
+    {
+        for (Visual? v = src; v != null; v = v.GetVisualParent())
+            if (v is DialogPopup) return true;
         return false;
     }
 
@@ -1057,7 +1367,34 @@ public partial class MainWindow : CustomWindow
         if (SearchInput.IsKeyboardFocusWithin) SearchBox.Focus();
     }
 
-    private void OnMaskClick(object? sender, PointerReleasedEventArgs e) => Vm?.CloseOverlaysCommand.Execute(null);
+    /// <summary>按下遮罩时详情里是否有气泡开着：这一击只算「退回气泡层」，松手不再关详情。</summary>
+    private bool _maskClickLayered;
+
+    /// <summary>这一击是从遮罩自己按下的。别的层（弹窗遮罩等）刚收掉时，抬起可能落到这里，
+    /// 那不是点遮罩，不能把详情一起关掉。</summary>
+    private bool _maskClickPressed;
+
+    /// <summary>遮罩按下先记下当时的层级：分层关闭按「按下时」算，不能等松手再看。</summary>
+    private void OnMaskPress(object? sender, PointerPressedEventArgs e)
+    {
+        _maskClickPressed = true;
+        _maskClickLayered = Vm is { IsDrawerOpen: true } vm &&
+                            (vm.IsDrawerPopoverOpen || vm.IsDrawerPopoverRecent);
+    }
+
+    private void OnMaskClick(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_maskClickPressed) return;
+        _maskClickPressed = false;
+        if (_maskClickLayered)
+        {
+            _maskClickLayered = false;
+            return;
+        }
+        // 按下时没走遮罩（气泡盖住了）也要按「刚刚收过气泡」算，别在同一击里把详情一起关掉
+        if (Vm is { IsDrawerOpen: true } vm && (vm.IsDrawerPopoverOpen || vm.IsDrawerPopoverRecent)) return;
+        Vm?.CloseOverlaysCommand.Execute(null);
+    }
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {

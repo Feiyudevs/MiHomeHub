@@ -32,18 +32,22 @@
                                TextAlignment="Center" />
                 </StackPanel>
             </Border>
-            <!-- 有 passToken 时主推一键登录；仍可改走扫码 -->
-            <Button Classes="BtnPrimary" Content="一键登录" Margin="0,18,0,0"
-                    HorizontalAlignment="Stretch"
-                    Command="{Binding QuickLoginCommand}"
-                    IsVisible="{Binding CanQuickLogin}" />
+            <!-- 扫码是唯一入口：一键登录已去掉，登录态靠启动时自动续期 -->
             <Button Classes="BtnPrimary" Content="获取二维码" Margin="0,18,0,0"
-                    HorizontalAlignment="Stretch" Command="{Binding QrLoginCommand}"
-                    IsVisible="{Binding !CanQuickLogin}" />
-            <Button Classes="BtnGhost" Content="扫码登录" Margin="0,10,0,0"
-                    HorizontalAlignment="Stretch" Command="{Binding QrLoginCommand}"
-                    IsVisible="{Binding CanQuickLogin}" />
-            <TextBlock Classes="Hint" Text="凭证仅保存在本机" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                    HorizontalAlignment="Stretch" Command="{Binding QrLoginCommand}" />
+            <!-- 公共电脑：只登这一会，本机不留登录数据 -->
+            <Grid ColumnDefinitions="*,Auto" Margin="0,16,0,0">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="仅本次生效" FontSize="12.5"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock Text="不保存登录数据，关闭应用后需重新扫码" Classes="Hint Sub"
+                               Margin="0,2,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                              IsChecked="{Binding TempLogin}" />
+            </Grid>
+            <TextBlock Classes="Hint" Text="{Binding CredentialHint}" HorizontalAlignment="Center"
+                       Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center" />
         </StackPanel>
     </ctl:DialogPopup>
 </UserControl>

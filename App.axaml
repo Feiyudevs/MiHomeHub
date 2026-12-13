@@ -7,6 +7,7 @@
     xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
     xmlns:m="clr-namespace:MiHomeHub.Models"
              x:Class="MiHomeHub.App"
+             Name="MiHomeHub"
              RequestedThemeVariant="Dark">
     <Application.Resources>
         <ResourceDictionary>

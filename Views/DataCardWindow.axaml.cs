@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Feiyu
+// Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
@@ -18,6 +18,7 @@ using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Widgets;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -84,9 +85,10 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         Height = Math.Max(1, vm.Height);
 
         // 先把卡片包进「卡片 + 四周八条热区」，再挂拖动事件：
-        // 热区条只负责光标与视觉，命中判定统一由 WidgetResize.HitZone 的几何计算分发。
+        // 热区条只负责光标与命中，不画任何辅助线；命中判定统一由 WidgetResize.HitZone 的几何计算分发。
         // 小卡（194×100）同样能拉 —— 光标与能力必须一致，否则边上给箭头却拖不动。
         _overlay = WidgetResize.AttachOverlay(this, Card);
+        _overlay.SetEnabled(!_vm.IsLocked);
         var surface = _overlay.Host;
         surface.AddHandler(PointerPressedEvent, OnSurfacePressed, RoutingStrategies.Tunnel, true);
         surface.AddHandler(PointerMovedEvent, OnSurfaceMoved, RoutingStrategies.Tunnel, true);
@@ -94,6 +96,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 
         vm.PropertyChanged += OnVmPropertyChanged;
         Closed += OnClosed;
+        // 自定义前景色落在窗口级资源上：建窗就打一次，之后外观变更走 ApplyChrome
+        ApplyTextPalette();
         DesktopLog.Write($"[data-card] window constructed metric={vm.MetricKey} size={Width:0}×{Height:0}");
 
         _pickHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -145,6 +149,13 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
 
         IsExiled = true;
+        // 家屏不在、又没记家屏边界时别把坐标硬夹进借屏（十几张卡会全叠在同一条边上），
+        // 让桌面托管按它们原来的排布整体搬过来（见 DesktopHost.TryBorrowSpot）
+        if (DesktopHost.TryBorrowSpot(model, out var borrowed))
+        {
+            Position = borrowed;
+            return;
+        }
         Position = MonitorLayout.MoveOnto(saved, Width, height,
             MonitorLayout.BoundsOf(model.ScreenSig), target.Value);
     }
@@ -157,11 +168,14 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         Position = new PixelPoint(x, y);
     }
 
+    /// <summary>
+    /// 卡片高度，一律 DIP：<see cref="Bounds"/> 已经是布局单位，再除 RenderScaling 会把高度算小；
+    /// 需要物理像素的地方（如 <see cref="MonitorLayout.Pixels"/>、屏幕矩形换算）自己乘缩放。
+    /// </summary>
     private double HeightDip()
     {
-        var scale = RenderScaling > 0 ? RenderScaling : 1;
         if (_vm.Height > 1) return _vm.Height;
-        if (Bounds.Height > 1) return Bounds.Height / scale;
+        if (Bounds.Height > 1) return Bounds.Height;
         return _vm.DesignSize.Height;
     }
 
@@ -240,31 +254,65 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             // 确实收到了一次真 WM_SIZE，解除 cloak 时首帧已经画好 —— 不会出现「卡窗先亮成透明洞」。
             DesktopEmbed.ForcePresent(_hwnd);
         }
-        finally
+        catch
         {
-            // Z 序已在上面压好，这里只解除 cloak，不再写任何几何
+            // 中途失败也不能把卡关在 cloak 里（那扇窗就永远看不见了）
             DesktopEmbed.SetCloaked(_hwnd, false);
+            throw;
         }
 
-        if (_frame.UsesNativeGlass)
-        {
-            _frame.PrimeForShow();
-            if (!_frame.Sync())
-            {
-                // 刚解除 cloak 时 DWM 属性可能还没同步，先别急着判死：等到下一帧再复查一次
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
-                }, DispatcherPriority.Render);
-            }
-            else
-            {
-                _frame.RepinBehindOwner();
-            }
-        }
+        // 解除 cloak 推到消息循环下一轮（Background，排在布局与渲染之后）：那时这张卡的首帧
+        // 才真的画完，磨砂和卡面同一帧上屏。以前在这里同步解除，卡窗可见了但 Avalonia 还没画，
+        // 一整批卡连着建时屏上先出来的只有那层原生磨砂 —— 就是用户说的「连闪几次模糊底」。
+        ScheduleReveal();
 
         // 首帧已在 cloak 期间推好，这里只开内容、不再动几何
         StartGuard();
+    }
+
+    /// <summary>解除 cloak 的那一拍（见 <see cref="AttachDesktop"/> 里的说明）。</summary>
+    private void ScheduleReveal()
+    {
+        if (_revealScheduled) return;
+        _revealScheduled = true;
+        Dispatcher.UIThread.Post(RevealAfterFirstFrame, DispatcherPriority.Background);
+    }
+
+    private bool _revealScheduled;
+
+    /// <summary>首帧画完之后：先开磨砂内容，再解除 cloak，两者同一帧上屏。</summary>
+    private void RevealAfterFirstFrame()
+    {
+        _revealScheduled = false;
+        var h = _hwnd;
+        if (h == nint.Zero || !IsVisible) return;
+
+        try
+        {
+            if (_frame.UsesNativeGlass) _frame.PrimeForShow();
+            DesktopEmbed.SetCloaked(h, false);
+
+            if (_frame.UsesNativeGlass)
+            {
+                if (!_frame.Sync())
+                {
+                    // 刚解除 cloak 时 DWM 属性可能还没同步，先别急着判死：等到下一帧再复查一次
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_frame.UsesNativeGlass && !_frame.Sync()) _frame.FallbackToAcrylic("attach-deferred");
+                    }, DispatcherPriority.Render);
+                }
+                else
+                {
+                    _frame.RepinBehindOwner();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[data-card] 解除 cloak 失败 metric={_vm.MetricKey}：{ex.Message}");
+            try { DesktopEmbed.SetCloaked(h, false); } catch { /* 兜底解除 cloak 失败：窗口已经露出来了，多留一层遮挡也只是视觉问题 */ }
+        }
     }
 
     // ================= macOS 贴桌面 =================
@@ -318,6 +366,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         var look = DesktopHost.Look;
         var variant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         if (RequestedThemeVariant != variant) RequestedThemeVariant = variant;
+
+        ApplyTextPalette();
 
         Card.CornerRadius = new CornerRadius(MacCorner);
         // 透明档只在 XAML 里声明一次：运行期再赋 TransparencyLevelHint 会让 macOS 后端
@@ -390,8 +440,15 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             return;
         }
 
+        ApplyTextPalette();
         _frame.ApplyChrome();
     }
+
+    /// <summary>
+    /// 自定义前景色：写到本窗 Resources 的三支 DskText* 键上，卡面里的文字 / 图标自动跟着换；
+    /// 跟随主题时摘掉这三支键回落主题色。
+    /// </summary>
+    private void ApplyTextPalette() => DesktopPalette.ApplyTextResources(Resources, DesktopHost.Look);
 
     private void ReapplyMaterial(string reason)
     {
@@ -543,6 +600,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             Width = _vm.Width;
         else if (e.PropertyName == nameof(DataCardVm.Height) && Math.Abs(Height - _vm.Height) > 0.5)
             Height = _vm.Height;
+        else if (e.PropertyName == nameof(DataCardVm.IsLocked))
+            _overlay?.SetEnabled(!_vm.IsLocked);
     }
 
     protected override void OnSizeChanged(SizeChangedEventArgs e)
@@ -566,6 +625,8 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
 
         _frame.Sync();
+        // 拖动 / 拉伸期间材质整块跳过，圆角区域仍要跟着新矩形走（Win10 上区域不会自己变宽）
+        _frame.SyncShape();
 
         // 退回亚克力时圆角 Region 必须随尺寸重裁；原生玻璃只跟随矩形，不必重打
         if (!_frame.UsesNativeGlass && !_closing)
@@ -619,6 +680,28 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// <summary>数据卡没有名称浮层，右键菜单也不提供重命名。</summary>
     public void BeginRename() { }
 
+    /// <summary>
+    /// 收起的第一步：立刻从屏上消失，但先不销毁（销毁由 DesktopHost 分批做）。
+    /// 磨砂宿主是独立顶层窗，只 cloak 卡窗管不到它，所以先摘内容再 cloak。
+    /// </summary>
+    public void HideNow()
+    {
+        if (IsMac)
+        {
+            Hide();
+            return;
+        }
+
+        var h = Hwnd;
+        if (h == nint.Zero) return;
+        try
+        {
+            _frame.SuppressForHide();
+            DesktopEmbed.SetCloaked(h, true);
+        }
+        catch { /* 收起时 cloak 失败也照样 Hide，最多残留一帧底 */ }
+    }
+
     // ================= 拖动 / 缩放 =================
 
     /// <summary>全局光标位置（物理像素，左上角原点）：Windows 走 user32，macOS 走 CoreGraphics。</summary>
@@ -645,6 +728,30 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             return;
         }
         if (!point.Properties.IsLeftButtonPressed) return;
+
+        // 天气卡的「今天 / 一周」也按几何位置兜底：桌面嵌入后 Button 的 Click 来源
+        // 有时退化成整张卡，被下面 Drag 分支吃掉；命中页签就直接切控件状态。
+        if (WeatherTabButtonAt(e.GetPosition(this)) is { } tabButton)
+        {
+            tabButton.FindAncestorOfType<WeatherCardControl>()?.SelectView(tabButton.Name == "TabToday");
+            e.Handled = true;
+            return;
+        }
+
+        // 天气卡齿轮也按几何位置兜底：透明悬停层里的 Button 在某些命中路径上拿不到 Click，
+        // 但用户看到齿轮亮起后就应当立刻开城市窗，不能变成拖卡。
+        if (WeatherCityButtonAt(e.GetPosition(this)) is { } cityButton)
+        {
+            var topLeft = cityButton.PointToScreen(new Point(0, 0));
+            var bottomRight = cityButton.PointToScreen(new Point(cityButton.Bounds.Width, cityButton.Bounds.Height));
+            DesktopHost.OpenWeatherCity(new PixelRect(
+                topLeft.X, topLeft.Y,
+                Math.Max(1, bottomRight.X - topLeft.X),
+                Math.Max(1, bottomRight.Y - topLeft.Y)));
+            e.Handled = true;
+            return;
+        }
+
         // 桌面卡贴在最底层，下拉按钮自己的 Click 会被本窗的拖动命中链吃掉：
         // 先在卡面坐标里判断落点是否在某个下拉上，命中就直接开合，且不再进入拖动。
         if (PickerAt(e.GetPosition(this)) is { } picker)
@@ -663,6 +770,13 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         }
         // 卡面上的时间和来源下拉是独立控件：先让它拿到点击，别把整张卡当成拖动面。
         if (IsInteractiveSource(e.Source as Visual)) return;
+
+        // 锁定位置：整张卡不再跟手，边也不给拉；下拉与「⋯」已在上面各自处理过
+        if (_vm.IsLocked)
+        {
+            e.Handled = true;
+            return;
+        }
 
         // 贴近窗口外沿的那一圈（四边 6 DIP、四角 16 DIP）一律是缩放：与边上的光标一致
         var zone = WidgetResize.HitZone(this, e.GetPosition(this));
@@ -721,6 +835,35 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             var origin = picker.TranslatePoint(new Point(0, 0), this);
             if (origin is null) continue;
             if (new Rect(origin.Value, picker.Bounds.Size).Contains(point)) return picker;
+        }
+        return null;
+    }
+
+    /// <summary>卡面坐标命中的天气卡视图页签：与齿轮同一套几何兜底。</summary>
+    private Button? WeatherTabButtonAt(Point point)
+    {
+        if (!_vm.IsWeatherCard) return null;
+        foreach (var button in Card.GetVisualDescendants().OfType<Button>())
+        {
+            if (!button.Classes.Contains("WeatherSeg") || !button.IsEffectivelyVisible) continue;
+            var origin = button.TranslatePoint(new Point(0, 0), this);
+            if (origin is null) continue;
+            if (new Rect(origin.Value, button.Bounds.Size).Contains(point)) return button;
+        }
+        return null;
+    }
+
+    /// <summary>卡面坐标命中的天气卡齿轮：悬停层只是透明度变化，按钮一直占位，
+    /// 因此按实际 Bounds 命中即可，不依赖 PointerPressed 的 Source 是否退化成卡片。</summary>
+    private Button? WeatherCityButtonAt(Point point)
+    {
+        if (!_vm.IsWeatherCard) return null;
+        foreach (var button in Card.GetVisualDescendants().OfType<Button>())
+        {
+            if (!button.Classes.Contains("WeatherGear") || !button.IsEffectivelyVisible) continue;
+            var origin = button.TranslatePoint(new Point(0, 0), this);
+            if (origin is null) continue;
+            if (new Rect(origin.Value, button.Bounds.Size).Contains(point)) return button;
         }
         return null;
     }
@@ -786,6 +929,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
 
     public void BeginDrag()
     {
+        if (_vm.IsLocked) return;
         if (!TryCursor(out var p)) return;
         _dragging = true;
         _dragCursor = (p.X, p.Y);
@@ -817,6 +961,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     /// </summary>
     private void BeginResize(WidgetResizeZone zone)
     {
+        if (_vm.IsLocked) return;
         if (_resizing) return;
         if (zone == WidgetResizeZone.None) return;
 

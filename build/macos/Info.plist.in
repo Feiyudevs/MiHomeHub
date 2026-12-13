@@ -35,6 +35,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在同一局域网内发现并控制米家设备、读取摄像头画面。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于摄像头对讲：按住说话时把麦克风声音送到摄像头的扬声器。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>@@NSHumanReadableCopyright@@</string>
 	<key>NSPrincipalClass</key>

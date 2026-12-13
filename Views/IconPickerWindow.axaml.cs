@@ -64,6 +64,13 @@ public partial class IconPickerWindow : Window
         if (sender is Button { Tag: string hex }) _vm.SetSvgColorCommand.Execute(hex);
     }
 
+    /// <summary>内置图标格子同样在 DataTemplate 里：直接拿它的数据上下文交给视图模型。</summary>
+    private void OnBuiltinClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: BuiltinIconOption option })
+            _vm.SelectBuiltin(option);
+    }
+
     /// <summary>SVG 素材站链接：用系统默认浏览器打开，失败就写进弹窗状态行。</summary>
     private void OnSvgSiteClick(object? sender, PointerPressedEventArgs e)
     {

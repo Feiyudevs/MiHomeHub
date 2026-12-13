@@ -69,8 +69,9 @@
                     <TextBlock Grid.Column="1" Text="添加分区" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
-            <!-- 监控分区：在旁边再摆一块监控卡，多台摄像头可以同时看 -->
-            <Button Classes="MItem" Tag="addcamera" Click="OnItemClick" IsVisible="{Binding IsCamera}">
+            <!-- 监控组件：任何分区的菜单里都能直接摆一块监控卡（不只监控分区自己能加），
+                 多台摄像头可以同时看；点完按一键整理的规则挑空位，优先挑还没上桌的那台 -->
+            <Button Classes="MItem" Tag="addcamera" Click="OnItemClick" IsVisible="{Binding Main.HasCameras}">
                 <Grid ColumnDefinitions="13,*">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -79,7 +80,7 @@
                                   Data="M3,6 H14 A2,2 0 0 1 16,8 V16 A2,2 0 0 1 14,18 H3 A2,2 0 0 1 1,16 V8 A2,2 0 0 1 3,6 Z M16,10 L21,7.5 V16.5 L16,14 Z" />
                         </Panel>
                     </Viewbox>
-                    <TextBlock Grid.Column="1" Text="添加监控分区" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="添加监控组件" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
             <Button Classes="MItem" Tag="appearance" Click="OnItemClick">
@@ -92,6 +93,21 @@
                         </Panel>
                     </Viewbox>
                     <TextBlock Grid.Column="1" Text="外观设置" Margin="8,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
+            <!-- 一键锁定 / 解锁桌面上所有组件：锁着的多就显示「全部解锁」，否则显示「全部锁定」 -->
+            <Button Classes="MItem" Tag="bulklock" Click="OnItemClick" IsEnabled="{Binding CanBulkLock}">
+                <Grid ColumnDefinitions="13,*">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoLock}"
+                                  IsVisible="{Binding !ShouldUnlockAll}" />
+                            <Path Classes="MIc" Stretch="None" Data="{StaticResource GeoUnlock}"
+                                  IsVisible="{Binding ShouldUnlockAll}" />
+                        </Panel>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Text="{Binding BulkLockLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
                 </Grid>
             </Button>
             <!-- 始终列着：拖过右下角把手 / 四个角改过尺寸才点亮，没改过就是禁用态。
@@ -122,8 +138,10 @@
                 </Grid>
             </Button>
             <!-- 一键把桌面上的分区与数据卡重新摆整齐：同类型聚在一串、大的在前，
-                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动 -->
-            <Button Classes="MItem" Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
+                 从屏幕右边起一列列往下排；只有一块组件时灰着点不动。
+                 点第一下进入确认态（文案变「确认重排布局？」），这一项跟着转成红字红图标 -->
+            <Button Classes="MItem" Classes.danger="{Binding IsAwaitingSmartSortConfirm}"
+                    Tag="smartsort" Click="OnItemClick" IsEnabled="{Binding CanSmartSort}">
                 <Grid ColumnDefinitions="13,*">
                     <Viewbox Width="13" Height="13" Stretch="Uniform"
                              HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -132,7 +150,8 @@
                                   Data="M14,4 H20 V20 H14 Z M3,4 H12 V11 H3 Z M3,13 H12 V20 H3 Z" />
                         </Panel>
                     </Viewbox>
-                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding SortLabel}" Margin="8,0,0,0" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
                 </Grid>
             </Button>
             <Border Height="1" Background="#24FFFFFF" Margin="8,4" />

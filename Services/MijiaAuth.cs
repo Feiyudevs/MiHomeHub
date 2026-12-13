@@ -39,7 +39,7 @@ public class MijiaAuth
     /// <summary>
     /// 换 serviceToken 专用：UseCookies=false，只带我们拼的 passport Cookie。
     /// 共享 CookieContainer 会把上次登录的 serviceToken/过期会话掺进下次 serviceLogin，
-    /// 表现为退出后再一键登录必失败、只能改扫码。
+    /// 表现为退出后用旧会话续期必失败、只能改扫码。
     /// </summary>
     private static HttpClient NewRefreshClient() => new(new HttpClientHandler
     {
@@ -61,7 +61,44 @@ public class MijiaAuth
         _http = NewClient();
     }
 
-    private static readonly string AuthPath = Path.Combine(AppPaths.Dir, "auth.json");
+    private static readonly string AuthPath = Path.Combine(AppPaths.DataDir, "auth.json");
+
+    /// <summary>
+    /// 进程级开关：这次登录允不允许把账号数据写到本机。
+    /// 公共电脑上勾「仅本次生效」时为 false，凭证只活在内存里，关掉应用就没了；
+    /// 设备列表、小爱令牌这些能反推出家里有什么的缓存也跟着不落盘。
+    /// </summary>
+    public static bool PersistToDisk { get; private set; } = true;
+
+    /// <summary>
+    /// 是否把凭证保存在本机。置 false 会立刻删掉已有凭证与设备缓存（含上一次正常登录留下的），
+    /// 保证这台机器上不会同时留着旧登录和临时登录两份数据。
+    /// </summary>
+    public bool PersistCredentials
+    {
+        get => PersistToDisk;
+        set
+        {
+            if (PersistToDisk == value) return;
+            PersistToDisk = value;
+            if (value) return;
+            DeleteStored();
+            DeviceCacheStore.Clear();
+        }
+    }
+
+    /// <summary>删掉本机凭证文件；文件不在或删不掉都不影响运行（删不掉只记日志）。</summary>
+    public static void DeleteStored()
+    {
+        try
+        {
+            if (File.Exists(AuthPath)) File.Delete(AuthPath);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[auth] 删除本机凭证失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
 
     public static MijiaAuth LoadOrEmpty()
     {
@@ -103,7 +140,17 @@ public class MijiaAuth
                 && (!string.IsNullOrEmpty(a.Auth.ServiceToken) || !string.IsNullOrEmpty(a.Auth.PassToken)))
                 a.Save();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // 读不回来就按未登录处理，但不能一声不响：登录态莫名消失时，
+            // 要能看出是文件损坏、DPAPI 换账户，还是磁盘 IO 失败
+            DesktopLog.Write($"登录态读取失败，按未登录处理: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            // 设备缓存按账号分文件，这里把当前账号告诉缓存层（空串＝未登录）
+            AccountStore.ActiveUid = a.Auth.UserId;
+        }
         return a;
     }
 
@@ -114,24 +161,40 @@ public class MijiaAuth
             && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < Auth.ExpireTime;
     }
 
-    /// <summary>是否还留着 passToken，可走一键登录、无需重新扫码。</summary>
+    /// <summary>是否还留着 passToken：有就能在启动时静默换新 serviceToken，不必重新扫码。</summary>
     public bool CanQuickLogin() => !string.IsNullOrEmpty(Auth.PassToken);
 
     /// <summary>
-    /// 退出登录：清掉会话凭证（serviceToken / ssecurity），保留 passToken 与设备标识，
-    /// 下次可一键换新 serviceToken，不必再扫码。
+    /// 退出登录：会话、passToken 与设备标识一并清掉，凭证文件直接删除，
+    /// 本机不留任何登录数据，下次必须重新扫码（公共电脑上退出即无痕）。
     /// </summary>
     public void Logout()
     {
-        Auth.ServiceToken = "";
-        Auth.SSecurity = "";
-        Auth.ExpireTime = 0;
-        Save();
+        Auth = new AuthData();
+        DeleteStored();
         ResetHttp();
+    }
+
+    /// <summary>
+    /// 切换到另一个已保存的账号：整套凭证换掉、重置扫码会话并按新账号落盘。
+    /// 调用方随后清空界面数据再重建客户端；<see cref="AccountStore.ActiveUid"/> 同步换过去，
+    /// 设备缓存才会读新账号那一份。
+    /// </summary>
+    public void SwitchTo(AuthData auth)
+    {
+        Auth = auth;
+        ResetHttp();
+        AccountStore.ActiveUid = auth.UserId;
+        Save();
     }
 
     public void Save()
     {
+        // 当前账号先行：即使这次是临时登录不落盘，缓存分层也要认对账号
+        AccountStore.ActiveUid = Auth.UserId;
+        // 临时登录（仅本次生效）：凭证只留在内存，一个字节都不落盘
+        if (!PersistToDisk) return;
+
         var dir = Path.GetDirectoryName(AuthPath)!;
         Directory.CreateDirectory(dir);
         var json = JsonSerializer.Serialize(Auth, new JsonSerializerOptions { WriteIndented = true });
@@ -145,6 +208,7 @@ public class MijiaAuth
             return;
         }
 
+        Directory.CreateDirectory(AppPaths.DataDir);
         File.WriteAllText(AuthPath, protectedText);
         if (OperatingSystem.IsMacOS())
         {

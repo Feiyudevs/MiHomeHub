@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 
@@ -22,11 +23,17 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>原生玻璃路径的大圆角（DIP）。DWM 自身最多 8，这里靠合成层切出 20。</summary>
     internal const int RadiusDip = 20;
 
-    /// <summary>没有原生玻璃时的回退圆角：DWM 能做的最大值。</summary>
-    private const int FallbackRadiusDip = 8;
-
     /// <summary>毛玻璃开启时的模糊半径（DIP）：和设置面板那套一致。</summary>
     private const float GlassBlurDip = 32f;
+
+    /// <summary>
+    /// 桌面卡片的磨砂宿主外扩量（DIP）。必须是 0：宿主比卡片大一圈时，
+    /// 合成层会按「卡片 + 四周边距」整块采样再裁，裁切一旦有半个像素的偏差，
+    /// 卡片外就会露出一条错位的磨砂板（125% 缩放下尤其明显，用户所见即此）。
+    /// 宿主与卡片等大后，卡片外没有任何可绘制区域，也顺带让模糊只采卡片自己的背后画面。
+    /// 代价是原生投影（必须画在卡片外的余量里）暂时没有，需要时按「投影单独一层」再补。
+    /// </summary>
+    private const int HostMarginDip = 0;
 
     private readonly Window _window;
     private readonly Border _card;
@@ -56,22 +63,71 @@ internal sealed class DesktopGlassFrame : IDisposable
         _ownerRestored = ownerRestored;
     }
 
-    /// <summary>原生玻璃是否真的可用：DLL 在、宿主也建起来了；否则整卡退回 8px + 亚克力。</summary>
+    /// <summary>
+    /// 原生玻璃是否真的可用：DLL 在、宿主也建起来了。
+    /// 不可用时整卡退回「实心底色 + RGN 20px 圆角」（无投影），形状与玻璃档一致。
+    /// </summary>
     internal bool UsesNativeGlass => !_failed && _host != null && GlassBackdropHost.Available;
+
+    /// <summary>
+    /// 上次对账时系统「透明效果」是不是关的。关着就不挂玻璃宿主 ——
+    /// 那种状态下 HostBackdropBrush 采不到背景，合成层会糊出一块纯黑（用户看到的「黑卡片」）。
+    /// </summary>
+    private bool _effectsOff;
+
+    /// <summary>
+    /// 系统透明效果开关变化后对账：
+    /// 关 → 摘掉玻璃宿主、卡片走实心底色；开 → 允许重新建宿主，磨砂按当前外观重打。
+    /// 幂等：状态没变时什么也不做。
+    /// </summary>
+    private void SyncSystemEffects()
+    {
+        var on = DesktopEmbed.SystemEffectsEnabled;
+        if (on == !_effectsOff) return;
+
+        _effectsOff = !on;
+        _loggedGlass = null;
+        if (!on)
+        {
+            try { _host?.Dispose(); } catch { }
+            _host = null;
+            // 系统关着期间不再尝试建宿主；恢复后由这里清掉再重建
+            _failed = true;
+            DesktopLog.Write($"[{_tag}] 系统透明效果关闭 → 摘掉玻璃宿主，改实心卡");
+        }
+        else
+        {
+            _failed = false;
+            DesktopLog.Write($"[{_tag}] 系统透明效果开启 → 重新挂玻璃宿主");
+        }
+    }
 
     /// <summary>建一次玻璃宿主（失败会记住，不再重试）。必须在打圆角之前调用。</summary>
     internal bool EnsureHost()
     {
         if (_host != null) return true;
-        if (_failed || !GlassBackdropHost.Available)
+        // 系统关掉透明效果时建了也没用：采不到背景，只会画出一块黑
+        if (_failed || !GlassBackdropHost.Available || !DesktopEmbed.SystemEffectsEnabled)
         {
             _failed = true;
             return false;
         }
 
+        // Win10 没有 DWMWA_USE_HOSTBACKDROPBRUSH（Windows 11 Build 22000 起才有）：
+        // 合成层采不到宿主背后的画面，只会画出一整块纯黑的「玻璃」——
+        // 用户反馈的「Win10 上桌面卡片背景纯黑、怎么调浓度都是黑」就是这条路。
+        // 这一代系统整卡退回窗口级 DWM 模糊（ACCENT），圆角仍由 RGN 按 20 收口，
+        // 底色 / 浓度照旧走卡面自己的半透明画刷，拖动、缩放全程实时。
+        if (!DesktopEmbed.HostBackdropSupported)
+        {
+            _failed = true;
+            DesktopLog.Write($"[{_tag}] 无 HostBackdropBrush（Win11 22000+ 才有，当前 build={Environment.OSVersion.Version.Build}）→ 改用窗口级磨砂");
+            return false;
+        }
+
         try
         {
-            _host = new GlassBackdropHost(48, GlassBlurDip, hookOwner: false, desktopLayer: false,
+            _host = new GlassBackdropHost(HostMarginDip, GlassBlurDip, hookOwner: false, desktopLayer: false,
                 cardWndProc: false)
             {
                 // 卡片只借宿主的模糊与投影，不参与分区统一层的全局参数维护
@@ -83,8 +139,9 @@ internal sealed class DesktopGlassFrame : IDisposable
                     _ownerRestored?.Invoke();
                 }),
             };
-            _host.SetBlur(DesktopHost.Look.Glass ? GlassBlurDip : 0f);
-            _host.SetShadow(0.30f, 48f, 18f);
+            _host.SetBlur(DesktopPalette.GlassOn(DesktopHost.Look) ? GlassBlurDip : 0f);
+            // 外扩量为 0 时原生不会建投影层，这行只在将来改回带余量的宿主时才有意义
+            if (HostMarginDip > 0) _host.SetShadow(0.30f, 48f, 18f);
             return true;
         }
         catch (Exception ex)
@@ -103,6 +160,10 @@ internal sealed class DesktopGlassFrame : IDisposable
         var h = _handle();
         if (h == nint.Zero) return;
 
+        // 系统「透明效果」被关掉 / 重新打开后，宿主该摘的摘、该建的建（见 SyncSystemEffects）
+        SyncSystemEffects();
+        if (DesktopEmbed.SystemEffectsEnabled) EnsureHost();
+
         var look = DesktopHost.Look;
         _window.RequestedThemeVariant = DesktopPalette.IsLight(look) ? ThemeVariant.Light : ThemeVariant.Dark;
         // 底色 / 描边由 XAML 绑定到各窗口的 CardBrush / BorderBrush：
@@ -117,11 +178,13 @@ internal sealed class DesktopGlassFrame : IDisposable
         {
             // 磨砂跟着「桌面组件外观」的毛玻璃开关：关掉时只留圆角与投影（blur=0），
             // 底色由 DesktopPalette 抬到近实心的一档来压住文字；重新打开会按 32 重建材质。
-            _host!.SetBlur(look.Glass ? GlassBlurDip : 0f);
-            if (_loggedGlass != look.Glass)
+            // 系统关掉透明效果时 GlassOn 恒为 false —— 那时也只要圆角与投影，别让采不到背景的模糊上屏。
+            _host!.SetBlur(DesktopPalette.GlassOn(look) ? GlassBlurDip : 0f);
+            if (_loggedGlass != DesktopPalette.GlassOn(look))
             {
-                _loggedGlass = look.Glass;
-                DesktopLog.Write($"[{_tag}] chrome glass={look.Glass} " +
+                _loggedGlass = DesktopPalette.GlassOn(look);
+                DesktopLog.Write($"[{_tag}] chrome glass={DesktopPalette.GlassOn(look)} " +
+                                 $"system={DesktopEmbed.SystemEffectsEnabled} " +
                                  $"density={DesktopPalette.CardDensity(look):0.###}");
             }
 
@@ -131,16 +194,22 @@ internal sealed class DesktopGlassFrame : IDisposable
         }
         else
         {
-            // DLL 不可用 / 宿主没建起来：退回 8px + 窗口级亚克力，仍然是一张贴桌面卡片
-            _card.CornerRadius = new CornerRadius(FallbackRadiusDip);
-            if (look.Glass)
+            // 宿主不可用（Win10 / DLL 缺失 / 系统关掉透明效果）：底色与圆角全部自己来。
+            // 圆角走 RGN 保 20px 外观 —— 这一档没有合成层磨砂要裁，RGN 的硬边看不出来；
+            // 而 DWM 圆角最多 8px，卡片形状会突然变方，系统切换一次透明效果就像换了一套组件。
+            // 窗口级模糊只在真能磨砂时上（GlassOn），系统关掉透明效果时它只会退化成实心/发黑。
+            _card.CornerRadius = new CornerRadius(RadiusDip);
+            // 先收 RGN 再上模糊：区域是窗口的最终形状，DWM 按它裁整扇窗（含背后那层模糊），
+            // 四角才不会露出一块方的磨砂。反过来先上模糊再改区域，有些驱动会留一帧方角。
+            DesktopEmbed.RoundCorners(h, RadiusDip);
+            if (DesktopPalette.GlassOn(look))
+            {
                 DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
+                // 记一笔时间：紧接着的 Sync() 不必再补一次同样的属性
+                _lastAcrylicAtMs = Environment.TickCount64;
+            }
             else
                 DesktopEmbed.ClearAcrylic(h);
-            if (!DesktopEmbed.RoundByDwm(h))
-                DesktopEmbed.RoundCorners(h, FallbackRadiusDip);
-            else
-                DesktopEmbed.RoundCorners(h, 0);
         }
 
         Sync();
@@ -149,7 +218,15 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>把卡片矩形同步给玻璃宿主：宿主自己会做几何去重，拖动里每帧调用也不会重采背景。</summary>
     internal bool Sync()
     {
-        if (_closed || _host is null || _dragLite) return false;
+        if (_closed || _dragLite) return false;
+        if (_host is null)
+        {
+            // Win10：没有合成层，磨砂是卡窗自己那层 DWM 模糊。几何 / 显隐一变就补挂一次
+            // （显示桌面、换屏、Explorer 重启之后 DWM 会把 accent 丢掉），节流在 ReapplyAcrylic 里。
+            ReapplyAcrylic();
+            return false;
+        }
+
         var h = _handle();
         if (h == nint.Zero) return false;
 
@@ -171,6 +248,57 @@ internal sealed class DesktopGlassFrame : IDisposable
             scale, RadiusDip, 0u);
     }
 
+    /// <summary>
+    /// 拖动 / 拉伸期间只重裁一下窗口形状（圆角 RGN），不碰材质。
+    /// <para>
+    /// 降载期间 <see cref="ApplyChrome"/> 整块跳过（省掉逐帧的 DWM 重采），但 Win10 没有合成层，
+    /// 圆角是靠窗口区域（<c>SetWindowRgn</c>）裁出来的，区域不会自己跟着窗口矩形变。拉伸时窗口已经
+    /// 按新尺寸布局、内容跟着重排，屏上却还被按下那一刻的区域裁在原框里 —— 看着就是
+    /// 「外框不跟手，只有里面的内容在缩放」。这里只补区域这一下（一次 CreateRoundRectRgn +
+    /// SetWindowRgn，不碰亚克力、不触发 DWM 重采），降载该省的照旧。
+    /// </para>
+    /// </summary>
+    internal void SyncShape()
+    {
+        // Win11 的圆角由 DWM 按窗口矩形实时裁，天然跟手；只有降载窗口的 RGN 路径缺这一下
+        if (_closed || !_dragLite || UsesNativeGlass) return;
+        var h = _handle();
+        if (h == nint.Zero) return;
+        try { DesktopEmbed.RoundCorners(h, RadiusDip); } catch { /* 拖拽降载路径：丢一次圆角最多方一帧，不打断跟手 */ }
+    }
+
+    /// <summary>上一次补挂窗口级模糊的时间戳（节流用，见 <see cref="ReapplyAcrylic"/>）。</summary>
+    private long _lastAcrylicAtMs;
+
+    /// <summary>
+    /// 重新挂一次窗口级 DWM 模糊（仅 Win10 / 回退路径）。原生玻璃宿主走自己的
+    /// <see cref="GlassBackdropHost.ReassertHostBackdropBrush"/>，不经过这里。
+    /// <para>
+    /// 贴桌面 / 显示桌面还原 / 换分辨率 / Explorer 重启之后，DWM 会把窗口的 accent 丢掉，
+    /// 卡面就只剩那层半透明底色（壁纸直接透上来、一点磨砂都没有）。这里补回，
+    /// 并做 500ms 节流 —— 拖动时每帧写一次属性会打断 DWM 那条模糊链。
+    /// </para>
+    /// </summary>
+    internal void ReapplyAcrylic(bool force = false)
+    {
+        if (_closed || _dragLite || UsesNativeGlass) return;
+        var now = Environment.TickCount64;
+        if (!force && now - _lastAcrylicAtMs < 500) return;
+        var h = _handle();
+        if (h == nint.Zero) return;
+        try
+        {
+            var look = DesktopHost.Look;
+            _lastAcrylicAtMs = now;
+            if (DesktopPalette.GlassOn(look))
+                DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
+        }
+        catch
+        {
+            // 补模糊失败最多是卡面少一层磨砂，绝不能把还原 / 布局流程搞崩
+        }
+    }
+
     /// <summary>卡窗还 cloak 着时先把宿主摆好、采好背景，再把内容压住，避免首帧闪动。</summary>
     internal bool SeatBehind()
     {
@@ -188,6 +316,17 @@ internal sealed class DesktopGlassFrame : IDisposable
         var h = _handle();
         if (h == nint.Zero) return;
         _host.PrimeForShow(h);
+    }
+
+    /// <summary>
+    /// 收起时立刻把玻璃内容摘掉（磨砂 / 投影一起关）：宿主是独立顶层窗，
+    /// 只 cloak 卡窗管不到它，它会自己留在桌面上亮一块空磨砂。
+    /// 只写一次可见性，比销毁宿主便宜两个数量级 —— 收起的第一步就是这一下。
+    /// </summary>
+    internal void SuppressForHide()
+    {
+        if (_closed) return;
+        try { _host?.SuppressContent(); } catch { /* 宿主已销毁时没内容可关，收起流程继续 */ }
     }
 
     /// <summary>宿主翻到卡内容上面时重新钉回正下方。</summary>

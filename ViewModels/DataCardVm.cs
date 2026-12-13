@@ -55,6 +55,12 @@ public partial class DataCardVm : DesktopZoneVm
 
     public string MetricKey => _def.Key;
 
+    /// <summary>天气卡走独立的卡面布局（复用 Zonex 天气组件的 WeatherCardControl）。</summary>
+    public bool IsWeatherCard => _def.Key == DataCardCatalog.Weather;
+
+    /// <summary>天气卡不参与通用指标卡的「有值 / 空态 / 曲线」，也不许切小卡。</summary>
+    public bool ShowWeatherCard => IsWeatherCard && !IsLoading;
+
     /// <summary>标题前的线性图标：和首页 TrendCard 用同一组 24 网格几何，缩到 13 显示。</summary>
     public Geometry IconGeometry => _def.Key switch
     {
@@ -207,11 +213,19 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.CanPickGasSource,
         DataCardCatalog.Tds => Main.CanPickWaterQualitySource,
         DataCardCatalog.Scale => Main.CanPickScaleMember,
+        "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.CanPickSource ?? false,
         _ => false,
     };
 
     /// <summary>体重卡的成员下拉和首页一样显示成员备注；其余来源下拉只显示设备名。</summary>
     public bool SourceShowMeta => _def.Key == DataCardCatalog.Scale;
+
+    /// <summary>用电 / 用水 / 用气可以多台叠加：来源下拉是多选，勾哪几台就只叠哪几台。</summary>
+    public bool SourceMulti => _def.Key is DataCardCatalog.Power or DataCardCatalog.Water or DataCardCatalog.Gas;
+
+    public string SourceAllLabel => "全部设备（叠加）";
+
+    public string SourceSummary => "叠加 {0} 台";
 
     public IReadOnlyList<OptionItem> SourceOptions => _def.Key switch
     {
@@ -222,6 +236,7 @@ public partial class DataCardVm : DesktopZoneVm
         DataCardCatalog.Gas => Main.GasSources,
         DataCardCatalog.Tds => Main.WaterQualitySources,
         DataCardCatalog.Scale => Main.ScaleSources,
+        "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SourceOptions ?? Array.Empty<OptionItem>(),
         _ => Array.Empty<OptionItem>(),
     };
 
@@ -236,6 +251,7 @@ public partial class DataCardVm : DesktopZoneVm
             DataCardCatalog.Gas => Main.SelectedGasSource,
             DataCardCatalog.Tds => Main.SelectedWaterQualitySource,
             DataCardCatalog.Scale => Main.SelectedScaleMember,
+            "pm25" or "pm10" or "hcho" or "tvoc" or "co2" => _air?.SelectedSource ?? "",
             _ => "",
         };
         set
@@ -261,6 +277,9 @@ public partial class DataCardVm : DesktopZoneVm
                 case DataCardCatalog.Gas: Main.SelectedGasSource = value; break;
                 case DataCardCatalog.Tds: Main.SelectedWaterQualitySource = value; break;
                 case DataCardCatalog.Scale: Main.SelectedScaleMember = value; break;
+                case "pm25": case "pm10": case "hcho": case "tvoc": case "co2":
+                    if (_air is not null) _air.SelectedSource = value;
+                    break;
             }
         }
     }
@@ -321,15 +340,16 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>默认高度 = 指标档位高度（大卡 200、空气小卡 100）。</summary>
     public override double DefaultHeightDip => DesignSize.Height;
 
-    /// <summary>数据卡的宽高都能拖，上下限由右下角把手按设计档位夹住。</summary>
-    public override bool AcceptsCustomHeight => true;
+    /// <summary>数据卡的宽高都能拖，上下限由右下角把手按设计档位夹住。天气卡版式固定，不接受自定义高度。</summary>
+    public override bool AcceptsCustomHeight => !IsWeatherCard;
 
     /// <summary>
     /// 尺寸偏离指标档位（<c>400×200</c> / <c>194×100</c>）：右键菜单「恢复默认大小」的启用条件。
     /// 只有拖动右下角把手或点「切换大小」才会偏离，平时是禁用态。
     /// </summary>
     public override bool HasCustomSize
-        => Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5;
+        => !IsLocked
+           && (Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5);
 
     /// <summary>
     /// 四周拖拽的尺寸上下限（DIP）：大卡最低 200×150（半宽 = 两列并排的最小单位，
@@ -355,8 +375,8 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>大卡在当前高度下显示曲线；空气小卡永远只报读数。</summary>
     public bool IsFull => !_def.Compact && Height >= 150;
 
-    /// <summary>空气卡只有一档，右键菜单不显示「切换大小」。</summary>
-    public bool CanChangeSize => !_def.Compact;
+    /// <summary>空气卡只有一档、天气卡版式固定，右键菜单不显示「切换大小」。</summary>
+    public bool CanChangeSize => !_def.Compact && !IsWeatherCard;
 
     public string SizeActionText => IsFull ? "切换小卡 194×100" : "切换大卡 400×200";
 
@@ -365,6 +385,12 @@ public partial class DataCardVm : DesktopZoneVm
     public override string EmptyHint => "";
 
     public override bool IsEmpty => false;
+
+    /// <summary>
+    /// 开屏首轮同步还没结束：卡窗已经贴在原位，但先铺一层骨架，不从「—」或示例读数起步；
+    /// 同步收尾后由首页看板把真实内容（或明确的预览态）一次换上。
+    /// </summary>
+    public bool IsLoading => Main.IsBootSyncing;
 
     protected override string DangerText => "移除数据卡";
 
@@ -450,6 +476,9 @@ public partial class DataCardVm : DesktopZoneVm
 
     [ObservableProperty] private IReadOnlyList<double>? _highs;
 
+    /// <summary>要重点标注的点：体重卡上带身体成分的那几次。</summary>
+    [ObservableProperty] private IReadOnlyList<int>? _markedIndices;
+
     [ObservableProperty] private IReadOnlyList<string>? _xLabels;
 
     /// <summary>体重按天称重（一格式 = 一天），用水 / 用气按小时，其余曲线 5 分钟一格。</summary>
@@ -524,6 +553,15 @@ public partial class DataCardVm : DesktopZoneVm
     private void OnMainPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is not { } n) return;
+        // 开屏同步的起收尾要同时切骨架显隐并补一拍内容，不等下一次读数
+        if (n is nameof(MainViewModel.IsBootSyncing) or nameof(MainViewModel.SyncPending))
+        {
+            // 先按收尾这一拍的最终值铺好，再收起骨架：避免底色透出来时还挂着旧的「—」
+            Refresh();
+            OnPropertyChanged(nameof(IsLoading));
+            OnPropertyChanged(nameof(ShowWeatherCard));
+            return;
+        }
         if (!IsTrendSignal(n)) return;
         QueueRefresh();
     }
@@ -585,6 +623,13 @@ public partial class DataCardVm : DesktopZoneVm
     public void Refresh()
     {
         if (!Model.Shown) return;
+
+        // 天气卡内容由 WeatherCardControl 直接绑 Main 的预报，这里只保住标题，不铺通用指标逻辑
+        if (IsWeatherCard)
+        {
+            TitleText = _def.Title;
+            return;
+        }
 
         var m = Main;
         NotifyPickers();
@@ -717,6 +762,7 @@ public partial class DataCardVm : DesktopZoneVm
                 Lows = m.ScaleTrendLows;
                 Highs = m.ScaleTrendHighs;
                 XLabels = m.ScaleTrendLabels;
+                MarkedIndices = m.ScaleMarkedIndices;
                 ShowBand = true;
                 ShowMeanLine = true;
                 break;
@@ -769,6 +815,7 @@ public partial class DataCardVm : DesktopZoneVm
         UnitText = "";
         ChartReady = false;
         Series = null;
+        MarkedIndices = null;
         NoteText = "";
         DeltaText = "";
         HasDelta = false;

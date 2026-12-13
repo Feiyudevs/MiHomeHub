@@ -37,5 +37,13 @@ public interface IDesktopWindow
 
     void BeginRename();
 
+    /// <summary>
+    /// 立刻从屏上消失但**不销毁**：摘掉磨砂宿主的全部内容，再把卡窗 cloak 掉。
+    /// 收起全部窗口时先做这一步（<see cref="Services.DesktopHost.HideAll"/>），
+    /// 销毁交给随后几拍 —— 销毁一扇窗要 10~15ms，十几扇连起来就是两三百毫秒的界面冻结，
+    /// 而用户此刻正盯着桌面，那一下就是人人都会反馈的「收起要卡一下」。
+    /// </summary>
+    void HideNow();
+
     void Close();
 }

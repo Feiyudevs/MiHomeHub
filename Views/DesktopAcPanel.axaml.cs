@@ -4,6 +4,7 @@
 using System;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -119,6 +120,15 @@ public partial class DesktopAcPanel : UserControl
     }
 
     // ===== 浮层落点：贴桌面窗不能用 Popup，独立小窗由 Host 按这里换算的锚点摆放 =====
+
+    /// <summary>读数区整块可点：开「显示读数」浮层，勾哪些读数排到卡上。</summary>
+    private void OnReadoutsPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is not DesktopAcVm vm || sender is not Control anchor) return;
+        if (!e.GetCurrentPoint(anchor).Properties.IsLeftButtonPressed) return;
+        vm.OpenReadoutPicker(ScreenRect(anchor));
+        e.Handled = true;
+    }
 
     private void OnAcClick(object? sender, RoutedEventArgs e)
     {

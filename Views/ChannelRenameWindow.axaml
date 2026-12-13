@@ -1,0 +1,91 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        x:Class="MiHomeHub.Views.ChannelRenameWindow"
+        Title="按键设置"
+        Width="460" Height="460"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        Topmost="True"
+        WindowStartupLocation="CenterOwner"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias">
+
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+    </Window.Styles>
+
+    <ctl:DialogPopup x:Name="Dialog"
+                     CardWidth="380" CardMaxHeight="360"
+                     CanDrag="True"
+                     Title="按键设置"
+                     Subtitle="只存本机，不影响米家"
+                     IsOpen="True">
+        <ctl:DialogPopup.Resources>
+            <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
+        </ctl:DialogPopup.Resources>
+
+        <ctl:DialogPopup.Footer>
+            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                    Padding="0,14,0,0" Margin="28,0,22,20">
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                    <Button Classes="BtnGhost" Content="取消" Click="OnCancelClick" />
+                    <Button Classes="BtnPrimary" Content="保存" Click="OnConfirmClick" />
+                </StackPanel>
+            </Border>
+        </ctl:DialogPopup.Footer>
+
+        <StackPanel Spacing="14">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <TextBlock Text="按键名称" FontSize="12" Width="56" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
+                <TextBox x:Name="NameBox" Grid.Column="1"
+                         Height="38" Padding="12,0" FontSize="13.5"
+                         CornerRadius="10"
+                         Watermark="留空恢复默认"
+                         MaxLength="16"
+                         KeyDown="OnNameKeyDown" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <TextBlock Text="房间" FontSize="12" Width="56" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
+                <ctl:OptionPicker x:Name="RoomPicker" Grid.Column="1" Classes="wide"
+                                  VerticalAlignment="Center" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <TextBlock Text="图标" FontSize="12" Width="56" VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextBrush}" Opacity="0.72" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
+                            VerticalAlignment="Center">
+                    <Border Width="34" Height="34" CornerRadius="9"
+                            Background="{DynamicResource Surface5Brush}">
+                        <Panel>
+                            <Viewbox x:Name="DefaultIcon" Width="22" Height="22" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M7.8,9.6 A4.2,4.2 0 0 1 16.2,9.6 A4.2,4.2 0 0 1 7.8,9.6 Z M9.9,15.2 H14.1 M10.8,17.6 H13.2"
+                                          RenderTransform="translate(0px, 0.5px)"
+                                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Image x:Name="IconPreview" Width="22" Height="22" Stretch="Uniform"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   RenderOptions.BitmapInterpolationMode="MediumQuality"
+                                   IsVisible="False" />
+                        </Panel>
+                    </Border>
+                    <Button x:Name="IconPickButton" Classes="BtnGhost" Height="34" Padding="12,0"
+                            Content="选择图标…" Click="OnPickIconClick"
+                            ToolTip.Tip="为这一路选一个图标（只存本机）" />
+                    <Button x:Name="IconResetButton" Classes="BtnGhost" Height="34" Padding="12,0"
+                            Content="恢复默认" Click="OnResetIconClick"
+                            IsVisible="False"
+                            ToolTip.Tip="回到默认灯泡图标" />
+                </StackPanel>
+            </Grid>
+        </StackPanel>
+    </ctl:DialogPopup>
+</Window>

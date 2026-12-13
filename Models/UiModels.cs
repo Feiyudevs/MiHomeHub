@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Services;
 
@@ -111,9 +113,23 @@ public sealed partial class RoomChip : ObservableObject
         keys.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>
+/// 统计弹窗（全屋灯光 / 窗帘 / 空调 / 离线）顶部的房间页签。
+/// 只在这一个弹窗里表达选中态，和侧栏房间 chip 互不干扰；「全部」是伪房间，固定排第一。
+/// </summary>
+public sealed partial class StatRoomTab : ObservableObject
+{
+    public StatRoomTab(string name) => Name = name;
+
+    public string Name { get; }
+
+    [ObservableProperty] private bool _isSelected;
+}
+
 /// <summary>一次「换图标」请求：房间按名称、场景按 scene_id、设备按 did，Label 用作弹窗标题。</summary>
 /// <param name="FromEditor">true = 从场景编辑弹窗里发起；独立场景窗要用自己的窗口当宿主，主窗口据此让路。</param>
-public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false)
+public sealed record CustomIconTarget(string Scope, string Key, string Label, bool FromEditor = false,
+    string? Description = null)
 {
     public bool IsRoom => Scope == CustomIconStore.RoomScope;
     public bool IsDevice => Scope == CustomIconStore.DeviceScope;
@@ -138,6 +154,29 @@ public sealed partial class HomeOption : ObservableObject
     [ObservableProperty] private bool _isSelected;
 }
 
+/// <summary>本机记住的米家账号（家庭浮层里的一枚头像位）：头像 + 昵称，点一枚切过去。</summary>
+public sealed partial class AccountOption : ObservableObject
+{
+    public required string Uid { get; init; }
+    public string NickName { get; init; } = "";
+    public string AvatarUrl { get; init; } = "";
+
+    /// <summary>行尾的「＋ 登录」占位：不是真账号，点了只是打开扫码登录。</summary>
+    public bool IsAdd { get; init; }
+
+    /// <summary>正在使用的账号，驱动外圈描边与右下绿点。</summary>
+    [ObservableProperty] private bool _isCurrent;
+
+    [ObservableProperty] private Bitmap? _avatar;
+
+    public bool HasAvatar => Avatar is not null;
+
+    partial void OnAvatarChanged(Bitmap? value) => OnPropertyChanged(nameof(HasAvatar));
+
+    /// <summary>名片还没取回来时不留空行：用「米家账号」兜底。</summary>
+    public string DisplayName => IsAdd ? "登录" : string.IsNullOrWhiteSpace(NickName) ? "米家账号" : NickName.Trim();
+}
+
 /// <summary>下拉项的最小契约：OptionPicker 只认这几样，规格下拉项（SpecOptionVm）也能直接当选项用。</summary>
 public interface IPickOption
 {
@@ -147,6 +186,12 @@ public interface IPickOption
 
     /// <summary>行尾的弱色补充文字（如音箱所在房间），没有就不占位。</summary>
     string? Meta { get; }
+
+    /// <summary>多选模式下这一行右侧要不要摆多选框：选项多于一项时才出现（只有一台设备没有「选哪几台」可言）。</summary>
+    bool ShowCheck { get; set; }
+
+    /// <summary>多选下拉里的「空串＝默认项」口径用；不参与这项语义的实现默认全选。</summary>
+    bool IsDefaultOn => true;
 }
 
 /// <summary>自绘下拉项：Value 是与调用方状态直接比对的任意值（bool、字符串…）。</summary>
@@ -158,8 +203,17 @@ public sealed partial class OptionItem : ObservableObject, IPickOption
     /// <summary>见 <see cref="IPickOption.Meta"/>：同名的设备靠它区分。</summary>
     public string? Meta { get; init; }
 
+    /// <summary>
+    /// 多选下拉在「全部叠加」这种默认口径下，这一项算不算勾上。
+    /// 用电 / 用水 / 用气只叠加本家庭的设备，其他家庭的设备默认不勾。
+    /// </summary>
+    public bool IsDefaultOn { get; init; } = true;
+
     /// <summary>当前选中项，由 OptionPicker 统一维护，驱动浮层的柔色底。</summary>
     [ObservableProperty] private bool _isSelected;
+
+    /// <summary>多选时行尾是否摆多选框，由 OptionPicker 按选项数量统一开关。</summary>
+    [ObservableProperty] private bool _showCheck;
 }
 
 /// <summary>首页按房间分组的设备区块。</summary>
@@ -167,8 +221,13 @@ public sealed partial class DeviceGroup : ObservableObject
 {
     public required string Name { get; init; }
     public required int Total { get; init; }
-    public required List<MijiaDevice> Items { get; init; }
+
+    /// <summary>这一组里当前上屏的卡片（已按手动顺序 / 名称排好）。拖拽排序直接 Move 这一份，UI 增量跟随。</summary>
+    public required ObservableCollection<MijiaDevice> Items { get; init; }
     public string TitleText => $"{Name} · {Items.Count} 台设备";
+
+    /// <summary>跨房间拖走 / 拖进设备后卡片数变了：标题上的「N 台设备」要跟着改。</summary>
+    public void NotifyDeviceCountChanged() => OnPropertyChanged(nameof(TitleText));
 
     /// <summary>房间图标 key：与侧栏房间同一套匹配规则，标题左侧显示的图标因此两处一致。</summary>
     public string IconKey => RoomChip.ResolveIcon(Name);
@@ -204,15 +263,31 @@ public sealed partial class DeviceGroup : ObservableObject
 
     public string LightOnText => $"{LightOnCount} 盏灯亮着";
 
+    /// <summary>
+    /// 这间屋里在线的灯一共几盏（与亮灯数同一口径，只是不筛开关态）。
+    /// 「一键全开」据此出现：还有灯没开才给这个入口，全开着就不重复摆。
+    /// </summary>
+    [ObservableProperty] private int _lightTotalCount;
+
+    public bool HasLight => LightTotalCount > 0;
+
+    public bool HasLightOff => LightTotalCount > LightOnCount;
+
     partial void OnLightOnCountChanged(int value)
     {
         OnPropertyChanged(nameof(HasLightOn));
         OnPropertyChanged(nameof(LightOnText));
+        OnPropertyChanged(nameof(HasLightOff));
+    }
+
+    partial void OnLightTotalCountChanged(int value)
+    {
+        OnPropertyChanged(nameof(HasLight));
+        OnPropertyChanged(nameof(HasLightOff));
     }
 
     /// <summary>房间卡片区是否可见（收起时整块不参与布局）。</summary>
     public bool ItemsVisible => IsExpanded;
-
     /// <summary>折叠箭头角度：展开朝下（0），收起朝右（-90），与「已隐藏」区一致。</summary>
     public double ChevronAngle => IsExpanded ? 0 : -90;
 
@@ -336,6 +411,37 @@ public sealed partial class SceneCardItem : ObservableObject
     public static Geometry SceneIconFor(string name) => SceneIcons.For(name);
 }
 
+/// <summary>
+/// 智能页自动化分组：按触发方式把几十条自动化收成几段，组头可点收起。
+/// 组内卡片仍是同一批 <see cref="SceneCardItem"/> 实例，图标、启停态与编辑器都不受影响。
+/// </summary>
+public sealed partial class AutomationGroup : ObservableObject
+{
+    /// <summary>分组标识（枚举名）：收起状态按它记，刷新 / 搜索重建时沿用。</summary>
+    public required string Key { get; init; }
+
+    public required string Title { get; init; }
+
+    public ObservableCollection<SceneCardItem> Items { get; } = new();
+
+    [ObservableProperty] private bool _isCollapsed;
+
+    public int Count => Items.Count;
+
+    public string CountText => Items.Count.ToString();
+
+    public bool IsExpanded => !IsCollapsed;
+
+    /// <summary>折叠箭头的旋转角：收起时指向右（-90），展开时朝下（0）。</summary>
+    public double ChevronAngle => IsCollapsed ? -90 : 0;
+
+    partial void OnIsCollapsedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsExpanded));
+        OnPropertyChanged(nameof(ChevronAngle));
+    }
+}
+
 /// <summary>环境概览明细里的一行读数（设备名 + 房间 + 「26.5℃ 48%」）。</summary>
 public sealed class EnvReadingItem
 {
@@ -431,5 +537,149 @@ public sealed partial class TrendCardOptionItem : ObservableObject
         _muteDesktop = true;
         IsOnDesktop = on;
         _muteDesktop = false;
+    }
+}
+
+/// <summary>
+/// 「倍率设置」弹窗里的一行：一台设备 + 它在某一类读数上的倍率。
+/// 用电跟米家同口径（原始值 × 倍率 = 度），默认就是设备原始倍率，用户只在和米家对不上时再调；
+/// 用水、用气、网速没有原始倍率这一层，默认 1×，填几倍就乘几倍。
+/// 输入框改动落到 <see cref="EnergyScaleStore"/>，由 ViewModel 回调重算看板，这一层不碰卡片和其他设备。
+/// </summary>
+public sealed partial class EnergyScaleItem : ObservableObject
+{
+    private readonly Action<EnergyScaleItem>? _onChanged;
+    private double _scale;
+    private bool _mute;
+
+    public EnergyScaleItem(string did, string name, string? meta, double originalScale,
+        double? scale, bool officialOrigin, Action<EnergyScaleItem>? onChanged = null)
+        : this(ScaleKind.Power, did, name, meta, originalScale, scale, officialOrigin, onChanged)
+    {
+    }
+
+    public EnergyScaleItem(ScaleKind kind, string did, string name, string? meta, double originalScale,
+        double? scale, bool officialOrigin, Action<EnergyScaleItem>? onChanged = null)
+    {
+        Kind = kind;
+        Did = did;
+        Name = name;
+        Meta = meta ?? "";
+        OriginalScale = kind == ScaleKind.Power ? (originalScale > 0 ? originalScale : 1) : 1;
+        _scale = scale is > 0 ? scale.Value : OriginalScale;
+        _scaleText = FormatScale(_scale);
+        _isCustom = !EnergyScaleStore.Same(_scale, OriginalScale);
+        _originalText = kind == ScaleKind.Power
+            ? officialOrigin
+                ? $"原始 {FormatScale(OriginalScale)}× · 官方"
+                : $"原始 {FormatScale(OriginalScale)}× · 按规格"
+            : "默认 1× · 原始读数";
+        OriginalTip = kind switch
+        {
+            ScaleKind.Power => officialOrigin
+                ? "官方口径表已收录这个型号，原始倍率与米家一致"
+                : "官方口径表没有这个型号，原始倍率是按规格单位推算的；拿不准就和米家对一段电量",
+            ScaleKind.Network => "网速读数整体对不上时，填几倍就乘几倍；默认 1× 不改动",
+            _ => "用量读数整体对不上时，填几倍就乘几倍；默认 1× 不改动"
+        };
+        _onChanged = onChanged;
+    }
+
+    /// <summary>这一行管的是哪类读数。</summary>
+    public ScaleKind Kind { get; }
+
+    /// <summary>设备的 TargetDid：倍率按这台设备本身记，不按型号。</summary>
+    public string Did { get; }
+
+    public string Name { get; }
+
+    /// <summary>来源下拉里那行弱色说明（房间，其他家庭的带家庭名）；没有就整行不占位。</summary>
+    public string Meta { get; }
+
+    public bool HasMeta => Meta.Length > 0;
+
+    /// <summary>设备原始倍率：官方口径表给的，或按规格单位倍率兜底。</summary>
+    public double OriginalScale { get; }
+
+    /// <summary>行内那行小字：原始倍率多少、来自官方还是规格兜底（后者要自己拿米家核对）。</summary>
+    private readonly string _originalText;
+
+    public string OriginalText => _originalText;
+
+    /// <summary>「原始倍率」那行小字的说明：官方口径还是按规格推算。</summary>
+    public string OriginalTip { get; }
+
+    /// <summary>当前填的倍率。</summary>
+    public double Scale => _scale;
+
+    /// <summary>输入框里的文字；半截数字（「0.」）先不落盘，失焦或成型后才生效。</summary>
+    [ObservableProperty] private string _scaleText;
+
+    /// <summary>和原始倍率不一致时行尾挂「恢复」。</summary>
+    [ObservableProperty] private bool _isCustom;
+
+    /// <summary>行内参考读数：最近一段真有数据的那天的用量 / 当前网速，改倍率时当场重算。</summary>
+    [ObservableProperty] private string _referenceText = "";
+
+    public bool HasReferenceText => ReferenceText.Length > 0;
+
+    partial void OnReferenceTextChanged(string value) => OnPropertyChanged(nameof(HasReferenceText));
+
+    partial void OnScaleTextChanged(string value)
+    {
+        if (_mute) return;
+        if (!TryParse(value, out var parsed)) return;
+        // 正在输「0」「0.0」这类半截数：等成型再应用，避免中途被夹成下限
+        if (parsed < EnergyScaleStore.MinScale) return;
+        Apply(parsed);
+    }
+
+    /// <summary>失焦 / 关弹窗时收拾文字：认不出的退回当前值，认得出的夹回量程并写成规范小数。</summary>
+    public void CommitText()
+    {
+        if (!TryParse(ScaleText, out var parsed))
+        {
+            SetTextSilently(FormatScale(_scale));
+            return;
+        }
+
+        Apply(parsed);
+        SetTextSilently(FormatScale(_scale));
+    }
+
+    /// <summary>行尾「恢复」：回到默认倍率（用电是设备原始倍率，其余是 1×）。</summary>
+    public void Reset()
+    {
+        SetTextSilently(FormatScale(OriginalScale));
+        Apply(OriginalScale);
+        CommitText();
+    }
+
+    private void SetTextSilently(string text)
+    {
+        _mute = true;
+        ScaleText = text;
+        _mute = false;
+    }
+
+    private void Apply(double value)
+    {
+        var scale = Math.Round(Math.Clamp(value, EnergyScaleStore.MinScale, EnergyScaleStore.MaxScale), 9);
+        if (EnergyScaleStore.Same(scale, _scale)) return;
+        _scale = scale;
+        IsCustom = !EnergyScaleStore.Same(_scale, OriginalScale);
+        _onChanged?.Invoke(this);
+    }
+
+    /// <summary>小到 1e-6 的倍率也要写全；九位小数够覆盖官方口径里最细的一档和它的微调。</summary>
+    public static string FormatScale(double scale) =>
+        scale.ToString("0.#########", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static bool TryParse(string? text, out double value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return double.TryParse(text.Trim(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out value);
     }
 }

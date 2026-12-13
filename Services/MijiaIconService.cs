@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -21,14 +22,16 @@ using SkiaSharp;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 设备真机图。米家云设备列表不带图标，按型号取图，来源依次是：
-/// 0) 设备自己的封面（devPicInfo.logo / 设备列表 icon），米家也是它优先级最高；
-/// 1) 内置的米家设备配置表快照（与米家 App 设备列表同款 168×168 透明拟物图，覆盖 1.2 万个型号）；
-/// 2) 米家 App 同款的云端产品配置 `productconfig/single_pull` 的 icon_real——新上架、
+/// 设备真机图。按型号取图，来源依次是：
+/// 0) 内置的米家设备配置表快照（与米家 App 设备列表同款 168×168 透明拟物图，覆盖 1.2 万个型号）；
+/// 1) 米家 App 同款的云端产品配置 `productconfig/single_pull` 的 icon_real——新上架、
 ///    内置快照还没收录的型号靠它拿图；
-/// 3) 产品百科 realIcon 兜底。
-/// 有的型号（togo.light.t1）整条产品配置链路都没有记录，只能靠设备自己的封面，
-/// 所以 0 必须排在最前面，否则会落到通用矢量图标。
+/// 2) 产品百科 realIcon 兜底；
+/// 3) 设备列表下发的封面（devPicInfo.logo / icon / 更换图标目录）最后兜底。
+/// 第三方设备的封面常是一枚通用分类图标（平头熊屏显开关就下发紫色圆环），
+/// 压在型号产品图前面会把真机图顶掉，所以封面只能垫底；
+/// 有的型号（togo.light.t1）整条产品配置链路都没有记录，靠这一层才不会落到通用矢量图标。
+/// 用户在本程序里自定义的图标另走 CustomIconStore，不受这里影响。
 /// 产品图 URL 多托管在 iotweb-user-center 或 iotweb-product-center，且带签名参数，必须整段 URL
 /// 才能通过 CDN 校验；都查不到的型号返回 null，卡片回退到矢量图标。
 /// 结果同时写入 %APPDATA%\Feiyu\MiHomeHub\icons\ 磁盘缓存：命中期内直接读盘，过期后对比 URL
@@ -183,14 +186,14 @@ public static class MijiaIconService
     }
 
     /// <summary>
-    /// 按型号取图；preferredUrl 是设备自带的封面（米家优先级最高），
+    /// 按型号取图；coverUrl 是设备列表下发的封面，只在型号产品图全都没有时兜底，
     /// onlineResolver 通常是 MijiaClient.GetProductIconUrlsAsync 预取后的查表。
     /// </summary>
-    public static Task<Bitmap?> GetAsync(string model, string? preferredUrl = null,
+    public static Task<Bitmap?> GetAsync(string model, string? coverUrl = null,
         Func<string, Task<string?>>? onlineResolver = null)
     {
         if (string.IsNullOrEmpty(model)) return Task.FromResult<Bitmap?>(null);
-        var task = Cache.GetOrAdd(model, m => LoadAndCacheAsync(m, preferredUrl, onlineResolver));
+        var task = Cache.GetOrAdd(model, m => LoadAndCacheAsync(m, coverUrl, onlineResolver));
         // 每次访问都更新 LRU：无论命中内存还是新加入，都保证热门型号留在缓存里
         TouchLru(model);
         return task;
@@ -200,10 +203,10 @@ public static class MijiaIconService
     /// 查不到图的型号不留在缓存：首屏可能先用本地缓存铺卡片（此时还没有云端型号表），
     /// 设备刷新后同一个型号要能重新走一遍新来源，否则会一直显示矢量图标。
     /// </summary>
-    private static async Task<Bitmap?> LoadAndCacheAsync(string model, string? preferredUrl,
+    private static async Task<Bitmap?> LoadAndCacheAsync(string model, string? coverUrl,
         Func<string, Task<string?>>? onlineResolver)
     {
-        var bitmap = await LoadAsync(model, preferredUrl, onlineResolver);
+        var bitmap = await LoadAsync(model, coverUrl, onlineResolver);
         if (bitmap == null) Cache.TryRemove(model, out _);
         return bitmap;
     }
@@ -226,58 +229,74 @@ public static class MijiaIconService
         Cache.Clear();
     }
 
-    private static async Task<Bitmap?> LoadAsync(string model, string? preferredUrl,
+    private static async Task<Bitmap?> LoadAsync(string model, string? coverUrl,
         Func<string, Task<string?>>? onlineResolver)
     {
         Bitmap? cached = null;
         try
         {
             cached = TryReadDisk(model, out var entry);
-            if (cached != null && entry != null && DateTime.UtcNow - DateTimeOffset.FromUnixTimeMilliseconds(entry.SavedAt) < DiskTtl)
-                return cached;
+            var builtinUrl = await LookupConfiguredIconAsync(model);
+            var onlineUrl = await QueryConfiguredOnlineIconAsync(onlineResolver, model);
 
-            var preferred = NormalizeIconUrl(preferredUrl);
-            var configuredUrl = preferred ?? await LookupConfiguredIconAsync(model);
-            var url = configuredUrl
-                      ?? await QueryConfiguredOnlineIconAsync(onlineResolver, model)
-                      ?? await QueryProductLibraryIconAsync(model);
-            if (string.IsNullOrEmpty(url))
+            // 旧版本把通用封面排在前面，磁盘上可能已经存了一张圆环图标；
+            // 命中缓存时也要和本地型号表比一次，发现缓存不是真机图就继续换掉。
+            if (cached != null && entry != null &&
+                DateTime.UtcNow - DateTimeOffset.FromUnixTimeMilliseconds(entry.SavedAt) < DiskTtl)
             {
-                // 都没有该型号：有过期磁盘图就继续用，避免闪一下再变回矢量图标
-                return cached;
+                var top = builtinUrl ?? onlineUrl;
+                if (top is null || UrlPath(top) == UrlPath(entry.Url)) return cached;
             }
 
-            // 图标 URL 带 CDN 签名，每次请求 query 都可能变；只比 path 判断是否换图
-            if (cached != null && entry != null && UrlPath(entry.Url) == UrlPath(url))
+            // 真机图按可信度排队，设备下发的通用封面只能垫底；同一张图只留一个候选。
+            var candidates = new List<string>(4);
+            void AddCandidate(string? raw)
             {
-                TouchIndex(model, url, entry.File);
-                return cached;
+                var url = NormalizeIconUrl(raw);
+                if (url is null) return;
+                if (candidates.Any(c => UrlPath(c) == UrlPath(url))) return;
+                candidates.Add(url);
             }
+            AddCandidate(builtinUrl);
+            AddCandidate(onlineUrl);
+            AddCandidate(await QueryProductLibraryIconAsync(model));
+            AddCandidate(coverUrl);
+            if (candidates.Count == 0) return cached;
 
-            byte[] bytes;
-            try
+            // 图标 URL 带 CDN 签名，每次请求 query 都可能变；只比 path 判断是否换图。
+            // 缓存命中的图可能正好是旧优先级下存的通用封面，候选里排在前面的真机图会替换掉它。
+            if (cached != null && entry != null)
             {
-                bytes = await Http.GetByteArrayAsync(url);
-            }
-            catch when (configuredUrl != null)
-            {
-                // 设备封面/内置表的地址失效时，依次退到内置表、云端产品配置、产品百科
-                var fallback = await LookupConfiguredIconAsync(model);
-                if (string.IsNullOrEmpty(fallback))
-                    fallback = await QueryConfiguredOnlineIconAsync(onlineResolver, model);
-                if (string.IsNullOrEmpty(fallback))
-                    fallback = await QueryProductLibraryIconAsync(model);
-                if (string.IsNullOrEmpty(fallback) || UrlPath(fallback) == UrlPath(configuredUrl))
+                var same = candidates.FirstOrDefault(c => UrlPath(c) == UrlPath(entry.Url));
+                if (same is not null)
+                {
+                    TouchIndex(model, same, entry.File);
                     return cached;
-                url = fallback;
-                bytes = await Http.GetByteArrayAsync(url);
+                }
             }
 
-            WriteDisk(model, url, bytes);
-            var replacement = FromBytes(bytes);
-            // 这里的过期磁盘图尚未交给调用者，换图后立即释放，避免同时留两份原生像素。
-            cached?.Dispose();
-            return replacement;
+            foreach (var url in candidates)
+            {
+                byte[] bytes;
+                try
+                {
+                    bytes = await Http.GetByteArrayAsync(url);
+                }
+                catch
+                {
+                    // 签名过期或 CDN 拒绝时继续试下一个来源，不让一张图拖垮整轮
+                    continue;
+                }
+
+                WriteDisk(model, url, bytes);
+                var replacement = FromBytes(bytes);
+                // 这里的过期磁盘图尚未交给调用者，换图后立即释放，避免同时留两份原生像素。
+                cached?.Dispose();
+                return replacement;
+            }
+
+            // 全都没下下来：有过期磁盘图就继续用，避免闪一下再变回矢量图标
+            return cached;
         }
         catch
         {

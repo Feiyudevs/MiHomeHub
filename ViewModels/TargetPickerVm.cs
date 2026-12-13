@@ -5,6 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -41,27 +44,32 @@ public partial class TargetPickerVm : ObservableObject
     /// <summary>场景组的标题，同时也是筛选条上那枚胶囊的文案。</summary>
     public const string SceneGroupTitle = "场景";
 
+    /// <summary>内置系统入口组的标题，同时也是筛选条上那枚胶囊的文案。</summary>
+    public const string SystemGroupTitle = "系统";
+
     private readonly List<PickerItem> _all = new();
 
     private readonly List<PickerGroup> _rooms = new();
     private PickerGroup? _sceneGroup;
+    private PickerGroup? _systemGroup;
 
     /// <summary>正在显示的那一组；null = 「全部」。</summary>
     private PickerGroup? _active;
 
     private TargetPickerMode _mode = TargetPickerMode.SingleDevice;
 
-    /// <summary>即时提交模式下的目标分区。</summary>
-    public DesktopGroupVm? Target { get; private set; }
+    /// <summary>即时提交模式下的写入目标（桌面分区 / 托盘常用设备卡）。</summary>
+    public IPickerTarget? Target { get; private set; }
 
-    /// <summary>即时提交模式下的目标分区（内部字段）。</summary>
-    private DesktopGroupVm? _group;
+    /// <summary>即时提交模式下的写入目标（内部字段）。</summary>
+    private IPickerTarget? _group;
 
     /// <summary>多选模式的勾选顺序（键见 <see cref="KeyOf"/>），决定带回的顺序。</summary>
     private readonly List<string> _order = new();
 
     private string _emptySubtitle = "点一台设备选中，确定后继续";
     private string _multiSubtitleBase = "点卡片勾选，可多选";
+    private string _emptyImmediateSubtitle = "勾选设备或场景加入这个分区";
 
     public ObservableCollection<PickerGroup> Groups { get; } = new();
 
@@ -89,7 +97,7 @@ public partial class TargetPickerVm : ObservableObject
 
     public string EmptyText => _mode switch
     {
-        TargetPickerMode.MultipleTargets => "没有匹配的设备或场景",
+        TargetPickerMode.MultipleTargets => "没有匹配的设备、场景或系统入口",
         _ => _active?.IsScene == true ? $"没有匹配的{_active.Title}" : "没有匹配的设备",
     };
 
@@ -131,22 +139,33 @@ public partial class TargetPickerVm : ObservableObject
     // ===== 配置入口 =====
 
     /// <summary>桌面组件分区：设备 + 手动场景，勾选即时写回。</summary>
-    public void ConfigureForGroup(DesktopGroupVm group)
+    public void ConfigureForGroup(DesktopGroupVm group) => ConfigureForTarget(group, "添加设备 / 场景", includeScenes: true);
+
+    /// <summary>
+    /// 任意写入目标：桌面分区与托盘常用卡共用。勾选 / 取消即时落到目标身上，没有确定按钮。
+    /// </summary>
+    /// <param name="includeScenes">目标收不收场景。</param>
+    /// <param name="emptySubtitle">一项都没选时的副标题；不给就按「分区」那套默认文案。</param>
+    public void ConfigureForTarget(IPickerTarget target, string title, bool includeScenes, string? emptySubtitle = null)
     {
         _mode = TargetPickerMode.ImmediateCommit;
-        Target = group;
-        _group = group;
+        Target = target;
+        _group = target;
         _all.Clear();
         _order.Clear();
+        _emptyImmediateSubtitle = emptySubtitle
+                                  ?? (includeScenes ? "勾选设备或场景加入这个分区" : "勾选设备加入常用设备");
 
-        foreach (var d in group.Main.AllDevices)
-            _all.Add(new PickerItem { Device = d, IsIn = group.Contains(d.Did) });
+        // 按卡片列：按键独立时多键开关的每一路都是一张独立卡，这里也跟着能单独挑
+        foreach (var d in target.Main.CardDevices)
+            _all.Add(new PickerItem { Device = d, IsIn = target.Contains(d.CardKey) });
 
-        foreach (var s in group.Main.SceneItems)
-            _all.Add(new PickerItem { Scene = s, IsIn = group.ContainsScene(s.Scene.SceneId) });
+        if (includeScenes)
+            foreach (var s in target.Main.SceneItems)
+                _all.Add(new PickerItem { Scene = s, IsIn = target.ContainsScene(s.Scene.SceneId) });
 
         FooterHint = "";
-        Title = "添加设备 / 场景";
+        Title = title;
         NotifyMode();
         ApplyFilter();
         UpdateSubtitle();
@@ -168,7 +187,9 @@ public partial class TargetPickerVm : ObservableObject
             _all.Add(new PickerItem
             {
                 Device = d,
-                IsIn = selectedDid != null && MijiaScene.SameDid(d.Did, selectedDid),
+                IsIn = selectedDid != null
+                       && (MijiaScene.SameDid(d.Did, selectedDid)
+                           || string.Equals(d.CardKey, selectedDid, StringComparison.Ordinal)),
             });
 
         Title = "选择设备";
@@ -189,10 +210,25 @@ public partial class TargetPickerVm : ObservableObject
         FooterHint = request.FooterHint;
 
         foreach (var d in request.Devices)
-            _all.Add(new PickerItem { Device = d, IsIn = request.SelectedIds.Contains(d.Did) });
+            _all.Add(new PickerItem
+            {
+                Device = d,
+                IsIn = request.SelectedIds.Contains(d.CardKey),
+            });
 
         foreach (var s in request.SceneCandidates)
             _all.Add(new PickerItem { Scene = s, IsIn = request.SelectedIds.Contains(s.Scene.SceneId) });
+
+        // 内置系统入口：不依赖设备与登录态，永远排在「系统」组里供勾选
+        foreach (var e in HotkeySystemEntries.All)
+        {
+            _all.Add(new PickerItem
+            {
+                System = e,
+                SystemIcon = LookupGeometry(e.IconKey),
+                IsIn = request.SelectedIds.Contains(e.Id),
+            });
+        }
 
         // 预选顺序沿用上次保存的顺序
         foreach (var id in request.SelectedIds)
@@ -418,7 +454,7 @@ public partial class TargetPickerVm : ObservableObject
                 var scenes = _group?.Scenes.Count ?? 0;
                 if (devices + scenes == 0)
                 {
-                    Subtitle = "勾选设备或场景加入这个分区";
+                    Subtitle = _emptyImmediateSubtitle;
                     break;
                 }
 
@@ -457,7 +493,7 @@ public partial class TargetPickerVm : ObservableObject
         foreach (var g in _all
                      .Where(i => i.Device != null)
                      .Where(i => q.Length == 0
-                                 || i.Device!.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
                                  || i.Device!.RoomName.Contains(q, StringComparison.OrdinalIgnoreCase))
                      .GroupBy(i => RoomOf(i.Device!))
                      .OrderBy(g => string.Equals(g.Key, NoRoom, StringComparison.Ordinal) ? 1 : 0)
@@ -483,6 +519,16 @@ public partial class TargetPickerVm : ObservableObject
             ? new PickerGroup(SceneGroupTitle, scenes, true)
             : null;
 
+        var systems = _all
+            .Where(i => i.System != null)
+            .Where(i => q.Length == 0 || i.Name.Contains(q, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(i => i.IsIn)
+            .ToList();
+
+        _systemGroup = systems.Count > 0
+            ? new PickerGroup(SystemGroupTitle, systems)
+            : null;
+
         _active = null;
         RebuildTabs();
         RebuildGroups();
@@ -492,6 +538,7 @@ public partial class TargetPickerVm : ObservableObject
     {
         Tabs.Clear();
         Tabs.Add(new PickerTab(null, "全部", true));
+        if (_systemGroup != null) Tabs.Add(new PickerTab(_systemGroup, SystemGroupTitle, false));
         if (_sceneGroup != null) Tabs.Add(new PickerTab(_sceneGroup, SceneGroupTitle, false));
         foreach (var room in _rooms)
             Tabs.Add(new PickerTab(room, room.Title, false));
@@ -502,6 +549,7 @@ public partial class TargetPickerVm : ObservableObject
         Groups.Clear();
         if (_active is null)
         {
+            if (_systemGroup != null) Groups.Add(_systemGroup);
             foreach (var room in _rooms) Groups.Add(room);
             if (_sceneGroup != null) Groups.Add(_sceneGroup);
         }
@@ -526,23 +574,35 @@ public partial class TargetPickerVm : ObservableObject
             case "switch": return "开关";
             case "socket": return "插座";
             case "curtain": return "窗帘";
+            case "window": return "开窗器";
             case "ac": return "空调";
         }
         return device.IsSpeaker ? "音箱" : "设备";
     }
 
-    private static string IdOf(PickerItem item) => item.Device?.Did ?? item.Scene?.Scene.SceneId ?? "";
+    /// <summary>设备按卡片标识认人（did / did#siid），场景按 scene_id，系统入口按内置 id。</summary>
+    private static string IdOf(PickerItem item) => item.System?.Id ?? item.Device?.CardKey ?? item.Scene?.Scene.SceneId ?? "";
 
     private static string KeyOf(PickerItem item) => $"{TypeOf(item)}:{IdOf(item)}";
 
     private static HotkeyTargetType TypeOf(PickerItem item)
-        => item.Device != null ? HotkeyTargetType.Device : HotkeyTargetType.Scene;
+    {
+        if (item.System != null) return HotkeyTargetType.System;
+        return item.Device != null ? HotkeyTargetType.Device : HotkeyTargetType.Scene;
+    }
 
     private static HotkeyActionKind DefaultKind(HotkeyTargetType type) => type switch
     {
         HotkeyTargetType.Scene => HotkeyActionKind.RunScene,
+        HotkeyTargetType.System => HotkeyActionKind.OpenEntry,
         _ => HotkeyActionKind.ToggleDevice,
     };
+
+    /// <summary>系统入口的图标直接借 Icons.axaml 里的几何资源，和标题栏 / 托盘用的是同一套线稿。</summary>
+    private static Geometry? LookupGeometry(string key)
+        => Application.Current?.TryGetResource(key, ThemeVariant.Default, out var value) == true
+            ? value as Geometry
+            : null;
 }
 
 /// <summary>快捷键「选择控制目标」的入参。</summary>
@@ -564,7 +624,15 @@ public partial class PickerItem : ObservableObject
 
     public SceneCardItem? Scene { get; init; }
 
+    /// <summary>内置系统入口（主界面 / 托盘菜单 / 监控大屏 / 小爱同学）。</summary>
+    public HotkeySystemEntries.Entry? System { get; init; }
+
+    /// <summary>系统入口的线稿图标；从全局几何资源取，取不到就不画。</summary>
+    public Geometry? SystemIcon { get; init; }
+
     public bool IsScene => Scene != null;
+
+    public bool IsSystem => System != null;
 
     /// <summary>设备头像是网络图：图标与占位几何二选一，场景卡两者都不显示（走场景自带图标）。</summary>
     public bool HasPhoto => Device?.Icon != null;
@@ -574,12 +642,15 @@ public partial class PickerItem : ObservableObject
     /// <summary>设备用户自定义图优先，显示时盖住真机图 / 矢量图标。</summary>
     public bool HasCustomIcon => Device?.HasCustomIcon == true;
 
-    public string Name => Scene?.Name ?? Device?.Name ?? "";
+    /// <summary>卡片名称：按键卡用「键名 · 父设备」，和首页卡片保持一致。</summary>
+    public string Name => System?.Name ?? Scene?.Name ?? Device?.CardName ?? "";
 
-    /// <summary>卡片副标题：设备类别（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
-    public string Category => Scene != null
-        ? TargetPickerVm.SceneGroupTitle
-        : TargetPickerVm.CategoryOf(Device!);
+    /// <summary>卡片副标题：设备类别 / 场景 / 系统（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
+    public string Category => System != null
+        ? TargetPickerVm.SystemGroupTitle
+        : Scene != null
+            ? TargetPickerVm.SceneGroupTitle
+            : TargetPickerVm.CategoryOf(Device!);
 
     [ObservableProperty] private bool _isIn;
 }

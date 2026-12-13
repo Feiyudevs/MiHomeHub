@@ -16,19 +16,28 @@ internal static class DesktopLog
     public static readonly bool Enabled =
         Environment.GetEnvironmentVariable("MIHOMEHUB_DESKTOP_DEBUG") == "1";
 
-    private static readonly string File = Path.Combine(AppPaths.Dir, "desktop-debug.log");
+    /// <summary>排障线索不该长成吃硬盘的日志，超过 256 KB 就从空的开始。</summary>
+    private const long MaxBytes = 256 * 1024;
+
+    private static readonly object Gate = new();
+    private static readonly string File = Path.Combine(AppPaths.LogsDir, "desktop-debug.log");
 
     public static void Write(string message)
     {
         if (!Enabled) return;
-        try
+        lock (Gate)
         {
-            Directory.CreateDirectory(AppPaths.Dir);
-            System.IO.File.AppendAllText(File, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
-        }
-        catch
-        {
-            // 日志失败不能影响交互
+            try
+            {
+                Directory.CreateDirectory(AppPaths.LogsDir);
+                var info = new FileInfo(File);
+                if (info.Exists && info.Length > MaxBytes) info.Delete();
+                System.IO.File.AppendAllText(File, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+            }
+            catch
+            {
+                // 日志失败不能影响交互
+            }
         }
     }
 }

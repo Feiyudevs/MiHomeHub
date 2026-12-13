@@ -37,8 +37,9 @@
             <Setter Property="Background" Value="#3AFFFFFF" />
         </Style>
 
-        <!-- 画面舞台：没开播时不要一块死黑 —— 未打开（含「已暂停」「点播放」）用卡片同档的淡底，
-             连接中 / 播放中 / 取流失败才铺黑。深浅主题各用各的色，不硬写死黑 -->
+        <!-- 画面舞台：只有真在出画面才铺黑（黑只为给画面垫底 / 补非 16:9 的黑边）。
+             未打开、连接中、已暂停、取流失败、让位给独立窗都用卡片同档的淡底，
+             上面那些提示语因此不会再挂在一块黑脸上。深浅主题各用各的色 -->
         <Style Selector="Border.CamStage">
             <Setter Property="Background" Value="{DynamicResource DskCamStageBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
@@ -71,21 +72,24 @@
             <Setter Property="Background" Value="#3DFFFFFF" />
         </Style>
 
-        <!-- 画面上的「重试」：玻璃胶囊，别在取流失败的块面上再开一个强色块 -->
+        <!-- 画面上的「重试」：玻璃胶囊，落在淡底上，所以底色和字都跟主题走 -->
         <Style Selector="Button.CamRetry">
             <Setter Property="Height" Value="26" />
             <Setter Property="Padding" Value="12,0" />
             <Setter Property="CornerRadius" Value="13" />
-            <Setter Property="Background" Value="#1FFFFFFF" />
-            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource DskCamPlayBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Foreground" Value="#F4F4F7" />
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+            <!-- 文字在胶囊里居中：模板的 ContentPresenter 默认会被外层的行高 / 边距带偏 -->
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="Button.CamRetry:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="#2EFFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
         </Style>
 
         <!-- 身份行右侧的三枚图标键（播放 / 停止、声音、放大）：和 ⋯ 一样用普通按钮底，
@@ -110,6 +114,13 @@
         <Style Selector="Button.CamIc.on Path">
             <Setter Property="Fill" Value="{DynamicResource Accent2Brush}" />
         </Style>
+        <!-- 云台开关是描边图标：亮着时把描边换成主色（CamIc 那套只管 Fill） -->
+        <Style Selector="Button.PtzToggle Path">
+            <Setter Property="Stroke" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+        <Style Selector="Button.PtzToggle.On Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
         <!-- 流里没有音轨 / 声音还没接上：声音键置灰，别让人以为点了没反应 -->
         <Style Selector="Button.CamIc:disabled">
             <Setter Property="Opacity" Value="0.35" />
@@ -129,6 +140,20 @@
             <Setter Property="Fill" Value="{DynamicResource GreenBrush}" />
             <Setter Property="Stroke" Value="{DynamicResource GreenBrush}" />
         </Style>
+        <Style Selector="Panel.SndIc.SndOff Path">
+            <Setter Property="Fill" Value="{DynamicResource DangerBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}" />
+        </Style>
+        <!-- 悬停也在这里补一份：桌面卡是独立控件，本地这两条排在全局悬停规则之后，
+             不补的话鼠标移上去喇叭颜色会被上面的静息色顶回去 -->
+        <Style Selector="Button:pointerover Panel.SndIc.SndOn Path">
+            <Setter Property="Fill" Value="{DynamicResource SndOnHoverBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource SndOnHoverBrush}" />
+        </Style>
+        <Style Selector="Button:pointerover Panel.SndIc.SndOff Path">
+            <Setter Property="Fill" Value="{DynamicResource SndOffHoverBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource SndOffHoverBrush}" />
+        </Style>
     </UserControl.Styles>
 
     <!-- 三个状态（骨架 / 空态 / 正常内容）互斥，直接铺在同一个 Panel 里：
@@ -141,9 +166,14 @@
                         BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
                     <Border CornerRadius="14" Background="{DynamicResource DskSwitchBrush}" />
                 </Border>
-                <Canvas IsHitTestVisible="False">
-                    <Border Classes="SkelShine" Classes.run="{Binding IsLoading}" />
-                </Canvas>
+                <Grid IsHitTestVisible="False">
+                    <Border Classes="SkelSpinnerBox" Width="48" Height="48"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Path Classes="SkelSpinner" Width="30" Height="30"
+                          Data="{StaticResource GeoSpinner}"
+                          Classes.run="{Binding IsLoading}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
             </Panel>
             <Border CornerRadius="12" Padding="9,8"
                     Background="{DynamicResource DskCardBrush}"
@@ -165,7 +195,7 @@
         <!-- ===== 正常内容：上面一行（身份 · 播放/停止 · 声音 · 放大 · 菜单），下面是 16:9 画面 ===== -->
         <Grid RowDefinitions="Auto,Auto" RowSpacing="8" IsVisible="{Binding ShowControls}">
             <Border Grid.Row="1" CornerRadius="14" ClipToBounds="True" BorderThickness="1"
-                    Classes="CamStage" Classes.play="{Binding !ShowPlayPrompt}"
+                    Classes="CamStage" Classes.play="{Binding IsPreviewVisible}"
                     PointerEntered="OnStagePointerEntered" PointerExited="OnStagePointerExited">
                 <ctl:AspectRatioBox Ratio="1.7777">
                     <Panel>
@@ -176,15 +206,12 @@
                         <!-- 放大窗开着：卡片这块小画面停住，只留一句提示 -->
                         <StackPanel IsVisible="{Binding IsTheater}" Spacing="6" Margin="14"
                                     HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <TextBlock Text="画面已在独立窗口播放" FontSize="11"
-                                       Foreground="{DynamicResource DskText3Brush}"
-                                       HorizontalAlignment="Center" TextWrapping="Wrap" />
                             <TextBlock Text="关掉放大窗后点播放，可继续看" FontSize="10"
                                        Foreground="{DynamicResource DskText3Brush}"
                                        HorizontalAlignment="Center" />
                         </StackPanel>
 
-                        <ctl:CameraLoadingView IsVisible="{Binding ShowLoading}"
+                        <ctl:CameraLoadingView Classes="Glass" IsVisible="{Binding ShowLoading}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                         <!-- 没开播 / 手动停过：一枚播放键，点了才真取流 -->
@@ -202,31 +229,35 @@
                         </StackPanel>
 
                         <!-- 取流失败 / 中断：原因 + 重试 -->
-                        <StackPanel IsVisible="{Binding ShowFailure}" Spacing="9"
+                        <StackPanel IsVisible="{Binding ShowFailure}" Spacing="8"
                                     HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    Margin="16,0">
-                            <Border Width="42" Height="42" CornerRadius="21" Background="#14FFFFFF"
-                                    BorderBrush="#26FFFFFF" BorderThickness="1"
+                                    Margin="18,0">
+                            <Border Width="34" Height="34" CornerRadius="17"
+                                    Background="#1FFFC868" BorderBrush="#33FFC868" BorderThickness="1"
                                     HorizontalAlignment="Center">
-                                <Path Data="M2,6 L2,4 L4,4 M10,4 L12,4 L12,6 M12,10 L12,12 L10,12 M4,12 L2,12 L2,10"
-                                      Width="14" Height="14" Stretch="None" Stroke="#9FA2AE"
-                                      StrokeThickness="1.3"
+                                <Path Data="M6,0 L12,11 L0,11 Z" Width="12" Height="11"
+                                      Stretch="Uniform" Fill="#E9B872"
                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                            <TextBlock Text="{Binding LiveHint}" FontSize="11" Foreground="#A8ABB6"
-                                       TextWrapping="Wrap" TextAlignment="Center" MaxWidth="230" />
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="画面没打开" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource DskTextBrush}" HorizontalAlignment="Center" />
+                                <TextBlock Text="{Binding LiveHint}" FontSize="10.5" LineHeight="16"
+                                           Foreground="{DynamicResource DskText3Brush}" TextWrapping="Wrap" TextAlignment="Center"
+                                           MaxWidth="228" HorizontalAlignment="Center" />
+                            </StackPanel>
                             <Button Classes="CamRetry" Content="重试" HorizontalAlignment="Center"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                     Command="{Binding RetryCommand}" />
                         </StackPanel>
 
-                        <!-- 云台方向键：和详情页共用 CameraPtzPad，压在右下角、鼠标进画面才浮现。
+                        <!-- 云台方向键：和详情页共用 CameraPtzPad，开关打开 + 画面在播就常驻右下角。
                              只有 76px，不挡 LIVE 角标和右上角的提示 -->
                         <Border Name="PtzPad" Classes="CamPtz" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="10" CornerRadius="12" Padding="5"
                                 Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
                                 IsVisible="{Binding Ptz.Visible}"
-                                Classes.PtzShown="{Binding Ptz.Hover}"
-                                IsHitTestVisible="{Binding Ptz.Hover}">
+                                Classes.PtzShown="{Binding Ptz.Visible}">
                             <Grid ColumnDefinitions="22,22,22" RowDefinitions="22,22,22">
                                 <Border Grid.Column="1" Grid.Row="0" Classes="CamPtzKey"
                                         Background="{DynamicResource CamPtzKeyBrush}" Tag="up" Cursor="Hand"
@@ -270,11 +301,21 @@
                             </Grid>
                         </Border>
 
-                        <!-- 摄像机自己会把时间印在左上角，LIVE 角标固定左下 -->
-                        <Border IsVisible="{Binding IsLive}" HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                                Margin="10" CornerRadius="6" Padding="6,2" Background="#B0000000">
-                            <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold" Foreground="#7BA9FF" />
-                        </Border>
+                        <!-- 摄像机自己会把时间印在左上角，LIVE 角标固定左下；局域网直连时在旁边再挂一枚 -->
+                        <StackPanel IsVisible="{Binding IsLive}" Orientation="Horizontal" Spacing="5"
+                                    HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="10">
+                            <Border CornerRadius="6" Padding="6,2" Background="#B0000000">
+                                <TextBlock Text="LIVE" FontSize="9.5" FontWeight="SemiBold" Foreground="#7BA9FF" />
+                            </Border>
+                            <Border IsVisible="{Binding IsLan}" CornerRadius="6" Padding="6,2" Background="#B0000000"
+                                    ToolTip.Tip="画面在局域网内直连，不经过云端">
+                                <TextBlock Text="局域网" FontSize="9.5" Foreground="#9BE3B5" />
+                            </Border>
+                            <Border IsVisible="{Binding IsCloud}" CornerRadius="6" Padding="6,2" Background="#B0000000"
+                                    ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                <TextBlock Text="云端" FontSize="9.5" Foreground="#9BC4FF" />
+                            </Border>
+                        </StackPanel>
                         <!-- 右上角：耗电提示压在最上，录像红点挂在下面，两样都不占版面 -->
                         <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top"
                                     Margin="8" Spacing="5">
@@ -305,8 +346,8 @@
                 </ctl:AspectRatioBox>
             </Border>
 
-            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 放大 · 分区菜单 ===== -->
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 方向键 · 放大 · 分区菜单 ===== -->
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
                 <Button Grid.Column="0" Classes="DskPick" Click="OnCameraPickClick"
                         ToolTip.Tip="{Binding CameraPickTip}"
                         HorizontalAlignment="Left" MaxWidth="220" VerticalAlignment="Center">
@@ -383,7 +424,37 @@
                     </Panel>
                 </Button>
 
-                <Button Grid.Column="3" Classes="DskIcon CamIc" Width="26" Height="26"
+                <Button x:Name="TalkButton" Grid.Column="3" Classes="DskIcon CamIc" Width="26" Height="26"
+                        VerticalAlignment="Center"
+                        Classes.on="{Binding IsTalking}"
+                        Command="{Binding ToggleTalkCommand}"
+                        IsVisible="{Binding TalkSupported}"
+                        IsEnabled="{Binding CanTalk}"
+                        ToolTip.Tip="点击说话，再点结束（双向）">
+                    <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
+                          Width="11" Height="12" Stretch="Uniform" Fill="Transparent"
+                          Stroke="{DynamicResource DskTextBrush}" StrokeThickness="1.15"
+                          StrokeLineCap="Round" StrokeJoin="Round"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <!-- 云台开关：这一枚亮了，画面右下角才有方向盘。
+                     和详情页标题行那枚是同一个开关（按 did 记本机），两边点哪个都同步 -->
+                <Button Grid.Column="4" Classes="DskIcon CamIc PtzToggle" Width="26" Height="26"
+                        VerticalAlignment="Center"
+                        Classes.On="{Binding Ptz.Enabled}"
+                        IsVisible="{Binding CanTogglePtz}"
+                        Command="{Binding Ptz.ToggleCommand}"
+                        ToolTip.Tip="{Binding Ptz.ToggleLabel}">
+                    <!-- 四向箭头只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
+                         不写的话四个箭头会被填成实心块 -->
+                    <Path Data="M5,0 L5,10 M0,5 L10,5 M2.4,2.6 L5,0 L7.6,2.6 M2.6,2.4 L0,5 L2.6,7.6 M7.4,2.4 L10,5 L7.4,7.6 M2.4,7.4 L5,10 L7.6,7.4"
+                          Width="11" Height="11" Stretch="None" Fill="Transparent"
+                          StrokeThickness="1.15" StrokeLineCap="Round"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Button Grid.Column="5" Classes="DskIcon CamIc" Width="26" Height="26"
                         VerticalAlignment="Center"
                         Click="OnOpenClick" ToolTip.Tip="放大画面">
                     <!-- 放大：四角括号只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
@@ -394,36 +465,57 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <Button Grid.Column="4" Classes="DskIcon CamIc" Width="26" Height="26"
-                        VerticalAlignment="Center"
-                        Click="OnMoreClick" ToolTip.Tip="分区菜单">
-                    <StackPanel Orientation="Horizontal" Spacing="2.4"
-                                HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Ellipse Width="2.4" Height="2.4"
-                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        <Ellipse Width="2.4" Height="2.4"
-                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        <Ellipse Width="2.4" Height="2.4"
-                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                    </StackPanel>
-                </Button>
+                <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4"
+                            VerticalAlignment="Center" HorizontalAlignment="Right">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                             IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                        <Panel Width="24" Height="24">
+                            <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{DynamicResource DskText2Brush}"
+                                  Data="{StaticResource GeoLock}" />
+                        </Panel>
+                    </Viewbox>
+                    <Button Classes="DskIcon CamIc" Width="26" Height="26"
+                            VerticalAlignment="Center"
+                            Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                        <StackPanel Orientation="Horizontal" Spacing="2.4"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <Ellipse Width="2.4" Height="2.4"
+                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
             </Grid>
         </Grid>
 
         <!-- 没有可看的摄像头 / 加载中失败时，分区菜单落回右上角，否则这块没有标题栏的分区关不掉 -->
-        <Button Classes="DskIcon" Width="26" Height="26" Margin="0,10,8,0"
-                HorizontalAlignment="Right" VerticalAlignment="Top"
-                IsVisible="{Binding ShowCornerMenu}"
-                Click="OnMoreClick" ToolTip.Tip="分区菜单">
-            <StackPanel Orientation="Horizontal" Spacing="2.4"
-                        HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                <Ellipse Width="2.4" Height="2.4"
-                         Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-            </StackPanel>
-        </Button>
+        <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,10,8,0"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    IsVisible="{Binding ShowCornerMenu}">
+            <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                     IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                <Panel Width="24" Height="24">
+                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                          Stroke="{DynamicResource DskText2Brush}"
+                          Data="{StaticResource GeoLock}" />
+                </Panel>
+            </Viewbox>
+            <Button Classes="DskIcon" Width="26" Height="26"
+                    Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                <StackPanel Orientation="Horizontal" Spacing="2.4"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    <Ellipse Width="2.4" Height="2.4"
+                             Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
     </Panel>
 </UserControl>

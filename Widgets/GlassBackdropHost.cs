@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using MiHomeHub.Widgets;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Widgets;
 
@@ -70,8 +71,8 @@ internal sealed class GlassBackdropHost : IDisposable
     private nint _handle;
     private nint _owner;
     private int _radiusDip = -1;
-    private float _lastWDip = -1f;
-    private float _lastHDip = -1f;
+    private float _lastWUnit = -1f;
+    private float _lastHUnit = -1f;
     private uint _tint = 0xFFFFFFFF;
     private bool _shown;
 
@@ -116,6 +117,23 @@ internal sealed class GlassBackdropHost : IDisposable
     private bool _repinning;
     private long _lastRepinLogMs;
     private int _marginPx = MarginDip;
+
+    /// <summary>
+    /// owner 的渲染缩放（200% 屏 = 2.0），随每次 Sync 更新。
+    /// <para>
+    /// 合成层的长度单位是**物理像素**：窗口按 DIP 摆、Avalonia 把卡片按缩放画大，
+    /// 而原生收到的 radius / blur / margin 如果直接按 DIP 传，磨砂与圆角就停在
+    /// 「小一圈」的尺寸上（125% 上正好是 1/1.25，并沿左上错开 60−48 px 的差值），
+    /// 卡片外因此露出一块错位的板。所有 DIP 长度交出去之前都要乘这个缩放。
+    /// </para>
+    /// </summary>
+    private double _scale = 1.0;
+
+    /// <summary>上一次挂合成层时的缩放：换屏 / 改系统缩放要重挂，否则圆角与模糊停在旧像素值。</summary>
+    private double _attachedScale = -1.0;
+
+    /// <summary>DIP → 物理像素（原生合成层的长度单位）。</summary>
+    private float Px(double dip) => (float)(dip * _scale);
 
     // Z 序守卫（2026-11-11）：所有「被动兜底」重挂先合并到一次 UI 线程 Post，
     // 连续 RepinFailureLimit 次落位未达成就熔断，绝不在 WndProc 里同步回写 Z 形成自激环。
@@ -257,6 +275,20 @@ internal sealed class GlassBackdropHost : IDisposable
         var margin = (int)Math.Round(_marginDip * scale);
         _marginPx = margin;
 
+        // 原生长度都是物理像素（见 _scale）：缩放一变，圆角/模糊/边距的像素值全都变，
+        // 只能重挂一次合成层，否则磨砂会停在旧缩放下「比卡片小一圈」的尺寸
+        _scale = scale > 0.1 ? scale : 1.0;
+        if (_handle != nint.Zero && _attachedScale > 0
+            && Math.Abs(_attachedScale - _scale) > 0.01)
+        {
+            try { ZonexGlassDetach(_handle); } catch { }
+            _handle = nint.Zero;
+            _shadowDirty = true;
+            _tint = 0xFFFFFFFF;
+            _lastWUnit = -1f;
+            _lastHUnit = -1f;
+        }
+
         // 拖动/缩放时靠原生侧跟随（见 TrackOwner），不指望 Avalonia 的 Position 属性及时更新；
         // 已经自装 WndProc 的窗口（分区）由调用方转发 FollowOwnerMove
         if (_hookOwner) TrackOwner(owner);
@@ -290,45 +322,59 @@ internal sealed class GlassBackdropHost : IDisposable
 
         // 从「保留窗口、摘掉内容」的状态恢复：窗口一直可见，采样没丢，直接打开内容即可，
         // 千万不要在这里再 Reassert/重采（那正是「先亮一帧再闪进模糊」的来源）。
-        if (_contentSuppressed)
+        // 落位（SeatBehind）这一拍不算恢复：那时卡还 cloak 着，内容必须保持关着（见 _seatSuppressOnAttach）。
+        if (_contentSuppressed && !_seatSuppressOnAttach)
         {
             _contentSuppressed = false;
             if (_handle != nint.Zero) try { ZonexGlassSetContentVisible(_handle, 1); } catch { }
         }
 
-        var wDip = (float)(width / scale);
-        var hDip = (float)(height / scale);
+        // 卡片尺寸本身就是物理像素（GetWindowRect 来的），直接交给原生
+        var wUnit = (float)width;
+        var hUnit = (float)height;
 
-        bool sizeChanged = Math.Abs(wDip - _lastWDip) > 0.5f || Math.Abs(hDip - _lastHDip) > 0.5f;
+        bool sizeChanged = Math.Abs(wUnit - _lastWUnit) > 0.5f || Math.Abs(hUnit - _lastHUnit) > 0.5f;
 
         if (_handle == nint.Zero)
         {
-            var hr = ZonexGlassAttach(_hwnd, radiusDip, _blurDip, _marginDip, out _handle);
+            var hr = ZonexGlassAttach(_hwnd, Px(radiusDip), Px(_blurDip),
+                (float)margin, out _handle);
             if (hr < 0 || _handle == nint.Zero)
             {
                 _handle = nint.Zero;
                 // 静默失败太坑（症状是「阴影/毛玻璃整个没了」却查不到原因），必须留痕
-                AppLog.Warn("embed", $"[GlassHost] 合成层挂载失败 hr=0x{hr:X8} blur={_blurDip} margin={_marginDip}");
+                AppLog.Warn("embed", $"[GlassHost] 合成层挂载失败 hr=0x{hr:X8} blur={_blurDip} " +
+                                    $"margin={_marginDip} scale={_scale:0.###}");
                 return false;
             }
             _radiusDip = radiusDip;
-            _lastWDip = wDip;
-            _lastHDip = hDip;
-            ZonexGlassResize(_handle, wDip, hDip);
+            _attachedScale = _scale;
+            _lastWUnit = wUnit;
+            _lastHUnit = hUnit;
+            // ⭐ 落位这一拍：合成层刚建好、内容默认是打开的，而后面还要建材质图（几十毫秒）。
+            // 这段时间里宿主窗口已经上屏了，DWM 会把那块只有磨砂、没有卡片的底板真合成出去 ——
+            // 一块接一块建窗时，用户看到的就是「连续闪几次模糊底」。所以一挂上就先关内容，
+            // 等 PrimeForShow 和卡片首帧同一拍再打开（窗口保持可见，采样不丢）。
+            if (_seatSuppressOnAttach)
+            {
+                try { ZonexGlassSetContentVisible(_handle, 0); } catch { /* 合成层刚建好，关内容失败最多闪一帧模糊底 */ }
+                _contentSuppressed = true;
+            }
+            ZonexGlassResize(_handle, wUnit, hUnit);
         }
         else
         {
             if (radiusDip != _radiusDip)
             {
                 _radiusDip = radiusDip;
-                ZonexGlassSetRadius(_handle, radiusDip);
+                ZonexGlassSetRadius(_handle, Px(radiusDip));
             }
             // 位置每帧都会同步（拖动/让位动画），尺寸没变就别再打扰合成层
             if (sizeChanged)
             {
-                _lastWDip = wDip;
-                _lastHDip = hDip;
-                ZonexGlassResize(_handle, wDip, hDip);
+                _lastWUnit = wUnit;
+                _lastHUnit = hUnit;
+                ZonexGlassResize(_handle, wUnit, hUnit);
             }
         }
 
@@ -342,7 +388,8 @@ internal sealed class GlassBackdropHost : IDisposable
         if (_shadowDirty)
         {
             _shadowDirty = false;
-            ZonexGlassSetShadow(_handle, _shadowOpacity, _shadowBlur, _shadowOffsetY);
+            ZonexGlassSetShadow(_handle, _shadowOpacity,
+                Px(_shadowBlur), Px(_shadowOffsetY));
         }
 
         _owner = owner;
@@ -412,7 +459,11 @@ internal sealed class GlassBackdropHost : IDisposable
         if (_handle != nint.Zero)
         {
             _shadowDirty = false;
-            try { ZonexGlassSetShadow(_handle, _shadowOpacity, _shadowBlur, _shadowOffsetY); }
+            try
+            {
+                ZonexGlassSetShadow(_handle, _shadowOpacity,
+                    Px(_shadowBlur), Px(_shadowOffsetY));
+            }
             catch { _shadowDirty = true; }
         }
     }
@@ -479,13 +530,31 @@ internal sealed class GlassBackdropHost : IDisposable
         {
             if (_unified) return false;
             if (!Win32.GetWindowRect(owner, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
-            var ok = Sync(owner, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale,
-                (int)Math.Round(radiusDip), 0u);
+            // 这一拍建合成层时就把内容关掉（见 Sync 里的 _seatSuppressOnAttach）：
+            // 落位只负责「摆好 + 采好背景」，任何一帧都不该让磨砂单独上屏。
+            _seatSuppressOnAttach = true;
+            bool ok;
+            try
+            {
+                ok = Sync(owner, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale,
+                    (int)Math.Round(radiusDip), 0u);
+            }
+            finally
+            {
+                _seatSuppressOnAttach = false;
+            }
             if (ok) SuppressContent();
             return ok;
         }
         catch { return false; }
     }
+
+    /// <summary>
+    /// 落位（SeatBehind）这一拍要把宿主内容关着：合成层一挂上默认是可见的，
+    /// 而紧接着还要建材质图、重采背景（几十毫秒），这段时间宿主已经上屏 ——
+    /// 一块接一块建窗时用户看到的就是「连续闪几次模糊底，卡片才出来」。
+    /// </summary>
+    private bool _seatSuppressOnAttach;
 
     /// <summary>
     /// 「显示桌面」预热：在卡片窗解除 cloak **之前**把磨砂打开。

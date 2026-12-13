@@ -28,6 +28,9 @@ public static class CustomIconStore
     /// <summary>设备按 did 记：改名、换房间都不会丢图。</summary>
     public const string DeviceScope = "device";
 
+    /// <summary>多键开关的某一路按「父设备 did:siid」记，改名、换房间都不会丢图。</summary>
+    public const string ChannelScope = "channel";
+
     /// <summary>图标换了：参数是「作用域 + 名称」，视图模型据此只刷新对应那一枚图标。</summary>
     public static event EventHandler<CustomIconChangedEventArgs>? Changed;
 
@@ -46,6 +49,9 @@ public static class CustomIconStore
         [JsonPropertyName("kind")] public string Kind { get; set; } = "";
         [JsonPropertyName("svg")] public string? Svg { get; set; }
         [JsonPropertyName("file")] public string? File { get; set; }
+
+        /// <summary>从内置图标库选的：记下目录 id，重开弹窗时能高亮同一枚。</summary>
+        [JsonPropertyName("builtinId")] public string? BuiltinId { get; set; }
 
         /// <summary>SVG 统一换色用的 #RRGGBB；空 = 保留原图颜色。</summary>
         [JsonPropertyName("color")] public string? Color { get; set; }
@@ -185,7 +191,9 @@ public static class CustomIconStore
     /// 校验并保存一张位图（PNG 为主，顺带支持 jpg / webp 这类 Skia 解得了的格式）。
     /// 文件会复制一份进 icons 目录，用户之后删掉原图也不影响。
     /// </summary>
-    public static bool SetPng(string scope, string key, string sourceFileName, byte[] bytes, out string? error)
+    /// <param name="builtinId">来自内置图标目录时带上 id，用于重开弹窗时高亮；用户自选图片传空。</param>
+    public static bool SetPng(string scope, string key, string sourceFileName, byte[] bytes, out string? error,
+        string? builtinId = null)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(key))
@@ -241,6 +249,7 @@ public static class CustomIconStore
             {
                 Kind = "png",
                 File = file,
+                BuiltinId = string.IsNullOrEmpty(builtinId) ? null : builtinId,
             };
             Save();
         }
@@ -251,6 +260,7 @@ public static class CustomIconStore
             Key = key,
             Kind = CustomIconKind.Png,
             FilePath = fullPath,
+            BuiltinId = string.IsNullOrEmpty(builtinId) ? null : builtinId,
             Image = image,
         };
         Changed?.Invoke(null, new CustomIconChangedEventArgs(scope, key));
@@ -280,6 +290,42 @@ public static class CustomIconStore
         Cache.TryRemove(id, out _);
         if (removed) Changed?.Invoke(null, new CustomIconChangedEventArgs(scope, key));
         return removed;
+    }
+
+    /// <summary>
+    /// 把一枚已保存的图标复制到另一个作用域 / key：按键设置先在草稿 key 里改，
+    /// 点「保存」才搬到正式 key，点「取消」只清草稿，原图标不受影响。
+    /// </summary>
+    public static bool Copy(string fromScope, string fromKey, string toScope, string toKey)
+    {
+        if (string.IsNullOrWhiteSpace(fromKey) || string.IsNullOrWhiteSpace(toKey)) return false;
+        if (string.Equals(fromScope, toScope, StringComparison.Ordinal) &&
+            string.Equals(fromKey, toKey, StringComparison.Ordinal)) return true;
+
+        var source = Get(fromScope, fromKey);
+        if (source is null)
+        {
+            Clear(toScope, toKey);
+            return true;
+        }
+
+        if (source.IsSvg && source.SvgText is { Length: > 0 } svg)
+            return SetSvg(toScope, toKey, svg, source.ColorHex, out _);
+
+        if (source.FilePath is { Length: > 0 } path && File.Exists(path))
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(path);
+                return SetPng(toScope, toKey, Path.GetFileName(path), bytes, out _, source.BuiltinId);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>弹窗预览用：解析一段 SVG 代码（可带统一颜色），失败时返回原因。</summary>
@@ -326,6 +372,7 @@ public static class CustomIconStore
                 Key = key,
                 Kind = CustomIconKind.Png,
                 FilePath = path,
+                BuiltinId = rec.BuiltinId,
                 Image = image,
             };
         }
@@ -582,6 +629,9 @@ public sealed class CustomIcon
     /// <summary>SVG 的统一颜色；null / 空 = 保留原图颜色。</summary>
     public string? ColorHex { get; init; }
     public string? FilePath { get; init; }
+
+    /// <summary>从内置图标目录选的 id；用户自选图片为 null。</summary>
+    public string? BuiltinId { get; init; }
     public required IImage Image { get; init; }
 
     public bool IsSvg => Kind == CustomIconKind.Svg;

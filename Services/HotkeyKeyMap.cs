@@ -118,6 +118,7 @@ internal static class HotkeyKeyMap
         HotkeyActionKind.ToggleAutomation => "启停自动化",
         HotkeyActionKind.AutomationOn => "开启自动化",
         HotkeyActionKind.AutomationOff => "关闭自动化",
+        HotkeyActionKind.OpenEntry => "打开系统入口",
         _ => "未知动作",
     };
 
@@ -131,6 +132,7 @@ internal static class HotkeyKeyMap
         HotkeyActionKind.ToggleAutomation => "切换",
         HotkeyActionKind.AutomationOn => "开启",
         HotkeyActionKind.AutomationOff => "关闭",
+        HotkeyActionKind.OpenEntry => "打开",
         _ => "执行",
     };
 
@@ -144,6 +146,7 @@ internal static class HotkeyKeyMap
         HotkeyActionKind.ToggleAutomation => "启停",
         HotkeyActionKind.AutomationOn => "开启",
         HotkeyActionKind.AutomationOff => "关闭",
+        HotkeyActionKind.OpenEntry => "打开",
         _ => "执行",
     };
 

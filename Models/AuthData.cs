@@ -18,4 +18,7 @@ public class AuthData
     [JsonPropertyName("ua")] public string UA { get; set; } = "";
     [JsonPropertyName("pass_o")] public string PassO { get; set; } = "";
     [JsonPropertyName("expireTime")] public long ExpireTime { get; set; }
+
+    /// <summary>复制一份凭证：多账号列表存的是快照，后续换 token 不能把列表里那份也改掉。</summary>
+    public AuthData Clone() => (AuthData)MemberwiseClone();
 }

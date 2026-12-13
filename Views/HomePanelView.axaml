@@ -5,58 +5,132 @@
              xmlns:svc="clr-namespace:MiHomeHub.Services"
              x:Class="MiHomeHub.Views.HomePanelView"
              x:DataType="vm:MainViewModel">
-    <!-- 与小爱 / 音乐浮层同一套开合动画（OverlayReveal）；宽度只够容纳家庭名 + 行尾勾选，
-         菜单项整行拉满，不再跟着 344 的宽卡片走 —— 里面没有输入框/滑块，撑那么宽只会显空 -->
-    <Border x:Name="HomePanel" Classes="HomePanel" Width="240"
+    <!-- 与小爱 / 音乐浮层同一套开合动画（OverlayReveal）。
+         账号与家庭分两段，行内不铺底色，只有悬停与当前家庭带强调，避免几行色块叠在一起 -->
+    <Border x:Name="HomePanel" Classes="HomePanel" Width="248"
             HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,2,0,0"
             Opacity="0" IsVisible="False">
         <Border.RenderTransform>
             <TranslateTransform Y="0" />
         </Border.RenderTransform>
-        <StackPanel Spacing="10">
-            <!-- 头部：房子徽标 + 当前家庭名，规格对齐另两个浮层 -->
-            <Grid ColumnDefinitions="Auto,*">
-                <Border Width="34" Height="34" CornerRadius="11"
-                        Background="{DynamicResource AccentSoftBrush}"
-                        VerticalAlignment="Center">
-                    <Viewbox Width="17" Height="17"
-                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Panel Width="24" Height="24">
-                            <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Data="{x:Static svc:NavIcons.HouseLine}" />
+        <ScrollViewer MaxHeight="520" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="8">
+                <!-- 头部：账号头像 + 当前家庭名，规格对齐另两个浮层 -->
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Width="34" Height="34" CornerRadius="11" ClipToBounds="True"
+                            Background="{DynamicResource AccentSoftBrush}"
+                            VerticalAlignment="Center">
+                        <Panel>
+                            <Viewbox Width="17" Height="17"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                     IsVisible="{Binding !HasAccountAvatar}">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.7"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="{x:Static svc:NavIcons.HouseLine}" />
+                                </Panel>
+                            </Viewbox>
+                            <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill"
+                                   IsVisible="{Binding HasAccountAvatar}" />
                         </Panel>
-                    </Viewbox>
-                </Border>
-                <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center" Spacing="1">
-                    <TextBlock Text="我的家庭" FontSize="13.5" FontWeight="Normal"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Classes="Hint Sub" FontSize="11" Text="{Binding HomeName}"
-                               TextTrimming="CharacterEllipsis" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="10,0,8,0" VerticalAlignment="Center" Spacing="1">
+                        <TextBlock Text="我的家庭" FontSize="13.5" FontWeight="Normal"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Classes="Hint Sub" FontSize="11" Text="{Binding HomeName}"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Classes="PanelText" Content="退出登录"
+                            Command="{Binding LogoutCommand}" IsVisible="{Binding IsLoggedIn}" />
+                </Grid>
+                <!-- 账号：头像位横排（末尾一枚「＋ 登录」） -->
+                <StackPanel Spacing="4">
+                    <TextBlock Classes="PanelSection" Text="账号" Margin="12,2,0,0" />
+                    <ItemsControl ItemsSource="{Binding Accounts}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="m:AccountOption">
+                                <Button Classes="AccountDot"
+                                        Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SwitchAccountCommand}"
+                                        CommandParameter="{Binding}">
+                                    <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                        <Panel Width="34" Height="34">
+                                            <!-- 头像本体 -->
+                                            <Border Width="27" Height="27" CornerRadius="13.5" ClipToBounds="True"
+                                                    Background="{DynamicResource AccentSoftBrush}"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                    IsVisible="{Binding !IsAdd}">
+                                                <Panel>
+                                                    <Path Width="12" Height="12" Stretch="Uniform"
+                                                          Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          Data="M12 11.6 A3.4 3.4 0 1 0 12 4.8 A3.4 3.4 0 1 0 12 11.6 Z M5.5 20.5 C5.5 17 8.2 15.2 12 15.2 C15.8 15.2 18.5 17 18.5 20.5"
+                                                          IsVisible="{Binding !HasAvatar}" />
+                                                    <Image Source="{Binding Avatar}" Stretch="UniformToFill"
+                                                           IsVisible="{Binding HasAvatar}" />
+                                                </Panel>
+                                            </Border>
+                                            <!-- 当前账号：外描边 + 右下绿点 -->
+                                            <Border Width="34" Height="34" CornerRadius="17" BorderThickness="1.5"
+                                                    BorderBrush="{DynamicResource Accent2Brush}"
+                                                    IsVisible="{Binding IsCurrent}" />
+                                            <Border Width="9" Height="9" CornerRadius="4.5"
+                                                    Background="{DynamicResource GreenBrush}"
+                                                    BorderBrush="{DynamicResource CardSolidBrush}" BorderThickness="1.5"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                    Margin="0,0,-1,-1"
+                                                    IsVisible="{Binding IsCurrent}" />
+                                            <!-- ＋ 登录位：虚线圈 + 加号 -->
+                                            <Panel IsVisible="{Binding IsAdd}">
+                                                <Ellipse Width="29" Height="29"
+                                                         Stroke="{DynamicResource LineBrush}" StrokeThickness="1.2"
+                                                         StrokeDashArray="3,2" />
+                                                <Path Width="10" Height="10" Stretch="Uniform"
+                                                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.6"
+                                                      StrokeLineCap="Round" Data="M12 4 V20 M4 12 H20"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Panel>
+                                        </Panel>
+                                        <TextBlock Text="{Binding DisplayName}" FontSize="10" MaxWidth="48"
+                                                   TextTrimming="CharacterEllipsis" HorizontalAlignment="Center"
+                                                   Foreground="{DynamicResource Text2Brush}" />
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
-            </Grid>
-            <!-- 家庭列表：选中项沿用标题栏下拉的勾选态样式 -->
-            <ItemsControl ItemsSource="{Binding HomeOptions}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="m:HomeOption">
-                        <Button Classes="HomeMenuItem" Classes.is-on="{Binding IsSelected}"
-                                Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SwitchHomeCommand}"
-                                CommandParameter="{Binding}"
-                                ToolTip.Tip="{Binding Name}">
-                            <TextBlock Text="{Binding Name}" FontSize="13"
-                                       Foreground="{DynamicResource TextBrush}"
-                                       TextTrimming="CharacterEllipsis" />
-                        </Button>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <!-- 底部说明：与语音浮层同一行文风 -->
-            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
-                <Path Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
-                      Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.4"
-                      StrokeLineCap="Round" Data="{StaticResource GeoLock}" />
-                <TextBlock Classes="Hint" FontSize="11" Text="切换后刷新该家庭下的设备" />
+                <StackPanel Spacing="8" IsVisible="{Binding HasHomeList}">
+                    <Border Height="1" Background="{DynamicResource LineBrush}" Margin="4,0" />
+                    <!-- 家庭：选中项带强调色与行尾勾选 -->
+                    <StackPanel Spacing="2">
+                        <TextBlock Classes="PanelSection" Text="家庭" />
+                        <ItemsControl ItemsSource="{Binding HomeOptions}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:HomeOption">
+                                    <Button Classes="HomeMenuItem" Classes.is-on="{Binding IsSelected}"
+                                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SwitchHomeCommand}"
+                                            CommandParameter="{Binding}">
+                                        <TextBlock Text="{Binding Name}" FontSize="13"
+                                                   Foreground="{DynamicResource TextBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+                <!-- 底部说明：一句提示，不再带图标 -->
+                <TextBlock Classes="Hint" FontSize="10.5" HorizontalAlignment="Center"
+                           Margin="0,0,0,2" Text="切换账号或家庭后自动刷新设备"
+                           IsVisible="{Binding HasHomeList}" />
             </StackPanel>
-        </StackPanel>
+        </ScrollViewer>
     </Border>
 </UserControl>

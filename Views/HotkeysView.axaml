@@ -9,10 +9,10 @@
         <!-- 快捷键卡片：自适应网格里一格，宽度由网格按可用宽度算出来（随窗口宽度增减列数并等比拉伸），
              内容三行（键帽 / 名称 / 说明）；不描边，靠 CardBrush 的浅底分层 -->
         <Style Selector="Border.HkCard">
-            <Setter Property="Height" Value="112"/>
+            <Setter Property="Height" Value="84"/>
             <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
-            <Setter Property="CornerRadius" Value="14"/>
-            <Setter Property="Padding" Value="14,12"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="14,10"/>
         </Style>
         <!-- 卡片右上角的编辑 / 删除：平时隐身（仍占位，键帽行高度不跳），鼠标悬停卡片时渐显；
              不悬停时同时取消命中测试，避免摸到看不见的按钮误点 -->
@@ -33,10 +33,10 @@
             <Setter Property="Opacity" Value="1"/>
             <Setter Property="IsHitTestVisible" Value="True"/>
         </Style>
-        <!-- 组合键键帽 -->
+        <!-- 组合键键帽：淡紫→淡蓝的彩底，配分色文字 -->
         <Style Selector="Border.HkKey">
-            <Setter Property="Background" Value="{DynamicResource Surface5Brush}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource KeyCapBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource KeyCapLineBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Padding" Value="9,3"/>
@@ -83,6 +83,93 @@
             </Setter>
         </Style>
     </UserControl.Styles>
+
+    <UserControl.Resources>
+        <!-- 自定义 / 系统内置两组共用同一张卡片模板 -->
+        <DataTemplate x:Key="HotkeyCardTemplate" x:DataType="vm:HotkeyItemVm">
+            <Border Classes="HkCard">
+                <!-- 左侧标题 / 副标题，右上组合键 + 编辑，右下删除 + 开关；开关始终压最右 -->
+                <Grid ColumnDefinitions="*,Auto" RowDefinitions="*,*"
+                      ColumnSpacing="10" RowSpacing="4" ClipToBounds="True">
+                    <StackPanel Grid.RowSpan="2" VerticalAlignment="Center" Spacing="3">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding TargetText}" FontSize="14.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Classes="MiniTag" VerticalAlignment="Center"
+                                    IsVisible="{Binding IsMissing}">
+                                <TextBlock Text="{Binding MissingText}" FontSize="10" FontWeight="Normal"
+                                           Foreground="{DynamicResource DangerBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding SubText}" FontSize="12"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource Text3Brush}" />
+                    </StackPanel>
+
+                    <!-- 右上角：编辑（悬停显现）+ 完整组合键 -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                                HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Classes="IconBtn HkAction" Width="26" Height="26"
+                                VerticalAlignment="Center"
+                                Click="OnEditHotkeyClick" Tag="{Binding}"
+                                ToolTip.Tip="编辑组合键与控制卡片">
+                            <Path Width="11" Height="11" Stretch="Uniform"
+                                  StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{DynamicResource Text3Brush}"
+                                  Data="M4,20 L4,16 L16,4 L20,8 L8,20 Z M14,6 L18,10" />
+                        </Button>
+
+                        <Border Classes="HkKey" VerticalAlignment="Center"
+                                Tag="{Binding}" Cursor="Hand"
+                                PointerPressed="OnHotkeyKeyPressed"
+                                ToolTip.Tip="{Binding KeyTip}">
+                            <TextBlock Text="{Binding ComboText}" FontSize="12.5"
+                                       Foreground="{DynamicResource KeyCapInkBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 右下角：删除（悬停显现，内置卡没有）+ 开关 -->
+                    <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                                HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Panel VerticalAlignment="Center" IsVisible="{Binding !IsBuiltIn}">
+                            <Button Classes="IconBtn HkAction" Width="26" Height="26"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding !IsConfirmingDelete}"
+                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveHotkeyCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="删除这条快捷键">
+                                <Path Width="10" Height="10" Stretch="Uniform"
+                                      StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Text3Brush}"
+                                      Data="{StaticResource GeoClose}" />
+                            </Button>
+
+                            <Button Classes="DangerPill" Width="58"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsConfirmingDelete}"
+                                    Content="确认删除"
+                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveHotkeyCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="再次点击即删除；3 秒后自动取消" />
+                        </Panel>
+
+                        <Button Classes="Switch" Classes.on="{Binding IsEnabled}"
+                                VerticalAlignment="Center"
+                                IsEnabled="{Binding CanToggle}"
+                                Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleHotkeyEnabledCommand}"
+                                CommandParameter="{Binding}"
+                                ToolTip.Tip="{Binding ToggleTip}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <ItemsPanelTemplate x:Key="HotkeyCardPanel">
+            <ctl:AdaptiveGridPanel MinItemWidth="340" Spacing="10" />
+        </ItemsPanelTemplate>
+    </UserControl.Resources>
 
     <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20" Spacing="14"
                 HorizontalAlignment="Stretch">
@@ -155,103 +242,46 @@
                        IsVisible="{Binding HasHotkeyLast}" TextTrimming="CharacterEllipsis" />
         </StackPanel>
 
-        <!-- 列表标题行 -->
+        <!-- ===== 系统内置 ===== -->
         <Grid ColumnDefinitions="*,Auto" Margin="2,2,0,0">
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <TextBlock Text="已绑定" FontSize="14.5" FontWeight="SemiBold"
+                <TextBlock Text="系统内置" FontSize="14.5" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                 <Border Classes="MiniTag" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding HotkeyCountText}" FontSize="10.5" FontWeight="Bold"
+                    <TextBlock Text="{Binding BuiltinHotkeyCountText}" FontSize="10.5" FontWeight="Bold"
+                               Foreground="{DynamicResource Accent2Brush}" />
+                </Border>
+            </StackPanel>
+            <TextBlock Grid.Column="1" Text="默认不占组合键，点铅笔录一个即可启用"
+                       Classes="Hint" VerticalAlignment="Center" />
+        </Grid>
+
+        <ItemsControl ItemsSource="{Binding BuiltinHotkeyItems}"
+                      ItemTemplate="{StaticResource HotkeyCardTemplate}"
+                      ItemsPanel="{StaticResource HotkeyCardPanel}" />
+
+        <!-- ===== 自定义 ===== -->
+        <Grid ColumnDefinitions="*,Auto" Margin="2,4,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="自定义" FontSize="14.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                <Border Classes="MiniTag" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding CustomHotkeyCountText}" FontSize="10.5" FontWeight="Bold"
                                Foreground="{DynamicResource Accent2Brush}" />
                 </Border>
             </StackPanel>
             <TextBlock Grid.Column="1" Text="点卡片上的铅笔改组合键与卡片，开关单独停用"
                        Classes="Hint" VerticalAlignment="Center"
-                       IsVisible="{Binding HasHotkeys}" />
+                       IsVisible="{Binding HasCustomHotkeys}" />
         </Grid>
 
         <Panel>
-            <ItemsControl ItemsSource="{Binding HotkeyItems}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel MinItemWidth="320" Spacing="12" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:HotkeyItemVm">
-                        <Border Classes="HkCard">
-                            <Grid RowDefinitions="Auto,*,Auto" ClipToBounds="True">
-                                <!-- 第一行：键帽 + 右上角操作（编辑 / 删除同色图标） -->
-                                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto">
-                                    <Border Classes="HkKey" MaxWidth="150">
-                                        <TextBlock Text="{Binding ComboText}" Classes="HkKey"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </Border>
-
-                                    <Button Grid.Column="2" Classes="IconBtn HkAction" Width="26" Height="26"
-                                            VerticalAlignment="Center" Margin="0,0,2,0"
-                                            Click="OnEditHotkeyClick" Tag="{Binding}"
-                                            ToolTip.Tip="编辑组合键与控制卡片">
-                                        <Path Width="11" Height="11" Stretch="Uniform"
-                                              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
-                                              Stroke="{DynamicResource Text3Brush}"
-                                              Data="M4,20 L4,16 L16,4 L20,8 L8,20 Z M14,6 L18,10" />
-                                    </Button>
-
-                                    <Button Grid.Column="3" Classes="IconBtn HkAction" Width="26" Height="26"
-                                            VerticalAlignment="Center"
-                                            IsVisible="{Binding !IsConfirmingDelete}"
-                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveHotkeyCommand}"
-                                            CommandParameter="{Binding}"
-                                            ToolTip.Tip="删除这条快捷键">
-                                        <Path Width="10" Height="10" Stretch="Uniform"
-                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
-                                              Stroke="{DynamicResource Text3Brush}"
-                                              Data="{StaticResource GeoClose}" />
-                                    </Button>
-
-                                    <Button Grid.Column="3" Classes="DangerPill" Width="58"
-                                            VerticalAlignment="Center"
-                                            IsVisible="{Binding IsConfirmingDelete}"
-                                            Content="确认删除"
-                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveHotkeyCommand}"
-                                            CommandParameter="{Binding}"
-                                            ToolTip.Tip="再次点击即删除；3 秒后自动取消" />
-                                </Grid>
-
-                                <!-- 第二行：目标名称 + 缺失标记 -->
-                                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,9,0,0">
-                                    <TextBlock Text="{Binding TargetText}" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                    <Border Grid.Column="1" Classes="MiniTag" Margin="6,0,0,0"
-                                            IsVisible="{Binding IsMissing}" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding MissingText}" FontSize="10" FontWeight="Normal"
-                                                   Foreground="{DynamicResource DangerBrush}" />
-                                    </Border>
-                                </Grid>
-
-                                <!-- 第三行：动作说明（左）+ 启用开关（右下角） -->
-                                <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,6,0,0">
-                                    <TextBlock Text="{Binding SubText}" FontSize="11"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                               Foreground="{DynamicResource Text3Brush}" />
-                                    <Button Grid.Column="1" Classes="Switch" Classes.on="{Binding IsEnabled}"
-                                            VerticalAlignment="Center"
-                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleHotkeyEnabledCommand}"
-                                            CommandParameter="{Binding}"
-                                            ToolTip.Tip="启用 / 停用这条快捷键" />
-                                </Grid>
-                            </Grid>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-
-            <views:EmptyState IsVisible="{Binding !HasHotkeys}"
-                              Icon="{StaticResource GeoKeyboard}"
-                              Title="还没有快捷键"
-                              Description="点右上角「新建快捷键」，在弹窗里加控制卡片、录一组组合键，即可全局控制" />
+            <ItemsControl ItemsSource="{Binding CustomHotkeyItems}"
+                          ItemTemplate="{StaticResource HotkeyCardTemplate}"
+                          ItemsPanel="{StaticResource HotkeyCardPanel}" />
+            <TextBlock Text="还没有自定义快捷键，点右上角「新建快捷键」添加"
+                       Classes="Hint" Margin="2,0,0,0"
+                       IsVisible="{Binding !HasCustomHotkeys}" />
         </Panel>
     </StackPanel>
 </UserControl>

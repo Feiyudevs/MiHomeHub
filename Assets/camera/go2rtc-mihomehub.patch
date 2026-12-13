@@ -45,23 +45,331 @@ index 984c73e..9764a6f 100644
  func (s *Stream) RemoveConsumer(cons core.Consumer) {
  	_ = cons.Stop()
  
+diff --git a/internal/xiaomi/speaker.go b/internal/xiaomi/speaker.go
+new file mode 100644
+index 0000000..a6048b1
+--- /dev/null
++++ b/internal/xiaomi/speaker.go
+@@ -0,0 +1,276 @@
++package xiaomi
++
++// [MiHomeHub] Camera speaker (talkback) HTTP bridge.
++//
++// The desktop app captures the microphone, encodes 40ms G.711 A-law frames
++// and pushes them here. Audio must ride the P2P session the stream already
++// holds: Xiaomi cameras accept a single session, so a second dial would kill
++// the video. Talk sessions are therefore per stream name and short lived.
++
++import (
++	"encoding/binary"
++	"io"
++	"net/http"
++	"sync"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/internal/api"
++	"github.com/AlexxIT/go2rtc/internal/streams"
++	"github.com/AlexxIT/go2rtc/pkg/core"
++	"github.com/AlexxIT/go2rtc/pkg/pcm"
++)
++
++// Speakerer is implemented by producers that can play audio on the device
++// speaker. Kept here so internal/xiaomi doesn't import pkg/xiaomi/miss.
++type Speakerer interface {
++	StartSpeaker() error
++	StopSpeaker() error
++	SpeakerCodec() uint32
++	WriteAudio(codecID uint32, payload []byte) error
++}
++
++// Codec IDs from the Xiaomi MISS media header.
++const (
++	codecPCMA = 1027
++	codecPCM  = 1024
++	codecOPUS = 1032
++)
++
++// Input format from the desktop app: PCMA/8000, one 40ms frame at a time.
++const (
++	talkRate     = 8000
++	talkFrameMS  = 40
++	talkFrameIn  = talkRate / 1000 * talkFrameMS // 320 bytes
++	talkOpusMax  = 4000
++	talkIdleTime = 5 * time.Second
++)
++
++type talkSession struct {
++	speaker   Speakerer
++	wireCodec uint32
++	frameIn   int
++	encode    func([]byte) []byte
++	last      time.Time
++}
++
++func (t *talkSession) touch() {
++	t.last = time.Now()
++}
++
++var (
++	talkMu       sync.Mutex
++	talkSessions = map[string]*talkSession{}
++	talkReapOnce sync.Once
++)
++
++// apiXiaomiSpeaker: POST /api/xiaomi/speaker?src=<stream>&action=start|write|stop
++//
++// start  opens the camera speaker and returns after the device is ready.
++// write  streams raw PCMA/8000 frames (320 bytes = 40ms) in the request body.
++// stop   closes the speaker. Stop is idempotent.
++func apiXiaomiSpeaker(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "POST" {
++		http.Error(w, "POST only", http.StatusMethodNotAllowed)
++		return
++	}
++
++	query := r.URL.Query()
++	src := query.Get("src")
++	if src == "" {
++		http.Error(w, "src required", http.StatusBadRequest)
++		return
++	}
++
++	switch query.Get("action") {
++	case "start":
++		sess, err := startTalk(src)
++		if err != nil {
++			status := http.StatusInternalServerError
++			switch err {
++			case errNoTalkStream:
++				status = http.StatusNotFound
++			case errNoTalkConn:
++				status = http.StatusConflict
++			}
++			http.Error(w, err.Error(), status)
++			return
++		}
++		api.ResponseJSON(w, map[string]any{"ok": true, "codec": sess.wireCodec, "frame": sess.frameIn})
++	case "write":
++		writeTalk(w, r, src)
++	case "stop":
++		stopTalk(src)
++		api.ResponseJSON(w, map[string]any{"ok": true})
++	default:
++		http.Error(w, "action must be start, write or stop", http.StatusBadRequest)
++	}
++}
++
++var (
++	errNoTalkStream = &talkError{"no stream"}
++	errNoTalkConn   = &talkError{"camera is not connected"}
++)
++
++type talkError struct{ s string }
++
++func (e *talkError) Error() string { return e.s }
++
++func startTalk(src string) (*talkSession, error) {
++	// One talk session per stream: a new press preempts the old one.
++	stopTalk(src)
++
++	stream := streams.Get(src)
++	if stream == nil {
++		return nil, errNoTalkStream
++	}
++
++	var speaker Speakerer
++	for _, conn := range stream.Conns() {
++		if s, ok := conn.(Speakerer); ok {
++			speaker = s
++			break
++		}
++	}
++	if speaker == nil {
++		return nil, errNoTalkConn
++	}
++
++	wire := uint32(codecPCMA)
++	switch speaker.SpeakerCodec() {
++	case codecPCM:
++		wire = codecPCM
++	case codecOPUS:
++		wire = codecOPUS
++	}
++
++	if err := speaker.StartSpeaker(); err != nil {
++		log.Warn().Err(err).Str("src", src).Msg("[xiaomi] talk start failed")
++		return nil, err
++	}
++
++	// The camera needs a moment before it starts playing. Upstream backchannel
++	// uses one second; keep the same headroom but slightly shorter so the
++	// button feels responsive.
++	time.Sleep(900 * time.Millisecond)
++
++	sess := &talkSession{
++		speaker:   speaker,
++		wireCodec: wire,
++		frameIn:   talkFrameIn,
++		last:      time.Now(),
++	}
++	if wire == codecPCM {
++		dst := &core.Codec{Name: core.CodecPCML, ClockRate: 8000}
++		src := &core.Codec{Name: core.CodecPCMA, ClockRate: 8000}
++		transcode := pcm.Transcode(dst, src)
++		sess.encode = transcode
++	}
++	// OPUS: desktop sends 40ms Opus/48000/2 packets, each prefixed with a
++	// little-endian uint16 length (Opus packets are variable length).
++
++	talkMu.Lock()
++	talkSessions[src] = sess
++	talkMu.Unlock()
++
++	talkReapOnce.Do(func() { go talkReaper() })
++	log.Info().Str("src", src).Uint32("codec", wire).Msg("[xiaomi] talk started")
++	return sess, nil
++}
++
++func writeTalk(w http.ResponseWriter, r *http.Request, src string) {
++	talkMu.Lock()
++	sess := talkSessions[src]
++	talkMu.Unlock()
++	if sess == nil {
++		http.Error(w, "talk not started", http.StatusConflict)
++		return
++	}
++
++	if sess.wireCodec == codecOPUS {
++		var lenBuf [2]byte
++		for {
++			if _, err := io.ReadFull(r.Body, lenBuf[:]); err != nil {
++				if err == io.EOF || err == io.ErrUnexpectedEOF {
++					api.ResponseJSON(w, map[string]any{"ok": true})
++					return
++				}
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++			n := int(binary.LittleEndian.Uint16(lenBuf[:]))
++			if n <= 0 || n > talkOpusMax {
++				http.Error(w, "bad opus frame", http.StatusBadRequest)
++				return
++			}
++			payload := make([]byte, n)
++			if _, err := io.ReadFull(r.Body, payload); err != nil {
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++			if err := sess.speaker.WriteAudio(codecOPUS, payload); err != nil {
++				log.Warn().Err(err).Str("src", src).Msg("[xiaomi] talk write failed")
++				http.Error(w, err.Error(), http.StatusInternalServerError)
++				return
++			}
++			sess.touch()
++		}
++	}
++
++	buf := make([]byte, sess.frameIn)
++	for {
++		if _, err := io.ReadFull(r.Body, buf); err != nil {
++			if err == io.EOF || err == io.ErrUnexpectedEOF {
++				api.ResponseJSON(w, map[string]any{"ok": true})
++				return
++			}
++			http.Error(w, err.Error(), http.StatusBadRequest)
++			return
++		}
++
++		payload := append([]byte(nil), buf...)
++		if sess.encode != nil {
++			payload = sess.encode(payload)
++		}
++		if err := sess.speaker.WriteAudio(sess.wireCodec, payload); err != nil {
++			log.Warn().Err(err).Str("src", src).Msg("[xiaomi] talk write failed")
++			http.Error(w, err.Error(), http.StatusInternalServerError)
++			return
++		}
++		sess.touch()
++	}
++}
++
++func stopTalk(src string) {
++	talkMu.Lock()
++	sess := talkSessions[src]
++	delete(talkSessions, src)
++	talkMu.Unlock()
++	if sess == nil {
++		return
++	}
++	if err := sess.speaker.StopSpeaker(); err != nil {
++		log.Debug().Err(err).Str("src", src).Msg("[xiaomi] talk stop failed")
++	}
++	log.Info().Str("src", src).Msg("[xiaomi] talk stopped")
++}
++
++// talkReaper closes sessions whose writer vanished without calling stop.
++func talkReaper() {
++	ticker := time.NewTicker(time.Second)
++	defer ticker.Stop()
++	for now := range ticker.C {
++		var stale []*talkSession
++		talkMu.Lock()
++		for src, sess := range talkSessions {
++			if now.Sub(sess.last) > talkIdleTime {
++				delete(talkSessions, src)
++				stale = append(stale, sess)
++			}
++		}
++		talkMu.Unlock()
++		for _, sess := range stale {
++			_ = sess.speaker.StopSpeaker()
++			log.Info().Msg("[xiaomi] talk stopped by idle reaper")
++		}
++	}
++}
 diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
-index 1e57842..7206a88 100644
+index 1e57842..a81f832 100644
 --- a/internal/xiaomi/xiaomi.go
 +++ b/internal/xiaomi/xiaomi.go
-@@ -7,6 +7,7 @@ import (
+@@ -1,14 +1,17 @@
+ package xiaomi
+ 
+ import (
++	"encoding/binary"
+ 	"encoding/hex"
+ 	"encoding/json"
+ 	"errors"
  	"fmt"
  	"net/http"
  	"net/url"
 +	"strconv"
  	"strings"
  	"sync"
++	"time"
  
-@@ -48,6 +49,49 @@ func Init() {
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+@@ -16,6 +19,8 @@ import (
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+ 	"github.com/AlexxIT/go2rtc/pkg/xiaomi"
+ 	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss/cs2"
+ 	"github.com/rs/zerolog"
+ )
+ 
+@@ -48,6 +53,56 @@ func Init() {
  	})
  
  	api.HandleFunc("api/xiaomi", apiXiaomi)
 +	api.HandleFunc("api/xiaomi/motor", apiXiaomiMotor)
++	api.HandleFunc("api/xiaomi/speaker", apiXiaomiSpeaker)
++	api.HandleFunc("api/xiaomi/sd", apiXiaomiSD)
++	api.HandleFunc("api/xiaomi/rdt", apiXiaomiRDT)
++	api.HandleFunc("api/xiaomi/rdtprobe", apiXiaomiRDTProbe)
++	api.HandleFunc("api/xiaomi/pulltest", apiXiaomiPullTest)
++	api.HandleFunc("api/xiaomi/cmdscan", apiXiaomiCmdScan)
++	api.HandleFunc("api/xiaomi/rdtcollect", apiXiaomiRDTCollect)
 +}
 +
 +// Motorer is implemented by producers that can move their camera one step.
@@ -107,11 +415,942 @@ index 1e57842..7206a88 100644
  }
  
  var log zerolog.Logger
+@@ -90,6 +145,14 @@ func cloudUserRequest(user *url.Userinfo, apiURL, params string) ([]byte, error)
+ 	return cloudRequest(userID, region, apiURL, params)
+ }
+ 
++func getCameraURLForSource(src string) (string, error) {
++	u, err := url.Parse(src)
++	if err != nil {
++		return "", err
++	}
++	return getCameraURL(u)
++}
++
+ func getCameraURL(url *url.URL) (string, error) {
+ 	model := url.Query().Get("model")
+ 
+@@ -173,7 +236,8 @@ func getMissURL(url *url.URL) (string, error) {
+ 		Vendor struct {
+ 			ID     byte `json:"vendor"`
+ 			Params struct {
+-				UID string `json:"p2p_id"`
++				UID        string `json:"p2p_id"`
++				InitString string `json:"init_string"`
+ 			} `json:"vendor_params"`
+ 		} `json:"vendor"`
+ 		PublicKey string `json:"public_key"`
+@@ -193,6 +257,19 @@ func getMissURL(url *url.URL) (string, error) {
+ 		query.Set("uid", v.Vendor.Params.UID)
+ 	}
+ 
++	// CS2: keep the device's P2P id and the rendezvous servers around, so the
++	// stream can be opened from outside the LAN (client.go switches to the
++	// cloud handshake only when the source URL says p2p=cloud).
++	if v.Vendor.ID == 4 && v.Vendor.Params.UID != "" {
++		query.Set("uid", v.Vendor.Params.UID)
++		query.Set("p2p_id", v.Vendor.Params.UID)
++		if servers, err2 := cs2.DecodeInitString(v.Vendor.Params.InitString); err2 == nil {
++			query.Set("p2p_servers", strings.Join(servers, ","))
++		} else {
++			log.Debug().Err(err2).Msgf("xiaomi: init_string %q", v.Vendor.Params.InitString)
++		}
++	}
++
+ 	url.RawQuery = query.Encode()
+ 	return url.String(), nil
+ }
+@@ -218,6 +295,486 @@ func wakeUpCamera(url *url.URL) error {
+ 	return err
+ }
+ 
++// sdLister is a live MISS session that can also read the camera's SD card index.
++type sdLister interface {
++	SDFiles(timeout time.Duration) ([]miss.SDFile, error)
++	SDEvents(day string, timeout time.Duration) ([]miss.SDEvent, error)
++}
++
++// apiXiaomiSD: GET /api/xiaomi/sd?src=<stream>&day=YYYYMMDD
++// Lists the SD card files and the event types of one day over the session the stream
++// already holds; if the stream is not playing, opens a short temporary session.
++func apiXiaomiSD(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "GET" {
++		http.Error(w, "GET only", http.StatusMethodNotAllowed)
++		return
++	}
++	query := r.URL.Query()
++	src, day := query.Get("src"), query.Get("day")
++	if src == "" {
++		http.Error(w, "src required", http.StatusBadRequest)
++		return
++	}
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++
++	lister, closeSession, err := openSDLister(stream)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer closeSession()
++
++	files, err := lister.SDFiles(10 * time.Second)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	events, eventsErr := lister.SDEvents(day, 10*time.Second)
++
++	w.Header().Set("Content-Type", "application/json")
++	resp := map[string]any{"files": files, "events": events}
++	if eventsErr != nil {
++		resp["eventsError"] = eventsErr.Error()
++	}
++	_ = json.NewEncoder(w).Encode(resp)
++}
++
++// rdtRawer is implemented by MISS clients that can exchange raw RDT commands.
++type rdtRawer interface {
++	RDTRaw(cmd uint32, payload []byte, timeout time.Duration) (uint32, []byte, error)
++}
++
++// rdtExchange opens the camera session and runs fn over its RDT channel.
++func rdtExchange(src string, fn func(ex rdtRawer) error) error {
++	stream := streams.Get(src)
++	if stream == nil {
++		return errors.New("no stream")
++	}
++	lister, closeSession, err := openSDLister(stream)
++	if err != nil {
++		return err
++	}
++	defer closeSession()
++	ex, ok := lister.(rdtRawer)
++	if !ok {
++		return errors.New("no RDT")
++	}
++	return fn(ex)
++}
++
++// apiXiaomiRDT: GET /api/xiaomi/rdt?src=<stream>&cmd=<n>&hex=<payload>&timeout=<sec>
++// Sends one raw RDT command over the camera session and returns the device status plus the
++// raw answer (hex) - used to work out which command reads a recording back.
++func apiXiaomiRDT(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	src, cmdStr := q.Get("src"), q.Get("cmd")
++	if src == "" || cmdStr == "" {
++		http.Error(w, "src and cmd required", http.StatusBadRequest)
++		return
++	}
++	cmd, err := strconv.ParseUint(cmdStr, 0, 32)
++	if err != nil {
++		http.Error(w, "bad cmd", http.StatusBadRequest)
++		return
++	}
++	param, err := hex.DecodeString(q.Get("hex"))
++	if err != nil {
++		http.Error(w, "bad hex", http.StatusBadRequest)
++		return
++	}
++	timeout := 3
++	if s := q.Get("timeout"); s != "" {
++		if n, e := strconv.Atoi(s); e == nil && n > 0 && n <= 60 {
++			timeout = n
++		}
++	}
++
++	payload := make([]byte, 4+len(param))
++	binary.LittleEndian.PutUint32(payload, uint32(cmd))
++	copy(payload[4:], param)
++
++	resp := map[string]any{"cmd": cmd}
++	err = rdtExchange(src, func(ex rdtRawer) error {
++		status, data, e := ex.RDTRaw(uint32(cmd), payload, time.Duration(timeout)*time.Second)
++		resp["status"], resp["len"] = status, len(data)
++		if len(data) > 0 {
++			resp["hex"] = hex.EncodeToString(data[:min(len(data), 512)])
++		}
++		return e
++	})
++	if err != nil {
++		resp["error"] = err.Error()
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(resp)
++}
++
++// apiXiaomiRDTProbe: GET /api/xiaomi/rdtprobe?src=<stream>&start=<unix>&timeout=<sec>
++// Tries the plausible "read this recording" commands over one session and reports every answer.
++func apiXiaomiRDTProbe(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	src := q.Get("src")
++	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
++	if src == "" {
++		http.Error(w, "src required", http.StatusBadRequest)
++		return
++	}
++	timeout := 2
++	if s := q.Get("timeout"); s != "" {
++		if n, e := strconv.Atoi(s); e == nil && n > 0 && n <= 20 {
++			timeout = n
++		}
++	}
++
++	jsonParam, _ := json.Marshal(map[string]any{
++		"start": start, "offset": 0, "length": 4096, "channel": "0",
++	})
++
++	type variant struct {
++		name string
++		body []byte
++	}
++	mk := func(startAt int) []byte {
++		b := make([]byte, 20)
++		if start > 0 {
++			binary.LittleEndian.PutUint32(b[startAt:], uint32(start))
++		}
++		return b
++	}
++	variants := []variant{
++		{"empty", nil},
++		{"start4", mk(0)},
++		{"start16", mk(12)},
++		{"start4len", func() []byte {
++			b := make([]byte, 16)
++			if start > 0 {
++				binary.LittleEndian.PutUint32(b, uint32(start))
++			}
++			binary.LittleEndian.PutUint32(b[4:], 0)      // offset
++			binary.LittleEndian.PutUint32(b[8:], 65536)  // length
++			binary.LittleEndian.PutUint32(b[12:], 0)     // channel
++			return b
++		}()},
++		{"json", pad4(jsonParam)},
++	}
++
++	cmds := []uint32{5, 7, 8, 9, 10, 12, 13}
++	if s := q.Get("cmds"); s != "" {
++		cmds = cmds[:0]
++		for _, part := range strings.Split(s, ",") {
++			if n, e := strconv.ParseUint(strings.TrimSpace(part), 0, 32); e == nil {
++				cmds = append(cmds, uint32(n))
++			}
++		}
++	}
++	if v := q.Get("variant"); v != "" {
++		kept := variants[:0]
++		for _, item := range variants {
++			if v == "all" || item.name == v {
++				kept = append(kept, item)
++			}
++		}
++		variants = kept
++	}
++	if s := q.Get("hexs"); s != "" {
++		variants = variants[:0]
++		for i, part := range strings.Split(s, ",") {
++			body, e := hex.DecodeString(strings.TrimSpace(part))
++			if e != nil {
++				continue
++			}
++			variants = append(variants, variant{fmt.Sprintf("hex%d:%d", i, len(body)), body})
++		}
++	}
++
++	results := make([]map[string]any, 0, 32)
++	err := rdtExchange(src, func(ex rdtRawer) error {
++		for _, cmd := range cmds {
++			for _, v := range variants {
++				payload := make([]byte, 4+len(v.body))
++				binary.LittleEndian.PutUint32(payload, cmd)
++				copy(payload[4:], v.body)
++				status, data, e := ex.RDTRaw(cmd, payload, time.Duration(timeout)*time.Second)
++				item := map[string]any{
++					"cmd": cmd, "variant": v.name, "status": status, "len": len(data),
++				}
++				if len(data) > 0 {
++					item["hex"] = hex.EncodeToString(data[:min(len(data), 96)])
++				}
++				if e != nil {
++					item["error"] = e.Error()
++				}
++				results = append(results, item)
++			}
++		}
++		return nil
++	})
++
++	resp := map[string]any{"src": src, "start": start, "results": results}
++	if err != nil {
++		resp["error"] = err.Error()
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(resp)
++}
++
++// rdtCollector is a MISS session that can collect raw RDT messages regardless of command code.
++type rdtCollector interface {
++	RDTCollect(cmd uint32, payload []byte, timeout time.Duration) ([]miss.CommandAnswer, error)
++}
++
++// apiXiaomiRDTCollect: GET /api/xiaomi/rdtcollect?src=&cmd=15&hex=<payload>&timeout=3
++// Sends one RDT command and returns every RDT message that comes back, whatever its code.
++func apiXiaomiRDTCollect(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	src := q.Get("src")
++	cmd, err := strconv.ParseUint(q.Get("cmd"), 0, 32)
++	if src == "" || err != nil {
++		http.Error(w, "src and cmd required", http.StatusBadRequest)
++		return
++	}
++	param, err := hex.DecodeString(q.Get("hex"))
++	if err != nil {
++		http.Error(w, "bad hex", http.StatusBadRequest)
++		return
++	}
++	timeout := 3.0
++	if s := q.Get("timeout"); s != "" {
++		if v, e := strconv.ParseFloat(s, 64); e == nil && v > 0.2 && v <= 20 {
++			timeout = v
++		}
++	}
++
++	payload := make([]byte, 4+len(param))
++	binary.LittleEndian.PutUint32(payload, uint32(cmd))
++	copy(payload[4:], param)
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++	lister, closeSession, err := openSDLister(stream)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer closeSession()
++	collector, ok := lister.(rdtCollector)
++	if !ok {
++		http.Error(w, "no RDT", http.StatusBadGateway)
++		return
++	}
++
++	msgs, err := collector.RDTCollect(uint32(cmd), payload, time.Duration(timeout*float64(time.Second)))
++	list := make([]string, 0, len(msgs))
++	for _, m := range msgs {
++		list = append(list, fmt.Sprintf("0x%X:%d:%s",
++			m.Code, len(m.Data), hex.EncodeToString(m.Data[:min(len(m.Data), 64)])))
++	}
++	resp := map[string]any{"cmd": cmd, "n": len(msgs), "messages": list}
++	if err != nil {
++		resp["error"] = err.Error()
++	}
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(resp)
++}
++
++func pad4(b []byte) []byte {
++	if n := (len(b) + 3) &^ 3; n != len(b) {
++		return append(b, make([]byte, n-len(b))...)
++	}
++	return b
++}
++
++// mediaPuller is a MISS session that can play a recording and hand back its packets.
++type mediaPuller interface {
++	StartPlayback(at, speed, channel string) error
++	StopMedia() error
++	ReadPacket() (*miss.Packet, error)
++}
++
++// apiXiaomiPullTest: GET /api/xiaomi/pulltest?src=&start=<unix>&speed=16&sec=20
++// Plays the recording straight off the MISS session (no MP4/HTTP in between) and reports how
++// many packets really arrive - this tells whether the camera thins frames at high speed.
++func apiXiaomiPullTest(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	src, start := q.Get("src"), q.Get("start")
++	if src == "" || start == "" {
++		http.Error(w, "src and start required", http.StatusBadRequest)
++		return
++	}
++	speed := q.Get("speed")
++	if speed == "" {
++		speed = "1"
++	}
++	sec, _ := strconv.Atoi(q.Get("sec"))
++	if sec <= 0 || sec > 120 {
++		sec = 20
++	}
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++	lister, closeSession, err := openSDLister(stream)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer closeSession()
++	p, ok := lister.(mediaPuller)
++	if !ok {
++		http.Error(w, "no puller", http.StatusBadGateway)
++		return
++	}
++
++	_ = p.StopMedia()
++	if err = p.StartPlayback(start, speed, "0"); err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++
++	deadline := time.Now().Add(time.Duration(sec) * time.Second)
++	frames, total, keys := 0, 0, 0
++	var firstTs, lastTs uint64
++	perSec := []int{}
++	secFrames := 0
++	lastSec := time.Now()
++	for time.Now().Before(deadline) {
++		pkt, e := p.ReadPacket()
++		if e != nil {
++			break
++		}
++		if frames == 0 {
++			firstTs = pkt.Timestamp
++		}
++		lastTs = pkt.Timestamp
++		frames++
++		total += len(pkt.Payload)
++		if pkt.Flags&1 != 0 {
++			keys++
++		}
++		secFrames++
++		if time.Since(lastSec) >= time.Second {
++			perSec = append(perSec, secFrames)
++			secFrames, lastSec = 0, time.Now()
++		}
++	}
++	if secFrames > 0 {
++		perSec = append(perSec, secFrames)
++	}
++	_ = p.StopMedia()
++
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(map[string]any{
++		"frames": frames, "bytes": total, "keys": keys, "sec": sec, "speed": speed,
++		"tsFirst": firstTs, "tsLast": lastTs, "arrivalsPerSec": perSec,
++	})
++}
++
++// cmdExchanger is a MISS session that can send an arbitrary command and collect its answers.
++type cmdExchanger interface {
++	CommandExchange(code uint32, payload []byte, timeout time.Duration) ([]miss.CommandAnswer, error)
++}
++
++// apiXiaomiCmdScan: GET /api/xiaomi/cmdscan?src=&from=0x10F&to=0x125&json=<payload>&timeout=1.5
++// Sends every command code in the range with the same payload and reports which ones answer.
++func apiXiaomiCmdScan(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	src := q.Get("src")
++	if src == "" {
++		http.Error(w, "src required", http.StatusBadRequest)
++		return
++	}
++	from, err1 := strconv.ParseUint(q.Get("from"), 0, 32)
++	to, err2 := strconv.ParseUint(q.Get("to"), 0, 32)
++	if err1 != nil || err2 != nil || to < from || to-from > 64 {
++		http.Error(w, "bad range", http.StatusBadRequest)
++		return
++	}
++	timeout := 1.5
++	if s := q.Get("timeout"); s != "" {
++		if v, e := strconv.ParseFloat(s, 64); e == nil && v > 0.2 && v <= 20 {
++			timeout = v
++		}
++	}
++	payload := []byte(q.Get("json"))
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++	lister, closeSession, err := openSDLister(stream)
++	if err != nil {
++		http.Error(w, err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer closeSession()
++	ex, ok := lister.(cmdExchanger)
++	if !ok {
++		http.Error(w, "no command channel", http.StatusBadGateway)
++		return
++	}
++
++	results := make([]map[string]any, 0, to-from+1)
++	for code := uint32(from); code <= uint32(to); code++ {
++		answers, e := ex.CommandExchange(code, payload, time.Duration(timeout*float64(time.Second)))
++		item := map[string]any{"cmd": fmt.Sprintf("0x%X", code), "n": len(answers)}
++		if len(answers) > 0 {
++			list := make([]string, 0, len(answers))
++			for _, a := range answers {
++				list = append(list, fmt.Sprintf("0x%X:%d:%s",
++					a.Code, len(a.Data), hex.EncodeToString(a.Data[:min(len(a.Data), 64)])))
++			}
++			item["answers"] = list
++		}
++		if e != nil {
++			item["error"] = e.Error()
++		}
++		results = append(results, item)
++	}
++
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(map[string]any{
++		"src": src, "from": fmt.Sprintf("0x%X", from), "to": fmt.Sprintf("0x%X", to), "results": results,
++	})
++}
++
++func openSDLister(stream *streams.Stream) (sdLister, func(), error) {
++	for _, conn := range stream.Conns() {
++		if l, ok := conn.(sdLister); ok {
++			return l, func() {}, nil
++		}
++	}
++
++	var src string
++	for _, s := range stream.Sources() {
++		if strings.HasPrefix(s, "xiaomi://") {
++			src = s
++			break
++		}
++	}
++	if src == "" {
++		return nil, nil, errors.New("xiaomi: SD: no xiaomi source")
++	}
++	rawURL, err := getCameraURLForSource(src)
++	if err != nil {
++		return nil, nil, err
++	}
++	client, err := miss.NewClient(rawURL)
++	if err != nil {
++		return nil, nil, err
++	}
++	return client, func() { _ = client.Close() }, nil
++}
++
+ func apiXiaomi(w http.ResponseWriter, r *http.Request) {
+ 	switch r.Method {
+ 	case "GET":
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..f412cf8 100644
+index 3113632..8c792af 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
-@@ -203,6 +203,15 @@ func (c *Client) StartAudio() error {
+@@ -4,10 +4,17 @@ import (
+ 	"bytes"
+ 	"encoding/binary"
+ 	"encoding/hex"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"math/bits"
+ 	"net"
+ 	"net/url"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/tutk"
+@@ -55,7 +62,27 @@ func NewClient(rawURL string) (*Client, error) {
+ 	var conn Conn
+ 	switch s := query.Get("vendor"); s {
+ 	case "cs2":
+-		conn, err = cs2.Dial(u.Host, query.Get("transport"))
++		// p2p=cloud: the camera is not on our LAN. Ask the CS2 rendezvous
++		// servers from init_string where it is, then punch it. Without the
++		// flag everything stays on the LAN handshake (backward compatible).
++		if query.Get("p2p") == "cloud" || query.Get("p2p") == "relay" {
++			if query.Get("p2p_servers") == "" {
++				err = errors.New("miss: cs2 cloud: no p2p_servers")
++				break
++			}
++			servers := strings.Split(query.Get("p2p_servers"), ",")
++			if query.Get("p2p") == "relay" {
++				conn, err = cs2.DialRelay(query.Get("p2p_id"), servers)
++				break
++			}
++			conn, err = cs2.DialServers(
++				query.Get("p2p_id"),
++				servers,
++				query.Get("transport"),
++			)
++		} else {
++			conn, err = cs2.Dial(u.Host, query.Get("transport"))
++		}
+ 	case "tutk":
+ 		conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
+ 	default:
+@@ -72,13 +99,88 @@ func NewClient(rawURL string) (*Client, error) {
+ 		return nil, err
+ 	}
+ 
+-	return &Client{Conn: conn, key: key, model: model}, nil
++	id := query.Get("did") // the recordings cache key: the camera (the app knows its did)
++	if id == "" {
++		id = query.Get("uid")
++	}
++	client := &Client{Conn: conn, key: key, model: model, uid: id}
++	client.startCommandLoop()
++	client.startRDTLoop()
++	return client, nil
++}
++
++// startCommandLoop drains command responses (e.g. motor 0x113 / playback 0x10E), otherwise
++// the cs2 command channel overflows and the stream breaks with "pop buffer is full".
++// CommandAnswer is one answer of the cs2 command channel.
++type CommandAnswer struct {
++	Code uint32
++	Data []byte
++}
++
++// CommandExchange sends a raw command (big endian code + payload) and collects every answer
++// that arrives within timeout. Used to probe commands the plugin may use for file downloads.
++func (c *Client) CommandExchange(code uint32, payload []byte, timeout time.Duration) ([]CommandAnswer, error) {
++	c.reqMu.Lock()
++	defer c.reqMu.Unlock()
++
++	ch := make(chan CommandAnswer, 16)
++	f := func(cmd uint32, data []byte) {
++		select {
++		case ch <- CommandAnswer{cmd, append([]byte(nil), data...)}:
++		default:
++		}
++	}
++	c.onCommand.Store(&f)
++	defer c.onCommand.Store(nil)
++
++	data := binary.BigEndian.AppendUint32(nil, code)
++	data = append(data, payload...)
++	if err := c.WriteCommand(data); err != nil {
++		return nil, err
++	}
++
++	var out []CommandAnswer
++	deadline := time.After(timeout)
++	for {
++		select {
++		case a := <-ch:
++			out = append(out, a)
++		case <-deadline:
++			return out, nil
++		}
++	}
++}
++
++func (c *Client) startCommandLoop() {
++	go func() {
++		for {
++			cmd, data, err := c.Conn.ReadCommand()
++			if err != nil {
++				return
++			}
++			cmd = bits.ReverseBytes32(cmd) // cs2 ReadCommand reads the big endian code as little endian
++			if cmd == cmdEncoded {
++				if data, err = crypto.Decode(data, c.key); err == nil && len(data) >= 4 {
++					cmd, data = binary.BigEndian.Uint32(data), data[4:]
++				}
++			}
++			if f := c.onCommand.Load(); f != nil {
++				(*f)(cmd, data)
++			}
++		}
++	}()
+ }
+ 
+ type Client struct {
+ 	Conn
+ 	key   []byte
+ 	model string
++	uid   string // the camera's did (or P2P id): the recordings cache key
++
++	reqMu     sync.Mutex
++	rdtMu     sync.Mutex  // one RDT request at a time
++	rdt       chan []byte // decrypted RDT messages (rdt.go)
++	onCommand atomic.Pointer[func(cmd uint32, data []byte)]
+ }
+ 
+ const (
+@@ -193,6 +295,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+ 	return c.WriteCommand(data)
+ }
+ 
++const (
++	playbackSearch = 70 // seconds back to search for the file start (files are ~61 s)
++)
++
++// StartPlayback plays SD card recordings from unix time `at` (seconds) at speed
++// (1, 2, 4, 8, 16), like the Mi Home plugin (MISS_CMD_PLAYBACK_REQ). The camera needs the
++// exact start of a recorded file (files are ~60 s, one after another): playback starts at
++// the beginning of the file with `at` (with offset > 0 the camera sends one frame and stops).
++func (c *Client) StartPlayback(at, speed, channel string) error {
++	target, err := strconv.ParseInt(at, 10, 64)
++	if err != nil {
++		return err
++	}
++	if speed == "" {
++		speed = "1"
++	}
++	if channel == "" {
++		channel = "0"
++	}
++	request := func(start int64) string {
++		return fmt.Sprintf(
++			`{"sessionid":%d,"starttime":%d,"endtime":0,"autoswitchtolive":0,"offset":0,"speed":%s,"avchannelmerge":1,"channel":%s}`,
++			start, start, speed, channel)
++	}
++	predicted, candidates := recordings.candidates(c.uid, target)
++	for _, start := range predicted {
++		found, file, err := c.playbackBatch([]int64{start}, request)
++		if err != nil {
++			return err
++		}
++		if found != 0 {
++			recordings.add(c.uid, file)
++			return nil
++		}
++	}
++	for len(candidates) > 0 {
++		n := min(len(candidates), playbackBatch)
++		batch := candidates[:n]
++		candidates = candidates[n:]
++		found, file, err := c.playbackBatch(batch, request)
++		if err != nil {
++			return err
++		}
++		if found == 0 {
++			continue
++		}
++		recordings.add(c.uid, file)
++		if found != batch[n-1] {
++			// later requests of the batch (other seconds) came after it: ask for it again,
++			// so the camera surely plays this file
++			if _, _, err = c.playbackBatch([]int64{found}, request); err != nil {
++				return err
++			}
++		}
++		return nil
++	}
++	return errors.New("miss: no recording at this time")
++}
++
++const playbackBatch = 4
++
++// playbackBatch sends playback requests for the starts and waits for all the answers;
++// found - the start for which the camera has a file (0: none).
++func (c *Client) playbackBatch(starts []int64, request func(int64) string) (found int64, file recording, err error) {
++	c.reqMu.Lock()
++	defer c.reqMu.Unlock()
++	type answer struct {
++		ID        int64  `json:"id"`
++		Status    string `json:"status"`
++		StartTime int64  `json:"starttime"`
++		Duration  int64  `json:"duration"`
++	}
++	ch := make(chan answer, 4*len(starts))
++	f := func(code uint32, data []byte) {
++		if code != cmdPlaybackRes {
++			return
++		}
++		var a answer
++		if json.Unmarshal(bytes.TrimRight(data, "\x00 "), &a) == nil {
++			select {
++			case ch <- a:
++			default:
++			}
++		}
++	}
++	c.onCommand.Store(&f)
++	defer c.onCommand.Store(nil)
++	pending := map[int64]bool{}
++	for _, start := range starts {
++		pending[start] = true
++		data := binary.BigEndian.AppendUint32(nil, cmdPlaybackReq)
++		data = append(data, request(start)...)
++		if err = c.WriteCommand(data); err != nil {
++			return 0, recording{}, err
++		}
++	}
++	timeout := time.After(time.Duration(2+len(starts)/5) * time.Second)
++	for len(pending) > 0 {
++		select {
++		case a := <-ch:
++			if !pending[a.ID] {
++				continue // an old answer
++			}
++			delete(pending, a.ID)
++			debugf("playback %d: %s %d+%d", a.ID, a.Status, a.StartTime, a.Duration)
++			if a.Status == "filefound" {
++				found, file = a.ID, recording{start: a.StartTime, duration: a.Duration}
++			}
++		case <-timeout:
++			if found != 0 {
++				return found, file, nil
++			}
++			return 0, recording{}, fmt.Errorf("miss: no answer to %d playback requests", len(pending))
++		}
++	}
++	return found, file, nil
++}
++
++// recordings - the recorded files found so far, per camera: the next searches try the
++// predicted file starts first (usually one request instead of up to 70).
++var recordings = &recordingCache{files: map[string][]recording{}}
++
++type recording struct{ start, duration int64 }
++
++type recordingCache struct {
++	mu    sync.Mutex
++	files map[string][]recording // sorted by start
++}
++
++func (r *recordingCache) add(uid string, f recording) {
++	if f.start == 0 {
++		return
++	}
++	if f.duration <= 0 {
++		f.duration = 60
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	list := r.files[uid]
++	for _, g := range list {
++		if g.start == f.start {
++			return
++		}
++	}
++	list = append(list, f)
++	sort.Slice(list, func(i, j int) bool { return list[i].start < list[j].start })
++	r.files[uid] = trimRecordings(list)
++}
++
++const maxRecordings = 50000
++
++func trimRecordings(list []recording) []recording {
++	if len(list) > maxRecordings {
++		list = list[len(list)-maxRecordings:]
++	}
++	return list
++}
++
++// merge sets the files of the camera's SD card list (sorted): it is complete for its time
++// range, the files known before outside the range stay.
++func (r *recordingCache) merge(uid string, list []recording) {
++	if len(list) == 0 {
++		return
++	}
++	from, to := list[0].start, list[len(list)-1].start
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	var out []recording
++	for _, f := range r.files[uid] {
++		if f.start < from {
++			out = append(out, f)
++		}
++	}
++	out = append(out, list...)
++	for _, f := range r.files[uid] {
++		if f.start > to {
++			out = append(out, f)
++		}
++	}
++	r.files[uid] = trimRecordings(out)
++}
++
++// candidates returns the starts to try for target: predicted - the known file with target
++// and the starts predicted from the nearest known files; rest - the other seconds of the
++// search window.
++func (r *recordingCache) candidates(uid string, target int64) (predicted, rest []int64) {
++	r.mu.Lock()
++	list := append([]recording(nil), r.files[uid]...)
++	r.mu.Unlock()
++	var out []int64
++	seen := map[int64]bool{}
++	addStart := func(s int64) {
++		if s <= target && s > target-playbackSearch && !seen[s] {
++			seen[s] = true
++			out = append(out, s)
++		}
++	}
++
++	var before, after *recording
++	for i := range list {
++		f := &list[i]
++		if f.start <= target && target < f.start+f.duration {
++			addStart(f.start) // a known file
++		}
++		if f.start <= target {
++			before = f
++		} else if after == nil {
++			after = f
++		}
++	}
++	if before != nil { // files follow the known one: start+duration, then ~60 s each
++		s := before.start + before.duration
++		for s+60 <= target {
++			s += 60
++		}
++		for _, d := range []int64{0, 1, 2, -1, 3, 4, -2} {
++			addStart(s + d)
++		}
++	}
++	if after != nil { // files before the known one, ~60 s each
++		s := after.start - 60
++		for s > target {
++			s -= 60
++		}
++		for _, d := range []int64{0, -1, -2, 1, -3, -4, 2} {
++			addStart(s + d)
++		}
++	}
++	predicted = out
++	out = nil
++	for s := target; s > target-playbackSearch; s-- {
++		addStart(s)
++	}
++	return predicted, out
++}
++
++// Recording - a recorded file on the camera's SD card (unix seconds).
++type Recording struct {
++	Start    int64 `json:"start"`
++	Duration int64 `json:"duration"`
++}
++
++// RecordingsBetween returns the known files of the camera (did) that overlap from..to.
++func RecordingsBetween(did string, from, to int64) []Recording {
++	recordings.mu.Lock()
++	defer recordings.mu.Unlock()
++	var out []Recording
++	for _, f := range recordings.files[did] {
++		if f.start < to && f.start+f.duration > from {
++			out = append(out, Recording{f.start, f.duration})
++		}
++	}
++	return out
++}
++
+ func (c *Client) StopMedia() error {
+ 	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
+ 	return c.WriteCommand(data)
+@@ -203,17 +560,33 @@ func (c *Client) StartAudio() error {
  	return c.WriteCommand(data)
  }
  
@@ -127,27 +1366,113 @@ index 3113632..f412cf8 100644
  func (c *Client) StartSpeaker() error {
  	data := binary.BigEndian.AppendUint32(nil, cmdSpeakerStartReq)
  	return c.WriteCommand(data)
+ }
+ 
++// StopSpeaker closes the camera speaker. Safe to call when it was never
++// opened: the camera ignores the extra command.
++func (c *Client) StopSpeaker() error {
++	data := binary.BigEndian.AppendUint32(nil, cmdSpeakerStop)
++	return c.WriteCommand(data)
++}
++
+ // SpeakerCodec if the camera model has a non-standard two-way codec.
+ func (c *Client) SpeakerCodec() uint32 {
+ 	switch c.model {
+ 	case ModelDafang, ModelXiaofang, "isa.camera.hlc6":
+ 		return codecPCM
+-	case "chuangmi.camera.72ac1":
++	case "chuangmi.camera.72ac1", "xiaomi.camera.069a03":
+ 		return codecOPUS
+ 	}
+ 	return 0
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
-index 2c1b395..a01f7a5 100644
+index 2c1b395..d834e98 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
 +++ b/pkg/xiaomi/miss/cs2/conn.go
-@@ -23,10 +23,15 @@ func Dial(host, transport string) (*Conn, error) {
+@@ -17,26 +17,38 @@ func Dial(host, transport string) (*Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	return newConn(conn), nil
++}
+ 
++func newConn(conn net.Conn) *Conn {
+ 	_, isTCP := conn.(*tcpConn)
++	_, isRelay := conn.(*relayConn)
+ 
  	c := &Conn{
- 		Conn:  conn,
- 		isTCP: isTCP,
+-		Conn:  conn,
+-		isTCP: isTCP,
++		Conn:    conn,
++		isTCP:   isTCP,
++		isRelay: isRelay,
 +		// [MiHomeHub] channel 3 carries audio from devices that need cmdAudioStart
 +		// (xiaomi.wifispeaker.x6a); upstream leaves it nil. Share channel 2's pop
 +		// queue so audio packets surface on the same ReadPacket as video.
  		channels: [4]*dataChannel{
- 			newDataChannel(0, 10), nil, newDataChannel(250, 100), nil,
+-			newDataChannel(0, 10), nil, newDataChannel(250, 100), nil,
++			newDataChannel(0, 10), newDataChannel(250, 100), newDataChannel(250, 100), nil,
  		},
  	}
 +	c.channels[3] = newDataChannel(50, 0)
 +	c.channels[3].popBuf = c.channels[2].popBuf
  	go c.worker()
- 	return c, nil
+-	return c, nil
++	return c
  }
-@@ -131,6 +136,13 @@ func (c *Conn) worker() {
+ 
+ type Conn struct {
+ 	net.Conn
+-	isTCP bool
++	isTCP   bool
++	isRelay bool
+ 
+ 	err    error
+ 	seqCh0 uint16
++	seqCh1 uint16
+ 	seqCh3 uint16
+ 
+ 	channels [4]*dataChannel
+@@ -57,12 +69,11 @@ const (
+ 	msgDrwAck    = 0xD1
+ 	msgPing      = 0xE0
+ 	msgPong      = 0xE1
+-	msgClose     = 0xF0
++	msgDevClose  = 0xF0
+ 	msgCloseAck  = 0xF1
+ )
+ 
+-func handshake(host, transport string) (net.Conn, error) {
+-	conn, err := newUDPConn(host, 32108)
++func handshake(host, transport string) (net.Conn, error) {	conn, err := newUDPConn(host, 32108)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -106,9 +117,23 @@ func handshake(host, transport string) (net.Conn, error) {
+ 	return conn, nil
+ }
+ 
++// Close tells the camera that the session is over, so it accepts a new one right away
++// (cameras allow only one session and otherwise wait for a timeout).
++func (c *Conn) Close() error {
++	if !c.isTCP {
++		for i := 0; i < 3; i++ {
++			_, _ = c.Conn.Write([]byte{magic, msgDevClose, 0, 0})
++		}
++	}
++	return c.Conn.Close()
++}
++
+ func (c *Conn) worker() {
+ 	defer func() {
+ 		c.channels[0].Close()
++		if c.channels[1] != nil {
++			c.channels[1].Close()
++		}
+ 		c.channels[2].Close()
+ 	}()
+ 
+@@ -131,6 +156,13 @@ func (c *Conn) worker() {
  		switch buf[1] {
  		case msgDrw:
  			ch := buf[5]
@@ -161,7 +1486,75 @@ index 2c1b395..a01f7a5 100644
  			channel := c.channels[ch]
  
  			if c.isTCP {
-@@ -265,7 +277,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
+@@ -163,7 +195,10 @@ func (c *Conn) worker() {
+ 
+ 		case msgPing:
+ 			_, _ = c.Conn.Write([]byte{magic, msgPong, 0, 0})
+-		case msgPong, msgP2PRdyUDP, msgP2PRdyTCP, msgClose, msgCloseAck: // skip it
++		case msgDevClose:
++			c.err = fmt.Errorf("%s: closed by camera", "cs2")
++			return
++		case msgPong, msgP2PRdyUDP, msgP2PRdyTCP, msgCloseAck, msgP2PReqAck, msgPunchTo, msgP2PReq: // skip it
+ 		case msgDrwAck: // only for UDP
+ 			if c.cmdAck != nil {
+ 				c.cmdAck()
+@@ -175,6 +210,9 @@ func (c *Conn) worker() {
+ }
+ 
+ func (c *Conn) Protocol() string {
++	if c.isRelay {
++		return "cs2+relay"
++	}
+ 	if c.isTCP {
+ 		return "cs2+tcp"
+ 	}
+@@ -216,6 +254,11 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+ 
+ 	var repeat atomic.Int32
+ 	repeat.Store(5)
++	if c.isRelay {
++		// [MiHomeHub] relay sessions link slowly: the reference relay client
++		// keeps re-sending the login for ~15s instead of giving up at 5s.
++		repeat.Store(20)
++	}
+ 
+ 	timeout := time.NewTicker(time.Second)
+ 	defer timeout.Stop()
+@@ -242,6 +285,33 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+ 
+ const hdrSize = 32
+ 
++// ReadRDT returns the next message of the RDT channel (encrypted by the caller's key).
++func (c *Conn) ReadRDT() ([]byte, error) {
++	data, ok := c.channels[1].Pop()
++	if !ok {
++		return nil, c.Error()
++	}
++	return data, nil
++}
++
++// WriteRDT sends a message on the RDT channel (size + data, like the camera's messages).
++func (c *Conn) WriteRDT(data []byte) error {
++	c.cmdMu.Lock()
++	defer c.cmdMu.Unlock()
++	req := make([]byte, 12+len(data))
++	req[0] = magic
++	req[1] = msgDrw
++	binary.BigEndian.PutUint16(req[2:], uint16(8+len(data)))
++	req[4] = magicDrw
++	req[5] = 1
++	binary.BigEndian.PutUint16(req[6:], c.seqCh1)
++	c.seqCh1++
++	binary.BigEndian.PutUint32(req[8:], uint32(len(data)))
++	copy(req[12:], data)
++	_, err := c.Conn.Write(req)
++	return err
++}
++
+ func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
+ 	data, ok := c.channels[2].Pop()
+ 	if !ok {
+@@ -265,7 +335,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
  	c.seqCh3++
  	binary.BigEndian.PutUint32(req[8:], n)
  	copy(req[offset:], hdr)
@@ -172,24 +1565,1560 @@ index 2c1b395..a01f7a5 100644
  
  	_, err := c.Conn.Write(req)
  	return err
-diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index dcea284..ecdcb43 100644
---- a/pkg/xiaomi/miss/producer.go
-+++ b/pkg/xiaomi/miss/producer.go
-@@ -32,6 +32,12 @@ func Dial(rawURL string) (core.Producer, error) {
- 		return nil, err
- 	}
- 
-+	// [MiHomeHub] xiaomi.wifispeaker.x6a only sends audio after an explicit
-+	// cmdAudioStart on the same MISS session (enableaudio=1 is not enough).
-+	if query.Get("startaudio") == "1" {
-+		_ = client.StartAudio()
+diff --git a/pkg/xiaomi/miss/cs2/relay.go b/pkg/xiaomi/miss/cs2/relay.go
+new file mode 100644
+index 0000000..a098139
+--- /dev/null
++++ b/pkg/xiaomi/miss/cs2/relay.go
+@@ -0,0 +1,1020 @@
++package cs2
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"strconv"
++	"sync"
++	"time"
++)
++
++// CS2 cloud relay (relay-media). Flow, as implemented by the Mi Home app and
++// verified against a working third-party client:
++//
++//	0x20 (p2p_id + timestamp) + 0x67 x3 to every rendezvous server :32100
++//	-> 0x01 (our STUN mapping), 0x40 (camera addresses), 0x82 (media endpoint + 4B token)
++//	0x83 (token + block17 + zeros7) x4 and 0x70 (empty) to every 0x82 endpoint
++//	-> 0x71 from the chosen media server
++//	0x72 -> 0x73 {nonce4, port BE}
++//	0x80 x5 (block17 + 0000 + 02 + portLE + ipREV + zeros8 + nonce4) to every server
++//	0x83 (nonce + block17 + zeros7) x10 to the session port
++//	-> 0x84 and/or 0x28 from the session server, echo 0x28 (flag 02 + our local sockaddr)
++//	-> 0xF9 auth carrying the session endpoint, media follows
++//
++// Two details cost the most time: the 0x20 tail must be a big-endian timestamp
++// (a sockaddr there makes the relay answer ff000000 and never join), and the
++// 0x83 punch must echo the per-session token/nonce instead of a random value.
++
++const (
++	msgRlyListReq  = 0x67
++	msgRlyTo       = 0x82
++	msgRlyPkt      = 0x83
++	msgRlyHello    = 0x70
++	msgRlyHelloAck = 0x71
++	msgRlyPort     = 0x72
++	msgRlyPortAck  = 0x73
++	msgRlyReq      = 0x80
++	msgRlyReady    = 0x84
++	msgMissSetup   = 0x28
++
++	relayPort = 25000
++)
++
++func buildFrame(msgType byte, payload []byte) []byte {
++	b := make([]byte, 4+len(payload))
++	b[0] = magic
++	b[1] = msgType
++	binary.BigEndian.PutUint16(b[2:4], uint16(len(payload)))
++	copy(b[4:], payload)
++	return b
++}
++
++func buildAddrBlock(ip net.IP, port int) []byte {
++	b := make([]byte, 16)
++	v4 := ip.To4()
++	if v4 == nil {
++		return b
++	}
++	b[0], b[1] = 0x00, 0x02
++	b[2] = byte(port)
++	b[3] = byte(port >> 8)
++	b[4], b[5], b[6], b[7] = v4[3], v4[2], v4[1], v4[0]
++	return b
++}
++
++// ---- CS2-Network proprietary stream cipher (0xF9 auth only) ----
++
++const cs2CryptoKey = "SSD@cs2-network."
++
++var cs2LookupTable = [256]byte{
++	0x7c, 0x9c, 0xe8, 0x4a, 0x13, 0xde, 0xdc, 0xb2, 0x2f, 0x21, 0x23, 0xe4, 0x30, 0x7b, 0x3d, 0x8c,
++	0xbc, 0x0b, 0x27, 0x0c, 0x3c, 0xf7, 0x9a, 0xe7, 0x08, 0x71, 0x96, 0x00, 0x97, 0x85, 0xef, 0xc1,
++	0x1f, 0xc4, 0xdb, 0xa1, 0xc2, 0xeb, 0xd9, 0x01, 0xfa, 0xba, 0x3b, 0x05, 0xb8, 0x15, 0x87, 0x83,
++	0x28, 0x72, 0xd1, 0x8b, 0x5a, 0xd6, 0xda, 0x93, 0x58, 0xfe, 0xaa, 0xcc, 0x6e, 0x1b, 0xf0, 0xa3,
++	0x88, 0xab, 0x43, 0xc0, 0x0d, 0xb5, 0x45, 0x38, 0x4f, 0x50, 0x22, 0x66, 0x20, 0x7f, 0x07, 0x5b,
++	0x14, 0x98, 0x1d, 0x9b, 0xa7, 0x2a, 0xb9, 0xa8, 0xcb, 0xf1, 0xfc, 0x49, 0x47, 0x06, 0x3e, 0xb1,
++	0x0e, 0x04, 0x3a, 0x94, 0x5e, 0xee, 0x54, 0x11, 0x34, 0xdd, 0x4d, 0xf9, 0xec, 0xc7, 0xc9, 0xe3,
++	0x78, 0x1a, 0x6f, 0x70, 0x6b, 0xa4, 0xbd, 0xa9, 0x5d, 0xd5, 0xf8, 0xe5, 0xbb, 0x26, 0xaf, 0x42,
++	0x37, 0xd8, 0xe1, 0x02, 0x0a, 0xae, 0x5f, 0x1c, 0xc5, 0x73, 0x09, 0x4e, 0x69, 0x24, 0x90, 0x6d,
++	0x12, 0xb3, 0x19, 0xad, 0x74, 0x8a, 0x29, 0x40, 0xf5, 0x2d, 0xbe, 0xa5, 0x59, 0xe0, 0xf4, 0x79,
++	0xd2, 0x4b, 0xce, 0x89, 0x82, 0x48, 0x84, 0x25, 0xc6, 0x91, 0x2b, 0xa2, 0xfb, 0x8f, 0xe9, 0xa6,
++	0xb0, 0x9e, 0x3f, 0x65, 0xf6, 0x03, 0x31, 0x2e, 0xac, 0x0f, 0x95, 0x2c, 0x5c, 0xed, 0x39, 0xb7,
++	0x33, 0x6c, 0x56, 0x7e, 0xb4, 0xa0, 0xfd, 0x7a, 0x81, 0x53, 0x51, 0x86, 0x8d, 0x9f, 0x77, 0xff,
++	0x6a, 0x80, 0xdf, 0xe2, 0xbf, 0x10, 0xd7, 0x75, 0x64, 0x57, 0x76, 0xf3, 0x55, 0xcd, 0xd0, 0xc8,
++	0x18, 0xe6, 0x36, 0x41, 0x62, 0xcf, 0x99, 0xf2, 0x32, 0x4c, 0x67, 0x60, 0x61, 0x92, 0xca, 0xd3,
++	0xea, 0x63, 0x7d, 0x16, 0xb6, 0x8e, 0xd4, 0x68, 0x35, 0xc3, 0x52, 0x9d, 0x46, 0x44, 0x1e, 0x17,
++}
++
++func deriveCryptoKey(key []byte) [4]byte {
++	var c [4]byte
++	n := len(key)
++	if n > 20 {
++		n = 20
++	}
++	for i := 0; i < n; i++ {
++		b := key[i]
++		c[0] += b
++		c[1] -= b
++		c[2] += b / 3
++		c[3] ^= b
++	}
++	return c
++}
++
++func selectTableElement(c [4]byte, prev byte) byte {
++	return cs2LookupTable[byte(prev+c[prev&3])]
++}
++
++func encryptP2P(plain []byte) []byte {
++	c := deriveCryptoKey([]byte(cs2CryptoKey))
++	out := make([]byte, len(plain))
++	var prev byte
++	for i, p := range plain {
++		out[i] = p ^ selectTableElement(c, prev)
++		prev = out[i]
++	}
++	return out
++}
++
++// ---- packet builders ----
++
++// buildCloudConnectTS is the relay-validated 0x20 form: block + zeros2 +
++// big-endian unix timestamp. The old sockaddr tail is kept separately because
++// the mainland clusters accepted it for direct punching.
++func buildCloudConnectTS(block []byte) []byte {
++	payload := make([]byte, 36)
++	copy(payload[0:20], block)
++	binary.BigEndian.PutUint32(payload[22:26], uint32(time.Now().Unix()))
++	return buildFrame(0x20, payload)
++}
++
++func buildCloudConnectSock(block []byte, ip net.IP, port uint16) []byte {
++	payload := make([]byte, 36)
++	copy(payload[0:20], block)
++	copy(payload[20:36], buildAddrBlock(ip, int(port)))
++	return buildFrame(0x20, payload)
++}
++
++var cloudAuthFlags = [16]byte{
++	0x00, 0x00, 0x00, 0x06, 0x00, 0x14, 0x00, 0x01,
++	0x00, 0x88, 0x00, 0x00, 0x7a, 0x00, 0x00, 0x00,
++}
++
++// buildCloudAuth encrypts the 84-byte 0xF9 plaintext. device may be nil for the
++// first auth; the relay-media handoff fills it with the session endpoint.
++func buildCloudAuth(block []byte, localIP net.IP, localPort uint16, device *net.UDPAddr, wanIP net.IP, wanPort uint16, sessionID uint32, connectMs uint16) []byte {
++	plain := make([]byte, 84)
++	copy(plain[0:20], block)
++	copy(plain[20:36], cloudAuthFlags[:])
++	if sessionID != 0 {
++		binary.BigEndian.PutUint32(plain[20:24], sessionID)
++	}
++	plain[23] = 0x01
++	if connectMs != 0 {
++		binary.BigEndian.PutUint16(plain[28:30], connectMs)
++	} else {
++		binary.BigEndian.PutUint16(plain[28:30], uint16(time.Now().UnixNano()))
++	}
++	if v4 := localIP.To4(); v4 != nil && localPort != 0 {
++		plain[36], plain[37] = 0x00, 0x02
++		binary.LittleEndian.PutUint16(plain[38:40], localPort)
++		plain[40], plain[41], plain[42], plain[43] = v4[3], v4[2], v4[1], v4[0]
++	}
++	if wanIP == nil || wanPort == 0 {
++		wanIP, wanPort = localIP, localPort
++	}
++	if v4 := wanIP.To4(); v4 != nil && wanPort != 0 {
++		plain[52], plain[53] = 0x00, 0x02
++		binary.LittleEndian.PutUint16(plain[54:56], wanPort)
++		plain[56], plain[57], plain[58], plain[59] = v4[3], v4[2], v4[1], v4[0]
++	}
++	if device != nil {
++		if v4 := device.IP.To4(); v4 != nil && device.Port != 0 {
++			plain[68], plain[69] = 0x00, 0x02
++			binary.LittleEndian.PutUint16(plain[70:72], uint16(device.Port))
++			plain[72], plain[73], plain[74], plain[75] = v4[3], v4[2], v4[1], v4[0]
++		}
++	}
++	return buildFrame(0xF9, encryptP2P(plain))
++}
++
++// relayReceiver reads from the shared socket while the relay handshake runs.
++type relayReceiver struct {
++	udp  *net.UDPConn
++	buf  []byte
++	last *net.UDPAddr
++}
++
++func (r *relayReceiver) recv(timeout time.Duration) ([]byte, *net.UDPAddr, error) {
++	_ = r.udp.SetReadDeadline(time.Now().Add(timeout))
++	for {
++		n, src, err := r.udp.ReadFromUDP(r.buf)
++		if err != nil {
++			return nil, nil, err
++		}
++		if n < 4 || r.buf[0] != magic {
++			continue
++		}
++		r.last = src
++		return r.buf[:n], src, nil
++	}
++}
++
++type handoffTok struct {
++	addr  *net.UDPAddr
++	token [4]byte
++}
++
++// dialRelay runs the relay-media handshake on an already bound UDP socket and
++// returns a connection whose peer is the relay's session port.
++func dialRelay(udp *net.UDPConn, localIP net.IP, localPort uint16, block []byte, servers []string) (net.Conn, error) {
++	started := time.Now()
++	rx := &relayReceiver{udp: udp, buf: make([]byte, 2048)}
++
++	serverAddrs := make([]*net.UDPAddr, 0, len(servers))
++	for _, s := range servers {
++		if addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s, strconv.Itoa(portP2PServer))); err == nil {
++			serverAddrs = append(serverAddrs, addr)
++		}
++	}
++	if len(serverAddrs) == 0 {
++		return nil, errors.New("cs2: relay: no servers")
 +	}
 +
- 	medias, err := probe(client, query.Get("audio") != "0")
++	sessionID := uint32(time.Now().UnixNano() & 0xffff)
++	req20 := buildCloudConnectTS(block)
++	req20s := buildCloudConnectSock(block, localIP, localPort)
++	reqF9 := buildCloudAuth(block, localIP, localPort, nil, nil, 0, sessionID, 0)
++	req67 := buildFrame(msgRlyListReq, block)
++	ping := []byte{magic, 0x00, 0x00, 0x00}
++	punch := buildFrame(0x41, block)
++
++	for _, sa := range serverAddrs {
++		_, _ = udp.WriteToUDP(ping, sa)
++		_, _ = udp.WriteToUDP(req20, sa)
++		_, _ = udp.WriteToUDP(req20s, sa)
++		_, _ = udp.WriteToUDP(reqF9, sa)
++	}
++	time.Sleep(250 * time.Millisecond)
++	for i := 0; i < 3; i++ {
++		for _, sa := range serverAddrs {
++			_, _ = udp.WriteToUDP(req67, sa)
++		}
++		time.Sleep(30 * time.Millisecond)
++	}
++
++	var toks []handoffTok
++	var seenTok = map[string]bool{}
++	var wanIP net.IP
++	var wanPort uint16
++	var camAddr *net.UDPAddr
++
++	collect := func(pkt []byte, src *net.UDPAddr) {
++		switch pkt[1] {
++		case 0x01:
++			if len(pkt) >= 12 {
++				wanPort = binary.LittleEndian.Uint16(pkt[6:8])
++				wanIP = net.IPv4(pkt[11], pkt[10], pkt[9], pkt[8])
++				debugCloudf("relay stun wan=%s:%d", wanIP, wanPort)
++			}
++		case msgRlyTo:
++			if len(pkt) < 24 {
++				return
++			}
++			body := pkt[4:]
++			addr := parseSockaddr(body[:16])
++			if addr == nil || !punchable(localIP, addr) {
++				return
++			}
++			var tk [4]byte
++			copy(tk[:], body[16:20])
++			key := addr.String() + string(tk[:])
++			if seenTok[key] {
++				return
++			}
++			seenTok[key] = true
++			toks = append(toks, handoffTok{addr: addr, token: tk})
++			debugCloudf("relay candidate %s token=%x", addr, tk)
++		case 0x40:
++			if len(pkt) >= 12 {
++				port := int(binary.LittleEndian.Uint16(pkt[6:8]))
++				ip := net.IPv4(pkt[11], pkt[10], pkt[9], pkt[8])
++				if !ip.IsPrivate() {
++					camAddr = &net.UDPAddr{IP: ip, Port: port}
++				}
++				debugCloudf("relay 0x40 camera=%s:%d", ip, port)
++			}
++		case 0x21, 0x69, 0x81:
++			debugCloudf("relay phase A type=0x%02x from %s", pkt[1], src)
++		}
++	}
++
++	stageEnd := time.Now().Add(2 * time.Second)
++	for time.Now().Before(stageEnd) {
++		pkt, src, err := rx.recv(200 * time.Millisecond)
++		if err != nil {
++			if ne, ok := err.(net.Error); ok && ne.Timeout() {
++				continue
++			}
++			return nil, err
++		}
++		collect(pkt, src)
++	}
++	if len(toks) == 0 {
++		return nil, errors.New("cs2: relay: no candidates (camera offline?)")
++	}
++
++	punchTokens := func() {
++		list := toks
++		if len(list) > 12 {
++			list = list[len(list)-12:]
++		}
++		for _, tk := range list {
++			body := make([]byte, 0, 28)
++			body = append(body, tk.token[:]...)
++			// Registration must carry the full 20-byte UID. The relay matches
++			// the device on the check tail, so a 17-byte prefix never links.
++			body = append(body, block...)
++			body = append(body, 0, 0, 0, 0)
++			p83 := buildFrame(msgRlyPkt, body)
++			for i := 0; i < 4; i++ {
++				_, _ = udp.WriteToUDP(p83, tk.addr)
++			}
++		}
++	}
++	punchTokens()
++	for _, tk := range toks {
++		_, _ = udp.WriteToUDP([]byte{magic, msgRlyHello, 0x00, 0x00}, tk.addr)
++	}
++
++	var chosen *net.UDPAddr
++	var sessNonce [4]byte
++	var sessPort uint16
++	got73 := false
++
++	helloEnd := time.Now().Add(700 * time.Millisecond)
++	for time.Now().Before(helloEnd) && chosen == nil {
++		pkt, src, err := rx.recv(120 * time.Millisecond)
++		if err != nil {
++			continue
++		}
++		collect(pkt, src)
++		if pkt[1] == msgRlyHelloAck {
++			chosen = src
++			debugCloudf("relay hello ack from %s", src)
++		}
++	}
++	if chosen == nil {
++		chosen = toks[0].addr
++		debugCloudf("relay hello silent, using %s", chosen)
++	}
++
++	_, _ = udp.WriteToUDP([]byte{magic, msgRlyPort, 0x00, 0x00}, chosen)
++	portEnd := time.Now().Add(900 * time.Millisecond)
++	for time.Now().Before(portEnd) && !got73 {
++		pkt, src, err := rx.recv(120 * time.Millisecond)
++		if err != nil {
++			continue
++		}
++		collect(pkt, src)
++		if len(pkt) >= 12 && pkt[1] == msgRlyPortAck && src.IP.Equal(chosen.IP) && src.Port == chosen.Port {
++			copy(sessNonce[:], pkt[4:8])
++			sessPort = binary.BigEndian.Uint16(pkt[8:10])
++			got73 = true
++			debugCloudf("relay session port=%d nonce=%x", sessPort, sessNonce)
++		}
++	}
++
++	var sessAddr *net.UDPAddr
++	var p83Sess []byte
++	if got73 && sessPort != 0 {
++		sessAddr = &net.UDPAddr{IP: chosen.IP, Port: int(sessPort)}
++		ip4 := chosen.IP.To4()
++		intro := make([]byte, 0, 40)
++		intro = append(intro, block...)
++		intro = append(intro, 0, 0x02)
++		var pl [2]byte
++		binary.LittleEndian.PutUint16(pl[:], sessPort)
++		intro = append(intro, pl[:]...)
++		if ip4 != nil {
++			intro = append(intro, ip4[3], ip4[2], ip4[1], ip4[0])
++		} else {
++			intro = append(intro, 0, 0, 0, 0)
++		}
++		intro = append(intro, 0, 0, 0, 0, 0, 0, 0, 0)
++		intro = append(intro, sessNonce[:]...)
++		req80 := buildFrame(msgRlyReq, intro)
++		for _, sa := range serverAddrs {
++			for i := 0; i < 5; i++ {
++				_, _ = udp.WriteToUDP(req80, sa)
++			}
++		}
++		body := make([]byte, 0, 28)
++		body = append(body, sessNonce[:]...)
++		body = append(body, block...)
++		body = append(body, 0, 0, 0, 0)
++		p83Sess = buildFrame(msgRlyPkt, body)
++		for i := 0; i < 10; i++ {
++			_, _ = udp.WriteToUDP(p83Sess, sessAddr)
++		}
++	}
++
++	var sessFrom *net.UDPAddr
++	result := time.Now().Add(6 * time.Second)
++	var lastPunch, lastSessPunch, lastIntro, last67, last41 time.Time
++	var introFrame []byte
++	if got73 && sessAddr != nil {
++		ip4 := chosen.IP.To4()
++		p := make([]byte, 0, 40)
++		p = append(p, block...)
++		p = append(p, 0, 0x02)
++		var pl [2]byte
++		binary.LittleEndian.PutUint16(pl[:], sessPort)
++		p = append(p, pl[:]...)
++		if ip4 != nil {
++			p = append(p, ip4[3], ip4[2], ip4[1], ip4[0])
++		} else {
++			p = append(p, 0, 0, 0, 0)
++		}
++		p = append(p, 0, 0, 0, 0, 0, 0, 0, 0)
++		p = append(p, sessNonce[:]...)
++		introFrame = buildFrame(msgRlyReq, p)
++	}
++
++	for time.Now().Before(result) && sessFrom == nil {
++		if sessAddr != nil && p83Sess != nil && time.Since(lastSessPunch) > 250*time.Millisecond {
++			for i := 0; i < 4; i++ {
++				_, _ = udp.WriteToUDP(p83Sess, sessAddr)
++			}
++			lastSessPunch = time.Now()
++		}
++		if time.Since(lastPunch) > 1500*time.Millisecond {
++			punchTokens()
++			lastPunch = time.Now()
++		}
++		if time.Since(last41) > 500*time.Millisecond {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(punch, sa)
++			}
++			last41 = time.Now()
++		}
++		if time.Since(last67) > 2500*time.Millisecond {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(req67, sa)
++			}
++			last67 = time.Now()
++		}
++		if introFrame != nil && time.Since(lastIntro) > 2000*time.Millisecond {
++			for _, sa := range serverAddrs {
++				for i := 0; i < 5; i++ {
++					_, _ = udp.WriteToUDP(introFrame, sa)
++				}
++			}
++			lastIntro = time.Now()
++		}
++
++		pkt, src, err := rx.recv(200 * time.Millisecond)
++		if err != nil {
++			continue
++		}
++		collect(pkt, src)
++		switch pkt[1] {
++		case msgRlyReady, msgMissSetup:
++			// Only the allocated session endpoint proves the camera joined.
++			// Rendezvous servers also answer 0x84 right after a session is
++			// created; treating that as ready hands back an empty stream.
++			if sessAddr == nil || !src.IP.Equal(sessAddr.IP) || src.Port != sessAddr.Port {
++				debugCloudf("relay ignoring 0x%02x from %s (session %s)", pkt[1], src, sessAddr)
++				continue
++			}
++			sessFrom = src
++			debugCloudf("relay connected from %s (0x%02x)", src, pkt[1])
++		case msgRlyHelloAck:
++			if sessAddr != nil && p83Sess != nil {
++				for i := 0; i < 8; i++ {
++					_, _ = udp.WriteToUDP(p83Sess, sessAddr)
++				}
++			}
++		}
++	}
++	if sessFrom == nil {
++		return nil, errors.New("cs2: relay: no session (relay-media did not answer)")
++	}
++
++	dev := sessAddr
++	if dev == nil {
++		dev = sessFrom
++	}
++	finalF9 := buildCloudAuth(block, localIP, localPort, dev, wanIP, wanPort, sessionID, uint16(time.Since(started).Milliseconds()%60000))
++	for _, sa := range serverAddrs {
++		for i := 0; i < 3; i++ {
++			_, _ = udp.WriteToUDP(finalF9, sa)
++		}
++	}
++	if camAddr != nil {
++		for i := 0; i < 3; i++ {
++			_, _ = udp.WriteToUDP(finalF9, camAddr)
++		}
++		debugCloudf("relay auth sent to camera %s", camAddr)
++	}
++	// The session server is the other side that has to hear the auth: it is what
++	// asks the camera to start sending its stream into the session, so without
++	// this the session stays open and empty (the camera never answers 0x100).
++	if sessFrom != nil {
++		for i := 0; i < 3; i++ {
++			_, _ = udp.WriteToUDP(finalF9, sessFrom)
++		}
++		debugCloudf("relay auth sent to session %s", sessFrom)
++	}
++
++	_ = udp.SetReadDeadline(time.Time{})
++	rc := &relayConn{
++		udp: udp, relay: sessFrom, localIP: localIP, localPort: localPort,
++		media: make(chan []byte, 512), done: make(chan struct{}),
++		servers: serverAddrs, punch: punch, req67: req67, f9: finalF9,
++	}
++	if sessAddr != nil && p83Sess != nil {
++		rc.sessAddr = sessAddr
++		rc.p83 = p83Sess
++	}
++	if introFrame != nil {
++		rc.intro = introFrame
++	}
++	go rc.pump()
++	return rc, nil
++}
++
++// DialRelay opens a relay-only session (p2p=relay). It follows the minimal
++// handshake of the verified third-party client: LIST_REQ1 -> RLY_TO ->
++// register/HELLO -> RLY_PORT -> RLY_REQ -> RLY_RDY. The punching extras
++// (0x20/0x41) and the 0xF9 auth are deliberately not sent here: the relay
++// reads them as a LAN probe and answers without ever linking the camera.
++func DialRelay(p2pID string, servers []string) (*Conn, error) {
++	conn, err := relaySimple(p2pID, servers)
++	if err != nil {
++		return nil, err
++	}
++	return newConn(conn), nil
++}
++
++type relayCandidate struct {
++	addr  *net.UDPAddr
++	token [4]byte
++}
++
++func relaySimple(p2pID string, servers []string) (net.Conn, error) {
++	if len(servers) == 0 {
++		return nil, errors.New("cs2: relay: no p2p servers")
++	}
++	block, err := p2pIDBlock(p2pID)
++	if err != nil {
++		return nil, err
++	}
++	serverAddrs := make([]*net.UDPAddr, 0, len(servers))
++	for _, s := range servers {
++		if a, e := net.ResolveUDPAddr("udp4", net.JoinHostPort(s, strconv.Itoa(portP2PServer))); e == nil {
++			serverAddrs = append(serverAddrs, a)
++		}
++	}
++	if len(serverAddrs) == 0 {
++		return nil, errors.New("cs2: relay: bad p2p servers")
++	}
++
++	localIP := pickLocalIP(serverAddrs[0].IP.String())
++	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
++	if err != nil {
++		udp, err = net.ListenUDP("udp4", nil)
++		if err != nil {
++			return nil, err
++		}
++	}
++	fail := func(e error) (net.Conn, error) {
++		_ = udp.Close()
++		return nil, e
++	}
++	_ = udp.SetReadBuffer(1024 * 1024)
++
++	port := uint16(0)
++	if la, ok := udp.LocalAddr().(*net.UDPAddr); ok {
++		port = uint16(la.Port)
++	}
++
++	// 1) LIST_REQ1 carries the device UID; every rendezvous server that knows
++	// this camera answers RLY_TO with a relay endpoint and a 4-byte token.
++	req67 := buildFrame(msgRlyListReq, block)
++	for i := 0; i < 4; i++ {
++		for _, sa := range serverAddrs {
++			_, _ = udp.WriteToUDP(req67, sa)
++		}
++	}
++
++	cands := make([]*relayCandidate, 0, 8)
++	seen := make(map[string]bool)
++	buf := make([]byte, 4096)
++	deadline := time.Now().Add(2500 * time.Millisecond)
++	lastList := time.Time{}
++	for time.Now().Before(deadline) {
++		if time.Since(lastList) > 500*time.Millisecond {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(req67, sa)
++			}
++			lastList = time.Now()
++		}
++		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		n, _, e := udp.ReadFromUDP(buf)
++		if e != nil || n < 4+20 || buf[0] != magic || buf[1] != msgRlyTo {
++			continue
++		}
++		p := buf[4:]
++		cp := int(p[2]) | int(p[3])<<8
++		ip := net.IPv4(p[7], p[6], p[5], p[4])
++		if cp == 0 || ip.IsUnspecified() {
++			continue
++		}
++		c := &relayCandidate{addr: &net.UDPAddr{IP: ip, Port: cp}}
++		copy(c.token[:], p[16:20])
++		key := c.addr.String() + "/" + fmt.Sprintf("%x", c.token)
++		if seen[key] {
++			continue
++		}
++		seen[key] = true
++		cands = append(cands, c)
++	}
++	if len(cands) == 0 {
++		return fail(errors.New("cs2: relay: no candidates"))
++	}
++	debugCloudf("relay simple: %d candidates", len(cands))
++	for _, c := range cands {
++		debugCloudf("relay simple: candidate %s token=%x", c.addr, c.token)
++	}
++
++	// 2) register the UID with every candidate token, then HELLO once per
++	// address; retry the whole round a few times like the verified client.
++	var chosen *net.UDPAddr
++	for attempt := 0; attempt < 4 && chosen == nil; attempt++ {
++		for _, c := range cands {
++			body := make([]byte, 0, 28)
++			body = append(body, c.token[:]...)
++			body = append(body, block...)
++			body = append(body, 0, 0, 0, 0)
++			pkt := buildFrame(msgRlyPkt, body)
++			for i := 0; i < 4; i++ {
++				_, _ = udp.WriteToUDP(pkt, c.addr)
++			}
++		}
++		helloed := make(map[string]bool)
++		for _, c := range cands {
++			if helloed[c.addr.String()] {
++				continue
++			}
++			helloed[c.addr.String()] = true
++			_, _ = udp.WriteToUDP(buildFrame(msgRlyHello, nil), c.addr)
++		}
++
++		slice := time.Now().Add(2500 * time.Millisecond)
++		for time.Now().Before(slice) && chosen == nil {
++			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++			n, src, e := udp.ReadFromUDP(buf)
++			if e != nil || n < 4 || buf[0] != magic {
++				continue
++			}
++			if buf[1] == msgRlyHelloAck {
++				chosen = src
++				debugCloudf("relay simple: hello ack from %s", src)
++			}
++		}
++	}
++	if chosen == nil {
++		return fail(errors.New("cs2: relay: no hello ack"))
++	}
++
++	// 3) ask the relay for a session port; the answer carries a fresh 4-byte
++	// token and the port in big-endian.
++	for i := 0; i < 4; i++ {
++		_, _ = udp.WriteToUDP(buildFrame(msgRlyPort, nil), chosen)
++	}
++	var sessToken [4]byte
++	var relayAddr *net.UDPAddr
++	deadline = time.Now().Add(2500 * time.Millisecond)
++	for time.Now().Before(deadline) && relayAddr == nil {
++		_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++		n, src, e := udp.ReadFromUDP(buf)
++		if e != nil || n < 4+6 || buf[0] != magic || buf[1] != msgRlyPortAck {
++			continue
++		}
++		if !src.IP.Equal(chosen.IP) {
++			continue
++		}
++		p := buf[4:]
++		copy(sessToken[:], p[0:4])
++		sessPort := int(p[4])<<8 | int(p[5])
++		relayAddr = &net.UDPAddr{IP: chosen.IP, Port: sessPort}
++		debugCloudf("relay simple: session port=%d token=%x", sessPort, sessToken)
++	}
++	if relayAddr == nil {
++		return fail(errors.New("cs2: relay: no session port"))
++	}
++
++	// 4) tell the rendezvous servers to pull the camera into this session, and
++	// keep the NAT mapping on the new session port alive.
++	req80 := make([]byte, 0, 40)
++	req80 = append(req80, block...)
++	req80 = append(req80, buildAddrBlock(relayAddr.IP, relayAddr.Port)...)
++	req80 = append(req80, sessToken[:]...)
++	req80Frame := buildFrame(msgRlyReq, req80)
++
++	keepBody := make([]byte, 0, 28)
++	keepBody = append(keepBody, sessToken[:]...)
++	keepBody = append(keepBody, block...)
++	keepBody = append(keepBody, 0, 0, 0, 0)
++	keepAlive := buildFrame(msgRlyPkt, keepBody)
++
++	ready := false
++	joinDeadline := time.Now().Add(15 * time.Second)
++	for attempt := 0; attempt < 8 && !ready && time.Now().Before(joinDeadline); attempt++ {
++		for _, sa := range serverAddrs {
++			_, _ = udp.WriteToUDP(req80Frame, sa)
++		}
++		for i := 0; i < 24; i++ {
++			_, _ = udp.WriteToUDP(keepAlive, relayAddr)
++		}
++		slice := time.Now().Add(2 * time.Second)
++		for time.Now().Before(slice) && !ready {
++			_ = udp.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++			n, src, e := udp.ReadFromUDP(buf)
++			if e != nil || n < 4 || buf[0] != magic {
++				continue
++			}
++			if !src.IP.Equal(relayAddr.IP) || src.Port != relayAddr.Port {
++				continue
++			}
++			// Only RLY_RDY means the session is linked. A 0x28 can arrive first
++			// (or be retransmitted) and is answered by pump once the session is
++			// live; treating it as "joined" starts the CS2 login too early.
++			if buf[1] == msgRlyReady {
++				ready = true
++				debugCloudf("relay simple: ready from %s", src)
++			}
++		}
++	}
++	if !ready {
++		return fail(errors.New("cs2: relay: camera did not join"))
++	}
++
++	_ = udp.SetReadDeadline(time.Time{})
++	rc := &relayConn{
++		udp: udp, relay: relayAddr, localIP: localIP, localPort: port,
++		media: make(chan []byte, 512), done: make(chan struct{}),
++	}
++	rc.sessAddr = relayAddr
++	go rc.pump()
++	return rc, nil
++}
++
++// relayHandshake is DialRelay without the cs2 wrapper, so the cloud dial can
++// race it against punching and wrap whichever answers first.
++func relayHandshake(p2pID string, servers []string) (net.Conn, error) {
++	if len(servers) == 0 {
++		return nil, errors.New("cs2: relay: no p2p servers")
++	}
++	block, err := p2pIDBlock(p2pID)
++	if err != nil {
++		return nil, err
++	}
++	localIP := pickLocalIP(servers[0])
++	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: localIP})
++	if err != nil {
++		udp, err = net.ListenUDP("udp", nil)
++		if err != nil {
++			return nil, err
++		}
++	}
++	port := uint16(0)
++	if la, ok := udp.LocalAddr().(*net.UDPAddr); ok {
++		port = uint16(la.Port)
++	}
++	conn, err := dialRelay(udp, localIP, port, block, servers)
++	if err != nil {
++		_ = udp.Close()
++		return nil, err
++	}
++	return conn, nil
++}
++
++// relayConn exposes the relay session as a net.Conn for the normal cs2 worker.
++type relayConn struct {
++	udp       *net.UDPConn
++	relay     *net.UDPAddr
++	localIP   net.IP
++	localPort uint16
++
++	servers   []*net.UDPAddr
++	sessAddr  *net.UDPAddr
++	p83       []byte
++	intro     []byte
++	punch     []byte
++	req67     []byte
++	f9        []byte
++	media     chan []byte
++	done      chan struct{}
++	once      sync.Once
++	connected bool
++}
++
++func (c *relayConn) push(pkt []byte) {
++	cp := make([]byte, len(pkt))
++	copy(cp, pkt)
++	select {
++	case c.media <- cp:
++	default:
++	}
++}
++
++// pump owns the socket: it answers relay control frames, keeps the session and
++// the camera's introduction alive, and forwards media frames to Read.
++func (c *relayConn) pump() {
++	buf := make([]byte, 4096)
++	var lastIntro, lastPunch, last67 time.Time
++	for {
++		select {
++		case <-c.done:
++			return
++		default:
++		}
++		_ = c.udp.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
++		var n int
++		var src *net.UDPAddr
++		var err error
++		if c.connected {
++			n, err = c.udp.Read(buf)
++			src = c.relay
++		} else {
++			n, src, err = c.udp.ReadFromUDP(buf)
++		}
++		if err == nil && n >= 4 && buf[0] == magic {
++			switch buf[1] {
++			case msgMissSetup:
++				c.replySetup(buf[:n], src)
++			case msgPing:
++				if c.connected {
++					_, _ = c.udp.Write([]byte{magic, msgPong, 0, 0})
++				} else {
++					_, _ = c.udp.WriteToUDP([]byte{magic, msgPong, 0, 0}, src)
++				}
++			case msgRlyPkt, msgRlyReq, msgRlyTo, msgRlyReady, msgRlyHelloAck, msgRlyPortAck,
++				msgRlyListReq, 0x81, 0x69, 0x01, 0x21, 0x40:
++				// control frames are consumed here, never handed to the worker
++			case msgDrwAck:
++				// the relay acks its own stream; the worker only needs media
++			default:
++				c.push(buf[:n])
++			}
++		}
++
++		now := time.Now()
++		if len(c.intro) > 0 && now.Sub(lastIntro) > 2*time.Second {
++			for _, sa := range c.servers {
++				for i := 0; i < 5; i++ {
++					_, _ = c.udp.WriteToUDP(c.intro, sa)
++				}
++			}
++			lastIntro = now
++		}
++		if len(c.punch) > 0 && now.Sub(lastPunch) > 500*time.Millisecond {
++			for _, sa := range c.servers {
++				_, _ = c.udp.WriteToUDP(c.punch, sa)
++			}
++			lastPunch = now
++		}
++		if len(c.req67) > 0 && now.Sub(last67) > 2500*time.Millisecond {
++			for _, sa := range c.servers {
++				_, _ = c.udp.WriteToUDP(c.req67, sa)
++			}
++			last67 = now
++		}
++	}
++}
++
++func (c *relayConn) Read(b []byte) (int, error) {
++	for {
++		select {
++		case pkt := <-c.media:
++			return copy(b, pkt), nil
++		case <-c.done:
++			return 0, io.EOF
++		}
++	}
++}
++
++func (c *relayConn) Write(b []byte) (int, error) {
++	if c.connected {
++		n, err := c.udp.Write(b)
++		if err != nil {
++			debugCloudf("relay write error: %v", err)
++		}
++		return n, err
++	}
++	return c.udp.WriteToUDP(b, c.relay)
++}
++
++func (c *relayConn) Close() error {
++	c.once.Do(func() { close(c.done) })
++	return c.udp.Close()
++}
++func (c *relayConn) LocalAddr() net.Addr                { return c.udp.LocalAddr() }
++func (c *relayConn) RemoteAddr() net.Addr               { return c.relay }
++func (c *relayConn) SetDeadline(t time.Time) error      { return c.udp.SetDeadline(t) }
++func (c *relayConn) SetReadDeadline(t time.Time) error  { return c.udp.SetReadDeadline(t) }
++func (c *relayConn) SetWriteDeadline(t time.Time) error { return c.udp.SetWriteDeadline(t) }
++
++// replySetup answers the Xiaomi 0x28 linking request. The payload is 88 bytes
++// after the 4-byte relay header: flag 0xA1/0x01, session id at 4, external
++// address at 40, marker at 56, local address at 64, compact address at 80.
++func (c *relayConn) replySetup(pkt []byte, dst *net.UDPAddr) {
++	if len(pkt) < 4+88 {
++		return
++	}
++	req := pkt[4:]
++	if req[0] != 0xA1 || req[1] != 0x01 {
++		return
++	}
++	out := make([]byte, len(pkt))
++	copy(out, pkt)
++	debugCloudf("relay simple: setup req n=%d from %s to %s", len(pkt), dst, c.relay)
++	out[5] = 0x02
++	mode := os.Getenv("GO2RTC_RELAY_SETUP")
++	write := func(b []byte) {
++		var err error
++		if c.connected {
++			_, err = c.udp.Write(b)
++		} else {
++			_, err = c.udp.WriteToUDP(b, dst)
++		}
++		if err != nil {
++			debugCloudf("relay setup write error: %v", err)
++		}
++	}
++	if mode == "flag" {
++		write(out)
++		return
++	}
++	switch mode {
++	case "tail":
++		putAddrBlock(out[4:], 64, c.localIP, c.localPort)
++		write(out)
++		return
++	case "head":
++		putAddrBlock(out[4:], 40, c.localIP, c.localPort)
++		write(out)
++		return
++	case "both":
++		putAddrBlock(out[4:], 40, c.localIP, c.localPort)
++		putCompactAddr(out[4:], 56, c.localIP, c.localPort)
++		putAddrBlock(out[4:], 64, c.localIP, c.localPort)
++		write(out)
++		return
++	case "compact":
++		putCompactAddr(out[4:], 56, c.localIP, c.localPort)
++		write(out)
++		return
++	}
++	copy(out[4+56:4+60], []byte{0xFE, 0xFF, 0xFF, 0xFF})
++	for i := 0; i < 4; i++ {
++		out[4+60+i] = req[4+3-i]
++	}
++	if mode == "sid" {
++		write(out)
++		return
++	}
++	out[4+64], out[4+65] = 0x00, 0x02
++	binary.LittleEndian.PutUint16(out[4+66:4+68], c.localPort)
++	if v4 := c.localIP.To4(); v4 != nil {
++		out[4+68], out[4+69], out[4+70], out[4+71] = v4[3], v4[2], v4[1], v4[0]
++	}
++	for i := 4 + 72; i < 4+80; i++ {
++		out[i] = 0
++	}
++	if mode == "local" {
++		write(out)
++		return
++	}
++	// Compact form of the external address the relay reported at payload 40.
++	out[4+80], out[4+81] = 0x02, 0x00
++	out[4+82] = req[40+3]
++	out[4+83] = req[40+2]
++	copy(out[4+84:4+88], []byte{req[40+7], req[40+6], req[40+5], req[40+4]})
++	debugCloudf("relay simple: setup reply=%x", out[4:])
++	for i := 0; i < 3; i++ {
++		write(out)
++	}
++}
++
++// putAddrBlock writes a PPPP 16-byte address block: AF_INET, port LE, IP reversed.
++func putAddrBlock(b []byte, off int, ip net.IP, port uint16) {
++	b[off], b[off+1] = 0x00, 0x02
++	binary.LittleEndian.PutUint16(b[off+2:off+4], port)
++	v4 := ip.To4()
++	if v4 == nil {
++		v4 = net.IPv4zero.To4()
++	}
++	b[off+4], b[off+5], b[off+6], b[off+7] = v4[3], v4[2], v4[1], v4[0]
++	for i := off + 8; i < off+16; i++ {
++		b[i] = 0
++	}
++}
++
++// putCompactAddr writes the 8-byte compact IPv4 form: 02 00 port BE, IP normal.
++func putCompactAddr(b []byte, off int, ip net.IP, port uint16) {
++	b[off], b[off+1] = 0x02, 0x00
++	b[off+2] = byte(port >> 8)
++	b[off+3] = byte(port)
++	v4 := ip.To4()
++	if v4 == nil {
++		v4 = net.IPv4zero.To4()
++	}
++	copy(b[off+4:off+8], v4)
++}
+diff --git a/pkg/xiaomi/miss/cs2/servers.go b/pkg/xiaomi/miss/cs2/servers.go
+new file mode 100644
+index 0000000..c4fc1a6
+--- /dev/null
++++ b/pkg/xiaomi/miss/cs2/servers.go
+@@ -0,0 +1,483 @@
++package cs2
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net"
++	"os"
++	"strconv"
++	"strings"
++	"time"
++)
++
++var debugCloud = os.Getenv("GO2RTC_CS2_DEBUG") != ""
++
++func debugCloudf(format string, args ...any) {
++	if debugCloud {
++		fmt.Printf("cs2: cloud: "+format+"\n", args...)
++	}
++}
++
++// Cloud (P2P servers) handshake: the camera stays registered on the CS2
++// rendezvous servers even when it is not on our LAN. We ask the servers where
++// the camera's LAN/WAN addresses are (0x20 -> 0x21 + 0x40), then punch both
++// (0x41) and keep the first camera that answers 0x42. From that point the
++// existing Conn/worker code runs unchanged, so media still goes straight
++// between the camera and us - no relay, no extra decode step.
++//
++// Servers come from miss_get_vendor's vendor_params.init_string, never
++// hard-coded: they are region-specific and a foreign server answers
++// RESULT_INVALID_PREFIX (0xFD) for a device it does not know.
++
++const (
++	msgP2PReq    = 0x20 // client -> server: where is this device?
++	msgP2PReqAck = 0x21 // server -> client: status
++	msgPunchTo   = 0x40 // server -> client: device sockaddr (LAN and/or WAN)
++	portP2PServer = 32100
++)
++
++// cs2InitLUT is the fixed 54-byte obfuscation table of the init_string
++// format (the same table every PPPP/CS2 implementation carries; it is a
++// format constant, not a device or session key).
++var cs2InitLUT = [54]byte{
++	0x49, 0x59, 0x43, 0x3d, 0xb5, 0xbf, 0x6d, 0xa3, 0x47, 0x53,
++	0x4f, 0x61, 0x65, 0xe3, 0x71, 0xe9, 0x67, 0x7f, 0x02, 0x03,
++	0x0b, 0xad, 0xb3, 0x89, 0x2b, 0x2f, 0x35, 0xc1, 0x6b, 0x8b,
++	0x95, 0x97, 0x11, 0xe5, 0xa7, 0x0d, 0xef, 0xf1, 0x05, 0x07,
++	0x83, 0xfb, 0x9d, 0x3b, 0xc5, 0xc7, 0x13, 0x17, 0x1d, 0x1f,
++	0x25, 0x29, 0xd3, 0xdf,
++}
++
++// DecodeInitString turns miss_get_vendor's vendor_params.init_string into the
++// rendezvous server IP list. The format is "A".."P" nibbles, XORed with the
++// fixed table and with the running XOR of all previous output bytes; an
++// optional ":name" suffix is not part of the data.
++func DecodeInitString(s string) ([]string, error) {
++	if i := strings.IndexByte(s, ':'); i >= 0 {
++		s = s[:i]
++	}
++	s = strings.TrimSpace(s)
++	if len(s) < 2 || len(s)%2 != 0 {
++		return nil, fmt.Errorf("cs2: init_string length %d", len(s))
++	}
++
++	out := make([]byte, len(s)/2)
++	for i := range out {
++		var z byte = 0x39
++		for j := 0; j < i; j++ {
++			z ^= out[j]
++		}
++		hi := s[i*2] - 'A'
++		lo := s[i*2+1] - 'A'
++		if hi > 15 || lo > 15 {
++			return nil, fmt.Errorf("cs2: init_string: bad char at %d", i*2)
++		}
++		out[i] = z ^ cs2InitLUT[i%len(cs2InitLUT)] ^ (hi<<4 | lo)
++	}
++
++	var servers []string
++	for _, part := range strings.Split(string(out), ",") {
++		part = strings.TrimSpace(part)
++		if part == "" {
++			continue
++		}
++		ip := net.ParseIP(part)
++		if ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsUnspecified() {
++			continue
++		}
++		servers = append(servers, part)
++	}
++	if len(servers) == 0 {
++		return nil, errors.New("cs2: init_string has no usable servers")
++	}
++	return servers, nil
++}
++
++// DialServers connects through the CS2 P2P servers. Cloud mode is UDP only:
++// TCP would need a simultaneous TCP open from both NATed sides, which neither
++// side implements.
++//
++// The relay (DialRelay) is deliberately not tried automatically: a relay
++// session answers 0x84 as soon as it is created, but the camera only starts
++// sending media into it after its own cloud-side wakeup, so treating that as a
++// success hands the caller a session that never produces a frame. Punching is
++// the path that either works end to end or fails loudly.
++func DialServers(p2pID string, servers []string, transport string) (*Conn, error) {
++	if transport == "tcp" {
++		return nil, errors.New("cs2: cloud mode does not support tcp")
++	}
++	// Cameras sleep and re-register with a fresh NAT mapping, so a single 8s
++	// window misses often enough to feel random. Give it one more clean
++	// attempt on a new socket before reporting failure.
++	conn, err := serversHandshake(p2pID, servers)
++	if err != nil {
++		debugCloudf("cloud retry after: %v", err)
++		time.Sleep(900 * time.Millisecond)
++		conn, err = serversHandshake(p2pID, servers)
++		if err != nil {
++			return nil, err
++		}
++	}
++	return newConn(conn), nil
++}
++
++// p2pIDBlock packs "PREFIX-123456-CHECK" into the 20-byte device block used by
++// 0x20 and 0x41: 8-byte prefix, uint32 BE serial, 8-byte check.
++func p2pIDBlock(p2pID string) ([]byte, error) {
++	parts := strings.Split(p2pID, "-")
++	if len(parts) != 3 {
++		return nil, fmt.Errorf("cs2: bad p2p_id %q", p2pID)
++	}
++	prefix, serial, check := parts[0], parts[1], parts[2]
++	if len(prefix) == 0 || len(prefix) > 8 || len(check) == 0 || len(check) > 8 {
++		return nil, fmt.Errorf("cs2: bad p2p_id %q", p2pID)
++	}
++	n, err := strconv.ParseUint(serial, 10, 32)
++	if err != nil {
++		return nil, fmt.Errorf("cs2: bad p2p_id serial %q", serial)
++	}
++	block := make([]byte, 20)
++	copy(block[0:8], prefix)
++	binary.BigEndian.PutUint32(block[8:12], uint32(n))
++	copy(block[12:20], check)
++	return block, nil
++}
++
++// buildP2PReq: 4-byte header + 20-byte device block + 16-byte client sockaddr.
++// The camera validates the address against the source it sees later, so it must
++// be a real sockaddr (family BE, port LE, IPv4 reversed), not a timestamp.
++func buildP2PReq(block []byte, localIP net.IP, localPort uint16) []byte {
++	payload := make([]byte, 36)
++	copy(payload, block)
++	v4 := localIP.To4()
++	if v4 != nil {
++		payload[21] = 0x02 // AF_INET, big-endian
++		binary.LittleEndian.PutUint16(payload[22:24], localPort)
++		payload[24], payload[25], payload[26], payload[27] = v4[3], v4[2], v4[1], v4[0]
++	}
++	msg := make([]byte, 4+len(payload))
++	msg[0] = magic
++	msg[1] = msgP2PReq
++	binary.BigEndian.PutUint16(msg[2:4], uint16(len(payload)))
++	copy(msg[4:], payload)
++	return msg
++}
++
++// buildPunch: 0x41 carrying the device block; the cloud variant rejects the
++// empty 4-byte punch used on the LAN.
++func buildPunch(block []byte) []byte {
++	msg := make([]byte, 4+len(block))
++	msg[0] = magic
++	msg[1] = msgPunchPkt
++	binary.BigEndian.PutUint16(msg[2:4], uint16(len(block)))
++	copy(msg[4:], block)
++	return msg
++}
++
++func parseSockaddr(b []byte) *net.UDPAddr {
++	if len(b) < 8 {
++		return nil
++	}
++	port := binary.LittleEndian.Uint16(b[2:4])
++	ip := net.IPv4(b[7], b[6], b[5], b[4])
++	addr := &net.UDPAddr{IP: ip, Port: int(port)}
++	if addr.Port == 0 || ip.IsUnspecified() {
++		return nil
++	}
++	return addr
++}
++
++// parseTCPOffer reads the TCP endpoint out of a 0x43 frame: the frame carries
++// the device block and then a sockaddr at whole-frame offset 24.
++func parseTCPOffer(b []byte, src *net.UDPAddr) *net.UDPAddr {
++	if len(b) < 32 {
++		return nil
++	}
++	port := binary.LittleEndian.Uint16(b[26:28])
++	ip := net.IPv4(b[31], b[30], b[29], b[28])
++	if port == 0 || ip.IsUnspecified() {
++		return nil
++	}
++	if ip.IsLoopback() {
++		ip = src.IP
++	}
++	return &net.UDPAddr{IP: ip, Port: int(port)}
++}
++
++func detectOutboundIP(dest string) net.IP {
++	conn, err := net.Dial("udp", net.JoinHostPort(dest, "1"))
++	if err != nil {
++		return nil
++	}
++	defer conn.Close()
++	if u, ok := conn.LocalAddr().(*net.UDPAddr); ok {
++		return u.IP
++	}
++	return nil
++}
++
++// pickLocalIP finds the address the camera should see in our sockaddr. The
++// routing table is not trustworthy here: a VPN/TUN adapter (Clash and friends
++// use 198.18.0.0/15) often wins the default route, but its address is fake and
++// the camera drops every punch that carries it. So enumerate the real RFC1918
++// addresses first and only fall back to the routing lookup.
++func pickLocalIP(fallback string) net.IP {
++	var best net.IP
++	ifaces, err := net.Interfaces()
++	if err == nil {
++		for _, iface := range ifaces {
++			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
++				continue
++			}
++			addrs, err := iface.Addrs()
++			if err != nil {
++				continue
++			}
++			for _, a := range addrs {
++				ipnet, ok := a.(*net.IPNet)
++				if !ok {
++					continue
++				}
++				ip := ipnet.IP.To4()
++				if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
++					continue
++				}
++				if ip[0] == 198 && (ip[1] == 18 || ip[1] == 19) {
++					continue // benchmarking range, usually a proxy TUN
++				}
++				if !(ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 192 && ip[1] == 168)) {
++					continue
++				}
++				if best == nil || (ip[0] == 192 && best[0] != 192) || (ip[0] == 10 && best[0] == 172) {
++					best = ip
++				}
++			}
++		}
++	}
++	if best != nil {
++		return best
++	}
++	if ip := detectOutboundIP(fallback); ip != nil {
++		return ip
++	}
++	return net.IPv4zero
++}
++
++// punchable skips addresses that cannot be the camera. Private candidates are
++// only punched when they sit in our own subnet: otherwise they are the camera's
++// home LAN address, and sending to it here would just hit an unrelated device.
++func punchable(localIP net.IP, addr *net.UDPAddr) bool {
++	ip := addr.IP.To4()
++	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() {
++		return false
++	}
++	if ip[0] == 169 && ip[1] == 254 { // link-local
++		return false
++	}
++	if !(ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 192 && ip[1] == 168)) {
++		return true
++	}
++	l := localIP.To4()
++	return l != nil && l[0] == ip[0] && l[1] == ip[1] && l[2] == ip[2]
++}
++
++// Punching budget. The phone app keeps at it long after the first few seconds,
++// because on cellular / CGNAT the camera's mapping often only answers late.
++const (
++	punchWindow = 12 * time.Second
++	punchSweep  = 6
++)
++
++func serversHandshake(p2pID string, servers []string) (net.Conn, error) {
++	if len(servers) == 0 {
++		return nil, errors.New("cs2: cloud: no p2p servers")
++	}
++	block, err := p2pIDBlock(p2pID)
++	if err != nil {
++		return nil, err
++	}
++
++	udp, err := net.ListenUDP("udp", nil)
++	if err != nil {
++		return nil, err
++	}
++
++	localPort := uint16(0)
++	if la, ok := udp.LocalAddr().(*net.UDPAddr); ok {
++		localPort = uint16(la.Port)
++	}
++	localIP := pickLocalIP(servers[0])
++	if localIP == nil {
++		localIP = net.IPv4zero
++	}
++
++	serverAddrs := make([]*net.UDPAddr, 0, len(servers))
++	for _, s := range servers {
++		if addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(s, strconv.Itoa(portP2PServer))); err == nil {
++			serverAddrs = append(serverAddrs, addr)
++		}
++	}
++	if len(serverAddrs) == 0 {
++		_ = udp.Close()
++		return nil, errors.New("cs2: cloud: no servers resolved")
++	}
++
++	req := buildP2PReq(block, localIP, localPort)
++	punch := buildPunch(block)
++	// 0x00 is the STUN-style query: the server answers 0x01 with the public
++	// mapping our socket has on its side. The 0xF9 auth block wants that public
++	// address in its WAN slot - with a private address there the camera treats
++	// the punch as coming from somewhere else and stays silent.
++	ping := []byte{magic, 0x00, 0x00, 0x00}
++	sessionID := uint32(time.Now().UnixNano() & 0xffff)
++	var wanIP net.IP
++	var wanPort uint16
++	auth := buildCloudAuth(block, localIP, localPort, nil, nil, 0, sessionID, 0)
++	for _, sa := range serverAddrs {
++		_, _ = udp.WriteToUDP(ping, sa)
++	}
++	debugCloudf("start id=%s local=%s:%d servers=%v", p2pID, localIP, localPort, servers)
++
++	var candidates []*net.UDPAddr
++	seen := map[string]bool{}
++	var lastStatus uint32
++	statusFrom := ""
++	var tcpAddr *net.UDPAddr
++	var grace time.Time
++
++	buf := make([]byte, 1500)
++	// The wallet-sized client (phone app) keeps punching far longer than we used
++	// to: on cellular and on CGNAT the first replies routinely arrive after ten
++	// seconds. Eight seconds was cutting real users off while the camera was
++	// still waking up.
++	deadline := time.Now().Add(punchWindow)
++	nextReq := time.Now()
++	nextAuth := time.Now()
++	nextPunch := time.Now()
++
++	for time.Now().Before(deadline) {
++		// The camera's NAT port drifts between wake-ups, and the port in 0x40 is
++		// only the mapping it had at that instant. Sweep wider than the phone app
++		// does (±3): CGNAT gateways here hand out ports several units apart.
++		if time.Now().After(nextPunch) && len(candidates) > 0 {
++			for _, c := range candidates {
++				for dp := -punchSweep; dp <= punchSweep; dp++ {
++					if c.Port+dp <= 0 {
++						continue
++					}
++					_, _ = udp.WriteToUDP(punch, &net.UDPAddr{IP: c.IP, Port: c.Port + dp})
++				}
++			}
++			nextPunch = time.Now().Add(300 * time.Millisecond)
++		}
++		if time.Now().After(nextReq) {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(req, sa)
++			}
++			nextReq = time.Now().Add(2 * time.Second)
++		}
++		// The auth block travels with the address query, otherwise the server
++		// knows where the camera is but the camera never learns about us.
++		if time.Now().After(nextAuth) {
++			for _, sa := range serverAddrs {
++				_, _ = udp.WriteToUDP(auth, sa)
++			}
++			nextAuth = time.Now().Add(2 * time.Second)
++		}
++
++		_ = udp.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
++		n, src, err := udp.ReadFromUDP(buf)
++		if err != nil {
++			if ne, ok := err.(net.Error); ok && ne.Timeout() {
++				continue
++			}
++			_ = udp.Close()
++			return nil, fmt.Errorf("cs2: cloud: read: %w", err)
++		}
++		if n < 4 || buf[0] != magic {
++			continue
++		}
++
++		switch buf[1] {
++		case 0x01:
++			if n >= 12 {
++				wanPort = binary.LittleEndian.Uint16(buf[6:8])
++				wanIP = net.IPv4(buf[11], buf[10], buf[9], buf[8])
++				debugCloudf("0x01 wan=%s:%d", wanIP, wanPort)
++				auth = buildCloudAuth(block, localIP, localPort, nil, wanIP, wanPort, sessionID, 0)
++				for _, sa := range serverAddrs {
++					_, _ = udp.WriteToUDP(auth, sa)
++				}
++			}
++		case msgP2PReqAck:
++			if n >= 8 {
++				lastStatus = binary.BigEndian.Uint32(buf[4:8])
++				statusFrom = src.IP.String()
++				debugCloudf("0x21 status=%08x from=%s", lastStatus, statusFrom)
++			}
++		case msgPunchTo:
++			// The payload can hold two sockaddrs: the camera's LAN address first,
++			// its public mapping second (the app punches whichever it can use).
++			debugCloudf("0x40 from=%s raw=%x", src, buf[:min(n, 24)])
++			for off := 4; off+8 <= n && off <= 12; off += 8 {
++				addr := parseSockaddr(buf[off : off+8])
++				if addr == nil || seen[addr.String()] || !punchable(localIP, addr) {
++					continue
++				}
++				seen[addr.String()] = true
++				candidates = append(candidates, addr)
++				_, _ = udp.WriteToUDP(punch, addr)
++			}
++		case msgPunchPkt:
++			// Camera echoes our punch: echo it back like the app does. This
++			// keeps the channel in UDP mode and the camera answers 0x42.
++			debugCloudf("0x41 echo from=%s", src)
++			_, _ = udp.WriteToUDP(punch, src)
++		case msgP2PRdyUDP:
++			debugCloudf("ready udp from=%s", src)
++			c := &udpConn{UDPConn: udp, addr: src}
++			_ = udp.SetReadDeadline(time.Time{})
++			return c, nil
++		case msgP2PRdyTCP:
++			// The camera offers TCP as well (it sees us on the same LAN or
++			// NAT allows it). Stay on UDP if it follows up with 0x42; keep the
++			// TCP address as a fallback.
++			debugCloudf("ready tcp from=%s raw=%x", src, buf[:min(n, 40)])
++			if tcpAddr == nil {
++				tcpAddr = parseTCPOffer(buf[:n], src)
++			}
++			_, _ = udp.WriteToUDP(punch, src)
++			if grace.IsZero() {
++				grace = time.Now().Add(3 * time.Second)
++			}
++		}
++
++		if !grace.IsZero() && time.Now().After(grace) {
++			break
++		}
++	}
++
++	_ = udp.Close()
++
++	if tcpAddr != nil {
++		conn, err := newTCPConn(tcpAddr.String())
++		if err == nil {
++			debugCloudf("tcp fallback ok %s", tcpAddr)
++			return conn, nil
++		}
++		return nil, fmt.Errorf("cs2: cloud: tcp dial %s: %w", tcpAddr, err)
++	}
++
++	if len(candidates) == 0 {
++		if lastStatus != 0 {
++			return nil, fmt.Errorf("cs2: cloud: no device at servers (status %08x from %s)", lastStatus, statusFrom)
++		}
++		return nil, errors.New("cs2: cloud: no servers answered (camera offline or udp blocked)")
++	}
++	var list []string
++	for _, c := range candidates {
++		list = append(list, c.String())
++	}
++	return nil, fmt.Errorf("cs2: cloud: punch timeout (tried %s)", strings.Join(list, " "))
++}
+diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
+index dcea284..593f6b7 100644
+--- a/pkg/xiaomi/miss/producer.go
++++ b/pkg/xiaomi/miss/producer.go
+@@ -26,7 +26,17 @@ func Dial(rawURL string) (core.Producer, error) {
+ 	u, _ := url.Parse(rawURL)
+ 	query := u.Query()
+ 
+-	err = client.StartMedia(query.Get("channel"), query.Get("subtype"), query.Get("audio"))
++	if start := query.Get("playback"); start != "" {
++		// recordings from the SD card instead of live video
++		err = client.StartPlayback(start, query.Get("speed"), query.Get("channel"))
++	} else {
++		err = client.StartMedia(query.Get("channel"), query.Get("subtype"), query.Get("audio"))
++		// [MiHomeHub] xiaomi.wifispeaker.x6a only sends audio after an explicit
++		// cmdAudioStart on the same MISS session (enableaudio=1 is not enough).
++		if err == nil && query.Get("startaudio") == "1" {
++			_ = client.StartAudio()
++		}
++	}
  	if err != nil {
  		_ = client.Close()
-@@ -198,6 +204,11 @@ func (p *Producer) Stop() error {
+ 		return nil, err
+@@ -52,6 +62,14 @@ func Dial(rawURL string) (core.Producer, error) {
+ 	}, nil
+ }
+ 
++func (p *Producer) SDFiles(timeout time.Duration) ([]SDFile, error) {
++	return p.client.SDFiles(timeout)
++}
++
++func (p *Producer) SDEvents(day string, timeout time.Duration) ([]SDEvent, error) {
++	return p.client.SDEvents(day, timeout)
++}
++
+ func probe(client *Client, audio bool) ([]*core.Media, error) {
+ 	_ = client.SetDeadline(time.Now().Add(15 * time.Second))
+ 
+@@ -198,6 +216,11 @@ func (p *Producer) Stop() error {
  	return p.Connection.Stop()
  }
  
@@ -201,3 +3130,396 @@ index dcea284..ecdcb43 100644
  // TimeToRTP convert time in milliseconds to RTP time
  func TimeToRTP(timeMS, clockRate uint64) uint32 {
  	return uint32(timeMS * clockRate / 1000)
+diff --git a/pkg/xiaomi/miss/rdt.go b/pkg/xiaomi/miss/rdt.go
+new file mode 100644
+index 0000000..83bd52e
+--- /dev/null
++++ b/pkg/xiaomi/miss/rdt.go
+@@ -0,0 +1,352 @@
++package miss
++
++import (
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"sort"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss/cs2"
++)
++
++// RDT - the reliable data channel of the camera (CS2 channel 1), used by the Mi Home
++// plugin for the SD card file list (sendRDTCommandToDevice). Every message is size + data
++// encrypted with the session key; an answer is [cmd LE][size LE][status LE][data], split
++// into messages of ~2 KB.
++//
++// Adapted from genosajd/xiaomi-pc-view (MIT).
++
++const (
++	rdtFileList   = 6
++	rdtEventTypes = 11
++)
++
++// Debugf prints protocol details when a caller wants them (XIAOMI_MISS_DEBUG=1 too).
++var Debugf func(format string, args ...any)
++
++func debugf(format string, args ...any) {
++	if Debugf != nil {
++		Debugf(format, args...)
++		return
++	}
++	if os.Getenv("XIAOMI_MISS_DEBUG") != "" {
++		fmt.Fprintf(os.Stderr, format+"\n", args...)
++	}
++}
++
++// SDFile - a recorded file on the SD card.
++type SDFile struct {
++	Start    int64 `json:"start"`    // unix seconds
++	Duration int64 `json:"duration"` // seconds
++	Motion   bool  `json:"motion"`
++	Saved    bool  `json:"saved"`
++}
++
++// startRDTLoop drains the RDT channel (an unread channel would break the session) and hands
++// the decrypted messages to the waiting request.
++func (c *Client) startRDTLoop() {
++	conn, ok := c.Conn.(*cs2.Conn)
++	if !ok {
++		return
++	}
++	c.rdt = make(chan []byte, 64)
++	go func() {
++		defer close(c.rdt)
++		for {
++			msg, err := conn.ReadRDT()
++			if err != nil {
++				return
++			}
++			if msg, err = crypto.Decode(msg, c.key); err != nil {
++				continue
++			}
++			select {
++			case c.rdt <- msg:
++			default: // nobody waits: drop
++			}
++		}
++	}()
++}
++
++// SDFiles returns the files on the camera's SD card (oldest first) and adds them to the
++// recordings cache. It uses the open session (live video or playback).
++func (c *Client) SDFiles(timeout time.Duration) ([]SDFile, error) {
++	req := make([]byte, 24) // the camera channel at offset 16 (0)
++	binary.LittleEndian.PutUint32(req, rdtFileList)
++	var data []byte
++	err := c.rdtRequest(rdtFileList, req, timeout, func(answer []byte) bool {
++		data = answer
++		return true
++	})
++	if err != nil {
++		return nil, err
++	}
++
++	files := parseSDFiles(data)
++	list := make([]recording, len(files))
++	for i, f := range files {
++		list[i] = recording{f.Start, f.Duration}
++	}
++	recordings.merge(c.uid, list)
++	return files, nil
++}
++
++// SDEvents returns the event types of the SD card recordings with motion (command 11, like
++// the Mi Home plugin of the Hualai cameras); day "20261016" or "" for all days.
++func (c *Client) SDEvents(day string, timeout time.Duration) ([]SDEvent, error) {
++	param, _ := json.Marshal(map[string]string{"mac": "F1F2F3F4F5F6", "time": day, "channel": "0"})
++	n := (len(param) + 3) &^ 3
++	req := make([]byte, 8+n)
++	binary.LittleEndian.PutUint32(req, rdtEventTypes)
++	binary.LittleEndian.PutUint32(req[4:], uint32(n))
++	copy(req[8:], param)
++
++	var out []SDEvent
++	err := c.rdtRequest(rdtEventTypes, req, timeout, func(answer []byte) bool {
++		debugf("[miss] RDT events page: %d bytes, head % x", len(answer), answer[:min(len(answer), 76)])
++		events, last := parseSDEvents(answer)
++		out = append(out, events...)
++		return last
++	})
++	if err != nil {
++		return nil, err
++	}
++	return mergeSDEvents(out), nil
++}
++
++// rdtRequest sends an RDT command and hands every complete answer to page until it
++// returns true (the answers of some commands come in pages).
++func (c *Client) rdtRequest(cmd uint32, req []byte, timeout time.Duration, page func([]byte) bool) error {
++	conn, ok := c.Conn.(*cs2.Conn)
++	if !ok || c.rdt == nil {
++		return errors.New("miss: RDT only over CS2")
++	}
++	c.rdtMu.Lock()
++	defer c.rdtMu.Unlock()
++	for len(c.rdt) > 0 { // a late answer of a request that timed out
++		<-c.rdt
++	}
++
++	enc, err := crypto.Encode(req, c.key)
++	if err != nil {
++		return err
++	}
++	if err = conn.WriteRDT(enc); err != nil {
++		return err
++	}
++
++	var data []byte
++	size := -1
++	deadline := time.NewTimer(timeout)
++	defer deadline.Stop()
++	for {
++		select {
++		case msg, ok := <-c.rdt:
++			if !ok {
++				return fmt.Errorf("miss: RDT %d: session closed", cmd)
++			}
++			if size < 0 {
++				if len(msg) < 12 || binary.LittleEndian.Uint32(msg) != cmd {
++					continue // an answer to something else
++				}
++				size = int(binary.LittleEndian.Uint32(msg[4:]))
++				if size > 16<<20 {
++					return fmt.Errorf("miss: RDT %d: wrong size %d", cmd, size)
++				}
++				data, msg = data[:0], msg[12:]
++			}
++			data = append(data, msg...)
++			if len(data) < size {
++				continue
++			}
++			if page(data[:size]) {
++				return nil
++			}
++			size = -1 // the next page
++		case <-deadline.C:
++			return fmt.Errorf("miss: RDT %d: no answer", cmd)
++		}
++	}
++}
++
++// RDTRaw sends a raw RDT command (payload starts with the command number) and returns the
++// device status plus the first complete answer page. It is the low-level entry used while
++// probing which command reads a recording back.
++func (c *Client) RDTRaw(cmd uint32, payload []byte, timeout time.Duration) (uint32, []byte, error) {
++	conn, ok := c.Conn.(*cs2.Conn)
++	if !ok || c.rdt == nil {
++		return 0, nil, errors.New("miss: RDT only over CS2")
++	}
++	c.rdtMu.Lock()
++	defer c.rdtMu.Unlock()
++	for len(c.rdt) > 0 {
++		<-c.rdt
++	}
++
++	enc, err := crypto.Encode(payload, c.key)
++	if err != nil {
++		return 0, nil, err
++	}
++	if err = conn.WriteRDT(enc); err != nil {
++		return 0, nil, err
++	}
++
++	var status uint32
++	var data []byte
++	size := -1
++	deadline := time.NewTimer(timeout)
++	defer deadline.Stop()
++	for {
++		select {
++		case msg, ok := <-c.rdt:
++			if !ok {
++				return status, nil, fmt.Errorf("miss: RDT %d: session closed", cmd)
++			}
++			if size < 0 {
++				if len(msg) < 12 || binary.LittleEndian.Uint32(msg) != cmd {
++					continue
++				}
++				size = int(binary.LittleEndian.Uint32(msg[4:]))
++				status = binary.LittleEndian.Uint32(msg[8:])
++				if size < 0 || size > 16<<20 {
++					return status, nil, fmt.Errorf("miss: RDT %d: wrong size %d", cmd, size)
++				}
++				data = append(data[:0], msg[12:]...)
++			} else {
++				data = append(data, msg...)
++			}
++			if len(data) >= size {
++				if size < 0 {
++					size = 0
++				}
++				return status, data[:size], nil
++			}
++		case <-deadline.C:
++			return status, nil, fmt.Errorf("miss: RDT %d: no answer", cmd)
++		}
++	}
++}
++
++// RDTCollect sends a raw RDT command and returns every RDT message that arrives within the
++// timeout, whatever its command code - some answers may come back under a different code.
++func (c *Client) RDTCollect(cmd uint32, payload []byte, timeout time.Duration) ([]CommandAnswer, error) {
++	conn, ok := c.Conn.(*cs2.Conn)
++	if !ok || c.rdt == nil {
++		return nil, errors.New("miss: RDT only over CS2")
++	}
++	c.rdtMu.Lock()
++	defer c.rdtMu.Unlock()
++	for len(c.rdt) > 0 {
++		<-c.rdt
++	}
++
++	enc, err := crypto.Encode(payload, c.key)
++	if err != nil {
++		return nil, err
++	}
++	if err = conn.WriteRDT(enc); err != nil {
++		return nil, err
++	}
++
++	var out []CommandAnswer
++	deadline := time.NewTimer(timeout)
++	defer deadline.Stop()
++	for {
++		select {
++		case msg, ok := <-c.rdt:
++			if !ok {
++				return out, fmt.Errorf("miss: RDT %d: session closed", cmd)
++			}
++			if len(msg) < 12 {
++				continue
++			}
++			out = append(out, CommandAnswer{
++				Code: binary.LittleEndian.Uint32(msg),
++				Data: append([]byte(nil), msg[12:]...),
++			})
++		case <-deadline.C:
++			return out, nil
++		}
++	}
++}
++
++// parseSDFiles - 8 bytes per file: start (uint32 LE), duration (0: 60 s), motion, saved,
++// being deleted.
++func parseSDFiles(b []byte) []SDFile {
++	var out []SDFile
++	for ; len(b) >= 8; b = b[8:] {
++		start := int64(binary.LittleEndian.Uint32(b))
++		if start == 0 || b[7] != 0 {
++			continue
++		}
++		d := int64(b[4])
++		if d == 0 {
++			d = 60
++		}
++		out = append(out, SDFile{Start: start, Duration: d, Motion: b[5] == 1, Saved: b[6] != 0})
++	}
++	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
++	return out
++}
++
++// SDEvent - the event type of an SD card recording with motion.
++type SDEvent struct {
++	Start int64 `json:"start"` // unix seconds
++	Type  int   `json:"type"`  // SDEvent* (the camera's own codes)
++}
++
++// Event types of the SD card recordings (codes of the Hualai cameras; the plugin shows the
++// highest code of a file). CW400 (isa.camera.hlc8) uses 12 and 14 for the car events.
++const (
++	SDEventObjectMotion      = 0
++	SDEventPeopleMotion      = 1
++	SDEventCat               = 2
++	SDEventDog               = 3
++	SDEventFace              = 4
++	SDEventKnownFace         = 5
++	SDEventBabyCry           = 7
++	SDEventAI                = 8
++	SDEventPersonApproaching = 17
++	SDEventCarDetected       = 19
++	SDEventFenceIn           = 20
++	SDEventFenceOut          = 21
++)
++
++// parseSDEvents - a page: [?][total pages][page index][32 bytes] and 32 bytes per event
++// (start uint64 LE, type uint32 LE, the rest unknown).
++func parseSDEvents(b []byte) (events []SDEvent, last bool) {
++	if len(b) < 12 {
++		return nil, true
++	}
++	total := binary.LittleEndian.Uint32(b[4:])
++	index := binary.LittleEndian.Uint32(b[8:])
++	for p := 44; p+32 <= len(b); p += 32 {
++		start := int64(binary.LittleEndian.Uint64(b[p:]))
++		if start == 0 {
++			continue
++		}
++		events = append(events, SDEvent{Start: start, Type: int(binary.LittleEndian.Uint32(b[p+8:]))})
++	}
++	return events, index >= total
++}
++
++// mergeSDEvents sorts the events and keeps one per start (the highest code, like Mi Home).
++func mergeSDEvents(in []SDEvent) []SDEvent {
++	sort.Slice(in, func(i, j int) bool {
++		if in[i].Start != in[j].Start {
++			return in[i].Start < in[j].Start
++		}
++		return in[i].Type > in[j].Type
++	})
++	var out []SDEvent
++	for _, e := range in {
++		if len(out) == 0 || out[len(out)-1].Start != e.Start {
++			out = append(out, e)
++		}
++	}
++	return out
++}
+diff --git a/pkg/xiaomi/miss/speaker.go b/pkg/xiaomi/miss/speaker.go
+new file mode 100644
+index 0000000..a10f382
+--- /dev/null
++++ b/pkg/xiaomi/miss/speaker.go
+@@ -0,0 +1,29 @@
++package miss
++
++// [MiHomeHub] Speaker API for the built-in camera source.
++//
++// The upstream producer already knows how to play audio on a Xiaomi camera
++// speaker (backchannel.go): cmdSpeakerStartReq, 40ms chunks, WriteAudio.
++// What it does not expose is a transport our desktop app can feed. This file
++// adds plain methods on Producer so internal/xiaomi can drive a talk session
++// over the P2P connection the stream already holds.
++
++// SpeakerCodec reports the codec the camera expects on its speaker.
++func (p *Producer) SpeakerCodec() uint32 {
++	return p.client.SpeakerCodec()
++}
++
++// StartSpeaker opens the camera speaker on the live MISS session.
++func (p *Producer) StartSpeaker() error {
++	return p.client.StartSpeaker()
++}
++
++// StopSpeaker closes the camera speaker.
++func (p *Producer) StopSpeaker() error {
++	return p.client.StopSpeaker()
++}
++
++// WriteAudio sends one encoded audio frame to the camera speaker.
++func (p *Producer) WriteAudio(codecID uint32, payload []byte) error {
++	return p.client.WriteAudio(codecID, payload)
++}

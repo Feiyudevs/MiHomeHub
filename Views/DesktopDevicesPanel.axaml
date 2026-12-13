@@ -1,4 +1,4 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+﻿<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
@@ -21,6 +21,14 @@
             <Setter Property="Background" Value="{DynamicResource DskCardBrush}" />
             <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
         </Style>
+        <!-- 主窗口那张卡的「开启淡底」在分区里不出现：分区底是玻璃，多一层主色会和磨砂打架，
+             开启态只留右缘那档主色（OnTint），与上面「开/关同一种底」保持一致 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
         <!-- 悬停 / 按下不做位移：分区卡贴在桌面上，卡片整体上浮 3px 会让整块面板跟着抖
              （全局那份 DevCard 的 -3px / 0.99 缩放是主窗口列表的效果，这里覆盖成持平）。
              卡片内的按钮也不再随悬停重排，那是内容位移、同样会带动整块面板。 -->
@@ -38,18 +46,6 @@
         </Style>
         <Style Selector="ctl|DeviceCardButton.DevCard TextBlock.DevMeta">
             <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
-        </Style>
-
-        <!-- 卡片「更多」按钮的方底与图标淡出都走全局样式（透明容器 + 悬停图标让位），
-             这里只按玻璃卡面提亮三个点的颜色，不再另铺底色或描边。 -->
-        <!-- 三个点：全局那档是 Text2Brush（带灰的蓝灰），压在半透明玻璃卡面上偏暗发脏 ——
-             分区里改用白色带透明度那档 DskText2Brush，自身悬停再上一档到纯白。
-             与 DevName / DevMeta 同一条思路。 -->
-        <Style Selector="ctl|DeviceCardButton.DevCard ctl|DeviceMoreButton.MoreBtn">
-            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
-        </Style>
-        <Style Selector="ctl|DeviceCardButton.DevCard ctl|DeviceMoreButton.MoreBtn:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
         </Style>
 
         <!-- 电源键：底色同样半透明，实心深色在磨砂玻璃上会像一块黑板 -->
@@ -81,31 +77,10 @@
         <Style Selector="ItemsControl.reorder ctl|DeviceCardButton.DevCard:pointerover /template/ Rectangle#DragHint">
             <Setter Property="Opacity" Value="1" />
         </Style>
-        <!-- 拖起来的那张：淡成虚影、取消悬停上浮，虚线框一直亮着；落到哪一格由宫格上的竖线指示 -->
-        <Style Selector="ItemsControl ContentPresenter.dragging ctl|DeviceCardButton.DevCard">
-            <Setter Property="Opacity" Value="0.4" />
-            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
-            <Setter Property="Cursor" Value="SizeAll" />
-        </Style>
-        <Style Selector="ItemsControl ContentPresenter.dragging ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
+        <!-- 拖起来的那张：抬到最上层、放大跟手（与首页 / 智能页同一套），虚线框一直亮着；
+             落到哪一格由宫格上的落点线指示 -->
+        <Style Selector="ItemsControl ContentPresenter.drag-lift ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
             <Setter Property="Opacity" Value="1" />
-        </Style>
-        <!-- 落位提示两层：半透明框罩住即将被替换的那张卡，落点线说明插在框的哪一边。
-             框在 Canvas 里排在线的下面，线压在框沿上才不会被半透明底染灰 -->
-        <Style Selector="Rectangle.DropFrame">
-            <Setter Property="RadiusX" Value="16" />
-            <Setter Property="RadiusY" Value="16" />
-            <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Fill" Value="#2E7C5CFC" />
-            <Setter Property="Stroke" Value="#A67C5CFC" />
-            <Setter Property="StrokeThickness" Value="1.4" />
-        </Style>
-        <!-- 落点线：直角、无圆角。方向由宫格自行决定（单列画横线落在两行之间，
-             多列画竖线落在两列之间），代码里改 Width/Height 来切方向 -->
-        <Style Selector="Rectangle.DropBar">
-            <Setter Property="Width" Value="3" />
-            <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Fill" Value="{DynamicResource AccentBrush}" />
         </Style>
     </UserControl.Styles>
 
@@ -119,9 +94,8 @@
              菜单底色走全局 SelBg* 键（见 Brushes.axaml），这里同样覆盖成浅主题那一档。 -->
         <SolidColorBrush x:Key="MenuBgBrush" Color="#FFFFFF" />
         <SolidColorBrush x:Key="MenuLineBrush" Color="#140F172A" />
-        <SolidColorBrush x:Key="SelBgBrush" Color="#7C5CFC" />
-        <SolidColorBrush x:Key="SelBgHoverBrush" Color="#9C8BFF" />
-        <SolidColorBrush x:Key="SelBgPressBrush" Color="#6A4BEA" />
+        <!-- 选中底三档留空：主色可自定义，浅色档由 AccentStore 在代码里按当前主色算好再塞进来
+             （见 DesktopDevicesPanel.axaml.cs），这里写死会把主色锁回品牌紫 -->
         <SolidColorBrush x:Key="SelTextBrush" Color="#FFFFFF" />
         <SolidColorBrush x:Key="MenuTextBrush" Color="#4B5563" />
 
@@ -132,23 +106,12 @@
                     Command="{Binding $parent[Window].((vm:DesktopGroupVm)DataContext).RunSceneCommand}"
                     CommandParameter="{Binding}">
                 <ctl:DeviceCardButton.ContextMenu>
-                    <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                        <ContextMenu.Template>
-                            <ControlTemplate>
-                                <Border CornerRadius="12"
-                                        Background="{DynamicResource MenuBgBrush}"
-                                        BorderBrush="{DynamicResource MenuLineBrush}"
-                                        BorderThickness="1"
-                                        Padding="{TemplateBinding Padding}">
-                                    <ItemsPresenter Name="PART_ItemsPresenter" />
-                                </Border>
-                            </ControlTemplate>
-                        </ContextMenu.Template>
+                    <ContextMenu Theme="{StaticResource CardContextMenu}">
                         <MenuItem Theme="{StaticResource CardMenuItem}" Header="从分区移除"
                                   Command="{Binding $parent[Window].((vm:DesktopGroupVm)DataContext).RemoveSceneFromZoneCommand}"
                                   CommandParameter="{Binding}">
                             <MenuItem.Icon>
-                                <Viewbox Width="12" Height="12" Stretch="Uniform"
+                                <Viewbox Width="14" Height="14" Stretch="Uniform"
                                          HorizontalAlignment="Center" VerticalAlignment="Center">
                                     <Panel Width="24" Height="24">
                                         <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -166,12 +129,16 @@
                         <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
                                 HorizontalAlignment="Center" Background="{DynamicResource DskSwitchBrush}">
                             <Panel>
-                                <Path Width="16" Height="16" Stretch="Uniform"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center"
-                                      Stroke="{Binding IconFgBrush}"
-                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                      Opacity="{Binding DefaultIconOpacity}"
-                                      Data="{Binding Icon}" />
+                                <!-- Path 先收到线稿实际大小，再由 16 方框居中（直接给 Path 定尺寸会贴左上角） -->
+                                <Panel Width="16" Height="16"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Path Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{Binding IconFgBrush}"
+                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Opacity="{Binding DefaultIconOpacity}"
+                                          Data="{Binding Icon}" />
+                                </Panel>
                                 <!-- 自定义图铺满 42 圆角底 -->
                                 <ctl:RoundedImage CornerRadius="14"
                                                   IsHitTestVisible="False"
@@ -200,11 +167,11 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel>
+    <StackPanel ctl:CardDragSort.Enabled="True" ctl:CardDragSort.Trigger="Drag">
         <!-- 设备宫格：直接复用主窗口列表那张设备卡（图标 | 名称·房间 | 开关），
              点卡片走宿主契约弹控制窗，开关也直接下发。
-             外面这层 Grid 只为叠一条落点竖线：Canvas 不吃命中，拖动逻辑本身在代码里挂到 ItemsControl 上 -->
-        <Grid>
+             外面这层 Grid 是一面宫格（Zone 认分区），落点线由拖拽引擎画在窗口浮层里 -->
+        <Grid ctl:CardDragSort.Zone="device">
             <ItemsControl Name="DeviceItems"
                           Classes.reorder="{Binding CanReorderDevices}"
                           ItemsSource="{Binding Devices}"
@@ -212,18 +179,18 @@
                           IsVisible="{Binding HasDevices}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <!-- MinItemWidth 与 DesktopGroupView.CardMinWidth 同步改（宿主窗口按它推算加宽一列需要多宽） -->
-                        <ctl:AdaptiveGridPanel Spacing="0" />
+                        <!-- 单卡最小宽度写死在模板里，不能靠运行时改：面板会随折叠重建，
+                             运行时改值要么在面板还没生成时白改（停在 220）、要么等生成之后才生效（跳到 400），
+                             同一块分区收起再展开就换了一套列数、而且 400×2 装不进 800 宽的上限里，永远只剩一列。
+                             这里与大卡的最小宽度同档（DesktopCardSize.CardMinWidth），
+                             DesktopGroupView.CardMinWidth 取同一个数（宿主窗口按它推算加宽一列要多宽）。 -->
+                        <ctl:AdaptiveGridPanel MinItemWidth="200" Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
-            <Canvas IsHitTestVisible="False">
-                <Rectangle Name="DeviceDropFrame" Classes="DropFrame" />
-                <Rectangle Name="DeviceDropBar" Classes="DropBar" />
-            </Canvas>
         </Grid>
         <!-- 场景宫格排在设备之后，卡片宽度与设备卡同档，两块拼起来仍是一整面 -->
-        <Grid>
+        <Grid ctl:CardDragSort.Zone="scene">
             <ItemsControl Name="SceneItems"
                           Classes.reorder="{Binding CanReorderScenes}"
                           ItemsSource="{Binding Scenes}"
@@ -231,14 +198,10 @@
                           IsVisible="{Binding HasScenes}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel Spacing="0" />
+                        <ctl:AdaptiveGridPanel MinItemWidth="200" Spacing="0" />
                     </ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
-            <Canvas IsHitTestVisible="False">
-                <Rectangle Name="SceneDropFrame" Classes="DropFrame" />
-                <Rectangle Name="SceneDropBar" Classes="DropBar" />
-            </Canvas>
         </Grid>
         <!-- 空状态：把「添加设备」按钮直接放在提示文字上方，比标题栏中钮更直观；仅设备分区（本面板）出现 -->
         <StackPanel IsVisible="{Binding IsEmpty}" Spacing="9" Margin="2,8,2,16"

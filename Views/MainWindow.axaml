@@ -27,10 +27,11 @@
         x:DataType="vm:MainViewModel"
         Title="MiHomeHub"
         Icon="/Assets/logo.ico"
-        Width="1280" Height="800"
+        Width="1212" Height="732"
         MinWidth="980" MinHeight="620"
         SurfaceCornerRadius="20"
         ShadowMargin="34"
+        UseShadowHost="True"
         KeyDown="OnKeyDown">
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
@@ -38,24 +39,13 @@
     <Window.Resources>
         <!-- 房间行右键菜单：换一张自己的图（SVG 代码 / 文件或 PNG），也可以一键回到默认画法 -->
         <DataTemplate x:Key="RoomIconMenuTemplate" x:DataType="m:RoomChip">
-            <ContextMenu Padding="4" MinWidth="0" FontSize="11.5">
-                <ContextMenu.Template>
-                    <ControlTemplate>
-                        <Border Name="MenuShell" CornerRadius="12"
-                                Background="{DynamicResource MenuBgBrush}"
-                                BorderBrush="{DynamicResource MenuLineBrush}"
-                                BorderThickness="1"
-                                Padding="{TemplateBinding Padding}">
-                            <ItemsPresenter Name="PART_ItemsPresenter"/>
-                        </Border>
-                    </ControlTemplate>
-                </ContextMenu.Template>
+            <ContextMenu Theme="{StaticResource CardContextMenu}">
                 <MenuItem Theme="{StaticResource CardMenuItem}"
                           Header="自定义图标…"
                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditRoomIconCommand}"
                           CommandParameter="{Binding}">
                     <MenuItem.Icon>
-                        <Viewbox Width="12" Height="12" Stretch="Uniform"
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
                                 <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -71,7 +61,7 @@
                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ResetRoomIconCommand}"
                           CommandParameter="{Binding}">
                     <MenuItem.Icon>
-                        <Viewbox Width="12" Height="12" Stretch="Uniform"
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
                                  HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
                                 <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
@@ -115,12 +105,20 @@
                             Command="{Binding ToggleHomeCommand}"
                             ToolTip.Tip="{Binding HomeChipTip}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
-                            <!-- 与侧栏 house 图标同一份细线几何 -->
-                            <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
-                                  StrokeLineCap="Round" StrokeJoin="Round"
-                                  Stroke="{DynamicResource Text2Brush}"
-                                  Data="{x:Static svc:NavIcons.HouseLine}"
-                                  VerticalAlignment="Center" />
+                            <!-- 登录后显示账号头像；没取到头像（未登录 / 网络失败）回落成与侧栏同一份细线房子。
+                                 20 px 见方：胶囊内高 30，上下各 5，左侧同为 5，四边对齐；房子图标居中于同一方框 -->
+                            <Panel Width="20" Height="20" VerticalAlignment="Center">
+                                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.6"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Text2Brush}"
+                                      Data="{x:Static svc:NavIcons.HouseLine}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      IsVisible="{Binding !HasAccountAvatar}" />
+                                <Border CornerRadius="10" ClipToBounds="True"
+                                        IsVisible="{Binding HasAccountAvatar}">
+                                    <Image Source="{Binding AccountAvatar}" Stretch="UniformToFill" />
+                                </Border>
+                            </Panel>
                             <TextBlock Text="{Binding HomeName}" FontSize="12"
                                        Foreground="{DynamicResource TextBrush}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
@@ -160,9 +158,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="6" Margin="11,0" HorizontalAlignment="Center">
                         <!-- 图标常驻主色，文字按悬停/展开态才上色：入口保留一点识别度，又不整块铺紫 -->
                         <ctl:VoiceBars Width="16" Height="14" VerticalAlignment="Center"
-                                       BarBrush="{DynamicResource Accent2Brush}"
-                                       IsActive="{Binding HasSpeaker}"
-                                       IsBusy="{Binding IsVoiceSending}" />
+                                       BarBrush="{DynamicResource Accent2Brush}" />
                         <TextBlock Text="小爱同学" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
@@ -347,7 +343,30 @@
                         <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=3}" Tag="hotkey"
                                 Content="快捷键" Click="OnGotoHotkeys" />
                     </StackPanel>
-                    <TextBlock DockPanel.Dock="Top" Classes="NavCaption" Text="{Binding RoomCount, StringFormat='房间 · {0}'}" />
+                    <!-- 房间区标题：右边挂一枚小灯泡，只要有房间还亮着灯就点亮（全屋汇总口径，
+                         具体哪间看各行自己的灯）。右边距 22 = 房间行灯泡右缘（行底色 10 外距 + 12 内距），
+                         两枚灯竖着对齐成一条线。
+                         整行必须铺一层透明底，不然 Grid/Panel 的空白处不参与命中，
+                         鼠标扫到灯泡上落在空处，ToolTip 永远等不到 pointerover（踩过一次） -->
+                    <Grid DockPanel.Dock="Top" Margin="22,14,22,6" MinHeight="14"
+                          Background="Transparent"
+                          ToolTip.Tip="{Binding LitRoomsTip}">
+                        <TextBlock Classes="NavCaption" Margin="0" VerticalAlignment="Center"
+                                   Text="{Binding RoomCount, StringFormat='房间 · {0}'}" />
+                        <Panel Width="16" Height="16" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               IsVisible="{Binding AnyRoomLightOn}" IsHitTestVisible="False">
+                            <Ellipse Width="20" Height="20" Fill="{DynamicResource LampGlowBrush}" />
+                            <Viewbox Width="14" Height="14"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Fill="{DynamicResource LampBulbBrush}"
+                                          Data="{StaticResource GeoBulbGlass}" />
+                                    <Path Stroke="{DynamicResource LampBulbBaseBrush}" StrokeThickness="2"
+                                          StrokeLineCap="Round" Data="{StaticResource GeoBulbBase}" />
+                                </Panel>
+                            </Viewbox>
+                        </Panel>
+                    </Grid>
                     <!-- 所有房间 -->
                     <ScrollViewer x:Name="NavRoomsScroll" VerticalScrollBarVisibility="Auto" Margin="0,0,0,4">
                         <ItemsControl x:Name="NavRoomsItems" ItemsSource="{Binding Rooms}">
@@ -421,53 +440,59 @@
                     <!-- 纵向：Carousel 上外距 20 → 0，原来那 20px 挪进每页正文自己的上内距（下面的 Border Padding 0,24），
                          静止时版面一模一样；但滚动视口因此上探到面板最上沿，卡片能一路滚到顶，
                          配合下面的透明度蒙版淡出，不会再在面板上沿留一条「齐刷刷切掉」的硬口。 -->
-                    <!-- 顶部渐隐：不给整张面板盖一条不透明渐隐带，而是给滚动内容自身挂一条 24px 的垂直
-                         透明度蒙版（和正文的 24 上内距等高，静止时正好落在正文上方、一点不吃内容）。
-                         带子式遮罩会把面板底层的环境光晕（AmbientGlow）一起盖住，光晕在面板顶端被切出一条
-                         硬直的横边；蒙版只作用在内容层，卡片滚进这 24px 顺着淡到透明，底下的光晕照旧透出来。
-                         端点用绝对像素（0,24），蒙版只吃顶部这一截，不随面板高度变化。 -->
+                    <!-- 顶部渐隐：只作用在滚动内容上（Carousel 挂 OpacityMask），不改动面板底色。
+                         不能用「与面板同色的带子盖在内容上沿」那套：面板左上角的环境光晕在顶端本来就很亮，
+                         同色带子盖上去会把它压出一条由实到透的暗带，滚起来后就是「左上角被裁掉一块」。
+                         蒙版会让整块内容走「离屏渲染 + 贴蒙版」，滚动时更贵，所以由 OnPageScrollChanged
+                         只在页面真的滚起来、有卡片跨过面板上沿时才挂上，静止和拖窗口时完全不挂。
+                         蒙版本身在 MainWindow.Content.cs 里拼，24px 渐变 + Pad，和窗口高度无关。 -->
+                    <!-- 四个页面不再在 XAML 里字面量实例化：四棵页面树加起来是开屏前最大的一块耗时
+                         （首页 1500 行、其余三页各约 280 行，全部要在首帧前建完、绑上视觉树）。
+                         这里只留空宿主，由 MainWindow.EnsurePage 按「当前页立刻建、其余页首帧后空闲帧逐个建」填，
+                         开屏只付当前页的钱；页面类本身没有外部引用（只有滚动探针按类型查找，找不到会自己跳过）。 -->
                     <Carousel x:Name="PageCarousel" SelectedIndex="{Binding SelectedNavIndex}"
                               Margin="22,0,6,0">
-                        <Carousel.OpacityMask>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,24">
-                                <GradientStop Color="#00FFFFFF" Offset="0"/>
-                                <GradientStop Color="#00FFFFFF" Offset="0.12"/>
-                                <GradientStop Color="#48FFFFFF" Offset="0.42"/>
-                                <GradientStop Color="#99FFFFFF" Offset="0.7"/>
-                                <GradientStop Color="#FFFFFFFF" Offset="1"/>
-                            </LinearGradientBrush>
-                        </Carousel.OpacityMask>
-                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
-                                <views:HomeView />
+                                <ContentControl x:Name="HomePageHost" />
                             </Border>
                         </ScrollViewer>
-                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
-                                <views:RoomsView />
+                                <ContentControl x:Name="RoomsPageHost" />
                             </Border>
                         </ScrollViewer>
-                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
-                                <views:ScenesView />
+                                <ContentControl x:Name="ScenesPageHost" />
                             </Border>
                         </ScrollViewer>
-                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
-                                <views:HotkeysView />
+                                <ContentControl x:Name="HotkeysPageHost" />
                             </Border>
                         </ScrollViewer>
                     </Carousel>
                     <!-- ================= 设备遮罩（只盖圆角内容面板，不盖侧栏/标题栏；由外层 Border 裁出圆角） ================= -->
                     <Border x:Name="DeviceMask" ZIndex="90" Classes="Mask" Background="{DynamicResource DrawerMaskBrush}"
-                            Opacity="0" IsVisible="False" PointerReleased="OnMaskClick" />
+                            Opacity="0" IsVisible="False" PointerPressed="OnMaskPress" PointerReleased="OnMaskClick" />
                     <!-- 浅色遮罩层：叠在主遮罩之上，颜色更淡，随抽屉开关淡入淡出 -->
                     <Border x:Name="DeviceMaskLight" ZIndex="91" Classes="Mask" Background="{DynamicResource MaskLightBrush}"
-                            Opacity="0" IsVisible="False" PointerReleased="OnMaskClick" />
+                            Opacity="0" IsVisible="False" PointerPressed="OnMaskPress" PointerReleased="OnMaskClick" />
                     <!-- ================= 统计卡设备清单弹窗（灯光卡 / 在线卡共用） =================
                          挂在内容面板内层、遮罩之下：抽屉是根层 ZIndex=100，从弹窗里点卡片时抽屉会正常浮在弹窗之上，
                          弹窗遮罩只盖内容面板，与抽屉的遮罩范围保持一致。 -->
-                    <views:DeviceListDialogView />
+                    <ctl:DeferredView When="{Binding IsStatListOpen}">
+                        <ctl:DeferredView.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainViewModel">
+                                <views:DeviceListDialogView />
+                            </DataTemplate>
+                        </ctl:DeferredView.ContentTemplate>
+                    </ctl:DeferredView>
                 </Grid>
               </Border>
             </Border>
@@ -488,9 +513,14 @@
         <!-- ================= 自动化 / 场景编辑面板（写云端 AppSceneService/Edit） =================
              桌面设备弹窗发起时会改用独立弹窗（SceneEditorWindow），主窗口里这份就整体隐去，
              HostActive 同步关掉，避免一次点击弹出两份「触发条件 / 添加动作」子窗。 -->
-        <views:SceneEditorView Grid.Row="1" ZIndex="110"
-                               IsVisible="{Binding IsSceneEditorInline}"
-                               HostActive="{Binding IsSceneEditorInline}" />
+        <ctl:DeferredView Grid.Row="1" ZIndex="110" When="{Binding IsSceneEditorInline}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:SceneEditorView IsVisible="{Binding IsSceneEditorInline}"
+                                           HostActive="{Binding IsSceneEditorInline}" />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 我的家庭：标题栏家庭胶囊唤出的切换浮层 ================= -->
         <!-- 三个胶囊浮层同宽同位，左沿各自对齐唤出按钮，共用 OverlayReveal 的同一套开合动画 -->
         <views:HomePanelView x:Name="HomePanelView" Grid.Row="1" ZIndex="120" />
@@ -499,45 +529,155 @@
         <views:VoicePanelView x:Name="VoicePanelView" Grid.Row="1" ZIndex="120" />
         <!-- ================= 音乐：标题栏音乐胶囊唤出的播放控制浮层（仅检测到音箱时出现） ================= -->
         <views:MusicPanelView x:Name="MusicPanelView" Grid.Row="1" ZIndex="120" />
+        <!-- ================= 下面的弹窗一律「开关一响才建」 =================
+             它们平时全关着，开屏时却都要跟着整棵树实例化、挂上视觉树，十几个弹窗是首帧前最大的一笔固定开销。
+             包成 DeferredView 之后开屏只建真正要显示的那一两个（未登录时的登录弹窗、强制更新弹窗），
+             其余等用户点开对应入口时再建；建好就常驻，关掉再打开不重建，滚动位置和选择状态都还在。
+             层级：抽屉 100 < 场景编辑 110 / 顶栏浮层 120 < 这里的模态弹窗 200 < 设备改名 300。
+             弹窗都在 200，是为了从抽屉里点「替换设备」「倍率」这类入口时，弹窗永远盖在右侧详情之上，
+             不会被详情挡住半截；同层之间按文档顺序叠放，后声明的压在先声明的上面（设置上的确认弹窗靠这个）。 -->
         <!-- ================= 环境概览明细弹窗 ================= -->
-        <views:EnvDetailDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsEnvDetailOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:EnvDetailDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 天气城市选择弹窗（点首页天气胶囊唤出） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding WeatherPickerOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:WeatherCityDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 「数据看板」卡片显隐弹窗（标题旁「编辑」唤出） ================= -->
-        <views:TrendCardDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsTrendCardEditOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:TrendCardDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 倍率设置中心（标题旁、数据卡标题旁与设备详情里的入口唤出） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsScaleCenterOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:EnergyScaleDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 预览数据说明弹窗（首次遇到预览卡自动弹，点卡片「预览」标识也能唤出） ================= -->
-        <views:TrendPreviewDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsTrendPreviewNoticeOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:TrendPreviewDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsScaleDetailOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:ScaleDetailDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 登录弹窗（遮罩 + 居中卡片，跨满整个窗口与「设置」一致） ================= -->
-        <views:LoginDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsLoginOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:LoginDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 设置弹窗（走 DialogPopup 基类：遮罩 + 居中卡片 + 标题栏 + 滚动正文） ================= -->
         <!-- 基类外壳跨满整个窗口（含 48px 标题栏），卡片以全窗口为基准居中 -->
-        <views:SettingsDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsSettingsOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:SettingsDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 赞赏支持弹窗（设置·关于里那颗按钮唤出，压在设置弹窗之上） ================= -->
-        <views:SupportDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsSupportOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:SupportDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 强制更新弹窗（后台 force=true，只能升级或退出） ================= -->
-        <views:UpdateRequiredDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsForceUpdateOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:UpdateRequiredDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 更新详情弹窗（标题栏「查看详情」打开，可稍后再装） ================= -->
-        <views:UpdateDetailsDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsUpdateDetailsOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:UpdateDetailsDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 换设备弹窗（把自动化里的旧设备一次性换成新设备） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsDeviceReplaceOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:DeviceReplaceDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 操作日志弹窗（走 DialogPopup 基类：遮罩 + 居中卡片，跨满整个窗口） ================= -->
-        <views:LogDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsLogOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:LogDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
         <!-- ================= 切换渲染管线后的重启确认（压在设置弹窗之上） ================= -->
-        <views:RestartConfirmDialogView Grid.Row="0" Grid.RowSpan="2" />
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsGpuRestartConfirmOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:RestartConfirmDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 导入用户数据备份（设置·关于里唤出，压在设置弹窗之上） ================= -->
+        <ctl:DeferredView Grid.Row="0" Grid.RowSpan="2" ZIndex="200" When="{Binding IsUserDataImportOpen}">
+            <ctl:DeferredView.ContentTemplate>
+                <DataTemplate x:DataType="vm:MainViewModel">
+                    <views:UserDataImportDialogView />
+                </DataTemplate>
+            </ctl:DeferredView.ContentTemplate>
+        </ctl:DeferredView>
+        <!-- ================= 设备「编辑」弹窗（名称 / 房间 / 图标；以整个主窗口为基准居中） ================= -->
+        <views:DeviceInfoPopup x:Name="DeviceInfoPopup" Grid.Row="0" Grid.RowSpan="2" ZIndex="300" />
     </Grid>
       </DataTemplate>
     <!-- 房间行右键菜单：换一张自己的图（SVG 代码 / 文件或 PNG），也可以一键回到默认画法。
          必须定义在房间行模板之前：StaticResource 按文档顺序查找。 -->
     </Window.Resources>
     <!-- ================= 自绘窗体表面（自定义窗体，无毛玻璃） =================
-         外层留白（Margin 由 CustomWindow 按 ShadowMargin 写入）用来放自绘投影；
-         投影必须画在与裁切不同的 Border 上：同一个 Border 开 ClipToBounds 会把 BoxShadow 裁光。
+         投影由独立影子窗承载（Controls/ShadowWindow.cs），主窗客户区就是卡片：
+         系统看到的窗口大小 = 卡片大小，不再把 34 DIP 投影算进去。
+         这里的 SurfaceShadow 只作为非影子窗模式的回退，影子窗模式下由
+         MainWindow.OnSurfaceGeometryChanged 隐藏，两个 Border 的 Margin 都是 0。
          圆角外形由外层 Border 画（背景 + 1px 描边），内容裁剪交给内层 Border。
-         最大化时 CustomWindow 把两层的 Margin / CornerRadius 一起归零，铺满工作区。 -->
+         最大化时 CustomWindow 把圆角归零，铺满工作区。 -->
     <Grid x:Name="SurfaceHost">
-        <Border x:Name="SurfaceShadow" Margin="34" CornerRadius="20"
+        <Border x:Name="SurfaceShadow" Margin="0" CornerRadius="20"
                 IsHitTestVisible="False"
                 BoxShadow="0 8 24 0 #4D11182B" />
         <!-- 外层只画「背景 + 描边」，不能开 ClipToBounds：圆角裁剪是 1 位掩膜（不带抗锯齿），
              会把描边和圆角边的抗锯齿一起切成硬台阶。内容裁剪下放给内层 SurfaceClip，
              它的圆角比外层小 1（正好落在描边内侧），切出来的台阶盖在同色背景上，看不见。 -->
-        <Border x:Name="RootSurface" Margin="34" CornerRadius="20"
+        <Border x:Name="RootSurface" Margin="0" CornerRadius="20"
                 Background="{DynamicResource BgBrush}"
                 BorderBrush="{DynamicResource WindowLineBrush}"
                 BorderThickness="1">
@@ -548,7 +688,7 @@
                      它参与测量 / 排布，命中测试与打字光标不会错位（RenderTransform 不参与排布，容易留坑）。
                      画布尺寸由 MainWindow.SyncScaleCanvas 按窗口尺寸同步，这里不写死。 -->
                 <LayoutTransformControl x:Name="UiScaleHost">
-                    <Panel x:Name="UiScaleCanvas" Width="1280" Height="800">
+                    <Panel x:Name="UiScaleCanvas" Width="1212" Height="732">
                         <ContentControl x:Name="SurfaceContentHost" />
                     </Panel>
                 </LayoutTransformControl>

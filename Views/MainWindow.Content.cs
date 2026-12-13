@@ -19,6 +19,7 @@ using MiHomeHub.Controls;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
@@ -28,9 +29,29 @@ public partial class MainWindow
     private INameScope? _mainContentScope;
     private MainViewModel? _observedMainViewModel;
     private DispatcherTimer? _releasedContentTrimTimer;
+    private DispatcherTimer? _contentReleaseTimer;
+
+    /// <summary>
+    /// 收进托盘 / 最小化后主界面内容的保留时长。留着是为了唤回时秒开（不重建），
+    /// 超过就拆树回收内存。
+    /// 2.5 秒不是随手取的：拆树后还要等 400ms 放掉抽屉/遮罩动画的引用，再跑一轮完整 GC 与
+    /// 工作集收缩，加起来正好「收起到内存落地 3 秒」。以前是 60 秒，常驻态的占用要等一分钟才降。
+    /// </summary>
+    private static readonly TimeSpan ContentKeepAlive = TimeSpan.FromMilliseconds(2500);
+
     private bool _deferInitialContent;
     private bool _presentingHiddenFrame;
     private bool _changingMainContent;
+
+    // 四个页面按需实例化：null 表示这一页还没建（首帧只建当前页，其余在首帧后空闲帧里逐个补）。
+    // 这一层引用同时是「旧树是否还被保活」的开关：ReleaseMainContent 会清空它，
+    // 否则窗口收起时被拆掉的旧页面会被这个数组拉住、回收不掉。
+    private readonly Control?[] _pageViews = new Control?[4];
+    private static readonly string[] PageHostNames =
+        ["HomePageHost", "RoomsPageHost", "ScenesPageHost", "HotkeysPageHost"];
+    private DispatcherTimer? _pagePrebuildTimer;
+    private int _pagePrebuildCursor;
+    private int _pagePrebuildSkips;
 
     private bool IsMainContentLoaded => _mainContentRoot is not null;
     private T? FindMainControl<T>(string name) where T : Control => _mainContentScope?.Find<T>(name);
@@ -44,6 +65,7 @@ public partial class MainWindow
     private Border? DeviceMask => FindMainControl<Border>("DeviceMask");
     private Border? DeviceMaskLight => FindMainControl<Border>("DeviceMaskLight");
     private DeviceDrawerView? DeviceDrawerView => FindMainControl<DeviceDrawerView>("DeviceDrawerView");
+    private DeviceInfoPopup? DeviceInfoPopup => FindMainControl<DeviceInfoPopup>("DeviceInfoPopup");
     private VoicePanelView? VoicePanelView => FindMainControl<VoicePanelView>("VoicePanelView");
     private MusicPanelView? MusicPanelView => FindMainControl<MusicPanelView>("MusicPanelView");
     private HomePanelView? HomePanelView => FindMainControl<HomePanelView>("HomePanelView");
@@ -73,16 +95,48 @@ public partial class MainWindow
 
     private void UpdateMainContentLifetime()
     {
-        if (_changingMainContent) return;
+        if (_changingMainContent || _presentingHiddenFrame) return;
         // macOS 上「最小化」是把窗口收进 Dock，界面必须留着：
         // 之前这里在 WindowState==Minimized 时把整棵主界面树拆掉，可还原时
         // （原生 deminiaturize 不保证回填 Avalonia 的 WindowState）根本不会再触发
         // Show()，于是窗口回来了、主界面却是空的。现在 macOS 只在真正隐藏时才拆。
         var keepContentWhileMinimized = OperatingSystem.IsMacOS();
         if (!IsVisible || (WindowState == WindowState.Minimized && !keepContentWhileMinimized))
-            ReleaseMainContent();
-        else if (!_deferInitialContent && !_presentingHiddenFrame)
+            ScheduleContentRelease();
+        else if (!_deferInitialContent)
+        {
+            StopContentRelease();
             EnsureMainContent();
+        }
+    }
+
+    /// <summary>收起后先留着内容，过 <see cref="ContentKeepAlive"/> 再拆；期间唤回不走重建。</summary>
+    private void ScheduleContentRelease()
+    {
+        if (_memoryTrimmersClosed || _contentReleaseTimer is not null) return;
+        _contentReleaseTimer = new DispatcherTimer { Interval = ContentKeepAlive };
+        _contentReleaseTimer.Tick += (_, _) =>
+        {
+            StopContentRelease();
+            if (_memoryTrimmersClosed) return;
+            // 最小化时 IsVisible 仍然是 true（窗口只是缩到任务栏，不算隐藏），
+            // 只判可见性的话最小化永远走不到回收，而且 timer 已经停了、不会再来一次。
+            if (IsVisible && WindowState != WindowState.Minimized) return;
+            // 静默启动那种从没建过界面的情况不必再走一帧
+            if (_mainContentRoot is null) return;
+            ReleaseMainContent();
+            // 释放时已经压过一次工作集，别让空闲整理定时器再补一轮全量 GC
+            _idleTrimmed = true;
+            // 树拆完再做那帧 0 透明度的 Show/Hide，专门放掉合成器里的旧画面。
+            ScheduleGpuResourceRelease();
+        };
+        _contentReleaseTimer.Start();
+    }
+
+    private void StopContentRelease()
+    {
+        _contentReleaseTimer?.Stop();
+        _contentReleaseTimer = null;
     }
 
     // 标题栏按钮按平台二选一：macOS 用左上角红绿灯，Windows 用右上角三按钮。
@@ -101,18 +155,26 @@ public partial class MainWindow
         if (!Resources.TryGetResource("MainWindowUiTemplate", ActualThemeVariant, out var resource)
             || resource is not DataTemplate template) return;
         _changingMainContent = true;
+        MiHomeHub.Services.RuntimeDiagnostics.Phase("content.build");
+        var buildSw = System.Diagnostics.Stopwatch.StartNew();
+        long loadMs = 0, attachMs = 0;
         try
         {
             var built = TemplateContent.Load(template.Content)
                 ?? throw new InvalidOperationException("Main window content could not be constructed.");
+            loadMs = buildSw.ElapsedMilliseconds;
             var root = built.Result;
             root.DataContext = DataContext;
             _mainContentRoot = root;
             _mainContentScope = built.NameScope;
             SurfaceContentHost.Content = root;
+            attachMs = buildSw.ElapsedMilliseconds;
+            // 开屏只付当前页的钱：没选中的三页留空，首帧之后再由 SchedulePagePrebuild 补
+            EnsurePage(Vm?.SelectedNavIndex ?? 0);
             WireNavSlider();
             WireRoomReorder();
             WireFloorPlanWorkspace();
+            WirePageTopFade();
             ApplyPlatformCaptionButtons();
             MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
             Dispatcher.UIThread.Post(() =>
@@ -122,6 +184,7 @@ public partial class MainWindow
                 if (vm.IsHomeOpen) { AlignHomePanel(); HomePanelView?.Animate(true); }
                 if (vm.IsVoiceOpen) { AlignVoicePanel(); VoicePanelView?.Animate(true); }
                 if (vm.IsMusicOpen) { AlignMusicPanel(); MusicPanelView?.Animate(true); }
+                SchedulePagePrebuild(vm.SelectedNavIndex);
             }, DispatcherPriority.Loaded);
         }
         catch (Exception ex)
@@ -129,7 +192,95 @@ public partial class MainWindow
             MiHomeHub.Services.DesktopLog.Write($"[content] EXCEPTION {ex.GetType().Name}: {ex.Message}");
             throw;
         }
-        finally { _changingMainContent = false; }
+        finally
+        {
+            _changingMainContent = false;
+            MiHomeHub.Services.RuntimeDiagnostics.Phase("idle");
+            // load / attach 分开记：首帧前的大头到底是实例化整棵树，还是绑上视觉树那一拍
+            if (buildSw.ElapsedMilliseconds > 200)
+                MiHomeHub.Services.RuntimeDiagnostics.Note(
+                    $"content.build {buildSw.ElapsedMilliseconds}ms load={loadMs} attach={attachMs - loadMs}");
+        }
+    }
+
+    /// <summary>
+    /// 建第 <paramref name="index"/> 页并塞进它的宿主，已经建过就直接返回。
+    /// 开屏只建当前页；另外三页由 <see cref="SchedulePagePrebuild"/> 在首帧之后逐页补上。
+    /// </summary>
+    internal void EnsurePage(int index)
+    {
+        if (index < 0 || index >= _pageViews.Length) return;
+        if (_pageViews[index] is not null) return;
+        if (_mainContentScope is null) return;
+        if (FindMainControl<ContentControl>(PageHostNames[index]) is not { } host) return;
+
+        Control page = index switch
+        {
+            0 => new HomeView(),
+            1 => new RoomsView(),
+            2 => new ScenesView(),
+            _ => new HotkeysView(),
+        };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _pageViews[index] = page;
+        host.Content = page;
+        // 每页多少钱单独记一笔：以后要判断「开屏慢」是首页本身贵还是这层调度没排好，直接看这条
+        if (sw.ElapsedMilliseconds >= 40)
+            RuntimeDiagnostics.Note($"page.build {index} {sw.ElapsedMilliseconds}ms");
+    }
+
+    /// <summary>
+    /// 首帧之后把还没建的页面补上：每次定时器只建一页，建完立刻把控制权交回消息循环。
+    /// 这样既不会让开屏背四页的成本，也不会在用户第一次切页时才现建、卡那一下。
+    /// 没有先建当前页（用户已经切走）时优先建离开的那页，避免来回切还空白。
+    /// </summary>
+    private void SchedulePagePrebuild(int current)
+    {
+        _pagePrebuildCursor = Math.Clamp(current, 0, _pageViews.Length - 1);
+        _pagePrebuildSkips = 0;
+        _pagePrebuildTimer ??= new DispatcherTimer(DispatcherPriority.Background)
+        {
+            // 650ms 起跳：躲开开屏最忙的那一段（首屏布局 + 桌面卡落位）；
+            // 每页建完隔这么久再建下一页，中间够消息循环把布局和输入处理完。
+            Interval = TimeSpan.FromMilliseconds(650),
+        };
+        _pagePrebuildTimer.Tick -= OnPagePrebuildTick;
+        _pagePrebuildTimer.Tick += OnPagePrebuildTick;
+        _pagePrebuildTimer.Start();
+    }
+
+    private void StopPagePrebuild()
+    {
+        _pagePrebuildTimer?.Stop();
+        _pagePrebuildTimer = null;
+    }
+
+    private void OnPagePrebuildTick(object? sender, EventArgs e)
+    {
+        // 树被拆了（收进托盘）/ 窗口被关掉：没必要再建
+        if (_mainContentRoot is null || _memoryTrimmersClosed)
+        {
+            StopPagePrebuild();
+            return;
+        }
+        // 首拉还没收尾（设备/场景/读数正在回填，布局最忙）时先让路：
+        // 预建是为了「切过去不卡」，不该反过来把开屏这一下拖出一次长卡顿。
+        // 最多让路 20 次（约 13 秒），之后不管加载状态都补建，别让页面一直缺着。
+        if (Vm is { SyncPending: true } && _pagePrebuildSkips < 20)
+        {
+            _pagePrebuildSkips++;
+            return;
+        }
+        _pagePrebuildSkips = 0;
+        for (var step = 0; step < _pageViews.Length; step++)
+        {
+            var index = (_pagePrebuildCursor + step) % _pageViews.Length;
+            if (_pageViews[index] is not null) continue;
+            EnsurePage(index);
+            _pagePrebuildCursor = index + 1;
+            return;
+        }
+        StopPagePrebuild();
     }
 
     private void ReleaseMainContent()
@@ -149,11 +300,14 @@ public partial class MainWindow
                 if (control is ComboBox combo) combo.IsDropDownOpen = false;
                 if (control is Button button) button.Flyout?.Hide();
             }
+            StopPagePrebuild();
+            Array.Clear(_pageViews, 0, _pageViews.Length);
             _mainContentRoot = null;
             _mainContentScope = null;
             SurfaceContentHost.Content = null;
             UnwireNavSlider();
             UnwireRoomReorder();
+            UnwirePageTopFade();
             if (Vm is { } vm)
             {
                 vm.CloseOverlaysCommand.Execute(null);
@@ -170,8 +324,8 @@ public partial class MainWindow
     private void RequestReleasedContentTrim()
     {
         if (_memoryTrimmersClosed) return;
-        // 抽屉/遮罩最多约300ms才释放动画引用，等它们结束后再收旧树。
-        _releasedContentTrimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(750) };
+        // 抽屉/遮罩最多约300ms才释放动画引用，等它们结束后再收旧树（留一点余量）。
+        _releasedContentTrimTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         _releasedContentTrimTimer.Tick -= OnReleasedContentTrim;
         _releasedContentTrimTimer.Tick += OnReleasedContentTrim;
         _releasedContentTrimTimer.Stop();
@@ -181,7 +335,9 @@ public partial class MainWindow
     private void OnReleasedContentTrim(object? sender, EventArgs e)
     {
         _releasedContentTrimTimer?.Stop();
-        if (!IsMainContentLoaded) MemoryTrimmer.TrimReleasedUi();
+        // 前面这 400ms 已经把抽屉/遮罩的动画引用放掉了，这里不再叠加延迟：
+        // 拆树(2.5s) + 400ms ≈ 2.9 秒开始回收，GC 跑完正好落在 3 秒上下。
+        if (!IsMainContentLoaded) MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
     }
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -192,6 +348,11 @@ public partial class MainWindow
         {
             // 侧栏换页就是离开户型工作区：先把它收起来，再让新页进场
             CloseFloorPlan();
+            var navStarted = Vm?.NavSwitchStartedAtMs ?? Environment.TickCount64;
+            var navIndex = Vm?.SelectedNavIndex ?? 0;
+            // 目标页要是还没建（用户比空闲预建更快地切过去），就在这一拍同步建出来：
+            // 早于 Carousel 重新布局，不会看到一帧空白页。
+            EnsurePage(navIndex);
             // 入场动画必须在卡片上屏之前挂好：Layout 优先级（高于 Render）先把新页的
             // 容器实例化、布局跑完，Render 再动手，于是这一帧还没有「亮着的卡片」，
             // 也就不会出现「整页设备先闪一下、再从头淡入」的观感。
@@ -199,8 +360,21 @@ public partial class MainWindow
             {
                 // 快捷键页不该留着展开的搜索框（离开时也不该把关键词带回去）
                 if (Vm?.SelectedNavIndex == 3 && _searchOpen) SetSearchOpen(false);
+                var renderAt = Environment.TickCount64;
+                var toRender = renderAt - navStarted;
+                var sliderStarted = renderAt;
                 SyncNavSlider(true);
+                var sliderMs = Environment.TickCount64 - sliderStarted;
+                var enterStarted = Environment.TickCount64;
                 PlayPageEnter(Vm?.SelectedNavIndex ?? 0);
+                var enterMs = Environment.TickCount64 - enterStarted;
+                // 排到 Background：这一拍已经过完 Render 回调，量到的是「切页这一下」的大致耗时
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var total = Environment.TickCount64 - navStarted;
+                    if (total >= 80)
+                        RuntimeDiagnostics.Note($"nav {navIndex}: total={total}ms layout={toRender}ms slider={sliderMs}ms enter={enterMs}ms");
+                }, DispatcherPriority.Background);
             }, DispatcherPriority.Render);
             return;
         }
@@ -380,6 +554,111 @@ public partial class MainWindow
 
     private void UnwireRoomReorder() => _roomReorder = null;
 
+    // ================= 顶部渐隐（只淡出内容） =================
+    // 渐隐只能用蒙版挂在 Carousel 上：面板左上角的环境光晕在顶端本来就亮，任何「同色带子
+    // 盖在内容上沿」的做法都会把光晕压出一条暗带，看着就像左上角被裁掉一块。
+    // 蒙版让内容走离屏渲染，滚动时会贵一点，所以只在页面真的滚起来、有东西跨过面板上沿时
+    // 才挂上；静止和拖窗口时（OnResizeInteractionChanged 也会临时摘掉）完全不挂。
+    private Carousel? _pageFadeHost;
+    private ScrollViewer? _pageFadeScroll;
+    private int _pageFadeIndex = -1;
+    private double _pageFadeHeight;
+
+    /// <summary>顶部渐隐的高度，与正文的上内距等高。</summary>
+    private const double PageFadeHeight = 24d;
+
+    private void WirePageTopFade()
+    {
+        if (PageCarousel is not { } carousel) return;
+        _pageFadeHost = carousel;
+        carousel.SelectionChanged += OnPageCarouselSelectionChanged;
+        SyncPageTopFade();
+    }
+
+    private void UnwirePageTopFade()
+    {
+        if (_pageFadeHost is { } carousel)
+        {
+            carousel.SelectionChanged -= OnPageCarouselSelectionChanged;
+            carousel.OpacityMask = null;
+        }
+        _pageFadeHost = null;
+        _pageFadeScroll = null;
+        _pageFadeIndex = -1;
+    }
+
+    /// <summary>切页后按新页自己的滚动位置重算（别的页可能还停在半路）。页容器可能还没实例化，排到下一轮再取。</summary>
+    private void OnPageCarouselSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        _pageFadeScroll = null;
+        _pageFadeIndex = -1;
+        Dispatcher.UIThread.Post(SyncPageTopFade, DispatcherPriority.Background);
+    }
+
+    /// <summary>页面滚动：只有当前页那个视口说话算数，页里嵌套的小滚动区不算。</summary>
+    private void OnPageScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (sender is not ScrollViewer scroll) return;
+        // 页容器没实例化时按容器找不到，退一步看它是不是这页最外层的滚动区（上面没有别的滚动区）
+        var isPageScroll = ReferenceEquals(scroll, PageScroll())
+            || (PageCarousel is { } carousel
+                && scroll.GetVisualAncestors().Contains(carousel)
+                && !scroll.GetVisualAncestors().OfType<ScrollViewer>().Any());
+        if (!isPageScroll) return;
+        SyncPageTopFade(scroll.Offset.Y);
+    }
+
+    /// <summary>当前页的滚动视口；页容器会随切页重建，取不到就现找一次。</summary>
+    private ScrollViewer? PageScroll()
+    {
+        if (PageCarousel is not { } carousel || carousel.SelectedIndex < 0) return null;
+        if (_pageFadeIndex == carousel.SelectedIndex && _pageFadeScroll is { } cached) return cached;
+        var page = carousel.ContainerFromIndex(carousel.SelectedIndex);
+        // 容器通常是包着页面的一层包装；个别情况下 Item 本身就是那个 ScrollViewer，
+        // 所以按「自己 + 子树」取第一个，避免正好把自己跳过去。
+        _pageFadeScroll = page?.GetSelfAndVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        _pageFadeIndex = carousel.SelectedIndex;
+        return _pageFadeScroll;
+    }
+
+    private void SyncPageTopFade() => SyncPageTopFade(PageScroll()?.Offset.Y ?? 0d);
+
+    /// <summary>
+    /// 滚动量超过正文的上内距，才有卡片跨过面板上沿、需要淡出；这时给 Carousel 挂上蒙版。
+    /// 蒙版尺寸跟着视口高度走（绝对坐标的渐变端点 + 相对偏移的色标，同 DialogPopup 的滚动渐隐），
+    /// 高度变了就重建一次。
+    /// </summary>
+    private void SyncPageTopFade(double offsetY)
+    {
+        if (_pageFadeHost is not { } carousel) return;
+        var height = carousel.Bounds.Height;
+        if (offsetY <= 20d || height <= PageFadeHeight + 1)
+        {
+            if (carousel.OpacityMask is not null) carousel.OpacityMask = null;
+            return;
+        }
+        if (carousel.OpacityMask is null || Math.Abs(_pageFadeHeight - height) > 0.5)
+        {
+            carousel.OpacityMask = BuildPageFadeMask(height);
+            _pageFadeHeight = height;
+        }
+    }
+
+    private static IBrush BuildPageFadeMask(double height)
+    {
+        var fade = Math.Min(PageFadeHeight, height / 3);
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute),
+            EndPoint = new RelativePoint(0, height, RelativeUnit.Absolute),
+        };
+        brush.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
+        brush.GradientStops.Add(new GradientStop(Colors.White, fade / height));
+        brush.GradientStops.Add(new GradientStop(Colors.White, 1));
+        return brush;
+    }
+
+
     // ================= 切页入场：列表卡片逐张移入 =================
     private Carousel? PageCarousel => FindMainControl<Carousel>("PageCarousel");
 
@@ -392,7 +671,7 @@ public partial class MainWindow
     private long _lastEnterAt;
 
     /// <summary>
-    /// 切页/切房间后让该页各列表里的卡片依次从右侧向左移入并淡入（最多错开 10 张，避免长列表拖太久）。
+    /// 切页/切房间后让该页各列表里的卡片轻轻上浮淡入（最多错开 10 张，避免长列表拖太久）。
     /// 设备这类可回收列表自己管入场（<see cref="RecyclingItemsControl.BeginEnterReveal"/>）：
     /// 这一帧之后才实例化的容器也会在准备阶段就归零，不会先亮一次再重放。
     /// </summary>

@@ -27,9 +27,14 @@ macOS 早期版本曾把凭证存进登录钥匙串；检测到只剩 `keychain:
 - 在截图、日志、探针输出里包含二维码、`serviceToken` 或 `passToken`；
 - 把该文件同步到公开网盘或备份服务。
 
-「退出登录」会清除 `serviceToken` / `ssecurity`，但**保留** `passToken` 用于免扫码一键登录；
-如需彻底清除凭证，请在设置中执行退出后手动删除 `auth.json`，或删除整个
-`%APPDATA%\Feiyu\MiHomeHub\` 目录（会同时丢失本地偏好、设备缓存与桌面分组配置）。
+「退出登录」会直接把整份凭证连同 `passToken` 一起删掉（设备缓存、摄像头串流配置也一并清除），
+下次必须重新扫码，机器上不会留下任何登录数据。
+
+需要在意使用环境时（公共电脑、别人家电脑），扫码登录时把「仅本次生效」打开：凭证只留在内存里，
+`auth.json`、`devices.json`、小爱令牌都不会写入，关掉应用即等于退出。
+
+若还要连本地偏好一起清掉，可以直接删除整个 `%APPDATA%\Feiyu\MiHomeHub\` 目录
+（会同时丢失主题、桌面分组与快捷键配置）。
 
 `.gitignore` 已忽略 `auth.json`、`app.json`、`theme.json`、`devices.json`、`crash_*.txt`、
 `*.log` 及各类探针输出。

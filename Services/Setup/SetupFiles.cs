@@ -154,7 +154,7 @@ internal static class SetupFiles
         return File.Exists(file);
     }
 
-    /// <summary>取文件版本（三段）。读不到返回 null。</summary>
+    /// <summary>取文件版本（三段）。读不到返回 null。只用于比较/逻辑，不带 beta 之类的后缀。</summary>
     public static string? VersionOf(string exePath)
     {
         try
@@ -162,6 +162,27 @@ internal static class SetupFiles
             var info = FileVersionInfo.GetVersionInfo(exePath);
             var text = info.FileVersion ?? info.ProductVersion;
             return NormalizeVersion(text);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>取用于展示的版本：优先产品版本（测试包会带 -betaN），去掉构建元数据 +commit。
+    /// 读不到产品版本时回落到三段文件版本。</summary>
+    public static string? DisplayVersionOf(string exePath)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(exePath);
+            var text = info.ProductVersion;
+            if (string.IsNullOrWhiteSpace(text)) text = info.FileVersion;
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var plus = text.IndexOf('+');
+            if (plus >= 0) text = text[..plus];
+            text = text.Trim();
+            return text.Length > 0 ? text : VersionOf(exePath);
         }
         catch
         {

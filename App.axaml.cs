@@ -16,6 +16,7 @@ using MiHomeHub.Services.Setup;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Views;
 using System.Diagnostics;
+using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub;
 
@@ -40,11 +41,15 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         RequestedThemeVariant = ThemeStore.CurrentVariant;
+        // 自定义主色：在任何一个窗口建起来之前先把整套强调色改写到位，首帧就是对的
+        AccentStore.Load();
         // 未处理异常的落盘兜底：没有它，macOS 上一次未捕获异常只会变成一条
         // 「Abort trap: 6」崩溃报告，栈里全是没符号的托管地址，事后查不出原因。
         InstallCrashLog();
         // 全局 ToolTip 形状：单行胶囊、换行改小圆角矩形（见 Controls/ToolTipShape.cs）
         Controls.ToolTipShape.Install();
+        // 独立窗体（弹窗 / 独立画面窗）统一去掉 DWM 那圈用壁纸去饱和画出来的 1px 灰边
+        InstallStandaloneWindowBorders();
 
         // 窗口尺寸自检（--self-test）：开一个真窗口跑「放大 / 还原」回归，不进正常启动流程
         if (Array.Exists(Environment.GetCommandLineArgs(),
@@ -66,6 +71,33 @@ public partial class App : Application
             base.OnFrameworkInitializationCompleted();
             return;
         }
+        // 首页滚动取证（--scroll-probe）：由程序自己逐帧推 offset 量帧间隔，跑完即退出
+        if (Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            var noShadow = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-noshadow", StringComparison.OrdinalIgnoreCase));
+            var slow = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-slow", StringComparison.OrdinalIgnoreCase));
+            var noMask = Array.Exists(Environment.GetCommandLineArgs(),
+                argument => string.Equals(argument, "--scroll-probe-nomask", StringComparison.OrdinalIgnoreCase));
+            Dispatcher.UIThread.Post(async () =>
+            {
+                var code = 2;
+                try
+                {
+                    code = await Services.ScrollProbe.RunAsync(noShadow, slow, noMask);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[scroll-probe] EXCEPTION: " + ex);
+                }
+                Environment.Exit(code);
+            }, DispatcherPriority.Background);
+            base.OnFrameworkInitializationCompleted();
+            return;
+        }
+
         // 卡片投影偏好可能在启动前就是关闭状态，先落到资源再建窗口，避免首帧闪一下投影
         CardShadowScope.Apply(AppSettingsStore.CardShadow);
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -96,16 +128,29 @@ public partial class App : Application
             var forceShow = Array.Exists(Environment.GetCommandLineArgs(),
                 argument => string.Equals(argument, "--show", StringComparison.OrdinalIgnoreCase));
             var silent = !forceShow && Services.StartupLaunch.Silent;
+            var startupSw = System.Diagnostics.Stopwatch.StartNew();
+            Services.RuntimeDiagnostics.Phase("app.vm");
+            var startupVm = new MainViewModel();
+            var startupVmMs = startupSw.ElapsedMilliseconds;
+            Services.RuntimeDiagnostics.Phase("app.window");
             var window = new MainWindow(deferInitialContent: silent)
             {
-                DataContext = new MainViewModel()
+                DataContext = startupVm
             };
+            var startupWindowMs = startupSw.ElapsedMilliseconds - startupVmMs;
+            Services.RuntimeDiagnostics.Phase("idle");
             if (silent)
             {
                 window.Opacity = 0;
                 window.ShowInTaskbar = false;
             }
             desktop.MainWindow = window;
+
+            // 托盘图标挂在主窗口句柄上（见 SetupTray）：主窗口一旦真被销毁，图标就被系统一起收走。
+            // 所以「主窗口没了」必须等于「应用退出」，不能像默认那样等所有窗口都关掉——
+            // 否则独立画面窗还在跑，用户看到的就是没有托盘、也没有主界面的裸进程。
+            // 正常点叉不受影响：它在 OnClosing 里被改成收进托盘，压根不走真正的关闭。
+            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
 
             // 系统级退出（macOS：Dock 图标右键 → 退出 / ⌘Q）走的是 lifetime 的 ShutdownRequested，
             // 随后窗口会被程序化关闭。默认的「关窗收进托盘」会把这次关闭 cancel 掉，
@@ -114,7 +159,17 @@ public partial class App : Application
             desktop.ShutdownRequested += (_, _) => window.AllowSystemShutdown();
 
             // 桌面组件：读上次的分区布局，开着的分区直接贴回桌面（主窗口收起进托盘也照样显示）
+            startupSw.Restart();
+            Services.RuntimeDiagnostics.Phase("desktop.init");
             Services.DesktopHost.Initialize((MainViewModel)window.DataContext);
+            Services.RuntimeDiagnostics.Phase("idle");
+            Services.RuntimeDiagnostics.Note(
+                $"startup build: vm={startupVmMs}ms window={startupWindowMs}ms desktop={startupSw.ElapsedMilliseconds}ms");
+
+            // 桌面分区放到首帧之后再一块一块放回（见 DesktopHost.ShowAllOnStartup）：
+            // 在这里同步建就是把主界面的显示往后推 2~4 秒，用户只看到「点了没反应」。
+            if (Services.DesktopHost.Enabled)
+                Dispatcher.UIThread.Post(Services.DesktopHost.ShowAllOnStartup, DispatcherPriority.Background);
             if (window.DataContext is MainViewModel mainVm)
             {
                 mainVm.DesktopWidgetsEnabled = Services.DesktopHost.Enabled;
@@ -125,10 +180,13 @@ public partial class App : Application
             // 界面线程看门狗：卡死时把「卡了多久、哪台系统」写进 crash.log，方便回来定位
             Services.RuntimeDiagnostics.AttachUiThread();
             Services.RuntimeDiagnostics.StartHangWatch();
+            // 200ms 级轻卡顿采样：4 秒的看门狗只抓「卡死」，先兆得靠它
+            Services.RuntimeDiagnostics.StartStallSampler();
             // 启动期不做阻塞式内存整理：窗口刚打开就做完整压缩 GC + 收缩工作集，页面会被系统
             // 立刻换出，紧接着首帧渲染又全部换入（实测启动后几秒硬缺页 300~700 次/秒），
-            // 这段时间整机跟着发虚。延后到首屏稳定再回收，占用峰值只高一小会儿。
-            Services.MemoryTrimmer.TrimDelayed(6000);
+            // 这段时间整机跟着发虚。延后到首屏稳定再回收，且只在界面已经收起来时才真做
+            // （完整 GC 会让界面线程停 300~650ms，用户正看着界面时那一下就白挨了）。
+            Services.Windows.MemoryTrimmer.TrimWhenHidden(5000);
             desktop.MainWindow.AddHandler(Thumb.DragStartedEvent, OnThumbDragStarted,
                 RoutingStrategies.Bubble, handledEventsToo: true);
             desktop.MainWindow.AddHandler(Thumb.DragCompletedEvent, OnThumbDragCompleted,
@@ -136,7 +194,30 @@ public partial class App : Application
             SetupTray(window, desktop, silent);
 
             // 单实例：重复启动的进程会发信号过来，弹出主界面
-            Services.SingleInstance.BeginWatch(() => ShowMainWindow(window));
+            Services.Windows.SingleInstance.BeginWatch(() => ShowMainWindow(window));
+
+            // 演示/联调：数据目录里放 demo-alert.trigger 就在启动后弹一条示例告警，
+            // 用来直观看到「告警提醒」长什么样。弹完即删，不留常驻副作用。
+            try
+            {
+                var demoFlag = System.IO.Path.Combine(Services.AppPaths.Dir, "demo-alert.trigger");
+                if (System.IO.File.Exists(demoFlag))
+                {
+                    System.IO.File.Delete(demoFlag);
+                    var demoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                    demoTimer.Tick += (_, _) =>
+                    {
+                        demoTimer.Stop();
+                        if (window.DataContext is MainViewModel demoVm)
+                            demoVm.ShowDemoCameraAlert();
+                    };
+                    demoTimer.Start();
+                }
+            }
+            catch
+            {
+                // 演示标记读写失败不影响正常启动
+            }
 
             // macOS：点 Dock 图标要把收进菜单栏的主界面叫回来。
             // Windows 上点任务栏是系统管的（最小化会还原），macOS 没有对应机制：
@@ -210,14 +291,14 @@ public partial class App : Application
     {
         // 先起钩子线程：钩子必须在它身上装，回调才会投递到那里（而不是 UI 线程）。
         // macOS 没有低层钩子，双击走 CGEventTap、快捷键走 Carbon，这条 Win32 泵不用起。
-        if (OperatingSystem.IsWindows() && !Services.HookPump.Start())
+        if (OperatingSystem.IsWindows() && !Services.Windows.HookPump.Start())
         {
             Services.DesktopLog.Write("input hooks skipped（钩子线程未启动，或已被 --no-hooks / hooks.off 禁用）");
         }
 
         // 桌面分区总开关关着、或「双击桌面切换」关着时，这条钩子不装（Sync 自己按开关判断）
-        Services.DesktopDoubleClickHook.Sync();
-        Services.GlobalHotkeyService.InstallHook();
+        Services.Windows.DesktopDoubleClickHook.Sync();
+        Services.Windows.GlobalHotkeyService.InstallHook();
         if (window.DataContext is MainViewModel vm) vm.SyncHotkeyHookState();
     }
 
@@ -280,6 +361,18 @@ public partial class App : Application
             var rising = frontmost && !wasFrontmost;
             wasFrontmost = frontmost;
 
+            // 点桌面组件和点 Dock 一样会把应用带到前台，但那不是「唤回主界面」：
+            // 主界面最小化时双击卡片空白处，这一拍若照常还原，看起来就是「点卡片莫名弹出主界面」。
+            // 光标压在组件上就当作点卡片，这一拍不动；点 Dock / 菜单栏图标时光标不在组件上。
+            try
+            {
+                if (Services.DesktopHost.IsCursorOnDesktopWidget()) return;
+            }
+            catch
+            {
+                // 取光标 / 量窗口失败就按原来的逻辑走，不能因为一次判定把看门狗停掉
+            }
+
             // 最小化这一档每拍都对一次账，不等「前台上升沿」：
             // 窗口最小化时应用本来就在前台，用户再点 Dock 图标不会产生上升沿，
             // 只等上升沿就永远等不到那次「点 Dock 唤回」。
@@ -319,6 +412,9 @@ public partial class App : Application
             if (DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(5)) return;
             // 刚点过托盘菜单：菜单交互也会让应用短暂上前台，这时不要弹窗
             if (DateTime.UtcNow - _trayMenuOpenedAt < TimeSpan.FromSeconds(3)) return;
+            // 用户刚收起主界面：收起后几秒内还会有一次系统性激活（窗口收尾重绘、浮层关闭、
+            // 空间切换），那不是「点了 Dock 图标」，不能拿它把窗口再叫出来。
+            if (DateTime.UtcNow - window.LastHiddenUtc < TimeSpan.FromSeconds(8)) return;
             if (window.IsVisible) return;
             Services.DesktopLog.Write("macOS activation → show main window");
             ShowMainWindow(window);
@@ -330,11 +426,22 @@ public partial class App : Application
     {
         _trayMenu = new TrayMenuWindow((MainViewModel)main.DataContext!);
         _trayMenu.ShowMainRequested += () => ShowMainWindow(main);
+        _trayMenu.OpenCameraWallRequested += () => OpenCameraWall(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
         _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
         _trayMenu.RestartRequested += () => RestartApplication(main);
         _trayMenu.ExitRequested += main.ExitApplication;
+
+        // 快捷键里的内置系统入口：把窗口 / 托盘 / 弹窗的动作交给 App 落地
+        if (main.DataContext is MainViewModel hotkeyVm)
+        {
+            SystemEntryHost.Register(
+                openMainWindow: () => ShowMainWindow(main),
+                openTrayMenu: () => OpenTrayMenuFromHotkey(main),
+                openCameraWall: () => OpenCameraWall(main),
+                openVoicePopup: () => VoicePopupHost.Open(hotkeyVm));
+        }
 
         // 托盘消息挂在窗口句柄上，得等窗口真正创建出来
         void Start(object? sender, EventArgs e)
@@ -350,18 +457,24 @@ public partial class App : Application
             }
             else
             {
-                _trayIcon.LeftClicked += () => ShowMainWindow(main);
-                _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                if (OperatingSystem.IsMacOS())
+                {
+                    // macOS：菜单栏图标点一下直接弹组件中心。弹层语义（点别处收起），
+                    // 卡片右上角的「钉住」可以把它转成常驻面板
+                    _trayIcon.LeftClicked += () =>
+                    {
+                        _trayMenuOpenedAt = DateTime.UtcNow;
+                        _trayMenu?.ToggleAtCursor();
+                    };
+                }
+                else
+                {
+                    _trayIcon.LeftClicked += () => ShowMainWindow(main);
+                    _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                }
+
                 // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
                 _trayIcon.BalloonClicked += () => ShowMainWindow(main);
-
-                // macOS：状态栏图标点开的是原生菜单，交互全走这些命令
-                _trayIcon.ShowMainRequested += () => ShowMainWindow(main);
-                _trayIcon.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
-                _trayIcon.ToggleThemeRequested += () => ToggleTheme(main);
-                _trayIcon.OpenSettingsRequested += () => OpenSettings(main);
-                _trayIcon.RestartRequested += () => RestartApplication(main);
-                _trayIcon.ExitRequested += main.ExitApplication;
             }
 
             // 启动自动检查发现新版本时走托盘气泡，不抢焦点（强制更新另有模态框）
@@ -390,16 +503,34 @@ public partial class App : Application
                 }
                 main.CompleteSilentStartup();
                 // 静默启动即收进托盘：立即回收内存，让开机自启的常驻进程体积最小
-                Services.MemoryTrimmer.TrimReleasedUi();
+                Services.Windows.MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 0);
             }
         }
 
         if (main.IsVisible) Start(null, EventArgs.Empty);
         else main.Opened += Start;
 
+        // 启动指纹：出问题的机器把 crash.log 发回来，一行就能看出渲染路线和屏幕环境，
+        // 不用再让对方一条条回答「硬件加速开没开、几块屏、什么缩放」。
+        try
+        {
+            var screen = main.Screens.ScreenFromWindow(main) ?? main.Screens.Primary;
+            Services.RuntimeDiagnostics.Note(
+                $"startup os={Environment.OSVersion.Version} gpu={Program.GpuRenderingEnabled} " +
+                $"silent={silent} screens={main.Screens.All.Count} scale={screen?.Scaling} " +
+                $"bounds={screen?.Bounds} work={screen?.WorkingArea}");
+        }
+        catch
+        {
+            // 取证日志失败不影响启动
+        }
+
         desktop.Exit += (_, _) =>
         {
+            // 桌面组件最后几毫秒里的拖拽 / 拉伸可能还在待写队列里，退出前先落完再走
+            Services.DesktopGroupStore.Flush();
             _trayIcon?.Dispose();
+            VoicePopupHost.CloseForShutdown();
             // 退出前把剩余活跃时长和队列发出去（最多等 3 秒，不拖慢关闭）
             Services.Telemetry.TelemetryService.Shutdown();
         };
@@ -409,13 +540,34 @@ public partial class App : Application
     {
         if (_trayMenu is null) return;
         _trayMenuOpenedAt = DateTime.UtcNow;
-        // 按托盘图标的真实位置定位；图标记不到时退回鼠标位置（比如收在溢出区里）
-        var cursor = TrayMenuWindow.CursorPosition();
-        var anchor = _trayIcon?.IconRect() is { } rect
-            ? new PixelPoint(rect.X + rect.Width / 2, rect.Y + rect.Height / 2)
-            : cursor;
+        // 锚点直接用鼠标：右键那一刻指针就压在图标上，差几个像素看不出来。
+        // 不再调 Shell_NotifyIconGetRect —— 那是跨进程 shell 调用，托盘线程忙的时候
+        // 会把 UI 线程一起拖住（表现就是点托盘图标后整段界面没反应），不值得为居中差冒这个险。
+        var anchor = TrayMenuWindow.CursorPosition();
         var screens = main.Screens;
-        _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+        var started = Environment.TickCount64;
+        Services.RuntimeDiagnostics.Phase("traymenu.open");
+        try
+        {
+            _trayMenu.ToggleNearAnchor(screens.ScreenFromPoint(anchor) ?? screens.Primary, anchor);
+        }
+        finally
+        {
+            Services.RuntimeDiagnostics.Phase("idle");
+            var spent = Environment.TickCount64 - started;
+            if (spent >= 300) Services.RuntimeDiagnostics.Note($"traymenu.open 慢 {spent}ms");
+        }
+    }
+
+    /// <summary>
+    /// 快捷键「托盘菜单」：不反向收起，只按鼠标位置弹出 / 叫到前面。
+    /// </summary>
+    private void OpenTrayMenuFromHotkey(MainWindow main)
+    {
+        if (_trayMenu is null) return;
+        _trayMenuOpenedAt = DateTime.UtcNow;
+        var anchor = TrayMenuWindow.CursorPosition();
+        _trayMenu.ShowNearAnchor(main.Screens.ScreenFromPoint(anchor) ?? main.Screens.Primary, anchor);
     }
 
     /// <summary>
@@ -426,6 +578,21 @@ public partial class App : Application
     /// 显示时内容树重建，绑定的 <c>IsSettingsOpen</c> 已经是 true，弹窗直接就在。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 托盘「监控大屏」：直接打开独立的大屏窗，不把主界面叫出来。
+    /// 家里还没有摄像头时退回主界面，避免弹出一扇空窗。
+    /// </summary>
+    private static void OpenCameraWall(MainWindow main)
+    {
+        if (main.DataContext is not MainViewModel vm) return;
+        if (vm.CamerasForWall.Count == 0)
+        {
+            ShowMainWindow(main);
+            return;
+        }
+        vm.OpenCameraListCommand.Execute(null);
+    }
+
     private static void OpenSettings(MainWindow main)
     {
         if (main.DataContext is MainViewModel vm) vm.OpenSettingsCommand.Execute(null);
@@ -447,9 +614,23 @@ public partial class App : Application
             Services.MacOS.MacOsWindowInterop.RestoreMainWindow(main);
         }
 
-        if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
-        if (!main.IsVisible) main.Show();
-        main.Activate();
+        var started = Environment.TickCount64;
+        Services.RuntimeDiagnostics.Phase("showmain.show");
+        try
+        {
+            if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
+            if (!main.IsVisible) main.Show();
+            Services.RuntimeDiagnostics.Phase("showmain.activate");
+            // 已经是前台时不再走一遍 SetForegroundWindow：这一步会把前台权在进程之间交接，
+            // 交接过程要等当前前台窗口的线程应答，对方恰好忙的时候就白等。
+            if (!main.IsActive) main.Activate();
+        }
+        finally
+        {
+            Services.RuntimeDiagnostics.Phase("idle");
+            var spent = Environment.TickCount64 - started;
+            if (spent >= 300) Services.RuntimeDiagnostics.Note($"showmain 慢 {spent}ms");
+        }
         Services.DesktopLog.Write($"[showmain] after visible={main.IsVisible} opacity={main.Opacity} state={main.WindowState}");
 
         if (OperatingSystem.IsMacOS())
@@ -488,6 +669,48 @@ public partial class App : Application
     /// </summary>
     private static void RestoreMainWindow(MainWindow main) => ShowMainWindow(main);
 
+    /// <summary>
+    /// 所有独立窗体开窗即去掉 DWM 那圈 1px 系统描边。
+    /// <para>
+    /// 它由 DWM 用壁纸去饱和调出来，壁纸越鲜艳越脏；主窗和桌面分区各自有 chrome 处理，
+    /// 只有弹窗（<c>SystemDecorations=None</c>）和独立画面窗（<c>ExtendClientAreaToDecorationsHint</c>）
+    /// 一直留着这条默认值 —— 所以这里挂在窗口路由事件上，一次注册盖住全部。
+    /// </para>
+    /// </summary>
+    private static void InstallStandaloneWindowBorders()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Window.WindowOpenedEvent.AddClassHandler<Window>(
+            static (window, _) => ApplyStandaloneChrome(window, deferred: false),
+            RoutingStrategies.Direct | RoutingStrategies.Bubble);
+
+        // 换状态时 Avalonia 可能重算窗口样式（FRAMECHANGED 会把描边色重置回系统默认），补一次
+        Window.WindowStateProperty.Changed.AddClassHandler<Window>(
+            static (window, _) => ApplyStandaloneChrome(window, deferred: true));
+    }
+
+    private static void ApplyStandaloneChrome(Window window, bool deferred)
+    {
+        // 主窗（CustomWindow）由 WindowChrome 全套接管，这里不重复处理
+        if (window is Controls.CustomWindow) return;
+
+        // 整张卡片自绘的弹窗；带系统标题栏的普通窗那圈描边本来就是它的一部分，不动
+        var selfDrawn = window.SystemDecorations == SystemDecorations.None;
+        if (!selfDrawn && !window.ExtendClientAreaToDecorationsHint) return;
+
+        if (window.TryGetPlatformHandle()?.Handle is not { } hwnd || hwnd == nint.Zero) return;
+
+        // 状态变化可能就发生在 WM_SIZE 的调用栈里，反向调 DWM 有互等风险，统一排到下一轮
+        if (deferred) WindowChrome.RequestStandaloneChrome(hwnd, selfDrawn);
+        else
+        {
+            WindowChrome.ApplyStandaloneChrome(hwnd, selfDrawn);
+            // Avalonia 的扩展客户区 / 首帧样式还在收尾时可能再来一次 FRAMECHANGED，补一枪兜底
+            WindowChrome.RequestStandaloneChrome(hwnd, selfDrawn);
+        }
+    }
+
     private static void InstallCrashLog()
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
@@ -519,10 +742,13 @@ public partial class App : Application
     {
         if (main.DataContext is MainViewModel vm)
         {
-            vm.IsDark = !vm.IsDark;
+            // 必须走 ThemeMode：只有 OnThemeModeChanged 才会写 ThemeStore 并换 RequestedThemeVariant。
+            // 早先这里翻的是 vm.IsDark，而 OnIsDarkChanged 只重算桌面分区底色，主题本身纹丝不动——
+            // 表现就是托盘菜单里点「切换主题」毫无反应。
+            vm.ToggleThemeCommand.Execute(null);
             return;
         }
-        ThemeStore.Set(!ThemeStore.IsLight);
+        ThemeStore.Set(ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light);
         Application.Current!.RequestedThemeVariant = ThemeStore.CurrentVariant;
     }
 
@@ -532,7 +758,9 @@ public partial class App : Application
     internal static void RestartApplication(MainWindow main)
     {
         // 先放掉单实例互斥体再拉新进程：否则新进程会判定已有实例在跑、弹一下旧窗口就退出
-        Services.SingleInstance.Release();
+        Services.Windows.SingleInstance.Release();
+        // 桌面归属同理：新进程比本进程先起来，不放锁它抢不到桌面、起来就没有桌面组件
+        Services.Windows.DesktopOwner.Release();
 
         // macOS 从 .app 启动时必须走 open 重新拉起整个 bundle：
         // 直接执行 Contents/MacOS/MiHomeHub 会绕过 Info.plist，Dock 图标/激活策略都会退化。

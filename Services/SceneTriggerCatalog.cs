@@ -34,6 +34,9 @@ public static class SceneTriggerCatalog
         catch { }
         if (spec == null) return list;
 
+        // 多开开关的每一路在规格里都叫「开关」：状态条件补上键名才分得清是哪一键
+        var keyNames = DeviceActionKeys.ChannelNames(device, spec);
+
         foreach (var e in spec.Events)
         {
             var args = new List<TriggerArgSpec>();
@@ -67,10 +70,11 @@ public static class SceneTriggerCatalog
 
         foreach (var p in OrderedProperties(spec))
         {
+            var keyName = DeviceActionKeys.DisplayNameOf(keyNames, p.Siid, p.Piid);
             list.Add(new TriggerOption
             {
                 Key = $"prop.{p.Siid}.{p.Piid}",
-                Title = p.Desc,
+                Title = DeviceActionKeys.Label(keyName, p.Desc),
                 SubTitle = $"状态 · {p.ServiceDesc}",
                 Axis = TriggerAxis.Property,
                 Siid = p.Siid,
@@ -171,20 +175,20 @@ public static class SceneTriggerCatalog
                 valueType = 4;
                 var on = value is bool b && b;
                 valueJson = JsonValue.Create(on);
-                name = $"{prop.Desc}{Suffix(on)}";
+                name = $"{option.Title}{Suffix(on)}";
             }
             else if (prop.Options.Count > 0)
             {
                 valueType = 1;
                 valueJson = ToNode(value ?? prop.Options[0].Value);
-                name = $"{prop.Desc} {group?.Summary ?? ""}".Trim();
+                name = $"{option.Title} {group?.Summary ?? ""}".Trim();
             }
             else
             {
                 valueType = 1;
                 valueJson = ToNode(value);
                 var unit = string.IsNullOrEmpty(prop.Unit) ? "" : prop.Unit;
-                name = $"{prop.Desc} {group?.Summary ?? ""}{unit}".Trim();
+                name = $"{option.Title} {group?.Summary ?? ""}{unit}".Trim();
             }
         }
 
@@ -419,7 +423,10 @@ public static class SceneTriggerCatalog
         {
             var def = spec.FindProp(psiid, ppiid);
             var text = LabelOf(def, valueJson);
-            return string.IsNullOrEmpty(def?.Desc) ? key : $"{def!.Desc} = {text}";
+            if (string.IsNullOrEmpty(def?.Desc)) return key;
+            // 多开开关的几路都叫「开关」：描述里带上键名，「左键 开关 = 开」才分得清
+            var keyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(device, spec), psiid, ppiid);
+            return $"{DeviceActionKeys.Label(keyName, def!.Desc)} = {text}";
         }
 
         return key;

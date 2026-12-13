@@ -20,6 +20,8 @@ public sealed class DeviceIconConverter : IValueConverter
     private const string Switch = "M4.5,6.5 H19.5 V17.5 H4.5 Z M12,6.5 V17.5";
     private const string Socket = "M6.5,12 A5.5,5.5 0 0 1 17.5,12 A5.5,5.5 0 0 1 6.5,12 Z M10,9.6 V14.4 M14,9.6 V14.4";
     private const string Curtain = "M3.5,6 H20.5 M7,6 V17.5 M17,6 V17.5 M3.5,20 H20.5";
+    // 开窗器：四格窗扇，跟窗帘那副「上轨 + 两片垂帘」分得开
+    private const string Window = "M4.5,4.5 H19.5 V19.5 H4.5 Z M12,4.5 V19.5 M4.5,12 H19.5";
     private const string AirCon = "M4,5 H20 V11.5 H4 Z M7.5,15.5 H13.5 M10.5,19 H16.5";
     // 风扇：中心轮毂 + 三片桨叶 + 立柱底座，缩到 15px 也能看出是风扇
     private const string Fan = "M9.6,12 A2.4,2.4 0 0 1 14.4,12 A2.4,2.4 0 0 1 9.6,12 M12,9.6 V5.4 M14.2,13.3 L17.9,15.4 M9.8,13.3 L6.1,15.4 M12,16.4 V19.4 M8.4,19.4 H15.6";
@@ -32,6 +34,7 @@ public sealed class DeviceIconConverter : IValueConverter
     private static readonly Geometry SwitchGeometry = Geometry.Parse(Switch);
     private static readonly Geometry SocketGeometry = Geometry.Parse(Socket);
     private static readonly Geometry CurtainGeometry = Geometry.Parse(Curtain);
+    private static readonly Geometry WindowGeometry = Geometry.Parse(Window);
     private static readonly Geometry AirConGeometry = Geometry.Parse(AirCon);
     private static readonly Geometry FanGeometry = Geometry.Parse(Fan);
     private static readonly Geometry CameraGeometry = Geometry.Parse(Camera);
@@ -42,13 +45,20 @@ public sealed class DeviceIconConverter : IValueConverter
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         if (!typeof(Geometry).IsAssignableFrom(targetType)) return null;
-        return For(value switch
+        return value switch
         {
-            MijiaDevice d => d.IconKey,
-            string s => s,
-            _ => null
-        });
+            MijiaDevice d => ForDevice(d),
+            string s => For(s),
+            _ => For(null)
+        };
     }
+
+    /// <summary>
+    /// 设备整体取图：拆出来的按键卡跟父设备同款矢量图（没有真机图时用），
+    /// 不再改画灯泡，免得独立卡看着和父设备不是同一类设备。
+    /// </summary>
+    public static Geometry ForDevice(MijiaDevice device) =>
+        For(device.IsChannelCard && device.ChannelCardParent is { } parent ? parent.IconKey : device.IconKey);
 
     /// <summary>按图标 key 取共享几何；场景/自动化卡片的行首图标也走这里，保证同一个设备同一副画。</summary>
     public static Geometry For(string? key) => key switch
@@ -57,6 +67,7 @@ public sealed class DeviceIconConverter : IValueConverter
         "switch" => SwitchGeometry,
         "socket" => SocketGeometry,
         "curtain" => CurtainGeometry,
+        "window" => WindowGeometry,
         "ac" => AirConGeometry,
         "fan" => FanGeometry,
         "camera" => CameraGeometry,
@@ -97,7 +108,7 @@ public sealed class SceneRowIconConverter : IValueConverter
         return row.Kind switch
         {
             SceneEditRowKind.DeviceProp or SceneEditRowKind.DeviceAction
-                => DeviceIconConverter.For(row.Device?.IconKey),
+                => row.Device is { } device ? DeviceIconConverter.ForDevice(device) : DeviceIconConverter.For(null),
             SceneEditRowKind.Tts => SpeakerGeometry,
             SceneEditRowKind.SceneRun => SceneGeometry,
             SceneEditRowKind.SceneToggle => PowerGeometry,

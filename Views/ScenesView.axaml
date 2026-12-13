@@ -1,14 +1,17 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+﻿<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              xmlns:views="clr-namespace:MiHomeHub.Views"
              x:Class="MiHomeHub.Views.ScenesView">
     <!-- 右 16 内距 + 底 20 内距：右侧是给页面滚动条让出的空白（Carousel 右外距 6 + 16 = 原 22，正文宽度不变），
          底部留白只在滚到末尾时露出来，静止时不占版面 -->
-    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20">
+    <!-- 拖拽排序挂在这一层：整个智能页一个引擎，场景与自动化各自在自己的分段里换位 -->
+    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20"
+                ctl:CardDragSort.Enabled="True">
         <!-- 页头：图标徽章 + 标题说明，右侧「点击卡片可编辑」提示（无底无边）+ 刷新 -->
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,0,0,16">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,0,0,16">
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <!-- 徽章图标：几何按 24 网格画好交给 Viewbox 等比缩放居中。Path 单独用 Stretch=Uniform 时
                      贴的是盒子左上角而不是正中，闪电包围盒 15×20 非正方形，直接缩会在徽章里整体偏左 -->
@@ -26,7 +29,7 @@
                 <StackPanel VerticalAlignment="Center" Spacing="3">
                     <TextBlock Text="智能" FontSize="19" FontWeight="Bold"
                                Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Text="场景与自动化同步自米家；执行在卡片右上角，右键卡片可换图标"
+                    <TextBlock Text="{Binding ScenePageSubtitle}"
                                FontSize="12" Foreground="{DynamicResource Text3Brush}" />
                 </StackPanel>
             </StackPanel>
@@ -41,6 +44,11 @@
                            Foreground="{DynamicResource Text3Brush}" />
             </StackPanel>
             <Button Grid.Column="2" Classes="BtnGhost" Margin="0,0,8,0" VerticalAlignment="Center"
+                    Command="{Binding OpenDeviceReplaceCommand}"
+                    ToolTip.Tip="设备坏了换新的：把自动化里对旧设备的引用一次性换掉">
+                <TextBlock Text="替换设备" FontSize="12" FontWeight="Normal" />
+            </Button>
+            <Button Grid.Column="3" Classes="BtnGhost" Margin="0,0,8,0" VerticalAlignment="Center"
                     Command="{Binding OpenHotkeysPageCommand}"
                     ToolTip.Tip="到快捷键控制区，用全局组合键控制设备与场景">
                 <StackPanel Orientation="Horizontal" Spacing="6">
@@ -55,7 +63,7 @@
                     <TextBlock Text="快捷键" FontSize="12" FontWeight="Normal" />
                 </StackPanel>
             </Button>
-            <Button Grid.Column="3" Classes="BtnGhost" VerticalAlignment="Center"
+            <Button Grid.Column="4" Classes="BtnGhost" VerticalAlignment="Center"
                     Command="{Binding LoadDevicesCommand}" IsEnabled="{Binding !IsLoading}"
                     ToolTip.Tip="重新拉取场景与自动化">
                 <StackPanel Orientation="Horizontal" Spacing="6">
@@ -102,11 +110,28 @@
                             </Border>
                         </StackPanel>
                     </Button>
+                    <!-- 本机定时：时刻 / 倒计时 / 循环，一次控制多台设备；只在本软件运行时执行 -->
+                    <Button Classes="Tab" Classes.on="{Binding IsSceneTabTimers}"
+                            Command="{Binding SelectSceneTabCommand}" CommandParameter="2">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{Binding $parent[Button].Foreground}"
+                                  Data="{StaticResource GeoClock}" />
+                            <TextBlock Text="定时"
+                                       Foreground="{Binding $parent[Button].Foreground}" />
+                            <Border Classes="TabBadge">
+                                <TextBlock Text="{Binding TimerItems.Count}" FontSize="10.5" FontWeight="Bold"
+                                           Foreground="{Binding $parent[Button].Foreground}" />
+                            </Border>
+                        </StackPanel>
+                    </Button>
                 </ctl:SlidingTabPanel>
             </Border>
-            <!-- 新建入口：两个中性按钮（不用主色），各自带往对应分段的 CommandParameter -->
+            <!-- 新建入口：按当前分段只露对应那颗中性按钮，三个并排会把这一行挤满 -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabManual}"
                         Command="{Binding NewSceneCommand}" CommandParameter="scene"
                         ToolTip.Tip="新建一条手动场景，点击后自动切到「场景」分段">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -118,6 +143,7 @@
                     </StackPanel>
                 </Button>
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabAutomation}"
                         Command="{Binding NewSceneCommand}" CommandParameter="automation"
                         ToolTip.Tip="新建一条自动化，点击后自动切到「自动化」分段">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -128,11 +154,24 @@
                         <TextBlock Text="新建自动化" FontSize="12" FontWeight="Normal" />
                     </StackPanel>
                 </Button>
+                <Button Classes="BtnGhost" Height="32" Padding="12,0"
+                        IsVisible="{Binding IsSceneTabTimers}"
+                        Command="{Binding NewTimerCommand}"
+                        ToolTip.Tip="新建一条本机定时：指定时刻、倒计时或循环执行">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="{StaticResource GeoPlus}" />
+                        <TextBlock Text="新建定时" FontSize="12" FontWeight="Normal" />
+                    </StackPanel>
+                </Button>
             </StackPanel>
         </Grid>
 
-        <!-- 分段一：手动场景 -->
-        <Panel IsVisible="{Binding IsSceneTabManual}">
+        <!-- 分段一：手动场景（长按可拖动排序，落点线画在分段自己的浮层里） -->
+        <Panel IsVisible="{Binding IsSceneTabManual}"
+               ctl:CardDragSort.Zone="scene">
             <ItemsControl ItemsSource="{Binding SceneViewItems}" ItemTemplate="{StaticResource SceneBigTemplate}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -150,14 +189,54 @@
                               Description="换个关键词试试，清空标题栏搜索即恢复全部" />
         </Panel>
 
-        <!-- 分段二：自动化（如果…就…） -->
+        <!-- 分段二：自动化（如果…就…）。按触发方式分组：组头可收起，组内启用在前、按时间组走时间轴 -->
         <Panel IsVisible="{Binding IsSceneTabAutomation}">
-            <ItemsControl ItemsSource="{Binding AutomationViewItems}" ItemTemplate="{StaticResource SceneBigTemplate}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
+            <ItemsControl ItemsSource="{Binding AutomationGroups}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="m:AutomationGroup">
+                        <StackPanel>
+                            <!-- 组头与首页房间标题同一套手势：整行可点、不给底色，悬停只提亮文字与箭头 -->
+                            <Button Classes="RoomHead" Margin="8,18,8,0"
+                                    HorizontalAlignment="Left"
+                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ToggleAutomationGroupCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="展开 / 收起这一组">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <Viewbox Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center"
+                                             RenderTransformOrigin="50%,50%">
+                                        <Viewbox.RenderTransform>
+                                            <RotateTransform Angle="{Binding ChevronAngle}">
+                                                <RotateTransform.Transitions>
+                                                    <Transitions>
+                                                        <DoubleTransition Property="Angle" Duration="0:0:0.09" />
+                                                    </Transitions>
+                                                </RotateTransform.Transitions>
+                                            </RotateTransform>
+                                        </Viewbox.RenderTransform>
+                                        <Panel Width="24" Height="24">
+                                            <Path Classes="RoomChev" StrokeThickness="1.92"
+                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoChevron}" />
+                                        </Panel>
+                                    </Viewbox>
+                                    <TextBlock Classes="RoomName" Text="{Binding Title}" />
+                                    <Border Classes="TabBadge">
+                                        <TextBlock Text="{Binding CountText}" FontSize="10.5" FontWeight="Bold"
+                                                   Foreground="{DynamicResource Text3Brush}" />
+                                    </Border>
+                                </StackPanel>
+                            </Button>
+                            <ItemsControl ItemsSource="{Binding Items}" ItemTemplate="{StaticResource SceneBigTemplate}"
+                                          IsVisible="{Binding IsExpanded}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
             </ItemsControl>
             <views:EmptyState IsVisible="{Binding ShowAutomationEmpty}"
                               Icon="{StaticResource GeoBolt}"
@@ -167,6 +246,45 @@
                               Icon="{StaticResource GeoSearch}"
                               Title="没有匹配的自动化"
                               Description="换个关键词试试，清空标题栏搜索即恢复全部" />
+        </Panel>
+
+        <!-- 分段三：本机定时（时刻 / 倒计时 / 循环） -->
+        <Panel IsVisible="{Binding IsSceneTabTimers}">
+            <Grid RowDefinitions="Auto,*">
+                <!-- 本机执行的硬约束放在列表最前：建任务前就能看到 -->
+                <Border Grid.Row="0" Background="{DynamicResource Surface4Brush}" CornerRadius="12"
+                        Padding="12,10" Margin="0,0,0,12">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Path Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
+                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Accent2Brush}"
+                              Data="{StaticResource GeoClock}" />
+                        <TextBlock Text="定时任务只在本软件运行时执行（收进托盘也算）；软件退出后，到点不会触发"
+                                   FontSize="11.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                    </StackPanel>
+                </Border>
+
+                <Panel Grid.Row="1">
+                    <ItemsControl ItemsSource="{Binding TimerViewItems}" ItemTemplate="{StaticResource TimerCardTemplate}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <!-- 比场景卡宽一档：右侧要留出「还剩多久」和开关，名字与动作摘要才有地方显示 -->
+                                <ctl:AdaptiveGridPanel MinItemWidth="280" Spacing="0" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <views:EmptyState IsVisible="{Binding ShowTimerEmpty}"
+                                      Icon="{StaticResource GeoClock}"
+                                      Title="还没有定时"
+                                      Description="点右上角「新建定时」，可选时刻、倒计时或循环执行，一次控制多台设备" />
+                    <views:EmptyState IsVisible="{Binding ShowTimerNoMatch}"
+                                      Icon="{StaticResource GeoSearch}"
+                                      Title="没有匹配的定时"
+                                      Description="换个关键词试试，清空标题栏搜索即恢复全部" />
+                </Panel>
+            </Grid>
         </Panel>
     </StackPanel>
 </UserControl>

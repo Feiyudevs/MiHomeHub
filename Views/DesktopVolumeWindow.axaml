@@ -20,7 +20,7 @@
         <!-- 深色面板上把滑杆调成白/淡紫：浅色主题的 TrackBrush 在这里太亮、会抢读数 -->
         <Style Selector="Slider.DrSlider">
             <Setter Property="Background" Value="#1FFFFFFF" />
-            <Setter Property="Foreground" Value="#C7BCFF" />
+            <Setter Property="Foreground" Value="{DynamicResource GlassAccentTextStrongBrush}" />
         </Style>
     </Window.Styles>
 
@@ -34,10 +34,10 @@
                            TextTrimming="CharacterEllipsis"
                            Foreground="#E6FFFFFF" />
                 <!-- 数值装进淡紫胶囊：既和名字之间划出间距，也是这一行的焦点读数 -->
-                <Border Grid.Column="1" Margin="10,0,0,0" Background="#2E8B7CFF"
+                <Border Grid.Column="1" Margin="10,0,0,0" Background="{DynamicResource GlassAccentTintBrush}"
                         CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
                     <TextBlock FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
-                               Foreground="#D8CEFF"
+                               Foreground="{DynamicResource GlassAccentTextStrongBrush}"
                                Text="{Binding SpeakerVolume, StringFormat='{}{0}%'}" />
                 </Border>
             </Grid>

@@ -1,4 +1,4 @@
-<Styles
+﻿<Styles
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ani="clr-namespace:Avalonia.Animation.Easings;assembly=Avalonia.Base"
@@ -60,9 +60,11 @@
             <!-- 静息底用「悬停色 + 零透明」，悬停只淡入这一层色，不会先闪一层灰 -->
             <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
             <Setter Property="BorderThickness" Value="0" />
-            <!-- 撑满胶囊内高（32 − 2×1px 边框），悬停底色才不会上下悬空；左右留 14 让家庭名不贴胶囊边 -->
+            <!-- 撑满胶囊内高（32 − 2×1px 边框），悬停底色才不会上下悬空。
+                 左边距按头像算：20 px 头像在 30 高的胶囊里上下各 5，左侧也留 5 才对得齐；
+                 文字一侧再靠 Spacing 拉开，右侧仍留 14 让家庭名不贴边 -->
             <Setter Property="Height" Value="30" />
-            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="Padding" Value="5,0,14,0" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
@@ -131,20 +133,7 @@
         <Style Selector="Border.SearchBox:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
-        <!-- 胶囊内输入框：去掉 Fluent 自身底与描边，只留文字与光标 -->
-        <Style Selector="TextBox.SearchInline">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="2,0,10,0" />
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
-        </Style>
-        <Style Selector="TextBox.SearchInline /template/ Border#PART_BorderElement">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-        </Style>
+        <!-- 胶囊内输入框统一在全局 ControlStyles 中维护，主窗口不再重复覆盖。 -->
         <!-- 搜索框右端的清空钮：18px 圆点，默认透明，悬停才浮出底 -->
         <Style Selector="Button.SearchClear">
             <Setter Property="Width" Value="18" />
@@ -170,13 +159,14 @@
         <Style Selector="Button.SearchClear:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
         </Style>
-        <!-- 下拉菜单项：圆角胶囊底 + 右侧绿勾，整行拉满浮层宽度（含空白处都可命中） -->
+        <!-- 下拉菜单项：静息底用「悬停色 + 零透明」，悬停只淡入这一层色，不会先闪一层灰；
+             行间距靠 Margin，背景直接铺满整行（模板不再二次算 Margin），点击与高亮同宽 -->
         <Style Selector="Button.HomeMenuItem">
             <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Height" Value="36" />
+            <Setter Property="Height" Value="34" />
             <Setter Property="Padding" Value="12,0" />
-            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Margin" Value="0,2" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -186,8 +176,7 @@
                 <ControlTemplate>
                     <Border Name="Bd" CornerRadius="9"
                             Background="{TemplateBinding Background}"
-                            Padding="{TemplateBinding Padding}"
-                            Margin="{TemplateBinding Margin}">
+                            Padding="{TemplateBinding Padding}">
                         <Grid ColumnDefinitions="*,Auto">
                             <ContentPresenter Name="Cp"
                                               Content="{TemplateBinding Content}"
@@ -220,6 +209,65 @@
         </Style>
         <Style Selector="Button.HomeMenuItem.is-on /template/ Border#Check">
             <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <!-- 账号头像位：圆形头像 + 下方昵称，当前账号带描边与右下绿点；
+             比竖向列表轻，账号多了横向排开也不占高度 -->
+        <Style Selector="Button.AccountDot">
+            <Setter Property="Width" Value="56" />
+            <Setter Property="Height" Value="60" />
+            <Setter Property="Padding" Value="2,2" />
+            <Setter Property="Background" Value="{DynamicResource PlayHoverFromBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Name="Bd" CornerRadius="12" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style Selector="Button.AccountDot:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <!-- 小节标题右侧的小字操作：退出登录，红字；零透明起始的红色底，悬停不闪白 -->
+        <Style Selector="Button.PanelText">
+            <Setter Property="Background" Value="#00E5484D" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="9,3" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="#E5484D" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style Selector="Button.PanelText:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#1AE5484D" />
+        </Style>
+        <!-- 小节标题：账号 / 家庭 -->
+        <Style Selector="TextBlock.PanelSection">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Margin" Value="12,2,0,1" />
         </Style>
         <Style Selector="Button.HomeMenuItem.is-on ContentPresenter#Cp TextBlock">
             <Setter Property="FontWeight" Value="Normal" />
@@ -329,6 +377,83 @@
         <Style Selector="Button.SegMini:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
         </Style>
+        <!-- 点不了（如日期已经到最新一天）：整枚淡下去，图标看着是灰的，不装成还能点 -->
+        <Style Selector="Button.SegMini:disabled">
+            <Setter Property="Opacity" Value="0.35" />
+            <Setter Property="Cursor" Value="Arrow" />
+        </Style>
+
+        <!-- 日期可点钮：两行日期/星期整段点开日历弹层；淡白底细描边卡片，悬停只淡一层，不闪白 -->
+        <Style Selector="Button.DateChip">
+            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MenuLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Left" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DateChip:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+
+        <!-- 动作型风速 +/-：两枚独立的圆角胶囊小钮，底色/悬停与模式分段按钮一致，无描边 -->
+        <Style Selector="Button.FanStep">
+            <Setter Property="Width" Value="55" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="14"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.FanStep:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.FanStep:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
         <!-- 详情顶部读数卡：既是读数，也是「是否显示在主页设备卡」的开关，
              所以要整卡可点 —— 做成 Button，卡面（底色/圆角/投影）画在模板里的 Border。
              选中不改底色（整排跳色太重），只在顶部拉一条强调线 + 点亮右上角小房子。 -->
@@ -406,6 +531,20 @@
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="12,11" />
         </Style>
+        <!-- 墙开按键墙的底板：按 86 底盒做成一整块正方形面板（200×200），不跟内容宽度拉伸，
+             键格由 UniformGrid 在方框里等分。直角、不描边：整块裁切，键与键之间靠 1px 分隔线分开 -->
+        <Style Selector="Border.RockerPlate">
+            <Setter Property="Background" Value="{DynamicResource RockerPlateBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource RockerPlateStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="200" />
+            <Setter Property="Height" Value="200" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="ClipToBounds" Value="True" />
+            <Setter Property="BoxShadow" Value="0 6 20 0 #260F172A, 0 1 2 0 #0F0F172A" />
+        </Style>
         <!-- 详情卡片折叠标题行（智能场景 / 高级设置共用）：
              文字靠左、箭头靠右。BtnGhost 的模板把内容钉在 Center，直接复用会整行居中，所以单开一套 -->
         <Style Selector="Button.SectionHeader">
@@ -464,16 +603,6 @@
         <Style Selector="Button.SmartSceneRow:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
         </Style>
-        <!-- 动作二次确认态：柔主色底 + 主色文字，跟普通幽灵按钮拉开 -->
-        <Style Selector="Button.BtnGhost.confirming /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-        </Style>
-        <Style Selector="Button.BtnGhost.confirming /template/ ContentPresenter#Cp">
-            <Setter Property="TextBlock.Foreground" Value="{DynamicResource AccentBrush}" />
-        </Style>
-        <Style Selector="Button.BtnGhost.confirming:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-        </Style>
         <!-- 点击遮罩关闭抽屉 -->
         <Style Selector="Border.Mask">
             <Setter Property="Cursor" Value="Arrow" />
@@ -481,21 +610,18 @@
         <!-- 滑杆样式（Slider.DrSlider）已上移到 Themes/ControlStyles.axaml：
              抽屉、外观窗、桌面分区的音量浮层都是不同 Window，共用一份才不会漂出两种滑杆。 -->
         <!-- 房间横幅右侧的统计卡：一块很薄的同色底 + 大号数字；三张卡各带一层自己的颜色，
-             不再有一张是灰色，颜色也只留在卡面上、不抢数字 -->
+             不再有一张是灰色，颜色也只留在卡面上、不抢数字。卡面不描边，靠淡底自己成形 -->
         <Style Selector="Border.RbCard">
             <Setter Property="Background" Value="{DynamicResource StatTileBgBrush}" />
             <Setter Property="CornerRadius" Value="16" />
             <Setter Property="Padding" Value="16,11" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{DynamicResource StatTileBgLineBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
         </Style>
         <Style Selector="Border.RbCardOn">
             <Setter Property="Background" Value="{DynamicResource StatTileGreenBgBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource StatTileGreenLineBrush}" />
         </Style>
         <Style Selector="Border.RbCardOff">
             <Setter Property="Background" Value="{DynamicResource StatTileAmberBgBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource StatTileAmberLineBrush}" />
         </Style>
         <Style Selector="TextBlock.RbNum">
             <Setter Property="FontSize" Value="26" />
@@ -538,7 +664,7 @@
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="11"
+                    <Border Name="Bd" CornerRadius="16"
                             Background="{TemplateBinding Background}"
                             Padding="{TemplateBinding Padding}">
                         <Border.Transitions>
@@ -686,7 +812,8 @@
             <Setter Property="Background" Value="{DynamicResource CardBrush}" />
             <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
             <Setter Property="Padding" Value="16,12,16,10" />
-            <!-- 七张大卡统一卡高 150：图表区行是 *，多出来的高度全部给曲线，一排排下来不会再高低参差 -->
+            <!-- 首页大卡统一卡高 150（含天气卡）：图表区行是 *，多出来的高度全部给曲线；
+                 看板网格再把整行拉成同一高度，一排排下来不会再高低参差 -->
             <Setter Property="MinHeight" Value="150" />
             <!-- 投影必须画到边框外面：Border 自己不裁、由外层留白接住 -->
             <Setter Property="ClipToBounds" Value="False" />
@@ -698,6 +825,148 @@
             <Setter Property="CornerRadius" Value="9" />
             <Setter Property="Padding" Value="7,2" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <!-- 体重卡上「成分 N 项」：和普通胶囊同形，只把字换成体重卡主色，点开看这次的身体成分。
+             常显不淡出——成分只在光脚上秤时才有，本身就是这条曲线里最值得注意的点 -->
+        <Style Selector="Button.TrendChipBtn">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Padding" Value="7,2" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.TrendChipBtn:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+        <!-- 体重卡上的「查看详情」：和「预览」标识同一套行为——平时收起，指针压到卡片才浮现，
+             不跟常显的成分小标抢位置 -->
+        <Style Selector="Button.TrendDetailBtn">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          TextBlock.Foreground="{DynamicResource Text2Brush}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrendCard:pointerover Button.TrendDetailBtn, Border.TrendCard.pick-open Button.TrendDetailBtn">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.TrendDetailBtn:pointerover /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource TrendScaleBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+        </Style>
+        <!-- 用电卡标题旁的倍率入口：和「查看详情」同一套——平时完全收起，指针压到卡片才浮现，
+             不常显、不抢读数；点开就是「电量统计」弹窗。外形照着卡角的数据来源下拉（24 高小胶囊、
+             同款底与细边），宽度随内容走，地方够写「电量倍率」，挤了只留「倍率」两个字
+             （由模板按标题列实测宽切换）。悬停用覆盖层透明度，不做颜色插值，避免深浅之间闪灰 -->
+        <Style Selector="Button.TrendHoverBtn">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="10.5" />
+            <!-- 与下拉触发器上的文字同色：那边最终生效的是主文字色（.pill 的第三档灰被后定义的 TextBlock.Cur 样式盖过），
+                 这里照抄同一个色，别自己再压一档 -->
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="{DynamicResource PickFillBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{DynamicResource PickLineBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            Background="{TemplateBinding Background}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0"
+                                    Background="{DynamicResource HoverBrush}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Border.TrendCard:pointerover Button.TrendHoverBtn, Border.TrendCard.pick-open Button.TrendHoverBtn">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.TrendHoverBtn:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.TrendHoverBtn:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <!-- 体重数值本身就是详情入口：不带按钮外壳，只保留手型和悬停反馈 -->
+        <Style Selector="Button.TrendValueBtn">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.TrendValueBtn:pointerover /template/ ContentPresenter">
+            <Setter Property="Opacity" Value="0.82" />
         </Style>
         <!-- 预览标记：琥珀底的小胶囊，提示当前是演示数据而不是真读数 -->
         <Style Selector="Border.TrendBadge">

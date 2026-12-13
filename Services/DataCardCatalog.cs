@@ -39,21 +39,24 @@ public static class DataCardCatalog
     public const string Gas = "gas";
     public const string Tds = "tds";
     public const string Scale = "scale";
+    public const string Weather = "weather";
 
     public static IReadOnlyList<DataCardDef> All { get; } = new[]
     {
         new DataCardDef(Temp, "温度", "室内温度曲线与舒适度", "℃", "#FFC07A", false),
         new DataCardDef(Hum, "湿度", "室内湿度曲线", "%", "#8FD9FF", false),
         new DataCardDef(Power, "用电", "用电量与用电趋势", "kWh", "#B3A6FF", false),
-        new DataCardDef(Water, "用水", "热水器、净水器的用水量", "L", "#5FB4FF", false),
+        new DataCardDef(Water, "用水", "热水器、净水器的用水量", "m³", "#5FB4FF", false),
         new DataCardDef(Gas, "用气", "燃气热水器的用气量", "m³", "#FFB066", false),
         new DataCardDef(Tds, "水质", "净水器出水 TDS", "ppm", "#7BE3C4", false),
         new DataCardDef(Scale, "体重", "体重、体脂率与体重曲线", "kg", "#8FE3A8", false),
+        // 天气卡：1:1 还原 Zonex 桌面天气组件（今日实况 + 一周 / 逐时曲线），默认 400×200
+        new DataCardDef(Weather, "天气", "一周天气与逐时温度", "℃", "#FFC07A", false),
         // 空气小卡：只报当前读数，不画曲线，默认 194×100
         new DataCardDef("pm25", "PM2.5", "PM2.5 细颗粒物浓度", "µg/m³", "#8FD9FF", true),
         new DataCardDef("pm10", "PM10", "PM10 可吸入颗粒物浓度", "µg/m³", "#B3A6FF", true),
         new DataCardDef("hcho", "甲醛", "室内甲醛浓度", "mg/m³", "#FFB066", true),
-        new DataCardDef("tvoc", "TVOC", "挥发性有机物浓度", "mg/m³", "#7BE3C4", true),
+        new DataCardDef("tvoc", "TVOC", "挥发性有机物指数", "指数", "#7BE3C4", true),
         new DataCardDef("co2", "二氧化碳", "室内二氧化碳浓度", "ppm", "#FFC07A", true),
     };
 
