@@ -1,0 +1,1143 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MiHomeHub.Services;
+using SkiaSharp;
+
+namespace MiHomeHub.FloorPlan;
+
+/// <summary>
+/// 户型文档：FloorPlanScene 的可持久化形态，支持保存为 JSON、
+/// 从内置样张生成以及描图底图信息记录。编辑器直接读写本模型。
+/// </summary>
+public sealed class FloorPlanDocument
+{
+    public const int CurrentVersion = 1;
+
+    public int Version { get; set; } = CurrentVersion;
+
+    public string Name { get; set; } = "我的户型";
+    public string Subtitle { get; set; } = "";
+
+    /// <summary>户型边界（米）。决定 3D 视野与底座范围。</summary>
+    public double MinX { get; set; }
+    public double MinY { get; set; }
+    public double Width { get; set; } = 8;
+    public double Depth { get; set; } = 8;
+    public double WallHeight { get; set; } = 2.7;
+    public bool FastGlass { get; set; } = true;
+
+    /// <summary>旧方案文件里的磨砂开关：读入时保留，3D 画布不再使用。</summary>
+    public bool WallBlur { get; set; } = true;
+
+    /// <summary>大门门扇颜色：false 浅色（白），true 深色（黑）。室内门不受影响。</summary>
+    public bool DarkMainDoor { get; set; }
+
+    /// <summary>改一扇门窗的宽度时，自动把同样的宽度同步到其他同类（大门 / 室内门 / 窗户各算一类）。</summary>
+    public bool LinkOpeningWidth { get; set; }
+
+    /// <summary>描图底图：相对路径或绝对路径，绘制在户型之下。</summary>
+    public string? BaseImage { get; set; }
+    /// <summary>没设自己的底图时，沿用最近一次选过的那张图：记住上次选择，不用每次手动挑。</summary>
+    public bool UseRecentBaseImage { get; set; } = true;
+    public double BaseImageOpacity { get; set; } = 0.45;
+    /// <summary>底图是否显示：关掉只是隐藏，图和校准都还留着，随时能再打开。</summary>
+    public bool BaseImageVisible { get; set; } = true;
+    public double BaseImageScale { get; set; } = 1;
+    /// <summary>底图旋转角度（度，顺时针为正），绕图片中心转，不影响已经描好的墙和家具。</summary>
+    public double BaseImageRotation { get; set; }
+    public double BaseImageOffsetX { get; set; }
+    public double BaseImageOffsetY { get; set; }
+
+    public List<RoomDto> Rooms { get; set; } = new();
+    public List<WallDto> Walls { get; set; } = new();
+    public List<FurnitureDto> Furniture { get; set; } = new();
+    public List<DeviceDto> Devices { get; set; } = new();
+
+    /// <summary>纯文字房间名（自由摆放，不参与任何分房间 / 区域归属）。</summary>
+    public List<RoomLabelDto> RoomLabels { get; set; } = new();
+
+    public sealed class PointDto
+    {
+        public double X { get; set; }
+        public double Y { get; set; }
+
+        public PointDto() { }
+        public PointDto(double x, double y) { X = x; Y = y; }
+    }
+
+    public sealed class RoomDto
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public List<PointDto> Polygon { get; set; } = new();
+        public string? FloorColor { get; set; }
+        public string Pattern { get; set; } = "Wood";
+        public bool ShowLabel { get; set; } = true;
+
+        /// <summary>房间名在平面上的落点（米）。空 = 自动落在区域重心；从左侧拖进来时按落点记。</summary>
+        public double? LabelX { get; set; }
+        public double? LabelY { get; set; }
+    }
+
+    public sealed class OpeningDto
+    {
+        /// <summary>大类：大门。</summary>
+        public const string CategoryMainDoor = "MainDoor";
+        /// <summary>大类：室内门（和大门各算一类，互不同步）。</summary>
+        public const string CategoryInnerDoor = "InnerDoor";
+        /// <summary>大类：窗户。</summary>
+        public const string CategoryWindow = "Window";
+
+        public double From { get; set; }
+        public double To { get; set; }
+        public double Sill { get; set; }
+        public double Top { get; set; }
+        public string Kind { get; set; } = "Door";
+        /// <summary>门扇合页是否在洞口靠 To 的一端；false 表示合页在 From 端。</summary>
+        public bool HingeAtEnd { get; set; }
+        /// <summary>门扇朝墙的哪一侧开：+1 为墙法线正方向，-1 为反向。</summary>
+        public int Side { get; set; } = 1;
+
+        /// <summary>窗户样式：true = 落地窗（窗台到地），false = 普通窗。门忽略这一项。</summary>
+        public bool FloorWindow { get; set; }
+
+        /// <summary>门窗大类：大门 / 室内门 / 窗户。老文件没有这一项，读档时按 Kind 与顶标高补上。</summary>
+        public string? Category { get; set; }
+
+        /// <summary>取门窗大类；落盘时没写 Category 的老方案在这里回推，大门与室内门不会混为一类。</summary>
+        public string ResolveCategory()
+        {
+            var c = Category;
+            if (!string.IsNullOrWhiteSpace(c))
+            {
+                if (c.Equals(CategoryMainDoor, StringComparison.OrdinalIgnoreCase)) return CategoryMainDoor;
+                if (c.Equals(CategoryInnerDoor, StringComparison.OrdinalIgnoreCase)) return CategoryInnerDoor;
+                if (c.Equals(CategoryWindow, StringComparison.OrdinalIgnoreCase)) return CategoryWindow;
+            }
+
+            if (string.Equals(Kind, "Window", StringComparison.OrdinalIgnoreCase)) return CategoryWindow;
+            // 早期只有 Kind=Door：大门顶标高 2.10，室内门 2.05，按这条线区分
+            return Top >= 2.08 ? CategoryMainDoor : CategoryInnerDoor;
+        }
+    }
+
+    public sealed class WallDto
+    {
+        public bool AlongX { get; set; }
+        public double At { get; set; }
+        public double From { get; set; }
+        public double To { get; set; }
+        public double Thickness { get; set; } = 0.08;
+        public double Height { get; set; } = 2.7;
+        public string Material { get; set; } = "Glass";
+        public List<OpeningDto> Openings { get; set; } = new();
+    }
+
+    public sealed class FurnitureDto
+    {
+        public string Kind { get; set; } = "Bed";
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double W { get; set; }
+        public double D { get; set; }
+        public double H { get; set; }
+        public double Z { get; set; }
+        public string? Color { get; set; }
+        public double Rotation { get; set; }
+        /// <summary>正面是否翻到另一侧。只翻转门 / 靠背 / 屏幕的朝向，不改变 W / D。</summary>
+        public bool Flipped { get; set; }
+
+        /// <summary>灯具光晕的扩散倍数：1 = 默认，0.4 收紧、3 = 铺得很开。</summary>
+        public double Glow { get; set; } = 1;
+
+        /// <summary>岛台 / 餐桌带不带凳子：老方案没这个字段时按「带」处理。</summary>
+        public bool WithSeats { get; set; } = true;
+    }
+
+    /// <summary>平面图上的房间名文字：和地面区域无关，想放哪放哪，同一块地面可以放多个。</summary>
+    public sealed class RoomLabelDto
+    {
+        public string Id { get; set; } = "";
+        public string Text { get; set; } = "";
+        public double X { get; set; }
+        public double Y { get; set; }
+    }
+
+    public sealed class DeviceDto
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string Icon { get; set; } = "Light";
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double Z { get; set; } = 2.4;
+        public string RoomId { get; set; } = "";
+        public bool IsOn { get; set; }
+
+        /// <summary>
+        /// 这个点位当初从哪台真实设备放出来的 did：只用于命名与旧文件兼容，
+        /// <b>不代表已绑定</b>；是否绑定真机一律看 <see cref="BoundDids"/>。
+        /// </summary>
+        public string? SourceId { get; set; }
+
+        /// <summary>
+        /// 这个点位绑定的真实设备 did 列表（可多台），是「已绑定」的唯一依据。
+        /// 没在「真实设备」卡片里绑过就是空列表，总览里点它也不会下发指令。
+        /// </summary>
+        public List<string> BoundDids { get; set; } = new();
+
+        /// <summary>
+        /// 窗帘帘层：单层只有布帘，双层按布帘 + 纱帘各绑一台电机。
+        /// 非窗帘点位为空；老点位没这个字段时，<see cref="ToScene"/> 会补一层布帘。
+        /// </summary>
+        public List<CurtainLayerDto>? CurtainLayers { get; set; }
+    }
+
+    /// <summary>一个帘层的绑定：布帘 / 纱帘，各自一台或多台电机。</summary>
+    public sealed class CurtainLayerDto
+    {
+        public string Role { get; set; } = "Blackout";
+        public List<CurtainMotorDto> Motors { get; set; } = new();
+    }
+
+    /// <summary>一台窗帘电机：did + 电机通道 siid（0 表示按设备规格自动解析）。</summary>
+    public sealed class CurtainMotorDto
+    {
+        public string Did { get; set; } = "";
+        public int Siid { get; set; }
+    }
+
+    // ---------- 场景往返转换 ----------
+
+    public static FloorPlanDocument FromScene(FloorPlanScene scene)
+    {
+        var doc = new FloorPlanDocument
+        {
+            Name = scene.Name,
+            Subtitle = scene.Subtitle,
+            MinX = scene.MinX,
+            MinY = scene.MinY,
+            Width = scene.Width,
+            Depth = scene.Depth,
+            WallHeight = scene.WallHeight,
+            FastGlass = scene.FastGlass,
+            WallBlur = scene.WallBlur,
+            DarkMainDoor = scene.DarkMainDoor
+        };
+
+        foreach (var room in scene.Rooms)
+        {
+            var dto = new RoomDto
+            {
+                Id = room.Id,
+                Name = room.Name,
+                Pattern = room.Pattern.ToString(),
+                ShowLabel = room.ShowLabel,
+                FloorColor = ColorToHex(room.FloorColor),
+                LabelX = room.LabelX,
+                LabelY = room.LabelY
+            };
+            foreach (var p in room.Polygon) dto.Polygon.Add(new PointDto(p.X, p.Y));
+            doc.Rooms.Add(dto);
+        }
+
+        foreach (var wall in scene.Walls)
+        {
+            var dto = new WallDto
+            {
+                AlongX = wall.AlongX,
+                At = wall.At,
+                From = wall.From,
+                To = wall.To,
+                Thickness = wall.Thickness,
+                Height = wall.Height,
+                Material = wall.Material.ToString()
+            };
+            foreach (var o in wall.OpeningList)
+            {
+                var opening = new OpeningDto
+                {
+                    From = o.From, To = o.To, Sill = o.Sill, Top = o.Top,
+                    Kind = o.Kind.ToString(),
+                    FloorWindow = o.Kind == OpeningKind.Window && o.Sill <= 0.02
+                };
+                opening.Category = o.IsMainDoor ? OpeningDto.CategoryMainDoor : opening.ResolveCategory();
+                dto.Openings.Add(opening);
+            }
+
+            doc.Walls.Add(dto);
+        }
+
+        foreach (var f in scene.Furniture)
+            doc.Furniture.Add(new FurnitureDto
+            {
+                Kind = f.Kind.ToString(),
+                X = f.X, Y = f.Y, W = f.W, D = f.D, H = f.H, Z = f.Z,
+                Color = f.Color is null ? null : ColorToHex(f.Color.Value),
+                Rotation = f.Rotation,
+                Flipped = f.Flipped,
+                WithSeats = f.WithSeats,
+                Glow = Math.Clamp(f.Glow, 0.3, 3.0)
+            });
+
+        foreach (var d in scene.Devices)
+        {
+            var bound = d.BoundDids ?? new List<string>();
+            doc.Devices.Add(new DeviceDto
+            {
+                Id = d.Id, Name = d.Name, Icon = d.Icon.ToString(),
+                X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
+                BoundDids = bound.ToList(),
+                CurtainLayers = d.CurtainLayers.Select(l => new CurtainLayerDto
+                {
+                    Role = l.Role.ToString(),
+                    Motors = l.Motors.Select(m => new CurtainMotorDto { Did = m.Did, Siid = m.Siid }).ToList()
+                }).ToList()
+            });
+        }
+
+        foreach (var label in scene.Labels)
+            doc.RoomLabels.Add(new RoomLabelDto
+            {
+                Id = label.Id, Text = label.Text, X = label.X, Y = label.Y
+            });
+
+        SeedLabelsFromRoomNames(doc);
+        doc.MigrateLegacyFurnitureOrientation();
+        return doc;
+    }
+
+    /// <summary>
+    /// 用墙线围出的封闭区域（还没画房间时当作地板）。做法：把每段墙当成一条「不可穿越的边」，
+    /// 在墙坐标切出的网格上从外面做一次漫水，进不去的格子就是屋里。
+    /// 返回的是贴着墙线内侧的轮廓，所以地板不会跑到墙外面去。
+    /// </summary>
+    public static List<PointDto[]> WallEnclosedRegions(
+        IReadOnlyList<WallDto>? walls,
+        double minArea = 1.0)
+    {
+        var regions = new List<PointDto[]>();
+        if (walls is null || walls.Count < 4) return regions;
+
+        // 网格线：把所有墙的坐标取成竖线 / 横线（同一条线合并），再各自向外留一格当“外面”
+        var xRaw = new List<double>();
+        var yRaw = new List<double>();
+        foreach (var w in walls)
+        {
+            if (w.AlongX)
+            {
+                xRaw.Add(Math.Min(w.From, w.To));
+                xRaw.Add(Math.Max(w.From, w.To));
+                yRaw.Add(w.At);
+            }
+            else
+            {
+                yRaw.Add(Math.Min(w.From, w.To));
+                yRaw.Add(Math.Max(w.From, w.To));
+                xRaw.Add(w.At);
+            }
+        }
+
+        var xLines = WallAxisLines(xRaw);
+        var yLines = WallAxisLines(yRaw);
+        // 一个规规矩矩的矩形房间每轴只有 2 条线，这里只挡住「连一条完整轴都没有」的情况
+        if (xLines.Count < 2 || yLines.Count < 2) return regions;
+
+        const double margin = 1.5;
+        xLines.Insert(0, xLines[0] - margin);
+        xLines.Add(xLines[^1] + margin);
+        yLines.Insert(0, yLines[0] - margin);
+        yLines.Add(yLines[^1] + margin);
+
+        var nx = xLines.Count - 1;
+        var ny = yLines.Count - 1;
+
+        // 格与格之间的通道：blockV 跨横线（上下相邻），blockH 跨竖线（左右相邻）
+        var blockV = new bool[nx, ny + 1];
+        var blockH = new bool[nx + 1, ny];
+
+        foreach (var w in walls)
+        {
+            if (w.AlongX)
+            {
+                var j = NearestLine(yLines, w.At);
+                if (j < 0) continue;
+                var a = Math.Min(w.From, w.To);
+                var b = Math.Max(w.From, w.To);
+                for (var i = 0; i < nx; i++)
+                {
+                    if (Math.Min(b, xLines[i + 1]) - Math.Max(a, xLines[i]) > 1e-4) blockV[i, j] = true;
+                }
+            }
+            else
+            {
+                var i = NearestLine(xLines, w.At);
+                if (i < 0) continue;
+                var a = Math.Min(w.From, w.To);
+                var b = Math.Max(w.From, w.To);
+                for (var j = 0; j < ny; j++)
+                {
+                    if (Math.Min(b, yLines[j + 1]) - Math.Max(a, yLines[j]) > 1e-4) blockH[i, j] = true;
+                }
+            }
+        }
+
+        // 从边界往里漫水：漫到的都是屋外（墙有缺口时会漏进去，那时就不铺地板）
+        var outside = new bool[nx, ny];
+        var queue = new Queue<(int I, int J)>();
+        void Push(int i, int j)
+        {
+            if (i < 0 || j < 0 || i >= nx || j >= ny || outside[i, j]) return;
+            outside[i, j] = true;
+            queue.Enqueue((i, j));
+        }
+
+        for (var i = 0; i < nx; i++)
+        {
+            Push(i, 0);
+            Push(i, ny - 1);
+        }
+
+        for (var j = 0; j < ny; j++)
+        {
+            Push(0, j);
+            Push(nx - 1, j);
+        }
+
+        while (queue.Count > 0)
+        {
+            var (i, j) = queue.Dequeue();
+            if (!blockH[i + 1, j]) Push(i + 1, j);
+            if (!blockH[i, j]) Push(i - 1, j);
+            if (!blockV[i, j + 1]) Push(i, j + 1);
+            if (!blockV[i, j]) Push(i, j - 1);
+        }
+
+        // 屋里的格子再按连通性分堆：内墙隔开的两间屋各算一个区域，不会被并成一间
+        var comp = new int[nx, ny];
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+            comp[i, j] = outside[i, j] ? -1 : -2;
+
+        var comps = 0;
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            if (comp[i, j] != -2) continue;
+            var id = comps++;
+            var stack = new Stack<(int I, int J)>();
+            comp[i, j] = id;
+            stack.Push((i, j));
+            while (stack.Count > 0)
+            {
+                var (ci, cj) = stack.Pop();
+                void Step(int ni, int nj)
+                {
+                    if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return;
+                    if (comp[ni, nj] != -2) return;
+                    comp[ni, nj] = id;
+                    stack.Push((ni, nj));
+                }
+
+                if (!blockH[ci + 1, cj]) Step(ci + 1, cj);
+                if (!blockH[ci, cj]) Step(ci - 1, cj);
+                if (!blockV[ci, cj + 1]) Step(ci, cj + 1);
+                if (!blockV[ci, cj]) Step(ci, cj - 1);
+            }
+        }
+
+        if (comps == 0) return regions;
+
+        // 沿着每一堆屋格的边界走一圈：每个屋格贡献「外侧那几条边」，首尾相接就是轮廓
+        for (var id = 0; id < comps; id++)
+        {
+            var starts = new Dictionary<(int, int), List<(int X, int Y)>>();
+            void Edge((int X, int Y) from, (int X, int Y) to)
+            {
+                if (!starts.TryGetValue(from, out var list))
+                {
+                    list = new List<(int, int)>();
+                    starts[from] = list;
+                }
+
+                list.Add(to);
+            }
+
+            bool Mine(int i, int j) =>
+                i >= 0 && j >= 0 && i < nx && j < ny && comp[i, j] == id;
+
+            for (var i = 0; i < nx; i++)
+            for (var j = 0; j < ny; j++)
+            {
+                if (comp[i, j] != id) continue;
+                if (!Mine(i, j - 1)) Edge((i + 1, j), (i, j));
+                if (!Mine(i + 1, j)) Edge((i + 1, j + 1), (i + 1, j));
+                if (!Mine(i, j + 1)) Edge((i, j + 1), (i + 1, j + 1));
+                if (!Mine(i - 1, j)) Edge((i, j), (i, j + 1));
+            }
+
+            var used = new HashSet<((int X, int Y) From, (int X, int Y) To)>();
+            foreach (var (start, ends) in starts)
+            {
+                foreach (var firstTo in ends)
+                {
+                    if (used.Contains((start, firstTo))) continue;
+
+                    var loop = new List<(int X, int Y)> { start };
+                    var from = start;
+                    var to = firstTo;
+                    while (true)
+                    {
+                        if (!used.Add((from, to))) break;
+                        loop.Add(to);
+                        if (to == start) break;
+                        if (!starts.TryGetValue(to, out var nexts)) break;
+
+                        (int X, int Y)? chosen = null;
+                        foreach (var n in nexts)
+                        {
+                            if (used.Contains((to, n))) continue;
+                            chosen = n;
+                            break;
+                        }
+
+                        if (chosen is null) break;
+                        from = to;
+                        to = chosen.Value;
+                    }
+
+                    if (loop.Count < 5) continue; // 一个矩形格子至少 5 个点（首尾重复一次）
+                    var pts = SimplifyLoop(loop, xLines, yLines);
+                    if (pts.Count < 4) continue;
+                    if (Math.Abs(Area(pts)) / 2 < minArea) continue; // Area 返回的是两倍面积
+                    regions.Add(pts.ToArray());
+                }
+            }
+        }
+
+        return regions;
+    }
+
+    private static List<double> WallAxisLines(List<double> raw)
+    {
+        raw.Sort();
+        var lines = new List<double>();
+        foreach (var v in raw)
+        {
+            if (lines.Count == 0 || Math.Abs(lines[^1] - v) > 1e-3) lines.Add(v);
+        }
+
+        return lines;
+    }
+
+    private static int NearestLine(List<double> lines, double value)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (Math.Abs(lines[i] - value) <= 1e-3) return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>轮廓转成米制坐标，并把同一条直线上的中间点去掉。</summary>
+    private static List<PointDto> SimplifyLoop(
+        List<(int X, int Y)> loop,
+        List<double> xLines,
+        List<double> yLines)
+    {
+        var pts = new List<PointDto>(loop.Count);
+        foreach (var (x, y) in loop)
+        {
+            var px = new PointDto(
+                Math.Round(xLines[Math.Clamp(x, 0, xLines.Count - 1)], 4),
+                Math.Round(yLines[Math.Clamp(y, 0, yLines.Count - 1)], 4));
+            if (pts.Count > 0 && Math.Abs(pts[^1].X - px.X) < 1e-6 && Math.Abs(pts[^1].Y - px.Y) < 1e-6) continue;
+            pts.Add(px);
+        }
+
+        if (pts.Count > 1
+            && Math.Abs(pts[0].X - pts[^1].X) < 1e-6
+            && Math.Abs(pts[0].Y - pts[^1].Y) < 1e-6)
+        {
+            pts.RemoveAt(pts.Count - 1);
+        }
+
+        var simple = new List<PointDto>();
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var prev = pts[(i - 1 + pts.Count) % pts.Count];
+            var next = pts[(i + 1) % pts.Count];
+            var collinearX = Math.Abs(prev.Y - pts[i].Y) < 1e-6 && Math.Abs(next.Y - pts[i].Y) < 1e-6;
+            var collinearY = Math.Abs(prev.X - pts[i].X) < 1e-6 && Math.Abs(next.X - pts[i].X) < 1e-6;
+            if (collinearX || collinearY) continue;
+            simple.Add(pts[i]);
+        }
+
+        return simple;
+    }
+
+    /// <summary>鞋带公式的两倍面积（正负代表绕向）。</summary>
+    private static double Area(List<PointDto> pts)
+    {
+        double sum = 0;
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+
+        return sum;
+    }
+
+    public FloorPlanScene ToScene()
+    {
+        var scene = new FloorPlanScene
+        {
+            Name = Name,
+            Subtitle = string.IsNullOrWhiteSpace(Subtitle) ? $"{Width * Depth:0}㎡" : Subtitle,
+            MinX = MinX,
+            MinY = MinY,
+            Width = Width,
+            Depth = Depth,
+            WallHeight = WallHeight,
+            FastGlass = FastGlass,
+            WallBlur = WallBlur,
+            DarkMainDoor = DarkMainDoor
+        };
+
+        foreach (var room in Rooms)
+        {
+            var poly = new Point2[room.Polygon.Count];
+            for (var i = 0; i < room.Polygon.Count; i++)
+                poly[i] = new Point2(room.Polygon[i].X, room.Polygon[i].Y);
+            scene.Rooms.Add(new RoomSpec(
+                room.Id,
+                room.Name,
+                poly,
+                HexToColor(room.FloorColor) ?? new SKColor(0xC9, 0xCE, 0xD4),
+                ParseEnum(room.Pattern, FloorPattern.Wood),
+                room.ShowLabel,
+                room.LabelX,
+                room.LabelY));
+        }
+
+        foreach (var wall in Walls)
+        {
+            var openings = new OpeningSpec[wall.Openings.Count];
+            for (var i = 0; i < wall.Openings.Count; i++)
+            {
+                var o = wall.Openings[i];
+                openings[i] = new OpeningSpec(
+                    o.From, o.To, o.Sill, o.Top, ParseEnum(o.Kind, OpeningKind.Door),
+                    o.ResolveCategory() == OpeningDto.CategoryMainDoor);
+            }
+            scene.Walls.Add(new WallSpec(
+                wall.AlongX, wall.At, wall.From, wall.To,
+                wall.Thickness, wall.Height,
+                ParseEnum(wall.Material, WallMaterial.Glass),
+                openings.Length == 0 ? null : openings));
+        }
+
+        foreach (var f in Furniture)
+        {
+            // 3D 里家具统一按层高归一化，别让柜子、窗帘顶出墙一截变成白柱子。
+            // 灯具这种挂在顶上的还留在原位（它只在 Z 上高高挂起，H 本身很小，压不到）。
+            var h = Math.Min(f.H, WallHeight);
+
+            // 贴着墙中线的老数据在这里往墙面上让半个墙厚：2D 里看不出来，3D 里是明显的穿墙
+            var placed = new FurnitureDto
+            {
+                Kind = f.Kind,
+                X = f.X,
+                Y = f.Y,
+                W = f.W,
+                D = f.D,
+                H = h,
+                Z = f.Z,
+                Color = f.Color,
+                Rotation = f.Rotation,
+                Flipped = f.Flipped,
+                WithSeats = f.WithSeats
+            };
+            PushFurnitureOutOfWalls(placed);
+
+            // 家具颜色统一按色板走，不读方案里存的原色：
+            // 所有方案在 3D 里都是同一套木作 / 织物 / 家电配色，不会一套发黄一套发灰。
+            var kind = ParseEnum(f.Kind, FurnitureKind.Bed);
+            scene.Furniture.Add(new FurnitureSpec(
+                kind,
+                placed.X, placed.Y, placed.W, placed.D, placed.H, placed.Z,
+                FloorPlanFurnitureTone.For(kind),
+                placed.Rotation,
+                Math.Clamp(f.Glow, 0.3, 3.0),
+                placed.Flipped,
+                placed.WithSeats));
+        }
+
+        foreach (var d in Devices)
+        {
+            var legacyBound = (d.BoundDids ?? new List<string>())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            // 窗帘：优先读帘层。老点位没有帘层时补一层布帘，
+            // 旧的多 did 绑定按布帘电机迁进来，保证画面和绑定都不丢。
+            var layers = new List<CurtainLayerSpec>();
+            if (d.Icon == nameof(DeviceIconKind.Curtain))
+            {
+                if (d.CurtainLayers is { Count: > 0 })
+                {
+                    foreach (var layer in d.CurtainLayers)
+                    {
+                        var spec = new CurtainLayerSpec
+                        {
+                            Role = ParseEnum(layer.Role, CurtainLayerRole.Blackout),
+                            IsOpen = d.IsOn,
+                            OpenPercent = d.IsOn ? 100 : 0
+                        };
+                        foreach (var motor in layer.Motors)
+                        {
+                            if (string.IsNullOrWhiteSpace(motor.Did)) continue;
+                            spec.Motors.Add(new CurtainMotorRef(motor.Did, motor.Siid));
+                        }
+                        layers.Add(spec);
+                    }
+                }
+
+                if (layers.Count == 0)
+                {
+                    var blackout = new CurtainLayerSpec
+                    {
+                        Role = CurtainLayerRole.Blackout,
+                        IsOpen = d.IsOn,
+                        OpenPercent = d.IsOn ? 100 : 0
+                    };
+                    foreach (var did in legacyBound)
+                        blackout.Motors.Add(new CurtainMotorRef(did, 0));
+                    layers.Add(blackout);
+                }
+
+                // 老数据只写了 BoundDids、没有帘层电机：按布帘补绑
+                if (layers.All(l => l.Motors.Count == 0) && legacyBound.Count > 0)
+                {
+                    var blackout = layers.FirstOrDefault(l => l.Role == CurtainLayerRole.Blackout) ?? layers[0];
+                    foreach (var did in legacyBound)
+                        blackout.Motors.Add(new CurtainMotorRef(did, 0));
+                }
+            }
+
+            var bound = layers.SelectMany(l => l.Motors).Select(m => m.Did)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (bound.Count == 0) bound = legacyBound;
+
+            scene.Devices.Add(new DeviceSpec
+            {
+                Id = d.Id,
+                // 没绑真机就不显示名称：等绑定后再用真实设备的名称（编辑器里绑定时自动填）
+                Name = bound.Count > 0 ? d.Name : "",
+                Icon = ParseEnum(d.Icon, DeviceIconKind.Light),
+                X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
+                BoundDids = bound,
+                CurtainLayers = layers
+            });
+        }
+
+        foreach (var label in RoomLabels ?? new List<RoomLabelDto>())
+        {
+            if (string.IsNullOrWhiteSpace(label.Text)) continue;
+            scene.Labels.Add(new RoomLabelSpec(label.Id, label.Text, label.X, label.Y));
+        }
+
+        // 只画了围墙、还没建房间：把墙围出来的封闭区域铺成地板（贴着墙线内侧，不会跑到墙外）
+        if (scene.Rooms.Count == 0)
+        {
+            var index = 0;
+            foreach (var region in WallEnclosedRegions(Walls))
+            {
+                var poly = new Point2[region.Length];
+                for (var i = 0; i < region.Length; i++)
+                {
+                    poly[i] = new Point2(region[i].X, region[i].Y);
+                }
+
+                index++;
+                scene.Rooms.Add(new RoomSpec(
+                    $"wall_floor_{index}",
+                    "",
+                    poly,
+                    new SKColor(0xBF, 0xB7, 0xA8),   // 比样张地板压暗一档，整片铺开时不会发白
+                    FloorPattern.Wood,
+                    false));
+            }
+        }
+
+        return scene;
+    }
+
+    /// <summary>
+    /// 到顶柜：衣柜、书架这类贴着层高做的柜子。它们的高度不写死，
+    /// 落场时按当前层高给，改层高时跟着一起变。
+    /// </summary>
+    public static bool IsFullHeightCabinet(string? kind) =>
+        !string.IsNullOrWhiteSpace(kind)
+        && (kind.Equals(nameof(FurnitureKind.Wardrobe), StringComparison.OrdinalIgnoreCase)
+            || kind.Equals(nameof(FurnitureKind.Bookshelf), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 把家具从墙里推出来：只处理「半个墙厚」级别的浅重叠（贴在墙中线上放好的那种），
+    /// 位移超过多半块墙就不动，免得把真的拖过界的东西甩到房间另一头。
+    /// 3D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
+    /// </summary>
+    public bool PushFurnitureOutOfWalls(FurnitureDto f)
+    {
+        var moved = false;
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var touched = false;
+            foreach (var wall in Walls)
+            {
+                var half = Math.Max(wall.Thickness, 0.02) / 2;
+                var lo = Math.Min(wall.From, wall.To);
+                var hi = Math.Max(wall.From, wall.To);
+
+                // 沿墙方向没交集就不用管
+                var alongLo = wall.AlongX ? f.X : f.Y;
+                var alongHi = wall.AlongX ? f.X + f.W : f.Y + f.D;
+                if (alongHi <= lo + 0.01 || alongLo >= hi - 0.01)
+                {
+                    continue;
+                }
+
+                var wallLo = wall.At - half;
+                var wallHi = wall.At + half;
+                var itemLo = wall.AlongX ? f.Y : f.X;
+                var itemHi = wall.AlongX ? f.Y + f.D : f.X + f.W;
+                if (itemHi <= wallLo + 0.002 || itemLo >= wallHi - 0.002)
+                {
+                    continue;
+                }
+
+                // 往哪边推都行时挑近的那边
+                var toLower = wallLo - itemHi;      // 负数 = 需要把家具往小坐标挪
+                var toUpper = wallHi - itemLo;
+                var shift = Math.Abs(toLower) <= Math.Abs(toUpper) ? toLower : toUpper;
+                if (Math.Abs(shift) > half + 0.03)
+                {
+                    continue;
+                }
+
+                if (wall.AlongX)
+                {
+                    f.Y = Math.Round(f.Y + shift, 3);
+                }
+                else
+                {
+                    f.X = Math.Round(f.X + shift, 3);
+                }
+
+                touched = true;
+                moved = true;
+            }
+
+            if (!touched)
+            {
+                break;
+            }
+        }
+
+        return moved;
+    }
+
+    // ---------- 序列化 ----------
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, JsonOpts);
+
+    public static FloorPlanDocument FromJson(string json)
+    {
+        var doc = JsonSerializer.Deserialize<FloorPlanDocument>(json, JsonOpts)
+                  ?? throw new InvalidDataException("户型文件内容无效");
+        // 旧文件没有这个字段，显式写成 null 的也兜一下
+        doc.RoomLabels ??= new();
+        SeedLabelsFromRoomNames(doc);
+        doc.MigrateLegacyFurnitureOrientation();
+        return doc;
+    }
+
+    /// <summary>
+    /// 老户型把朝向存在 Rotation 里，而且 90 / 270 会交换 W / D。
+    /// 新版只认「正面 / 反面」：W / D 不动，用 Flipped 表示门 / 靠背在哪一侧。
+    /// 这里把旧角度折算成一次翻转，写完再把 Rotation 清零。
+    /// </summary>
+    private void MigrateLegacyFurnitureOrientation()
+    {
+        foreach (var f in Furniture)
+        {
+            if (Math.Abs(f.Rotation) < 0.1) continue;
+            var oldAngle = ((int)Math.Round(f.Rotation / 90d) * 90) % 360;
+            if (oldAngle < 0) oldAngle += 360;
+            var oldFront = FurnitureOrientation.FrontOfAngle(oldAngle);
+            var baseAngle = FurnitureOrientation.Of(f.Kind, f.W, f.D, false).Angle;
+            var baseFront = FurnitureOrientation.FrontOfAngle(baseAngle);
+            // 旧正面与新基准正面相反才翻；垂直（老数据把柜门开在窄端）时取基准正面。
+            f.Flipped = oldFront.X * baseFront.X + oldFront.Y * baseFront.Y < -0.5;
+            f.Rotation = 0;
+        }
+    }
+
+    /// <summary>
+    /// 老户型把房间名挂在区域上；现在房间名只是自由文字，读旧文件时把有意义的名字转成文字标签，
+    /// 免得打开后名字全没了。自动生成的「房间1/2…」不当名字迁移。
+    /// </summary>
+    private static void SeedLabelsFromRoomNames(FloorPlanDocument doc)
+    {
+        if (doc.RoomLabels.Count > 0 || doc.Rooms.Count == 0) return;
+        foreach (var room in doc.Rooms)
+        {
+            if (room.Polygon.Count < 3 || string.IsNullOrWhiteSpace(room.Name)) continue;
+            if (room.Name.StartsWith("房间", StringComparison.Ordinal)
+                && room.Name.Length > 2
+                && room.Name[2..].All(char.IsDigit)) continue;
+
+            doc.RoomLabels.Add(new RoomLabelDto
+            {
+                Id = $"mig_{room.Id}",
+                Text = room.Name.Trim(),
+                X = Math.Round(room.LabelX ?? room.Polygon.Average(p => p.X), 3),
+                Y = Math.Round(room.LabelY ?? room.Polygon.Average(p => p.Y), 3)
+            });
+        }
+    }
+
+    public static string DefaultPath => Path.Combine(AppPaths.Dir, "floorplan.json");
+
+    /// <summary>多方案目录：每个方案一个 json，便于来回切换。</summary>
+    public static string PlansDir => Path.Combine(AppPaths.Dir, "floorplans");
+
+    public static string PlanPath(string name) =>
+        Path.Combine(PlansDir, SanitizeFileName(name) + ".json");
+
+    public static string SanitizeFileName(string name)
+    {
+        var bad = Path.GetInvalidFileNameChars();
+        var sb = new System.Text.StringBuilder();
+        foreach (var ch in (name ?? "").Trim())
+        {
+            if (Array.IndexOf(bad, ch) >= 0) continue;
+            sb.Append(ch);
+        }
+        var s = sb.ToString();
+        return string.IsNullOrWhiteSpace(s) ? "户型" : s;
+    }
+
+    /// <summary>列出已保存方案（按文件名排序）。</summary>
+    public static IReadOnlyList<(string Name, string Path)> ListPlans()
+    {
+        var list = new List<(string, string)>();
+        try
+        {
+            if (!Directory.Exists(PlansDir)) return list;
+            foreach (var file in Directory.GetFiles(PlansDir, "*.json"))
+            {
+                list.Add((Path.GetFileNameWithoutExtension(file), file));
+            }
+        }
+        catch { }
+        list.Sort((a, b) => string.CompareOrdinal(a.Item1, b.Item1));
+        return list;
+    }
+
+    /// <summary>把文档写入方案目录，返回落盘路径。</summary>
+    public string SaveAsPlan(string name)
+    {
+        var path = PlanPath(name);
+        Name = string.IsNullOrWhiteSpace(name) ? Name : name;
+        Save(path);
+        return path;
+    }
+
+    public void Save(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, ToJson());
+    }
+
+    public static FloorPlanDocument Load(string path) => FromJson(File.ReadAllText(path));
+
+    /// <summary>
+    /// 读取默认户型文件；不存在时从内置「云汀样板间」生成一份。
+    /// 如果文件还是最早那套内置样张（数量与独有区域 id 都对得上），升级后直接换成样板间；
+    /// 换之前先留一份 floorplan.legacy.json，用户自己改过、另存过的方案不动。
+    /// 已经是样板间、但还停在「没门 + 茶几横放」那一版的，就地补门洞、转茶几，其余内容原样保留。
+    /// </summary>
+    public static FloorPlanDocument LoadDefault()
+    {
+        var path = DefaultPath;
+        if (File.Exists(path))
+        {
+            try
+            {
+                var existing = Load(path);
+                if (!IsLegacyBuiltInSample(existing))
+                {
+                    // 升级只补门洞、转茶几；万一没对上就原样返回，绝不能因为升级失手把整份方案当成坏文件重生成
+                    var upgraded = false;
+                    try { upgraded = UpgradeBuiltInShowroom(existing); } catch { /* 对不上就保持原样 */ }
+                    if (upgraded)
+                    {
+                        // 升级前留一份原件，已经有了就不覆盖，免得把更早的备份冲掉
+                        var backup = Path.Combine(AppPaths.Dir, "floorplan.prev-showroom.json");
+                        try { if (!File.Exists(backup)) File.Copy(path, backup); } catch { /* 备份失败不拦升级 */ }
+                        try { existing.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
+                    }
+                    return existing;
+                }
+
+                try { File.Copy(path, Path.Combine(AppPaths.Dir, "floorplan.legacy.json"), overwrite: true); } catch { }
+                var replaced = FromScene(FloorPlanSamples.CreateShowroom());
+                try { replaced.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
+                return replaced;
+            }
+            catch { /* 文件损坏则重新生成 */ }
+        }
+        var doc = FromScene(FloorPlanSamples.CreateShowroom());
+        try { doc.Save(path); } catch { /* 首次生成失败不阻塞 */ }
+        return doc;
+    }
+
+    /// <summary>
+    /// 样板间第一次修订：主卧 / 次卧 / 厨房 / 卫生间 / 儿童房原来只是两段墙之间的空档，
+    /// 3D 里一扇室内门都生不出来；这里把两段并回一整面墙，中间留真正的门洞。
+    /// 只认原始那套墙线，用户自己编辑过的地方不动；改完返回 true。
+    /// </summary>
+    private static bool UpgradeBuiltInShowroom(FloorPlanDocument doc)
+    {
+        if (!string.Equals(doc.Name, "云汀样板间", StringComparison.Ordinal)) return false;
+        var changed = false;
+
+        changed |= MergeDoor(doc, true, 3.8, (0, 1.2), (2.1, 3.8), 1.2, 2.1);      // 主卧
+        changed |= MergeDoor(doc, true, 3.8, (3.8, 4.6), (5.5, 7.2), 4.6, 5.5);    // 次卧
+        changed |= MergeDoor(doc, true, 2.8, (7.2, 7.5), (8.4, 9.4), 7.5, 8.4);    // 厨房
+        changed |= MergeDoor(doc, true, 5.0, (0, 1.4), (2.2, 3.4), 1.4, 2.2);      // 卫生间
+        changed |= MergeDoor(doc, false, 3.4, (7.2, 8.2), (9.1, 10.2), 8.2, 9.1); // 儿童房
+
+        // 客厅茶几：原来长边和沙发垂直，转成和沙发平行；中心点不动，还在吊灯正下方
+        foreach (var f in doc.Furniture)
+        {
+            if (!string.Equals(f.Kind, "CoffeeTable", StringComparison.Ordinal)) continue;
+            if (Math.Abs(f.X - 4.75) > 0.01 || Math.Abs(f.Y - 6.95) > 0.01) continue;
+            if (Math.Abs(f.W - 0.85) > 0.01 || Math.Abs(f.D - 0.55) > 0.01) continue;
+            f.X = 4.90;
+            f.Y = 6.80;
+            f.W = 0.55;
+            f.D = 0.85;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private static bool MergeDoor(
+        FloorPlanDocument doc,
+        bool alongX,
+        double at,
+        (double From, double To) left,
+        (double From, double To) right,
+        double doorFrom,
+        double doorTo)
+    {
+        var a = doc.Walls.FirstOrDefault(w => IsSameWall(w, alongX, at, left.From, left.To));
+        var b = doc.Walls.FirstOrDefault(w => IsSameWall(w, alongX, at, right.From, right.To));
+        if (a is null || b is null || ReferenceEquals(a, b)) return false;
+
+        a.From = Math.Min(left.From, right.From);
+        a.To = Math.Max(left.To, right.To);
+        a.Openings ??= new();
+        a.Openings.RemoveAll(o => string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase));
+        a.Openings.Add(new OpeningDto
+        {
+            From = doorFrom,
+            To = doorTo,
+            Sill = 0,
+            Top = 2.05,
+            Kind = "Door",
+            Category = OpeningDto.CategoryInnerDoor
+        });
+        doc.Walls.Remove(b);
+        return true;
+    }
+
+    private static bool IsSameWall(
+        WallDto wall,
+        bool alongX,
+        double at,
+        double from,
+        double to) =>
+        wall.AlongX == alongX &&
+        Math.Abs(wall.At - at) < 0.01 &&
+        Math.Abs(Math.Min(wall.From, wall.To) - Math.Min(from, to)) < 0.01 &&
+        Math.Abs(Math.Max(wall.From, wall.To) - Math.Max(from, to)) < 0.01;
+
+    /// <summary>最早那套内置样张的结构签名：房间 / 墙 / 家具 / 设备数量与两个独有区域 id 全对上才认定。</summary>
+    private static bool IsLegacyBuiltInSample(FloorPlanDocument doc) =>
+        doc.Rooms.Count == 21 &&
+        doc.Walls.Count == 64 &&
+        doc.Furniture.Count == 73 &&
+        doc.Devices.Count == 14 &&
+        doc.Rooms.Any(r => string.Equals(r.Id, "ac_platform", StringComparison.Ordinal)) &&
+        doc.Rooms.Any(r => string.Equals(r.Id, "side_bay", StringComparison.Ordinal));
+
+    /// <summary>空户型：给定尺寸，无房间。</summary>
+    public static FloorPlanDocument CreateBlank(double width = 10, double depth = 9) => new()
+    {
+        Name = "新户型",
+        Subtitle = $"{width * depth:0}㎡",
+        Width = width,
+        Depth = depth
+    };
+
+    // ---------- 颜色与枚举工具 ----------
+
+    public static string ColorToHex(SKColor color) =>
+        $"#{color.Red:X2}{color.Green:X2}{color.Blue:X2}";
+
+    public static SKColor? HexToColor(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return null;
+        var s = hex.Trim();
+        if (s.StartsWith('#')) s = s[1..];
+        if (s.Length != 6) return null;
+        try
+        {
+            return new SKColor(
+                Convert.ToByte(s[..2], 16),
+                Convert.ToByte(s[2..4], 16),
+                Convert.ToByte(s[4..6], 16));
+        }
+        catch { return null; }
+    }
+
+    private static T ParseEnum<T>(string? value, T fallback) where T : struct, Enum
+    {
+        if (value is not null && Enum.TryParse<T>(value, ignoreCase: true, out var parsed))
+            return parsed;
+        return fallback;
+    }
+}

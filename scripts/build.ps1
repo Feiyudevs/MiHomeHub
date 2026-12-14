@@ -1,4 +1,4 @@
-﻿# One-click Release build: compile -> publish single-file exe -> launch
+# One-click Release build: compile -> publish single-file exe -> launch
 # Usage: .\scripts\build.ps1          (compile + publish + launch)
 #        .\scripts\build.ps1 -NoRun   (compile only)
 param(
@@ -19,6 +19,24 @@ if (-not $env:ProgramFiles) { $env:ProgramFiles = "C:\Program Files" }
 if (-not $env:ProgramW6432) { $env:ProgramW6432 = "C:\Program Files" }
 if (-not ${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} = "C:\Program Files (x86)" }
 
+# 户型 3D 网页是独立前端工程，dist 不入库；构建主程序前先确保产物在，
+# 否则 csproj 会因为没有 web3d\dist\index.html 而跳过内嵌，软件里的 3D 页会打不开。
+$webDir = Join-Path $root "web3d"
+$webDist = Join-Path $webDir "dist\index.html"
+if (-not (Test-Path -LiteralPath $webDist)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $webDir "node_modules"))) {
+        throw "缺少 web3d\dist 且 web3d\node_modules 不存在：先在 web3d 目录执行 npm install 和 npm run build。"
+    }
+    Write-Host "web3d\dist 不存在，先构建户型 3D 网页..."
+    Push-Location $webDir
+    try {
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "web3d build failed with exit code $LASTEXITCODE" }
+    }
+    finally {
+        Pop-Location
+    }
+}
 # 空 catch 体检：只报告不拦（加 -Strict 才拦），代码风格不该把本地构建和远程打包卡住。
 & (Join-Path $PSScriptRoot "audit-catches.ps1") -Check
 

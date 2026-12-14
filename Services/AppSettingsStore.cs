@@ -109,6 +109,30 @@ public static class AppSettingsStore
     public static string[] RoomOrder { get; private set; } = Array.Empty<string>();
 
     /// <summary>
+    /// 当前选中的户型方案名（空 = 内置「默认户型」）。
+    /// 3D 总览与户型编辑器共用这一份：预览看的是哪套，下次启动、点「编辑户型」进去也都还是那套。
+    /// </summary>
+    public static string FloorPlanPlan { get; private set; } = "";
+
+    /// <summary>3D 总览顶栏的显示开关，下次打开保持上次的样子。</summary>
+    public static bool FloorPlanShowDevices { get; private set; } = true;
+    public static bool FloorPlanShowLabels { get; private set; } = true;
+    /// <summary>3D 户型总览是否显示门扇和门套，默认显示，下次打开保持上次的样子。</summary>
+    public static bool FloorPlanShowDoors { get; private set; } = true;
+
+    /// <summary>3D 总览是否锁定在 2.5D 俯视（只能平移 / 缩放，不能旋转）。</summary>
+    public static bool FloorPlanLock25D { get; private set; }
+
+    /// <summary>3D 视图的层高（米）：墙体、家具、设备按它归一化。</summary>
+    public static double FloorPlanCeiling { get; private set; } = 2.7;
+
+    /// <summary>户型编辑器画布的显示开关：这一层画不画只看本机，和户型文件无关。</summary>
+    public static bool FloorPlanEditorShowGrid { get; private set; } = true;
+    public static bool FloorPlanEditorShowFurniture { get; private set; } = true;
+    public static bool FloorPlanEditorShowDevices { get; private set; } = true;
+    public static bool FloorPlanEditorShowLabels { get; private set; } = true;
+
+    /// <summary>
     /// 房间内设备卡的手动顺序：key = 房间名，value = 卡片的 CardKey（普通设备 did、按键卡 did#siid）。
     /// 缺这个房间 = 仍按名称自动排；列表里没出现的新设备接在末尾按名称排。
     /// </summary>
@@ -836,6 +860,26 @@ public static class AppSettingsStore
                         order.Add(name);
                 RoomOrder = order.ToArray();
             }
+            if (root.TryGetProperty("floorPlanPlan", out var fpp) && fpp.ValueKind == JsonValueKind.String)
+                FloorPlanPlan = (fpp.GetString() ?? "").Trim();
+            if (root.TryGetProperty("floorPlanShowDevices", out var fpsd))
+                FloorPlanShowDevices = fpsd.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanShowLabels", out var fpsl))
+                FloorPlanShowLabels = fpsl.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanShowDoors", out var fpsdr))
+                FloorPlanShowDoors = fpsdr.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanLock25D", out var fpl25))
+                FloorPlanLock25D = fpl25.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("floorPlanCeiling", out var fpch) && fpch.ValueKind == JsonValueKind.Number)
+                FloorPlanCeiling = Math.Clamp(fpch.GetDouble(), 1.0, 3.0);
+            if (root.TryGetProperty("floorPlanEditorShowGrid", out var fpeg))
+                FloorPlanEditorShowGrid = fpeg.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanEditorShowFurniture", out var fpef))
+                FloorPlanEditorShowFurniture = fpef.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanEditorShowDevices", out var fped))
+                FloorPlanEditorShowDevices = fped.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanEditorShowLabels", out var fpel))
+                FloorPlanEditorShowLabels = fpel.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("roomDeviceOrder", out var rdo) && rdo.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in rdo.EnumerateObject())
@@ -1406,6 +1450,64 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>记住当前选中的户型方案（空 = 默认户型）；总览与编辑器都按它对齐。</summary>
+    public static void SetFloorPlanPlan(string? name)
+    {
+        var raw = (name ?? "").Trim();
+        if (FloorPlanPlan == raw) return;
+        FloorPlanPlan = raw;
+        Save();
+    }
+
+    /// <summary>3D 总览顶栏：显不显示设备点位 / 房间名 / 门。</summary>
+    public static void SetFloorPlanToggles(bool showDevices, bool showLabels, bool showDoors)
+    {
+        if (FloorPlanShowDevices == showDevices &&
+            FloorPlanShowLabels == showLabels &&
+            FloorPlanShowDoors == showDoors) return;
+        FloorPlanShowDevices = showDevices;
+        FloorPlanShowLabels = showLabels;
+        FloorPlanShowDoors = showDoors;
+        Save();
+    }
+
+    /// <summary>3D 总览是否锁定 2.5D 俯视；改一次记一次。</summary>
+    public static void SetFloorPlanLock25D(bool locked)
+    {
+        if (FloorPlanLock25D == locked) return;
+        FloorPlanLock25D = locked;
+        Save();
+    }
+
+    /// <summary>3D 层高：改一次记一次，下次打开还是这个高度。</summary>
+    public static void SetFloorPlanCeiling(double height)
+    {
+        var value = Math.Clamp(height, 1.0, 3.0);
+        if (Math.Abs(FloorPlanCeiling - value) < 0.001) return;
+        FloorPlanCeiling = value;
+        Save();
+    }
+
+    /// <summary>户型编辑器画布的三类内容显示开关；只记本机，下次进编辑器保持上次那一屏。</summary>
+    public static void SetFloorPlanEditorLayers(bool showFurniture, bool showDevices, bool showLabels)
+    {
+        if (FloorPlanEditorShowFurniture == showFurniture &&
+            FloorPlanEditorShowDevices == showDevices &&
+            FloorPlanEditorShowLabels == showLabels) return;
+        FloorPlanEditorShowFurniture = showFurniture;
+        FloorPlanEditorShowDevices = showDevices;
+        FloorPlanEditorShowLabels = showLabels;
+        Save();
+    }
+
+    /// <summary>网格显隐单独记一笔，和三类内容一样下次进编辑器保持上次的选择。</summary>
+    public static void SetFloorPlanEditorGrid(bool show)
+    {
+        if (FloorPlanEditorShowGrid == show) return;
+        FloorPlanEditorShowGrid = show;
+        Save();
+    }
+
     /// <summary>摄像头桥接地址；写空表示回到默认 127.0.0.1:1984。</summary>
     public static void SetGo2rtcBase(string? url)
     {
@@ -1928,6 +2030,16 @@ public static class AppSettingsStore
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
+            floorPlanPlan = FloorPlanPlan,
+            floorPlanShowDevices = FloorPlanShowDevices,
+            floorPlanShowLabels = FloorPlanShowLabels,
+            floorPlanShowDoors = FloorPlanShowDoors,
+            floorPlanLock25D = FloorPlanLock25D,
+            floorPlanCeiling = FloorPlanCeiling,
+            floorPlanEditorShowGrid = FloorPlanEditorShowGrid,
+            floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,
+            floorPlanEditorShowDevices = FloorPlanEditorShowDevices,
+            floorPlanEditorShowLabels = FloorPlanEditorShowLabels,
             roomDeviceOrder = _roomDeviceOrder,
             sceneOrder = _sceneOrder,
             go2rtcBase = Go2rtcBase,

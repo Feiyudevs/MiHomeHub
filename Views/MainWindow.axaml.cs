@@ -16,6 +16,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using MiHomeHub.Services;
 using MiHomeHub.Controls;
+using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Services.Windows;
@@ -124,6 +125,9 @@ public partial class MainWindow : CustomWindow
         {
             EnforceSizeLimits();
             SyncScaleCanvas();
+            // 布局落地后再核一次：最大化还原时「窗口先缩、留白后恢复」，
+            // 上面这拍读到的是无留白画布，比正文区大一圈，页面四边会被裁掉。
+            Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Loaded);
             QueueCaptureNormalBounds();
         };
         Opened += (_, _) => ApplySavedPlacement();
@@ -470,8 +474,10 @@ public partial class MainWindow : CustomWindow
         // 最大化 / 还原正在一次性改写几何：中间态的尺寸不算，改完由调用方补一次
         if (_suspendCanvasSync) return;
         var f = _uiScale > 0 ? _uiScale : 1.0;
-        var width = Bounds.Width > 1 ? Bounds.Width : Width;
-        var height = Bounds.Height > 1 ? Bounds.Height : Height;
+        if (UiScaleCanvas is null) return;
+        // 客户区比 Bounds 更贴近当前几何：还原 / 拖拽后的补算不会被上一帧的布局值拖住
+        var width = ClientSize.Width > 1 ? ClientSize.Width : (Bounds.Width > 1 ? Bounds.Width : Width);
+        var height = ClientSize.Height > 1 ? ClientSize.Height : (Bounds.Height > 1 ? Bounds.Height : Height);
         var inset = EffectiveShadowMargin;
         if (width <= inset * 2 + 1 || height <= inset * 2 + 1) return;
         var canvasWidth = (width - inset * 2) / f;
@@ -1151,16 +1157,19 @@ public partial class MainWindow : CustomWindow
 
     private void OnGotoHome(object? sender, RoutedEventArgs e)
     {
+        CloseFloorPlan();
         if (Vm != null) Vm.SelectedNavIndex = 0;
     }
 
     private void OnGotoScenes(object? sender, RoutedEventArgs e)
     {
+        CloseFloorPlan();
         if (Vm != null) Vm.SelectedNavIndex = 2;
     }
 
     private void OnGotoHotkeys(object? sender, RoutedEventArgs e)
     {
+        CloseFloorPlan();
         if (Vm != null) Vm.SelectedNavIndex = 3;
     }
 
@@ -1168,6 +1177,63 @@ public partial class MainWindow : CustomWindow
     {
         Vm?.OpenSettingsCommand.Execute(null);
     }
+
+    private void OnOpenFloorPlan(object? sender, RoutedEventArgs e)
+    {
+        OpenFloorPlan(FloorPlanPage.Overview);
+    }
+
+    // ================= 户型工作区（主界面内换页，不再另开窗口） =================
+
+    /// <summary>进入户型工作区的指定页；同时把手上的浮层收掉，免得盖在画布上。</summary>
+    internal void OpenFloorPlan(FloorPlanPage page)
+    {
+        if (FloorPlanHost is not { } host || FloorPlanWorkspace is not { } workspace) return;
+        Vm?.CloseOverlaysCommand.Execute(null);
+        host.IsVisible = true;
+        workspace.Open(page);
+    }
+
+    /// <summary>收起户型工作区，回到进门前那一页（侧栏选中项没动过，内容自然还在）。</summary>
+    private void CloseFloorPlan()
+    {
+        if (FloorPlanHost is not { } host) return;
+        if (!host.IsVisible) return;
+        host.IsVisible = false;
+        // 两页的离屏缓存（3D 画布 / 编辑器帧缓存）先收起来，再收一次工作集，
+        // 否则关掉户型后任务管理器里的内存会一直停在打开时的高位。
+        FloorPlanWorkspace?.ReleaseCaches();
+        // 延迟一小会儿再做后台回收：让刚释放的大位图先从终结器队列里走完，压工作集才压得下去。
+        MemoryTrimmer.TrimReleasedUi(delayMilliseconds: 400);
+        Vm?.CloseOverlaysCommand.Execute(null);
+        _mainContentRoot?.Focus();
+    }
+
+    internal bool IsFloorPlanOpen => FloorPlanHost?.IsVisible == true;
+
+    /// <summary>内容树每次重建都要重挂一次：工作区随模板一起是新的实例。</summary>
+    private void WireFloorPlanWorkspace()
+    {
+        if (FloorPlanWorkspace is { } workspace)
+        {
+            workspace.CloseRequested -= OnFloorPlanCloseRequested;
+            workspace.CloseRequested += OnFloorPlanCloseRequested;
+
+            // 户型页不自己拿 MijiaClient：设备清单、开关下发、状态回读都从主视图模型走
+            workspace.DeviceListProvider = () => Vm?.AllDeviceList ?? Array.Empty<MijiaDevice>();
+            workspace.DevicePowerController = (dids, on) =>
+                Vm?.SetDevicesPowerAsync(dids, on) ?? Task.FromResult(false);
+            workspace.DevicePowerState = did => Vm?.GetDevicePowerState(did);
+            workspace.CurtainPositionProvider = (did, siid) => Vm?.GetCurtainPosition(did, siid);
+            workspace.CurtainMotorController = (motors, action) =>
+                Vm?.SetCurtainMotorsAsync(motors, action) ?? Task.FromResult(false);
+        }
+    }
+
+    private void OnFloorPlanCloseRequested(object? sender, EventArgs e) => CloseFloorPlan();
+
+    /// <summary>点侧栏房间行：哪怕点的就是当前这间，也要先退出户型工作区。</summary>
+    private void OnRoomNavClick(object? sender, RoutedEventArgs e) => CloseFloorPlan();
 
     private void OnGotoRooms(object? sender, RoutedEventArgs e)
     {
@@ -1336,6 +1402,13 @@ public partial class MainWindow : CustomWindow
         bool typing = e.Source is TextBox;
         if (e.Key == Key.Escape)
         {
+            // 户型工作区里按 Esc 等同于左上角「返回」：先退一页，退到最外面再收起整个工作区
+            if (IsFloorPlanOpen && FloorPlanWorkspace is { } workspace)
+            {
+                workspace.GoBack();
+                e.Handled = true;
+                return;
+            }
             Vm?.CloseOverlaysCommand.Execute(null);
             return;
         }

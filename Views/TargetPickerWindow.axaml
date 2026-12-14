@@ -255,7 +255,7 @@
                         </Grid>
                     </Border>
 
-                    <Button Grid.Column="1" Classes="BtnGhost" Content="全部移出"
+                    <Button Grid.Column="1" Classes="BtnGhost" Content="{Binding ClearAllText}"
                             Height="36" Padding="14,0" FontSize="12.5" Margin="10,0,0,0"
                             IsVisible="{Binding ShowClearAll}"
                             Command="{Binding ClearAllCommand}" />

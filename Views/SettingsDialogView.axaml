@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
@@ -1092,6 +1092,27 @@
                                     Command="{Binding OpenSupportCommand}" />
                         </StackPanel>
                     </StackPanel>
+                </Border>
+
+                <!-- 3D 全屋总览入口 -->
+                <Border Classes="Card">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource BlueBrush}"
+                                          Data="M3,11 L12,4 L21,11 V21 H3 Z M9,21 V14 H15 V21" />
+                                </Panel>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="3D 户型总览" FontSize="13.5" FontWeight="Normal"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="96㎡ 三房样板间：全屋 3D 模型与设备点控" Classes="Hint Sub" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="打开总览"
+                                Click="OnOpenFloorPlanDemo" />
+                    </Grid>
                 </Border>
 
                 <!-- 账户：身份本身收进关于，设备行为仍在「设备」栏 -->

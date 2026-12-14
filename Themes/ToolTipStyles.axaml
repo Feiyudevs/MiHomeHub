@@ -15,6 +15,11 @@
          悬停白字输入框 / 按钮时就成了白底白字。DynamicResource 在这条 Popup 里靠不住，
          索性用字面色保证提示条自己的深字一定盖住继承值。
          本 StyleInclude 必须排在 FluentTheme 之后，才能压过 Fluent ControlTheme 的同名 Setter。 -->
+
+    <!-- 去掉显示动画：Fluent 主题给 ToolTip 挂了 Opacity 0 → 1 的 0.15s 淡入
+         （ControlTheme 的 Opacity=0 + DoubleTransition + :open 置 1）。
+         这里把 Opacity 恒定为 1 并清空 Transitions，悬停提示立即出现、立即消失，
+         不再有渐显渐隐。 -->
     <Style Selector="ToolTip">
         <Setter Property="Background" Value="{DynamicResource ToolTipBackground}" />
         <Setter Property="Foreground" Value="{DynamicResource ToolTipForeground}" />
@@ -25,12 +30,15 @@
         <Setter Property="Padding" Value="11,5" />
         <Setter Property="FontSize" Value="11.5" />
         <Setter Property="MaxWidth" Value="260" />
+        <!-- 立即显示：Opacity 恒为 1、无过渡，:open 只会把值再设成同一个 1，不产生动画 -->
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Transitions" Value="{x:Null}" />
         <!-- Fluent 自带模板里的 ContentPresenter 不接 Foreground，正文颜色纯靠继承：
              悬停在白字的输入框 / 按钮上时，继承下来的白字落在纯白气泡上整条看不见。
              这里照原模板重画一遍，只多做一件事——把正文颜色直接钉在提示条自己的深色字上。
              （不能在 ToolTip 上再写一次 TextBlock.Foreground：它和 Foreground 是同一个属性，
               同一条样式里重复写会报 Duplicate setter，提示条一弹出就抛异常、整条不显示。）
-             淡入动画、:open、圆角、内距都还在 ControlTheme / 上面的 Setter 里，不受影响。 -->
+             :open、圆角、内距仍在 ControlTheme / 上面的 Setter 里，不受影响。 -->
         <Setter Property="Template">
             <ControlTemplate>
                 <Border Name="PART_LayoutRoot"
@@ -51,3 +59,5 @@
     </Style>
 
 </Styles>
+
+

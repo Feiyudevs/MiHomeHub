@@ -284,6 +284,15 @@ public partial class DesktopCameraVm : DesktopZoneVm
     [NotifyPropertyChangedFor(nameof(SoundTip))]
     private bool _soundOn;
 
+    /// <summary>最近一次收到音频包的时刻（Environment.TickCount64），用来判断声音是不是真的在出。</summary>
+    private long _lastAudioTick;
+
+    /// <summary>
+    /// 声音真的在出：画面播着、没静音、音轨还在一包包送数据。
+    /// 声音键只有这时候才亮绿——「下次开播要出声」的预置、静音、音轨还没接上都只是普通图标色。
+    /// </summary>
+    [ObservableProperty] private bool _soundLive;
+
     /// <summary>
     /// 声音键永远能点，只按设备有没有声音通路决定：家庭屏这类没有音频回传的才置灰，
     /// 跟画面开没开、音轨接没接上无关——不开播时点的就是下次开播的选择。
@@ -344,6 +353,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     partial void OnIsLiveChanged(bool value)
     {
+        // 画面一断就没有「正在出声」这回事：喇叭键立刻回到普通图标色，别留着一颗绿键
+        if (!value) SoundLive = false;
         NotifyPlaceholder();
         Ptz.SetLive(value);
         OnPropertyChanged(nameof(IsPreviewVisible));
@@ -587,6 +598,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         // 停画面连带停声音：声音是为这一路流接的，画面没了它就成了孤儿
         StopTalkCore("");
         StopLiveAudio();
+        Volatile.Write(ref _lastAudioTick, 0);
+        SoundLive = false;
 
         _uiTimer?.Stop();
         _uiTimer = null;
@@ -849,6 +862,18 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
         LiveFrame = _bitmap;
         FrameVersion++;
+        RefreshSoundLive();
+    }
+
+    /// <summary>
+    /// 顺手对一次「声音是不是真在出」：跟着刷新帧的节奏走（40ms 一次），不另起定时器。
+    /// 音轨断了 1.5 秒还没新数据就算没在出声——喇叭键随即回到普通图标色。
+    /// </summary>
+    private void RefreshSoundLive()
+    {
+        var flowing = IsLive && SoundOn && _audioPlayer != null
+                      && Environment.TickCount64 - Volatile.Read(ref _lastAudioTick) < 1500;
+        if (SoundLive != flowing) SoundLive = flowing;
     }
 
     // ===== 声音 =====
@@ -880,6 +905,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                Volatile.Write(ref _lastAudioTick, Environment.TickCount64);
                 _cameraRecorder?.AddPcm(pcm);
                 _cameraWavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
@@ -922,6 +948,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var want = _soundWanted ?? (IsTalking || !Main.CameraMuteOnOpen);
             SoundOn = want;
             player.Muted = !want;
+            RefreshSoundLive();
         });
     }
 

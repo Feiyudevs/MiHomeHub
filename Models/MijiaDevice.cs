@@ -335,6 +335,78 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     public IReadOnlyList<CurtainChannel> CurtainSubChannels =>
         CurtainSchema?.SubChannels ?? Array.Empty<CurtainChannel>();
 
+    // ===== 户型（3D）按电机 siid 访问的适配层 =====
+    // 户型方案里绑的是「设备 + 电机 siid」，这里把 siid 映射回 CurtainChannels：
+    // 单机窗帘没有分控通道时回落到设备自身，和旧版行为一致。
+
+    /// <summary>主电机 siid：虚拟子设备优先通道 siid，其次总控，再次第一条分控；规格缺失回落 2。</summary>
+    [JsonIgnore]
+    public int PrimaryCurtainSiid
+    {
+        get
+        {
+            if (ChannelSiid > 0 && (CurtainChannels.Count == 0 || CurtainChannels.Any(c => c.Siid == ChannelSiid)))
+                return ChannelSiid;
+            if (CurtainChannels.FirstOrDefault(c => c.IsPrimary) is { } primary) return primary.Siid;
+            return CurtainChannels.Count > 0 ? CurtainChannels[0].Siid : 2;
+        }
+    }
+
+    /// <summary>这台设备可用的窗帘电机 siid 列表；规格还没解析到通道时回落主电机。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<int> CurtainSiids =>
+        CurtainChannels.Count > 0
+            ? CurtainChannels.Select(c => c.Siid).ToList()
+            : new List<int> { PrimaryCurtainSiid };
+
+    /// <summary>户型按 siid 找电机通道：服务 siid 或电机属性 siid 都认。</summary>
+    public CurtainChannel? FindCurtainChannel(int siid) =>
+        siid <= 0 ? null : CurtainChannels.FirstOrDefault(c => c.Siid == siid || c.MotorSiid == siid);
+
+    /// <summary>读某一路电机的开合度；没有这一路时返回 null。</summary>
+    public int? GetCurtainPosition(int siid)
+    {
+        if (FindCurtainChannel(siid) is { } channel)
+            return (int)Math.Round(channel.CurtainPosition);
+        return siid == PrimaryCurtainSiid ? (int)Math.Round(CurtainPosition) : null;
+    }
+
+    /// <summary>回填某一路电机的开合度（户型页乐观回填）；返回是否有可见变化。</summary>
+    public bool SetCurtainPosition(int siid, int position)
+    {
+        position = Math.Clamp(position, 0, 100);
+        if (FindCurtainChannel(siid) is { } channel)
+        {
+            if (Math.Abs(channel.CurtainPosition - position) < 0.5) return false;
+            channel.CurtainPosition = position;
+            channel.IsOn = position > CurtainClosedMaxPosition;
+            return true;
+        }
+
+        if (siid != PrimaryCurtainSiid) return false;
+        var changed = Math.Abs(CurtainPosition - position) >= 0.5;
+        if (changed) CurtainPosition = position;
+        var open = position > CurtainClosedMaxPosition;
+        if (IsOn != open)
+        {
+            IsOn = open;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>按电机 siid 拿轮询参数：优先用通道自己的 siid/piid，规格缺失时按 siid=2 兜底。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<DeviceSpec.CurtainMotorDef> CurtainMotorDefs =>
+        CurtainChannels.Count > 0
+            ? CurtainChannels
+                .Select(c => new DeviceSpec.CurtainMotorDef(
+                    c.Siid, c.MotorPiid, c.PositionPiid, c.TargetPiid, c.Label))
+                .ToList()
+            : Spec?.CurtainMotors is { Count: > 0 } motors
+                ? motors
+                : CurtainSiids.Select(s => new DeviceSpec.CurtainMotorDef(s, 1, 3, 0, "窗帘")).ToList();
+
     /// <summary>单机窗帘的动画键就是 did；多电机各通道用 did#通道。</summary>
     [JsonIgnore] public string MotorKey => TargetDid;
 
@@ -3097,6 +3169,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             schema.CtPiid = ct.Piid;
             if (ct.HasRange)
             {
+                schema.HasColorTempRange = true;
                 schema.CtMin = ct.Min;
                 schema.CtMax = ct.Max;
                 schema.CtStep = ct.Step <= 0 ? 1 : ct.Step;

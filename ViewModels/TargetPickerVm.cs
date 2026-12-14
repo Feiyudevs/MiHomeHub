@@ -14,7 +14,7 @@ using MiHomeHub.Models;
 
 namespace MiHomeHub.ViewModels;
 
-/// <summary>设备选择弹窗的三种用法。</summary>
+/// <summary>设备选择弹窗的四种用法。</summary>
 public enum TargetPickerMode
 {
     /// <summary>桌面组件分区「添加设备 / 场景」：勾选即时写回分区，没有确定按钮。</summary>
@@ -25,13 +25,17 @@ public enum TargetPickerMode
 
     /// <summary>全局快捷键：设备 + 手动场景多选，确定后带回控制卡片。</summary>
     MultipleTargets,
+
+    /// <summary>户型设备点位绑定真机：只选设备、可多选，确定后带回 did 列表。</summary>
+    MultipleDevices,
 }
 
 /// <summary>
-/// 全局唯一的设备选择弹窗 VM：三种模式共用同一套房间分组、搜索、卡片网格与选中逻辑。
+/// 全局唯一的设备选择弹窗 VM：四种模式共用同一套房间分组、搜索、卡片网格与选中逻辑。
 /// - 即时提交：勾选 / 取消直接写回桌面组件分区（<see cref="DesktopGroupVm"/>）
 /// - 单选：点一台设备选中，点确定带回
 /// - 多选：设备与手动场景混排，勾选顺序即执行顺序
+/// - 点位绑定：只选设备，确定后把 did 列表写回户型点位
 /// </summary>
 public partial class TargetPickerVm : ObservableObject
 {
@@ -77,7 +81,12 @@ public partial class TargetPickerVm : ObservableObject
     [ObservableProperty] private string _subtitle = "";
     [ObservableProperty] private string _footerHint = "";
 
-    public string ConfirmText => _mode == TargetPickerMode.SingleDevice ? "确定" : "确定，带回所选";
+    public string ConfirmText => _mode switch
+    {
+        TargetPickerMode.SingleDevice => "确定",
+        TargetPickerMode.MultipleDevices => "绑定所选",
+        _ => "确定，带回所选",
+    };
 
     /// <summary>关窗回调：右上角关闭与点遮罩都走这里。</summary>
     public Action? CloseRequested { get; set; }
@@ -92,15 +101,27 @@ public partial class TargetPickerVm : ObservableObject
         _ => _active?.IsScene == true ? $"没有匹配的{_active.Title}" : "没有匹配的设备",
     };
 
-    /// <summary>底部「全部移出」只在即时提交模式出现。</summary>
-    public bool ShowClearAll => _mode == TargetPickerMode.ImmediateCommit;
+    /// <summary>底部「全部移出」只在即时提交与点位绑定模式出现（后者等于清空绑定）。</summary>
+    public bool ShowClearAll => _mode is TargetPickerMode.ImmediateCommit or TargetPickerMode.MultipleDevices;
+
+    /// <summary>同一个按钮在两个模式里语义不同：分区是「全部移出」，绑定时是「清空选择」。</summary>
+    public string ClearAllText => _mode == TargetPickerMode.MultipleDevices ? "清空选择" : "全部移出";
+
+    /// <summary>绑定模式没有场景，搜索框不要给出不存在的搜索对象。</summary>
+    public string SearchHint => _mode == TargetPickerMode.MultipleDevices
+        ? "搜索设备或房间…"
+        : "搜索设备、场景或房间…";
 
     /// <summary>底部「取消 / 确定」在需要二次确认的模式出现。</summary>
     public bool ShowConfirm => _mode != TargetPickerMode.ImmediateCommit;
 
-    public bool CanConfirm => _mode == TargetPickerMode.SingleDevice
-        ? SelectedItem != null
-        : _order.Count > 0;
+    public bool CanConfirm => _mode switch
+    {
+        // 一台都不选也允许确定：这就是「解绑所有真机」，和取消（不改）区分开
+        TargetPickerMode.MultipleDevices => true,
+        TargetPickerMode.SingleDevice => SelectedItem != null,
+        _ => _order.Count > 0,
+    };
 
     public string SelectionText
     {
@@ -109,6 +130,8 @@ public partial class TargetPickerVm : ObservableObject
             if (_mode == TargetPickerMode.ImmediateCommit) return $"已选 {CountSelection()} 项";
             if (_mode == TargetPickerMode.SingleDevice)
                 return SelectedItem == null ? "还没选" : "已选 1 项";
+            if (_mode == TargetPickerMode.MultipleDevices)
+                return _order.Count == 0 ? "还没选" : $"已选 {_order.Count} 台";
             return _order.Count == 0 ? "还没选" : $"已选 {_order.Count} 项";
         }
     }
@@ -220,6 +243,57 @@ public partial class TargetPickerVm : ObservableObject
         UpdateSubtitle();
     }
 
+    /// <summary>
+    /// 户型设备点位绑定真机：只列设备、可多选，确定后按勾选顺序带回 did。
+    /// 场景与自动化不进候选，避免把「绑定」和「执行」混在一起。
+    /// </summary>
+    public void ConfigureMultipleDevices(
+        IEnumerable<MijiaDevice> devices,
+        IEnumerable<string> selectedDids,
+        string subtitleBase,
+        string footerHint)
+    {
+        _mode = TargetPickerMode.MultipleDevices;
+        Target = null;
+        _group = null;
+        _all.Clear();
+        _order.Clear();
+        _multiSubtitleBase = string.IsNullOrWhiteSpace(subtitleBase)
+            ? "点卡片勾选要绑定的真机，可多选"
+            : subtitleBase;
+        FooterHint = footerHint;
+
+        var selected = selectedDids.Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+        foreach (var d in devices)
+        {
+            _all.Add(new PickerItem
+            {
+                Device = d,
+                IsIn = selected.Any(x => MijiaScene.SameDid(d.Did, x)),
+            });
+        }
+
+        // 预选顺序沿用方案里保存的顺序
+        foreach (var id in selected)
+        {
+            var item = _all.FirstOrDefault(i =>
+                i.Device != null && MijiaScene.SameDid(i.Device.Did, id));
+            if (item is { IsIn: true }) _order.Add(KeyOf(item));
+        }
+
+        Title = "绑定真实设备";
+        NotifyMode();
+        ApplyFilter();
+        UpdateSubtitle();
+    }
+
+    /// <summary>点位绑定带回的 did（按勾选顺序）。</summary>
+    public List<string> SelectedDids => _order
+        .Select(key => _all.FirstOrDefault(i => KeyOf(i) == key)?.Device?.Did)
+        .Where(did => !string.IsNullOrWhiteSpace(did))
+        .Select(did => did!)
+        .ToList();
+
     // ===== 结果 =====
 
     /// <summary>单选模式的当前选择。</summary>
@@ -315,10 +389,19 @@ public partial class TargetPickerVm : ObservableObject
         NotifySelection();
     }
 
-    /// <summary>「全部移出」：把一个分区里的设备与场景一次清空（分区本身保留）。</summary>
+    /// <summary>「全部移出」：即时提交模式清空分区；绑定模式清空本次勾选。</summary>
     [RelayCommand]
     private void ClearAll()
     {
+        if (_mode == TargetPickerMode.MultipleDevices)
+        {
+            foreach (var item in _all.Where(i => i.IsIn).ToList()) item.IsIn = false;
+            _order.Clear();
+            UpdateSubtitle();
+            NotifySelection();
+            return;
+        }
+
         if (_mode != TargetPickerMode.ImmediateCommit || _group == null) return;
 
         foreach (var item in _all.Where(i => i.IsIn).ToList())
@@ -343,6 +426,8 @@ public partial class TargetPickerVm : ObservableObject
     private void NotifyMode()
     {
         OnPropertyChanged(nameof(ShowClearAll));
+        OnPropertyChanged(nameof(ClearAllText));
+        OnPropertyChanged(nameof(SearchHint));
         OnPropertyChanged(nameof(ShowConfirm));
         OnPropertyChanged(nameof(ConfirmText));
         OnPropertyChanged(nameof(EmptyText));
@@ -382,6 +467,12 @@ public partial class TargetPickerVm : ObservableObject
 
             case TargetPickerMode.SingleDevice:
                 Subtitle = SelectedItem?.Name is { } name ? $"已选「{name}」，点确定继续" : _emptySubtitle;
+                break;
+
+            case TargetPickerMode.MultipleDevices:
+                Subtitle = _order.Count > 0
+                    ? $"{_multiSubtitleBase} · 已选 {_order.Count} 台"
+                    : _multiSubtitleBase;
                 break;
 
             default:

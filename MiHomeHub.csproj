@@ -45,6 +45,9 @@
          从 Assets/logo-macos-1024.png（按 macOS 规范留边距的版本）生成后注入 .app bundle 的
          Resources，非 Windows 构建不设本项。 -->
     <ApplicationIcon Condition="'$(OS)' == 'Windows_NT'">Assets\logo.ico</ApplicationIcon>
+    <!-- Windows 清单：声明支持 Win10/11，否则系统按兼容模式跑，
+         Avalonia NativeControlHost 建不了 WebView2 的子窗口（3D 页会卡死）。 -->
+    <ApplicationManifest Condition="$(CameraAssetRid.StartsWith('win'))">app.manifest</ApplicationManifest>
     <!-- 编译绑定：XAML 绑定错误编译期暴露，运行时零反射查找（Zonex 经验 P0）。
          View 需有 x:DataType；个别无法类型化的路径可显式 {ReflectionBinding}。 -->
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
@@ -89,6 +92,12 @@
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)' == 'Debug' ">
     <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <!-- 内嵌 3D 网页只在 Windows 上编入：TFM 是跨平台的 net10.0，
+       不能靠 #if WINDOWS（那是 net10.0-windows 才有的符号），这里按 RID 自己给一个。 -->
+  <PropertyGroup Condition="$(CameraAssetRid.StartsWith('win'))">
+    <DefineConstants>$(DefineConstants);MHH_WEBVIEW</DefineConstants>
   </PropertyGroup>
 
   <!-- 测试工程要能访问 internal 的纯逻辑（版本归一化、清单校验等） -->
@@ -149,6 +158,9 @@
     <!-- 摄像头画面：Media Foundation 的 SourceReader + D3D11 设备管理器走显卡硬解，
          不用 ffmpeg、不依赖外部播放器。 -->
     <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" Condition="$(CameraAssetRid.StartsWith('win'))" />
+    <!-- 户型 3D（网页渲染）内嵌：Windows 用系统自带的 WebView2 运行时承载，
+         不额外安装浏览器 / 播放器。macOS 侧没有这个依赖，构建时自然跳过。 -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" Condition="$(CameraAssetRid.StartsWith('win'))" />
   </ItemGroup>
 
   <ItemGroup>
@@ -162,6 +174,12 @@
                       Condition="$(CameraAssetRid.StartsWith('osx')) And !$(CameraAssetRid.StartsWith('osx-arm64'))" />
     <EmbeddedResource Include="Assets\camera\go2rtc-macos-arm64" LogicalName="MiHomeHub.camera.go2rtc.macos-arm64"
                       Condition="$(CameraAssetRid.StartsWith('osx-arm64'))" />
+    <!-- 户型 3D 网页产物：只把构建输出装进 exe，单文件分发不额外带文件夹。
+         plan.local.json 是本机户型缓存，不内嵌，运行时由宿主写当前方案。 -->
+    <EmbeddedResource Include="web3d\dist\**\*"
+                      Exclude="web3d\dist\plan.local.json;web3d\dist\plan.json;web3d\dist\plan.current.json"
+                      LogicalName="web3d/%(RecursiveDir)%(Filename)%(Extension)"
+                      Condition="$(CameraAssetRid.StartsWith('win')) And Exists('web3d\dist\index.html')" />
     <!-- 各机型支持的清晰度档位（按米家 MISS 档案整理，0 自动 / 1 流畅 / 2 高清 / 3 超清）。
          老机型只支持 0/1，盲发 3 会一直黑屏；启动时按型号取候选，不靠猜。 -->
     <EmbeddedResource Include="Assets\camera\camera-qualities.json" LogicalName="MiHomeHub.camera.camera-qualities.json" />

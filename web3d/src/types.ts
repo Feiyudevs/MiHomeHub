@@ -1,0 +1,229 @@
+/**
+ * 与 MiHomeHub.FloorPlan.FloorPlanDocument 的 JSON 对齐。
+ * 坐标单位米，平面坐标原点在户型左上角，Y 向下。
+ */
+
+export interface PlanPoint {
+  X: number;
+  Y: number;
+}
+
+export interface PlanRoom {
+  Id: string;
+  Name: string;
+  Polygon: PlanPoint[];
+  FloorColor?: string | null;
+  Pattern?: string;
+  ShowLabel?: boolean;
+  LabelX?: number | null;
+  LabelY?: number | null;
+}
+
+export interface PlanOpening {
+  From: number;
+  To: number;
+  Sill: number;
+  Top: number;
+  Kind?: string;
+  HingeAtEnd?: boolean;
+  Side?: number;
+  Category?: string | null;
+}
+
+export interface PlanWall {
+  AlongX: boolean;
+  At: number;
+  From: number;
+  To: number;
+  Thickness: number;
+  Height: number;
+  Material?: string;
+  Openings?: PlanOpening[];
+}
+
+export interface PlanFurniture {
+  Kind: string;
+  X: number;
+  Y: number;
+  W: number;
+  D: number;
+  H: number;
+  Z?: number;
+  Color?: string | null;
+  Rotation?: number;
+  /** true = 正面翻到另一侧；W / D 仍是世界包围盒，不交换。 */
+  Flipped?: boolean;
+  /** 岛台 / 餐桌带不带凳子：缺省按带处理，老户型不受影响。 */
+  WithSeats?: boolean;
+  Glow?: number;
+}
+
+/** 窗帘点位的帘层：单层只有布帘，双层是布帘 + 纱帘各绑一台电机。 */
+export interface PlanCurtainLayer {
+  Role?: string;
+  Motors?: Array<{ Did?: string; Siid?: number }>;
+}
+
+export interface PlanDevice {
+  Id: string;
+  Name: string;
+  Icon: string;
+  X: number;
+  Y: number;
+  Z: number;
+  RoomId?: string;
+  IsOn: boolean;
+  BoundDids?: string[];
+  CurtainLayers?: PlanCurtainLayer[] | null;
+}
+
+export interface PlanRoomLabel {
+  Id: string;
+  Text: string;
+  X: number;
+  Y: number;
+}
+
+export interface PlanDocument {
+  Version?: number;
+  Name: string;
+  Subtitle?: string;
+  MinX?: number;
+  MinY?: number;
+  Width?: number;
+  Depth?: number;
+  WallHeight?: number;
+  DarkMainDoor?: boolean;
+  Rooms: PlanRoom[];
+  Walls: PlanWall[];
+  Furniture: PlanFurniture[];
+  Devices: PlanDevice[];
+  RoomLabels?: PlanRoomLabel[];
+}
+
+export interface Bounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  centerX: number;
+  centerZ: number;
+  width: number;
+  depth: number;
+}
+
+export function normalizePlan(raw: unknown): PlanDocument {
+  const src = (raw ?? {}) as Partial<PlanDocument> & Record<string, unknown>;
+  const num = (v: unknown, fallback = 0): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+
+  const rooms = Array.isArray(src.Rooms) ? src.Rooms : [];
+  const walls = Array.isArray(src.Walls) ? src.Walls : [];
+  const furniture = Array.isArray(src.Furniture) ? src.Furniture : [];
+  const devices = Array.isArray(src.Devices) ? src.Devices : [];
+
+  return {
+    Version: num(src.Version, 1),
+    Name: typeof src.Name === 'string' && src.Name.trim() ? src.Name : '我的户型',
+    Subtitle: typeof src.Subtitle === 'string' ? src.Subtitle : '',
+    MinX: num(src.MinX),
+    MinY: num(src.MinY),
+    Width: num(src.Width, 8),
+    Depth: num(src.Depth, 8),
+    WallHeight: num(src.WallHeight, 2.7),
+    DarkMainDoor: Boolean(src.DarkMainDoor),
+    Rooms: rooms
+      .map((r) => ({
+        ...r,
+        Id: String(r.Id ?? ''),
+        Name: String(r.Name ?? ''),
+        Polygon: Array.isArray(r.Polygon)
+          ? r.Polygon.filter(
+              (p): p is PlanPoint => !!p && Number.isFinite(p.X) && Number.isFinite(p.Y),
+            ).map((p) => ({ X: p.X, Y: p.Y }))
+          : [],
+        Pattern: r.Pattern ?? 'Wood',
+        ShowLabel: r.ShowLabel !== false,
+      }))
+      .filter((r) => r.Polygon.length >= 3),
+    Walls: walls
+      .map((w) => ({
+        ...w,
+        AlongX: Boolean(w.AlongX),
+        At: num(w.At),
+        From: num(w.From),
+        To: num(w.To),
+        Thickness: num(w.Thickness, 0.08),
+        Height: num(w.Height, 2.7),
+        Material: w.Material === 'Solid' ? 'Solid' : 'Glass',
+        Openings: Array.isArray(w.Openings)
+          ? w.Openings.map((o) => ({
+              ...o,
+              From: num(o.From),
+              To: num(o.To),
+              Sill: Math.max(0, num(o.Sill)),
+              Top: Math.max(0, num(o.Top)),
+              Kind: o.Kind ?? 'Door',
+              HingeAtEnd: Boolean(o.HingeAtEnd),
+              Side: o.Side === -1 ? -1 : 1,
+            }))
+          : [],
+      }))
+      .filter((w) => Math.abs(w.To - w.From) > 0.01),
+    Furniture: furniture
+      .map((f) => ({
+        ...f,
+        Kind: String(f.Kind ?? 'Box'),
+        X: num(f.X),
+        Y: num(f.Y),
+        W: Math.max(0.02, num(f.W, 0.5)),
+        D: Math.max(0.02, num(f.D, 0.5)),
+        H: Math.max(0.01, num(f.H, 0.5)),
+        Z: num(f.Z),
+        Rotation: num(f.Rotation),
+        Flipped: Boolean(f.Flipped),
+        WithSeats: f.WithSeats !== false,
+        Glow: num(f.Glow, 1),
+      }))
+      .filter((f) => f.W > 0 && f.D > 0 && f.H > 0),
+    Devices: devices
+      .map((d) => ({
+        ...d,
+        Id: String(d.Id ?? cryptoId()),
+        Name: String(d.Name ?? '设备'),
+        Icon: String(d.Icon ?? 'Light'),
+        X: num(d.X),
+        Y: num(d.Y),
+        Z: num(d.Z, 2.4),
+        RoomId: String(d.RoomId ?? ''),
+        IsOn: Boolean(d.IsOn),
+        // 帘层只认布帘 / 纱帘两种；老点位没有这个字段时给空数组，3D 里按单层布帘处理。
+        CurtainLayers: Array.isArray(d.CurtainLayers)
+          ? d.CurtainLayers
+              .map((layer) => ({
+                Role: layer?.Role === 'Sheer' ? 'Sheer' : 'Blackout',
+                Motors: Array.isArray(layer?.Motors)
+                  ? layer.Motors
+                      .map((motor) => ({ Did: String(motor?.Did ?? ''), Siid: Number(motor?.Siid) || 0 }))
+                      .filter((motor) => motor.Did)
+                  : [],
+              }))
+          : [],
+      }))
+      .filter((d) => Number.isFinite(d.X) && Number.isFinite(d.Y)),
+    RoomLabels: Array.isArray(src.RoomLabels)
+      ? src.RoomLabels.map((l) => ({
+          Id: String(l.Id ?? ''),
+          Text: String(l.Text ?? ''),
+          X: num(l.X),
+          Y: num(l.Y),
+        }))
+      : [],
+  };
+}
+
+let idSeq = 0;
+function cryptoId(): string {
+  idSeq += 1;
+  return `dev_${idSeq}`;
+}

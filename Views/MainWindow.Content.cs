@@ -69,6 +69,8 @@ public partial class MainWindow
     private VoicePanelView? VoicePanelView => FindMainControl<VoicePanelView>("VoicePanelView");
     private MusicPanelView? MusicPanelView => FindMainControl<MusicPanelView>("MusicPanelView");
     private HomePanelView? HomePanelView => FindMainControl<HomePanelView>("HomePanelView");
+    private Border? FloorPlanHost => FindMainControl<Border>("FloorPlanHost");
+    private FloorPlanWorkspaceView? FloorPlanWorkspace => FindMainControl<FloorPlanWorkspaceView>("FloorPlanWorkspace");
 
     public override void Show()
     {
@@ -171,6 +173,7 @@ public partial class MainWindow
             EnsurePage(Vm?.SelectedNavIndex ?? 0);
             WireNavSlider();
             WireRoomReorder();
+            WireFloorPlanWorkspace();
             WirePageTopFade();
             ApplyPlatformCaptionButtons();
             MiHomeHub.Services.DesktopLog.Write("[content] main content tree built");
@@ -343,6 +346,8 @@ public partial class MainWindow
         // 切页（含键盘 1/2/3）：滑块滑过去，同时让新页里的列表卡片逐张移入
         if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
         {
+            // 侧栏换页就是离开户型工作区：先把它收起来，再让新页进场
+            CloseFloorPlan();
             var navStarted = Vm?.NavSwitchStartedAtMs ?? Environment.TickCount64;
             var navIndex = Vm?.SelectedNavIndex ?? 0;
             // 目标页要是还没建（用户比空闲预建更快地切过去），就在这一拍同步建出来：

@@ -18,6 +18,13 @@ internal static class ProbeLauncher
     /// <summary>命中任一探针就执行完返回 true（调用方直接结束进程）；没命中返回 false。</summary>
     public static bool RunIfRequested(string[] args)
     {
+        // 灯控探针：打印规格里的亮度/色温/mode 与当前读数；带目标色温才试写一次，原样打出拒绝原因。
+        if (args.Any(a => string.Equals(a, "--light-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.LightProbe.RunAsync(args).GetAwaiter().GetResult();
+            return true;
+        }
+
         // 多路同时解码自检（只读）：三路一起解，看哪一路黑屏 / 闪黑。
         var clm = Array.FindIndex(args, a => a.Equals("--camera-live-multi", StringComparison.OrdinalIgnoreCase));
         if (clm >= 0)

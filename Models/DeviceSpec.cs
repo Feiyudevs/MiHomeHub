@@ -333,6 +333,51 @@ public sealed class DeviceSpec
     public List<SpecPropertyDef> OnChannels =>
         Properties.Where(p => p.Writable && p.IsBool && p.IsOn && p.InSwitchService).ToList();
 
+    /// <summary>
+    /// 窗帘电机通道：同一台设备可能有两个 curtain 服务（布帘 / 纱帘各一路），
+    /// 靠 siid 区分。普通单电机窗帘只有一条，siid 通常是 2。
+    /// 规格里没有服务名时按 motor-control 属性兜底，避免第三方型号整台窗帘消失。
+    /// </summary>
+    public IReadOnlyList<CurtainMotorDef> CurtainMotors
+    {
+        get
+        {
+            var motors = Properties
+                .Where(p => string.Equals(p.ServiceName, "curtain", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(p => p.Siid)
+                .OrderBy(g => g.Key)
+                .Select(g =>
+                {
+                    var motor = g.FirstOrDefault(p => p.Name == "motor-control")
+                                ?? g.FirstOrDefault(p => p.Writable && p.Name.Contains("motor-control", StringComparison.Ordinal));
+                    var current = g.FirstOrDefault(p => p.Readable && p.Name == "current-position")
+                                  ?? g.FirstOrDefault(p => p.Readable && p.Name.Contains("current-position", StringComparison.Ordinal));
+                    var target = g.FirstOrDefault(p => p.Writable && p.Name == "target-position")
+                                 ?? g.FirstOrDefault(p => p.Writable && p.Name.Contains("target-position", StringComparison.Ordinal));
+                    return new CurtainMotorDef(g.Key, motor?.Piid ?? 1, current?.Piid ?? 3,
+                        target?.Piid ?? 0, g.First().ServiceDesc);
+                })
+                .ToList();
+
+            if (motors.Count == 0)
+            {
+                var motor = Properties.FirstOrDefault(p => p.Writable && p.Name == "motor-control");
+                if (motor != null)
+                    motors.Add(new CurtainMotorDef(motor.Siid, motor.Piid, 3, 0, motor.ServiceDesc));
+            }
+
+            return motors;
+        }
+    }
+
+    /// <summary>窗帘电机在规格里的 siid / piid；没有规格时为空，由设备侧回落到 siid=2。</summary>
+    public sealed record CurtainMotorDef(
+        int Siid,
+        int MotorPiid,
+        int CurrentPositionPiid,
+        int TargetPositionPiid,
+        string Label);
+
     /// <summary>可写 on（不限服务），用于给非开关设备补一个电源开关。</summary>
     public SpecPropertyDef? AnyWritableOn =>
         Properties.FirstOrDefault(p => p.Writable && p.IsBool && p.IsOn);

@@ -89,7 +89,7 @@ internal static class TelemetryService
         public Dictionary<string, object?> Props = new();
         public int Count;
         public long MsSum;
-        public long MsMax;
+        public int MsMax;
     }
 
     private static readonly Dictionary<string, Rollup> Rollups = new();
@@ -233,7 +233,6 @@ internal static class TelemetryService
         {
             if (_shutdown) return;
             _shutdown = true;
-            DrainRollupsLocked(); // 合批里还没攒满的那几次也要随最后一次上报发出去
         }
         try { _ticker?.Dispose(); } catch { }
         PersistActive();
@@ -351,7 +350,6 @@ internal static class TelemetryService
             lock (Gate)
             {
                 Queue.Clear();
-                Rollups.Clear(); // 关掉统计后不再保留合批里的零散计数
             }
             try { _ticker?.Dispose(); } catch { }
             _ticker = null;
@@ -367,7 +365,6 @@ internal static class TelemetryService
         var count = 0;
         lock (Gate)
         {
-            DrainRollupsLocked(); // 合批的零散计数搭常规上报一起走，最多等一个 FlushInterval
             count = Queue.Count;
         }
         if (count == 0 && _config.PendingActiveMs <= 0) return;

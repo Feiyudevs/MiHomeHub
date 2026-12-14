@@ -5,7 +5,9 @@
              x:Class="MiHomeHub.Views.UpdateDetailsDialogView"
              x:DataType="vm:MainViewModel">
     <!-- 更新详情：标题栏提示条点「查看详情」后的普通弹窗（可稍后再装，不阻塞使用） -->
-    <ctl:DialogPopup CardWidth="560" Title="{Binding UpdateDialogTitle}"
+    <!-- 宽度按主窗口宽度的 0.5 跟着放大（560~840），版本说明不再套固定高度的小滚动框：
+         正文直接交给弹窗自己的滚动区，窗口越高一次能看的行数越多 -->
+    <ctl:DialogPopup CardWidth="560" CardWidthRatio="0.5" Title="{Binding UpdateDialogTitle}"
                      Subtitle="升级会保留设置与登录态"
                      IsOpen="{Binding IsUpdateDetailsOpen}"
                      CloseCommand="{Binding CloseUpdateDetailsCommand}">

@@ -1,0 +1,947 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
+using MiHomeHub.FloorPlan;
+using MiHomeHub.Services;
+using Path = Avalonia.Controls.Shapes.Path;
+
+namespace MiHomeHub.Views;
+
+/// <summary>
+/// 3D 户型总览：内嵌 Three.js 画布始终铺满内容区，原生顶栏浮在网页上方。
+/// 设备开关、窗帘开合度都走主界面注入的控制器；网页负责画面与交互，
+/// 这里负责方案、层高、昼夜、显示开关和真机状态回读。
+/// 它现在是主界面里的一屏（不是独立窗口），进退与「编辑户型」都交给外层的户型工作区。
+/// </summary>
+public partial class FloorPlanOverviewView : UserControl
+{
+    private FloorPlanDocument _document;
+    private FloorPlanScene _scene;
+
+    // 当前方案：null 表示「默认户型」（%APPDATA%\Feiyu\MiHomeHub\floorplan.json），
+    // 否则是方案目录里那个 json 的文件名。选中记进 app.json，下次启动、点「编辑」都还是这套。
+    private string? _planName;
+    private string? _planDeleteArmed;    // 已经点过一次叉、等着二次确认删除的方案
+    private DispatcherTimer? _planDeleteTimer;
+
+    private FloorPlanWebView? _web;
+    private bool _webOpened;
+    private bool _webLoaded;
+
+    /// <summary>编辑器在后台保存的最新场景：等本页重新露出来再热推给网页。</summary>
+    private FloorPlanScene? _pendingScene;
+
+    private bool _night = true;
+    private bool _showDevices;
+    private bool _showLabels;
+    private bool _showDoors = true;
+    private bool _lock25D;
+    private double _ceilingHeight;
+    private bool _ceilingReady;
+
+    private string _deviceSignature = "";
+    private string _curtainSignature = "";
+
+    private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromMilliseconds(900) };
+    private readonly DispatcherTimer _ceilTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private readonly DispatcherTimer _bleedTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+
+    /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
+    public event EventHandler? BackRequested;
+
+    /// <summary>点顶栏「编辑户型」：外层把户型编辑器那一页推上来。</summary>
+    public event EventHandler? EditRequested;
+
+    /// <summary>点方案下拉里的「新建方案」：外层进编辑器开一套空白户型。</summary>
+    public event EventHandler? NewPlanRequested;
+
+    /// <summary>
+    /// 按 did 批量下发开关：点设备圆点时调用；一个点位可以绑多台真机。
+    /// 为空表示当前环境接不到真机，圆点只切换画面状态。
+    /// </summary>
+    public Func<IReadOnlyList<string>, bool, Task<bool>>? DevicePowerController { get; set; }
+
+    /// <summary>回读真机当前开关态：打开 / 切回预览时把圆点对齐到设备实际状态。</summary>
+    public Func<string, bool?>? DevicePowerState { get; set; }
+
+    /// <summary>回读某一路窗帘电机的开合度 0–100；did + siid。</summary>
+    public Func<string, int, int?>? CurtainPositionProvider { get; set; }
+
+    /// <summary>按帘层下发窗帘电机：一个帘层可以有多台电机。</summary>
+    public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
+
+    public FloorPlanOverviewView()
+    {
+        InitializeComponent();
+
+        _document = RestoreSavedPlan();
+        _scene = _document.ToScene();
+        RestoreTogglePrefs();
+
+        _ceilingHeight = AppSettingsStore.FloorPlanCeiling;
+        CeilSlider.Value = _ceilingHeight;
+        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
+        _ceilingReady = true;
+
+        _ceilTimer.Tick += (_, _) =>
+        {
+            _ceilTimer.Stop();
+            _web?.SetCeilingHeight(_ceilingHeight);
+            AppSettingsStore.SetFloorPlanCeiling(_ceilingHeight);
+        };
+
+        _bleedTimer.Tick += (_, _) =>
+        {
+            _bleedTimer.Stop();
+            UpdateTopBleed();
+        };
+
+        _syncTimer.Tick += (_, _) => SyncStates();
+
+        Loaded += (_, _) =>
+        {
+            UpdateHeader();
+            UpdateThemeUi();
+            _syncTimer.Start();
+            Refresh();
+        };
+
+        Unloaded += (_, _) =>
+        {
+            _syncTimer.Stop();
+            _bleedTimer.Stop();
+            // 离开这一页就收回 3D 画布，免得原生子窗口压在别的页面上
+            if (_web is not null) _web.IsVisible = false;
+        };
+
+        SceneHost.SizeChanged += (_, _) =>
+        {
+            _bleedTimer.Stop();
+            _bleedTimer.Start();
+        };
+    }
+
+    /// <summary>收起工作区时调用：把网页画布先收起来，下次显示不用重建。</summary>
+    public void ReleaseCaches()
+    {
+        _syncTimer.Stop();
+        _bleedTimer.Stop();
+        if (_web is not null) _web.IsVisible = false;
+    }
+
+    /// <summary>每次切回本页都补一次：把隐藏期间的改动推给网页，再对齐一次真机状态。</summary>
+    public void Refresh()
+    {
+        _syncTimer.Start();
+        UpdateHeader();
+        UpdateThemeUi();
+        var web = ShowWeb();
+        if (_pendingScene is { } scene)
+        {
+            web.PushScene(scene);
+            _pendingScene = null;
+        }
+        SyncStates(force: true);
+        Dispatcher.UIThread.Post(() => UpdateTopBleed(), DispatcherPriority.Render);
+    }
+
+    /// <summary>弹窗 / 拖动都要挂在真正的窗口上（本页只是窗口里的一屏）。</summary>
+    private Window? HostWindow => TopLevel.GetTopLevel(this) as Window;
+
+    private void OnBackPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        BackRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ===================== 3D 画布 =====================
+
+    /// <summary>3D 画布按需创建：WebView2 子窗口一挂上视觉树就会初始化，等真要显示时才建。</summary>
+    private FloorPlanWebView EnsureWeb()
+    {
+        if (_web is not null) return _web;
+
+        var view = new FloorPlanWebView
+        {
+            IsVisible = false,
+            // 顶部让出顶栏那一整条（WebView2 是原生子窗口，会盖住它下沿抢点击）
+            Margin = new Thickness(0, FloorPlanWebBackdrop.TopInset, 0, 0)
+        };
+        view.DevicePowerController = DevicePowerController;
+        view.DevicePowerState = DevicePowerState;
+        view.CurtainMotorController = CurtainMotorController;
+        view.CurtainActionRequested = OnWebCurtainActionRequested;
+        view.CurtainStateProvider = BuildCurtainStates;
+        view.ViewLoading += (_, _) => OnWebLoading();
+        view.ViewLoaded += (_, _) => OnWebLoaded();
+        view.ViewToggleChanged += OnWebViewToggleChanged;
+        SceneHost.Children.Add(view);
+        _web = view;
+        return view;
+    }
+
+    /// <summary>显示 3D 画布：首次进入装载当前方案，之后只做热切换 / 热推。</summary>
+    private FloorPlanWebView ShowWeb()
+    {
+        var web = EnsureWeb();
+        web.SetPreviewOnly(IsDefaultPlan);
+
+        web.SetNight(_night);
+        web.SetDevicesVisible(_showDevices);
+        web.SetLabelsVisible(_showLabels);
+        web.SetDoorsVisible(_showDoors);
+        web.SetLock25D(_lock25D);
+        web.SetCeilingHeight(_ceilingHeight);
+
+        if (web.IsVisible) return web;
+
+        if (!_webOpened)
+        {
+            // 第一次装载：先按底色铺顶栏，等网页把真实背景画出来再叠暗角
+            _webLoaded = false;
+            TopBleedImage.IsVisible = false;
+            TopBleedImage.Opacity = 0;
+            UpdateTopBleed(animateBase: false);
+            web.OpenPlan(CurrentPlanName);
+            _webOpened = true;
+        }
+        else if (!_webLoaded)
+        {
+            UpdateTopBleed(animateBase: false);
+        }
+
+        web.IsVisible = true;
+        // WebView2 原生子窗口挂上来的那一下，顶栏空白处容易留一两像素的旧像素，
+        // 加载稳定后整块重绘两帧把它刷掉
+        _ = RepaintAfterWebAsync();
+        return web;
+    }
+
+    private void OnWebLoading()
+    {
+        _webLoaded = false;
+        TopBleedImage.IsVisible = false;
+        TopBleedImage.Opacity = 0;
+        UpdateTopBleed(animateBase: false);
+    }
+
+    private void OnWebLoaded()
+    {
+        _webLoaded = true;
+        UpdateTopBleed(animateBase: true);
+    }
+
+    /// <summary>
+    /// 把 3D 网页自己的天色续到顶栏让位区：底色先铺满（加载中也对得上），
+    /// 真实背景出来后叠上暗角。窗口尺寸 / 昼夜 / 方案切换都会重画这一条。
+    /// </summary>
+    private void UpdateTopBleed(bool animateBase = true)
+    {
+        var width = SceneHost.Bounds.Width;
+        var height = SceneHost.Bounds.Height;
+        if (width < 80 || height < FloorPlanWebBackdrop.TopInset + 80)
+        {
+            return;
+        }
+
+        // 夜景加载遮罩是 #04060B，真实 body 顶边是 #010204；两者要跟着遮罩淡出一起换，
+        // 否则顶栏底色和网页首行会差出一条线。白天两者都是 #31538B，不用动。
+        var baseColor = _night
+            ? Color.Parse(_webLoaded ? "#010204" : "#04060B")
+            : Color.Parse("#31538B");
+        SetTopBleedBase(baseColor, animateBase && _webLoaded);
+
+        if (!_webLoaded)
+        {
+            TopBleedImage.IsVisible = false;
+            return;
+        }
+
+        var scaling = VisualRoot?.RenderScaling ?? 1;
+        TopBleedImage.Source = FloorPlanWebBackdrop.Render(
+            width, height - FloorPlanWebBackdrop.TopInset, _night, scaling);
+        TopBleedImage.IsVisible = true;
+        if (TopBleedImage.Opacity < 1)
+        {
+            TopBleedImage.Opacity = 1;
+        }
+    }
+
+    /// <summary>
+    /// 顶栏底色单独一层：昼夜切换时按网页 body 的 0.45s 节奏过渡；
+    /// 进入 3D / 加载遮罩顶上时直接换色，免得淡变过程中和页面的瞬间换色错拍。
+    /// </summary>
+    private void SetTopBleedBase(Color color, bool animate)
+    {
+        if (!animate)
+        {
+            var transitions = TopBleedBase.Transitions;
+            TopBleedBase.Transitions = null;
+            TopBleedBase.Background = new SolidColorBrush(color);
+            TopBleedBase.Transitions = transitions;
+            return;
+        }
+
+        TopBleedBase.Background = new SolidColorBrush(color);
+    }
+
+    /// <summary>
+    /// 3D 画布按需创建：WebView2 子窗口一挂上视觉树就会初始化，
+    /// 所以等真要显示时才建，免得页面刚打开就拿着空目录去初始化。
+    /// </summary>
+    private async Task RepaintAfterWebAsync()
+    {
+        await Task.Delay(1200);
+        RepaintHard();
+
+        await Task.Delay(1600);
+        RepaintHard();
+    }
+
+    /// <summary>
+    /// 3D 加载完把整块窗口连同原生子窗口一起重画一次：
+    /// WebView2 挂上/收起时合成层会留下几个像素的旧像素，只刷 Avalonia 自己不够，
+    /// 得让系统把子窗口也一起重画。
+    /// </summary>
+    private void RepaintHard()
+    {
+        if (_web?.IsVisible != true) return;
+        SceneHost.InvalidateVisual();
+        InvalidateVisual();
+
+        if (!OperatingSystem.IsWindows()) return;
+        var handle = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle();
+        if (handle is null || handle.Handle == IntPtr.Zero) return;
+        // RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW；不带 ERASE，免得闪一下
+        RedrawWindow(handle.Handle, IntPtr.Zero, IntPtr.Zero, 0x0181);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool RedrawWindow(IntPtr hWnd, IntPtr update, IntPtr region, uint flags);
+
+    // ===================== 顶栏 =====================
+
+    private void OnToggleDevicesPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _showDevices = !_showDevices;
+        SetChipOn(DevicesBtn, _showDevices);
+        _web?.SetDevicesVisible(_showDevices);
+        AppSettingsStore.SetFloorPlanToggles(_showDevices, _showLabels, _showDoors);
+    }
+
+    private void OnToggleLabelsPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _showLabels = !_showLabels;
+        SetChipOn(LabelsBtn, _showLabels);
+        _web?.SetLabelsVisible(_showLabels);
+        AppSettingsStore.SetFloorPlanToggles(_showDevices, _showLabels, _showDoors);
+    }
+
+    /// <summary>顶栏「门」：藏掉门扇和门套，门洞补回一段墙，看起来就是整面墙。</summary>
+    private void OnToggleDoorsPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _showDoors = !_showDoors;
+        SetChipOn(DoorsBtn, _showDoors);
+        ToolTip.SetTip(DoorsBtn, _showDoors ? "隐藏门扇和门套，门洞补成一段墙" : "显示门扇和门套");
+        _web?.SetDoorsVisible(_showDoors);
+        AppSettingsStore.SetFloorPlanToggles(_showDevices, _showLabels, _showDoors);
+    }
+
+    /// <summary>3D 网页里切了设备 / 房间名 / 门：顶栏那排胶囊和本机偏好一起跟着变。</summary>
+    private void OnWebViewToggleChanged(string key, bool on)
+    {
+        switch (key)
+        {
+            case "devices":
+                if (_showDevices == on) return;
+                _showDevices = on;
+                SetChipOn(DevicesBtn, on);
+                break;
+            case "labels":
+                if (_showLabels == on) return;
+                _showLabels = on;
+                SetChipOn(LabelsBtn, on);
+                break;
+            case "doors":
+                if (_showDoors == on) return;
+                _showDoors = on;
+                SetChipOn(DoorsBtn, on);
+                ToolTip.SetTip(DoorsBtn, on ? "隐藏门扇和门套，门洞补成一段墙" : "显示门扇和门套");
+                break;
+            default:
+                return;
+        }
+
+        AppSettingsStore.SetFloorPlanToggles(_showDevices, _showLabels, _showDoors);
+    }
+
+    /// <summary>顶栏「2.5D」：把相机锁到固定俯视角度，只能平移和缩放，不能再转。</summary>
+    private void OnToggle25DPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _lock25D = !_lock25D;
+        SetChipOn(Lock25DBtn, _lock25D);
+        ToolTip.SetTip(Lock25DBtn, _lock25D
+            ? "已锁定 2.5D 俯仰（俯角 30°），点一下恢复自由俯仰"
+            : "锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移");
+        _web?.SetLock25D(_lock25D);
+        AppSettingsStore.SetFloorPlanLock25D(_lock25D);
+        UpdateHint();
+    }
+
+    /// <summary>底部操作提示：锁定 2.5D 只锁俯仰，左右旋转还在。</summary>
+    private void UpdateHint()
+    {
+        HintText.Text = _lock25D
+            ? "2.5D 俯仰已锁定 · 左右拖动旋转 · 滚轮缩放 · 右键平移"
+            : "拖动旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦";
+    }
+
+    private void OnThemePressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _night = !_night;
+        UpdateThemeUi();
+        _web?.SetNight(_night);
+        UpdateTopBleed(animateBase: true);
+    }
+
+    private void UpdateThemeUi()
+    {
+        ThemeText.Text = _night ? "夜晚" : "白天";
+        ThemeIcon.Data = _night ? PreviewIcons.PanelMoonIcon : PreviewIcons.PanelSunIcon;
+    }
+
+    private void OnEditPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        // 编辑器现在是同一个工作区里的另一页：由外层把它推上来，返回时还回到这里
+        EditRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnResetPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _web?.ResetView();
+    }
+
+    /// <summary>顶栏「方案」：弹出已保存方案列表，点一条就把当前视图原地换成那套户型。</summary>
+    private void OnPlanSwitchPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        BuildPlanMenu();
+        PlanPopup.IsOpen = PlanPopup.IsOpen != true;
+    }
+
+    private void BuildPlanMenu()
+    {
+        PlanPopupStack.Children.Clear();
+        PlanPopupStack.Children.Add(PlanRow("默认户型", null));
+        foreach (var (name, _) in FloorPlanDocument.ListPlans())
+        {
+            PlanPopupStack.Children.Add(PlanRow(name, name));
+        }
+
+        // 新建方案垫在清单末尾，和已有方案隔一条细线，点一下就去编辑器开新户型
+        PlanPopupStack.Children.Add(new Border
+        {
+            Height = 1,
+            Margin = new Thickness(4, 5),
+            Background = new SolidColorBrush(Color.Parse("#1FFFFFFF"))
+        });
+        PlanPopupStack.Children.Add(NewPlanRow());
+    }
+
+    /// <summary>方案下拉里的「新建方案」：暖色加号一行，点完交给外层进编辑器。</summary>
+    private Control NewPlanRow()
+    {
+        var plus = new Path
+        {
+            Data = Geometry.Parse("M12,5 L12,19 M5,12 L19,12"),
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.None,
+            StrokeThickness = 2.2,
+            StrokeLineCap = PenLineCap.Round,
+            Stroke = new SolidColorBrush(Color.Parse("#FFC46B"))
+        };
+        var row = new Border();
+        row.Classes.Add("PlanItem");
+        row.Child = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 7,
+            Children =
+            {
+                new Viewbox
+                {
+                    Width = 15,
+                    Height = 15,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { plus } }
+                },
+                new TextBlock
+                {
+                    Text = "新建方案",
+                    FontSize = 12.5,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    Foreground = new SolidColorBrush(Color.Parse("#FFC46B"))
+                }
+            }
+        };
+        row.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            PlanPopup.IsOpen = false;
+            NewPlanRequested?.Invoke(this, EventArgs.Empty);
+        };
+        return row;
+    }
+
+    private Control PlanRow(string label, string? planName)
+    {
+        var current = string.Equals(planName ?? "", _planName ?? "", StringComparison.Ordinal);
+        var text = new TextBlock
+        {
+            Text = label,
+            FontSize = 12.5,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        text.Classes.Add("PlanLabel");
+
+        var row = new Border();
+        row.Classes.Add("PlanItem");
+        if (current) row.Classes.Add("on");
+
+        if (planName is null)
+        {
+            // 默认户型没有文件，不挂删除入口
+            row.Child = text;
+        }
+        else
+        {
+            var armed = string.Equals(planName, _planDeleteArmed, StringComparison.Ordinal);
+            var xIcon = new Path
+            {
+                Data = Geometry.Parse("M5,5 L19,19 M19,5 L5,19"),
+                Width = 24,
+                Height = 24,
+                Stretch = Stretch.None,
+                StrokeThickness = 2.4,
+                StrokeLineCap = PenLineCap.Round
+            };
+            var deleteHit = new Border
+            {
+                Child = new Viewbox
+                {
+                    Width = 15,
+                    Height = 15,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { xIcon } }
+                }
+            };
+            deleteHit.Classes.Add("PlanDel");
+            if (armed) deleteHit.Classes.Add("armed");
+            ToolTip.SetTip(deleteHit, armed ? "再点一次确认删除" : "删除方案");
+            // 第一次点只把这一行切成「确认删除」，3 秒内再点才真的删文件
+            deleteHit.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                if (!string.Equals(planName, _planDeleteArmed, StringComparison.Ordinal))
+                {
+                    _planDeleteArmed = planName;
+                    ArmPlanDeleteCooldown();
+                    BuildPlanMenu();
+                    return;
+                }
+                DeletePlan(planName);
+            };
+
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            grid.Children.Add(text);
+            Grid.SetColumn(deleteHit, 1);
+            grid.Children.Add(deleteHit);
+            row.Child = grid;
+        }
+
+        row.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            PlanPopup.IsOpen = false;
+            SwitchPlan(planName);
+        };
+        return row;
+    }
+
+    /// <summary>确认态只亮 3 秒：没接着点就当没事发生，避免误删。</summary>
+    private void ArmPlanDeleteCooldown()
+    {
+        if (_planDeleteTimer is null)
+        {
+            _planDeleteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _planDeleteTimer.Tick += (_, _) =>
+            {
+                _planDeleteTimer?.Stop();
+                if (_planDeleteArmed is null) return;
+                _planDeleteArmed = null;
+                BuildPlanMenu();
+            };
+        }
+        _planDeleteTimer.Stop();
+        _planDeleteTimer.Start();
+    }
+
+    private void DeletePlan(string planName)
+    {
+        _planDeleteArmed = null;
+        _planDeleteTimer?.Stop();
+
+        try
+        {
+            // 删的是当前这套：先切回默认户型，画面别继续指着已经删掉的方案
+            if (string.Equals(planName, _planName, StringComparison.Ordinal)) SwitchPlan(null);
+
+            System.IO.File.Delete(FloorPlanDocument.PlanPath(planName));
+            if (string.Equals(AppSettingsStore.FloorPlanPlan, planName, StringComparison.Ordinal))
+                AppSettingsStore.SetFloorPlanPlan("");
+
+            BuildPlanMenu();
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"删除方案失败：{ex.Message}");
+            BuildPlanMenu();
+        }
+    }
+
+    /// <summary>换方案：读 json → 转场景 → 热推给 3D 画布，机位保持不动。</summary>
+    private void SwitchPlan(string? planName)
+    {
+        try
+        {
+            var doc = planName is null
+                ? FloorPlanDocument.LoadDefault()
+                : FloorPlanDocument.Load(FloorPlanDocument.PlanPath(planName));
+            _planName = planName;
+            AppSettingsStore.SetFloorPlanPlan(planName ?? "");
+            _web?.SetPreviewOnly(IsDefaultPlan);
+            _deviceSignature = "";
+            _curtainSignature = "";
+
+            _document = doc;
+            _scene = doc.ToScene();
+            _pendingScene = null;
+            UpdateHeader();
+            _web?.PushScene(_scene);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"切换方案失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>当前看的是哪套方案（null = 默认样板间）。</summary>
+    public string? CurrentPlanName => _planName;
+
+    /// <summary>默认样板间只做演示：不读真机、不下发任何控制。</summary>
+    private bool IsDefaultPlan => _planName is null;
+
+    /// <summary>
+    /// 编辑器那边换了方案：只更新「当前方案」这个身份与记忆，不动画面——
+    /// 场景内容由 ApplyScene 同步，这里只保证下次启动、点「编辑」还是同一套。
+    /// </summary>
+    public void UsePlanName(string? planName)
+    {
+        var name = string.IsNullOrWhiteSpace(planName) ? null : planName.Trim();
+        if (string.Equals(name, _planName, StringComparison.Ordinal)) return;
+        _planName = name;
+        AppSettingsStore.SetFloorPlanPlan(name ?? "");
+        _web?.SetPreviewOnly(IsDefaultPlan);
+    }
+
+    /// <summary>启动时恢复上次选的方案；方案文件被删了就把记忆清回「默认户型」。</summary>
+    private FloorPlanDocument RestoreSavedPlan()
+    {
+        var saved = AppSettingsStore.FloorPlanPlan;
+        if (saved.Length > 0)
+        {
+            var path = FloorPlanDocument.PlanPath(saved);
+            if (!System.IO.File.Exists(path))
+            {
+                AppSettingsStore.SetFloorPlanPlan("");
+            }
+            else
+            {
+                try
+                {
+                    _planName = saved;
+                    return FloorPlanDocument.Load(path);
+                }
+                catch
+                {
+                    // 文件坏了就当没选过，回落默认户型
+                    AppSettingsStore.SetFloorPlanPlan("");
+                    _planName = null;
+                }
+            }
+        }
+
+        return FloorPlanDocument.LoadDefault();
+    }
+
+    /// <summary>启动时恢复顶栏显示开关：设备点位、房间名、门、2.5D 锁定。</summary>
+    private void RestoreTogglePrefs()
+    {
+        _showDevices = AppSettingsStore.FloorPlanShowDevices;
+        _showLabels = AppSettingsStore.FloorPlanShowLabels;
+        _showDoors = AppSettingsStore.FloorPlanShowDoors;
+        _lock25D = AppSettingsStore.FloorPlanLock25D;
+        SetChipOn(DevicesBtn, _showDevices);
+        SetChipOn(LabelsBtn, _showLabels);
+        SetChipOn(DoorsBtn, _showDoors);
+        SetChipOn(Lock25DBtn, _lock25D);
+        ToolTip.SetTip(DoorsBtn, _showDoors ? "隐藏门扇和门套，门洞补成一段墙" : "显示门扇和门套");
+        ToolTip.SetTip(Lock25DBtn, _lock25D
+            ? "已锁定 2.5D 俯仰（俯角 30°），点一下恢复自由俯仰"
+            : "锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移");
+        UpdateHint();
+    }
+
+    private static void SetChipOn(Border button, bool on)
+    {
+        if (on)
+        {
+            if (!button.Classes.Contains("on")) button.Classes.Add("on");
+        }
+        else
+        {
+            button.Classes.Remove("on");
+        }
+    }
+
+    private void UpdateHeader()
+    {
+        var subtitle = StripArea(_scene.Subtitle);
+        SubtitleText.Text = string.IsNullOrWhiteSpace(subtitle)
+            ? _scene.Name
+            : $"{_scene.Name} · {subtitle}";
+        DemoBadge.IsVisible = IsDefaultPlan;
+        ToolTip.SetTip(DevicesBtn, IsDefaultPlan
+            ? "显示设备点位，样板间控制仅做演示"
+            : "显示设备点位，点圆点直接开关真机");
+    }
+
+    /// <summary>
+    /// 标题副标题不再挂面积：「90㎡」整段去掉，「96㎡ 三房两厅」只留「三房两厅」；
+    /// 去完什么都不剩就只显示方案名。
+    /// </summary>
+    private static string StripArea(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var cleaned = Regex.Replace(text, @"\d+(?:\.\d+)?\s*㎡", "");
+        cleaned = cleaned.Replace('·', ' ').Replace('•', ' ');
+        cleaned = Regex.Replace(cleaned, @"\s{2,}", " ");
+        return cleaned.Trim(' ', '，', ',', '/', '|', '-', '·', '•');
+    }
+
+    // ===================== 层高 =====================
+
+    private void OnCeilPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        CeilPopup.IsOpen = CeilPopup.IsOpen != true;
+    }
+
+    private void OnCeilValueChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!_ceilingReady) return;
+        _ceilingHeight = e.NewValue;
+        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
+        _ceilTimer.Stop();
+        _ceilTimer.Start();
+    }
+
+    // ===================== 真机状态同步 =====================
+
+    /// <summary>按 900ms 回读真机：开关态与逐层窗帘开合度有变化才推给网页。</summary>
+    private void SyncStates(bool force = false)
+    {
+        if (_web is null || !_web.IsVisible) return;
+        // 默认样板间是纯演示：不轮询真机，也不把任何状态推回网页。
+        if (IsDefaultPlan) return;
+
+        var states = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var device in _document.Devices)
+        {
+            var did = device.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+            if (string.IsNullOrWhiteSpace(did)) continue;
+            if (DevicePowerState?.Invoke(did) is not { } on) continue;
+            device.IsOn = on;
+            states[device.Id] = on;
+        }
+
+        var deviceSignature = string.Join(
+            "|", states.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => $"{pair.Key}:{(pair.Value ? 1 : 0)}"));
+        if (states.Count > 0 && (force || deviceSignature != _deviceSignature))
+        {
+            _deviceSignature = deviceSignature;
+            _web.PushStates(states);
+        }
+
+        var curtains = BuildCurtainStates();
+        var curtainSignature = string.Join(
+            "|", curtains.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => $"{pair.Key}:{string.Join(",", pair.Value.OrderBy(l => l.Key, StringComparer.Ordinal).Select(l => $"{l.Key}={l.Value}"))}"));
+        if (curtains.Count > 0 && (force || curtainSignature != _curtainSignature))
+        {
+            _curtainSignature = curtainSignature;
+            _web.PushCurtainStates(curtains);
+        }
+    }
+
+    /// <summary>逐层窗帘开合度：{ 设备 Id: { Blackout: 0-100, Sheer: 0-100 } }。</summary>
+    private IReadOnlyDictionary<string, Dictionary<string, int>> BuildCurtainStates()
+    {
+        var curtains = new Dictionary<string, Dictionary<string, int>>(StringComparer.Ordinal);
+        foreach (var device in _document.Devices)
+        {
+            if (device.CurtainLayers is not { Count: > 0 }) continue;
+
+            var layers = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var layer in device.CurtainLayers)
+            {
+                var role = string.Equals(layer.Role, "Sheer", StringComparison.OrdinalIgnoreCase)
+                    ? "Sheer"
+                    : "Blackout";
+                int? percent = null;
+                foreach (var motor in layer.Motors)
+                {
+                    if (string.IsNullOrWhiteSpace(motor.Did)) continue;
+                    percent ??= CurtainPositionProvider?.Invoke(motor.Did, motor.Siid);
+                }
+                layers[role] = Math.Clamp(percent ?? (device.IsOn ? 100 : 0), 0, 100);
+            }
+
+            if (layers.Count > 0) curtains[device.Id] = layers;
+        }
+        return curtains;
+    }
+
+    /// <summary>3D 控制卡传进来的帘层动作：找同一台设备 / 同一层，下发电机。</summary>
+    private async Task OnWebCurtainActionRequested(
+        string deviceId,
+        string? role,
+        CurtainMotorAction action)
+    {
+        if (IsDefaultPlan) return;
+        var device = _document.Devices.FirstOrDefault(d => d.Id == deviceId);
+        if (device?.CurtainLayers is not { Count: > 0 } layers) return;
+
+        IEnumerable<FloorPlanDocument.CurtainLayerDto> selected = layers;
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            selected = layers.Where(layer =>
+                string.Equals(layer.Role, role, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var motors = new List<CurtainMotorRef>();
+        foreach (var layer in selected)
+        {
+            foreach (var motor in layer.Motors)
+            {
+                if (!string.IsNullOrWhiteSpace(motor.Did))
+                    motors.Add(new CurtainMotorRef(motor.Did, motor.Siid));
+            }
+        }
+
+        if (motors.Count == 0 || CurtainMotorController is null) return;
+        await CurtainMotorController(motors, action);
+    }
+
+    // ===================== 场景同步（编辑器 / 方案） =====================
+
+    /// <summary>从编辑器返回时推进来的场景：整体换内容并热推给 3D。</summary>
+    public void ApplyScene(FloorPlanScene scene) => ApplySceneCore(scene, push: true);
+
+    /// <summary>
+    /// 静默同步：编辑器里保存 / 自动保存时用这条，只把内容记下。
+    /// 本页可能还在后台，等切回来由 AdoptScene + Refresh 统一热推，
+    /// 不在看不见的时候重建 3D 场景。
+    /// </summary>
+    public void ApplySceneIfOpen(FloorPlanScene scene)
+        => ApplySceneCore(scene, push: false);
+
+    /// <summary>从编辑器退回预览时接管最新内容：换数据、留机位，Refresh 里再热推。</summary>
+    public void AdoptScene(FloorPlanScene scene)
+        => ApplySceneCore(scene, push: false);
+
+    private void ApplySceneCore(FloorPlanScene scene, bool push)
+    {
+        _scene = scene;
+        _document = FloorPlanDocument.FromScene(scene);
+        _web?.SetPreviewOnly(IsDefaultPlan);
+        UpdateHeader();
+
+        if (push)
+        {
+            _pendingScene = null;
+            _web?.PushScene(scene);
+        }
+        else
+        {
+            _pendingScene = scene;
+        }
+
+        _deviceSignature = "";
+        _curtainSignature = "";
+    }
+
+    // ===================== 窗口按钮（工作区盖住了主界面标题栏，这三颗在这里补回来） =====================
+
+    private void OnDragBarPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.ClickCount == 2)
+        {
+            ToggleHostMaximize();
+            return;
+        }
+        HostWindow?.BeginMoveDrag(e);
+    }
+
+    private void OnMinClick(object? sender, RoutedEventArgs e)
+    {
+        if (HostWindow is { } window) window.WindowState = WindowState.Minimized;
+    }
+
+    private void OnMaxClick(object? sender, RoutedEventArgs e) => ToggleHostMaximize();
+
+    // 这一颗「关闭」当返回用：退出预览、回到进入前的那一屏，不直接关软件
+    private void OnCloseClick(object? sender, RoutedEventArgs e)
+        => BackRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>最大化和主界面走同一套（自行铺满工作区）。</summary>
+    private void ToggleHostMaximize()
+    {
+        if (HostWindow is MainWindow main) main.ToggleMaximize();
+    }
+}

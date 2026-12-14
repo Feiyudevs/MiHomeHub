@@ -91,7 +91,6 @@ public sealed class Fmp4LiveSource : IDisposable
             var resp = _http
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                 .GetAwaiter().GetResult();
-
             if (!resp.IsSuccessStatusCode)
             {
                 // 画面源把真实原因写在响应体里（握手超时 / 音轨没起来 / 设备把连接掐了）。

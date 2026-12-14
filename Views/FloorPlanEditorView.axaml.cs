@@ -1,0 +1,9163 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Controls;
+using MiHomeHub.Converters;
+using MiHomeHub.FloorPlan;
+using HA = Avalonia.Layout.HorizontalAlignment;
+using VA = Avalonia.Layout.VerticalAlignment;
+using APath = Avalonia.Controls.Shapes.Path;
+using MiHomeHub.Models;
+using MiHomeHub.Services;
+using SkiaSharp;
+
+namespace MiHomeHub.Views;
+
+/// <summary>
+/// 户型编辑器：2D 俯视画布，支持导入底图描图、画房间 / 墙体、
+/// 放家具与设备点位，保存为 JSON 并一键推给 3D 总览。
+/// 坐标单位米；家具记录左上角，设备记录中心点（与场景模型一致）。
+/// 它现在是主界面里的一屏（不是独立窗口），返回 / 预览都交给外层的户型工作区。
+/// </summary>
+public partial class FloorPlanEditorView : UserControl
+{
+    private FloorPlanDocument _doc;
+    private string? _filePath;
+    private string _tool = "select";
+    private bool _firstFit;
+
+    /// <summary>保存 / 切方案后的静默同步：总览已经打开才跟着换，不主动切页。</summary>
+    public Action<FloorPlanScene>? SceneCommitted { get; set; }
+
+    /// <summary>
+    /// 真实设备清单（来自主界面的完整列表）：设备属性里的「绑定真机」用它列候选。
+    /// 没接上时退回本地 devices.json 缓存，冷启动没加载完也能先绑。
+    /// </summary>
+    public Func<IReadOnlyList<MijiaDevice>>? DeviceListProvider { get; set; }
+
+    /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
+    public event EventHandler? BackRequested;
+
+    // ---------- 视图（逻辑像素） ----------
+    private double _scale = 60;            // 像素 / 米
+    private Point _pan = new(60, 60);      // 世界原点(0,0) 的像素位置
+    private double _renderScale = 1;
+    private TopLevel? _scalingRoot;         // 监听系统缩放变化，换了比例立刻按新 DPI 重出画布
+
+    // ---------- 帧缓存：尺寸不变时复用同一块渲染目标 ----------
+    // 以前每帧新建 SKSurface + WriteableBitmap + 大 byte[]，高 DPI 下每秒要分配上 GB，
+    // GC 一抖中键拖动就发黏；复用后每帧只做一次像素拷贝。
+    private SKSurface? _frameSurface;
+    private int _framePixelWidth;
+    private int _framePixelHeight;
+    // 两张位图轮换：Source 引用每次都会变，画面一定重新上屏，也不产生每帧分配
+    private readonly WriteableBitmap?[] _frameBitmaps = new WriteableBitmap?[2];
+    private int _frameBitmapIndex;
+
+    // ---------- 平移跟手：中键拖动只移动已画好的画面，停手 / 拖远再补一帧 ----------
+    private readonly TranslateTransform _panTransform = new();
+    private Point _panVisual;                // 相对上一帧的累积视觉位移（逻辑像素）
+    private DispatcherTimer? _panCommitTimer;
+
+    // 光标对象复用：鼠标每移动一下就做一次命中检测，不必每次都 new
+    private static readonly Cursor CursorHand = new(StandardCursorType.Hand);
+    private static readonly Cursor CursorSizeAll = new(StandardCursorType.SizeAll);
+    private static readonly Cursor CursorSizeWestEast = new(StandardCursorType.SizeWestEast);
+    private static readonly Cursor CursorSizeNorthSouth = new(StandardCursorType.SizeNorthSouth);
+    private static readonly Cursor CursorCross = new(StandardCursorType.Cross);
+    private bool _showGrid = true;
+    /// <summary>画布显示开关：家具 / 设备 / 房间名画不画。只控制这一屏的显示，不动户型数据。</summary>
+    private bool _showFurnitureLayer = true;
+    private bool _showDeviceLayer = true;
+    private bool _showLabelLayer = true;
+    private bool _syncingChecks;   // 回写工具栏开关时不要反过来改方案
+    private bool _fitted;
+
+    // ---------- 拖拽状态 ----------
+    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, MoveBase, DrawDoor, MoveWallVertex, SplitRoom, MoveOpening, ResizeOpening }
+    private DragMode _drag = DragMode.None;
+    private Point _lastPixel;
+    private Point? _pointerMeters;   // 放置类工具的鼠标位置（画幽灵预览）
+    private Point _drawFrom;
+    private Point _drawTo;
+    // 墙体连续画线：单击落点、段段相连，右键 / Esc 结束
+    private bool _wallChain;
+    private Point _wallLast;
+    private Point _wallChainStart;
+    private readonly List<Point> _wallChainPath = new();   // 本链已经落过的每个转角，撤销时按它后退
+    private readonly HashSet<string> _autoRoomSuppressed = new();  // 手动删掉的自动房间，不再被重新分出来
+    private VertexDrag? _vertexDrag;                        // 按住墙体端点拖着走
+    private bool _vertexPushed;
+    private (string Type, int Index)? _selection;
+    private (string Type, int Index, Point Start, double[] Orig)? _moving;
+    private bool _movePushed;
+    private (string Type, int Index, int Corner, double[] Orig)? _resizing;
+    private bool _resizePushed;
+    private Point? _calibA;           // 底图尺寸比例校准的第一个点（米）
+    private bool _baseDragPushed;
+    private double _defaultScale = 60;   // 恢复默认视图用的比例（适应窗口时的缩放）
+
+    // ---------- 底部状态提示 ----------
+    private DispatcherTimer? _statusFlash;
+    private bool _statusFlashing;
+
+    // ---------- 底图 ----------
+    private SKBitmap? _baseBitmap;
+
+    // ---------- 历史 ----------
+    private readonly List<string> _undoStack = new();
+    private readonly List<string> _redoStack = new();
+    private string? _propsBaseline;
+    private bool _propsDirty;
+
+    // ---------- 实时保存 ----------
+    private IDisposable? _autoSaveDebounce;   // 防抖：停手一小会儿才落盘
+    private string? _autoSavePath;            // 当前文档落盘路径；null = 新建后还没起过名字
+    private string? _lastSavedJson;           // 上次落盘的内容，没改就不重复写盘
+    private bool _autoSaving;                 // 落盘中，避免重入
+    private bool _dragTouched;                // 本次拖动确实改过内容：松手后要补一次保存
+
+    /// <summary>停手多久后自动落盘。够短，切页 / 关窗都来不及丢内容；够长，连续拖动只写一次。</summary>
+    private static readonly TimeSpan AutoSaveDelay = TimeSpan.FromMilliseconds(700);
+
+    private static readonly SKTypeface TextFace = LoadFace();
+
+    private static readonly (string Label, FurnitureKind Kind)[] FurnitureItems =
+    {
+        ("床", FurnitureKind.Bed),
+        ("床头柜", FurnitureKind.Nightstand),
+        ("斗柜", FurnitureKind.Dresser),
+        ("衣柜", FurnitureKind.Wardrobe),
+        ("沙发", FurnitureKind.Sofa),
+        ("茶几", FurnitureKind.CoffeeTable),
+        ("电视柜", FurnitureKind.TvCabinet),
+        ("电视", FurnitureKind.Tv),
+        ("地毯", FurnitureKind.Rug),
+        ("餐桌", FurnitureKind.DiningTable),
+        ("圆餐桌", FurnitureKind.RoundDiningTable),
+        ("餐凳", FurnitureKind.Stool),
+        ("椅子", FurnitureKind.Chair),
+        ("橱柜", FurnitureKind.KitchenCounter),
+        ("冰箱", FurnitureKind.Fridge),
+        ("马桶", FurnitureKind.Toilet),
+        ("洗手台", FurnitureKind.Vanity),
+        ("镜面", FurnitureKind.Mirror),
+        ("淋浴盘", FurnitureKind.Shower),
+        ("洗衣机", FurnitureKind.WashingMachine),
+        ("书桌", FurnitureKind.Desk),
+        ("显示器", FurnitureKind.Monitor),
+        ("书架", FurnitureKind.Bookshelf),
+        ("落地灯", FurnitureKind.FloorLamp),
+        ("台灯", FurnitureKind.TableLamp),
+        ("吊灯", FurnitureKind.PendantLamp),
+        ("挂式空调", FurnitureKind.AirConditioner),
+        ("立式空调", FurnitureKind.AirConditionerFloor),
+        ("置物架", FurnitureKind.Shelf),
+        ("挂画", FurnitureKind.WallArt),
+        ("窗帘", FurnitureKind.Curtain),
+        ("岛台", FurnitureKind.KitchenIsland),
+        ("浴室柜", FurnitureKind.BathroomVanity),
+        ("燃气热水器", FurnitureKind.GasWaterHeater),
+        ("电热水器", FurnitureKind.ElectricWaterHeater),
+        ("油烟机", FurnitureKind.RangeHood),
+        ("空气净化器", FurnitureKind.AirPurifier),
+        ("矩形", FurnitureKind.Box),
+        ("圆柱", FurnitureKind.Cylinder),
+        ("圆球", FurnitureKind.Sphere),
+        ("圆盘", FurnitureKind.Disc)
+    };
+
+    private static readonly (string Label, DeviceIconKind Kind, bool DoubleCurtain)[] DeviceItems =
+    {
+        ("灯", DeviceIconKind.Light, false),
+        ("空调", DeviceIconKind.Ac, false),
+        ("风扇", DeviceIconKind.Fan, false),
+        ("摄像头", DeviceIconKind.Camera, false),
+        ("窗帘", DeviceIconKind.Curtain, false),
+        ("双层窗帘", DeviceIconKind.Curtain, true),
+        ("扫地机", DeviceIconKind.Vacuum, false)
+    };
+
+    private static readonly (string Label, double W, double D, double H)[] FurnitureDefaults =
+    {
+        ("床", 1.5, 2.0, 0.55), ("床头柜", 0.4, 0.4, 0.5), ("斗柜", 0.5, 1.0, 0.8),
+        ("衣柜", 1.6, 0.6, 2.0),
+        ("沙发", 1.8, 0.85, 0.78), ("茶几", 0.95, 0.55, 0.38), ("电视柜", 1.45, 0.35, 0.38),
+        ("电视", 1.1, 0.05, 0.62), ("地毯", 2.3, 1.75, 0.01), ("餐桌", 1.0, 0.7, 0.74),
+        ("圆餐桌", 1.1, 1.1, 0.74),
+        ("餐凳", 0.38, 0.38, 0.45), ("椅子", 0.42, 0.42, 0.48), ("橱柜", 1.75, 0.55, 0.9),
+        ("冰箱", 0.5, 0.6, 1.75), ("马桶", 0.42, 0.62, 0.72), ("洗手台", 0.6, 0.5, 0.82),
+        ("镜面", 0.5, 0.05, 0.9), ("淋浴盘", 0.85, 0.9, 0.06), ("洗衣机", 0.5, 0.55, 0.85),
+        ("书桌", 0.85, 0.55, 0.74), ("显示器", 0.5, 0.05, 0.38), ("书架", 0.32, 1.1, 2.1),
+        ("落地灯", 0.3, 0.3, 1.55), ("台灯", 0.16, 0.16, 0.3), ("吊灯", 0.36, 0.36, 0.18),
+        ("挂式空调", 0.8, 0.18, 0.28), ("立式空调", 0.42, 0.38, 1.78),
+        ("置物架", 1.5, 0.22, 0.04), ("挂画", 0.9, 0.04, 0.6),
+        ("窗帘", 0.18, 0.06, 2.15),
+        ("岛台", 1.6, 0.8, 0.9), ("浴室柜", 0.9, 0.5, 0.85),
+        ("燃气热水器", 0.36, 0.16, 0.58), ("电热水器", 0.7, 0.3, 0.32),
+        ("油烟机", 0.9, 0.5, 0.65), ("空气净化器", 0.28, 0.28, 0.62),
+        ("矩形", 0.6, 0.4, 0.5), ("圆柱", 0.4, 0.4, 0.6),
+        ("圆球", 0.4, 0.4, 0.4), ("圆盘", 0.5, 0.5, 0.05)
+    };
+
+    /// <summary>家具库分组：按房间 / 用途归类，同组内一行三列，找起来不用一路扫到底。</summary>
+    private static readonly (string Name, FurnitureKind[] Kinds)[] FurnitureGroups =
+    {
+        ("卧室", [FurnitureKind.Bed, FurnitureKind.Nightstand, FurnitureKind.Dresser, FurnitureKind.Wardrobe]),
+        ("客厅", [FurnitureKind.Sofa, FurnitureKind.CoffeeTable, FurnitureKind.TvCabinet, FurnitureKind.Tv, FurnitureKind.Rug]),
+        ("餐厅", [FurnitureKind.DiningTable, FurnitureKind.RoundDiningTable, FurnitureKind.KitchenIsland, FurnitureKind.Stool, FurnitureKind.Chair]),
+        ("厨房", [FurnitureKind.KitchenCounter, FurnitureKind.Fridge, FurnitureKind.RangeHood]),
+        ("卫浴", [FurnitureKind.Toilet, FurnitureKind.Vanity, FurnitureKind.BathroomVanity, FurnitureKind.Mirror, FurnitureKind.Shower, FurnitureKind.WashingMachine]),
+        ("书房", [FurnitureKind.Desk, FurnitureKind.Monitor, FurnitureKind.Bookshelf]),
+        ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp]),
+        ("家电", [FurnitureKind.GasWaterHeater, FurnitureKind.ElectricWaterHeater, FurnitureKind.AirPurifier, FurnitureKind.AirConditioner, FurnitureKind.AirConditionerFloor]),
+        ("通用", [FurnitureKind.Box, FurnitureKind.Cylinder, FurnitureKind.Sphere, FurnitureKind.Disc]),
+        ("其他", [FurnitureKind.Shelf, FurnitureKind.WallArt, FurnitureKind.Curtain])
+    };
+
+    private static readonly string[] FloorColors =
+    {
+        "#C9CED4", "#BFC5CC", "#D6D0C4", "#AAB7BD", "#8FA3B8", "#9AA8B5"
+    };
+
+    public FloorPlanEditorView()
+    {
+        InitializeComponent();
+        Focusable = true;
+        // 中键平移期间靠它直接挪画面，Avalonia 合成器移动现成纹理，不等 CPU 重绘
+        EditorImage.RenderTransform = _panTransform;
+        // 打开的就是「3D 总览里当前选中的那一套」：预览看的是哪套，点「编辑」进来编的就是哪套；
+        // 没选过方案（空）才回到默认户型。默认户型（floorplan.json）编辑直接回写它，
+        // 3D 总览读到的永远是最新版本。
+        var activePlan = AppSettingsStore.FloorPlanPlan;
+        var activePath = activePlan.Length == 0 ? null : FloorPlanDocument.PlanPath(activePlan);
+        if (activePath is not null && File.Exists(activePath))
+        {
+            try
+            {
+                _doc = FloorPlanDocument.Load(activePath);
+                _filePath = activePath;
+                _autoSavePath = activePath;
+            }
+            catch
+            {
+                _doc = FloorPlanDocument.LoadDefault();
+                _autoSavePath = FloorPlanDocument.DefaultPath;
+            }
+        }
+        else
+        {
+            if (activePlan.Length > 0) AppSettingsStore.SetFloorPlanPlan("");   // 方案文件没了，记忆清回默认户型
+            _doc = FloorPlanDocument.LoadDefault();
+            _autoSavePath = FloorPlanDocument.DefaultPath;
+        }
+        _lastSavedJson = _doc.ToJson();
+        // 旧版从设备库摆出来的点位会顺手带上代表设备的名字；现在没绑定真机就先留空，
+        // 绑定时再自动用真实设备的名称。只清自动名，手动改过的保留。
+        if (NormalizeDeviceNames()) ScheduleAutoSave();
+        NormalizeOpeningSizes();
+
+        BuildTypeGrids();
+        BuildRoomList();
+        RefreshPlans();
+        HealPlanFileName();
+        BaseOpacitySlider.ValueChanged += (_, _) => OnBaseOpacityChanged();
+
+        // 输入框弹窗的遮罩 / 右上角关闭都从这里走同一个出口
+        InputDialog.CloseCommand = new RelayCommand(() => FinishInput(null));
+
+        // 画布显示开关：沿用上次的选择，打开编辑器就是上次那一屏的样子
+        _showGrid = AppSettingsStore.FloorPlanEditorShowGrid;
+        _showFurnitureLayer = AppSettingsStore.FloorPlanEditorShowFurniture;
+        _showDeviceLayer = AppSettingsStore.FloorPlanEditorShowDevices;
+        _showLabelLayer = AppSettingsStore.FloorPlanEditorShowLabels;
+        SyncLayerChips();
+
+        SelectTool("select");
+        LoadBaseBitmap();
+        UpdateStatus();
+        UpdateGuide();
+        ShowPalette(FurniturePalette);
+        // 打开时画布是选择态：家具库先摆着看，步骤胶囊不假装正在放置
+        _step = "";
+        UpdateStepVisuals();
+
+        // 首帧必须主动出图：Image 没有 Source 时既看不见内容，也接不到点击（用户反馈「点画家具没反应」）
+        // 作为页面第一次上屏时补一次适屏；之后再回到本页只按新尺寸重画，不重置用户的缩放与位置。
+        Loaded += (_, _) =>
+        {
+            if (!_firstFit)
+            {
+                _firstFit = true;
+                FitIfNeeded(force: true);
+            }
+            RenderCanvas();
+            SyncObjectListWidth();   // 折叠胶囊和下面的缩放条对齐宽度
+            Focus();
+        };
+        // 改窗尺寸只扩大可视范围：比例与平移保持不动，按新尺寸重画一张同比例的图
+        CanvasHost.SizeChanged += (_, _) =>
+        {
+            FitIfNeeded();
+            RenderCanvas();
+        };
+        // 离开可视树（切页 / 关窗）时把帧缓存还给系统，回来重画时再按新尺寸建
+        DetachedFromVisualTree += (_, _) => ReleaseFrameCache();
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            // RenderCanvas 只换画布配色；代码里搭出来的面板拿的是「建的时候」那一份画刷，
+            // 不重建的话切到浅色后属性面板、对象列表、房间清单还是深色字，压在白卡上看不清。
+            RenderCanvas();
+            BuildTypeGrids();
+            BuildRoomList();
+            RefreshObjectList(force: true);
+            BuildProps();
+            UpdateGuide();
+        };
+        DoorWidthNum.ValueChanged += (_, _) => SyncDoorWidth();
+        NormalizeWallHeights();
+        NormalizeOpeningSizes();
+        UpdateHistoryButtons();   // 刚打开时没有历史，撤销 / 重做先灰着
+    }
+
+    /// <summary>弹窗要挂在真正的窗口上（本页只是窗口里的一屏）。</summary>
+    private Window? HostWindow => TopLevel.GetTopLevel(this) as Window;
+
+    private void OnBackPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        BackRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    // ================= 窗口（工作区盖住了主界面标题栏，拖拽与三颗按钮在这里补回来） =================
+
+    /// <summary>顶栏空白处按住就拖窗口；双击最大化 / 还原，和主界面标题栏一致。</summary>
+    private void OnTitleBarPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.ClickCount == 2)
+        {
+            e.Handled = true;
+            ToggleHostMaximize();
+            return;
+        }
+        HostWindow?.BeginMoveDrag(e);
+    }
+
+    // 顶栏三颗窗口按钮复用主界面的 Button.WinBtn，走 Click（不再是 Border + PointerPressed）
+    private void OnMinClick(object? sender, RoutedEventArgs e)
+    {
+        if (HostWindow is { } window) window.WindowState = WindowState.Minimized;
+    }
+
+    private void OnMaxClick(object? sender, RoutedEventArgs e) => ToggleHostMaximize();
+
+    // 这一颗「关闭」当返回用：退回进入编辑器前的那一屏，不直接关软件
+    private void OnCloseClick(object? sender, RoutedEventArgs e)
+        => BackRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>最大化和主界面走同一套（自行铺满工作区），不在页面里另算一套尺寸。</summary>
+    private void ToggleHostMaximize()
+    {
+        if (HostWindow is MainWindow main) main.ToggleMaximize();
+    }
+
+    // 窗口拖拽 / 最小化 / 最大化 / 关闭都已取消：本页嵌在主界面内容区里，
+    // 窗口级的操作交给主窗口标题栏，页面级的进退交给左上角「返回」（OnBackPressed）。
+
+    // ================= 左侧面板 =================
+
+    private FurnitureKind _furnitureKind = FurnitureKind.Bed;
+    private bool _furnitureChosen;        // 进页面时家具库不预选，点过任意一件才生效
+    private bool _placeFlipped;           // 放置前是否翻到反面：R 键翻转，落下来就带着这个朝向
+    private DeviceIconKind _deviceIcon = DeviceIconKind.Light;
+    private bool _deviceDoubleCurtain;    // 设备库选的是「双层窗帘」而不是单层窗帘
+    private bool _doorMain = true;
+    private bool _doorIsWindow;
+    private bool _floorWindow;            // 放置窗户时用落地窗（窗台到地）而不是普通窗
+    private bool _doorHingeAtEnd;
+    private int _doorSide = 1;
+    private FloorPlanDocument.WallDto? _selOpeningWall;
+    private FloorPlanDocument.OpeningDto? _selOpening;
+    private double _doorWidthMain = 1.0;
+    private double _doorWidthInner = 0.82;
+    private double _doorWidthWindow = 1.2;
+    private bool _doorWidthGuard;
+    // 门窗在墙上按住拖拽：起点 / 当前点到墙上的投影
+    private FloorPlanDocument.WallDto? _doorDragWall;
+    private double _doorDragA;
+    private double _doorDragB;
+
+    // 已经落位的门窗再拖：整体沿墙平移（MoveOpening）或拖两端改宽度（ResizeOpening）
+    private FloorPlanDocument.WallDto? _opDragWall;
+    private FloorPlanDocument.OpeningDto? _opDragOp;
+    private bool _opDragEnd;        // 拖的是 To 端（true）还是 From 端（false）
+    private double _opDragFixed;    // 拖边时不动的那一端
+    private double _opDragGrab;     // 平移时鼠标落在洞口内的偏移
+    private double _opDragWidth;    // 开始拖时的宽度
+    private bool _opDragPushed;
+    private Point _opDragStartPixel; // 按下时的像素位置：走够 3px 才算开始拖，单击不会误挪
+
+    // 拖动 / 缩放家具时吸上了哪条参考线（垂直线的 At 是米制 X，水平线的 At 是米制 Y）
+    private readonly List<(bool Vertical, double At)> _snapGuides = [];
+
+    private FurnitureKind CurrentFurnitureKind => _furnitureKind;
+    private DeviceIconKind CurrentDeviceKind => _deviceIcon;
+
+    /// <summary>左侧面板的类型网格：家具按房间分组、设备一整组，都是三列等宽，图标在上、名称在下。</summary>
+    private void BuildTypeGrids()
+    {
+        FurnitureGrid.Children.Clear();
+        foreach (var (groupName, kinds) in FurnitureGroups)
+        {
+            FurnitureGrid.Children.Add(new TextBlock { Classes = { "TileGroup" }, Text = groupName });
+
+            var row = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
+            foreach (var kind in kinds)
+            {
+                var label = LabelOf(kind);
+                row.Children.Add(CreateTile(
+                    PlanIconRenderer.CreateFurniture(kind.ToString(), 40, IsLightTheme), label,
+                    kind == _furnitureKind && _furnitureChosen,
+                    () =>
+                    {
+                        _furnitureKind = kind;
+                        _furnitureChosen = true;
+                        _placeFlipped = false;
+                        BuildTypeGrids();
+                        SelectTool("furniture");
+                    }, vertical: true, showTip: false));
+            }
+            FurnitureGrid.Children.Add(row);
+        }
+
+        DeviceGrid.Children.Clear();
+
+        // 设备库只放「类型」：放置出来的是通用点位，不自动带任何真机。
+        // 真机由属性面板的「真实设备」卡片显式绑定——按类型分组时拿某台真机当代表，
+        // 用户以为在摆通用灯，实际却绑定了那台机器，总览里就会冒出莫名其妙的「已绑定」。
+        DeviceGrid.Children.Add(new TextBlock
+        {
+            Classes = { "GroupLabel" },
+            Text = "摆放后在右侧属性里绑定真机"
+        });
+
+        // 和家具库同一套网格：三列等宽，图标在上、名称在下，图标之间不再一高一低。
+        var deviceRow = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
+        foreach (var (label, kind, doubleCurtain) in DeviceItems)
+        {
+            deviceRow.Children.Add(CreateTile(
+                PlanIconRenderer.CreateDevice(kind.ToString(), 40, IsLightTheme), label,
+                _deviceIcon == kind && _deviceDoubleCurtain == doubleCurtain,
+                () =>
+                {
+                    _deviceIcon = kind;
+                    _deviceDoubleCurtain = doubleCurtain;
+                    BuildTypeGrids();
+                    SelectTool("device");
+                }, vertical: true));
+        }
+        DeviceGrid.Children.Add(deviceRow);
+    }
+
+    /// <summary>家具类型的中文名（取不到时退回枚举名）。</summary>
+    private static string LabelOf(FurnitureKind kind)
+    {
+        var hit = Array.Find(FurnitureItems, i => i.Kind == kind);
+        return hit.Label ?? kind.ToString();
+    }
+
+    // ================= 左侧常驻房间清单 =================
+
+    private string? _roomDragName;
+    private bool _roomDragging;
+    private Point _roomDragStart;
+    private Border? _roomDragSource;
+    private Border? _roomDragGhost;
+
+    /// <summary>
+    /// 本账号的房间清单：设备缓存里带回来的房间名 + 主界面排过序的房间，
+    /// 顺序沿用主界面侧栏拖过的顺序。拖一行到平面图上，就把这个房间名落在落点。
+    /// </summary>
+    private List<string> LoadAccountRooms()
+    {
+        var names = new List<string>();
+
+        void Add(string? raw)
+        {
+            var name = (raw ?? "").Trim();
+            if (name.Length == 0 || name == "未分配房间" || name == "共享设备") return;
+            if (!names.Contains(name)) names.Add(name);
+        }
+
+        if (DeviceCacheStore.Load() is { } devices)
+        {
+            foreach (var d in devices) Add(d.RoomName);
+        }
+
+        // 主界面侧栏里排过序的房间（包括暂时没有设备的房间）也一并列出来
+        foreach (var n in AppSettingsStore.RoomOrder) Add(n);
+
+        var order = AppSettingsStore.RoomOrder;
+        if (order.Length == 0) return names;
+
+        var rank = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < order.Length; i++)
+            if (!rank.ContainsKey(order[i])) rank[order[i]] = i;
+
+        return names.OrderBy(n => rank.TryGetValue(n, out var r) ? r : int.MaxValue).ToList();
+    }
+
+    private void BuildRoomList()
+    {
+        if (RoomListStack is null) return;
+        RoomListStack.Children.Clear();
+
+        var rooms = LoadAccountRooms();
+        if (rooms.Count == 0)
+        {
+            RoomListStack.Children.Add(new TextBlock
+            {
+                Text = "还没有读到房间：登录米家后这里会列出账号里的所有房间，拖到平面图任意位置就是一段文字标注。",
+                FontSize = 11,
+                LineHeight = 17,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                Margin = new Thickness(6, 4, 6, 4)
+            });
+            return;
+        }
+
+        foreach (var name in rooms) RoomListStack.Children.Add(CreateRoomRow(name));
+    }
+
+    private Border CreateRoomRow(string name)
+    {
+        var row = new Border();
+        row.Classes.Add("RoomRow");
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        grid.Children.Add(CreateRoomIcon(name));
+
+        var text = new TextBlock
+        {
+            Text = name,
+            FontSize = 12.5,
+            VerticalAlignment = VA.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = BrushOf("TextBrush", "#EEF1F6")
+        };
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var grip = new TextBlock
+        {
+            Text = "⋮⋮",
+            FontSize = 10,
+            VerticalAlignment = VA.Center,
+            Foreground = BrushOf("Text3Brush", "#99A1B3"),
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        Grid.SetColumn(grip, 2);
+        grid.Children.Add(grip);
+
+        row.Child = grid;
+        ToolTip.SetTip(row, $"拖到平面图上放置「{name}」");
+        row.PointerPressed += (_, e) => BeginRoomDrag(row, name, e);
+        row.PointerMoved += UpdateRoomDrag;
+        row.PointerReleased += EndRoomDrag;
+        row.PointerCaptureLost += (_, _) => CleanupRoomDrag();
+        return row;
+    }
+
+    /// <summary>
+    /// 房间行左侧的小图标：和侧栏房间图标共用同一套 key —— 玻璃模式取 Assets/Nav 的多色 SVG，
+    /// 细线模式取线稿；用户给这个房间设过自定义图时优先显示那张。
+    /// </summary>
+    private Control CreateRoomIcon(string name)
+    {
+        var slot = new Panel
+        {
+            Width = 18,
+            Height = 18,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(0, 0, 9, 0)
+        };
+
+        var custom = CustomIconStore.Get(CustomIconStore.RoomScope, name);
+        if (custom is not null)
+        {
+            var customImage = new Image
+            {
+                Width = 18,
+                Height = 18,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+                Source = custom.Image
+            };
+            RenderOptions.SetBitmapInterpolationMode(customImage, BitmapInterpolationMode.MediumQuality);
+            slot.Children.Add(customImage);
+            return slot;
+        }
+
+        var key = RoomChip.ResolveIcon(name);
+        if (IconStyleStore.Glass)
+        {
+            var svg = new Image
+            {
+                Width = 18,
+                Height = 18,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+                Source = RoomSvg.Convert(key, typeof(IImage), null, CultureInfo.InvariantCulture) as IImage
+            };
+            RenderOptions.SetBitmapInterpolationMode(svg, BitmapInterpolationMode.MediumQuality);
+            slot.Children.Add(svg);
+            return slot;
+        }
+
+        slot.Children.Add(new Viewbox
+        {
+            Width = 16,
+            Height = 16,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Child = new Panel
+            {
+                Width = 24,
+                Height = 24,
+                Children =
+                {
+                    new APath
+                    {
+                        Width = 24,
+                        Height = 24,
+                        Stretch = Stretch.None,
+                        Data = NavIcons.LineFor(key),
+                        Stroke = BrushOf("Text2Brush", "#C7CDDA"),
+                        StrokeThickness = 1.4,
+                        StrokeLineCap = PenLineCap.Round,
+                        StrokeJoin = PenLineJoin.Round
+                    }
+                }
+            }
+        });
+        return slot;
+    }
+
+    private static readonly NavSvgConverter RoomSvg = new();
+
+    private void OnIconStyleChanged(object? sender, EventArgs e)
+        => Dispatcher.UIThread.Post(BuildRoomList);
+
+    private void OnCustomIconChanged(object? sender, CustomIconChangedEventArgs e)
+    {
+        if (e.Scope == CustomIconStore.RoomScope) Dispatcher.UIThread.Post(BuildRoomList);
+    }
+
+    private void BeginRoomDrag(Border row, string name, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+        _roomDragSource = row;
+        _roomDragName = name;
+        _roomDragging = false;
+        _roomDragStart = e.GetPosition(DragLayer);
+        e.Pointer.Capture(row);
+        e.Handled = true;
+    }
+
+    private void UpdateRoomDrag(object? sender, PointerEventArgs e)
+    {
+        if (_roomDragName is null) return;
+        var p = e.GetPosition(DragLayer);
+        if (!_roomDragging)
+        {
+            if (Math.Abs(p.X - _roomDragStart.X) < 5 && Math.Abs(p.Y - _roomDragStart.Y) < 5) return;
+            _roomDragging = true;
+            _roomDragSource?.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+
+            var ghostText = new TextBlock
+            {
+                Text = _roomDragName,
+                FontSize = 12,
+                Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                VerticalAlignment = VA.Center
+            };
+            _roomDragGhost = new Border
+            {
+                Height = 32,
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(13, 0, 13, 0),
+                Background = BrushOf("CardSolidBrush", "#F21A2230"),
+                BorderBrush = BrushOf("AccentBrush", "#7C5CFC"),
+                BorderThickness = new Thickness(1),
+                BoxShadow = BoxShadows.Parse("0 10 24 0 #4A02040A"),
+                Child = ghostText,
+                IsHitTestVisible = false
+            };
+            DragLayer.Children.Add(_roomDragGhost);
+        }
+
+        if (_roomDragGhost is { } ghost)
+        {
+            Canvas.SetLeft(ghost, p.X + 14);
+            Canvas.SetTop(ghost, p.Y - 16);
+        }
+    }
+
+    private void EndRoomDrag(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_roomDragName is not { } name)
+        {
+            CleanupRoomDrag();
+            return;
+        }
+
+        var wasDragging = _roomDragging;
+        var p = e.GetPosition(CanvasHost);
+        CleanupRoomDrag();
+        if (!wasDragging)
+        {
+            UpdateStatus($"按住「{name}」拖到平面图上，松手就放下这个房间名");
+            return;
+        }
+
+        var bounds = CanvasHost.Bounds;
+        if (p.X < 0 || p.Y < 0 || p.X > bounds.Width || p.Y > bounds.Height)
+        {
+            UpdateStatus("把房间名拖到右边的平面图上再松手");
+            return;
+        }
+
+        PlaceRoomName(name, PixelToMeters(p));
+    }
+
+    private void CleanupRoomDrag()
+    {
+        if (_roomDragGhost is { } ghost)
+        {
+            DragLayer.Children.Remove(ghost);
+            _roomDragGhost = null;
+        }
+
+        _roomDragSource?.ClearValue(Border.BackgroundProperty);
+        _roomDragSource = null;
+        _roomDragName = null;
+        _roomDragging = false;
+    }
+
+    /// <summary>把账号里的房间名当成一段文字落到平面图上：不绑定区域，同一块地面可以放多个。</summary>
+    private void PlaceRoomName(string name, Point m)
+    {
+        PushHistory();
+        EnsureLayerVisible("label");   // 房间名层关着的话先打开，放下去能立刻看到
+        var label = new FloorPlanDocument.RoomLabelDto
+        {
+            Id = $"rlabel_{DateTime.Now:HHmmssfff}_{_doc.RoomLabels.Count + 1}",
+            Text = name,
+            X = Math.Round(m.X, 3),
+            Y = Math.Round(m.Y, 3)
+        };
+        _doc.RoomLabels.Add(label);
+        _selection = ("label", _doc.RoomLabels.Count - 1);
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已把「{name}」放到平面图上 · 可继续拖、可重复放");
+    }
+
+    private static double DeviceZOf(DeviceIconKind kind) => kind switch
+    {
+        DeviceIconKind.Light => 2.4,
+        DeviceIconKind.Ac => 2.3,
+        DeviceIconKind.Curtain => 1.9,
+        DeviceIconKind.Camera => 2.3,
+        DeviceIconKind.Speaker => 1.1,
+        DeviceIconKind.Switch => 1.3,
+        DeviceIconKind.Sensor => 1.2,
+        DeviceIconKind.BathHeater => 2.1,
+        DeviceIconKind.Vacuum => 0.12,
+        _ => 2.4
+    };
+
+    private Border CreateTile(SKBitmap bitmap, string label, bool selected, Action onClick, string? tip = null, bool vertical = false, bool showTip = true)
+    {
+        var image = new Image
+        {
+            Source = ToAvaloniaBitmap(bitmap),
+            Width = vertical ? 26 : 28,
+            Height = vertical ? 26 : 28,
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center
+        };
+        var text = new TextBlock
+        {
+            Text = label,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center
+        };
+
+        var stack = new StackPanel
+        {
+            Orientation = vertical ? Avalonia.Layout.Orientation.Vertical : Avalonia.Layout.Orientation.Horizontal,
+            Spacing = vertical ? 3 : 0,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center
+        };
+        stack.Children.Add(image);
+        stack.Children.Add(text);
+
+        // 注意：Classes.Add("Tile v") 会被当成一个带空格的类名，样式完全匹配不上（选中/悬停都失效），
+        // 必须逐个添加，一个类一个字符串。
+        var tile = new Border { Child = stack };
+        tile.Classes.Add("Tile");
+        if (vertical) tile.Classes.Add("v");
+        if (selected) tile.Classes.Add("on");
+        tile.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            onClick();
+        };
+        if (showTip) ToolTip.SetTip(tile, tip ?? label);
+        return tile;
+    }
+
+    private static Bitmap ToAvaloniaBitmap(SKBitmap bitmap)
+    {
+        using var stream = new MemoryStream();
+        using (var image = SKImage.FromBitmap(bitmap))
+        using (var data = image.Encode(SKEncodedImageFormat.Png, 100))
+        {
+            data?.SaveTo(stream);
+        }
+        stream.Position = 0;
+        return new Bitmap(stream);
+    }
+
+    private bool IsLightTheme => Application.Current?.ActualThemeVariant == ThemeVariant.Light;
+
+    private void OnToolSelect(object? s, PointerPressedEventArgs e)
+    {
+        SelectTool("select");
+        ClosePalettes();
+    }
+
+    private void OnToolWall(object? s, PointerPressedEventArgs e)
+    {
+        SelectTool("wall");
+        ClosePalettes();
+    }
+
+    private void OnToolFurniture(object? s, PointerPressedEventArgs e)
+    {
+        SelectTool("furniture");
+        EnsureLayerVisible("furniture");   // 要放家具时先把家具层打开，免得放下去看不见
+        TogglePalette(FurniturePalette);
+    }
+
+    private void OnToolDevice(object? s, PointerPressedEventArgs e)
+    {
+        SelectTool("device");
+        EnsureLayerVisible("device");
+        TogglePalette(DevicePalette);
+    }
+
+    // ---------- 工具栏「隐藏」下拉菜单：勾选即把对应一类从画布上藏起来 ----------
+    private bool _syncingLayerChecks;
+    private long _hidePopupClosedTick;
+
+    private void OnToggleHideMenu(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        if (HidePopup.IsOpen)
+        {
+            HidePopup.IsOpen = false;
+            return;
+        }
+        // 弹层开着时点按钮本身，会先被这次点击按「点外面」收掉；这半秒内别再把它弹回来
+        if (Environment.TickCount64 - _hidePopupClosedTick < 260) return;
+        HidePopup.IsOpen = true;
+        SetToolOn(HideBtn, true);
+    }
+
+    private void OnHidePopupClosed(object? s, EventArgs e)
+    {
+        _hidePopupClosedTick = Environment.TickCount64;
+        SetToolOn(HideBtn, HasAnyHiddenLayer);
+    }
+
+    private void OnHideFurnitureToggled(object? s, RoutedEventArgs e)
+        => ApplyHideCheck("furniture", HideFurnitureCheck.IsChecked == true);
+
+    private void OnHideLabelToggled(object? s, RoutedEventArgs e)
+        => ApplyHideCheck("label", HideLabelCheck.IsChecked == true);
+
+    private void OnHideDeviceToggled(object? s, RoutedEventArgs e)
+        => ApplyHideCheck("device", HideDeviceCheck.IsChecked == true);
+
+    private void OnHideGridToggled(object? s, RoutedEventArgs e)
+        => ApplyHideCheck("grid", HideGridCheck.IsChecked == true);
+
+    private void ApplyHideCheck(string layer, bool hidden)
+    {
+        if (_syncingLayerChecks) return;
+        SetLayerVisible(layer, !hidden);
+    }
+
+    private bool HasAnyHiddenLayer => !_showGrid || !_showFurnitureLayer || !_showLabelLayer || !_showDeviceLayer;
+
+    /// <summary>
+    /// 点开 / 关掉某一层的显示。只改这一屏画不画，不碰户型数据；
+    /// 关掉时顺手摘掉落在这一层的选中项，免得留一个看不见的选中框。
+    /// </summary>
+    private void SetLayerVisible(string layer, bool visible, bool persist = true)
+    {
+        // 这里必须显式记「真的变了没有」：以前直接把赋值表达式当结果用，
+        // 隐藏时赋值返回 false，函数提前 return，画布和开关都要等下一次点别的按钮才补上。
+        var changed = false;
+        switch (layer)
+        {
+            case "furniture" when _showFurnitureLayer != visible:
+                _showFurnitureLayer = visible;
+                changed = true;
+                break;
+            case "device" when _showDeviceLayer != visible:
+                _showDeviceLayer = visible;
+                changed = true;
+                break;
+            case "label" when _showLabelLayer != visible:
+                _showLabelLayer = visible;
+                changed = true;
+                break;
+            case "grid" when _showGrid != visible:
+                _showGrid = visible;
+                changed = true;
+                break;
+        }
+        if (!changed) return;
+
+        if (!visible && _selection is { } sel && string.Equals(sel.Type, layer, StringComparison.Ordinal))
+        {
+            _selection = null;
+            _selOpeningWall = null;
+            _selOpening = null;
+            _moving = null;
+            BuildProps();
+        }
+
+        SyncLayerChips();
+        if (persist)
+        {
+            if (layer == "grid")
+                AppSettingsStore.SetFloorPlanEditorGrid(_showGrid);
+            else
+                AppSettingsStore.SetFloorPlanEditorLayers(_showFurnitureLayer, _showDeviceLayer, _showLabelLayer);
+        }
+        RenderCanvas();
+    }
+
+    /// <summary>三颗勾选项一律跟字段对齐：初始化、点勾选、自动打开都走这里。
+    /// 勾上 = 这一类从画布上藏起来。</summary>
+    private void SyncLayerChips()
+    {
+        _syncingLayerChecks = true;
+        HideGridCheck.IsChecked = !_showGrid;
+        HideFurnitureCheck.IsChecked = !_showFurnitureLayer;
+        HideLabelCheck.IsChecked = !_showLabelLayer;
+        HideDeviceCheck.IsChecked = !_showDeviceLayer;
+        _syncingLayerChecks = false;
+        // 弹层开着、或者有东西被藏起来时，按钮描边转主色，提醒「画布现在不全」
+        SetToolOn(HideBtn, HidePopup.IsOpen || HasAnyHiddenLayer);
+    }
+
+    /// <summary>马上要用到这一层（放置 / 从列表选中 / 拖房间名）时，先把开关打亮。</summary>
+    private void EnsureLayerVisible(string layer)
+    {
+        switch (layer)
+        {
+            case "furniture" when !_showFurnitureLayer: SetLayerVisible("furniture", true); break;
+            case "device" when !_showDeviceLayer: SetLayerVisible("device", true); break;
+            case "label" when !_showLabelLayer: SetLayerVisible("label", true); break;
+        }
+    }
+
+    private void OnToolDoor(object? s, PointerPressedEventArgs e)
+    {
+        SelectTool("door");
+        TogglePalette(DoorPalette);
+    }
+
+    // ---------- 底部状态提示 ----------
+    private void UpdateGuide()
+    {
+        if (StepHintText is null) return;  // 初始化前调用直接跳过
+        DocTitleText.Text = _doc.Name;
+        if (_statusFlashing) return;       // 临时消息展示中，等定时回到引导提示
+
+        // 画墙模式下顶部已经有警示胶囊讲同一件事，这里留空，避免两处提示重复
+        var text = _tool switch
+        {
+            "wall" => "",
+            "door" => "把大门 / 室内门 / 窗户点到墙上，门会自动在墙上开洞并显示开启弧。",
+            "furniture" => "从顶部「家具」步骤选一件放到画布；R 键翻转正面 / 反面（不改宽深），放完可连续点击，右键 / 选择结束。",
+            "device" => "从顶部「设备」步骤选设备放到平面；可连续点击添加多个，右键 / 选择结束。",
+            "select" => "点中物件可拖动：选中墙体后拖两端圆点拉长 / 缩短，拖到别的墙上会自动吸附合并；家具拖四角改宽深，Delete 删除。",
+            _ => GuessNextHint()
+        };
+
+        StepHintText.Text = text;
+        StepHintText.Foreground = BrushOf("Text3Brush", "#99A1B3");
+        if (StepHintChip is not null)
+            StepHintChip.IsVisible = !string.IsNullOrEmpty(text);
+    }
+
+    /// <summary>按当前户型内容推断下一步该做什么，给一句兜底提示。</summary>
+    private string GuessNextHint()
+    {
+        var hasDoor = _doc.Walls.Any(w => (w.Openings ?? new List<FloorPlanDocument.OpeningDto>())
+            .Any(o => string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase)));
+        if (_baseBitmap is null && _doc.Walls.Count == 0)
+            return "第一步先导入户型底图，第二步用尺寸比例校准定好比例，再照着描墙；没有底图也可以直接画。";
+        if (_doc.Walls.Count == 0)
+            return "单击落点连续画墙：点起点→点转角自动连线，靠近端点 / 交叉点吸附封口，右键 / Esc 结束。";
+        if (!hasDoor)
+            return "把大门 / 室内门点到墙上，门会自动在墙上开洞并显示开启弧。";
+        if (_doc.Furniture.Count == 0)
+            return "从顶部「家具」步骤选一件放到画布；选中后拖四角可改宽深。";
+        if (_doc.Devices.Count == 0)
+            return "从顶部「设备」步骤点设备放到平面，可连续点击放多个；右侧可选择所属房间。";
+        return "改动会自动保存并同步到 3D；点左上角返回就能看效果。";
+    }
+
+    // ---------- 底图校准 / 拖动 ----------
+    private void OnStartCalib(object? s, PointerPressedEventArgs e)
+    {
+        if (_baseBitmap is null)
+        {
+            UpdateStatus("请先在第一步导入底图，再做尺寸比例校准");
+            return;
+        }
+        if (!_doc.BaseImageVisible) SetBaseVisible(true);
+        _calibA = null;
+        SelectTool("calibrate");
+        ClosePalettes();
+        UpdateStatus("尺寸比例校准：在底图上任意选一段你知道实际长度的直线，点起点和终点，再输入这段实际毫米数");
+    }
+
+    private void OnStartMoveBase(object? s, PointerPressedEventArgs e)
+    {
+        if (_baseBitmap is null)
+        {
+            UpdateStatus("先导入底图再拖动位置");
+            return;
+        }
+        if (!_doc.BaseImageVisible) SetBaseVisible(true);
+        SelectTool("movebase");
+        ClosePalettes();
+        UpdateStatus("拖动底图：在画布上按住左键移动底图，右键仍是平移视图");
+    }
+
+    /// <summary>底图缩放变化时，保持第一个校准点不动。</summary>
+    private void SetBaseScaleAnchored(Point anchorMeters, double newScale)
+    {
+        var old = Math.Max(1e-6, _doc.BaseImageScale);
+        var k = newScale / old;
+        _doc.BaseImageOffsetX = anchorMeters.X - (anchorMeters.X - _doc.BaseImageOffsetX) * k;
+        _doc.BaseImageOffsetY = anchorMeters.Y - (anchorMeters.Y - _doc.BaseImageOffsetY) * k;
+        _doc.BaseImageScale = newScale;
+    }
+
+    /// <summary>
+    /// 底图比例被重新校准时，把已经画好的户型内容（墙 / 房间 / 家具 / 设备 / 文字标签）
+    /// 围绕锚点一起按同一比例缩放，保证描好的图和底图仍然对齐；竖向尺寸（层高、窗台、设备标高）不动。
+    /// </summary>
+    private void ScalePlanAround(Point anchor, double k)
+    {
+        if (Math.Abs(k - 1) < 1e-6) return;
+
+        double SX(double x) => anchor.X + (x - anchor.X) * k;
+        double SY(double y) => anchor.Y + (y - anchor.Y) * k;
+
+        // 户型边界（3D 视野 / 底座范围）
+        _doc.MinX = SX(_doc.MinX);
+        _doc.MinY = SY(_doc.MinY);
+        _doc.Width *= k;
+        _doc.Depth *= k;
+
+        foreach (var wall in _doc.Walls)
+        {
+            wall.Thickness *= k;
+            if (wall.AlongX)
+            {
+                wall.At = SY(wall.At);
+                wall.From = SX(wall.From);
+                wall.To = SX(wall.To);
+            }
+            else
+            {
+                wall.At = SX(wall.At);
+                wall.From = SY(wall.From);
+                wall.To = SY(wall.To);
+            }
+
+            wall.Openings ??= new();
+            foreach (var op in wall.Openings)
+            {
+                op.From = wall.AlongX ? SX(op.From) : SY(op.From);
+                op.To = wall.AlongX ? SX(op.To) : SY(op.To);
+                // Sill / Top 是离地高度，属于竖向尺寸，不随平面比例缩放
+            }
+        }
+
+        foreach (var room in _doc.Rooms)
+        {
+            foreach (var p in room.Polygon)
+            {
+                p.X = SX(p.X);
+                p.Y = SY(p.Y);
+            }
+            if (room.LabelX is { } lx) room.LabelX = SX(lx);
+            if (room.LabelY is { } ly) room.LabelY = SY(ly);
+        }
+
+        foreach (var f in _doc.Furniture)
+        {
+            f.X = SX(f.X);
+            f.Y = SY(f.Y);
+            f.W *= k;
+            f.D *= k;
+            // H 是家具高度、Z 是离地高度，竖向尺寸不动
+        }
+
+        foreach (var d in _doc.Devices)
+        {
+            d.X = SX(d.X);
+            d.Y = SY(d.Y);
+            // Z 是安装高度，不动
+        }
+
+        foreach (var label in _doc.RoomLabels)
+        {
+            label.X = SX(label.X);
+            label.Y = SY(label.Y);
+        }
+    }
+
+    private async void CompleteCalibrationAsync(Point a, Point b)
+    {
+        var current = Math.Sqrt(Math.Pow(b.X - a.X, 2) + Math.Pow(b.Y - a.Y, 2));
+        if (current < 0.05)
+        {
+            UpdateStatus("两点太近，重新点一次");
+            _calibA = null;
+            return;
+        }
+        var oldScale = Math.Max(1e-6, _doc.BaseImageScale);
+        var imgPixels = current / oldScale;
+        var input = await PromptAsync("尺寸比例校准", $"图上这一段约 {imgPixels:0} 像素，实际多少毫米？", $"{current * 1000:0}",
+            numeric: true, min: 50, max: 1_000_000);
+        var real = 0.0;
+        try { real = double.Parse((input ?? "").Trim(), System.Globalization.CultureInfo.InvariantCulture) / 1000.0; }
+        catch { real = 0; }
+        if (real < 0.05)
+        {
+            UpdateStatus("已取消校准");
+            _calibA = null;
+            return;
+        }
+        PushHistory();
+        var newScale = real / Math.Max(1, imgPixels);
+        SetBaseScaleAnchored(a, newScale);
+        // 底图按新比例缩放的同时，已经描好的墙 / 房间 / 家具 / 设备围绕校准点同比例缩放，保持对齐
+        ScalePlanAround(a, newScale / oldScale);
+        _calibA = null;
+        SelectTool("select");
+        SyncBaseControls();     // 校准后铺满基准跟着变，缩放手感保持一致
+        RenderCanvas();
+        UpdateStatus($"尺寸比例已校准：1 像素 ≈ {_doc.BaseImageScale * 1000:0.#} 毫米");
+    }
+
+    private void OnToggleBaseVisible(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        if (_baseBitmap is null) return;
+        SetBaseVisible(!_doc.BaseImageVisible);
+    }
+
+    private void SetBaseVisible(bool visible)
+    {
+        if (_doc.BaseImageVisible == visible) return;
+        PushHistory();
+        _doc.BaseImageVisible = visible;
+        SyncBaseEye();
+        RenderCanvas();
+        ScheduleAutoSave();
+        UpdateStatus(visible ? "底图已显示" : "底图已隐藏，图片和校准都还在");
+    }
+
+    private void SyncBaseEye()
+    {
+        if (BaseImageEyeOn is null || BaseImageEyeOff is null || BaseImageEyeBtn is null) return;
+        BaseImageEyeBtn.IsVisible = _baseBitmap is not null;
+        BaseImageEyeOn.IsVisible = _doc.BaseImageVisible;
+        BaseImageEyeOff.IsVisible = !_doc.BaseImageVisible;
+        ToolTip.SetTip(BaseImageEyeBtn, _doc.BaseImageVisible ? "隐藏底图" : "显示底图");
+    }
+
+    private void OnToggleBasePanel(object? s, PointerPressedEventArgs e)
+        => TogglePalette(BaseImagePalette, BaseImageBtn);
+
+    private void OnTogglePlanPanel(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        // 点按钮外部时 Popup 会先被 light-dismiss 关掉，再走到这里；
+        // 用刚关闭的时间戳认一下，避免「按一下又弹开」。
+        var justClosed = (DateTime.UtcNow - _planPopupClosedAt).TotalMilliseconds < 250;
+        if (PlanPopup.IsOpen || justClosed)
+        {
+            PlanPopup.IsOpen = false;
+            return;
+        }
+
+        RefreshPlans();
+        PlanPopup.PlacementTarget = PlanBtn;
+        PlanPopup.IsOpen = true;
+        SetToolOn(PlanBtn, true);
+    }
+
+    private DateTime _planPopupClosedAt = DateTime.MinValue;
+
+    private void OnPlanPopupClosed(object? s, EventArgs e)
+    {
+        _planPopupClosedAt = DateTime.UtcNow;
+        SetToolOn(PlanBtn, false);
+        // 收起下拉就退出删除确认态：下次打开要重新点两次
+        _planDeleteArmed = null;
+        _planDeleteTimer?.Stop();
+    }
+
+    private void OnPaletteClose(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        ClosePalettes();
+    }
+
+    private Control[] Palettes => [RoomRail, FurniturePalette, DevicePalette, DoorPalette, BaseImagePalette];
+
+    // ---------- 顶部步骤：底图 / 房间 这类只换左侧内容页，不切绘制工具 ----------
+    // 翻看一下素材不会把画布从「选择」带进放置模式
+    private void OnStepRoom(object? s, PointerPressedEventArgs e) => ShowPalette(RoomRail);
+
+    /// <summary>
+    /// 侧栏常驻：一次只显示一页，再点同一个步骤也保持展开。
+    /// 侧栏列宽固定，所以切换内容页不会牵动画布尺寸，画面不会跳动。
+    /// </summary>
+    private void TogglePalette(Control palette, Border? trigger = null)
+    {
+        ShowPalette(palette);
+        if (trigger is not null) SetToolOn(trigger, true);
+    }
+
+    /// <summary>只切换「哪一页显示」，永远保持有一页可见；步骤胶囊严格单选，只亮当前这一步。</summary>
+    private void ShowPalette(Control palette)
+    {
+        foreach (var p in Palettes) p.IsVisible = ReferenceEquals(p, palette);
+
+        // 底图 / 房间 是「看资料」的一步：画布回到选择态，免得上一步的放置模式还挂着
+        if (palette == BaseImagePalette || palette == RoomRail)
+        {
+            if (_tool != "select") SelectTool("select");
+        }
+
+        _step = StepOf(palette);
+        UpdateStepVisuals();
+    }
+
+    private string StepOf(Control palette)
+    {
+        if (ReferenceEquals(palette, BaseImagePalette)) return "base";
+        if (ReferenceEquals(palette, DoorPalette)) return "door";
+        if (ReferenceEquals(palette, FurniturePalette)) return "furniture";
+        if (ReferenceEquals(palette, RoomRail)) return "room";
+        if (ReferenceEquals(palette, DevicePalette)) return "device";
+        return _step;
+    }
+
+    /// <summary>当前步骤："" 表示选择态；底图 / 墙体 / 门窗 / 家具 / 房间 / 设备 各是一步，单选。</summary>
+    private string _step = "furniture";
+
+    /// <summary>六颗步骤胶囊，同一时刻只亮一颗 —— 步骤是单选，不是多选。</summary>
+    private void UpdateStepVisuals()
+    {
+        SetToolOn(BaseImageBtn, _step == "base");
+        SetToolOn(ToolWall, _step == "wall");
+        SetToolOn(ToolDoor, _step == "door");
+        SetToolOn(ToolFurniture, _step == "furniture");
+        SetToolOn(ToolRoom, _step == "room");
+        SetToolOn(ToolDevice, _step == "device");
+        SetToolOn(ToolSelect, _step.Length == 0 && _tool == "select");
+    }
+
+    /// <summary>侧栏常驻后不再收起；保留空实现，旧调用点照旧可用。</summary>
+    private void ClosePalettes()
+    {
+    }
+
+    private void OnDoorMain(object? s, PointerPressedEventArgs e)
+    {
+        _doorMain = true;
+        _doorIsWindow = false;
+        UpdateDoorButtons();
+        SelectTool("door");
+    }
+
+    private void OnDoorInner(object? s, PointerPressedEventArgs e)
+    {
+        _doorMain = false;
+        _doorIsWindow = false;
+        UpdateDoorButtons();
+        SelectTool("door");
+    }
+
+    private void OnDoorWindow(object? s, PointerPressedEventArgs e)
+    {
+        _doorMain = false;
+        _doorIsWindow = true;
+        UpdateDoorButtons();
+        SelectTool("door");
+    }
+
+    /// <summary>窗型：普通窗（窗台抬高一截）。点这颗顺带切到窗户工具，接着就能上墙。</summary>
+    private void OnWindowNormal(object? s, PointerPressedEventArgs e)
+    {
+        _doorMain = false;
+        _doorIsWindow = true;
+        _floorWindow = false;
+        UpdateDoorButtons();
+        SelectTool("door");
+    }
+
+    /// <summary>窗型：落地窗（窗台到地）。</summary>
+    private void OnWindowFloor(object? s, PointerPressedEventArgs e)
+    {
+        _doorMain = false;
+        _doorIsWindow = true;
+        _floorWindow = true;
+        UpdateDoorButtons();
+        SelectTool("door");
+    }
+
+    private void UpdateDoorButtons()
+    {
+        SetToolOn(DoorMain, _doorMain);
+        SetToolOn(DoorInner, !_doorMain && !_doorIsWindow);
+        SetToolOn(DoorWindow, _doorIsWindow);
+        if (WindowNormal is not null && WindowFloor is not null)
+        {
+            // 只有正在放窗户时才亮窗型；切回大门 / 室内门时两颗都归常态
+            WindowNormal.Classes.Set("accent", _doorIsWindow && !_floorWindow);
+            WindowFloor.Classes.Set("accent", _doorIsWindow && _floorWindow);
+        }
+        SyncDoorWidthNum();
+    }
+
+    /// <summary>大门颜色：白（浅色门扇）/ 黑（深色入户门）。只影响 3D 里的大门，室内门不变。</summary>
+    private void OnDoorColorWhite(object? s, PointerPressedEventArgs e) => SetMainDoorDark(false);
+
+    private void OnDoorColorBlack(object? s, PointerPressedEventArgs e) => SetMainDoorDark(true);
+
+    private void SetMainDoorDark(bool dark)
+    {
+        if (_doc.DarkMainDoor == dark)
+        {
+            return;
+        }
+
+        MarkPropsDirty();
+        _doc.DarkMainDoor = dark;
+        RefreshDoorColorButtons();
+        UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
+    }
+
+    private void RefreshDoorColorButtons()
+    {
+        if (DoorColorWhite is null || DoorColorBlack is null)
+        {
+            return;
+        }
+
+        var dark = _doc.DarkMainDoor;
+        DoorColorWhite.Classes.Set("accent", !dark);
+        DoorColorBlack.Classes.Set("accent", dark);
+    }
+
+    /// <summary>右栏的大门配色：两枚可点选的色块，点一下立刻生效，和门窗面板里的开关同步。</summary>
+    private Control MainDoorColorPicker()
+    {
+        var row = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 6
+        };
+
+        foreach (var (label, dark, swatch) in new[]
+                 {
+                     ("白色", false, "#EDF1F7"),
+                     ("黑色", true, "#1B1F25")
+                 })
+        {
+            var on = _doc.DarkMainDoor == dark;
+            var inner = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VA.Center
+            };
+            inner.Children.Add(new Border
+            {
+                Width = 12,
+                Height = 12,
+                CornerRadius = new CornerRadius(4),
+                Background = new SolidColorBrush(Color.Parse(swatch)),
+                BorderBrush = new SolidColorBrush(Color.Parse("#33000000")),
+                BorderThickness = new Thickness(1)
+            });
+            inner.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 11.5,
+                VerticalAlignment = VA.Center
+            });
+
+            var chip = new Border
+            {
+                Height = 30,
+                Padding = new Thickness(10, 0, 12, 0),
+                CornerRadius = new CornerRadius(15),
+                Child = inner
+            };
+            chip.Classes.Add("OptionChip");
+            if (on) chip.Classes.Add("on");
+            chip.PointerPressed += (_, _) =>
+            {
+                if (_doc.DarkMainDoor == dark)
+                {
+                    return;
+                }
+
+                MarkPropsDirty();
+                _doc.DarkMainDoor = dark;
+                RefreshDoorColorButtons();
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
+            };
+            row.Children.Add(chip);
+        }
+
+        return row;
+    }
+
+    /// <summary>窗户属性里的窗型：普通窗 / 落地窗，点一下立刻改洞口标高。</summary>
+    private Control WindowStylePicker(FloorPlanDocument.OpeningDto op)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 6
+        };
+
+        foreach (var (label, floor) in new[] { ("普通窗", false), ("落地窗", true) })
+        {
+            var on = op.FloorWindow == floor;
+            var chip = new Border
+            {
+                Height = 30,
+                Padding = new Thickness(12, 0, 12, 0),
+                CornerRadius = new CornerRadius(15),
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11.5,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center
+                }
+            };
+            chip.Classes.Add("OptionChip");
+            if (on) chip.Classes.Add("on");
+            chip.PointerPressed += (_, _) =>
+            {
+                if (op.FloorWindow == floor) return;
+                MarkPropsDirty();
+                SetWindowStyle(op, floor);
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(floor ? "已改为落地窗" : "已改为普通窗");
+            };
+            row.Children.Add(chip);
+        }
+
+        return row;
+    }
+
+    /// <summary>当前门窗类型的宽度（数值框是唯一入口，三种类型各自记住自己的值）。</summary>
+    private double CurrentDoorWidth => Math.Min(DoorKindMax,
+        _doorIsWindow ? _doorWidthWindow : _doorMain ? _doorWidthMain : _doorWidthInner);
+
+    /// <summary>普通窗窗台：默认 900；层高偏矮（比如样张的 1.05 m 剖切）时按墙高收一档，别让整扇窗顶出墙。</summary>
+    private double NormalWindowSill => Math.Round(Math.Min(0.9, Math.Max(0.3, _wallHeight * 0.4)), 3);
+
+    /// <summary>普通窗窗顶：默认 2100；层高偏矮时同样往回收，墙顶下留 200 收口。</summary>
+    private double NormalWindowTop => Math.Round(Math.Min(2.1, Math.Max(0.45, _wallHeight - 0.2)), 3);
+
+    /// <summary>落地窗窗顶：从地面起到层高下 250 收口。</summary>
+    private double FloorWindowTop => Math.Round(Math.Max(0.45, _wallHeight - 0.25), 3);
+
+    /// <summary>切换窗型：落地窗窗台压到 0，普通窗回到默认窗台；窗顶跟着窗型取。</summary>
+    private void SetWindowStyle(FloorPlanDocument.OpeningDto op, bool floor)
+    {
+        op.FloorWindow = floor;
+        op.Sill = floor ? 0 : NormalWindowSill;
+        op.Top = floor ? FloorWindowTop : NormalWindowTop;
+    }
+
+    /// <summary>窗户不做 2.2m 的固定上限：输入框只给一个足够大的量程，真正落位仍以墙长为界。</summary>
+    private const double WindowWidthMax = 50;
+
+    /// <summary>按类型给的宽度上限：大门 1.2m、室内门 1.0m、窗户不设固定上限。</summary>
+    private double DoorKindMax => _doorIsWindow ? WindowWidthMax : _doorMain ? 1.2 : 1.0;
+
+    private void SyncDoorWidth()
+    {
+        if (_doorWidthGuard) return;
+        var raw = DoorWidthNum.Value is { } v ? (double)v : 900;   // 界面单位：毫米
+        var value = Math.Clamp(raw / 1000.0, 0.4, DoorKindMax);
+        if (_doorIsWindow) _doorWidthWindow = value;
+        else if (_doorMain) _doorWidthMain = value;
+        else _doorWidthInner = value;
+        DoorWidthLabel.Text = $"宽度 {value * 1000:0} mm";
+        if (Math.Abs(raw - value * 1000) > 0.5)
+        {
+            _doorWidthGuard = true;
+            DoorWidthNum.Value = (decimal)(value * 1000);
+            _doorWidthGuard = false;
+        }
+    }
+
+    private void SyncDoorWidthNum()
+    {
+        _doorWidthGuard = true;
+        DoorWidthNum.Maximum = (decimal)(DoorKindMax * 1000);
+        var w = Math.Clamp(CurrentDoorWidth, 0.4, DoorKindMax);
+        DoorWidthNum.Value = (decimal)(w * 1000);
+        DoorWidthLabel.Text = $"宽度 {w * 1000:0} mm";
+        _doorWidthGuard = false;
+    }
+
+    private void SelectTool(string tool)
+    {
+        if (tool != "wall") EndWallChain();
+        _tool = tool;
+        // 步骤跟着工具走：放置类工具对应各自的步骤，选择 / 校准等回到「无线头」状态
+        _step = tool switch
+        {
+            "base" => "base",
+            "wall" => "wall",
+            "door" => "door",
+            "furniture" => "furniture",
+            "room" => "room",
+            "device" => "device",
+            "select" => "",
+            _ => _step
+        };
+        UpdateStepVisuals();
+        WallHintBar.IsVisible = tool == "wall";
+        CalibHintBar.IsVisible = tool == "calibrate";
+        if (tool == "calibrate") CalibHintText.Text = "在底图上点起点，再点终点";
+        CanvasHost.Cursor = tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split"
+            ? new Cursor(StandardCursorType.Cross)
+            : Cursor.Default;
+        if (tool != "calibrate") _calibA = null;
+        UpdateStatus();
+    }
+
+    private static void SetToolOn(Border btn, bool on)
+    {
+        if (on) btn.Classes.Add("on");
+        else btn.Classes.Remove("on");
+    }
+
+    // ================= 文件操作 =================
+
+    /// <summary>保存：已有方案就地覆盖；没命名过就先起名字存成方案。保存后立刻推给 3D 并刷新方案列表。</summary>
+    private async void OnSave(object? s, PointerPressedEventArgs e)
+    {
+        if (_filePath is null)
+        {
+            await SaveAsNewPlanAsync();
+            return;
+        }
+        await SaveToAsync(_filePath);
+    }
+
+    private async void OnSaveAs(object? s, PointerPressedEventArgs e)
+    {
+        await SaveAsNewPlanAsync();
+    }
+
+    private async System.Threading.Tasks.Task SaveAsNewPlanAsync()
+    {
+        var name = await PromptAsync("保存为新方案", "方案名称", string.IsNullOrWhiteSpace(_doc.Name) ? "新户型" : _doc.Name);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try
+        {
+            _doc.Name = name;
+            _filePath = _doc.SaveAsPlan(name);
+            _autoSavePath = _filePath;
+            _lastSavedJson = _doc.ToJson();
+            CancelAutoSave();
+            RefreshPlans();
+            RememberPlan();     // 存成新方案即成为「当前这套」，预览下次打开也是它
+            PushToPreview();
+            UpdateStatus($"已保存方案：{name}");
+            SetSaveState("已保存");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"保存失败：{ex.Message}");
+        }
+    }
+
+    // ================= 通用输入弹窗 =================
+    // 尺寸比例校准 / 重命名 / 另存方案共用编辑页里的 DialogPopup，
+    // 不再为每次输入单开一扇系统小窗；同一时刻只会有一次输入，上一张没关就直接当取消。
+
+    private TaskCompletionSource<string?>? _inputTcs;
+    private bool _inputNumeric;
+    private double _inputMin;
+    private double _inputMax;
+
+    /// <summary>单个输入框的小弹窗：返回 null 表示取消。</summary>
+    private Task<string?> PromptAsync(string title, string label, string initial,
+        bool numeric = false, double min = 0, double max = 0)
+    {
+        _inputTcs?.TrySetResult(null);
+        _inputTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inputNumeric = numeric;
+        _inputMin = min;
+        _inputMax = max;
+
+        InputDialog.Title = title;
+        InputLabel.Text = label;
+        InputBox.Text = initial;
+        InputError.IsVisible = false;
+        InputDialog.IsOpen = true;
+
+        // 等弹窗真正上屏再抢焦点，否则焦点会被打开它的那次点击吃回去
+        Dispatcher.UIThread.Post(() =>
+        {
+            InputBox.Focus();
+            InputBox.SelectAll();
+        }, DispatcherPriority.Input);
+
+        return _inputTcs.Task;
+    }
+
+    private void OnInputConfirm(object? sender, RoutedEventArgs e) => ConfirmInput();
+
+    private void OnInputCancel(object? sender, RoutedEventArgs e) => FinishInput(null);
+
+    private void OnInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            ConfirmInput();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            FinishInput(null);
+            e.Handled = true;
+        }
+    }
+
+    private void ConfirmInput()
+    {
+        var text = (InputBox.Text ?? "").Trim();
+        if (_inputNumeric)
+        {
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+                value < _inputMin || value > _inputMax)
+            {
+                ShowInputError($"请输入 {_inputMin:0.##} ~ {_inputMax:0.##} 之间的数字");
+                return;
+            }
+
+            text = value.ToString("0.##", CultureInfo.InvariantCulture);
+        }
+        else if (text.Length == 0)
+        {
+            ShowInputError("不能为空");
+            return;
+        }
+
+        FinishInput(text);
+    }
+
+    private void ShowInputError(string message)
+    {
+        InputError.Text = message;
+        InputError.IsVisible = true;
+        InputBox.Focus();
+    }
+
+    private void FinishInput(string? result)
+    {
+        if (!InputDialog.IsOpen && _inputTcs is null) return;
+        InputDialog.IsOpen = false;
+        var tcs = _inputTcs;
+        _inputTcs = null;
+        tcs?.TrySetResult(result);
+    }
+
+    /// <summary>我的方案列表：点一行就切换过去，右端「删除」需点两次确认。</summary>
+    private void RefreshPlans()
+    {
+        PlanList.Children.Clear();
+        var plans = FloorPlanDocument.ListPlans();
+        if (_planDeleteArmed is not null &&
+            !plans.Any(p => string.Equals(p.Path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase)))
+            _planDeleteArmed = null;
+
+        if (plans.Count == 0)
+        {
+            PlanList.Children.Add(new TextBlock
+            {
+                Text = "还没有保存过方案",
+                FontSize = 11.5,
+                Foreground = BrushOf("Text3Brush", "#646C7E"),
+                Margin = new Thickness(2, 2, 0, 2)
+            });
+            FitPlanPopupWidth(plans.Select(p => p.Name));
+            return;
+        }
+
+        foreach (var (name, path) in plans)
+        {
+            var isCurrent = string.Equals(path, _filePath, StringComparison.OrdinalIgnoreCase);
+            var armed = string.Equals(path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase);
+            var label = new TextBlock
+            {
+                Text = name,
+                FontSize = 12.5,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            // 删除入口只露一枚叉：鼠标进到这一行才显示，平时不抢方案名的位置
+            var xIcon = new APath
+            {
+                Data = Geometry.Parse("M5,5 L19,19 M19,5 L5,19"),
+                Width = 24,
+                Height = 24,
+                Stretch = Stretch.None,
+                StrokeThickness = 2.4,
+                StrokeLineCap = PenLineCap.Round
+            };
+            var deleteHit = new Border
+            {
+                Child = new Viewbox
+                {
+                    Width = 16,
+                    Height = 16,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { xIcon } }
+                },
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            };
+            deleteHit.Classes.Add("PlanDelete");
+            if (armed) deleteHit.Classes.Add("armed");
+            ToolTip.SetTip(deleteHit, armed ? "再点一次确认删除" : "删除方案");
+            // 第一次点只把这一行切成「确认删除」，3 秒内再点才真的删文件
+            deleteHit.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                if (!string.Equals(path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    _planDeleteArmed = path;
+                    ArmPlanDeleteCooldown();
+                    RefreshPlans();
+                    UpdateStatus($"再点一次叉即可删除方案「{name}」");
+                    return;
+                }
+                DeletePlan(path, name);
+            };
+
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            grid.Children.Add(label);
+            Grid.SetColumn(deleteHit, 1);
+            grid.Children.Add(deleteHit);
+
+            var row = new Border { Child = grid };
+            row.Classes.Add("PlanRow");
+            if (isCurrent) row.Classes.Add("on");
+            row.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                PlanPopup.IsOpen = false;   // 选完就收起下拉，画布立刻回到手边
+                LoadPlan(path);
+            };
+            PlanList.Children.Add(row);
+        }
+
+        FitPlanPopupWidth(plans.Select(p => p.Name));
+    }
+
+    /// <summary>方案下拉按最长名字收放：名字短就窄一点，最长封顶 300，超出交给文字省略。</summary>
+    private void FitPlanPopupWidth(IEnumerable<string> names)
+    {
+        const double labelFontSize = 12.5;
+        var fontFamily = Avalonia.Controls.Documents.TextElement.GetFontFamily(PlanList) ?? FontFamily.Default;
+        var typeface = new Typeface(fontFamily);
+        var widest = 0d;
+        foreach (var name in names)
+        {
+            var ft = new FormattedText(name ?? string.Empty, CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight, typeface, labelFontSize, Brushes.Black);
+            if (ft.Width > widest) widest = ft.Width;
+        }
+
+        // 行内留白 10+8、行描边 2、右侧删除位 26、卡片左右内边距 16，另留 4 给当前方案加粗
+        var desired = widest + 10 + 8 + 2 + 26 + 16 + 4;
+        PlanPopupCard.Width = Math.Clamp(desired, PlanPopupCard.MinWidth, PlanPopupCard.MaxWidth);
+    }
+
+    private string? _planDeleteArmed;      // 已经点过一次「删除」、等着二次确认的方案
+    private DispatcherTimer? _planDeleteTimer;
+
+    /// <summary>确认态只亮 3 秒：没接着点就当没事发生，避免误删。</summary>
+    private void ArmPlanDeleteCooldown()
+    {
+        if (_planDeleteTimer is null)
+        {
+            _planDeleteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _planDeleteTimer.Tick += (_, _) =>
+            {
+                _planDeleteTimer?.Stop();
+                if (_planDeleteArmed is null) return;
+                _planDeleteArmed = null;
+                RefreshPlans();
+            };
+        }
+        _planDeleteTimer.Stop();
+        _planDeleteTimer.Start();
+    }
+
+    private void DeletePlan(string path, string name)
+    {
+        _planDeleteArmed = null;
+        _planDeleteTimer?.Stop();
+
+        try
+        {
+            // 删的是当前这套：先切回默认户型（顺带把待写内容落盘），再把文件删掉，
+            // 否则自动保存会立刻把刚删的方案又写回来。
+            if (string.Equals(path, _filePath, StringComparison.OrdinalIgnoreCase))
+            {
+                LoadDefaultPlan();
+                if (string.Equals(path, _filePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    UpdateStatus("切回默认户型失败，方案没有删除");
+                    RefreshPlans();
+                    return;
+                }
+            }
+
+            File.Delete(path);
+            if (string.Equals(AppSettingsStore.FloorPlanPlan, name, StringComparison.Ordinal))
+                AppSettingsStore.SetFloorPlanPlan("");
+
+            RefreshPlans();
+            UpdateStatus($"已删除方案「{name}」");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"删除方案失败：{ex.Message}");
+            RefreshPlans();
+        }
+    }
+
+    private void LoadPlan(string path)
+    {
+        try
+        {
+            FlushAutoSave();     // 切方案前先把还没落盘的那次写完
+            PushHistory();
+            _doc = FloorPlanDocument.Load(path);
+            _filePath = path;
+            _autoSavePath = path;
+            NormalizeWallHeights();
+            NormalizeOpeningSizes();
+            SyncViewChecks();
+            _lastSavedJson = _doc.ToJson();
+            HealPlanFileName();   // 老方案只改了 JSON 里的名字：切过来时顺手把文件名对齐
+            CancelAutoSave();    // 刚载入的内容已经和文件一致，不用回写
+            ClearSelection();
+            LoadBaseBitmap();
+            FitIfNeeded(force: true);
+            RefreshPlans();
+            BuildRoomList();
+            RememberPlan();
+            // 只是换方案：总览这一页已经建好就跟着换，没建好不主动跳过去（要预览点左上角「返回」）
+            SceneCommitted?.Invoke(_doc.ToScene());
+            UpdateStatus($"已切换到方案：{_doc.Name}");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"打开方案失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>切回「默认户型」：和 <see cref="LoadPlan"/> 同一条路，只是文件换成 floorplan.json。</summary>
+    private void LoadDefaultPlan()
+    {
+        try
+        {
+            FlushAutoSave();
+            PushHistory();
+            _doc = FloorPlanDocument.LoadDefault();
+            _filePath = null;
+            _autoSavePath = FloorPlanDocument.DefaultPath;
+            NormalizeWallHeights();
+            NormalizeOpeningSizes();
+            SyncViewChecks();
+            _lastSavedJson = _doc.ToJson();
+            CancelAutoSave();
+            ClearSelection();
+            LoadBaseBitmap();
+            FitIfNeeded(force: true);
+            RefreshPlans();
+            BuildRoomList();
+            RememberPlan();
+            SceneCommitted?.Invoke(_doc.ToScene());
+            UpdateStatus("已切换到方案：默认户型");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"打开方案失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 当前编辑器里这套方案叫什么（方案目录里的文件名）；默认户型、还没存盘的空白户型都算 null。
+    /// 只有方案目录里的文件才算「可被总览选中的方案」——随便打开的外来 json 不参与这套对齐。
+    /// </summary>
+    public string? CurrentPlanName
+    {
+        get
+        {
+            if (_filePath is null) return null;
+            var dir = System.IO.Path.GetFullPath(FloorPlanDocument.PlansDir) + System.IO.Path.DirectorySeparatorChar;
+            var full = System.IO.Path.GetFullPath(_filePath);
+            return full.StartsWith(dir, StringComparison.OrdinalIgnoreCase)
+                ? System.IO.Path.GetFileNameWithoutExtension(full)
+                : null;
+        }
+    }
+
+    /// <summary>把当前这套记进偏好：下次启动、点「编辑」都还是同一套。</summary>
+    private void RememberPlan() => AppSettingsStore.SetFloorPlanPlan(CurrentPlanName ?? "");
+
+    /// <summary>这个路径是不是方案目录里的文件（默认户型 floorplan.json、外来 json 都不算）。</summary>
+    private static bool IsPlanFilePath(string path)
+    {
+        var dir = System.IO.Path.GetFullPath(FloorPlanDocument.PlansDir) + System.IO.Path.DirectorySeparatorChar;
+        return System.IO.Path.GetFullPath(path).StartsWith(dir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 方案名就是文件名：改名后把文件一起挪到新名字，下拉清单（按文件名列出）才不会还挂着旧名。
+    /// 返回 false 表示已有同名方案，文件没动，调用方把名字回滚。
+    /// </summary>
+    private bool RenamePlanFileTo(string newName)
+    {
+        if (_filePath is null || !IsPlanFilePath(_filePath)) return true;   // 默认户型 / 外来 json：没有方案文件可改
+
+        var oldPath = _filePath;
+        var newPath = FloorPlanDocument.PlanPath(newName);
+        var planName = System.IO.Path.GetFileNameWithoutExtension(newPath);
+        if (string.Equals(newPath, oldPath, StringComparison.OrdinalIgnoreCase)) return true;
+        if (File.Exists(newPath))
+        {
+            UpdateStatus($"已有同名方案「{planName}」，换个名字再试");
+            return false;
+        }
+
+        try
+        {
+            CancelAutoSave();          // 先停掉防抖，别让还在排队的那次自动保存写回旧路径
+            File.Move(oldPath, newPath);
+            _filePath = newPath;
+            _autoSavePath = newPath;
+            _doc.Name = planName;      // 文件名会滤掉非法字符，标题跟着用同一份名字
+            _doc.Save(newPath);        // 新文件里写的也是新名字
+            _lastSavedJson = _doc.ToJson();
+            RememberPlan();
+            RefreshPlans();
+            PushToPreview();           // 总览那边同步方案身份，下次点编辑还是这一套
+            return true;
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"重命名方案失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 老版本改名只写了 JSON 里的 Name、没改文件名，下拉就停在旧名上。
+    /// 打开时把文件对回户型名；已经有同名方案就反过来认文件名，保证标题和下拉是同一个名字。
+    /// </summary>
+    private void HealPlanFileName()
+    {
+        if (_filePath is null || !IsPlanFilePath(_filePath)) return;
+
+        // 名字是空的（很老的文件）：直接认文件名，别拿空名去拼一个「户型.json」
+        if (string.IsNullOrWhiteSpace(_doc.Name))
+        {
+            _doc.Name = System.IO.Path.GetFileNameWithoutExtension(_filePath);
+            try { _doc.Save(_filePath); } catch { }
+            _lastSavedJson = _doc.ToJson();
+            return;
+        }
+
+        var want = FloorPlanDocument.PlanPath(_doc.Name);
+        if (string.Equals(want, _filePath, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (!File.Exists(want))
+        {
+            try
+            {
+                File.Move(_filePath, want);
+                _filePath = want;
+                _autoSavePath = want;
+                RememberPlan();
+                RefreshPlans();
+                return;
+            }
+            catch { /* 挪不动就退回认文件名 */ }
+        }
+
+        _doc.Name = System.IO.Path.GetFileNameWithoutExtension(_filePath);
+        try { _doc.Save(_filePath); } catch { /* 写不进去也不影响下次打开再对齐 */ }
+        _lastSavedJson = _doc.ToJson();
+    }
+
+    /// <summary>
+    /// 进编辑器前按总览当前选的方案对齐：同一套就不动（保留画布位置），
+    /// 不同就原地换过去——不能出现「预览看 A、点编辑进去是 B」。
+    /// </summary>
+    public void SyncToPlan(string? planName)
+    {
+        var name = string.IsNullOrWhiteSpace(planName) ? null : planName.Trim();
+        var want = name is null ? null : FloorPlanDocument.PlanPath(name);
+        if (string.Equals(want, _filePath, StringComparison.OrdinalIgnoreCase)) return;
+        if (want is null)
+        {
+            LoadDefaultPlan();
+            return;
+        }
+        if (!File.Exists(want)) return;   // 方案文件不在了：维持现状，别把人清空
+        LoadPlan(want);
+    }
+
+    /// <summary>
+    /// 退回预览前调用：把还没到点的那次自动保存当场补齐（不重复推预览，避免多画一遍），
+    /// 再把最新场景交出去，预览切回来就能直接出最新一版，不用等那 700ms 防抖。
+    /// </summary>
+    public FloorPlanScene CommitScene()
+    {
+        if (_autoSaveDebounce is not null)
+        {
+            CancelAutoSave();
+            AutoSaveNow(push: false);
+        }
+        return _doc.ToScene();
+    }
+
+    /// <summary>保存 / 切换方案后静默同步给 3D 总览（不切页、不抢焦点）。</summary>
+    private void PushToPreview()
+    {
+        try
+        {
+            SceneCommitted?.Invoke(_doc.ToScene());
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 3D 视图的显示开关不在这里改，编辑器只负责把场景推给总览。
+    /// </summary>
+    private void SyncViewChecks()
+    {
+    }
+
+    private async System.Threading.Tasks.Task SaveToAsync(string path)
+    {
+        CancelAutoSave();
+        try
+        {
+            var json = _doc.ToJson();
+            _doc.Save(path);
+            _filePath = path;
+            _autoSavePath = path;
+            _lastSavedJson = json;
+            RefreshPlans();
+            RememberPlan();
+            PushToPreview();   // 点保存即生效：写盘后立刻同步 3D
+            UpdateStatus($"已保存：{_doc.Name}");
+            SetSaveState("已保存");
+        }
+        catch (Exception ex)
+        {
+            SetSaveState("保存失败", failed: true);
+            UpdateStatus($"保存失败：{ex.Message}");
+        }
+        await System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    // ================= 实时保存（防抖） =================
+
+    /// <summary>
+    /// 每次改动只是「排个队」：停手 700ms 才真正写盘，连续画墙 / 拖家具只落一次。
+    /// 拖动过程中不落盘（避免把手抖的中间态写进文件），松手时再排一次。
+    /// </summary>
+    private void ScheduleAutoSave()
+    {
+        _autoSaveDebounce?.Dispose();
+        SetSaveState("保存中…");
+        _autoSaveDebounce = DispatcherTimer.RunOnce(() =>
+        {
+            _autoSaveDebounce = null;
+            if (_drag != DragMode.None) return;   // 松手时 OnCanvasReleased 会重排
+            AutoSaveNow();
+        }, AutoSaveDelay);
+    }
+
+    /// <summary>取消还没落地的防抖（换方案 / 手动保存前用，避免旧内容晚一步盖掉新文件）。</summary>
+    private void CancelAutoSave()
+    {
+        _autoSaveDebounce?.Dispose();
+        _autoSaveDebounce = null;
+    }
+
+    /// <summary>马上落盘：切方案、离开编辑器、关窗时把还没到点的那次补齐。</summary>
+    private void FlushAutoSave()
+    {
+        if (_autoSaveDebounce is null) return;
+        CancelAutoSave();
+        AutoSaveNow();
+    }
+
+    private void AutoSaveNow(bool push = true)
+    {
+        if (_autoSaving) return;
+        var json = _doc.ToJson();
+        if (string.Equals(json, _lastSavedJson, StringComparison.Ordinal))
+        {
+            SetSaveState("已保存");
+            return;
+        }
+
+        var path = _autoSavePath;
+        var created = false;
+        if (path is null)
+        {
+            // 新建的空白户型第一次落盘自动存成方案，绝不覆盖默认户型
+            path = UniquePlanPath(_doc.Name);
+            created = true;
+            // 方案名就是文件名：避重名时加了「 2」，标题也跟着叫这个名字，
+            // 不然下拉里挂着另一个名字，看着像改名没生效
+            var planName = System.IO.Path.GetFileNameWithoutExtension(path);
+            if (!string.Equals(planName, _doc.Name, StringComparison.Ordinal))
+            {
+                _doc.Name = planName;
+                json = _doc.ToJson();
+            }
+        }
+
+        try
+        {
+            _autoSaving = true;
+            _doc.Save(path);
+            _autoSavePath = path;
+            _lastSavedJson = json;
+            if (created)
+            {
+                _filePath = path;       // 自动建过方案后，工具栏「保存」直接覆盖它，不再反复弹起名框
+                RefreshPlans();
+                RememberPlan();         // 空白户型第一次落盘就有了身份，总览也跟着它
+            }
+            SetSaveState("已自动保存");
+            if (push) PushToPreview();   // 编辑器里改完，3D 总览看到的也是这一版
+        }
+        catch (Exception ex)
+        {
+            SetSaveState("保存失败", failed: true);
+            UpdateStatus($"自动保存失败：{ex.Message}");
+        }
+        finally
+        {
+            _autoSaving = false;
+        }
+    }
+
+    /// <summary>自动建方案时避开重名：未命名户型、未命名户型 2 …</summary>
+    private static string UniquePlanPath(string? name)
+    {
+        var baseName = string.IsNullOrWhiteSpace(name) ? "未命名户型" : name.Trim();
+        var path = FloorPlanDocument.PlanPath(baseName);
+        for (var i = 2; File.Exists(path); i++)
+            path = FloorPlanDocument.PlanPath($"{baseName} {i}");
+        return path;
+    }
+
+    /// <summary>底部状态条右侧的保存状态：保存中 / 已自动保存 / 保存失败。</summary>
+    private void SetSaveState(string text, bool failed = false)
+    {
+        if (AutoSaveHint is null) return;
+        AutoSaveHint.Text = text;
+        AutoSaveHint.Foreground = failed
+            ? new SolidColorBrush(Color.Parse("#FF8A8A"))
+            : BrushOf("Text3Brush", "#99A1B3");
+    }
+
+    /// <summary>关窗 / 收起工作区前，把还没到点的那次改动补写进文件。</summary>
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        FlushAutoSave();
+        IconStyleStore.Changed -= OnIconStyleChanged;
+        CustomIconStore.Changed -= OnCustomIconChanged;
+        if (_scalingRoot is not null)
+        {
+            _scalingRoot.ScalingChanged -= OnTopLevelScalingChanged;
+            _scalingRoot = null;
+        }
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        // 系统缩放改了要马上按新比例重画：位图像素尺寸和鼠标坐标都靠它对齐
+        _scalingRoot = TopLevel.GetTopLevel(this);
+        if (_scalingRoot is not null)
+        {
+            _scalingRoot.ScalingChanged -= OnTopLevelScalingChanged;
+            _scalingRoot.ScalingChanged += OnTopLevelScalingChanged;
+        }
+        // 图标风格 / 房间自定义图变了，房间清单里的图标跟着换，不用重开编辑器
+        IconStyleStore.Changed -= OnIconStyleChanged;
+        IconStyleStore.Changed += OnIconStyleChanged;
+        CustomIconStore.Changed -= OnCustomIconChanged;
+        CustomIconStore.Changed += OnCustomIconChanged;
+    }
+
+    private void OnTopLevelScalingChanged(object? sender, EventArgs e)
+    {
+        // 比例变了以后旧帧的 DPI / 像素尺寸都过期：清掉帧缓存按新比例重画一帧
+        ReleaseFrameCache();
+        RenderCanvas();
+    }
+
+    private void OnNewBlank(object? s, PointerPressedEventArgs e) => StartNewBlankPlan(fromOverview: false);
+
+    /// <summary>
+    /// 预览的方案下拉里点「新建方案」：本地先开一套空白户型，不立刻落盘；
+    /// 真有改动时再自动保存成方案，什么都没改就退出不会多出一个空方案。
+    /// </summary>
+    public void NewBlankPlan() => StartNewBlankPlan(fromOverview: true);
+
+    private void StartNewBlankPlan(bool fromOverview)
+    {
+        FlushAutoSave();         // 新建前把当前这份写完，不丢刚才的改动
+        PushHistory();
+        _doc = FloorPlanDocument.CreateBlank();
+        _doc.Name = "未命名户型";
+        NormalizeWallHeights();
+        NormalizeOpeningSizes();
+        SyncViewChecks();
+        _filePath = null;
+        _autoSavePath = null;              // 没名字：第一次改动时自动存成「未命名户型」方案
+        CancelAutoSave();
+        RefreshPlans();
+        ClearSelection();
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        BaseOpacitySlider.Value = 0.45;
+        LoadBaseBitmap();           // 先铺一张底图兜底，选图阶段取消也有东西可描
+        // 兜底底图会补 BaseImageScale，这一下不算用户改动，放到后面再记基线
+        _lastSavedJson = _doc.ToJson();
+        FitIfNeeded(force: true);
+        RenderCanvas();
+
+        // 新建户型直接从第一步「底图」开始：左侧切到底图页，底图自动沿用上次那张，
+        // 不再弹文件选择框；想换图再点「导入底图…」。
+        ShowPalette(BaseImagePalette);
+        UpdateStatus(_baseBitmap is not null
+            ? (fromOverview ? "已新建方案：改动后自动保存，已带上一次的底图，可以直接描墙" : "已新建空白户型：改动后自动保存，已带上一次的底图，可以直接描墙")
+            : (fromOverview ? "已新建方案：改动后自动保存，先导入一张底图，再开始描墙" : "已新建空白户型：改动后自动保存，先导入一张底图，再开始描墙"));
+    }
+
+    /// <summary>新建后还没落盘、也没改过任何东西：返回预览时不要把它当成一套新方案。</summary>
+    public bool IsUntouchedNewPlan =>
+        _filePath is null &&
+        _autoSavePath is null &&
+        string.Equals(_doc.ToJson(), _lastSavedJson, StringComparison.Ordinal);
+
+    // ================= 底图 =================
+
+    private async void OnImportBaseImage(object? s, PointerPressedEventArgs e)
+        => await PickBaseImageAsync();
+
+    /// <summary>弹出选图并把它当成描图底图；新建户型的自动引导也走这一条。</summary>
+    private async Task PickBaseImageAsync()
+    {
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
+        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择描图底图",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("图片") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp"] }
+            ]
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrEmpty(path)) return;
+
+        try
+        {
+            var bmp = SKBitmap.Decode(path);
+            if (bmp is null)
+            {
+                UpdateStatus("底图解析失败");
+                return;
+            }
+            PushHistory();
+            _baseBitmap?.Dispose();
+            _baseBitmap = bmp;
+            _doc.BaseImage = path;
+            _doc.UseRecentBaseImage = true;
+            _doc.BaseImageVisible = true;
+            _doc.BaseImageScale = _doc.Width / Math.Max(1, bmp.Width);
+            _doc.BaseImageRotation = 0;
+            _doc.BaseImageOffsetX = 0;
+            _doc.BaseImageOffsetY = 0;
+            FloorPlanBaseImageStore.Set(path);   // 记住这张：以后新建户型可以先从「上次的底图」取回
+            BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+            SyncBaseControls();
+            SyncBaseEye();
+            RenderCanvas();
+            UpdateStatus("底图已导入：先摆正（旋转 / 缩放），再做「尺寸比例校准」");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"导入失败：{ex.Message}");
+        }
+    }
+
+    private void LoadBaseBitmap()
+    {
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        var path = _doc.BaseImage;
+        if (string.IsNullOrEmpty(path))
+        {
+            // 没自己的底图就沿用最近一次选过的那张，不用每次手动挑
+            if (_doc.UseRecentBaseImage) LoadRecentBaseBitmap();
+            BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+            SyncBaseControls();
+            SyncBaseEye();
+            return;
+        }
+        try
+        {
+            if (!Path.IsPathRooted(path))
+            {
+                var alt = Path.Combine(AppPaths.Dir, path);
+                if (File.Exists(alt)) path = alt;
+            }
+            if (File.Exists(path)) _baseBitmap = SKBitmap.Decode(path);
+        }
+        catch { }
+        BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+        SyncBaseControls();
+        SyncBaseEye();
+    }
+
+    /// <summary>加载「上次选过的底图」；首次使用按户型宽度铺满，之后保留用户校准过的比例。</summary>
+    private bool LoadRecentBaseBitmap()
+    {
+        var path = FloorPlanBaseImageStore.LastPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        try
+        {
+            var bmp = SKBitmap.Decode(path);
+            if (bmp is null) return false;
+            _baseBitmap = bmp;
+            if (Math.Abs(_doc.BaseImageScale - 1) < 1e-9 && bmp.Width > 0)
+                _doc.BaseImageScale = _doc.Width / bmp.Width;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void OnBaseOpacityChanged()
+    {
+        var changed = Math.Abs(_doc.BaseImageOpacity - BaseOpacitySlider.Value) > 1e-6;
+        _doc.BaseImageOpacity = BaseOpacitySlider.Value;
+        BaseOpacityLabel.Text = $"{(int)(_doc.BaseImageOpacity * 100)}%";
+        RenderCanvas();
+        if (changed) ScheduleAutoSave();   // 透明度也属于户型设置，拖完自动存
+    }
+
+    /// <summary>底图旋转按 45° 一档：显示和存档都对齐到整档，避免出现 -30.8° 这种半成品角度。</summary>
+    private static int NormalizeBaseRotation(double deg)
+        => (int)(Math.Round(deg / 45.0, MidpointRounding.AwayFromZero) * 45);
+
+    /// <summary>
+    /// 底图旋转 / 缩放文案对齐当前户型：缩放以「按户型宽度铺满」为 100%，
+    /// 这样校准前后显示的比例不会跳。
+    /// </summary>
+    private void SyncBaseControls()
+    {
+        var rot = NormalizeBaseRotation(_doc.BaseImageRotation);
+        if (Math.Abs(_doc.BaseImageRotation - rot) > 1e-9) _doc.BaseImageRotation = rot;
+        BaseRotationLabel.Text = $"旋转 {rot}°";
+
+        var fit = FitBaseScale();
+        var zoom = fit > 0 ? Math.Clamp(Math.Round(_doc.BaseImageScale / fit * 100), 10, 300) : 100;
+        BaseZoomLabel.Text = $"缩放 {zoom:0}%";
+    }
+
+    /// <summary>底图按户型宽度铺满时的比例（米 / 像素）。</summary>
+    private double FitBaseScale()
+        => _baseBitmap is null ? 0 : _doc.Width / Math.Max(1, _baseBitmap.Width);
+
+    private void OnRotateBaseLeft(object? s, PointerPressedEventArgs e) => RotateBase(-45);
+
+    private void OnRotateBaseRight(object? s, PointerPressedEventArgs e) => RotateBase(45);
+
+    private void RotateBase(int delta)
+    {
+        if (_baseBitmap is null)
+        {
+            UpdateStatus("先导入底图再旋转");
+            return;
+        }
+
+        var next = NormalizeBaseRotation(_doc.BaseImageRotation) + delta;
+        // 角度是圆的：180° 和 -180° 是同一个方向，转到头就绕回去
+        while (next > 180) next -= 360;
+        while (next < -180) next += 360;
+        if (next == NormalizeBaseRotation(_doc.BaseImageRotation)) return;
+
+        PushHistory();
+        _doc.BaseImageRotation = next;
+        BaseRotationLabel.Text = $"旋转 {next}°";
+        RenderCanvas();
+        ScheduleAutoSave();
+        UpdateStatus($"底图旋转 {next}°");
+    }
+
+    private void OnZoomBaseOut(object? s, PointerPressedEventArgs e) => ZoomBase(-10);
+
+    private void OnZoomBaseIn(object? s, PointerPressedEventArgs e) => ZoomBase(10);
+
+    private void ZoomBase(int deltaPercent)
+    {
+        if (_baseBitmap is null)
+        {
+            UpdateStatus("先导入底图再缩放");
+            return;
+        }
+        var fit = FitBaseScale();
+        if (fit <= 0) return;
+
+        var pct = (int)Math.Round(_doc.BaseImageScale / fit * 100);
+        var next = Math.Clamp(pct + deltaPercent, 10, 300);
+        if (next == pct) return;
+
+        var newScale = fit * next / 100.0;
+        PushHistory();
+
+        // 以图片中心为锚点缩放：连点加减，底图不会整体跑偏
+        var cx = _doc.BaseImageOffsetX + _doc.BaseImageScale * _baseBitmap.Width / 2;
+        var cy = _doc.BaseImageOffsetY + _doc.BaseImageScale * _baseBitmap.Height / 2;
+        _doc.BaseImageScale = newScale;
+        _doc.BaseImageOffsetX = cx - newScale * _baseBitmap.Width / 2;
+        _doc.BaseImageOffsetY = cy - newScale * _baseBitmap.Height / 2;
+
+        BaseZoomLabel.Text = $"缩放 {next}%";
+        RenderCanvas();
+        ScheduleAutoSave();
+        UpdateStatus($"底图缩放 {next}%");
+    }
+
+    private void OnClearBaseImage(object? s, PointerPressedEventArgs e)
+    {
+        var hasCustom = !string.IsNullOrEmpty(_doc.BaseImage);
+        if (!hasCustom && (!_doc.UseRecentBaseImage || _baseBitmap is null)) return;
+        PushHistory();
+        _baseBitmap?.Dispose();
+        _baseBitmap = null;
+        _doc.BaseImage = null;
+        _doc.UseRecentBaseImage = false;
+        _doc.BaseImageVisible = true;
+        SyncBaseEye();
+        BaseOpacitySlider.Value = Math.Clamp(_doc.BaseImageOpacity, 0.1, 1);
+        SyncBaseControls();
+        RenderCanvas();
+        UpdateStatus("底图已清除");
+    }
+
+    /// <summary>一键换回最近一次选过的那张底图（清掉当前户型自己导入的）。</summary>
+    private void OnUseRecentBaseImage(object? s, PointerPressedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(FloorPlanBaseImageStore.LastPath) ||
+            !File.Exists(FloorPlanBaseImageStore.LastPath))
+        {
+            UpdateStatus("还没导入过底图：先点「导入底图…」选一张，之后就会记住它");
+            return;
+        }
+
+        PushHistory();
+        _doc.BaseImage = null;
+        _doc.UseRecentBaseImage = true;
+        _doc.BaseImageVisible = true;
+        _doc.BaseImageScale = 1;      // 重新按户型宽度铺满
+        _doc.BaseImageRotation = 0;
+        _doc.BaseImageOffsetX = 0;
+        _doc.BaseImageOffsetY = 0;
+        LoadBaseBitmap();
+        RenderCanvas();
+        UpdateStatus("已换回上次用的那张底图");
+    }
+
+    // ================= 户型设置 =================
+
+    /// <summary>点标题栏上的铅笔图标：直接弹出改名输入框。</summary>
+    private async void OnRenameDocPressed(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        var oldName = _doc.Name;
+        var input = await PromptAsync("重命名户型", "户型名称",
+            string.IsNullOrWhiteSpace(oldName) ? "新户型" : oldName);
+        if (input is null) return;
+        var name = input.Trim();
+        if (name.Length == 0 || name == oldName) return;
+        PushHistory();
+        _doc.Name = name;
+        if (!RenamePlanFileTo(name))
+        {
+            _doc.Name = oldName;   // 名字没改成：标题跟着回滚，别和下拉里的方案名对不上
+            UpdateGuide();
+            return;
+        }
+        MarkPropsDirty();
+        UpdateGuide();
+        UpdateStatus($"已重命名为「{_doc.Name}」");
+    }
+
+    private void OnSceneSettings(object? s, PointerPressedEventArgs e)
+    {
+        var dlg = new Window
+        {
+            Title = "户型设置",
+            Width = 320,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            CanResize = false,
+            Padding = new Thickness(16)
+        };
+        var name = new TextBox { Text = _doc.Name, Watermark = "户型名称" };
+        var subtitle = new TextBox { Text = _doc.Subtitle, Watermark = "副标题（面积等）" };
+        var w = Num(_doc.Width * 1000, 1000, 200000, 50, "0");
+        var d = Num(_doc.Depth * 1000, 1000, 200000, 50, "0");
+        var ok = new Button { Content = "确定", Margin = new Thickness(0, 12, 0, 0), HorizontalAlignment = HA.Right };
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock { Text = "名称", Foreground = BrushOf("Text2Brush","#99A1B3") });
+        panel.Children.Add(name);
+        panel.Children.Add(new TextBlock { Text = "副标题", Foreground = BrushOf("Text2Brush","#99A1B3") });
+        panel.Children.Add(subtitle);
+        panel.Children.Add(new TextBlock { Text = "宽度（毫米）", Foreground = BrushOf("Text2Brush","#99A1B3") });
+        panel.Children.Add(w);
+        panel.Children.Add(new TextBlock { Text = "深度（毫米）", Foreground = BrushOf("Text2Brush","#99A1B3") });
+        panel.Children.Add(d);
+        panel.Children.Add(ok);
+        dlg.Content = panel;
+        ok.Click += (_, _) =>
+        {
+            var oldName = _doc.Name;
+            var newName = (name.Text ?? "").Trim();
+            if (newName.Length == 0) newName = oldName;   // 名字留空就当没改
+            PushHistory();
+            _doc.Name = newName;
+            if (!RenamePlanFileTo(newName))
+            {
+                _doc.Name = oldName;
+                return;   // 留在弹窗里，换个名字再点确定
+            }
+            _doc.Subtitle = subtitle.Text ?? "";
+            _doc.Width = (double)(w.Value ?? (decimal)(_doc.Width * 1000)) / 1000.0;
+            _doc.Depth = (double)(d.Value ?? (decimal)(_doc.Depth * 1000)) / 1000.0;
+            FitIfNeeded(force: true);
+            RenderCanvas();
+            UpdateGuide();
+            dlg.Close();
+        };
+        if (HostWindow is { } host) dlg.Show(host);
+    }
+
+    // ================= 撤销 / 重做 =================
+
+    private void OnUndo(object? s, PointerPressedEventArgs e) => Undo();
+    private void OnRedo(object? s, PointerPressedEventArgs e) => Redo();
+
+    /// <summary>历史栈为空时把撤销 / 重做按钮置灰禁用，避免点了没反应。</summary>
+    private void UpdateHistoryButtons()
+    {
+        UndoBtn.IsEnabled = _undoStack.Count > 0;
+        RedoBtn.IsEnabled = _redoStack.Count > 0;
+    }
+
+    private void PushHistory()
+    {
+        _undoStack.Add(_doc.ToJson());
+        if (_undoStack.Count > 60) _undoStack.RemoveAt(0);
+        _redoStack.Clear();
+        if (_drag != DragMode.None) _dragTouched = true;
+        UpdateHistoryButtons();
+        ScheduleAutoSave();   // 每次改动都排一次自动保存
+    }
+
+    private void Undo()
+    {
+        if (_undoStack.Count == 0) return;
+        _redoStack.Add(_doc.ToJson());
+        _doc = FloorPlanDocument.FromJson(_undoStack[^1]);
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        NormalizeWallHeights();
+        NormalizeOpeningSizes();
+        SyncViewChecks();
+        HealPlanFileName();   // 撤销 / 重做可能把名字退回去：文件名跟着回到同一个名字
+        ClearSelection();
+        LoadBaseBitmap();
+        var chainBack = StepBackWallChainAfterUndo();
+        RenderCanvas();
+        UpdateHistoryButtons();
+        ScheduleAutoSave();
+        UpdateStatus(chainBack ? "已撤销，端点退到上一处转角" : "已撤销");
+    }
+
+    /// <summary>
+    /// 撤销时画墙的半成品状态也要跟着退：端点退到上一段墙的终点，
+    /// 已经退到这条链的起点就说明这次起笔白点了，直接取消。
+    /// </summary>
+    private bool StepBackWallChainAfterUndo()
+    {
+        if (!_wallChain) return false;
+        if (_wallChainPath.Count > 1)
+        {
+            _wallChainPath.RemoveAt(_wallChainPath.Count - 1);
+            _wallLast = _wallChainPath[^1];
+            return true;
+        }
+
+        _wallChain = false;
+        _wallChainPath.Clear();
+        return false;
+    }
+
+    private void Redo()
+    {
+        if (_redoStack.Count == 0) return;
+        _undoStack.Add(_doc.ToJson());
+        _doc = FloorPlanDocument.FromJson(_redoStack[^1]);
+        _redoStack.RemoveAt(_redoStack.Count - 1);
+        NormalizeWallHeights();
+        NormalizeOpeningSizes();
+        SyncViewChecks();
+        HealPlanFileName();   // 重做把名字改回去时，文件名也跟着对齐
+        ClearSelection();
+        LoadBaseBitmap();
+        RenderCanvas();
+        UpdateHistoryButtons();
+        ScheduleAutoSave();
+        UpdateStatus("已重做");
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            // Ctrl+Shift+Z 与 Ctrl+Y 都算重做
+            if (e.Key == Key.Z && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            {
+                Redo();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Z)
+            {
+                Undo();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Y)
+            {
+                Redo();
+                e.Handled = true;
+                return;
+            }
+        }
+        if (e.Key == Key.Escape && _tool is "furniture" or "device" or "door")
+        {
+            // 选好家具/设备还没放：Esc 直接退出放置状态，画布不再跟着鼠标飘预览
+            _pointerMeters = null;
+            SelectTool("select");
+            RenderCanvas();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _drag == DragMode.DrawDoor)
+        {
+            _doorDragWall = null;
+            _drag = DragMode.None;
+            RenderCanvas();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _wallChain)
+        {
+            EndWallChain();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.R && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            // 输入框里按 R 是打字，不抢
+            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+            if (focused is not (TextBox or NumericUpDown or ComboBox))
+            {
+                if (_tool == "furniture" && _furnitureChosen)
+                {
+                    _placeFlipped = !_placeFlipped;
+                    RenderCanvas();
+                    UpdateStatus(_placeFlipped
+                        ? "放置朝向：反面（宽深不变，再按 R 翻回正面）"
+                        : "放置朝向：正面（宽深不变）");
+                    e.Handled = true;
+                    return;
+                }
+                if (_selection is { Type: "furniture", Index: var rotIndex }
+                    && rotIndex >= 0 && rotIndex < _doc.Furniture.Count)
+                {
+                    var target = _doc.Furniture[rotIndex];
+                    MarkPropsDirty();
+                    target.Flipped = !target.Flipped;
+                    BuildProps();
+                    RenderCanvas();
+                    UpdateStatus(target.Flipped
+                        ? "家具已翻到反面；宽深没有变化"
+                        : "家具已翻回正面；宽深没有变化");
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+        if (e.Key == Key.Delete && _selection is { } sel)
+        {
+            PushHistory();
+            DeleteItem(sel);
+            ClearSelection();
+            RenderCanvas();
+            UpdateStatus("已删除");
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    // ================= 视图与坐标 =================
+
+    private Point PixelToMeters(Point p) => new((p.X - _pan.X) / _scale, (p.Y - _pan.Y) / _scale);
+
+    private static double Snap(double v) => Math.Round(v * 10) / 10;
+
+    /// <summary>
+    /// 连续画墙的落点吸附：只吸「已有墙的端点 / 横纵墙交叉点 / 本链起点」，
+    /// 容差按屏幕像素算；吸不到就原样返回鼠标点——点哪里就从哪里画。
+    /// </summary>
+    private Point SnapChainPoint(Point m)
+    {
+        var tol = 10 / _scale;
+        Point best = m;
+        var bestD = tol;
+
+        void Consider(double x, double y)
+        {
+            var d = Math.Sqrt((x - m.X) * (x - m.X) + (y - m.Y) * (y - m.Y));
+            if (d < bestD) { bestD = d; best = new Point(x, y); }
+        }
+
+        if (_wallChain) Consider(_wallChainStart.X, _wallChainStart.Y);
+        foreach (var w in _doc.Walls)
+        {
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (w.AlongX) { Consider(lo, w.At); Consider(hi, w.At); }
+            else { Consider(w.At, lo); Consider(w.At, hi); }
+
+            // 落在已有墙线上（T 字接头）：把鼠标投影到墙线，点击即封口，不留缝
+            var (qx, qy) = w.AlongX
+                ? (Math.Clamp(m.X, lo, hi), w.At)
+                : (w.At, Math.Clamp(m.Y, lo, hi));
+            var d2 = Math.Sqrt((qx - m.X) * (qx - m.X) + (qy - m.Y) * (qy - m.Y));
+            if (d2 < tol * 0.7 && d2 < bestD) { bestD = d2; best = new Point(qx, qy); }
+        }
+        // 横墙 × 纵墙的交叉点：封口用
+        foreach (var h in _doc.Walls)
+        {
+            if (!h.AlongX) continue;
+            var hlo = Math.Min(h.From, h.To);
+            var hhi = Math.Max(h.From, h.To);
+            foreach (var v in _doc.Walls)
+            {
+                if (v.AlongX) continue;
+                var vlo = Math.Min(v.From, v.To);
+                var vhi = Math.Max(v.From, v.To);
+                if (v.At >= hlo - 0.02 && v.At <= hhi + 0.02 && h.At >= vlo - 0.02 && h.At <= vhi + 0.02)
+                    Consider(v.At, h.At);
+            }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 斜向落点是否要拆成转角：偏离主线不足 22 屏幕像素时只取投影点，
+    /// 不再另外补一小段垂直墙——否则画完就会看到"多出来一截"。
+    /// </summary>
+    private (Point End, bool Corner) ChainEndpoint(Point target)
+    {
+        var dx = target.X - _wallLast.X;
+        var dy = target.Y - _wallLast.Y;
+        var along = Math.Abs(dx) >= Math.Abs(dy);
+        var minorPx = Math.Min(Math.Abs(dx), Math.Abs(dy)) * _scale;
+        var end = along ? new Point(target.X, _wallLast.Y) : new Point(_wallLast.X, target.Y);
+        return (end, minorPx > 22);
+    }
+
+    /// <summary>从链上当前点向目标点落一段墙：保持横平竖直，明显斜向的目标才拆成 L 形两段。</summary>
+    private void CommitWallTo(Point target)
+    {
+        var dx = target.X - _wallLast.X;
+        var dy = target.Y - _wallLast.Y;
+        if (Math.Abs(dx) < 0.05 && Math.Abs(dy) < 0.05)
+        {
+            EndWallChain();
+            return;
+        }
+        PushHistory();
+        var (end, corner) = ChainEndpoint(target);
+        var stub = Math.Abs(end.X - target.X) + Math.Abs(end.Y - target.Y);
+        if (corner && stub >= 0.05)
+        {
+            AddWallSegment(_wallLast, end);
+            AddWallSegment(end, target);
+            _wallLast = target;
+        }
+        else
+        {
+            AddWallSegment(_wallLast, end);
+            _wallLast = end;
+        }
+        _wallChainPath.Add(_wallLast);
+        NormalizeWallNetwork();
+        // 交叉处收掉短尾巴后，链尾跟着落到真实的墙端点上，下一段不会从空中起笔
+        _wallLast = NearestWallEndpoint(_wallLast, 0.12);
+        if (_wallChainPath.Count > 0) _wallChainPath[^1] = _wallLast;
+        ClearSelection();
+        RenderCanvas();
+        UpdateStatus("已落一段墙");
+    }
+
+    /// <summary>层高的默认值：取值与 3D 样张（ZiJing C2）的剖切高度一致。</summary>
+    private const double DefaultWallHeight = 1.05;
+
+    /// <summary>当前方案的层高：读档时按第一面墙统一，编辑器里不再单独提供修改入口。</summary>
+    private double _wallHeight = DefaultWallHeight;
+
+    /// <summary>
+    /// 把当前方案的每一段墙都压到同一个层高。老文件里每面墙可能各存各的高度，
+    /// 以第一面墙为准统一，避免同一个方案里出现高低墙。
+    /// </summary>
+    private void NormalizeWallHeights()
+    {
+        var h = _doc.Walls.Count > 0 ? _doc.Walls[0].Height : _doc.WallHeight;
+        if (h < 0.4 || h > 8)
+        {
+            h = DefaultWallHeight;
+        }
+
+        _wallHeight = h;
+        _doc.WallHeight = h;
+        foreach (var w in _doc.Walls) w.Height = h;
+        NormalizeCabinetHeights();
+        // 老方案里家具常常正好摆在墙中线上：2D 看不出来，3D 里就是半个墙厚的穿模
+        var nudged = false;
+        foreach (var f in _doc.Furniture)
+        {
+            nudged |= PushFurnitureOutOfWalls(f);
+        }
+        if (nudged)
+        {
+            ScheduleAutoSave();
+        }
+    }
+
+    /// <summary>到顶柜：衣柜、书架这类应该贴着层高的柜子，高度不做 2 米出头的死数字。</summary>
+    private static bool IsFullHeightCabinet(string? kind) => FloorPlanDocument.IsFullHeightCabinet(kind);
+
+    /// <summary>
+    /// 到顶柜的高度对齐层高。老方案里衣柜存的是 2.0、书架 2.1，层高只有 1.05 时
+    /// 会顶出墙一大截，3D 里就是一根竖着的白柱子 —— 柜子没做进墙里，看着像渲染错乱。
+    /// </summary>
+    private void NormalizeCabinetHeights()
+    {
+        var h = Math.Round(_wallHeight, 2);
+        var changed = false;
+        foreach (var f in _doc.Furniture)
+        {
+            if (!IsFullHeightCabinet(f.Kind))
+            {
+                continue;
+            }
+
+            if (f.H > h + 0.005)
+            {
+                f.H = h;
+                changed = true;
+            }
+
+            // 到顶柜从地面起：离地高度不为 0 的话柜子会悬空
+            if (f.Z > 0.005)
+            {
+                f.Z = 0;
+                changed = true;
+            }
+        }
+
+        // 打开老方案时这里会真的改到数据，顺手落盘一次，别让 2D 和 3D 各存一份高度
+        if (changed)
+        {
+            ScheduleAutoSave();
+        }
+    }
+
+    /// <summary>
+    /// 老方案里可能存着比类型上限还宽的门窗（早期可以随便拖），
+    /// 打开/撤销时把门居中收到 1.2m 内；窗户不设上限，多宽的洞口都保留。
+    /// </summary>
+    private void NormalizeOpeningSizes()
+    {
+        foreach (var wall in _doc.Walls)
+        {
+            var lo = Math.Min(wall.From, wall.To);
+            var hi = Math.Max(wall.From, wall.To);
+            foreach (var op in wall.Openings)
+            {
+                // 老方案只有 Kind：读档时把大门 / 室内门 / 窗户的大类补上，之后同步只认同类
+                op.Category ??= op.ResolveCategory();
+                var isWin = string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase);
+                // 老方案没写窗型：按窗台标高回推，压到 0 的窗户就是落地窗
+                if (isWin)
+                {
+                    op.FloorWindow = op.Sill <= 0.02;
+                    continue;   // 窗户不限宽，只受墙长约束
+                }
+                const double limit = 1.2;
+                var from = Math.Min(op.From, op.To);
+                var to = Math.Max(op.From, op.To);
+                if (to - from <= limit + 0.001) continue;
+                var width = Math.Min(limit, Math.Max(0.35, hi - lo - 0.1));
+                var center = (from + to) / 2;
+                from = Math.Clamp(center - width / 2, lo + 0.05, hi - 0.05 - width);
+                op.From = Math.Round(from, 3);
+                op.To = Math.Round(from + width, 3);
+            }
+        }
+    }
+
+    private void AddWallSegment(Point a, Point b)
+    {
+        if (Math.Abs(a.X - b.X) >= Math.Abs(a.Y - b.Y))
+        {
+            if (Math.Abs(a.X - b.X) < 0.05) return;
+            _doc.Walls.Add(new FloorPlanDocument.WallDto
+            {
+                AlongX = true,
+                At = Math.Round(a.Y, 2),
+                From = Math.Round(Math.Min(a.X, b.X), 2),
+                To = Math.Round(Math.Max(a.X, b.X), 2),
+                Height = _wallHeight
+            });
+        }
+        else
+        {
+            if (Math.Abs(a.Y - b.Y) < 0.05) return;
+            _doc.Walls.Add(new FloorPlanDocument.WallDto
+            {
+                AlongX = false,
+                At = Math.Round(a.X, 2),
+                From = Math.Round(Math.Min(a.Y, b.Y), 2),
+                To = Math.Round(Math.Max(a.Y, b.Y), 2),
+                Height = _wallHeight
+            });
+        }
+    }
+
+    private void EndWallChain()
+    {
+        if (!_wallChain) return;
+        _wallChain = false;
+        _wallChainPath.Clear();
+        var rooms = SyncAutoRooms();
+        RenderCanvas();
+        UpdateStatus(rooms > 0
+            ? $"本段墙体已结束，按墙围出 {rooms} 块地面；再单击可开始新的一段"
+            : "本段墙体已结束；再单击可开始新的一段");
+    }
+
+    /// <summary>回到本链起点：点下去就把轮廓收口，并结束这一段。</summary>
+    private void CloseWallChain()
+    {
+        if (!_wallChain) return;
+        PushHistory();
+        if (Math.Abs(_wallLast.X - _wallChainStart.X) + Math.Abs(_wallLast.Y - _wallChainStart.Y) >= 0.05)
+            AddWallSegment(_wallLast, _wallChainStart);
+        NormalizeWallNetwork();
+        _wallChain = false;
+        _wallChainPath.Clear();
+        ClearSelection();
+        var rooms = SyncAutoRooms();
+        RenderCanvas();
+        UpdateStatus(rooms > 0
+            ? $"轮廓已闭合，按墙围出 {rooms} 块地面"
+            : "轮廓已闭合；再单击可开始新的一段");
+    }
+
+    /// <summary>落点是否已经吸回本链起点（吸附过就是精确相等）。</summary>
+    private bool NearChainStart(Point p) =>
+        Math.Abs(p.X - _wallChainStart.X) < 0.02 && Math.Abs(p.Y - _wallChainStart.Y) < 0.02;
+
+    /// <summary>
+    /// 墙体画完后按围出来的封闭区域分房间：已经有房间覆盖的区域跳过，
+    /// 手动删掉的自动房间也记在案上不再补回来。
+    /// </summary>
+    private int SyncAutoRooms()
+    {
+        var regions = FloorPlanDocument.WallEnclosedRegions(_doc.Walls);
+        if (regions.Count == 0) return 0;
+        var added = 0;
+        foreach (var region in regions)
+        {
+            if (region.Length < 3) continue;
+            var probe = RepresentativePoint(region);
+            var key = $"{Math.Round(probe.X, 1):0.0}|{Math.Round(probe.Y, 1):0.0}";
+            if (_autoRoomSuppressed.Contains(key)) continue;
+            if (_doc.Rooms.Any(r => r.Polygon.Count >= 3 && PointInPolygon(probe, r.Polygon))) continue;
+
+            var n = _doc.Rooms.Count + 1;
+            var room = new FloorPlanDocument.RoomDto
+            {
+                Id = $"auto_{DateTime.Now:HHmmss}_{n}",
+                // 内部只当地面区域用：不显示名字、不参与任何房间交互
+                Name = "",
+                ShowLabel = false,
+                Pattern = "Wood",
+                // 所有区域同一个地面色，铺出来是整片连续地面，看不出「分了几个房间」
+                FloorColor = FloorColors[0]
+            };
+            room.Polygon.AddRange(region.Select(p => new FloorPlanDocument.PointDto(Math.Round(p.X, 3), Math.Round(p.Y, 3))));
+            _doc.Rooms.Add(room);
+            added++;
+        }
+
+        return added;
+    }
+
+    /// <summary>房间名落点：拖进来时记的位置优先，老房间仍用区域重心。</summary>
+    private static Point RoomLabelPoint(FloorPlanDocument.RoomDto room) =>
+        room.LabelX is { } x && room.LabelY is { } y
+            ? new Point(x, y)
+            : RepresentativePoint(room.Polygon);
+
+    /// <summary>多边形里的一个代表点：优先面积重心，落在凹口外时退回外接框中心 / 顶点均值。</summary>
+    private static Point RepresentativePoint(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        double a = 0, cx = 0, cy = 0;
+        for (var i = 0; i < poly.Count; i++)
+        {
+            var p = poly[i];
+            var q = poly[(i + 1) % poly.Count];
+            var cross = p.X * q.Y - q.X * p.Y;
+            a += cross;
+            cx += (p.X + q.X) * cross;
+            cy += (p.Y + q.Y) * cross;
+        }
+
+        if (Math.Abs(a) > 1e-6)
+        {
+            var c = new Point(cx / (3 * a), cy / (3 * a));
+            if (PointInPolygon(c, poly)) return c;
+        }
+
+        var center = new Point((poly.Min(p => p.X) + poly.Max(p => p.X)) / 2,
+            (poly.Min(p => p.Y) + poly.Max(p => p.Y)) / 2);
+        if (PointInPolygon(center, poly)) return center;
+        return new Point(poly.Average(p => p.X), poly.Average(p => p.Y));
+    }
+
+    /// <summary>把同一槽线上相接或重叠的墙体并成一段，门洞随之汇总。</summary>
+    private int MergeWalls()
+    {
+        var merged = 0;
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (var i = 0; i < _doc.Walls.Count && !changed; i++)
+            {
+                for (var j = i + 1; j < _doc.Walls.Count; j++)
+                {
+                    var a = _doc.Walls[i];
+                    var b = _doc.Walls[j];
+                    if (a.AlongX != b.AlongX) continue;
+                    if (Math.Abs(a.At - b.At) > 0.03) continue;
+
+                    var alo = Math.Min(a.From, a.To);
+                    var ahi = Math.Max(a.From, a.To);
+                    var blo = Math.Min(b.From, b.To);
+                    var bhi = Math.Max(b.From, b.To);
+                    if (bhi < alo - 0.1 || blo > ahi + 0.1) continue;
+
+                    // 只是端点相碰、而且这个点上还挂着垂直墙：这是 T / 十字接口，不能把两段共线墙并回去，
+                    // 否则刚在交叉处切开的节点又会被抹平，端点就再也拉不动了。
+                    var shared = double.NaN;
+                    if (Math.Abs(bhi - alo) < 0.005) shared = alo;
+                    else if (Math.Abs(ahi - blo) < 0.005) shared = ahi;
+                    if (!double.IsNaN(shared))
+                    {
+                        var jx = a.AlongX ? shared : a.At;
+                        var jy = a.AlongX ? a.At : shared;
+                        if (HasPerpendicularWallAt(jx, jy, a, b)) continue;
+                    }
+
+                    a.From = Math.Min(alo, blo);
+                    a.To = Math.Max(ahi, bhi);
+                    a.At = Math.Round((a.At + b.At) / 2, 3);
+                    a.Thickness = Math.Max(a.Thickness, b.Thickness);
+                    a.Height = _wallHeight;
+                    foreach (var op in b.Openings)
+                    {
+                        if (!a.Openings.Any(o => Math.Abs(o.From - op.From) < 0.02 && Math.Abs(o.To - op.To) < 0.02))
+                            a.Openings.Add(op);
+                    }
+                    a.Openings = a.Openings.OrderBy(o => o.From).ToList();
+                    _doc.Walls.RemoveAt(j);
+                    merged++;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return merged;
+    }
+
+    /// <summary>
+    /// 墙体网络的收口：先把垂直相交的墙在交点处切开（T 形 / 十字都变成共享端点），
+    /// 再把同线相接或重叠的墙并成一段。切开后再并共线墙时，接口上的垂直墙会被保留。
+    /// 门洞跨过切点时宁可这一刀不切，避免把一扇门切成两半。
+    /// </summary>
+    private int NormalizeWallNetwork()
+    {
+        DropDegenerateWalls();
+        var split = SplitWallIntersections();
+        var merged = MergeWalls();
+        DropDegenerateWalls();
+        return split + merged;
+    }
+
+    /// <summary>这个交点（米）上有没有除了 a、b 以外的垂直墙端点。</summary>
+    private bool HasPerpendicularWallAt(double x, double y,
+        FloorPlanDocument.WallDto a, FloorPlanDocument.WallDto b)
+    {
+        var p = new Point(x, y);
+        foreach (var w in _doc.Walls)
+        {
+            if (ReferenceEquals(w, a) || ReferenceEquals(w, b)) continue;
+            if (w.AlongX == a.AlongX) continue;
+            var (s, e) = WallEnds(w);
+            if (NearPoint(s, p) || NearPoint(e, p)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>把所有垂直墙的交叉点收集起来，一次性切分。返回新增的墙段数。</summary>
+    private int SplitWallIntersections()
+    {
+        var cuts = new Dictionary<FloorPlanDocument.WallDto, List<double>>();
+        void AddCut(FloorPlanDocument.WallDto w, double at)
+        {
+            if (!cuts.TryGetValue(w, out var list)) cuts[w] = list = new List<double>();
+            list.Add(at);
+        }
+
+        for (var i = 0; i < _doc.Walls.Count; i++)
+        {
+            var a = _doc.Walls[i];
+            for (var j = i + 1; j < _doc.Walls.Count; j++)
+            {
+                var b = _doc.Walls[j];
+                if (a.AlongX == b.AlongX) continue;
+                var h = a.AlongX ? a : b;
+                var v = a.AlongX ? b : a;
+                var hlo = Math.Min(h.From, h.To);
+                var hhi = Math.Max(h.From, h.To);
+                var vlo = Math.Min(v.From, v.To);
+                var vhi = Math.Max(v.From, v.To);
+                if (v.At < hlo - 0.015 || v.At > hhi + 0.015) continue;
+                if (h.At < vlo - 0.015 || h.At > vhi + 0.015) continue;
+
+                // 已经顶在端点上就不切；只有真的穿进墙身才需要一刀。
+                if (v.At > hlo + 0.02 && v.At < hhi - 0.02) AddCut(h, v.At);
+                if (h.At > vlo + 0.02 && h.At < vhi - 0.02) AddCut(v, h.At);
+            }
+        }
+
+        if (cuts.Count == 0) return 0;
+
+        var rebuilt = new List<FloorPlanDocument.WallDto>(_doc.Walls.Count + cuts.Count);
+        var added = 0;
+        foreach (var wall in _doc.Walls)
+        {
+            if (!cuts.TryGetValue(wall, out var list))
+            {
+                rebuilt.Add(wall);
+                continue;
+            }
+
+            var parts = SplitWallAt(wall, list);
+            if (parts.Count <= 1)
+            {
+                rebuilt.Add(wall);
+                continue;
+            }
+            rebuilt.AddRange(parts);
+            added += parts.Count - 1;
+        }
+
+        _doc.Walls.Clear();
+        _doc.Walls.AddRange(rebuilt);
+        return added;
+    }
+
+    /// <summary>
+    /// 按若干坐标切一段墙。切口落在门洞里就跳过；两边不足 10 cm 的短尾巴直接收掉，
+    /// 这样拖过头一点也会自动停在交叉处，不会留一截小尾巴。
+    /// </summary>
+    private List<FloorPlanDocument.WallDto> SplitWallAt(
+        FloorPlanDocument.WallDto wall, List<double> rawCuts)
+    {
+        var lo = Math.Min(wall.From, wall.To);
+        var hi = Math.Max(wall.From, wall.To);
+        var valid = rawCuts
+            .Where(c => c > lo + 0.02 && c < hi - 0.02)
+            .Where(c => !wall.Openings.Any(op =>
+            {
+                var of = Math.Min(op.From, op.To);
+                var ot = Math.Max(op.From, op.To);
+                return c > of + 0.01 && c < ot - 0.01;
+            }))
+            .Select(c => Math.Round(c, 3))
+            .Distinct()
+            .OrderBy(c => c)
+            .ToList();
+        if (valid.Count == 0) return new List<FloorPlanDocument.WallDto> { wall };
+
+        var bounds = new List<double> { lo };
+        bounds.AddRange(valid);
+        bounds.Add(hi);
+
+        var parts = new List<FloorPlanDocument.WallDto>(bounds.Count - 1);
+        var reversed = wall.From > wall.To;
+        for (var i = 0; i < bounds.Count - 1; i++)
+        {
+            var a = bounds[i];
+            var b = bounds[i + 1];
+            if (b - a < 0.01) continue;
+            // 收口：只收两端不足 10 cm 的小尾巴，中间段再短也是结构的一部分。
+            if ((i == 0 || i == bounds.Count - 2) && b - a < 0.10) continue;
+
+            var seg = new FloorPlanDocument.WallDto
+            {
+                AlongX = wall.AlongX,
+                At = wall.At,
+                Thickness = wall.Thickness,
+                Height = wall.Height,
+                Material = wall.Material,
+                From = reversed ? b : a,
+                To = reversed ? a : b
+            };
+
+            foreach (var op in wall.Openings)
+            {
+                var of = Math.Min(op.From, op.To);
+                var ot = Math.Max(op.From, op.To);
+                if (of < a - 0.001 || ot > b + 0.001) continue;
+                seg.Openings.Add(new FloorPlanDocument.OpeningDto
+                {
+                    From = reversed ? op.To : op.From,
+                    To = reversed ? op.From : op.To,
+                    Sill = op.Sill,
+                    Top = op.Top,
+                    Kind = op.Kind,
+                    HingeAtEnd = reversed ? !op.HingeAtEnd : op.HingeAtEnd,
+                    Side = op.Side,
+                    FloorWindow = op.FloorWindow,
+                    Category = op.Category
+                });
+            }
+
+            parts.Add(seg);
+        }
+
+        return parts.Count >= 2 ? parts : new List<FloorPlanDocument.WallDto> { wall };
+    }
+
+    private (double X0, double Y0, double X1, double Y1) ContentBounds()
+    {
+        double x0 = _doc.MinX, y0 = _doc.MinY, x1 = _doc.MinX + _doc.Width, y1 = _doc.MinY + _doc.Depth;
+        var any = false;
+        void Ext(double x, double y)
+        {
+            if (!any) { x0 = x; y0 = y; x1 = x; y1 = y; any = true; }
+            else { x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); }
+        }
+        foreach (var r in _doc.Rooms)
+            foreach (var p in r.Polygon) Ext(p.X, p.Y);
+        foreach (var w in _doc.Walls)
+        {
+            if (w.AlongX) { Ext(w.From, w.At); Ext(w.To, w.At); }
+            else { Ext(w.At, w.From); Ext(w.At, w.To); }
+        }
+        foreach (var f in _doc.Furniture) { Ext(f.X, f.Y); Ext(f.X + f.W, f.Y + f.D); }
+        foreach (var dv in _doc.Devices) { Ext(dv.X - 1, dv.Y - 1); Ext(dv.X + 1, dv.Y + 1); }
+        // 始终并入户型声明边界
+        Ext(_doc.MinX, _doc.MinY);
+        Ext(_doc.MinX + _doc.Width, _doc.MinY + _doc.Depth);
+        return (x0, y0, x1, y1);
+    }
+
+    private void FitIfNeeded(bool force = false)
+    {
+        if (!force && _fitted) return;
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10) return;
+        ResetPanVisual();   // 重新定位前丢掉未提交的平移
+        var (x0, y0, x1, y1) = ContentBounds();
+        var pad = 1.2;
+        var w = Math.Max(1, x1 - x0) + pad * 2;
+        var h = Math.Max(1, y1 - y0) + pad * 2;
+        _scale = Math.Clamp(Math.Min(b.Width / w, b.Height / h), 15, 220);
+        _pan = new Point(
+            (b.Width - w * _scale) / 2 - (x0 - pad) * _scale,
+            (b.Height - h * _scale) / 2 - (y0 - pad) * _scale);
+        _defaultScale = _scale;
+        _fitted = true;
+        RefreshZoomLabel();
+        RenderCanvas();
+    }
+
+    // ---------- 画布缩放 ----------
+
+    private void OnZoomIn(object? s, PointerPressedEventArgs e) => ZoomBy(1.25);
+
+    private void OnZoomOut(object? s, PointerPressedEventArgs e) => ZoomBy(1 / 1.25);
+
+    /// <summary>一键恢复默认：缩放和平移都回到「适应窗口」的初始视图。</summary>
+    private void OnZoomReset(object? s, PointerPressedEventArgs e)
+    {
+        _fitted = false;
+        FitIfNeeded(force: true);
+        UpdateStatus("视图已恢复默认（适应窗口）");
+    }
+
+    /// <summary>按按钮缩放：以画布中心为锚点放大 / 缩小，和滚轮缩放手感一致。</summary>
+    private void ZoomBy(double factor)
+    {
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10) return;
+        ResetPanVisual();
+        var center = new Point(b.Width / 2, b.Height / 2);
+        var before = PixelToMeters(center);
+        _scale = Math.Clamp(_scale * factor, 15, 400);
+        _pan = new Point(center.X - before.X * _scale, center.Y - before.Y * _scale);
+        RefreshZoomLabel();
+        RenderCanvas();
+    }
+
+    /// <summary>百分比按「默认视图」算 100%，放大缩小一眼能看出偏了多少。</summary>
+    private void RefreshZoomLabel()
+    {
+        if (ZoomPercentText is null) return;
+        var pct = _defaultScale > 1 ? _scale / _defaultScale * 100 : 100;
+        ZoomPercentText.Text = $"{pct:0}%";
+    }
+
+    // ================= 画布渲染 =================
+
+    // ---------- 主题刷子（属性面板跟随明暗主题） ----------
+
+    private IBrush BrushOf(string key, string fallback)
+    {
+        // 必须带具体主题去查：Avalonia 11.3 不带 ThemeVariant 的 TryFindResource 只按
+        // ThemeVariant.Default 找，Dark / Light 主题字典里的键一个都命中不了，代码里建的
+        // 控件就会全部落到深色兜底值上——浅色主题下白字压白卡，看不见。
+        var variant = ThemeStore.CurrentVariant;
+        if (this.TryFindResource(key, variant, out var local) && local is IBrush lb) return lb;
+        if (Application.Current is { } app && app.TryGetResource(key, variant, out var global) && global is IBrush gb) return gb;
+        return new SolidColorBrush(Color.Parse(fallback));
+    }
+
+    /// <summary>从页面资源里取一枚图标几何（24 网格、已居中）。</summary>
+    private Geometry? Geo(string key)
+        => this.TryFindResource(key, out var local) && local is Geometry g ? g : null;
+
+    /// <summary>按图标规范造线稿图标：24 网格、1.8 描边，只整体缩放到目标尺寸，不再单独改线宽。</summary>
+    private Control Icon(string key, double size, IBrush stroke) => new Viewbox
+    {
+        Width = size,
+        Height = size,
+        VerticalAlignment = VA.Center,
+        Child = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geo(key),
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.None,
+            Stroke = stroke,
+            StrokeThickness = 1.8,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            Fill = null
+        }
+    };
+
+    // ---------- 画布配色：跟随应用明暗主题 ----------
+
+    private sealed record CanvasPalette(
+        SKColor Background,
+        SKColor GridMinor,
+        SKColor GridMajor,
+        SKColor GridAxis,
+        SKColor Boundary,
+        SKColor RoomStroke,
+        SKColor WallGlass,
+        SKColor WallGlassLine,
+        SKColor WallSolid,
+        SKColor WallSolidLine,
+        SKColor FurnFill,
+        SKColor FurnStroke,
+        SKColor FurnLabel,
+        SKColor DeviceOff,
+        SKColor DeviceOn,
+        SKColor DeviceLine,
+        SKColor DeviceLabel,
+        SKColor RoomLabel,
+        SKColor Selection,
+        SKColor Preview,
+        SKColor WallStroke,
+        SKColor OpeningDoor,
+        SKColor OpeningWindow,
+        SKColor Divider);
+
+    private static readonly CanvasPalette DarkPalette = new(
+        new SKColor(0x10, 0x14, 0x2A),      // 画布地面：蓝紫极光的深靛底
+        new SKColor(0x8F, 0x9B, 0xFF, 0x10),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x1C),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x38),
+        new SKColor(0x3A, 0x42, 0x70),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x3D),
+        new SKColor(0x6F, 0x7C, 0xFF, 0x50),
+        new SKColor(0xB4, 0xBC, 0xE6, 0x50),
+        new SKColor(0x2A, 0x31, 0x50),
+        new SKColor(0x17, 0x1C, 0x38),
+        new SKColor(0x30, 0x3A, 0x5E, 0xE6),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x55),
+        new SKColor(0xC9, 0xCF, 0xFF, 0xB4),
+        new SKColor(0x77, 0x81, 0xB4, 0xF0),
+        new SKColor(0xA7, 0x8B, 0xFF, 0xFF),
+        new SKColor(0xFF, 0xFF, 0xFF, 0x88),
+        new SKColor(0x10, 0x14, 0x2A),      // 设备字形：深字压在亮色设备底上
+        new SKColor(0xD6, 0xDA, 0xFF, 0xFA),
+        new SKColor(0xD5, 0x7B, 0xFF),      // 选中框：亮紫，和蓝紫家具拉开
+        new SKColor(0x7C, 0x8C, 0xFF, 0xB4),
+        new SKColor(0xB4, 0xBC, 0xE6, 0xD0),
+        new SKColor(0x8F, 0x9B, 0xFF),      // 门：淡蓝紫
+        new SKColor(0x5B, 0x7C, 0xFA),      // 窗：蓝紫
+        new SKColor(0x6E, 0x78, 0xC8, 0xC8)); // 房间虚线分界：比墙淡一档的蓝紫
+
+    private static readonly CanvasPalette LightPalette = new(
+        new SKColor(0xEE, 0xEF, 0xF7),      // 画布地面：极淡蓝紫灰
+        new SKColor(0x3F, 0x46, 0x80, 0x0E),
+        new SKColor(0x3F, 0x46, 0x80, 0x16),
+        new SKColor(0x3F, 0x46, 0x80, 0x2E),
+        new SKColor(0xB9, 0xBE, 0xDC),
+        new SKColor(0x5A, 0x62, 0xA0, 0x33),
+        new SKColor(0x87, 0x92, 0xE0, 0x66),
+        new SKColor(0x4A, 0x52, 0x80, 0x44),
+        new SKColor(0xC9, 0xCD, 0xE4),
+        new SKColor(0x4A, 0x50, 0x78),
+        new SKColor(0xFF, 0xFF, 0xFF, 0xF0),
+        new SKColor(0x6B, 0x74, 0xA8, 0x50),
+        new SKColor(0x2A, 0x31, 0x50, 0xCC),
+        new SKColor(0x7C, 0x86, 0xB8, 0xE0),
+        new SKColor(0x8B, 0x7C, 0xF0, 0xFF),
+        new SKColor(0xFF, 0xFF, 0xFF, 0xEE),
+        new SKColor(0x1A, 0x1F, 0x3D),
+        new SKColor(0x2A, 0x31, 0x50, 0xE6),
+        new SKColor(0x7C, 0x3A, 0xED),      // 选中框：深紫
+        new SKColor(0x4F, 0x6B, 0xE0, 0xB4),
+        new SKColor(0x4A, 0x50, 0x78, 0xCC),
+        new SKColor(0x4B, 0x5B, 0xD0),      // 门：深蓝紫
+        new SKColor(0x3E, 0x5F, 0xE0),      // 窗：蓝紫
+        new SKColor(0x6B, 0x74, 0xB8, 0xB4)); // 房间虚线分界：浅色主题加深，压在浅地板上也看得清
+
+    private CanvasPalette Palette =>
+        Application.Current?.ActualThemeVariant == ThemeVariant.Light ? LightPalette : DarkPalette;
+
+    // ---------- 画布渲染 ----------
+
+    private DispatcherTimer? _renderTimer;
+
+    /// <summary>滚轮 / 拖动期间的合并渲染：16ms 内的连续事件只画一帧，缩放平移不再卡顿。</summary>
+    private void RequestRender()
+    {
+        // 中键平移中画面由 RenderTransform 跟手，不再排队全量重绘；停手由 CommitPanVisual 补帧
+        if (_drag == DragMode.Pan) return;
+        if (_renderTimer is { IsEnabled: true }) return;
+        if (_renderTimer is null)
+        {
+            _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _renderTimer.Tick += (_, _) =>
+            {
+                _renderTimer?.Stop();
+                // 平移中这一帧作废：位移由 RenderTransform 负责，重绘会和视觉偏移叠成双份
+                if (_drag == DragMode.Pan) return;
+                RenderCanvas();
+            };
+        }
+        _renderTimer.Start();
+    }
+
+    // ---------- 中键平移：画面跟手，停手再补真内容 ----------
+
+    /// <summary>一次最多拖出这么远（逻辑像素）就把位移并回真实坐标补一帧，避免边缘露太多背景。</summary>
+    private const double PanCommitDistance = 160;
+
+    /// <summary>停手这么久补一帧：松手前露出的边缘也能补齐。</summary>
+    private static readonly TimeSpan PanCommitIdle = TimeSpan.FromMilliseconds(140);
+
+    /// <summary>拖动只改变换：UI 线程零绘制，鼠标移到哪画面就到哪。</summary>
+    private void PanVisualFollow(double dx, double dy)
+    {
+        _panVisual = new Point(_panVisual.X + dx, _panVisual.Y + dy);
+        _panTransform.X = _panVisual.X;
+        _panTransform.Y = _panVisual.Y;
+
+        if (Math.Abs(_panVisual.X) >= PanCommitDistance || Math.Abs(_panVisual.Y) >= PanCommitDistance)
+        {
+            CommitPanVisual();
+            return;
+        }
+
+        if (_panCommitTimer is null)
+        {
+            _panCommitTimer = new DispatcherTimer { Interval = PanCommitIdle };
+            _panCommitTimer.Tick += (_, _) => CommitPanVisual();
+        }
+        _panCommitTimer.Stop();
+        _panCommitTimer.Start();
+    }
+
+    /// <summary>把视觉位移并回 _pan 并重画一帧：画面位置不变，拖出来的边缘补上内容。</summary>
+    private void CommitPanVisual()
+    {
+        _panCommitTimer?.Stop();
+        if (_panVisual.X == 0 && _panVisual.Y == 0) return;
+        ResetPanVisual();
+        RenderCanvas();
+    }
+
+    /// <summary>丢掉未提交的视觉位移（不重绘）：接下来会按新的 _pan 重新出图。</summary>
+    private void ResetPanVisual()
+    {
+        _panCommitTimer?.Stop();
+        _panVisual = default;
+        _panTransform.X = 0;
+        _panTransform.Y = 0;
+    }
+
+    /// <summary>离开页面时释放画布帧缓存（表面 + 两张轮换位图），不留给 GC 慢慢收。</summary>
+    private void ReleaseFrameCache()
+    {
+        ResetPanVisual();
+        EditorImage.Source = null;
+        _frameSurface?.Dispose();
+        _frameSurface = null;
+        _framePixelWidth = 0;
+        _framePixelHeight = 0;
+        foreach (var b in _frameBitmaps) b?.Dispose();
+        _frameBitmaps[0] = null;
+        _frameBitmaps[1] = null;
+        _frameBitmapIndex = 0;
+    }
+
+    /// <summary>外层收起户型工作区时调用：画布大图先还掉，下次显示按新尺寸重画。</summary>
+    public void ReleaseViewCache() => ReleaseFrameCache();
+
+    /// <summary>重新露出来时按当前尺寸补一帧（缓存被释放过 / 切页回来都走这里）。</summary>
+    public void RefreshView() => RenderCanvas();
+
+    private void RenderCanvas()
+    {
+        // 平移中任何被动重绘都先丢掉未提交的视觉位移：否则旧偏移 + 新画面会叠成双份
+        if (_drag == DragMode.Pan && (_panVisual.X != 0 || _panVisual.Y != 0)) ResetPanVisual();
+        // 选中项已经失效（下标越界）时先摘掉再画，避免一帧没画完整就抛异常、画面停住不刷新
+        if (_selection is { } staleSel && !SelectionAlive(staleSel)) _selection = null;
+        RefreshDoorColorButtons();
+        RefreshObjectList();
+        try { RenderCanvasCore(); }
+        catch (Exception ex) { EditorLog($"RenderCanvas 失败：{ex}"); }
+    }
+
+    private static void EditorLog(string msg)
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Feiyu", "MiHomeHub");
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "editor-debug.log"), $"{DateTime.Now:HH:mm:ss.fff} {msg}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    private void RenderCanvasCore()
+    {
+        var bounds = CanvasHost.Bounds;
+        if (bounds.Width < 10 || bounds.Height < 10) return;
+        // 渲染坐标 = 逻辑像素 × 有效比例。位图长边封顶 2600，封顶时按实际比例落笔，
+        // 不能还用系统缩放比，否则绘制坐标和像素画布对不上，鼠标点哪画出来都会偏。
+        const double maxPixels = 2600;
+        var scale = VisualRoot?.RenderScaling ?? 1;
+        if (bounds.Width * scale > maxPixels || bounds.Height * scale > maxPixels)
+            scale = Math.Min(maxPixels / bounds.Width, maxPixels / bounds.Height);
+        _renderScale = scale;
+        var pw = Math.Clamp((int)(bounds.Width * scale), 16, (int)maxPixels);
+        var ph = Math.Clamp((int)(bounds.Height * scale), 16, (int)maxPixels);
+
+        // 尺寸不变就复用上一帧的画布：省掉每帧新建几十 MB 的 Skia 表面
+        if (_frameSurface is null || _framePixelWidth != pw || _framePixelHeight != ph)
+        {
+            _frameSurface?.Dispose();
+            _frameSurface = SKSurface.Create(new SKImageInfo(pw, ph, SKColorType.Bgra8888, SKAlphaType.Premul));
+            _framePixelWidth = pw;
+            _framePixelHeight = ph;
+        }
+        var surface = _frameSurface;
+        if (surface is null) return;
+        var canvas = surface.Canvas;
+        var pal = Palette;
+        canvas.Clear(pal.Background);
+
+        float S = (float)_scale;
+        float PX(float meters) => (float)((_pan.X + meters * _scale) * _renderScale);
+        float PY(float meters) => (float)((_pan.Y + meters * _scale) * _renderScale);
+        float SL(float meters) => meters * S * (float)_renderScale;
+
+        DrawBaseImage(canvas, PX, PY, SL);
+        if (_showGrid) DrawGrid(canvas, PX, PY, SL, pal);
+
+        // 户型声明边界（虚线）
+        using var dashPaint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.5f,
+            Color = pal.Boundary,
+            PathEffect = SKPathEffect.CreateDash([6, 5], 0)
+        };
+        canvas.DrawRect(PX((float)_doc.MinX), PY((float)_doc.MinY),
+            SL((float)_doc.Width), SL((float)_doc.Depth), dashPaint);
+
+        // ---------- 地板（只有墙、还没建房间时，把墙围出的封闭区域铺成地板） ----------
+        if (_doc.Rooms.All(r => r.Polygon.Count < 3))
+        {
+            foreach (var region in FloorPlanDocument.WallEnclosedRegions(_doc.Walls))
+            {
+                if (region.Length < 3) continue;
+                using var floorPath = new SKPath();
+                floorPath.MoveTo(PX((float)region[0].X), PY((float)region[0].Y));
+                for (var i = 1; i < region.Length; i++)
+                    floorPath.LineTo(PX((float)region[i].X), PY((float)region[i].Y));
+                floorPath.Close();
+
+                using (var floorPaint = new SKPaint
+                       {
+                           IsAntialias = true,
+                           // 地板跟蓝紫极光同一支冷调：比画布地面亮一档，看得出「这块是地面」
+                           Color = IsLightTheme
+                               ? new SKColor(0xC9, 0xCD, 0xE4, 0x60)
+                               : new SKColor(0x25, 0x2C, 0x4C, 0x5A)
+                       })
+                {
+                    canvas.DrawPath(floorPath, floorPaint);
+                }
+
+                // 木纹：横向板缝，让这块地板看起来是地面而不是一块白斑
+                canvas.Save();
+                canvas.ClipPath(floorPath, SKClipOperation.Intersect, true);
+                using (var grain = new SKPaint
+                       {
+                           IsAntialias = true,
+                           Style = SKPaintStyle.Stroke,
+                           StrokeWidth = 1f,
+                           Color = new SKColor(0, 0, 0, 14)
+                       })
+                {
+                    var gy0 = region.Min(p => p.Y);
+                    var gy1 = region.Max(p => p.Y);
+                    for (var gy = gy0 + 0.42; gy < gy1; gy += 0.42)
+                    {
+                        canvas.DrawLine(PX((float)region.Min(p => p.X)), PY((float)gy),
+                            PX((float)region.Max(p => p.X)), PY((float)gy), grain);
+                    }
+                }
+
+                canvas.Restore();
+            }
+        }
+
+        // ---------- 地面：墙围出来的区域只负责铺底，全图同一个色，不再按房间分块 ----------
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3) continue;
+            using var path = new SKPath();
+            path.MoveTo(PX((float)room.Polygon[0].X), PY((float)room.Polygon[0].Y));
+            for (var i = 1; i < room.Polygon.Count; i++)
+                path.LineTo(PX((float)room.Polygon[i].X), PY((float)room.Polygon[i].Y));
+            path.Close();
+            using var fillPaint = new SKPaint
+            {
+                Color = IsLightTheme
+                    ? new SKColor(0xD9, 0xDD, 0xF2, 0xC8)
+                    : new SKColor(0x1B, 0x21, 0x40, 0xB8),
+                IsAntialias = true
+            };
+            canvas.DrawPath(path, fillPaint);
+        }
+
+        // ---------- 墙体（带门洞：开口处断开并画门弧） ----------
+        Func<double, float> wpx = m => PX((float)m);
+        Func<double, float> wpy = m => PY((float)m);
+        Func<double, float> wsl = m => SL((float)m);
+        foreach (var wall in _doc.Walls)
+            DrawWall(canvas, wall, pal, wpx, wpy, wsl);
+
+        // ---------- 家具 ----------
+        if (_showFurnitureLayer)
+        foreach (var f in _doc.Furniture)
+        {
+            // 家具自己带朝向：先把本地宽深按「正面 / 反面」算好，再把画布转到对应方位。
+            // W / D 是世界包围盒，翻转只换门 / 靠背所在的一面，不交换宽深。
+            var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+            var localW = orient.Width;
+            var localH = orient.Depth;
+            var cx = PX((float)(f.X + f.W / 2));
+            var cy = PY((float)(f.Y + f.D / 2));
+            var w = Math.Max(2, SL((float)localW));
+            var h = Math.Max(2, SL((float)localH));
+
+            canvas.Save();
+            canvas.Translate(cx, cy);
+            if (orient.Angle != 0) canvas.RotateDegrees(orient.Angle);
+            DrawFurnitureShape(canvas, f.Kind, -w / 2, -h / 2, w, h, pal, localW, localH);
+            canvas.Restore();
+
+            // 只有放得开的大件才标字：小件到处都是短字会糊成一团
+            if (Math.Min(w, h) >= 34 * (float)_renderScale)
+                DrawLabel(canvas, KindShortName(f.Kind), cx, cy, 11, pal.FurnLabel);
+        }
+
+        // ---------- 设备 ----------
+        if (_showDeviceLayer)
+        foreach (var dv in _doc.Devices)
+        {
+            var cx = PX((float)dv.X);
+            var cy = PY((float)dv.Y);
+            var r = Math.Max(5, SL(0.22f));
+            using (var paint = new SKPaint { Color = dv.IsOn ? pal.DeviceOn : pal.DeviceOff })
+                canvas.DrawCircle(cx, cy, r, paint);
+            using (var stroke = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.4f,
+                Color = pal.DeviceLine
+            })
+                canvas.DrawCircle(cx, cy, r, stroke);
+            DrawLabel(canvas, DeviceGlyph(dv.Icon), cx, cy, 10, pal.DeviceLabel);
+
+            // 已绑定真机的点位加一圈暖色环：编辑时一眼看出哪些圆点会真的发指令
+            if (dv.BoundDids is { Count: > 0 })
+            {
+                using var link = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.6f,
+                    IsAntialias = true,
+                    Color = pal.DeviceOn.WithAlpha(0x8C)
+                };
+                canvas.DrawCircle(cx, cy, r + 3.2f * (float)_renderScale, link);
+            }
+        }
+
+        // ---------- 底图尺寸比例校准的临时线 ----------
+        if (_calibA is { } ca)
+        {
+            var ax = PX((float)ca.X);
+            var ay = PY((float)ca.Y);
+            using (var dot = new SKPaint { Color = pal.Preview, IsAntialias = true })
+                canvas.DrawCircle(ax, ay, 5 * (float)_renderScale, dot);
+            if (_pointerMeters is { } cp)
+            {
+                var bx = PX((float)cp.X);
+                var by = PY((float)cp.Y);
+                using var line = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2f * (float)_renderScale,
+                    Color = pal.Preview,
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash([8, 5], 0)
+                };
+                canvas.DrawLine(ax, ay, bx, by, line);
+            }
+        }
+
+        // ---------- 选中高亮 ----------
+        if (_selection is { } sel)
+        {
+            var (rx, ry, rw, rh) = SelectionRect(sel);
+            // 房间的高亮在房间层按多边形轮廓画过了，这里不再套外接矩形
+            if (rw > 0 && rh > 0 && sel.Type != "opening" && sel.Type != "room" && sel.Type != "label")
+            {
+                using var selPaint = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2,
+                    Color = pal.Selection
+                };
+                canvas.DrawRect(rx, ry, rw, rh, selPaint);
+                if (sel.Type == "furniture")
+                {
+                    // 四角手柄：家具专用，拖它改宽深
+                    var hs = 9 * (float)_renderScale;
+                    foreach (var (hx, hy) in new[]
+                             {
+                                 (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)
+                             })
+                    {
+                        using var handle = new SKPaint { Color = pal.Selection, IsAntialias = true };
+                        canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, handle);
+                        using var ring = new SKPaint
+                        {
+                            Style = SKPaintStyle.Stroke,
+                            StrokeWidth = 1.5f * (float)_renderScale,
+                            Color = pal.Background.WithAlpha(0xCC),
+                            IsAntialias = true
+                        };
+                        canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, ring);
+                    }
+
+                    // 正面箭头：家具的门 / 靠背 / 屏幕朝哪边，一眼看出来
+                    if (sel.Index >= 0 && sel.Index < _doc.Furniture.Count)
+                        DrawFurnitureFrontArrow(canvas, _doc.Furniture[sel.Index], pal, PX, PY, SL);
+                }
+                else if (sel.Type == "wall" && sel.Index >= 0 && sel.Index < _doc.Walls.Count)
+                {
+                    // 墙两端的大圆点：提示这里可以按住拉长 / 缩短
+                    var wall = _doc.Walls[sel.Index];
+                    var (ea, eb) = WallEnds(wall);
+                    var hs = 12 * (float)_renderScale;
+                    foreach (var q in new[] { ea, eb })
+                    {
+                        var hx = PX((float)q.X);
+                        var hy = PY((float)q.Y);
+                        using (var knob = new SKPaint { Color = pal.Background, IsAntialias = true })
+                            canvas.DrawCircle(hx, hy, hs / 2, knob);
+                        using (var dot = new SKPaint { Color = pal.Selection, IsAntialias = true })
+                            canvas.DrawCircle(hx, hy, hs / 2 - 2 * (float)_renderScale, dot);
+                        using (var ring = new SKPaint
+                               {
+                                   Style = SKPaintStyle.Stroke,
+                                   StrokeWidth = 1.5f * (float)_renderScale,
+                                   Color = pal.Selection,
+                                   IsAntialias = true
+                               })
+                            canvas.DrawCircle(hx, hy, hs / 2, ring);
+                    }
+
+                    var len = Math.Abs(wall.To - wall.From);
+                    var mid = (wall.From + wall.To) / 2;
+                    var lx = wall.AlongX ? PX((float)mid) : PX((float)wall.At) + 20 * (float)_renderScale;
+                    var ly = wall.AlongX ? PY((float)wall.At) - 20 * (float)_renderScale : PY((float)mid);
+                    DrawLabel(canvas, $"{len * 1000:0} mm", lx, ly,
+                        Math.Max(10f, 11f * (float)_renderScale), pal.Selection);
+                }
+            }
+            else if (sel.Type == "opening" && _selOpeningWall is { } sw && _selOpening is { } so)
+            {
+                // 门窗选中不走虚线框：让门窗自己发光，一眼看出选中的是门还是窗
+                var f0 = Math.Min(so.From, so.To);
+                var t0 = Math.Max(so.From, so.To);
+                var isWin = string.Equals(so.Kind, "Window", StringComparison.OrdinalIgnoreCase);
+                var glowColor = isWin ? pal.OpeningWindow : pal.OpeningDoor;
+                var rs = (float)_renderScale;
+                using (var halo = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 16 * rs,
+                    Color = glowColor.WithAlpha(0x3C),
+                    IsAntialias = true,
+                    StrokeCap = SKStrokeCap.Round
+                })
+                {
+                    if (sw.AlongX)
+                        canvas.DrawLine(PX((float)f0), PY((float)sw.At), PX((float)t0), PY((float)sw.At), halo);
+                    else
+                        canvas.DrawLine(PX((float)sw.At), PY((float)f0), PX((float)sw.At), PY((float)t0), halo);
+                }
+                DrawOpeningGhost(canvas, sw, f0, t0, glowColor, PX, PY, SL);
+                if (!isWin)
+                    DrawDoorGlyph(canvas, sw, f0, t0, so.HingeAtEnd, so.Side == 0 ? 1 : so.Side,
+                        glowColor, (x) => PX((float)x), (x) => PY((float)x), (x) => SL((float)x));
+
+                // 两端手柄 + 宽度读数：看到手柄就知道这里可以拖宽，拖洞内则是挪位置
+                var hs = 9f * rs;
+                foreach (var along in new[] { f0, t0 })
+                {
+                    var hx = sw.AlongX ? PX((float)along) : PX((float)sw.At);
+                    var hy = sw.AlongX ? PY((float)sw.At) : PY((float)along);
+                    using (var knob = new SKPaint { Color = glowColor, IsAntialias = true })
+                        canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, knob);
+                    using (var ring = new SKPaint
+                           {
+                               Style = SKPaintStyle.Stroke,
+                               StrokeWidth = 1.5f * rs,
+                               Color = pal.Background.WithAlpha(0xCC),
+                               IsAntialias = true
+                           })
+                        canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, ring);
+                }
+
+                var midAlong = (f0 + t0) / 2;
+                var labelX = sw.AlongX ? PX((float)midAlong) : PX((float)sw.At) + 18 * rs;
+                var labelY = sw.AlongX ? PY((float)sw.At) - 16 * rs : PY((float)midAlong);
+                DrawLabel(canvas, $"{(t0 - f0) * 1000:0} mm", labelX, labelY, Math.Max(10f, 11f * rs), glowColor);
+            }
+        }
+
+        // ---------- 吸附参考线：拖动 / 缩放时贴上的那条边，用虚线贯通整屏 ----------
+        if (_snapGuides.Count > 0)
+        {
+            using var guide = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.2f * (float)_renderScale,
+                Color = pal.Preview,
+                IsAntialias = true,
+                PathEffect = SKPathEffect.CreateDash([7, 5], 0)
+            };
+            foreach (var (vertical, at) in _snapGuides)
+            {
+                if (vertical) canvas.DrawLine(PX((float)at), 0, PX((float)at), ph, guide);
+                else canvas.DrawLine(0, PY((float)at), pw, PY((float)at), guide);
+            }
+        }
+
+        // ---------- 放置幽灵预览（跟着鼠标走，松手前就能看到落点） ----------
+        if (_pointerMeters is { } pm)
+        {
+            if (_showFurnitureLayer && _tool == "furniture" && _furnitureChosen)
+            {
+                var idx = Array.FindIndex(FurnitureItems, i => i.Kind == _furnitureKind);
+                var (label, fw, fd, _) = idx >= 0 ? FurnitureDefaults[idx] : ("家具", 0.5, 0.5, 0.5);
+                (fw, fd) = FitFurnitureSize(fw, fd, pm);
+                var (gx0, gy0, _, _) = SnapFurnitureEdges(pm.X - fw / 2, pm.Y - fd / 2, fw, fd);
+                var gx = PX((float)gx0);
+                var gy = PY((float)gy0);
+                var gw = Math.Max(2, SL((float)fw));
+                var gh = Math.Max(2, SL((float)fd));
+                var rr = Math.Min(Math.Min(gw, gh) * 0.24f, 14 * (float)_renderScale);
+                using (var fill = new SKPaint { Color = pal.FurnFill.WithAlpha(0x88) })
+                    canvas.DrawRoundRect(gx, gy, gw, gh, rr, rr, fill);
+                using (var dash = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.4f,
+                    Color = pal.Preview,
+                    PathEffect = SKPathEffect.CreateDash([6, 4], 0)
+                })
+                    canvas.DrawRoundRect(gx, gy, gw, gh, rr, rr, dash);
+                DrawLabel(canvas, label, gx + gw / 2, gy + gh / 2, 11, pal.FurnLabel);
+                DrawFurnitureFrontArrow(canvas,
+                    new FloorPlanDocument.FurnitureDto
+                    {
+                        Kind = _furnitureKind.ToString(),
+                        X = gx0, Y = gy0, W = fw, D = fd, Flipped = _placeFlipped
+                    },
+                    pal, PX, PY, SL);
+            }
+            else if (_showDeviceLayer && _tool == "device")
+            {
+                var cx = PX((float)pm.X);
+                var cy = PY((float)pm.Y);
+                var r = Math.Max(5, SL(0.22f));
+                using (var glow = new SKPaint { Color = pal.DeviceOn.WithAlpha(0x44) })
+                    canvas.DrawCircle(cx, cy, r * 1.8f, glow);
+                using (var fill = new SKPaint { Color = pal.DeviceOff.WithAlpha(0xDD) })
+                    canvas.DrawCircle(cx, cy, r, fill);
+                using (var dash = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.4f,
+                    Color = pal.Preview,
+                    PathEffect = SKPathEffect.CreateDash([5, 3], 0)
+                })
+                    canvas.DrawCircle(cx, cy, r, dash);
+            }
+            else if (_tool == "door" && _drag != DragMode.DrawDoor && FindWallForDoor(pm) is { } doorHit)
+            {
+                var dw = doorHit.Wall;
+                var lo = Math.Min(dw.From, dw.To);
+                var hi = Math.Max(dw.From, dw.To);
+                // 墙比门窗还短时不画预览：夹取区间会反向（min > max）整帧都渲染不出来
+                if (hi - lo >= 0.2)
+                {
+                    // 墙短于门窗宽度时把预览自动缩到墙内，避免夹取越界导致整帧预览画不出来
+                    var width = Math.Min(CurrentDoorWidth, Math.Max(0.12, hi - lo - 0.04));
+                    var from = Math.Clamp(doorHit.At - width / 2, lo + 0.02, hi - 0.02 - width);
+                    var ghostColor = _doorIsWindow ? pal.OpeningWindow : pal.OpeningDoor;
+                    DrawOpeningGhost(canvas, dw, from, from + width, ghostColor, PX, PY, SL);
+                    if (!_doorIsWindow)
+                    {
+                        var (hEnd, sd) = DoorDirectionFor(dw, from, from + width, pm);
+                        DrawDoorGlyph(canvas, dw, from, from + width, hEnd, sd, ghostColor,
+                            (x) => PX((float)x), (x) => PY((float)x), (x) => SL((float)x));
+                    }
+                }
+            }
+        }
+
+        // ---------- 绘制预览 ----------
+        if (_drag == DragMode.DrawRoom)
+        {
+            var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+            var (tx, ty) = (_drawTo.X, _drawTo.Y);
+            using var preview = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.6f,
+                Color = pal.Preview,
+                PathEffect = SKPathEffect.CreateDash([7, 5], 0)
+            };
+            canvas.DrawRect(
+                PX((float)Math.Min(fx, tx)), PY((float)Math.Min(fy, ty)),
+                SL((float)Math.Abs(tx - fx)), SL((float)Math.Abs(ty - fy)), preview);
+        }
+
+        // ---------- 分割房间预览：拉出来的那条线本身就是将来的虚线分界 ----------
+        if (_drag == DragMode.SplitRoom)
+        {
+            var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+            var (tx, ty) = (_drawTo.X, _drawTo.Y);
+            var horizontal = Math.Abs(tx - fx) >= Math.Abs(ty - fy);
+            var at = horizontal ? (fy + ty) / 2 : (fx + tx) / 2;
+            using var preview = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 2f * (float)_renderScale,
+                Color = pal.Divider,
+                PathEffect = SKPathEffect.CreateDash([8 * (float)_renderScale, 5 * (float)_renderScale], 0),
+                IsAntialias = true
+            };
+            if (horizontal)
+                canvas.DrawLine(PX((float)Math.Min(fx, tx)), PY((float)at), PX((float)Math.Max(fx, tx)), PY((float)at), preview);
+            else
+                canvas.DrawLine(PX((float)at), PY((float)Math.Min(fy, ty)), PX((float)at), PY((float)Math.Max(fy, ty)), preview);
+        }
+
+        // ---------- 门窗在墙上拖拽预览 ----------
+        if (_drag == DragMode.DrawDoor && _doorDragWall is { } dragWall)
+        {
+            var lo = Math.Min(_doorDragA, _doorDragB);
+            var hi = Math.Max(_doorDragA, _doorDragB);
+            if (hi - lo >= 0.05)
+            {
+                var ghostColor = _doorIsWindow ? pal.OpeningWindow : pal.OpeningDoor;
+                DrawOpeningGhost(canvas, dragWall, lo, hi, ghostColor, PX, PY, SL);
+                if (!_doorIsWindow)
+                    DrawDoorGlyph(canvas, dragWall, lo, hi, _doorHingeAtEnd, _doorSide, ghostColor,
+                        (x) => PX((float)x), (x) => PY((float)x), (x) => SL((float)x));
+            }
+        }
+
+        // ---------- 墙体连续画线：实线预览，段段相连 ----------
+        if (_wallChain)
+        {
+            var pm2 = _pointerMeters ?? _wallLast;
+            var target = SnapChainPoint(pm2);
+            var dx = target.X - _wallLast.X;
+            var dy = target.Y - _wallLast.Y;
+            using var chainPaint = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 3f * (float)_renderScale,
+                Color = pal.Preview,
+                IsAntialias = true,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeJoin = SKStrokeJoin.Round
+            };
+            void ChainLine(Point a, Point b) =>
+                canvas.DrawLine(PX((float)a.X), PY((float)a.Y), PX((float)b.X), PY((float)b.Y), chainPaint);
+            var (end, corner) = ChainEndpoint(target);
+            var stub = Math.Abs(end.X - target.X) + Math.Abs(end.Y - target.Y);
+            ChainLine(_wallLast, end);
+            if (corner && stub >= 0.05) ChainLine(end, target);
+            // 落点圆点：起点 / 当前吸附点
+            using var node = new SKPaint { Color = pal.Preview, IsAntialias = true };
+            canvas.DrawCircle(PX((float)_wallChainStart.X), PY((float)_wallChainStart.Y), 4f * (float)_renderScale, node);
+            canvas.DrawCircle(PX((float)_wallLast.X), PY((float)_wallLast.Y), 4f * (float)_renderScale, node);
+            canvas.DrawCircle(PX((float)target.X), PY((float)target.Y), 3.5f * (float)_renderScale, node);
+
+            // 吸附标识：鼠标附近有端点 / 交叉点 / 起点时，画一圈高亮环并标「吸附」，
+            // 点下去就并到那个点上，转角不会留缝；吸回起点时改标「点击闭合」。
+            var rsChain = (float)_renderScale;
+            var snapDist = Math.Sqrt(Math.Pow(target.X - pm2.X, 2) + Math.Pow(target.Y - pm2.Y, 2));
+            var closing = NearChainStart(target) && _wallChainPath.Count >= 2;
+            if (closing)
+            {
+                var cx0 = PX((float)_wallChainStart.X);
+                var cy0 = PY((float)_wallChainStart.Y);
+                using (var glow = new SKPaint { Color = pal.OpeningWindow.WithAlpha(0x33), IsAntialias = true })
+                    canvas.DrawCircle(cx0, cy0, 11f * rsChain, glow);
+                using (var halo = new SKPaint
+                       {
+                           Style = SKPaintStyle.Stroke,
+                           StrokeWidth = 2.4f * rsChain,
+                           Color = pal.OpeningWindow,
+                           IsAntialias = true
+                       })
+                    canvas.DrawCircle(cx0, cy0, 11f * rsChain, halo);
+                DrawLabel(canvas, "点击闭合", cx0 + 28 * rsChain, cy0 - 14 * rsChain,
+                    Math.Max(9f, 10f * rsChain), pal.OpeningWindow);
+            }
+            else if (snapDist > 0.004)
+            {
+                var sx = PX((float)target.X);
+                var sy = PY((float)target.Y);
+                var rr = 9f * rsChain;
+                using (var halo = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2.2f * rsChain,
+                    Color = pal.Preview,
+                    IsAntialias = true
+                })
+                    canvas.DrawCircle(sx, sy, rr, halo);
+                using (var dot = new SKPaint { Color = pal.Preview, IsAntialias = true })
+                    canvas.DrawCircle(sx, sy, 3f * rsChain, dot);
+                DrawLabel(canvas, "吸附", sx + 26 * rsChain, sy - 12 * rsChain,
+                    Math.Max(9f, 10f * rsChain), pal.Preview);
+            }
+        }
+
+        // ---------- 画墙工具空闲态：鼠标带一个圆形端点，示意「从这里可以起笔」 ----------
+        if (_tool == "wall" && !_wallChain && _pointerMeters is { } idle)
+        {
+            var rs = (float)_renderScale;
+            var snap = SnapChainPoint(idle);
+            var moved = Math.Sqrt(Math.Pow(snap.X - idle.X, 2) + Math.Pow(snap.Y - idle.Y, 2));
+            var snapped = moved > 0.004;
+            var cx = PX((float)snap.X);
+            var cy = PY((float)snap.Y);
+            var rr = (snapped ? 8f : 6f) * rs;
+            using (var ringFill = new SKPaint { Color = pal.Preview.WithAlpha(0x26), IsAntialias = true })
+                canvas.DrawCircle(cx, cy, rr, ringFill);
+            using (var ring = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.6f * rs,
+                Color = pal.Preview,
+                IsAntialias = true
+            })
+                canvas.DrawCircle(cx, cy, rr, ring);
+            using (var dot = new SKPaint { Color = pal.Preview, IsAntialias = true })
+                canvas.DrawCircle(cx, cy, 2.2f * rs, dot);
+            if (snapped)
+                DrawLabel(canvas, "吸附", cx + 26 * rs, cy - 12 * rs, Math.Max(9f, 10f * rs), pal.Preview);
+        }
+
+        // ---------- 房间名文字：纯标签，放到最后，压在墙和家具上面都看得清 ----------
+        if (_showLabelLayer)
+        for (var li = 0; li < _doc.RoomLabels.Count; li++)
+        {
+            var label = _doc.RoomLabels[li];
+            if (string.IsNullOrWhiteSpace(label.Text)) continue;
+            var lx = PX((float)label.X);
+            var ly = PY((float)label.Y);
+            var picked = _selection is { Type: "label", Index: var labelIndex } && labelIndex == li;
+            var size = picked ? 14f : 13f;
+
+            if (picked)
+            {
+                var font = LabelFont(size);
+                var textWidth = font.MeasureText(label.Text);
+                using var box = new SKPaint
+                {
+                    Color = pal.Selection.WithAlpha(0x2E),
+                    IsAntialias = true,
+                    Style = SKPaintStyle.Fill
+                };
+                canvas.DrawRoundRect(lx - textWidth / 2 - 7 * (float)_renderScale, ly - size * 0.95f,
+                    textWidth + 14 * (float)_renderScale, size * 1.9f, 7 * (float)_renderScale, 7 * (float)_renderScale, box);
+            }
+
+            var textColor = picked ? pal.Selection : pal.RoomLabel;
+            DrawLabel(canvas, label.Text, lx + 1, ly + 1, size, new SKColor(0x10, 0x12, 0x18, 0xB0)); // 轻微投影，浅地面也清楚
+            DrawLabel(canvas, label.Text, lx, ly, size, textColor);
+        }
+
+        PresentFrame(surface, pw, ph, bounds.Size);
+    }
+
+    /// <summary>
+    /// 把这一帧像素直接写进轮换的两张 WriteableBitmap：
+    /// 尺寸不变时没有每帧分配，Source 引用每次切换，画面一定重新上屏。
+    /// </summary>
+    private void PresentFrame(SKSurface surface, int pixelWidth, int pixelHeight, Size logicalSize)
+    {
+        using var pixmap = surface.PeekPixels();
+        if (pixmap is null || pixmap.BytesPerPixel != 4 || pixmap.ColorType != SKColorType.Bgra8888) return;
+
+        // 当前要写的那张位图不存在 / 尺寸变了就重建；另一张等轮到它时再按新尺寸重建
+        var slot = 1 - _frameBitmapIndex;
+        var target = _frameBitmaps[slot];
+        if (target is null
+            || target.PixelSize.Width != pixelWidth
+            || target.PixelSize.Height != pixelHeight)
+        {
+            if (ReferenceEquals(EditorImage.Source, target)) EditorImage.Source = null;
+            target?.Dispose();
+            // 位图按设备像素生成，但 DPI 必须固定 96（= 一个像素当一个 DIP 用），
+            // 由 Image 的 Stretch=Fill 统一缩放到画布逻辑尺寸。
+            // 原因：Avalonia 的 Image 把 sourceRect 按位图像素直接交给 Skia，而 sourceRect 又是
+            // 按 DIP（Size = 像素 × 96 / DPI）算的；DPI 标成 144 时只取到左上 2/3，
+            // Stretch=None 时又完全不缩放 —— 两者都会让系统缩放 ≠100% 时鼠标位置和画面对不上。
+            target = new WriteableBitmap(
+                new PixelSize(pixelWidth, pixelHeight),
+                new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888,
+                Avalonia.Platform.AlphaFormat.Premul);
+            _frameBitmaps[slot] = target;
+        }
+
+        using (var frame = target.Lock())
+        {
+            var rowBytes = pixmap.RowBytes;
+            if (frame.RowBytes == rowBytes)
+            {
+                var byteCount = (long)rowBytes * pixelHeight;
+                unsafe
+                {
+                    Buffer.MemoryCopy((void*)pixmap.GetPixels(), (void*)frame.Address, byteCount, byteCount);
+                }
+            }
+            else
+            {
+                // 行距不一致时逐行拷（个别缩放比下会出现），免得整张画面错位
+                unsafe
+                {
+                    for (var y = 0; y < pixelHeight; y++)
+                    {
+                        Buffer.MemoryCopy(
+                            (byte*)pixmap.GetPixels() + (long)y * rowBytes,
+                            (byte*)frame.Address + (long)y * frame.RowBytes,
+                            frame.RowBytes,
+                            rowBytes);
+                    }
+                }
+            }
+        }
+
+        _frameBitmapIndex = slot;
+        // 位图按设备像素生成，显示尺寸钉回画布的逻辑尺寸：1:1 贴合，窗口再大也不会被拉伸变形
+        EditorImage.Width = logicalSize.Width;
+        EditorImage.Height = logicalSize.Height;
+        EditorImage.Source = target;
+    }
+
+    private void DrawBaseImage(SKCanvas canvas, Func<float, float> px, Func<float, float> py, Func<float, float> sl)
+    {
+        if (_baseBitmap is null || !_doc.BaseImageVisible || _doc.BaseImageOpacity <= 0.01) return;
+        var w = (float)(_baseBitmap.Width * _doc.BaseImageScale);
+        var h = (float)(_baseBitmap.Height * _doc.BaseImageScale);
+        var x = px((float)_doc.BaseImageOffsetX);
+        var y = py((float)_doc.BaseImageOffsetY);
+        var wPx = sl(w);
+        var hPx = sl(h);
+        using var paint = new SKPaint
+        {
+            Color = new SKColor(255, 255, 255, (byte)(_doc.BaseImageOpacity * 255))
+        };
+        var rot = (float)_doc.BaseImageRotation;
+        if (Math.Abs(rot) > 0.01)
+        {
+            // 绕图片中心转：旋转后的图仍盖在原来的位置上，方便对上斜拍的户型图
+            canvas.Save();
+            canvas.RotateDegrees(rot, x + wPx / 2f, y + hPx / 2f);
+            canvas.DrawBitmap(_baseBitmap, new SKRect(x, y, x + wPx, y + hPx), paint);
+            canvas.Restore();
+            return;
+        }
+        canvas.DrawBitmap(_baseBitmap, new SKRect(x, y, x + wPx, y + hPx), paint);
+    }
+
+    private void DrawGrid(SKCanvas canvas, Func<float, float> px, Func<float, float> py, Func<float, float> sl, CanvasPalette pal)
+    {
+        var step = 0.5;
+        if (step * _scale < 14) step = 1;
+        if (step * _scale < 14) step = 2;
+        var b = CanvasHost.Bounds;
+        var left = PixelToMeters(new Point(0, 0)).X;
+        var right = PixelToMeters(new Point(b.Width, 0)).X;
+        var top = PixelToMeters(new Point(0, 0)).Y;
+        var bottom = PixelToMeters(new Point(0, b.Height)).Y;
+
+        // 网格一律用低不透明度画：压住存在感但不抢底图
+        var hasBase = _baseBitmap is not null;
+        var k = hasBase ? 0.45f : 1f;
+        SKColor Fade(SKColor c) => new(c.Red, c.Green, c.Blue,
+            (byte)Math.Clamp((int)Math.Round(c.Alpha * k), 0, 255));
+
+        using var minor = new SKPaint { Color = Fade(pal.GridMinor), StrokeWidth = 1f, IsAntialias = true };
+        using var major = new SKPaint { Color = Fade(pal.GridMajor), StrokeWidth = 1f, IsAntialias = true };
+        using var axis = new SKPaint { Color = Fade(pal.GridAxis), StrokeWidth = 1.2f, IsAntialias = true };
+
+        for (var x = Math.Floor(left / step) * step; x <= right; x += step)
+        {
+            var paint = x == 0 ? axis : Math.Abs(x % (step * 2)) < 0.001 ? major : minor;
+            canvas.DrawLine(px((float)x), 0, px((float)x), (float)(b.Height * _renderScale), paint);
+        }
+        for (var y = Math.Floor(top / step) * step; y <= bottom; y += step)
+        {
+            var paint = y == 0 ? axis : Math.Abs(y % (step * 2)) < 0.001 ? major : minor;
+            canvas.DrawLine(0, py((float)y), (float)(b.Width * _renderScale), py((float)y), paint);
+        }
+    }
+
+    private static string KindShortName(string kind) => kind switch
+    {
+        "Bed" => "床", "Nightstand" => "柜", "Dresser" => "柜", "Wardrobe" => "衣柜", "Sofa" => "沙发",
+        "CoffeeTable" => "几", "TvCabinet" => "柜", "Tv" => "电视", "Rug" => "毯",
+        "DiningTable" => "桌", "RoundDiningTable" => "圆桌", "Stool" => "凳", "Chair" => "椅", "KitchenCounter" => "厨",
+        "Fridge" => "冰", "Toilet" => "厕", "Vanity" => "洗", "Mirror" => "镜",
+        "Shower" => "淋", "WashingMachine" => "洗", "Desk" => "桌", "Monitor" => "屏",
+        "Bookshelf" => "架", "Plant" => "植", "FloorLamp" => "灯", "TableLamp" => "灯",
+        "PendantLamp" => "灯", "AirConditioner" => "空调", "AirConditionerFloor" => "空调", "Shelf" => "架",
+        "WallArt" => "画", "Curtain" => "帘",
+        "KitchenIsland" => "岛", "BathroomVanity" => "浴", "GasWaterHeater" => "热",
+        "ElectricWaterHeater" => "热", "RangeHood" => "烟", "AirPurifier" => "净",
+        "Box" => "方", "Cylinder" => "柱", "Sphere" => "球", "Disc" => "圆", _ => ""
+    };
+
+    private static string DeviceGlyph(string icon) => icon switch
+    {
+        "Light" => "灯", "Ac" => "空", "Curtain" => "帘", "Camera" => "摄",
+        "BathHeater" => "浴", "Fan" => "风", "Switch" => "开", "Speaker" => "音",
+        "Sensor" => "感", "Appliance" => "电", _ => "•"
+    };
+    private static readonly Dictionary<float, SKFont> LabelFonts = new();
+
+    private static SKFont LabelFont(float size)
+    {
+        // 每帧几十个标签，字体对象复用后不再反复分配
+        var key = MathF.Max(8f, MathF.Round(size));
+        if (LabelFonts.TryGetValue(key, out var f)) return f;
+        var font = new SKFont(TextFace, key);
+        LabelFonts[key] = font;
+        return font;
+    }
+
+    private static void DrawLabel(SKCanvas canvas, string text, float x, float y, float size, SKColor color)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var font = LabelFont(size);
+        using var paint = new SKPaint { Color = color, IsAntialias = true };
+        canvas.DrawText(text, x, y + size * 0.35f, SKTextAlign.Center, font, paint);
+    }
+
+
+    private static SKTypeface LoadFace()
+    {
+        try
+        {
+            return SKTypeface.FromFamilyName("Microsoft YaHei UI")
+                ?? SKTypeface.FromFamilyName("Microsoft YaHei")
+                ?? SKTypeface.Default;
+        }
+        catch
+        {
+            return SKTypeface.Default;
+        }
+    }
+
+    // ================= 画布交互 =================
+
+
+    // ---------- 门：放在最近的墙上 ----------
+    /// <summary>找鼠标附近最近的一段墙，返回墙与吸附点（沿墙方向坐标）。</summary>
+    private (FloorPlanDocument.WallDto Wall, double At)? FindWallForDoor(Point m)
+    {
+        FloorPlanDocument.WallDto? best = null;
+        double bestDist = 0.45;
+        double bestAt = 0;
+        foreach (var w in _doc.Walls)
+        {
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            double dist, at;
+            if (w.AlongX)
+            {
+                at = Math.Clamp(m.X, lo, hi);
+                dist = Math.Abs(m.Y - w.At);
+            }
+            else
+            {
+                at = Math.Clamp(m.Y, lo, hi);
+                dist = Math.Abs(m.X - w.At);
+            }
+            if (at <= lo + 0.05 || at >= hi - 0.05) continue;
+            if (dist < bestDist) { bestDist = dist; best = w; bestAt = at; }
+        }
+        return best is null ? null : (best, bestAt);
+    }
+
+    private void PlaceDoor(Point m)
+    {
+        var hit = FindWallForDoor(m);
+        if (hit is null)
+        {
+            UpdateStatus("门窗要放在墙上：先对准一段墙体再点");
+            return;
+        }
+        var wall = hit.Value.Wall;
+        AddOpening(wall, hit.Value.At, CurrentDoorWidth);
+    }
+
+    /// <summary>在墙上按住拖一段：起点先吸到墙线，拖动过程实时预览，松手按拖出的跨度开门窗。</summary>
+    /// <summary>门扇朝向跟着鼠标：鼠标落在洞口前半 → 合页放远端；鼠标在墙的哪一侧 → 门扇往哪一侧开。</summary>
+    private (bool HingeAtEnd, int Side) DoorDirectionFor(FloorPlanDocument.WallDto wall, double from, double to, Point m)
+    {
+        // 单击落位时洞口宽度为 0，用整段墙的中点判断鼠标在左半还是右半
+        var lo = Math.Min(wall.From, wall.To);
+        var hi = Math.Max(wall.From, wall.To);
+        var center = to - from > 0.05 ? (from + to) / 2 : (lo + hi) / 2;
+        var along = wall.AlongX ? m.X : m.Y;
+        var normal = wall.AlongX ? m.Y : m.X;
+        var hingeAtEnd = along < center;
+        var offset = normal - wall.At;
+        var side = Math.Abs(offset) < 0.02 ? _doorSide : offset > 0 ? 1 : -1;
+        return (hingeAtEnd, side);
+    }
+
+    private void BeginDoorDrag(Point m, Point pixel)
+    {
+        var hit = FindWallForDoor(m);
+        if (hit is null)
+        {
+            UpdateStatus("门窗要放在墙上：先对准一段墙体再点或拖");
+            return;
+        }
+        _doorDragWall = hit.Value.Wall;
+        _doorDragA = hit.Value.At;
+        _doorDragB = hit.Value.At;
+        (_doorHingeAtEnd, _doorSide) = DoorDirectionFor(hit.Value.Wall, hit.Value.At, hit.Value.At, m);
+        _drag = DragMode.DrawDoor;
+        UpdateStatus("在墙上拖一段来定门窗宽度，松手落位");
+        RenderCanvas();
+    }
+
+    private void UpdateDoorDrag(Point m)
+    {
+        if (_doorDragWall is not { } wall) return;
+        var lo = Math.Min(wall.From, wall.To);
+        var hi = Math.Max(wall.From, wall.To);
+        var at = wall.AlongX ? Math.Clamp(m.X, lo, hi) : Math.Clamp(m.Y, lo, hi);
+        _doorDragB = at;
+        var a = Math.Min(_doorDragA, _doorDragB);
+        var b = Math.Max(_doorDragA, _doorDragB);
+        (_doorHingeAtEnd, _doorSide) = DoorDirectionFor(wall, a, b, m);
+        RequestRender();
+    }
+
+    private void CommitDoorDrag()
+    {
+        var wall = _doorDragWall;
+        _doorDragWall = null;
+        _drag = DragMode.None;
+        if (wall is null) { RenderCanvas(); return; }
+
+        var a = Math.Min(_doorDragA, _doorDragB);
+        var b = Math.Max(_doorDragA, _doorDragB);
+        if (b - a < 0.3)
+        {
+            // 只点了一下：按当前类型宽度居中
+            AddOpening(wall, _doorDragA, CurrentDoorWidth, _doorHingeAtEnd, _doorSide);
+            return;
+        }
+        AddOpening(wall, (a + b) / 2, b - a, _doorHingeAtEnd, _doorSide);
+    }
+
+    /// <summary>在墙的 at 位置放一段指定宽度的门窗；越界会被夹回墙内，重叠则拒绝。</summary>
+    private void AddOpening(FloorPlanDocument.WallDto wall, double at, double width,
+        bool? hingeAtEnd = null, int? side = null)
+    {
+        var lo = Math.Min(wall.From, wall.To);
+        var hi = Math.Max(wall.From, wall.To);
+        // 门窗不能贴到墙头，否则 3D 上会切到转角
+        if (hi - lo < 0.35)
+        {
+            UpdateStatus("这段墙太短，放不下门窗");
+            return;
+        }
+        var kindMax = _doorIsWindow ? WindowWidthMax : _doorMain ? 1.2 : 1.0;
+        width = Math.Clamp(width, 0.35, Math.Max(0.35, Math.Min(kindMax, hi - lo - 0.1)));
+        var from = Math.Clamp(at - width / 2, lo + 0.05, hi - 0.05 - width);
+        var to = from + width;
+
+        foreach (var op in wall.Openings)
+        {
+            if (to > op.From + 0.02 && from < op.To - 0.02)
+            {
+                UpdateStatus("这段墙上已经有门/窗了");
+                return;
+            }
+        }
+
+        PushHistory();
+        wall.Openings.Add(new FloorPlanDocument.OpeningDto
+        {
+            From = Math.Round(from, 3),
+            To = Math.Round(to, 3),
+            Sill = _doorIsWindow ? (_floorWindow ? 0 : NormalWindowSill) : 0,
+            Top = _doorIsWindow
+                ? (_floorWindow ? FloorWindowTop : NormalWindowTop)
+                : _doorMain ? 2.1 : 2.05,
+            Kind = _doorIsWindow ? "Window" : "Door",
+            Category = _doorIsWindow
+                ? FloorPlanDocument.OpeningDto.CategoryWindow
+                : _doorMain
+                    ? FloorPlanDocument.OpeningDto.CategoryMainDoor
+                    : FloorPlanDocument.OpeningDto.CategoryInnerDoor,
+            FloorWindow = _doorIsWindow && _floorWindow,
+            HingeAtEnd = hingeAtEnd ?? _doorHingeAtEnd,
+            Side = side ?? _doorSide
+        });
+        wall.Openings = wall.Openings.OrderBy(o => o.From).ToList();
+        // 落位后直接选中这扇门/窗，方便马上微调宽度和开启方向
+        _selection = ("opening", 0);
+        _selOpeningWall = wall;
+        _selOpening = wall.Openings.FirstOrDefault(o => Math.Abs(o.From - Math.Round(from, 3)) < 0.001);
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(_doorIsWindow
+            ? (_floorWindow ? "已放置落地窗" : "已放置普通窗")
+            : _doorMain ? "已放置大门" : "已放置室内门");
+    }
+
+    // ---------- 已落位门窗：沿墙拖动改位置 / 拖两端改宽度 ----------
+
+    /// <summary>门窗大类的宽度上限：大门 1.2m、室内门 1.0m；窗户不设上限，只受墙长约束。</summary>
+    private static double MaxWidthFor(FloorPlanDocument.OpeningDto op) => op.ResolveCategory() switch
+    {
+        FloorPlanDocument.OpeningDto.CategoryWindow => double.PositiveInfinity,
+        FloorPlanDocument.OpeningDto.CategoryMainDoor => 1.2,
+        _ => 1.0
+    };
+
+    private static string CategoryLabel(FloorPlanDocument.OpeningDto op) => op.ResolveCategory() switch
+    {
+        FloorPlanDocument.OpeningDto.CategoryWindow => "窗户",
+        FloorPlanDocument.OpeningDto.CategoryMainDoor => "大门",
+        _ => "室内门"
+    };
+
+    /// <summary>点中门窗时判断抓的是哪一端：-1 起点端、1 终点端、0 洞内（整体平移）。</summary>
+    private int OpeningEdgeAt(FloorPlanDocument.WallDto wall, FloorPlanDocument.OpeningDto op, Point m)
+    {
+        var tol = 11 / Math.Max(1, _scale);
+        var along = wall.AlongX ? m.X : m.Y;
+        var f = Math.Min(op.From, op.To);
+        var t = Math.Max(op.From, op.To);
+        var dF = Math.Abs(along - f);
+        var dT = Math.Abs(along - t);
+        if (Math.Min(dF, dT) > tol) return 0;
+        return dF <= dT ? -1 : 1;
+    }
+
+    /// <summary>开始拖这扇门窗：抓在两端 = 改宽度，抓在洞内 = 沿墙平移。</summary>
+    private void BeginOpeningDrag(FloorPlanDocument.WallDto wall, FloorPlanDocument.OpeningDto op, Point m, Point pixel)
+    {
+        var f = Math.Min(op.From, op.To);
+        var t = Math.Max(op.From, op.To);
+        _opDragWall = wall;
+        _opDragOp = op;
+        _opDragPushed = false;
+        _opDragStartPixel = pixel;
+        _opDragWidth = t - f;
+        var edge = OpeningEdgeAt(wall, op, m);
+        if (edge != 0)
+        {
+            _opDragEnd = edge > 0;
+            _opDragFixed = edge > 0 ? f : t;
+            _drag = DragMode.ResizeOpening;
+            CanvasHost.Cursor = new Cursor(wall.AlongX ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth);
+            var maxWidth = MaxWidthFor(op);
+            UpdateStatus(double.IsInfinity(maxWidth)
+                ? $"拖两端改宽度（{CategoryLabel(op)}不限宽，墙有多长就能拉多长），拖洞内是挪位置"
+                : $"拖两端改宽度（{CategoryLabel(op)}最宽 {maxWidth * 1000:0} mm），拖洞内是挪位置");
+        }
+        else
+        {
+            var along = wall.AlongX ? m.X : m.Y;
+            _opDragGrab = Math.Clamp(along - f, 0, Math.Max(0, t - f));
+            _drag = DragMode.MoveOpening;
+            CanvasHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+            UpdateStatus("沿墙拖动这扇门窗改位置；拖两端可以改宽度");
+        }
+    }
+
+    /// <summary>走够 3px 才算真的开始拖：单击门窗只是选中，不会把洞口挪歪。</summary>
+    private bool PastOpeningDragSlop(Point pixel) =>
+        _opDragPushed ||
+        Math.Abs(pixel.X - _opDragStartPixel.X) + Math.Abs(pixel.Y - _opDragStartPixel.Y) >= 3;
+
+    /// <summary>
+    /// 给一段 width 宽的洞口找合法起点：夹在墙内、避开同一面墙上的其他门窗，
+    /// 首选位置被占就推到邻居另一侧。
+    /// </summary>
+    private static double ClampOpeningSpan(FloorPlanDocument.WallDto wall, FloorPlanDocument.OpeningDto self,
+        double desiredFrom, double width)
+    {
+        var lo = Math.Min(wall.From, wall.To) + 0.05;
+        var hi = Math.Max(wall.From, wall.To) - 0.05;
+        var maxFrom = Math.Max(lo, hi - width);
+        var from = Math.Clamp(desiredFrom, lo, maxFrom);
+
+        var others = wall.Openings
+            .Where(o => !ReferenceEquals(o, self))
+            .Select(o => (F: Math.Min(o.From, o.To), T: Math.Max(o.From, o.To)))
+            .OrderBy(o => o.F)
+            .ToList();
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            foreach (var o in others)
+            {
+                if (from + width <= o.F - 0.02 || from >= o.T + 0.02) continue;
+                from = desiredFrom + width / 2 < (o.F + o.T) / 2 ? o.F - 0.02 - width : o.T + 0.02;
+            }
+
+            from = Math.Clamp(from, lo, maxFrom);
+        }
+
+        return from;
+    }
+
+    /// <summary>以洞口中心为锚改一扇门窗的宽度，自动夹进墙内、避开邻居；返回是否有变化。</summary>
+    private bool SetOpeningWidth(FloorPlanDocument.WallDto wall, FloorPlanDocument.OpeningDto op, double width)
+    {
+        var lo = Math.Min(wall.From, wall.To) + 0.05;
+        var hi = Math.Max(wall.From, wall.To) - 0.05;
+        var f = Math.Min(op.From, op.To);
+        var t = Math.Max(op.From, op.To);
+        // 上限取「类别上限」和「当前已经更宽」里的大者：拖窄的手感不会被旧尺寸卡住
+        var cap = Math.Max(MaxWidthFor(op), t - f);
+        width = Math.Clamp(width, 0.35, Math.Max(0.35, Math.Min(cap, hi - lo)));
+        var from = ClampOpeningSpan(wall, op, (f + t) / 2 - width / 2, width);
+        if (Math.Abs(from - f) < 5e-4 && Math.Abs(width - (t - f)) < 5e-4) return false;
+
+        var keepOrder = op.From <= op.To;
+        op.From = Math.Round(keepOrder ? from : from + width, 3);
+        op.To = Math.Round(keepOrder ? from + width : from, 3);
+        return true;
+    }
+
+    /// <summary>沿墙平移：保持宽度不变，鼠标抓点跟着走，贴到墙头或邻居就停。</summary>
+    private bool DragOpeningAlongWall(Point m)
+    {
+        if (_opDragWall is not { } wall || _opDragOp is not { } op) return false;
+        var lo = Math.Min(wall.From, wall.To) + 0.05;
+        var hi = Math.Max(wall.From, wall.To) - 0.05;
+        var width = Math.Min(_opDragWidth, Math.Max(0.35, hi - lo));
+        var along = wall.AlongX ? m.X : m.Y;
+        var from = ClampOpeningSpan(wall, op, Math.Round(along - _opDragGrab, 3), width);
+        var f = Math.Min(op.From, op.To);
+        if (Math.Abs(from - f) < 5e-4) return false;
+
+        if (!_opDragPushed)
+        {
+            PushHistory();
+            _opDragPushed = true;
+        }
+
+        var keepOrder = op.From <= op.To;
+        op.From = Math.Round(keepOrder ? from : from + width, 3);
+        op.To = Math.Round(keepOrder ? from + width : from, 3);
+        AfterOpeningEdited(op, widthChanged: false);
+        return true;
+    }
+
+    /// <summary>拖两端改宽：另一端钉住，只让被拖的那一端在墙内、邻居之间伸缩。</summary>
+    private bool ResizeOpeningEdge(Point m)
+    {
+        if (_opDragWall is not { } wall || _opDragOp is not { } op) return false;
+        var lo = Math.Min(wall.From, wall.To) + 0.05;
+        var hi = Math.Max(wall.From, wall.To) - 0.05;
+        var along = wall.AlongX ? m.X : m.Y;
+        const double minWidth = 0.35;
+
+        // 同墙邻居限制：只夹朝自己这一侧的邻居，拖到头就停，不会压到别的门窗
+        var leftLimit = lo;
+        var rightLimit = hi;
+        foreach (var o in wall.Openings)
+        {
+            if (ReferenceEquals(o, op)) continue;
+            var of = Math.Min(o.From, o.To);
+            var ot = Math.Max(o.From, o.To);
+            if (ot <= _opDragFixed + 0.001) leftLimit = Math.Max(leftLimit, ot + 0.02);
+            else if (of >= _opDragFixed - 0.001) rightLimit = Math.Min(rightLimit, of - 0.02);
+        }
+
+        var maxWidth = Math.Max(minWidth, Math.Max(_opDragWidth, MaxWidthFor(op)));
+        double newFrom, newTo;
+        if (_opDragEnd)
+        {
+            var lower = _opDragFixed + minWidth;
+            var upper = Math.Max(lower, Math.Min(rightLimit, _opDragFixed + maxWidth));
+            newTo = Math.Clamp(along, lower, upper);
+            newFrom = _opDragFixed;
+        }
+        else
+        {
+            var upper = _opDragFixed - minWidth;
+            var lower = Math.Min(upper, Math.Max(leftLimit, _opDragFixed - maxWidth));
+            newFrom = Math.Clamp(along, lower, upper);
+            newTo = _opDragFixed;
+        }
+
+        newFrom = Math.Round(newFrom, 3);
+        newTo = Math.Round(newTo, 3);
+        if (Math.Abs(newFrom - Math.Min(op.From, op.To)) < 5e-4 &&
+            Math.Abs(newTo - Math.Max(op.From, op.To)) < 5e-4) return false;
+
+        if (!_opDragPushed)
+        {
+            PushHistory();
+            _opDragPushed = true;
+        }
+
+        var keepOrder = op.From <= op.To;
+        op.From = keepOrder ? newFrom : newTo;
+        op.To = keepOrder ? newTo : newFrom;
+        AfterOpeningEdited(op, widthChanged: true);
+        return true;
+    }
+
+    /// <summary>改完一扇门窗后的收尾：记住这一类门窗的宽度；只有真的改了宽度才按开关同步到同类。</summary>
+    private void AfterOpeningEdited(FloorPlanDocument.OpeningDto op, bool widthChanged)
+    {
+        RememberOpeningWidth(op);
+        if (widthChanged && _doc.LinkOpeningWidth) SyncOpeningWidthToSameKind(op, pushHistory: false);
+    }
+
+    /// <summary>把这次改出的宽度记成这类门窗的落位宽度，下次放置直接沿用。</summary>
+    private void RememberOpeningWidth(FloorPlanDocument.OpeningDto op)
+    {
+        var w = Math.Abs(op.To - op.From);
+        switch (op.ResolveCategory())
+        {
+            case FloorPlanDocument.OpeningDto.CategoryWindow: _doorWidthWindow = w; break;
+            case FloorPlanDocument.OpeningDto.CategoryMainDoor: _doorWidthMain = w; break;
+            default: _doorWidthInner = w; break;
+        }
+
+        SyncDoorWidthNum();
+    }
+
+    /// <summary>
+    /// 把这一扇门窗的宽度对齐到所有同类：大门只同步大门、室内门只同步室内门、窗户只同步窗户。
+    /// 每扇门在自己的墙上居中收放，放不下就按墙和邻居夹短，不会互相压洞。
+    /// </summary>
+    private int SyncOpeningWidthToSameKind(FloorPlanDocument.OpeningDto source, bool pushHistory = true)
+    {
+        var category = source.ResolveCategory();
+        var width = Math.Clamp(Math.Abs(source.To - source.From), 0.35, MaxWidthFor(source));
+
+        var targets = new List<(FloorPlanDocument.WallDto Wall, FloorPlanDocument.OpeningDto Op, double Width)>();
+        foreach (var wall in _doc.Walls)
+        {
+            var lo = Math.Min(wall.From, wall.To) + 0.05;
+            var hi = Math.Max(wall.From, wall.To) - 0.05;
+            foreach (var op in wall.Openings)
+            {
+                if (ReferenceEquals(op, source) || op.ResolveCategory() != category) continue;
+                var target = Math.Clamp(width, 0.35, Math.Max(0.35, hi - lo));
+                if (Math.Abs(target - Math.Abs(op.To - op.From)) < 5e-4) continue;
+                targets.Add((wall, op, target));
+            }
+        }
+
+        if (targets.Count == 0) return 0;
+        if (pushHistory) PushHistory();
+
+        var changed = 0;
+        foreach (var (wall, op, target) in targets)
+        {
+            if (SetOpeningWidth(wall, op, target)) changed++;
+        }
+
+        return changed;
+    }
+
+    /// <summary>选中家具时在正面画一个小箭头，标明门 / 靠背 / 屏幕朝向哪一面。</summary>
+    private static void DrawFurnitureFrontArrow(SKCanvas canvas, FloorPlanDocument.FurnitureDto f,
+        CanvasPalette pal, Func<float, float> px, Func<float, float> py, Func<float, float> sl)
+    {
+        var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+        var (vx, vy) = FurnitureOrientation.FrontOfAngle(orient.Angle);
+        var (ex, ey) = orient.Angle switch
+        {
+            90 => (f.X, f.Y + f.D / 2),
+            180 => (f.X + f.W / 2, f.Y),
+            270 => (f.X + f.W, f.Y + f.D / 2),
+            _ => (f.X + f.W / 2, f.Y + f.D)
+        };
+
+        var tipX = px((float)(ex + vx * 0.04));
+        var tipY = py((float)(ey + vy * 0.04));
+        var b1X = px((float)(ex - vx * 0.18 - vy * 0.10));
+        var b1Y = py((float)(ey - vy * 0.18 + vx * 0.10));
+        var b2X = px((float)(ex - vx * 0.18 + vy * 0.10));
+        var b2Y = py((float)(ey - vy * 0.18 - vx * 0.10));
+
+        using var path = new SKPath();
+        path.MoveTo(tipX, tipY);
+        path.LineTo(b1X, b1Y);
+        path.LineTo(b2X, b2Y);
+        path.Close();
+        using var fill = new SKPaint { Color = pal.Selection.WithAlpha(0xB8), IsAntialias = true };
+        canvas.DrawPath(path, fill);
+    }
+
+    /// <summary>按家具类型画俯视图形状：床带枕头、沙发带扶手靠背、洁具带盆腔、灯具是圆……不再一律圆角块。</summary>
+    private void DrawFurnitureShape(SKCanvas canvas, string kind, float x, float y, float w, float h, CanvasPalette pal,
+        double worldW = 0.5, double worldH = 0.5)
+    {
+        var rs = (float)_renderScale;
+        using var fill = new SKPaint { Color = pal.FurnFill, IsAntialias = true };
+        using var stroke = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = 1.2f * rs,
+            Color = pal.FurnStroke,
+            IsAntialias = true
+        };
+        void RR(float rx, float ry, float rw, float rh, float rad)
+        {
+            canvas.DrawRoundRect(rx, ry, rw, rh, rad, rad, fill);
+            canvas.DrawRoundRect(rx, ry, rw, rh, rad, rad, stroke);
+        }
+        void EL(float cx, float cy, float rx, float ry)
+        {
+            canvas.DrawOval(cx, cy, rx, ry, fill);
+            canvas.DrawOval(cx, cy, rx, ry, stroke);
+        }
+        void LN(float x1, float y1, float x2, float y2) => canvas.DrawLine(x1, y1, x2, y2, stroke);
+        void CI(float cx, float cy, float r)
+        {
+            canvas.DrawCircle(cx, cy, r, fill);
+            canvas.DrawCircle(cx, cy, r, stroke);
+        }
+        var m = Math.Min(w, h);
+        var vertical = h >= w;
+
+        // 门叶按宽度分：每 0.55 m 一扇，宽度变了就加 / 减门，不把单扇门拉长。
+        // 门缝画成垂直短线（垂直于正面），把手在正面边缘留一个小凸点。
+        int LeafCount(double length, double perLeaf, int min, int max) =>
+            Math.Clamp((int)Math.Round(length / perLeaf), min, max);
+        void FrontDoors(int leaves, float frontY)
+        {
+            for (var i = 1; i < leaves; i++)
+            {
+                var sx = x + w * i / leaves;
+                LN(sx, y + h * 0.06f, sx, frontY - h * 0.04f);
+            }
+            for (var i = 0; i < leaves; i++)
+            {
+                var hx = x + w * (i + 0.5f) / leaves;
+                LN(hx, frontY - h * 0.02f, hx, frontY + h * 0.05f);
+            }
+        }
+        void DrawerFronts(int count)
+        {
+            for (var i = 1; i < count; i++)
+                LN(x + w * 0.05f, y + h * i / count, x + w * 0.95f, y + h * i / count);
+            for (var i = 0; i < count; i++)
+            {
+                var hy = y + h * (i + 0.72f) / count;
+                LN(x + w * 0.38f, hy, x + w * 0.62f, hy);
+            }
+        }
+
+        switch (kind)
+        {
+            case "Bed":
+                RR(x, y, w, h, 3 * rs);
+                // 床头永远在本地 v=0 那边（画布上方）；换向由旋转画布完成，不因宽高比改边
+                RR(x + w * 0.08f, y + h * 0.05f, w * 0.36f, h * 0.10f, 2 * rs);
+                RR(x + w * 0.56f, y + h * 0.05f, w * 0.36f, h * 0.10f, 2 * rs);
+                LN(x + w * 0.04f, y + h * 0.26f, x + w * 0.96f, y + h * 0.26f);
+                break;
+            case "Sofa":
+                RR(x, y, w, h, 4 * rs);
+                // 靠背永远在上方（本地后侧），扶手在左右
+                RR(x, y, w, h * 0.24f, 4 * rs);
+                RR(x, y + h * 0.24f, w * 0.12f, h * 0.76f, 3 * rs);
+                RR(x + w * 0.88f, y + h * 0.24f, w * 0.12f, h * 0.76f, 3 * rs);
+                break;
+            case "DiningTable":
+                // 餐桌是长条桌：画圆角矩形，别画成椭圆
+                RR(x, y, w, h, Math.Min(3 * rs, m * 0.08f));
+                break;
+            case "RoundDiningTable":
+                // 圆餐桌：圆台面 + 四把餐椅沿桌沿围坐
+                CI(x + w / 2, y + h / 2, m / 2);
+                for (var i = 0; i < 4; i++)
+                {
+                    var a = Math.PI / 4 + i * Math.PI / 2;
+                    CI(
+                        x + w / 2 + (float)Math.Cos(a) * m * 0.66f,
+                        y + h / 2 + (float)Math.Sin(a) * m * 0.66f,
+                        m * 0.12f);
+                }
+                break;
+            case "CoffeeTable":
+                RR(x, y, w, h, m * 0.35f);
+                break;
+            case "Chair":
+                RR(x, y, w, h, 3 * rs);
+                LN(x + w * 0.1f, y + h * 0.22f, x + w * 0.9f, y + h * 0.22f);
+                break;
+            case "Stool":
+                CI(x + w / 2, y + h / 2, m / 2);
+                break;
+            case "Toilet":
+                RR(x + w * 0.08f, y, w * 0.84f, h * 0.26f, 2 * rs);
+                EL(x + w / 2, y + h * 0.62f, w * 0.42f, h * 0.36f);
+                break;
+            case "KitchenIsland":
+                // 岛台：外挑台面 + 正面门叶，比靠墙橱柜多一圈台面边
+                RR(x, y, w, h, 2 * rs);
+                RR(x + w * 0.04f, y + h * 0.08f, w * 0.92f, h * 0.84f, 1 * rs);
+                FrontDoors(LeafCount(worldW, 0.6, 1, 6), y + h * 0.92f);
+                break;
+            case "BathroomVanity":
+                RR(x, y, w, h, 2 * rs);
+                EL(x + w / 2, y + h * 0.45f, w * 0.3f, h * 0.24f);
+                LN(x + w * 0.08f, y + h * 0.78f, x + w * 0.92f, y + h * 0.78f);
+                break;
+            case "GasWaterHeater":
+                RR(x, y, w, h, 2 * rs);
+                LN(x + w * 0.1f, y + h * 0.3f, x + w * 0.9f, y + h * 0.3f);
+                CI(x + w * 0.72f, y + h * 0.66f, m * 0.1f);
+                break;
+            case "ElectricWaterHeater":
+                // 横桶：俯视是一条两头圆的胶囊
+                RR(x, y, w, h, h / 2);
+                LN(x + w * 0.3f, y + h * 0.15f, x + w * 0.3f, y + h * 0.85f);
+                LN(x + w * 0.7f, y + h * 0.15f, x + w * 0.7f, y + h * 0.85f);
+                break;
+            case "RangeHood":
+                RR(x, y, w, h, 2 * rs);
+                RR(x + w * 0.22f, y + h * 0.28f, w * 0.56f, h * 0.44f, 1 * rs);
+                break;
+            case "AirPurifier":
+                RR(x, y, w, h, m * 0.3f);
+                CI(x + w / 2, y + h * 0.3f, m * 0.16f);
+                break;
+            case "Cylinder":
+            case "Sphere":
+            case "Disc":
+                CI(x + w / 2, y + h / 2, m / 2);
+                break;
+            case "Vanity":
+                RR(x, y, w, h, 2 * rs);
+                // 洗手台正面在下沿：一扇柜门 + 把手
+                FrontDoors(1, y + h);
+                CI(x + w / 2, y + h * 0.55f, m * 0.26f);
+                break;
+            case "Shower":
+                RR(x, y, w, h, 2 * rs);
+                CI(x + w / 2, y + h / 2, m * 0.07f);
+                LN(x + w * 0.12f, y + h * 0.12f, x + w * 0.3f, y + h * 0.3f);
+                break;
+            case "WashingMachine":
+                RR(x, y, w, h, 2 * rs);
+                CI(x + w / 2, y + h * 0.45f, m * 0.3f);
+                // 下沿是正面：画控制条，换向时跟着转到新的一面
+                LN(x + w * 0.12f, y + h * 0.9f, x + w * 0.88f, y + h * 0.9f);
+                break;
+            case "Fridge":
+                RR(x, y, w, h, 2 * rs);
+                LN(x + w * 0.08f, y + h * 0.32f, x + w * 0.92f, y + h * 0.32f);
+                // 两扇门把手都在正面下沿
+                LN(x + w * 0.82f, y + h * 0.86f, x + w * 0.82f, y + h * 1.02f);
+                break;
+            case "KitchenCounter":
+                RR(x, y, w, h, 0);
+                // 正面门板随台面长度分叶，水槽 / 灶眼照旧
+                FrontDoors(LeafCount(worldW, 0.6, 1, 6), y + h);
+                CI(x + w * 0.22f, y + h * 0.5f, m * 0.24f);
+                CI(x + w * 0.68f, y + h * 0.35f, m * 0.12f);
+                CI(x + w * 0.84f, y + h * 0.65f, m * 0.12f);
+                break;
+            case "Bookshelf":
+            case "Shelf":
+                RR(x, y, w, h, 0);
+                // 开放格：正面在下沿，书格随宽度增减
+                var bays = LeafCount(worldW, 0.45, 1, 5);
+                for (var i = 1; i < bays; i++)
+                {
+                    var bx = x + w * i / bays;
+                    LN(bx, y + h * 0.08f, bx, y + h * 0.90f);
+                }
+                LN(x + w * 0.05f, y + h * 0.90f, x + w * 0.95f, y + h * 0.90f);
+                break;
+            case "Wardrobe":
+                RR(x, y, w, h, 0);
+                // 正面（门面）在本地下方：门叶随宽度增减，换向只转画布
+                FrontDoors(LeafCount(worldW, 0.55, 1, 6), y + h);
+                break;
+            case "TvCabinet":
+                // 电视柜：直角柜体，正面门缝；宽度变了门叶数量跟着变
+                RR(x, y, w, h, 0);
+                FrontDoors(LeafCount(worldW, 0.7, 1, 4), y + h);
+                break;
+            case "Nightstand":
+                // 床头柜：直角小块，一道抽屉缝
+                RR(x, y, w, h, 0);
+                DrawerFronts(1);
+                break;
+            case "Dresser":
+                // 斗柜：直角柜体，三道抽屉
+                RR(x, y, w, h, 0);
+                DrawerFronts(3);
+                break;
+            case "Rug":
+                RR(x, y, w, h, m * 0.12f);
+                canvas.DrawRoundRect(x + 4 * rs, y + 4 * rs, w - 8 * rs, h - 8 * rs, m * 0.08f, m * 0.08f, stroke);
+                break;
+            case "FloorLamp":
+            case "TableLamp":
+            case "PendantLamp":
+                CI(x + w / 2, y + h / 2, m / 2);
+                canvas.DrawCircle(x + w / 2, y + h / 2, m * 0.2f, stroke);
+                break;
+            case "Plant":
+                CI(x + w / 2, y + h / 2, m / 2);
+                canvas.DrawCircle(x + w / 2, y + h / 2, m * 0.26f, stroke);
+                break;
+            case "AirConditioner":
+                RR(x, y, w, h, m / 2);
+                LN(x + w * 0.1f, y + h * 0.65f, x + w * 0.9f, y + h * 0.65f);
+                break;
+            case "AirConditionerFloor":
+                // 立式空调：俯视是一块窄长方，沿长边画几道格栅，和挂机的扁条分开
+                RR(x, y, w, h, 2 * rs);
+                if (vertical)
+                {
+                    LN(x + w * 0.5f, y + h * 0.12f, x + w * 0.5f, y + h * 0.88f);
+                    LN(x + w * 0.22f, y + h * 0.3f, x + w * 0.78f, y + h * 0.3f);
+                    LN(x + w * 0.22f, y + h * 0.5f, x + w * 0.78f, y + h * 0.5f);
+                    LN(x + w * 0.22f, y + h * 0.7f, x + w * 0.78f, y + h * 0.7f);
+                }
+                else
+                {
+                    LN(x + w * 0.12f, y + h * 0.5f, x + w * 0.88f, y + h * 0.5f);
+                    LN(x + w * 0.3f, y + h * 0.22f, x + w * 0.3f, y + h * 0.78f);
+                    LN(x + w * 0.5f, y + h * 0.22f, x + w * 0.5f, y + h * 0.78f);
+                    LN(x + w * 0.7f, y + h * 0.22f, x + w * 0.7f, y + h * 0.78f);
+                }
+                break;
+            case "Tv":
+            case "Monitor":
+            case "Mirror":
+            case "WallArt":
+            case "Curtain":
+                RR(x, y, w, h, 1 * rs);
+                break;
+            default:
+                RR(x, y, w, h, 3 * rs);
+                break;
+        }
+    }
+
+    /// <summary>门窗落位预览：在墙上压一条半透明色带，两端画竖线标出宽度。</summary>
+    private void DrawOpeningGhost(SKCanvas canvas, FloorPlanDocument.WallDto wall, double from, double to, SKColor color,
+        Func<float, float> PX, Func<float, float> PY, Func<float, float> SL)
+    {
+        var rs = (float)_renderScale;
+        double lo = Math.Min(from, to), hi = Math.Max(from, to);
+        float x, y, w, h;
+        if (wall.AlongX)
+        {
+            x = PX((float)lo);
+            y = PY((float)wall.At) - 5 * rs;
+            w = SL((float)(hi - lo));
+            h = 10 * rs;
+        }
+        else
+        {
+            x = PX((float)wall.At) - 5 * rs;
+            y = PY((float)lo);
+            w = 10 * rs;
+            h = SL((float)(hi - lo));
+        }
+        using (var fill = new SKPaint { Color = color.WithAlpha(0x38), IsAntialias = true })
+            canvas.DrawRect(x, y, Math.Max(2, w), Math.Max(2, h), fill);
+        using var bar = new SKPaint { Color = color, StrokeWidth = 2.4f * rs, IsAntialias = true, StrokeCap = SKStrokeCap.Round };
+        if (wall.AlongX)
+        {
+            canvas.DrawLine(x, y, x, y + h, bar);
+            canvas.DrawLine(x + w, y, x + w, y + h, bar);
+        }
+        else
+        {
+            canvas.DrawLine(x, y, x + w, y, bar);
+            canvas.DrawLine(x, y + h, x + w, y + h, bar);
+        }
+    }
+
+    /// <summary>
+    /// 门的门扇 + 开启弧：合页可在洞口任一端，门扇朝墙任一侧打开。
+    /// 2D 平画显示用，落地后的方向也可以再改。
+    /// </summary>
+    private void DrawDoorGlyph(SKCanvas canvas, FloorPlanDocument.WallDto wall, double f, double t,
+        bool hingeAtEnd, int side, SKColor color,
+        Func<double, float> px, Func<double, float> py, Func<double, float> sl)
+    {
+        var rs = (float)_renderScale;
+        var span = t - f;
+        if (span < 0.12) return;
+        side = side < 0 ? -1 : 1;
+        var hinge = hingeAtEnd ? t : f;
+        var other = hingeAtEnd ? f : t;
+        double hx, hy, ox, oy, lx, ly;
+        if (wall.AlongX)
+        {
+            hx = hinge; hy = wall.At;
+            ox = other; oy = wall.At;
+            lx = hinge; ly = wall.At + side * span;
+        }
+        else
+        {
+            hx = wall.At; hy = hinge;
+            ox = wall.At; oy = other;
+            lx = wall.At + side * span; ly = hinge;
+        }
+
+        var hpx = px(hx);
+        var hpy = py(hy);
+        using (var leaf = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = Math.Max(1.6f, 2.6f * rs),
+            Color = color,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round
+        })
+            canvas.DrawLine(hpx, hpy, px(lx), py(ly), leaf);
+
+        var a0 = Math.Atan2(oy - hy, ox - hx);
+        var a1 = Math.Atan2(ly - hy, lx - hx);
+        var sweep = a1 - a0;
+        while (sweep > Math.PI) sweep -= Math.PI * 2;
+        while (sweep < -Math.PI) sweep += Math.PI * 2;
+        var r = sl(span);
+        var rect = new SKRect(hpx - r, hpy - r, hpx + r, hpy + r);
+        using var arc = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = Math.Max(1.2f, 1.6f * rs),
+            Color = color.WithAlpha(0xB0),
+            IsAntialias = true
+        };
+        canvas.DrawArc(rect, (float)(a0 * 180 / Math.PI), (float)(sweep * 180 / Math.PI), false, arc);
+    }
+
+    private void DrawWall(SKCanvas canvas, FloorPlanDocument.WallDto wall, CanvasPalette pal,
+        Func<double, float> px, Func<double, float> py, Func<double, float> sl)
+    {
+        var a = Math.Min(wall.From, wall.To);
+        var b = Math.Max(wall.From, wall.To);
+
+        var ops = (wall.Openings ?? new List<FloorPlanDocument.OpeningDto>())
+            .OrderBy(o => Math.Min(o.From, o.To))
+            .ToList();
+
+        double cursor = a;
+        foreach (var op in ops)
+        {
+            double f = Math.Max(a, Math.Min(op.From, op.To));
+            double t = Math.Min(b, Math.Max(op.From, op.To));
+            if (t <= cursor) continue;
+            if (f > cursor) DrawWallSpan(canvas, wall, cursor, f, pal, px, py, sl);
+            cursor = Math.Max(cursor, t);
+        }
+        if (cursor < b) DrawWallSpan(canvas, wall, cursor, b, pal, px, py, sl);
+
+        // 门洞：门扇线 + 开启弧
+        foreach (var op in ops)
+        {
+            if (!string.Equals(op.Kind, "Door", StringComparison.OrdinalIgnoreCase)) continue;
+            double f = Math.Max(a, Math.Min(op.From, op.To));
+            double t = Math.Min(b, Math.Max(op.From, op.To));
+            if (t - f < 0.15) continue;
+            // 门洞再用同色淡带 + 两端短横线压一遍，保证一眼能认出这里开了门
+            DrawOpeningGhost(canvas, wall, f, t, pal.OpeningDoor.WithAlpha(0xC0), (x) => px(x), (x) => py(x), (x) => sl(x));
+            DrawDoorGlyph(canvas, wall, f, t, op.HingeAtEnd, op.Side == 0 ? 1 : op.Side,
+                pal.OpeningDoor, px, py, sl);
+        }
+        // 窗洞：两条平行细线表示玻璃面，中间一条横线表示窗框
+        foreach (var op in ops)
+        {
+            if (!string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase)) continue;
+            double f = Math.Max(a, Math.Min(op.From, op.To));
+            double t = Math.Min(b, Math.Max(op.From, op.To));
+            if (t - f < 0.1) continue;
+            var rs = (float)_renderScale;
+            DrawOpeningGhost(canvas, wall, f, t, pal.OpeningWindow.WithAlpha(0xC0),
+                (x) => px(x), (x) => py(x), (x) => sl(x));
+            using var glass = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = Math.Max(1.6f, 2.2f * rs),
+                Color = pal.OpeningWindow,
+                IsAntialias = true
+            };
+            if (wall.AlongX)
+            {
+                var y = py(wall.At);
+                canvas.DrawLine(px(f), y - 3 * rs, px(t), y - 3 * rs, glass);
+                canvas.DrawLine(px(f), y + 3 * rs, px(t), y + 3 * rs, glass);
+                canvas.DrawLine(px(f), y, px(t), y, glass);
+            }
+            else
+            {
+                var x = px(wall.At);
+                canvas.DrawLine(x - 3 * rs, py(f), x - 3 * rs, py(t), glass);
+                canvas.DrawLine(x + 3 * rs, py(f), x + 3 * rs, py(t), glass);
+                canvas.DrawLine(x, py(f), x, py(t), glass);
+            }
+        }
+    }
+
+    private void DrawWallSpan(SKCanvas canvas, FloorPlanDocument.WallDto wall, double s0, double s1,
+        CanvasPalette pal, Func<double, float> px, Func<double, float> py, Func<double, float> sl)
+    {
+        if (s1 - s0 <= 0.001) return;
+        // 编辑器里墙体一律画成单线：厚度只留给 3D 渲染，避免和底图对不齐
+        using var paint = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = Math.Max(2f, 3f * (float)_renderScale),
+            Color = pal.WallStroke,
+            IsAntialias = true,
+            StrokeCap = SKStrokeCap.Round
+        };
+        if (wall.AlongX)
+            canvas.DrawLine(px(s0), py(wall.At), px(s1), py(wall.At), paint);
+        else
+            canvas.DrawLine(px(wall.At), py(s0), px(wall.At), py(s1), paint);
+    }
+
+    /// <summary>一段墙的两个端点（米）。</summary>
+    private static (Point A, Point B) WallEnds(FloorPlanDocument.WallDto w) =>
+        w.AlongX
+            ? (new Point(w.From, w.At), new Point(w.To, w.At))
+            : (new Point(w.At, w.From), new Point(w.At, w.To));
+
+    /// <summary>tol 米内最近的墙体端点；找不到就返回原点。</summary>
+    private Point NearestWallEndpoint(Point p, double tol)
+    {
+        var best = p;
+        var bestD = tol;
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                var d = Math.Sqrt((q.X - p.X) * (q.X - p.X) + (q.Y - p.Y) * (q.Y - p.Y));
+                if (d >= bestD) continue;
+                bestD = d;
+                best = q;
+            }
+        }
+        return best;
+    }
+
+    private static bool NearPoint(Point a, Point b) =>
+        Math.Abs(a.X - b.X) < 0.02 && Math.Abs(a.Y - b.Y) < 0.02;
+
+    /// <summary>
+    /// 按住墙体端点：拖这个拐角往前走，挂在它上面的每一段墙都跟着调。
+    /// 只会沿横或竖走（取拖动的主方向），拐角相连的横墙改长度、竖墙整体平移，反之亦然。
+    /// </summary>
+    private sealed class VertexDrag
+    {
+        public Point Origin;
+        public readonly List<(FloorPlanDocument.WallDto Wall, bool AtFrom, bool AlongX, double At, double From, double To)> Movers = new();
+    }
+
+    /// <summary>鼠标附近 10 px 内有没有墙体端点，有就把挂在它上面的墙都收集起来。</summary>
+    private VertexDrag? HitWallVertex(Point m)
+    {
+        var tol = 12 / _scale;
+        var bestD = tol;
+        var found = false;
+        var best = default(Point);
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                var d = Math.Sqrt((q.X - m.X) * (q.X - m.X) + (q.Y - m.Y) * (q.Y - m.Y));
+                if (d >= bestD) continue;
+                bestD = d;
+                best = q;
+                found = true;
+            }
+        }
+
+        if (!found) return null;
+
+        var drag = new VertexDrag { Origin = best };
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            if (NearPoint(a, best)) drag.Movers.Add((w, true, w.AlongX, w.At, w.From, w.To));
+            else if (NearPoint(b, best)) drag.Movers.Add((w, false, w.AlongX, w.At, w.From, w.To));
+        }
+
+        return drag.Movers.Count == 0 ? null : drag;
+    }
+
+    /// <summary>
+    /// 端点拖动落点约束：只沿一个方向。优先级：别的墙角 → 别的墙身中线（拖出 T 形接口）→ 5 cm 网格。
+    /// 拖到墙身上时，松手后会在这面墙上切一刀，两段墙就真正接上了。
+    /// </summary>
+    private Point ConstrainVertexMove(VertexDrag vd, Point m)
+    {
+        var origin = vd.Origin;
+        var dx = m.X - origin.X;
+        var dy = m.Y - origin.Y;
+        var horizontal = Math.Abs(dx) >= Math.Abs(dy);
+        var free = horizontal ? origin.X + dx : origin.Y + dy;
+        var fixedPos = horizontal ? origin.Y : origin.X;
+        var tol = 12 / _scale;
+
+        bool IsMover(FloorPlanDocument.WallDto w) => vd.Movers.Any(mv => ReferenceEquals(mv.Wall, w));
+
+        var best = free;
+        var bestD = tol;
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                if (NearPoint(q, origin)) continue;   // 自己这个端点不参与吸附，否则起步有死区
+                if (Math.Abs((horizontal ? q.Y : q.X) - fixedPos) > 0.20) continue;
+                var v = horizontal ? q.X : q.Y;
+                var d = Math.Abs(v - free);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = v;
+                }
+            }
+        }
+
+        // 墙身吸附：横着拖时吸到竖墙的 X 中线，竖着拖时吸到横墙的 Y 中线。
+        // 只看固定坐标落在对方墙段范围内的墙，避免吸到延长线以外。
+        foreach (var w in _doc.Walls)
+        {
+            if (IsMover(w)) continue;                      // 跟着这个角一起动的墙不参与
+            if (horizontal == w.AlongX) continue;          // 只吸垂直墙的墙身
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (fixedPos < lo - 0.02 || fixedPos > hi + 0.02) continue;
+            var v = w.At;
+            var d = Math.Abs(v - free);
+            if (d < bestD)
+            {
+                bestD = d;
+                best = v;
+            }
+        }
+
+        if (bestD >= tol) best = Math.Round(free / 0.05) * 0.05;
+        return horizontal
+            ? new Point(Math.Round(best, 3), Math.Round(origin.Y, 3))
+            : new Point(Math.Round(origin.X, 3), Math.Round(best, 3));
+    }
+
+    /// <summary>按抓取时的原始几何整体重算，不会因为多次拖动把墙越拉越长。</summary>
+    private void ApplyVertexMove(VertexDrag vd, Point target)
+    {
+        var dx = target.X - vd.Origin.X;
+        var dy = target.Y - vd.Origin.Y;
+        if (Math.Abs(dx) < 1e-4 && Math.Abs(dy) < 1e-4) return;
+
+        // 先算一遍：任何一段被拖成 5 cm 以下、或者被拖到翻面，就整次不动，免得拖出退化墙
+        foreach (var mover in vd.Movers)
+        {
+            var (_, from, to) = VertexMoveValues(mover, dx, dy);
+            var len = to - from;
+            var origLen = mover.To - mover.From;
+            if (Math.Abs(len) < 0.05) return;
+            if (origLen * len < 0) return;   // 不允许越过另一头翻面（门洞位置会跟着错）
+        }
+
+        foreach (var mover in vd.Movers)
+        {
+            var (at, from, to) = VertexMoveValues(mover, dx, dy);
+            mover.Wall.At = Math.Round(at, 3);
+            mover.Wall.From = Math.Round(from, 3);
+            mover.Wall.To = Math.Round(to, 3);
+        }
+    }
+
+    private static (double At, double From, double To) VertexMoveValues(
+        (FloorPlanDocument.WallDto Wall, bool AtFrom, bool AlongX, double At, double From, double To) mover,
+        double dx, double dy)
+    {
+        if (mover.AlongX)
+        {
+            // 横墙：端点沿 X 伸缩，Y 方向整体平移
+            var at = mover.At + dy;
+            var from = mover.AtFrom ? mover.From + dx : mover.From;
+            var to = mover.AtFrom ? mover.To : mover.To + dx;
+            return (at, from, to);
+        }
+
+        // 竖墙：端点沿 Y 伸缩，X 方向整体平移
+        var vat = mover.At + dx;
+        var vfrom = mover.AtFrom ? mover.From + dy : mover.From;
+        var vto = mover.AtFrom ? mover.To : mover.To + dy;
+        return (vat, vfrom, vto);
+    }
+
+    /// <summary>删掉长度几乎为 0 的墙（端点被拖到重合时会留下残段）。</summary>
+    private void DropDegenerateWalls()
+    {
+        for (var i = _doc.Walls.Count - 1; i >= 0; i--)
+        {
+            var w = _doc.Walls[i];
+            if (Math.Abs(w.To - w.From) >= 0.05) continue;
+            _doc.Walls.RemoveAt(i);
+        }
+    }
+
+    /// <summary>拖完端点后：按交叉点切分、合并同线墙体、丢掉残段、刷新选择与状态。</summary>
+    private void FinishVertexDrag()
+    {
+        var n = NormalizeWallNetwork();
+        ClearSelection();
+        RenderCanvas();
+        UpdateStatus(n > 0
+            ? "墙体端点已移动，交叉处已自动吸附合并"
+            : "墙体端点已移动");
+    }
+
+    /// <summary>交叉切分后原墙对象可能被替换：按中点在新的墙段里找回选中的那一段。</summary>
+    private void ReselectWallAfterNormalize(FloorPlanDocument.WallDto old)
+    {
+        var idx = _doc.Walls.IndexOf(old);
+        if (idx < 0)
+        {
+            var mid = (old.From + old.To) / 2;
+            idx = _doc.Walls.FindIndex(w =>
+                w.AlongX == old.AlongX
+                && Math.Abs(w.At - old.At) < 0.01
+                && mid >= Math.Min(w.From, w.To) - 0.001
+                && mid <= Math.Max(w.From, w.To) + 0.001);
+        }
+        _selection = idx >= 0 ? ("wall", idx) : null;
+    }
+
+    private void OnCanvasPressed(object? sender, PointerPressedEventArgs e)
+    {
+        // 上一次平移的视觉位移还没落回真实坐标时先补一帧，保证这一下点中的是眼睛看到的位置
+        CommitPanVisual();
+        // 侧栏已改成不挡画布的竖向面板：放置家具 / 设备 / 门窗时保持展开，方便连续换下一个
+        if (_tool is not ("furniture" or "device" or "door")) ClosePalettes();
+        var p = e.GetPosition(CanvasHost);
+        var props = e.GetCurrentPoint(CanvasHost).Properties;
+        e.Pointer.Capture(CanvasHost);
+
+        if (props.IsRightButtonPressed || props.IsMiddleButtonPressed)
+        {
+            // 画墙链进行中：右键 = 结束本段，不抢去平移
+            if (props.IsRightButtonPressed && _wallChain)
+            {
+                EndWallChain();
+                return;
+            }
+            if (props.IsRightButtonPressed && _tool is "furniture" or "device" or "door")
+            {
+                // 右键 = 取消这次放置，回到选择模式（不弹门窗面板，也不会开始平移）
+                _pointerMeters = null;
+                SelectTool("select");
+                RenderCanvas();
+                return;
+            }
+            _doorDragWall = null;
+            _pointerMeters = null;   // 平移期间不跟鼠标，别把幽灵预览钉在旧位置
+            _drag = DragMode.Pan;
+            _lastPixel = p;
+            return;
+        }
+
+        var m = PixelToMeters(p);
+        var sm = new Point(Snap(m.X), Snap(m.Y));
+
+        switch (_tool)
+        {
+            case "select":
+            {
+                // 按住墙体端点 = 拖这个拐角（横平竖直），挂在它上面的墙一起跟着走
+                if (HitWallVertex(m) is { } vtx)
+                {
+                    _vertexDrag = vtx;
+                    _vertexPushed = false;
+                    _moving = null;
+                    _selection = null;
+                    _drag = DragMode.MoveWallVertex;
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("按住端点拖动：只会沿横 / 竖移动，松开即落位");
+                    break;
+                }
+
+                // 再判角点手柄：选中家具后拖四角改宽深
+                var handle = HitSelectionHandle(p);
+                if (handle >= 0 && _selection is { Type: "furniture" } selHandle
+                    && selHandle.Index < _doc.Furniture.Count)
+                {
+                    var f0 = _doc.Furniture[selHandle.Index];
+                    _resizing = (selHandle.Type, selHandle.Index, handle, [f0.X, f0.Y, f0.W, f0.D]);
+                    _resizePushed = false;
+                    _drag = DragMode.ResizeItem;
+                    break;
+                }
+
+                // 房间名文字压在最上层：点中就选中，可拖动挪位置
+                var labelHit = HitRoomLabel(m);
+                if (labelHit >= 0)
+                {
+                    _selection = ("label", labelHit);
+                    _selOpeningWall = null;
+                    _selOpening = null;
+                    _moving = ("label", labelHit, m, SnapshotItem(("label", labelHit)));
+                    _movePushed = false;
+                    _drag = DragMode.MoveItem;
+                    BuildProps();
+                    RenderCanvas();
+                    break;
+                }
+
+                // 门窗优先：点中墙上的洞口就选中它；拖洞内挪位置，拖两端改宽度
+                if (HitOpening(m) is { } opHit)
+                {
+                    _selection = ("opening", 0);
+                    _selOpeningWall = opHit.Wall;
+                    _selOpening = opHit.Op;
+                    _moving = null;
+                    BeginOpeningDrag(opHit.Wall, opHit.Op, m, p);
+                    BuildProps();
+                    RenderCanvas();
+                    break;
+                }
+
+                var hit = HitTest(sm);
+                _selection = hit;
+                BuildProps();
+
+                // 双击设备点位 = 直接打开绑定窗；单击仍然是选中 / 拖动
+                if (e.ClickCount == 2 && hit is { Type: "device" } doubleHit)
+                {
+                    e.Pointer.Capture(null);
+                    _moving = null;
+                    _drag = DragMode.None;
+                    RenderCanvas();
+                    OpenBindWindow(doubleHit.Index);
+                    break;
+                }
+
+                if (hit is { } hitVal)
+                {
+                    // 家具 / 设备用按下时的精确位置做起算点：用 0.1m 网格点会在按下瞬间跳半格
+                    var startAt = hitVal.Type is "furniture" or "device" ? m : sm;
+                    _moving = (hitVal.Type, hitVal.Index, startAt, SnapshotItem(hitVal));
+                    _movePushed = false;
+                    _drag = DragMode.MoveItem;
+                }
+                else
+                {
+                    _moving = null;
+                    _drag = DragMode.None;
+                }
+                RenderCanvas();
+                if (hit is { Type: "wall" })
+                    UpdateStatus("已选中墙体：拖两端圆点可拉长 / 缩短，拖到别的墙身上会自动吸附合并");
+                break;
+            }
+            case "room":
+                _drag = DragMode.DrawRoom;
+                _drawFrom = sm;
+                _drawTo = sm;
+                RenderCanvas();
+                break;
+            case "split":
+                _drag = DragMode.SplitRoom;
+                _drawFrom = sm;
+                _drawTo = sm;
+                RenderCanvas();
+                break;
+            case "wall":
+            {
+                // 单击落点连续画线：第一下精确从鼠标位置起笔，之后段段相连
+                if (!_wallChain)
+                {
+                    var start = SnapChainPoint(m);
+                    _wallChain = true;
+                    _wallLast = new Point(Math.Round(start.X, 2), Math.Round(start.Y, 2));
+                    _wallChainStart = _wallLast;
+                    _wallChainPath.Clear();
+                    _wallChainPath.Add(_wallLast);
+                    _pointerMeters = m;
+                    RenderCanvas();
+                    UpdateStatus("起点已落，继续单击下一处转角");
+                }
+                else
+                {
+                    var target = SnapChainPoint(m);
+                    // 吸回起点 = 收口闭合：落最后一段墙并结束这一段
+                    if (NearChainStart(target) && _wallChainPath.Count >= 2) CloseWallChain();
+                    else CommitWallTo(target);
+                }
+                break;
+            }
+            case "furniture":
+                PlaceFurniture(m);
+                break;
+            case "device":
+                PlaceDevice(m);
+                break;
+            case "door":
+                // 点一下 = 按设定宽度居中开门；按住拖 = 在墙上拖出一段门窗
+                BeginDoorDrag(m, p);
+                break;
+            case "movebase":
+                _drag = DragMode.MoveBase;
+                _lastPixel = p;
+                _baseDragPushed = false;
+                break;
+            case "calibrate":
+                if (_calibA is null)
+                {
+                    _calibA = m;
+                    _pointerMeters = m;
+                    CalibHintText.Text = "已选起点，请点击第二个点";
+                    UpdateStatus("起点已取，再点这一段长度的终点");
+                }
+                else
+                {
+                    CompleteCalibrationAsync(_calibA.Value, m);
+                }
+                RenderCanvas();
+                break;
+        }
+    }
+
+    /// <summary>选中框四角手柄命中：按设备像素判断，返回 0=左上 1=右上 2=左下 3=右下。</summary>
+    private int HitSelectionHandle(Point logicalP)
+    {
+        if (_selection is not { } sel) return -1;
+        var (rx, ry, rw, rh) = SelectionRect(sel);
+        if (rw <= 0 || rh <= 0) return -1;
+        var dx = logicalP.X * _renderScale;
+        var dy = logicalP.Y * _renderScale;
+        var tol = 10 * _renderScale;
+        var corners = new (float X, float Y)[] { (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh) };
+        for (var i = 0; i < corners.Length; i++)
+            if (Math.Abs(dx - corners[i].X) <= tol && Math.Abs(dy - corners[i].Y) <= tol) return i;
+        return -1;
+    }
+
+    private void OnCanvasMoved(object? sender, PointerEventArgs e)
+    {
+        var p = e.GetPosition(CanvasHost);
+
+        // 中键平移走快速通路：只记录位移让画面跟手，不做命中 / 光标 / 全量重绘
+        if (_drag == DragMode.Pan)
+        {
+            var panDelta = p - _lastPixel;
+            _lastPixel = p;
+            _pan = new Point(_pan.X + panDelta.X, _pan.Y + panDelta.Y);
+            PanVisualFollow(panDelta.X, panDelta.Y);
+            return;
+        }
+
+        if (_tool is "wall" or "room" or "split" or "furniture" or "device" or "door" or "calibrate" || _wallChain)
+        {
+            _pointerMeters = PixelToMeters(p);
+            RequestRender();
+        }
+
+        // 悬在墙体端点 / 门窗 / 房间名上时换光标，提示这里可以按住拖动或点选
+        if (_tool == "select" && _drag == DragMode.None)
+        {
+            var mm = PixelToMeters(p);
+            CanvasHost.Cursor = HitRoomLabel(mm) >= 0
+                ? CursorHand
+                : HitWallVertex(mm) is not null
+                    ? CursorSizeAll
+                    : SelectHoverCursor(mm);
+        }
+        switch (_drag)
+        {
+            case DragMode.DrawRoom:
+            {
+                var mp = PixelToMeters(p);
+                _drawTo = new Point(Snap(mp.X), Snap(mp.Y));
+                RequestRender();
+                break;
+            }
+            case DragMode.SplitRoom:
+            {
+                var mp = PixelToMeters(p);
+                _drawTo = new Point(Snap(mp.X), Snap(mp.Y));
+                RequestRender();
+                break;
+            }
+            case DragMode.MoveItem when _moving is { } mv:
+            {
+                var m = PixelToMeters(p);
+                var dx = Math.Round(m.X - mv.Start.X, 3);
+                var dy = Math.Round(m.Y - mv.Start.Y, 3);
+                if (Math.Abs(dx) < 0.0005 && Math.Abs(dy) < 0.0005) break;
+                if (!_movePushed) { PushHistory(); _movePushed = true; }
+                if (mv.Type == "furniture" && mv.Index < _doc.Furniture.Count)
+                {
+                    // 家具拖动：先按鼠标算落点，再把边贴到附近的墙线 / 房间边 / 别的家具边上
+                    var f = _doc.Furniture[mv.Index];
+                    var (sx, sy, gx, gy) =
+                        SnapFurnitureEdges(mv.Orig[0] + dx, mv.Orig[1] + dy, f.W, f.D, mv.Index);
+                    dx = Math.Round(sx - mv.Orig[0], 3);
+                    dy = Math.Round(sy - mv.Orig[1], 3);
+                    SetSnapGuides(gx, gy);
+                }
+                else
+                {
+                    SetSnapGuides(null, null);
+                }
+                ApplyItemDelta(mv.Type, mv.Index, mv.Orig, dx, dy);
+                RequestRender();
+                break;
+            }
+            case DragMode.ResizeItem when _resizing is { } rs:
+            {
+                var m = PixelToMeters(p);
+                if (!_resizePushed) { PushHistory(); _resizePushed = true; }
+                // 拖的那条边同样贴边：靠近墙线 / 房间边 / 别的家具边就吸上去
+                var (sx, sy, gx, gy) = SnapFurnitureCorner(rs.Index, m.X, m.Y);
+                ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(sx, 3), Math.Round(sy, 3));
+                // 参考线正好压在对面那条边上时会被吸成一条线：宁可放弃这次吸附
+                if (rs.Index < _doc.Furniture.Count
+                    && (_doc.Furniture[rs.Index].W < 0.1 || _doc.Furniture[rs.Index].D < 0.1))
+                {
+                    ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(m.X, 3), Math.Round(m.Y, 3));
+                    gx = null;
+                    gy = null;
+                }
+                SetSnapGuides(gx, gy);
+                RequestRender();
+                break;
+            }
+            case DragMode.MoveBase:
+            {
+                var delta = p - _lastPixel;
+                _lastPixel = p;
+                if (!_baseDragPushed) { PushHistory(); _baseDragPushed = true; }
+                _doc.BaseImageOffsetX += delta.X / _scale;
+                _doc.BaseImageOffsetY += delta.Y / _scale;
+                RenderCanvas();
+                break;
+            }
+            case DragMode.MoveWallVertex when _vertexDrag is { } vd:
+            {
+                var m = PixelToMeters(p);
+                var target = ConstrainVertexMove(_vertexDrag, m);
+                if (Math.Abs(target.X - vd.Origin.X) < 1e-4 && Math.Abs(target.Y - vd.Origin.Y) < 1e-4) break;
+                if (!_vertexPushed) { PushHistory(); _vertexPushed = true; }
+                ApplyVertexMove(vd, target);
+                RequestRender();
+                break;
+            }
+            case DragMode.DrawDoor:
+                UpdateDoorDrag(PixelToMeters(p));
+                break;
+            case DragMode.MoveOpening:
+                if (PastOpeningDragSlop(p) && DragOpeningAlongWall(PixelToMeters(p))) RequestRender();
+                break;
+            case DragMode.ResizeOpening:
+                if (PastOpeningDragSlop(p) && ResizeOpeningEdge(PixelToMeters(p))) RequestRender();
+                break;
+        }
+    }
+
+    /// <summary>拖四角改家具宽深：对角保持不动，最小 5cm。</summary>
+    private void ResizeFurniture(int index, int corner, double[] orig, double mx, double my)
+    {
+        if (index < 0 || index >= _doc.Furniture.Count) return;
+        var f = _doc.Furniture[index];
+        var ox = orig[0];
+        var oy = orig[1];
+        var ow = Math.Max(0.05, orig[2]);
+        var od = Math.Max(0.05, orig[3]);
+        var right = ox + ow;
+        var bottom = oy + od;
+
+        switch (corner)
+        {
+            case 0: // 左上
+                f.X = Math.Min(mx, right - 0.05);
+                f.Y = Math.Min(my, bottom - 0.05);
+                f.W = right - f.X;
+                f.D = bottom - f.Y;
+                break;
+            case 1: // 右上
+                f.X = ox;
+                f.Y = Math.Min(my, bottom - 0.05);
+                f.W = Math.Max(0.05, mx - ox);
+                f.D = bottom - f.Y;
+                break;
+            case 2: // 左下
+                f.X = Math.Min(mx, right - 0.05);
+                f.Y = oy;
+                f.W = right - f.X;
+                f.D = Math.Max(0.05, my - oy);
+                break;
+            default: // 右下
+                f.X = ox;
+                f.Y = oy;
+                f.W = Math.Max(0.05, mx - ox);
+                f.D = Math.Max(0.05, my - oy);
+                break;
+        }
+    }
+
+    private void OnCanvasReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        // 中键平移松手：把最后一段视觉位移并回真实坐标，补一帧把边缘补齐
+        if (_drag == DragMode.Pan)
+        {
+            _drag = DragMode.None;
+            _pointerMeters = null;   // 平移期间没跟鼠标，别把旧位置的幽灵预览补到新帧上
+            CommitPanVisual();
+        }
+        switch (_drag)
+        {
+            case DragMode.DrawRoom:
+            {
+                var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+                var (tx, ty) = (_drawTo.X, _drawTo.Y);
+                var x0 = Math.Min(fx, tx);
+                var y0 = Math.Min(fy, ty);
+                var x1 = Math.Max(fx, tx);
+                var y1 = Math.Max(fy, ty);
+                if (x1 - x0 >= 0.8 && y1 - y0 >= 0.8) AddRoom(x0, y0, x1, y1);
+                _drag = DragMode.None;
+                RenderCanvas();
+                break;
+            }
+            case DragMode.SplitRoom:
+                CommitRoomSplit(_drawFrom, _drawTo);
+                _drag = DragMode.None;
+                RenderCanvas();
+                break;
+            case DragMode.MoveItem:
+            {
+                var movedWall = _moving is { Type: "wall", Index: var movedWallIndex }
+                                && movedWallIndex >= 0 && movedWallIndex < _doc.Walls.Count
+                    ? _doc.Walls[movedWallIndex]
+                    : null;
+                if (movedWall is not null)
+                {
+                    NormalizeWallNetwork();
+                    ReselectWallAfterNormalize(movedWall);
+                }
+                // 家具拖完把嵌进墙里的部分推出来，3D 里才不会看着穿墙
+                if (_moving is { Type: "furniture", Index: var movedIndex }
+                    && movedIndex >= 0 && movedIndex < _doc.Furniture.Count
+                    && PushFurnitureOutOfWalls(_doc.Furniture[movedIndex]))
+                {
+                    _movePushed = true;
+                }
+                _moving = null;
+                _drag = DragMode.None;
+                SetSnapGuides(null, null);
+                RenderCanvas();
+                if (_selection is { Type: "wall" } selWall && selWall.Index >= _doc.Walls.Count)
+                    _selection = null;
+                if (_movePushed)
+                {
+                    BuildProps();
+                    UpdateStatus();
+                }
+                break;
+            }
+            case DragMode.ResizeItem:
+                if (_resizing is { Type: "furniture", Index: var sizeIndex }
+                    && sizeIndex >= 0 && sizeIndex < _doc.Furniture.Count
+                    && PushFurnitureOutOfWalls(_doc.Furniture[sizeIndex]))
+                {
+                    _resizePushed = true;
+                }
+                _resizing = null;
+                _drag = DragMode.None;
+                SetSnapGuides(null, null);
+                RenderCanvas();
+                if (_resizePushed)
+                {
+                    BuildProps();
+                    UpdateStatus("家具尺寸已更新");
+                }
+                break;
+            case DragMode.MoveBase:
+                _drag = DragMode.None;
+                if (_baseDragPushed)
+                {
+                    UpdateStatus();
+                }
+                break;
+            case DragMode.MoveWallVertex:
+                _drag = DragMode.None;
+                _vertexDrag = null;
+                if (_vertexPushed) FinishVertexDrag();
+                break;
+            case DragMode.DrawDoor:
+                CommitDoorDrag();
+                break;
+            case DragMode.MoveOpening:
+            {
+                _drag = DragMode.None;
+                _opDragWall = null;
+                _opDragOp = null;
+                if (_opDragPushed)
+                {
+                    BuildProps();
+                    UpdateStatus("门窗位置已移动");
+                }
+                break;
+            }
+            case DragMode.ResizeOpening:
+            {
+                _drag = DragMode.None;
+                _opDragWall = null;
+                _opDragOp = null;
+                if (_opDragPushed)
+                {
+                    BuildProps();
+                    UpdateStatus(_selOpening is { } so
+                        ? $"{CategoryLabel(so)}宽度已改为 {Math.Abs(so.To - so.From) * 1000:0} mm"
+                        : "门窗宽度已更新");
+                }
+                break;
+            }
+            default:
+                _drag = DragMode.None;
+                break;
+        }
+        // 松手后把光标还原成当前工具该有的样子
+        CanvasHost.Cursor = _tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split"
+            ? CursorCross
+            : Cursor.Default;
+        // 拖动期间的改动攒到松手一次性落盘
+        if (_dragTouched)
+        {
+            _dragTouched = false;
+            ScheduleAutoSave();
+        }
+        UpdateStatus();
+        e.Pointer.Capture(null);
+    }
+
+    private void OnCanvasWheel(object? sender, PointerWheelEventArgs e)
+    {
+        ResetPanVisual();   // 未提交的平移先作废：这次缩放会按新的 _pan 直接重画
+        var p = e.GetPosition(CanvasHost);
+        var before = PixelToMeters(p);
+        _scale = Math.Clamp(_scale * (e.Delta.Y > 0 ? 1.15 : 1 / 1.15), 15, 400);
+        var pixelX = p.X;
+        var pixelY = p.Y;
+        _pan = new Point(pixelX - before.X * _scale, pixelY - before.Y * _scale);
+        RefreshZoomLabel();
+        RequestRender();
+        e.Handled = true;
+    }
+
+    private void OnCanvasLeave(object? sender, PointerEventArgs e)
+    {
+        // 正在拖（平移 / 画房间）时不打断，离开画布继续跟着走
+        if (_pointerMeters is not null)
+        {
+            _pointerMeters = null;
+            RenderCanvas();
+        }
+        if (_drag == DragMode.DrawRoom || _drag == DragMode.SplitRoom)
+        {
+            _drag = DragMode.None;
+            RenderCanvas();
+        }
+    }
+
+    // ================= 命中与编辑 =================
+
+    /// <summary>点选门窗：命中墙线上的洞口范围即视为选中（优先级高于墙本身）。</summary>
+    private (FloorPlanDocument.WallDto Wall, FloorPlanDocument.OpeningDto Op)? HitOpening(Point m)
+    {
+        var tol = 12 / _scale;
+        foreach (var w in _doc.Walls)
+        {
+            var normal = w.AlongX ? m.Y : m.X;
+            if (Math.Abs(normal - w.At) > 0.12) continue;
+            var along = w.AlongX ? m.X : m.Y;
+            foreach (var op in w.Openings)
+            {
+                var f = Math.Min(op.From, op.To);
+                var t = Math.Max(op.From, op.To);
+                if (along >= f - tol && along <= t + tol) return (w, op);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>选择模式的光标提示：门窗两端是改宽、洞内是挪位置，其余保持默认。</summary>
+    private Cursor SelectHoverCursor(Point m)
+    {
+        if (HitOpening(m) is not { } oh) return Cursor.Default;
+        var edge = OpeningEdgeAt(oh.Wall, oh.Op, m);
+        if (edge == 0) return CursorSizeAll;
+        return oh.Wall.AlongX ? CursorSizeWestEast : CursorSizeNorthSouth;
+    }
+
+    private (string Type, int Index)? HitTest(Point m)
+    {
+        // 命中优先级：设备 > 家具 > 墙 > 房间；关掉的层不参与命中，点在藏起来的东西上会落到下层的墙 / 地面
+        if (_showDeviceLayer)
+        for (var i = _doc.Devices.Count - 1; i >= 0; i--)
+        {
+            var d = _doc.Devices[i];
+            if (Math.Abs(m.X - d.X) <= 0.3 && Math.Abs(m.Y - d.Y) <= 0.3)
+                return ("device", i);
+        }
+        if (_showFurnitureLayer)
+        for (var i = _doc.Furniture.Count - 1; i >= 0; i--)
+        {
+            var f = _doc.Furniture[i];
+            if (m.X >= f.X && m.X <= f.X + f.W && m.Y >= f.Y && m.Y <= f.Y + f.D)
+                return ("furniture", i);
+        }
+        for (var i = _doc.Walls.Count - 1; i >= 0; i--)
+        {
+            var w = _doc.Walls[i];
+            var half = Math.Max(0.15, w.Thickness / 2 + 0.05);
+            if (w.AlongX)
+            {
+                if (Math.Abs(m.Y - w.At) <= half && m.X >= Math.Min(w.From, w.To) - 0.05 && m.X <= Math.Max(w.From, w.To) + 0.05)
+                    return ("wall", i);
+            }
+            else
+            {
+                if (Math.Abs(m.X - w.At) <= half && m.Y >= Math.Min(w.From, w.To) - 0.05 && m.Y <= Math.Max(w.From, w.To) + 0.05)
+                    return ("wall", i);
+            }
+        }
+        // 房间名文字：只是一段可拖动的标签，点中就能挪 / 改 / 删
+        var labelIdx = _showLabelLayer ? HitRoomLabel(m) : -1;
+        return labelIdx >= 0 ? ("label", labelIdx) : null;
+    }
+
+    /// <summary>命中房间名文字：按文字实际宽度算可点范围，比逐字点要宽松一点。</summary>
+    private int HitRoomLabel(Point m)
+    {
+        var size = 13f;
+        var font = LabelFont(size);
+        // 画布坐标 → 设备像素，和绘制标签时用的是同一套换算
+        var dx = (_pan.X + m.X * _scale) * _renderScale;
+        var dy = (_pan.Y + m.Y * _scale) * _renderScale;
+        for (var i = _doc.RoomLabels.Count - 1; i >= 0; i--)
+        {
+            var label = _doc.RoomLabels[i];
+            if (string.IsNullOrWhiteSpace(label.Text)) continue;
+            var cx = (_pan.X + label.X * _scale) * _renderScale;
+            var cy = (_pan.Y + label.Y * _scale) * _renderScale;
+            var halfW = font.MeasureText(label.Text) / 2 + 6 * (float)_renderScale;
+            var halfH = size * 1.1f * (float)_renderScale;
+            if (Math.Abs(dx - cx) <= halfW && Math.Abs(dy - cy) <= halfH) return i;
+        }
+        return -1;
+    }
+
+    private static bool PointInPolygon(Point p, IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        var inside = false;
+        for (int i = 0, j = poly.Count - 1; i < poly.Count; j = i++)
+        {
+            var pi = poly[i];
+            var pj = poly[j];
+            if ((pi.Y > p.Y) != (pj.Y > p.Y) &&
+                p.X < (pj.X - pi.X) * (p.Y - pi.Y) / (pj.Y - pi.Y) + pi.X)
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    private double[] SnapshotItem((string Type, int Index) sel) => sel.Type switch
+    {
+        "furniture" => [_doc.Furniture[sel.Index].X, _doc.Furniture[sel.Index].Y],
+        "device" => [_doc.Devices[sel.Index].X, _doc.Devices[sel.Index].Y],
+        "wall" => [_doc.Walls[sel.Index].At, _doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To],
+        "label" => [_doc.RoomLabels[sel.Index].X, _doc.RoomLabels[sel.Index].Y],
+        "room" => _doc.Rooms[sel.Index].Polygon.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
+        _ => []
+    };
+
+    private void ApplyItemDelta(string type, int index, double[] orig, double dx, double dy)
+    {
+        switch (type)
+        {
+            case "furniture" when index < _doc.Furniture.Count:
+                _doc.Furniture[index].X = orig[0] + dx;
+                _doc.Furniture[index].Y = orig[1] + dy;
+                break;
+            case "device" when index < _doc.Devices.Count:
+                _doc.Devices[index].X = orig[0] + dx;
+                _doc.Devices[index].Y = orig[1] + dy;
+                break;
+            case "label" when index < _doc.RoomLabels.Count:
+                _doc.RoomLabels[index].X = orig[0] + dx;
+                _doc.RoomLabels[index].Y = orig[1] + dy;
+                break;
+            case "wall" when index < _doc.Walls.Count:
+                var w = _doc.Walls[index];
+                if (w.AlongX) w.At = orig[0] + dy;
+                else w.At = orig[0] + dx;
+                w.From = orig[1] + (w.AlongX ? dx : dy);
+                w.To = orig[2] + (w.AlongX ? dx : dy);
+                break;
+            case "room" when index < _doc.Rooms.Count:
+            {
+                var poly = _doc.Rooms[index].Polygon;
+                for (var i = 0; i * 2 + 1 < orig.Length && i < poly.Count; i++)
+                {
+                    poly[i].X = orig[i * 2] + dx;
+                    poly[i].Y = orig[i * 2 + 1] + dy;
+                }
+                break;
+            }
+        }
+    }
+
+    private void DeleteItem((string Type, int Index) sel)
+    {
+        switch (sel.Type)
+        {
+            case "room" when sel.Index < _doc.Rooms.Count:
+            {
+                var room = _doc.Rooms[sel.Index];
+                // 自动分出来的房间删掉就记住这个位置，别在下一次画墙结束时又补回来
+                if (room.Id.StartsWith("auto_", StringComparison.Ordinal) && room.Polygon.Count >= 3)
+                {
+                    var probe = RepresentativePoint(room.Polygon);
+                    _autoRoomSuppressed.Add($"{Math.Round(probe.X, 1):0.0}|{Math.Round(probe.Y, 1):0.0}");
+                }
+                _doc.Rooms.RemoveAt(sel.Index);
+                break;
+            }
+            case "wall" when sel.Index < _doc.Walls.Count: _doc.Walls.RemoveAt(sel.Index); break;
+            case "furniture" when sel.Index < _doc.Furniture.Count: _doc.Furniture.RemoveAt(sel.Index); break;
+            case "device" when sel.Index < _doc.Devices.Count: _doc.Devices.RemoveAt(sel.Index); break;
+            case "label" when sel.Index < _doc.RoomLabels.Count: _doc.RoomLabels.RemoveAt(sel.Index); break;
+            case "opening":
+                if (_selOpeningWall is { } ow && _selOpening is { } op) ow.Openings.Remove(op);
+                break;
+        }
+    }
+
+    private void AddRoom(double x0, double y0, double x1, double y1)
+    {
+        PushHistory();
+        var n = _doc.Rooms.Count + 1;
+        var room = new FloorPlanDocument.RoomDto
+        {
+            Id = $"room{n}_{DateTime.Now:HHmmss}",
+            Name = $"房间{n}",
+            FloorColor = FloorColors[(n - 1) % FloorColors.Length],
+            Pattern = "Wood"
+        };
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x0, y0));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x1, y0));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x1, y1));
+        room.Polygon.Add(new FloorPlanDocument.PointDto(x0, y1));
+        _doc.Rooms.Add(room);
+        _selection = ("room", _doc.Rooms.Count - 1);
+        BuildProps();
+        UpdateStatus();
+    }
+
+    /// <summary>
+    /// 在房间里拉一条线把房间拆成两个：线偏横就横着切、偏竖就竖着切，
+    /// 切完两块各成房间，中间只用虚线分界——不是墙，同一空间照样连通。
+    /// </summary>
+    private void CommitRoomSplit(Point from, Point to)
+    {
+        var dx = Math.Abs(to.X - from.X);
+        var dy = Math.Abs(to.Y - from.Y);
+        if (dx < 0.25 && dy < 0.25)
+        {
+            UpdateStatus("拉得太短：在房间里拉一条穿过它的线，松手就分割");
+            return;
+        }
+
+        var horizontal = dx >= dy;                       // 拉的方向偏横 → 横着切一刀
+        var at = horizontal ? Snap((from.Y + to.Y) / 2) : Snap((from.X + to.X) / 2);
+        var probe = horizontal
+            ? new Point((from.X + to.X) / 2, at)
+            : new Point(at, (from.Y + to.Y) / 2);
+
+        var idx = -1;
+        for (var i = _doc.Rooms.Count - 1; i >= 0; i--)
+        {
+            if (_doc.Rooms[i].Polygon.Count >= 3 && PointInPolygon(probe, _doc.Rooms[i].Polygon))
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        if (idx < 0)
+        {
+            UpdateStatus("这条线不在任何房间里：把虚线画在房间内部再松手");
+            return;
+        }
+
+        var parts = SplitPolygon(_doc.Rooms[idx].Polygon, horizontal, at);
+        if (parts is null)
+        {
+            UpdateStatus("这条线没把房间切成两块，换个位置或方向试试");
+            return;
+        }
+
+        var (first, second) = parts.Value;
+        // 切在拐角上会出现重叠边：两块面积加起来对不上原房间就当作没切
+        var whole = PolygonArea(_doc.Rooms[idx].Polygon);
+        if (PolygonArea(first) < 0.3 || PolygonArea(second) < 0.3 ||
+            Math.Abs(PolygonArea(first) + PolygonArea(second) - whole) > 0.02)
+        {
+            UpdateStatus("这条线正好压在房间边上，往里挪一点再分割");
+            return;
+        }
+
+        PushHistory();
+        var room = _doc.Rooms[idx];
+        var n = _doc.Rooms.Count + 1;
+        var newRoom = new FloorPlanDocument.RoomDto
+        {
+            Id = $"room{n}_{DateTime.Now:HHmmss}",
+            Name = $"房间{n}",
+            Pattern = room.Pattern,
+            FloorColor = FloorColors[(n - 1) % FloorColors.Length],
+            ShowLabel = room.ShowLabel
+        };
+        newRoom.Polygon.AddRange(second);
+        room.Polygon = first;
+        _doc.Rooms.Insert(idx + 1, newRoom);
+
+        // 设备跟着落到自己那半边
+        foreach (var dv in _doc.Devices)
+        {
+            if (PointInPolygon(new Point(dv.X, dv.Y), second)) dv.RoomId = newRoom.Id;
+        }
+
+        _selection = ("room", idx);
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已分成「{room.Name}」和「{newRoom.Name}」，中间是虚线分界");
+    }
+
+    /// <summary>用一条横 / 竖直线把多边形切成两块；切不开（落在边上、切出多块）时返回 null。</summary>
+    private static (List<FloorPlanDocument.PointDto> First, List<FloorPlanDocument.PointDto> Second)? SplitPolygon(
+        IReadOnlyList<FloorPlanDocument.PointDto> poly, bool horizontal, double at)
+    {
+        var n = poly.Count;
+        if (n < 3) return null;
+
+        // 正好压在切线上（差值 ≈ 0）的顶点统一推到正侧，避免出现零长度边
+        var sides = new double[n];
+        for (var i = 0; i < n; i++)
+        {
+            var d = (horizontal ? poly[i].Y : poly[i].X) - at;
+            sides[i] = Math.Abs(d) < 1e-6 ? 1e-6 : d;
+        }
+
+        var cuts = new List<(int Edge, FloorPlanDocument.PointDto Point)>();
+        for (var i = 0; i < n; i++)
+        {
+            var j = (i + 1) % n;
+            if ((sides[i] > 0) == (sides[j] > 0)) continue;
+            var t = sides[i] / (sides[i] - sides[j]);
+            var x = poly[i].X + (poly[j].X - poly[i].X) * t;
+            var y = poly[i].Y + (poly[j].Y - poly[i].Y) * t;
+            cuts.Add((i, new FloorPlanDocument.PointDto(Math.Round(x, 4), Math.Round(y, 4))));
+        }
+
+        if (cuts.Count != 2 || cuts[0].Edge == cuts[1].Edge) return null;
+        var c0 = cuts[0];
+        var c1 = cuts[1];
+
+        var first = new List<FloorPlanDocument.PointDto> { c0.Point };
+        for (var k = (c0.Edge + 1) % n; ; k = (k + 1) % n)
+        {
+            first.Add(poly[k]);
+            if (k == c1.Edge) break;
+        }
+        first.Add(c1.Point);
+
+        var second = new List<FloorPlanDocument.PointDto> { c1.Point };
+        for (var k = (c1.Edge + 1) % n; ; k = (k + 1) % n)
+        {
+            second.Add(poly[k]);
+            if (k == c0.Edge) break;
+        }
+        second.Add(c0.Point);
+
+        return (CleanRing(first), CleanRing(second));
+    }
+
+    /// <summary>整理一圈轮廓：去掉重复点和同一直线上的中间点。</summary>
+    private static List<FloorPlanDocument.PointDto> CleanRing(List<FloorPlanDocument.PointDto> pts)
+    {
+        var deduped = new List<FloorPlanDocument.PointDto>();
+        foreach (var p in pts)
+        {
+            if (deduped.Count > 0 &&
+                Math.Abs(deduped[^1].X - p.X) < 1e-6 && Math.Abs(deduped[^1].Y - p.Y) < 1e-6) continue;
+            deduped.Add(p);
+        }
+
+        if (deduped.Count > 1 &&
+            Math.Abs(deduped[0].X - deduped[^1].X) < 1e-6 && Math.Abs(deduped[0].Y - deduped[^1].Y) < 1e-6)
+            deduped.RemoveAt(deduped.Count - 1);
+
+        var simple = new List<FloorPlanDocument.PointDto>();
+        for (var i = 0; i < deduped.Count; i++)
+        {
+            var prev = deduped[(i - 1 + deduped.Count) % deduped.Count];
+            var cur = deduped[i];
+            var next = deduped[(i + 1) % deduped.Count];
+            var cross = (cur.X - prev.X) * (next.Y - prev.Y) - (cur.Y - prev.Y) * (next.X - prev.X);
+            if (Math.Abs(cross) < 1e-6) continue;
+            simple.Add(cur);
+        }
+
+        return simple.Count >= 3 ? simple : deduped;
+    }
+
+    private static double PolygonArea(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        double sum = 0;
+        for (var i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+
+        return Math.Abs(sum) / 2;
+    }
+
+    /// <summary>两个房间共用的那条边：分割房间留下的虚线分界。</summary>
+    private static IEnumerable<(FloorPlanDocument.PointDto A, FloorPlanDocument.PointDto B)> RoomSharedEdges(
+        IReadOnlyList<FloorPlanDocument.RoomDto> rooms)
+    {
+        static bool Same(FloorPlanDocument.PointDto u, FloorPlanDocument.PointDto v) =>
+            Math.Abs(u.X - v.X) < 1e-3 && Math.Abs(u.Y - v.Y) < 1e-3;
+
+        for (var i = 0; i < rooms.Count; i++)
+        {
+            var p = rooms[i].Polygon;
+            if (p.Count < 3) continue;
+            for (var j = i + 1; j < rooms.Count; j++)
+            {
+                var q = rooms[j].Polygon;
+                if (q.Count < 3) continue;
+                for (var a = 0; a < p.Count; a++)
+                {
+                    var p0 = p[a];
+                    var p1 = p[(a + 1) % p.Count];
+                    for (var b = 0; b < q.Count; b++)
+                    {
+                        var q0 = q[b];
+                        var q1 = q[(b + 1) % q.Count];
+                        if (Same(p0, q1) && Same(p1, q0)) yield return (p0, p1);
+                    }
+                }
+            }
+        }
+    }
+    /// <summary>点周围最近的四面墙围出的空间（还没画房间时用它判断家具该多大）。</summary>
+    private (double X0, double Y0, double X1, double Y1)? EstimateWallBox(Point p)
+    {
+        var left = double.MinValue;
+        var right = double.MaxValue;
+        var top = double.MinValue;
+        var bottom = double.MaxValue;
+        var hasL = false;
+        var hasR = false;
+        var hasT = false;
+        var hasB = false;
+        foreach (var wall in _doc.Walls)
+        {
+            var lo = Math.Min(wall.From, wall.To);
+            var hi = Math.Max(wall.From, wall.To);
+            if (wall.AlongX)
+            {
+                if (p.X < lo - 0.05 || p.X > hi + 0.05) continue;
+                if (wall.At < p.Y - 0.05 && wall.At > top) { top = wall.At; hasT = true; }
+                if (wall.At > p.Y + 0.05 && wall.At < bottom) { bottom = wall.At; hasB = true; }
+            }
+            else
+            {
+                if (p.Y < lo - 0.05 || p.Y > hi + 0.05) continue;
+                if (wall.At < p.X - 0.05 && wall.At > left) { left = wall.At; hasL = true; }
+                if (wall.At > p.X + 0.05 && wall.At < right) { right = wall.At; hasR = true; }
+            }
+        }
+        if (!hasL || !hasR || !hasT || !hasB) return null;
+        if (right - left < 0.3 || bottom - top < 0.3) return null;
+        if (right - left > 12 || bottom - top > 12) return null;
+        return (left, top, right, bottom);
+    }
+
+    /// <summary>家具比房间还大时等比缩小到房间内（留 10% 边距），小房间也能看出落位。</summary>
+    private (double W, double D) FitFurnitureSize(double w, double d, Point at)
+    {
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3 || !PointInPolygon(at, room.Polygon)) continue;
+            var x0 = room.Polygon.Min(p => p.X);
+            var y0 = room.Polygon.Min(p => p.Y);
+            var rw = room.Polygon.Max(p => p.X) - x0;
+            var rd = room.Polygon.Max(p => p.Y) - y0;
+            if (rw < 0.3 || rd < 0.3) return (w, d);
+            var k = Math.Min(1, Math.Min(rw * 0.9 / w, rd * 0.9 / d));
+            if (k < 1) return (Math.Max(0.25, Math.Round(w * k, 2)), Math.Max(0.25, Math.Round(d * k, 2)));
+            return (w, d);
+        }
+        if (EstimateWallBox(at) is { } box)
+        {
+            var bw = box.X1 - box.X0;
+            var bd = box.Y1 - box.Y0;
+            var k = Math.Min(1, Math.Min(bw * 0.82 / w, bd * 0.82 / d));
+            if (k < 1) return (Math.Max(0.25, Math.Round(w * k, 2)), Math.Max(0.25, Math.Round(d * k, 2)));
+        }
+        return (w, d);
+    }
+
+    /// <summary>
+    /// 家具的吸附参考线：墙面（横墙给 Y、竖墙给 X）、房间外包边、其它家具的四条边。
+    /// 墙给的是两条「面」而不是中线 —— 吸到中线等于让半个墙厚吃进家具，
+    /// 3D 里柜子 / 床就穿进墙里，看着像模型错位。
+    /// excludeFurniture 传正在拖的那一件，避免自己吸自己。
+    /// </summary>
+    private void CollectSnapLines(int excludeFurniture, List<double> xs, List<double> ys)
+    {
+        xs.Clear();
+        ys.Clear();
+        foreach (var wall in _doc.Walls)
+        {
+            var half = Math.Max(wall.Thickness, 0.02) / 2;
+            if (wall.AlongX)
+            {
+                ys.Add(wall.At - half);
+                ys.Add(wall.At + half);
+            }
+            else
+            {
+                xs.Add(wall.At - half);
+                xs.Add(wall.At + half);
+            }
+        }
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count == 0) continue;
+            xs.Add(room.Polygon.Min(p => p.X));
+            xs.Add(room.Polygon.Max(p => p.X));
+            ys.Add(room.Polygon.Min(p => p.Y));
+            ys.Add(room.Polygon.Max(p => p.Y));
+        }
+        for (var i = 0; i < _doc.Furniture.Count; i++)
+        {
+            if (i == excludeFurniture) continue;
+            var f = _doc.Furniture[i];
+            xs.Add(f.X);
+            xs.Add(f.X + f.W);
+            ys.Add(f.Y);
+            ys.Add(f.Y + f.D);
+        }
+    }
+
+    /// <summary>吸附容差：屏幕上大约 8px，换算成米；缩得太小时封顶，免得半张图都在吸。</summary>
+    private double SnapTolerance => Math.Clamp(8 / Math.Max(_scale, 1e-3), 0.02, 0.25);
+
+    /// <summary>
+    /// 把家具从墙里推出来：只处理「半个墙厚」级别的浅重叠（贴墙贴着中线放好的那种），
+    /// 位移超过多半块墙就不动，免得把真的拖过界的东西甩到房间另一头。
+    /// 3D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
+    /// 规则本身放在文档里，3D 出图时用的是同一份。
+    /// </summary>
+    private bool PushFurnitureOutOfWalls(FloorPlanDocument.FurnitureDto f) =>
+        _doc.PushFurnitureOutOfWalls(f);
+
+    /// <summary>单轴贴边：a / b 是这件家具在该轴上的两条边，谁离参考线最近就把整块平移过去。</summary>
+    private static (double Pos, double? Line) SnapAxisTo(double a, double b, List<double> lines, double tol)
+    {
+        double? line = null;
+        var shift = 0.0;
+        var best = tol;
+        foreach (var c in lines)
+        {
+            var da = Math.Abs(c - a);
+            if (da < best) { best = da; shift = c - a; line = c; }
+            var db = Math.Abs(c - b);
+            if (db < best) { best = db; shift = c - b; line = c; }
+        }
+        return (a + shift, line);
+    }
+
+    /// <summary>家具贴边吸附（放置 / 拖动共用）：返回新位置，以及真正吸上的参考线（没吸上为 null）。</summary>
+    private (double X, double Y, double? LineX, double? LineY) SnapFurnitureEdges(
+        double x, double y, double w, double d, int excludeFurniture = -1)
+    {
+        var xs = new List<double>();
+        var ys = new List<double>();
+        CollectSnapLines(excludeFurniture, xs, ys);
+        var tol = SnapTolerance;
+        var (nx, lineX) = SnapAxisTo(x, x + w, xs, tol);
+        var (ny, lineY) = SnapAxisTo(y, y + d, ys, tol);
+        return (nx, ny, lineX, lineY);
+    }
+
+    /// <summary>拖四角改尺寸时的单点吸附：拖动的那条边靠近参考线就贴上去。</summary>
+    private (double X, double Y, double? LineX, double? LineY) SnapFurnitureCorner(
+        int excludeFurniture, double x, double y)
+    {
+        var xs = new List<double>();
+        var ys = new List<double>();
+        CollectSnapLines(excludeFurniture, xs, ys);
+        var tol = SnapTolerance;
+        double? lineX = null;
+        double? lineY = null;
+        var bestX = tol;
+        foreach (var c in xs)
+        {
+            var dd = Math.Abs(c - x);
+            if (dd < bestX) { bestX = dd; x = c; lineX = c; }
+        }
+        var bestY = tol;
+        foreach (var c in ys)
+        {
+            var dd = Math.Abs(c - y);
+            if (dd < bestY) { bestY = dd; y = c; lineY = c; }
+        }
+        return (x, y, lineX, lineY);
+    }
+
+    /// <summary>记下这一帧吸上的参考线，交给渲染画出来；没有吸上就清空。</summary>
+    private void SetSnapGuides(double? lineX, double? lineY)
+    {
+        _snapGuides.Clear();
+        if (lineX is { } x) _snapGuides.Add((true, x));
+        if (lineY is { } y) _snapGuides.Add((false, y));
+    }
+
+    /// <summary>
+    /// 家具落位时的默认离地高度：
+    /// 壁挂 / 吊装件贴着墙和顶走，台面件（电视 / 显示器 / 台灯）自动落到下面的家具台面上，
+    /// 下面没有台面可落时给一个合理高度 —— 电视、显示器默认不该躺在地板上。
+    /// </summary>
+    private double DefaultFurnitureZ(FurnitureKind kind, double x, double y, double w, double d, double h)
+    {
+        double WallMount(double wanted) => Math.Round(Math.Clamp(wanted, 0.2, Math.Max(0.2, _wallHeight - h)), 2);
+
+        switch (kind)
+        {
+            case FurnitureKind.PendantLamp:
+                // 吊灯贴着层高往下吊；层高再低也不会掉到地面上
+                return Math.Round(Math.Max(0.6, _wallHeight - Math.Max(0.35, h + 0.22)), 2);
+            case FurnitureKind.Curtain:
+                return 0.10;
+            case FurnitureKind.WallArt:
+                return WallMount(_wallHeight * 0.55);
+            case FurnitureKind.Mirror:
+                return WallMount(_wallHeight * 0.42);
+            case FurnitureKind.AirConditioner:
+                return WallMount(_wallHeight - 0.42);
+            case FurnitureKind.GasWaterHeater:
+                // 燃气热水器一般装在吊柜下方、橱柜台面上方
+                return WallMount(1.4);
+            case FurnitureKind.ElectricWaterHeater:
+                // 电热水器横桶挂在顶上，桶底别低于层高一半
+                return WallMount(_wallHeight - Math.Max(0.45, h + 0.1));
+            case FurnitureKind.RangeHood:
+                // 烟机底边离灶台约 0.75m，灶台按 0.9m 估
+                return WallMount(1.65);
+            case FurnitureKind.AirConditionerFloor:
+                return 0;
+            case FurnitureKind.Tv:
+            case FurnitureKind.Monitor:
+            case FurnitureKind.TableLamp:
+            {
+                // 压在下方的柜面 / 桌面上：电视柜、书桌、床头柜都走这条
+                if (SupportTopUnder(x, y, w, d) is { } top)
+                {
+                    return Math.Round(top + 0.01, 2);
+                }
+
+                return kind switch
+                {
+                    FurnitureKind.Tv => WallMount(_wallHeight * 0.62),
+                    FurnitureKind.Monitor => 0.74,
+                    _ => 0.45
+                };
+            }
+            default:
+                return 0;
+        }
+    }
+
+    /// <summary>落点下方最高的家具台面：高度在 0.25~1.6m 之间，且盖住落点四分之一以上。</summary>
+    private double? SupportTopUnder(double x, double y, double w, double d)
+    {
+        double? best = null;
+        var area = Math.Max(0.0001, w * d);
+        foreach (var other in _doc.Furniture)
+        {
+            var top = other.Z + other.H;
+            if (top < 0.25 || top > 1.6)
+            {
+                continue;
+            }
+
+            var ix = Math.Min(x + w, other.X + other.W) - Math.Max(x, other.X);
+            var iy = Math.Min(y + d, other.Y + other.D) - Math.Max(y, other.Y);
+            if (ix <= 0.02 || iy <= 0.02 || ix * iy < area * 0.25)
+            {
+                continue;
+            }
+
+            if (best is null || top > best)
+            {
+                best = top;
+            }
+        }
+
+        return best;
+    }
+
+    private void PlaceFurniture(Point m)
+    {
+        if (!_furnitureChosen)
+        {
+            UpdateStatus("先在左侧家具库里选一件家具，再点图上放置");
+            return;
+        }
+
+        var kind = CurrentFurnitureKind;
+        var idx = Array.FindIndex(FurnitureItems, i => i.Kind == kind);
+        var (label, w, d, h) = idx >= 0 ? FurnitureDefaults[idx] : ("", 0.5, 0.5, 0.5);
+        // 朝向只决定门 / 靠背在哪一面，W / D 保持默认占地，不交换。
+        var flipped = _placeFlipped;
+        // 到顶柜直接按当前层高落：衣柜 / 书架放下来就和墙齐平，不会先冒出一截再手改
+        if (IsFullHeightCabinet(kind.ToString()))
+        {
+            h = Math.Round(_wallHeight, 2);
+        }
+        (w, d) = FitFurnitureSize(w, d, m);
+        PushHistory();
+        var (px0, py0, _, _) = SnapFurnitureEdges(m.X - w / 2, m.Y - d / 2, w, d);
+        var dto = new FloorPlanDocument.FurnitureDto
+        {
+            Kind = kind.ToString(),
+            X = Math.Round(px0, 3),
+            Y = Math.Round(py0, 3),
+            W = w, D = d, H = h,
+            Flipped = flipped,
+            // 壁挂 / 台面家具别落到地上：电视挂墙或压柜面，显示器、台灯落在下面的家具台面上
+            Z = DefaultFurnitureZ(kind, px0, py0, w, d, h)
+        };
+        _doc.Furniture.Add(dto);
+        PushFurnitureOutOfWalls(dto);   // 贴着墙落的时候按墙面收一下，别让半个墙厚吃进柜子里
+        _selection = ("furniture", _doc.Furniture.Count - 1);
+        // 停留在放置模式：连续点击就是连续放，右键 / 「选择」结束
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已放置「{label}」· 继续点击可再放，右键结束");
+    }
+
+    private void PlaceDevice(Point m)
+    {
+        var kind = CurrentDeviceKind;
+        var roomId = "";
+        foreach (var room in _doc.Rooms)
+        {
+            if (PointInPolygon(m, room.Polygon))
+            {
+                roomId = room.Id;
+                break;
+            }
+        }
+        PushHistory();
+        var z = DeviceZOf(kind);
+
+        string id;
+        // 落下来的永远是通用点位：真机在右侧「真实设备」卡片里显式绑定；
+        // 没绑之前不编名字，等绑定后自动用那台真机的名称。
+        var doubleCurtain = kind == DeviceIconKind.Curtain && _deviceDoubleCurtain;
+        var label = DeviceItems.First(i => i.Kind == kind && i.DoubleCurtain == doubleCurtain).Label;
+        var n = _doc.Devices.Count(d => d.Icon == kind.ToString()) + 1;
+        id = $"{kind}{n}_{DateTime.Now:HHmmssfff}";
+        var name = "";
+
+        var dto = new FloorPlanDocument.DeviceDto
+        {
+            Id = id,
+            Name = name,
+            Icon = kind.ToString(),
+            X = Math.Round(m.X, 3),
+            Y = Math.Round(m.Y, 3),
+            Z = z,
+            RoomId = roomId,
+            IsOn = false,
+            SourceId = null,
+            BoundDids = new List<string>(),
+            CurtainLayers = kind == DeviceIconKind.Curtain ? NewCurtainLayers(doubleCurtain) : null
+        };
+        _doc.Devices.Add(dto);
+        _selection = ("device", _doc.Devices.Count - 1);
+        // 停留在放置模式：再点几下就是再放几个，右键 / 「选择」结束
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已放置「{label}」点位 · 绑定真机后自动带上设备名称，继续点击可再放");
+    }
+
+    /// <summary>新窗帘点位默认的帘层：单层只有布帘，双层再补一层纱帘。</summary>
+    private static List<FloorPlanDocument.CurtainLayerDto> NewCurtainLayers(bool doubleCurtain)
+    {
+        var layers = new List<FloorPlanDocument.CurtainLayerDto>
+        {
+            new() { Role = nameof(CurtainLayerRole.Blackout) }
+        };
+        if (doubleCurtain)
+            layers.Add(new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Sheer) });
+        return layers;
+    }
+
+    /// <summary>选中项还指向真实存在的对象吗（下标越界就当作没选中，渲染和属性面板都别踩空）。</summary>
+    private bool SelectionAlive((string Type, int Index) sel) => sel.Type switch
+    {
+        "room" => sel.Index >= 0 && sel.Index < _doc.Rooms.Count,
+        "wall" => sel.Index >= 0 && sel.Index < _doc.Walls.Count,
+        "furniture" => sel.Index >= 0 && sel.Index < _doc.Furniture.Count,
+        "device" => sel.Index >= 0 && sel.Index < _doc.Devices.Count,
+        "label" => sel.Index >= 0 && sel.Index < _doc.RoomLabels.Count,
+        "opening" => _selOpeningWall is not null && _selOpening is not null,
+        _ => false
+    };
+
+    private (float X, float Y, float W, float H) SelectionRect((string Type, int Index) sel) => sel.Type switch
+    {
+        "room" when sel.Index >= 0 && sel.Index < _doc.Rooms.Count => RectOf(_doc.Rooms[sel.Index].Polygon),
+        "wall" when sel.Index >= 0 && sel.Index < _doc.Walls.Count =>
+            _doc.Walls[sel.Index].AlongX
+                ? Rect(
+                    (float)Math.Min(_doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To),
+                    (float)(_doc.Walls[sel.Index].At - 0.08),
+                    (float)Math.Abs(_doc.Walls[sel.Index].To - _doc.Walls[sel.Index].From),
+                    0.16f)
+                : Rect(
+                    (float)(_doc.Walls[sel.Index].At - 0.08),
+                    (float)Math.Min(_doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To),
+                    0.16f,
+                    (float)Math.Abs(_doc.Walls[sel.Index].To - _doc.Walls[sel.Index].From)),
+        "opening" when _selOpeningWall is { } ow && _selOpening is { } oq =>
+            ow.AlongX
+                ? Rect((float)Math.Min(oq.From, oq.To), (float)(ow.At - 0.1),
+                    (float)Math.Abs(oq.To - oq.From), 0.2f)
+                : Rect((float)(ow.At - 0.1), (float)Math.Min(oq.From, oq.To),
+                    0.2f, (float)Math.Abs(oq.To - oq.From)),
+        "furniture" when sel.Index >= 0 && sel.Index < _doc.Furniture.Count =>
+            Rect((float)_doc.Furniture[sel.Index].X, (float)_doc.Furniture[sel.Index].Y,
+                (float)_doc.Furniture[sel.Index].W, (float)_doc.Furniture[sel.Index].D),
+        "device" when sel.Index >= 0 && sel.Index < _doc.Devices.Count =>
+            Rect((float)(_doc.Devices[sel.Index].X - 0.3), (float)(_doc.Devices[sel.Index].Y - 0.3), 0.6f, 0.6f),
+        "label" when sel.Index >= 0 && sel.Index < _doc.RoomLabels.Count =>
+            Rect((float)(_doc.RoomLabels[sel.Index].X - 0.5), (float)(_doc.RoomLabels[sel.Index].Y - 0.2), 1f, 0.4f),
+        _ => (0, 0, 0, 0)
+    };
+
+    private (float, float, float, float) RectOf(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        if (poly.Count == 0) return (0, 0, 0, 0);
+        var x0 = poly.Min(p => p.X);
+        var y0 = poly.Min(p => p.Y);
+        return Rect((float)x0, (float)y0, (float)(poly.Max(p => p.X) - x0), (float)(poly.Max(p => p.Y) - y0));
+    }
+
+    private (float, float, float, float) Rect(float x, float y, float w, float h)
+    {
+        if (w <= 0 || h <= 0) return (0, 0, 0, 0);
+        return ((float)((_pan.X + x * _scale) * _renderScale),
+                (float)((_pan.Y + y * _scale) * _renderScale),
+                (float)(w * _scale * _renderScale),
+                (float)(h * _scale * _renderScale));
+    }
+
+    private void ClearSelection()
+    {
+        _selection = null;
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        BuildProps();
+    }
+
+    // ================= 对象列表（画布上选不中时的兜底） =================
+
+    private bool _objectListCollapsed = true;
+    private string _objectListSignature = "";
+
+    private void OnToggleObjectList(object? s, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        _objectListCollapsed = !_objectListCollapsed;
+        ObjectListScroller.IsVisible = !_objectListCollapsed;
+        ObjectListChevron.Data = Geo(_objectListCollapsed ? "FpChevronRight" : "FpChevronDown");
+        SyncObjectListWidth();
+    }
+
+    /// <summary>折叠时和下面的缩放条同宽，展开后按内容自适应（最长一行有多宽就多宽，封顶 236）。</summary>
+    private void SyncObjectListWidth()
+    {
+        if (ObjectListPanel is null) return;
+        if (!_objectListCollapsed)
+        {
+            FitObjectListWidth();   // 按列表内容量宽度
+            return;
+        }
+        // 缩放条还没量出来（首次上屏前）就先保持设计宽度，Loaded 里会再对齐一次
+        var width = ZoomBar?.Bounds.Width ?? 0;
+        ObjectListPanel.Width = width > 0 ? width : 159;
+    }
+
+    /// <summary>量一遍列表内容的自然宽度；折叠宽度是下限，避免展开时反而变窄。</summary>
+    private void FitObjectListWidth()
+    {
+        if (ObjectListPanel is null || ObjectListStack is null || _objectListCollapsed) return;
+        // 放到布局之后量，避免在 SizeChanged / Arrange 里再次触发测量
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ObjectListPanel is null || ObjectListStack is null || _objectListCollapsed) return;
+            ObjectListStack.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            // 20 = 左右内边距 9×2 + 边框 1×2；内容超过可视高度时给滚动条留 10
+            var extra = ObjectListStack.DesiredSize.Height > ObjectListScroller.MaxHeight ? 10 : 0;
+            var width = ObjectListStack.DesiredSize.Width + 20 + extra;
+            ObjectListPanel.Width = Math.Clamp(width, 159, 236);
+        }, DispatcherPriority.Background);
+    }
+
+    /// <summary>内容签名：家具 / 设备的数量、名字、选中项一变才重建列表，拖动过程中的重复帧直接跳过。</summary>
+    private string ObjectListSignature()
+    {
+        var parts = new List<string>(_doc.Furniture.Count + _doc.Devices.Count + 3)
+        {
+            _doc.Name,
+            _selection?.Type ?? "",
+            (_selection?.Index ?? -1).ToString()
+        };
+        foreach (var f in _doc.Furniture) parts.Add(f.Kind);
+        foreach (var d in _doc.Devices) parts.Add($"{d.Name}/{d.Icon}");
+        return string.Join("|", parts);
+    }
+
+    private void RefreshObjectList(bool force = false)
+    {
+        if (ObjectListStack is null) return;
+        var signature = ObjectListSignature();
+        if (!force && signature == _objectListSignature) return;
+        _objectListSignature = signature;
+
+        // 重建后把滚动位置放回去：点了下面某一行，列表不会跳回顶部把选中项藏起来
+        var scroll = ObjectListScroller.Offset;
+        ObjectListStack.Children.Clear();
+        ObjectListTitle.Text = $"对象列表 {_doc.Furniture.Count + _doc.Devices.Count}";
+
+        if (_doc.Furniture.Count == 0 && _doc.Devices.Count == 0)
+        {
+            ObjectListStack.Children.Add(new TextBlock
+            {
+                Text = "还没有家具或设备，从顶部「家具」「设备」步骤放到画布上",
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                Margin = new Thickness(6, 4, 6, 4)
+            });
+            FitObjectListWidth();
+            return;
+        }
+
+        if (_doc.Furniture.Count > 0)
+        {
+            ObjectListStack.Children.Add(ObjectGroupHeader($"家具 {_doc.Furniture.Count}"));
+            for (var i = 0; i < _doc.Furniture.Count; i++)
+            {
+                var index = i;
+                var f = _doc.Furniture[i];
+                var selected = _selection is { Type: "furniture" } sel && sel.Index == index;
+                ObjectListStack.Children.Add(ObjectRow(
+                    FurnitureDisplayName(f.Kind),
+                    RoomNameAt(f.X + f.W / 2, f.Y + f.D / 2),
+                    selected,
+                    BrushOf("BlueBrush", "#7FB2FF"),
+                    () => SelectFromObjectList(("furniture", index))));
+            }
+        }
+
+        if (_doc.Devices.Count > 0)
+        {
+            ObjectListStack.Children.Add(ObjectGroupHeader($"设备 {_doc.Devices.Count}"));
+            for (var i = 0; i < _doc.Devices.Count; i++)
+            {
+                var index = i;
+                var dv = _doc.Devices[i];
+                var selected = _selection is { Type: "device" } sel && sel.Index == index;
+                var room = string.IsNullOrEmpty(dv.RoomId)
+                    ? RoomNameAt(dv.X, dv.Y)
+                    : _doc.Rooms.FirstOrDefault(r => r.Id == dv.RoomId)?.Name ?? "";
+                ObjectListStack.Children.Add(ObjectRow(
+                    DeviceDisplayName(dv),
+                    room,
+                    selected,
+                    BrushOf("AmberBrush", "#FFC46B"),
+                    () => SelectFromObjectList(("device", index))));
+            }
+        }
+
+        FitObjectListWidth();
+        Dispatcher.UIThread.Post(() => ObjectListScroller.Offset = scroll, DispatcherPriority.Background);
+    }
+
+    private TextBlock ObjectGroupHeader(string text) => new()
+    {
+        Text = text,
+        FontSize = 10,
+        Foreground = BrushOf("Text3Brush", "#99A1B3"),
+        Margin = new Thickness(6, 5, 0, 1)
+    };
+
+    private Border ObjectRow(string name, string room, bool selected, IBrush dot, Action click)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        grid.Children.Add(new Border
+        {
+            Width = 6,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = dot,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        });
+
+        var nameText = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(name) ? "对象" : name,
+            FontSize = 11.5,
+            VerticalAlignment = VA.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = BrushOf("TextBrush", "#EEF1F6")
+        };
+        Grid.SetColumn(nameText, 1);
+        grid.Children.Add(nameText);
+
+        var roomText = new TextBlock
+        {
+            Text = room,
+            FontSize = 10,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(6, 0, 0, 0),
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
+        };
+        Grid.SetColumn(roomText, 2);
+        grid.Children.Add(roomText);
+
+        var row = new Border { Child = grid };
+        row.Classes.Add("ObjRow");
+        if (selected) row.Classes.Add("on");
+        row.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return row;
+    }
+
+    private void SelectFromObjectList((string Type, int Index) sel)
+    {
+        if (!SelectionAlive(sel))
+        {
+            RefreshObjectList();
+            return;
+        }
+
+        _selection = sel;
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        _drag = DragMode.None;
+        SelectTool("select");
+        EnsureLayerVisible(sel.Type == "device" ? "device" : "furniture");   // 从列表点一行也把对应层打开
+        BuildProps();
+        EnsureSelectionVisible();
+        RenderCanvas();
+        UpdateStatus(sel.Type == "device" ? "已从对象列表选中设备" : "已从对象列表选中家具");
+    }
+
+    /// <summary>选中的东西在画布外面时把它挪回中间：从列表点一行就能马上看到，不用自己找。</summary>
+    private void EnsureSelectionVisible()
+    {
+        if (_selection is not { } sel) return;
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10) return;
+        var (rx, ry, rw, rh) = SelectionRect(sel);
+        if (rw <= 0 || rh <= 0) return;
+
+        var s = Math.Max(0.0001, _renderScale);
+        var left = rx / s;
+        var top = ry / s;
+        var right = left + rw / s;
+        var bottom = top + rh / s;
+        const double margin = 36;
+        if (left >= margin && top >= margin && right <= b.Width - margin && bottom <= b.Height - margin)
+        {
+            return;
+        }
+
+        var meters = PixelToMeters(new Point((left + right) / 2, (top + bottom) / 2));
+        ResetPanVisual();
+        _pan = new Point(b.Width / 2 - meters.X * _scale, b.Height / 2 - meters.Y * _scale);
+    }
+
+    /// <summary>房间名现在是自由文字，不再按坐标归属；对象列表不再挂房间副标题。</summary>
+    private string RoomNameAt(double x, double y) => "";
+
+    private static string FurnitureDisplayName(string kind) => kind switch
+    {
+        "Bed" => "床", "Nightstand" => "床头柜", "Dresser" => "斗柜", "Wardrobe" => "衣柜",
+        "Sofa" => "沙发", "CoffeeTable" => "茶几", "TvCabinet" => "电视柜", "Tv" => "电视",
+        "Rug" => "地毯", "DiningTable" => "餐桌", "RoundDiningTable" => "圆餐桌", "Stool" => "餐凳", "Chair" => "椅子",
+        "KitchenCounter" => "橱柜", "Fridge" => "冰箱", "Toilet" => "马桶", "Vanity" => "洗手台",
+        "Mirror" => "镜面", "Shower" => "淋浴盘", "WashingMachine" => "洗衣机", "Desk" => "书桌",
+        "Monitor" => "显示器", "Bookshelf" => "书架", "FloorLamp" => "落地灯", "TableLamp" => "台灯",
+        "PendantLamp" => "吊灯", "AirConditioner" => "挂式空调", "AirConditionerFloor" => "立式空调",
+        "Shelf" => "置物架",
+        "WallArt" => "挂画", "Curtain" => "窗帘",
+        "KitchenIsland" => "岛台", "BathroomVanity" => "浴室柜",
+        "GasWaterHeater" => "燃气热水器", "ElectricWaterHeater" => "电热水器",
+        "RangeHood" => "油烟机", "AirPurifier" => "空气净化器",
+        "Box" => "矩形", "Cylinder" => "圆柱", "Sphere" => "圆球", "Disc" => "圆盘",
+        _ => kind
+    };
+
+    // ================= 属性面板 =================
+
+    private void MarkPropsDirty()
+    {
+        if (!_propsDirty && _propsBaseline is not null)
+        {
+            _undoStack.Add(_propsBaseline);
+            if (_undoStack.Count > 60) _undoStack.RemoveAt(0);
+            _redoStack.Clear();
+            UpdateHistoryButtons();
+        }
+        _propsDirty = true;
+        ScheduleAutoSave();
+    }
+
+    private NumericUpDown Num(double value, double min, double max, double step, string format)
+    {
+        var num = new NumericUpDown
+        {
+            Value = (decimal)value,
+            Minimum = (decimal)min,
+            Maximum = (decimal)max,
+            Increment = (decimal)step,
+            FormatString = format,
+            Height = 30
+        };
+        return num;
+    }
+
+    private StackPanel Field(string label, Control control)
+    {
+        var sp = new StackPanel { Spacing = 3 };
+        sp.Children.Add(new TextBlock
+        {
+            Text = label,
+            // 字段名是这一屏的骨架文字，用次级正文色；三级灰在浅色白卡上太淡，读不出来
+            Foreground = BrushOf("Text2Brush","#99A1B3"),
+            FontSize = 11.5
+        });
+        sp.Children.Add(control);
+        return sp;
+    }
+
+    /// <summary>家具正面 / 反面：只翻门、靠背、屏幕所在的一面，不改变 W / D。</summary>
+    private Control BuildOrientationPicker(FloorPlanDocument.FurnitureDto f)
+    {
+        var current = f.Flipped;
+        var wrap = new StackPanel { Spacing = 4 };
+        var row = new Avalonia.Controls.Primitives.UniformGrid { Columns = 2 };
+        foreach (var (label, flipped, name) in new[]
+                 {
+                     ("正面", false, "正面"),
+                     ("反面", true, "反面")
+                 })
+        {
+            var chip = new Border
+            {
+                Height = 30,
+                CornerRadius = new CornerRadius(15),
+                Margin = new Thickness(0, 0, 4, 0),
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 12.5,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center
+                }
+            };
+            chip.Classes.Add("OptionChip");
+            if (current == flipped) chip.Classes.Add("on");
+            chip.PointerPressed += (_, _) =>
+            {
+                if (f.Flipped == flipped) return;
+                MarkPropsDirty();
+                f.Flipped = flipped;
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus($"家具已翻到{name}；宽深没有变化");
+            };
+            row.Children.Add(chip);
+        }
+        wrap.Children.Add(Field("朝向（正面 / 反面）", row));
+        wrap.Children.Add(new TextBlock
+        {
+            Text = "只翻门、靠背、屏幕所在的一面，不改变宽高；柜门会按宽度自动增删，不硬拉单扇门。",
+            Foreground = BrushOf("Text3Brush", "#778092"),
+            FontSize = 11,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        });
+        return wrap;
+    }
+
+    // ================= 设备属性面板 =================
+
+    /// <summary>哪些家具自带凳子：岛台是吧凳，餐桌是餐椅。</summary>
+    private static bool IsSeatKind(string? kind) =>
+        kind is "KitchenIsland" or "DiningTable" or "RoundDiningTable";
+
+    /// <summary>岛台 / 餐桌的凳子开关：只影响 3D 里要不要多出那几把凳子。</summary>
+    private Control BuildSeatPicker(FloorPlanDocument.FurnitureDto f)
+    {
+        var isIsland = f.Kind == "KitchenIsland";
+        var current = f.WithSeats;
+        var wrap = new StackPanel { Spacing = 4 };
+        var row = new Avalonia.Controls.Primitives.UniformGrid { Columns = 2 };
+        foreach (var (label, withSeats) in new[] { ("不放", false), (isIsland ? "放吧凳" : "放餐椅", true) })
+        {
+            var chip = new Border
+            {
+                Height = 30,
+                CornerRadius = new CornerRadius(15),
+                Margin = new Thickness(0, 0, 4, 0),
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 12.5,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center
+                }
+            };
+            chip.Classes.Add("OptionChip");
+            if (current == withSeats) chip.Classes.Add("on");
+            chip.PointerPressed += (_, _) =>
+            {
+                if (f.WithSeats == withSeats) return;
+                MarkPropsDirty();
+                f.WithSeats = withSeats;
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(withSeats ? "已打开凳子：3D 里会一起出" : "已去掉凳子：3D 里只留台面");
+            };
+            row.Children.Add(chip);
+        }
+        wrap.Children.Add(Field(isIsland ? "凳子" : "餐椅", row));
+        return wrap;
+    }
+
+    private static string DeviceKindLabel(string icon)
+    {
+        foreach (var (label, kind, _) in DeviceItems)
+            if (string.Equals(kind.ToString(), icon, StringComparison.OrdinalIgnoreCase)) return label;
+        return "设备";
+    }
+
+    private string RoomNameOf(string roomId) =>
+        _doc.Rooms.FirstOrDefault(r => string.Equals(r.Id, roomId, StringComparison.Ordinal))?.Name ?? "";
+
+    /// <summary>设备属性头部：图标块 + 标题 + 「类型 · 房间」，比一行光秃秃的标题更好认。</summary>
+    private Control BuildDeviceHeader(string glyph, string kindLabel, string roomName)
+    {
+        var tile = new Border
+        {
+            Width = 38,
+            Height = 38,
+            CornerRadius = new CornerRadius(11),
+            Background = new SolidColorBrush(Color.Parse("#248E83F0")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#3D8E83F0")),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VA.Top,
+            Child = new TextBlock
+            {
+                Text = glyph,
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = BrushOf("Accent2Brush", "#B9B0FF"),
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center
+            }
+        };
+
+        var title = new StackPanel
+        {
+            Spacing = 3,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        title.Children.Add(new TextBlock
+        {
+            Text = "设备点位",
+            FontSize = 14.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6")
+        });
+        title.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(roomName) ? kindLabel : $"{kindLabel} · {roomName}",
+            FontSize = 10.5,
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        grid.Children.Add(tile);
+        Grid.SetColumn(title, 1);
+        grid.Children.Add(title);
+        return grid;
+    }
+
+    /// <summary>开关做成一条整块可点的卡：标题下方带一句说明，和下面的绑定卡形成两个分区。</summary>
+    private Control BuildDeviceSwitchCard(FloorPlanDocument.DeviceDto dv)
+    {
+        var switchText = new StackPanel { Spacing = 2, VerticalAlignment = VA.Center };
+        switchText.Children.Add(new TextBlock
+        {
+            Text = "设备开启",
+            FontSize = 12,
+            Foreground = BrushOf("TextBrush", "#EEF1F6")
+        });
+        switchText.Children.Add(new TextBlock
+        {
+            Text = "只影响预览画面，不会开关真机",
+            FontSize = 9.8,
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
+        });
+
+        var check = new CheckBox
+        {
+            IsChecked = dv.IsOn,
+            Content = switchText,
+            HorizontalAlignment = HA.Stretch,
+            HorizontalContentAlignment = HA.Stretch,
+            VerticalContentAlignment = VA.Center,
+            Padding = new Thickness(11, 0)
+        };
+        check.IsCheckedChanged += (_, _) =>
+        {
+            MarkPropsDirty();
+            dv.IsOn = check.IsChecked == true;
+        };
+
+        return new Border
+        {
+            Height = 48,
+            CornerRadius = new CornerRadius(10),
+            Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 3, 0, 0),
+            Child = check
+        };
+    }
+
+    /// <summary>
+    /// 窗帘专属绑定卡：帘层切换（单层 / 双层）→ 布帘、纱帘两个槽位 → 自动配对 / 交换。
+    /// 一个点位代表一扇窗的一套窗帘，两个槽位各自绑定电机，不再走「多台设备同开同关」的通用绑定。
+    /// </summary>
+    private Control BuildCurtainBindingCard(FloorPlanDocument.DeviceDto dv, int index)
+    {
+        var layers = EnsureCurtainLayers(dv);
+        var blackout = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        var isDouble = layers.Count > 1;
+        // 单层也要能说明这层是布还是纱：只有一层时就以它自己的角色为准
+        var singleRole = blackout is not null ? CurtainLayerRole.Blackout : CurtainLayerRole.Sheer;
+
+        var stack = new StackPanel { Spacing = 9 };
+
+        // ---- 标题行 ----
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        titleRow.Children.Add(new Border
+        {
+            Width = 3, Height = 13, CornerRadius = new CornerRadius(2),
+            Background = BrushOf("Accent2Brush", "#7E76E0"),
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        });
+        var title = new TextBlock
+        {
+            Text = "窗帘",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            VerticalAlignment = VA.Center
+        };
+        Grid.SetColumn(title, 1);
+        titleRow.Children.Add(title);
+        var chip = new Border
+        {
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 0, 7, 0),
+            VerticalAlignment = VA.Center,
+            Background = isDouble ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = isDouble ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = isDouble ? "双层" : "单层",
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(isDouble ? "Accent2Brush" : "Text2Brush", isDouble ? "#B9B0FF" : "#99A1B3")
+            }
+        };
+        Grid.SetColumn(chip, 2);
+        titleRow.Children.Add(chip);
+        stack.Children.Add(titleRow);
+        stack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BrushOf("LineBrush", "#12FFFFFF"),
+            Margin = new Thickness(0, 0, 0, 1)
+        });
+
+        // ---- 单层 / 双层 ----
+        var modeGrid = new Grid
+        {
+            Height = 32,
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            Margin = new Thickness(0, 0, 0, 1)
+        };
+        var modeBg = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1)
+        };
+        modeGrid.Children.Add(modeBg);
+        modeGrid.Children.Add(BuildCurtainModeCell("单层", !isDouble, 0, () => SetCurtainLayerCount(index, false)));
+        modeGrid.Children.Add(BuildCurtainModeCell("双层", isDouble, 1, () => SetCurtainLayerCount(index, true)));
+        stack.Children.Add(modeGrid);
+
+        // ---- 单层帘：这层是布还是纱 ----
+        if (!isDouble)
+        {
+            var roleGrid = new Grid
+            {
+                Height = 32,
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                Margin = new Thickness(0, 6, 0, 1)
+            };
+            roleGrid.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
+                BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+                BorderThickness = new Thickness(1)
+            });
+            roleGrid.Children.Add(BuildCurtainModeCell("布帘", singleRole == CurtainLayerRole.Blackout, 0,
+                () => SetCurtainSingleRole(index, CurtainLayerRole.Blackout)));
+            roleGrid.Children.Add(BuildCurtainModeCell("纱帘", singleRole == CurtainLayerRole.Sheer, 1,
+                () => SetCurtainSingleRole(index, CurtainLayerRole.Sheer), true));
+            stack.Children.Add(roleGrid);
+        }
+
+        // ---- 帘层槽位：单层一行，双层布 / 纱各一行 ----
+        if (isDouble)
+        {
+            if (blackout is not null)
+                stack.Children.Add(BuildCurtainSlotRow(dv, index, CurtainLayerRole.Blackout, "布帘", "遮光"));
+            if (sheer is not null)
+                stack.Children.Add(BuildCurtainSlotRow(dv, index, CurtainLayerRole.Sheer, "纱帘", "透光"));
+        }
+        else
+        {
+            stack.Children.Add(BuildCurtainSlotRow(dv, index, singleRole,
+                singleRole == CurtainLayerRole.Sheer ? "纱帘" : "布帘",
+                singleRole == CurtainLayerRole.Sheer ? "透光" : "遮光"));
+        }
+
+        if (isDouble)
+        {
+            var actions = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                ColumnSpacing = 8
+            };
+            var pair = BuildCurtainActionButton("同房间自动配对", 0, () => AutoPairCurtain(index));
+            var swap = BuildCurtainActionButton("交换布帘 / 纱帘", 1, () => SwapCurtainLayers(index));
+            Grid.SetColumn(pair, 0);
+            Grid.SetColumn(swap, 1);
+            actions.Children.Add(pair);
+            actions.Children.Add(swap);
+            stack.Children.Add(actions);
+        }
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = isDouble
+                ? "布帘和纱帘各自绑定电机。3D 里两层分开画，开合度分别跟随各自电机。"
+                : "单层只绑一台电机；要布帘 + 纱帘就切双层。",
+            FontSize = 10,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            LineHeight = 15,
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
+        });
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(13),
+            Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 10, 11, 11),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = stack
+        };
+    }
+
+    private Control BuildCurtainModeCell(string text, bool active, int column, Action click, bool sheer = false)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 11.5,
+            FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Foreground = active
+                ? sheer ? BrushOf("BlueTextBrush", "#8FD6FF") : BrushOf("Accent2Brush", "#B9B0FF")
+                : BrushOf("Text2Brush", "#99A1B3")
+        };
+        var cell = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(3),
+            Background = active
+                ? new SolidColorBrush(Color.Parse(sheer ? "#246FC7FF" : "#248E83F0"))
+                : Brushes.Transparent,
+            Child = label,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        Grid.SetColumn(cell, column);
+        cell.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return cell;
+    }
+
+    private Control BuildCurtainActionButton(string text, int column, Action click)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Foreground = BrushOf("Text2Brush", "#C9CFDB")
+        };
+        var button = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(8),
+            Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = label
+        };
+        Grid.SetColumn(button, column);
+        button.PointerEntered += (_, _) => button.Background = BrushOf("FieldBgHoverBrush", "#16FFFFFF");
+        button.PointerExited += (_, _) => button.Background = BrushOf("FieldBgBrush", "#0AFFFFFF");
+        button.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            click();
+        };
+        return button;
+    }
+
+    /// <summary>一层帘的绑定行：布/纱标识 + 设备名 + 选择/解绑。整行可点。</summary>
+    private Control BuildCurtainSlotRow(
+        FloorPlanDocument.DeviceDto dv,
+        int index,
+        CurtainLayerRole role,
+        string label,
+        string hint)
+    {
+        var layer = EnsureCurtainLayers(dv).FirstOrDefault(l => l.Role == role.ToString());
+        if (layer is null) return new Border { Height = 0 };
+        var motor = layer.Motors.FirstOrDefault();
+        var device = motor is { } m ? FindBindableDevice(m.Did) : null;
+        var name = device?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) name = motor is null ? "未绑定电机" : "设备已不在列表";
+        var meta = motor is null
+            ? hint
+            : device is null
+                ? motor.Did
+                : string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto") };
+
+        grid.Children.Add(new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.Parse(role == CurtainLayerRole.Sheer ? "#1A6FC7FF" : "#1A8E83F0")),
+            Child = new TextBlock
+            {
+                Text = role == CurtainLayerRole.Sheer ? "纱" : "布",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(role == CurtainLayerRole.Sheer ? "BlueTextBrush" : "Accent2Brush",
+                    role == CurtainLayerRole.Sheer ? "#8FD6FF" : "#B9B0FF")
+            }
+        });
+
+        var text = new StackPanel
+        {
+            Spacing = 1,
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(9, 0, 4, 0)
+        };
+        text.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 12,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+        text.Children.Add(new TextBlock
+        {
+            Text = meta,
+            FontSize = 9.8,
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+
+        var pick = new Border
+        {
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(8, 0, 8, 0),
+            VerticalAlignment = VA.Center,
+            Background = motor is null ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = motor is null ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = motor is null ? "选择" : "更换",
+                FontSize = 10,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(motor is null ? "Accent2Brush" : "Text2Brush",
+                    motor is null ? "#B9B0FF" : "#C9CFDB")
+            }
+        };
+        Grid.SetColumn(pick, 2);
+        grid.Children.Add(pick);
+
+        if (motor is not null)
+        {
+            var clear = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(7),
+                Margin = new Thickness(4, 0, 0, 0),
+                VerticalAlignment = VA.Center,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = new TextBlock
+                {
+                    Text = "×",
+                    FontSize = 15,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3")
+                }
+            };
+            ToolTip.SetTip(clear, "解绑这层电机");
+            clear.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                PushHistory();
+                layer.Motors.Clear();
+                SyncCurtainBoundDids(dv);
+                AutoNameCurtain(dv);
+                MarkPropsDirty();
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus($"已解绑「{label}」");
+            };
+            Grid.SetColumn(clear, 3);
+            grid.Children.Add(clear);
+        }
+
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("FieldBgBrush", "#06FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#0EFFFFFF"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 9, 10, 9),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = grid
+        };
+        row.PointerEntered += (_, _) => row.BorderBrush = new SolidColorBrush(Color.Parse("#268E83F0"));
+        row.PointerExited += (_, _) => row.BorderBrush = BrushOf("LineBrush", "#0EFFFFFF");
+        row.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            PickCurtainMotor(index, role);
+        };
+        return row;
+    }
+
+    /// <summary>单层帘在布 / 纱之间切换：只改这一层的角色，已绑定的电机保留。</summary>
+    private void SetCurtainSingleRole(int index, CurtainLayerRole role)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var dv = _doc.Devices[index];
+        var layers = EnsureCurtainLayers(dv);
+        if (layers.Count != 1) return;
+        if (layers[0].Role == role.ToString()) return;
+
+        PushHistory();
+        layers[0].Role = role.ToString();
+        AutoNameCurtain(dv);
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(role == CurtainLayerRole.Sheer ? "这层帘改成纱帘" : "这层帘改成布帘");
+    }
+
+    /// <summary>保证窗帘点位至少有一层帘；一层布帘是默认，单层也可以是纱帘。</summary>
+    private static List<FloorPlanDocument.CurtainLayerDto> EnsureCurtainLayers(FloorPlanDocument.DeviceDto dv)
+    {
+        dv.CurtainLayers ??= new List<FloorPlanDocument.CurtainLayerDto>();
+        if (dv.CurtainLayers.Count == 0)
+            dv.CurtainLayers.Add(new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Blackout) });
+
+        // 同一角色只留一条，避免旧数据里重复
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        dv.CurtainLayers.RemoveAll(l => !seen.Add(l.Role));
+        if (dv.CurtainLayers.Count == 0)
+            dv.CurtainLayers.Add(new FloorPlanDocument.CurtainLayerDto { Role = nameof(CurtainLayerRole.Blackout) });
+
+        dv.CurtainLayers.Sort((a, b) => RoleOrderOf(a.Role).CompareTo(RoleOrderOf(b.Role)));
+        return dv.CurtainLayers;
+    }
+
+    private void SetCurtainLayerCount(int index, bool doubleLayer)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var dv = _doc.Devices[index];
+        var layers = EnsureCurtainLayers(dv);
+        if (doubleLayer == layers.Count > 1) return;
+
+        PushHistory();
+        if (doubleLayer)
+        {
+            // 单层是布就再补一层纱，单层是纱就再补一层布
+            var other = layers.Any(l => l.Role == nameof(CurtainLayerRole.Blackout))
+                ? nameof(CurtainLayerRole.Sheer)
+                : nameof(CurtainLayerRole.Blackout);
+            layers.Add(new FloorPlanDocument.CurtainLayerDto { Role = other });
+            layers.Sort((a, b) => RoleOrderOf(a.Role).CompareTo(RoleOrderOf(b.Role)));
+        }
+        else
+        {
+            // 切回单层：留下已经绑了电机的那层，都没绑就留布帘
+            var keep = layers.FirstOrDefault(l => l.Motors.Count > 0)
+                       ?? layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Blackout))
+                       ?? layers[0];
+            layers.Clear();
+            layers.Add(keep);
+            SyncCurtainBoundDids(dv);
+            AutoNameCurtain(dv);
+        }
+
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(doubleLayer ? "已切到双层窗帘，接着绑定纱帘" : "已切回单层窗帘");
+    }
+
+    private static int RoleOrderOf(string role) =>
+        role == nameof(CurtainLayerRole.Blackout) ? 0 :
+        role == nameof(CurtainLayerRole.Sheer) ? 1 : 2;
+
+    private void SwapCurtainLayers(int index)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var layers = EnsureCurtainLayers(_doc.Devices[index]);
+        var blackout = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        if (blackout is null || sheer is null) return;
+
+        PushHistory();
+        var a = blackout.Motors.ToList();
+        blackout.Motors.Clear();
+        blackout.Motors.AddRange(sheer.Motors);
+        sheer.Motors.Clear();
+        sheer.Motors.AddRange(a);
+
+        SyncCurtainBoundDids(_doc.Devices[index]);
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus("已交换布帘 / 纱帘电机");
+    }
+
+    /// <summary>同房间、同前缀的「xx布帘 / xx纱帘」自动配到另一个空槽。</summary>
+    private void AutoPairCurtain(int index)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        var dv = _doc.Devices[index];
+        var layers = EnsureCurtainLayers(dv);
+        var blackout = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Blackout));
+        var sheer = layers.FirstOrDefault(l => l.Role == nameof(CurtainLayerRole.Sheer));
+        if (blackout is null || sheer is null) return;
+
+        var catalog = BindableDevices().Where(d => d.IsCurtain).ToList();
+        if (catalog.Count == 0)
+        {
+            UpdateStatus("账号里还没有窗帘设备");
+            return;
+        }
+
+        var used = layers.SelectMany(l => l.Motors).Select(m => m.Did)
+            .ToHashSet(StringComparer.Ordinal);
+        var room = RoomNameOf(dv.RoomId);
+        var refMotor = blackout.Motors.FirstOrDefault() ?? sheer.Motors.FirstOrDefault();
+        var refDevice = refMotor is null || string.IsNullOrWhiteSpace(refMotor.Did)
+            ? null
+            : FindBindableDevice(refMotor.Did);
+        var refBase = refDevice is null ? "" : StripCurtainWords(refDevice.Name);
+
+        bool RoomOk(MijiaDevice d) =>
+            string.IsNullOrWhiteSpace(room) || string.Equals(d.RoomName, room, StringComparison.Ordinal);
+
+        bool NameOk(MijiaDevice d, bool forSheer)
+        {
+            var name = d.Name ?? "";
+            if (forSheer && !name.Contains("纱", StringComparison.Ordinal)) return false;
+            if (!forSheer &&
+                !name.Contains("布", StringComparison.Ordinal) &&
+                !name.Contains("遮光", StringComparison.Ordinal)) return false;
+            return refBase.Length == 0 || StripCurtainWords(name) == refBase;
+        }
+
+        MijiaDevice? Find(bool forSheer) => catalog
+            .Where(d => !used.Contains(d.Did) && RoomOk(d) && NameOk(d, forSheer))
+            .OrderBy(d => d.Name.Length)
+            .FirstOrDefault();
+
+        var blackoutDevice = blackout.Motors.Count == 0 ? Find(false) : null;
+        var sheerDevice = sheer.Motors.Count == 0 ? Find(true) : null;
+        if (blackoutDevice is null && sheerDevice is null)
+        {
+            UpdateStatus("没找到同房间、同前缀的布帘 / 纱帘设备，可手动选择");
+            return;
+        }
+
+        PushHistory();
+        if (blackoutDevice is not null)
+            blackout.Motors.Add(new FloorPlanDocument.CurtainMotorDto
+            {
+                Did = blackoutDevice.Did,
+                Siid = blackoutDevice.PrimaryCurtainSiid
+            });
+        if (sheerDevice is not null)
+            sheer.Motors.Add(new FloorPlanDocument.CurtainMotorDto
+            {
+                Did = sheerDevice.Did,
+                Siid = sheerDevice.PrimaryCurtainSiid
+            });
+
+        SyncCurtainBoundDids(dv);
+        AutoNameCurtain(dv);
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        var paired = new[] { blackoutDevice?.Name, sheerDevice?.Name }
+            .Where(n => !string.IsNullOrWhiteSpace(n));
+        UpdateStatus($"已配对 {string.Join(" / ", paired)}");
+    }
+
+    private async void PickCurtainMotor(int index, CurtainLayerRole role)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        if (HostWindow is not { } host) return;
+
+        var dv = _doc.Devices[index];
+        var layer = EnsureCurtainLayers(dv).FirstOrDefault(l => l.Role == role.ToString());
+        if (layer is null) return;
+        var current = layer.Motors.FirstOrDefault();
+        var currentDid = current?.Did;
+
+        var catalog = BindableDevices();
+        var candidates = catalog.Where(d => d.IsCurtain ||
+            (currentDid is not null && string.Equals(d.Did, currentDid, StringComparison.Ordinal))).ToList();
+        if (candidates.Count == 0)
+        {
+            UpdateStatus("账号里还没有窗帘设备");
+            return;
+        }
+
+        try
+        {
+            var picker = new TargetPickerWindow();
+            picker.ConfigureSingleDevice(candidates, currentDid, "账号里没有窗帘设备", "选择一台窗帘电机");
+            picker.FitTo(host);
+            await picker.ShowDialog(host);
+            if (!picker.Confirmed || picker.SelectedDevice is not { } device) return;
+
+            // 同一台设备可能有两路电机：另一层已经用了 siid=2，这里自动挑剩下那一路
+            var used = dv.CurtainLayers!
+                .Where(l => !ReferenceEquals(l, layer))
+                .SelectMany(l => l.Motors)
+                .Where(m => string.Equals(m.Did, device.Did, StringComparison.Ordinal))
+                .Select(m => m.Siid)
+                .ToHashSet();
+            var siid = device.CurtainSiids.FirstOrDefault(s => !used.Contains(s));
+            if (siid == 0)
+            {
+                UpdateStatus("这台设备的电机已经绑在另一层了");
+                return;
+            }
+
+            PushHistory();
+            layer.Motors.Clear();
+            layer.Motors.Add(new FloorPlanDocument.CurtainMotorDto { Did = device.Did, Siid = siid });
+            SyncCurtainBoundDids(dv);
+            AutoNameCurtain(dv);
+            MarkPropsDirty();
+            BuildProps();
+            RenderCanvas();
+
+            var motorIndex = device.CurtainSiids.ToList().IndexOf(siid);
+            var roleLabel = role == CurtainLayerRole.Sheer ? "纱帘" : "布帘";
+            UpdateStatus(device.CurtainSiids.Count > 1 && motorIndex >= 0
+                ? $"「{roleLabel}」已绑定 {device.Name} · 电机 {motorIndex + 1}"
+                : $"「{roleLabel}」已绑定 {device.Name}");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FloorPlanEditor] 选择窗帘电机失败：{ex.Message}");
+            UpdateStatus("打开窗帘电机选择窗失败");
+        }
+    }
+
+    private static void SyncCurtainBoundDids(FloorPlanDocument.DeviceDto dv)
+    {
+        dv.BoundDids = (dv.CurtainLayers ?? new List<FloorPlanDocument.CurtainLayerDto>())
+            .SelectMany(l => l.Motors)
+            .Select(m => m.Did)
+            .Where(did => !string.IsNullOrWhiteSpace(did))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>双层窗帘的点位名用「共同前缀 + 窗帘」，不要沿用第一台设备的「主卧布帘」。</summary>
+    private void AutoNameCurtain(FloorPlanDocument.DeviceDto dv)
+    {
+        var names = (dv.CurtainLayers ?? new List<FloorPlanDocument.CurtainLayerDto>())
+            .SelectMany(l => l.Motors)
+            .Select(m => RealDeviceName(m.Did))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .ToList();
+        if (names.Count == 0) return;
+
+        var prefix = CommonPrefix(names);
+        prefix = StripCurtainWords(prefix);
+        var autoName = prefix.Length == 0
+            ? names[0]
+            : prefix.EndsWith("窗帘", StringComparison.Ordinal) ? prefix : prefix + "窗帘";
+
+        var nameIsAuto = string.IsNullOrWhiteSpace(dv.Name) ||
+                         string.Equals(dv.Name, autoName, StringComparison.Ordinal) ||
+                         names.Any(n => IsAutoDeviceName(dv.Name, n));
+        if (!nameIsAuto) return;
+        dv.Name = autoName;
+    }
+
+    private static string CommonPrefix(IReadOnlyList<string> names)
+    {
+        if (names.Count == 0) return "";
+        var prefix = names[0];
+        foreach (var name in names.Skip(1))
+        {
+            var i = 0;
+            while (i < prefix.Length && i < name.Length && prefix[i] == name[i]) i++;
+            prefix = prefix[..i];
+            if (prefix.Length == 0) break;
+        }
+        return prefix.Trim();
+    }
+
+    private static string StripCurtainWords(string name)
+    {
+        var s = name.Replace("布帘", "", StringComparison.Ordinal)
+            .Replace("纱帘", "", StringComparison.Ordinal)
+            .Replace("窗帘", "", StringComparison.Ordinal)
+            .Trim();
+        var end = s.Length;
+        while (end > 0 && (char.IsDigit(s[end - 1]) || char.IsWhiteSpace(s[end - 1]) ||
+                           s[end - 1] is '-' or '_' or '·'))
+            end--;
+        return s[..end].Trim();
+    }
+
+
+    /// <summary>非窗帘点位的「真实设备」绑定卡：列出已绑设备，点按钮打开多选绑定窗。</summary>
+    private Control BuildDeviceBindingCard(FloorPlanDocument.DeviceDto dv, int index)
+    {
+        var bound = dv.BoundDids ??= new List<string>();
+        var catalog = BindableDevices();
+        var stack = new StackPanel { Spacing = 9 };
+
+        // ---- 标题行 ----
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        titleRow.Children.Add(new Border
+        {
+            Width = 3,
+            Height = 13,
+            CornerRadius = new CornerRadius(2),
+            Background = BrushOf("Accent2Brush", "#7E76E0"),
+            VerticalAlignment = VA.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        });
+        var title = new TextBlock
+        {
+            Text = "真实设备",
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            VerticalAlignment = VA.Center
+        };
+        Grid.SetColumn(title, 1);
+        titleRow.Children.Add(title);
+
+        var hasBound = bound.Count > 0;
+        var countChip = new Border
+        {
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 0, 7, 0),
+            VerticalAlignment = VA.Center,
+            Background = hasBound ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
+            BorderBrush = hasBound ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = hasBound ? $"{bound.Count} 台" : "未绑定",
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(hasBound ? "Accent2Brush" : "Text2Brush", hasBound ? "#B9B0FF" : "#99A1B3")
+            }
+        };
+        Grid.SetColumn(countChip, 2);
+        titleRow.Children.Add(countChip);
+        stack.Children.Add(titleRow);
+
+        stack.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BrushOf("LineBrush", "#12FFFFFF"),
+            Margin = new Thickness(0, 0, 0, 1)
+        });
+
+        // ---- 已绑定列表 / 空态 ----
+        if (bound.Count == 0)
+        {
+            var emptyText = new StackPanel { Spacing = 3 };
+            emptyText.Children.Add(new TextBlock
+            {
+                Text = "还没有绑定真实设备",
+                FontSize = 11.5,
+                HorizontalAlignment = HA.Center,
+                Foreground = BrushOf("Text2Brush", "#99A1B3")
+            });
+            emptyText.Children.Add(new TextBlock
+            {
+                Text = "绑定后自动使用设备名称，预览里点这个圆点即可开关",
+                FontSize = 10,
+                HorizontalAlignment = HA.Center,
+                TextAlignment = Avalonia.Media.TextAlignment.Center,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                Foreground = BrushOf("Text2Brush", "#99A1B3")
+            });
+
+            stack.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = BrushOf("FieldBgBrush", "#05FFFFFF"),
+                BorderBrush = BrushOf("LineBrush", "#0CFFFFFF"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 10, 10, 11),
+                Child = emptyText
+            });
+        }
+        else
+        {
+            var rows = new StackPanel { Spacing = 4 };
+            foreach (var did in bound.ToList())
+                rows.Children.Add(BuildBoundDeviceRow(dv, did, catalog.FirstOrDefault(d =>
+                    string.Equals(d.Did, did, StringComparison.Ordinal))));
+            stack.Children.Add(rows);
+        }
+
+        // ---- 选择 / 管理按钮 ----
+        var actionText = new TextBlock
+        {
+            Text = bound.Count == 0 ? "选择真实设备" : "管理绑定",
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VA.Center,
+            Foreground = BrushOf("Accent2Brush", "#B9B0FF")
+        };
+        var actionContent = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center
+        };
+        actionContent.Children.Add(Icon("FpPlus", 13, BrushOf("Accent2Brush", "#B9B0FF")));
+        actionContent.Children.Add(actionText);
+
+        var action = new Border
+        {
+            Height = 34,
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(Color.Parse("#248E83F0")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#3D8E83F0")),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = actionContent
+        };
+        action.PointerEntered += (_, _) =>
+        {
+            action.Background = new SolidColorBrush(Color.Parse("#328E83F0"));
+            action.BorderBrush = new SolidColorBrush(Color.Parse("#668E83F0"));
+        };
+        action.PointerExited += (_, _) =>
+        {
+            action.Background = new SolidColorBrush(Color.Parse("#248E83F0"));
+            action.BorderBrush = new SolidColorBrush(Color.Parse("#3D8E83F0"));
+        };
+        action.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            OpenBindWindow(index);
+        };
+        stack.Children.Add(action);
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "预览里点这个圆点，会一起开 / 关已绑定的真机；一个点位可以绑多台。",
+            FontSize = 10,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            LineHeight = 15,
+            Foreground = BrushOf("Text2Brush", "#99A1B3")
+        });
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(13),
+            Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
+            BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 10, 11, 11),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = stack
+        };
+    }
+
+    /// <summary>绑定卡里的一行：真实设备头像 + 名称 / 房间 + 解绑小钮。</summary>
+    private Control BuildBoundDeviceRow(FloorPlanDocument.DeviceDto dv, string did, MijiaDevice? real)
+    {
+        var avatar = new Grid
+        {
+            Width = 28,
+            Height = 28,
+            VerticalAlignment = VA.Center
+        };
+
+        IImage? photo = real?.CustomIcon?.Image ?? (IImage?)real?.Icon;
+        if (photo is not null)
+        {
+            avatar.Children.Add(new Image
+            {
+                Width = 26,
+                Height = 26,
+                Source = photo,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HA.Center,
+                VerticalAlignment = VA.Center
+            });
+        }
+        else
+        {
+            avatar.Children.Add(new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Color.Parse("#1A8E83F0")),
+                Child = new TextBlock
+                {
+                    Text = DeviceGlyph(dv.Icon),
+                    FontSize = 11,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center,
+                    Foreground = BrushOf("Accent2Brush", "#B9B0FF")
+                }
+            });
+        }
+
+        avatar.Children.Add(new Border
+        {
+            Width = 7,
+            Height = 7,
+            CornerRadius = new CornerRadius(3.5),
+            HorizontalAlignment = HA.Right,
+            VerticalAlignment = VA.Bottom,
+            BorderThickness = new Thickness(1.5),
+            BorderBrush = new SolidColorBrush(Color.Parse("#171A22")),
+            Background = new SolidColorBrush(real is null
+                ? Color.Parse("#E08989")
+                : real.IsOnline ? Color.Parse("#7CD9A6") : Color.Parse("#77808F"))
+        });
+        ToolTip.SetTip(avatar, real is null ? "设备已不在列表" : real.IsOnline ? "在线" : "离线");
+
+        var name = new TextBlock
+        {
+            Text = real is null ? "已失效设备" : real.Name,
+            FontSize = 12,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        };
+        var meta = new TextBlock
+        {
+            Text = real is null ? did : string.IsNullOrWhiteSpace(real.RoomName) ? "未分配房间" : real.RoomName,
+            FontSize = 10,
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
+            TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+        };
+        var text = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center, Margin = new Thickness(8, 0, 4, 0) };
+        text.Children.Add(name);
+        text.Children.Add(meta);
+
+        var unbindIcon = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geo("FpCloseX"),
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.None,
+            StrokeThickness = 1.8,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            Stroke = BrushOf("Text2Brush", "#99A1B3"),
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center
+        };
+        var unbind = new Border
+        {
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            VerticalAlignment = VA.Center,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = unbindIcon
+        };
+        ToolTip.SetTip(unbind, "解绑这台设备");
+        unbind.PointerEntered += (_, _) =>
+        {
+            unbind.Background = new SolidColorBrush(Color.Parse("#22E08989"));
+            unbindIcon.Stroke = BrushOf("DangerBrush", "#FF5A5A");
+        };
+        unbind.PointerExited += (_, _) =>
+        {
+            unbind.Background = Brushes.Transparent;
+            unbindIcon.Stroke = BrushOf("Text2Brush", "#99A1B3");
+        };
+        unbind.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            PushHistory();
+            var bound = dv.BoundDids ??= new List<string>();
+            var removedName = real?.Name?.Trim() ?? RealDeviceName(did);
+            bound.Remove(did);
+            // 名字本来就是这台设备的自动名：解绑后换到剩下的第一台，没剩下就留空
+            if (IsAutoDeviceName(dv.Name, removedName))
+                dv.Name = bound.Count == 0 ? "" : FirstRealDeviceName(bound);
+            MarkPropsDirty();
+            BuildProps();
+            RenderCanvas();
+            UpdateStatus($"已解绑「{DeviceDisplayName(dv)}」的 1 台真机");
+        };
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        grid.Children.Add(avatar);
+        Grid.SetColumn(text, 1);
+        grid.Children.Add(text);
+        Grid.SetColumn(unbind, 2);
+        grid.Children.Add(unbind);
+
+        var row = new Border
+        {
+            Height = 40,
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("FieldBgBrush", "#07FFFFFF"),
+            Padding = new Thickness(6, 0, 4, 0),
+            Child = grid
+        };
+        row.PointerEntered += (_, _) => row.Background = BrushOf("FieldBgHoverBrush", "#0FFFFFFF");
+        row.PointerExited += (_, _) => row.Background = BrushOf("FieldBgBrush", "#07FFFFFF");
+        ToolTip.SetTip(row, real is null ? did : $"{real.Name} · {real.RoomName}");
+        return row;
+    }
+
+    private Border DelButton(string text)
+    {
+        var border = new Border
+        {
+            Height = 32,
+            CornerRadius = new CornerRadius(9),
+            Background = BrushOf("DangerSoftBrush", "#1ADC2626"),
+            BorderBrush = new SolidColorBrush(Color.Parse("#33DC2626")),
+            BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Padding = new Thickness(12, 0, 12, 0),
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        border.Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 12.5,
+            VerticalAlignment = VA.Center,
+            HorizontalAlignment = HA.Center,
+            Foreground = BrushOf("DangerBrush","#FF5A5A")
+        };
+        border.PointerEntered += (_, _) =>
+            border.Background = new SolidColorBrush(Color.Parse("#26DC2626"));
+        border.PointerExited += (_, _) =>
+            border.Background = BrushOf("DangerSoftBrush", "#1ADC2626");
+        return border;
+    }
+
+    /// <summary>属性面板里的浅色按钮：可用时能点，不可用时压暗。</summary>
+    private Border SoftButton(string text, bool enabled)
+    {
+        var border = new Border
+        {
+            Height = 32,
+            CornerRadius = new CornerRadius(8),
+            Background = BrushOf("FieldBgBrush", "#00000000"),
+            BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
+            BorderThickness = new Thickness(1),
+            Cursor = enabled ? new Cursor(StandardCursorType.Hand) : Cursor.Default,
+            Opacity = enabled ? 1 : 0.55
+        };
+        border.Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 12,
+            HorizontalAlignment = HA.Center,
+            VerticalAlignment = VA.Center,
+            Foreground = BrushOf(enabled ? "TextBrush" : "Text3Brush", enabled ? "#EEF1F6" : "#99A1B3")
+        };
+        return border;
+    }
+
+    /// <summary>
+    /// 属性面板里的「同类同步」：一个开关 + 一个一键按钮。
+    /// 大门、室内门、窗户各算一类，互不串台。
+    /// </summary>
+    private void AddOpeningSyncSection(FloorPlanDocument.OpeningDto op)
+    {
+        var category = op.ResolveCategory();
+        var label = CategoryLabel(op);
+        var others = _doc.Walls
+            .SelectMany(w => w.Openings)
+            .Count(o => !ReferenceEquals(o, op) && o.ResolveCategory() == category);
+
+        PropsStack.Children.Add(new TextBlock
+        {
+            Text = "同类同步",
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            FontSize = 12.5,
+            FontWeight = FontWeight.SemiBold,
+            Margin = new Thickness(0, 6, 0, 0)
+        });
+
+        var link = new CheckBox
+        {
+            Content = "改宽时自动同步到同类",
+            IsChecked = _doc.LinkOpeningWidth,
+            FontSize = 12
+        };
+        link.IsCheckedChanged += (_, _) =>
+        {
+            var want = link.IsChecked == true;
+            if (want == _doc.LinkOpeningWidth) return;
+            MarkPropsDirty();
+            _doc.LinkOpeningWidth = want;
+        };
+        PropsStack.Children.Add(link);
+
+        var canSync = others > 0;
+        var sync = SoftButton(canSync ? $"一键同步到其他 {others} 个{label}" : $"平面里还没有其他{label}", canSync);
+        if (canSync)
+        {
+            sync.PointerPressed += (_, _) =>
+            {
+                var n = SyncOpeningWidthToSameKind(op);
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(n > 0 ? $"已把宽度同步到 {n} 个{label}" : $"其他{label}的宽度已经一致");
+            };
+        }
+
+        PropsStack.Children.Add(sync);
+    }
+
+    private void BuildProps()
+    {
+        _propsBaseline = _doc.ToJson();
+        _propsDirty = false;
+        PropsStack.Children.Clear();
+        // 选中项可能已经不在列表里了（删除 / 撤销 / 分割后列表变短）：
+        // 这时直接清掉选中，否则面板会变成一条只有背景的空白条
+        if (_selection is { } staleSel && !SelectionAlive(staleSel)) _selection = null;
+        PropsPanel.IsVisible = _selection is not null;
+        if (_selection is not { } sel) return;
+
+        switch (sel.Type)
+        {
+            case "label" when sel.Index < _doc.RoomLabels.Count:
+            {
+                var label = _doc.RoomLabels[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "房间名",
+                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var text = new TextBox { Text = label.Text, Watermark = "例如：客厅" };
+                text.TextChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    label.Text = text.Text ?? "";
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("文字", text));
+
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "只是平面图上的一段文字，不绑定房间、不分区；可以直接拖动位置，Delete 删除。",
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 11,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap
+                });
+
+                var del = DelButton("删除这个房间名");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    _doc.RoomLabels.Remove(label);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除房间名");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "room" when sel.Index < _doc.Rooms.Count:
+            {
+                var room = _doc.Rooms[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "房间属性",
+                    Foreground = BrushOf("TextBrush","#EEF1F6"),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var name = new TextBox { Text = room.Name };
+                name.TextChanged += (_, _) => { MarkPropsDirty(); room.Name = name.Text ?? ""; RenderCanvas(); };
+                PropsStack.Children.Add(Field("名称", name));
+
+                var pattern = new ComboBox
+                {
+                    ItemsSource = new[] { "木地板", "瓷砖", "地毯" },
+                    SelectedIndex = room.Pattern switch { "Tile" => 1, "Carpet" => 2, _ => 0 },
+                    HorizontalAlignment = HA.Stretch
+                };
+                pattern.SelectionChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    room.Pattern = pattern.SelectedIndex switch { 1 => "Tile", 2 => "Carpet", _ => "Wood" };
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("地面材质", pattern));
+
+                var swatchRow = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+                foreach (var hex in FloorColors)
+                {
+                    var sw = new Border { Classes = { "Swatch" }, Background = new SolidColorBrush(Color.Parse(hex)) };
+                    if (string.Equals(room.FloorColor, hex, StringComparison.OrdinalIgnoreCase))
+                        sw.Classes.Add("sel");
+                    sw.PointerPressed += (_, _) =>
+                    {
+                        MarkPropsDirty();
+                        room.FloorColor = hex;
+                        BuildProps();
+                        RenderCanvas();
+                    };
+                    swatchRow.Children.Add(sw);
+                }
+                PropsStack.Children.Add(Field("地面颜色", swatchRow));
+
+                var del = DelButton("删除房间");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除房间");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "wall" when sel.Index < _doc.Walls.Count:
+            {
+                var wall = _doc.Walls[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = wall.AlongX ? "墙体属性（横向）" : "墙体属性（纵向）",
+                    Foreground = BrushOf("TextBrush","#EEF1F6"),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = $"高度 {_wallHeight * 1000:0} mm（层高，全屋统一）",
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 11.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Margin = new Thickness(0, -2, 0, 6)
+                });
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "编辑器里墙按单线绘制，厚度只在 3D 渲染时生效，不在这里调。",
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 11.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Margin = new Thickness(0, -2, 0, 6)
+                });
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "拖动墙两端的圆点可以拉长 / 缩短；拖到别的墙身上会自动吸附成 T 形接口，松手后交叉处自动合并。",
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 11.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Margin = new Thickness(0, -2, 0, 8)
+                });
+
+                var startNum = Num(Math.Min(wall.From, wall.To) * 1000, -30000, 40000, 50, "0");
+                startNum.ValueChanged += (_, _) => { MarkPropsDirty(); wall.From = (double)(startNum.Value ?? (decimal)(wall.From * 1000)) / 1000.0; RenderCanvas(); };
+                PropsStack.Children.Add(Field(wall.AlongX ? "起点 X（毫米）" : "起点 Y（毫米）", startNum));
+
+                var endNum = Num(Math.Max(wall.From, wall.To) * 1000, -30000, 40000, 50, "0");
+                endNum.ValueChanged += (_, _) => { MarkPropsDirty(); wall.To = (double)(endNum.Value ?? (decimal)(wall.To * 1000)) / 1000.0; RenderCanvas(); };
+                PropsStack.Children.Add(Field(wall.AlongX ? "终点 X（毫米）" : "终点 Y（毫米）", endNum));
+
+                var atNum = Num(wall.At * 1000, -30000, 40000, 50, "0");
+                atNum.ValueChanged += (_, _) => { MarkPropsDirty(); wall.At = (double)(atNum.Value ?? (decimal)(wall.At * 1000)) / 1000.0; RenderCanvas(); };
+                PropsStack.Children.Add(Field(wall.AlongX ? "所在 Y 线（毫米）" : "所在 X 线（毫米）", atNum));
+
+                var mergeBtn = new Border
+                {
+                    Height = 32,
+                    CornerRadius = new CornerRadius(8),
+                    Background = BrushOf("FieldBgBrush", "#00000000"),
+                    BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
+                    BorderThickness = new Thickness(1),
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                    Child = new TextBlock
+                    {
+                        Text = "整理交叉并合并相邻墙体",
+                        FontSize = 12.5,
+                        HorizontalAlignment = HA.Center,
+                        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                        Foreground = BrushOf("Text2Brush", "#99A1B3")
+                    }
+                };
+                mergeBtn.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    var n = NormalizeWallNetwork();
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus(n > 0 ? $"已在交叉处切分 / 合并 {n} 段墙体" : "没有可合并或需要切分的墙体");
+                };
+                PropsStack.Children.Add(mergeBtn);
+
+                var material = new ComboBox
+                {
+                    ItemsSource = new[] { "玻璃", "实体" },
+                    SelectedIndex = string.Equals(wall.Material, "Solid", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                    HorizontalAlignment = HA.Stretch
+                };
+                material.SelectionChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    wall.Material = material.SelectedIndex == 1 ? "Solid" : "Glass";
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("材质", material));
+
+                var del = DelButton("删除墙体");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除墙体");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "opening" when _selOpeningWall is { } ow && _selOpening is { } op:
+            {
+                var isWindow = string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase);
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = isWindow ? "窗户属性" : "门属性",
+                    Foreground = BrushOf("TextBrush","#EEF1F6"),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                if (isWindow)
+                {
+                    PropsStack.Children.Add(Field("窗型", WindowStylePicker(op)));
+                }
+
+                var wallLo = Math.Min(ow.From, ow.To);
+                var wallHi = Math.Max(ow.From, ow.To);
+                var currentWidth = Math.Abs(op.To - op.From);
+                // 上限跟类别走（大门 1.2 / 室内门 1.0；窗户不限宽，最多做到墙长）；已经更宽的老洞口不被压回去
+                var maxWidth = Math.Max(currentWidth,
+                    Math.Min(MaxWidthFor(op), Math.Max(0.3, wallHi - wallLo - 0.1)));
+                var widthNum = Num(currentWidth * 1000, 200, maxWidth * 1000, 50, "0");
+                widthNum.ValueChanged += (_, _) =>
+                {
+                    var w = (double)(widthNum.Value ?? (decimal)(Math.Abs(op.To - op.From) * 1000)) / 1000.0;
+                    MarkPropsDirty();
+                    if (SetOpeningWidth(ow, op, w))
+                    {
+                        AfterOpeningEdited(op, widthChanged: true);
+                        RenderCanvas();
+                    }
+                };
+                PropsStack.Children.Add(Field($"宽度（毫米）· {CategoryLabel(op)}", widthNum));
+
+                if (!isWindow)
+                {
+                    var dirRow = new StackPanel
+                    {
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        Spacing = 6,
+                        Margin = new Thickness(0, 2, 0, 0)
+                    };
+                    foreach (var (label, hingeEnd, sd) in new[]
+                             {
+                                 ("左下", false, 1), ("左上", false, -1), ("右下", true, 1), ("右上", true, -1)
+                             })
+                    {
+                        var on = op.HingeAtEnd == hingeEnd && (op.Side == 0 ? 1 : op.Side) == sd;
+                        var chip = new Border
+                        {
+                            Height = 28,
+                            Padding = new Thickness(9, 0, 9, 0),
+                            CornerRadius = new CornerRadius(14)
+                        };
+                        chip.Classes.Add("OptionChip");
+                        if (on) chip.Classes.Add("on");
+                        chip.Child = new TextBlock
+                        {
+                            Text = label,
+                            FontSize = 11.5,
+                            VerticalAlignment = VA.Center,
+                            HorizontalAlignment = HA.Center
+                        };
+                        chip.PointerPressed += (_, _) =>
+                        {
+                            MarkPropsDirty();
+                            op.HingeAtEnd = hingeEnd;
+                            op.Side = sd;
+                            BuildProps();
+                            RenderCanvas();
+                            UpdateStatus("门的开启方向已更新");
+                        };
+                        dirRow.Children.Add(chip);
+                    }
+                    PropsStack.Children.Add(Field("开启方向", dirRow));
+                    PropsStack.Children.Add(new TextBlock
+                    {
+                        Text = "拖放门窗时方向会跟着鼠标走；在画布上拖洞内挪位置、拖两端改宽度。",
+                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                        FontSize = 11.5,
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                        Margin = new Thickness(0, -2, 0, 4)
+                    });
+                }
+
+                if (!isWindow && op.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryMainDoor)
+                {
+                    PropsStack.Children.Add(Field("大门颜色 · 3D", MainDoorColorPicker()));
+                    PropsStack.Children.Add(new TextBlock
+                    {
+                        Text = "只改 3D 里的入户门扇颜色，室内门不受影响。",
+                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                        FontSize = 11.5,
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                        Margin = new Thickness(0, -2, 0, 4)
+                    });
+                }
+
+                AddOpeningSyncSection(op);
+
+                var del = DelButton(isWindow ? "删除窗户" : "删除门");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus(isWindow ? "已删除窗户" : "已删除门");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "furniture" when sel.Index < _doc.Furniture.Count:
+            {
+                var f = _doc.Furniture[sel.Index];
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = $"家具 · {KindShortName(f.Kind)}",
+                    Foreground = BrushOf("TextBrush","#EEF1F6"),
+                    FontSize = 14,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var w = Num(f.W * 1000, 50, 10000, 50, "0");
+                w.ValueChanged += (_, _) => { MarkPropsDirty(); f.W = (double)(w.Value ?? (decimal)(f.W * 1000)) / 1000.0; RenderCanvas(); };
+                PropsStack.Children.Add(Field("宽 W（毫米）", w));
+                var d = Num(f.D * 1000, 50, 10000, 50, "0");
+                d.ValueChanged += (_, _) => { MarkPropsDirty(); f.D = (double)(d.Value ?? (decimal)(f.D * 1000)) / 1000.0; RenderCanvas(); };
+                PropsStack.Children.Add(Field("深 D（毫米）", d));
+                var h = Num(f.H * 1000, 0, 4000, 50, "0");
+                h.ValueChanged += (_, _) => { MarkPropsDirty(); f.H = (double)(h.Value ?? (decimal)(f.H * 1000)) / 1000.0; };
+                PropsStack.Children.Add(Field("高 H（毫米）", h));
+
+                if (IsFullHeightCabinet(f.Kind))
+                {
+                    var aligned = Math.Abs(f.H - _wallHeight) < 0.01;
+                    PropsStack.Children.Add(new TextBlock
+                    {
+                        Text = aligned
+                            ? $"到顶柜：高度跟层高走（{_wallHeight * 1000:0} mm）"
+                            : $"到顶柜：层高 {_wallHeight * 1000:0} mm，当前高度和层高不一致",
+                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                        FontSize = 11.5,
+                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                        Margin = new Thickness(0, -2, 0, 4)
+                    });
+
+                    if (!aligned)
+                    {
+                        var flush = new Border
+                        {
+                            Height = 28,
+                            Padding = new Thickness(10, 0, 10, 0),
+                            CornerRadius = new CornerRadius(8),
+                            Background = BrushOf("FieldBgBrush", "#00000000"),
+                            BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
+                            BorderThickness = new Thickness(1),
+                            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left,
+                            Cursor = new Cursor(StandardCursorType.Hand),
+                            Child = new TextBlock
+                            {
+                                Text = "对齐层高",
+                                FontSize = 11.5,
+                                VerticalAlignment = VA.Center,
+                                Foreground = BrushOf("TextBrush", "#EEF1F6")
+                            }
+                        };
+                        flush.PointerPressed += (_, _) =>
+                        {
+                            PushHistory();
+                            f.H = Math.Round(_wallHeight, 2);
+                            f.Z = 0;
+                            BuildProps();
+                            RenderCanvas();
+                            UpdateStatus($"柜子高度已对齐层高 {_wallHeight * 1000:0} mm");
+                        };
+                        PropsStack.Children.Add(flush);
+                    }
+                }
+                var z = Num(f.Z * 1000, 0, 3000, 50, "0");
+                z.ValueChanged += (_, _) => { MarkPropsDirty(); f.Z = (double)(z.Value ?? (decimal)(f.Z * 1000)) / 1000.0; };
+                PropsStack.Children.Add(Field("离地 Z（毫米）", z));
+
+                PropsStack.Children.Add(BuildOrientationPicker(f));
+
+                if (IsSeatKind(f.Kind))
+                {
+                    PropsStack.Children.Add(BuildSeatPicker(f));
+                }
+
+                var del = DelButton("删除家具");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除家具");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+            case "device" when sel.Index < _doc.Devices.Count:
+            {
+                var dv = _doc.Devices[sel.Index];
+                PropsStack.Children.Add(BuildDeviceHeader(
+                    DeviceGlyph(dv.Icon), DeviceKindLabel(dv.Icon), RoomNameOf(dv.RoomId)));
+
+                var name = new TextBox { Text = dv.Name, Watermark = "绑定真机后自动使用设备名称" };
+                name.TextChanged += (_, _) => { MarkPropsDirty(); dv.Name = name.Text ?? ""; };
+                PropsStack.Children.Add(Field("名称", name));
+
+                var iconItems = DeviceItems.Where(i => !i.DoubleCurtain).ToArray();
+                var icon = new ComboBox
+                {
+                    ItemsSource = iconItems.Select(i => i.Label).ToArray(),
+                    SelectedIndex = Array.FindIndex(iconItems, i => i.Kind.ToString() == dv.Icon),
+                    HorizontalAlignment = HA.Stretch
+                };
+                icon.SelectionChanged += (_, _) =>
+                {
+                    if (icon.SelectedIndex < 0 || icon.SelectedIndex >= iconItems.Length) return;
+                    MarkPropsDirty();
+                    dv.Icon = iconItems[icon.SelectedIndex].Kind.ToString();
+                    if (dv.Icon == nameof(DeviceIconKind.Curtain) &&
+                        (dv.CurtainLayers is null || dv.CurtainLayers.Count == 0))
+                        dv.CurtainLayers = NewCurtainLayers(false);
+                    BuildProps();
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("类型", icon));
+
+                if (dv.Icon == nameof(DeviceIconKind.Curtain))
+                {
+                    PropsStack.Children.Add(BuildCurtainBindingCard(dv, sel.Index));
+                }
+                else
+                {
+                    PropsStack.Children.Add(BuildDeviceSwitchCard(dv));
+
+                    // ---------- 真机绑定：点这个点位时一起开关下面这些设备 ----------
+                    PropsStack.Children.Add(BuildDeviceBindingCard(dv, sel.Index));
+                }
+
+                var del = DelButton("删除设备");
+                del.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除设备");
+                };
+                PropsStack.Children.Add(del);
+                break;
+            }
+        }
+    }
+
+    // ================= 状态与预览 =================
+
+    /// <summary>绑定候选：优先主界面实时设备，没接上时退回本地缓存。</summary>
+    private IReadOnlyList<MijiaDevice> BindableDevices()
+    {
+        if (DeviceListProvider?.Invoke() is { Count: > 0 } live) return live;
+        return DeviceCacheStore.Load() ?? new List<MijiaDevice>();
+    }
+
+    private MijiaDevice? FindBindableDevice(string did) =>
+        BindableDevices().FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
+
+    /// <summary>真实设备的显示名；did 找不到或没名字时返回空串。</summary>
+    private string RealDeviceName(string? did)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return "";
+        return FindBindableDevice(did)?.Name?.Trim() ?? "";
+    }
+
+    /// <summary>从一组 did 里取第一个有名字的设备名，作为点位的默认名称。</summary>
+    private string FirstRealDeviceName(IEnumerable<string> dids)
+    {
+        foreach (var did in dids)
+        {
+            var name = RealDeviceName(did);
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        return "";
+    }
+
+    /// <summary>旧版按设备名自动起的点位名：设备名本身，或「设备名 2」这种副本后缀。</summary>
+    private static bool IsAutoDeviceName(string? name, string? deviceName)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(deviceName)) return false;
+        if (string.Equals(name, deviceName, StringComparison.Ordinal)) return true;
+        if (!name.StartsWith(deviceName + " ", StringComparison.Ordinal)) return false;
+        return int.TryParse(name[(deviceName.Length + 1)..], out _);
+    }
+
+    /// <summary>
+    /// 旧版从设备库摆出来的点位会顺手带上代表设备的名字。现在没绑真机就先留空；
+    /// 绑了真机但名字空着，就补上第一台绑定设备的名称。用户自己改过的名字不动。
+    /// </summary>
+    private bool NormalizeDeviceNames()
+    {
+        var catalog = BindableDevices();
+        if (catalog.Count == 0) return false;
+
+        string NameOf(string did) =>
+            catalog.FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal))?.Name?.Trim() ?? "";
+
+        var changed = false;
+        foreach (var dv in _doc.Devices)
+        {
+            var bound = dv.BoundDids ?? new List<string>();
+            var boundNames = bound.Select(NameOf).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+
+            // 双层窗帘用「共同前缀 + 窗帘」，不能沿用第一台设备的「主卧布帘」
+            if (dv.Icon == nameof(DeviceIconKind.Curtain) && dv.CurtainLayers is { Count: > 1 })
+            {
+                var before = dv.Name;
+                AutoNameCurtain(dv);
+                if (!string.Equals(before, dv.Name, StringComparison.Ordinal)) changed = true;
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(dv.Name))
+            {
+                if (boundNames.Count == 0) continue;
+                dv.Name = boundNames[0];
+                changed = true;
+                continue;
+            }
+
+            if (bound.Count > 0) continue;
+
+            // 新版把来源 did 记在 SourceId；更早的版本直接把 did 当点位 Id
+            var sourceDid = !string.IsNullOrWhiteSpace(dv.SourceId) ? dv.SourceId : dv.Id;
+            var real = catalog.FirstOrDefault(d => string.Equals(d.Did, sourceDid, StringComparison.Ordinal));
+            if (real is null || !IsAutoDeviceName(dv.Name, real.Name)) continue;
+
+            dv.Name = "";
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>点位在列表 / 状态提示里的名字：没绑真机就不显示名称，退回类型名（灯 / 空调…）。</summary>
+    private static string DeviceDisplayName(FloorPlanDocument.DeviceDto dv) =>
+        dv.BoundDids is { Count: > 0 } && !string.IsNullOrWhiteSpace(dv.Name)
+            ? dv.Name
+            : DeviceKindLabel(dv.Icon);
+
+    /// <summary>
+    /// 打开设备选择窗（复用图1的通用弹窗）：确定后把勾选的 did 写回点位，空列表表示解绑。
+    /// 双击设备点位和属性面板的「选择 / 管理绑定」走同一个入口。
+    /// </summary>
+    private async void OpenBindWindow(int index)
+    {
+        if (index < 0 || index >= _doc.Devices.Count) return;
+        if (HostWindow is not { } host) return;
+
+        try
+        {
+            var dv = _doc.Devices[index];
+
+            // 窗帘走专用帘层绑定：一个点位对应一扇窗，布帘 / 纱帘各自绑电机，
+            // 不能再用「多台设备同一个开关」的通用多选窗。
+            if (dv.Icon == nameof(DeviceIconKind.Curtain))
+            {
+                _selection = ("device", index);
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus("在右侧「窗帘」卡片里分别绑定布帘 / 纱帘");
+                return;
+            }
+
+            var current = dv.BoundDids ?? new List<string>();
+
+            // 候选只留能开关的（灯 / 插座 / 窗帘 / 多键开关…）：传感器、摄像头这类绑上去也发不了开关指令。
+            // 实时设备列表里没有任何可控设备时（比如还没同步完规格）就不筛，免得列表空掉。
+            var catalog = BindableDevices();
+            var candidates = catalog.Any(d => d.IsControllable)
+                ? catalog.Where(d => d.IsControllable || current.Contains(d.Did, StringComparer.Ordinal)).ToList()
+                : catalog;
+
+            // 复用全局的设备选择弹窗（房间胶囊 + 搜索 + 卡片网格），只切到「多选真机」这一种用法
+            var picker = new TargetPickerWindow();
+            picker.ConfigureMultipleDevices(
+                candidates,
+                current,
+                "点卡片勾选要绑定的真机，可多选",
+                "不选任何设备直接确定 = 解绑全部；确定后回到编辑继续");
+            picker.FitTo(host);
+
+            await picker.ShowDialog(host);
+            if (!picker.Confirmed) return;
+
+            var next = picker.SelectedDids
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (next.Count == current.Count && next.SequenceEqual(current, StringComparer.Ordinal)) return;
+
+            PushHistory();
+            dv.BoundDids = next;
+
+            // 名称默认跟着真机走：没名字就自动用第一台绑定的设备名；
+            // 解绑全部、或从旧设备换绑到新设备时，如果眼下这个名字本来就是自动名，跟着清空 / 换成新设备名。
+            // 用户自己改过的名字（不是任何设备名 / 设备名副本）保持不动。
+            var oldNames = current.Select(RealDeviceName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+            var sourceName = RealDeviceName(dv.SourceId);
+            var nameWasAuto = oldNames.Any(n => IsAutoDeviceName(dv.Name, n)) ||
+                              IsAutoDeviceName(dv.Name, sourceName);
+            if (next.Count == 0)
+            {
+                if (nameWasAuto) dv.Name = "";
+            }
+            else
+            {
+                var boundName = FirstRealDeviceName(next);
+                if ((string.IsNullOrWhiteSpace(dv.Name) || nameWasAuto) && !string.IsNullOrWhiteSpace(boundName))
+                    dv.Name = boundName;
+            }
+
+            MarkPropsDirty();
+            BuildProps();
+            RenderCanvas();
+            UpdateStatus(next.Count == 0
+                ? $"「{DeviceDisplayName(dv)}」已解绑所有真机"
+                : $"「{DeviceDisplayName(dv)}」已绑定 {next.Count} 台真机，预览里点它即可开关");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FloorPlanEditor] 打开设备选择窗失败：{ex.Message}");
+            UpdateStatus("打开设备选择窗失败，请稍后再试");
+        }
+    }
+
+    private void UpdateStatus(string? custom = null)
+    {
+        UpdateGuide();
+        if (custom is not null)
+        {
+            // 临时消息占用底部状态条提示位，几秒后回到当前操作提示
+            if (StepHintText is not null)
+            {
+                StepHintText.Text = custom;
+                StepHintText.Foreground = BrushOf("TextBrush", "#EEF1F6");
+                if (StepHintChip is not null) StepHintChip.IsVisible = true;
+                _statusFlashing = true;
+                _statusFlash?.Stop();
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+                _statusFlash = timer;
+                timer.Tick += (_, _) => { timer.Stop(); _statusFlashing = false; UpdateGuide(); };
+                timer.Start();
+            }
+            return;
+        }
+    }
+}

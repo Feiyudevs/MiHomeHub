@@ -67,6 +67,14 @@ public partial class MainViewModel : ObservableObject
     private bool _lightCommitBrightness;
     private bool _lightCommitColorTemp;
 
+    /// <summary>
+    /// 色温量程的可见提示：自定义端点超出设备实际能力、被真机退回时，
+    /// 在滑杆下面说明这盏灯真正支持的范围，不再只把原因写进日志。
+    /// </summary>
+    [ObservableProperty] private string _lightRangeHint = "";
+    public bool HasLightRangeHint => !string.IsNullOrEmpty(LightRangeHint);
+    partial void OnLightRangeHintChanged(string value) => OnPropertyChanged(nameof(HasLightRangeHint));
+
     /// <summary>下发失败后回读设备真实值，期间同样忽略属性变化。</summary>
     private bool _resyncingLight;
 
@@ -1952,6 +1960,8 @@ public partial class MainViewModel : ObservableObject
         foreach (var timer in _curtainChannelTimers.Values) timer.Dispose();
         _curtainChannelTimers.Clear();
         _detailDevice = device;
+        // 换了设备，上一台灯的「范围被退回」提示不能跟着带过来
+        LightRangeHint = "";
         // 目标温度步进器写进来的绝对值交给这里校准并下发（设备自己不知道网络那层）
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
@@ -2018,6 +2028,7 @@ public partial class MainViewModel : ObservableObject
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         device.ApplySpec(spec);
+                        NormalizeLightRange(device);
                         if (ReferenceEquals(DrawerDevice, device)) BuildSpecPanel(device);
                         // 抽屉里补到规格后才知道这台开关有几路：列表里的按键卡要跟着摊开
                         if (CanSplitIntoChannelCards(device) && IsSplitOnScreen(device))
@@ -3012,10 +3023,17 @@ public partial class MainViewModel : ObservableObject
                 // 量程用生效中的区间（可能包含用户自定义的超出规格的端点），不拿规格硬夹
                 await client.SetLightColorTempAsync(device.TargetDid, device.ColorTemp, schema,
                     device.ColorTempMin, device.ColorTempMax);
+                LightRangeHint = "";
             }
             catch (Exception ex)
             {
-                failures.Add($"色温 {ex.Message}");
+                // 自定义量程是拿来「试」的：真机不认时不能整根弹回去。
+                // 先按设备规格夹一次重试，让滑杆落在它真正的端点上（比如拖到 2500 落在 3000），
+                // 并在面板里说清楚这盏灯实际支持多少 K。
+                if (!await TryClampColorTempAsync(client, device, schema, ex, failures))
+                {
+                    failures.Add($"色温 {ex.Message}");
+                }
             }
         }
 
@@ -3026,6 +3044,112 @@ public partial class MainViewModel : ObservableObject
             Log($"灯光设置失败（{device.Name}）：{string.Join("；", failures)}");
             // 被拒收时滑杆停在设备从未采纳的值上，再拖到同一处就不再生效；回读一次真实值把它拉回来
             await ResyncLightAsync(device);
+        }
+    }
+
+    /// <summary>
+    /// 自定义色温区间只用来「比规格更窄」。规格里明确给了上下限而自定义超出时，
+    /// 按这盏灯自己的规格收窄并记住，滑杆两端不留永远拖不到的死区。
+    /// </summary>
+    private void NormalizeLightRange(MijiaDevice d)
+    {
+        if (!AppSettingsStore.TryGetLightRange(d.Did, out var ctMin, out var ctMax)) return;
+        if (d.LightSchema is not { HasColorTemp: true, HasColorTempRange: true } s) return;
+        if (ctMin >= s.CtMin && ctMax <= s.CtMax) return;
+
+        var specMin = (int)Math.Round(s.CtMin);
+        var specMax = (int)Math.Round(s.CtMax);
+        var newMin = Math.Max(ctMin, specMin);
+        var newMax = Math.Min(ctMax, specMax);
+        if (newMax - newMin < 1)
+        {
+            newMin = specMin;
+            newMax = specMax;
+        }
+
+        if (newMin == specMin && newMax == specMax)
+        {
+            AppSettingsStore.ClearLightRange(d.Did);
+            d.ApplyLightRangeOverride(null, null);
+        }
+        else
+        {
+            AppSettingsStore.SetLightRange(d.Did, newMin, newMax);
+            d.ApplyLightRangeOverride(newMin, newMax);
+        }
+
+        Log($"{d.Name} 色温范围 {ctMin}–{ctMax}K 超出设备规格，已收窄到 {newMin}–{newMax}K");
+    }
+
+    /// <summary>
+    /// 色温被真机退回后的兜底：把值夹进设备规格再试一次。
+    /// 返回 true 表示这次已经处理完（成功落到端点，或本来就在规格内、重试也没意义）。
+    /// </summary>
+    private async Task<bool> TryClampColorTempAsync(
+        MijiaClient client, MijiaDevice device, LightControlSchema? schema, Exception cause, List<string> failures)
+    {
+        if (schema is not { HasColorTemp: true } s)
+        {
+            return false;
+        }
+
+        var clamped = (int)Math.Round(Math.Clamp(device.ColorTemp, s.CtMin, s.CtMax));
+        if (clamped == device.ColorTemp)
+        {
+            return false;
+        }
+
+        try
+        {
+            await client.SetLightColorTempAsync(device.TargetDid, clamped, schema, clamped, clamped);
+            // 回写夹过的值，滑杆停在设备真能落色的位置。这里不能再触发一次提交。
+            _resyncingLight = true;
+            try
+            {
+                device.ColorTemp = clamped;
+            }
+            finally
+            {
+                _resyncingLight = false;
+            }
+
+            // 真机已经用「拒绝」证明了这一侧的端点不成立：把越界的那侧收窄到规格并记住，
+            // 下次滑杆两端就是它真正能到的位置，不用每次都先失败一轮。
+            var specMin = (int)Math.Round(s.CtMin);
+            var specMax = (int)Math.Round(s.CtMax);
+            var storedMin = (int)Math.Round(device.ColorTempMin);
+            var storedMax = (int)Math.Round(device.ColorTempMax);
+            var newMin = Math.Max(storedMin, specMin);
+            var newMax = Math.Min(storedMax, specMax);
+            if (newMax - newMin < 1)
+            {
+                newMin = specMin;
+                newMax = specMax;
+            }
+
+            if (newMin != storedMin || newMax != storedMax)
+            {
+                if (newMin == specMin && newMax == specMax)
+                {
+                    AppSettingsStore.ClearLightRange(device.Did);
+                    device.ApplyLightRangeOverride(null, null);
+                }
+                else
+                {
+                    AppSettingsStore.SetLightRange(device.Did, newMin, newMax);
+                    device.ApplyLightRangeOverride(newMin, newMax);
+                }
+            }
+
+            LightRangeHint =
+                $"这盏灯实际只支持 {s.CtMin:0}–{s.CtMax:0}K，色温范围已按设备收窄并落在 {clamped}K。";
+            Log($"{device.Name} 色温被拒绝（{cause.Message}），已按设备规格收窄到 {newMin}–{newMax}K，落在 {clamped}K");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"色温 {ex.Message}");
+            return true;
         }
     }
 
@@ -3104,6 +3228,7 @@ public partial class MainViewModel : ObservableObject
         }
 
         d.IsEditingLightRange = false;
+        LightRangeHint = "";
         Log($"{d.Name} 色温量程 {min}–{max}K");
     }
 
@@ -3117,6 +3242,7 @@ public partial class MainViewModel : ObservableObject
         d.LightRangeEditMin = Math.Round(d.SpecColorTempMin);
         d.LightRangeEditMax = Math.Round(d.SpecColorTempMax);
         d.IsEditingLightRange = false;
+        LightRangeHint = "";
         Log($"{d.Name} 色温量程恢复为设备默认");
     }
 

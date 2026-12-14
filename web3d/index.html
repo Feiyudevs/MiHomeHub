@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#3d639f" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%234a74c9'/%3E%3Cpath d='M12 5 18.5 8.6v6.8L12 19l-6.5-3.6V8.6L12 5Z' fill='none' stroke='white' stroke-width='1.4' stroke-linejoin='round'/%3E%3Cpath d='M5.7 8.8 12 12l6.3-3.2M12 12v6.6' fill='none' stroke='white' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <title>MiHomeHub · 户型 3D</title>
+    <!-- 首屏关键样式直接内联：加载遮罩不依赖 JS 包和外部 CSS，
+         页面一解析出来就是已经上好样的转圈，不会先卡一下再出现 -->
+    <style>
+      html {
+        background: #05070d;
+      }
+      body {
+        margin: 0;
+        background: #05070d;
+      }
+      body[data-theme='day'] {
+        background: #3d639f;
+      }
+      #loading.loading {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: #3d639f;
+        transition: opacity 0.45s ease;
+      }
+      body[data-theme='night'] #loading.loading {
+        background: #05070d;
+      }
+      #loading.loading.done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #loading.loading.instant {
+        transition: none !important;
+      }
+      #loading .spinner {
+        width: 38px;
+        height: 38px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(62, 108, 192, 0.18);
+        border-top-color: #3e6cc0;
+        animation: loading-spin 0.9s linear infinite;
+      }
+      body[data-theme='night'] #loading .spinner {
+        border-color: rgba(111, 155, 232, 0.16);
+        border-top-color: #8fb0ea;
+      }
+      #loading .loading-text {
+        font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI',
+          'Microsoft YaHei', system-ui, sans-serif;
+        font-size: 12.5px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        color: #14243b;
+      }
+      body[data-theme='night'] #loading .loading-text {
+        color: #9ea8bd;
+      }
+      @keyframes loading-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body data-theme="day">
+    <!-- 主题在首帧前就定好：内嵌页默认夜晚，别先闪一版白天的浅蓝底 -->
+    <script>
+      (function () {
+        try {
+          var theme = new URLSearchParams(location.search).get('theme');
+          if (theme === 'night' || theme === 'day') {
+            document.body.dataset.theme = theme;
+          }
+        } catch (e) {
+          /* 查询参数解析失败就保持默认主题 */
+        }
+      })();
+    </script>
+    <!-- 加载遮罩放在最前面：先画它，再加载 three.js 和搭建场景 -->
+    <div class="loading" id="loading">
+      <div class="spinner"></div>
+      <div class="loading-text">正在搭建 3D 户型</div>
+    </div>
+    <div id="app">
+      <canvas id="stage"></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+      <div class="preview-chip" id="previewChip" role="status">样板间仅供预览 · 设备控制为动画演示</div>
+
+      <div class="preview-gate" id="previewGate" role="dialog" aria-modal="true"
+           aria-labelledby="previewGateTitle" aria-describedby="previewGateBody">
+        <div class="preview-gate-card">
+          <span class="preview-gate-kicker">演示模式</span>
+          <h2 id="previewGateTitle">样板间仅供预览</h2>
+          <p id="previewGateBody">这里的灯光、空调和窗帘都只是演示动画，不会控制家里的真实设备。</p>
+          <button type="button" id="previewGateOk">知道了</button>
+        </div>
+      </div>
+
+      <header class="topbar glass">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M12 3.2 20 7.6v8.8L12 20.8 4 16.4V7.6L12 3.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M4.4 7.8 12 12l7.6-4.2M12 12v8.4" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-title">户型 3D</span>
+            <span class="brand-sub" id="planName">正在加载</span>
+          </div>
+        </div>
+
+        <div class="actions">
+          <div class="segment" id="themeSeg" role="group" aria-label="日夜切换">
+            <button type="button" data-mode="day" class="on">白天</button>
+            <button type="button" data-mode="night">夜晚</button>
+          </div>
+          <div class="settings-wrap" id="settingsWrap">
+            <button type="button" class="btn settings-btn" id="btnSettings" aria-haspopup="true" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4 7h4m4 0h8M4 12h9m4 0h3M4 17h2m4 0h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                <circle cx="10" cy="7" r="1.7" stroke="currentColor" stroke-width="1.4"/>
+                <circle cx="15" cy="12" r="1.7" stroke="currentColor" stroke-width="1.4"/>
+                <circle cx="8" cy="17" r="1.7" stroke="currentColor" stroke-width="1.4"/>
+              </svg>
+              <span>设置</span>
+            </button>
+            <div class="settings-menu" id="settingsMenu">
+              <div class="settings-head">
+                <span>预览设置</span>
+                <span class="settings-chip" id="controlMode">真实控制</span>
+              </div>
+              <label class="settings-switch">
+                <span>控制真实设备</span>
+                <input type="checkbox" id="toggleRealControl" />
+                <span class="switch" aria-hidden="true"></span>
+              </label>
+              <div class="settings-note" id="settingsNote">关闭时只更新界面</div>
+
+              <div class="settings-section">
+                <div class="settings-row">
+                  <span>全景距离</span>
+                  <span class="settings-value" id="overviewValue">1.00×</span>
+                </div>
+                <input type="range" id="overviewRange" min="0.7" max="1.6" step="0.05" value="1" aria-label="默认全景距离" />
+              </div>
+
+              <div class="settings-section">
+                <div class="settings-row">
+                  <span>设备大小</span>
+                  <span class="settings-value" id="deviceValue">100%</span>
+                </div>
+                <input type="range" id="deviceRange" min="0.65" max="1.6" step="0.05" value="1" aria-label="设备按钮大小" />
+              </div>
+
+              <div class="settings-section">
+                <div class="settings-row">
+                  <span>层高</span>
+                  <span class="settings-value" id="cutValue">2.70m</span>
+                </div>
+                <input type="range" id="cutRange" min="1" max="3" step="0.05" value="2.7" aria-label="层高" />
+                <button type="button" class="settings-link" id="btnFullWall">默认</button>
+              </div>
+
+              <div class="settings-actions">
+                <button type="button" class="settings-action" id="btnOpen">打开户型</button>
+                <button type="button" class="settings-action" id="btnLabels">房间名</button>
+                <button type="button" class="settings-action" id="btnDevices">设备</button>
+                <button type="button" class="settings-action" id="btnReset">重置视角</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <aside class="side glass" id="sidePanel">
+        <div class="side-head">
+          <span>房间</span>
+          <span class="count" id="roomCount">0</span>
+        </div>
+        <div class="room-list" id="roomList"></div>
+        <div class="side-foot">
+          <span>设备点位</span>
+          <span class="count" id="deviceCount">0</span>
+        </div>
+      </aside>
+
+      <!-- 嵌入软件时的房间列表：左下角一枚胶囊，点开列出房间，点房间直接聚焦 -->
+      <div class="room-dock" id="roomDock">
+        <div class="room-dock-panel" id="roomDockPanel" aria-label="房间列表">
+          <div class="room-dock-head">
+            <span>房间</span>
+            <span class="count" id="roomDockCount">0</span>
+          </div>
+          <div class="room-dock-list" id="roomDockList"></div>
+        </div>
+        <button type="button" class="room-dock-btn" id="roomDockBtn"
+                aria-haspopup="true" aria-expanded="false" aria-controls="roomDockPanel">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 10.2 12 4l8 6.2V19a1 1 0 0 1-1 1h-4.6v-5.4H9.6V20H5a1 1 0 0 1-1-1v-8.8Z"
+                  stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span id="roomDockLabel">房间</span>
+          <svg class="room-dock-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="m8.5 10.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.6"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦 · 点设备开关</div>
+      <div class="toast" id="toast" role="status"></div>
+      <div class="drop-mask" id="dropMask"><div>松开即可打开户型</div></div>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden />
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

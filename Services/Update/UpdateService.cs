@@ -43,7 +43,7 @@ internal sealed class UpdateManifest
     public DateTimeOffset? ExpiresAt { get; set; }
     /// <summary>安装包的额外下载地址（自建 CDN 兜底）；为空时只用 GitHub。</summary>
     public string[] Mirrors { get; set; } = Array.Empty<string>();
-    /// <summary>后台灰度百分比（0~100）；仅用于状态文案。</summary>
+    /// <summary>后台灰度百分比（0~100）：只留在缓存里备查，界面上一律显示「已是最新版本」。</summary>
     public int? RolloutPercent { get; set; }
     /// <summary>后台命中的发行线（内核）；用于核对拿到的确实是本构建这条线的包。</summary>
     [JsonPropertyName("kernel")]
@@ -53,6 +53,11 @@ internal sealed class UpdateManifest
     public string? Arch { get; set; }
     /// <summary>后台判定「本机暂未进入灰度」：版本更新，但按灰度策略先不下发。</summary>
     public bool Deferred { get; set; }
+    /// <summary>
+    /// 后台已经报了版本，但安装包还没到位（没有直链、GitHub 上也没有同名版本）：
+    /// 状态只说「正在准备」，界面上不给一个点了必定失败的「立即更新」。
+    /// </summary>
+    public bool AwaitingPackage { get; set; }
 }
 
 /// <summary>检查结果缓存：24 小时内不重复请求更新源，离线时也能显示上次查到的版本。</summary>
@@ -78,6 +83,15 @@ internal enum UpdateState
 internal sealed record UpdateCheckResult(UpdateState State, UpdateManifest? Manifest, string Message)
 {
     public static UpdateCheckResult Failed(string message) => new(UpdateState.Failed, null, message);
+}
+
+/// <summary>
+/// 下载 / 安装阶段可以原样展示给用户的失败：<see cref="Exception.Message"/> 必须是一句人话，
+/// 后台、直链、校验值这些内部说法只能塞进 <see cref="Exception.InnerException"/> 或日志。
+/// </summary>
+internal sealed class UpdateException : Exception
+{
+    public UpdateException(string message, Exception? inner = null) : base(message, inner) { }
 }
 
 /// <summary>
@@ -344,7 +358,17 @@ internal static class UpdateService
         }
 
         if (manifest is null)
-            return UpdateCheckResult.Failed("检查更新失败：" + (errors.FirstOrDefault() ?? "无法连接更新服务器"));
+        {
+            // 各更新源到底怎么失败的（后台不可达 / 没有这条发行线 / 清单缺校验值）只进日志，
+            // 界面上只说结论，不能让用户读到内部术语
+            if (errors.Count > 0)
+                CrashLog.Write("更新检查", new InvalidOperationException(string.Join(" | ", errors)));
+            var allNotFound = errors.Count > 0 &&
+                              errors.All(e => e.Contains("还没有发布更新清单", StringComparison.Ordinal));
+            return UpdateCheckResult.Failed(allNotFound
+                ? "检查更新失败：更新服务器上还没有可用的版本"
+                : "检查更新失败：连不上更新服务器，请稍后重试");
+        }
 
         WriteState(manifest);
         return Evaluate(manifest, ignoreSkip: force);
@@ -370,13 +394,18 @@ internal static class UpdateService
         if (latest is null)
             return UpdateCheckResult.Failed("更新清单格式不正确");
 
-        // 后台按灰度判定本机暂不下发：版本更新但不在本批灰度里
+        // 后台按灰度判定本机暂不下发（版本更新但不在本批灰度里）：对用户来说就是「暂时没得更新」，
+        // 只说已是最新，不把分批推送、灰度比例这类内部进度摆到界面上
         if (manifest.Deferred)
-        {
-            var pct = manifest.RolloutPercent is > 0 and < 100 ? $"（当前灰度 {manifest.RolloutPercent}%）" : "";
-            return new UpdateCheckResult(UpdateState.UpToDate, null,
-                $"新版本 {latest} 正在分批推送{pct}，暂未覆盖本机");
-        }
+            return new UpdateCheckResult(UpdateState.UpToDate, null, "已是最新版本");
+
+        // 后台报了版本、安装包还没上传：同样没有可装的包，只说已是最新，也不给「立即更新」；
+        // 只有后台额外给了网盘入口时才提一句手动获取
+        if (manifest.AwaitingPackage)
+            return string.IsNullOrWhiteSpace(manifest.DiskUrl)
+                ? new UpdateCheckResult(UpdateState.UpToDate, null, "已是最新版本")
+                : new UpdateCheckResult(UpdateState.Available, manifest,
+                    $"新版本 {latest} 的安装包还没就位，可以先点「网盘下载」手动获取");
 
         var cmp = SetupFiles.CompareVersions(latest, CurrentVersion);
         if (cmp > 0)
@@ -470,7 +499,7 @@ internal static class UpdateService
             throw new InvalidOperationException($"后台没有 {PlatformInfo.Arch} 架构可用的安装包");
 
         // 后台已经发了版本但还没填安装包直链：仍然把版本报给用户，不要偷偷回落 GitHub 假装“已是最新”
-        // （下载时会明确提示去后台补 package_url）
+        // （界面上只显示“正在准备安装包”，不摆一个点了必定失败的按钮）
         var diskUrl = root.TryGetProperty("disk_url", out var d) && d.ValueKind == JsonValueKind.String
             ? d.GetString()
             : null;
@@ -498,12 +527,17 @@ internal static class UpdateService
         };
 
         // 能对上 GitHub 同名正式版本时借它的 SHA256 和资产名：后台不含校验值，这是唯一的强校验来源
-        if (await TryGetGithubCounterpartAsync(latest!, ct) is { } github)
+        var counterpart = await TryGetGithubCounterpartAsync(latest!, ct);
+        if (counterpart is not null)
         {
-            manifest.Sha256 = github.Sha256;
-            manifest.Setup = github.Setup;
-            manifest.Mirrors = github.Mirrors;
+            manifest.Sha256 = counterpart.Sha256;
+            manifest.Setup = counterpart.Setup;
+            manifest.Mirrors = counterpart.Mirrors;
         }
+
+        // 两处都拿不到安装包（没直链、GitHub 上也没有同名版本）：标记成“正在准备”，
+        // 检查结果里就不给下载入口——用户不该看到一个只会报内部配置错的按钮
+        manifest.AwaitingPackage = string.IsNullOrWhiteSpace(manifest.PackageUrl) && counterpart is null;
 
         Validate(manifest);
         return manifest;
@@ -670,9 +704,20 @@ internal static class UpdateService
         if (!string.IsNullOrWhiteSpace(manifest.PackageUrl))
             candidates.Add(manifest.PackageUrl!);
         var channel = ManifestChannel(manifest);
-        candidates.Add(channel == TestChannel
-            ? $"{ReleaseRepoBase}/releases/download/test/{Uri.EscapeDataString(fileName)}"
-            : $"{ReleaseRepoBase}/releases/latest/download/{Uri.EscapeDataString(fileName)}");
+        if (channel == TestChannel)
+        {
+            candidates.Add($"{ReleaseRepoBase}/releases/download/test/{Uri.EscapeDataString(fileName)}");
+        }
+        else
+        {
+            // 按 tag 固定地址，而不是 releases/latest：后台灰度或版本比最新版旧时，latest 会 404
+            var tag = "v" + manifest.Version;
+            candidates.Add($"{ReleaseRepoBase}/releases/download/{tag}/{Uri.EscapeDataString(fileName)}");
+            // 后台的 setup 名可能和 Release 资产名不一致，再按规范名兜底一次；sha256 会把错包挡住
+            var canonical = $"MiHomeHub-Setup-{manifest.Version}-{CurrentRid}{SetupExtension}";
+            if (!string.Equals(fileName, canonical, StringComparison.OrdinalIgnoreCase))
+                candidates.Add($"{ReleaseRepoBase}/releases/download/{tag}/{Uri.EscapeDataString(canonical)}");
+        }
         candidates.AddRange(manifest.Mirrors.Where(m => !string.IsNullOrWhiteSpace(m)));
 
         Exception? lastError = null;
@@ -694,12 +739,9 @@ internal static class UpdateService
             }
         }
 
-        // 后台只给了版本没给直链时，说清楚该补什么，而不是丢一句泛泛的下载失败
-        if (string.Equals(manifest.Source, "backend", StringComparison.Ordinal) &&
-            string.IsNullOrWhiteSpace(manifest.PackageUrl))
-            throw new InvalidOperationException(
-                $"后台已发布 {manifest.Version}，但还没有配置安装包直链（package_url）；" +
-                "请先在后台「版本管理」上传安装包并填 package_url，或把该版本发到 GitHub Releases");
+        // 所有地址都试过了：界面上只给人话（哪一步失败、403 还是 404 都写进日志），
+        // 后台、直链、校验值这类说法不能出现在用户面前
+        if (lastError is not null) CrashLog.Write("更新下载", lastError);
 
         // 网盘入口由调用方在失败后直接打开，这里只报下载本身的原因
         throw new InvalidOperationException("下载安装包失败：" +
@@ -930,6 +972,13 @@ internal static class UpdateService
            || (Path.IsPathRooted(baseOrDir) && !baseOrDir.Contains("://", StringComparison.Ordinal))
             ? Path.Combine(baseOrDir, file)
             : baseOrDir.TrimEnd('/') + "/" + file;
+
+    /// <summary>
+    /// 把更新阶段的异常翻成一句用户能看懂的话：只有 <see cref="UpdateException"/> 自带人话，
+    /// 其余（HTTP 状态码、磁盘写入、框架异常）一律换成通用提示，详情交给日志。
+    /// </summary>
+    public static string Friendly(Exception ex)
+        => ex is UpdateException update ? update.Message : "请检查网络后重试";
 
     private static string Describe(Exception ex) => ex switch
     {

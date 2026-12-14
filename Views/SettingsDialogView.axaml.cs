@@ -120,6 +120,15 @@ public partial class SettingsDialogView : UserControl
         if (DataContext is MainViewModel vm) vm.ResetCameraCaptureDir();
     }
 
+    /// <summary>打开 3D 全屋总览。</summary>
+    private void OnOpenFloorPlanDemo(object? sender, RoutedEventArgs e)
+    {
+        // 先关掉设置面板，再让主界面把户型工作区切上来（不再另开一扇窗）
+        var main = TopLevel.GetTopLevel(this) as MainWindow;
+        if (DataContext is MainViewModel vm) vm.CloseOverlaysCommand.Execute(null);
+        main?.OpenFloorPlan(FloorPlanPage.Overview);
+    }
+
     private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
