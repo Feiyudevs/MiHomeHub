@@ -6631,9 +6631,20 @@ public partial class MainViewModel : ObservableObject
 
     public string SceneEditSubtitle => IsSceneNew
         ? (IsAutomationEditor
-            ? "填写名称与触发条件，保存后新建到米家云端"
-            : "填写名称并添加动作，保存后新建到米家云端")
+            ? $"填写名称与触发条件，保存后新建到{SceneEditHomePhrase}"
+            : $"填写名称并添加动作，保存后新建到{SceneEditHomePhrase}")
         : "改动直接写入米家云端，手机 App 会同步";
+
+    /// <summary>新建对象落在哪个家庭：写进副标题，切过家之后一眼能看出这条会建到哪。</summary>
+    private string SceneEditHomePhrase
+    {
+        get
+        {
+            var id = _editingScene?.HomeId ?? "";
+            var name = id.Length > 0 ? _client?.FindHome(id)?.Name : null;
+            return string.IsNullOrWhiteSpace(name) ? "米家云端" : $"「{name.Trim()}」";
+        }
+    }
 
     /// <summary>底部主按钮文案：新建时叫「创建」，编辑时叫「保存」。</summary>
     public string SaveSceneButtonText => IsSceneNew ? "创建" : "保存";
@@ -6700,7 +6711,15 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var homes = _client.Homes.Count > 0 ? _client.Homes : await _client.GetHomesAsync();
-            home = homes.FirstOrDefault();
+            // 必须落在用户当前选中的家庭：拿 homes[0] 的话，在「展厅」里挑的动作会被云端
+            // 按另一个家的 home_id 拒掉（scene device home_id invalid），切过家必踩。
+            home = SelectedHome == null ? null : _client.FindHome(SelectedHome.Id);
+            if (home == null)
+            {
+                home = homes.FirstOrDefault();
+                if (home != null)
+                    Log($"当前选中的家庭已不在列表里，临时改用「{home.Name}」新建");
+            }
         }
         catch (Exception ex)
         {
@@ -7878,6 +7897,12 @@ public partial class MainViewModel : ObservableObject
         }
 
         SceneEditError = "";
+        // 上一次保存留下的标红先撤掉：每次点保存都按这次的结果重新判断
+        foreach (var r in SceneEditRows.Concat(SceneElseRows))
+        {
+            r.IsInvalid = false;
+            r.InvalidReason = "";
+        }
         SceneEditBusy = true;
         try
         {
@@ -7908,18 +7933,168 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            // 云端会逐条校验动作里的设备是否属于本家庭，命中时给出人话提示（探针里实测过这个报错）
+            // 云端会逐条校验动作里的设备是否属于本家庭，命中时只报一句
+            // 「scene device home_id invalid」——必须落到具体设备，否则用户只能挨条删着试。
             var msg = ex.Message;
-            SceneEditError = msg.Contains("device home_id invalid", StringComparison.OrdinalIgnoreCase)
-                ? "保存失败：这条自动化里有一台设备已不在当前家庭（可能被解绑或换过家庭），"
-                  + "请到米家 App 里删掉它对应的那条动作后再保存"
-                : $"保存失败：{msg}";
+            if (msg.Contains("device home_id invalid", StringComparison.OrdinalIgnoreCase))
+            {
+                SceneEditError = ExplainSceneHomeIdRejected(ex, isNew);
+                if (ex is MijiaApiException api && api.RawBody.Length > 0)
+                    Log($"保存失败（云端原文）：{Shorten(api.RawBody, 320)}");
+            }
+            else
+            {
+                SceneEditError = $"保存失败：{msg}";
+            }
             Log(SceneEditError);
         }
         finally
         {
             SceneEditBusy = false;
         }
+    }
+
+    /// <summary>截一段长文本进日志，别把整份响应刷满日志面板。</summary>
+    private static string Shorten(string text, int max) =>
+        text.Length <= max ? text : text[..max] + "…";
+
+    /// <summary>一张动作卡里可能被云端校验的设备 did：payload.did、value 里的 did、设备组 filter_dids。</summary>
+    private static List<string> SceneActionDids(SceneEditActionRow row)
+    {
+        var list = new List<string>(4);
+        void Add(string? did)
+        {
+            if (string.IsNullOrWhiteSpace(did)) return;
+            if (!list.Contains(did, StringComparer.Ordinal)) list.Add(did);
+        }
+
+        var payload = row.Payload;
+        if (payload == null) return list;
+
+        Add(payload["did"]?.ToString());
+        switch (payload["value"])
+        {
+            case JsonArray arr:
+                foreach (var v in arr.OfType<JsonObject>()) Add(v["did"]?.ToString());
+                break;
+            case JsonObject obj:
+                Add(obj["did"]?.ToString());
+                break;
+        }
+
+        if (payload["filter_dids"] is JsonArray members)
+            foreach (var v in members) Add(v?.ToString());
+
+        return list;
+    }
+
+    /// <summary>
+    /// 云端报「scene device home_id invalid」时，把这句含糊的报错落到具体动作卡：
+    /// 先看响应原文里点名了哪个 did（detail 带 did），拿不到就按本地能确认的原因兜底。
+    /// 同时返回一句能直接看懂的话（点名设备 + 该怎么办）。
+    /// </summary>
+    private string ExplainSceneHomeIdRejected(Exception ex, bool isNew)
+    {
+        var raw = (ex as MijiaApiException)?.RawBody ?? "";
+        var sceneHomeId = _editingScene?.HomeId ?? "";
+        var sceneHomeName = sceneHomeId.Length > 0 ? _client?.FindHome(sceneHomeId)?.Name?.Trim() : null;
+
+        var rows = SceneEditRows.Concat(SceneElseRows).Where(r => r.IsRealAction).ToList();
+        foreach (var r in rows)
+        {
+            r.IsInvalid = false;
+            r.InvalidReason = "";
+        }
+
+        var marked = new List<(string Name, string Reason)>();
+        foreach (var row in rows)
+        {
+            var dids = SceneActionDids(row);
+            if (dids.Count == 0) continue;
+
+            string? hit = null;
+
+            // ① 云端原文点名了哪个 did：最准，直接照它标
+            if (raw.Length > 0)
+            {
+                foreach (var did in dids)
+                {
+                    if (raw.Contains(did, StringComparison.Ordinal)) { hit = did; break; }
+                }
+            }
+
+            // ② 没给 detail：先按「设备已不在本家」这种本地能确认的原因挑
+            if (hit == null)
+            {
+                foreach (var did in dids)
+                {
+                    var dev = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, did));
+                    if (dev == null ||
+                        (sceneHomeId.Length > 0 && dev.HomeId.Length > 0 &&
+                         dev.HomeId != sceneHomeId && dev.HomeId != "shared"))
+                    {
+                        hit = did;
+                        break;
+                    }
+                }
+            }
+
+            // ③ 都对得上时，蓝牙链路（含蓝牙 Mesh）是已知容易被云端拒的一类
+            if (hit == null)
+            {
+                foreach (var did in dids)
+                {
+                    var dev = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, did));
+                    if (did.StartsWith("blt.", StringComparison.OrdinalIgnoreCase) ||
+                        dev?.IsBluetoothLink == true)
+                    {
+                        hit = did;
+                        break;
+                    }
+                }
+            }
+
+            if (hit == null) continue;
+
+            var device = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, hit));
+            var name = device?.Name is { Length: > 0 } n ? n : (row.Title.Length > 0 ? row.Title : "这条动作");
+
+            var isBle = hit.StartsWith("blt.", StringComparison.OrdinalIgnoreCase) ||
+                        device?.IsBluetoothLink == true;
+
+            string reason;
+            if (device == null)
+                reason = "已不在当前家庭（可能被解绑或换过家庭）";
+            else if (sceneHomeId.Length > 0 && device.HomeId.Length > 0 &&
+                     device.HomeId != sceneHomeId && device.HomeId != "shared")
+                reason = sceneHomeName is { Length: > 0 } sn ? $"属于另一个家庭「{sn}」" : "属于另一个家庭";
+            else if (isBle)
+                reason = "是蓝牙设备";
+            else
+                reason = "云端校验未通过";
+
+            row.IsInvalid = true;
+            row.InvalidReason = reason == "云端校验未通过"
+                ? "云端校验未通过，不接受这条动作"
+                : $"{reason}，云端不接受这条动作";
+            marked.Add((name, reason));
+        }
+
+        if (marked.Count == 0)
+        {
+            // 原文也没能对上哪条：至少别再给一句只能照做的空话，明确说「逐条删着试」
+            return isNew
+                ? "保存失败：云端拒绝了这条新建场景里的设备动作（设备可能已解绑或本身不被支持），把下面的动作逐条删掉再试"
+                : "保存失败：云端拒绝了这条场景里的设备动作（设备可能已解绑或本身不被支持），把下面的动作逐条删掉再试";
+        }
+
+        var names = string.Join("", marked.Select(m => $"「{m.Name}」").Distinct());
+        var firstReason = marked[0].Reason;
+        if (firstReason == "是蓝牙设备")
+            return $"保存失败：{names}{firstReason}，云端不允许通过这里写进场景；删掉标红的动作，或到米家 App 里加这一条";
+
+        var tail = marked.Count > 1 ? "这几条动作" : "这条动作";
+        return $"保存失败：{names} 的设备{firstReason}，云端不接受{tail}；删掉标红的再保存";
     }
 
     /// <summary>以当前场景为模板新建一条副本（默认关闭，避免刚建完就触发）。</summary>

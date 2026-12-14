@@ -30,9 +30,28 @@
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="0" />
         </Style>
-        <!-- 加减号跟着按钮悬停一起提亮（和详情页原来绑定 Foreground 的效果一致） -->
+        <!-- 加减钮：圆钮、图标压低一档。悬停只压一层淡主色、笔画提到主色亮档——
+             原来借用的是 44% 近白的柔光块（那是给大分段钮的号），小图标压在浅块上会糊成一片，
+             深浅主题在这里统一按「淡紫底 + 亮紫笔画」走 -->
+        <Style Selector="Button.SegMini">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftFromBrush}" />
+        </Style>
+        <Style Selector="Button.SegMini /template/ Border#Bd">
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.15" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.SegMini:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
         <Style Selector="Button.SegMini:pointerover Path">
-            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.SegMini:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource NavSelBgBrush}" />
         </Style>
         <!-- 外层：和按钮、下拉同一个白底胶囊（浅色），深色仍是半透明底、无投影 -->
         <Style Selector="Border.StepperOuter">
@@ -54,10 +73,10 @@
     <Border Name="PART_Outer" Classes="StepperOuter" Padding="3">
         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
             <Button Name="DecBtn" Classes="SegMini" Click="OnStepDown" ToolTip.Tip="减小一档">
-                <Path Width="10" Height="2" Stretch="None"
+                <Path Width="8" Height="2" Stretch="None"
                       Stroke="{DynamicResource Text2Brush}"
-                      StrokeThickness="1.8" StrokeLineCap="Round"
-                      Data="M0,1 H10" />
+                      StrokeThickness="1.6" StrokeLineCap="Round"
+                      Data="M0,1 H8" />
             </Button>
 
             <!-- 数值区：平时是文字，双击换成只吃数字的输入框（单位紧贴数字、单独标在框外，不跟数字一起选） -->
@@ -80,10 +99,10 @@
             </StackPanel>
 
             <Button Name="IncBtn" Classes="SegMini" Click="OnStepUp" ToolTip.Tip="增大一档">
-                <Path Width="10" Height="10" Stretch="None"
+                <Path Width="8" Height="8" Stretch="None"
                       Stroke="{DynamicResource Text2Brush}"
-                      StrokeThickness="1.8" StrokeLineCap="Round"
-                      Data="M0,5 H10 M5,0 V10" />
+                      StrokeThickness="1.6" StrokeLineCap="Round"
+                      Data="M0,4 H8 M4,0 V8" />
             </Button>
         </StackPanel>
     </Border>

@@ -521,6 +521,7 @@
                             <Border Classes="EditRow" Classes.dragging="{Binding IsDragging}"
                                     Classes.delay="{Binding IsVirtual}"
                                     Classes.pending="{Binding PendingRemove}"
+                                    Classes.invalid="{Binding IsInvalid}"
                                     CornerRadius="12" Margin="0,0,0,8"
                                     DragDrop.AllowDrop="True"
                                     DragDrop.DragOver="OnRowDragOver"
@@ -584,6 +585,11 @@
                                         <Setter Property="BorderBrush" Value="{DynamicResource DangerBrush}" />
                                         <Setter Property="BorderThickness" Value="1.5" />
                                         <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
+                                    </Style>
+                                    <!-- 云端按设备归属拒了保存：只描红边（不铺底色），点出是哪一条动作 -->
+                                    <Style Selector="Border.EditRow.invalid">
+                                        <Setter Property="BorderBrush" Value="{DynamicResource DangerBrush}" />
+                                        <Setter Property="BorderThickness" Value="1.5" />
                                     </Style>
                                 </Border.Styles>
 
@@ -665,6 +671,11 @@
                                                 <TextBlock Text="{Binding Caption}" FontSize="11.5"
                                                            TextWrapping="Wrap"
                                                            Foreground="{DynamicResource Text3Brush}" />
+                                                <!-- 云端拒绝保存时点名这条动作：原因写在卡内，别只躺在页脚一行字里 -->
+                                                <TextBlock Text="{Binding InvalidReason}" FontSize="11"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding IsInvalid}"
+                                                           Foreground="{DynamicResource DangerBrush}" />
                                             </StackPanel>
 
                                             <!-- 延时秒数：胶囊步进器（−  180秒  +），与属性数值同一个控件 -->

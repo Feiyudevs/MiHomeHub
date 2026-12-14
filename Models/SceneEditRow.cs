@@ -93,6 +93,15 @@ public sealed partial class SceneEditActionRow : ObservableObject
     /// </summary>
     [ObservableProperty] private bool _pendingRemove;
 
+    /// <summary>
+    /// 保存时被云端按设备归属拒绝：把这张卡标出来，并在卡内写明原因。
+    /// 云端只报「有一台设备 home_id 不对」，不点名的话用户只能挨条删着试。
+    /// </summary>
+    [ObservableProperty] private bool _isInvalid;
+
+    /// <summary>标红原因（一句话），显示在卡片副标题下面。</summary>
+    [ObservableProperty] private string _invalidReason = "";
+
     /// <summary>弱确认的守卫号：每次点 × 自增，用来作废上一轮的自动复位计时。</summary>
     public int RemoveConfirmToken { get; set; }
 

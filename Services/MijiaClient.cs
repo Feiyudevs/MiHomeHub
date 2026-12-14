@@ -125,8 +125,11 @@ public class MijiaClient : IDisposable
         var ret = await RequestRawAsync(uri, dataObj);
         if (ret.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number && c.GetInt32() != 0)
         {
-            var msg = ret.TryGetProperty("message", out var m) ? m.GetString() : "未知错误";
-            throw new Exception($"米家 API 错误 {c.GetInt32()}: {msg}");
+            var msg = ret.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString() ?? ""
+                : "未知错误";
+            // 保留整条响应：场景 Edit 的 detail 带 did / homeId，界面要据此点名具体设备
+            throw new MijiaApiException(c.GetInt32(), msg, ret.GetRawText());
         }
         return ret.TryGetProperty("result", out var r) ? r : ret;
     }
