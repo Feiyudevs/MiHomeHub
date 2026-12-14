@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using MiHomeHub.Services;
 
 namespace MiHomeHub.Views;
@@ -30,6 +32,10 @@ public partial class HotkeyToastWindow : Window
 
     private Action? _onClicked;
     private Action? _dismiss;
+    private Action? _clearAll;
+
+    /// <summary>鼠标进出整张卡（含卡片四周那圈透明留白）：true = 停在上面，倒计时该冻住。</summary>
+    public event Action<bool>? HoverChanged;
 
     public HotkeyToastWindow()
     {
@@ -41,9 +47,11 @@ public partial class HotkeyToastWindow : Window
         // 离线设备用的信号图标：和 GeoWifi 同形，两段弧 + 底部圆点
         _deviceIcon = Geometry.Parse(
             "M5,11.5 A7,7 0 0 1 19,11.5 M8.5,14.5 A3.5,3.5 0 0 1 15.5,14.5 M12,17.5 m-1.2,0 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0");
-        // 可点击的提示走 Card 命中；普通提示 IsHitTestVisible=false，不挡鼠标
-        Card.PointerReleased += (_, _) =>
+        // 卡片点击只对「可点」的提示有意义：× 和「全部关闭」自己冒上来时先挡掉，别带出回看窗
+        Card.PointerReleased += (_, e) =>
         {
+            // × 和「全部关闭」有自己的点击语义，别顺手把卡片本身的点击（如打开回看）也带出来
+            if (IsInside(e.Source as Visual, CloseButton) || IsInside(e.Source as Visual, ClearAllButton)) return;
             var action = _onClicked;
             if (action == null) return;
             _onClicked = null;
@@ -55,16 +63,22 @@ public partial class HotkeyToastWindow : Window
             _onClicked = null;
             _dismiss?.Invoke();
         };
+        ClearAllButton.Click += (_, _) => _clearAll?.Invoke();
+        // 悬停冻结倒计时挂在窗口上而不是卡片上：指针在卡片内几个子元素之间挪动不算「离开」，
+        // 出到窗口外（那圈透明留白也算在内）才恢复计时
+        PointerEntered += (_, _) => HoverChanged?.Invoke(true);
+        PointerExited += (_, _) => HoverChanged?.Invoke(false);
         Card.RenderTransform = _lift;
         ProgressFill.RenderTransform = _progressScale;
     }
 
     /// <summary>写入两行文案、开关状态与左侧图标：第一行是任务名，第二行是这次执行结果。</summary>
     /// <paramref name="onClick"/> 非空 = 这条提示可点，窗口临时放开命中测试。
-    /// <paramref name="persistent"/> 常驻模式：放开命中测试让用户点 ×，隐藏倒计时进度条。
+    /// <paramref name="persistent"/> 常驻模式：底部倒计时进度条不摆出来（× 每张卡都有）。
+    /// <paramref name="clearAll"/> 卡片上「全部关闭」按下去要执行的动作，一叠两条以上才会露出来。
     public void SetContent(string head, string body, HotkeyToastKind kind,
         HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, Action? dismiss = null,
-        bool persistent = false, Avalonia.Media.Imaging.Bitmap? thumbnail = null)
+        Action? clearAll = null, bool persistent = false, Avalonia.Media.Imaging.Bitmap? thumbnail = null)
     {
         HeadText.Text = head;
         BodyText.Text = body;
@@ -91,9 +105,10 @@ public partial class HotkeyToastWindow : Window
 
         _onClicked = onClick;
         _dismiss = dismiss;
-        // 常驻要能点 × 关闭，所以和「卡片可点」一样放开命中测试
-        IsHitTestVisible = onClick != null || persistent;
-        CloseButton.IsVisible = persistent;
+        _clearAll = clearAll;
+        // × 常显：自动消失的卡也能在进度条走完前点掉，所以整张卡都要能接到鼠标
+        IsHitTestVisible = true;
+        CloseButton.IsVisible = true;
         ProgressTrack.IsVisible = !persistent;
         Card.Cursor = onClick != null ? new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) : null;
 
@@ -102,6 +117,25 @@ public partial class HotkeyToastWindow : Window
         Card.Classes.Set("off", kind == HotkeyToastKind.Off);
         Card.Classes.Set("warn", kind == HotkeyToastKind.Warn);
         Card.Classes.Set("failed", kind == HotkeyToastKind.Failed);
+    }
+
+    /// <summary>
+    /// 一叠里有两张以上才摆出「全部关闭」：只剩一张时点 × 就够了，
+    /// 头行的右留白也跟着收回，长设备名能多显示两个字。
+    /// </summary>
+    public void SetStackCount(int count)
+    {
+        var many = count > 1;
+        ClearAllButton.IsVisible = many;
+        HeadText.Margin = new Thickness(0, 0, many ? 88 : 22, 0);
+    }
+
+    /// <summary>点击源是否落在某枚按钮里：按钮里的文字和模板子节点都算，用来挡掉卡片本身的点击。</summary>
+    private static bool IsInside(Visual? source, Visual target)
+    {
+        for (var v = source; v != null; v = v.GetVisualParent())
+            if (ReferenceEquals(v, target)) return true;
+        return false;
     }
 
     /// <summary>每次新提示开始前把动效复位：卡片下沉待入场、进度条满格。</summary>

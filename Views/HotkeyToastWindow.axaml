@@ -83,7 +83,7 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
-        <!-- 常驻提示的关闭按钮：右上角圆钮，只在「手动关闭」模式出现 -->
+        <!-- 关闭按钮：右上角圆钮，每张卡都常显 —— 自动消失的卡也能在进度条走完前提前点掉 -->
         <Style Selector="Button.TClose">
             <Setter Property="Width" Value="22"/>
             <Setter Property="Height" Value="22"/>
@@ -115,7 +115,35 @@
             <Setter Property="Background" Value="#33FFFFFF"/>
         </Style>
 
-        <!-- 底部进度条：提示停留倒计时，用 ScaleX 从右往左收 -->
+        <!-- 一键清空：一叠两条以上才露出来，点一下屏幕上的提示全收掉 -->
+        <Style Selector="Button.TClear">
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="CornerRadius" Value="11"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Button.TClear /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="11"/>
+        </Style>
+        <Style Selector="Button.TClear:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        </Style>
+        <Style Selector="Button.TClear:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#1FFFFFFF"/>
+        </Style>
+        <Style Selector="Button.TClear:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="#33FFFFFF"/>
+        </Style>
+
+        <!-- 底部进度条：提示停留倒计时，用 ScaleX 从右往左收；只有会自动消失的卡才有 -->
         <Style Selector="Border.TProgTrack">
             <Setter Property="Height" Value="2"/>
             <Setter Property="Margin" Value="0,11,0,0"/>
@@ -272,6 +300,12 @@
                         IsVisible="False" Grid.ColumnSpan="2"
                         HorizontalAlignment="Right" VerticalAlignment="Top"
                         Margin="0,-7,-7,0" />
+
+                <!-- 一键清空：叠了两条以上才出现，贴在 × 左边（位置与 HeadText 的右留白对应） -->
+                <Button x:Name="ClearAllButton" Classes="TClear" Content="全部关闭"
+                        IsVisible="False" Grid.ColumnSpan="2"
+                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Margin="0,-7,24,0" />
             </Grid>
 
             <Border x:Name="ProgressTrack" Grid.Row="1" Classes="TProgTrack">

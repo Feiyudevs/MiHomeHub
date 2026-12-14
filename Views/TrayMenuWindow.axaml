@@ -59,6 +59,10 @@
             <Setter Property="FontSize" Value="13.5" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
+        <!-- 禁用项（目前只有「关闭全部提示」在没提示可关时）：整行压暗，别让用户以为点了没反应 -->
+        <Style Selector="Button.TrayItem:disabled">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
         <!-- 悬停底是实心紫：图标和文字一起翻白。危险项自己的红色规则写在后面，同优先级按顺序取后者。 -->
         <Style Selector="Button.TrayItem:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
@@ -1070,6 +1074,17 @@
                                     </Panel>
                                 </Border>
                                 <TextBlock Grid.Column="1" x:Name="ThemeText" Text="切换浅色主题" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
+
+                        <!-- 提示清空：右键托盘就能一把收掉所有桌面提示，没提示在场时置灰 -->
+                        <Button x:Name="ClearToastsItem" Classes="TrayItem" Click="OnClearToastsClick">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoClose}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="关闭全部提示" Margin="6,0,0,0" />
                             </Grid>
                         </Button>
 

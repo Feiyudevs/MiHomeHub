@@ -378,6 +378,7 @@ public partial class MainViewModel : ObservableObject
     [
         new() { Label = "手动关闭", Value = 0 },
         new() { Label = "5 秒后消失", Value = 5 },
+        new() { Label = "10 秒后消失", Value = 10 },
         new() { Label = "30 秒后消失", Value = 30 },
         new() { Label = "5 分钟后消失", Value = 300 },
         new() { Label = "自定义", Value = AppSettingsStore.DismissCustom },

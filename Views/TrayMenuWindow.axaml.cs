@@ -288,6 +288,7 @@ public partial class TrayMenuWindow : Window
         // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
         RefreshThemeEntry();
         RefreshDesktopEntry();
+        RefreshToastEntry();
         ApplyQuickLayout();
         FitToContent();
         DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
@@ -319,6 +320,9 @@ public partial class TrayMenuWindow : Window
         var visible = DesktopHost.WidgetsVisible;
         DesktopText.Text = visible ? "隐藏桌面组件" : "显示桌面组件";
     }
+
+    /// <summary>「关闭全部提示」：屏幕上一张提示都没有时置灰，免得点了没反应像点坏了。</summary>
+    private void RefreshToastEntry() => ClearToastsItem.IsEnabled = HotkeyToast.HasAny;
 
     /// <summary>
     /// 把卡片拨回收起态（透明度 0、缩放 0.94、下沉 8）。这一步要关掉过渡再写值，
@@ -431,6 +435,13 @@ public partial class TrayMenuWindow : Window
         RefreshThemeEntry();
     }
 
+    /// <summary>右键托盘里的「关闭全部提示」：先收起菜单，再把桌上那叠提示一起收掉。</summary>
+    private void OnClearToastsClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        HotkeyToast.CloseAll();
+    }
+
     private void OnRestartClick(object? sender, RoutedEventArgs e)
     {
         Dismiss();
@@ -520,6 +531,7 @@ public partial class TrayMenuWindow : Window
         // 与弹层同一个顺序：先刷文案，再按内容定高，最后才落位，避免第一帧尺寸不对
         RefreshThemeEntry();
         RefreshDesktopEntry();
+        RefreshToastEntry();
         ApplyQuickLayout();
         FitToContent();
 

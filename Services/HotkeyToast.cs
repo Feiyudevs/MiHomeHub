@@ -43,7 +43,8 @@ public enum HotkeyToastGlyph
 /// 桌面 toast 的堆叠队列：每条提示一扇无边框小窗，贴设置里选的屏幕角落排，最多同时
 /// <see cref="AppSettingsStore.ToastStackLimit"/> 条（默认 5，设置里可改 1～10）。
 /// 新提示从角落滑入，旧提示平滑让位；某条到时 / 被点掉时先淡出下沉，
-/// 后面的卡片再顺势补位。每条各自倒计时、各自点 × 关闭，互不顶替。
+/// 后面的卡片再顺势补位。每条各自倒计时、各自点 × 关闭，互不顶替；会自动消失的卡也带 ×，
+/// 到点前随时能提前收掉，叠到两条以上时卡上还会多一颗「全部关闭」，一下清空整叠。
 /// <para>
 /// 落点和告警视频小窗共用同一份设置（屏幕 / 角落 / 边距）：两者只差内容，位置完全一致。
 /// </para>
@@ -83,6 +84,8 @@ public static class HotkeyToast
         public bool Persistent;
         /// <summary>自动消失的停留时长（毫秒），常驻时为 0。</summary>
         public int HoldMs;
+        /// <summary>鼠标正停在卡上：倒计时和进度条一起冻住，移开接着走。</summary>
+        public bool Hovered;
         public bool Closing;
     }
 
@@ -120,13 +123,16 @@ public static class HotkeyToast
             };
 
             entry.Window.SetContent(head, body, kind, glyph, onClick, () => _ = CloseAsync(entry),
-                entry.Persistent, thumbnail);
+                CloseAll, entry.Persistent, thumbnail);
+            // 鼠标停在卡上就冻住倒计时（系统通知也是这个手感）：怕它跑掉时按住不放，移开自动接着走
+            entry.Window.HoverChanged += hovering => entry.Hovered = hovering;
             entry.Window.ResetMotion();
             entry.Window.Opacity = 0;
             Stack.Insert(0, entry);
 
             // 超出上限先把最旧的一条收掉：它自己带动画退场，不挡新卡
             TrimOverflow();
+            RefreshStackChrome();
 
             entry.Window.SizeChanged += (_, _) => OnWindowResized(entry);
             entry.Window.Show();
@@ -223,7 +229,10 @@ public static class HotkeyToast
         Layout(animate: true);
     }
 
-    /// <summary>停留倒计时：进度条同步收回，走完就主动退场。</summary>
+    /// <summary>
+    /// 停留倒计时：进度条同步收回，走完就主动退场。
+    /// 鼠标停在卡上的那些帧不往前累计（进度条也原地冻住），移开再接着走完剩下的时间。
+    /// </summary>
     private static async Task CountdownAsync(Entry entry)
     {
         try
@@ -233,6 +242,8 @@ public static class HotkeyToast
             while (elapsed < holdMs)
             {
                 await Task.Delay(TickMs, entry.Cts.Token);
+                // 冻住时只是不累加，循环照旧转 —— 移开鼠标下一帧就能续上，不用重开计时器
+                if (entry.Hovered) continue;
                 elapsed += TickMs;
                 entry.Window.SetProgress(1 - elapsed / (double)holdMs);
             }
@@ -276,7 +287,36 @@ public static class HotkeyToast
         }
 
         Stack.Remove(entry);
+        RefreshStackChrome();
         Layout(animate: true);
+    }
+
+    /// <summary>屏幕上有提示在显示吗：托盘菜单据此决定「关闭全部提示」这一项是否置灰。</summary>
+    public static bool HasAny => Stack.Count > 0;
+
+    /// <summary>
+    /// 一键清空：屏幕上开着的提示一起退场，不用一条条点 ×。
+    /// 卡片上的「全部关闭」、手动关闭模式下嫌挡屏时都用这一条路，各自带走自己的淡出动画。
+    /// </summary>
+    public static void CloseAll()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(CloseAll);
+            return;
+        }
+
+        // 先拷一份再逐条收：CloseAsync 会从 Stack 里摘自己，直接遍历会踩到集合修改
+        foreach (var entry in Stack.ToArray())
+            _ = CloseAsync(entry);
+    }
+
+    /// <summary>按当前叠了几张刷新卡面：两条以上才摆「全部关闭」，剩最后一条时收回去。</summary>
+    private static void RefreshStackChrome()
+    {
+        var count = Stack.Count;
+        foreach (var entry in Stack)
+            entry.Window.SetStackCount(count);
     }
 
     /// <summary>按上限收掉多出来的旧提示：从最上面（最老）开始，各自带退场动画。</summary>
