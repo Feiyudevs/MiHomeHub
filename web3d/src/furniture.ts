@@ -333,17 +333,52 @@ export function buildFurniture(
       break;
     }
 
+    case 'RoundDiningTable': {
+      // 圆餐桌：圆台面 + 中柱底盘，比长条桌省地方；带餐椅时沿桌沿摆四把，椅背朝外。
+      const topR = Math.min(W, D) * 0.5;
+      const topT = 0.042;
+      cyl(group, topR, topR, topT, paleWood, 0, H - topT / 2, 0, 44);
+      cyl(group, topR * 0.97, topR * 0.9, 0.026, wood, 0, H - topT - 0.013, 0, 40);
+      const colR = Math.max(0.045, topR * 0.12);
+      const colH = Math.max(0.06, H - topT - 0.026);
+      cyl(group, colR, colR * 1.16, colH, wood, 0, colH / 2, 0, 18);
+      cyl(group, colR * 3.1, colR * 3.4, 0.03, wood, 0, 0.015, 0, 28);
+      if (f.WithSeats !== false) {
+        const chairW = 0.42;
+        const chairD = 0.42;
+        const seatH = 0.44;
+        // 椅面前沿塞进桌沿下面一点，俯视看着是一圈围坐，不是四张凳子杵在远处
+        const ring = topR + chairD * 0.12;
+        for (let i = 0; i < 4; i += 1) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          const chair = new THREE.Group();
+          chair.position.set(Math.cos(a) * ring, 0, Math.sin(a) * ring);
+          chair.rotation.y = Math.PI / 2 - a;
+          group.add(chair);
+          rbox(chair, chairW, 0.05, chairD, paleWood, 0, seatH, 0, 0.025);
+          rbox(chair, chairW, 0.42, 0.045, wood, 0, seatH + 0.21, chairD / 2 - 0.03, 0.02);
+          for (const lx of [-1, 1]) for (const lz of [-1, 1]) {
+            leg(chair, dark, lx * (chairW / 2 - 0.04), lz * (chairD / 2 - 0.04), seatH - 0.02, 0.016);
+          }
+        }
+      }
+      break;
+    }
+
     case 'KitchenIsland': {
       // 中岛台：柜体 + 外挑台面，正面按宽度分门；带凳子时在长边外摆几张吧凳。
       const bodyH = Math.max(0.1, H - 0.04);
       rbox(group, W, bodyH, D, paleWood, 0, bodyH / 2, 0, 0.03);
       box(group, W + 0.06, 0.04, D + 0.06, white, 0, H - 0.02, 0);
+      // 带吧凳时坐人的是 +Z 这一面，柜门让到背面，坐那边留一整块净台面
+      const seated = f.WithSeats !== false && H > 0.45;
+      const face = seated ? -1 : 1;
       const doors = Math.max(1, Math.min(6, Math.round(W / 0.6)));
       const dw = (W - 0.08) / doors;
       for (let i = 0; i < doors; i += 1) {
-        box(group, dw - 0.02, bodyH * 0.72, 0.012, panel, -W / 2 + 0.04 + dw * (i + 0.5), bodyH * 0.45, D / 2 + 0.006);
+        box(group, dw - 0.02, bodyH * 0.72, 0.012, panel, -W / 2 + 0.04 + dw * (i + 0.5), bodyH * 0.45, face * (D / 2 + 0.006));
       }
-      if (f.WithSeats !== false && H > 0.45) {
+      if (seated) {
         const seats = W > 1.7 ? 3 : 2;
         const seatH = Math.min(0.68, H - 0.16);
         for (let i = 0; i < seats; i += 1) {
@@ -733,7 +768,7 @@ export function buildFurniture(
       }
       geo.computeVertexNormals();
       const mesh = put(group, geo, mats.fabric(FURNITURE.curtain), 0, H / 2, 0);
-      // 2.5D 的窗帘是半透明的布帘，不是一块实心白板；透一点才能看到后面的玻璃墙。
+      // 窗帘是半透明的布帘，不是一块实心白板；透一点才能看到后面的玻璃墙。
       mesh.material = new THREE.MeshStandardMaterial({
         color: FURNITURE.curtain,
         roughness: 0.94,

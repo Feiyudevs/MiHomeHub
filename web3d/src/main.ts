@@ -4,7 +4,7 @@ import { normalizePlan } from './types';
 import { DEMO_PLAN } from './demo';
 // 只引类型：three.js 和场景代码等加载遮罩画出来以后再动态加载，
 // 否则 600KB+ 的模块会抢在首帧前面，页面看着就是“卡一下才出转圈”。
-import type { FloorplanViewer, PlanLoadResult } from './scene';
+import type { FloorplanViewer, PlanLoadResult, RoomLabelInfo } from './scene';
 import type { RoomVisual } from './world';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -12,9 +12,6 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const query = new URLSearchParams(location.search);
 const embedded = query.get('embed') === '1';
 const DEFAULT_CEILING = 2.7;
-/** 内嵌页默认 2.5D 机位；显式带 camera=3d 才是自由 3D。 */
-let cameraMode: '3d' | '2.5d' =
-  query.get('camera') === '2.5d' || (embedded && query.get('camera') !== '3d') ? '2.5d' : '3d';
 
 interface HostBridge {
   postMessage(message: unknown): void;
@@ -30,6 +27,11 @@ const loadingText = loading.querySelector('.loading-text') as HTMLDivElement;
 const planName = $<HTMLSpanElement>('planName');
 const roomList = $<HTMLDivElement>('roomList');
 const roomCount = $<HTMLSpanElement>('roomCount');
+const roomDock = $<HTMLDivElement>('roomDock');
+const roomDockBtn = $<HTMLButtonElement>('roomDockBtn');
+const roomDockLabel = $<HTMLSpanElement>('roomDockLabel');
+const roomDockCount = $<HTMLSpanElement>('roomDockCount');
+const roomDockList = $<HTMLDivElement>('roomDockList');
 const deviceCount = $<HTMLSpanElement>('deviceCount');
 const cutRange = $<HTMLInputElement>('cutRange');
 const cutValue = $<HTMLSpanElement>('cutValue');
@@ -46,13 +48,24 @@ const toggleRealControl = $<HTMLInputElement>('toggleRealControl');
 const controlMode = $<HTMLSpanElement>('controlMode');
 const overviewRange = $<HTMLInputElement>('overviewRange');
 const overviewValue = $<HTMLSpanElement>('overviewValue');
+const deviceRange = $<HTMLInputElement>('deviceRange');
+const deviceValue = $<HTMLSpanElement>('deviceValue');
 const fileInput = $<HTMLInputElement>('fileInput');
 const toast = $<HTMLDivElement>('toast');
 const dropMask = $<HTMLDivElement>('dropMask');
+const previewChip = $<HTMLDivElement>('previewChip');
+const previewGate = $<HTMLDivElement>('previewGate');
+const previewGateOk = $<HTMLButtonElement>('previewGateOk');
+const settingsNote = $<HTMLDivElement>('settingsNote');
 const metaTheme = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
 
 const STORAGE_REAL_CONTROL = 'mihome.preview.realControl';
 const STORAGE_OVERVIEW = 'mihome.preview.overview';
+const STORAGE_DEVICE_SCALE = 'mihome.preview.deviceScale';
+/** 「点房间名可放大」的首次引导只出现一次。 */
+const STORAGE_ROOM_GUIDE = 'mihome.preview.roomFocusGuide';
+/** 样板间的预览说明只弹一次，之后不再反复打扰。 */
+const STORAGE_PREVIEW_GATE = 'mihome.preview.gateSeen';
 
 function readStored(key: string, fallback: string): string {
   try {
@@ -74,27 +87,58 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** 标题副标题里去掉面积：「90㎡」整段去掉，其它自定义文字保留。 */
+function stripArea(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\d+(?:\.\d+)?\s*㎡/g, '')
+    .replace(/[·•]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .replace(/^[，,\/|\-]+/, '')
+    .replace(/[，,\/|\-]+$/, '');
+}
+
 let viewer: FloorplanViewer | null = null;
 let night = false;
 // 独立预览时可带 labels=1 / devices=1 直接看叠加层；宿主会再按真实开关覆盖。
 let labelsOn = query.get('labels') === '1';
 let devicesOn = query.get('devices') === '1';
+/** 默认样板间：只放演示动画，不向宿主发送任何真实控制指令。 */
+let previewOnly = query.get('preview') === '1';
+// 默认直接控制真机；只有样板间 / 默认户型（preview）和用户主动关掉时才不落地。
 let realControl =
-  query.get('real') !== null ? query.get('real') === '1' : readStored(STORAGE_REAL_CONTROL, '0') === '1';
+  query.get('real') !== null ? query.get('real') === '1' : readStored(STORAGE_REAL_CONTROL, '1') === '1';
+// 记住进入样板间前的选择，切到自己的方案后照旧恢复。
+let realControlBeforePreview = realControl;
+if (previewOnly) realControl = false;
 let overviewDistance = clampNumber(
   Number.parseFloat(query.get('overview') ?? readStored(STORAGE_OVERVIEW, '1')) || 1,
   0.7,
   1.6,
 );
+/** 设备按钮大小倍率：只在预览设置里调，缩放视图时按钮仍保持恒定像素大小。 */
+let deviceScale = clampNumber(
+  Number.parseFloat(query.get('deviceScale') ?? readStored(STORAGE_DEVICE_SCALE, '1')) || 1,
+  0.65,
+  1.6,
+);
 let doorsOn = true;
+/** 宿主顶栏「2.5D」：锁定时相机固定俯视，只允许平移 / 缩放。 */
+let locked25D = false;
 let focusedRoom: string | null = null;
 let focusedSpace: string | null = null;
 let suppressFocusCallback = false;
 let roomButtons: HTMLButtonElement[] = [];
+/** 左下角房间胶囊里的按钮：和侧栏共用 spaces / 选中态。 */
+let dockButtons: HTMLButtonElement[] = [];
 let cutFrame = 0;
 let toastTimer = 0;
 let loadingToken = 0;
 let planEpoch = 0;
+let previewGateShown = false;
+/** 这台机器上已经看过样板间说明：之后不再弹。 */
+let previewGateSeen = readStored(STORAGE_PREVIEW_GATE, '0') === '1';
 const bootStartedAt = performance.now();
 
 /** 让浏览器先把当前 DOM（也就是加载遮罩）真正画出来，再继续干重活。 */
@@ -119,6 +163,8 @@ function showLoading(text: string): void {
 function hideLoading(): void {
   loading.classList.add('done');
   postToHost({ type: 'loaded' });
+  // 首屏收掉遮罩后再放「点房间名可放大」的引导，否则会被转圈盖住。
+  maybeShowRoomGuide();
 }
 
 /** 重活前后都留一帧给浏览器：先出转圈，再搭场景，搭完再收遮罩。 */
@@ -138,7 +184,6 @@ async function runWithLoading(text: string, work: () => void): Promise<void> {
 interface SpaceEntry {
   key: string;
   name: string;
-  area?: number;
   kind: 'room' | 'label';
   roomId?: string;
   x?: number;
@@ -161,6 +206,28 @@ const tipText = document.createElement('span');
 tipState.append(tipDot, tipText);
 tip.append(tipName, tipState);
 document.body.appendChild(tip);
+
+// 房间名悬停提示：名字 + 一句「点击聚焦 / 点击回到全屋」，跟着指针走。
+const roomTip = document.createElement('div');
+roomTip.className = 'room-tip';
+const roomTipName = document.createElement('span');
+roomTipName.className = 'room-tip-name';
+const roomTipHint = document.createElement('span');
+roomTipHint.className = 'room-tip-hint';
+roomTip.append(roomTipName, roomTipHint);
+document.body.appendChild(roomTip);
+
+// 首次进入 3D 的一次性引导：嵌入软件时网页底部那行操作说明是隐藏的，
+// 这枚小条是软件里唯一能告诉用户「房间名可以点」的地方。
+const roomGuide = document.createElement('div');
+roomGuide.className = 'room-guide';
+roomGuide.setAttribute('role', 'status');
+const roomGuideEm = document.createElement('em');
+roomGuideEm.textContent = '房间名';
+roomGuide.append(document.createTextNode('点'), roomGuideEm, document.createTextNode('，放大这一间'));
+document.body.appendChild(roomGuide);
+let roomGuideTimer = 0;
+let roomGuideSeen = readStored(STORAGE_ROOM_GUIDE, '0') === '1';
 
 const curtainPanel = document.createElement('div');
 curtainPanel.className = 'curtain-panel';
@@ -345,7 +412,7 @@ curtainPanel.addEventListener('click', (event) => {
   const action = button.dataset.action as CurtainAction;
   const role = (button.dataset.role || null) as CurtainRole | null;
   viewer?.curtainCommand(curtainDevice.Id, role, action);
-  if (realControl) postToHost({ type: 'curtain', id: curtainDevice.Id, role, action });
+  if (realControl && !previewOnly) postToHost({ type: 'curtain', id: curtainDevice.Id, role, action });
   showToast(
     `${deviceLabel(curtainDevice)} · ${
       action === 'open' ? '正在打开' : action === 'close' ? '正在关闭' : '已暂停'
@@ -390,9 +457,16 @@ async function boot(): Promise<void> {
         }
         showDeviceTip(device, x, y);
       },
+      onLabelHover: (label, x, y) => {
+        if (!label) {
+          hideRoomTip();
+          return;
+        }
+        showRoomTip(label, x, y);
+      },
       onDeviceChange: (device) => {
         showToast(`${deviceLabel(device)} ${device.IsOn ? '已开启' : '已关闭'}`);
-        if (realControl) postToHost({ type: 'device', id: device.Id, on: device.IsOn });
+        if (realControl && !previewOnly) postToHost({ type: 'device', id: device.Id, on: device.IsOn });
       },
       onDeviceMenu: (device, x, y) => openCurtainPanel(device, x, y),
       onRoomFocus: (roomId, labelKey) => {
@@ -413,6 +487,7 @@ async function boot(): Promise<void> {
   }
 
   viewer.setOverviewDistance(overviewDistance);
+  viewer.setDeviceScale(deviceScale);
   bindUi();
   bindHostBridge();
   const ceilingParam = Number.parseFloat(new URLSearchParams(location.search).get('ceiling') || '');
@@ -431,21 +506,92 @@ function setSettingsOpen(open: boolean): void {
 }
 
 function syncSettingsUi(): void {
-  toggleRealControl.checked = realControl;
-  controlMode.textContent = realControl ? '真实控制' : '仅界面';
-  controlMode.classList.toggle('live', realControl);
+  toggleRealControl.checked = realControl && !previewOnly;
+  toggleRealControl.disabled = previewOnly;
+  controlMode.textContent = previewOnly ? '演示' : realControl ? '真实控制' : '仅界面';
+  controlMode.classList.toggle('live', realControl && !previewOnly);
+  settingsNote.textContent = previewOnly ? '样板间只做演示，不会控制真机' : '关闭时只更新界面';
   overviewRange.value = overviewDistance.toFixed(2);
   overviewValue.textContent = `${overviewDistance.toFixed(2)}×`;
+  deviceRange.value = deviceScale.toFixed(2);
+  deviceValue.textContent = `${Math.round(deviceScale * 100)}%`;
+}
+
+function syncPreviewUi(): void {
+  previewChip.classList.toggle('show', previewOnly);
+}
+
+function showPreviewGate(): void {
+  if (!previewOnly || previewGateSeen) return;
+  previewGateSeen = true;
+  writeStored(STORAGE_PREVIEW_GATE, '1');
+  previewGate.classList.add('show');
+  previewGateShown = true;
+}
+
+function hidePreviewGate(): void {
+  previewGate.classList.remove('show');
+}
+
+function setPreviewOnly(on: boolean): void {
+  if (previewOnly === on) {
+    syncPreviewUi();
+    return;
+  }
+
+  previewOnly = on;
+  if (on) {
+    realControlBeforePreview = realControl;
+    realControl = false;
+    previewGateShown = false;
+    showPreviewGate();
+  } else {
+    realControl = realControlBeforePreview;
+    hidePreviewGate();
+  }
+  syncSettingsUi();
+  syncPreviewUi();
 }
 
 function bindUi(): void {
   syncSettingsUi();
+  syncPreviewUi();
+  // 菜单里的「房间名」开关也顺带说明：名字不只是标注，还能点开看。
+  btnLabels.title = '显示房间名，点名字可放大这一间';
+
+  // 点画面任何一处都先收掉首次引导和展开中的房间列表，不挡后续操作。
+  canvas.addEventListener('pointerdown', () => {
+    hideRoomGuide();
+    setDockOpen(false);
+  });
+
+  roomDockBtn.addEventListener('click', () => {
+    setDockOpen(!roomDock.classList.contains('open'));
+  });
+
+  // 点面板外面收起：按钮自己算在 roomDock 里，不会被这条提前关掉。
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      const target = event.target as Node | null;
+      if (target && roomDock.contains(target)) return;
+      setDockOpen(false);
+    },
+    true,
+  );
+
+  previewGateOk.addEventListener('click', hidePreviewGate);
 
   btnSettings.addEventListener('click', () => {
     setSettingsOpen(!settingsMenu.classList.contains('show'));
   });
 
   toggleRealControl.addEventListener('change', () => {
+    if (previewOnly) {
+      toggleRealControl.checked = false;
+      showToast('样板间只做演示，不会控制真实设备');
+      return;
+    }
     realControl = toggleRealControl.checked;
     writeStored(STORAGE_REAL_CONTROL, realControl ? '1' : '0');
     syncSettingsUi();
@@ -463,6 +609,16 @@ function bindUi(): void {
     viewer?.resetView(true);
   });
 
+  deviceRange.addEventListener('input', () => {
+    deviceScale = clampNumber(Number(deviceRange.value), 0.65, 1.6);
+    deviceValue.textContent = `${Math.round(deviceScale * 100)}%`;
+    viewer?.setDeviceScale(deviceScale);
+  });
+
+  deviceRange.addEventListener('change', () => {
+    writeStored(STORAGE_DEVICE_SCALE, deviceScale.toFixed(2));
+  });
+
   themeSeg.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
     button.addEventListener('click', () => setNight(button.dataset.mode === 'night'));
   });
@@ -471,6 +627,13 @@ function bindUi(): void {
     labelsOn = !labelsOn;
     viewer?.setLabelsVisible(labelsOn);
     btnLabels.classList.toggle('on', labelsOn);
+    // 网页里改了显示开关，原生顶栏那排胶囊要立刻跟着亮灭。
+    postToHost({ type: 'viewToggle', key: 'labels', on: labelsOn });
+    if (labelsOn) maybeShowRoomGuide();
+    else {
+      hideRoomGuide();
+      hideRoomTip();
+    }
     setSettingsOpen(false);
   });
 
@@ -478,6 +641,7 @@ function bindUi(): void {
     devicesOn = !devicesOn;
     viewer?.setDevicesVisible(devicesOn);
     btnDevices.classList.toggle('on', devicesOn);
+    postToHost({ type: 'viewToggle', key: 'devices', on: devicesOn });
     tip.classList.remove('show');
     if (!devicesOn) closeCurtainPanel();
     setSettingsOpen(false);
@@ -531,8 +695,16 @@ function bindUi(): void {
     const target = event.target as HTMLElement | null;
     if (target && /INPUT|TEXTAREA|SELECT/.test(target.tagName)) return;
     if (event.key === 'Escape') {
+      if (previewGate.classList.contains('show')) {
+        hidePreviewGate();
+        return;
+      }
       if (settingsMenu.classList.contains('show')) {
         setSettingsOpen(false);
+        return;
+      }
+      if (roomDock.classList.contains('open')) {
+        setDockOpen(false);
         return;
       }
       if (curtainPanel.classList.contains('show')) {
@@ -562,6 +734,9 @@ function bindHostBridge(): void {
     };
 
     switch (message.type) {
+      case 'previewOnly':
+        setPreviewOnly(!!message.on);
+        break;
       case 'theme':
         setNight(!!message.night);
         break;
@@ -575,28 +750,30 @@ function bindHostBridge(): void {
         labelsOn = !!message.on;
         viewer?.setLabelsVisible(labelsOn);
         btnLabels.classList.toggle('on', labelsOn);
+        if (labelsOn) maybeShowRoomGuide();
+        else hideRoomGuide();
         break;
       case 'doors':
         doorsOn = message.on !== false;
         viewer?.setDoorsVisible(doorsOn);
         break;
+      case 'lock25d':
+        locked25D = !!message.on;
+        viewer?.setLock25D(locked25D);
+        break;
       case 'wallHeight':
         if (typeof message.value === 'number') viewer?.setCeilingHeight(message.value);
-        break;
-      case 'camera':
-        cameraMode = message.mode === '3d' ? '3d' : '2.5d';
-        viewer?.setCameraMode(cameraMode);
         break;
       case 'reset':
         viewer?.focusRoom(null);
         viewer?.resetView(true);
         break;
       case 'deviceStates':
-        // 测试阶段默认只看界面：本地点亮 / 关闭后，别被宿主轮询回来的真机状态立刻抹掉。
-        if (realControl) viewer?.setDeviceStates(message.states ?? {});
+        // 真实控制下接受真机回读：本地点击后的状态由宿主轮询回来的实际值校正。
+        if (realControl && !previewOnly) viewer?.setDeviceStates(message.states ?? {});
         break;
       case 'curtainStates':
-        if (realControl) viewer?.setCurtainPositions(message.curtains ?? {});
+        if (realControl && !previewOnly) viewer?.setCurtainPositions(message.curtains ?? {});
         break;
       case 'plan':
         if (message.json) {
@@ -706,9 +883,9 @@ function applyPlan(plan: PlanDocument): void {
     return;
   }
 
-  const area = result.rooms.reduce((sum, room) => sum + room.area, 0);
-  const subtitle = (plan.Subtitle || '').trim() || `${Math.round(area)}㎡`;
-  planName.textContent = `${plan.Name} · ${subtitle}`;
+  // 标题下面不再挂面积：90㎡ 这类整段去掉，留自定义副标题，没有就只写方案名。
+  const subtitle = stripArea((plan.Subtitle || '').trim());
+  planName.textContent = subtitle ? `${plan.Name} · ${subtitle}` : plan.Name;
   planName.title = planName.textContent;
 
   deviceCount.textContent = String(result.deviceCount);
@@ -726,13 +903,19 @@ function applyPlan(plan: PlanDocument): void {
   viewer.setLabelsVisible(labelsOn);
   viewer.setDevicesVisible(devicesOn);
   viewer.setDoorsVisible(doorsOn);
+  // 切方案时如果开着 2.5D，直接落固定机位（不要在加载后另做一段动画）
+  viewer.setLock25D(locked25D, false);
   // 先按这套户型的包围盒取一次景，再套机位：否则换到更大的户型会贴脸
   viewer.resetView(false);
-  viewer.setCameraMode(cameraMode);
   btnLabels.classList.toggle('on', labelsOn);
   btnDevices.classList.toggle('on', devicesOn);
   syncSpaceSelection(null);
   tip.classList.remove('show');
+  hideRoomTip();
+  hideRoomGuide();
+  setDockOpen(false);
+  syncPreviewUi();
+  if (previewOnly && !previewGateShown) showPreviewGate();
 }
 
 function renderSpaces(plan: PlanDocument, rooms: RoomVisual[]): void {
@@ -751,7 +934,6 @@ function renderSpaces(plan: PlanDocument, rooms: RoomVisual[]): void {
     spaces = rooms.map((room, index) => ({
       key: room.spec.Id || `room:${index}`,
       name: room.name,
-      area: room.area,
       kind: room.spec.Id ? 'room' : 'label',
       roomId: room.spec.Id || undefined,
       x: room.center.x,
@@ -761,48 +943,81 @@ function renderSpaces(plan: PlanDocument, rooms: RoomVisual[]): void {
 
   roomList.textContent = '';
   roomButtons = spaces.map((space) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'room-item';
-    button.dataset.space = space.key;
-
-    const dot = document.createElement('span');
-    dot.className = 'room-dot';
-    const name = document.createElement('span');
-    name.className = 'room-name';
-    name.textContent = space.name;
-    const area = document.createElement('span');
-    area.className = 'room-area';
-    area.textContent = space.area ? `${space.area.toFixed(0)}㎡` : '';
-
-    button.append(dot, name, area);
-    button.addEventListener('click', () => {
-      if (focusedSpace === space.key) {
-        viewer?.focusRoom(null);
-        return;
-      }
-      if (space.kind === 'room' && space.roomId) {
-        viewer?.focusRoom(space.roomId);
-        return;
-      }
-      if (typeof space.x === 'number' && typeof space.z === 'number') {
-        suppressFocusCallback = true;
-        viewer?.focusPoint(space.x, space.z);
-        suppressFocusCallback = false;
-        focusedRoom = null;
-        syncSpaceSelection(space.key);
-      }
-    });
+    const button = createSpaceButton(space);
+    button.addEventListener('click', () => focusSpace(space));
     roomList.appendChild(button);
     return button;
   });
+
+  // 内嵌软件时左下角那枚房间胶囊用同一份 spaces：两边高亮永远一致。
+  // 点开后面板常驻，点房间只切聚焦，不替用户把列表收起来。
+  roomDockList.textContent = '';
+  dockButtons = spaces.map((space) => {
+    const button = createSpaceButton(space);
+    button.addEventListener('click', () => focusSpace(space));
+    roomDockList.appendChild(button);
+    return button;
+  });
+  roomDockCount.textContent = String(spaces.length);
+  roomDock.classList.toggle('empty', spaces.length === 0);
+}
+
+function createSpaceButton(space: SpaceEntry): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'room-item';
+  button.dataset.space = space.key;
+  button.title = '点击聚焦这间';
+
+  const dot = document.createElement('span');
+  dot.className = 'room-dot';
+  const name = document.createElement('span');
+  name.className = 'room-name';
+  name.textContent = space.name;
+
+  button.append(dot, name);
+  return button;
+}
+
+/** 点一间房：已聚焦就回到全屋，有独立房间就拉近，只有文字标签就按坐标聚焦。 */
+function focusSpace(space: SpaceEntry): void {
+  if (focusedSpace === space.key) {
+    viewer?.focusRoom(null);
+    return;
+  }
+  if (space.kind === 'room' && space.roomId) {
+    viewer?.focusRoom(space.roomId);
+    return;
+  }
+  if (typeof space.x === 'number' && typeof space.z === 'number') {
+    suppressFocusCallback = true;
+    viewer?.focusPoint(space.x, space.z);
+    suppressFocusCallback = false;
+    focusedRoom = null;
+    syncSpaceSelection(space.key);
+  }
+}
+
+function setDockOpen(open: boolean): void {
+  roomDock.classList.toggle('open', open);
+  roomDockBtn.setAttribute('aria-expanded', String(open));
 }
 
 function syncSpaceSelection(key: string | null): void {
   focusedSpace = key;
   for (const button of roomButtons) {
-    button.classList.toggle('active', button.dataset.space === key);
+    const active = button.dataset.space === key;
+    button.classList.toggle('active', active);
+    button.title = active ? '点击回到全屋' : '点击聚焦这间';
   }
+  for (const button of dockButtons) {
+    const active = button.dataset.space === key;
+    button.classList.toggle('active', active);
+    button.title = active ? '点击回到全屋' : '点击聚焦这间';
+  }
+  // 胶囊上直接写当前房间名：不用展开也知道正聚焦在哪一间。
+  const current = spaces.find((space) => space.key === key);
+  roomDockLabel.textContent = current ? current.name : '房间';
 }
 
 function syncHeightUi(height: number): void {
@@ -823,8 +1038,49 @@ function setNight(next: boolean): void {
   viewer?.setTheme(night);
 }
 
+function showRoomTip(label: RoomLabelInfo, x: number, y: number): void {
+  if (curtainDevice) return;
+  if (roomTipName.textContent !== label.name) roomTipName.textContent = label.name;
+  const hint = label.focused ? '点击回到全屋' : '点击聚焦';
+  if (roomTipHint.textContent !== hint) roomTipHint.textContent = hint;
+  roomTip.classList.toggle('focused', label.focused);
+  const left = Math.min(x, window.innerWidth - 190);
+  const top = Math.min(y, window.innerHeight - 72);
+  roomTip.style.left = `${Math.max(8, left)}px`;
+  roomTip.style.top = `${Math.max(8, top)}px`;
+  roomTip.classList.add('show');
+}
+
+function hideRoomTip(): void {
+  roomTip.classList.remove('show');
+}
+
+/** 一次性引导：只在第一次看到房间名时露一下，点任意处或几秒后收起。 */
+function showRoomGuide(): void {
+  if (roomGuideSeen) return;
+  roomGuideSeen = true;
+  writeStored(STORAGE_ROOM_GUIDE, '1');
+  window.clearTimeout(roomGuideTimer);
+  roomGuide.classList.add('show');
+  roomGuideTimer = window.setTimeout(() => roomGuide.classList.remove('show'), 4200);
+}
+
+function hideRoomGuide(): void {
+  if (!roomGuide.classList.contains('show')) return;
+  window.clearTimeout(roomGuideTimer);
+  roomGuide.classList.remove('show');
+}
+
+/** 房间名真正显示出来、且首屏遮罩已经收掉时，才轮得到这枚引导。 */
+function maybeShowRoomGuide(): void {
+  if (!viewer || !labelsOn || roomGuideSeen) return;
+  if (!loading.classList.contains('done')) return;
+  showRoomGuide();
+}
+
 function showDeviceTip(device: PlanDevice, x: number, y: number): void {
   if (curtainDevice) return;
+  hideRoomTip();
   tipName.textContent = deviceLabel(device);
   const layers = device.CurtainLayers?.length ?? 0;
   if (device.Icon === 'Curtain' && layers > 0) {
@@ -848,6 +1104,10 @@ function showToast(text: string): void {
 }
 
 async function openFile(file: File): Promise<void> {
+  if (previewOnly) {
+    showToast('样板间只做演示，请用顶部「方案」切换户型');
+    return;
+  }
   try {
     const text = await file.text();
     const plan = normalizePlan(JSON.parse(text));

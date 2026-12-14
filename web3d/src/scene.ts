@@ -28,11 +28,21 @@ export interface PlanLoadResult {
   cutHeight: number;
 }
 
+/** 悬停房间名时回传给页面的信息：名字 + 当前是否已聚焦。 */
+export interface RoomLabelInfo {
+  key: string;
+  name: string;
+  /** 这一间已经聚焦：再点一下会回到全屋。 */
+  focused: boolean;
+}
+
 export interface ViewerCallbacks {
   onDeviceHover?: (device: PlanDevice | null, clientX: number, clientY: number) => void;
   onDeviceChange?: (device: PlanDevice) => void;
   /** 点窗帘点位：场景不直接翻转，交给页面弹开 / 停 / 关控制卡。 */
   onDeviceMenu?: (device: PlanDevice, clientX: number, clientY: number) => void;
+  /** 悬停房间名：页面借这枚回调贴出「点击聚焦」的小提示；null 表示移开。 */
+  onLabelHover?: (label: RoomLabelInfo | null, clientX: number, clientY: number) => void;
   /** 房间名是唯一的聚焦入口：点名字才聚焦，点地板 / 空白不改变视角。 */
   onRoomFocus?: (roomId: string | null, labelKey: string | null) => void;
 }
@@ -60,6 +70,8 @@ export class FloorplanViewer {
   private labelsGroup: THREE.Group | null = null;
   private labelEntries: LabelEntry[] = [];
   private deviceLayer: DeviceLayer | null = null;
+  /** 设备按钮大小倍率：预览设置里调，重建场景时继续沿用。 */
+  private deviceScale = 1;
   private curtains: CurtainSystem | null = null;
   private curtainStateCache: Record<string, Record<string, number>> = {};
   private warmGroup: THREE.Group | null = null;
@@ -90,7 +102,11 @@ export class FloorplanViewer {
   private maxWallHeight = 2.7;
   private ceilingHeight = 2.7;
   private doorsVisible = true;
+  /** 锁定 2.5D：相机固定在俯视角度，只允许平移 / 缩放，不再响应旋转。 */
+  private locked25D = false;
   private verticalScale = 1;
+  /** 家具最多按真实尺寸建，不跟着剖切墙一起放大。 */
+  private furnitureScale = 1;
   private night = false;
   private focusedRoomId: string | null = null;
   private hoveredRoomId: string | null = null;
@@ -109,19 +125,21 @@ export class FloorplanViewer {
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
   private animation: CameraAnim | null = null;
+  /** 滚轮缩放的距离补间：只改半径，不动机位方向。 */
+  private zoomAnim: { from: number; to: number; start: number; duration: number } | null = null;
   private raf = 0;
   private down: { x: number; y: number; button: number } | null = null;
   private pointer = { x: 0, y: 0 };
   private disposed = false;
 
   /**
-   * 2.5D 机位：固定俯仰角，只允许绕 Y 轴转到 45° / 135° / 225° / 315° 四个正面，
-   * 用于软件内嵌时和原生 2.5D 总览保持同一种“移轴模型”观感。
+   * 聚焦房间时的俯视角：比全景更竖一些，房间轮廓一眼能认出来。
    */
-  private cameraMode: '3d' | '2.5d' = '3d';
-  private static readonly CAMERA_25D_POLAR = 58;
-  /** 聚焦房间时的俯视角：比全景更竖一些，房间轮廓一眼能认出来。 */
   private static readonly FOCUS_POLAR = 46;
+  /** 2.5D 锁定时相机从水平面往下压 30°；Three.js 的极角 = 90° - 俯角。 */
+  private static readonly VIEW_25D_ELEVATION = 30;
+  private static readonly VIEW_25D_POLAR = 90 - FloorplanViewer.VIEW_25D_ELEVATION;
+  private static readonly VIEW_25D_AZIMUTH = Math.PI / 4;
   private overviewDistance = 1;
 
   constructor(
@@ -132,6 +150,8 @@ export class FloorplanViewer {
       canvas,
       antialias: true,
       alpha: true,
+      // 设备按钮的毛玻璃底要从这块画布抓帧，必须保留绘制缓冲。
+      preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -154,7 +174,8 @@ export class FloorplanViewer {
 
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.075;
+    // 阻尼系数越小，松手后滑得越久；0.04 的收尾比默认 0.075 长出不少，停得更缓
+    this.controls.dampingFactor = 0.04;
     this.controls.screenSpacePanning = true;
     this.controls.minPolarAngle = 0.18;
     this.controls.maxPolarAngle = 1.46;
@@ -165,12 +186,6 @@ export class FloorplanViewer {
     this.controls.panSpeed = 0.8;
     this.controls.target.set(0, 0.55, 0);
     this.controls.addEventListener('change', () => this.updateWallCutaway());
-    // 2.5D 机位下松手后自动吸附到最近的正面，不把户型停在斜角
-    this.controls.addEventListener('end', () => {
-      if (this.cameraMode !== '2.5d') return;
-      if (this.focusedLabelKey) this.applyFocusPolar(FloorplanViewer.FOCUS_POLAR);
-      this.snapAzimuth();
-    });
 
     this.hemi = new THREE.HemisphereLight(0xd8e9ff, 0x516d99, 0.95);
     this.scene.add(this.hemi);
@@ -219,6 +234,9 @@ export class FloorplanViewer {
     );
     // 官方 3D Home 接近真实层高：把最矮的一套统一拉到设定层高。
     this.verticalScale = this.ceilingHeight / storedMax;
+    // 这里的 WallHeight 是剖切高度：墙可以按层高拉高，家具高度本身是真实尺寸，
+    // 再乘一次 verticalScale 会让 1.5m 的柜子变成 3.4m。放大时封顶 1，压缩时仍跟随。
+    this.furnitureScale = Math.min(1, this.verticalScale);
     this.maxWallHeight = storedMax * this.verticalScale;
     this.cutHeight = this.maxWallHeight;
     this.focusedRoomId = null;
@@ -264,7 +282,9 @@ export class FloorplanViewer {
 
     this.furnitureByRoom.clear();
     for (const f of plan.Furniture) {
-      const furn = buildFurniture(f, this.materials, this.maxWallHeight, this.verticalScale);
+      // 窗帘要跟墙一起拉到窗顶，不能按家具的真实高度缩成半截。
+      const scale = f.Kind === 'Curtain' ? this.verticalScale : this.furnitureScale;
+      const furn = buildFurniture(f, this.materials, this.maxWallHeight, scale);
       root.add(furn);
       const room = this.roomAt(f.X + f.W / 2, f.Y + f.D / 2);
       if (!room) continue;
@@ -293,6 +313,7 @@ export class FloorplanViewer {
     }, this.canvas);
     // 留下的设备层要按新层高重排挂高；新建的那份在构造时已经算好了，这里再对一次也无副作用。
     deviceLayer.setWallHeight(this.maxWallHeight);
+    deviceLayer.setScale(this.deviceScale);
     this.deviceLayer = deviceLayer;
     root.add(deviceLayer.group);
     root.add(deviceLayer.lightsGroup);
@@ -303,7 +324,7 @@ export class FloorplanViewer {
       maxX: b.maxX,
       minZ: b.centerZ - b.depth / 2,
       maxZ: b.centerZ + b.depth / 2,
-    }, root, (plan.RoomLabels ?? []).map((l) => ({ x: l.X, z: l.Y })));
+    }, root, (plan.RoomLabels ?? []).map((l) => ({ x: l.X, z: l.Y })), plan.Rooms.map((r) => r.Polygon));
 
     // 每盏灯配一个常驻点光源（强度 0 也算在场景里）：开灯只改 intensity，
     // 不增删灯、不改阴影配置，就不会触发材质重编译卡顿。
@@ -383,41 +404,6 @@ export class FloorplanViewer {
     this.overviewDistance = Math.min(1.6, Math.max(0.7, scale));
   }
 
-  /**
-   * 切换相机模式：
-   * - 3d：自由绕看，保留原来的俯仰范围；
-   * - 2.5d：俯仰锁在 58°，只允许绕 Y 轴按 45° 步进，右键平移关掉。
-   * 软件内嵌页默认进 2.5d，切回 3d 时恢复自由视角。
-   */
-  setCameraMode(mode: '3d' | '2.5d'): void {
-    this.cameraMode = mode;
-    if (mode === '2.5d') {
-      this.controls.enablePan = false;
-      const polar = this.focusedLabelKey || this.focusedRoomId
-        ? FloorplanViewer.FOCUS_POLAR
-        : FloorplanViewer.CAMERA_25D_POLAR;
-      this.controls.minPolarAngle = THREE.MathUtils.degToRad(polar);
-      this.controls.maxPolarAngle = this.controls.minPolarAngle;
-
-      const offset = this.camera.position.clone().sub(this.controls.target);
-      const radius = Math.hypot(offset.x, offset.z);
-      if (radius < 0.001) return;
-      const angle = this.snapAngle(Math.atan2(offset.x, offset.z));
-      const y = radius / Math.tan(THREE.MathUtils.degToRad(polar));
-      const pos = new THREE.Vector3(
-        this.controls.target.x + Math.sin(angle) * radius,
-        this.controls.target.y + y,
-        this.controls.target.z + Math.cos(angle) * radius,
-      );
-      this.animateCamera(pos, this.controls.target.clone(), 620);
-      return;
-    }
-
-    this.controls.enablePan = true;
-    this.controls.minPolarAngle = 0.18;
-    this.controls.maxPolarAngle = 1.46;
-  }
-
   /** 宿主回写真机开关态：只改状态和灯圈，不再回调宿主。 */
   setDeviceStates(states: Record<string, boolean>): void {
     this.deviceLayer?.setStates(states);
@@ -450,29 +436,6 @@ export class FloorplanViewer {
     };
   }
 
-  private snapAngle(angle: number): number {
-    const step = Math.PI / 2;
-    const base = Math.PI / 4;
-    return base + Math.round((angle - base) / step) * step;
-  }
-
-  private snapAzimuth(): void {
-    const offset = this.camera.position.clone().sub(this.controls.target);
-    const radius = Math.hypot(offset.x, offset.z);
-    if (radius < 0.001) return;
-    const angle = Math.atan2(offset.x, offset.z);
-    const snapped = this.snapAngle(angle);
-    const diff = Math.abs(Math.atan2(Math.sin(angle - snapped), Math.cos(angle - snapped)));
-    if (diff < 0.01) return;
-
-    const pos = new THREE.Vector3(
-      this.controls.target.x + Math.sin(snapped) * radius,
-      this.camera.position.y,
-      this.controls.target.z + Math.cos(snapped) * radius,
-    );
-    this.animateCamera(pos, this.controls.target.clone(), 320);
-  }
-
   setLabelsVisible(visible: boolean): void {
     if (this.labelsGroup) this.labelsGroup.visible = visible;
   }
@@ -481,7 +444,13 @@ export class FloorplanViewer {
     this.deviceLayer?.setVisible(visible);
   }
 
-  /** 层高：3D 墙体、家具、设备统一按这个高度归一化；改完原地重建，机位不动。 */
+  /** 设备按钮大小倍率：0.65×～1.6×，按钮和拾取区一起缩放，换户型后仍然生效。 */
+  setDeviceScale(scale: number): void {
+    this.deviceScale = Math.min(1.6, Math.max(0.65, scale));
+    this.deviceLayer?.setScale(this.deviceScale);
+  }
+
+  /** 层高：墙体、窗帘、设备按这个高度归一化；家具最多保持真实尺寸，不再跟着放大。 */
   setCeilingHeight(value: number): number {
     const next = THREE.MathUtils.clamp(value, 1.0, 3.0);
     if (Math.abs(next - this.ceilingHeight) < 0.001) return this.ceilingHeight;
@@ -509,6 +478,109 @@ export class FloorplanViewer {
       if (tag.doorLeaf || tag.doorFrame) object.visible = visible;
       else if (tag.doorFiller) object.visible = !visible;
     });
+  }
+
+  /**
+   * 锁定 / 解锁 2.5D：只把俯仰角夹到 30°，左右方位角照常能转，
+   * 缩放和平移也不受影响；关掉后恢复自由俯仰。
+   */
+  setLock25D(on: boolean, animated = true): void {
+    if (this.locked25D === on) {
+      this.applyLockBounds();
+      return;
+    }
+    this.locked25D = on;
+    if (!on) {
+      this.applyLockBounds();
+      this.controls.update();
+      return;
+    }
+    if (!this.bounds) {
+      this.applyLockBounds();
+      return;
+    }
+    this.alignTo25D(animated);
+    // 动画过程先不夹极角，等落地后再锁死，俯仰过渡才是顺的
+    if (!animated) this.applyLockBounds();
+  }
+
+  /** 锁定状态下把俯仰角固定住；解锁时还原正常范围。 */
+  private applyLockBounds(): void {
+    if (this.locked25D) {
+      const polar = THREE.MathUtils.degToRad(FloorplanViewer.VIEW_25D_POLAR);
+      this.controls.minPolarAngle = polar;
+      this.controls.maxPolarAngle = polar;
+      return;
+    }
+    this.controls.minPolarAngle = 0.18;
+    this.controls.maxPolarAngle = 1.46;
+  }
+
+  /** 只调整俯仰角到 2.5D（俯角 30°）：保持当前的左右朝向、距离和注视点。 */
+  private alignTo25D(animated: boolean): void {
+    if (!this.bounds) return;
+    const target = this.controls.target.clone();
+    const offset = this.camera.position.clone().sub(target);
+    const distance = THREE.MathUtils.clamp(
+      offset.length(),
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    const polar = THREE.MathUtils.degToRad(FloorplanViewer.VIEW_25D_POLAR);
+    const azimuth = this.currentAzimuth();
+    const horizontal = distance * Math.sin(polar);
+    const pos = new THREE.Vector3(
+      target.x + Math.sin(azimuth) * horizontal,
+      target.y + distance * Math.cos(polar),
+      target.z + Math.cos(azimuth) * horizontal,
+    );
+    if (animated) {
+      this.animateCamera(pos, target, 620, () => {
+        if (this.locked25D) this.applyLockBounds();
+      });
+      return;
+    }
+    this.animation = null;
+    this.camera.position.copy(pos);
+    this.controls.target.copy(target);
+    this.camera.lookAt(target);
+    this.controls.update();
+  }
+
+  /** 重置到整屋 2.5D：保留当前的左右朝向，只把俯仰固定到 30° 俯角。 */
+  private resetTo25DView(animated: boolean): void {
+    if (!this.bounds) return;
+    const b = this.bounds;
+    const polar = THREE.MathUtils.degToRad(FloorplanViewer.VIEW_25D_POLAR);
+    const azimuth = this.currentAzimuth();
+    const dist = Math.min(
+      this.controls.maxDistance,
+      this.fitFocusDistance(b.width, b.depth, FloorplanViewer.VIEW_25D_POLAR, azimuth, 4.6, 1.1) *
+        this.overviewDistance,
+    );
+    const target = new THREE.Vector3(b.centerX, 0.9, b.centerZ);
+    const horizontal = dist * Math.sin(polar);
+    const pos = new THREE.Vector3(
+      target.x + Math.sin(azimuth) * horizontal,
+      target.y + dist * Math.cos(polar),
+      target.z + Math.cos(azimuth) * horizontal,
+    );
+    if (animated) {
+      this.animateCamera(pos, target, 760);
+      return;
+    }
+    this.animation = null;
+    this.camera.position.copy(pos);
+    this.controls.target.copy(target);
+    this.camera.lookAt(target);
+    this.controls.update();
+  }
+
+  /** 当前水平朝向；机位退化时退回 45°，保证能算出合法坐标。 */
+  private currentAzimuth(): number {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const azimuth = Math.atan2(offset.x, offset.z);
+    return Number.isFinite(azimuth) ? azimuth : FloorplanViewer.VIEW_25D_AZIMUTH;
   }
 
   toggleDevice(id: string): void {
@@ -569,10 +641,17 @@ export class FloorplanViewer {
 
   resetView(animated = true): void {
     if (!this.bounds) return;
+    this.zoomAnim = null;
     this.focusedRoomId = null;
     this.focusedLabelKey = null;
     this.paintRooms();
     this.callbacks.onRoomFocus?.(null, null);
+
+    // 锁定 2.5D 时，重置 / 切方案都回到整屋俯视机位，左右朝向保留
+    if (this.locked25D) {
+      this.resetTo25DView(animated);
+      return;
+    }
 
     const b = this.bounds;
     const dist = Math.min(
@@ -581,32 +660,10 @@ export class FloorplanViewer {
     );
     const dir = new THREE.Vector3(1, 1.05, 1).normalize();
     const target = new THREE.Vector3(b.centerX, 0.95, b.centerZ);
-    let pos = target.clone().addScaledVector(dir, dist);
-    if (this.cameraMode === '2.5d') {
-      // 2.5D 的全景机位本来就锁在 58°：直接按这个俯角生成终点，
-      // 从聚焦的更竖视角回来时角度是连续转过去的，不会先被夹一下再跳。
-      const polar = THREE.MathUtils.degToRad(FloorplanViewer.CAMERA_25D_POLAR);
-      const azimuth = Math.atan2(dir.x, dir.z);
-      const horizontal = dist * Math.sin(polar);
-      pos = new THREE.Vector3(
-        target.x + Math.sin(azimuth) * horizontal,
-        target.y + dist * Math.cos(polar),
-        target.z + Math.cos(azimuth) * horizontal,
-      );
-    }
+    const pos = target.clone().addScaledVector(dir, dist);
     if (animated) {
-      if (this.cameraMode === '2.5d') {
-        const current = this.camera.position.clone().sub(this.controls.target);
-        const currentDeg = THREE.MathUtils.radToDeg(
-          Math.acos(THREE.MathUtils.clamp(current.y / Math.max(1e-4, current.length()), -1, 1)),
-        );
-        const overviewDeg = FloorplanViewer.CAMERA_25D_POLAR;
-        this.controls.minPolarAngle = THREE.MathUtils.degToRad(Math.min(currentDeg, overviewDeg));
-        this.controls.maxPolarAngle = THREE.MathUtils.degToRad(Math.max(currentDeg, overviewDeg));
-      }
-      this.animateCamera(pos, target, 820, () => this.restoreViewPolar());
+      this.animateCamera(pos, target, 820);
     } else {
-      this.restoreViewPolar();
       this.camera.position.copy(pos);
       this.controls.target.copy(target);
       this.camera.lookAt(target);
@@ -615,23 +672,55 @@ export class FloorplanViewer {
   }
 
   zoomIn(): void {
-    const dir = this.camera.position.clone().sub(this.controls.target);
-    const len = Math.max(this.controls.minDistance, dir.length() * 0.84);
-    this.camera.position.copy(this.controls.target).addScaledVector(dir.normalize(), len);
-    this.controls.update();
+    this.zoomByFactor(0.84);
   }
 
   zoomOut(): void {
-    const dir = this.camera.position.clone().sub(this.controls.target);
-    const len = Math.min(this.controls.maxDistance, dir.length() * 1.18);
-    this.camera.position.copy(this.controls.target).addScaledVector(dir.normalize(), len);
-    this.controls.update();
+    this.zoomByFactor(1.18);
+  }
+
+  /**
+   * 滚轮缩放：距离用缓出补间推到目标值，连续滚动会累计目标，
+   * 不会一格一格硬跳，也不会因为最后一格来得晚被截断。
+   */
+  private zoomByFactor(factor: number, duration = 560): void {
+    const now = performance.now();
+    const current = this.currentDistance();
+    const base = this.zoomAnim ? this.zoomAnim.to : current;
+    const next = THREE.MathUtils.clamp(
+      base * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    if (Math.abs(next - base) < 0.0005) return;
+    // 滚轮接管镜头：取消正在飞的聚焦 / 重置动画，避免两套补间抢机位
+    this.animation = null;
+    // 若刚打开 2.5D、俯仰过渡还没落地就被滚轮打断，这里把极角锁补上
+    if (this.locked25D) this.applyLockBounds();
+
+    if (!this.zoomAnim) {
+      this.zoomAnim = { from: current, to: next, start: now, duration };
+      return;
+    }
+
+    // 补间接近尾声时从当前位置续一段，保证新目标仍走完整的缓出
+    if (now - this.zoomAnim.start > this.zoomAnim.duration * 0.72) {
+      this.zoomAnim = { from: current, to: next, start: now, duration };
+      return;
+    }
+    this.zoomAnim.to = next;
+  }
+
+  /** 相机到注视点的当前距离。 */
+  private currentDistance(): number {
+    return this.camera.position.distanceTo(this.controls.target);
   }
 
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('wheel', this.onWheel, { capture: true } as EventListenerOptions);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
@@ -847,7 +936,7 @@ export class FloorplanViewer {
     });
   }
 
-  /** 家具主题基色：白天用原色，夜里统一收成冷蓝单色，只保留明度关系。 */
+  /** 家具主题基色：白天用原色，夜里收成同一套深灰，只保留明度关系。 */
   private applyFurnitureBase(mat: THREE.MeshStandardMaterial): void {
     if (!mat.userData.dayColor) mat.userData.dayColor = mat.color.clone();
     const day = mat.userData.dayColor as THREE.Color;
@@ -859,12 +948,11 @@ export class FloorplanViewer {
       const hsl = { h: 0, s: 0, l: 0 };
       // 用 sRGB 的 HSL 算，数值才和肉眼看到的深浅对得上。
       day.getHSL(hsl, THREE.SRGBColorSpace);
-      // 夜景是深蓝灰的玻璃盒：保留一点白天的冷暖差，体块才分得开。
-      // 暗色参考图里未开灯家具是海军蓝阶（沙发 #293359、柜体 #6674A6、门 #5E709E），
-      // 明度铺到 16%–50%，色相统一往 223° 靠，饱和度留一点蓝味。
+      // 夜景是深蓝灰的玻璃盒，但家具本身是灰色极简：不再整体染成海军蓝，
+      // 只留一丝冷调，明度铺到 12%–38%，体块靠深浅关系分开。
       mat.userData.nightColor = new THREE.Color().setHSL(
-        THREE.MathUtils.lerp(hsl.h, 0.62, 0.85),
-        THREE.MathUtils.clamp(hsl.s * 0.95 + 0.05, 0.14, 0.32),
+        THREE.MathUtils.lerp(hsl.h, 0.62, 0.4),
+        THREE.MathUtils.clamp(hsl.s * 0.5 + 0.02, 0.02, 0.08),
         THREE.MathUtils.clamp(0.04 + hsl.l * 0.46, 0.12, 0.38),
         THREE.SRGBColorSpace,
       );
@@ -1033,23 +1121,12 @@ export class FloorplanViewer {
     depth: number,
     minDist: number,
   ): void {
-    const polarDeg = FloorplanViewer.FOCUS_POLAR;
+    const polarDeg = this.locked25D ? FloorplanViewer.VIEW_25D_POLAR : FloorplanViewer.FOCUS_POLAR;
     const polar = THREE.MathUtils.degToRad(polarDeg);
-    // 2.5D 固定俯角：动画过程中先把上下限放宽到「当前角 ↔ 目标角」，
-    // 让镜头平滑地竖起来；落位后再锁死在目标俯角，不会中途被夹回来跳一下。
-    if (this.cameraMode === '2.5d') {
-      const current = this.camera.position.clone().sub(this.controls.target);
-      const currentDeg = THREE.MathUtils.radToDeg(
-        Math.acos(THREE.MathUtils.clamp(current.y / Math.max(1e-4, current.length()), -1, 1)),
-      );
-      this.controls.minPolarAngle = THREE.MathUtils.degToRad(Math.min(currentDeg, polarDeg));
-      this.controls.maxPolarAngle = THREE.MathUtils.degToRad(Math.max(currentDeg, polarDeg));
-    }
 
     const offset = this.camera.position.clone().sub(this.controls.target);
     let azimuth = Math.atan2(offset.x, offset.z);
     if (!Number.isFinite(azimuth)) azimuth = Math.PI / 4;
-    if (this.cameraMode === '2.5d') azimuth = this.snapAngle(azimuth);
 
     const dist = this.fitFocusDistance(width, depth, polarDeg, azimuth, minDist);
     const horizontal = dist * Math.sin(polar);
@@ -1058,7 +1135,7 @@ export class FloorplanViewer {
       target.y + dist * Math.cos(polar),
       target.z + Math.cos(azimuth) * horizontal,
     );
-    this.animateCamera(pos, target, 740, () => this.applyFocusPolar(polarDeg));
+    this.animateCamera(pos, target, 740);
   }
 
   /** 房间是躺在地面上的矩形：按当前朝向和俯角换算它在屏幕上真正占的宽 / 高。 */
@@ -1083,26 +1160,13 @@ export class FloorplanViewer {
     return Math.max(min, Math.max(dv, dh) * padding + 0.9);
   }
 
-  private applyFocusPolar(deg: number): void {
-    if (this.cameraMode !== '2.5d') return;
-    const polar = THREE.MathUtils.degToRad(deg);
-    this.controls.minPolarAngle = polar;
-    this.controls.maxPolarAngle = polar;
-  }
-
-  private restoreViewPolar(): void {
-    if (this.cameraMode !== '2.5d') return;
-    const polar = THREE.MathUtils.degToRad(FloorplanViewer.CAMERA_25D_POLAR);
-    this.controls.minPolarAngle = polar;
-    this.controls.maxPolarAngle = polar;
-  }
-
   private animateCamera(
     toPos: THREE.Vector3,
     toTarget: THREE.Vector3,
     duration: number,
     done?: () => void,
   ): void {
+    this.zoomAnim = null;
     this.animation = {
       fromPos: this.camera.position.clone(),
       fromTarget: this.controls.target.clone(),
@@ -1112,6 +1176,11 @@ export class FloorplanViewer {
       duration,
       done,
     };
+  }
+
+  /** 缓出（三次）：起步就走，越到后面越慢，最后一段慢慢贴住目标。 */
+  private static easeOutCubic(t: number): number {
+    return 1 - Math.pow(1 - t, 3);
   }
 
   /**
@@ -1155,6 +1224,8 @@ export class FloorplanViewer {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.onResize);
+    // 捕获阶段先接滚轮：画布上的缩放不再交给 OrbitControls 直接推距离
+    window.addEventListener('wheel', this.onWheel, { passive: false, capture: true });
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
@@ -1162,6 +1233,21 @@ export class FloorplanViewer {
   }
 
   private onResize = (): void => this.resize();
+
+  /** 只接管落在 3D 画布上的滚轮；房间列表、设置菜单等浮层照常滚动。 */
+  private onWheel = (event: WheelEvent): void => {
+    if (event.target !== this.canvas || !this.bounds) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    let delta = event.deltaY;
+    if (event.deltaMode === 1) delta *= 16;
+    else if (event.deltaMode === 2) delta *= window.innerHeight;
+    // 触控板惯性可能一帧给几百：夹住单次输入，剩下的交给连续事件累计
+    delta = THREE.MathUtils.clamp(delta, -240, 240);
+    if (Math.abs(delta) < 0.01) return;
+    this.zoomByFactor(Math.pow(0.9, -delta / 100));
+  };
 
   private resize(): void {
     const width = window.innerWidth;
@@ -1173,6 +1259,7 @@ export class FloorplanViewer {
 
   private onPointerDown = (event: PointerEvent): void => {
     this.animation = null;
+    if (this.locked25D) this.applyLockBounds();
     this.controls.enabled = true;
     this.down = { x: event.clientX, y: event.clientY, button: event.button };
     if (event.button === 0) this.canvas.classList.add('dragging');
@@ -1183,6 +1270,8 @@ export class FloorplanViewer {
     this.pointer.y = event.clientY;
     if (event.buttons !== 0) {
       this.callbacks.onDeviceHover?.(null, event.clientX, event.clientY);
+      // 拖动视角时房间名提示跟着收起，别挡着拖拽。
+      this.callbacks.onLabelHover?.(null, event.clientX, event.clientY);
       return;
     }
     this.updateHover(event.clientX, event.clientY);
@@ -1209,6 +1298,7 @@ export class FloorplanViewer {
     this.deviceLayer?.setHover(null);
     this.paintRooms();
     this.callbacks.onDeviceHover?.(null, 0, 0);
+    this.callbacks.onLabelHover?.(null, 0, 0);
   };
 
   private handleClick(x: number, y: number): void {
@@ -1253,6 +1343,14 @@ export class FloorplanViewer {
 
     this.canvas.classList.toggle('pointing', !!device || !!label);
     this.callbacks.onDeviceHover?.(device, x, y);
+    // 悬停房间名时给出「可以点」的说明；聚焦后再悬停提示改成退回全屋。
+    this.callbacks.onLabelHover?.(
+      label
+        ? { key: label.key, name: label.name, focused: label.key === this.focusedLabelKey }
+        : null,
+      x,
+      y,
+    );
   }
 
   private pick(x: number, y: number): { device: PlanDevice | null; label: LabelEntry | null } {
@@ -1292,10 +1390,11 @@ export class FloorplanViewer {
   private loop = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
+    const now = performance.now();
 
     if (this.animation) {
       const a = this.animation;
-      const t = Math.min(1, (performance.now() - a.start) / a.duration);
+      const t = Math.min(1, (now - a.start) / a.duration);
       const e = 1 - Math.pow(1 - t, 3);
       this.camera.position.lerpVectors(a.fromPos, a.toPos, e);
       this.controls.target.lerpVectors(a.fromTarget, a.toTarget, e);
@@ -1304,6 +1403,21 @@ export class FloorplanViewer {
         this.animation = null;
         a.done?.();
       }
+    }
+
+    // 滚轮缩放：只沿当前视线方向改距离，俯仰和左右朝向都不动
+    if (this.zoomAnim) {
+      const z = this.zoomAnim;
+      const t = Math.min(1, (now - z.start) / z.duration);
+      const e = FloorplanViewer.easeOutCubic(t);
+      const dist = z.from + (z.to - z.from) * e;
+      const dir = this.camera.position.clone().sub(this.controls.target);
+      const len = dir.length();
+      if (len > 0.0001) {
+        dir.multiplyScalar(dist / len);
+        this.camera.position.copy(this.controls.target).add(dir);
+      }
+      if (t >= 1) this.zoomAnim = null;
     }
 
     this.controls.update();
@@ -1328,6 +1442,13 @@ export class FloorplanViewer {
     this.updateLabelScale();
     this.curtains?.update(performance.now());
     this.renderer.render(this.scene, this.camera);
+    // 画完立刻抓帧给按钮做真实毛玻璃；放在 render 后同一帧，缓冲还没被合成清掉。
+    // 抓帧失败（例如画布被跨域纹理污染）就维持 CSS 兜底底色，不影响主渲染循环。
+    try {
+      this.deviceLayer?.captureFrost(this.canvas);
+    } catch {
+      /* 毛玻璃只是装饰，失败不打断渲染 */
+    }
   };
 }
 

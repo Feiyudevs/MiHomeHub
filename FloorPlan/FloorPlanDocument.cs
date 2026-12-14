@@ -25,7 +25,7 @@ public sealed class FloorPlanDocument
     public string Name { get; set; } = "我的户型";
     public string Subtitle { get; set; } = "";
 
-    /// <summary>户型边界（米）。仅决定 2.5D 视野与底座范围。</summary>
+    /// <summary>户型边界（米）。决定 3D 视野与底座范围。</summary>
     public double MinX { get; set; }
     public double MinY { get; set; }
     public double Width { get; set; } = 8;
@@ -33,7 +33,7 @@ public sealed class FloorPlanDocument
     public double WallHeight { get; set; } = 2.7;
     public bool FastGlass { get; set; } = true;
 
-    /// <summary>2.5D 里玻璃墙 / 门扇的磨砂（模糊）效果：关掉就是一块平整的半透明玻璃，省一次全屏模糊。</summary>
+    /// <summary>旧方案文件里的磨砂开关：读入时保留，3D 画布不再使用。</summary>
     public bool WallBlur { get; set; } = true;
 
     /// <summary>大门门扇颜色：false 浅色（白），true 深色（黑）。室内门不受影响。</summary>
@@ -649,11 +649,11 @@ public sealed class FloorPlanDocument
 
         foreach (var f in Furniture)
         {
-            // 2.5D 是齐层高的剖切视图：家具统一压到层高，别让柜子、窗帘顶出墙一截变成白柱子。
+            // 3D 里家具统一按层高归一化，别让柜子、窗帘顶出墙一截变成白柱子。
             // 灯具这种挂在顶上的还留在原位（它只在 Z 上高高挂起，H 本身很小，压不到）。
             var h = Math.Min(f.H, WallHeight);
 
-            // 贴着墙中线的老数据在这里往墙面上让半个墙厚：2D 里看不出来，2.5D 里是明显的穿墙
+            // 贴着墙中线的老数据在这里往墙面上让半个墙厚：2D 里看不出来，3D 里是明显的穿墙
             var placed = new FurnitureDto
             {
                 Kind = f.Kind,
@@ -671,7 +671,7 @@ public sealed class FloorPlanDocument
             PushFurnitureOutOfWalls(placed);
 
             // 家具颜色统一按色板走，不读方案里存的原色：
-            // 所有方案在 2.5D 里都是同一套木作 / 织物 / 家电配色，不会一套发黄一套发灰。
+            // 所有方案在 3D 里都是同一套木作 / 织物 / 家电配色，不会一套发黄一套发灰。
             var kind = ParseEnum(f.Kind, FurnitureKind.Bed);
             scene.Furniture.Add(new FurnitureSpec(
                 kind,
@@ -798,7 +798,7 @@ public sealed class FloorPlanDocument
     /// <summary>
     /// 把家具从墙里推出来：只处理「半个墙厚」级别的浅重叠（贴在墙中线上放好的那种），
     /// 位移超过多半块墙就不动，免得把真的拖过界的东西甩到房间另一头。
-    /// 2.5D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
+    /// 3D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
     /// </summary>
     public bool PushFurnitureOutOfWalls(FurnitureDto f)
     {
@@ -981,19 +981,128 @@ public sealed class FloorPlanDocument
 
     public static FloorPlanDocument Load(string path) => FromJson(File.ReadAllText(path));
 
-    /// <summary>读取默认户型文件；不存在时从内置样张生成一份。</summary>
+    /// <summary>
+    /// 读取默认户型文件；不存在时从内置「云汀样板间」生成一份。
+    /// 如果文件还是最早那套内置样张（数量与独有区域 id 都对得上），升级后直接换成样板间；
+    /// 换之前先留一份 floorplan.legacy.json，用户自己改过、另存过的方案不动。
+    /// 已经是样板间、但还停在「没门 + 茶几横放」那一版的，就地补门洞、转茶几，其余内容原样保留。
+    /// </summary>
     public static FloorPlanDocument LoadDefault()
     {
         var path = DefaultPath;
         if (File.Exists(path))
         {
-            try { return Load(path); }
+            try
+            {
+                var existing = Load(path);
+                if (!IsLegacyBuiltInSample(existing))
+                {
+                    // 升级只补门洞、转茶几；万一没对上就原样返回，绝不能因为升级失手把整份方案当成坏文件重生成
+                    var upgraded = false;
+                    try { upgraded = UpgradeBuiltInShowroom(existing); } catch { /* 对不上就保持原样 */ }
+                    if (upgraded)
+                    {
+                        // 升级前留一份原件，已经有了就不覆盖，免得把更早的备份冲掉
+                        var backup = Path.Combine(AppPaths.Dir, "floorplan.prev-showroom.json");
+                        try { if (!File.Exists(backup)) File.Copy(path, backup); } catch { /* 备份失败不拦升级 */ }
+                        try { existing.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
+                    }
+                    return existing;
+                }
+
+                try { File.Copy(path, Path.Combine(AppPaths.Dir, "floorplan.legacy.json"), overwrite: true); } catch { }
+                var replaced = FromScene(FloorPlanSamples.CreateShowroom());
+                try { replaced.Save(path); } catch { /* 写不进去就先用内存里这份 */ }
+                return replaced;
+            }
             catch { /* 文件损坏则重新生成 */ }
         }
-        var doc = FromScene(FloorPlanSamples.CreateZiJingC2());
+        var doc = FromScene(FloorPlanSamples.CreateShowroom());
         try { doc.Save(path); } catch { /* 首次生成失败不阻塞 */ }
         return doc;
     }
+
+    /// <summary>
+    /// 样板间第一次修订：主卧 / 次卧 / 厨房 / 卫生间 / 儿童房原来只是两段墙之间的空档，
+    /// 3D 里一扇室内门都生不出来；这里把两段并回一整面墙，中间留真正的门洞。
+    /// 只认原始那套墙线，用户自己编辑过的地方不动；改完返回 true。
+    /// </summary>
+    private static bool UpgradeBuiltInShowroom(FloorPlanDocument doc)
+    {
+        if (!string.Equals(doc.Name, "云汀样板间", StringComparison.Ordinal)) return false;
+        var changed = false;
+
+        changed |= MergeDoor(doc, true, 3.8, (0, 1.2), (2.1, 3.8), 1.2, 2.1);      // 主卧
+        changed |= MergeDoor(doc, true, 3.8, (3.8, 4.6), (5.5, 7.2), 4.6, 5.5);    // 次卧
+        changed |= MergeDoor(doc, true, 2.8, (7.2, 7.5), (8.4, 9.4), 7.5, 8.4);    // 厨房
+        changed |= MergeDoor(doc, true, 5.0, (0, 1.4), (2.2, 3.4), 1.4, 2.2);      // 卫生间
+        changed |= MergeDoor(doc, false, 3.4, (7.2, 8.2), (9.1, 10.2), 8.2, 9.1); // 儿童房
+
+        // 客厅茶几：原来长边和沙发垂直，转成和沙发平行；中心点不动，还在吊灯正下方
+        foreach (var f in doc.Furniture)
+        {
+            if (!string.Equals(f.Kind, "CoffeeTable", StringComparison.Ordinal)) continue;
+            if (Math.Abs(f.X - 4.75) > 0.01 || Math.Abs(f.Y - 6.95) > 0.01) continue;
+            if (Math.Abs(f.W - 0.85) > 0.01 || Math.Abs(f.D - 0.55) > 0.01) continue;
+            f.X = 4.90;
+            f.Y = 6.80;
+            f.W = 0.55;
+            f.D = 0.85;
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    private static bool MergeDoor(
+        FloorPlanDocument doc,
+        bool alongX,
+        double at,
+        (double From, double To) left,
+        (double From, double To) right,
+        double doorFrom,
+        double doorTo)
+    {
+        var a = doc.Walls.FirstOrDefault(w => IsSameWall(w, alongX, at, left.From, left.To));
+        var b = doc.Walls.FirstOrDefault(w => IsSameWall(w, alongX, at, right.From, right.To));
+        if (a is null || b is null || ReferenceEquals(a, b)) return false;
+
+        a.From = Math.Min(left.From, right.From);
+        a.To = Math.Max(left.To, right.To);
+        a.Openings ??= new();
+        a.Openings.RemoveAll(o => string.Equals(o.Kind, "Door", StringComparison.OrdinalIgnoreCase));
+        a.Openings.Add(new OpeningDto
+        {
+            From = doorFrom,
+            To = doorTo,
+            Sill = 0,
+            Top = 2.05,
+            Kind = "Door",
+            Category = OpeningDto.CategoryInnerDoor
+        });
+        doc.Walls.Remove(b);
+        return true;
+    }
+
+    private static bool IsSameWall(
+        WallDto wall,
+        bool alongX,
+        double at,
+        double from,
+        double to) =>
+        wall.AlongX == alongX &&
+        Math.Abs(wall.At - at) < 0.01 &&
+        Math.Abs(Math.Min(wall.From, wall.To) - Math.Min(from, to)) < 0.01 &&
+        Math.Abs(Math.Max(wall.From, wall.To) - Math.Max(from, to)) < 0.01;
+
+    /// <summary>最早那套内置样张的结构签名：房间 / 墙 / 家具 / 设备数量与两个独有区域 id 全对上才认定。</summary>
+    private static bool IsLegacyBuiltInSample(FloorPlanDocument doc) =>
+        doc.Rooms.Count == 21 &&
+        doc.Walls.Count == 64 &&
+        doc.Furniture.Count == 73 &&
+        doc.Devices.Count == 14 &&
+        doc.Rooms.Any(r => string.Equals(r.Id, "ac_platform", StringComparison.Ordinal)) &&
+        doc.Rooms.Any(r => string.Equals(r.Id, "side_bay", StringComparison.Ordinal));
 
     /// <summary>空户型：给定尺寸，无房间。</summary>
     public static FloorPlanDocument CreateBlank(double width = 10, double depth = 9) => new()

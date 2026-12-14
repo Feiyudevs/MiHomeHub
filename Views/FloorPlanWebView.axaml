@@ -4,7 +4,7 @@
     xmlns:controls="clr-namespace:MiHomeHub.Controls"
     x:Class="MiHomeHub.Views.FloorPlanWebView">
 
-    <!-- 内嵌 3D 画布：直接铺在 2.5D 预览上面（原生工具条留在预览页自己身上），
+    <!-- 内嵌 3D 画布：直接铺在总览页内容区里（原生工具条留在总览页自己身上），
          网页在 embed=1 下会收起自身顶栏 / 房间栏，只留 Three.js 画面。
          Avalonia 的 ClipToBounds 裁不到 WebView2 原生子窗口，给窗口裁形状也走不通：
          区域挖出来的洞父窗口不重绘，露出来是纯黑。所以底边两个圆角交给网页自己裁

@@ -85,7 +85,7 @@
                     <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
                     <!-- 户型编辑器底板：与画布地面同一支颜色，工具栏 / 侧栏直接铺在画布底色上，
                          中间不再夹一层浅灰面板色 -->
-                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#0A0A0B"/>
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#10142A"/>
                     <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
                          不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
                     <Color x:Key="PanelTopFadeColor">#FF0E1014</Color>
@@ -620,7 +620,7 @@
                     <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#4E566A"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
                     <!-- 户型编辑器底板：与浅色画布地面同色，工具栏 / 侧栏不再另铺一层 -->
-                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#E8E9EB"/>
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#EEEFF7"/>
                     <Color x:Key="PanelTopFadeColor">#FFF7F9FC</Color>
                     <Color x:Key="PanelTopFadeClearColor">#00F7F9FC</Color>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>

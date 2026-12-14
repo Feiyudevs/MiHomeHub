@@ -12,7 +12,7 @@ using MiHomeHub.Models;
 
 namespace MiHomeHub.Views;
 
-/// <summary>户型工作区里的两页；3D 不再单独占一页，直接在 2.5D 预览位原地铺开。</summary>
+/// <summary>户型工作区里的两页：3D 总览和户型编辑器。</summary>
 public enum FloorPlanPage
 {
     Overview,
@@ -20,14 +20,14 @@ public enum FloorPlanPage
 }
 
 /// <summary>
-/// 户型工作区：把 2.5D 总览和户型编辑器收进主界面，在主内容区里换页而不是另开窗口。
+/// 户型工作区：把 3D 总览和户型编辑器收进主界面，在主内容区里换页而不是另开窗口。
 /// 维护一个很浅的返回栈：总览 → 编辑器 → 预览回总览，左上角「返回」逐级退回，
 /// 回到栈底再按返回就通知主界面把整个工作区收起来（回到原来的页）。
 /// </summary>
 public partial class FloorPlanWorkspaceView : UserControl
 {
     private readonly List<FloorPlanPage> _stack = new();
-    private FloorPlanDemoView? _overview;
+    private FloorPlanOverviewView? _overview;
     private FloorPlanEditorView? _editor;
 
     /// <summary>栈底再退一步：主界面把本工作区藏起来。</summary>
@@ -100,13 +100,13 @@ public partial class FloorPlanWorkspaceView : UserControl
     }
 
     /// <summary>
-    /// 收起工作区时调用：两页的离屏大图都还给系统。
+    /// 收起工作区时调用：3D 画布先收起来，编辑器离屏大图还给系统。
     /// 页面对象本身留着（下次打开不用重建控件树），只是不再占着几十兆位图。
     /// </summary>
     public void ReleaseCaches()
     {
         _cachesReleased = true;
-        _overview?.ReleaseRenderCache();
+        _overview?.ReleaseCaches();
         _editor?.ReleaseViewCache();
     }
 
@@ -163,8 +163,12 @@ public partial class FloorPlanWorkspaceView : UserControl
         // 不等那 700ms 自动保存防抖——预览切回来就是最新一版，机位保持不动。
         if (page == FloorPlanPage.Overview && overview is not null && editor is not null)
         {
-            overview.AdoptScene(editor.CommitScene());
-            overview.UsePlanName(editor.CurrentPlanName);   // 空白户型首次落盘后名字也跟着换
+            // 新建方案还没动过任何东西：不落盘，也不拿空白画面覆盖预览里原来那套
+            if (!editor.IsUntouchedNewPlan)
+            {
+                overview.AdoptScene(editor.CommitScene());
+                overview.UsePlanName(editor.CurrentPlanName);   // 空白户型首次落盘后名字也跟着换
+            }
         }
 
         if (overview is not null) overview.IsVisible = page == FloorPlanPage.Overview;
@@ -198,17 +202,24 @@ public partial class FloorPlanWorkspaceView : UserControl
         }
     }
 
-    private FloorPlanDemoView EnsureOverview()
+    private FloorPlanOverviewView EnsureOverview()
     {
         if (_overview is not null) return _overview;
 
-        var view = new FloorPlanDemoView { IsVisible = false };
+        var view = new FloorPlanOverviewView { IsVisible = false };
         view.DevicePowerController = _devicePowerController;
         view.DevicePowerState = _devicePowerState;
         view.CurtainPositionProvider = _curtainPositionProvider;
         view.CurtainMotorController = _curtainMotorController;
         view.BackRequested += (_, _) => GoBack();
         view.EditRequested += (_, _) => Go(FloorPlanPage.Editor);
+        // 方案下拉里的「新建方案」：先切到编辑器页，再开一套空白户型（不改动就不落盘）
+        view.NewPlanRequested += (_, _) =>
+        {
+            var editor = EnsureEditor();
+            Go(FloorPlanPage.Editor);
+            editor.NewBlankPlan();
+        };
         Root.Children.Add(view);
         _overview = view;
         return view;
@@ -221,14 +232,6 @@ public partial class FloorPlanWorkspaceView : UserControl
         var view = new FloorPlanEditorView { IsVisible = false };
         view.DeviceListProvider = _deviceListProvider;
         view.BackRequested += (_, _) => GoBack();
-        // 点「2.5D 预览」：把当前户型推给总览，再切到那一页（返回时回到编辑器继续画）
-        view.PreviewRequested = scene =>
-        {
-            var overview = EnsureOverview();
-            overview.ApplyScene(scene);
-            overview.UsePlanName(view.CurrentPlanName);   // 预览停留在刚编的这套，方案名跟着走
-            Go(FloorPlanPage.Overview);
-        };
         // 保存 / 切方案只做静默同步：总览这一页在前台才跟着换，不打断手上的编辑
         view.SceneCommitted = scene =>
         {

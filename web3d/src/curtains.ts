@@ -6,14 +6,14 @@ import { Materials } from './materials';
  * 3D 落地窗帘：每个窗洞都挂一幅帘子。
  *
  * - 布帘 / 纱帘按最近的窗帘点位来：点位只有一层就单层布帘，两层就是布帘 + 纱帘；
- * - 附近没有窗帘点位的窗洞也挂一幅合拢的布帘，和 2.5D 的处理一致；
+ * - 附近没有窗帘点位的窗洞也挂一幅合拢的布帘，和平面预览的处理一致；
  * - 两片帘布从中线合拢的位置各自收到洞口两侧，开合按设备状态做缓动动画。
  */
 
 type CurtainRole = 'Blackout' | 'Sheer';
 export type CurtainCommand = 'open' | 'pause' | 'close';
 
-/** 窗帘点位离窗洞多远以内才算这扇窗的帘子（和 2.5D 总览同口径）。 */
+/** 窗帘点位离窗洞多远以内才算这扇窗的帘子（和平面预览同口径）。 */
 const MATCH_DISTANCE = 2.2;
 const TRAVEL_DURATION = 6000;
 /** 本地开 / 关指令后，先按本地动画走，别被宿主晚到的旧开合度拉回去。 */
@@ -506,7 +506,7 @@ function nearestCurtain(
 
 /**
  * 帘层：布帘在前、纱帘在后。老点位没有帘层字段时按单层布帘处理，
- * 与 2.5D 的兜底逻辑一致。
+ * 与平面预览的兜底逻辑一致。
  */
 function layerRoles(device: PlanDevice | null): CurtainRole[] {
   const roles = new Set<CurtainRole>();

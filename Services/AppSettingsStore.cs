@@ -110,23 +110,21 @@ public static class AppSettingsStore
 
     /// <summary>
     /// 当前选中的户型方案名（空 = 内置「默认户型」）。
-    /// 2.5D 总览与户型编辑器共用这一份：预览看的是哪套，下次启动、点「编辑户型」进去也都还是那套。
+    /// 3D 总览与户型编辑器共用这一份：预览看的是哪套，下次启动、点「编辑户型」进去也都还是那套。
     /// </summary>
     public static string FloorPlanPlan { get; private set; } = "";
 
-    /// <summary>2.5D 总览顶栏的四个开关，下次打开保持上次的样子。</summary>
+    /// <summary>3D 总览顶栏的显示开关，下次打开保持上次的样子。</summary>
     public static bool FloorPlanShowDevices { get; private set; } = true;
     public static bool FloorPlanShowLabels { get; private set; } = true;
+    /// <summary>3D 户型总览是否显示门扇和门套，默认显示，下次打开保持上次的样子。</summary>
     public static bool FloorPlanShowDoors { get; private set; } = true;
+
+    /// <summary>3D 总览是否锁定在 2.5D 俯视（只能平移 / 缩放，不能旋转）。</summary>
+    public static bool FloorPlanLock25D { get; private set; }
 
     /// <summary>3D 视图的层高（米）：墙体、家具、设备按它归一化。</summary>
     public static double FloorPlanCeiling { get; private set; } = 2.7;
-
-    /// <summary>上次在总览位铺的是不是 3D 画布：记下来，下次进总览默认还是那个状态。</summary>
-    public static bool FloorPlanWeb3D { get; private set; }
-
-    /// <summary>墙体模糊：null = 还没选过（跟随方案），true / false = 用户在总览里定过的。</summary>
-    public static bool? FloorPlanWallBlur { get; private set; }
 
     /// <summary>户型编辑器画布的显示开关：这一层画不画只看本机，和户型文件无关。</summary>
     public static bool FloorPlanEditorShowGrid { get; private set; } = true;
@@ -870,13 +868,10 @@ public static class AppSettingsStore
                 FloorPlanShowLabels = fpsl.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanShowDoors", out var fpsdr))
                 FloorPlanShowDoors = fpsdr.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("floorPlanLock25D", out var fpl25))
+                FloorPlanLock25D = fpl25.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("floorPlanCeiling", out var fpch) && fpch.ValueKind == JsonValueKind.Number)
                 FloorPlanCeiling = Math.Clamp(fpch.GetDouble(), 1.0, 3.0);
-            if (root.TryGetProperty("floorPlanWeb3D", out var fp3d))
-                FloorPlanWeb3D = fp3d.ValueKind == JsonValueKind.True;
-            if (root.TryGetProperty("floorPlanWallBlur", out var fpwb) &&
-                fpwb.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                FloorPlanWallBlur = fpwb.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("floorPlanEditorShowGrid", out var fpeg))
                 FloorPlanEditorShowGrid = fpeg.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("floorPlanEditorShowFurniture", out var fpef))
@@ -1464,10 +1459,11 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>2.5D 顶栏：显不显示设备圆点 / 房间名标签 / 门扇。</summary>
+    /// <summary>3D 总览顶栏：显不显示设备点位 / 房间名 / 门。</summary>
     public static void SetFloorPlanToggles(bool showDevices, bool showLabels, bool showDoors)
     {
-        if (FloorPlanShowDevices == showDevices && FloorPlanShowLabels == showLabels &&
+        if (FloorPlanShowDevices == showDevices &&
+            FloorPlanShowLabels == showLabels &&
             FloorPlanShowDoors == showDoors) return;
         FloorPlanShowDevices = showDevices;
         FloorPlanShowLabels = showLabels;
@@ -1475,28 +1471,20 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>3D 层高：改一次记一次，下次开 3D 还是这个高度。</summary>
+    /// <summary>3D 总览是否锁定 2.5D 俯视；改一次记一次。</summary>
+    public static void SetFloorPlanLock25D(bool locked)
+    {
+        if (FloorPlanLock25D == locked) return;
+        FloorPlanLock25D = locked;
+        Save();
+    }
+
+    /// <summary>3D 层高：改一次记一次，下次打开还是这个高度。</summary>
     public static void SetFloorPlanCeiling(double height)
     {
         var value = Math.Clamp(height, 1.0, 3.0);
         if (Math.Abs(FloorPlanCeiling - value) < 0.001) return;
         FloorPlanCeiling = value;
-        Save();
-    }
-
-    /// <summary>记住总览位铺的是 2.5D 还是 3D 画布；只跟随用户主动点的立方体按钮。</summary>
-    public static void SetFloorPlanWeb3D(bool on)
-    {
-        if (FloorPlanWeb3D == on) return;
-        FloorPlanWeb3D = on;
-        Save();
-    }
-
-    /// <summary>2.5D 顶栏的墙体模糊；记下来，下次打开总览还是这个状态。</summary>
-    public static void SetFloorPlanWallBlur(bool on)
-    {
-        if (FloorPlanWallBlur == on) return;
-        FloorPlanWallBlur = on;
         Save();
     }
 
@@ -2046,9 +2034,8 @@ public static class AppSettingsStore
             floorPlanShowDevices = FloorPlanShowDevices,
             floorPlanShowLabels = FloorPlanShowLabels,
             floorPlanShowDoors = FloorPlanShowDoors,
+            floorPlanLock25D = FloorPlanLock25D,
             floorPlanCeiling = FloorPlanCeiling,
-            floorPlanWeb3D = FloorPlanWeb3D,
-            floorPlanWallBlur = FloorPlanWallBlur,
             floorPlanEditorShowGrid = FloorPlanEditorShowGrid,
             floorPlanEditorShowFurniture = FloorPlanEditorShowFurniture,
             floorPlanEditorShowDevices = FloorPlanEditorShowDevices,

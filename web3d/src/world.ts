@@ -153,8 +153,10 @@ export function buildFloors(
   plan.Rooms.forEach((room, index) => {
     const name = roomDisplayName(room, index, plan.Rooms.length);
     const shape = shapeFromPolygon(room.Polygon);
+    // 地面只留 2cm 板厚，正好搭在楼板顶面（-0.02）上：
+    // 再厚的话地面侧边会和楼板外沿重在同一片面上，边缘会闪。
     const geometry = new THREE.ExtrudeGeometry(shape, {
-      depth: 0.14,
+      depth: 0.02,
       bevelEnabled: false,
       curveSegments: 4,
     });
@@ -256,7 +258,7 @@ export function buildWalls(
   group.name = 'walls';
 
   // 判断外墙：贴在户型最外圈的那几段。官方 3D Home 的外墙是玻璃盒，
-  // 室内隔墙则是奶油实墙，不能像 2.5D 那样整屋全透明。
+  // 室内隔墙则是奶油实墙，不能像平面预览那样整屋全透明。
   const xs = plan.Walls.flatMap((w) => (w.AlongX ? [w.From, w.To] : [w.At]));
   const zs = plan.Walls.flatMap((w) => (w.AlongX ? [w.At] : [w.From, w.To]));
   const minX = Math.min(...xs);
@@ -332,7 +334,7 @@ export function buildWalls(
     const addSegment = (from: number, to: number, y0: number, y1: number) => {
       const h = Math.min(y1, bodyTop) - y0;
       if (h < 0.012 || to - from < 0.012) return;
-      // 2.5D 的玻璃墙是一层没有厚度的面。用薄盒会在每个墙端露出白色侧面，
+      // 平面预览的玻璃墙是一层没有厚度的面。用薄盒会在每个墙端露出白色侧面，
       // 整屋看起来像一排玻璃柜；真正用平面，端头才不会冒竖线。
       const geometry = isGlass
         ? new THREE.PlaneGeometry(to - from, h)
@@ -355,9 +357,16 @@ export function buildWalls(
       if (o.a > cursor) addSegment(cursor, o.a, 0, height);
       const sill = Math.max(0, Math.min(o.Sill, height));
       const top = Math.max(sill, Math.min(o.Top, height));
+      // 剖切墙比门洞还矮时，门扇会被压到墙顶、顶满整面墙，看着像一截矮墙。
+      // 这种时候给门留一段「门头」，门扇缩到墙顶以下；墙够高时门洞按原样走。
+      const isDoor = (o.Kind || 'Door').toLowerCase() === 'door';
+      const doorHead = isDoor && top >= height - 0.002
+        ? Math.min(0.18, Math.max(0.06, height * 0.18))
+        : 0;
+      const doorTop = Math.max(sill + 0.2, top - doorHead);
       if (sill > 0.015) addSegment(o.a, o.b, 0, sill);
-      if (top < height - 0.015) addSegment(o.a, o.b, top, height);
-      addOpeningDetails(wallGroup, wall, o, height, materials, darkMainDoor, isGlass, bodyMat);
+      if (doorTop < height - 0.015) addSegment(o.a, o.b, doorTop, height);
+      addOpeningDetails(wallGroup, wall, o, height, materials, darkMainDoor, isGlass, bodyMat, doorTop);
       cursor = Math.max(cursor, o.b);
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
@@ -427,6 +436,7 @@ function addOpeningDetails(
   darkMainDoor: boolean,
   glassShell: boolean,
   bodyMat: THREE.Material,
+  doorTop: number,
 ): void {
   const kind = (o.Kind || 'Door').toLowerCase();
   const isWindow = kind === 'window' || (o.Category || '').toLowerCase() === 'window';
@@ -498,44 +508,22 @@ function addOpeningDetails(
 
   if (isPassage) return;
 
-  // 门洞：奶油门套 + 门扇，主门保持深色。
-  const leafW = o.b - o.a - 0.07;
-  const leafH = top - sill - 0.05;
+  // 门洞：不要门套，只留一扇和墙同厚的门扇，四周留一条细缝。
+  const leafGap = 0.002;
+  const leafBottomGap = 0.004;
+  const leafTopGap = 0.003;
+  const leafW = o.b - o.a - leafGap * 2;
+  const leafH = doorTop - sill - leafBottomGap - leafTopGap;
+  const leafThickness = thickness;
   if (leafW < 0.12 || leafH < 0.2) return;
 
   const category = (o.Category || '').toLowerCase();
   const isMain = category === 'maindoor' || (!category && o.Top >= 2.08);
   const doorColor = isMain && darkMainDoor ? '#d7dfe8' : '#e8edf3';
   const doorMat = materials.door(doorColor);
-  const trim = isMain ? materials.frameBlue : materials.frameLight;
-
-  for (const pos of [o.a + 0.015, o.b - 0.015]) {
-    const post = new THREE.Mesh(
-      new THREE.BoxGeometry(0.03, top - sill, thickness + 0.02),
-      trim,
-    );
-    if (wall.AlongX) post.position.set(pos, sill + (top - sill) / 2, wall.At);
-    else {
-      post.position.set(wall.At, sill + (top - sill) / 2, pos);
-      post.rotation.y = Math.PI / 2;
-    }
-    post.userData.doorFrame = true;   // 关「门」时连门套一起收
-    group.add(post);
-  }
-  const header = new THREE.Mesh(
-    new THREE.BoxGeometry(o.b - o.a, 0.03, thickness + 0.02),
-    trim,
-  );
-  if (wall.AlongX) header.position.set((o.a + o.b) / 2, top - 0.015, wall.At);
-  else {
-    header.position.set(wall.At, top - 0.015, (o.a + o.b) / 2);
-    header.rotation.y = Math.PI / 2;
-  }
-  header.userData.doorFrame = true;
-  group.add(header);
 
   // 门洞补墙：关掉「显示门」时把洞口填成一段墙，视觉上就是一道完整的墙
-  const fillerH = top - sill;
+  const fillerH = doorTop - sill;
   const filler = new THREE.Mesh(
     glassShell
       ? new THREE.PlaneGeometry(o.b - o.a, fillerH)
@@ -554,7 +542,8 @@ function addOpeningDetails(
   group.add(filler);
 
   const hingeAtFrom = !o.HingeAtEnd;
-  const hingePos = hingeAtFrom ? o.a : o.b;
+  const hingeInset = leafGap;
+  const hingePos = hingeAtFrom ? o.a + hingeInset : o.b - hingeInset;
   const dirSign = hingeAtFrom ? 1 : -1;
   const side = o.Side === -1 ? -1 : 1;
 
@@ -564,9 +553,8 @@ function addOpeningDetails(
   const normal = wall.AlongX
     ? new THREE.Vector3(0, 0, side)
     : new THREE.Vector3(side, 0, 0);
-  // 2.5D 的门基本是合上的：只开一道小缝，既能看出门洞，又不会在斜视角里
-  // 伸出一块斜门扇挡住家具。
-  const angle = THREE.MathUtils.degToRad(16);
+  // 门扇默认合上，和门套齐平：斜视角下不会再有一块斜门扇伸出来挡家具、挡视线。
+  const angle = 0;
   const target = along
     .clone()
     .multiplyScalar(Math.cos(angle))
@@ -577,13 +565,13 @@ function addOpeningDetails(
   pivot.userData.doorLeaf = true;   // 供「显示门」开关整组隐藏
   pivot.position.set(
     wall.AlongX ? hingePos : wall.At,
-    Math.max(0, o.Sill),
+    Math.max(0, o.Sill) + leafBottomGap,
     wall.AlongX ? wall.At : hingePos,
   );
   pivot.rotation.y = Math.atan2(-target.z, target.x);
 
   const leaf = new THREE.Mesh(
-    new THREE.BoxGeometry(leafW, leafH, 0.045),
+    new THREE.BoxGeometry(leafW, leafH, leafThickness),
     doorMat,
   );
   leaf.position.set(leafW / 2, leafH / 2, 0);
@@ -591,14 +579,17 @@ function addOpeningDetails(
   leaf.receiveShadow = true;
   pivot.add(leaf);
 
-  const handle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.016, 0.016, 0.14, 10),
-    materials.metal,
-  );
-  handle.rotation.z = Math.PI / 2;
-  handle.position.set(leafW - 0.11, leafH * 0.48, 0.045);
-  handle.castShadow = false;
-  pivot.add(handle);
+  // 门扇和门框同厚之后，两面都贴到门板表面，各放一只把手。
+  for (const side of [1, -1]) {
+    const handle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.014, 0.12, 10),
+      materials.metal,
+    );
+    handle.rotation.z = Math.PI / 2;
+    handle.position.set(leafW - 0.07, leafH * 0.47, side * (leafThickness / 2 + 0.008));
+    handle.castShadow = false;
+    pivot.add(handle);
+  }
 
   group.add(pivot);
 }
@@ -680,6 +671,35 @@ function erodeMask(mask: Uint8Array, nx: number, ny: number, radius: number): Ui
   return out;
 }
 
+/**
+ * 玻璃墙在 3D 里只是一张没有厚度的面。楼板只在真有房间贴着的那一侧铺半个墙厚，
+ * 把房间地面之间的小缝接上；只要有一截外侧是屋外/空洞（哪怕只有墙端一小段），
+ * 这一侧就收在墙线上——不然墙根外面会冒出几厘米的小舌头。
+ */
+function glassPlateSides(plan: PlanDocument, wall: PlanWall, half: number): number[] {
+  const from = Math.min(wall.From, wall.To);
+  const to = Math.max(wall.From, wall.To);
+  const sides: number[] = [];
+  for (const side of [-1, 1]) {
+    let inside = true;
+    for (const f of [0.03, 0.25, 0.5, 0.75, 0.97]) {
+      const along = from + (to - from) * f;
+      const at = wall.At + side * (half + 0.06);
+      const x = wall.AlongX ? along : at;
+      const y = wall.AlongX ? at : along;
+      const hit = plan.Rooms.some(
+        (room) => room.Polygon.length >= 3 && pointInPolygon(room.Polygon, x, y),
+      );
+      if (!hit) {
+        inside = false;
+        break;
+      }
+    }
+    if (inside) sides.push(side);
+  }
+  return sides;
+}
+
 /** 把各房间多边形并成一块整片楼板轮廓：房间之间被内墙隔开的小缝也一起填上，
  *  免得底板在墙根断成一条条拼板。 */
 function footprintLoops(plan: PlanDocument): PlanPoint[][] {
@@ -701,19 +721,28 @@ function footprintLoops(plan: PlanDocument): PlanPoint[][] {
   }
   const wallRects: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
   for (const wall of plan.Walls) {
-    const t = Math.max(0.03, wall.Thickness || 0.08) / 2;
+    const half = Math.max(0.03, wall.Thickness || 0.08) / 2;
     const from = Math.min(wall.From, wall.To);
     const to = Math.max(wall.From, wall.To);
+    const glass = (wall.Material || 'Glass') !== 'Solid';
+    for (const side of glass ? glassPlateSides(plan, wall, half) : [-1, 1]) {
+      const a = Math.min(wall.At, wall.At + side * half);
+      const b = Math.max(wall.At, wall.At + side * half);
+      if (b - a < 1e-6) continue;
+      wallRects.push(
+        wall.AlongX ? { x0: from, x1: to, y0: a, y1: b } : { x0: a, x1: b, y0: from, y1: to },
+      );
+    }
+    // 楼板外沿只认真实墙面：玻璃墙没有厚度，实墙到墙面为止。
+    const reach = glass ? 0 : half;
     if (wall.AlongX) {
-      wallRects.push({ x0: from, x1: to, y0: wall.At - t, y1: wall.At + t });
       minX = Math.min(minX, from);
       maxX = Math.max(maxX, to);
-      minY = Math.min(minY, wall.At - t);
-      maxY = Math.max(maxY, wall.At + t);
+      minY = Math.min(minY, wall.At - reach);
+      maxY = Math.max(maxY, wall.At + reach);
     } else {
-      wallRects.push({ x0: wall.At - t, x1: wall.At + t, y0: from, y1: to });
-      minX = Math.min(minX, wall.At - t);
-      maxX = Math.max(maxX, wall.At + t);
+      minX = Math.min(minX, wall.At - reach);
+      maxX = Math.max(maxX, wall.At + reach);
       minY = Math.min(minY, from);
       maxY = Math.max(maxY, to);
     }
@@ -875,36 +904,46 @@ function simplifyLoop(points: PlanPoint[]): PlanPoint[] {
   return douglasPeucker(cleaned.length >= 3 ? cleaned : compact, 0.035);
 }
 
-function roundedFootprintShape(loop: PlanPoint[]): THREE.Shape {
-  const shape = new THREE.Shape();
-  const pts = loop;
-  const n = pts.length;
-  const corner = (i: number) => {
-    const prev = pts[(i - 1 + n) % n];
-    const cur = pts[i];
-    const next = pts[(i + 1) % n];
-    const l1 = Math.hypot(prev.X - cur.X, prev.Y - cur.Y);
-    const l2 = Math.hypot(next.X - cur.X, next.Y - cur.Y);
-    const r = Math.max(0, Math.min(0.12, l1 * 0.35, l2 * 0.35));
-    if (r < 1e-4) return { r: 0, in: cur, out: cur };
-    return {
-      r,
-      in: { X: cur.X + ((prev.X - cur.X) / l1) * r, Y: cur.Y + ((prev.Y - cur.Y) / l1) * r },
-      out: { X: cur.X + ((next.X - cur.X) / l2) * r, Y: cur.Y + ((next.Y - cur.Y) / l2) * r },
-    };
+/**
+ * 网格追出来的外沿带着 2cm 的格子步进，楼板会随机地多出半格到一格。
+ * 这里把每个拐点吸附回真实的房间边线 / 墙面线，轮廓才能和墙根严丝合缝。
+ */
+function snapLoopToPlan(loop: PlanPoint[], plan: PlanDocument): PlanPoint[] {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const room of plan.Rooms) {
+    const n = room.Polygon.length;
+    for (let i = 0; i < n; i += 1) {
+      const a = room.Polygon[i];
+      const b = room.Polygon[(i + 1) % n];
+      if (Math.abs(a.X - b.X) < 1e-6) xs.push(a.X);
+      if (Math.abs(a.Y - b.Y) < 1e-6) ys.push(a.Y);
+    }
+  }
+  for (const wall of plan.Walls) {
+    const glass = (wall.Material || 'Glass') !== 'Solid';
+    const half = Math.max(0.03, wall.Thickness || 0.08) / 2;
+    const faces = glass ? [wall.At] : [wall.At - half, wall.At + half];
+    for (const f of faces) {
+      if (wall.AlongX) ys.push(f);
+      else xs.push(f);
+    }
+  }
+
+  const snap = (v: number, list: number[]) => {
+    let best = v;
+    let gap = 0.026;
+    for (const c of list) {
+      const d = Math.abs(v - c);
+      if (d < gap) {
+        gap = d;
+        best = c;
+      }
+    }
+    return best;
   };
 
-  const first = corner(0);
-  shape.moveTo(first.in.X, first.in.Y);
-  for (let i = 0; i < n; i += 1) {
-    const c = corner(i);
-    const next = corner((i + 1) % n);
-    if (c.r > 1e-4) shape.quadraticCurveTo(pts[i].X, pts[i].Y, c.out.X, c.out.Y);
-    else shape.lineTo(c.out.X, c.out.Y);
-    shape.lineTo(next.in.X, next.in.Y);
-  }
-  shape.closePath();
-  return shape;
+  return loop.map((p) => ({ X: snap(p.X, xs), Y: snap(p.Y, ys) }));
 }
 
 function tightBounds(plan: PlanDocument): Bounds | null {
@@ -959,25 +998,21 @@ export function buildBase(
   const loops = footprintLoops(plan);
   const plateTop = -0.02;
   const plateDepth = 0.16;
-  const bevel = 0.012;
 
   if (loops.length) {
-    // 浅色参考图里楼板是一块浅蓝灰厚板：轮廓贴着房子外围走，边缘只做一圈小圆角。
+    // 浅色参考图里楼板是一块浅蓝灰厚板：轮廓贴着房子外围走，
+    // 外沿和墙面齐平——不留倒角、不外扩，墙根外面看不到台阶。
     for (const loop of loops) {
-      const simplified = simplifyLoop(loop);
+      const simplified = simplifyLoop(snapLoopToPlan(loop, plan));
       if (simplified.length < 3) continue;
-      const shape = roundedFootprintShape(simplified);
-      const geometry = new THREE.ExtrudeGeometry(shape, {
+      const geometry = new THREE.ExtrudeGeometry(shapeFromPolygon(simplified), {
         depth: plateDepth,
-        bevelEnabled: true,
-        bevelThickness: bevel,
-        bevelSize: bevel,
-        bevelSegments: 2,
+        bevelEnabled: false,
         curveSegments: 5,
       });
       geometry.rotateX(Math.PI / 2);
       const plate = new THREE.Mesh(geometry, materials.base);
-      plate.position.y = plateTop - bevel;
+      plate.position.y = plateTop;
       plate.receiveShadow = true;
       plate.castShadow = true;
       group.add(plate);
@@ -1041,12 +1076,14 @@ export interface LabelEntry {
   roomId: string;
   /** 与左侧房间列表一致的标识：有房间 Id 用 Id，纯文字标签用 label:序号。 */
   key: string;
+  /** 标签上的房间名：悬停提示直接复用这份文字。 */
+  name: string;
   /** 标签落点：没有房间包围盒的开放空间靠这个坐标聚焦。 */
   x: number;
   z: number;
   mesh: THREE.Sprite;
   texture: THREE.CanvasTexture;
-  /** 面积档位：大房间的字略大一点，和 2.5D 一致。 */
+  /** 面积档位：大房间的字略大一点，和平面图一致。 */
   scale: number;
   /** 悬停 / 选中时的放大过渡值，0–1。 */
   hover: number;
@@ -1068,7 +1105,7 @@ export function buildRoomLabels(
     const made = makeLabelMesh(text, night, scale);
     made.mesh.position.set(x, height, z);
     group.add(made.mesh);
-    entries.push({ roomId, key, x, z, mesh: made.mesh, texture: made.texture, scale, hover: 0 });
+    entries.push({ roomId, key, name: text, x, z, mesh: made.mesh, texture: made.texture, scale, hover: 0 });
   };
 
   rooms.forEach((room) => {
@@ -1143,7 +1180,7 @@ function makeLabelMesh(
 
   const worldHeight = 0.2 * scale;
   const worldWidth = (worldHeight * canvas.width) / canvas.height;
-  // 2.5D 的房间名是屏幕方向的正字，不是躺在地板上的斜字。
+  // 房间名是屏幕方向的正字，不是躺在地板上的斜字。
   // 用 Sprite 始终面向相机，转到任何角度都保持可读。
   const mesh = new THREE.Sprite(
     new THREE.SpriteMaterial({

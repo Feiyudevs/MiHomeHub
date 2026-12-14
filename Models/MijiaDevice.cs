@@ -335,7 +335,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     public IReadOnlyList<CurtainChannel> CurtainSubChannels =>
         CurtainSchema?.SubChannels ?? Array.Empty<CurtainChannel>();
 
-    // ===== 户型（2.5D / 3D）按电机 siid 访问的适配层 =====
+    // ===== 户型（3D）按电机 siid 访问的适配层 =====
     // 户型方案里绑的是「设备 + 电机 siid」，这里把 siid 映射回 CurtainChannels：
     // 单机窗帘没有分控通道时回落到设备自身，和旧版行为一致。
 

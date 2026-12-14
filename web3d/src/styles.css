@@ -328,6 +328,12 @@ body[data-theme='night'] .vignette {
   background: #fff;
 }
 
+/* 样板间 / 默认户型：开关锁死，看起来就是点不动，而不是切了没反应 */
+.settings-switch:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .settings-note {
   padding: 0 2px 9px;
   color: var(--text-3);
@@ -588,7 +594,7 @@ body[data-theme='night'] .segment button.on {
 
 .room-item {
   display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(0, 1fr);
   align-items: center;
   gap: 9px;
   height: 34px;
@@ -629,16 +635,151 @@ body[data-theme='night'] .segment button.on {
   text-overflow: ellipsis;
 }
 
-.room-area {
-  font-size: 10.5px;
-  font-weight: 600;
+/* ---------------- 内嵌房间列表（左下角胶囊） ---------------- */
+
+/* 独立预览页左侧已有房间栏，这枚胶囊只在嵌进软件、侧栏收起时出现。 */
+.room-dock {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 30;
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+body.embed .room-dock {
+  display: flex;
+}
+
+.room-dock.empty {
+  display: none;
+}
+
+.room-dock-panel {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  width: 208px;
+  max-height: min(52vh, 360px);
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: 18px;
+  background: var(--panel-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.room-dock.open .room-dock-panel {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.room-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 9px;
+  font-size: 11px;
+  font-weight: 680;
+  letter-spacing: 0.04em;
   color: var(--text-3);
+}
+
+.room-dock-head .count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 640;
+  letter-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
 
-.room-item.active .room-area {
-  color: var(--accent);
-  opacity: 0.8;
+.room-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+/* 和设置菜单的行高看齐：32px，排满时更能看出这是一整块面板。 */
+.room-dock-list .room-item {
+  height: 32px;
+}
+
+.room-dock-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.room-dock-list::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 99px;
+}
+
+.room-dock-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-soft);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.room-dock-btn:hover {
+  background: var(--surface-2);
+}
+
+.room-dock-btn > span {
+  max-width: 96px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.room-dock-btn > svg:not(.room-dock-chevron) {
+  width: 15px;
+  height: 15px;
+  opacity: 0.85;
+}
+
+.room-dock-btn > .room-dock-chevron {
+  width: 13px;
+  height: 13px;
+  opacity: 0.55;
+  transition: transform 0.18s ease;
+}
+
+.room-dock.open .room-dock-chevron {
+  transform: rotate(180deg);
 }
 
 /* ---------------- 墙高条 ---------------- */
@@ -817,6 +958,87 @@ body[data-theme='night'] .segment button.on {
   color: var(--text-3);
 }
 
+/* 房间名悬停提示：一行「名字 + 点击聚焦」，比设备卡更轻，不抢画面。 */
+.room-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 36;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px 7px 13px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(14px, 14px) scale(0.96);
+  transform-origin: top left;
+  transition: opacity 0.14s ease, transform 0.16s ease;
+  white-space: nowrap;
+}
+
+.room-tip.show {
+  opacity: 1;
+  transform: translate(14px, 14px) scale(1);
+}
+
+.room-tip-name {
+  font-size: 12.5px;
+  font-weight: 680;
+  color: var(--text);
+}
+
+.room-tip-hint {
+  font-size: 10.5px;
+  font-weight: 640;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+}
+
+.room-tip.focused .room-tip-hint {
+  color: var(--text-3);
+}
+
+/* 首次进入 3D 的一次性引导：告诉用户房间名可以点。 */
+.room-guide {
+  position: fixed;
+  left: 50%;
+  bottom: 52px;
+  z-index: 18;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-soft);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 6px);
+  transition: opacity 0.3s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.room-guide.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.room-guide em {
+  font-style: normal;
+  font-weight: 720;
+  color: var(--accent);
+}
+
 .tip-dot {
   width: 5px;
   height: 5px;
@@ -843,46 +1065,76 @@ body[data-theme='night'] .segment button.on {
   position: absolute;
   left: 0;
   top: 0;
-  width: 44px;
-  height: 44px;
+  width: var(--device-btn-size, 44px);
+  height: var(--device-btn-size, 44px);
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(246, 250, 255, 0.6);
-  border: 1px solid rgba(96, 124, 162, 0.3);
-  box-shadow: 0 2px 8px rgba(14, 28, 50, 0.16);
-  -webkit-backdrop-filter: blur(9px) saturate(1.15);
-  backdrop-filter: blur(9px) saturate(1.15);
+  overflow: hidden;
+  /* 兜底底色；真正的毛玻璃由 devices.ts 每帧抓场景快照画在 .device-btn-bg 上。 */
+  background: linear-gradient(158deg, rgba(255, 255, 255, 0.6), rgba(214, 232, 255, 0.28));
+  border: 1px solid rgba(255, 255, 255, 0.52);
+  box-shadow: 0 8px 22px rgba(8, 20, 42, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.5);
   transition: width 0.14s ease, height 0.14s ease, background 0.2s ease,
     border-color 0.2s ease;
   will-change: transform, width, height;
 }
 
+.device-btn .device-btn-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.device-btn .device-btn-icon {
+  position: relative;
+  z-index: 1;
+}
+
 .device-btn canvas {
-  width: 44px;
-  height: 44px;
+  width: var(--device-btn-size, 44px);
+  height: var(--device-btn-size, 44px);
   display: block;
   transition: width 0.14s ease, height 0.14s ease;
 }
 
 .device-btn.hovered canvas {
-  width: 50px;
-  height: 50px;
+  width: var(--device-btn-hover, 50px);
+  height: var(--device-btn-hover, 50px);
 }
 
 .device-btn.on {
-  background: rgba(235, 244, 255, 0.66);
-  border-color: rgba(76, 118, 188, 0.44);
+  background: linear-gradient(158deg, rgba(255, 255, 255, 0.68), rgba(200, 226, 255, 0.36));
+  border-color: rgba(255, 255, 255, 0.64);
 }
 
 .device-btn.light.on {
-  background: rgba(255, 243, 224, 0.68);
-  border-color: rgba(207, 148, 55, 0.46);
+  background: linear-gradient(158deg, rgba(255, 252, 245, 0.7), rgba(255, 226, 178, 0.38));
+  border-color: rgba(255, 235, 203, 0.68);
+}
+
+/* 暗色模式：深色玻璃 + 亮色图标，夜里不再糊成一团灰。 */
+body[data-theme='night'] .device-btn {
+  background: linear-gradient(158deg, rgba(38, 54, 80, 0.72), rgba(14, 24, 40, 0.5));
+  border-color: rgba(170, 200, 244, 0.34);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(200, 220, 255, 0.16);
+}
+
+body[data-theme='night'] .device-btn.on {
+  background: linear-gradient(158deg, rgba(48, 76, 116, 0.74), rgba(16, 28, 48, 0.54));
+  border-color: rgba(140, 190, 255, 0.46);
+}
+
+body[data-theme='night'] .device-btn.light.on {
+  background: linear-gradient(158deg, rgba(96, 70, 38, 0.74), rgba(38, 27, 16, 0.52));
+  border-color: rgba(255, 208, 140, 0.46);
 }
 
 .device-btn.hovered {
-  width: 50px;
-  height: 50px;
+  width: var(--device-btn-hover, 50px);
+  height: var(--device-btn-hover, 50px);
 }
 
 .curtain-panel {
@@ -1280,5 +1532,121 @@ body.embed .toast {
   top: auto;
   bottom: 22px;
 }
+
+/* ---------------- 默认样板间：预览说明 ---------------- */
+
+.preview-chip {
+  position: fixed;
+  top: 84px;
+  left: 50%;
+  z-index: 8;
+  display: none;
+  align-items: center;
+  height: 28px;
+  padding: 0 13px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 196, 107, 0.32);
+  background: rgba(8, 11, 18, 0.66);
+  color: #ffd89e;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  backdrop-filter: blur(14px) saturate(1.1);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+body.embed .preview-chip {
+  top: 12px;
+}
+
+.preview-chip.show {
+  display: flex;
+}
+
+.preview-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(3, 7, 15, 0.52);
+  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(7px);
+}
+
+.preview-gate.show {
+  display: flex;
+}
+
+.preview-gate-card {
+  width: min(420px, 100%);
+  padding: 22px 22px 20px;
+  border-radius: 22px;
+  border: 1px solid var(--glass-border);
+  background: var(--panel-strong);
+  box-shadow: var(--shadow);
+}
+
+.preview-gate-kicker {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(255, 196, 107, 0.14);
+  color: #d99a3f;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+body[data-theme='night'] .preview-gate-kicker {
+  color: #ffc46b;
+}
+
+.preview-gate-card h2 {
+  margin: 12px 0 8px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.preview-gate-card p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.72;
+}
+
+.preview-gate-card button {
+  width: 100%;
+  height: 38px;
+  margin-top: 18px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #fff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.preview-gate-card button:hover {
+  filter: brightness(1.08);
+}
+
+.preview-gate-card button:active {
+  filter: brightness(0.96);
+}
+
 
 

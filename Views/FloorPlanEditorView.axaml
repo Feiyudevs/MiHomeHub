@@ -35,7 +35,6 @@
         <PathGeometry x:Key="FpChip">M7.3,7.3 H16.7 A1.5,1.5 0 0 1 18.2,8.8 V15.2 A1.5,1.5 0 0 1 16.7,16.7 H7.3 A1.5,1.5 0 0 1 5.8,15.2 V8.8 A1.5,1.5 0 0 1 7.3,7.3 Z M10,4 V7.3 M14,4 V7.3 M10,16.7 V20 M14,16.7 V20 M4,12 H7.3 M16.7,12 H20</PathGeometry>
         <PathGeometry x:Key="FpImage">M5.4,5.4 H18.6 A2,2 0 0 1 20.6,7.4 V16.6 A2,2 0 0 1 18.6,18.6 H5.4 A2,2 0 0 1 3.4,16.6 V7.4 A2,2 0 0 1 5.4,5.4 Z M3.6,15.8 L9,10.4 L12.4,13.8 L15,11.2 L20.4,16.6</PathGeometry>
         <PathGeometry x:Key="FpLayers">M12,3.3 L21,7.6 L12,11.9 L3,7.6 Z M3,12.1 L12,16.4 L21,12.1 M3,17 L12,20.7 L21,17</PathGeometry>
-        <PathGeometry x:Key="FpCube">M12,3.4 L20.6,8 V16 L12,20.6 L3.4,16 V8 Z M3.4,8 L12,12.6 L20.6,8 M12,12.6 V20.6</PathGeometry>
         <PathGeometry x:Key="FpInfo">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,11 V16.2 M12,7.6 V8.4</PathGeometry>
         <PathGeometry x:Key="FpAlert">M12,20.6 A8.6,8.6 0 1 0 12,3.4 A8.6,8.6 0 1 0 12,20.6 M12,7.6 V13.4 M12,16.2 V16.6</PathGeometry>
         <PathGeometry x:Key="FpGrid">M6,4 H18 A2,2 0 0 1 20,6 V18 A2,2 0 0 1 18,20 H6 A2,2 0 0 1 4,18 V6 A2,2 0 0 1 6,4 Z M12,4 V20 M4,12 H20</PathGeometry>
@@ -170,7 +169,7 @@
         <!-- ================= 顶栏 ================= -->
         <Style Selector="Border.DocPill">
             <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="CornerRadius" Value="17" />
             <Setter Property="Padding" Value="12,0" />
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
@@ -215,7 +214,7 @@
         <!-- 返回按钮：和户型名胶囊同高的一枚浅边胶囊，常驻顶栏左侧 -->
         <Style Selector="Border.BackPill">
             <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="11" />
+            <Setter Property="CornerRadius" Value="17" />
             <Setter Property="Padding" Value="9,0,12,0" />
             <!-- 透明底不能用 Transparent（#00FFFFFF）：过渡到深色 HoverBrush 时会先亮成一帧白 -->
             <Setter Property="Background" Value="#00000000" />
@@ -263,7 +262,7 @@
         <Style Selector="Border.IconBtn">
             <Setter Property="Width" Value="32" />
             <Setter Property="Height" Value="32" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="16" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
@@ -303,7 +302,7 @@
 
         <Style Selector="Border.ToolPill">
             <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="CornerRadius" Value="17" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
@@ -556,40 +555,6 @@
             <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
 
-        <!-- 主按钮：2.5D 预览 -->
-        <Style Selector="Border.PrimaryBtn">
-            <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="11" />
-            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
-            <Setter Property="BorderBrush" Value="#33FFFFFF" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BoxShadow" Value="0 6 18 0 #567C5CFC" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Padding" Value="14,0" />
-        </Style>
-        <Style Selector="Border.PrimaryBtn Border.Sheen">
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.16" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="Border.PrimaryBtn:pointerover Border.Sheen">
-            <Setter Property="Background" Value="#22FFFFFF" />
-        </Style>
-        <Style Selector="Border.PrimaryBtn TextBlock">
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="Foreground" Value="#FFFFFF" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Border.PrimaryBtn Path.Ic">
-            <Setter Property="Stroke" Value="#FFFFFF" />
-        </Style>
-
         <!-- ================= 底部状态条 ================= -->
         <Style Selector="TextBlock.KeyHint">
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
@@ -634,7 +599,7 @@
         <Style Selector="Border.PaletteEye">
             <Setter Property="Width" Value="28" />
             <Setter Property="Height" Value="28" />
-            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="CornerRadius" Value="14" />
             <Setter Property="Background" Value="#00000000" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
@@ -861,7 +826,7 @@
         <Style Selector="Border.PlanDelete">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="26" />
-            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="CornerRadius" Value="13" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Opacity" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
@@ -909,7 +874,7 @@
         <!-- 面板里的整行按钮（门窗类型） -->
         <Style Selector="Border.ToolBtn">
             <Setter Property="Height" Value="40" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="20" />
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -953,7 +918,7 @@
 
         <Style Selector="Border.ActBtn">
             <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="17" />
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -996,7 +961,7 @@
         <Style Selector="Border.MiniBtn">
             <Setter Property="Height" Value="26" />
             <Setter Property="MinWidth" Value="42" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="CornerRadius" Value="13" />
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1177,36 +1142,10 @@
                                 </Border>
                             </StackPanel>
 
-                            <!-- 右侧：层高 / 2.5D 预览，末尾接三颗窗口按钮
+                            <!-- 右侧：三颗窗口按钮
                                  （工作区整屏盖住了主界面标题栏，最小化 / 最大化 / 关闭得在这里给回来） -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
                                         VerticalAlignment="Center">
-                                <Border Classes="ToolPill" x:Name="WallHeightBtn"
-                                        PointerPressed="OnWallHeightPressed"
-                                        ToolTip.Tip="层高：改这里会同步所有墙高，门和窗的高度按比例跟着变">
-                                    <StackPanel Orientation="Horizontal" Spacing="7">
-                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
-                                            <Path Classes="Ic" Data="{StaticResource FpLayers}" />
-                                        </Viewbox>
-                                        <TextBlock x:Name="WallHeightText" Text="层高 1050 mm"
-                                                   VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Classes="PrimaryBtn" PointerPressed="OnPreviewScene"
-                                        ToolTip.Tip="按当前户型生成 2.5D 总览预览">
-                                    <Grid>
-                                        <Border Classes="Sheen" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <Viewbox Classes="Ic18" VerticalAlignment="Center">
-                                                <Path Classes="Ic" Data="{StaticResource FpCube}" />
-                                            </Viewbox>
-                                            <TextBlock Text="2.5D 预览" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-
-                                <!-- 画布显示开关（网格 / 家具 / 房间名 / 设备）已经下沉到下面工具栏右侧 -->
-
                                 <Border Width="1" Height="18" Margin="4,0"
                                         Background="{DynamicResource LineBrush}"
                                         VerticalAlignment="Center" />
@@ -1505,7 +1444,9 @@
                                 PointerPressed="OnCanvasPressed" PointerMoved="OnCanvasMoved"
                                 PointerReleased="OnCanvasReleased" PointerWheelChanged="OnCanvasWheel"
                                 PointerExited="OnCanvasLeave">
-                            <Image x:Name="EditorImage" Stretch="None"
+                            <!-- Stretch 必须是 Fill：位图按设备像素生成，靠 Image 统一缩放到画布逻辑尺寸。
+                                 Stretch=None 会按像素 1:1 裁剪，系统缩放 ≠100% 时鼠标位置和画面对不上。 -->
+                            <Image x:Name="EditorImage" Stretch="Fill"
                                    HorizontalAlignment="Left" VerticalAlignment="Top"
                                    IsHitTestVisible="False" />
                         </Border>
@@ -1565,7 +1506,7 @@
                         <!-- 画布右下：缩放（滚轮同样可用）+ 一键恢复默认视图 -->
                         <Border Grid.Column="1" x:Name="ZoomBar"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                Margin="0,0,16,16" CornerRadius="12" Padding="3"
+                                Margin="0,0,16,16" CornerRadius="19" Padding="3"
                                 Background="{DynamicResource CardSolidBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 8 22 0 #3302040A">
@@ -1717,7 +1658,7 @@
                                                 <TextBlock Classes="PanelLabel" x:Name="DoorWidthLabel" Text="宽度 900 mm" />
                                                 <NumericUpDown x:Name="DoorWidthNum" Minimum="400" Maximum="2200"
                                                                Increment="50" FormatString="0" Value="900" />
-                                                <TextBlock Classes="PanelLabel" Text="大门颜色 · 2.5D 里的门扇" />
+                                                <TextBlock Classes="PanelLabel" Text="大门颜色 · 3D 里的门扇" />
                                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
                                                     <Border Grid.Column="0" x:Name="DoorColorWhite" Classes="ActBtn"
                                                             PointerPressed="OnDoorColorWhite" ToolTip.Tip="浅色门扇，和磨砂墙更接近">
@@ -1944,7 +1885,7 @@
                             Panel.ZIndex="900" />
 
                     <!-- ============ 通用输入弹窗 ============
-                         尺寸比例校准 / 重命名 / 另存方案 / 层高共用这一张卡片，走应用内的 DialogPopup，
+                         尺寸比例校准 / 重命名 / 另存方案共用这一张卡片，走应用内的 DialogPopup，
                          不再另开系统小窗。标题与说明由代码按场景写入，Esc 取消、回车确认。 -->
                     <ctl:DialogPopup x:Name="InputDialog" Grid.RowSpan="4" ZIndex="1000"
                                      CardWidth="420" CardMaxHeight="260" CanDrag="True"

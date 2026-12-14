@@ -93,6 +93,17 @@
     <div id="app">
       <canvas id="stage"></canvas>
       <div class="vignette" aria-hidden="true"></div>
+      <div class="preview-chip" id="previewChip" role="status">样板间仅供预览 · 设备控制为动画演示</div>
+
+      <div class="preview-gate" id="previewGate" role="dialog" aria-modal="true"
+           aria-labelledby="previewGateTitle" aria-describedby="previewGateBody">
+        <div class="preview-gate-card">
+          <span class="preview-gate-kicker">演示模式</span>
+          <h2 id="previewGateTitle">样板间仅供预览</h2>
+          <p id="previewGateBody">这里的灯光、空调和窗帘都只是演示动画，不会控制家里的真实设备。</p>
+          <button type="button" id="previewGateOk">知道了</button>
+        </div>
+      </div>
 
       <header class="topbar glass">
         <div class="brand">
@@ -126,14 +137,14 @@
             <div class="settings-menu" id="settingsMenu">
               <div class="settings-head">
                 <span>预览设置</span>
-                <span class="settings-chip" id="controlMode">仅界面</span>
+                <span class="settings-chip" id="controlMode">真实控制</span>
               </div>
               <label class="settings-switch">
                 <span>控制真实设备</span>
                 <input type="checkbox" id="toggleRealControl" />
                 <span class="switch" aria-hidden="true"></span>
               </label>
-              <div class="settings-note">关闭时只更新界面</div>
+              <div class="settings-note" id="settingsNote">关闭时只更新界面</div>
 
               <div class="settings-section">
                 <div class="settings-row">
@@ -141,6 +152,14 @@
                   <span class="settings-value" id="overviewValue">1.00×</span>
                 </div>
                 <input type="range" id="overviewRange" min="0.7" max="1.6" step="0.05" value="1" aria-label="默认全景距离" />
+              </div>
+
+              <div class="settings-section">
+                <div class="settings-row">
+                  <span>设备大小</span>
+                  <span class="settings-value" id="deviceValue">100%</span>
+                </div>
+                <input type="range" id="deviceRange" min="0.65" max="1.6" step="0.05" value="1" aria-label="设备按钮大小" />
               </div>
 
               <div class="settings-section">
@@ -175,7 +194,30 @@
         </div>
       </aside>
 
-      <div class="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 点房间聚焦 · 点设备开关</div>
+      <!-- 嵌入软件时的房间列表：左下角一枚胶囊，点开列出房间，点房间直接聚焦 -->
+      <div class="room-dock" id="roomDock">
+        <div class="room-dock-panel" id="roomDockPanel" aria-label="房间列表">
+          <div class="room-dock-head">
+            <span>房间</span>
+            <span class="count" id="roomDockCount">0</span>
+          </div>
+          <div class="room-dock-list" id="roomDockList"></div>
+        </div>
+        <button type="button" class="room-dock-btn" id="roomDockBtn"
+                aria-haspopup="true" aria-expanded="false" aria-controls="roomDockPanel">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 10.2 12 4l8 6.2V19a1 1 0 0 1-1 1h-4.6v-5.4H9.6V20H5a1 1 0 0 1-1-1v-8.8Z"
+                  stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span id="roomDockLabel">房间</span>
+          <svg class="room-dock-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="m8.5 10.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.6"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦 · 点设备开关</div>
       <div class="toast" id="toast" role="status"></div>
       <div class="drop-mask" id="dropMask"><div>松开即可打开户型</div></div>
       <input type="file" id="fileInput" accept=".json,application/json" hidden />

@@ -7,9 +7,9 @@ using Avalonia.Media;
 namespace MiHomeHub.FloorPlan;
 
 /// <summary>
-/// 2.5D 预览页的整套线稿图标：24×24 网格、2px 单色描边、圆头圆角，
+/// 户型总览与编辑器共用的整套线稿图标：24×24 网格、2px 单色描边、圆头圆角，
 /// 初始化时统一走 <see cref="Center"/> 按实际线条外接框平移到 (12,12)。
-/// 顶栏动作、返回胶囊与平面上的设备点位都从这里取几何，
+/// 顶栏动作、返回胶囊与设备点位都从这里取几何，
 /// 一处改形状，全页同步，不再各自的 Path 字符串各画一套。
 /// </summary>
 public static class PreviewIcons
@@ -56,6 +56,14 @@ public static class PreviewIcons
         "M16.95,7.05 L18.36,5.64 M17.05,16.95 L18.36,18.36 " +
         "M7.05,16.95 L5.64,18.36 M7.05,7.05 L5.64,5.64";
 
+    // 夜晚：一弯月牙
+    private const string PanelMoon =
+        "M20,14.6 A8,8 0 1 1 9.4,4 A6.6,6.6 0 0 0 20,14.6 Z";
+
+    // 重置视角：一段环形箭头，箭头落在右上
+    private const string PanelReset =
+        "M19.4,12 A7.4,7.4 0 1 1 16.9,6.6 M16.9,6.6 L20.6,5.2 M16.9,6.6 L18.2,2.9";
+
     // 全屋灯光：灯罩圆弧 + 两条灯座线（与浴霸「照明」同一枚，设备点位也复用它）
     private const string Bulb =
         "M15,14 C15.2,13 15.7,12.3 16.5,11.5 C17.5,10.6 18,9.3 18,8 A6,6 0 0 0 6,8 " +
@@ -80,6 +88,12 @@ public static class PreviewIcons
     // 层高：上下两条地面线 + 中间一支双向箭头
     private const string PanelHeight =
         "M5,4 H19 M5,20 H19 M12,6.5 V17.5 M9,9 L12,6.5 L15,9 M9,15 L12,17.5 L15,15";
+
+    // 2.5D 锁定：一把闭合的挂锁
+    private const string PanelLock25D =
+        "M7.5,10.5 H16.5 A2,2 0 0 1 18.5,12.5 V18.5 A2,2 0 0 1 16.5,20.5 H7.5 " +
+        "A2,2 0 0 1 5.5,18.5 V12.5 A2,2 0 0 1 7.5,10.5 Z " +
+        "M8.5,10.5 V7.5 A3.5,3.5 0 0 1 15.5,7.5 V10.5 M12,14.2 V16.8";
 
     // ===================== 设备点位 =====================
 
@@ -150,11 +164,14 @@ public static class PreviewIcons
     private static readonly Geometry PanelZoomInGeometry = Center(Geometry.Parse(PanelZoomIn), 4, 4, 20, 20);
     private static readonly Geometry PanelZoomOutGeometry = Center(Geometry.Parse(PanelZoomOut), 4, 4, 20, 20);
     private static readonly Geometry PanelSunGeometry = Center(Geometry.Parse(PanelSun), 3, 3, 21, 21);
+    private static readonly Geometry PanelMoonGeometry = Center(Geometry.Parse(PanelMoon), 3.6, 4, 20, 20.6);
+    private static readonly Geometry PanelResetGeometry = Center(Geometry.Parse(PanelReset), 4.8, 2.9, 20.6, 19.4);
     private static readonly Geometry BulbGeometry = Center(Geometry.Parse(Bulb), 6, 2, 18, 22);
     private static readonly Geometry PanelLayersGeometry = Center(Geometry.Parse(PanelLayers), 4, 3.5, 20, 20.7);
     private static readonly Geometry PanelEditGeometry = Center(Geometry.Parse(PanelEdit), 4, 4.16, 19.84, 20);
     private static readonly Geometry PanelCubeGeometry = Center(Geometry.Parse(PanelCube), 4, 3.2, 20, 20.8);
     private static readonly Geometry PanelHeightGeometry = Center(Geometry.Parse(PanelHeight), 5, 4, 19, 20);
+    private static readonly Geometry PanelLock25DGeometry = Center(Geometry.Parse(PanelLock25D), 5.5, 7, 18.5, 20.5);
     private static readonly Geometry BackGeometry = Center(Geometry.Parse(Back), 8.75, 5.5, 15.25, 18.5);
 
     // ---- 设备点位 ----
@@ -178,11 +195,14 @@ public static class PreviewIcons
     public static Geometry PanelZoomInIcon => PanelZoomInGeometry;
     public static Geometry PanelZoomOutIcon => PanelZoomOutGeometry;
     public static Geometry PanelSunIcon => PanelSunGeometry;
+    public static Geometry PanelMoonIcon => PanelMoonGeometry;
+    public static Geometry PanelResetIcon => PanelResetGeometry;
     public static Geometry PanelLightsIcon => BulbGeometry;
     public static Geometry PanelLayersIcon => PanelLayersGeometry;
     public static Geometry PanelEditIcon => PanelEditGeometry;
     public static Geometry PanelCubeIcon => PanelCubeGeometry;
     public static Geometry PanelHeightIcon => PanelHeightGeometry;
+    public static Geometry PanelLock25DIcon => PanelLock25DGeometry;
     public static Geometry BackIcon => BackGeometry;
 
     /// <summary>平面上的设备点位图标；未知类型落到方框减号，不硬编一个不存在的形状。</summary>

@@ -1,6 +1,6 @@
 import type { PlanDocument } from './types';
 
-/** 内置样张：和 2.5D 一居室同一套尺寸，打开页面就能看到东西。 */
+/** 内置样张：和内置一居室同一套尺寸，打开页面就能看到东西。 */
 export const DEMO_PLAN: PlanDocument = {
   Version: 1,
   Name: '一居室',

@@ -1200,7 +1200,7 @@ public partial class MainWindow : CustomWindow
         if (FloorPlanHost is not { } host) return;
         if (!host.IsVisible) return;
         host.IsVisible = false;
-        // 两页的大位图（2.5D 离屏图 / 编辑器帧缓存）先还给系统，再收一次工作集，
+        // 两页的离屏缓存（3D 画布 / 编辑器帧缓存）先收起来，再收一次工作集，
         // 否则关掉户型后任务管理器里的内存会一直停在打开时的高位。
         FloorPlanWorkspace?.ReleaseCaches();
         // 延迟一小会儿再做后台回收：让刚释放的大位图先从终结器队列里走完，压工作集才压得下去。

@@ -6,7 +6,7 @@ using SkiaSharp;
 namespace MiHomeHub.FloorPlan;
 
 /// <summary>
-/// 3D 网页画布顶部让出 96px 给原生顶栏，这块原本是一条深灰底。
+/// 3D 网页画布顶部让出 84px 给原生顶栏，这块原本是一条深灰底。
 /// 这里照抄网页当前真正生效的背景（白天是内联的 #31538b + 暗角；夜里是
 /// styles.css 的三层径向光晕 + 更重的暗角），把它续到窗口最上沿——
 /// 看起来就是网页天色从顶栏后面透出来，而不是被一条硬边切断。
@@ -15,8 +15,8 @@ namespace MiHomeHub.FloorPlan;
 /// </summary>
 internal static class FloorPlanWebBackdrop
 {
-    /// <summary>WebView 顶部让位高度（和 FloorPlanDemoView 里的 Margin 保持一致）。</summary>
-    public const double TopInset = 96;
+    /// <summary>WebView 顶部让位高度（和 FloorPlanOverviewView 里的 Margin 保持一致）。</summary>
+    public const double TopInset = 84;
 
     /// <summary>多铺 1.5px，压住 DevicePixel 取整在接缝处可能露出的一条细线。</summary>
     public const double Overlap = 1.5;
@@ -42,7 +42,7 @@ internal static class FloorPlanWebBackdrop
 
         canvas.Save();
         canvas.Scale((float)scale);
-        // 网页首行对应控件 y=96，所有渐变仍按网页自己的坐标系算
+        // 网页首行对应控件 y=84，所有渐变仍按网页自己的坐标系算
         canvas.Translate(0, (float)TopInset);
         var rect = new SKRect(0, (float)-TopInset, (float)width, (float)Overlap);
 

@@ -6,7 +6,7 @@ namespace MiHomeHub.FloorPlan;
 
 /// <summary>
 /// 一套户型场景的轻量数据。单位统一为米，坐标原点在户型左上角（屏幕上方）。
-/// 该模型只服务 2.5D 试验样张，后续接真实图纸时可把房间/墙体/家具/设备逐项填进来。
+/// 3D 画布、户型编辑器与方案文件都围绕这份模型读写。
 /// </summary>
 public sealed class FloorPlanScene
 {
@@ -21,7 +21,9 @@ public sealed class FloorPlanScene
     /// <summary>大面积户型用一张缓存磨砂底图，避免每面玻璃都做一次全屏模糊。</summary>
     public bool FastGlass { get; init; }
 
-    /// <summary>墙体模糊：玻璃墙与门扇是否做磨砂；关掉后只留半透明着色。总览顶栏可实时切换。</summary>
+    /// <summary>
+    /// 墙体模糊：旧方案文件里可能还存着这个值，读入时保留，3D 画布不再使用。
+    /// </summary>
     public bool WallBlur { get; set; } = true;
 
     /// <summary>大门门扇颜色：false 为浅色（白），true 为深色（黑）。只影响大门，室内门保持浅色。</summary>
@@ -142,7 +144,9 @@ public enum FurnitureKind
     Box,
     Cylinder,
     Sphere,
-    Disc
+    Disc,
+    /// <summary>圆餐桌：圆形台面 + 中柱，带餐椅时绕桌沿摆四把。</summary>
+    RoundDiningTable
 }
 
 public sealed record FurnitureSpec(

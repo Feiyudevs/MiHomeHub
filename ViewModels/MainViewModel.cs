@@ -2231,12 +2231,7 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"拉取设备失败：{ex.Message}");
-            TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
-            {
-                ["ok"] = false,
-                ["ms"] = (int)Math.Min(sw.ElapsedMilliseconds, 60000),
-            });
-            // 断网/接口失败时若还没铺上屏，再兜一次缓存列表（开关仍按关显示）
+            // 断网/接口失败时若还没铺上屏，再兜一次缓存
             if (!HasDevices) ApplyCachedDevices();
             // 这轮拿不到数据，后台读数链不会启动，骨架要在这里收尾，不能让它一直转
             FinishInitialSync();

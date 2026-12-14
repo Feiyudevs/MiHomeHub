@@ -8,7 +8,7 @@ namespace MiHomeHub.FloorPlan;
 
 /// <summary>
 /// 家具 / 设备的俯视图标：用于编辑器左栏的图形化类型网格。
-/// 造型刻意贴近 2.5D 白模家具（圆角体块、中性灰、少量暖色），
+/// 造型刻意贴近 3D 白模家具（圆角体块、中性灰、少量暖色），
 /// 让「选什么样」与「放出来什么样」对得上。
 /// </summary>
 public static class PlanIconRenderer
@@ -161,6 +161,24 @@ public static class PlanIconRenderer
                             c.DrawCircle(x, y, 4.2f, s);
                         }
                 }
+                break;
+
+            case "RoundDiningTable":
+                // 圆餐桌：圆台面 + 四把餐椅沿桌沿围坐，和长条餐桌一眼分开
+                using (var p = Fill(alt)) using (var s = Stroke(line, 1.3f))
+                {
+                    c.DrawCircle(32, 32, 15, p);
+                    c.DrawCircle(32, 32, 15, s);
+                }
+                using (var p = Fill(body)) using (var s = Stroke(line, 1.2f))
+                    for (var i = 0; i < 4; i++)
+                    {
+                        var a = Math.PI / 4 + i * Math.PI / 2;
+                        var cx = 32f + (float)Math.Cos(a) * 21f;
+                        var cy = 32f + (float)Math.Sin(a) * 21f;
+                        c.DrawCircle(cx, cy, 4.4f, p);
+                        c.DrawCircle(cx, cy, 4.4f, s);
+                    }
                 break;
 
             case "Stool":

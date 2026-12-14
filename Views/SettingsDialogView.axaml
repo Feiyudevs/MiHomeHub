@@ -1094,7 +1094,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 试验：2.5D 全屋总览样张 -->
+                <!-- 3D 全屋总览入口 -->
                 <Border Classes="Card">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
@@ -1106,11 +1106,11 @@
                             </Viewbox>
                         </Border>
                         <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Spacing="2">
-                            <TextBlock Text="2.5D 户型总览（试验）" FontSize="13.5" FontWeight="Normal"
+                            <TextBlock Text="3D 户型总览" FontSize="13.5" FontWeight="Normal"
                                        Foreground="{DynamicResource TextBrush}" />
-                            <TextBlock Text="116㎡ 三房样张：低墙磨砂、双阳台与设备点控" Classes="Hint Sub" />
+                            <TextBlock Text="96㎡ 三房样板间：全屋 3D 模型与设备点控" Classes="Hint Sub" />
                         </StackPanel>
-                        <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="打开样张"
+                        <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="打开总览"
                                 Click="OnOpenFloorPlanDemo" />
                     </Grid>
                 </Border>

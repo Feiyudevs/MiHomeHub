@@ -18,13 +18,6 @@ internal static class ProbeLauncher
     /// <summary>命中任一探针就执行完返回 true（调用方直接结束进程）；没命中返回 false。</summary>
     public static bool RunIfRequested(string[] args)
     {
-        // 2.5D 户型离屏样张（只读）：不启窗口，直接把当前样张渲染成 PNG，方便检查布局。
-        if (args.Any(a => string.Equals(a, "--floorplan-probe", StringComparison.OrdinalIgnoreCase)))
-        {
-            Services.FloorPlanProbe.Run(args);
-            return true;
-        }
-
         // 灯控探针：打印规格里的亮度/色温/mode 与当前读数；带目标色温才试写一次，原样打出拒绝原因。
         if (args.Any(a => string.Equals(a, "--light-probe", StringComparison.OrdinalIgnoreCase)))
         {

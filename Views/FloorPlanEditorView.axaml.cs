@@ -32,7 +32,7 @@ namespace MiHomeHub.Views;
 
 /// <summary>
 /// 户型编辑器：2D 俯视画布，支持导入底图描图、画房间 / 墙体、
-/// 放家具与设备点位，保存为 JSON 并一键推给 2.5D 总览。
+/// 放家具与设备点位，保存为 JSON 并一键推给 3D 总览。
 /// 坐标单位米；家具记录左上角，设备记录中心点（与场景模型一致）。
 /// 它现在是主界面里的一屏（不是独立窗口），返回 / 预览都交给外层的户型工作区。
 /// </summary>
@@ -42,9 +42,6 @@ public partial class FloorPlanEditorView : UserControl
     private string? _filePath;
     private string _tool = "select";
     private bool _firstFit;
-
-    /// <summary>点「2.5D 预览」时把最新场景推给外层（由户型工作区负责切页）。</summary>
-    public Action<FloorPlanScene>? PreviewRequested { get; set; }
 
     /// <summary>保存 / 切方案后的静默同步：总览已经打开才跟着换，不主动切页。</summary>
     public Action<FloorPlanScene>? SceneCommitted { get; set; }
@@ -62,6 +59,7 @@ public partial class FloorPlanEditorView : UserControl
     private double _scale = 60;            // 像素 / 米
     private Point _pan = new(60, 60);      // 世界原点(0,0) 的像素位置
     private double _renderScale = 1;
+    private TopLevel? _scalingRoot;         // 监听系统缩放变化，换了比例立刻按新 DPI 重出画布
 
     // ---------- 帧缓存：尺寸不变时复用同一块渲染目标 ----------
     // 以前每帧新建 SKSurface + WriteableBitmap + 大 byte[]，高 DPI 下每秒要分配上 GB，
@@ -153,6 +151,7 @@ public partial class FloorPlanEditorView : UserControl
         ("电视", FurnitureKind.Tv),
         ("地毯", FurnitureKind.Rug),
         ("餐桌", FurnitureKind.DiningTable),
+        ("圆餐桌", FurnitureKind.RoundDiningTable),
         ("餐凳", FurnitureKind.Stool),
         ("椅子", FurnitureKind.Chair),
         ("橱柜", FurnitureKind.KitchenCounter),
@@ -202,6 +201,7 @@ public partial class FloorPlanEditorView : UserControl
         ("衣柜", 1.6, 0.6, 2.0),
         ("沙发", 1.8, 0.85, 0.78), ("茶几", 0.95, 0.55, 0.38), ("电视柜", 1.45, 0.35, 0.38),
         ("电视", 1.1, 0.05, 0.62), ("地毯", 2.3, 1.75, 0.01), ("餐桌", 1.0, 0.7, 0.74),
+        ("圆餐桌", 1.1, 1.1, 0.74),
         ("餐凳", 0.38, 0.38, 0.45), ("椅子", 0.42, 0.42, 0.48), ("橱柜", 1.75, 0.55, 0.9),
         ("冰箱", 0.5, 0.6, 1.75), ("马桶", 0.42, 0.62, 0.72), ("洗手台", 0.6, 0.5, 0.82),
         ("镜面", 0.5, 0.05, 0.9), ("淋浴盘", 0.85, 0.9, 0.06), ("洗衣机", 0.5, 0.55, 0.85),
@@ -222,8 +222,8 @@ public partial class FloorPlanEditorView : UserControl
     {
         ("卧室", [FurnitureKind.Bed, FurnitureKind.Nightstand, FurnitureKind.Dresser, FurnitureKind.Wardrobe]),
         ("客厅", [FurnitureKind.Sofa, FurnitureKind.CoffeeTable, FurnitureKind.TvCabinet, FurnitureKind.Tv, FurnitureKind.Rug]),
-        ("餐厅", [FurnitureKind.DiningTable, FurnitureKind.Stool, FurnitureKind.Chair]),
-        ("厨房", [FurnitureKind.KitchenCounter, FurnitureKind.KitchenIsland, FurnitureKind.Fridge, FurnitureKind.RangeHood]),
+        ("餐厅", [FurnitureKind.DiningTable, FurnitureKind.RoundDiningTable, FurnitureKind.KitchenIsland, FurnitureKind.Stool, FurnitureKind.Chair]),
+        ("厨房", [FurnitureKind.KitchenCounter, FurnitureKind.Fridge, FurnitureKind.RangeHood]),
         ("卫浴", [FurnitureKind.Toilet, FurnitureKind.Vanity, FurnitureKind.BathroomVanity, FurnitureKind.Mirror, FurnitureKind.Shower, FurnitureKind.WashingMachine]),
         ("书房", [FurnitureKind.Desk, FurnitureKind.Monitor, FurnitureKind.Bookshelf]),
         ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp]),
@@ -243,9 +243,9 @@ public partial class FloorPlanEditorView : UserControl
         Focusable = true;
         // 中键平移期间靠它直接挪画面，Avalonia 合成器移动现成纹理，不等 CPU 重绘
         EditorImage.RenderTransform = _panTransform;
-        // 打开的就是「2.5D 总览里当前选中的那一套」：预览看的是哪套，点「编辑」进来编的就是哪套；
+        // 打开的就是「3D 总览里当前选中的那一套」：预览看的是哪套，点「编辑」进来编的就是哪套；
         // 没选过方案（空）才回到默认户型。默认户型（floorplan.json）编辑直接回写它，
-        // 2.5D 总览读到的永远是最新版本。
+        // 3D 总览读到的永远是最新版本。
         var activePlan = AppSettingsStore.FloorPlanPlan;
         var activePath = activePlan.Length == 0 ? null : FloorPlanDocument.PlanPath(activePlan);
         if (activePath is not null && File.Exists(activePath))
@@ -277,6 +277,7 @@ public partial class FloorPlanEditorView : UserControl
         BuildTypeGrids();
         BuildRoomList();
         RefreshPlans();
+        HealPlanFileName();
         BaseOpacitySlider.ValueChanged += (_, _) => OnBaseOpacityChanged();
 
         // 输入框弹窗的遮罩 / 右上角关闭都从这里走同一个出口
@@ -1049,7 +1050,7 @@ public partial class FloorPlanEditorView : UserControl
             return "从顶部「家具」步骤选一件放到画布；选中后拖四角可改宽深。";
         if (_doc.Devices.Count == 0)
             return "从顶部「设备」步骤点设备放到平面，可连续点击放多个；右侧可选择所属房间。";
-        return "改动会自动保存并同步到 2.5D；也可以打开 2.5D 预览检查效果。";
+        return "改动会自动保存并同步到 3D；点左上角返回就能看效果。";
     }
 
     // ---------- 底图校准 / 拖动 ----------
@@ -1101,7 +1102,7 @@ public partial class FloorPlanEditorView : UserControl
         double SX(double x) => anchor.X + (x - anchor.X) * k;
         double SY(double y) => anchor.Y + (y - anchor.Y) * k;
 
-        // 户型边界（2.5D 视野 / 底座范围）
+        // 户型边界（3D 视野 / 底座范围）
         _doc.MinX = SX(_doc.MinX);
         _doc.MinY = SY(_doc.MinY);
         _doc.Width *= k;
@@ -1384,7 +1385,7 @@ public partial class FloorPlanEditorView : UserControl
         SyncDoorWidthNum();
     }
 
-    /// <summary>大门颜色：白（浅色门扇）/ 黑（深色入户门）。只影响 2.5D 里的大门，室内门不变。</summary>
+    /// <summary>大门颜色：白（浅色门扇）/ 黑（深色入户门）。只影响 3D 里的大门，室内门不变。</summary>
     private void OnDoorColorWhite(object? s, PointerPressedEventArgs e) => SetMainDoorDark(false);
 
     private void OnDoorColorBlack(object? s, PointerPressedEventArgs e) => SetMainDoorDark(true);
@@ -1399,7 +1400,7 @@ public partial class FloorPlanEditorView : UserControl
         MarkPropsDirty();
         _doc.DarkMainDoor = dark;
         RefreshDoorColorButtons();
-        UpdateStatus(dark ? "大门已改为黑色（2.5D 预览生效）" : "大门已改为白色（2.5D 预览生效）");
+        UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
     }
 
     private void RefreshDoorColorButtons()
@@ -1456,7 +1457,7 @@ public partial class FloorPlanEditorView : UserControl
             {
                 Height = 30,
                 Padding = new Thickness(10, 0, 12, 0),
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(15),
                 Child = inner
             };
             chip.Classes.Add("OptionChip");
@@ -1473,7 +1474,7 @@ public partial class FloorPlanEditorView : UserControl
                 RefreshDoorColorButtons();
                 BuildProps();
                 RenderCanvas();
-                UpdateStatus(dark ? "大门已改为黑色（2.5D 预览生效）" : "大门已改为白色（2.5D 预览生效）");
+                UpdateStatus(dark ? "大门已改为黑色（3D 生效）" : "大门已改为白色（3D 生效）");
             };
             row.Children.Add(chip);
         }
@@ -1497,7 +1498,7 @@ public partial class FloorPlanEditorView : UserControl
             {
                 Height = 30,
                 Padding = new Thickness(12, 0, 12, 0),
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(15),
                 Child = new TextBlock
                 {
                     Text = label,
@@ -1544,8 +1545,11 @@ public partial class FloorPlanEditorView : UserControl
         op.Top = floor ? FloorWindowTop : NormalWindowTop;
     }
 
-    /// <summary>按类型给的宽度上限：大门 1.2m、室内门 1.0m、窗 2.2m。</summary>
-    private double DoorKindMax => _doorIsWindow ? 2.2 : _doorMain ? 1.2 : 1.0;
+    /// <summary>窗户不做 2.2m 的固定上限：输入框只给一个足够大的量程，真正落位仍以墙长为界。</summary>
+    private const double WindowWidthMax = 50;
+
+    /// <summary>按类型给的宽度上限：大门 1.2m、室内门 1.0m、窗户不设固定上限。</summary>
+    private double DoorKindMax => _doorIsWindow ? WindowWidthMax : _doorMain ? 1.2 : 1.0;
 
     private void SyncDoorWidth()
     {
@@ -1609,7 +1613,7 @@ public partial class FloorPlanEditorView : UserControl
 
     // ================= 文件操作 =================
 
-    /// <summary>保存：已有方案就地覆盖；没命名过就先起名字存成方案。保存后立刻推给 2.5D 并刷新方案列表。</summary>
+    /// <summary>保存：已有方案就地覆盖；没命名过就先起名字存成方案。保存后立刻推给 3D 并刷新方案列表。</summary>
     private async void OnSave(object? s, PointerPressedEventArgs e)
     {
         if (_filePath is null)
@@ -1649,7 +1653,7 @@ public partial class FloorPlanEditorView : UserControl
     }
 
     // ================= 通用输入弹窗 =================
-    // 尺寸比例校准 / 重命名 / 另存方案 / 层高共用编辑页里的 DialogPopup，
+    // 尺寸比例校准 / 重命名 / 另存方案共用编辑页里的 DialogPopup，
     // 不再为每次输入单开一扇系统小窗；同一时刻只会有一次输入，上一张没关就直接当取消。
 
     private TaskCompletionSource<string?>? _inputTcs;
@@ -1919,6 +1923,7 @@ public partial class FloorPlanEditorView : UserControl
             NormalizeOpeningSizes();
             SyncViewChecks();
             _lastSavedJson = _doc.ToJson();
+            HealPlanFileName();   // 老方案只改了 JSON 里的名字：切过来时顺手把文件名对齐
             CancelAutoSave();    // 刚载入的内容已经和文件一致，不用回写
             ClearSelection();
             LoadBaseBitmap();
@@ -1926,7 +1931,7 @@ public partial class FloorPlanEditorView : UserControl
             RefreshPlans();
             BuildRoomList();
             RememberPlan();
-            // 只是换方案：总览这一页已经建好就跟着换，没建好不主动跳过去（要预览点工具栏的「2.5D 预览」）
+            // 只是换方案：总览这一页已经建好就跟着换，没建好不主动跳过去（要预览点左上角「返回」）
             SceneCommitted?.Invoke(_doc.ToScene());
             UpdateStatus($"已切换到方案：{_doc.Name}");
         }
@@ -1986,6 +1991,91 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>把当前这套记进偏好：下次启动、点「编辑」都还是同一套。</summary>
     private void RememberPlan() => AppSettingsStore.SetFloorPlanPlan(CurrentPlanName ?? "");
 
+    /// <summary>这个路径是不是方案目录里的文件（默认户型 floorplan.json、外来 json 都不算）。</summary>
+    private static bool IsPlanFilePath(string path)
+    {
+        var dir = System.IO.Path.GetFullPath(FloorPlanDocument.PlansDir) + System.IO.Path.DirectorySeparatorChar;
+        return System.IO.Path.GetFullPath(path).StartsWith(dir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 方案名就是文件名：改名后把文件一起挪到新名字，下拉清单（按文件名列出）才不会还挂着旧名。
+    /// 返回 false 表示已有同名方案，文件没动，调用方把名字回滚。
+    /// </summary>
+    private bool RenamePlanFileTo(string newName)
+    {
+        if (_filePath is null || !IsPlanFilePath(_filePath)) return true;   // 默认户型 / 外来 json：没有方案文件可改
+
+        var oldPath = _filePath;
+        var newPath = FloorPlanDocument.PlanPath(newName);
+        var planName = System.IO.Path.GetFileNameWithoutExtension(newPath);
+        if (string.Equals(newPath, oldPath, StringComparison.OrdinalIgnoreCase)) return true;
+        if (File.Exists(newPath))
+        {
+            UpdateStatus($"已有同名方案「{planName}」，换个名字再试");
+            return false;
+        }
+
+        try
+        {
+            CancelAutoSave();          // 先停掉防抖，别让还在排队的那次自动保存写回旧路径
+            File.Move(oldPath, newPath);
+            _filePath = newPath;
+            _autoSavePath = newPath;
+            _doc.Name = planName;      // 文件名会滤掉非法字符，标题跟着用同一份名字
+            _doc.Save(newPath);        // 新文件里写的也是新名字
+            _lastSavedJson = _doc.ToJson();
+            RememberPlan();
+            RefreshPlans();
+            PushToPreview();           // 总览那边同步方案身份，下次点编辑还是这一套
+            return true;
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"重命名方案失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 老版本改名只写了 JSON 里的 Name、没改文件名，下拉就停在旧名上。
+    /// 打开时把文件对回户型名；已经有同名方案就反过来认文件名，保证标题和下拉是同一个名字。
+    /// </summary>
+    private void HealPlanFileName()
+    {
+        if (_filePath is null || !IsPlanFilePath(_filePath)) return;
+
+        // 名字是空的（很老的文件）：直接认文件名，别拿空名去拼一个「户型.json」
+        if (string.IsNullOrWhiteSpace(_doc.Name))
+        {
+            _doc.Name = System.IO.Path.GetFileNameWithoutExtension(_filePath);
+            try { _doc.Save(_filePath); } catch { }
+            _lastSavedJson = _doc.ToJson();
+            return;
+        }
+
+        var want = FloorPlanDocument.PlanPath(_doc.Name);
+        if (string.Equals(want, _filePath, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (!File.Exists(want))
+        {
+            try
+            {
+                File.Move(_filePath, want);
+                _filePath = want;
+                _autoSavePath = want;
+                RememberPlan();
+                RefreshPlans();
+                return;
+            }
+            catch { /* 挪不动就退回认文件名 */ }
+        }
+
+        _doc.Name = System.IO.Path.GetFileNameWithoutExtension(_filePath);
+        try { _doc.Save(_filePath); } catch { /* 写不进去也不影响下次打开再对齐 */ }
+        _lastSavedJson = _doc.ToJson();
+    }
+
     /// <summary>
     /// 进编辑器前按总览当前选的方案对齐：同一套就不动（保留画布位置），
     /// 不同就原地换过去——不能出现「预览看 A、点编辑进去是 B」。
@@ -2018,7 +2108,7 @@ public partial class FloorPlanEditorView : UserControl
         return _doc.ToScene();
     }
 
-    /// <summary>保存 / 切换方案后静默同步给 2.5D 总览（不切页、不抢焦点）。</summary>
+    /// <summary>保存 / 切换方案后静默同步给 3D 总览（不切页、不抢焦点）。</summary>
     private void PushToPreview()
     {
         try
@@ -2029,8 +2119,7 @@ public partial class FloorPlanEditorView : UserControl
     }
 
     /// <summary>
-    /// 墙体模糊开关现在放在 2.5D 总览的顶栏，编辑器里不再暴露。
-    /// 这里只负责把方案里存的值同步给总览（打开预览时用）。
+    /// 3D 视图的显示开关不在这里改，编辑器只负责把场景推给总览。
     /// </summary>
     private void SyncViewChecks()
     {
@@ -2048,7 +2137,7 @@ public partial class FloorPlanEditorView : UserControl
             _lastSavedJson = json;
             RefreshPlans();
             RememberPlan();
-            PushToPreview();   // 点保存即生效：写盘后立刻同步 2.5D
+            PushToPreview();   // 点保存即生效：写盘后立刻同步 3D
             UpdateStatus($"已保存：{_doc.Name}");
             SetSaveState("已保存");
         }
@@ -2110,6 +2199,14 @@ public partial class FloorPlanEditorView : UserControl
             // 新建的空白户型第一次落盘自动存成方案，绝不覆盖默认户型
             path = UniquePlanPath(_doc.Name);
             created = true;
+            // 方案名就是文件名：避重名时加了「 2」，标题也跟着叫这个名字，
+            // 不然下拉里挂着另一个名字，看着像改名没生效
+            var planName = System.IO.Path.GetFileNameWithoutExtension(path);
+            if (!string.Equals(planName, _doc.Name, StringComparison.Ordinal))
+            {
+                _doc.Name = planName;
+                json = _doc.ToJson();
+            }
         }
 
         try
@@ -2125,7 +2222,7 @@ public partial class FloorPlanEditorView : UserControl
                 RememberPlan();         // 空白户型第一次落盘就有了身份，总览也跟着它
             }
             SetSaveState("已自动保存");
-            if (push) PushToPreview();   // 编辑器里改完，2.5D 总览看到的也是这一版
+            if (push) PushToPreview();   // 编辑器里改完，3D 总览看到的也是这一版
         }
         catch (Exception ex)
         {
@@ -2164,12 +2261,24 @@ public partial class FloorPlanEditorView : UserControl
         FlushAutoSave();
         IconStyleStore.Changed -= OnIconStyleChanged;
         CustomIconStore.Changed -= OnCustomIconChanged;
+        if (_scalingRoot is not null)
+        {
+            _scalingRoot.ScalingChanged -= OnTopLevelScalingChanged;
+            _scalingRoot = null;
+        }
         base.OnDetachedFromVisualTree(e);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        // 系统缩放改了要马上按新比例重画：位图像素尺寸和鼠标坐标都靠它对齐
+        _scalingRoot = TopLevel.GetTopLevel(this);
+        if (_scalingRoot is not null)
+        {
+            _scalingRoot.ScalingChanged -= OnTopLevelScalingChanged;
+            _scalingRoot.ScalingChanged += OnTopLevelScalingChanged;
+        }
         // 图标风格 / 房间自定义图变了，房间清单里的图标跟着换，不用重开编辑器
         IconStyleStore.Changed -= OnIconStyleChanged;
         IconStyleStore.Changed += OnIconStyleChanged;
@@ -2177,7 +2286,22 @@ public partial class FloorPlanEditorView : UserControl
         CustomIconStore.Changed += OnCustomIconChanged;
     }
 
-    private void OnNewBlank(object? s, PointerPressedEventArgs e)
+    private void OnTopLevelScalingChanged(object? sender, EventArgs e)
+    {
+        // 比例变了以后旧帧的 DPI / 像素尺寸都过期：清掉帧缓存按新比例重画一帧
+        ReleaseFrameCache();
+        RenderCanvas();
+    }
+
+    private void OnNewBlank(object? s, PointerPressedEventArgs e) => StartNewBlankPlan(fromOverview: false);
+
+    /// <summary>
+    /// 预览的方案下拉里点「新建方案」：本地先开一套空白户型，不立刻落盘；
+    /// 真有改动时再自动保存成方案，什么都没改就退出不会多出一个空方案。
+    /// </summary>
+    public void NewBlankPlan() => StartNewBlankPlan(fromOverview: true);
+
+    private void StartNewBlankPlan(bool fromOverview)
     {
         FlushAutoSave();         // 新建前把当前这份写完，不丢刚才的改动
         PushHistory();
@@ -2188,7 +2312,6 @@ public partial class FloorPlanEditorView : UserControl
         SyncViewChecks();
         _filePath = null;
         _autoSavePath = null;              // 没名字：第一次改动时自动存成「未命名户型」方案
-        _lastSavedJson = _doc.ToJson();
         CancelAutoSave();
         RefreshPlans();
         ClearSelection();
@@ -2196,6 +2319,8 @@ public partial class FloorPlanEditorView : UserControl
         _baseBitmap = null;
         BaseOpacitySlider.Value = 0.45;
         LoadBaseBitmap();           // 先铺一张底图兜底，选图阶段取消也有东西可描
+        // 兜底底图会补 BaseImageScale，这一下不算用户改动，放到后面再记基线
+        _lastSavedJson = _doc.ToJson();
         FitIfNeeded(force: true);
         RenderCanvas();
 
@@ -2203,9 +2328,15 @@ public partial class FloorPlanEditorView : UserControl
         // 不再弹文件选择框；想换图再点「导入底图…」。
         ShowPalette(BaseImagePalette);
         UpdateStatus(_baseBitmap is not null
-            ? "已新建空白户型：已带上一次的底图，可以直接描墙"
-            : "已新建空白户型：先导入一张底图，再开始描墙");
+            ? (fromOverview ? "已新建方案：改动后自动保存，已带上一次的底图，可以直接描墙" : "已新建空白户型：改动后自动保存，已带上一次的底图，可以直接描墙")
+            : (fromOverview ? "已新建方案：改动后自动保存，先导入一张底图，再开始描墙" : "已新建空白户型：改动后自动保存，先导入一张底图，再开始描墙"));
     }
+
+    /// <summary>新建后还没落盘、也没改过任何东西：返回预览时不要把它当成一套新方案。</summary>
+    public bool IsUntouchedNewPlan =>
+        _filePath is null &&
+        _autoSavePath is null &&
+        string.Equals(_doc.ToJson(), _lastSavedJson, StringComparison.Ordinal);
 
     // ================= 底图 =================
 
@@ -2446,16 +2577,23 @@ public partial class FloorPlanEditorView : UserControl
     private async void OnRenameDocPressed(object? s, PointerPressedEventArgs e)
     {
         e.Handled = true;
+        var oldName = _doc.Name;
         var input = await PromptAsync("重命名户型", "户型名称",
-            string.IsNullOrWhiteSpace(_doc.Name) ? "新户型" : _doc.Name);
+            string.IsNullOrWhiteSpace(oldName) ? "新户型" : oldName);
         if (input is null) return;
         var name = input.Trim();
-        if (name.Length == 0 || name == _doc.Name) return;
+        if (name.Length == 0 || name == oldName) return;
         PushHistory();
         _doc.Name = name;
+        if (!RenamePlanFileTo(name))
+        {
+            _doc.Name = oldName;   // 名字没改成：标题跟着回滚，别和下拉里的方案名对不上
+            UpdateGuide();
+            return;
+        }
         MarkPropsDirty();
-        RefreshPlans();
-        UpdateStatus($"已重命名为「{name}」");
+        UpdateGuide();
+        UpdateStatus($"已重命名为「{_doc.Name}」");
     }
 
     private void OnSceneSettings(object? s, PointerPressedEventArgs e)
@@ -2488,13 +2626,22 @@ public partial class FloorPlanEditorView : UserControl
         dlg.Content = panel;
         ok.Click += (_, _) =>
         {
+            var oldName = _doc.Name;
+            var newName = (name.Text ?? "").Trim();
+            if (newName.Length == 0) newName = oldName;   // 名字留空就当没改
             PushHistory();
-            _doc.Name = name.Text ?? "";
+            _doc.Name = newName;
+            if (!RenamePlanFileTo(newName))
+            {
+                _doc.Name = oldName;
+                return;   // 留在弹窗里，换个名字再点确定
+            }
             _doc.Subtitle = subtitle.Text ?? "";
             _doc.Width = (double)(w.Value ?? (decimal)(_doc.Width * 1000)) / 1000.0;
             _doc.Depth = (double)(d.Value ?? (decimal)(_doc.Depth * 1000)) / 1000.0;
             FitIfNeeded(force: true);
             RenderCanvas();
+            UpdateGuide();
             dlg.Close();
         };
         if (HostWindow is { } host) dlg.Show(host);
@@ -2531,6 +2678,7 @@ public partial class FloorPlanEditorView : UserControl
         NormalizeWallHeights();
         NormalizeOpeningSizes();
         SyncViewChecks();
+        HealPlanFileName();   // 撤销 / 重做可能把名字退回去：文件名跟着回到同一个名字
         ClearSelection();
         LoadBaseBitmap();
         var chainBack = StepBackWallChainAfterUndo();
@@ -2568,6 +2716,7 @@ public partial class FloorPlanEditorView : UserControl
         NormalizeWallHeights();
         NormalizeOpeningSizes();
         SyncViewChecks();
+        HealPlanFileName();   // 重做把名字改回去时，文件名也跟着对齐
         ClearSelection();
         LoadBaseBitmap();
         RenderCanvas();
@@ -2771,10 +2920,10 @@ public partial class FloorPlanEditorView : UserControl
         UpdateStatus("已落一段墙");
     }
 
-    /// <summary>层高的默认值：取值与 2.5D 样张（ZiJing C2）的剖切高度一致。</summary>
+    /// <summary>层高的默认值：取值与 3D 样张（ZiJing C2）的剖切高度一致。</summary>
     private const double DefaultWallHeight = 1.05;
 
-    /// <summary>当前方案的层高。方案之间各自记着自己的值，改一次全场墙一起变。</summary>
+    /// <summary>当前方案的层高：读档时按第一面墙统一，编辑器里不再单独提供修改入口。</summary>
     private double _wallHeight = DefaultWallHeight;
 
     /// <summary>
@@ -2793,7 +2942,7 @@ public partial class FloorPlanEditorView : UserControl
         _doc.WallHeight = h;
         foreach (var w in _doc.Walls) w.Height = h;
         NormalizeCabinetHeights();
-        // 老方案里家具常常正好摆在墙中线上：2D 看不出来，2.5D 里就是半个墙厚的穿模
+        // 老方案里家具常常正好摆在墙中线上：2D 看不出来，3D 里就是半个墙厚的穿模
         var nudged = false;
         foreach (var f in _doc.Furniture)
         {
@@ -2803,7 +2952,6 @@ public partial class FloorPlanEditorView : UserControl
         {
             ScheduleAutoSave();
         }
-        UpdateWallHeightText();
     }
 
     /// <summary>到顶柜：衣柜、书架这类应该贴着层高的柜子，高度不做 2 米出头的死数字。</summary>
@@ -2811,7 +2959,7 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>
     /// 到顶柜的高度对齐层高。老方案里衣柜存的是 2.0、书架 2.1，层高只有 1.05 时
-    /// 会顶出墙一大截，2.5D 里就是一根竖着的白柱子 —— 柜子没做进墙里，看着像渲染错乱。
+    /// 会顶出墙一大截，3D 里就是一根竖着的白柱子 —— 柜子没做进墙里，看着像渲染错乱。
     /// </summary>
     private void NormalizeCabinetHeights()
     {
@@ -2838,88 +2986,16 @@ public partial class FloorPlanEditorView : UserControl
             }
         }
 
-        // 打开老方案时这里会真的改到数据，顺手落盘一次，别让 2D 和 2.5D 各存一份高度
+        // 打开老方案时这里会真的改到数据，顺手落盘一次，别让 2D 和 3D 各存一份高度
         if (changed)
         {
             ScheduleAutoSave();
         }
     }
 
-    private void UpdateWallHeightText()
-    {
-        if (WallHeightText is not null)
-        {
-            WallHeightText.Text = $"层高 {_wallHeight * 1000:0} mm";
-        }
-    }
-
-    private async void OnWallHeightPressed(object? s, PointerPressedEventArgs e)
-    {
-        e.Handled = true;
-        var input = await PromptAsync("层高", "层高（毫米）", $"{_wallHeight * 1000:0}",
-            numeric: true, min: 600, max: 8000);
-        if (input is null) return;
-        if (double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out var h))
-            SetWallHeight(h / 1000.0);
-    }
-
-    /// <summary>改层高：墙高统一替换，门窗顶标高按比例缩放并压回墙内。</summary>
-    private void SetWallHeight(double h)
-    {
-        if (h < 0.5 || h > 8)
-        {
-            return;
-        }
-
-        h = Math.Round(h, 3);
-        if (Math.Abs(h - _wallHeight) < 0.0005)
-        {
-            return;
-        }
-
-        PushHistory();
-        var k = _wallHeight > 0.001 ? h / _wallHeight : 1;
-        foreach (var w in _doc.Walls)
-        {
-            w.Height = h;
-            foreach (var op in w.Openings)
-            {
-                // 顶标高按比例跟，再钳进新墙高之内：否则层高调低时门窗会穿出墙顶
-                op.Top = Math.Round(Math.Clamp(op.Top * k, 0.35, h * 0.92), 3);
-                op.Sill = Math.Round(Math.Clamp(op.Sill * k, 0, h * 0.6), 3);
-            }
-        }
-
-        // 到顶柜跟着层高一起变：原来贴着老层高的柜子抬到新层高，已经超出新层高的压回去
-        var oldHeight = _wallHeight;
-        foreach (var f in _doc.Furniture)
-        {
-            if (!IsFullHeightCabinet(f.Kind))
-            {
-                continue;
-            }
-
-            if (Math.Abs(f.H - oldHeight) < 0.03 || f.H > h)
-            {
-                f.H = h;
-            }
-        }
-
-        _doc.WallHeight = h;
-        _wallHeight = h;
-        UpdateWallHeightText();
-        if (_selection is { Type: "furniture" })
-        {
-            BuildProps();   // 柜子的高度读数要跟着层高走，不然面板上还停在旧数字
-        }
-        RenderCanvas();
-        SceneCommitted?.Invoke(_doc.ToScene());
-        UpdateStatus($"层高已改为 {h * 1000:0} 毫米，门窗与到顶柜按同一高度同步");
-    }
-
     /// <summary>
     /// 老方案里可能存着比类型上限还宽的门窗（早期可以随便拖），
-    /// 打开/撤销时按「大门 1.2 / 室内门 1.0 / 窗 2.2」把洞口居中收到上限内。
+    /// 打开/撤销时把门居中收到 1.2m 内；窗户不设上限，多宽的洞口都保留。
     /// </summary>
     private void NormalizeOpeningSizes()
     {
@@ -2933,8 +3009,12 @@ public partial class FloorPlanEditorView : UserControl
                 op.Category ??= op.ResolveCategory();
                 var isWin = string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase);
                 // 老方案没写窗型：按窗台标高回推，压到 0 的窗户就是落地窗
-                if (isWin) op.FloorWindow = op.Sill <= 0.02;
-                var limit = isWin ? 2.2 : 1.2;
+                if (isWin)
+                {
+                    op.FloorWindow = op.Sill <= 0.02;
+                    continue;   // 窗户不限宽，只受墙长约束
+                }
+                const double limit = 1.2;
                 var from = Math.Min(op.From, op.To);
                 var to = Math.Max(op.From, op.To);
                 if (to - from <= limit + 0.001) continue;
@@ -3442,56 +3522,56 @@ public partial class FloorPlanEditorView : UserControl
         SKColor Divider);
 
     private static readonly CanvasPalette DarkPalette = new(
-        new SKColor(0x0A, 0x0A, 0x0B),      // 画布地面：压到近黑的纯灰，不要原来的蓝调
-        new SKColor(0xC8, 0xD4, 0xE4, 0x0E),
-        new SKColor(0xC8, 0xD4, 0xE4, 0x18),
-        new SKColor(0xC8, 0xD4, 0xE4, 0x30),
-        new SKColor(0x3A, 0x4C, 0x60),
-        new SKColor(0xFF, 0xFF, 0xFF, 0x55),
-        new SKColor(0xA8, 0xC6, 0xE0, 0x66),
-        new SKColor(0xFF, 0xFF, 0xFF, 0x44),
-        new SKColor(0x4E, 0x5B, 0x68, 0xE0),
-        new SKColor(0x20, 0x28, 0x33),
-        new SKColor(0xB9, 0xC2, 0xCC, 0x8C),
-        new SKColor(0xE6, 0xEE, 0xF6, 0x66),
-        new SKColor(0x10, 0x18, 0x24, 0x99),
-        new SKColor(0x5A, 0x7A, 0x9C, 0xD8),
-        new SKColor(0xFF, 0xC4, 0x6B, 0xE0),
+        new SKColor(0x10, 0x14, 0x2A),      // 画布地面：蓝紫极光的深靛底
+        new SKColor(0x8F, 0x9B, 0xFF, 0x10),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x1C),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x38),
+        new SKColor(0x3A, 0x42, 0x70),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x3D),
+        new SKColor(0x6F, 0x7C, 0xFF, 0x50),
+        new SKColor(0xB4, 0xBC, 0xE6, 0x50),
+        new SKColor(0x2A, 0x31, 0x50),
+        new SKColor(0x17, 0x1C, 0x38),
+        new SKColor(0x30, 0x3A, 0x5E, 0xE6),
+        new SKColor(0x8F, 0x9B, 0xFF, 0x55),
+        new SKColor(0xC9, 0xCF, 0xFF, 0xB4),
+        new SKColor(0x77, 0x81, 0xB4, 0xF0),
+        new SKColor(0xA7, 0x8B, 0xFF, 0xFF),
         new SKColor(0xFF, 0xFF, 0xFF, 0x88),
-        new SKColor(0x10, 0x18, 0x24),      // 设备字形：深字压在浅底上
-        new SKColor(0xC8, 0xEA, 0xF0, 0xFA),
-        new SKColor(0xFF, 0x6F, 0xD8),      // 选中框：亮品红，和家具/设备的蓝色拉开
-        new SKColor(0x66, 0xB3, 0xFF, 0xB4),
-        new SKColor(0xC2, 0xD2, 0xE4, 0xD0),
-        new SKColor(0x5B, 0xC8, 0xFF),      // 门：亮青蓝
-        new SKColor(0x6F, 0xE3, 0xB4),      // 窗：亮翡翠绿
-        new SKColor(0x7F, 0xC8, 0xFF, 0xC8)); // 房间虚线分界：比墙淡一档的蓝
+        new SKColor(0x10, 0x14, 0x2A),      // 设备字形：深字压在亮色设备底上
+        new SKColor(0xD6, 0xDA, 0xFF, 0xFA),
+        new SKColor(0xD5, 0x7B, 0xFF),      // 选中框：亮紫，和蓝紫家具拉开
+        new SKColor(0x7C, 0x8C, 0xFF, 0xB4),
+        new SKColor(0xB4, 0xBC, 0xE6, 0xD0),
+        new SKColor(0x8F, 0x9B, 0xFF),      // 门：淡蓝紫
+        new SKColor(0x5B, 0x7C, 0xFA),      // 窗：蓝紫
+        new SKColor(0x6E, 0x78, 0xC8, 0xC8)); // 房间虚线分界：比墙淡一档的蓝紫
 
     private static readonly CanvasPalette LightPalette = new(
-        new SKColor(0xE8, 0xE9, 0xEB),      // 画布地面：浅色也收一档，从冷白偏到灰
-        new SKColor(0x1A, 0x24, 0x33, 0x0C),
-        new SKColor(0x1A, 0x24, 0x33, 0x16),
-        new SKColor(0x1A, 0x24, 0x33, 0x2E),
-        new SKColor(0xC2, 0xCB, 0xD8),
-        new SKColor(0x1A, 0x24, 0x33, 0x33),
-        new SKColor(0x7C, 0x9C, 0xBE, 0x7A),
-        new SKColor(0x0F, 0x17, 0x2A, 0x2E),
-        new SKColor(0x93, 0x9E, 0xAC, 0xE0),
-        new SKColor(0x6E, 0x7A, 0x8A),
+        new SKColor(0xEE, 0xEF, 0xF7),      // 画布地面：极淡蓝紫灰
+        new SKColor(0x3F, 0x46, 0x80, 0x0E),
+        new SKColor(0x3F, 0x46, 0x80, 0x16),
+        new SKColor(0x3F, 0x46, 0x80, 0x2E),
+        new SKColor(0xB9, 0xBE, 0xDC),
+        new SKColor(0x5A, 0x62, 0xA0, 0x33),
+        new SKColor(0x87, 0x92, 0xE0, 0x66),
+        new SKColor(0x4A, 0x52, 0x80, 0x44),
+        new SKColor(0xC9, 0xCD, 0xE4),
+        new SKColor(0x4A, 0x50, 0x78),
         new SKColor(0xFF, 0xFF, 0xFF, 0xF0),
-        new SKColor(0x50, 0x5E, 0x70, 0x40),
-        new SKColor(0x33, 0x3D, 0x4B, 0xCC),
-        new SKColor(0x74, 0x88, 0xA4, 0xE0),
-        new SKColor(0xE0, 0x98, 0x44, 0xFF),
+        new SKColor(0x6B, 0x74, 0xA8, 0x50),
+        new SKColor(0x2A, 0x31, 0x50, 0xCC),
+        new SKColor(0x7C, 0x86, 0xB8, 0xE0),
+        new SKColor(0x8B, 0x7C, 0xF0, 0xFF),
         new SKColor(0xFF, 0xFF, 0xFF, 0xEE),
-        new SKColor(0x1A, 0x24, 0x33),
-        new SKColor(0x1E, 0x2A, 0x38, 0xE6),
-        new SKColor(0xC2, 0x2A, 0x8F),      // 选中框：深品红
-        new SKColor(0x3D, 0x82, 0xE0, 0xB4),
-        new SKColor(0x2E, 0x3E, 0x52, 0xCC),
-        new SKColor(0x1D, 0x7C, 0xD0),      // 门：深青蓝
-        new SKColor(0x11, 0x8F, 0x6E),      // 窗：深翡翠绿
-        new SKColor(0x2F, 0x6F, 0xB0, 0xB4)); // 房间虚线分界：浅色主题加深，压在浅地板上也看得清
+        new SKColor(0x1A, 0x1F, 0x3D),
+        new SKColor(0x2A, 0x31, 0x50, 0xE6),
+        new SKColor(0x7C, 0x3A, 0xED),      // 选中框：深紫
+        new SKColor(0x4F, 0x6B, 0xE0, 0xB4),
+        new SKColor(0x4A, 0x50, 0x78, 0xCC),
+        new SKColor(0x4B, 0x5B, 0xD0),      // 门：深蓝紫
+        new SKColor(0x3E, 0x5F, 0xE0),      // 窗：蓝紫
+        new SKColor(0x6B, 0x74, 0xB8, 0xB4)); // 房间虚线分界：浅色主题加深，压在浅地板上也看得清
 
     private CanvasPalette Palette =>
         Application.Current?.ActualThemeVariant == ThemeVariant.Light ? LightPalette : DarkPalette;
@@ -3616,9 +3696,15 @@ public partial class FloorPlanEditorView : UserControl
     {
         var bounds = CanvasHost.Bounds;
         if (bounds.Width < 10 || bounds.Height < 10) return;
-        _renderScale = VisualRoot?.RenderScaling ?? 1;
-        var pw = Math.Clamp((int)(bounds.Width * _renderScale), 16, 2600);
-        var ph = Math.Clamp((int)(bounds.Height * _renderScale), 16, 2600);
+        // 渲染坐标 = 逻辑像素 × 有效比例。位图长边封顶 2600，封顶时按实际比例落笔，
+        // 不能还用系统缩放比，否则绘制坐标和像素画布对不上，鼠标点哪画出来都会偏。
+        const double maxPixels = 2600;
+        var scale = VisualRoot?.RenderScaling ?? 1;
+        if (bounds.Width * scale > maxPixels || bounds.Height * scale > maxPixels)
+            scale = Math.Min(maxPixels / bounds.Width, maxPixels / bounds.Height);
+        _renderScale = scale;
+        var pw = Math.Clamp((int)(bounds.Width * scale), 16, (int)maxPixels);
+        var ph = Math.Clamp((int)(bounds.Height * scale), 16, (int)maxPixels);
 
         // 尺寸不变就复用上一帧的画布：省掉每帧新建几十 MB 的 Skia 表面
         if (_frameSurface is null || _framePixelWidth != pw || _framePixelHeight != ph)
@@ -3668,10 +3754,10 @@ public partial class FloorPlanEditorView : UserControl
                 using (var floorPaint = new SKPaint
                        {
                            IsAntialias = true,
-                           // 地板取 2.5D 同一支冷调浅灰，比画布地面亮一档，看得出「这块是地面」
+                           // 地板跟蓝紫极光同一支冷调：比画布地面亮一档，看得出「这块是地面」
                            Color = IsLightTheme
-                               ? new SKColor(0xB4, 0xB8, 0xC2, 0x60)
-                               : new SKColor(0xA6, 0xAA, 0xB4, 0x54)
+                               ? new SKColor(0xC9, 0xCD, 0xE4, 0x60)
+                               : new SKColor(0x25, 0x2C, 0x4C, 0x5A)
                        })
                 {
                     canvas.DrawPath(floorPath, floorPaint);
@@ -3712,7 +3798,9 @@ public partial class FloorPlanEditorView : UserControl
             path.Close();
             using var fillPaint = new SKPaint
             {
-                Color = new SKColor(0xC9, 0xCE, 0xD4, 130),
+                Color = IsLightTheme
+                    ? new SKColor(0xD9, 0xDD, 0xF2, 0xC8)
+                    : new SKColor(0x1B, 0x21, 0x40, 0xB8),
                 IsAntialias = true
             };
             canvas.DrawPath(path, fillPaint);
@@ -4220,6 +4308,11 @@ public partial class FloorPlanEditorView : UserControl
         {
             if (ReferenceEquals(EditorImage.Source, target)) EditorImage.Source = null;
             target?.Dispose();
+            // 位图按设备像素生成，但 DPI 必须固定 96（= 一个像素当一个 DIP 用），
+            // 由 Image 的 Stretch=Fill 统一缩放到画布逻辑尺寸。
+            // 原因：Avalonia 的 Image 把 sourceRect 按位图像素直接交给 Skia，而 sourceRect 又是
+            // 按 DIP（Size = 像素 × 96 / DPI）算的；DPI 标成 144 时只取到左上 2/3，
+            // Stretch=None 时又完全不缩放 —— 两者都会让系统缩放 ≠100% 时鼠标位置和画面对不上。
             target = new WriteableBitmap(
                 new PixelSize(pixelWidth, pixelHeight),
                 new Vector(96, 96),
@@ -4326,7 +4419,7 @@ public partial class FloorPlanEditorView : UserControl
     {
         "Bed" => "床", "Nightstand" => "柜", "Dresser" => "柜", "Wardrobe" => "衣柜", "Sofa" => "沙发",
         "CoffeeTable" => "几", "TvCabinet" => "柜", "Tv" => "电视", "Rug" => "毯",
-        "DiningTable" => "桌", "Stool" => "凳", "Chair" => "椅", "KitchenCounter" => "厨",
+        "DiningTable" => "桌", "RoundDiningTable" => "圆桌", "Stool" => "凳", "Chair" => "椅", "KitchenCounter" => "厨",
         "Fridge" => "冰", "Toilet" => "厕", "Vanity" => "洗", "Mirror" => "镜",
         "Shower" => "淋", "WashingMachine" => "洗", "Desk" => "桌", "Monitor" => "屏",
         "Bookshelf" => "架", "Plant" => "植", "FloorLamp" => "灯", "TableLamp" => "灯",
@@ -4491,13 +4584,13 @@ public partial class FloorPlanEditorView : UserControl
     {
         var lo = Math.Min(wall.From, wall.To);
         var hi = Math.Max(wall.From, wall.To);
-        // 门窗不能贴到墙头，否则 2.5D 上会切到转角
+        // 门窗不能贴到墙头，否则 3D 上会切到转角
         if (hi - lo < 0.35)
         {
             UpdateStatus("这段墙太短，放不下门窗");
             return;
         }
-        var kindMax = _doorIsWindow ? 2.2 : _doorMain ? 1.2 : 1.0;
+        var kindMax = _doorIsWindow ? WindowWidthMax : _doorMain ? 1.2 : 1.0;
         width = Math.Clamp(width, 0.35, Math.Max(0.35, Math.Min(kindMax, hi - lo - 0.1)));
         var from = Math.Clamp(at - width / 2, lo + 0.05, hi - 0.05 - width);
         var to = from + width;
@@ -4544,10 +4637,10 @@ public partial class FloorPlanEditorView : UserControl
 
     // ---------- 已落位门窗：沿墙拖动改位置 / 拖两端改宽度 ----------
 
-    /// <summary>门窗大类的宽度上限：大门 1.2m、室内门 1.0m、窗户 2.2m。</summary>
+    /// <summary>门窗大类的宽度上限：大门 1.2m、室内门 1.0m；窗户不设上限，只受墙长约束。</summary>
     private static double MaxWidthFor(FloorPlanDocument.OpeningDto op) => op.ResolveCategory() switch
     {
-        FloorPlanDocument.OpeningDto.CategoryWindow => 2.2,
+        FloorPlanDocument.OpeningDto.CategoryWindow => double.PositiveInfinity,
         FloorPlanDocument.OpeningDto.CategoryMainDoor => 1.2,
         _ => 1.0
     };
@@ -4589,7 +4682,10 @@ public partial class FloorPlanEditorView : UserControl
             _opDragFixed = edge > 0 ? f : t;
             _drag = DragMode.ResizeOpening;
             CanvasHost.Cursor = new Cursor(wall.AlongX ? StandardCursorType.SizeWestEast : StandardCursorType.SizeNorthSouth);
-            UpdateStatus($"拖两端改宽度（{CategoryLabel(op)}最宽 {MaxWidthFor(op) * 1000:0} mm），拖洞内是挪位置");
+            var maxWidth = MaxWidthFor(op);
+            UpdateStatus(double.IsInfinity(maxWidth)
+                ? $"拖两端改宽度（{CategoryLabel(op)}不限宽，墙有多长就能拉多长），拖洞内是挪位置"
+                : $"拖两端改宽度（{CategoryLabel(op)}最宽 {maxWidth * 1000:0} mm），拖洞内是挪位置");
         }
         else
         {
@@ -4903,6 +4999,18 @@ public partial class FloorPlanEditorView : UserControl
             case "DiningTable":
                 // 餐桌是长条桌：画圆角矩形，别画成椭圆
                 RR(x, y, w, h, Math.Min(3 * rs, m * 0.08f));
+                break;
+            case "RoundDiningTable":
+                // 圆餐桌：圆台面 + 四把餐椅沿桌沿围坐
+                CI(x + w / 2, y + h / 2, m / 2);
+                for (var i = 0; i < 4; i++)
+                {
+                    var a = Math.PI / 4 + i * Math.PI / 2;
+                    CI(
+                        x + w / 2 + (float)Math.Cos(a) * m * 0.66f,
+                        y + h / 2 + (float)Math.Sin(a) * m * 0.66f,
+                        m * 0.12f);
+                }
                 break;
             case "CoffeeTable":
                 RR(x, y, w, h, m * 0.35f);
@@ -5229,7 +5337,7 @@ public partial class FloorPlanEditorView : UserControl
         CanvasPalette pal, Func<double, float> px, Func<double, float> py, Func<double, float> sl)
     {
         if (s1 - s0 <= 0.001) return;
-        // 编辑器里墙体一律画成单线：厚度只留给 2.5D 渲染，避免和底图对不齐
+        // 编辑器里墙体一律画成单线：厚度只留给 3D 渲染，避免和底图对不齐
         using var paint = new SKPaint
         {
             Style = SKPaintStyle.Stroke,
@@ -5871,7 +5979,7 @@ public partial class FloorPlanEditorView : UserControl
                     NormalizeWallNetwork();
                     ReselectWallAfterNormalize(movedWall);
                 }
-                // 家具拖完把嵌进墙里的部分推出来，2.5D 里才不会看着穿墙
+                // 家具拖完把嵌进墙里的部分推出来，3D 里才不会看着穿墙
                 if (_moving is { Type: "furniture", Index: var movedIndex }
                     && movedIndex >= 0 && movedIndex < _doc.Furniture.Count
                     && PushFurnitureOutOfWalls(_doc.Furniture[movedIndex]))
@@ -6453,7 +6561,7 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>
     /// 家具的吸附参考线：墙面（横墙给 Y、竖墙给 X）、房间外包边、其它家具的四条边。
     /// 墙给的是两条「面」而不是中线 —— 吸到中线等于让半个墙厚吃进家具，
-    /// 2.5D 里柜子 / 床就穿进墙里，看着像模型错位。
+    /// 3D 里柜子 / 床就穿进墙里，看着像模型错位。
     /// excludeFurniture 传正在拖的那一件，避免自己吸自己。
     /// </summary>
     private void CollectSnapLines(int excludeFurniture, List<double> xs, List<double> ys)
@@ -6499,8 +6607,8 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>
     /// 把家具从墙里推出来：只处理「半个墙厚」级别的浅重叠（贴墙贴着中线放好的那种），
     /// 位移超过多半块墙就不动，免得把真的拖过界的东西甩到房间另一头。
-    /// 2.5D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
-    /// 规则本身放在文档里，2.5D 出图时用的是同一份。
+    /// 3D 里家具和墙是实打实的体块，埋进去半个墙厚就是肉眼可见的穿墙 / 错位。
+    /// 规则本身放在文档里，3D 出图时用的是同一份。
     /// </summary>
     private bool PushFurnitureOutOfWalls(FloorPlanDocument.FurnitureDto f) =>
         _doc.PushFurnitureOutOfWalls(f);
@@ -7043,12 +7151,6 @@ public partial class FloorPlanEditorView : UserControl
         _pan = new Point(b.Width / 2 - meters.X * _scale, b.Height / 2 - meters.Y * _scale);
     }
 
-    private static bool IsLampKind(string kind) => kind switch
-    {
-        "FloorLamp" or "TableLamp" or "PendantLamp" => true,
-        _ => false
-    };
-
     /// <summary>房间名现在是自由文字，不再按坐标归属；对象列表不再挂房间副标题。</summary>
     private string RoomNameAt(double x, double y) => "";
 
@@ -7056,7 +7158,7 @@ public partial class FloorPlanEditorView : UserControl
     {
         "Bed" => "床", "Nightstand" => "床头柜", "Dresser" => "斗柜", "Wardrobe" => "衣柜",
         "Sofa" => "沙发", "CoffeeTable" => "茶几", "TvCabinet" => "电视柜", "Tv" => "电视",
-        "Rug" => "地毯", "DiningTable" => "餐桌", "Stool" => "餐凳", "Chair" => "椅子",
+        "Rug" => "地毯", "DiningTable" => "餐桌", "RoundDiningTable" => "圆餐桌", "Stool" => "餐凳", "Chair" => "椅子",
         "KitchenCounter" => "橱柜", "Fridge" => "冰箱", "Toilet" => "马桶", "Vanity" => "洗手台",
         "Mirror" => "镜面", "Shower" => "淋浴盘", "WashingMachine" => "洗衣机", "Desk" => "书桌",
         "Monitor" => "显示器", "Bookshelf" => "书架", "FloorLamp" => "落地灯", "TableLamp" => "台灯",
@@ -7128,7 +7230,7 @@ public partial class FloorPlanEditorView : UserControl
             var chip = new Border
             {
                 Height = 30,
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(15),
                 Margin = new Thickness(0, 0, 4, 0),
                 Child = new TextBlock
                 {
@@ -7166,7 +7268,7 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>哪些家具自带凳子：岛台是吧凳，餐桌是餐椅。</summary>
     private static bool IsSeatKind(string? kind) =>
-        kind is "KitchenIsland" or "DiningTable";
+        kind is "KitchenIsland" or "DiningTable" or "RoundDiningTable";
 
     /// <summary>岛台 / 餐桌的凳子开关：只影响 3D 里要不要多出那几把凳子。</summary>
     private Control BuildSeatPicker(FloorPlanDocument.FurnitureDto f)
@@ -7180,7 +7282,7 @@ public partial class FloorPlanEditorView : UserControl
             var chip = new Border
             {
                 Height = 30,
-                CornerRadius = new CornerRadius(8),
+                CornerRadius = new CornerRadius(15),
                 Margin = new Thickness(0, 0, 4, 0),
                 Child = new TextBlock
                 {
@@ -8509,7 +8611,7 @@ public partial class FloorPlanEditorView : UserControl
 
                 PropsStack.Children.Add(new TextBlock
                 {
-                    Text = $"高度 {_wallHeight * 1000:0} mm（层高，工具栏统一调整）",
+                    Text = $"高度 {_wallHeight * 1000:0} mm（层高，全屋统一）",
                     Foreground = BrushOf("Text2Brush", "#99A1B3"),
                     FontSize = 11.5,
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap,
@@ -8517,7 +8619,7 @@ public partial class FloorPlanEditorView : UserControl
                 });
                 PropsStack.Children.Add(new TextBlock
                 {
-                    Text = "编辑器里墙按单线绘制，厚度只在 2.5D 渲染时生效，不在这里调。",
+                    Text = "编辑器里墙按单线绘制，厚度只在 3D 渲染时生效，不在这里调。",
                     Foreground = BrushOf("Text2Brush", "#99A1B3"),
                     FontSize = 11.5,
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap,
@@ -8616,7 +8718,7 @@ public partial class FloorPlanEditorView : UserControl
                 var wallLo = Math.Min(ow.From, ow.To);
                 var wallHi = Math.Max(ow.From, ow.To);
                 var currentWidth = Math.Abs(op.To - op.From);
-                // 上限跟类别走（大门 1.2 / 室内门 1.0 / 窗 2.2）；已经更宽的老洞口不被压回去
+                // 上限跟类别走（大门 1.2 / 室内门 1.0；窗户不限宽，最多做到墙长）；已经更宽的老洞口不被压回去
                 var maxWidth = Math.Max(currentWidth,
                     Math.Min(MaxWidthFor(op), Math.Max(0.3, wallHi - wallLo - 0.1)));
                 var widthNum = Num(currentWidth * 1000, 200, maxWidth * 1000, 50, "0");
@@ -8650,7 +8752,7 @@ public partial class FloorPlanEditorView : UserControl
                         {
                             Height = 28,
                             Padding = new Thickness(9, 0, 9, 0),
-                            CornerRadius = new CornerRadius(8)
+                            CornerRadius = new CornerRadius(14)
                         };
                         chip.Classes.Add("OptionChip");
                         if (on) chip.Classes.Add("on");
@@ -8685,10 +8787,10 @@ public partial class FloorPlanEditorView : UserControl
 
                 if (!isWindow && op.ResolveCategory() == FloorPlanDocument.OpeningDto.CategoryMainDoor)
                 {
-                    PropsStack.Children.Add(Field("大门颜色 · 2.5D", MainDoorColorPicker()));
+                    PropsStack.Children.Add(Field("大门颜色 · 3D", MainDoorColorPicker()));
                     PropsStack.Children.Add(new TextBlock
                     {
-                        Text = "只改 2.5D 里的入户门扇颜色，室内门不受影响。",
+                        Text = "只改 3D 里的入户门扇颜色，室内门不受影响。",
                         Foreground = BrushOf("Text2Brush", "#99A1B3"),
                         FontSize = 11.5,
                         TextWrapping = Avalonia.Media.TextWrapping.Wrap,
@@ -8780,41 +8882,6 @@ public partial class FloorPlanEditorView : UserControl
                 var z = Num(f.Z * 1000, 0, 3000, 50, "0");
                 z.ValueChanged += (_, _) => { MarkPropsDirty(); f.Z = (double)(z.Value ?? (decimal)(f.Z * 1000)) / 1000.0; };
                 PropsStack.Children.Add(Field("离地 Z（毫米）", z));
-
-                if (IsLampKind(f.Kind))
-                {
-                    var glowLabel = new TextBlock
-                    {
-                        Text = $"光晕扩散 {Math.Clamp(f.Glow, 0.4, 3.0):0.0}×",
-                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
-                        FontSize = 11.5
-                    };
-                    var glow = new Slider
-                    {
-                        Minimum = 0.4,
-                        Maximum = 3.0,
-                        Value = Math.Clamp(f.Glow, 0.4, 3.0),
-                        TickFrequency = 0.1
-                    };
-                    glow.ValueChanged += (_, _) =>
-                    {
-                        MarkPropsDirty();
-                        f.Glow = Math.Round(glow.Value, 2);
-                        glowLabel.Text = $"光晕扩散 {f.Glow:0.0}×";
-                    };
-                    var glowBlock = new StackPanel { Spacing = 2 };
-                    glowBlock.Children.Add(glowLabel);
-                    glowBlock.Children.Add(glow);
-                    PropsStack.Children.Add(glowBlock);
-                    PropsStack.Children.Add(new TextBlock
-                    {
-                        Text = "往右拉光晕铺得更开，往左收得更紧；2.5D 预览里的光斑同步。",
-                        Foreground = BrushOf("Text2Brush", "#99A1B3"),
-                        FontSize = 11,
-                        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-                        Margin = new Thickness(0, -2, 0, 4)
-                    });
-                }
 
                 PropsStack.Children.Add(BuildOrientationPicker(f));
 
@@ -9069,26 +9136,6 @@ public partial class FloorPlanEditorView : UserControl
         {
             System.Diagnostics.Debug.WriteLine($"[FloorPlanEditor] 打开设备选择窗失败：{ex.Message}");
             UpdateStatus("打开设备选择窗失败，请稍后再试");
-        }
-    }
-
-    private void OnPreviewScene(object? s, PointerPressedEventArgs e) => PreviewScene();
-
-    private void PreviewScene()
-    {
-        if (PreviewRequested is null)
-        {
-            UpdateStatus("2.5D 总览还没准备好");
-            return;
-        }
-        try
-        {
-            PreviewRequested(_doc.ToScene());
-            UpdateStatus("已切到 2.5D 总览（左上角返回可回到编辑）");
-        }
-        catch (Exception ex)
-        {
-            UpdateStatus($"打开失败：{ex.Message}");
         }
     }
 

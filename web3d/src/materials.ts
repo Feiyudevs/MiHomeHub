@@ -361,7 +361,7 @@ export class Materials {
     let map = this.textures.get(textureKey);
     if (!map) {
       map = makeFloorTexture(base, pattern);
-      // 2.5D 的地板纹理很大块：木地板约 0.5m 一条，瓷砖约 0.6m 一格。
+      // 平面图里的地板纹理很大块：木地板约 0.5m 一条，瓷砖约 0.6m 一格。
       // ExtrudeGeometry 的 UV 按米走，这里直接把重复次数压下来。
       map.repeat.set(
         pattern === 'Tile' ? 0.6 : 1,

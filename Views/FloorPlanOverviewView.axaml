@@ -1,0 +1,425 @@
+<UserControl
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:fp="clr-namespace:MiHomeHub.FloorPlan"
+    x:Class="MiHomeHub.Views.FloorPlanOverviewView">
+
+    <!-- 主界面里的一屏：3D 户型画布整块铺满内容区，原生顶栏浮在网页上方。
+         WebView2 是原生子窗口，会盖住同一区域里的 Avalonia 控件，所以网页从
+         84px 处开始铺，最上面这条留给返回、工具胶囊和窗口按钮。 -->
+
+    <UserControl.Styles>
+        <Style Selector="Border.BarCapsule">
+            <Setter Property="CornerRadius" Value="20" />
+            <Setter Property="Background" Value="#80101824" />
+            <Setter Property="BorderBrush" Value="#24FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="4" />
+        </Style>
+
+        <!-- 顶栏按钮：文字 + 图标一颗胶囊。开关只换底色和线条颜色，
+             不换文字、不缩放、不位移 -->
+        <Style Selector="Border.BarChip">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Padding" Value="8,0,10,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.BarChip:pointerover">
+            <Setter Property="Background" Value="#24FFFFFF" />
+        </Style>
+        <!-- 开关只做一层很淡的暖色垫底，不再单独描一圈橙边：
+             顶栏本身已经有一圈胶囊边框，里面再画小边框会显得像一排独立的按钮 -->
+        <Style Selector="Border.BarChip.on">
+            <Setter Property="Background" Value="#26FFC46B" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="Border.BarChip Path">
+            <!-- 图标按 24×24 几何原尺寸布局：缩放中心（50%,50%）正好落在几何中心，
+                 不会被 20px 控件带偏；左右负边距把占位补回 20px，和文字间距不变 -->
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Margin" Value="-2,0,-2,0" />
+            <Setter Property="Stretch" Value="None" />
+            <Setter Property="StrokeThickness" Value="1.9" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Stroke" Value="#D9FFFFFF" />
+        </Style>
+        <Style Selector="Border.BarChip.on Path">
+            <Setter Property="Stroke" Value="#FFC46B" />
+        </Style>
+        <Style Selector="Border.BarChip TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="#D9FFFFFF" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.BarChip.on TextBlock">
+            <Setter Property="Foreground" Value="#FFC46B" />
+        </Style>
+        <Style Selector="Border.BarSep">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="16" />
+            <Setter Property="Margin" Value="3,0" />
+            <Setter Property="Background" Value="#26FFFFFF" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 本页始终是深色画面：窗口按钮沿用主界面的尺寸与间距，悬停底按深底单独配一档 -->
+        <Style Selector="Button.WinBtn:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#2EFFFFFF" />
+        </Style>
+        <Style Selector="Button.WinBtn.close:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#E81123" />
+        </Style>
+
+        <!-- 返回胶囊：和顶栏胶囊同一族（深底 + 淡描边），左对齐常驻，一眼能找到退路 -->
+        <Style Selector="Border.BackPill">
+            <Setter Property="Height" Value="30" />
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Padding" Value="9,0,12,0" />
+            <Setter Property="Background" Value="#80101824" />
+            <Setter Property="BorderBrush" Value="#33FFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Border.BackPill:pointerover">
+            <Setter Property="Background" Value="#A0101824" />
+            <Setter Property="BorderBrush" Value="#66FFFFFF" />
+        </Style>
+
+        <!-- 方案下拉：行只做轻微提亮，底色用过渡动画慢慢淡入；
+             右端叉平时收起，鼠标进到行里才淡出显示，点了先变红再点一次才删 -->
+        <Style Selector="Border.PlanItem">
+            <Setter Property="Padding" Value="10,7,8,7" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanItem:pointerover">
+            <Setter Property="Background" Value="#1AFFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanItem.on">
+            <Setter Property="Background" Value="#2AA78BFA" />
+        </Style>
+        <Style Selector="Border.PlanItem.on:pointerover">
+            <Setter Property="Background" Value="#3ABF9CFF" />
+        </Style>
+        <Style Selector="Border.PlanItem TextBlock.PlanLabel">
+            <Setter Property="Foreground" Value="#D2FFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanItem:pointerover TextBlock.PlanLabel">
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanItem.on TextBlock.PlanLabel">
+            <Setter Property="Foreground" Value="#FFEDE6FF" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border.PlanDel">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanItem:pointerover Border.PlanDel">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+        <Style Selector="Border.PlanDel:pointerover">
+            <Setter Property="Background" Value="#26FFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanDel.armed">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="Background" Value="#26FF5A5A" />
+        </Style>
+        <Style Selector="Border.PlanDel Path">
+            <Setter Property="Stroke" Value="#99FFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanDel:pointerover Path">
+            <Setter Property="Stroke" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanDel.armed Path">
+            <Setter Property="Stroke" Value="#FFFF7B7B" />
+        </Style>
+    </UserControl.Styles>
+
+    <Border Background="#080D14" ClipToBounds="True">
+        <Grid x:Name="SceneHost">
+            <!-- 网页顶栏让位区：底色 + 网页首行背景续接，加载完再叠一层暗角 -->
+            <Border x:Name="TopBleedBase"
+                    Height="85.5"
+                    VerticalAlignment="Top"
+                    Background="#010204"
+                    IsHitTestVisible="False">
+                <Border.Transitions>
+                    <Transitions>
+                        <BrushTransition Property="Background" Duration="0:0:0.45" Easing="CubicEaseOut" />
+                    </Transitions>
+                </Border.Transitions>
+            </Border>
+            <Image x:Name="TopBleedImage"
+                   Height="85.5"
+                   Stretch="Fill"
+                   VerticalAlignment="Top"
+                   Opacity="0"
+                   IsHitTestVisible="False">
+                <Image.Transitions>
+                    <Transitions>
+                        <DoubleTransition Property="Opacity" Duration="0:0:0.45" Easing="CubicEaseOut" />
+                    </Transitions>
+                </Image.Transitions>
+            </Image>
+            <Border Height="84" VerticalAlignment="Top" IsHitTestVisible="False">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#66070B12" Offset="0" />
+                        <GradientStop Color="#22070B12" Offset="0.55" />
+                        <GradientStop Color="#00070B12" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <!-- 顶栏空白处按住可以拖动窗口 -->
+            <Border x:Name="DragBar"
+                    Height="84"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    PointerPressed="OnDragBarPressed" />
+
+            <!-- 一行顶栏：返回 + 标题 / 工具胶囊 / 窗口按钮 -->
+            <Grid ColumnDefinitions="Auto,*,Auto"
+                  VerticalAlignment="Top"
+                  Margin="20,12,18,0">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12"
+                            VerticalAlignment="Top">
+                    <Border Classes="BackPill" PointerPressed="OnBackPressed" ToolTip.Tip="返回上一页">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <Path Width="24" Height="24" Stretch="None"
+                                  VerticalAlignment="Center"
+                                  RenderTransform="scale(0.75)" RenderTransformOrigin="50%,50%"
+                                  Stroke="#D9FFFFFF" StrokeThickness="1.8"
+                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                  Data="{x:Static fp:PreviewIcons.BackIcon}" />
+                            <TextBlock Text="返回" FontSize="12" Foreground="#D9FFFFFF"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel VerticalAlignment="Center" Spacing="3" IsHitTestVisible="False">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="SMART HOME"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="#E6FFFFFF" />
+                            <Border Width="4"
+                                    Height="4"
+                                    CornerRadius="2"
+                                    Background="#FFC46B"
+                                    VerticalAlignment="Center" />
+                            <Border x:Name="DemoBadge"
+                                    IsVisible="False"
+                                    Height="18"
+                                    CornerRadius="9"
+                                    Padding="7,0"
+                                    Background="#26FFC46B"
+                                    BorderBrush="#55FFC46B"
+                                    BorderThickness="1"
+                                    VerticalAlignment="Center"
+                                    ToolTip.Tip="样板间仅供预览，设备控制为动画演示">
+                                <TextBlock Text="演示"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="#FFC46B"
+                                           VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock x:Name="SubtitleText"
+                                   Text="云汀样板间"
+                                   MaxWidth="124"
+                                   TextTrimming="CharacterEllipsis"
+                                   FontSize="11"
+                                   Foreground="#99FFFFFF" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Top">
+                    <Border Classes="BarCapsule">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Border x:Name="DevicesBtn" Classes="BarChip on"
+                                    ToolTip.Tip="显示设备点位，点圆点直接开关真机"
+                                    PointerPressed="OnToggleDevicesPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelDevicesIcon}" />
+                                    <TextBlock Text="设备" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="LabelsBtn" Classes="BarChip on"
+                                    ToolTip.Tip="显示房间名，点名字可放大这一间"
+                                    PointerPressed="OnToggleLabelsPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelLabelsIcon}" />
+                                    <TextBlock Text="房间" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="DoorsBtn" Classes="BarChip on"
+                                    ToolTip.Tip="显示门扇和门套，关掉后门洞补成一段墙"
+                                    PointerPressed="OnToggleDoorsPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelDoorsIcon}" />
+                                    <TextBlock Text="门" />
+                                </StackPanel>
+                            </Border>
+                            <Border Classes="BarSep" />
+                            <Border x:Name="ThemeBtn" Classes="BarChip"
+                                    ToolTip.Tip="切换白天 / 夜晚"
+                                    PointerPressed="OnThemePressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path x:Name="ThemeIcon"
+                                          RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelMoonIcon}" />
+                                    <TextBlock x:Name="ThemeText" Text="夜晚" />
+                                </StackPanel>
+                            </Border>
+                            <Border Classes="BarSep" />
+                            <Panel>
+                                <Border x:Name="PlanBtn" Classes="BarChip"
+                                        ToolTip.Tip="切换户型方案"
+                                        PointerPressed="OnPlanSwitchPressed">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                              Data="{x:Static fp:PreviewIcons.PanelLayersIcon}" />
+                                        <TextBlock Text="方案" />
+                                    </StackPanel>
+                                </Border>
+                                <Popup x:Name="PlanPopup" PlacementTarget="{Binding #PlanBtn}"
+                                       Placement="Bottom" HorizontalOffset="-40" VerticalOffset="10"
+                                       IsLightDismissEnabled="True">
+                                    <Border Background="#FA121A26" CornerRadius="12"
+                                            BorderBrush="#22FFFFFF" BorderThickness="1" Padding="6">
+                                        <StackPanel x:Name="PlanPopupStack" Spacing="2" MinWidth="180" />
+                                    </Border>
+                                </Popup>
+                            </Panel>
+                            <Border x:Name="EditBtn" Classes="BarChip"
+                                    ToolTip.Tip="进入户型编辑器"
+                                    PointerPressed="OnEditPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelEditIcon}" />
+                                    <TextBlock Text="编辑" />
+                                </StackPanel>
+                            </Border>
+                            <Panel>
+                                <Border x:Name="CeilBtn" Classes="BarChip"
+                                        ToolTip.Tip="3D 层高：墙体、家具按这个高度归一化"
+                                        PointerPressed="OnCeilPressed">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                              Data="{x:Static fp:PreviewIcons.PanelHeightIcon}" />
+                                        <TextBlock Text="层高" />
+                                    </StackPanel>
+                                </Border>
+                                <Popup x:Name="CeilPopup" PlacementTarget="{Binding #CeilBtn}"
+                                       Placement="Bottom" HorizontalOffset="-80" VerticalOffset="10"
+                                       IsLightDismissEnabled="True">
+                                    <Border Background="#FA121A26" CornerRadius="12"
+                                            BorderBrush="#22FFFFFF" BorderThickness="1" Padding="14,12">
+                                        <StackPanel Spacing="6" Width="220">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Text="3D 层高" FontSize="12.5" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="CeilValueText" Grid.Column="1" Text="2.70 m"
+                                                           FontSize="12.5" Foreground="#FFC46B" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <Slider x:Name="CeilSlider" Minimum="1" Maximum="3"
+                                                    TickFrequency="0.05" IsSnapToTickEnabled="True"
+                                                    ValueChanged="OnCeilValueChanged" />
+                                        </StackPanel>
+                                    </Border>
+                                </Popup>
+                            </Panel>
+                            <Border x:Name="Lock25DBtn" Classes="BarChip"
+                                    ToolTip.Tip="锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移"
+                                    PointerPressed="OnToggle25DPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelLock25DIcon}" />
+                                    <TextBlock Text="2.5D" />
+                                </StackPanel>
+                            </Border>
+                            <Border Classes="BarSep" />
+                            <Border x:Name="ResetBtn" Classes="BarChip"
+                                    ToolTip.Tip="回到默认全景视角"
+                                    PointerPressed="OnResetPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelResetIcon}" />
+                                    <TextBlock Text="重置" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="HintText"
+                               Text="拖动旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦"
+                               FontSize="10.5"
+                               Foreground="#66FFFFFF"
+                               HorizontalAlignment="Center"
+                               Margin="0,6,0,0"
+                               IsHitTestVisible="False" />
+                </StackPanel>
+
+                <!-- 窗口按钮固定在右上角：图标 / 尺寸 / 间距直接复用主界面标题栏那一套 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button Classes="WinBtn" Foreground="#D9FFFFFF" Click="OnMinClick" ToolTip.Tip="最小化">
+                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="2.06" StrokeLineCap="Round"
+                                      Data="{StaticResource GeoMin}" />
+                            </Panel>
+                        </Viewbox>
+                    </Button>
+                    <Button Classes="WinBtn" Foreground="#D9FFFFFF" Click="OnMaxClick" ToolTip.Tip="最大化 / 还原（双击顶栏同样可用）">
+                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="2.06" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="{StaticResource GeoMax}" />
+                            </Panel>
+                        </Viewbox>
+                    </Button>
+                    <Button Classes="WinBtn close" Foreground="#D9FFFFFF" Click="OnCloseClick" ToolTip.Tip="返回">
+                        <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="2.06" StrokeLineCap="Round"
+                                      Data="{StaticResource GeoClose}" />
+                            </Panel>
+                        </Viewbox>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

@@ -15,9 +15,9 @@ using MiHomeHub.Services;
 namespace MiHomeHub.Views;
 
 /// <summary>
-/// 内嵌 3D 画布：WebView2 里跑 Three.js 户型页，默认 2.5D 机位。
-/// 不是独立页——2.5D 总览点立方体时，直接把它铺在预览画面上，再点一次收回，
-/// 顶栏仍然是总览自己的胶囊，不再多一层工具条。
+/// 内嵌 3D 画布：WebView2 里跑 Three.js 户型页，自由绕看整屋。
+/// 不是独立页——3D 总览直接把它铺在内容区里，顶栏仍然是总览自己的胶囊，
+/// 不再多一层工具条。
 /// </summary>
 public partial class FloorPlanWebView : UserControl
 {
@@ -26,8 +26,13 @@ public partial class FloorPlanWebView : UserControl
     private bool _devicesOn = true;
     private bool _labelsOn = true;
     private bool _doorsOn = true;
+    private bool _lock25D;
     private double _ceiling = 2.7;
-    private string _cameraMode = "2.5d";
+
+    /// <summary>默认样板间：只预览动画，任何设备 / 窗帘指令都不落到真机。</summary>
+    private bool _previewOnly;
+
+    public bool IsPreviewOnly => _previewOnly;
 
     /// <summary>网页 JS 已经跑起来（收到过 ready）：可以走热切换，不必整页重载。</summary>
     private bool _pageReady;
@@ -45,7 +50,7 @@ public partial class FloorPlanWebView : UserControl
     public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
 
     /// <summary>
-    /// 网页窗帘控制卡下发的开 / 停 / 关：交给 2.5D 总览同一套逻辑，
+    /// 网页窗帘控制卡下发的开 / 停 / 关：交给总览页统一下发电机，
     /// 这样弹窗里的百分比、乐观动画和真机回读保护都能对上。
     /// role 为空表示整帘所有层。
     /// </summary>
@@ -59,6 +64,13 @@ public partial class FloorPlanWebView : UserControl
 
     /// <summary>网页遮罩开始淡出、真实背景露出来了：顶部让位区跟着叠暗角。</summary>
     public event EventHandler? ViewLoaded;
+
+    /// <summary>
+    /// 网页里自己切了设备 / 房间名 / 门（右下角设置菜单）：把新状态回传给总览页，
+    /// 顶栏那一排胶囊跟着一起亮灭，不能网页关了顶栏还亮着。
+    /// key 为 devices / labels / doors。
+    /// </summary>
+    public event Action<string, bool>? ViewToggleChanged;
 
     public FloorPlanWebView()
     {
@@ -122,6 +134,7 @@ public partial class FloorPlanWebView : UserControl
     public void OpenPlan(string? planName)
     {
         _document = LoadPlan(planName);
+        _previewOnly = string.IsNullOrWhiteSpace(planName);
         _pageReady = false;
         ReloadPage();
     }
@@ -204,10 +217,10 @@ public partial class FloorPlanWebView : UserControl
         Host.SurfaceNight = _night;
         Host.InitialUrl =
             $"https://{Host.VirtualHost}/index.html?embed=1" +
-            $"&camera={_cameraMode}" +
             $"&theme={(_night ? "night" : "day")}" +
             $"&ceiling={_ceiling.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}" +
-            $"&plan=plan.current.json&v={DateTime.Now.Ticks}";
+            $"&plan=plan.current.json&v={DateTime.Now.Ticks}" +
+            $"&preview={(_previewOnly ? "1" : "0")}";
 
         if (Host.IsAvailable) Host.Reload();
     }
@@ -217,6 +230,14 @@ public partial class FloorPlanWebView : UserControl
     {
         using var payload = JsonDocument.Parse(document.ToJson());
         Host.PostJson(JsonSerializer.Serialize(new { type = "plan", json = payload.RootElement }));
+    }
+
+    /// <summary>默认样板间模式：网页里弹一次预览说明，并锁死「真实控制」开关。</summary>
+    public void SetPreviewOnly(bool on)
+    {
+        if (_previewOnly == on) return;
+        _previewOnly = on;
+        if (Host.IsAvailable) Host.PostJson(JsonSerializer.Serialize(new { type = "previewOnly", on }));
     }
 
     /// <summary>跟随预览页的夜晚 / 白天主题。</summary>
@@ -245,19 +266,20 @@ public partial class FloorPlanWebView : UserControl
         Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on }));
     }
 
-    /// <summary>2.5d：固定俯视、四向吸附；3d：自由绕看。</summary>
-    public void SetCameraMode(string mode)
-    {
-        _cameraMode = mode;
-        Host.PostJson(JsonSerializer.Serialize(new { type = "camera", mode }));
-    }
-
-    /// <summary>跟随预览页的「显示门」开关：只藏门扇，门套和门洞留着。</summary>
+    /// <summary>跟随预览页的「显示门」开关：门扇和门套一起收，门洞补回一段墙。</summary>
     public void SetDoorsVisible(bool on)
     {
         if (_doorsOn == on) return;
         _doorsOn = on;
         Host.PostJson(JsonSerializer.Serialize(new { type = "doors", on }));
+    }
+
+    /// <summary>锁定 / 解锁 2.5D 俯视：锁定时固定机位角度，只允许平移和缩放。</summary>
+    public void SetLock25D(bool on)
+    {
+        if (_lock25D == on) return;
+        _lock25D = on;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "lock25d", on }));
     }
 
     /// <summary>3D 层高：墙体、家具、设备按这个高度重新归一化。</summary>
@@ -273,11 +295,12 @@ public partial class FloorPlanWebView : UserControl
 
     private void PushInitialState()
     {
-        Host.PostJson(JsonSerializer.Serialize(new { type = "camera", mode = _cameraMode }));
+        Host.PostJson(JsonSerializer.Serialize(new { type = "previewOnly", on = _previewOnly }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "theme", night = _night }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "devices", on = _devicesOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on = _labelsOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "doors", on = _doorsOn }));
+        Host.PostJson(JsonSerializer.Serialize(new { type = "lock25d", on = _lock25D }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "wallHeight", value = _ceiling }));
         PushDeviceStates();
         if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
@@ -286,7 +309,7 @@ public partial class FloorPlanWebView : UserControl
 
     private void PushDeviceStates()
     {
-        if (_document is null) return;
+        if (_document is null || _previewOnly) return;
 
         var states = new Dictionary<string, bool>();
         foreach (var device in _document.Devices)
@@ -302,11 +325,11 @@ public partial class FloorPlanWebView : UserControl
 
     /// <summary>
     /// 把原生侧刚对齐到的真机开关态同步给网页：3D 里的设备圆点、窗帘一起跟着走。
-    /// 2.5D 的 900ms 轮询发现变化时调用，不需要整页重载。
+    /// 总览页的 900ms 轮询发现变化时调用，不需要整页重载。
     /// </summary>
     public void PushStates(IReadOnlyDictionary<string, bool> states)
     {
-        if (states.Count == 0 || !Host.IsAvailable) return;
+        if (_previewOnly || states.Count == 0 || !Host.IsAvailable) return;
         Host.PostJson(JsonSerializer.Serialize(new { type = "deviceStates", states }));
     }
 
@@ -316,7 +339,7 @@ public partial class FloorPlanWebView : UserControl
     /// </summary>
     public void PushCurtainStates(IReadOnlyDictionary<string, Dictionary<string, int>> states)
     {
-        if (states.Count == 0 || !Host.IsAvailable) return;
+        if (_previewOnly || states.Count == 0 || !Host.IsAvailable) return;
         Host.PostJson(JsonSerializer.Serialize(new { type = "curtainStates", curtains = states }));
     }
 
@@ -349,12 +372,40 @@ public partial class FloorPlanWebView : UserControl
                 case "curtain":
                     await CurtainActionAsync(root);
                     break;
+                case "viewToggle":
+                    HandleViewToggle(root);
+                    break;
             }
         }
         catch
         {
             // 页面发来的消息结构不对：不影响主界面
         }
+    }
+
+    /// <summary>
+    /// 网页设置菜单里切了显示开关：先对齐本页缓存的开关态（下次重新装载不会把旧值推回去），
+    /// 再通知总览页顶栏。这里不再回推网页，避免来回套娃。
+    /// </summary>
+    private void HandleViewToggle(JsonElement root)
+    {
+        var key = root.TryGetProperty("key", out var keyElement) ? keyElement.GetString() : null;
+        var on = root.TryGetProperty("on", out var onElement) && onElement.ValueKind == JsonValueKind.True;
+        switch (key)
+        {
+            case "devices":
+                _devicesOn = on;
+                break;
+            case "labels":
+                _labelsOn = on;
+                break;
+            case "doors":
+                _doorsOn = on;
+                break;
+            default:
+                return;
+        }
+        ViewToggleChanged?.Invoke(key, on);
     }
 
     private async Task ToggleDeviceAsync(JsonElement root)
@@ -368,12 +419,24 @@ public partial class FloorPlanWebView : UserControl
         var device = _document.Devices.FirstOrDefault(d => d.Id == id);
         if (device is null) return;
 
+        // 默认样板间：只回写本地演示状态，不碰任何真机。
+        if (_previewOnly)
+        {
+            device.IsOn = on;
+            Host.PostJson(JsonSerializer.Serialize(new
+            {
+                type = "deviceStates",
+                states = new Dictionary<string, bool> { [id] = on },
+            }));
+            return;
+        }
+
         var dids = device.BoundDids?
             .Where(did => !string.IsNullOrWhiteSpace(did))
             .ToArray() ?? Array.Empty<string>();
 
         // 窗帘点位按帘层下发：双层帘的布帘 + 纱帘电机一起开 / 关，
-        // 比只按第一个 did 发电源开关更贴近 2.5D 的帘层控制。
+        // 比只按第一个 did 发电源开关更贴近帘层控制。
         var motors = new List<CurtainMotorRef>();
         foreach (var layer in device.CurtainLayers ?? new List<FloorPlanDocument.CurtainLayerDto>())
         {
@@ -404,7 +467,7 @@ public partial class FloorPlanWebView : UserControl
 
     /// <summary>
     /// 3D 窗帘控制卡：open / pause / close，role 为空表示布帘 + 纱帘一起。
-    /// 只负责下发电机，开合度由 2.5D 的轮询回读后再推回网页。
+    /// 只负责下发电机，开合度由总览页的轮询回读后再推回网页。
     /// </summary>
     private async Task CurtainActionAsync(JsonElement root)
     {
@@ -419,6 +482,8 @@ public partial class FloorPlanWebView : UserControl
             ? roleElement.GetString()
             : null;
         if (string.IsNullOrWhiteSpace(id)) return;
+        // 默认样板间：窗帘只走网页本地动画，不下发电机。
+        if (_previewOnly) return;
 
         CurtainMotorAction? action = actionText?.ToLowerInvariant() switch
         {
@@ -429,7 +494,7 @@ public partial class FloorPlanWebView : UserControl
         };
         if (action is null) return;
 
-        // 优先复用 2.5D 总览的帘层控制：它会先把本地开合度动画和暂停保护设好。
+        // 优先复用总览页的帘层控制：它会先按真机状态设好本地动画和暂停保护。
         if (CurtainActionRequested is { } request)
         {
             await request(id, role, action.Value);

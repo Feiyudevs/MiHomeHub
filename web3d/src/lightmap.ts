@@ -19,6 +19,27 @@ export interface LightLabel {
   z: number;
 }
 
+export interface LightFootprint {
+  X: number;
+  Y: number;
+}
+
+function insideFootprint(footprints: LightFootprint[][], x: number, z: number): boolean {
+  for (const poly of footprints) {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i];
+      const b = poly[j];
+      if ((a.Y > z) !== (b.Y > z) &&
+        x < ((b.X - a.X) * (z - a.Y)) / (b.Y - a.Y) + a.X) {
+        hit = !hit;
+      }
+    }
+    if (hit) return true;
+  }
+  return false;
+}
+
 /**
  * 房间光贴图：把整套户型栅格化，墙体把格子切成互不相通的房间，
  * 开灯时只给「灯所在的那间房」叠光。所见即所得地铺满整间房、
@@ -45,7 +66,13 @@ export class RoomLightMap {
   private blurCanvas: HTMLCanvasElement;
   private texture: THREE.CanvasTexture;
 
-  constructor(walls: PlanWall[], bounds: LightBounds, parent: THREE.Object3D, labels: LightLabel[] = []) {
+  constructor(
+    walls: PlanWall[],
+    bounds: LightBounds,
+    parent: THREE.Object3D,
+    labels: LightLabel[] = [],
+    footprints: LightFootprint[][] = [],
+  ) {
     this.labels = labels.filter((l) => Number.isFinite(l.x) && Number.isFinite(l.z));
     this.minX = bounds.minX - 0.6;
     this.minZ = bounds.minZ - 0.6;
@@ -55,6 +82,7 @@ export class RoomLightMap {
     this.ids = new Int16Array(this.cols * this.rows);
     this.values = new Float32Array(this.cols * this.rows);
     this.markWalls(walls);
+    this.markOutside(footprints);
     this.floodRooms();
     this.computeZones();
 
@@ -110,6 +138,21 @@ export class RoomLightMap {
       const r1 = Math.min(this.rows - 1, Math.ceil((z1 - this.minZ) / CELL));
       for (let r = r0; r <= r1; r++) {
         for (let c = c0; c <= c1; c++) this.blocked[r * this.cols + c] = 1;
+      }
+    }
+  }
+
+  /** 户型轮廓之外的格子直接封死：阳台栏板矮、入户门有洞口时，
+   *  不封的话泛洪会把「房子外面」并进客厅，灯一亮就在底板外圈铺出一大块光。 */
+  private markOutside(footprints: LightFootprint[][]): void {
+    if (!footprints.length) return;
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        const i = r * this.cols + c;
+        if (this.blocked[i]) continue;
+        const x = this.minX + (c + 0.5) * CELL;
+        const z = this.minZ + (r + 0.5) * CELL;
+        if (!insideFootprint(footprints, x, z)) this.blocked[i] = 1;
       }
     }
   }

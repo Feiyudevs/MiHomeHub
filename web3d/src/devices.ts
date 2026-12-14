@@ -11,8 +11,9 @@ interface Entry {
   baseY: number;
   texture: THREE.CanvasTexture;
   hovered: boolean;
-  /** 网页层毛玻璃按钮：负责真实模糊背景和图标，3D 精灵只保留拾取。 */
+  /** 网页层毛玻璃按钮：底下一层真实模糊的场景快照，上面一层图标。 */
   dom: HTMLDivElement;
+  bgCanvas: HTMLCanvasElement;
   iconCanvas: HTMLCanvasElement;
   /** 光晕相对按钮的世界尺寸比例，夜间会略微放大。 */
   haloRatio: number;
@@ -27,11 +28,20 @@ const ICON_ACCENT = '#5f88d8';
 /** 设备按钮在屏幕上的目标高度（CSS 像素），缩放视图时保持不变。 */
 const DEVICE_PIXELS = 44;
 const DEVICE_HOVER_PIXELS = 50;
+/** 设置弹框里能调的按钮大小倍率范围。 */
+const DEVICE_SCALE_MIN = 0.65;
+const DEVICE_SCALE_MAX = 1.6;
 /** 光晕按这套基准折算成屏幕大小，按钮底托缩放后不再跟着一起胀大。 */
 const HALO_REFERENCE = 0.44;
 /** 图标按 24 格圆角线性规范绘制（参考 Kubai Icons 线性风格），线宽统一，底托与图标之间只留很小的呼吸位。 */
 const ICON_SCALE = 56 / 24;
-const ICON_STROKE = 1.1;
+const ICON_STROKE = 1.8;
+/** 毛玻璃底图：半分辨率抓屏再整体模糊一次，按钮只负责裁切。 */
+const FROST_SCALE = 0.4;
+const FROST_BLUR = 7;
+const FROST_INTERVAL = 90;
+// 采样范围比按钮本身大一圈，边缘的墙线、家具轮廓才会被糊进按钮里。
+const FROST_PAD = 1.35;
 
 export class DeviceLayer {
   readonly group = new THREE.Group();
@@ -40,7 +50,12 @@ export class DeviceLayer {
   private entries = new Map<string, Entry>();
   private night = false;
   private maxWall = 2.7;
+  /** 按钮屏幕尺寸倍率：设置弹框里调，网页层按钮和拾取精灵共用同一份。 */
+  private scale = 1;
   private overlay: HTMLDivElement;
+  /** 整屏场景快照（缩到一半再糊一次），按钮底图都从这张上裁。 */
+  private frostCanvas: HTMLCanvasElement | null = null;
+  private frostAt = 0;
 
   constructor(
     planDevices: PlanDevice[],
@@ -73,6 +88,15 @@ export class DeviceLayer {
   setVisible(visible: boolean): void {
     this.group.visible = visible;
     this.overlay.style.display = visible ? '' : 'none';
+  }
+
+  /** 设备按钮大小：0.65×～1.6×，网页层按 CSS 变量换尺寸，拾取精灵在 update 里按像素同步。 */
+  setScale(scale: number): void {
+    const next = Math.min(DEVICE_SCALE_MAX, Math.max(DEVICE_SCALE_MIN, scale));
+    if (Math.abs(next - this.scale) < 0.001) return;
+    this.scale = next;
+    this.overlay.style.setProperty('--device-btn-size', `${(DEVICE_PIXELS * next).toFixed(1)}px`);
+    this.overlay.style.setProperty('--device-btn-hover', `${(DEVICE_HOVER_PIXELS * next).toFixed(1)}px`);
   }
 
   setNight(night: boolean): void {
@@ -120,7 +144,7 @@ export class DeviceLayer {
     const width = viewportHeight * camera.aspect;
     const projected = new THREE.Vector3();
     for (const entry of this.entries.values()) {
-      const pixels = entry.hovered ? DEVICE_HOVER_PIXELS : DEVICE_PIXELS;
+      const pixels = (entry.hovered ? DEVICE_HOVER_PIXELS : DEVICE_PIXELS) * this.scale;
       const world = worldSizeForPixels(entry.sprite.position, camera, viewportHeight, pixels);
       entry.sprite.scale.setScalar(world);
       entry.halo.scale.setScalar(world * entry.haloRatio);
@@ -130,6 +154,87 @@ export class DeviceLayer {
       const y = (-projected.y * 0.5 + 0.5) * viewportHeight;
       entry.dom.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
       entry.dom.style.display = projected.z > 1 || projected.z < -1 ? 'none' : '';
+    }
+  }
+
+  /**
+   * 真实毛玻璃底：渲染完抓一张整屏快照，缩到一半糊一次，再按每个按钮的位置裁一块，
+   * 叠上当前状态的玻璃底色。WebView2 的 backdrop-filter 吃不到 WebGL 画布，只能自己糊。
+   */
+  captureFrost(source: HTMLCanvasElement): void {
+    if (this.entries.size === 0 || this.overlay.style.display === 'none') return;
+    const now = performance.now();
+    if (now - this.frostAt < FROST_INTERVAL) return;
+    const cssWidth = source.clientWidth;
+    const cssHeight = source.clientHeight;
+    if (cssWidth < 4 || cssHeight < 4) return;
+    this.frostAt = now;
+
+    const frost = this.frostCanvas ?? (this.frostCanvas = document.createElement('canvas'));
+    const fw = Math.max(4, Math.round(cssWidth * FROST_SCALE));
+    const fh = Math.max(4, Math.round(cssHeight * FROST_SCALE));
+    if (frost.width !== fw || frost.height !== fh) {
+      frost.width = fw;
+      frost.height = fh;
+    }
+    const fctx = frost.getContext('2d');
+    if (!fctx) return;
+    fctx.clearRect(0, 0, fw, fh);
+    // WebGL 画布只有房子和地面有像素，户型外是透明的；不先铺一层主题底色，
+    // 这些位置抓出来就是全透明，按钮只剩一层纯色渐变，看起来就像没糊。
+    fctx.fillStyle = this.night ? '#0b1424' : '#40639d';
+    fctx.fillRect(0, 0, fw, fh);
+    fctx.save();
+    fctx.filter = `blur(${FROST_BLUR}px) saturate(1.25)`;
+    fctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, fw, fh);
+    fctx.restore();
+
+    for (const entry of this.entries.values()) {
+      if (entry.dom.style.display === 'none') continue;
+      const rect = entry.dom.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      const ctx = entry.bgCanvas.getContext('2d');
+      if (!ctx) continue;
+      const bw = entry.bgCanvas.width;
+      const bh = entry.bgCanvas.height;
+      // 以按钮中心为基准多裁一圈，让按钮边缘的墙角和家具线条也参与模糊。
+      const cw = rect.width * FROST_PAD;
+      const ch = rect.height * FROST_PAD;
+      const cx = rect.left - (cw - rect.width) / 2;
+      const cy = rect.top - (ch - rect.height) / 2;
+      const sx = Math.max(0, cx * FROST_SCALE);
+      const sy = Math.max(0, cy * FROST_SCALE);
+      const sw = Math.min(fw - sx, cw * FROST_SCALE);
+      const sh = Math.min(fh - sy, ch * FROST_SCALE);
+      if (sw < 2 || sh < 2) continue;
+      ctx.clearRect(0, 0, bw, bh);
+      ctx.drawImage(frost, sx, sy, sw, sh, 0, 0, bw, bh);
+      const { device } = entry;
+      const lightOn = device.Icon === 'Light' && device.IsOn;
+      const grad = ctx.createLinearGradient(0, 0, bw, bh);
+      if (this.night) {
+        if (lightOn) {
+          grad.addColorStop(0, 'rgba(96, 70, 38, 0.64)');
+          grad.addColorStop(1, 'rgba(38, 27, 16, 0.5)');
+        } else if (device.IsOn) {
+          grad.addColorStop(0, 'rgba(48, 76, 116, 0.64)');
+          grad.addColorStop(1, 'rgba(16, 28, 48, 0.52)');
+        } else {
+          grad.addColorStop(0, 'rgba(34, 50, 74, 0.6)');
+          grad.addColorStop(1, 'rgba(10, 18, 30, 0.48)');
+        }
+      } else if (lightOn) {
+        grad.addColorStop(0, 'rgba(255, 252, 245, 0.52)');
+        grad.addColorStop(1, 'rgba(255, 226, 178, 0.24)');
+      } else if (device.IsOn) {
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.5)');
+        grad.addColorStop(1, 'rgba(200, 226, 255, 0.24)');
+      } else {
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.44)');
+        grad.addColorStop(1, 'rgba(214, 232, 255, 0.2)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, bw, bh);
     }
   }
 
@@ -210,7 +315,13 @@ export class DeviceLayer {
 
     const dom = document.createElement('div');
     dom.className = 'device-btn';
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.className = 'device-btn-bg';
+    bgCanvas.width = 96;
+    bgCanvas.height = 96;
+    dom.appendChild(bgCanvas);
     const iconCanvas = document.createElement('canvas');
+    iconCanvas.className = 'device-btn-icon';
     iconCanvas.width = 128;
     iconCanvas.height = 128;
     dom.appendChild(iconCanvas);
@@ -225,6 +336,7 @@ export class DeviceLayer {
       texture,
       hovered: false,
       dom,
+      bgCanvas,
       iconCanvas,
       haloRatio: (device.Icon === 'Light' ? 1.15 : 0.9) / HALO_REFERENCE,
     };
@@ -257,7 +369,7 @@ export class DeviceLayer {
     const light = device.Icon === 'Light';
     dom.classList.toggle('on', on);
     dom.classList.toggle('light', light);
-    paintGlyph(iconCanvas, device.Icon, on ? (light ? '#a96812' : '#355f9e') : '#4a607f');
+    paintGlyph(iconCanvas, device.Icon, glyphColor(device.Icon, on, this.night));
   }
 
   dispose(): void {
@@ -320,7 +432,7 @@ function makeIconTexture(icon: string, on: boolean, night: boolean): THREE.Canva
       ? 'rgba(207, 148, 55, 0.42)'
       : 'rgba(76, 118, 188, 0.4)'
     : 'rgba(82, 112, 155, 0.28)';
-  const iconColor = on ? (lightOn ? '#a96812' : '#355f9e') : '#4a607f';
+  const iconColor = glyphColor(icon, on, night);
 
   ctx.save();
   ctx.shadowColor = night ? 'rgba(0, 0, 0, 0.26)' : 'rgba(20, 40, 70, 0.12)';
@@ -401,6 +513,13 @@ function drawGlyphShape(ctx: CanvasRenderingContext2D, icon: string): void {
     default:
       drawDot(ctx);
   }
+}
+
+/** 图标颜色跟着昼夜走：夜里换成亮色线条，压在深色玻璃上才看得清。 */
+function glyphColor(icon: string, on: boolean, night: boolean): string {
+  const light = icon === 'Light';
+  if (night) return on ? (light ? '#ffd79a' : '#a9d0ff') : '#e8f2ff';
+  return on ? (light ? '#a96812' : '#355f9e') : '#4a607f';
 }
 
 /** 设备图标单独画在透明画布上，给网页层的毛玻璃按钮使用。 */
