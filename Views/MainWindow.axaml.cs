@@ -932,10 +932,13 @@ public partial class MainWindow : SurfaceWindow
     {
         // 从最小化恢复：同样先摆回收起态，等这一帧渲染前再淡回来。
         // 必须赶在基类处理 WindowState 之前 —— 基类在同一步里就会把影子窗叫上屏。
+        // macOS 不走这套：原生窗口已经由 AppKit / 托盘唤回放回屏幕上，再摆回收起态重放
+        // 入场会让刚出来的窗口闪一下（亮→透明→淡入）；恢复时保持终态直接显示即可。
         var restoring = change.Property == WindowStateProperty
                         && change.GetOldValue<WindowState>() == WindowState.Minimized
                         && change.GetNewValue<WindowState>() == WindowState.Normal
-                        && IsVisible && !_presentingHiddenFrame;
+                        && IsVisible && !_presentingHiddenFrame
+                        && !OperatingSystem.IsMacOS();
         if (restoring) QueueWindowEntrance();
 
         base.OnPropertyChanged(change);

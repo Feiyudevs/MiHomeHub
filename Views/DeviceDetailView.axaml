@@ -2836,6 +2836,10 @@
                                     HorizontalAlignment="Left" Content="一键放行防火墙"
                                     IsVisible="{Binding CameraNotice.CanAutoFix}"
                                     Command="{Binding FixCameraFirewallCommand}" />
+                            <Button Classes="BtnGhost" Height="30" Padding="14,0" FontSize="12.5"
+                                    HorizontalAlignment="Left" Content="已关闭路由器安全，信任并重试"
+                                    IsVisible="{Binding CameraNoticeShowTrust}"
+                                    Command="{Binding TrustCameraRouterCommand}" />
                             <Button Classes="BtnPrimary" Height="30" Padding="14,0" FontSize="12.5"
                                     HorizontalAlignment="Left" Content="打开摄像头设置"
                                     IsVisible="{Binding CameraNoticeShowSettings}"

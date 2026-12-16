@@ -18,6 +18,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
     private readonly CameraRetryBudget _budget = new();
     private CameraOpenHistory _missedFrames;
     private volatile CameraVideoDecoder? _decoder;
+    private CancellationTokenSource? _audio;
     public CameraVideoDecoder? Decoder => _decoder;
     public CancellationToken ActiveToken { get; private set; } = new(canceled: true);
 
@@ -43,6 +44,8 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
 
     private void Run()
     {
+        var name = CameraGo2Rtc.StreamName(device.Did, secondLens);
+        CameraQualitySession? quality = null;
         try
         {
             var baseUrl = initialBaseUrl;
@@ -64,10 +67,11 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
                     baseUrl = ensure.baseUrl;
                 }
 
-                var name = CameraGo2Rtc.StreamName(device.Did, secondLens);
+                // 自动重连仍是同一次点播，不能反复重置高清重试次数。
+                quality = CameraGo2Rtc.BeginQuality(name, quality);
                 var url = $"{baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(name)}";
                 var openingIp = device.LocalIp;
-                var (opened, failure, error, diagnosis) = PlayOnce(url, openingIp);
+                var (opened, failure, error, diagnosis) = PlayOnce(url, openingIp, quality);
                 if (token.IsCancellationRequested) return;
 
                 if (!opened)
@@ -103,16 +107,22 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
                 OpenFailed(ex.GetBaseException().Message, null);
             }
         }
+        finally
+        {
+            if (quality != null) CameraGo2Rtc.EndQuality(name, quality);
+        }
     }
 
     private (bool opened, CameraStreamFailure failure, string error, CameraNetDiagnostics.CameraDiagnosis? diagnosis)
-        PlayOnce(string url, string openingIp)
+        PlayOnce(string url, string openingIp, CameraQualitySession? quality)
     {
         using var decoder = new CameraVideoDecoder(url, openingIp, device.IsBatteryCamera)
         {
             WakeBatteryCamera = device.IsBatteryCamera
                 ? ct => CameraWake.EnsureAwakeAsync(device, ct, null, WakingChanged) : null,
             BeforeRemoteOpen = BeforeRemoteOpen,
+            BeforeQualityReopen = EndAudio,
+            SharedQuality = quality,
         };
         // 先挂中断再开流，用户关窗时无需等完 HTTP 超时。
         using var abort = token.Register(decoder.Abort);
@@ -121,11 +131,10 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
 
         // 每次重连都是新的一路声音和局域网探测，旧连接迟到的结果随这一轮失效。
         using var playing = CancellationTokenSource.CreateLinkedTokenSource(token);
-        ActiveToken = playing.Token;
         _decoder = decoder;
         try
         {
-            DecodeFrames(decoder, ActiveToken);
+            DecodeFrames(decoder, playing.Token);
             if (decoder.LastFailure.Kind == CameraStreamFailureKind.FirstFrame)
                 _missedFrames.Include(decoder.OpenHistory);
             else
@@ -136,14 +145,22 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
         {
             _decoder = null;
             playing.Cancel();
+            EndAudio();
         }
+    }
+
+    // RTSP 音轨也持有旧档位的取流会话。先释放它，等新档真正出帧时再接声音。
+    private void EndAudio()
+    {
+        _audio?.Cancel();
+        _audio?.Dispose();
+        _audio = null;
     }
 
     private void DecodeFrames(CameraVideoDecoder decoder, CancellationToken active)
     {
         var lan = new CameraLanProbe(value => LinkChanged(value, active));
         var bgra = new byte[Math.Max(1, decoder.Width * decoder.Height * 4)];
-        var first = true;
         var frames = 0;
         var window = Environment.TickCount64;
 
@@ -157,14 +174,16 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
             var now = Environment.TickCount64;
             _budget.OnFrame(now);
             FrameReady(bgra, w, h, active);
-            if (first)
+            if (_audio == null)
             {
-                first = false;
+                _audio = CancellationTokenSource.CreateLinkedTokenSource(active);
+                var audioToken = ActiveToken = _audio.Token;
                 _missedFrames = default;
+                frames = 0;
                 window = now;
                 BadgeChanged?.Invoke($"{w}×{h}", active);
                 // 视频已经出帧，不能在解码线程上等 RTSP 音轨握手和数轮重试。
-                if (StartAudio is { } audio) _ = Task.Run(() => audio(active), active);
+                if (StartAudio is { } audio) _ = Task.Run(() => audio(audioToken), audioToken);
             }
             lan.Tick(device.Did, device.LocalIp, secondLens);
 

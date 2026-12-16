@@ -488,6 +488,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
     /// <summary>用户按到窗里任何地方（画面、标题、查看详情、拖窗）：这条提示交给他，停掉自动关闭。</summary>
     private void OnAlertPointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        // 点告警小窗会把应用带到前台：macOS 的激活看门狗别当成「点 Dock」，只出告警内容
+        AuxiliaryWindowFocus.NoteInteraction();
         StopAlertAutoClose();
 
         _alertPressArgs = null;
@@ -524,8 +526,15 @@ public partial class CameraPlayerWindow : SurfaceWindow
         _alertPressMoved = true;
         var pressed = _alertPressArgs;
         _alertPressArgs = null;
+        var start = Position;
         BeginMoveDrag(pressed);
-        SaveAlertPosition();
+        // Windows 上 BeginMoveDrag 投到下一拍才进系统拖动循环，返回这一刻窗还没动；
+        // 交给 WindowDragSurface 盯位置停稳后拿到最终落点再记（macOS 返回时位置已更新）。
+        WindowDragSurface.NotifyIfMoved(this, start, w =>
+        {
+            if (w.IsVisible && w.DataContext is CameraPlayerVm { IsAlertMini: true })
+                SaveAlertPosition();
+        });
     }
 
     private void OnAlertPointerReleased(object? sender, PointerReleasedEventArgs e)

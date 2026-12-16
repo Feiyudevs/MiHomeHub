@@ -145,7 +145,8 @@ internal static class CameraNetDiagnostics
         string Note = "",
         string Action = "",
         CameraNoteTone Tone = CameraNoteTone.Block,
-        bool CanOpenCameraSettings = false)
+        bool CanOpenCameraSettings = false,
+        bool CanTrustRouter = false)
     {
         // 大屏据此决定是否随网络变化恢复，以及是否需要检查本机放行规则。
         internal bool LocalConnectionFailed { get; init; }
@@ -228,7 +229,12 @@ internal static class CameraNetDiagnostics
                 "", log, false, CanOpenCameraSettings: true,
                 Action: "如需远程观看，可在摄像头高级设置中关闭局域网限制。")
             : new CameraDiagnosis("局域网连接未成功", "摄像机没有回应，请确认设备在线后重试。",
-                "", log, false, Action: "可在米家 App 中核对摄像机的网络状态。");
+                "", log, false,
+                Note: AppSettingsStore.CameraRouterTrusted ? "" : "请检查路由器安全设置：关掉「安全防火墙」的摄像头防护 /「摄像头安全防护」/ AP 隔离。",
+                Action: AppSettingsStore.CameraRouterTrusted
+                    ? "可在米家 App 中核对摄像机的网络状态。"
+                    : "关掉路由器安全防护后，点「已关闭路由器安全，信任并重试」直接连接。",
+                CanTrustRouter: !AppSettingsStore.CameraRouterTrusted);
     }
 
     /// <summary>
@@ -344,7 +350,8 @@ internal static class CameraNetDiagnostics
                 Detail: CameraNoteDetail.AddressTag,
                 AddressA: cameraIp,
                 Tag: "无应答",
-                Action: "在小米路由器里关掉「摄像头安全防护」与「智能设备保险箱」，再把 DNS 改成 223.5.5.5。");
+                Action: "在小米路由器里关掉「摄像头安全防护」与「智能设备保险箱」，再把 DNS 改成 223.5.5.5。",
+                CanTrustRouter: !AppSettingsStore.CameraRouterTrusted);
 
         // 画面源自己的日志比 ping / 防火墙都更接近真相，先按它分三档说。
         // 这一条必须先认，否则「地址能通 + 防火墙开着」会把用户引到放行规则上白折腾。
@@ -356,6 +363,24 @@ internal static class CameraNetDiagnostics
         if (firewall.OutboundBlocked && !firewall.HasAllowRule)
             blockers.Add("本机把出站默认动作改成了「阻止」，取流组件也没有放行规则。");
         var blockerNote = string.Join(" ", blockers);
+
+        // 局域网直连失败时一定要给出路：要么一键放行防火墙，要么提示检查路由器安全，
+        // 用户关掉后点「信任并重试」记成可信网络，之后不再反复提示。
+        var routerUntrusted = !AppSettingsStore.CameraRouterTrusted;
+        var firewallOffer = same && (firewall.HasBlockRule || (firewall.Enabled && !firewall.HasAllowRule));
+        var routerSecurityHint = routerUntrusted
+            ? "请检查路由器安全设置：关掉「安全防火墙」的摄像头防护 /「摄像头安全防护」/ AP 隔离。"
+            : "";
+        var localAction = firewallOffer
+            ? "点「一键放行防火墙」放行取流组件；还不行就检查路由器安全设置。"
+            : routerUntrusted
+                ? "关掉路由器安全防护后，点「已关闭路由器安全，信任并重试」直接连接。"
+                : "先彻底退出手机米家 App 再点一次；还不行就断电重启摄像机，等它连回 Wi-Fi 再试。";
+        var localBodyTail = firewallOffer
+            ? "请先点「一键放行防火墙」放行取流组件；还不行再检查路由器安全设置里的摄像头防护 / AP 隔离。"
+            : routerUntrusted
+                ? routerSecurityHint
+                : "";
 
         // 防火墙里有针对本程序的「阻止」规则：这条最确定，直接点名
         if (firewall.HasBlockRule && !history.TriedRemote)
@@ -397,10 +422,11 @@ internal static class CameraNetDiagnostics
                         Action: "回到家里、连上和摄像机同一个 Wi-Fi 就能看；在外面只能先用米家 App。");
                 return new CameraDiagnosis(
                     "摄像机的画面通道没回话",
-                    $"这台电脑已经连到摄像机 {cameraIp} 上了，是摄像机那边没应握手——不是防火墙拦的。",
-                    "", log, false,
+                    $"这台电脑已经连到摄像机 {cameraIp} 上了，但画面通道没回应。{localBodyTail}",
+                    "", log, firewallOffer, firewallOffer,
                     Note: blockerNote,
-                    Action: "先彻底退出手机米家 App 再点一次；还不行就断电重启一次摄像机，等它连回 Wi-Fi 再试。");
+                    Action: localAction,
+                    CanTrustRouter: routerUntrusted && !firewallOffer);
 
             // 会话接上了、摄像机却不推流：多半是它睡着 / 被别的客户端占着，跟本机网络无关
             case CameraStreamFaultKind.NoMedia:
@@ -419,19 +445,21 @@ internal static class CameraNetDiagnostics
             case CameraStreamFaultKind.NoPort when same:
                 return new CameraDiagnosis(
                     "摄像机的画面端口连不上",
-                    $"摄像机 {cameraIp} 在线，但它那个画面端口连不上，这一路根本发不出去。",
-                    "", log, false,
+                    $"摄像机 {cameraIp} 在线，但它那个画面端口连不上，这一路根本发不出去。{localBodyTail}",
+                    "", log, firewallOffer, firewallOffer,
                     Note: blockerNote,
-                    Action: "先退出安全软件的网络防护再试；还这样就回首页刷新一次设备列表，地址可能变了。");
+                    Action: localAction + " 还不行就回首页刷新一次设备列表，地址可能变了。",
+                    CanTrustRouter: routerUntrusted && !firewallOffer);
 
             // 连上了、摄像机不回包：这是设备侧的事，防火墙不背这个锅
             case CameraStreamFaultKind.NoReply when same:
                 return new CameraDiagnosis(
                     "摄像机的画面通道没回话",
-                    $"这台电脑已经连到摄像机 {cameraIp} 上了，是摄像机那边没应握手——不是防火墙拦的。",
-                    "", log, false,
+                    $"这台电脑已经连到摄像机 {cameraIp} 上了，但画面通道没回应。{localBodyTail}",
+                    "", log, firewallOffer, firewallOffer,
                     Note: blockerNote,
-                    Action: "先彻底退出手机米家 App 再点一次；还不行就断电重启一次摄像机，等它连回 Wi-Fi 再试。");
+                    Action: localAction,
+                    CanTrustRouter: routerUntrusted && !firewallOffer);
 
             // 云端根本没认出这台摄像机：它自己没挂在设备云上，打洞无从谈起
             case CameraStreamFaultKind.CloudOffline:
@@ -510,19 +538,22 @@ internal static class CameraNetDiagnostics
         if (arpOk && !pingOk)
             return new CameraDiagnosis(
                 "摄像机的画面通道没有回应",
-                "地址上有设备，但局域网画面通道不通。多半是路由器开了 AP 隔离 / 客户端隔离。",
-                "", log, false,
+                $"地址上有设备，但局域网画面通道不通。多半是路由器开了 AP 隔离 / 客户端隔离。{localBodyTail}",
+                "", log, firewallOffer, firewallOffer,
                 Detail: CameraNoteDetail.AddressTag,
                 AddressA: cameraIp,
                 Tag: mac,
-                Action: "到路由器里关掉 AP 隔离 / 客户端隔离，再点一次。");
+                Note: blockerNote,
+                Action: localAction,
+                CanTrustRouter: routerUntrusted && !firewallOffer);
 
         // 地址通、日志里也没留下可读的原因：不再把锅甩给防火墙，本机因素只留在补充里
         return new CameraDiagnosis(
             "画面没打开",
-            "摄像机的地址是通的，这一路画面就是没取上来。",
-            "", log, false,
+            $"摄像机的地址是通的，这一路画面就是没取上来。{localBodyTail}",
+            "", log, firewallOffer, firewallOffer,
             Note: blockerNote,
-            Action: "先把手机米家 App 里的这台画面退出来再点一次；还这样就把日志发给作者。");
+            Action: localAction + " 还这样就把日志发给作者。",
+            CanTrustRouter: routerUntrusted && !firewallOffer);
     }
 }

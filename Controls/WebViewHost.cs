@@ -13,14 +13,16 @@ using MiHomeHub.Services;
 #if MHH_WEBVIEW
 using MiHomeHub.Services.Windows;
 using Microsoft.Web.WebView2.Core;
+#elif MHH_MACWEBVIEW
+using MiHomeHub.Services.MacOS;
 #endif
 
 namespace MiHomeHub.Controls;
 
 /// <summary>
-/// 软件内嵌网页宿主：Avalonia 的 NativeControlHost 里挂一个 WebView2，
-/// 用来显示户型 3D 页面。只有 Windows 有实现，其他平台保持空面板。
-/// 网页产物走虚拟主机映射，不启本地 HTTP 服务、不依赖外部浏览器。
+/// 软件内嵌网页宿主：Avalonia 的 NativeControlHost 里挂一个系统网页视图，
+/// 用来显示户型 3D 页面。Windows 用 WebView2，macOS 用 WKWebView（见 MacOsWebView），
+/// 其它平台保持空面板。网页产物走内存映射 / 私有协议，不启本地 HTTP 服务、不依赖外部浏览器。
 /// </summary>
 public sealed class WebViewHost : NativeControlHost
 {
@@ -58,6 +60,8 @@ public sealed class WebViewHost : NativeControlHost
             _surfaceNight = value;
 #if MHH_WEBVIEW
             ApplySurfaceColor(_controller);
+#elif MHH_MACWEBVIEW
+            _mac?.SetSurfaceColor(_surfaceNight ? FloorPlanWebBackdrop.BandNight : FloorPlanWebBackdrop.BandDay);
 #endif
         }
     }
@@ -89,7 +93,9 @@ public sealed class WebViewHost : NativeControlHost
     private bool _awaitingFirstPaint;
 
     private nint _hostHandle;
+#if MHH_WEBVIEW
     private static readonly nint InvalidHandle = unchecked((nint)(-1));
+#endif
 
     private bool _disposed;
     private TopLevel? _topLevel;
@@ -98,6 +104,8 @@ public sealed class WebViewHost : NativeControlHost
 #if MHH_WEBVIEW
     private CoreWebView2Controller? _controller;
     private CoreWebView2? _core;
+#elif MHH_MACWEBVIEW
+    private MacOsWebView? _mac;
 #endif
 
     public WebViewHost()
@@ -190,6 +198,10 @@ public sealed class WebViewHost : NativeControlHost
                 $"at={Origin()} window={_topLevel?.ClientSize.Width:0}x{_topLevel?.ClientSize.Height:0} " +
                 $"card={CardGeometry()}");
         }
+#elif MHH_MACWEBVIEW
+        // WKWebView 是宿主 NSView 的子视图：按点（DIP）对齐控件尺寸即可
+        if (Bounds.Width >= 1 && Bounds.Height >= 1)
+            _mac?.SetFrame(Bounds.Width, Bounds.Height);
 #endif
     }
 
@@ -216,7 +228,6 @@ public sealed class WebViewHost : NativeControlHost
     }
 #endif
 
-#if MHH_WEBVIEW
     /// <summary>
     /// 底边大圆角由外层 Avalonia 卡片来裁，网页这边只负责「让位 + 接色」。
     ///
@@ -314,6 +325,7 @@ public sealed class WebViewHost : NativeControlHost
         return $"rgba({rgb},0) 0%,rgba({rgb},0.25) 34%,rgb({rgb}) 100%";
     }
 
+    #if MHH_WEBVIEW
     /// <summary>导航完成后补一遍底边接色样式，顺手把结果写进日志（拿不到就等于没生效）。</summary>
     private async Task ApplyPageEdgeAsync()
     {
@@ -339,8 +351,10 @@ public sealed class WebViewHost : NativeControlHost
 #if MHH_WEBVIEW
         HideUntilFirstPaint();
         _ = InitializeAsync(handle.Handle);
+#elif MHH_MACWEBVIEW
+        InitializeMac(handle.Handle);
 #else
-        Failed?.Invoke(this, "当前平台暂不支持内嵌 3D 视图，请在 Windows 上使用。");
+        Failed?.Invoke(this, "当前平台暂不支持内嵌 3D 视图，请在 Windows 或 macOS 上使用。");
 #endif
         return handle;
     }
@@ -363,6 +377,18 @@ public sealed class WebViewHost : NativeControlHost
         _controller = null;
         _core = null;
         IsAvailable = false;
+#elif MHH_MACWEBVIEW
+        try
+        {
+            _mac?.Dispose();
+        }
+        catch
+        {
+            // 窗口已经在销毁途中，WKWebView 自己会收尾
+        }
+
+        _mac = null;
+        IsAvailable = false;
 #endif
         base.DestroyNativeControlCore(control);
     }
@@ -380,6 +406,9 @@ public sealed class WebViewHost : NativeControlHost
         {
             // 页面正在跳转时发送会失败，下一轮状态会重新对齐
         }
+#elif MHH_MACWEBVIEW
+        if (_mac is null) return;
+        _mac.PostJson(json);
 #endif
     }
 
@@ -389,6 +418,9 @@ public sealed class WebViewHost : NativeControlHost
 #if MHH_WEBVIEW
         if (_core is null) return;
         if (!string.IsNullOrWhiteSpace(InitialUrl)) _core.Navigate(InitialUrl);
+#elif MHH_MACWEBVIEW
+        if (_mac is null) return;
+        if (!string.IsNullOrWhiteSpace(InitialUrl)) _mac.Navigate(InitialUrl);
 #endif
     }
 
@@ -535,6 +567,88 @@ public sealed class WebViewHost : NativeControlHost
             Log("init failed: " + ex);
             Failed?.Invoke(this, $"3D 页面启动失败：{ex.Message}");
         }
+    }
+#elif MHH_MACWEBVIEW
+    /// <summary>
+    /// macOS：在 Avalonia 给的宿主 NSView 上挂一层 WKWebView（见 MacOsWebView）。
+    /// 桥接脚本和底边接色脚本都在文档创建时注入；页面发来第一条消息或导航完成后再露面。
+    /// </summary>
+    private void InitializeMac(nint nsView)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(AssetsDirectory) || !File.Exists(Path.Combine(AssetsDirectory, "index.html")))
+            {
+                Log($"assets missing: dir={AssetsDirectory}");
+                Failed?.Invoke(this, "3D 页面文件不完整，请重新安装或更新软件。");
+                return;
+            }
+
+            Log($"mac init start: assets={AssetsDirectory}");
+            _mac = new MacOsWebView(
+                nsView,
+                AssetsDirectory,
+                VirtualHost,
+                MacOsWebView.BridgeScript,
+                PageEdgeScript,
+                Math.Max(1, Bounds.Width),
+                Math.Max(1, Bounds.Height),
+                json =>
+                {
+                    RevealAfterFirstPaint();
+                    MessageReceived?.Invoke(this, json);
+                },
+                () =>
+                {
+                    Log("mac navigation ok");
+                    RevealAfterFirstPaint();
+                },
+                message =>
+                {
+                    Log("mac navigation failed: " + message);
+                    Failed?.Invoke(this, "3D 页面加载失败：" + message);
+                });
+
+            if (_disposed)
+            {
+                _mac.Dispose();
+                _mac = null;
+                return;
+            }
+
+            _awaitingFirstPaint = true;
+            _mac.SetHidden(true);
+            _mac.SetSurfaceColor(_surfaceNight ? FloorPlanWebBackdrop.BandNight : FloorPlanWebBackdrop.BandDay);
+            IsAvailable = true;
+            UpdateBounds();
+            Log($"bounds={Bounds.Width:0}x{Bounds.Height:0} scale={_topLevel?.RenderScaling ?? 0:0.00}");
+
+            if (!string.IsNullOrWhiteSpace(InitialUrl)) _mac.Navigate(InitialUrl);
+            // 兜底：真收不到任何信号（页面报错、脚本没跑起来）也别一直藏着，八秒后照常显示
+            _ = RevealMacFallbackAsync();
+            Ready?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            Log("mac init failed: " + ex);
+            Failed?.Invoke(this, $"3D 页面启动失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>网页已经能画出东西了：把 WKWebView 放出来，并补一次尺寸对齐。</summary>
+    private void RevealAfterFirstPaint()
+    {
+        if (!_awaitingFirstPaint) return;
+        _awaitingFirstPaint = false;
+        Log("reveal page");
+        _mac?.SetHidden(false);
+        UpdateBounds();
+    }
+
+    private async Task RevealMacFallbackAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(8));
+        RevealAfterFirstPaint();
     }
 #endif
 }

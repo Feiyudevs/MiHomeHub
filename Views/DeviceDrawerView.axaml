@@ -127,8 +127,8 @@
                                                VerticalAlignment="Center"
                                                Text="离线" />
                                 </Grid>
-                                <!-- 一排胶囊靠右：先摆读数倍率入口（这台设备有哪类读数就只出哪一颗，
-                                     点了直接落到倍率设置中心的对应页），再是「编辑」弹名称 / 房间 / 图标、
+                                <!-- 一排胶囊靠右：先摆读数校准入口（这台设备有哪类读数就只出哪一颗，
+                                     点了直接落到读数校准的对应页），再是「编辑」弹名称 / 房间 / 图标、
                                      「桌面」把设备放上桌面、「隐藏 / 恢复」把它从房间宫格收进列表末尾的「已隐藏」区；
                                      从灯组点进组内单灯时，左边先出一颗「返回」胶囊 -->
                                 <Grid Margin="0,8,4,0" ColumnDefinitions="*,Auto">
@@ -152,33 +152,33 @@
                                     </Button>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
                                             VerticalAlignment="Top" HorizontalAlignment="Right">
-                                    <!-- 读数倍率：和右侧三颗动作胶囊同一排，只留一颗短文字胶囊，不占正文高度 -->
+                                    <!-- 读数校准：和右侧三颗动作胶囊同一排，只留一颗短文字胶囊，不占正文高度 -->
                                     <Button Classes="IconPill" Padding="8,0"
                                             IsVisible="{Binding DrawerHasPowerScale}"
                                             Command="{Binding OpenScaleCenterCommand}" CommandParameter="power"
-                                            ToolTip.Tip="这台设备的用电读数乘一个倍率修正">
-                                        <TextBlock Text="电量倍率" FontSize="11" VerticalAlignment="Center"
+                                            ToolTip.Tip="用电量显示不准？点这里校准，让读数和米家对上">
+                                        <TextBlock Text="电量校准" FontSize="11" VerticalAlignment="Center"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </Button>
                                     <Button Classes="IconPill" Padding="8,0"
                                             IsVisible="{Binding DrawerHasWaterScale}"
                                             Command="{Binding OpenScaleCenterCommand}" CommandParameter="water"
-                                            ToolTip.Tip="这台设备的用水统计乘一个倍率修正">
-                                        <TextBlock Text="用水倍率" FontSize="11" VerticalAlignment="Center"
+                                            ToolTip.Tip="用水量显示不准？点这里校准，让读数和米家对上">
+                                        <TextBlock Text="用水校准" FontSize="11" VerticalAlignment="Center"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </Button>
                                     <Button Classes="IconPill" Padding="8,0"
                                             IsVisible="{Binding DrawerHasGasScale}"
                                             Command="{Binding OpenScaleCenterCommand}" CommandParameter="gas"
-                                            ToolTip.Tip="这台设备的用气统计乘一个倍率修正">
-                                        <TextBlock Text="用气倍率" FontSize="11" VerticalAlignment="Center"
+                                            ToolTip.Tip="用气量显示不准？点这里校准，让读数和米家对上">
+                                        <TextBlock Text="用气校准" FontSize="11" VerticalAlignment="Center"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </Button>
                                     <Button Classes="IconPill" Padding="8,0"
                                             IsVisible="{Binding DrawerHasNetworkScale}"
                                             Command="{Binding OpenScaleCenterCommand}" CommandParameter="network"
-                                            ToolTip.Tip="这台路由器的下载 / 上传速度乘一个倍率修正">
-                                        <TextBlock Text="网速倍率" FontSize="11" VerticalAlignment="Center"
+                                            ToolTip.Tip="网速显示不准？点这里校准">
+                                        <TextBlock Text="网速校准" FontSize="11" VerticalAlignment="Center"
                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                                     </Button>
                                     <Button Classes="IconPill"

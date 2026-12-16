@@ -303,11 +303,15 @@ public static class HotkeyToast
     {
         if (entry.Closing) return;
 
+
         var scale = entry.Window.RenderScaling > 0 ? entry.Window.RenderScaling : 1;
         var heightPx = (int)Math.Ceiling(Math.Max(1, entry.HeightDip) * scale);
         var bottomCorner = AppSettingsStore.CameraAlertCorner is 2 or 3;
         var referenceY = bottomCorner ? entry.Window.Position.Y + heightPx : entry.Window.Position.Y;
         AppSettingsStore.SetCameraAlertPosition(entry.Window.Position.X, referenceY);
+        // 窗口已经落在用户松手的地方：把这一条的动画起点同步成新位置，
+        // 否则重排时 Step 会拿拖动前的旧 Y 往新落点滑，卡片会先跳回去再滑回来。
+        entry.Y = entry.Window.Position.Y;
         Layout(animate: true);
     }
 

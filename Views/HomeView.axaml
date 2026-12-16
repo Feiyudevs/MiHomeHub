@@ -408,14 +408,16 @@
             <Border Classes="TrendCard">
                 <Panel>
                     <Grid RowDefinitions="Auto,Auto,*">
-                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                            <Viewbox Width="13" Height="13" VerticalAlignment="Center">
+                        <!-- 标题、校准、下拉共用一行：放不下时先让右边的下拉收缩（长设备名截断），
+                             标题和校准始终完整显示，不会相互压住 -->
+                        <DockPanel x:Name="PowerHeader" LastChildFill="True">
+                            <Viewbox DockPanel.Dock="Left" Width="13" Height="13" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path Classes="StatIc" Stroke="{DynamicResource TrendPowerBrush}"
                                           Data="{StaticResource GeoBolt}" />
                                 </Panel>
                             </Viewbox>
-                            <StackPanel x:Name="PowerTitleRow" Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6"
                                         Margin="6,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Classes="TrendLab" Text="{Binding PowerTitle}" />
                                 <Border Classes="TrendChip" IsVisible="{Binding HasPowerDelta}">
@@ -428,42 +430,42 @@
                                     <TextBlock Text="预览" FontSize="10"
                                                Foreground="{DynamicResource AmberTextBrush}" />
                                 </Button>
+                                <!-- 鼠标压到卡上才浮现：直接打开读数校准的「用电」页。卡够宽就写「电量校准」，
+                                     挤了退回「校准」两个字，始终给下拉留出收缩空间 -->
+                                <Button Classes="TrendHoverBtn" VerticalAlignment="Center"
+                                        Command="{Binding OpenScaleCenterCommand}"
+                                        CommandParameter="power"
+                                        ToolTip.Tip="用电量显示不准？点这里校准，让读数和米家对上">
+                                    <Panel>
+                                        <TextBlock Text="电量校准"
+                                                   IsVisible="{Binding #PowerHeader.Bounds.Width,
+                                                               Converter={x:Static conv:WidthCompareConverter.Instance},
+                                                               ConverterParameter='>=330'}" />
+                                        <TextBlock Text="校准"
+                                                   IsVisible="{Binding #PowerHeader.Bounds.Width,
+                                                               Converter={x:Static conv:WidthCompareConverter.Instance},
+                                                               ConverterParameter='&lt;330'}" />
+                                    </Panel>
+                                </Button>
                             </StackPanel>
-                            <!-- 鼠标压到卡上才浮现：直接打开倍率设置中心的「用电」页。浮在标题列右侧，
-                                 不占布局宽度，平时不会把标题和胶囊挤出一道空档。
-                                 标题列够宽就写「电量倍率」，挤了退回「倍率」两个字，保证字始终读得出来 -->
-                            <Button Grid.Column="1" Classes="TrendHoverBtn" HorizontalAlignment="Right"
-                                    Margin="0,0,6,0"
-                                    Command="{Binding OpenScaleCenterCommand}"
-                                    CommandParameter="power"
-                                    ToolTip.Tip="电量倍率：每台设备按原始倍率折算，和米家同口径">
-                                <Panel>
-                                    <TextBlock Text="电量倍率"
-                                               IsVisible="{Binding #PowerTitleRow.Bounds.Width,
-                                                           Converter={x:Static conv:WidthCompareConverter.Instance},
-                                                           ConverterParameter='>=160'}" />
-                                    <TextBlock Text="倍率"
-                                               IsVisible="{Binding #PowerTitleRow.Bounds.Width,
-                                                           Converter={x:Static conv:WidthCompareConverter.Instance},
-                                                           ConverterParameter='&lt;160'}" />
-                                </Panel>
-                            </Button>
-                            <!-- 先选看几天，再选看哪台：范围放在来源下拉左边 -->
-                            <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickPowerRange}"
-                                              Options="{Binding PowerRangeOptions}"
-                                              SelectedValue="{Binding SelectedPowerRange, Mode=TwoWay}"
-                                              ToolTip.Tip="看今天的逐小时，或最近几天 / 半年 / 一年每天用了几度" />
-                            <!-- 用电能叠多台：下拉改多选，勾哪几台就只叠哪几台 -->
-                            <ctl:OptionPicker Grid.Column="3" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="136" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickPowerSource}"
-                                              Options="{Binding PowerSources}"
-                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
-                                              SelectedValue="{Binding SelectedPowerSource, Mode=TwoWay}"
-                                              ToolTip.Tip="勾选要叠加的设备，不勾就是全部叠加" />
-                        </Grid>
+                            <!-- 先选看几天，再选看哪台：范围放在来源下拉左边；来源下拉占剩余宽度，窄了自动截断 -->
+                            <Grid ColumnDefinitions="Auto,*" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <ctl:OptionPicker Grid.Column="0" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickPowerRange}"
+                                                  Options="{Binding PowerRangeOptions}"
+                                                  SelectedValue="{Binding SelectedPowerRange, Mode=TwoWay}"
+                                                  ToolTip.Tip="看今天的逐小时，或最近几天 / 半年 / 一年每天用了几度" />
+                                <!-- 用电能叠多台：下拉改多选，勾哪几台就只叠哪几台 -->
+                                <ctl:OptionPicker Grid.Column="1" Classes="TrendPick wide" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="136" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickPowerSource}"
+                                                  Options="{Binding PowerSources}"
+                                                  Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
+                                                  SelectedValue="{Binding SelectedPowerSource, Mode=TwoWay}"
+                                                  ToolTip.Tip="勾选要叠加的设备，不勾就是全部叠加" />
+                            </Grid>
+                        </DockPanel>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
                                        Text="{Binding PowerTrendValue}"
@@ -500,14 +502,15 @@
             <Border Classes="TrendCard">
                 <Panel>
                     <Grid RowDefinitions="Auto,Auto,*">
-                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                            <Viewbox Width="13" Height="13" VerticalAlignment="Center">
+                        <!-- 标题、校准、下拉共用一行：放不下时先让右边的下拉收缩，标题和校准不被压住 -->
+                        <DockPanel LastChildFill="True">
+                            <Viewbox DockPanel.Dock="Left" Width="13" Height="13" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path Classes="StatIc" Stroke="{DynamicResource TrendWaterBrush}"
                                           Data="{StaticResource GeoWaterCup}" />
                                 </Panel>
                             </Viewbox>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6"
                                         Margin="6,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Classes="TrendLab" Text="{Binding WaterTitle}" />
                                 <Border Classes="TrendChip" IsVisible="{Binding HasWaterDelta}">
@@ -520,29 +523,30 @@
                                     <TextBlock Text="预览" FontSize="10"
                                                Foreground="{DynamicResource AmberTextBrush}" />
                                 </Button>
+                                <!-- 悬停才浮现：打开读数校准的「用水」页 -->
+                                <Button Classes="TrendHoverBtn" VerticalAlignment="Center"
+                                        Command="{Binding OpenScaleCenterCommand}"
+                                        CommandParameter="water"
+                                        ToolTip.Tip="用水量显示不准？点这里校准，让读数和米家对上">
+                                    <TextBlock Text="校准" />
+                                </Button>
                             </StackPanel>
-                            <!-- 悬停才浮现：打开倍率设置中心的「用水」页，逐台核算用水倍率 -->
-                            <Button Grid.Column="1" Classes="TrendHoverBtn" HorizontalAlignment="Right"
-                                    Margin="0,0,6,0"
-                                    Command="{Binding OpenScaleCenterCommand}"
-                                    CommandParameter="water"
-                                    ToolTip.Tip="用水倍率：每台设备单独折算">
-                                <TextBlock Text="倍率" />
-                            </Button>
-                            <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickWaterRange}"
-                                              Options="{Binding WaterRangeOptions}"
-                                              SelectedValue="{Binding SelectedWaterRange, Mode=TwoWay}"
-                                              ToolTip.Tip="看今天的逐小时，或近 7 / 30 天、本月每天用了多少水" />
-                            <ctl:OptionPicker Grid.Column="3" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="136" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickWaterSource}"
-                                              Options="{Binding WaterSources}"
-                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
-                                              SelectedValue="{Binding SelectedWaterSource, Mode=TwoWay}"
-                                              ToolTip.Tip="勾选要叠加的热水器 / 净水器，不勾就是全部叠加" />
-                        </Grid>
+                            <Grid ColumnDefinitions="Auto,*" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <ctl:OptionPicker Grid.Column="0" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickWaterRange}"
+                                                  Options="{Binding WaterRangeOptions}"
+                                                  SelectedValue="{Binding SelectedWaterRange, Mode=TwoWay}"
+                                                  ToolTip.Tip="看今天的逐小时，或近 7 / 30 天、本月每天用了多少水" />
+                                <ctl:OptionPicker Grid.Column="1" Classes="TrendPick wide" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="136" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickWaterSource}"
+                                                  Options="{Binding WaterSources}"
+                                                  Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
+                                                  SelectedValue="{Binding SelectedWaterSource, Mode=TwoWay}"
+                                                  ToolTip.Tip="勾选要叠加的热水器 / 净水器，不勾就是全部叠加" />
+                            </Grid>
+                        </DockPanel>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
                                        Text="{Binding WaterTrendValue}"
@@ -581,14 +585,15 @@
             <Border Classes="TrendCard">
                 <Panel>
                     <Grid RowDefinitions="Auto,Auto,*">
-                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                            <Viewbox Width="13" Height="13" VerticalAlignment="Center">
+                        <!-- 标题、校准、下拉共用一行：放不下时先让右边的下拉收缩，标题和校准不被压住 -->
+                        <DockPanel LastChildFill="True">
+                            <Viewbox DockPanel.Dock="Left" Width="13" Height="13" VerticalAlignment="Center">
                                 <Panel Width="24" Height="24">
                                     <Path Classes="StatIc" Stroke="{DynamicResource TrendGasBrush}"
                                           Data="{StaticResource GeoGas}" />
                                 </Panel>
                             </Viewbox>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6"
                                         Margin="6,0,0,0" VerticalAlignment="Center">
                                 <TextBlock Classes="TrendLab" Text="{Binding GasTitle}" />
                                 <Border Classes="TrendChip" IsVisible="{Binding HasGasDelta}">
@@ -601,29 +606,30 @@
                                     <TextBlock Text="预览" FontSize="10"
                                                Foreground="{DynamicResource AmberTextBrush}" />
                                 </Button>
+                                <!-- 悬停才浮现：打开读数校准的「用气」页 -->
+                                <Button Classes="TrendHoverBtn" VerticalAlignment="Center"
+                                        Command="{Binding OpenScaleCenterCommand}"
+                                        CommandParameter="gas"
+                                        ToolTip.Tip="用气量显示不准？点这里校准，让读数和米家对上">
+                                    <TextBlock Text="校准" />
+                                </Button>
                             </StackPanel>
-                            <!-- 悬停才浮现：打开倍率设置中心的「用气」页 -->
-                            <Button Grid.Column="1" Classes="TrendHoverBtn" HorizontalAlignment="Right"
-                                    Margin="0,0,6,0"
-                                    Command="{Binding OpenScaleCenterCommand}"
-                                    CommandParameter="gas"
-                                    ToolTip.Tip="用气倍率：每台设备单独折算">
-                                <TextBlock Text="倍率" />
-                            </Button>
-                            <ctl:OptionPicker Grid.Column="2" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickGasRange}"
-                                              Options="{Binding GasRangeOptions}"
-                                              SelectedValue="{Binding SelectedGasRange, Mode=TwoWay}"
-                                              ToolTip.Tip="看今天的逐小时，或近 7 / 30 天、本月每天用了多少气" />
-                            <ctl:OptionPicker Grid.Column="3" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
-                                              MaxWidth="136" VerticalAlignment="Center"
-                                              IsVisible="{Binding CanPickGasSource}"
-                                              Options="{Binding GasSources}"
-                                              Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
-                                              SelectedValue="{Binding SelectedGasSource, Mode=TwoWay}"
-                                              ToolTip.Tip="勾选要叠加的热水器，不勾就是全部叠加" />
-                        </Grid>
+                            <Grid ColumnDefinitions="Auto,*" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <ctl:OptionPicker Grid.Column="0" Classes="TrendPick" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="84" Margin="0,0,6,0" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickGasRange}"
+                                                  Options="{Binding GasRangeOptions}"
+                                                  SelectedValue="{Binding SelectedGasRange, Mode=TwoWay}"
+                                                  ToolTip.Tip="看今天的逐小时，或近 7 / 30 天、本月每天用了多少气" />
+                                <ctl:OptionPicker Grid.Column="1" Classes="TrendPick wide" Compact="True" Pill="True" ShowMeta="False"
+                                                  MaxWidth="136" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                  IsVisible="{Binding CanPickGasSource}"
+                                                  Options="{Binding GasSources}"
+                                                  Multi="True" AllLabel="全部设备（叠加）" MultiSummary="叠加 {0} 台"
+                                                  SelectedValue="{Binding SelectedGasSource, Mode=TwoWay}"
+                                                  ToolTip.Tip="勾选要叠加的热水器，不勾就是全部叠加" />
+                            </Grid>
+                        </DockPanel>
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*" Margin="0,6,0,0">
                             <TextBlock Classes="TrendValue" ctl:NumberTween.Enabled="True"
                                        Text="{Binding GasTrendValue}"
@@ -1233,17 +1239,17 @@
                     </Viewbox>
                     <TextBlock Classes="SecTitle" Margin="0" Text="数据看板" VerticalAlignment="Center" />
                 </StackPanel>
-                <!-- 标题旁的两个入口：编辑管卡片显隐，电量倍率管每台设备的用电折算 -->
+                <!-- 标题旁的两个入口：编辑管卡片显隐，校准管各类读数的显示偏差 -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                             Margin="8,0,0,0" VerticalAlignment="Center">
                     <Button Classes="BtnGhost" Content="编辑" Height="26" Padding="10,0"
                             FontSize="11.5"
                             Command="{Binding OpenTrendCardEditCommand}"
                             ToolTip.Tip="选择首页显示哪几张卡片" />
-                    <Button Classes="BtnGhost" Content="倍率设置" Height="26" Padding="10,0"
+                    <Button Classes="BtnGhost" Content="校准" Height="26" Padding="10,0"
                             FontSize="11.5"
                             Command="{Binding OpenScaleCenterCommand}"
-                            ToolTip.Tip="水电燃气与网速的读数倍率，都在这里按设备调" />
+                            ToolTip.Tip="用电、用水、用气、网速显示不准时，都在这里按设备校准" />
                 </StackPanel>
                 <TextBlock Grid.Column="3" Text="{Binding EnvTrendCaption}"
                            FontSize="11" Foreground="{DynamicResource Text3Brush}"
@@ -1336,10 +1342,10 @@
                         <Button Classes="BtnGhost" Content="编辑" Height="26" Padding="10,0" FontSize="11.5"
                                 VerticalAlignment="Center" Command="{Binding OpenTrendCardEditCommand}"
                                 ToolTip.Tip="选择首页显示哪几张卡片" />
-                        <Button Classes="BtnGhost" Content="倍率设置" Height="26" Padding="10,0" FontSize="11.5"
+                        <Button Classes="BtnGhost" Content="校准" Height="26" Padding="10,0" FontSize="11.5"
                                 VerticalAlignment="Center"
                                 Command="{Binding OpenScaleCenterCommand}"
-                                ToolTip.Tip="水电燃气与网速的读数倍率，都在这里按设备调" />
+                                ToolTip.Tip="用电、用水、用气、网速显示不准时，都在这里按设备校准" />
                     </StackPanel>
                     <TextBlock Grid.Column="1" Text="{Binding EnvTrendCaption}"
                                FontSize="11" Foreground="{DynamicResource Text3Brush}"

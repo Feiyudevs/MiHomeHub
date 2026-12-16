@@ -960,7 +960,9 @@
                             <ItemsControl.DataTemplates>
                                 <!-- 双列里的监控：同样排进网格，尺寸跟着格子走（16:9 的小一号） -->
                                 <DataTemplate DataType="vm:TrayMonitorVm" x:DataType="vm:TrayMonitorVm">
-                                    <Button Classes="CamMini" Height="88" Margin="0,2,0,4"
+                                    <!-- 四周留 3，与双列设备小卡（Button.QuickCard 的 Border#Card Margin=3）对齐，
+                                         否则两张监控卡会直接贴在一起、右缘还会顶出设备卡那条边 -->
+                                    <Button Classes="CamMini" Height="88" Margin="3,3,3,3"
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.PlayCameraCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>

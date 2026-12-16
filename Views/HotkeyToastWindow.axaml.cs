@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using MiHomeHub.Services;
@@ -38,9 +39,13 @@ public partial class HotkeyToastWindow : Window
     /// <summary>鼠标进出整张卡（含卡片四周那圈透明留白）：true = 停在上面，倒计时该冻住。</summary>
     public event Action<bool>? HoverChanged;
 
-    /// <summary>拖动开始前的窗口位置：松手时位置变了就算拖过，避免拖完误触发卡片点击。</summary>
-    private PixelPoint? _dragStart;
-    private bool _dragged;
+    /// <summary>按下时的指针与位置：移出拖动阈值才算拖窗，原地松手仍是点击。</summary>
+    private PointerPressedEventArgs? _pressArgs;
+    private Point _pressPoint;
+    private bool _dragging;
+
+    /// <summary>按下后移动超过这个距离（DIP）才当成拖动窗口。</summary>
+    private const double DragThresholdDip = 4;
 
     /// <summary>拖完松手：落点交给宿主记成整张提示队列的锚点。</summary>
     public event Action? DragEnded;
@@ -56,23 +61,18 @@ public partial class HotkeyToastWindow : Window
         _deviceIcon = Geometry.Parse(
             "M5,11.5 A7,7 0 0 1 19,11.5 M8.5,14.5 A3.5,3.5 0 0 1 15.5,14.5 M12,17.5 m-1.2,0 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0");
         // 卡片点击只对「可点」的提示有意义：× 和「全部关闭」自己冒上来时先挡掉，别带出回看窗
-        Card.PointerReleased += (_, e) =>
-        {
-// 刚拖过窗：这次松手是拖拽收尾，不再当点击打开对应内容
-            if (_dragged)
-            {
-                _dragged = false;
-                return;
-            }
-            // × 和「全部关闭」有自己的点击语义，别顺手把卡片本身的点击（如打开回看）也带出来
-            if (IsInside(e.Source as Visual, CloseButton) || IsInside(e.Source as Visual, ClearAllButton)) return;
-            var action = _onClicked;
-            if (action == null) return;
-            _onClicked = null;
-            _dismiss?.Invoke();
-            action();
-        };
         Card.PointerPressed += OnCardPointerPressed;
+        Card.PointerMoved += OnCardPointerMoved;
+        Card.PointerReleased += OnCardPointerReleased;
+        Card.PointerCaptureLost += (_, _) =>
+        {
+            // 拖动中由系统接管指针，不算取消按下；其余情况丢了捕获就当这次点击作废
+            if (!_dragging) _pressArgs = null;
+        };
+        // 点这张卡会把应用带到前台：macOS 的激活看门狗别把这一下当成「点 Dock」弹出主界面，
+        // 告警卡点开只该出告警内容。走 Tunnel，× / 「全部关闭」这类按钮的点击也算在内。
+        AddHandler(PointerPressedEvent, (_, _) => AuxiliaryWindowFocus.NoteInteraction(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
         CloseButton.Click += (_, _) =>
         {
             _onClicked = null;
@@ -88,34 +88,75 @@ public partial class HotkeyToastWindow : Window
     }
 
     /// <summary>
-    /// 卡片空白处按住拖着整窗走；关闭按钮自己处理点击，不抢。拖完位置有变化就把落点交回宿主，
+    /// 卡片上按下只记下起点并抓指针；等真的拖出阈值才交给系统拖窗，原地松手仍走点击。
+    /// 关闭按钮自己处理点击，不抢。拖动结束后位置有变化就把落点交回宿主，
     /// 同一条提示队列下次还从这里开始叠。
     /// </summary>
     private void OnCardPointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        _pressArgs = null;
+        _dragging = false;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
 
         for (var v = e.Source as Visual; v != null && !ReferenceEquals(v, this); v = v.GetVisualParent())
             if (v is Button) return;
 
-        _dragStart = Position;
-        _dragged = false;
+        _pressArgs = e;
+        _pressPoint = e.GetPosition(this);
+        e.Pointer.Capture(Card);
+    }
+
+    private void OnCardPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_pressArgs is not { } press || _dragging) return;
+
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            // 松开前没收到 Released（被别的窗口抢走）：作废这次按下
+            _pressArgs = null;
+            e.Pointer.Capture(null);
+            return;
+        }
+        if (Math.Abs(point.Position.X - _pressPoint.X) < DragThresholdDip &&
+            Math.Abs(point.Position.Y - _pressPoint.Y) < DragThresholdDip) return;
+
+        _dragging = true;
+        _pressArgs = null;
+        var start = Position;
+        e.Pointer.Capture(null);
         try
         {
-            BeginMoveDrag(e);
+            BeginMoveDrag(press);
         }
         catch (Exception ex)
         {
-            // 某些窗口状态下不允许拖动，记一行就走，不挡点击
+            // 某些窗口状态下不允许拖动，记一行就走，不挡后续手势
             DesktopLog.Write($"提示卡拖动失败：{ex.Message}");
+            _dragging = false;
             return;
         }
 
-        if (_dragStart is { } start && Position != start)
-        {
-            _dragged = true;
-            DragEnded?.Invoke();
-        }
+        // Windows 上 BeginMoveDrag 只是把系统拖动循环投到下一拍，返回这一刻窗口还没动；
+        // 交给 WindowDragSurface 盯位置停稳后拿到最终落点（macOS 返回时位置已更新）。
+        WindowDragSurface.NotifyIfMoved(this, start, _ => DragEnded?.Invoke());
+    }
+
+    private void OnCardPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var dragging = _dragging;
+        _dragging = false;
+        _pressArgs = null;
+        e.Pointer.Capture(null);
+        if (dragging) return;
+
+        // × 和「全部关闭」有自己的点击语义，别顺手把卡片本身的点击（如打开回看）也带出来
+        if (IsInside(e.Source as Visual, CloseButton) || IsInside(e.Source as Visual, ClearAllButton)) return;
+        var action = _onClicked;
+        if (action == null) return;
+        _onClicked = null;
+        _dismiss?.Invoke();
+        action();
     }
 
     /// <summary>写入两行文案、开关状态与左侧图标：第一行是任务名，第二行是这次执行结果。</summary>

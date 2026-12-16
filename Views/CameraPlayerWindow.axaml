@@ -489,6 +489,13 @@
                                     Content="一键放行防火墙"
                                     Command="{Binding AllowFirewallCommand}"
                                     ToolTip.Tip="放行 Windows 防火墙；被第三方安全软件拦着的，还要在它那里单独放行" />
+                            <Button Classes="SegBtn" Height="30" Padding="16,0"
+                                    Background="{DynamicResource Surface4Brush}"
+                                    HorizontalAlignment="Center"
+                                    IsVisible="{Binding ShowRouterTrust}"
+                                    Content="已关闭路由器安全，信任并重试"
+                                    Command="{Binding TrustRouterCommand}"
+                                    ToolTip.Tip="在路由器里关掉「安全防火墙」的摄像头防护 / AP 隔离后点这里，直接信任当前网络并重连" />
                             <Button Classes="SegBtn" Height="34" Padding="18,0"
                                     Background="{DynamicResource Surface4Brush}"
                                     HorizontalAlignment="Center"

@@ -75,85 +75,12 @@ public static class CameraGo2Rtc
     /// <summary>画面源当前用来握手的账号 id，换档时要重写这一路的源地址。</summary>
     private static string _uid = "";
 
-    /// <summary>
-    /// 每一路画面当前用的码流档位：流名 → 择优记录。
-    ///
-    /// 小米画面源的 miss 协议用 0~5 表示档位，但哪一档是主码流各机型不一样：老机型高清在 2，
-    /// 新的 3K / 4K 搬到了 3，母婴看护版（chuangmi.camera.066a01，主码流 2880×1620）这种
-    /// 连 3 都只给子码流（1280×720）。写死一档必然有机型拿不到最高清，所以开播时按
-    /// <see cref="QualityCandidates"/> 逐档试、量真正解出来的画面尺寸，量到最高清那一档就定稿，
-    /// 定稿结果按流名和型号记进 quality.json，下次不再白试。
-    /// <para>
-    /// 摄像机把主码流让给别的会话（米家 App、另一扇窗）时只会回 640×360 这类子码流，
-    /// 这种低清结论不落盘，过一会儿按最高档再要一次，不把一路画面整场钉在低清。
-    /// </para>
-    /// </summary>
-    private static readonly Dictionary<string, QualityRecord> Quality = new(StringComparer.Ordinal);
-
-    /// <summary>同型号已经量出来的档位：账号里新加的同款摄像头直接从这一档起步。</summary>
-    private static readonly Dictionary<string, QualityRecord> QualityByModel = new(StringComparer.Ordinal);
-
-    private static bool _qualityLoaded;
-
-    /// <summary>试档顺序：高清大多在 3，少数机型（母婴看护版这类）在 2，老机型只支持 1/0；0 让摄像机自己定。</summary>
-    private static readonly string[] QualityCandidates = ["3", "2", "1", "0"];
-
-    /// <summary>按型号从内嵌档案里取该机真正支持的档位；取不到时用通用顺序。</summary>
+    // 历史最佳与本次实测分开，重开画面时不能拿旧的尺寸给本次连接定稿。
+    private static readonly Dictionary<string, CameraQualitySample> Quality = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, CameraQualitySample> QualityByModel = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, CameraQualitySession> LiveQuality = new(StringComparer.Ordinal);
     private static Dictionary<string, string[]>? _profileQualities;
-
-    /// <summary>没人试过时的起始档位。</summary>
-    private const string PreferredQuality = "3";
-
-    /// <summary>
-    /// 面积到这里就算主码流（1080p 及以上）：定稿，不再往下试。
-    /// 子码流都在这条线以下（848×480、1280×720），量到这种才继续往上试档 —— 
-    /// 门槛定得太高（比如要求量到 3K 才算）会让 1080p 机和门锁猫眼白试好几轮。
-    /// </summary>
-    private const long MainTierArea = 2_000_000;
-
-    /// <summary>
-    /// 量到 720p 就先认这一档，不再为了「也许还有更大的」继续往下换：
-    /// 主码流被别的会话占着时摄像机只会回子码流，拿面积一路往下试，最后反而会把整台钉在低档。
-    /// </summary>
-    private const long GoodEnoughArea = 921_600;
-
-    /// <summary>
-    /// 连 720p 都没量到（640×360 这类子码流）时的重试节奏：
-    /// 摄像机多半只是把主码流让给了别的会话（米家 App、另一扇窗），过一会儿再按最高档要一次。
-    /// 间隔逐次翻倍，最多试这么多次就不再纠缠，免得一直「正在连接」。
-    /// </summary>
-    private static readonly int[] LowQualityRetryDelaysMs = [8_000, 30_000, 120_000];
-
-    /// <summary>电池供电的摄像机 / 门锁猫眼：一轮择优最多试这么多档，免得反复把它叫醒。</summary>
-    private const int BatteryCandidateRounds = 3;
-
-    private sealed class QualityRecord
-    {
-        /// <summary>这一路当前写进画面源配置的档位。</summary>
-        public string Current = PreferredQuality;
-
-        /// <summary>已经试过的档位，不重复试。</summary>
-        public readonly HashSet<string> Tried = new(StringComparer.Ordinal);
-
-        /// <summary>试过的档里量到的最大画面，定稿就回到那一档。</summary>
-        public long BestArea;
-        public string BestQuality = "";
-        public int BestWidth;
-        public int BestHeight;
-
-        /// <summary>本轮不再换档（进程内的止损，别一直「正在连接」）。</summary>
-        public bool Decided;
-
-        /// <summary>结论可落盘：下次启动直接按这一档开播。只有量到主码流的结论才允许落盘。</summary>
-        public bool Persisted;
-
-        /// <summary>定稿在低清档后，下一次重新要最高档的时刻与已重试次数。</summary>
-        public long RetryAt;
-        public int Retries;
-
-        /// <summary>这一轮只是「再要一次最高档」的重试，量完就收，不再把各档重跑一遍。</summary>
-        public bool RetryRound;
-    }
+    private static bool _qualityLoaded;
 
     private sealed record StreamEntry
     {
@@ -911,6 +838,7 @@ public static class CameraGo2Rtc
         _rtspPort = 0;
         _uid = "";
         Configured.Clear();
+        LiveQuality.Clear();
         Playbacks.Clear();
     }
 
@@ -1392,6 +1320,7 @@ public static class CameraGo2Rtc
         AppSettingsStore.SetCameraLens(did, second);
         lock (Gate)
         {
+            LiveQuality.Remove(StreamName(did, false));
             if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(StreamName(did, false), out var entry))
                 ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
         }
@@ -1412,59 +1341,23 @@ public static class CameraGo2Rtc
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var root = doc.RootElement;
 
-            if (root.TryGetProperty("devices", out var devices) && devices.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var item in devices.EnumerateObject())
-                {
-                    var rec = ReadRecord(item.Value);
-                    if (rec != null) Quality[item.Name] = rec;
-                }
-            }
-            if (root.TryGetProperty("models", out var models) && models.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var item in models.EnumerateObject())
-                {
-                    var rec = ReadRecord(item.Value);
-                    // 只认「这个型号量到过主码流」的记录；子码流的旧记录不能再扩散给同款设备
-                    if (rec is { Persisted: true }) QualityByModel[item.Name] = rec;
-                }
-            }
+            ReadHistory("devices", Quality);
+            ReadHistory("models", QualityByModel);
 
-            // 老版本是平铺的 {"did":"2"}：只当成「这台先从 2 起步」，仍然要重新择优，
-            // 不然当年被网络抖动钉在子码流上的机型永远翻不了身。
-            foreach (var item in root.EnumerateObject())
+            void ReadHistory(string name, Dictionary<string, CameraQualitySample> records)
             {
-                if (item.Value.ValueKind != JsonValueKind.String || Quality.ContainsKey(item.Name)) continue;
-                Quality[item.Name] = new QualityRecord { Current = item.Value.GetString() ?? PreferredQuality };
+                if (!root.TryGetProperty(name, out var items) || items.ValueKind != JsonValueKind.Object) return;
+                foreach (var item in items.EnumerateObject())
+                {
+                    var sample = CameraQualitySample.Read(item.Value);
+                    if (sample.Area > 0) records[item.Name] = sample;
+                }
             }
         }
         catch
         {
-            // 记录读不出来就全档重走一遍，最多第一次慢一点
+            // 缓存损坏时从机型推荐档开始，仍按实际解码尺寸择优。
         }
-    }
-
-    private static QualityRecord? ReadRecord(JsonElement el)
-    {
-        if (el.ValueKind != JsonValueKind.Object) return null;
-        if (!el.TryGetProperty("q", out var q)) return null;
-        var quality = q.GetString();
-        if (string.IsNullOrEmpty(quality)) return null;
-
-        var rec = new QualityRecord { Current = quality, BestQuality = quality };
-        rec.Tried.Add(quality);
-        if (el.TryGetProperty("w", out var w) && w.ValueKind == JsonValueKind.Number) rec.BestWidth = w.GetInt32();
-        if (el.TryGetProperty("h", out var h) && h.ValueKind == JsonValueKind.Number) rec.BestHeight = h.GetInt32();
-        rec.BestArea = (long)rec.BestWidth * rec.BestHeight;
-        // 只有「量到至少 720p 并定稿」的结论才认：旧版本把 480p 子码流也钉死过，
-        // 那种记录继续信下去会让这台永远停在低档，这次启动重新按最高档试一遍。
-        if (rec.BestArea >= GoodEnoughArea &&
-            el.TryGetProperty("decided", out var d) && d.ValueKind == JsonValueKind.True)
-        {
-            rec.Persisted = true;
-            rec.Decided = true;
-        }
-        return rec;
     }
 
     private static void SaveQualityLocked()
@@ -1476,15 +1369,9 @@ public static class CameraGo2Rtc
 
             var root = new JsonObject();
             var devices = new JsonObject();
-            foreach (var (name, rec) in Quality)
-            {
-                if (rec.Persisted) devices[name] = WriteRecord(rec);
-            }
+            foreach (var (name, sample) in Quality) devices[name] = sample.Write();
             var models = new JsonObject();
-            foreach (var (model, rec) in QualityByModel)
-            {
-                if (rec.Persisted && rec.BestArea > 0) models[model] = WriteRecord(rec);
-            }
+            foreach (var (model, sample) in QualityByModel) models[model] = sample.Write();
             root["devices"] = devices;
             root["models"] = models;
 
@@ -1496,15 +1383,7 @@ public static class CameraGo2Rtc
         }
     }
 
-    private static JsonObject WriteRecord(QualityRecord rec) => new()
-    {
-        ["q"] = rec.Current,
-        ["w"] = rec.BestWidth,
-        ["h"] = rec.BestHeight,
-        ["decided"] = rec.Persisted,
-    };
-
-    /// <summary>加载内嵌的机型档位表：型号 → 支持的档位（从高到低）。</summary>
+    /// <summary>内嵌机型档案决定起播顺序，历史实测和本次解码结果可以补充档案。</summary>
     private static Dictionary<string, string[]> ProfileQualities()
     {
         if (_profileQualities is { } cached) return cached;
@@ -1538,272 +1417,120 @@ public static class CameraGo2Rtc
         return _profileQualities = map;
     }
 
-    /// <summary>这一路该试哪些档位：有型号档案就只试它支持的，避免盲发 3 档黑屏。</summary>
-    private static string[] CandidatesFor(StreamEntry entry)
-        => entry.Model.Length > 0 && ProfileQualities().TryGetValue(entry.Model, out var values) && values.Length > 0
-            ? values
-            : QualityCandidates;
+    // 单路切到第二颗镜头时也使用副镜头的实测记录，两个镜头的分辨率上限可能不同。
+    private static string HistoryName(StreamEntry entry) =>
+        StreamName(entry.Did, entry.Second || AppSettingsStore.GetCameraLens(entry.Did));
 
-    /// <summary>这一路的起始档位：型号档案里支持的最高档。</summary>
-    private static string DefaultQualityFor(string model)
-        => model.Length > 0 && ProfileQualities().TryGetValue(model, out var values) && values.Length > 0
-            ? values[0]
-            : PreferredQuality;
+    private static CameraQualitySession NewQualityLocked(StreamEntry entry, string? initial = null)
+    {
+        EnsureQualityLoadedLocked();
+        var key = HistoryName(entry);
+        return new CameraQualitySession(entry.Model, ProfileQualities().GetValueOrDefault(entry.Model), entry.Battery,
+            Quality.GetValueOrDefault(key), key == entry.Did ? QualityByModel.GetValueOrDefault(entry.Model) : default, initial);
+    }
 
-    /// <summary>这一路当前的码流档位（流名，双摄带镜头后缀那一路各自记）。</summary>
     public static string QualityFor(string streamName)
     {
-        if (string.IsNullOrEmpty(streamName)) return PreferredQuality;
         lock (Gate)
         {
-            EnsureQualityLoadedLocked();
-            return RecordForLocked(streamName).Current;
+            if (LiveQuality.TryGetValue(streamName, out var session)) return session.Current;
+            if (!Streams.TryGetValue(streamName, out var entry)) return "3";
+            if (!entry.QualityProbe) return ProfileQualities().GetValueOrDefault(entry.Model)?[0] ?? "3";
+            return NewQualityLocked(entry).Current;
         }
     }
 
-    /// <summary>同型号已经量到过的最大画面；没有档案记录就是 0。</summary>
-    private static long KnownModelBestLocked(StreamEntry entry)
-        => entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known) ? known.BestArea : 0;
-
-    /// <summary>
-    /// 这一路还在择优中：调用方（解码器）要为它继续试下一档。
-    /// 没在画面源登记过的流（SD 回看那一路）不受档位管，直接算定稿。
-    /// </summary>
-    public static bool NeedsQualityProbe(string streamName)
+    internal static CameraQualitySession? BeginQuality(string name, CameraQualitySession? existing = null)
     {
-        if (string.IsNullOrEmpty(streamName)) return false;
         lock (Gate)
         {
-            EnsureQualityLoadedLocked();
-            // SD 回看那一路没在画面源登记；触屏音箱、家庭屏这类不吃档位参数，也别去试
-            if (!Streams.TryGetValue(streamName, out var entry) || !entry.QualityProbe) return false;
-            return !RecordForLocked(streamName).Decided;
+            if (existing != null && ReferenceEquals(LiveQuality.GetValueOrDefault(name), existing)) return existing;
+            if (!Streams.TryGetValue(name, out var entry) || !entry.QualityProbe ||
+                !Configured.TryGetValue(name, out var source)) return null;
+            if (!LiveQuality.TryGetValue(name, out var session))
+            {
+                // 同款的另一台可能刚学到新档，本次实测须对应已经登记的档位。
+                var index = source.IndexOf("&subtype=", StringComparison.Ordinal);
+                var tier = index < 0 ? null : source[(index + "&subtype=".Length)..].Split('&')[0];
+                LiveQuality[name] = session = NewQualityLocked(entry, tier);
+            }
+            session.Viewers++;
+            return session;
         }
     }
 
-    /// <summary>
-    /// 把这一档的结果交给择优机：<paramref name="width"/> × <paramref name="height"/> 是真正解出来的画面尺寸，
-    /// 这一档没打通或迟迟没出画面就传 0。量到主码流、或者各档都试过，就定稿（最佳档不是最后试的那档时换回去）。
-    /// 返回 true = 已经换到下一档、画面源配置改好了，调用方要重开这一路。
-    /// </summary>
-    public static bool NoteQualityResult(string streamName, int width, int height)
+    internal static void EndQuality(string name, CameraQualitySession session)
     {
-        if (string.IsNullOrEmpty(streamName)) return false;
         lock (Gate)
         {
-            EnsureQualityLoadedLocked();
-            if (!Streams.TryGetValue(streamName, out var entry)) return false;
-            var rec = RecordForLocked(streamName);
-            if (rec.Decided) return false;
+            if (--session.Viewers == 0 && ReferenceEquals(LiveQuality.GetValueOrDefault(name), session))
+                LiveQuality.Remove(name);
+        }
+    }
 
-            rec.Tried.Add(rec.Current);
-            var area = (long)Math.Max(0, width) * Math.Max(0, height);
-            if (area > rec.BestArea)
-            {
-                rec.BestArea = area;
-                rec.BestQuality = rec.Current;
-                rec.BestWidth = width;
-                rec.BestHeight = height;
-            }
+    /// <summary>只有登记成功才重开播放连接。失效的窗口不能把旧画面尺寸记到新档位。</summary>
+    internal static bool CheckQuality(string name, CameraQualitySession session, int revision,
+        int width, int height, bool timedOut, CancellationToken ct)
+    {
+        lock (Gate)
+        {
+            if (ct.IsCancellationRequested || !ReferenceEquals(LiveQuality.GetValueOrDefault(name), session)
+                || !Streams.TryGetValue(name, out var entry) || !entry.QualityProbe
+                || Playbacks.ContainsKey(PlaybackStreamName(entry.Did))
+                || !Configured.TryGetValue(name, out var source)) return false;
 
-            var seen = area > 0 ? $"{width}×{height}" : "没出画面";
-            // 机型档案里量到过更大的画面：别停在眼前这一档，接着试到追上那个尺寸为止
-            var knownBest = KnownModelBestLocked(entry);
-            if (area >= Math.Max(MainTierArea, knownBest))
+            bool Register(string tier)
             {
-                SettleLocked(streamName, rec, entry, "已到最高档");
-                return false;
-            }
-            // 重试轮只是再要一次最高档，量完就收：各档上一轮已经试过了
-            if (rec.RetryRound)
-            {
-                SettleLocked(streamName, rec, entry, "重试最高档");
-                return false;
-            }
-            // 720p 且机型也没量到过更大的：这台机器给到这就是上限，认下来
-            if (area >= GoodEnoughArea && knownBest <= area)
-            {
-                SettleLocked(streamName, rec, entry, "已是高清");
-                return false;
-            }
-
-            string? next = null;
-            // 电池机每唤醒一次要十几秒、也费电：一轮择优最多试三档就收尾，不把 0~3 全跑一遍
-            var candidates = CandidatesFor(entry);
-            var rounds = entry.Battery ? Math.Min(BatteryCandidateRounds, candidates.Length) : candidates.Length;
-            if (rec.Tried.Count < rounds)
-            {
-                foreach (var candidate in candidates)
+                // 只改档位，保留当前线路、镜头和音轨。不能因换档又切回失败过的局域网地址。
+                var desired = WithQuality(source, tier);
+                if (desired == null || (AppSettingsStore.CameraLanOnly && !CameraLiveRouting.FromSource(source).IsLocal())
+                    || !ReplaceStreamLocked(entry, desired, ct: ct))
                 {
-                    if (rec.Tried.Contains(candidate)) continue;
-                    next = candidate;
-                    break;
+                    CameraOpenLog.Write($"清晰度登记失败 {name} 保留 {session.Current} 档");
+                    return false;
+                }
+                return true;
+            }
+
+            if (revision != session.Revision) return true;
+            var now = Environment.TickCount64;
+            var old = session.Current;
+            var wasSettled = session.Settled;
+            var previousBest = session.Best;
+            var retryAt = session.RetryAt;
+            var reopen = session.Observe(revision, width, height, now, timedOut, Register);
+            if (session.Settled && (!wasSettled || session.Best.Area > previousBest.Area)
+                && session.Best.Area >= CameraQualitySample.Hd)
+            {
+                var key = HistoryName(entry);
+                var best = session.Best;
+                var saved = Quality.GetValueOrDefault(key);
+                if (best.Area > saved.Area || (best.Area == saved.Area && best.Tier != saved.Tier))
+                {
+                    Quality[key] = best;
+                    if (key == entry.Did && entry.Model.Length > 0 && best.Area >= QualityByModel.GetValueOrDefault(entry.Model).Area)
+                        QualityByModel[entry.Model] = best;
+                    SaveQualityLocked();
                 }
             }
-            if (next == null)
-            {
-                var capped = entry.Battery && rec.Tried.Count < candidates.Length;
-                SettleLocked(streamName, rec, entry, capped ? "电池机只试三档" : "各档都试过");
-                return false;
-            }
 
-            var from = rec.Current;
-            rec.Current = next;
-            ApplyQualityLocked(entry);
-            CameraOpenLog.Write($"清晰度择优 {entry.Did}（{entry.Model}）：{from} 档 {seen}，改试 {next} 档");
-            return true;
+            if (reopen || !wasSettled || retryAt != session.RetryAt)
+            {
+                var action = reopen ? "清晰度换档" : "清晰度定稿";
+                var retry = session.RetryAt > 0 ? $" 等待重试={Math.Max(0, session.RetryAt - now)}ms" : "";
+                CameraOpenLog.Write($"{action} {name}（{entry.Model}）原档={old} 实收={width}×{height} 当前档={session.Current}{retry}");
+            }
+            return reopen;
         }
     }
 
-    /// <summary>择优没跑完也不等了（首帧太慢 / 总预算用完）：按目前量到的最好一档收尾。</summary>
-    public static void SettleQuality(string streamName)
+    internal static string? WithQuality(string source, string tier)
     {
-        if (string.IsNullOrEmpty(streamName)) return;
-        lock (Gate)
-        {
-            EnsureQualityLoadedLocked();
-            if (!Streams.TryGetValue(streamName, out var entry)) return;
-            var rec = RecordForLocked(streamName);
-            if (rec.Decided) return;
-            SettleLocked(streamName, rec, entry, "择优超时");
-        }
-    }
-
-    /// <summary>
-    /// 定稿在低清档的重试到点了：调用方（解码器）按最高档重开这一路，再向摄像机要一次高清。
-    /// 主码流被别的会话占着时摄像机只会回子码流，过一会儿再要是唯一能把高清拿回来的办法。
-    /// </summary>
-    public static bool TakeLowQualityRetry(string streamName)
-    {
-        if (string.IsNullOrEmpty(streamName)) return false;
-        lock (Gate)
-        {
-            EnsureQualityLoadedLocked();
-            if (!Streams.TryGetValue(streamName, out var entry) || !entry.QualityProbe) return false;
-            if (!Quality.TryGetValue(streamName, out var rec)) return false;
-            if (rec.RetryAt == 0 || Environment.TickCount64 < rec.RetryAt) return false;
-            rec.RetryAt = 0;
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// 定稿：把最佳档写回配置，再决定这个结论能不能落盘钉死。
-    /// 只认「各档都试过、并且量到至少 720p」的结论：640×360 这类子码流多半是主码流被别的会话占着，
-    /// 钉死会让这台（和按型号扩散的同款）永远停在低清，这种结论只在低清档上排一次重试。
-    /// </summary>
-    private static void SettleLocked(string streamName, QualityRecord rec, StreamEntry entry, string reason)
-    {
-        rec.Decided = true;
-        rec.RetryRound = false;
-
-        if (rec.BestArea > 0 && rec.BestQuality.Length > 0 && rec.BestQuality != rec.Current)
-        {
-            rec.Current = rec.BestQuality;
-            ApplyQualityLocked(entry);
-        }
-        else if (rec.BestArea == 0)
-        {
-            // 全程没量到画面：没有任何证据说明低档更好，回这台机型的最高档，
-            // 别把这一路留在最后试的那一档（往往是列表里最低的 0 档）
-            var top = CandidatesFor(entry)[0];
-            if (top != rec.Current)
-            {
-                rec.Current = top;
-                ApplyQualityLocked(entry);
-            }
-        }
-
-        // 预算用完的收尾不算结论：那一轮各档没试完，落盘会把没试到的高清档永远挡掉。
-        // 各档都试过、也量到至少 720p 的结论可以落盘（这台机器的上限就是这一档）；
-        // 连 720p 都没到的先不落盘，下面另排重试，下次启动也重新按最高档试。
-        var conclusive = reason is "各档都试过" or "已是高清" or "已到最高档" or "重试最高档" or "电池机只试三档";
-        rec.Persisted = conclusive && rec.BestArea >= GoodEnoughArea;
-
-        // 连 720p 都没量到（640×360 这类子码流）：摄像机多半只是把主码流让给了别的会话。
-        // 这一轮先按最好的一档播着，过一会儿再按最高档要一次，不把这一路钉死在低清。
-        // 电池机唤醒一次很贵、也不适合频繁重连，不参与这种重试。
-        if (rec.BestArea < GoodEnoughArea
-            && reason != "择优超时"
-            && !entry.Battery
-            && entry.QualityProbe
-            && rec.Retries < LowQualityRetryDelaysMs.Length)
-        {
-            rec.RetryAt = Environment.TickCount64 + LowQualityRetryDelaysMs[rec.Retries];
-            rec.Retries++;
-            rec.RetryRound = true;
-            var top = CandidatesFor(entry)[0];
-            if (top != rec.Current)
-            {
-                rec.Current = top;
-                ApplyQualityLocked(entry);
-            }
-            rec.Tried.Clear();
-            CameraOpenLog.Write($"清晰度暂定低清 {entry.Did}（{entry.Model}）：{rec.Retries} 次后重试最高档");
-        }
-
-        if (rec.BestArea > 0)
-        {
-            // 同型号的档案只往上记：这台这次量到的小尺寸（可能只是主码流被别人占着）
-            // 不能把同款已经量到的更清晰结果覆盖掉，否则同款下一台就跟着降档。
-            if (rec.Persisted && entry.QualityProbe && rec.BestArea >= KnownModelBestLocked(entry))
-            {
-                QualityByModel[entry.Model] = new QualityRecord
-                {
-                    Current = rec.Current,
-                    BestArea = rec.BestArea,
-                    BestQuality = rec.BestQuality,
-                    BestWidth = rec.BestWidth,
-                    BestHeight = rec.BestHeight,
-                    Persisted = true,
-                };
-            }
-            SaveQualityLocked();
-        }
-
-        var seen = rec.BestArea > 0 ? $"{rec.BestWidth}×{rec.BestHeight}" : "全程没出画面";
-        var note = rec.Persisted ? "" : "，先不落盘，下次接着试";
-        CameraOpenLog.Write($"清晰度定稿 {entry.Did}（{entry.Model}）：用 {rec.Current} 档（{seen}，{reason}）{note}");
-    }
-
-    /// <summary>
-    /// 这一路当前的档位记录：新流先按同型号已量到的那一档起步，
-    /// 但「同款量过」只当参考，这台自己量一次才算数（同一个型号的几台机器画质可能不一样）。
-    /// </summary>
-    private static QualityRecord RecordForLocked(string streamName)
-    {
-        if (Quality.TryGetValue(streamName, out var existing))
-        {
-            // 旧版本可能给老机型记过 3 档；档案说它不支持就拉回最高支持档，
-            // 否则这条坏记录会一直把画面挡在黑屏。
-            if (Streams.TryGetValue(streamName, out var current))
-            {
-                var supported = CandidatesFor(current);
-                if (!supported.Contains(existing.Current)) existing.Current = supported[0];
-            }
-            return existing;
-        }
-
-        var rec = new QualityRecord();
-        if (Streams.TryGetValue(streamName, out var entry))
-        {
-            rec.Current = DefaultQualityFor(entry.Model);
-            if (entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known))
-            {
-                var supported = CandidatesFor(entry);
-                rec.Current = supported.Contains(known.Current) ? known.Current : supported[0];
-            }
-        }
-        Quality[streamName] = rec;
-        return rec;
-    }
-
-    /// <summary>把这一路的档位写进画面源配置（换档 / 定稿用），旧会话随之放掉。</summary>
-    private static void ApplyQualityLocked(StreamEntry entry)
-    {
-        if (_baseUrl.Length == 0 || _uid.Length == 0) return;
-        // 换档不能把已经改走云端的那一路又写回局域网直连：下一格画面马上又要在那儿超时
-        ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
+        var index = source.IndexOf("&subtype=", StringComparison.Ordinal);
+        if (index < 0) return null;
+        index += "&subtype=".Length;
+        var end = source.IndexOf('&', index);
+        return source[..index] + tier + (end < 0 ? "" : source[end..]);
     }
 
     /// <summary>用同名 PUT 原子替换，避免在 DELETE 和 PUT 之间丢掉并发请求。</summary>

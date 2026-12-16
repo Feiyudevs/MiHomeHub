@@ -98,6 +98,8 @@ public sealed class CameraVideoDecoder : IDisposable
     private readonly bool _batteryPowered;
     internal Func<CancellationToken, Task>? WakeBatteryCamera { get; init; }
     internal Action<CancellationToken>? BeforeRemoteOpen { get; init; }
+    internal Action? BeforeQualityReopen { get; init; }
+    internal CameraQualitySession? SharedQuality { get; init; }
     private bool _remoteStarted;
     internal CameraOpenHistory OpenHistory { get; private set; }
     /// <summary>这一路的 did：换码流档位要按它改画面源的源地址。</summary>
@@ -140,8 +142,8 @@ public sealed class CameraVideoDecoder : IDisposable
     private const double DamagedCrazyThreshold = 0.06;
     /// <summary>本次开播时间，含换路和换档，用来统计首次有效解码耗时。</summary>
     private long _openedAt;
-    /// <summary>这一路开播时还没定稿：需要边播边按实测画面选最高清的那一档。</summary>
-    private bool _probeActive;
+    private CameraQualitySession? _quality;
+    private int _qualityRevision;
     /// <summary>下一次去问档位机「低清重试到点了没」的时刻，省得每帧都拿锁。</summary>
     private long _qualityRetryAt;
     /// <summary>整轮择优的预算：算上每档重连，最多让用户多等这么久（只在第一次播这台时发生）。</summary>
@@ -226,7 +228,7 @@ public sealed class CameraVideoDecoder : IDisposable
             }
 
             // 首档收不到视频时就要能换档，不能等到第一次开流成功才开始探测。
-            _probeActive = _live && CameraGo2Rtc.NeedsQualityProbe(_did);
+            if (_live) _quality ??= SharedQuality ?? CameraGo2Rtc.BeginQuality(_did);
             var source = OpenSource(out error);
             if (source == null) return false;
 
@@ -443,6 +445,7 @@ public sealed class CameraVideoDecoder : IDisposable
             }
             history.Record(route);
             var requested = route?.Label() ?? "未知";
+            _qualityRevision = _quality?.Revision ?? 0;
             if (source.Open(_url, out var raw) && !stop.IsCancellationRequested)
             {
                 OpenHistory = history;
@@ -745,45 +748,24 @@ public sealed class CameraVideoDecoder : IDisposable
         return false;
     }
 
-    /// <summary>
-    /// 把这一档的结果交给档位机，由它决定定稿还是换下一档（画面不够大就继续往上试）。
-    /// 预算用完就收尾：宁可停在目前最好的一档，也别一直「正在连接」。
-    /// </summary>
-    private bool AdvanceTier(bool measured)
+    // 实测首帧，播放期间每秒检查一次。录制中的文件不能中途更换编码参数或尺寸。
+    private bool AdvanceTier(bool measured, bool finish = false)
     {
-        if (_stop.IsCancellationRequested) return false;
-
-        if (!_probeActive)
-        {
-            // 已经停在这一档了。要是上次定在低清（摄像机把主码流让给了别的会话），
-            // 到点就按最高档重开一路再要一次，而不是整场都糊着。
-            // 每秒问一次就够，不必让每一帧都去拿档位机的锁。
-            var now = Environment.TickCount64;
-            if (now < _qualityRetryAt) return false;
-            _qualityRetryAt = now + 1_000;
-            if (!CameraGo2Rtc.TakeLowQualityRetry(_did)) return false;
-            _probeActive = true;
-            _openedAt = now;
-            return true;
-        }
-
-        if (Environment.TickCount64 - _openedAt > ProbeBudgetMs)
-        {
-            CameraGo2Rtc.SettleQuality(_did);
-            _probeActive = false;
-            return false;
-        }
-
-        var switched = CameraGo2Rtc.NoteQualityResult(_did,
-            measured && _frameCount > 0 ? _width : 0,
-            measured && _frameCount > 0 ? _height : 0);
-        _probeActive = CameraGo2Rtc.NeedsQualityProbe(_did);
-        return switched;
+        if (_quality == null || _stop.IsCancellationRequested || SampleCaptured != null) return false;
+        var now = Environment.TickCount64;
+        if (measured && _frameCount > 1 && now < _qualityRetryAt) return false;
+        _qualityRetryAt = now + 1_000;
+        // 解码器为了遮盖坏行可能裁了几行，档位对应原始画幅。
+        var w = _fullWidth > 0 ? _fullWidth : _width;
+        var h = _fullHeight > 0 ? _fullHeight : _height;
+        return CameraGo2Rtc.CheckQuality(_did, _quality, _qualityRevision, measured ? w : 0, measured ? h : 0,
+            finish || now - _openedAt > ProbeBudgetMs, _stop.Token);
     }
 
     /// <summary>换档后重开这一路：流和解码器都按新档重建，界面继续停在「正在连接」。</summary>
     private bool ReopenAtCurrentTier()
     {
+        BeforeQualityReopen?.Invoke();
         try { _source?.Dispose(); } catch { /* 这次即将重新取流，旧连接已中断也能继续 */ }
         _source = null;
         try { _vt?.Dispose(); } catch { /* 旧 mac 解码器释放失败也不影响按新档重建 */ }
@@ -793,12 +775,19 @@ public sealed class CameraVideoDecoder : IDisposable
         if (Debug) Console.WriteLine($"[dec] 换档重开 did={_did} subtype={CameraGo2Rtc.QualityFor(_did)}");
 
         var source = OpenSource(out var error);
+        if (source == null && !_stop.IsCancellationRequested && _lastFailure.Fault != CameraStreamFaultKind.Auth
+            && AdvanceTier(false, finish: true))
+        {
+            // 试探档位打不开时，恢复刚才确实能播放的档位，仅补开一次。
+            source = OpenSource(out error);
+        }
         if (source == null)
         {
             if (Debug) Console.WriteLine($"[dec] 换档后打不开：{error}");
             return false;
         }
 
+        _lastFailure = CameraStreamFailure.None;
         _codec = source.Codec;
         _source = source;
         AttachSource(source);
@@ -1276,6 +1265,7 @@ public sealed class CameraVideoDecoder : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_quality != null && SharedQuality == null) CameraGo2Rtc.EndQuality(_did, _quality);
         _lastFailure = LastFailure;
         if (!ReferenceEquals(_activeSource, _source)) _activeSource?.Dispose();
         _activeSource = null;

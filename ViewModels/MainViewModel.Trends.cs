@@ -430,16 +430,16 @@ public partial class MainViewModel
     /// <summary>当前停在「用水」页：顶部要摆 1 吨 = 1000 L 的换算说明。</summary>
     public bool IsWaterScaleTab => ScaleCenterTab == 1;
 
-    /// <summary>弹窗副标题固定一行：这里管的是四类读数的倍率，具体口径看每页顶部的提示条。</summary>
-    public string ScaleCenterSubtitle => "用电、用水、用气、网速的读数倍率，都按设备单独生效";
+    /// <summary>弹窗副标题固定一行：这里管的是四类读数的校准，具体说明看每页顶部的提示条。</summary>
+    public string ScaleCenterSubtitle => "用电、用水、用气、网速显示不准时，在这里按设备校准";
 
-    /// <summary>每页顶部的口径提示：默认倍率、单位换算和「差几倍填几倍」都写在这，不再塞进副标题。</summary>
+    /// <summary>每页顶部的口径提示：默认值、单位换算和「差几倍填几倍」都写在这，不再塞进副标题。</summary>
     public string ScaleHint => ScaleCenterTab switch
     {
-        1 => "默认 1×。1 吨 = 1000 L；米家按吨显示、这里按升核对时，差 1000 倍就填 1000，差千分之一就填 0.001。",
-        2 => "默认 1×。气量按 m³ 计；和米家用气页对不上时，差几倍就填几倍。",
-        3 => "默认 1×。1 MB/s = 1024 KB/s；显示偏小填 1000，偏大填 0.001。",
-        _ => "默认就是设备原始倍率（与米家同口径）；整段电量差几倍，倍率就乘几。"
+        1 => "默认 1×。1 吨 = 1000 L；和米家差 1000 倍就填 1000，差千分之一就填 0.001。",
+        2 => "默认 1×。和米家燃气用量对不上时，差几倍就填几倍。",
+        3 => "默认 1×。显示的网速偏小就填 1000，偏大就填 0.001。",
+        _ => "默认和米家显示一致；对不上时，用下面的参考读数核对，差几倍就填几倍。"
     };
 
     partial void OnScaleCenterTabChanged(int value)

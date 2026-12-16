@@ -589,10 +589,10 @@ public sealed partial class EnergyScaleItem : ObservableObject
         OriginalTip = kind switch
         {
             ScaleKind.Power => officialOrigin
-                ? "官方口径表已收录这个型号，原始倍率与米家一致"
-                : "官方口径表没有这个型号，原始倍率是按规格单位推算的；拿不准就和米家对一段电量",
-            ScaleKind.Network => "网速读数整体对不上时，填几倍就乘几倍；默认 1× 不改动",
-            _ => "用量读数整体对不上时，填几倍就乘几倍；默认 1× 不改动"
+                ? "默认和米家显示一致，一般不用改"
+                : "这个型号是估算的，和米家对不上时可以手动校准",
+            ScaleKind.Network => "网速显示不准时填一个倍数校准，默认 1× 不改",
+            _ => "读数显示不准时填一个倍数校准，默认 1× 不改"
         };
         _onChanged = onChanged;
     }

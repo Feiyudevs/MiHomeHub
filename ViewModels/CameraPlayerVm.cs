@@ -185,6 +185,28 @@ public partial class CameraPlayerVm : ObservableObject
         IsCameraWaking = waking;
     });
 
+    // ===== 路由安全提示 / 信任当前网络 =====
+
+    /// <summary>这次失败提示了检查路由器安全，且用户还没信任当前网络。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowRouterTrust))]
+    private bool _routerTrustOffered;
+
+    /// <summary>失败空态里挂「已关闭路由器安全，信任并重试」：局域网直连失败、防火墙不需要放行时挂出来。</summary>
+    public bool ShowRouterTrust =>
+        RouterTrustOffered && !IsReview && !IsAlertMini
+        && !IsCameraLive && !IsCameraConnecting && CameraLiveError.Length > 0;
+
+    /// <summary>用户已关掉路由器安全防护：记住信任选择并马上重连一次。</summary>
+    [RelayCommand]
+    private async Task TrustRouter()
+    {
+        AppSettingsStore.SetCameraRouterTrusted(true);
+        RouterTrustOffered = false;
+        _log($"{_device.Name} 已关掉路由器安全防护并信任当前网络");
+        await RestartCameraLive();
+    }
+
     // ===== 防火墙放行 =====
 
     /// <summary>本机防火墙还没放行取流组件（或画面失败后判定需要放行）：空态里挂「一键放行」。</summary>
@@ -341,7 +363,10 @@ public partial class CameraPlayerVm : ObservableObject
         base.OnPropertyChanged(e);
         if (e.PropertyName is nameof(IsCameraLive) or nameof(IsCameraConnecting)
             or nameof(CameraLiveError) or nameof(IsReview) or nameof(IsAlertMini))
+        {
             OnPropertyChanged(nameof(ShowFirewallAllow));
+            OnPropertyChanged(nameof(ShowRouterTrust));
+        }
         if (e.PropertyName == nameof(IsCameraConnecting))
             OnPropertyChanged(nameof(CameraLoadingLabel));
     }
@@ -459,6 +484,7 @@ public partial class CameraPlayerVm : ObservableObject
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
         OpenDiagnosis = null;
+        RouterTrustOffered = false;
         RecoverOnNetworkChange = false;
         CameraLiveHint = "";
         CameraLiveError = "";
@@ -592,6 +618,7 @@ public partial class CameraPlayerVm : ObservableObject
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
         OpenDiagnosis = null;
+        RouterTrustOffered = false;
         RecoverOnNetworkChange = false;
         CameraLiveError = "";
         CameraLiveFrame = null;
@@ -660,6 +687,10 @@ public partial class CameraPlayerVm : ObservableObject
         if (source == null)
         {
             player.Dispose();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!token.IsCancellationRequested && _audio is { IsRunning: false }) StopAudio();
+            });
             return;
         }
 
@@ -672,6 +703,7 @@ public partial class CameraPlayerVm : ObservableObject
                 player.Dispose();
                 return;
             }
+            if (_audio != null) StopAudio();
             _audio = source;
             _audioPlayer = player;
             CameraSoundAvailable = true;
@@ -1216,6 +1248,7 @@ public partial class CameraPlayerVm : ObservableObject
         {
             if (!ReferenceEquals(_cts, cts)) return;
             OpenDiagnosis = diagnosis;
+            RouterTrustOffered = diagnosis?.CanTrustRouter == true;
             RecoverOnNetworkChange = diagnosis?.TransportFailed == true || error == CameraGo2Rtc.LocalNetworkRequired;
             CameraLiveError = $"打开画面失败：{error}";
             CameraLiveHint = $"打开画面失败：{error}";

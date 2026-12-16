@@ -6,15 +6,15 @@
              xmlns:conv="clr-namespace:MiHomeHub.Converters"
              x:Class="MiHomeHub.Views.EnergyScaleDialogView"
              x:DataType="vm:MainViewModel">
-    <!-- 倍率设置中心：用电 / 用水 / 用气 / 网速四类读数各自按设备调倍率。
+    <!-- 读数校准弹窗：用电 / 用水 / 用气 / 网速四类读数各自按设备校准。
          首页「数据看板」标题旁、各数据卡标题旁、设备详情里的入口都落到这里；
-         用电默认是设备原始倍率（与米家同口径），其余三类默认 1×，只折算统计与显示，不改米家原始读数。 -->
+         用电默认和米家显示一致（原始倍率），其余三类默认 1×，只折算统计与显示，不改米家原始读数。 -->
     <UserControl.Resources>
         <conv:IntEqualsConverter x:Key="IntEq" />
     </UserControl.Resources>
 
     <ctl:DialogPopup CardWidth="700" CardHeight="600" CardMaxHeight="600"
-                     Title="倍率设置"
+                     Title="读数校准"
                      Subtitle="{Binding ScaleCenterSubtitle}"
                      IsOpen="{Binding IsScaleCenterOpen}"
                      CloseCommand="{Binding CloseScaleCenterCommand}">
@@ -38,7 +38,7 @@
                         Content="本页恢复默认"
                         IsVisible="{Binding HasCustomScale}"
                         Command="{Binding ResetScaleKindCommand}"
-                        ToolTip.Tip="清掉这一页的改动：用电回设备原始倍率，用水 / 用气 / 网速回 1×" />
+                        ToolTip.Tip="清掉这一页的校准，回到默认值" />
             </Grid>
 
             <!-- 口径提示：默认倍率、单位换算和「差几倍填几倍」都在这条里，每页换一句 -->
@@ -69,7 +69,7 @@
                                         <TextBlock Text="{Binding Meta}" Classes="Hint Sub"
                                                    IsVisible="{Binding HasMeta}" />
                                         <TextBlock Text="{Binding ReferenceText}" Classes="Hint Sub"
-                                                   ToolTip.Tip="最近一段有读数的值，拿它核对倍率" />
+                                                   ToolTip.Tip="最近一次有记录的值，拿它和实际用量对比" />
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
@@ -83,14 +83,14 @@
                                                     IsVisible="{Binding IsCustom}"
                                                     Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ResetOneScaleCommand}"
                                                     CommandParameter="{Binding}"
-                                                    ToolTip.Tip="回到这台设备在这一类读数上的默认倍率" />
+                                                    ToolTip.Tip="回到这台设备在这一类读数上的默认值" />
                                         </Panel>
                                         <TextBox Width="86" Height="30" Padding="0"
                                                  TextAlignment="Center" FontSize="12.5"
                                                  Text="{Binding ScaleText, Mode=TwoWay}"
                                                  LostFocus="OnScaleBoxLostFocus"
                                                  KeyDown="OnScaleBoxKeyDown"
-                                                 ToolTip.Tip="原始读数 × 这个倍率 = 显示的读数" />
+                                                 ToolTip.Tip="显示的读数 = 原始读数 × 这里填的数" />
                                         <TextBlock Text="×" FontSize="12" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource Text3Brush}" />
                                     </StackPanel>

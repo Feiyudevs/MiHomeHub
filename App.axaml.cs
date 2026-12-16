@@ -380,6 +380,12 @@ public partial class App : Application
                 // 取光标 / 量窗口失败就按原来的逻辑走，不能因为一次判定把看门狗停掉
             }
 
+            // 点告警提示卡、告警小窗同样会把应用带到前台，但那不是「唤回主界面」：
+            // 用户只想看这一条告警的内容。光标压在浮层上、或刚点完浮层，这一拍不动。
+            if (Services.AuxiliaryWindowFocus.IsPointerOverOverlay()
+                || Services.AuxiliaryWindowFocus.HasRecentInteraction(TimeSpan.FromSeconds(3)))
+                return;
+
             // 最小化这一档每拍都对一次账，不等「前台上升沿」：
             // 窗口最小化时应用本来就在前台，用户再点 Dock 图标不会产生上升沿，
             // 只等上升沿就永远等不到那次「点 Dock 唤回」。

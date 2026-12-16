@@ -38,6 +38,7 @@ public sealed class CameraAudioSource : IDisposable
     public const int SampleRate = 16000;
 
     private TcpClient? _tcp;
+    private CancellationTokenRegistration _abort;
     private NetworkStream? _stream;
     private Thread? _reader;
     private volatile bool _running;
@@ -83,7 +84,8 @@ public sealed class CameraAudioSource : IDisposable
             var hostPort = new Uri(rtspUrl);
             _tcp = new TcpClient();
             // 握手卡在读写上时只关本次的套接字，避免跨线程清空正在初始化的成员。
-            using var abort = token.Register(_tcp.Dispose);
+            // 开播后也保留注册，延时恢复高清时必须一并断开旧音轨。
+            _abort = token.Register(_tcp.Dispose);
             _tcp.Connect(hostPort.Host, hostPort.Port);
             _tcp.NoDelay = true;
             _stream = _tcp.GetStream();
@@ -521,6 +523,7 @@ public sealed class CameraAudioSource : IDisposable
 
     public void Stop()
     {
+        _abort.Dispose();
         _running = false;
         try { _stream?.Close(); } catch { }
         try { _tcp?.Close(); } catch { }

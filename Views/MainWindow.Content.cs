@@ -82,7 +82,9 @@ public partial class MainWindow
                 EnsureMainContent();
             // 收起之后再点开：先把卡片摆回透明 + 略小，渲染这一帧之后才淡回来。
             // 收起态必须在 Show 之前写好，否则第一帧会按展开态整块亮一下再重放。
-            var entrance = !IsVisible && !_deferInitialContent && !_presentingHiddenFrame
+            // macOS 不做这套：点 Dock / 托盘唤回时 AppKit 已经先把原生窗口放出来了，
+            // 这时再把卡片摆回透明重放一次入场，看起来就是窗口亮一下又消失再淡入（闪一下）。
+            var entrance = !OperatingSystem.IsMacOS() && !IsVisible && !_deferInitialContent && !_presentingHiddenFrame
                            && WindowState != WindowState.Minimized;
             if (entrance) QueueWindowEntrance();
             base.Show();

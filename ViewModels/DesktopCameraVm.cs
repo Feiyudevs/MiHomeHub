@@ -364,9 +364,34 @@ public partial class DesktopCameraVm : DesktopZoneVm
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
         OnPropertyChanged(nameof(ShowFirewallAllow));
+        OnPropertyChanged(nameof(ShowRouterTrust));
     }
 
-    partial void OnIsTheaterChanged(bool value) => OnPropertyChanged(nameof(ShowFirewallAllow));
+    partial void OnIsTheaterChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowFirewallAllow));
+        OnPropertyChanged(nameof(ShowRouterTrust));
+    }
+
+    // ===== 路由安全提示 / 信任当前网络 =====
+
+    /// <summary>这次失败提示了检查路由器安全，且用户还没信任当前网络。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowRouterTrust))]
+    private bool _routerTrustOffered;
+
+    /// <summary>失败态里挂「信任并重试」：局域网直连失败、防火墙不需要放行时挂出来。</summary>
+    public bool ShowRouterTrust => RouterTrustOffered && ShowFailure && !IsTheater;
+
+    /// <summary>用户已关掉路由器安全防护：记住信任选择并马上重连一次。</summary>
+    [RelayCommand]
+    private void TrustRouter()
+    {
+        AppSettingsStore.SetCameraRouterTrusted(true);
+        RouterTrustOffered = false;
+        Main.AppendLog($"{CameraName} 已关掉路由器安全防护并信任当前网络");
+        if (ShowFailure && !IsTheater && _wantLive) Retry();
+    }
 
     /// <summary>画面没开也没在连：显示占位。</summary>
     public bool ShowPlaceholder => !IsLive && !IsConnecting;
@@ -619,6 +644,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         IsLive = false;
         LiveFrame = null;
         LiveHint = "";
+        RouterTrustOffered = false;
         LiveStatus = "正在连接…";
         if (!cam.IsOnline)
         {
@@ -709,6 +735,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         IsConnecting = false;
         LiveFrame = null;
         LiveHint = "";
+        RouterTrustOffered = false;
         LiveStatus = status;
 
         _bitmap = null;
@@ -759,8 +786,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (token.IsCancellationRequested) return;
             IsConnecting = false;
             IsLive = false;
+            IsConnecting = false;
             LiveStatus = "未连接";
             LiveHint = $"打开画面失败：{error}";
+            RouterTrustOffered = diagnosis?.CanTrustRouter == true;
             StopHostPowerWatch();
             _uiTimer?.Stop();
             _uiTimer = null;
@@ -944,6 +973,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
         if (source == null)
         {
             player.Dispose();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!token.IsCancellationRequested && _audioSource is { IsRunning: false }) StopLiveAudio();
+            });
             Main.AppendLog($"桌面画面没有声音：{error}");
             return;
         }
@@ -957,6 +990,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 player.Dispose();
                 return;
             }
+            if (_audioSource != null) StopLiveAudio();
             _audioSource = source;
             _audioPlayer = player;
             SoundAvailable = true;

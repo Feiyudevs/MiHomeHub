@@ -98,7 +98,7 @@ public partial class FloorPlanEditorView : UserControl
     private bool _fitted;
 
     // ---------- 拖拽状态 ----------
-    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, RotateItem, MoveBase, DrawDoor, MoveWallVertex, MoveWall, SplitRoom, MoveOpening, ResizeOpening, BandSelect, MoveItems, RotateGroup }
+    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, RotateItem, MoveBase, DrawDoor, MoveWallVertex, MoveWall, SplitRoom, MoveOpening, ResizeOpening, BandSelect, MoveItems, RotateGroup, BindController }
     private DragMode _drag = DragMode.None;
     private Point _lastPixel;
     private Point? _pointerMeters;   // 放置类工具的鼠标位置（画幽灵预览）
@@ -150,6 +150,10 @@ public partial class FloorPlanEditorView : UserControl
     private bool _resizePushed;
     private (int Index, double StartAngle, double StartPointerAngle)? _rotating;   // 拖旋转圆点：绕家具中心转
     private bool _rotatePushed;
+    // 拖控制器上方的绑定圆点：拖到哪件家具上松手就绑到哪件
+    private int _bindDragDevice = -1;
+    private int _bindDragTarget = -1;
+    private Point _bindDragPointer;
     private Point? _calibA;           // 底图尺寸比例校准的第一个点（米）
     private bool _baseDragPushed;
     private double _defaultScale = 60;   // 恢复默认视图用的比例（适应窗口时的缩放）
@@ -335,6 +339,10 @@ public partial class FloorPlanEditorView : UserControl
     {
         InitializeComponent();
         Focusable = true;
+        // 右侧操作面板跟着窗口剩余高度展开：上面那张属性卡多高，下面就补多少，超了才滚动
+        PropsColumn.SizeChanged += (_, _) => UpdateActionScrollerLimit();
+        PropsPanel.SizeChanged += (_, _) => UpdateActionScrollerLimit();
+        PropsActionPanel.SizeChanged += (_, _) => UpdateActionScrollerLimit();
         // 中键平移期间靠它直接挪画面，Avalonia 合成器移动现成纹理，不等 CPU 重绘
         EditorImage.RenderTransform = _panTransform;
         // 打开的就是「3D 总览里当前选中的那一套」：预览看的是哪套，点「编辑」进来编的就是哪套；
@@ -4436,16 +4444,19 @@ public partial class FloorPlanEditorView : UserControl
             var cx = PX((float)dv.X);
             var cy = PY((float)dv.Y);
             var r = Math.Max(5, SL(0.22f));
-            using (var paint = new SKPaint { Color = dv.IsOn ? pal.DeviceOn : pal.DeviceOff })
+            var rs = (float)_renderScale;
+            using (var paint = new SKPaint { Color = dv.IsOn ? pal.DeviceOn : pal.DeviceOff, IsAntialias = true })
                 canvas.DrawCircle(cx, cy, r, paint);
             using (var stroke = new SKPaint
             {
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.4f,
-                Color = pal.DeviceLine
+                StrokeWidth = 3f * rs,
+                Color = pal.DeviceLine,
+                IsAntialias = true
             })
                 canvas.DrawCircle(cx, cy, r, stroke);
-            DrawLabel(canvas, DeviceGlyph(dv.Icon), cx, cy, 10, pal.DeviceLabel);
+            // 字形跟着圆点大小缩放：放大画布时字也跟着变大，字重加粗一档，小圆点里也看得清
+            DrawLabel(canvas, DeviceGlyph(dv.Icon), cx, cy, Math.Clamp(r * 1.05f, 7f, 28f), pal.DeviceLabel, bold: true);
 
             // 已绑定真机的点位加一圈暖色环：编辑时一眼看出哪些圆点会真的发指令
             if (dv.BoundDids is { Count: > 0 })
@@ -4453,11 +4464,11 @@ public partial class FloorPlanEditorView : UserControl
                 using var link = new SKPaint
                 {
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 1.6f,
+                    StrokeWidth = 3f * rs,
                     IsAntialias = true,
                     Color = pal.DeviceOn.WithAlpha(0x8C)
                 };
-                canvas.DrawCircle(cx, cy, r + 3.2f * (float)_renderScale, link);
+                canvas.DrawCircle(cx, cy, r + 4.5f * rs, link);
             }
         }
 
@@ -4492,7 +4503,7 @@ public partial class FloorPlanEditorView : UserControl
             using (var itemFrame = new SKPaint
                    {
                        Style = SKPaintStyle.Stroke,
-                       StrokeWidth = 1.6f * rs,
+                       StrokeWidth = 2.2f * rs,
                        Color = pal.Selection.WithAlpha(0xB4),
                        IsAntialias = true,
                        PathEffect = SKPathEffect.CreateDash([6 * rs, 4 * rs], 0)
@@ -4558,27 +4569,32 @@ public partial class FloorPlanEditorView : UserControl
                 using var selPaint = new SKPaint
                 {
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 2,
-                    Color = pal.Selection
+                    StrokeWidth = 2.6f * (float)_renderScale,
+                    Color = pal.Selection,
+                    IsAntialias = true
                 };
                 var furnitureSelected = sel.Type == "furniture"
                                         && sel.Index >= 0 && sel.Index < _doc.Furniture.Count;
                 var turned = furnitureSelected && IsTurned(_doc.Furniture[sel.Index]);
-                if (turned)
+                // 家具和控制器不套正方形选框：家具靠四角手柄和旋转圆点提示，控制器靠上方绑定圆点提示
+                if (sel.Type is not ("furniture" or "device"))
                 {
-                    // 转过角度：选框跟着家具一起斜过来（四角顺序 左上 → 右上 → 右下 → 左下）
-                    var corners = FurnitureCorners(_doc.Furniture[sel.Index]);
-                    using var quad = new SKPath();
-                    quad.MoveTo(PX((float)corners[0].X), PY((float)corners[0].Y));
-                    quad.LineTo(PX((float)corners[1].X), PY((float)corners[1].Y));
-                    quad.LineTo(PX((float)corners[3].X), PY((float)corners[3].Y));
-                    quad.LineTo(PX((float)corners[2].X), PY((float)corners[2].Y));
-                    quad.Close();
-                    canvas.DrawPath(quad, selPaint);
-                }
-                else
-                {
-                    canvas.DrawRect(rx, ry, rw, rh, selPaint);
+                    if (turned)
+                    {
+                        // 转过角度：选框跟着家具一起斜过来（四角顺序 左上 → 右上 → 右下 → 左下）
+                        var corners = FurnitureCorners(_doc.Furniture[sel.Index]);
+                        using var quad = new SKPath();
+                        quad.MoveTo(PX((float)corners[0].X), PY((float)corners[0].Y));
+                        quad.LineTo(PX((float)corners[1].X), PY((float)corners[1].Y));
+                        quad.LineTo(PX((float)corners[3].X), PY((float)corners[3].Y));
+                        quad.LineTo(PX((float)corners[2].X), PY((float)corners[2].Y));
+                        quad.Close();
+                        canvas.DrawPath(quad, selPaint);
+                    }
+                    else
+                    {
+                        canvas.DrawRect(rx, ry, rw, rh, selPaint);
+                    }
                 }
                 if (furnitureSelected)
                 {
@@ -4714,6 +4730,83 @@ public partial class FloorPlanEditorView : UserControl
             }
         }
 
+        // ---------- 控制器绑定圆点：选中控制器时挂在它上方，拖到家具上松手即可绑定 ----------
+        if (_showDeviceLayer && _selected.Count == 1
+            && _selection is { Type: "device", Index: var bindSelIdx }
+            && bindSelIdx >= 0 && bindSelIdx < _doc.Devices.Count)
+        {
+            var rs = (float)_renderScale;
+            var dv = _doc.Devices[bindSelIdx];
+            var dcx = PX((float)dv.X);
+            var dcy = PY((float)dv.Y);
+            var bindDragging = _drag == DragMode.BindController && _bindDragDevice == bindSelIdx;
+
+            // 拖拽中：落点那件家具高亮一圈，一眼看出会绑给谁
+            if (bindDragging && _bindDragTarget >= 0 && _bindDragTarget < _doc.Furniture.Count)
+            {
+                var tf = _doc.Furniture[_bindDragTarget];
+                var tc = FurnitureCorners(tf);
+                using var quad = new SKPath();
+                quad.MoveTo(PX((float)tc[0].X), PY((float)tc[0].Y));
+                quad.LineTo(PX((float)tc[1].X), PY((float)tc[1].Y));
+                quad.LineTo(PX((float)tc[3].X), PY((float)tc[3].Y));
+                quad.LineTo(PX((float)tc[2].X), PY((float)tc[2].Y));
+                quad.Close();
+                using var fill = new SKPaint { Color = pal.Selection.WithAlpha(0x26), IsAntialias = true };
+                canvas.DrawPath(quad, fill);
+                using var frame = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2.4f * rs,
+                    Color = pal.Selection,
+                    IsAntialias = true
+                };
+                canvas.DrawPath(quad, frame);
+            }
+
+            if (ControllerBindDotPixel() is { } kdot)
+            {
+                if (bindDragging)
+                {
+                    using var line = new SKPaint
+                    {
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = 1.6f * rs,
+                        Color = pal.Selection,
+                        IsAntialias = true,
+                        PathEffect = SKPathEffect.CreateDash([5 * rs, 4 * rs], 0)
+                    };
+                    canvas.DrawLine(dcx, dcy,
+                        (float)(_bindDragPointer.X * _renderScale),
+                        (float)(_bindDragPointer.Y * _renderScale), line);
+                }
+                else
+                {
+                    using var stem = new SKPaint
+                    {
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = 1.4f * rs,
+                        Color = pal.Selection.WithAlpha(0xAA),
+                        IsAntialias = true
+                    };
+                    canvas.DrawLine(dcx, dcy, kdot.X, kdot.Y, stem);
+                }
+
+                using var dotBg = new SKPaint { Color = pal.Background, IsAntialias = true };
+                canvas.DrawCircle(kdot.X, kdot.Y, 7f * rs, dotBg);
+                using var dotRing = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2.6f * rs,
+                    Color = pal.Selection,
+                    IsAntialias = true
+                };
+                canvas.DrawCircle(kdot.X, kdot.Y, 7f * rs, dotRing);
+                using var dotCore = new SKPaint { Color = pal.Selection, IsAntialias = true };
+                canvas.DrawCircle(kdot.X, kdot.Y, 2.6f * rs, dotCore);
+            }
+        }
+
         // ---------- 吸附参考线：拖动 / 缩放时贴上的那条边，用虚线贯通整屏 ----------
         if (_snapGuides.Count > 0)
         {
@@ -4791,16 +4884,18 @@ public partial class FloorPlanEditorView : UserControl
                 var cx = PX((float)pm.X);
                 var cy = PY((float)pm.Y);
                 var r = Math.Max(5, SL(0.22f));
-                using (var glow = new SKPaint { Color = pal.DeviceOn.WithAlpha(0x44) })
+                var rs = (float)_renderScale;
+                using (var glow = new SKPaint { Color = pal.DeviceOn.WithAlpha(0x44), IsAntialias = true })
                     canvas.DrawCircle(cx, cy, r * 1.8f, glow);
-                using (var fill = new SKPaint { Color = pal.DeviceOff.WithAlpha(0xDD) })
+                using (var fill = new SKPaint { Color = pal.DeviceOff.WithAlpha(0xDD), IsAntialias = true })
                     canvas.DrawCircle(cx, cy, r, fill);
                 using (var dash = new SKPaint
                 {
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 1.4f,
+                    StrokeWidth = 3f * rs,
                     Color = pal.Preview,
-                    PathEffect = SKPathEffect.CreateDash([5, 3], 0)
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash([5 * rs, 3 * rs], 0)
                 })
                     canvas.DrawCircle(cx, cy, r, dash);
             }
@@ -5173,10 +5268,12 @@ public partial class FloorPlanEditorView : UserControl
         return font;
     }
 
-    private static void DrawLabel(SKCanvas canvas, string text, float x, float y, float size, SKColor color)
+    private static void DrawLabel(SKCanvas canvas, string text, float x, float y, float size, SKColor color, bool bold = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         var font = LabelFont(size);
+        // 每次绘制都显式设定字重，避免复用的字体对象把粗体状态带给后面的普通标签
+        font.Embolden = bold;
         using var paint = new SKPaint { Color = color, IsAntialias = true };
         canvas.DrawText(text, x, y + size * 0.35f, SKTextAlign.Center, font, paint);
     }
@@ -6818,6 +6915,20 @@ public partial class FloorPlanEditorView : UserControl
         {
             case "select":
             {
+                // 选中控制器上方的绑定圆点：按住拖到家具上松手即可绑定
+                if (HitControllerBindDot(p) && _selection is { Type: "device", Index: var bindDevice }
+                    && bindDevice >= 0 && bindDevice < _doc.Devices.Count)
+                {
+                    _bindDragDevice = bindDevice;
+                    _bindDragTarget = -1;
+                    _bindDragPointer = p;
+                    _moving = null;
+                    _drag = DragMode.BindController;
+                    RenderCanvas();
+                    UpdateStatus("拖到家具上松手即可绑定；松在空白处取消");
+                    break;
+                }
+
                 // 多选时整组的旋转圆点挂在合并外框上方，先判它，别被下面的命中抢走
                 if (HitGroupRotateKnob(p))
                 {
@@ -7120,7 +7231,7 @@ public partial class FloorPlanEditorView : UserControl
         if (_tool == "select" && _drag == DragMode.None)
         {
             var mm = PixelToMeters(p);
-            CanvasHost.Cursor = HitGroupRotateKnob(p) || HitRoomLabel(mm) >= 0
+            CanvasHost.Cursor = HitGroupRotateKnob(p) || HitControllerBindDot(p) || HitRoomLabel(mm) >= 0
                 ? CursorHand
                 : HitWallVertex(mm) is not null
                     ? CursorSizeAll
@@ -7188,6 +7299,13 @@ public partial class FloorPlanEditorView : UserControl
             case DragMode.BandSelect:
             {
                 _bandTo = PixelToMeters(p);
+                RequestRender();
+                break;
+            }
+            case DragMode.BindController:
+            {
+                _bindDragPointer = p;
+                _bindDragTarget = HitFurnitureAt(PixelToMeters(p));
                 RequestRender();
                 break;
             }
@@ -7459,6 +7577,40 @@ public partial class FloorPlanEditorView : UserControl
                 RefreshObjectList();
                 RenderCanvas();
                 if (_selected.Count > 1) UpdateStatus($"已框选 {_selected.Count} 项：拖任意一项整组移动");
+                break;
+            }
+            case DragMode.BindController:
+            {
+                _drag = DragMode.None;
+                var devIdx = _bindDragDevice;
+                var targetIdx = _bindDragTarget;
+                _bindDragDevice = -1;
+                _bindDragTarget = -1;
+                if (devIdx >= 0 && devIdx < _doc.Devices.Count
+                    && targetIdx >= 0 && targetIdx < _doc.Furniture.Count)
+                {
+                    var dv = _doc.Devices[devIdx];
+                    var f = _doc.Furniture[targetIdx];
+                    if (string.Equals(dv.HostFurnitureId, f.Id, StringComparison.Ordinal)
+                        && string.Equals(f.DeviceId, dv.Id, StringComparison.Ordinal))
+                    {
+                        UpdateStatus($"「{ControllerDisplayName(dv)}」已经绑定在「{FurnitureDisplayName(f.Kind)}」上");
+                    }
+                    else
+                    {
+                        PushHistory();
+                        _doc.BindController(f, dv);
+                        MarkPropsDirty();
+                        BuildProps();
+                        RefreshObjectList();
+                        UpdateStatus($"已将「{ControllerDisplayName(dv)}」绑定到「{FurnitureDisplayName(f.Kind)}」");
+                    }
+                }
+                else if (devIdx >= 0)
+                {
+                    UpdateStatus("松手位置没有家具，绑定已取消");
+                }
+                RenderCanvas();
                 break;
             }
             case DragMode.MoveItems:
@@ -8769,6 +8921,47 @@ public partial class FloorPlanEditorView : UserControl
                && Math.Abs(logicalP.Y * _renderScale - knob.Y) <= tol;
     }
 
+    /// <summary>选中控制器时，它上方那枚可拖拽的绑定圆点（设备像素坐标）。</summary>
+    private (float X, float Y)? ControllerBindDotPixel()
+    {
+        if (!_showDeviceLayer || _selected.Count != 1) return null;
+        if (_selection is not { Type: "device", Index: var idx } || idx < 0 || idx >= _doc.Devices.Count) return null;
+        var rs = (float)Math.Max(_renderScale, 0.0001);
+        var d = _doc.Devices[idx];
+        var x = (float)((_pan.X + d.X * _scale) * _renderScale);
+        var y = (float)((_pan.Y + d.Y * _scale) * _renderScale) - 26 * rs;
+        return (x, y);
+    }
+
+    private bool HitControllerBindDot(Point logicalP)
+    {
+        if (ControllerBindDotPixel() is not { } knob) return false;
+        var tol = 12 * _renderScale;
+        return Math.Abs(logicalP.X * _renderScale - knob.X) <= tol
+               && Math.Abs(logicalP.Y * _renderScale - knob.Y) <= tol;
+    }
+
+    /// <summary>鼠标压在哪件家具上（取最上层的一件）：拖绑定圆点松手时用它找落点，没压到返回 -1。</summary>
+    private int HitFurnitureAt(Point m)
+    {
+        if (!_showFurnitureLayer) return -1;
+        var pad = 5 / Math.Max(1, _scale);
+        for (var i = _doc.Furniture.Count - 1; i >= 0; i--)
+        {
+            var f = _doc.Furniture[i];
+            if (IsTurned(f))
+            {
+                var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+                var (u, v) = FurnitureWorldToLocal(f, m.X, m.Y);
+                if (Math.Abs(u) <= orient.Width / 2 + pad && Math.Abs(v) <= orient.Depth / 2 + pad) return i;
+                continue;
+            }
+            if (m.X >= f.X - pad && m.X <= f.X + f.W + pad
+                && m.Y >= f.Y - pad && m.Y <= f.Y + f.D + pad) return i;
+        }
+        return -1;
+    }
+
     // ================= 多选：整组操作 =================
 
     private void BeginGroupMove(Point m)
@@ -9340,7 +9533,7 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>
     /// 在家具旁边落一个控制器（家具的「设备控制」按钮）：优先放右侧，超出户型就换左侧，
-    /// 同一件家具有多个控制器时纵向错开；挂靠关系写进 HostFurnitureId。
+    /// 同一件家具有多个控制器时纵向错开；bindPrimary = 直接绑定给这件家具（一件家具只绑一个）。
     /// </summary>
     private (int Index, FloorPlanDocument.DeviceDto Dto) AddControllerBesideFurniture(
         FloorPlanDocument.FurnitureDto f, DeviceIconKind kind, bool bindPrimary = false, bool on = false)
@@ -9354,9 +9547,9 @@ public partial class FloorPlanEditorView : UserControl
         var y = f.Y + f.D / 2 + attachedCount * 0.42;
         if (_doc.Depth > 0)
             y = Math.Clamp(y, _doc.MinY + 0.12, _doc.MinY + _doc.Depth - 0.12);
-        var dto = CreateControllerAt(kind, x, y, f.Id, on);
+        var dto = CreateControllerAt(kind, x, y, null, on);
         _doc.Devices.Add(dto);
-        if (bindPrimary) f.DeviceId = dto.Id;
+        if (bindPrimary) _doc.BindController(f, dto);
         return (_doc.Devices.Count - 1, dto);
     }
 
@@ -9426,9 +9619,10 @@ public partial class FloorPlanEditorView : UserControl
         _ => DeviceIconKind.Switch
     };
 
-    /// <summary>灯具 / 主机 / 洞洞板灯带绑定控制器：选中的控制器开着，3D 里这一件才发光。</summary>
+    /// <summary>灯具 / 主机 / 洞洞板灯带绑定控制器：一件家具只绑一个控制器，控制器开着 3D 里这一件才亮。</summary>
     private Control BuildDeviceBindPicker(FloorPlanDocument.FurnitureDto f, string label = "绑定控制器")
     {
+        var current = _doc.ControllerOf(f);
         var items = new List<string> { "不绑定" };
         foreach (var d in _doc.Devices)
             items.Add(ControllerOptionLabel(d, f));
@@ -9436,9 +9630,9 @@ public partial class FloorPlanEditorView : UserControl
         var newItemIndex = items.Count - 1;
 
         var selected = 0;
-        if (!string.IsNullOrWhiteSpace(f.DeviceId))
+        if (current is not null)
         {
-            var index = _doc.Devices.FindIndex(d => d.Id == f.DeviceId);
+            var index = _doc.Devices.IndexOf(current);
             if (index >= 0) selected = index + 1;
         }
 
@@ -9459,29 +9653,26 @@ public partial class FloorPlanEditorView : UserControl
                 var (_, ctrl) = AddControllerBesideFurniture(f, DeviceIconKind.Light, bindPrimary: true, on: true);
                 MarkPropsDirty();
                 BuildProps();
+                RefreshObjectList();
                 RenderCanvas();
                 UpdateStatus($"已新建「灯光」控制器并绑定到这件{FurnitureDisplayName(f.Kind)}");
                 return;
             }
 
-            var bound = pick > 0 && pick <= _doc.Devices.Count;
-            var picked = bound ? _doc.Devices[pick - 1] : null;
-            var next = picked?.Id ?? "";
-            if (string.Equals(next, f.DeviceId ?? "", StringComparison.Ordinal)) return;
+            var picked = pick > 0 && pick <= _doc.Devices.Count ? _doc.Devices[pick - 1] : null;
+            var cur = _doc.ControllerOf(f);
+            if (ReferenceEquals(picked, cur)) return;
+            if (picked is null && cur is null) return;
 
             PushHistory();
-            f.DeviceId = string.IsNullOrEmpty(next) ? null : next;
-            // 绑定即挂靠：控制器原来没挂家具就挂到这件上，关系双向打通
-            if (picked is not null && string.IsNullOrWhiteSpace(picked.HostFurnitureId))
-            {
-                if (string.IsNullOrWhiteSpace(f.Id)) f.Id = _doc.NewFurnitureId();
-                picked.HostFurnitureId = f.Id;
-            }
+            if (picked is null) _doc.UnbindFurniture(f);
+            else _doc.BindController(f, picked);
             MarkPropsDirty();
             BuildProps();
+            RefreshObjectList();
             RenderCanvas();
             UpdateStatus(picked is null
-                ? "已取消绑定，这件灯具保持常亮"
+                ? "已解除控制器绑定"
                 : $"已绑定「{ControllerDisplayName(picked)}」");
         };
         return Field(label, box);
@@ -9529,7 +9720,7 @@ public partial class FloorPlanEditorView : UserControl
     /// </summary>
     private Control BuildFurnitureControlCard(FloorPlanDocument.FurnitureDto f)
     {
-        var controllers = _doc.ControllersOf(f);
+        var controller = _doc.ControllerOf(f);
         var deviceDids = _doc.DeviceDidsOf(f);
         var stack = new StackPanel { Spacing = 8 };
 
@@ -9548,21 +9739,21 @@ public partial class FloorPlanEditorView : UserControl
             CornerRadius = new CornerRadius(9),
             Padding = new Thickness(7, 0, 7, 0),
             VerticalAlignment = VA.Center,
-            Background = controllers.Count > 0
+            Background = controller is not null
                 ? new SolidColorBrush(Color.Parse("#247C5CFC"))
                 : BrushOf("FieldBgBrush", "#0C7C5CFC"),
-            BorderBrush = controllers.Count > 0
+            BorderBrush = controller is not null
                 ? new SolidColorBrush(Color.Parse("#3D8C7CFC"))
                 : BrushOf("LineBrush", "#147C5CFC"),
             BorderThickness = new Thickness(1),
             Child = new TextBlock
             {
-                Text = controllers.Count > 0 ? $"{controllers.Count} 个控制器 · {deviceDids.Count} 台设备" : "未关联",
+                Text = controller is not null ? $"已绑 {deviceDids.Count} 台设备" : "未绑定",
                 FontSize = 9.5,
                 FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VA.Center,
-                Foreground = BrushOf(controllers.Count > 0 ? "Accent2Brush" : "Text2Brush",
-                    controllers.Count > 0 ? "#B9B0FF" : "#99A1B3")
+                Foreground = BrushOf(controller is not null ? "Accent2Brush" : "Text2Brush",
+                    controller is not null ? "#B9B0FF" : "#99A1B3")
             }
         };
         Grid.SetColumn(chip, 1);
@@ -9571,18 +9762,18 @@ public partial class FloorPlanEditorView : UserControl
 
         stack.Children.Add(new TextBlock
         {
-            Text = "家具家电可以添加控制器和设备：控制器是家具旁的开关按钮，设备必须绑到控制器上，由控制器控制开关。",
+            Text = "一件家具只能绑一个控制器，控制器可绑多台设备。",
             FontSize = 9.5,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             LineHeight = 14,
             Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
-        if (controllers.Count == 0)
+        if (controller is null)
         {
             stack.Children.Add(new TextBlock
             {
-                Text = "还没有控制器：在下面选一个按钮类型添加，或直接绑定设备（会自动建控制器）。",
+                Text = "还没有绑定控制器：选类型添加一个，或直接绑定设备（会自动建控制器）。",
                 FontSize = 10,
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap,
                 Foreground = BrushOf("Text2Brush", "#99A1B3"),
@@ -9591,131 +9782,146 @@ public partial class FloorPlanEditorView : UserControl
         }
         else
         {
-            foreach (var c in controllers)
+            var dv = controller;
+            var index = _doc.Devices.IndexOf(dv);
+            var boundCount = dv.BoundDids?.Count ?? 0;
+            var boundNames = (dv.BoundDids ?? new List<string>())
+                .Select(RealDeviceName)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Take(2)
+                .ToList();
+            var meta = boundCount == 0
+                ? "未绑定设备"
+                : boundNames.Count > 0
+                    ? $"已绑 {boundCount} 台 · {string.Join("、", boundNames)}{(boundCount > boundNames.Count ? "…" : "")}"
+                    : $"已绑 {boundCount} 台设备";
+            var glyphBox = new Border
             {
-                var dv = c;
-                var index = _doc.Devices.IndexOf(dv);
-                var boundCount = dv.BoundDids?.Count ?? 0;
-                var boundNames = (dv.BoundDids ?? new List<string>())
-                    .Select(RealDeviceName)
-                    .Where(n => !string.IsNullOrWhiteSpace(n))
-                    .Take(2)
-                    .ToList();
-                var meta = boundCount == 0
-                    ? "未绑定设备"
-                    : boundNames.Count > 0
-                        ? $"已绑 {boundCount} 台 · {string.Join("、", boundNames)}{(boundCount > boundNames.Count ? "…" : "")}"
-                        : $"已绑 {boundCount} 台设备";
-                var glyphBox = new Border
+                Width = 22,
+                Height = 22,
+                CornerRadius = new CornerRadius(7),
+                Background = new SolidColorBrush(Color.Parse("#1A7C5CFC")),
+                VerticalAlignment = VA.Center,
+                Child = new TextBlock
                 {
-                    Width = 22,
-                    Height = 22,
-                    CornerRadius = new CornerRadius(7),
-                    Background = new SolidColorBrush(Color.Parse("#1A7C5CFC")),
+                    Text = DeviceGlyph(dv.Icon),
+                    FontSize = 10,
+                    FontWeight = FontWeight.SemiBold,
+                    HorizontalAlignment = HA.Center,
                     VerticalAlignment = VA.Center,
-                    Child = new TextBlock
-                    {
-                        Text = DeviceGlyph(dv.Icon),
-                        FontSize = 10,
-                        FontWeight = FontWeight.SemiBold,
-                        HorizontalAlignment = HA.Center,
-                        VerticalAlignment = VA.Center,
-                        Foreground = BrushOf("Accent2Brush", "#B9B0FF")
-                    }
-                };
-                var textWrap = new StackPanel
-                {
-                    Spacing = 1,
-                    VerticalAlignment = VA.Center,
-                    Margin = new Thickness(7, 0, 0, 0)
-                };
-                textWrap.Children.Add(new TextBlock
-                {
-                    Text = ControllerDisplayName(dv),
-                    FontSize = 11,
-                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
-                    TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
-                });
-                textWrap.Children.Add(new TextBlock
-                {
-                    Text = meta,
-                    FontSize = 9,
-                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
-                    TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
-                });
-                var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-                rowGrid.Children.Add(glyphBox);
-                Grid.SetColumn(textWrap, 1);
-                rowGrid.Children.Add(textWrap);
-                var row = new Border
-                {
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(7, 5, 7, 5),
-                    Background = BrushOf("FieldBgBrush", "#0A7C5CFC"),
-                    BorderBrush = BrushOf("LineBrush", "#147C5CFC"),
-                    BorderThickness = new Thickness(1),
-                    Cursor = new Cursor(StandardCursorType.Hand),
-                    Child = rowGrid
-                };
-                if (index >= 0)
-                {
-                    row.PointerPressed += (_, ev) =>
-                    {
-                        ev.Handled = true;
-                        _selection = ("device", index);
-                        BuildProps();
-                        RenderCanvas();
-                        UpdateStatus($"已选中「{ControllerDisplayName(dv)}」 · 可在右侧绑定设备");
-                    };
+                    Foreground = BrushOf("Accent2Brush", "#B9B0FF")
                 }
-                ToolTip.SetTip(row, "点一下选中这个控制器，可设置类型和绑定设备");
-                stack.Children.Add(row);
+            };
+            var textWrap = new StackPanel
+            {
+                Spacing = 1,
+                VerticalAlignment = VA.Center,
+                Margin = new Thickness(7, 0, 0, 0)
+            };
+            textWrap.Children.Add(new TextBlock
+            {
+                Text = ControllerDisplayName(dv),
+                FontSize = 11,
+                Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            });
+            textWrap.Children.Add(new TextBlock
+            {
+                Text = meta,
+                FontSize = 9,
+                Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+            });
+            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            rowGrid.Children.Add(glyphBox);
+            Grid.SetColumn(textWrap, 1);
+            rowGrid.Children.Add(textWrap);
+            var row = new Border
+            {
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(7, 5, 7, 5),
+                Background = BrushOf("FieldBgBrush", "#0A7C5CFC"),
+                BorderBrush = BrushOf("LineBrush", "#147C5CFC"),
+                BorderThickness = new Thickness(1),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = rowGrid
+            };
+            if (index >= 0)
+            {
+                row.PointerPressed += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    _selection = ("device", index);
+                    BuildProps();
+                    RenderCanvas();
+                    UpdateStatus($"已选中「{ControllerDisplayName(dv)}」 · 拖上方圆点到家具可绑定，或在这里解除绑定");
+                };
             }
+            ToolTip.SetTip(row, "点一下选中这个控制器，可绑定设备或解除绑定");
+            stack.Children.Add(row);
+
+            var unbindBtn = SoftButton("解除绑定", true);
+            unbindBtn.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                PushHistory();
+                _doc.UnbindFurniture(f);
+                MarkPropsDirty();
+                BuildProps();
+                RefreshObjectList();
+                RenderCanvas();
+                UpdateStatus($"已解除「{FurnitureDisplayName(f.Kind)}」的控制器绑定");
+            };
+            stack.Children.Add(unbindBtn);
         }
 
-        // ---- 添加控制器（按钮）：先把类型选好，再落到家具旁边 ----
-        var typeItems = DeviceItems.Where(i => !i.DoubleCurtain).ToArray();
-        var defaultType = Array.FindIndex(typeItems, i => i.Kind == InferControllerKindForFurniture(f));
-        if (defaultType < 0) defaultType = Math.Max(0, Array.FindIndex(typeItems, i => i.Kind == DeviceIconKind.Switch));
-        var typeBox = new ComboBox
+        // ---- 添加控制器（按钮）：先把类型选好，再落到家具旁边并绑定 ----
+        if (controller is null)
         {
-            ItemsSource = typeItems.Select(i => i.Label).ToArray(),
-            SelectedIndex = defaultType,
-            HorizontalAlignment = HA.Stretch
-        };
-        stack.Children.Add(Field("设备控制按钮类型", typeBox));
-
-        var addBtn = new Border
-        {
-            Height = 28,
-            CornerRadius = new CornerRadius(9),
-            Background = new SolidColorBrush(Color.Parse("#247C5CFC")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#3D8C7CFC")),
-            BorderThickness = new Thickness(1),
-            Cursor = new Cursor(StandardCursorType.Hand),
-            Child = new TextBlock
+            var typeItems = DeviceItems.Where(i => !i.DoubleCurtain).ToArray();
+            var defaultType = Array.FindIndex(typeItems, i => i.Kind == InferControllerKindForFurniture(f));
+            if (defaultType < 0) defaultType = Math.Max(0, Array.FindIndex(typeItems, i => i.Kind == DeviceIconKind.Switch));
+            var typeBox = new ComboBox
             {
-                Text = "＋ 在家具旁添加控制器",
-                FontSize = 11,
-                FontWeight = FontWeight.SemiBold,
-                HorizontalAlignment = HA.Center,
-                VerticalAlignment = VA.Center,
-                Foreground = BrushOf("Accent2Brush", "#B9B0FF")
-            }
-        };
-        addBtn.PointerPressed += (_, ev) =>
-        {
-            ev.Handled = true;
-            var pick = Math.Clamp(typeBox.SelectedIndex, 0, typeItems.Length - 1);
-            var kind = typeItems[pick].Kind;
-            PushHistory();
-            var (_, dto) = AddControllerBesideFurniture(f, kind, bindPrimary: false, on: kind == DeviceIconKind.Light);
-            MarkPropsDirty();
-            BuildProps();
-            RenderCanvas();
-            UpdateStatus($"已在家具旁添加「{DeviceKindLabel(dto.Icon)}」控制器 · 点它可绑定设备");
-        };
-        stack.Children.Add(addBtn);
+                ItemsSource = typeItems.Select(i => i.Label).ToArray(),
+                SelectedIndex = defaultType,
+                HorizontalAlignment = HA.Stretch
+            };
+            stack.Children.Add(Field("设备控制按钮类型", typeBox));
+
+            var addBtn = new Border
+            {
+                Height = 28,
+                CornerRadius = new CornerRadius(9),
+                Background = new SolidColorBrush(Color.Parse("#247C5CFC")),
+                BorderBrush = new SolidColorBrush(Color.Parse("#3D8C7CFC")),
+                BorderThickness = new Thickness(1),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = new TextBlock
+                {
+                    Text = "＋ 在家具旁添加控制器",
+                    FontSize = 11,
+                    FontWeight = FontWeight.SemiBold,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center,
+                    Foreground = BrushOf("Accent2Brush", "#B9B0FF")
+                }
+            };
+            addBtn.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                var pick = Math.Clamp(typeBox.SelectedIndex, 0, typeItems.Length - 1);
+                var kind = typeItems[pick].Kind;
+                PushHistory();
+                var (_, dto) = AddControllerBesideFurniture(f, kind, bindPrimary: true, on: kind == DeviceIconKind.Light);
+                MarkPropsDirty();
+                BuildProps();
+                RefreshObjectList();
+                RenderCanvas();
+                UpdateStatus($"已在家具旁添加「{DeviceKindLabel(dto.Icon)}」控制器并绑定 · 点它可绑定设备");
+            };
+            stack.Children.Add(addBtn);
+        }
 
         var bindBtn = SoftButton(deviceDids.Count == 0 ? "＋ 给这件家具绑定设备" : "管理这件家具的设备", true);
         bindBtn.PointerPressed += (_, ev) =>
@@ -9774,11 +9980,10 @@ public partial class FloorPlanEditorView : UserControl
             if (next.SequenceEqual(current, StringComparer.Ordinal)) return;
 
             PushHistory();
-            var controllers = _doc.ControllersOf(f);
-            var primary = controllers.FirstOrDefault();
+            var primary = _doc.ControllerOf(f);
             if (next.Count == 0)
             {
-                foreach (var c in controllers) c.BoundDids = new List<string>();
+                if (primary is not null) primary.BoundDids = new List<string>();
                 MarkPropsDirty();
                 BuildProps();
                 RenderCanvas();
@@ -9789,13 +9994,7 @@ public partial class FloorPlanEditorView : UserControl
             if (primary is null)
             {
                 (_, primary) = AddControllerBesideFurniture(
-                    f, InferControllerKindForFurniture(f), bindPrimary: false, on: IsBindableLamp(f.Kind));
-            }
-            // 其它挂靠控制器里重复的设备收到主控制器，避免同一台设备被两个控制器重复下发
-            foreach (var other in controllers)
-            {
-                if (ReferenceEquals(other, primary) || other.BoundDids is not { Count: > 0 }) continue;
-                other.BoundDids.RemoveAll(d => next.Contains(d));
+                    f, InferControllerKindForFurniture(f), bindPrimary: true, on: IsBindableLamp(f.Kind));
             }
             primary.BoundDids = next;
             if (string.IsNullOrWhiteSpace(primary.Name))
@@ -9803,11 +10002,10 @@ public partial class FloorPlanEditorView : UserControl
                 var boundName = FirstRealDeviceName(next);
                 if (!string.IsNullOrWhiteSpace(boundName)) primary.Name = boundName;
             }
-            if (IsBindableLamp(f.Kind) && string.IsNullOrWhiteSpace(f.DeviceId))
-                f.DeviceId = primary.Id;
 
             MarkPropsDirty();
             BuildProps();
+            RefreshObjectList();
             RenderCanvas();
             UpdateStatus($"「{FurnitureDisplayName(f.Kind)}」已通过控制器绑定 {next.Count} 台设备");
         }
@@ -11289,6 +11487,18 @@ public partial class FloorPlanEditorView : UserControl
         PropsStack.Children.Add(del);
     }
 
+    /// <summary>操作面板的滚动区上限：占满属性面板下方的全部剩余高度，只有内容真的放不下才滚动。</summary>
+    private void UpdateActionScrollerLimit()
+    {
+        if (ActionScroller is null || PropsColumn is null || PropsPanel is null) return;
+        var total = PropsColumn.Bounds.Height;
+        if (total <= 0) return;
+        var propsHeight = PropsPanel.IsVisible ? PropsPanel.Bounds.Height : 0;
+        var gap = PropsPanel.IsVisible ? 10 : 0;
+        var limit = Math.Max(120, total - propsHeight - gap);
+        if (Math.Abs(ActionScroller.MaxHeight - limit) > 0.5) ActionScroller.MaxHeight = limit;
+    }
+
     private void BuildProps()
     {
         _propsBaseline = _doc.ToJson();
@@ -11979,8 +12189,31 @@ public partial class FloorPlanEditorView : UserControl
                     FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
+                ActionStack.Children.Add(new TextBlock
+                {
+                    Text = "拖控制器上方的圆点到家具上即可绑定。",
+                    FontSize = 9.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3")
+                });
                 var hostRow = BuildControllerHostRow(dv);
-                if (hostRow is not null) ActionStack.Children.Add(hostRow);
+                if (hostRow is not null)
+                {
+                    ActionStack.Children.Add(hostRow);
+                    var unbind = SoftButton("解除绑定", true);
+                    unbind.PointerPressed += (_, ev) =>
+                    {
+                        ev.Handled = true;
+                        PushHistory();
+                        _doc.UnbindController(dv);
+                        MarkPropsDirty();
+                        BuildProps();
+                        RefreshObjectList();
+                        RenderCanvas();
+                        UpdateStatus("已解除控制器与家具的绑定");
+                    };
+                    ActionStack.Children.Add(unbind);
+                }
                 if (dv.Icon == nameof(DeviceIconKind.Curtain))
                 {
                     ActionStack.Children.Add(BuildCurtainBindingCard(dv, sel.Index));

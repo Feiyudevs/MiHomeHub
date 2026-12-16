@@ -145,6 +145,7 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowNote))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowAction))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeShowSettings))]
+    [NotifyPropertyChangedFor(nameof(CameraNoticeShowTrust))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsBlock))]
     [NotifyPropertyChangedFor(nameof(CameraNoticeIsNotice))]
     [NotifyPropertyChangedFor(nameof(ShowCameraFirewallAllow))]
@@ -160,6 +161,8 @@ public partial class MainViewModel
     public bool CameraNoticeShowAction => !string.IsNullOrWhiteSpace(CameraNotice?.Action);
     /// <summary>这张提示要挂「去修改设置」：只有「仅局域网挡住了云端访问」这一类才挂。</summary>
     public bool CameraNoticeShowSettings => CameraNotice?.CanOpenCameraSettings == true;
+    /// <summary>这张提示要挂「已关闭路由器安全，信任并重试」：局域网直连失败且还没信任过当前网络时挂。</summary>
+    public bool CameraNoticeShowTrust => CameraNotice?.CanTrustRouter == true;
     public bool CameraNoticeIsBlock => CameraNotice?.Tone == CameraNoteTone.Block;
     public bool CameraNoticeIsNotice => CameraNotice?.Tone == CameraNoteTone.Notice;
 
@@ -598,6 +601,24 @@ public partial class MainViewModel
     /// 成功就自动重连。真被拦着时入口常驻；诊断卡指向防火墙时卡里也有一枚。
     /// 第三方安全软件不进 Windows 防火墙的规则表，这条对它无效——那种情况界面的补充行会点名那个软件。
     /// </summary>
+    /// <summary>
+    /// 已关掉路由器安全防护并信任这个网络：记住选择后直接重新连接，以后局域网失败不再反复提示路由器安全。
+    /// </summary>
+    [RelayCommand]
+    private async Task TrustCameraRouter()
+    {
+        AppSettingsStore.SetCameraRouterTrusted(true);
+        Log("已关掉路由器安全防护并信任当前网络，重新连接画面");
+        CameraNotice = null;
+        ShowCameraCaptureToast("已信任当前网络，正在重新连接", done: true);
+        await StartCameraLive();
+    }
+
+    /// <summary>
+    /// 一键放行：走一次管理员确认，把取流组件名下的规则清掉再加重建（出站 + 入站放行），
+    /// 成功就自动重连。真被拦着时入口常驻；诊断卡指向防火墙时卡里也有一枚。
+    /// 第三方安全软件不进 Windows 防火墙的规则表，这条对它无效——那种情况界面的补充行会点名那个软件。
+    /// </summary>
     [RelayCommand]
     private async Task FixCameraFirewall()
     {
@@ -751,6 +772,10 @@ public partial class MainViewModel
         if (source == null)
         {
             player.Dispose();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!token.IsCancellationRequested && _cameraAudio is { IsRunning: false }) StopCameraAudio();
+            });
             return;
         }
 
@@ -763,11 +788,13 @@ public partial class MainViewModel
                 player.Dispose();
                 return;
             }
+            var wantSound = _cameraAudio != null ? CameraSoundOn : IsCameraTalking || !CameraMuteOnOpen;
+            if (_cameraAudio != null) StopCameraAudio();
             _cameraAudio = source;
             _audioPlayer = player;
             CameraSoundAvailable = true;
             // 对讲期间默认双向；其余时候仍按「打开时静音」的偏好
-            CameraSoundOn = source.IsRunning && (IsCameraTalking || !CameraMuteOnOpen);
+            CameraSoundOn = source.IsRunning && wantSound;
             player.Muted = !CameraSoundOn;
         });
     }

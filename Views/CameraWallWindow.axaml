@@ -376,6 +376,10 @@
                                                     IsEnabled="{Binding !FirewallBusy}"
                                                     Command="{Binding AllowFirewallCommand}"
                                                     ToolTip.Tip="放行 Windows 防火墙；被第三方安全软件拦着的，还要在它那里单独放行" />
+                                            <Button Classes="WallPill" Content="信任并重试"
+                                                    IsVisible="{Binding ShowRouterTrust}"
+                                                    Command="{Binding TrustRouterCommand}"
+                                                    ToolTip.Tip="已在路由器里关掉摄像头安全防护 / AP 隔离：点这里信任当前网络并重连" />
                                             <Button Classes="WallPill" Content="重试"
                                                     IsVisible="{Binding IsOnline}"
                                                     Command="{Binding RetryCommand}" />

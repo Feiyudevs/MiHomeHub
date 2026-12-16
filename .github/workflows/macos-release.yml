@@ -58,6 +58,22 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "version = $v"
 
+      # 户型 3D 网页是独立前端工程，dist 不入库；先在这里构建，
+      # csproj 才会把 web3d 内嵌进包，Mac 上的 3D 户型总览才能打开。
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: web3d/package-lock.json
+
+      - name: Build 3D web assets
+        shell: bash
+        run: |
+          cd web3d
+          npm ci
+          npm run build
+
       - name: Package .app + .dmg
         shell: bash
         run: |

@@ -1013,23 +1013,81 @@ public sealed class FloorPlanDocument
             ? null
             : Furniture.FirstOrDefault(f => string.Equals(f.Id, controller.HostFurnitureId, StringComparison.Ordinal));
 
-    /// <summary>挂靠在这件家具上的控制器（主控制器排最前）。</summary>
-    public List<DeviceDto> ControllersOf(FurnitureDto furniture)
+    /// <summary>
+    /// 这件家具绑定的控制器（唯一）：以 <see cref="FurnitureDto.DeviceId"/> 为准；
+    /// 老数据里只写了 HostFurnitureId 没写 DeviceId 的也能找回来。
+    /// </summary>
+    public DeviceDto? ControllerOf(FurnitureDto furniture)
     {
-        var list = Devices
-            .Where(d => string.Equals(d.HostFurnitureId, furniture.Id, StringComparison.Ordinal)
-                        && !string.Equals(d.Id, furniture.DeviceId, StringComparison.Ordinal))
-            .ToList();
         if (!string.IsNullOrWhiteSpace(furniture.DeviceId))
         {
             var primary = Devices.FirstOrDefault(d =>
                 string.Equals(d.Id, furniture.DeviceId, StringComparison.Ordinal));
-            if (primary is not null) list.Insert(0, primary);
+            if (primary is not null) return primary;
         }
+        return Devices.FirstOrDefault(d =>
+            string.Equals(d.HostFurnitureId, furniture.Id, StringComparison.Ordinal));
+    }
+
+    /// <summary>挂靠在这件家具上的控制器（一件家具只绑一个，列表最多一项）。</summary>
+    public List<DeviceDto> ControllersOf(FurnitureDto furniture)
+    {
+        var list = new List<DeviceDto>();
+        if (ControllerOf(furniture) is { } ctrl) list.Add(ctrl);
         return list;
     }
 
-    /// <summary>家具名下所有控制器绑定的真实设备 did（去重）。</summary>
+    /// <summary>
+    /// 把控制器绑定到家具：一件家具只能绑一个控制器、一个控制器只能属于一件家具。
+    /// 家具原来的控制器、控制器原来的家具都会被自动解开（仍保留在画布上，设备绑定不动）。
+    /// </summary>
+    public void BindController(FurnitureDto furniture, DeviceDto controller)
+    {
+        if (string.IsNullOrWhiteSpace(furniture.Id)) furniture.Id = NewFurnitureId();
+
+        var oldController = ControllerOf(furniture);
+        if (oldController is not null && !ReferenceEquals(oldController, controller)
+            && string.Equals(oldController.HostFurnitureId, furniture.Id, StringComparison.Ordinal))
+            oldController.HostFurnitureId = null;
+
+        if (!string.IsNullOrWhiteSpace(controller.HostFurnitureId)
+            && !string.Equals(controller.HostFurnitureId, furniture.Id, StringComparison.Ordinal))
+        {
+            var oldHost = Furniture.FirstOrDefault(f =>
+                string.Equals(f.Id, controller.HostFurnitureId, StringComparison.Ordinal));
+            if (oldHost is not null && string.Equals(oldHost.DeviceId, controller.Id, StringComparison.Ordinal))
+                oldHost.DeviceId = null;
+        }
+
+        controller.HostFurnitureId = furniture.Id;
+        furniture.DeviceId = controller.Id;
+    }
+
+    /// <summary>解除这个控制器与家具的绑定关系，控制器留在当前位置成为独立控制器。</summary>
+    public void UnbindController(DeviceDto controller)
+    {
+        var host = HostOf(controller);
+        if (host is not null && string.Equals(host.DeviceId, controller.Id, StringComparison.Ordinal))
+            host.DeviceId = null;
+        foreach (var f in Furniture.Where(f => string.Equals(f.DeviceId, controller.Id, StringComparison.Ordinal)))
+            f.DeviceId = null;
+        controller.HostFurnitureId = null;
+    }
+
+    /// <summary>解除家具与它控制器的绑定关系（控制器变成独立控制器）。</summary>
+    public void UnbindFurniture(FurnitureDto furniture)
+    {
+        foreach (var d in Devices.Where(d =>
+                     string.Equals(d.HostFurnitureId, furniture.Id, StringComparison.Ordinal)
+                     || string.Equals(d.Id, furniture.DeviceId, StringComparison.Ordinal)))
+        {
+            if (string.Equals(d.HostFurnitureId, furniture.Id, StringComparison.Ordinal))
+                d.HostFurnitureId = null;
+        }
+        furniture.DeviceId = null;
+    }
+
+    /// <summary>家具名下控制器绑定的真实设备 did（去重）。</summary>
     public List<string> DeviceDidsOf(FurnitureDto furniture) =>
         ControllersOf(furniture)
             .SelectMany(c => c.BoundDids ?? new List<string>())
@@ -1078,16 +1136,38 @@ public sealed class FloorPlanDocument
             if (!string.IsNullOrWhiteSpace(d.HostFurnitureId) && !used.Contains(d.HostFurnitureId))
                 d.HostFurnitureId = null;
         }
+
+        // 一件家具只绑一个控制器、一个控制器只属于一件家具：
+        // 先认家具的主控制器（DeviceId），再认只写了 HostFurnitureId 的老挂靠，多出来的控制器解成独立控制器。
+        var owner = new Dictionary<DeviceDto, FurnitureDto>();
         foreach (var f in Furniture)
         {
             if (string.IsNullOrWhiteSpace(f.DeviceId)) continue;
-            if (!controllerById.TryGetValue(f.DeviceId, out var ctrl))
+            if (!controllerById.TryGetValue(f.DeviceId, out var ctrl) || owner.ContainsKey(ctrl))
             {
                 f.DeviceId = null;
                 continue;
             }
-            if (string.IsNullOrWhiteSpace(ctrl.HostFurnitureId))
-                ctrl.HostFurnitureId = f.Id;
+            owner[ctrl] = f;
+            ctrl.HostFurnitureId = f.Id;
+        }
+        foreach (var f in Furniture)
+        {
+            if (!string.IsNullOrWhiteSpace(f.DeviceId)) continue;
+            var hosted = Devices.FirstOrDefault(d =>
+                string.Equals(d.HostFurnitureId, f.Id, StringComparison.Ordinal) && !owner.ContainsKey(d));
+            if (hosted is null) continue;
+            owner[hosted] = f;
+            f.DeviceId = hosted.Id;
+        }
+        foreach (var d in Devices)
+        {
+            if (!owner.TryGetValue(d, out var f))
+            {
+                d.HostFurnitureId = null;
+                continue;
+            }
+            d.HostFurnitureId = f.Id;
         }
     }
 

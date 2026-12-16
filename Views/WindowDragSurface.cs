@@ -2,13 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Views;
 
@@ -20,6 +24,17 @@ namespace MiHomeHub.Views;
 /// </summary>
 internal static class WindowDragSurface
 {
+    /// <summary>拖动中位置停稳多久算松手（留给系统最后一两帧 WM_MOVE）。</summary>
+    private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(350);
+
+    /// <summary>按下后多久位置还没动就当这次没拖（拖动循环没起来或只是点了一下）。</summary>
+    private const int NoMoveTimeoutMs = 800;
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private const int VkLeftButton = 0x01;
+
     /// <param name="afterDrag">拖完且窗口确实挪了位置后回调（用来记落点）；没拖动不调。</param>
     /// <param name="blockSource">追加的「这一下是控件的」判断：返回 true 就不拖窗。</param>
     public static void Attach(Window window, Action<Window>? afterDrag = null, Func<Visual, bool>? blockSource = null)
@@ -40,7 +55,116 @@ internal static class WindowDragSurface
 
         var start = window.Position;
         window.BeginMoveDrag(e);
-        if (afterDrag != null && window.Position != start) afterDrag(window);
+        if (afterDrag != null) NotifyIfMoved(window, start, afterDrag);
+    }
+
+    /// <summary>
+    /// 系统拖动（<see cref="Window.BeginMoveDrag"/>）结束后再回调最终落点。
+    /// Windows 上它是投到下一拍（Send 优先级）才 SendMessage(SC_MOUSEMOVE) 进模态拖动循环，
+    /// 并且 <see cref="Window.BeginMoveDrag"/> 和之后的 Dispatcher.Post 都在循环结束前就跑了：
+    /// 那一刻窗口还没动或只到半路，读 Position 拿不到最终落点。
+    /// 改成盯 <see cref="Window.PositionChanged"/>（拖动中每次 WM_MOVE 都会来）：位置连续静置一小会儿、
+    /// 且鼠标左键已松开，才算拖完，把最后的落点交出去。同步平台（macOS）调用返回时位置就已更新。
+    /// </summary>
+    /// <param name="window">正在拖动的窗口。</param>
+    /// <param name="start">按下时的位置：没挪过不回调。</param>
+    /// <param name="afterDrag">拿到最终落点后回调。</param>
+    internal static void NotifyIfMoved(Window window, PixelPoint start, Action<Window> afterDrag)
+    {
+        // 同步平台（macOS）返回时位置已经变了；Windows 正常不会走到这里，真走到了说明位置确实换了
+        if (window.Position != start)
+        {
+            afterDrag(window);
+            return;
+        }
+        if (!PlatformInfo.IsWindows)
+        {
+            // macOS 的 BeginMoveDrag 是同步跑完的，返回后位置没变就是没拖
+            return;
+        }
+        ArmWatch(window, start, afterDrag);
+    }
+
+    private sealed class Watch
+    {
+        public Window? Window;
+        public PixelPoint Start;
+        public Action<Window>? Callback;
+        public bool Moved;
+        public readonly DispatcherTimer SettleTimer = new() { Interval = SettleDelay };
+        public readonly DispatcherTimer NoMoveTimer = new() { Interval = TimeSpan.FromMilliseconds(NoMoveTimeoutMs) };
+
+        public Watch()
+        {
+            SettleTimer.Tick += (_, _) => OnSettle();
+            NoMoveTimer.Tick += (_, _) => Disarm();
+        }
+
+        public void OnPositionChanged(object? sender, PixelPointEventArgs e)
+        {
+            if (Window == null) return;
+            NoMoveTimer.Stop();
+            if (Window.Position != Start) Moved = true;
+            SettleTimer.Stop();
+            SettleTimer.Start();
+        }
+
+        private void OnSettle()
+        {
+            if (Window is not { } window || Callback is not { } callback) return;
+            SettleTimer.Stop();
+            if (!Moved || window.Position == Start)
+            {
+                // 位置又回到原处、或根本没动：没有可记的落点，等下一次位置变化再判断
+                return;
+            }
+            if (IsLeftButtonDown())
+            {
+                // 还按着鼠标（中途停住没动）：先记住当前位置，接着拖的话松手后会再记一次
+                callback(window);
+                return;
+            }
+            var cb = callback;
+            Disarm();
+            cb(window);
+        }
+
+        private static bool IsLeftButtonDown()
+        {
+            try { return (GetAsyncKeyState(VkLeftButton) & 0x8000) != 0; }
+            catch { return false; /* 拿不到按键状态就当作已松手，把当前落点记下 */ }
+        }
+
+        public void Arm(Window window, Action<Window> callback)
+        {
+            Disarm();
+            Window = window;
+            Start = window.Position;
+            Callback = callback;
+            Moved = false;
+            window.PositionChanged += OnPositionChanged;
+            NoMoveTimer.Stop();
+            NoMoveTimer.Start();
+        }
+
+        public void Disarm()
+        {
+            SettleTimer.Stop();
+            NoMoveTimer.Stop();
+            if (Window != null) Window.PositionChanged -= OnPositionChanged;
+            Window = null;
+            Callback = null;
+            Moved = false;
+        }
+    }
+
+    private static readonly ConditionalWeakTable<Window, Watch> Watches = new();
+
+    private static void ArmWatch(Window window, PixelPoint start, Action<Window> afterDrag)
+    {
+        var watch = Watches.GetOrCreateValue(window);
+        watch.Arm(window, afterDrag);
+        watch.Start = start;
     }
 
     /// <summary>

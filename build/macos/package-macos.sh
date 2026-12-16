@@ -134,6 +134,13 @@ if [[ "$SKIP_PUBLISH" -eq 1 ]]; then
 	info "跳过 dotnet publish，复用 $PUBLISH_DIR"
 	[[ -d "$PUBLISH_DIR" ]] || fail "--skip-publish 但找不到 publish 产物：$PUBLISH_DIR"
 else
+	# 户型 3D 网页是独立前端工程，dist 不入库；构建主程序前先确保产物在，
+	# 否则 csproj 不会把 web3d 内嵌进包，3D 户型在 Mac 上打不开。
+	if [[ ! -f "$ROOT_DIR/web3d/dist/index.html" ]]; then
+		command -v npm >/dev/null 2>&1 || fail "缺少 web3d/dist 且找不到 npm：先在 web3d 目录执行 npm install 和 npm run build"
+		info "web3d/dist 不存在，先构建户型 3D 网页"
+		(cd "$ROOT_DIR/web3d" && npm ci && npm run build)
+	fi
 	info "dotnet publish（-r $RID -c ${CONFIGURATION}）"
 	rm -rf "$PUBLISH_DIR" "$PUBLISH_OBJ_DIR" "$PUBLISH_BIN_DIR"
 	mkdir -p "$PUBLISH_DIR"

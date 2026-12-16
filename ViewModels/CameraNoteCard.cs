@@ -21,12 +21,13 @@ public sealed record CameraNoteCard(
     string Action = "",
     string File = "",
     bool CanAutoFix = false,
-    bool CanOpenCameraSettings = false)
+    bool CanOpenCameraSettings = false,
+    bool CanTrustRouter = false)
 {
     /// <summary>文件块主行只放文件名，完整路径放第二行。</summary>
     public string FileName => string.IsNullOrEmpty(File) ? "" : System.IO.Path.GetFileName(File);
 
     internal static CameraNoteCard From(CameraNetDiagnostics.CameraDiagnosis d) => new(
         d.Tone, d.Title, d.Body, d.Detail, d.AddressA, d.AddressB, d.Tag, d.Note, d.Action, d.File,
-        d.CanAutoFix, d.CanOpenCameraSettings);
+        d.CanAutoFix, d.CanOpenCameraSettings, d.CanTrustRouter);
 }

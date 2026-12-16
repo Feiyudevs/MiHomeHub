@@ -199,6 +199,9 @@ public static class AppSettingsStore
     /// <summary>直播和 SD 卡回看只允许局域网直连。默认关闭，按当前网络自动连接。</summary>
     public static bool CameraLanOnly { get; private set; }
 
+    /// <summary>用户已关掉路由器安全防护并选择信任：之后局域网直连失败不再反复提示检查路由器安全。</summary>
+    public static bool CameraRouterTrusted { get; private set; }
+
     // 沿用 app.json 和备份包的旧数字字段。保留「仅局域网」，「仅云端」与「局域网 + 云端」合并为自动。
     internal static class CameraPrivacy
     {
@@ -704,6 +707,8 @@ public static class AppSettingsStore
             if (root.TryGetProperty("cameraMuteOnOpen", out var muteOnOpen)) 
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
             CameraLanOnly = CameraPrivacy.ReadLanOnly(root);
+            if (root.TryGetProperty("cameraRouterTrusted", out var routerTrusted))
+                CameraRouterTrusted = routerTrusted.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("cameraAlertSound", out var alertSound))
@@ -1127,6 +1132,14 @@ public static class AppSettingsStore
     public static void SetCameraEventAlerts(bool on)
     {
         CameraEventAlerts = on;
+        Save();
+    }
+
+    /// <summary>用户已关掉路由器安全防护并信任该局域网：记住选择，之后直接按可信网络处理。</summary>
+    public static void SetCameraRouterTrusted(bool on)
+    {
+        if (CameraRouterTrusted == on) return;
+        CameraRouterTrusted = on;
         Save();
     }
 
@@ -2163,6 +2176,7 @@ public static class AppSettingsStore
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
             cameraViewScope = CameraPrivacy.ToStoredValue(CameraLanOnly),
+            cameraRouterTrusted = CameraRouterTrusted,
             cameraEventAlerts = CameraEventAlerts,
             cameraAlertSound = CameraAlertSound,
             toastDismissSeconds = ToastDismissSeconds,

@@ -2031,11 +2031,13 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 对象属性（右侧浮层）：基础属性一张卡，设备绑定 / 删除等操作单独一张独立面板，上下排列、互不嵌套 -->
-                        <StackPanel x:Name="PropsColumn" Grid.Column="1" Orientation="Vertical"
-                                    HorizontalAlignment="Right" VerticalAlignment="Top"
-                                    Margin="14,12,14,0" Spacing="10" IsVisible="False">
-                            <Border x:Name="PropsPanel" Width="232" CornerRadius="14"
+                        <!-- 对象属性（右侧浮层）：基础属性一张卡，设备绑定 / 删除等操作单独一张独立面板，上下排列、互不嵌套。
+                             操作面板占满剩余高度：内容有多少就展开多少，只有超过窗口底部才出滚动条 -->
+                        <Grid x:Name="PropsColumn" Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="10"
+                              HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                              Margin="14,12,14,12" IsVisible="False">
+                            <Border x:Name="PropsPanel" Grid.Row="0" Width="232" HorizontalAlignment="Right"
+                                    VerticalAlignment="Top" CornerRadius="14"
                                     Background="{StaticResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                     BoxShadow="0 16 36 0 #5902040A" Padding="10">
@@ -2044,16 +2046,17 @@
                                     <StackPanel x:Name="PropsStack" Spacing="7" />
                                 </ScrollViewer>
                             </Border>
-                            <Border x:Name="PropsActionPanel" Width="232" CornerRadius="14"
+                            <Border x:Name="PropsActionPanel" Grid.Row="1" Width="232" HorizontalAlignment="Right"
+                                    VerticalAlignment="Top" CornerRadius="14"
                                     Background="{StaticResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                     BoxShadow="0 16 36 0 #5902040A" Padding="10" IsVisible="False">
-                                <ScrollViewer MaxHeight="300" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                <ScrollViewer x:Name="ActionScroller" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                               VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="ActionStack" Spacing="7" />
                                 </ScrollViewer>
                             </Border>
-                        </StackPanel>
+                        </Grid>
                     </Grid>
 
                     <!-- ============ 底部状态条：一条底色 + 顶部细线，把提示和画布分开 ============ -->
