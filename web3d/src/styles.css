@@ -67,10 +67,10 @@ body {
 }
 
 body[data-theme='night'] {
-  /* 夜景背景对齐参考图：顶部近黑的深海军蓝，往下渐亮到 #3B4A75，
-     房子底下不再压冷光，只靠模型自身的白边和暖房浮出来。 */
+  /* 夜景背景：顶部是深海军蓝而不是纯黑，往下渐亮，房子落在中间那片蓝上。
+     背景整体压深，模型才浮得出来；顶部保持 #0d1728 和宿主顶栏接缝一致。 */
   background:
-    linear-gradient(180deg, #000212 0%, #0a1226 26%, #1a2545 52%, #2a3558 76%, #3b4a75 100%);
+    linear-gradient(180deg, #0d1728 0%, #0b1322 24%, #0f1930 50%, #17223f 76%, #212d4d 100%);
 }
 
 #stage {
@@ -94,7 +94,9 @@ body[data-theme='night'] {
 
 .vignette {
   position: fixed;
-  inset: 0;
+  /* 往上多铺 2px：WebView2 在非整数缩放下首行常常漏掉这层固定定位的暗角，
+     漏出来就是一条没压暗的亮线，正好落在和顶栏的接缝上 */
+  inset: -2px 0 0 0;
   pointer-events: none;
   background: radial-gradient(ellipse at 50% 52%, transparent 44%, rgba(8, 20, 42, 0.3) 100%);
   z-index: 2;
@@ -102,10 +104,10 @@ body[data-theme='night'] {
 }
 
 body[data-theme='night'] .vignette {
-  /* 只压顶部和上方两角，下方的展台光要一直亮到画面边缘 */
+  /* 四周压一圈深色暗角，房子从背景里跳出来；顶部只轻压，别连顶栏接缝一起压黑。 */
   background:
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0) 34%),
-    radial-gradient(ellipse 130% 70% at 50% 0%, rgba(0, 0, 0, 0.5) 0%, transparent 70%);
+    linear-gradient(to bottom, rgba(3, 7, 16, 0.26) 0%, rgba(3, 7, 16, 0) 26%),
+    radial-gradient(ellipse 88% 78% at 50% 52%, transparent 34%, rgba(2, 5, 12, 0.62) 100%);
 }
 
 .glass {
@@ -650,6 +652,8 @@ body[data-theme='night'] .segment button.on {
 
 body.embed .room-dock {
   display: flex;
+  /* 和右下角设置按钮同一档：抬到底边让位带之上，别贴着卡片圆角 */
+  bottom: 30px;
 }
 
 .room-dock.empty {
@@ -1376,7 +1380,7 @@ body[data-theme='day'] .curtain-state.open {
 .loading-text {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-3);
+  color: #ffffff;
   letter-spacing: 0.06em;
 }
 
@@ -1473,16 +1477,50 @@ input:focus-visible {
 
 /* 嵌进 MiHomeHub 时，顶栏 / 房间栏 / 墙高条都交给外层原生界面，网页只留画布。 */
 body.embed .side,
-body.embed .cutbar,
-body.embed .hint {
+body.embed .cutbar {
   display: none;
 }
 
-/* 内嵌时把设置入口收成右下角一颗按钮，设置菜单向上展开，方便预览调试。 */
+/* 家具体验馆：户型专属的设置项在这里都没有意义，直接收掉，
+   只留全景距离、展区名和重置视角三项 */
+body.gallery .settings-switch,
+body.gallery .settings-note,
+body.gallery .settings-section--device,
+body.gallery .settings-section--ceiling,
+body.gallery #btnOpen,
+body.gallery #btnDevices {
+  display: none;
+}
+
+/* 内嵌时操作提示留在画布最底部居中：文本由宿主下发（锁定 2.5D 会换一句）。
+   bottom 要把宿主底边那条让位带（22px）+ 渐隐（26px）算进去，别压在斜坡上——
+   否则整行小字会把底边「坐实」成一条看得见的横带。 */
+body.embed .hint {
+  bottom: 30px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+  text-shadow: 0 1px 10px rgba(8, 16, 30, 0.55);
+}
+
+/* 浅色下顶栏和画布之间压一条 1px 亮线，左右拉满整窗，接缝不半截断在两侧 */
+body.embed[data-theme='day'] #app::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* 内嵌时把设置入口收成右下角一颗按钮，设置菜单向上展开，方便预览调试。
+   bottom 同样让开底边让位带，跟左边房间胶囊齐平。 */
 body.embed .topbar {
   top: auto;
   right: 16px;
-  bottom: 16px;
+  bottom: 30px;
   left: auto;
   width: auto;
   height: 34px;
@@ -1526,11 +1564,17 @@ body.embed .settings-menu {
   right: 0;
 }
 
+/* 房间名 / 设备 / 重置视角这些开关外层顶栏上已经有了，
+   内嵌时网页里不再重复摆一份，菜单只留外层没有的那几项。 */
+body.embed .settings-actions {
+  display: none;
+}
+
 body.embed .toast {
-  /* 内嵌时顶栏交给原生界面，提示条改到底部；top 必须清掉，
-     否则 top/bottom 同时生效会把提示条拉成一根竖条。 */
+  /* 内嵌时顶栏交给原生界面，提示条改到底部、让开最下面那行操作提示；
+     top 必须清掉，否则 top/bottom 同时生效会把提示条拉成一根竖条。 */
   top: auto;
-  bottom: 22px;
+  bottom: 62px;
 }
 
 /* ---------------- 默认样板间：预览说明 ---------------- */

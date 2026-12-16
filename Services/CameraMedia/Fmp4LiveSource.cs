@@ -5,8 +5,49 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
+using System.Threading;
 
 namespace MiHomeHub.Services.CameraMedia;
+
+/// <summary>直播的有效帧时限。无效采样持续到达时，不能把等待时间反复推后。</summary>
+internal struct LiveFrameDeadline
+{
+    internal const int StallTimeoutMs = 20_000;
+    private long _until;
+    private long _pendingSince;
+    private bool _resetRequested;
+    public bool HasFrame { get; private set; }
+    public bool HasPendingSamples { get; private set; }
+
+    public LiveFrameDeadline(long now, int firstSampleMs) => _until = now + firstSampleMs;
+
+    public void Sample(long now)
+    {
+        // 还没有画面时，从媒体到达起最多再给解码器 12 秒；不延长原有的首帧期限。
+        if (HasPendingSamples) return;
+        _pendingSince = now;
+        if (!HasFrame) _until = Math.Min(_until, now + 12_000);
+        HasPendingSamples = true;
+    }
+
+    // 收到数据却连续 5 秒解不出图时，借下一关键帧恢复一次。不能拖延原有的重连时限。
+    public bool TryResetAtKeyframe(long now)
+    {
+        if (!HasPendingSamples || _resetRequested || now - _pendingSince < 5_000 || now >= _until) return false;
+        _resetRequested = true;
+        return true;
+    }
+
+    public void Decoded(long now)
+    {
+        HasFrame = true;
+        HasPendingSamples = false;
+        _resetRequested = false;
+        _until = now + StallTimeoutMs;
+    }
+
+    public int Remaining(long now) => (int)Math.Max(0, _until - now);
+}
 
 /// <summary>
 /// 把内置画面源吐出的实时 fMP4（HEVC / H.264）在线拆开：先拿到 hvcC / avcC 参数集，
@@ -22,7 +63,10 @@ public sealed class Fmp4LiveSource : IDisposable
         Avc,
     }
 
-    public readonly record struct Packet(byte[] Data, long Dts, long Duration, bool Key, int Cto = 0);
+    public readonly record struct Packet(byte[] Data, long Dts, long Duration, bool Key, int Cto = 0)
+    {
+        internal bool ResetDecoder { get; init; }
+    }
 
     private const int MaxBox = 32 * 1024 * 1024;
 
@@ -32,8 +76,13 @@ public sealed class Fmp4LiveSource : IDisposable
     /// <summary>从连上到拿到参数集的时限：电池机要等它醒，几十秒都可能。</summary>
     public int ExtradataTimeoutMs { get; init; } = 12_000;
 
-    /// <summary>画面跑起来之后的停滞时限：摄像机不再发数据就重连，别让画面冻在那一帧。</summary>
-    private const int StallTimeoutMs = 20_000;
+    /// <summary>画面源在 HTTP 响应之前协商通道、认证并探测媒体。</summary>
+    internal int HeadersTimeoutMs { get; init; } = 30_000;
+    internal long OpenDeadlineMs { get; init; } = long.MaxValue;
+
+    /// <summary>只有实时预览才按解码进度计时。SD 和云端回看可以暂停或慢放。</summary>
+    internal bool TrackDecodedFrames { get; init; }
+    private LiveFrameDeadline _frames;
 
     private HttpClient? _http;
     private HttpResponseMessage? _response;
@@ -41,8 +90,9 @@ public sealed class Fmp4LiveSource : IDisposable
     private byte[] _buf = new byte[1 << 16];
     private int _len;
     private long _base = 0;
-    private bool _stopped;
-    /// <summary>首帧参数集阶段的单次读取时限；流已经跑起来后为 0（不设限）。</summary>
+    private volatile bool _stopped;
+    private long _extradataDeadline;
+    /// <summary>回看按单次网络读取计时，实时画面还要遵守对应阶段的总时限。</summary>
     private int _readTimeoutMs;
     private long _dts;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
@@ -85,18 +135,18 @@ public sealed class Fmp4LiveSource : IDisposable
         Failure = CameraStreamFailure.None;
         try
         {
-            // 30 秒：云端打洞自己会等十几秒（服务器把设备叫醒 + NAT 端口漂移），
-            // 这里 20 秒会把还在打洞的那次请求提前掐掉，用户看到的就是「打不开」
-            _http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            var resp = _http
-                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
+            _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+            if (_stopped) return false;
+            // 错误响应的正文也要使用这次的截止时间，防止只收到状态码就一直等下去。
+            using var request = new CancellationTokenSource(HeadersTimeoutMs);
+            var resp = _response = _http
+                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, request.Token)
                 .GetAwaiter().GetResult();
             if (!resp.IsSuccessStatusCode)
             {
                 // 画面源把真实原因写在响应体里（握手超时 / 音轨没起来 / 设备把连接掐了）。
                 // 「500 (Internal Server Error)」这种话对用户和排障都没用，必须把原文读出来。
-                var body = "";
-                try { body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult(); } catch { }
+                var body = resp.Content.ReadAsStringAsync(request.Token).GetAwaiter().GetResult();
                 Failure = CameraStreamFailure.Classify((int)resp.StatusCode, body);
                 error = Failure.Raw.Length > 0 ? Failure.Raw : $"HTTP {(int)resp.StatusCode}";
                 resp.Dispose();
@@ -105,11 +155,11 @@ public sealed class Fmp4LiveSource : IDisposable
                 return false;
             }
 
-            _response = resp;
-            _stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+            _stream = resp.Content.ReadAsStreamAsync(request.Token).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
+            if (_stopped) return false;
             Failure = CameraStreamFailure.FromException(ex);
             error = ex.GetBaseException().Message;
             return false;
@@ -119,54 +169,68 @@ public sealed class Fmp4LiveSource : IDisposable
         // 给一个总时限：遇到不认识的编码（没有 hvcC / avcC）时不会在直播流上无限读下去。
         // 单次读取也设时限：画面源可能已经把 HTTP 响应头回过来了，但 P2P 一直没接上、
         // 一个字节都不往下发，不设限就会永远卡在「正在连接」。
-        _readTimeoutMs = 10_000;
-        var deadline = Environment.TickCount64 + ExtradataTimeoutMs;
+        _readTimeoutMs = TrackDecodedFrames ? ExtradataTimeoutMs : 10_000;
+        _extradataDeadline = Math.Min(OpenDeadlineMs, Environment.TickCount64 + ExtradataTimeoutMs);
         while (Extradata == null)
         {
-            if (Environment.TickCount64 > deadline)
+            if (_stopped) return false;
+            if (Environment.TickCount64 >= _extradataDeadline ||
+                !NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
             {
-                error = $"{ExtradataTimeoutMs / 1000} 秒内没拿到视频参数集，可能是暂不支持的编码";
-                Failure = new CameraStreamFailure(CameraStreamFailureKind.Unsupported,
-                    "这台摄像机的画面格式还不在支持范围内。", error);
-                return false;
-            }
-
-            if (!NextBox(out var type, out _, out var size, out var payload, out var payloadSize))
-            {
+                if (_stopped && Failure.Kind == CameraStreamFailureKind.None) return false;
                 error = "画面源没有出画面：摄像机可能离线，或上一次连接还没放掉";
                 Failure = new CameraStreamFailure(CameraStreamFailureKind.Transient,
                     CameraStreamFailure.TransientText, error);
                 return false;
             }
 
-            if (type == "moov") ParseMoov(payload, payloadSize);
+            if (type == "moov")
+            {
+                ParseMoov(payload, payloadSize);
+                if (Extradata is not { Length: > 0 })
+                {
+                    error = "视频轨缺少 H.264 或 HEVC 参数集";
+                    Failure = new CameraStreamFailure(CameraStreamFailureKind.Unsupported,
+                        "这台摄像机的画面格式还不在支持范围内。", error);
+                    return false;
+                }
+            }
             Drop(size);
         }
 
         // 参数集到手不等于出画面：摄像机可能握完手就不给流了。
         // 从这里开始每次读取都带时限，超时按「首帧没来」收尾，交给上层重连。
         _readTimeoutMs = FirstSampleTimeoutMs;
-        return Extradata is { Length: > 0 };
+        if (TrackDecodedFrames) _frames = new LiveFrameDeadline(Environment.TickCount64, FirstSampleTimeoutMs);
+        return !_stopped;
     }
+
+    internal void MarkFrameDecoded() => _frames.Decoded(Environment.TickCount64);
 
     /// <summary>取下一个采样，流断了返回 false。</summary>
     public bool TryReadPacket(out Packet packet)
     {
         while (true)
         {
+            packet = default;
+            if (_stopped) return false;
+            if (TrackDecodedFrames && _frames.Remaining(Environment.TickCount64) == 0)
+            {
+                MarkReadFailure();
+                return false;
+            }
             if (_queue.Count > 0)
             {
                 packet = _queue[0];
                 _queue.RemoveAt(0);
-                MarkSample();
+                if (TrackDecodedFrames) _frames.Sample(Environment.TickCount64);
+                else MarkSample();
                 return true;
             }
 
-            if (_stopped) { packet = default; return false; }
-
             if (!NextBox(out var type, out var start, out var size, out var payload, out var payloadSize))
             {
-                packet = default;
+                MarkReadFailure();
                 return false;
             }
 
@@ -231,9 +295,22 @@ public sealed class Fmp4LiveSource : IDisposable
             int read;
             try
             {
-                if (_readTimeoutMs > 0)
+                var timeout = _readTimeoutMs;
+                if (TrackDecodedFrames)
                 {
-                    using var cts = new CancellationTokenSource(_readTimeoutMs);
+                    var now = Environment.TickCount64;
+                    timeout = Extradata == null
+                        ? (int)Math.Max(0, _extradataDeadline - now)
+                        : _frames.Remaining(now);
+                    if (timeout == 0)
+                    {
+                        MarkReadFailure();
+                        return false;
+                    }
+                }
+                if (timeout > 0)
+                {
+                    using var cts = new CancellationTokenSource(timeout);
                     read = _stream!.ReadAsync(_buf, _len, _buf.Length - _len, cts.Token).GetAwaiter().GetResult();
                 }
                 else
@@ -264,7 +341,7 @@ public sealed class Fmp4LiveSource : IDisposable
     {
         if (_firstSample) return;
         _firstSample = true;
-        _readTimeoutMs = StallTimeoutMs;
+        _readTimeoutMs = LiveFrameDeadline.StallTimeoutMs;
     }
 
     /// <summary>
@@ -273,10 +350,18 @@ public sealed class Fmp4LiveSource : IDisposable
     /// </summary>
     private void MarkReadFailure()
     {
+        if (_stopped) return;
         _stopped = true;
         if (Failure.Kind != CameraStreamFailureKind.None) return;
 
-        Failure = _firstSample
+        if (TrackDecodedFrames && _frames.HasPendingSamples && _frames.Remaining(Environment.TickCount64) == 0)
+        {
+            Failure = new CameraStreamFailure(
+                _frames.HasFrame ? CameraStreamFailureKind.Stalled : CameraStreamFailureKind.FirstFrame,
+                "收到视频数据，但画面没有更新。正在重连。", "解码超时：持续没有有效视频帧");
+            return;
+        }
+        Failure = (TrackDecodedFrames ? _frames.HasFrame : _firstSample)
             ? new CameraStreamFailure(CameraStreamFailureKind.Stalled,
                 CameraStreamFailure.StalledText, "读取中断：画面停滞后连接断开")
             : new CameraStreamFailure(CameraStreamFailureKind.FirstFrame,
@@ -515,8 +600,11 @@ public sealed class Fmp4LiveSource : IDisposable
             var data = new byte[sz];
             Buffer.BlockCopy(_buf, (int)index, data, 0, sz);
             SampleCaptured?.Invoke(data, _dts, dur > 0 ? (int)Math.Min(dur, int.MaxValue) : 0, key, cto);
+            // 仅给预览解码器补齐当前关键帧缺少的参数集，录像仍使用原始采样。
+            var reset = TrackDecodedFrames && key && _frames.TryResetAtKeyframe(Environment.TickCount64);
+            if (reset) _paramsSent = false;
             var annexB = ToAnnexB(data, key);
-            _queue.Add(new Packet(annexB, _dts, dur > 0 ? dur : 0, key, cto));
+            _queue.Add(new Packet(annexB, _dts, dur > 0 ? dur : 0, key, cto) { ResetDecoder = reset });
             _dts += dur > 0 ? dur : 0;
             if (_dts == 0) _dts = 1;
         }
@@ -719,12 +807,22 @@ public sealed class Fmp4LiveSource : IDisposable
 
     private string Ascii(int p, int n) => System.Text.Encoding.ASCII.GetString(_buf, p, n);
 
-    public void Dispose()
+    /// <summary>
+    /// 立刻断掉网络这一侧（停止画面 / 关窗时用）：解码线程多半正卡在等下一包，
+    /// 光取消 token 要等停滞超时才回来，那段时间画面源仍以为有人在看、摄像机一直在推流。
+    /// 原生解码器不在这里释放——它正被解码线程用着，留给解码线程自己收尾。
+    /// </summary>
+    public void Abort()
     {
         _stopped = true;
-        try { _stream?.Dispose(); } catch { }
-        try { _response?.Dispose(); } catch { }
-        try { _http?.Dispose(); } catch { }
+        try { _stream?.Dispose(); } catch { /* 流已经断开：重复关闭没有副作用 */ }
+        try { _response?.Dispose(); } catch { /* 响应已随流一起关掉，重复关闭没有副作用 */ }
+        try { _http?.Dispose(); } catch { /* 客户端已经释放过，重复释放没有副作用 */ }
+    }
+
+    public void Dispose()
+    {
+        Abort();
         _stream = null;
         _http = null;
     }

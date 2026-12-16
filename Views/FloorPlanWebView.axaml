@@ -6,14 +6,16 @@
 
     <!-- 内嵌 3D 画布：直接铺在总览页内容区里（原生工具条留在总览页自己身上），
          网页在 embed=1 下会收起自身顶栏 / 房间栏，只留 Three.js 画面。
-         Avalonia 的 ClipToBounds 裁不到 WebView2 原生子窗口，给窗口裁形状也走不通：
-         区域挖出来的洞父窗口不重绘，露出来是纯黑。所以底边两个圆角交给网页自己裁
-         （WebViewHost 注入的 clip-path，浏览器自带抗锯齿），圆角外面那一小块由网页
-         的 html 底色兜住——底色取卡片背景，接成一片，看不出接缝。
+         卡片底边的大圆角由这一层的 Border 自己裁（ClipToBounds 对原生子窗口无效），
+         所以 WebView2 必须停在圆角弧线之上：底边让出 BottomBand 高的一条，让出来的
+         那块只露 WebBackdrop 的底色，圆角就是 Avalonia 画的真圆角。网页最下沿渐隐到
+         同一个底色（WebViewHost 注入），两边一色，接缝看不出来。
          原生窗口内缩 1px：它铺满会把窗体卡片那圈 1px 描边整条盖掉（看着像没有边框），
          内缩正好一个描边宽度，描边就露出来了，也不会多出一条垫色带。 -->
     <Border CornerRadius="19" ClipToBounds="True">
         <Grid x:Name="WebBackdrop" Background="#0B1220">
+        <!-- 底边让位带：原生网页够不到这块，卡片圆角在这里成形；底色跟网页最下沿一致 -->
+        <Border x:Name="BottomBandHost" VerticalAlignment="Bottom" IsHitTestVisible="False" />
         <!-- WebView2 子窗口还没挂出来时先占位：立刻能看到“在准备”，不是先黑一块 -->
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
                     Spacing="12" IsHitTestVisible="False">

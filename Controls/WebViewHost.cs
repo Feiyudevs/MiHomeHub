@@ -8,8 +8,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using MiHomeHub.FloorPlan;
 using MiHomeHub.Services;
 #if MHH_WEBVIEW
+using MiHomeHub.Services.Windows;
 using Microsoft.Web.WebView2.Core;
 #endif
 
@@ -45,7 +47,7 @@ public sealed class WebViewHost : NativeControlHost
 
     /// <summary>
     /// 窗口底色是否按夜晚来取。它有两个作用：网页首帧前不闪白；
-    /// 以及网页把底边两角 clip-path 裁掉之后，露出来的那块由它兜住（跟着主题走）。
+    /// 以及底边让位带上方那一两像素的垫色也跟着主题走。
     /// </summary>
     public bool SurfaceNight
     {
@@ -61,15 +63,14 @@ public sealed class WebViewHost : NativeControlHost
     }
 
 #if MHH_WEBVIEW
-    /// <summary>把窗口底色写成卡片背景色（白天 #E6EAF1 / 夜晚 #07080C）。</summary>
+    /// <summary>把窗口底色写成让位带底色（白天 #597197 / 夜晚 #3B4A75），和网页最下沿的渐隐色对齐。</summary>
     private void ApplySurfaceColor(CoreWebView2Controller? controller)
     {
         if (controller is null) return;
         try
         {
-            controller.DefaultBackgroundColor = _surfaceNight
-                ? System.Drawing.Color.FromArgb(255, 7, 8, 12)
-                : System.Drawing.Color.FromArgb(255, 230, 234, 241);
+            var color = _surfaceNight ? FloorPlanWebBackdrop.BandNight : FloorPlanWebBackdrop.BandDay;
+            controller.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, color.R, color.G, color.B);
         }
         catch
         {
@@ -79,6 +80,16 @@ public sealed class WebViewHost : NativeControlHost
 #endif
 
     private bool _surfaceNight = true;
+
+    /// <summary>
+    /// 网页还没画出第一帧时先把原生子窗口藏起来：它一挂出来就铺满整块区域，
+    /// 会把 Avalonia 那层「正在准备 3D 视图」盖掉，用户先看到的是一块纯黑。
+    /// 收到网页发来的第一条消息（说明页面已经跑起来、遮罩也画上了）再露出来。
+    /// </summary>
+    private bool _awaitingFirstPaint;
+
+    private nint _hostHandle;
+    private static readonly nint InvalidHandle = unchecked((nint)(-1));
 
     private bool _disposed;
     private TopLevel? _topLevel;
@@ -159,6 +170,19 @@ public sealed class WebViewHost : NativeControlHost
             _controller.Bounds = new System.Drawing.Rectangle(0, 0, width, height);
         }
 
+        // 布局过程中原生子窗口可能又被摆出来一次，首帧之前一直按回去
+        if (_awaitingFirstPaint && _hostHandle != nint.Zero && _hostHandle != InvalidHandle)
+        {
+            try
+            {
+                DesktopNative.ShowWindow(_hostHandle, DesktopNative.SW_HIDE);
+            }
+            catch
+            {
+                // 窗口正在创建或销毁，下一轮尺寸变化还会再对一次
+            }
+        }
+
         if (!_loggedGeometry)
         {
             _loggedGeometry = true;
@@ -184,7 +208,8 @@ public sealed class WebViewHost : NativeControlHost
     private string CardGeometry()
     {
         if (_topLevel is not Window window) return "?";
-        var card = window.FindControl<Border>("RootSurface");
+        // 大圆角窗体的卡片刻在 SurfaceWindow 基类里，按名字找不到，直接取属性
+        var card = (window as SurfaceWindow)?.CardSurface ?? window.FindControl<Border>("RootSurface");
         if (card is null) return "?";
         var p = card.TranslatePoint(new Point(0, 0), window);
         return $"{card.Bounds.Width:0}x{card.Bounds.Height:0} at=({p?.X:0},{p?.Y:0}) r={card.CornerRadius.TopLeft:0}";
@@ -193,54 +218,51 @@ public sealed class WebViewHost : NativeControlHost
 
 #if MHH_WEBVIEW
     /// <summary>
-    /// 底边两个圆角交给网页自己裁。
+    /// 底边大圆角由外层 Avalonia 卡片来裁，网页这边只负责「让位 + 接色」。
     ///
-    /// 走过一次弯路：给 WebView2 的宿主窗口和网页子窗口 SetWindowRgn，形状是裁出来了，
-    /// 但在合成过的父窗口下面，区域挖出来的是个洞 —— 洞的位置没人重绘，底部两角变成
-    /// 黑色直角，边缘还是 1 位掩膜的台阶。原生窗口这条路走不通。
-    /// 改成网页侧 clip-path：网页渲染器自己带抗锯齿，圆角由它画。每层都单独裁一遍 ——
-    /// 3D 画面是 position:fixed 的 canvas，只靠 body 上的 clip-path 不一定管得住它。
-    /// 圆角外面那一小块由 html 底色兜住，必须和窗口底色一致（白天 #E6EAF1 / 夜晚 #07080C，
-    /// 也就是 BgBrush），否则那一小块会变成一个突兀的深色方块，看着还是直角。
+    /// 走过两次弯路：
+    /// 1) 给 WebView2 的宿主窗口和网页子窗口 SetWindowRgn —— 形状是裁出来了，但在合成过的
+    ///    父窗口下面，区域挖出来的洞没人重绘，底部两角变成黑色直角，边缘还是 1 位掩膜的台阶；
+    /// 2) 让网页自己 clip-path 裁圆角、圆角外那一小块涂卡片底色 —— 网页是裁圆了，可 WebView2
+    ///    原生子窗口本身还是方的，那几条被涂成近黑色的像素照样铺在桌面壁纸上，看着就是两个黑直角。
+    ///
+    /// 现在的分工：原生子窗口在底边让出一条（见 FloorPlanWebView.BottomBand），让出来的那块由
+    /// Avalonia 的圆角卡片自己去裁 —— 圆角是真的；网页把最下沿 26px 渐隐到同一条让位带的底色，
+    /// 两边一色、接缝看不出来。渐隐要够长：10px 那种短促的斜坡本身就是一条看得见的界线。
     /// 注入走两条路：文档创建时先塞一次（避免闪），导航完成后再执行一次兜底。
     /// </summary>
-    private const string PageCornerStyle = """
+    private const string PageEdgeScriptTemplate = """
         (function () {
           try {
             var install = function (tries) {
-              if (document.getElementById('mhh-corner')) return;
+              if (document.getElementById('mhh-edge')) return;
               var host = document.head || document.documentElement;
               if (!host) {
                 if (tries > 0) setTimeout(function () { install(tries - 1); }, 4);
                 return;
               }
-              // 网页窗口内缩了 1px 让出窗体描边，圆心正好落在卡片内层圆角（19）上，所以网页也取 19。
-              var clip = 'inset(0 round 0 0 19px 19px)';
+              // 三条规则：html 底色和原生让位带同色；页面最下沿 26px 渐隐到它（中段先走一半，
+              // 接近缓入，末端才彻底落成实色）；再给提示文字 / 悬浮按钮留出高度，别压在斜坡上。
+              // 不再对页面做 clip-path —— 网页裁掉的角，原生窗口照样是方的。
               var style = document.createElement('style');
-              style.id = 'mhh-corner';
-              // 两层保险：
-              //  1) clip-path 把 body / #app / #stage / 蒙层一起裁成下圆角（自带 8bit 抗锯齿）；
-              //  2) 两个 19px 的固定角罩盖住圆角外那块——页面布局若有横向溢出、或者 WebGL 画布
-              //     自己合成到外面去，clip 会失效，但角罩锚在视口上，永远盖得住。
-              style.textContent = 'html{--mhh-fill:#E6EAF1;background:#E6EAF1!important}'
-                + 'html[data-mhh-night]{--mhh-fill:#07080C;background:#07080C!important}'
-                + 'body,#app,#stage,#loading,.vignette,.device-overlay{clip-path:' + clip + '}'
-                + 'html::before,html::after{content:"";position:fixed;bottom:0;width:19px;height:19px;'
-                + 'z-index:2147483647;pointer-events:none}'
-                + 'html::before{left:0;background:radial-gradient(circle at 100% 0,transparent 18.5px,var(--mhh-fill) 19px)}'
-                + 'html::after{right:0;background:radial-gradient(circle at 0 0,transparent 18.5px,var(--mhh-fill) 19px)}';
+              style.id = 'mhh-edge';
+              style.textContent = 'html{background:__DAY__!important}'
+                + 'html[data-mhh-night]{background:__NIGHT__!important}'
+                + 'body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:26px;'
+                + 'z-index:2147483647;pointer-events:none;'
+                + 'background:linear-gradient(to bottom,__DAY_STOPS__)}'
+                + 'html[data-mhh-night] body::after{'
+                + 'background:linear-gradient(to bottom,__NIGHT_STOPS__)}';
               host.appendChild(style);
 
-              // 网页主题挂在 body[data-theme] 上：跟着它把 html 底色换成对应的窗口底色。
-              // 必须 !important（而且用行内 !important）：index.html 自己也写了一条
-              // html{background:#05070d}，我们的样式是在文档创建时抢先插进去的、排在它前面，
-              // 不带 !important 就会被那条深色盖掉——圆角外面那块又变回深色方块。
+              // 网页主题挂在 body[data-theme] 上：跟着它把 html 标记成昼夜，底色和渐隐色自动换。
+              // 必须 !important：index.html 自己也写了 html{background:#05070d}，
+              // 我们的样式是在文档创建时抢先插进去的、排在它前面，不带 !important 会被那条深色盖掉。
               var sync = function () {
                 var root = document.documentElement;
                 var night = document.body && document.body.getAttribute('data-theme') === 'night';
                 if (night) root.setAttribute('data-mhh-night', '');
                 else root.removeAttribute('data-mhh-night');
-                root.style.setProperty('background', night ? '#07080C' : '#E6EAF1', 'important');
               };
               var watch = function () {
                 sync();
@@ -259,40 +281,51 @@ public sealed class WebViewHost : NativeControlHost
             };
             install(50);
 
-            // 诊断：不管样式是不是已经插过，都把关键元素的实测几何 / 裁切 / 底色报回日志。
+            // 诊断：样式在不在、底色取到什么、视口多大，都写回 web3d.log。
             var report = function () {
-              var sel = ['body', '#app', '#stage', '#loading', '.vignette', '.device-overlay'];
-              var parts = sel.map(function (s) {
-                var e = document.querySelector(s);
-                if (!e) return s + ':-';
-                var r = e.getBoundingClientRect(), cs = getComputedStyle(e);
-                return s + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.x) + ',' + Math.round(r.y)
-                  + ' clip=' + cs.clipPath + ' bg=' + cs.backgroundColor;
-              });
               var h = getComputedStyle(document.documentElement);
-              var st = document.getElementById('mhh-corner');
+              var st = document.getElementById('mhh-edge');
               var rules = st && st.sheet ? st.sheet.cssRules.length : -1;
               return 'vw=' + window.innerWidth + 'x' + window.innerHeight
-                + ' htmlBg=' + h.backgroundColor + ' rules=' + rules
-                + ' | ' + parts.join(' | ');
+                + ' htmlBg=' + h.backgroundColor
+                + ' night=' + document.documentElement.hasAttribute('data-mhh-night')
+                + ' rules=' + rules;
             };
             return report();
           } catch (e) { return 'err:' + e; }
         })();
         """;
 
-    /// <summary>导航完成后补一遍圆角样式，顺手把结果写进日志（拿不到就等于没生效）。</summary>
-    private async Task ApplyPageCornerAsync()
+    private static readonly string PageEdgeScript = PageEdgeScriptTemplate
+        .Replace("__DAY__", FloorPlanWebBackdrop.BandDayHex)
+        .Replace("__NIGHT__", FloorPlanWebBackdrop.BandNightHex)
+        .Replace("__DAY_STOPS__", FadeStops(FloorPlanWebBackdrop.BandDayHex))
+        .Replace("__NIGHT_STOPS__", FadeStops(FloorPlanWebBackdrop.BandNightHex));
+
+    /// <summary>
+    /// 底沿渐隐的色标：全透明起步，34% 处才走掉四分之一，最下沿才是实色。
+    /// 缓入方向必须是「起步慢、收尾快」——反过来（前面就吃掉大半透明度）会在渐隐的
+    /// 起点硬生生压出一条边，看着就是一道分割线。
+    /// </summary>
+    private static string FadeStops(string hex)
+    {
+        var color = Avalonia.Media.Color.Parse(hex);
+        var rgb = $"{color.R},{color.G},{color.B}";
+        return $"rgba({rgb},0) 0%,rgba({rgb},0.25) 34%,rgb({rgb}) 100%";
+    }
+
+    /// <summary>导航完成后补一遍底边接色样式，顺手把结果写进日志（拿不到就等于没生效）。</summary>
+    private async Task ApplyPageEdgeAsync()
     {
         if (_core is null) return;
         try
         {
-            var result = await _core.ExecuteScriptAsync(PageCornerStyle);
-            Log($"corner style: {result}");
+            var result = await _core.ExecuteScriptAsync(PageEdgeScript);
+            Log($"edge style: {result}");
         }
         catch (Exception ex)
         {
-            Log("corner style failed: " + ex.Message);
+            Log("edge style failed: " + ex.Message);
         }
     }
 #endif
@@ -302,7 +335,9 @@ public sealed class WebViewHost : NativeControlHost
         _disposed = false;   // 重新挂载时是一次新的生命周期
         var handle = base.CreateNativeControlCore(parent);
         Log($"native host created, hwnd=0x{handle.Handle:X}");
+        _hostHandle = handle.Handle;
 #if MHH_WEBVIEW
+        HideUntilFirstPaint();
         _ = InitializeAsync(handle.Handle);
 #else
         Failed?.Invoke(this, "当前平台暂不支持内嵌 3D 视图，请在 Windows 上使用。");
@@ -313,6 +348,8 @@ public sealed class WebViewHost : NativeControlHost
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
         _disposed = true;
+        _hostHandle = nint.Zero;
+        _awaitingFirstPaint = false;
 #if MHH_WEBVIEW
         try
         {
@@ -356,6 +393,49 @@ public sealed class WebViewHost : NativeControlHost
     }
 
 #if MHH_WEBVIEW
+    /// <summary>原生子窗口先藏起来，等网页有内容了再露出来（见 <see cref="_awaitingFirstPaint"/>）。</summary>
+    private void HideUntilFirstPaint()
+    {
+        if (_hostHandle == nint.Zero || _hostHandle == InvalidHandle) return;
+        _awaitingFirstPaint = true;
+        try
+        {
+            DesktopNative.ShowWindow(_hostHandle, DesktopNative.SW_HIDE);
+        }
+        catch (Exception ex)
+        {
+            Log("hide host failed: " + ex.Message);
+            _awaitingFirstPaint = false;
+        }
+    }
+
+    /// <summary>网页已经能画出东西了：把原生子窗口放出来，并补一次尺寸对齐。</summary>
+    private void RevealAfterFirstPaint()
+    {
+        if (!_awaitingFirstPaint) return;
+        _awaitingFirstPaint = false;
+        Log("reveal page");
+        if (_hostHandle == nint.Zero || _hostHandle == InvalidHandle) return;
+        try
+        {
+            DesktopNative.ShowWindow(_hostHandle, DesktopNative.SW_SHOWNOACTIVATE);
+            // 藏过一阵再露面，让 WebView2 自己把可见性重新走一遍，避免它以为画面还在后台
+            if (_controller is not null) _controller.IsVisible = true;
+        }
+        catch (Exception ex)
+        {
+            Log("reveal host failed: " + ex.Message);
+        }
+
+        UpdateBounds();
+    }
+
+    private async Task RevealFallbackAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(8));
+        RevealAfterFirstPaint();
+    }
+
     private async Task InitializeAsync(IntPtr hwnd)
     {
         try
@@ -408,6 +488,8 @@ public sealed class WebViewHost : NativeControlHost
 
             core.WebMessageReceived += (_, args) =>
             {
+                // 页面能发消息说明脚本跑起来了、遮罩也画上了，这时候露出来不会看到空白
+                RevealAfterFirstPaint();
                 try
                 {
                     MessageReceived?.Invoke(this, args.WebMessageAsJson);
@@ -423,12 +505,14 @@ public sealed class WebViewHost : NativeControlHost
                 Log(args.IsSuccess
                     ? $"navigation ok: {args.HttpStatusCode}"
                     : $"navigation failed: {args.WebErrorStatus} {args.HttpStatusCode}");
+                // 文档齐了也是一次可以露面的时机（万一路径上收不到消息）
+                if (args.IsSuccess) RevealAfterFirstPaint();
                 // 文档创建时那次注入拿不到 DOM 也没关系，这里 DOM 一定齐了，补上并记录结果
-                _ = ApplyPageCornerAsync();
+                _ = ApplyPageEdgeAsync();
             };
 
             // 每次文档创建都先把圆角样式插进去，页面自己的脚本跑之前就位
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(PageCornerStyle);
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(PageEdgeScript);
 
             _controller = controller;
             _core = core;
@@ -437,6 +521,8 @@ public sealed class WebViewHost : NativeControlHost
             Log($"bounds={Bounds.Width:0}x{Bounds.Height:0} scale={_topLevel?.RenderScaling ?? 0:0.00}");
 
             if (!string.IsNullOrWhiteSpace(InitialUrl)) core.Navigate(InitialUrl);
+            // 兜底：真收不到任何信号（页面报错、脚本没跑起来）也别一直藏着，八秒后照常显示
+            _ = RevealFallbackAsync();
             Ready?.Invoke(this, EventArgs.Empty);
         }
         catch (WebView2RuntimeNotFoundException)

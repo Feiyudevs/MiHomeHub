@@ -26,14 +26,11 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// <summary>毛玻璃开启时的模糊半径（DIP）：和设置面板那套一致。</summary>
     private const float GlassBlurDip = 32f;
 
-    /// <summary>
-    /// 桌面卡片的磨砂宿主外扩量（DIP）。必须是 0：宿主比卡片大一圈时，
-    /// 合成层会按「卡片 + 四周边距」整块采样再裁，裁切一旦有半个像素的偏差，
-    /// 卡片外就会露出一条错位的磨砂板（125% 缩放下尤其明显，用户所见即此）。
-    /// 宿主与卡片等大后，卡片外没有任何可绘制区域，也顺带让模糊只采卡片自己的背后画面。
-    /// 代价是原生投影（必须画在卡片外的余量里）暂时没有，需要时按「投影单独一层」再补。
-    /// </summary>
+    // 磨砂与卡窗等大，避免高 DPI 下采到卡外壁纸。只有下方的空心投影窗外扩。
     private const int HostMarginDip = 0;
+    private const int ShadowMarginDip = 72; // 48 模糊 + 18 下移 + 6 余量
+    private GlassBackdropHost? _shadow;
+    private long _retryShadowAt;
 
     private readonly Window _window;
     private readonly Border _card;
@@ -61,6 +58,18 @@ internal sealed class DesktopGlassFrame : IDisposable
         _handle = handle;
         _tag = tag;
         _ownerRestored = ownerRestored;
+        _window.ScalingChanged += OnCardScalingChanged;
+    }
+
+    private void OnCardScalingChanged(object? sender, EventArgs e)
+    {
+        // DPI 改变时外框像素数有可能保持不变，不能只等 WM_SIZE。
+        if (_closed || _host is null) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_closed || _host is null || _dragLite) return;
+            if (Sync()) RepinBehindOwner();
+        }, DispatcherPriority.Render);
     }
 
     /// <summary>
@@ -89,8 +98,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         _loggedGlass = null;
         if (!on)
         {
-            try { _host?.Dispose(); } catch { }
-            _host = null;
+            ReleaseHosts();
             // 系统关着期间不再尝试建宿主；恢复后由这里清掉再重建
             _failed = true;
             DesktopLog.Write($"[{_tag}] 系统透明效果关闭 → 摘掉玻璃宿主，改实心卡");
@@ -140,8 +148,7 @@ internal sealed class DesktopGlassFrame : IDisposable
                 }),
             };
             _host.SetBlur(DesktopPalette.GlassOn(DesktopHost.Look) ? GlassBlurDip : 0f);
-            // 外扩量为 0 时原生不会建投影层，这行只在将来改回带余量的宿主时才有意义
-            if (HostMarginDip > 0) _host.SetShadow(0.30f, 48f, 18f);
+            // 等磨砂宿主拿到 HWND 后再创建投影。
             return true;
         }
         catch (Exception ex)
@@ -232,20 +239,75 @@ internal sealed class DesktopGlassFrame : IDisposable
 
         if (!DesktopNative.IsWindowVisible(h))
         {
+            _shadow?.Hide();
             _host.Hide();
             return false;
         }
         if (DesktopNative.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0
             && cloaked != 0)
         {
-            _host.SuppressContent();
+            SuppressForHide();
             return false;
         }
 
         if (!DesktopNative.GetWindowRect(h, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return false;
-        var scale = _window.RenderScaling > 0 ? _window.RenderScaling : 1;
-        return _host.Sync(h, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+        var scale = CardScale(h);
+        var ok = _host.Sync(h, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
             scale, RadiusDip, 0u);
+        if (ok) SyncShadow(scale, seat: false);
+        else _shadow?.Hide();
+        return ok;
+    }
+
+    private double CardScale(nint h)
+    {
+        var dpi = DesktopNative.GetDpiForWindow(h);
+        return dpi > 0 ? dpi / 96d : (_window.RenderScaling > 0 ? _window.RenderScaling : 1);
+    }
+
+    // 顺序固定为卡片 → 等大磨砂 → 空心投影。以磨砂 HWND 作锚点，两个宿主不会争抢同一层。
+    private void SyncShadow(double scale, bool seat)
+    {
+        if (_host is null || Environment.TickCount64 < _retryShadowAt) return;
+        var anchor = _host.WindowHandle;
+        try
+        {
+            if (_shadow is null)
+            {
+                _shadow = new GlassBackdropHost(ShadowMarginDip, 0, hookOwner: false)
+                {
+                    ShadowOnly = true,
+                    ApplyGlobalAppearance = false,
+                };
+                _shadow.SetShadow(0.30f, 48f, 18f);
+            }
+            bool ok = seat
+                ? _shadow.SeatBehind(anchor, scale, RadiusDip)
+                : DesktopNative.GetWindowRect(anchor, out var r) &&
+                  _shadow.Sync(anchor, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, scale, RadiusDip, 0u);
+            if (ok) return;
+            DesktopLog.Write($"[{_tag}] 投影层挂载失败，保留磨砂并稍后重试");
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"[{_tag}] 投影层不可用，保留磨砂 {ex.Message}");
+        }
+        _retryShadowAt = Environment.TickCount64 + 5000;
+        ReleaseShadow();
+    }
+
+    private void ReleaseShadow()
+    {
+        try { _shadow?.Dispose(); } catch { /* 已销毁的投影不阻断玻璃宿主释放 */ }
+        _shadow = null;
+    }
+
+    private void ReleaseHosts()
+    {
+        ReleaseShadow();
+        _retryShadowAt = 0;
+        try { _host?.Dispose(); } catch { /* 关闭过程中宿主可能已销毁 */ }
+        _host = null;
     }
 
     /// <summary>
@@ -305,8 +367,11 @@ internal sealed class DesktopGlassFrame : IDisposable
         if (_closed || _host is null) return false;
         var h = _handle();
         if (h == nint.Zero) return false;
-        var scale = _window.RenderScaling > 0 ? _window.RenderScaling : 1;
-        return _host.SeatBehind(h, scale, RadiusDip);
+        var scale = CardScale(h);
+        var ok = _host.SeatBehind(h, scale, RadiusDip);
+        if (ok) SyncShadow(scale, seat: true);
+        else _shadow?.Hide();
+        return ok;
     }
 
     /// <summary>解除 cloak 后把磨砂打开，和卡片内容同一拍上屏。</summary>
@@ -316,6 +381,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         var h = _handle();
         if (h == nint.Zero) return;
         _host.PrimeForShow(h);
+        _shadow?.PrimeForShow(_host.WindowHandle);
     }
 
     /// <summary>
@@ -326,6 +392,7 @@ internal sealed class DesktopGlassFrame : IDisposable
     internal void SuppressForHide()
     {
         if (_closed) return;
+        _shadow?.SuppressContent();
         try { _host?.SuppressContent(); } catch { /* 宿主已销毁时没内容可关，收起流程继续 */ }
     }
 
@@ -334,13 +401,19 @@ internal sealed class DesktopGlassFrame : IDisposable
     {
         if (_closed) return;
         _host?.RepinBehindOwner();
+        _shadow?.RepinBehindOwner();
     }
 
     /// <summary>窗口自己的 WndProc 收到 WM_WINDOWPOSCHANGING 时转发，拖动时宿主才能同帧跟随。</summary>
     internal void FollowOwnerMove(nint lParam)
     {
         if (_closed || _dragLite) return;
-        try { _host?.FollowOwnerMove(lParam); } catch { }
+        try
+        {
+            _host?.FollowOwnerMove(lParam);
+            _shadow?.FollowOwnerMove(lParam);
+        }
+        catch { /* 位置落定后 Sync 会再次校正 */ }
     }
 
     /// <summary>
@@ -363,7 +436,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         _dragLite = true;
         try
         {
-            if (UsesNativeGlass) _host!.SuppressContent();
+            if (UsesNativeGlass) SuppressForHide();
             else DesktopEmbed.ClearAcrylic(h);
         }
         catch { }
@@ -388,6 +461,7 @@ internal sealed class DesktopGlassFrame : IDisposable
                 // 「拖动期间窗口被别的程序盖过 → 采样冻结」的情况。
                 Sync();
                 _host!.EnsureContentVisible();
+                _shadow?.EnsureContentVisible();
                 _host.RefreshBackdropSampling("drag-end");
                 RepinBehindOwner();
             }
@@ -409,8 +483,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         if (_closed) return;
         var wasGlassy = _host != null;
         _failed = true;
-        try { _host?.Dispose(); } catch { }
-        _host = null;
+        ReleaseHosts();
         if (wasGlassy) DesktopLog.Write($"[{_tag}] 原生玻璃不可用，回退窗口级亚克力 reason={reason}");
         ApplyChrome();
     }
@@ -418,7 +491,7 @@ internal sealed class DesktopGlassFrame : IDisposable
     public void Dispose()
     {
         _closed = true;
-        try { _host?.Dispose(); } catch { }
-        _host = null;
+        _window.ScalingChanged -= OnCardScalingChanged;
+        ReleaseHosts();
     }
 }

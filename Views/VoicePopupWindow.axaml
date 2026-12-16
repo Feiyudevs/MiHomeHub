@@ -5,7 +5,7 @@
         x:Class="MiHomeHub.Views.VoicePopupWindow"
         x:DataType="vm:MainViewModel"
         Title="小爱同学"
-        Width="436"
+        Width="516"
         SizeToContent="Height"
         SystemDecorations="None"
         CanResize="False"
@@ -22,8 +22,9 @@
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml"/>
     </Window.Styles>
 
-    <!-- 四周留 18px 透明边给卡片投影；卡片本体仍是小爱浮层那套样式，只是换成一个独立窗口来承载 -->
-    <Grid Margin="18">
+    <!-- 四周留 58px 透明边给卡片投影（大弹窗档，Themes/WindowTokens.axaml）：面板自带 0 12 28 的投影，
+         留白不够会被窗口边切成硬边；卡片本体仍是小爱浮层那套样式，只是换成一个独立窗口来承载 -->
+    <Grid Margin="58">
         <views:VoicePanelView x:Name="Panel" PopupMode="True"/>
     </Grid>
 </Window>

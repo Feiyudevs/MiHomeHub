@@ -125,3 +125,7 @@ temp/
 *-out.txt
 *-check-*.txt
 room-verify*.txt
+diag-*.png
+web3d/plan.local.json
+Glass.exp
+Glass.lib

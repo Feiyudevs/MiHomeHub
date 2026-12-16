@@ -36,6 +36,29 @@
         <Style Selector="Button.DskPick:pressed /template/ Border#Pk">
             <Setter Property="Background" Value="#3AFFFFFF" />
         </Style>
+        <!-- 音箱右边那枚「小爱同学」：音箱胶囊同一档玻璃底与描边，只多一枚声纹图标；
+             面板开着时描边转主色、图标与文字跟着上色，一眼看出这块面板归谁。
+             规则与音箱胶囊逐条对齐（只换成自己那层 Border#Ai），两枚胶囊手感一致 -->
+        <Style Selector="Button.DskPick:pointerover /template/ Border#Ai">
+            <Setter Property="Background" Value="#2EFFFFFF" />
+        </Style>
+        <Style Selector="Button.DskPick Border#Ai">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DskPick:pressed /template/ Border#Ai">
+            <Setter Property="Background" Value="#3AFFFFFF" />
+        </Style>
+        <Style Selector="Button.DskPick.on Border#Ai">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.DskPick.on TextBlock.AiText">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
 
         <!-- 主播放键：40 圆 + 主题色实底，是这块卡唯一的强色块，其余键都让位给它 -->
         <Style Selector="Button.DskPlay">
@@ -153,7 +176,11 @@
             <Panel IsVisible="{Binding IsLoading}" ClipToBounds="True">
                 <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
-                        <Border Classes="DskSkelPill" Width="156" Height="28" HorizontalAlignment="Left" />
+                        <!-- 两枚占位：音箱胶囊 + 小爱同学入口，形状与真内容那一行对得上 -->
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left">
+                            <Border Classes="DskSkelPill" Width="132" Height="28" />
+                            <Border Classes="DskSkelPill" Width="86" Height="28" />
+                        </StackPanel>
                         <!-- 加载期也要能关掉这块分区：菜单键落在真内容同一个位置（右上角） -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
                                     VerticalAlignment="Top" HorizontalAlignment="Right">
@@ -220,10 +247,10 @@
                        IsVisible="{Binding IsEmpty}" />
 
             <StackPanel Spacing="10" IsVisible="{Binding ShowControls}">
-                <!-- ===== 音响：一行胶囊，只留房间、名称和下拉箭头；菜单收进卡片右上角 ===== -->
-                <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
+                <!-- ===== 音响：一行胶囊，只留房间、名称和下拉箭头；右边紧跟小爱同学入口，菜单收进卡片右上角 ===== -->
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" VerticalAlignment="Top">
                     <Button Classes="DskPick" Click="OnSpeakerClick" ToolTip.Tip="更换控制的音箱"
-                            HorizontalAlignment="Left" MaxWidth="260">
+                            HorizontalAlignment="Left" MaxWidth="176">
                         <Border Name="Pk" CornerRadius="14" Height="28" Padding="9,0,8,0"
                                 Background="{DynamicResource DskCardBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
@@ -233,11 +260,11 @@
                                 <Border Classes="RoomTag"
                                         IsVisible="{Binding SpeakerRoom, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                                     <TextBlock Text="{Binding SpeakerRoom}" FontSize="10.5"
-                                               MaxWidth="52" TextTrimming="CharacterEllipsis"
+                                               MaxWidth="36" TextTrimming="CharacterEllipsis"
                                                Foreground="{DynamicResource DskText2Brush}" />
                                 </Border>
                                 <TextBlock Text="{Binding SpeakerName}" FontSize="12.5"
-                                           MaxWidth="150" TextTrimming="CharacterEllipsis"
+                                           MaxWidth="88" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Foreground="{DynamicResource DskTextBrush}" />
                                 <!-- 下拉箭头：这一行是「换音箱」的入口 -->
@@ -252,7 +279,25 @@
                             </StackPanel>
                         </Border>
                     </Button>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4"
+                    <!-- 小爱同学：紧挨音箱胶囊右侧，点开就是主界面同一块指令面板。
+                         贴桌面窗是 NOACTIVATE，输入框拿不到键盘焦点，所以面板一直是独立小窗（见 DesktopVoiceWindow），
+                         这里只当入口；面板开着时这枚胶囊描边转主色。 -->
+                    <Button Grid.Column="1" Classes="DskPick" Classes.on="{Binding IsVoicePanelOpen}"
+                            HorizontalAlignment="Left" Margin="6,0,0,0"
+                            Click="OnVoiceClick" ToolTip.Tip="小爱同学：输入一句话，下发到这台音箱">
+                        <Border Name="Ai" CornerRadius="14" Height="28" Padding="9,0,10,0"
+                                Background="{DynamicResource DskCardBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <controls:VoiceBars Width="13" Height="12" VerticalAlignment="Center"
+                                                    BarBrush="{DynamicResource Accent2Brush}" />
+                                <TextBlock Classes="AiText" Text="小爱同学" FontSize="12"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource DskTextBrush}" />
+                            </StackPanel>
+                        </Border>
+                    </Button>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4"
                                 VerticalAlignment="Top" HorizontalAlignment="Right">
                         <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
                                  Margin="0,6,0,0"

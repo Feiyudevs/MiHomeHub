@@ -561,4 +561,10 @@ public class DialogPopup : ContentControl
 
     /// <summary>走宿主给的关闭命令，让遮罩点击与右上角按钮落在同一个出口。</summary>
     public void Close() => CloseCommand?.Execute(null);
+
+    /// <summary>
+    /// 正文滚回顶部。独立弹窗窗体被复用（字段缓存、下次直接 Show）时 IsOpen 不会翻，
+    /// 宿主在每次打开 / 切换分类后主动调一次。
+    /// </summary>
+    public void ScrollToTop() => ResetScroll();
 }

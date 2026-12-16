@@ -3,6 +3,7 @@
 
 using System;
 using System.ComponentModel;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -27,12 +28,11 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _disposed;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
-        bool secondLens = false, bool autoStart = true, int startDelayMs = 0,
-        CameraLinkMode linkMode = CameraLinkMode.Auto)
+        bool secondLens = false, bool autoStart = true, Action<CancellationToken>? beforeRemoteOpen = null)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
-        LinkMode = linkMode;
         SecondLens = secondLens;
+        BeforeRemoteOpen = beforeRemoteOpen;
         IsUserStopped = startStopped;
         // 摄像头台数多于同时在播的预算时，排在后面的格子先不开播，等用户自己点（点哪路就挤掉一路）
         IsQueued = !startStopped && !autoStart;
@@ -59,27 +59,22 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
             Lens.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(CameraLensSwitch.Visible))
+                {
                     OnPropertyChanged(nameof(ShowLensSwitch));
+                    OnPropertyChanged(nameof(ShowLensToggle));
+                }
             };
         }
-        // 上次没停过的自动开播；上次停着的留一枚播放键，等用户自己点
-        if (!startStopped && autoStart && Device.IsOnline) _ = StartCameraLiveDelayed(startDelayMs);
-    }
-
-    /// <summary>
-    /// 错峰自动开播：远端几路同时开，等于几路同时往同一个 CGNAT 打洞、互相抢映射，
-    /// 常常一路接上、另一路超时。排在前面的立刻开，后面的各隔一会儿再开。
-    /// </summary>
-    private async Task StartCameraLiveDelayed(int delayMs)
-    {
-        if (delayMs > 0)
+        // 开始等待远程握手前就占用这格，计入播放上限，也能立即响应全部停止。
+        if (!startStopped && autoStart && Device.IsOnline)
         {
-            await Task.Delay(delayMs);
-            // 等这一会儿的工夫用户可能已经点了停 / 让位给别人，别又把它拉起来
-            if (_disposed || IsUserStopped || IsQueued || IsYielded
-                || IsCameraLive || IsCameraConnecting) return;
+            if (beforeRemoteOpen != null && !SecondLens && CameraPlayerHost.IsOpenFor(Did))
+            {
+                IsYielded = true;
+                _resumeAfterYield = true;
+            }
+            else _ = StartCameraLive();
         }
-        await StartCameraLive();
     }
 
     /// <summary>这一格的设置键：双摄两路各记各的（静音、停着），流名天然唯一。</summary>
@@ -90,6 +85,9 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     /// <summary>这一路是用户自己点开的：预算不够时先停自动开的那几路，不抢用户刚点的。</summary>
     public bool IsUserStarted { get; set; }
+
+    /// <summary>后台恢复不能抢占已经在播的画面，只有手动点播才能让别的格子排队。</summary>
+    internal Func<bool>? HasFreeSlot { get; set; }
 
     // ===== 大屏这一格自己的状态 =====
 
@@ -131,7 +129,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     public bool ShowPlayPrompt => (IsUserStopped || IsQueued) && !IsYielded;
 
     /// <summary>想播但没播起来（离线 / 取流失败 / 中途断流）：给原因和重试。</summary>
-    public bool ShowFailure => !IsYielded && !IsUserStopped && !IsCameraLive && (!IsOnline || CameraLiveHint.Length > 0);
+    public bool ShowFailure => !IsYielded && !IsUserStopped && !IsQueued && !IsStreaming
+        && (!IsOnline || CameraLiveError.Length > 0);
 
     /// <summary>大屏判断这一屏需要放行防火墙：失败格子在「重试」左边挂一枚「放行」。</summary>
     [ObservableProperty]
@@ -141,7 +140,10 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>大屏正在等管理员确认：每一格的放行键一起置灰。</summary>
     [ObservableProperty] private bool _firewallBusy;
 
-    public bool ShowFirewallAllow => FirewallAllowOffered && ShowFailure && IsOnline;
+    internal bool HasLocalFailure => ShowFailure && IsOnline
+        && OpenDiagnosis is { LocalConnectionFailed: true } or { FirewallSuspect: true };
+
+    public bool ShowFirewallAllow => FirewallAllowOffered && HasLocalFailure;
 
     /// <summary>大屏统一的一键放行：格子上的按钮转给它，所有失败格子一起重连。</summary>
     public Func<Task>? AllowFirewallAsync { get; set; }
@@ -149,7 +151,8 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     [RelayCommand]
     private Task AllowFirewall() => AllowFirewallAsync?.Invoke() ?? Task.CompletedTask;
 
-    public string FailureText => !IsOnline ? "设备离线，恢复联网后会自动重连" : CameraLiveHint;
+    public string FailureText => !IsOnline ? "设备离线，恢复联网后会自动重连"
+        : OpenDiagnosis?.Text ?? CameraLiveError;
 
     /// <summary>底栏那行小字：在线 / 连接中 / 分辨率帧率 / 已停止 / 失败原因。</summary>
     public string StatusText =>
@@ -158,12 +161,18 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         IsCameraLive ? (string.IsNullOrEmpty(CameraLiveBadge) ? "播放中" : CameraLiveBadge) :
         IsUserStopped ? "已停止" :
         IsQueued ? "未开播，点播放" :
-        string.IsNullOrEmpty(CameraLiveHint) ? "未打开" : CameraLiveHint;
+        ShowFailure ? OpenDiagnosis?.Title ?? "连接失败" : "未打开";
 
     public bool ShowLiveBadges => HasVideo && !IsYielded;
 
     /// <summary>镜头切换键：双摄才露；第二颗镜头那格不露（两路本来就都在屏上），让位给独立窗时也不露。</summary>
     public bool ShowLensSwitch => Lens.Visible && !SecondLens && !IsYielded;
+
+    /// <summary>
+    /// 双镜头开关：切换键开着也留着这枚，再点一下把切换键收起来——型号认不全，用户自己决定；
+    /// 第二颗镜头那格与让位给独立窗时不露。
+    /// </summary>
+    public bool ShowLensToggle => Device.IsCamera && !SecondLens && !IsYielded;
 
     /// <summary>格子右上角的云台开关：真出画面、单摄主镜头才给；第二颗镜头不归云台管。</summary>
     public bool ShowPtzToggle => HasVideo && !SecondLens && !IsYielded;
@@ -183,7 +192,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     [RelayCommand]
     private void TogglePlay()
     {
-        if (IsYielded) return;      // 正在独立窗里播：这里再点就是重复解一路
+        if (_disposed || IsYielded) return;
 
         if (IsCameraLive || IsCameraConnecting)
         {
@@ -193,14 +202,9 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
             return;
         }
 
-        SetUserStopped(false);
-        // 用户自己点的这一路：预算不够时先挤掉自动开的那几路，不挤它
-        IsQueued = false;
-        IsUserStarted = true;
-        AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
         // 「离线」只是上一次同步留下的状态，可能已经旧了：照样去连，
         // 连不上格子里会写明原因，别让播放键点了像没反应
-        _ = StartCameraLive();
+        PlayRequested();
     }
 
     /// <summary>这一路现在要不要播着（正在连也算）：大屏「全部停止」时据此挑该停的。</summary>
@@ -212,7 +216,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// </summary>
     public void PlayFromWall()
     {
-        if (IsYielded || IsStreamingNow || !Device.IsOnline) return;
+        if (Device.IsOnline) PlayRequested();
+    }
+
+    private void PlayRequested()
+    {
+        if (_disposed || IsYielded || IsStreamingNow) return;
         SetUserStopped(false);
         IsQueued = false;
         IsUserStarted = true;
@@ -223,27 +232,15 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>大屏「全部停止」：把正在播的这一路停下并记成停着，下次打开还是停着。</summary>
     public void StopFromWall()
     {
-        if (IsYielded || !IsStreamingNow) return;
+        if (IsYielded || (!IsStreamingNow && !RecoverOnNetworkChange)) return;
         StopCameraLive();
         SetUserStopped(true);
         AppSettingsStore.SetCameraWallStopped(SettingsKey, true);
     }
 
-    /// <summary>失败后的重试：把这一路从画面源摘掉重补（放掉可能卡住的旧 P2P 会话），再连一次。</summary>
+    /// <summary>失败后刷新该路登记，保留同一台在其他窗口已打开的画面。</summary>
     [RelayCommand]
-    private void Retry()
-    {
-        if (IsYielded || !Device.IsOnline) return;
-        SetUserStopped(false);
-        IsQueued = false;
-        IsUserStarted = true;
-        AppSettingsStore.SetCameraWallStopped(SettingsKey, false);
-        if (!IsCameraLive && !IsCameraConnecting)
-        {
-            CameraGo2Rtc.ResetStream(StreamName);
-            _ = StartCameraLive();
-        }
-    }
+    private void Retry() => PlayFromWall();
 
     // ===== 静音 =====
 
@@ -308,10 +305,26 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     // ===== 设备状态 =====
 
+    /// <summary>只恢复明确遇到连接故障的格子。权限、开流被拒、手动暂停都不能因换网而重试。</summary>
+    internal void RetryAfterNetworkChange()
+    {
+        if (_disposed || !CanRecoverNetwork(IsOnline, IsStreaming, IsUserStopped, IsQueued, IsYielded, RecoverOnNetworkChange)) return;
+        if (HasFreeSlot?.Invoke() == false) return;
+        _ = RestartCameraLive();
+    }
+
+    internal static bool CanRecoverNetwork(bool online, bool streaming, bool stopped, bool queued,
+        bool yielded, bool transportFailed)
+        => online && !streaming && !stopped && !queued && !yielded && transportFailed;
+
     private void OnDeviceChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_disposed) return;
         switch (e.PropertyName)
         {
+            case nameof(MijiaDevice.LocalIp):
+                RetryAfterNetworkChange();
+                break;
             case nameof(MijiaDevice.IsOnline):
                 OnPropertyChanged(nameof(IsOnline));
                 OnPropertyChanged(nameof(StatusText));
@@ -322,9 +335,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 if (Device.IsOnline && !IsUserStopped && !IsQueued && !IsYielded &&
                     !IsCameraLive && !IsCameraConnecting)
                 {
-                    // 离线期间画面源里可能还挂着半条会话，先摘掉再重补
-                    CameraGo2Rtc.ResetStream(StreamName);
-                    _ = StartCameraLive();
+                    if (HasFreeSlot?.Invoke() == false)
+                    {
+                        IsQueued = true;
+                        break;
+                    }
+                    _ = RestartCameraLive();
                 }
                 break;
             case nameof(MijiaDevice.Name):
@@ -401,6 +417,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(StatusText));
                 break;
             case nameof(CameraLiveBadge):
+            case nameof(CameraLiveError):
             case nameof(CameraLiveHint):
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(ShowFailure));

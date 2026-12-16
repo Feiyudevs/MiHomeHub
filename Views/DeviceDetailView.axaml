@@ -2353,7 +2353,7 @@
                                     <Border IsVisible="{Binding CameraCloud}"
                                             CornerRadius="6" Padding="7,3"
                                             Background="#B3101116" BorderThickness="1" BorderBrush="#2EFFFFFF"
-                                            ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                            ToolTip.Tip="通过云端连接摄像头">
                                         <TextBlock Text="云端监控" FontSize="10.5" Foreground="#9BC4FF" />
                                     </Border>
                                 </StackPanel>
@@ -2441,6 +2441,36 @@
                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Border>
                                     </Grid>
+                                </Border>
+
+                                <!-- 物理变焦：在播 + 用户给这台开了才出现，压在云台盘上方 -->
+                                <Border Name="ZoomPad" Classes="CamPtz" Classes.PtzShown="{Binding Zoom.Visible}"
+                                        HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                        Margin="10,10,10,106" CornerRadius="14" Padding="4"
+                                        Background="#7A0E1014" BorderThickness="1" BorderBrush="#33FFFFFF"
+                                        IsVisible="{Binding Zoom.Visible}">
+                                    <StackPanel Spacing="2">
+                                        <Border Classes="CamPtzKey" Width="24" Height="24"
+                                                Background="{DynamicResource CamPtzKeyBrush}" Tag="in" Cursor="Hand"
+                                                PointerPressed="OnZoomPressed" PointerReleased="OnZoomReleased"
+                                                PointerCaptureLost="OnZoomCaptureLost">
+                                            <Path Data="M0,4 H8 M4,0 V8" Width="8" Height="8" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.5"
+                                                  StrokeLineCap="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <TextBlock Text="{Binding Zoom.LevelText}" FontSize="10.5"
+                                                   Foreground="#D9DCE4" HorizontalAlignment="Center" />
+                                        <Border Classes="CamPtzKey" Width="24" Height="24"
+                                                Background="{DynamicResource CamPtzKeyBrush}" Tag="out" Cursor="Hand"
+                                                PointerPressed="OnZoomPressed" PointerReleased="OnZoomReleased"
+                                                PointerCaptureLost="OnZoomCaptureLost">
+                                            <Path Data="M0,4 H8" Width="8" Height="8" Stretch="None"
+                                                  Stroke="{DynamicResource CamPtzGlyphBrush}" StrokeThickness="1.5"
+                                                  StrokeLineCap="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </StackPanel>
                                 </Border>
 
                             </Panel>
@@ -2692,7 +2722,7 @@
                                     IsVisible="{Binding CameraNotice.CanAutoFix}"
                                     Command="{Binding FixCameraFirewallCommand}" />
                             <Button Classes="BtnPrimary" Height="30" Padding="14,0" FontSize="12.5"
-                                    HorizontalAlignment="Left" Content="去修改观看方式"
+                                    HorizontalAlignment="Left" Content="打开摄像头设置"
                                     IsVisible="{Binding CameraNoticeShowSettings}"
                                     Command="{Binding OpenCameraSettingsCommand}" />
                         </StackPanel>

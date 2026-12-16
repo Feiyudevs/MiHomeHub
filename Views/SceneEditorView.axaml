@@ -108,16 +108,13 @@
             <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
         </Style>
 
-        <!-- 执行顺序卡片的行首图标：有真机图直接摆图，没有就垫一枚淡底圆角方片画矢量图标。
+        <!-- 执行顺序卡片的行首图标：直接摆真机图 / 线稿，不再垫圆角方框。
              与设备卡共用同一套图标语义（DeviceIconConverter / SceneRowIconConverter），
              深浅主题都靠 DynamicResource，不写死颜色。 -->
         <Style Selector="Border.RowIco">
             <Setter Property="Width" Value="34" />
             <Setter Property="Height" Value="34" />
-            <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Background" Value="Transparent" />
         </Style>
         <Style Selector="Path.RowIco">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
@@ -125,6 +122,38 @@
         <!-- 延时卡的时钟跟左侧琥珀标线、标题保持同一套警示色 -->
         <Style Selector="Path.RowIco.amber">
             <Setter Property="Stroke" Value="{DynamicResource AmberBrush}" />
+        </Style>
+
+        <!-- 设备名：带 payload.did 的动作行点一下换设备（次要操作，不铺底色，
+             悬停只把文字提到主色；其它动作行保持普通文字、不可点） -->
+        <Style Selector="Button.RowTitle">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.RowTitle TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.RowTitle:disabled">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.RowTitle.pick">
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.RowTitle.pick:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
         <!-- 三级选择器容器：比卡片更浅一档的内嵌面板 -->
@@ -649,11 +678,17 @@
                                         <Grid ColumnDefinitions="*,Auto">
                                             <StackPanel Spacing="2" VerticalAlignment="Center"
                                                         Margin="0,0,10,0">
-                                                <TextBlock Text="{Binding Title}" FontSize="13"
-                                                           FontWeight="Normal"
-                                                           IsVisible="{Binding IsRealAction}"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           Foreground="{DynamicResource TextBrush}" />
+                                                <!-- 设备名可点：点一下换一台设备（场景 / 通知等非设备行只是普通标题） -->
+                                                <Button Classes="RowTitle" Classes.pick="{Binding CanReplaceDevice}"
+                                                        IsVisible="{Binding IsRealAction}"
+                                                        IsEnabled="{Binding CanReplaceDevice}"
+                                                        Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).PickSceneRowDeviceCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        ToolTip.Tip="{Binding DevicePickTip}">
+                                                    <TextBlock Text="{Binding Title}" FontSize="13"
+                                                               FontWeight="Normal"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </Button>
                                                 <StackPanel Orientation="Horizontal" Spacing="6"
                                                             IsVisible="{Binding IsDelay}">
                                                     <Grid Width="12" Height="12" VerticalAlignment="Center">
@@ -678,48 +713,59 @@
                                                            Foreground="{DynamicResource DangerBrush}" />
                                             </StackPanel>
 
-                                            <!-- 延时秒数：胶囊步进器（−  180秒  +），与属性数值同一个控件 -->
-                                            <ctl:NumberStepper Grid.Column="1" HorizontalAlignment="Left"
-                                                               VerticalAlignment="Center"
-                                                               IsVisible="{Binding IsDelay}"
-                                                               Value="{Binding DelaySeconds, Mode=TwoWay}"
-                                                               Minimum="0" Maximum="86400" Step="10" Unit="秒" />
+                                            <!-- 右侧：属性胶囊 + 取值控件。胶囊只在设备属性单值行出现，
+                                                 换属性后同一位置换成另一套控件（开关 / 步进器 / 下拉 / 输入框） -->
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                                        VerticalAlignment="Center">
+                                                <ctl:OptionPicker Compact="True" Pill="True" ShowMeta="False" VerticalAlignment="Center"
+                                                                  IsVisible="{Binding HasPropertySwitch}"
+                                                                  ToolTip.Tip="切换这一步要写的属性"
+                                                                  Options="{Binding PropertyOptions}"
+                                                                  SelectedValue="{Binding SelectedPropertyKey, Mode=TwoWay}" />
 
-                                            <!-- 场景启停 -->
-                                            <ToggleButton Grid.Column="1" Classes="Switch"
-                                                          VerticalAlignment="Center"
-                                                          IsVisible="{Binding IsSceneToggle}"
-                                                          IsChecked="{Binding ToggleEnabled, Mode=TwoWay}" />
+                                                <!-- 延时秒数：胶囊步进器（−  180秒  +），与属性数值同一个控件 -->
+                                                <ctl:NumberStepper HorizontalAlignment="Left"
+                                                                   VerticalAlignment="Center"
+                                                                   IsVisible="{Binding IsDelay}"
+                                                                   Value="{Binding DelaySeconds, Mode=TwoWay}"
+                                                                   Minimum="0" Maximum="86400" Step="10" Unit="秒" />
 
-                                            <!-- 设备属性（单值） -->
-                                            <Panel Grid.Column="1" VerticalAlignment="Center"
-                                                   IsVisible="{Binding HasSingleValue}">
+                                                <!-- 场景启停 -->
                                                 <ToggleButton Classes="Switch"
-                                                              IsVisible="{Binding Primary.IsBool}"
-                                                              IsChecked="{Binding Primary.BoolValue, Mode=TwoWay}" />
-                                            <!-- 数值步进器：− 数值 单位 +，和详情页、添加动作弹窗用同一个控件 -->
-                                            <ctl:NumberStepper IsVisible="{Binding Primary.IsNumber}"
-                                                               HorizontalAlignment="Left"
-                                                               Value="{Binding Primary.NumValue, Mode=TwoWay}"
-                                                               Minimum="{Binding Primary.Min}"
-                                                               Maximum="{Binding Primary.Max}"
-                                                               Step="{Binding Primary.Step}"
-                                                               Unit="{Binding Primary.Unit}" />
-                                                <ctl:OptionPicker IsVisible="{Binding Primary.IsOption}" Width="140"
-                                                                  VerticalAlignment="Center"
-                                                                  Options="{Binding Primary.OptionItems}"
-                                                                  SelectedValue="{Binding Primary.OptionValue, Mode=TwoWay}" />
-                                                <TextBox IsVisible="{Binding Primary.IsText}" Width="140" Height="32"
-                                                         Text="{Binding Primary.TextValue, Mode=TwoWay}" />
-                                            </Panel>
+                                                              VerticalAlignment="Center"
+                                                              IsVisible="{Binding IsSceneToggle}"
+                                                              IsChecked="{Binding ToggleEnabled, Mode=TwoWay}" />
 
-                                            <!-- 执行场景：标题/说明在左、场景下拉在右，同一行。
-                                                 走自绘 OptionPicker（原生 ComboBox 滚轮会误选） -->
-                                            <ctl:OptionPicker Grid.Column="1" Classes="wide" Width="200"
-                                                              HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                              IsVisible="{Binding IsSceneRun}"
-                                                              Options="{Binding SceneOptions}"
-                                                              SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                                                <!-- 设备属性（单值） -->
+                                                <Panel VerticalAlignment="Center"
+                                                       IsVisible="{Binding HasSingleValue}">
+                                                    <ToggleButton Classes="Switch"
+                                                                  IsVisible="{Binding Primary.IsBool}"
+                                                                  IsChecked="{Binding Primary.BoolValue, Mode=TwoWay}" />
+                                                <!-- 数值步进器：− 数值 单位 +，和详情页、添加动作弹窗用同一个控件 -->
+                                                <ctl:NumberStepper IsVisible="{Binding Primary.IsNumber}"
+                                                                   HorizontalAlignment="Left"
+                                                                   Value="{Binding Primary.NumValue, Mode=TwoWay}"
+                                                                   Minimum="{Binding Primary.Min}"
+                                                                   Maximum="{Binding Primary.Max}"
+                                                                   Step="{Binding Primary.Step}"
+                                                                   Unit="{Binding Primary.Unit}" />
+                                                    <ctl:OptionPicker IsVisible="{Binding Primary.IsOption}" Width="140"
+                                                                      VerticalAlignment="Center"
+                                                                      Options="{Binding Primary.OptionItems}"
+                                                                      SelectedValue="{Binding Primary.OptionValue, Mode=TwoWay}" />
+                                                    <TextBox IsVisible="{Binding Primary.IsText}" Width="140" Height="32"
+                                                             Text="{Binding Primary.TextValue, Mode=TwoWay}" />
+                                                </Panel>
+
+                                                <!-- 执行场景：标题/说明在左、场景下拉在右，同一行。
+                                                     走自绘 OptionPicker（原生 ComboBox 滚轮会误选） -->
+                                                <ctl:OptionPicker Classes="wide" Width="200"
+                                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                                  IsVisible="{Binding IsSceneRun}"
+                                                                  Options="{Binding SceneOptions}"
+                                                                  SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                                            </StackPanel>
                                         </Grid>
 
                                         <!-- 设备属性（多值，少见）：逐行列出 -->
@@ -832,9 +878,7 @@
                                 <Border Classes="TrigRow">
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
                                         <Border Width="30" Height="30" CornerRadius="9"
-                                                VerticalAlignment="Center" Margin="0,0,10,0"
-                                                Background="{DynamicResource Surface4Brush}"
-                                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                                                VerticalAlignment="Center" Margin="0,0,10,0">
                                             <Panel>
                                                 <!-- Path 先收到线稿实际大小，再由 16 方框居中（直接给 Path 定尺寸会贴左上角） -->
                                                 <Panel Width="16" Height="16"
@@ -859,11 +903,17 @@
                                             <Grid ColumnDefinitions="*,Auto">
                                                 <StackPanel Spacing="2" VerticalAlignment="Center"
                                                             Margin="0,0,10,0">
-                                                    <TextBlock Text="{Binding Title}" FontSize="13"
-                                                               FontWeight="Normal"
-                                                               IsVisible="{Binding IsRealAction}"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <!-- 设备名可点：点一下换一台设备（与执行顺序那套一致） -->
+                                                    <Button Classes="RowTitle" Classes.pick="{Binding CanReplaceDevice}"
+                                                            IsVisible="{Binding IsRealAction}"
+                                                            IsEnabled="{Binding CanReplaceDevice}"
+                                                            Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).PickSceneRowDeviceCommand}"
+                                                            CommandParameter="{Binding}"
+                                                            ToolTip.Tip="{Binding DevicePickTip}">
+                                                        <TextBlock Text="{Binding Title}" FontSize="13"
+                                                                   FontWeight="Normal"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                    </Button>
                                                     <StackPanel Orientation="Horizontal" Spacing="6"
                                                                 IsVisible="{Binding IsDelay}">
                                                         <Grid Width="12" Height="12" VerticalAlignment="Center">
@@ -883,46 +933,56 @@
                                                                Foreground="{DynamicResource Text3Brush}" />
                                                 </StackPanel>
 
-                                                <!-- 延时秒数 -->
-                                                <ctl:NumberStepper Grid.Column="1" HorizontalAlignment="Left"
-                                                                   VerticalAlignment="Center"
-                                                                   IsVisible="{Binding IsDelay}"
-                                                                   Value="{Binding DelaySeconds, Mode=TwoWay}"
-                                                                   Minimum="0" Maximum="86400" Step="10" Unit="秒" />
+                                                <!-- 右侧：属性胶囊 + 取值控件，与执行顺序同一套口径 -->
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                                            VerticalAlignment="Center">
+                                                    <ctl:OptionPicker Compact="True" Pill="True" ShowMeta="False" VerticalAlignment="Center"
+                                                                      IsVisible="{Binding HasPropertySwitch}"
+                                                                      ToolTip.Tip="切换这一步要写的属性"
+                                                                      Options="{Binding PropertyOptions}"
+                                                                      SelectedValue="{Binding SelectedPropertyKey, Mode=TwoWay}" />
 
-                                                <!-- 场景启停 -->
-                                                <ToggleButton Grid.Column="1" Classes="Switch"
-                                                              VerticalAlignment="Center"
-                                                              IsVisible="{Binding IsSceneToggle}"
-                                                              IsChecked="{Binding ToggleEnabled, Mode=TwoWay}" />
+                                                    <!-- 延时秒数 -->
+                                                    <ctl:NumberStepper HorizontalAlignment="Left"
+                                                                       VerticalAlignment="Center"
+                                                                       IsVisible="{Binding IsDelay}"
+                                                                       Value="{Binding DelaySeconds, Mode=TwoWay}"
+                                                                       Minimum="0" Maximum="86400" Step="10" Unit="秒" />
 
-                                                <!-- 设备属性（单值） -->
-                                                <Panel Grid.Column="1" VerticalAlignment="Center"
-                                                       IsVisible="{Binding HasSingleValue}">
+                                                    <!-- 场景启停 -->
                                                     <ToggleButton Classes="Switch"
-                                                                  IsVisible="{Binding Primary.IsBool}"
-                                                                  IsChecked="{Binding Primary.BoolValue, Mode=TwoWay}" />
-                                                    <ctl:NumberStepper IsVisible="{Binding Primary.IsNumber}"
-                                                                       HorizontalAlignment="Left"
-                                                                       Value="{Binding Primary.NumValue, Mode=TwoWay}"
-                                                                       Minimum="{Binding Primary.Min}"
-                                                                       Maximum="{Binding Primary.Max}"
-                                                                       Step="{Binding Primary.Step}"
-                                                                       Unit="{Binding Primary.Unit}" />
-                                                    <ctl:OptionPicker IsVisible="{Binding Primary.IsOption}" Width="140"
-                                                                      VerticalAlignment="Center"
-                                                                      Options="{Binding Primary.OptionItems}"
-                                                                      SelectedValue="{Binding Primary.OptionValue, Mode=TwoWay}" />
-                                                    <TextBox IsVisible="{Binding Primary.IsText}" Width="140" Height="32"
-                                                             Text="{Binding Primary.TextValue, Mode=TwoWay}" />
-                                                </Panel>
+                                                                  VerticalAlignment="Center"
+                                                                  IsVisible="{Binding IsSceneToggle}"
+                                                                  IsChecked="{Binding ToggleEnabled, Mode=TwoWay}" />
 
-                                                <!-- 执行场景：场景下拉 -->
-                                                <ctl:OptionPicker Grid.Column="1" Classes="wide" Width="200"
-                                                                  HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                                  IsVisible="{Binding IsSceneRun}"
-                                                                  Options="{Binding SceneOptions}"
-                                                                  SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                                                    <!-- 设备属性（单值） -->
+                                                    <Panel VerticalAlignment="Center"
+                                                           IsVisible="{Binding HasSingleValue}">
+                                                        <ToggleButton Classes="Switch"
+                                                                      IsVisible="{Binding Primary.IsBool}"
+                                                                      IsChecked="{Binding Primary.BoolValue, Mode=TwoWay}" />
+                                                        <ctl:NumberStepper IsVisible="{Binding Primary.IsNumber}"
+                                                                           HorizontalAlignment="Left"
+                                                                           Value="{Binding Primary.NumValue, Mode=TwoWay}"
+                                                                           Minimum="{Binding Primary.Min}"
+                                                                           Maximum="{Binding Primary.Max}"
+                                                                           Step="{Binding Primary.Step}"
+                                                                           Unit="{Binding Primary.Unit}" />
+                                                        <ctl:OptionPicker IsVisible="{Binding Primary.IsOption}" Width="140"
+                                                                          VerticalAlignment="Center"
+                                                                          Options="{Binding Primary.OptionItems}"
+                                                                          SelectedValue="{Binding Primary.OptionValue, Mode=TwoWay}" />
+                                                        <TextBox IsVisible="{Binding Primary.IsText}" Width="140" Height="32"
+                                                                 Text="{Binding Primary.TextValue, Mode=TwoWay}" />
+                                                    </Panel>
+
+                                                    <!-- 执行场景：场景下拉 -->
+                                                    <ctl:OptionPicker Classes="wide" Width="200"
+                                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                                      IsVisible="{Binding IsSceneRun}"
+                                                                      Options="{Binding SceneOptions}"
+                                                                      SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                                                </StackPanel>
                                             </Grid>
 
                                             <!-- 设备属性（多值，少见）：逐行列出 -->

@@ -50,14 +50,30 @@ public partial class FloorPlanOverviewView : UserControl
     private bool _showDoors = true;
     private bool _lock25D;
     private double _ceilingHeight;
-    private bool _ceilingReady;
 
     private string _deviceSignature = "";
     private string _curtainSignature = "";
 
     private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromMilliseconds(900) };
-    private readonly DispatcherTimer _ceilTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private readonly DispatcherTimer _bleedTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+
+    /// <summary>
+    /// 顶栏胶囊两侧至少留出的空档：判断「中间放不放得下」时按这个值收边，
+    /// 按钮紧贴着窗口键也不好看。
+    /// </summary>
+    private const double BarGap = 12;
+
+    /// <summary>胶囊自身的内距与描边：量出来的是里面那排按钮的宽度，补上这一圈才是一整颗胶囊。</summary>
+    private const double CapsuleChrome = 10;
+
+    /// <summary>
+    /// 收成图标后要还原时多留的余量：约等于最宽的一颗按钮（全开灯 / 全关灯）。
+    /// 一是避免刚好卡在边界上来回抖，二是盖住「量宽度时灯控键还没出现」这种情况。
+    /// </summary>
+    private const double RestoreSlack = 90;
+
+    /// <summary>「图标 + 文字」状态下工具胶囊的自然宽度，按按钮实测后缓存（收成图标时不再更新）。</summary>
+    private double _toolbarFullWidth;
 
     /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
     public event EventHandler? BackRequested;
@@ -92,16 +108,6 @@ public partial class FloorPlanOverviewView : UserControl
         RestoreTogglePrefs();
 
         _ceilingHeight = AppSettingsStore.FloorPlanCeiling;
-        CeilSlider.Value = _ceilingHeight;
-        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
-        _ceilingReady = true;
-
-        _ceilTimer.Tick += (_, _) =>
-        {
-            _ceilTimer.Stop();
-            _web?.SetCeilingHeight(_ceilingHeight);
-            AppSettingsStore.SetFloorPlanCeiling(_ceilingHeight);
-        };
 
         _bleedTimer.Tick += (_, _) =>
         {
@@ -132,6 +138,50 @@ public partial class FloorPlanOverviewView : UserControl
             _bleedTimer.Stop();
             _bleedTimer.Start();
         };
+
+        // 顶栏每次都按最新宽度复核一遍：窗口尺寸、演示标记、房间名长短都会影响放不放得下
+        LayoutUpdated += (_, _) => UpdateBarDensity();
+    }
+
+    /// <summary>
+    /// 窗口宽窄决定顶栏胶囊留不留文字：中间放得下「图标 + 文字」就照常显示，
+    /// 放不下就收成纯图标（提示照旧），不会再压到右上角的最小化 / 最大化 / 关闭上。
+    /// 宽度按按钮实测，不写死断点——胶囊里的文字会随状态变（全开灯 / 全关灯、白天 / 夜晚）。
+    /// </summary>
+    private void UpdateBarDensity()
+    {
+        if (BarRoot.Bounds.Width <= 0) return;
+
+        var compact = BarRoot.Classes.Contains("compact");
+        if (!compact) CacheToolbarWidth();
+        if (_toolbarFullWidth <= 0) return;
+
+        // 中间能给胶囊的位置：整条减去左右两组，两侧再各留一点空档
+        var free = BarRoot.Bounds.Width - HeaderGroup.Bounds.Width - WinButtons.Bounds.Width - BarGap * 2;
+        // 已经在图标档时多留一点余量才还原，免得刚好卡在边界上来回抖
+        var tight = compact
+            ? free < _toolbarFullWidth + RestoreSlack
+            : free < _toolbarFullWidth;
+        if (tight == compact) return;
+        BarRoot.Classes.Set("compact", tight);
+    }
+
+    /// <summary>
+    /// 量一次「图标 + 文字」状态下胶囊的自然宽度：横向 StackPanel 不会压缩子项，
+    /// 所以窗口再窄，量到的仍是按钮的真实宽度。
+    /// </summary>
+    private void CacheToolbarWidth()
+    {
+        var width = 0.0;
+        var count = 0;
+        foreach (var child in ToolbarStack.Children)
+        {
+            if (!child.IsVisible || child.Bounds.Width <= 0) continue;
+            width += child.Bounds.Width + child.Margin.Left + child.Margin.Right;
+            count++;
+        }
+        if (count == 0) return;
+        _toolbarFullWidth = width + ToolbarStack.Spacing * (count - 1) + CapsuleChrome;
     }
 
     /// <summary>收起工作区时调用：把网页画布先收起来，下次显示不用重建。</summary>
@@ -188,16 +238,17 @@ public partial class FloorPlanOverviewView : UserControl
         view.ViewLoading += (_, _) => OnWebLoading();
         view.ViewLoaded += (_, _) => OnWebLoaded();
         view.ViewToggleChanged += OnWebViewToggleChanged;
+        view.CeilingHeightChanged += OnWebCeilingChanged;
         SceneHost.Children.Add(view);
         _web = view;
         return view;
     }
 
     /// <summary>显示 3D 画布：首次进入装载当前方案，之后只做热切换 / 热推。</summary>
-    private FloorPlanWebView ShowWeb()
+    private FloorPlanWebView ShowWeb(Action<FloorPlanWebView>? openFirst = null)
     {
         var web = EnsureWeb();
-        web.SetPreviewOnly(IsDefaultPlan);
+        web.SetPreviewOnly(_galleryOpen || IsDefaultPlan);
 
         web.SetNight(_night);
         web.SetDevicesVisible(_showDevices);
@@ -215,7 +266,8 @@ public partial class FloorPlanOverviewView : UserControl
             TopBleedImage.IsVisible = false;
             TopBleedImage.Opacity = 0;
             UpdateTopBleed(animateBase: false);
-            web.OpenPlan(CurrentPlanName);
+            if (openFirst is not null) openFirst(web);
+            else web.OpenPlan(CurrentPlanName);
             _webOpened = true;
         }
         else if (!_webLoaded)
@@ -242,6 +294,11 @@ public partial class FloorPlanOverviewView : UserControl
     {
         _webLoaded = true;
         UpdateTopBleed(animateBase: true);
+        // 网页刚把场景重建完：进页面时那批状态会打在空场景上，签名却没变、之后不再推。
+        // 清掉签名强制对齐一次，3D 里的设备圆点、窗帘和灯光跟着真机走，而不是停在户型文件里的旧值。
+        _deviceSignature = "";
+        _curtainSignature = "";
+        SyncStates(force: true);
     }
 
     /// <summary>
@@ -257,11 +314,11 @@ public partial class FloorPlanOverviewView : UserControl
             return;
         }
 
-        // 夜景加载遮罩是 #04060B，真实 body 顶边是 #010204；两者要跟着遮罩淡出一起换，
-        // 否则顶栏底色和网页首行会差出一条线。白天两者都是 #31538B，不用动。
+        // 让位区底色要和网页首行对上：夜景是渐变最顶端的 #0D1728（加载遮罩是 #05070D），
+        // 白天是 body 的 #3D639F。差一档就会在接缝处露出一条线。
         var baseColor = _night
-            ? Color.Parse(_webLoaded ? "#010204" : "#04060B")
-            : Color.Parse("#31538B");
+            ? Color.Parse(_webLoaded ? "#0D1728" : "#05070D")
+            : Color.Parse("#3D639F");
         SetTopBleedBase(baseColor, animateBase && _webLoaded);
 
         if (!_webLoaded)
@@ -402,15 +459,6 @@ public partial class FloorPlanOverviewView : UserControl
             : "锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移");
         _web?.SetLock25D(_lock25D);
         AppSettingsStore.SetFloorPlanLock25D(_lock25D);
-        UpdateHint();
-    }
-
-    /// <summary>底部操作提示：锁定 2.5D 只锁俯仰，左右旋转还在。</summary>
-    private void UpdateHint()
-    {
-        HintText.Text = _lock25D
-            ? "2.5D 俯仰已锁定 · 左右拖动旋转 · 滚轮缩放 · 右键平移"
-            : "拖动旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦";
     }
 
     private void OnThemePressed(object? sender, PointerPressedEventArgs e)
@@ -428,9 +476,94 @@ public partial class FloorPlanOverviewView : UserControl
         ThemeIcon.Data = _night ? PreviewIcons.PanelMoonIcon : PreviewIcons.PanelSunIcon;
     }
 
+    // ===================== 一键全开 / 全关灯 =====================
+
+    /// <summary>一键灯控正在下发：期间再点先忽略，避免两拨指令打架。</summary>
+    private bool _lightsBusy;
+
+    private static bool IsLightPoint(FloorPlanDocument.DeviceDto device) =>
+        string.Equals(device.Icon, "Light", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>灯点位整绑着的真机 did（去重）；没绑机的指示灯只是摆设，不参与下发。</summary>
+    private static IReadOnlyList<string> LightDids(IEnumerable<FloorPlanDocument.DeviceDto> lights) =>
+        lights.SelectMany(light => light.BoundDids ?? new List<string>())
+            .Where(did => !string.IsNullOrWhiteSpace(did))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+    /// <summary>这盏灯现在是不是亮着：真实控制按真机回读，样板间按演示状态。</summary>
+    private bool LightIsOn(FloorPlanDocument.DeviceDto light)
+    {
+        var did = light.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        if (!IsDefaultPlan && !string.IsNullOrWhiteSpace(did) && DevicePowerState?.Invoke(did) is { } actual)
+            return actual;
+        return light.IsOn;
+    }
+
+    /// <summary>顶栏「全开灯 / 全关灯」：只要有灯亮着就切成关灯，全灭才是开灯。</summary>
+    private void UpdateLightsChip()
+    {
+        var lights = _document.Devices.Where(IsLightPoint).ToList();
+        var dids = LightDids(lights);
+        LightsBtn.IsVisible = lights.Count > 0 && (IsDefaultPlan || dids.Count > 0);
+
+        var anyOn = lights.Any(LightIsOn);
+        var label = anyOn ? "全关灯" : "全开灯";
+        if (LightsText.Text != label) LightsText.Text = label;
+        SetChipOn(LightsBtn, anyOn);
+        ToolTip.SetTip(LightsBtn, anyOn ? "一键关掉户型里的所有灯" : "一键打开户型里的所有灯");
+    }
+
+    /// <summary>
+    /// 一键灯控：个别灯开着也按「关灯」走，全灭时才统一打开。
+    /// 样板间只翻网页里的演示状态；真实控制逐台下发，再按真机回读重新对齐按钮。
+    /// </summary>
+    private async void OnAllLightsPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+
+        var lights = _document.Devices.Where(IsLightPoint).ToList();
+        if (lights.Count == 0 || _lightsBusy) return;
+
+        var on = !lights.Any(LightIsOn);
+
+        // 默认样板间：只改画面里的演示状态，不下发任何真机
+        if (IsDefaultPlan)
+        {
+            var demo = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var light in lights)
+            {
+                light.IsOn = on;
+                demo[light.Id] = on;
+            }
+            _web?.PushDemoStates(demo);
+            _web?.NotifyAllLights(on, true);
+            UpdateLightsChip();
+            return;
+        }
+
+        var dids = LightDids(lights);
+        if (dids.Count == 0 || DevicePowerController is null) return;
+
+        _lightsBusy = true;
+        try
+        {
+            var ok = await DevicePowerController(dids, on);
+            // 有个别灯离线 / 没响应：按真机回读重新对齐圆点、房间亮度和按钮文案
+            SyncStates(force: true);
+            UpdateLightsChip();
+            _web?.NotifyAllLights(on, ok);
+        }
+        finally
+        {
+            _lightsBusy = false;
+        }
+    }
+
     private void OnEditPressed(object? sender, PointerPressedEventArgs e)
     {
         e.Handled = true;
+        ExitGalleryIfOpen();
         // 编辑器现在是同一个工作区里的另一页：由外层把它推上来，返回时还回到这里
         EditRequested?.Invoke(this, EventArgs.Empty);
     }
@@ -439,6 +572,64 @@ public partial class FloorPlanOverviewView : UserControl
     {
         e.Handled = true;
         _web?.ResetView();
+    }
+
+    // ===================== 家具体验馆 =====================
+
+    /// <summary>当前看的是家具体验馆（不是用户的某个户型方案）。</summary>
+    private bool _galleryOpen;
+
+    /// <summary>顶栏「展馆」：打开 / 收起家具体验馆，和户型共用同一块 3D 画布。</summary>
+    private void OnGalleryPressed(object? sender, PointerPressedEventArgs e)
+    {
+        e.Handled = true;
+        if (_galleryOpen) CloseGallery();
+        else OpenGallery();
+    }
+
+    private void OpenGallery()
+    {
+        _galleryOpen = true;
+        GalleryBtn.Classes.Add("on");
+        SubtitleText.Text = "家具体验馆 · 一览全部家具";
+        DemoBadge.IsVisible = false;
+        // 展馆里没有设备点位、门和方案：把用不上的胶囊收起来，顶栏只留能用的。
+        DevicesBtn.IsVisible = false;
+        DoorsBtn.IsVisible = false;
+        LightsBtn.IsVisible = false;
+        PlanBtn.IsVisible = false;
+        EditBtn.IsVisible = false;
+
+        var firstOpen = !_webOpened;
+        var web = ShowWeb(view => view.OpenGallery());
+        // 首次装载时 ShowWeb 已经代劳；之后每次点进来都要重新把展馆页面推上去。
+        if (!firstOpen) web.OpenGallery();
+    }
+
+    private void CloseGallery()
+    {
+        if (!_galleryOpen) return;
+        _galleryOpen = false;
+        GalleryBtn.Classes.Remove("on");
+        DevicesBtn.IsVisible = true;
+        DoorsBtn.IsVisible = true;
+        PlanBtn.IsVisible = true;
+        EditBtn.IsVisible = true;
+        UpdateHeader();
+        _web?.SetPreviewOnly(IsDefaultPlan);
+        if (_document is not null) _web?.SwitchPlan(_document);
+    }
+
+    /// <summary>切方案 / 进编辑器之前先把展馆收掉，免得展馆的顶栏状态带到户型上。</summary>
+    private void ExitGalleryIfOpen()
+    {
+        if (!_galleryOpen) return;
+        _galleryOpen = false;
+        GalleryBtn.Classes.Remove("on");
+        DevicesBtn.IsVisible = true;
+        DoorsBtn.IsVisible = true;
+        PlanBtn.IsVisible = true;
+        EditBtn.IsVisible = true;
     }
 
     /// <summary>顶栏「方案」：弹出已保存方案列表，点一条就把当前视图原地换成那套户型。</summary>
@@ -634,6 +825,7 @@ public partial class FloorPlanOverviewView : UserControl
     /// <summary>换方案：读 json → 转场景 → 热推给 3D 画布，机位保持不动。</summary>
     private void SwitchPlan(string? planName)
     {
+        ExitGalleryIfOpen();
         try
         {
             var doc = planName is null
@@ -721,7 +913,6 @@ public partial class FloorPlanOverviewView : UserControl
         ToolTip.SetTip(Lock25DBtn, _lock25D
             ? "已锁定 2.5D 俯仰（俯角 30°），点一下恢复自由俯仰"
             : "锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移");
-        UpdateHint();
     }
 
     private static void SetChipOn(Border button, bool on)
@@ -746,6 +937,7 @@ public partial class FloorPlanOverviewView : UserControl
         ToolTip.SetTip(DevicesBtn, IsDefaultPlan
             ? "显示设备点位，样板间控制仅做演示"
             : "显示设备点位，点圆点直接开关真机");
+        UpdateLightsChip();
     }
 
     /// <summary>
@@ -763,19 +955,11 @@ public partial class FloorPlanOverviewView : UserControl
 
     // ===================== 层高 =====================
 
-    private void OnCeilPressed(object? sender, PointerPressedEventArgs e)
+    /// <summary>网页设置菜单里拖动了层高：记下新值并落盘，下次打开沿用。</summary>
+    private void OnWebCeilingChanged(double height)
     {
-        e.Handled = true;
-        CeilPopup.IsOpen = CeilPopup.IsOpen != true;
-    }
-
-    private void OnCeilValueChanged(object? sender, Avalonia.Controls.Primitives.RangeBaseValueChangedEventArgs e)
-    {
-        if (!_ceilingReady) return;
-        _ceilingHeight = e.NewValue;
-        CeilValueText.Text = $"{_ceilingHeight:0.00} m";
-        _ceilTimer.Stop();
-        _ceilTimer.Start();
+        _ceilingHeight = Math.Clamp(height, 1.0, 3.0);
+        AppSettingsStore.SetFloorPlanCeiling(_ceilingHeight);
     }
 
     // ===================== 真机状态同步 =====================
@@ -783,6 +967,8 @@ public partial class FloorPlanOverviewView : UserControl
     /// <summary>按 900ms 回读真机：开关态与逐层窗帘开合度有变化才推给网页。</summary>
     private void SyncStates(bool force = false)
     {
+        // 按钮文案跟着灯的真实状态走，和网页是否露着无关
+        UpdateLightsChip();
         if (_web is null || !_web.IsVisible) return;
         // 默认样板间是纯演示：不轮询真机，也不把任何状态推回网页。
         if (IsDefaultPlan) return;

@@ -21,6 +21,7 @@ public sealed class CloudClip
 {
     private byte[]? _file;
     private int _fileSegment = -1;
+    private int _fileCount;
     private readonly object _lock = new();
 
     public CloudClip(IReadOnlyList<byte[]> segments, IReadOnlyList<double> durations, CameraCloudPlaylist playlist)
@@ -43,6 +44,13 @@ public sealed class CloudClip
     public int FrameCount { get; }
     public double Duration { get; }
     public double Fps { get; }
+
+    /// <summary>
+    /// 拼接时被改写过头部的 mdat 个数：个别门锁 / 门铃的云端分片把 mdat 写成 size=0
+    /// （「到分片末尾为止」），直接搬进新文件会被当成「一直到文件末尾」，后面几段全被吞掉。
+    /// 大于 0 说明这台设备的云端录像本来会只播开头一小段。
+    /// </summary>
+    public int RepairedMdats { get; private set; }
 
     /// <summary>第 <paramref name="segment"/> 段第一帧的全局帧号。</summary>
     public int FrameAtSegment(int segment)
@@ -76,10 +84,56 @@ public sealed class CloudClip
         {
             var segment = Math.Clamp(startSegment, 0, Math.Max(0, Segments.Count - 1));
             // 同一次播放里画面推流与声音共用这一份：跳一次只拼一次
-            if (_file != null && _fileSegment == segment) return _file;
-            var built = BuildCore(segment);
+            if (_file != null && _fileSegment == segment && _fileCount == Segments.Count - segment) return _file;
+            var built = BuildCore(segment, Segments.Count - segment);
             _file = built;
             _fileSegment = segment;
+            _fileCount = Segments.Count - segment;
+            return built;
+        }
+    }
+
+    /// <summary>
+    /// 按视频参数集把连续分片分组：参数一变就得换一路解码器。
+    /// 云端一条事件里偶尔会换码流（例如前几秒是低清子码流、之后转高清），
+    /// 只用第一段的 moov 解整条，后面的分片 SPS/PPS 对不上就会整段花屏。
+    /// 返回从 <paramref name="startSegment"/> 起每一组的起始段与段数。
+    /// </summary>
+    public IReadOnlyList<(int Start, int Count)> PlaybackGroups(int startSegment)
+    {
+        var groups = new List<(int Start, int Count)>();
+        if (Segments.Count == 0) return groups;
+
+        var from = Math.Clamp(startSegment, 0, Segments.Count - 1);
+        var start = from;
+        var config = VideoConfig(Segments[from]);
+        for (var i = from + 1; i < Segments.Count; i++)
+        {
+            var next = VideoConfig(Segments[i]);
+            if (NextConfigEquals(config, next)) continue;
+            groups.Add((start, i - start));
+            start = i;
+            config = next;
+        }
+        groups.Add((start, Segments.Count - start));
+        return groups;
+    }
+
+    /// <summary>
+    /// 只拼某一组连续分片，初始化段用<b>这一组自己第一段</b>的 ftyp + moov：
+    /// 分组播放时每组单独起一路解码器，参数集就是这一组自己的，不会拿错。
+    /// </summary>
+    public byte[] BuildGroupFile(int startSegment, int count)
+    {
+        lock (_lock)
+        {
+            var from = Math.Clamp(startSegment, 0, Math.Max(0, Segments.Count - 1));
+            var take = Math.Clamp(count, 1, Segments.Count - from);
+            if (_file != null && _fileSegment == from && _fileCount == take) return _file;
+            var built = BuildCore(from, take);
+            _file = built;
+            _fileSegment = from;
+            _fileCount = take;
             return built;
         }
     }
@@ -94,11 +148,14 @@ public sealed class CloudClip
         return path;
     }
 
-    private byte[] BuildCore(int startSegment)
+    private byte[] BuildCore(int startSegment, int count)
     {
         if (Segments.Count == 0) throw new InvalidOperationException("没有可拼接的片段");
 
-        var first = Segments[0];
+        var from = Math.Clamp(startSegment, 0, Segments.Count - 1);
+        var take = Math.Clamp(count, 1, Segments.Count - from);
+        // 初始化段用这一段自己的：分组播放时每组的 SPS/PPS 可能和前面不一样
+        var first = Segments[from];
         var firstBoxes = ReadBoxes(first, 0, first.Length);
         var ftyp = firstBoxes.FirstOrDefault(b => b.Type == "ftyp");
         var moov = firstBoxes.FirstOrDefault(b => b.Type == "moov");
@@ -110,8 +167,9 @@ public sealed class CloudClip
         var output = new MemoryStream((int)Math.Min(int.MaxValue - 1024, Segments.Sum(s => (long)s.Length)));
         output.Write(init);
 
+        RepairedMdats = 0;
         var timeline = 0.0;
-        for (var i = startSegment; i < Segments.Count; i++)
+        for (var i = from; i < from + take; i++)
         {
             var seg = Segments[i];
             var boxes = ReadBoxes(seg, 0, seg.Length);
@@ -123,11 +181,69 @@ public sealed class CloudClip
             var newMoofStart = output.Position;
             var moofBytes = PatchMoof(seg, segMoof, newMoofStart, timeline, timescales);
             output.Write(moofBytes);
-            output.Write(seg, segMdat.Start, segMdat.Size);
+            WriteMdat(output, seg, segMdat);
             timeline += i < Durations.Count ? Durations[i] : 0;
         }
 
         return output.ToArray();
+    }
+
+    /// <summary>
+    /// 取一段分片自己 moov 里的视频参数集盒（hvcC / avcC）。
+    /// 只用来比对「这一段和前一段是不是同一路编码」，不参与码流本身。
+    /// </summary>
+    private static byte[]? VideoConfig(byte[] segment)
+    {
+        foreach (var moov in ReadBoxes(segment, 0, segment.Length))
+        {
+            if (moov.Type != "moov") continue;
+            var end = moov.PayloadStart + moov.PayloadSize;
+            for (var i = moov.PayloadStart + 4; i + 4 <= end; i++)
+            {
+                if (segment[i] != 'h' && segment[i] != 'a') continue;
+                var tag = System.Text.Encoding.ASCII.GetString(segment, i, 4);
+                if (tag != "hvcC" && tag != "avcC") continue;
+                var size = BinaryPrimitives.ReadUInt32BigEndian(segment.AsSpan(i - 4, 4));
+                if (size < 8 || i - 4 + size > end) continue;
+                var cfg = new byte[size];
+                Buffer.BlockCopy(segment, i - 4, cfg, 0, (int)size);
+                return cfg;
+            }
+            return null;
+        }
+        return null;
+    }
+
+    /// <summary>两段的视频参数集一样才算同一组；读不出参数集时按同一组处理，退化成原来的整条拼接。</summary>
+    private static bool NextConfigEquals(byte[]? a, byte[]? b)
+    {
+        if (a == null || b == null) return true;
+        return a.AsSpan().SequenceEqual(b);
+    }
+
+    /// <summary>
+    /// 写出分片里的 mdat。别人给的是显式长度就原样搬；
+    /// 写成 size=0（到分片末尾为止）的要改成真实长度——拼进新文件后它后面还有别的分片，
+    /// 保留 0 会让解析器把之后的所有分片都吞进这条 mdat，表现是只播开头一小段就跳到结尾。
+    /// </summary>
+    private void WriteMdat(MemoryStream output, byte[] seg, Box mdat)
+    {
+        var rawSize = BinaryPrimitives.ReadUInt32BigEndian(seg.AsSpan(mdat.Start, 4));
+        if (rawSize != 0)
+        {
+            output.Write(seg, mdat.Start, mdat.Size);
+            return;
+        }
+
+        RepairedMdats++;
+        var head = new byte[8];
+        BinaryPrimitives.WriteUInt32BigEndian(head, (uint)(8 + mdat.PayloadSize));
+        head[4] = (byte)'m';
+        head[5] = (byte)'d';
+        head[6] = (byte)'a';
+        head[7] = (byte)'t';
+        output.Write(head);
+        output.Write(seg, mdat.PayloadStart, mdat.PayloadSize);
     }
 
     /// <summary>

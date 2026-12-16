@@ -269,7 +269,7 @@ public partial class MainViewModel : ObservableObject
         {
             SpeakerOptions.Clear();
             foreach (var s in speakers)
-                SpeakerOptions.Add(new OptionItem { Label = s.Name, Value = s.Did, Meta = SpeakerRoom(s) });
+                SpeakerOptions.Add(new OptionItem { Label = s.Name, Value = s.Did, Meta = SpeakerRoom(s), Device = s });
 
             var pick = SpeakerOptions.FirstOrDefault(o => Equals(o.Value, wanted))
                        ?? SpeakerOptions.FirstOrDefault();
@@ -305,7 +305,7 @@ public partial class MainViewModel : ObservableObject
         {
             DesktopAcOptions.Clear();
             foreach (var a in acs)
-                DesktopAcOptions.Add(new OptionItem { Label = a.Name, Value = a.Did, Meta = SpeakerRoom(a) });
+                DesktopAcOptions.Add(new OptionItem { Label = a.Name, Value = a.Did, Meta = SpeakerRoom(a), Device = a });
 
             var pick = DesktopAcOptions.FirstOrDefault(o => Equals(o.Value, wanted))
                        ?? DesktopAcOptions.FirstOrDefault();
@@ -347,7 +347,7 @@ public partial class MainViewModel : ObservableObject
         {
             CameraOptions.Clear();
             foreach (var c in cameras)
-                CameraOptions.Add(new OptionItem { Label = c.Name, Value = c.Did, Meta = SpeakerRoom(c) });
+                CameraOptions.Add(new OptionItem { Label = c.Name, Value = c.Did, Meta = SpeakerRoom(c), Device = c });
 
             var pick = CameraOptions.FirstOrDefault(o => Equals(o.Value, wanted))
                        ?? CameraOptions.FirstOrDefault();
@@ -1016,6 +1016,7 @@ public partial class MainViewModel : ObservableObject
             if (status is not null)
             {
                 MediaTrack.Apply(status, d);
+                ApplySpeakerVolumeFromMedia(d, status);
                 _ = RefreshMediaQueueAsync(d, status);
                 if (_mediaTrackTimer is not null)
                     _mediaTrackTimer.Interval = TimeSpan.FromSeconds(status.Status == 1 ? 5.5 : 12);
@@ -1368,6 +1369,13 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 音量只能走小爱播放器通道的音箱：MIoT 的 volume 属性写不进去（固件回 -704090001），
+    /// 真实音量在播放器里，MIoT 那边的读数会一直停在旧值。
+    /// 这类音箱的 MIoT 音量回读不能用来回填滑杆，否则拖完几秒又被拽回旧读数，看着像来回跳。
+    /// </summary>
+    private readonly HashSet<string> _speakerVolumeMinaOnly = new(StringComparer.Ordinal);
+
     /// <summary>音量滑杆停 600ms 再提交；期间把设备放进抑制窗口，避免轮询把滑杆拽回去。
     /// 抽屉与桌面媒体分区的音量浮层共用这一条节流。</summary>
     public void ScheduleSpeakerVolumeCommit(MijiaDevice device)
@@ -1390,6 +1398,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             await _client.SetSpeakerVolumeAsync(device.TargetDid, device.SpeakerVolumeSiid, device.SpeakerVolumePiid, volume);
+            _speakerVolumeMinaOnly.Remove(device.Did);
             Log($"{device.Name} 音量 {volume}%");
         }
         catch (Exception ex)
@@ -1399,14 +1408,35 @@ public partial class MainViewModel : ObservableObject
             {
                 _mina ??= new MinaClient(_auth);
                 if (await _mina.SetVolumeAsync(device.Did, volume))
+                {
+                    // MIoT 这条写不进去，读回来的也是旧值：改由播放器状态对音量，
+                    // 轮询不再拿 MIoT 读数覆盖滑杆
+                    _speakerVolumeMinaOnly.Add(device.Did);
                     Log($"{device.Name} 音量 {volume}%（小爱通道）");
+                }
                 else
+                {
                     Log($"{device.Name} 音量设置失败：{_mina.LastError ?? "未知原因"}");
+                }
             }
             catch (Exception fallbackEx)
             {
                 Log($"{device.Name} 音量设置失败：{fallbackEx.Message}");
             }
         }
+    }
+
+    /// <summary>
+    /// 只能走小爱通道的音箱，真实音量在播放器的 status.Volume 里：拿它对上滑杆读数，
+    /// 这样用手机 / 语音改过音量界面也能跟上。用户刚拖过（抑制窗口内）不覆盖，免得把圆钮拽走。
+    /// </summary>
+    private void ApplySpeakerVolumeFromMedia(MijiaDevice device, MinaPlayStatus status)
+    {
+        if (!status.HasVolume || device.SpeakerVolumeSiid <= 0) return;
+        if (!_speakerVolumeMinaOnly.Contains(device.Did)) return;
+        if (device.PendingUntilMs > Environment.TickCount64) return;
+
+        var volume = Math.Clamp(status.Volume, 0, 100);
+        if (device.SpeakerVolume != volume) device.SpeakerVolume = volume;
     }
 }

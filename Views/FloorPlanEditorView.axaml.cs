@@ -41,7 +41,8 @@ public partial class FloorPlanEditorView : UserControl
     private FloorPlanDocument _doc;
     private string? _filePath;
     private string _tool = "select";
-    private bool _firstFit;
+    /// <summary>用户自己缩放过 / 平移过：再打开时保留他的位置；没动过就每次重新居中适应窗口。</summary>
+    private bool _userAdjustedView;
 
     /// <summary>保存 / 切方案后的静默同步：总览已经打开才跟着换，不主动切页。</summary>
     public Action<FloorPlanScene>? SceneCommitted { get; set; }
@@ -91,7 +92,7 @@ public partial class FloorPlanEditorView : UserControl
     private bool _fitted;
 
     // ---------- 拖拽状态 ----------
-    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, MoveBase, DrawDoor, MoveWallVertex, SplitRoom, MoveOpening, ResizeOpening }
+    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, RotateItem, MoveBase, DrawDoor, MoveWallVertex, MoveWall, SplitRoom, MoveOpening, ResizeOpening }
     private DragMode _drag = DragMode.None;
     private Point _lastPixel;
     private Point? _pointerMeters;   // 放置类工具的鼠标位置（画幽灵预览）
@@ -108,8 +109,12 @@ public partial class FloorPlanEditorView : UserControl
     private (string Type, int Index)? _selection;
     private (string Type, int Index, Point Start, double[] Orig)? _moving;
     private bool _movePushed;
+    /// <summary>这次拖动是「按住 Alt」起的：真拖起来的时候才复制一份，Alt + 单击只是选中。</summary>
+    private bool _altDrag;
     private (string Type, int Index, int Corner, double[] Orig)? _resizing;
     private bool _resizePushed;
+    private (int Index, double StartAngle, double StartPointerAngle)? _rotating;   // 拖旋转圆点：绕家具中心转
+    private bool _rotatePushed;
     private Point? _calibA;           // 底图尺寸比例校准的第一个点（米）
     private bool _baseDragPushed;
     private double _defaultScale = 60;   // 恢复默认视图用的比例（适应窗口时的缩放）
@@ -126,6 +131,8 @@ public partial class FloorPlanEditorView : UserControl
     private readonly List<string> _redoStack = new();
     private string? _propsBaseline;
     private bool _propsDirty;
+    private bool _propSync;              // 面板里两个尺寸框互锁时的防回环
+    private bool _furnitureRatioLock;    // 家具等比缩放开关（面板里改宽 / 深时另一边跟着变）
 
     // ---------- 实时保存 ----------
     private IDisposable? _autoSaveDebounce;   // 防抖：停手一小会儿才落盘
@@ -145,6 +152,8 @@ public partial class FloorPlanEditorView : UserControl
         ("床头柜", FurnitureKind.Nightstand),
         ("斗柜", FurnitureKind.Dresser),
         ("衣柜", FurnitureKind.Wardrobe),
+        ("餐边柜", FurnitureKind.Sideboard),
+        ("鞋柜", FurnitureKind.ShoeCabinet),
         ("沙发", FurnitureKind.Sofa),
         ("茶几", FurnitureKind.CoffeeTable),
         ("电视柜", FurnitureKind.TvCabinet),
@@ -155,11 +164,18 @@ public partial class FloorPlanEditorView : UserControl
         ("餐凳", FurnitureKind.Stool),
         ("椅子", FurnitureKind.Chair),
         ("橱柜", FurnitureKind.KitchenCounter),
+        ("吊柜", FurnitureKind.WallCabinet),
+        ("镜柜", FurnitureKind.MirrorCabinet),
+        ("风管机", FurnitureKind.CeilingAc),
+        ("灯带", FurnitureKind.LightStrip),
+        ("洗碗机", FurnitureKind.Dishwasher),
+        ("桌面洗碗机", FurnitureKind.CountertopDishwasher),
+        ("洗烘套装", FurnitureKind.WasherDryerStack),
+        ("蹲便器", FurnitureKind.SquatToilet),
+        ("花洒", FurnitureKind.ShowerHead),
         ("冰箱", FurnitureKind.Fridge),
         ("马桶", FurnitureKind.Toilet),
         ("洗手台", FurnitureKind.Vanity),
-        ("镜面", FurnitureKind.Mirror),
-        ("淋浴盘", FurnitureKind.Shower),
         ("洗衣机", FurnitureKind.WashingMachine),
         ("书桌", FurnitureKind.Desk),
         ("显示器", FurnitureKind.Monitor),
@@ -169,9 +185,6 @@ public partial class FloorPlanEditorView : UserControl
         ("吊灯", FurnitureKind.PendantLamp),
         ("挂式空调", FurnitureKind.AirConditioner),
         ("立式空调", FurnitureKind.AirConditionerFloor),
-        ("置物架", FurnitureKind.Shelf),
-        ("挂画", FurnitureKind.WallArt),
-        ("窗帘", FurnitureKind.Curtain),
         ("岛台", FurnitureKind.KitchenIsland),
         ("浴室柜", FurnitureKind.BathroomVanity),
         ("燃气热水器", FurnitureKind.GasWaterHeater),
@@ -184,32 +197,48 @@ public partial class FloorPlanEditorView : UserControl
         ("圆盘", FurnitureKind.Disc)
     };
 
-    private static readonly (string Label, DeviceIconKind Kind, bool DoubleCurtain)[] DeviceItems =
+    // 设备类型按场景分组：找灯、找影音设备各在各的组里，不用从一长条里翻
+    private static readonly (string Group, (string Label, DeviceIconKind Kind, bool DoubleCurtain)[] Items)[] DeviceGroups =
     {
-        ("灯", DeviceIconKind.Light, false),
-        ("空调", DeviceIconKind.Ac, false),
-        ("风扇", DeviceIconKind.Fan, false),
-        ("摄像头", DeviceIconKind.Camera, false),
-        ("窗帘", DeviceIconKind.Curtain, false),
-        ("双层窗帘", DeviceIconKind.Curtain, true),
-        ("扫地机", DeviceIconKind.Vacuum, false)
+        ("照明", [("灯", DeviceIconKind.Light, false)]),
+        ("环境", [("空调", DeviceIconKind.Ac, false), ("风扇", DeviceIconKind.Fan, false),
+                  ("空气净化器", DeviceIconKind.AirPurifier, false), ("浴霸", DeviceIconKind.BathHeater, false)]),
+        ("影音", [("电视", DeviceIconKind.Tv, false), ("投影仪", DeviceIconKind.Projector, false),
+                  ("幕布", DeviceIconKind.Screen, false), ("电脑", DeviceIconKind.Computer, false),
+                  ("音箱", DeviceIconKind.Speaker, false)]),
+        ("窗帘", [("窗帘", DeviceIconKind.Curtain, false), ("双层窗帘", DeviceIconKind.Curtain, true)]),
+        ("清洁", [("扫地机", DeviceIconKind.Vacuum, false)]),
+        ("安防", [("摄像头", DeviceIconKind.Camera, false), ("传感器", DeviceIconKind.Sensor, false)]),
+        ("通用开关", [("开关", DeviceIconKind.Switch, false), ("插座", DeviceIconKind.Socket, false),
+                      ("电器", DeviceIconKind.Appliance, false)])
     };
+
+    private static readonly (string Label, DeviceIconKind Kind, bool DoubleCurtain)[] DeviceItems =
+        DeviceGroups.SelectMany(g => g.Items).ToArray();
 
     private static readonly (string Label, double W, double D, double H)[] FurnitureDefaults =
     {
         ("床", 1.5, 2.0, 0.55), ("床头柜", 0.4, 0.4, 0.5), ("斗柜", 0.5, 1.0, 0.8),
         ("衣柜", 1.6, 0.6, 2.0),
+        ("餐边柜", 1.2, 0.4, 2.1), ("鞋柜", 1.0, 0.35, 2.1),
         ("沙发", 1.8, 0.85, 0.78), ("茶几", 0.95, 0.55, 0.38), ("电视柜", 1.45, 0.35, 0.38),
         ("电视", 1.1, 0.05, 0.62), ("地毯", 2.3, 1.75, 0.01), ("餐桌", 1.0, 0.7, 0.74),
         ("圆餐桌", 1.1, 1.1, 0.74),
         ("餐凳", 0.38, 0.38, 0.45), ("椅子", 0.42, 0.42, 0.48), ("橱柜", 1.75, 0.55, 0.9),
+        ("吊柜", 1.75, 0.35, 0.7),
+        ("镜柜", 0.8, 0.14, 0.75),
+        ("风管机", 1.2, 0.45, 0.25),
+        ("灯带", 1.2, 0.06, 0.03),
+        ("洗碗机", 0.6, 0.55, 0.82),
+        ("桌面洗碗机", 0.45, 0.42, 0.44),
+        ("洗烘套装", 0.6, 0.62, 1.75),
+        ("蹲便器", 0.45, 0.6, 0.18),
+        ("花洒", 0.3, 0.08, 0.2),
         ("冰箱", 0.5, 0.6, 1.75), ("马桶", 0.42, 0.62, 0.72), ("洗手台", 0.6, 0.5, 0.82),
-        ("镜面", 0.5, 0.05, 0.9), ("淋浴盘", 0.85, 0.9, 0.06), ("洗衣机", 0.5, 0.55, 0.85),
+        ("洗衣机", 0.5, 0.55, 0.85),
         ("书桌", 0.85, 0.55, 0.74), ("显示器", 0.5, 0.05, 0.38), ("书架", 0.32, 1.1, 2.1),
         ("落地灯", 0.3, 0.3, 1.55), ("台灯", 0.16, 0.16, 0.3), ("吊灯", 0.36, 0.36, 0.18),
         ("挂式空调", 0.8, 0.18, 0.28), ("立式空调", 0.42, 0.38, 1.78),
-        ("置物架", 1.5, 0.22, 0.04), ("挂画", 0.9, 0.04, 0.6),
-        ("窗帘", 0.18, 0.06, 2.15),
         ("岛台", 1.6, 0.8, 0.9), ("浴室柜", 0.9, 0.5, 0.85),
         ("燃气热水器", 0.36, 0.16, 0.58), ("电热水器", 0.7, 0.3, 0.32),
         ("油烟机", 0.9, 0.5, 0.65), ("空气净化器", 0.28, 0.28, 0.62),
@@ -222,19 +251,24 @@ public partial class FloorPlanEditorView : UserControl
     {
         ("卧室", [FurnitureKind.Bed, FurnitureKind.Nightstand, FurnitureKind.Dresser, FurnitureKind.Wardrobe]),
         ("客厅", [FurnitureKind.Sofa, FurnitureKind.CoffeeTable, FurnitureKind.TvCabinet, FurnitureKind.Tv, FurnitureKind.Rug]),
-        ("餐厅", [FurnitureKind.DiningTable, FurnitureKind.RoundDiningTable, FurnitureKind.KitchenIsland, FurnitureKind.Stool, FurnitureKind.Chair]),
-        ("厨房", [FurnitureKind.KitchenCounter, FurnitureKind.Fridge, FurnitureKind.RangeHood]),
-        ("卫浴", [FurnitureKind.Toilet, FurnitureKind.Vanity, FurnitureKind.BathroomVanity, FurnitureKind.Mirror, FurnitureKind.Shower, FurnitureKind.WashingMachine]),
+        ("玄关", [FurnitureKind.ShoeCabinet]),
+        ("餐厅", [FurnitureKind.DiningTable, FurnitureKind.RoundDiningTable, FurnitureKind.Sideboard,
+                     FurnitureKind.KitchenIsland, FurnitureKind.Stool, FurnitureKind.Chair]),
+        ("厨房", [FurnitureKind.KitchenCounter, FurnitureKind.WallCabinet, FurnitureKind.Fridge,
+                     FurnitureKind.RangeHood, FurnitureKind.Dishwasher, FurnitureKind.CountertopDishwasher]),
+        ("卫浴", [FurnitureKind.Toilet, FurnitureKind.SquatToilet, FurnitureKind.Vanity, FurnitureKind.BathroomVanity,
+                     FurnitureKind.MirrorCabinet, FurnitureKind.ShowerHead, FurnitureKind.WashingMachine,
+                     FurnitureKind.WasherDryerStack]),
         ("书房", [FurnitureKind.Desk, FurnitureKind.Monitor, FurnitureKind.Bookshelf]),
-        ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp]),
-        ("家电", [FurnitureKind.GasWaterHeater, FurnitureKind.ElectricWaterHeater, FurnitureKind.AirPurifier, FurnitureKind.AirConditioner, FurnitureKind.AirConditionerFloor]),
-        ("通用", [FurnitureKind.Box, FurnitureKind.Cylinder, FurnitureKind.Sphere, FurnitureKind.Disc]),
-        ("其他", [FurnitureKind.Shelf, FurnitureKind.WallArt, FurnitureKind.Curtain])
+        ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp, FurnitureKind.LightStrip]),
+        ("家电", [FurnitureKind.GasWaterHeater, FurnitureKind.ElectricWaterHeater, FurnitureKind.AirPurifier,
+                     FurnitureKind.CeilingAc, FurnitureKind.AirConditioner, FurnitureKind.AirConditionerFloor]),
+        ("通用", [FurnitureKind.Box, FurnitureKind.Cylinder, FurnitureKind.Sphere, FurnitureKind.Disc])
     };
 
     private static readonly string[] FloorColors =
     {
-        "#C9CED4", "#BFC5CC", "#D6D0C4", "#AAB7BD", "#8FA3B8", "#9AA8B5"
+        "#BCC4CF", "#B9C1CC", "#C2C9D2", "#AAB7BD", "#8FA3B8", "#9AA8B5"
     };
 
     public FloorPlanEditorView()
@@ -299,24 +333,19 @@ public partial class FloorPlanEditorView : UserControl
         _step = "";
         UpdateStepVisuals();
 
-        // 首帧必须主动出图：Image 没有 Source 时既看不见内容，也接不到点击（用户反馈「点画家具没反应」）
-        // 作为页面第一次上屏时补一次适屏；之后再回到本页只按新尺寸重画，不重置用户的缩放与位置。
+        // 首帧必须主动出图：Image 没有 Source 时既看不见内容，也接不到点击（用户反馈「点画家具没反应」）。
+        // 上屏时布局可能还没跑完（CanvasHost.Bounds 还是 0），当帧出图会被直接跳过、之后也没人再补，
+        // 页面就停在空白画布上。交给 EnsureViewReady 等布局好了再居中出图。
         Loaded += (_, _) =>
         {
-            if (!_firstFit)
-            {
-                _firstFit = true;
-                FitIfNeeded(force: true);
-            }
-            RenderCanvas();
+            EnsureViewReady();
             SyncObjectListWidth();   // 折叠胶囊和下面的缩放条对齐宽度
             Focus();
         };
-        // 改窗尺寸只扩大可视范围：比例与平移保持不动，按新尺寸重画一张同比例的图
+        // 改窗尺寸时：用户没动过视图就重新适应窗口（户型始终居中），动过的只按新尺寸重画、保持比例与位置
         CanvasHost.SizeChanged += (_, _) =>
         {
-            FitIfNeeded();
-            RenderCanvas();
+            if (!FitIfNeeded(force: !_userAdjustedView)) RenderCanvas();
         };
         // 离开可视树（切页 / 关窗）时把帧缓存还给系统，回来重画时再按新尺寸建
         DetachedFromVisualTree += (_, _) => ReleaseFrameCache();
@@ -388,10 +417,11 @@ public partial class FloorPlanEditorView : UserControl
     private bool _furnitureChosen;        // 进页面时家具库不预选，点过任意一件才生效
     private bool _placeFlipped;           // 放置前是否翻到反面：R 键翻转，落下来就带着这个朝向
     private DeviceIconKind _deviceIcon = DeviceIconKind.Light;
+    private bool _deviceChosen;           // 设备库同样不预选：点过一件才算带上了这一件
     private bool _deviceDoubleCurtain;    // 设备库选的是「双层窗帘」而不是单层窗帘
     private bool _doorMain = true;
     private bool _doorIsWindow;
-    private bool _floorWindow;            // 放置窗户时用落地窗（窗台到地）而不是普通窗
+    private string _windowStyle = FloorPlanDocument.OpeningDto.WindowStyleNormal;   // 放置窗户时用的窗型：普通窗 / 落地窗 / 飘窗
     private bool _doorHingeAtEnd;
     private int _doorSide = 1;
     private FloorPlanDocument.WallDto? _selOpeningWall;
@@ -414,6 +444,10 @@ public partial class FloorPlanEditorView : UserControl
     private double _opDragWidth;    // 开始拖时的宽度
     private bool _opDragPushed;
     private Point _opDragStartPixel; // 按下时的像素位置：走够 3px 才算开始拖，单击不会误挪
+
+    // 按住墙身整面平移：只会沿墙的法线方向挪，两端挂着的垂直墙跟着伸缩
+    private WallDrag? _wallDrag;
+    private bool _wallPushed;
 
     // 拖动 / 缩放家具时吸上了哪条参考线（垂直线的 At 是米制 X，水平线的 At 是米制 Y）
     private readonly List<(bool Vertical, double At)> _snapGuides = [];
@@ -443,7 +477,16 @@ public partial class FloorPlanEditorView : UserControl
                         _placeFlipped = false;
                         BuildTypeGrids();
                         SelectTool("furniture");
-                    }, vertical: true, showTip: false));
+                    }, vertical: true, showTip: false,
+                    onDrop: m =>
+                    {
+                        _furnitureKind = kind;
+                        _furnitureChosen = true;
+                        _placeFlipped = false;
+                        BuildTypeGrids();
+                        SelectTool("furniture");
+                        PlaceFurnitureAt(kind, m);
+                    }));
             }
             FurnitureGrid.Children.Add(row);
         }
@@ -453,28 +496,45 @@ public partial class FloorPlanEditorView : UserControl
         // 设备库只放「类型」：放置出来的是通用点位，不自动带任何真机。
         // 真机由属性面板的「真实设备」卡片显式绑定——按类型分组时拿某台真机当代表，
         // 用户以为在摆通用灯，实际却绑定了那台机器，总览里就会冒出莫名其妙的「已绑定」。
-        DeviceGrid.Children.Add(new TextBlock
+        // 类型按使用场景分组，找设备不用再从一长条里翻。
+        var first = true;
+        foreach (var (group, items) in DeviceGroups)
         {
-            Classes = { "GroupLabel" },
-            Text = "摆放后在右侧属性里绑定真机"
-        });
+            DeviceGrid.Children.Add(new TextBlock
+            {
+                Classes = { "GroupLabel" },
+                Text = group,
+                Margin = first ? new Thickness(0) : new Thickness(0, 8, 0, 0)
+            });
+            first = false;
 
-        // 和家具库同一套网格：三列等宽，图标在上、名称在下，图标之间不再一高一低。
-        var deviceRow = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
-        foreach (var (label, kind, doubleCurtain) in DeviceItems)
-        {
-            deviceRow.Children.Add(CreateTile(
-                PlanIconRenderer.CreateDevice(kind.ToString(), 40, IsLightTheme), label,
-                _deviceIcon == kind && _deviceDoubleCurtain == doubleCurtain,
-                () =>
-                {
-                    _deviceIcon = kind;
-                    _deviceDoubleCurtain = doubleCurtain;
-                    BuildTypeGrids();
-                    SelectTool("device");
-                }, vertical: true));
+            // 和家具库同一套网格：三列等宽，图标在上、名称在下，图标之间不再一高一低。
+            var deviceRow = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
+            foreach (var (label, kind, doubleCurtain) in items)
+            {
+                deviceRow.Children.Add(CreateTile(
+                    PlanIconRenderer.CreateDevice(kind.ToString(), 40, IsLightTheme), label,
+                    _deviceChosen && _deviceIcon == kind && _deviceDoubleCurtain == doubleCurtain,
+                    () =>
+                    {
+                        _deviceIcon = kind;
+                        _deviceChosen = true;
+                        _deviceDoubleCurtain = doubleCurtain;
+                        BuildTypeGrids();
+                        SelectTool("device");
+                    }, vertical: true,
+                    onDrop: m =>
+                    {
+                        _deviceIcon = kind;
+                        _deviceChosen = true;
+                        _deviceDoubleCurtain = doubleCurtain;
+                        BuildTypeGrids();
+                        SelectTool("device");
+                        PlaceDeviceAt(kind, doubleCurtain, m);
+                    }));
+            }
+            DeviceGrid.Children.Add(deviceRow);
         }
-        DeviceGrid.Children.Add(deviceRow);
     }
 
     /// <summary>家具类型的中文名（取不到时退回枚举名）。</summary>
@@ -799,10 +859,20 @@ public partial class FloorPlanEditorView : UserControl
         DeviceIconKind.Sensor => 1.2,
         DeviceIconKind.BathHeater => 2.1,
         DeviceIconKind.Vacuum => 0.12,
+        // 影音 / 环境 / 通用设备：按真实安装高度摆，3D 里不会吊在半空或者埋进地板
+        DeviceIconKind.Projector => 2.55,
+        DeviceIconKind.Screen => 2.2,
+        DeviceIconKind.Tv => 1.15,
+        DeviceIconKind.Computer => 0.78,
+        DeviceIconKind.AirPurifier => 0.05,
+        DeviceIconKind.Socket => 0.35,
+        DeviceIconKind.Appliance => 0.4,
         _ => 2.4
     };
 
-    private Border CreateTile(SKBitmap bitmap, string label, bool selected, Action onClick, string? tip = null, bool vertical = false, bool showTip = true)
+    private Border CreateTile(SKBitmap bitmap, string label, bool selected, Action onClick,
+        string? tip = null, bool vertical = false, bool showTip = true,
+        Action<Point>? onDrop = null)
     {
         var image = new Image
         {
@@ -837,6 +907,16 @@ public partial class FloorPlanEditorView : UserControl
         tile.Classes.Add("Tile");
         if (vertical) tile.Classes.Add("v");
         if (selected) tile.Classes.Add("on");
+        if (onDrop is not null)
+        {
+            // 点一下 = 选中这一件；按住不动 0.3 秒再拖 = 直接把这一件拖到图上松手放下。
+            tile.PointerPressed += (_, e) => BeginTileDrag(tile, label, onDrop, e);
+            tile.PointerMoved += UpdateTileDrag;
+            tile.PointerReleased += (_, e) => EndTileDrag(tile, onClick, e);
+            tile.PointerCaptureLost += (_, _) => CleanupTileDrag();
+            if (showTip) ToolTip.SetTip(tile, $"{tip ?? label} · 点一下选中，按住拖到图上直接放");
+            return tile;
+        }
         tile.PointerPressed += (_, e) =>
         {
             e.Handled = true;
@@ -844,6 +924,143 @@ public partial class FloorPlanEditorView : UserControl
         };
         if (showTip) ToolTip.SetTip(tile, tip ?? label);
         return tile;
+    }
+
+    // ---------- 家具库 / 设备库：长按拖到图上直接放置 ----------
+
+    private Border? _tileDragSource;
+    private Border? _tileDragGhost;
+    private string? _tileDragLabel;
+    private Point _tileDragStart;
+    private bool _tileDragArmed;    // 长按够了，或者已经明显拖动起来
+    private bool _tileDragMoving;
+    private Action<Point>? _tileDrop;
+    private DispatcherTimer? _tileHoldTimer;
+
+    private void BeginTileDrag(Border tile, string label, Action<Point> onDrop, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(tile).Properties.IsLeftButtonPressed) return;
+        CleanupTileDrag();
+
+        _tileDragSource = tile;
+        _tileDragLabel = label;
+        _tileDrop = onDrop;
+        _tileDragStart = e.GetPosition(DragLayer);
+        _tileDragArmed = false;
+        _tileDragMoving = false;
+        e.Pointer.Capture(tile);
+        e.Handled = true;
+
+        // 长按判定：按住 0.3 秒不松手就进入可拖状态，之后一动就跟着指针走
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_tileDragSource is null) return;
+            _tileDragArmed = true;
+            if (_tileDragGhost is null) CreateTileGhost(tile);
+        };
+        _tileHoldTimer = timer;
+        timer.Start();
+    }
+
+    private void CreateTileGhost(Border source)
+    {
+        var chip = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Padding = new Thickness(10, 0, 12, 0),
+            Background = BrushOf("CardSolidBrush", "#F21A2230"),
+            BorderBrush = BrushOf("AccentBrush", "#7C5CFC"),
+            BorderThickness = new Thickness(1),
+            BoxShadow = BoxShadows.Parse("0 10 24 0 #4A02040A"),
+            Opacity = 0.92,
+            IsHitTestVisible = false,
+            Child = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VA.Center,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = _tileDragLabel,
+                        FontSize = 12,
+                        Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                        VerticalAlignment = VA.Center
+                    }
+                }
+            }
+        };
+        _tileDragGhost = chip;
+        DragLayer.Children.Add(chip);
+        Canvas.SetLeft(chip, _tileDragStart.X + 14);
+        Canvas.SetTop(chip, _tileDragStart.Y - 15);
+    }
+
+    private void UpdateTileDrag(object? sender, PointerEventArgs e)
+    {
+        if (_tileDragSource is null) return;
+        var p = e.GetPosition(DragLayer);
+        if (!_tileDragArmed)
+        {
+            // 还没长按够，但已经明显拖开：直接算拖拽（鼠标用户不必真的等半秒）
+            if (Math.Abs(p.X - _tileDragStart.X) < 9 && Math.Abs(p.Y - _tileDragStart.Y) < 9) return;
+            _tileDragArmed = true;
+            _tileHoldTimer?.Stop();
+        }
+        if (_tileDragGhost is null && _tileDragSource is { } src) CreateTileGhost(src);
+        _tileDragMoving = true;
+        if (_tileDragGhost is { } ghost)
+        {
+            Canvas.SetLeft(ghost, p.X + 14);
+            Canvas.SetTop(ghost, p.Y - 15);
+        }
+    }
+
+    private void EndTileDrag(Border tile, Action onClick, PointerReleasedEventArgs e)
+    {
+        var label = _tileDragLabel;
+        var drop = _tileDrop;
+        var wasMoving = _tileDragMoving;
+        var armed = _tileDragArmed;
+        CleanupTileDrag();
+        if (label is null) return;
+
+        if (!wasMoving)
+        {
+            // 抬起前没真的拖出去：就当成点选
+            onClick();
+            if (armed) UpdateStatus($"按住「{label}」拖到右边的平面图上，松手就放在那里");
+            return;
+        }
+
+        var p = e.GetPosition(CanvasHost);
+        var bounds = CanvasHost.Bounds;
+        if (p.X < 0 || p.Y < 0 || p.X > bounds.Width || p.Y > bounds.Height)
+        {
+            UpdateStatus($"把「{label}」拖到右边的平面图上再松手");
+            return;
+        }
+        drop?.Invoke(PixelToMeters(p));
+    }
+
+    private void CleanupTileDrag()
+    {
+        _tileHoldTimer?.Stop();
+        _tileHoldTimer = null;
+        if (_tileDragGhost is { } ghost)
+        {
+            DragLayer.Children.Remove(ghost);
+            _tileDragGhost = null;
+        }
+        _tileDragSource = null;
+        _tileDragLabel = null;
+        _tileDrop = null;
+        _tileDragArmed = false;
+        _tileDragMoving = false;
     }
 
     private static Bitmap ToAvaloniaBitmap(SKBitmap bitmap)
@@ -1025,7 +1242,7 @@ public partial class FloorPlanEditorView : UserControl
             "door" => "把大门 / 室内门 / 窗户点到墙上，门会自动在墙上开洞并显示开启弧。",
             "furniture" => "从顶部「家具」步骤选一件放到画布；R 键翻转正面 / 反面（不改宽深），放完可连续点击，右键 / 选择结束。",
             "device" => "从顶部「设备」步骤选设备放到平面；可连续点击添加多个，右键 / 选择结束。",
-            "select" => "点中物件可拖动：选中墙体后拖两端圆点拉长 / 缩短，拖到别的墙上会自动吸附合并；家具拖四角改宽深，Delete 删除。",
+            "select" => "点中物件可拖动：按住墙身整面平移、拖两端圆点拉长 / 缩短，拖到别的墙上会自动吸附合并；家具拖四角改宽深，Delete 删除。",
             _ => GuessNextHint()
         };
 
@@ -1352,21 +1569,20 @@ public partial class FloorPlanEditorView : UserControl
     }
 
     /// <summary>窗型：普通窗（窗台抬高一截）。点这颗顺带切到窗户工具，接着就能上墙。</summary>
-    private void OnWindowNormal(object? s, PointerPressedEventArgs e)
-    {
-        _doorMain = false;
-        _doorIsWindow = true;
-        _floorWindow = false;
-        UpdateDoorButtons();
-        SelectTool("door");
-    }
+    private void OnWindowNormal(object? s, PointerPressedEventArgs e) => ChooseWindowStyle(FloorPlanDocument.OpeningDto.WindowStyleNormal);
 
     /// <summary>窗型：落地窗（窗台到地）。</summary>
-    private void OnWindowFloor(object? s, PointerPressedEventArgs e)
+    private void OnWindowFloor(object? s, PointerPressedEventArgs e) => ChooseWindowStyle(FloorPlanDocument.OpeningDto.WindowStyleFloor);
+
+    /// <summary>窗型：飘窗（窗台往墙外挑出一段）。</summary>
+    private void OnWindowBay(object? s, PointerPressedEventArgs e) => ChooseWindowStyle(FloorPlanDocument.OpeningDto.WindowStyleBay);
+
+    /// <summary>选窗型：切到窗户工具并记住这个窗型，下一次上墙就按它落位。</summary>
+    private void ChooseWindowStyle(string style)
     {
         _doorMain = false;
         _doorIsWindow = true;
-        _floorWindow = true;
+        _windowStyle = style;
         UpdateDoorButtons();
         SelectTool("door");
     }
@@ -1376,11 +1592,12 @@ public partial class FloorPlanEditorView : UserControl
         SetToolOn(DoorMain, _doorMain);
         SetToolOn(DoorInner, !_doorMain && !_doorIsWindow);
         SetToolOn(DoorWindow, _doorIsWindow);
-        if (WindowNormal is not null && WindowFloor is not null)
+        if (WindowNormal is not null && WindowFloor is not null && WindowBay is not null)
         {
-            // 只有正在放窗户时才亮窗型；切回大门 / 室内门时两颗都归常态
-            WindowNormal.Classes.Set("accent", _doorIsWindow && !_floorWindow);
-            WindowFloor.Classes.Set("accent", _doorIsWindow && _floorWindow);
+            // 只有正在放窗户时才亮窗型；切回大门 / 室内门时三颗都归常态
+            WindowNormal.Classes.Set("accent", _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleNormal);
+            WindowFloor.Classes.Set("accent", _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleFloor);
+            WindowBay.Classes.Set("accent", _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleBay);
         }
         SyncDoorWidthNum();
     }
@@ -1482,7 +1699,7 @@ public partial class FloorPlanEditorView : UserControl
         return row;
     }
 
-    /// <summary>窗户属性里的窗型：普通窗 / 落地窗，点一下立刻改洞口标高。</summary>
+    /// <summary>窗户属性里的窗型：普通窗 / 落地窗 / 飘窗，点一下立刻改洞口标高与窗型。</summary>
     private Control WindowStylePicker(FloorPlanDocument.OpeningDto op)
     {
         var row = new StackPanel
@@ -1491,13 +1708,19 @@ public partial class FloorPlanEditorView : UserControl
             Spacing = 6
         };
 
-        foreach (var (label, floor) in new[] { ("普通窗", false), ("落地窗", true) })
+        var current = op.ResolveWindowStyle();
+        foreach (var (label, style) in new[]
+                 {
+                     ("普通窗", FloorPlanDocument.OpeningDto.WindowStyleNormal),
+                     ("落地窗", FloorPlanDocument.OpeningDto.WindowStyleFloor),
+                     ("飘窗", FloorPlanDocument.OpeningDto.WindowStyleBay)
+                 })
         {
-            var on = op.FloorWindow == floor;
+            var on = current == style;
             var chip = new Border
             {
                 Height = 30,
-                Padding = new Thickness(12, 0, 12, 0),
+                Padding = new Thickness(10, 0, 10, 0),
                 CornerRadius = new CornerRadius(15),
                 Child = new TextBlock
                 {
@@ -1511,12 +1734,12 @@ public partial class FloorPlanEditorView : UserControl
             if (on) chip.Classes.Add("on");
             chip.PointerPressed += (_, _) =>
             {
-                if (op.FloorWindow == floor) return;
+                if (op.ResolveWindowStyle() == style) return;
                 MarkPropsDirty();
-                SetWindowStyle(op, floor);
+                SetWindowStyle(op, style);
                 BuildProps();
                 RenderCanvas();
-                UpdateStatus(floor ? "已改为落地窗" : "已改为普通窗");
+                UpdateStatus($"已改为{label}");
             };
             row.Children.Add(chip);
         }
@@ -1537,12 +1760,20 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>落地窗窗顶：从地面起到层高下 250 收口。</summary>
     private double FloorWindowTop => Math.Round(Math.Max(0.45, _wallHeight - 0.25), 3);
 
-    /// <summary>切换窗型：落地窗窗台压到 0，普通窗回到默认窗台；窗顶跟着窗型取。</summary>
-    private void SetWindowStyle(FloorPlanDocument.OpeningDto op, bool floor)
+    /// <summary>飘窗窗台：比普通窗矮一档，正好当坐台；层高偏矮时同样往回收。</summary>
+    private double BayWindowSill => Math.Round(Math.Min(NormalWindowSill, Math.Max(0.3, _wallHeight * 0.2)), 3);
+
+    /// <summary>切换窗型：飘窗窗台矮一档并往墙外挑，落地窗窗台压到 0，普通窗回到默认窗台；窗顶跟着窗型取。</summary>
+    private void SetWindowStyle(FloorPlanDocument.OpeningDto op, string style)
     {
-        op.FloorWindow = floor;
-        op.Sill = floor ? 0 : NormalWindowSill;
-        op.Top = floor ? FloorWindowTop : NormalWindowTop;
+        op.WindowStyle = style;
+        op.Sill = style switch
+        {
+            FloorPlanDocument.OpeningDto.WindowStyleFloor => 0,
+            FloorPlanDocument.OpeningDto.WindowStyleBay => BayWindowSill,
+            _ => NormalWindowSill
+        };
+        op.Top = style == FloorPlanDocument.OpeningDto.WindowStyleNormal ? NormalWindowTop : FloorWindowTop;
     }
 
     /// <summary>窗户不做 2.2m 的固定上限：输入框只给一个足够大的量程，真正落位仍以墙长为界。</summary>
@@ -1850,8 +2081,8 @@ public partial class FloorPlanEditorView : UserControl
             if (ft.Width > widest) widest = ft.Width;
         }
 
-        // 行内留白 10+8、行描边 2、右侧删除位 26、卡片左右内边距 16，另留 4 给当前方案加粗
-        var desired = widest + 10 + 8 + 2 + 26 + 16 + 4;
+        // 行内留白 10+3、行描边 2、右侧删除位 26、卡片左右内边距 16，另留 4 给当前方案加粗
+        var desired = widest + 10 + 3 + 2 + 26 + 16 + 4;
         PlanPopupCard.Width = Math.Clamp(desired, PlanPopupCard.MinWidth, PlanPopupCard.MaxWidth);
     }
 
@@ -2826,8 +3057,9 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>
     /// 连续画墙的落点吸附：只吸「已有墙的端点 / 横纵墙交叉点 / 本链起点」，
     /// 容差按屏幕像素算；吸不到就原样返回鼠标点——点哪里就从哪里画。
+    /// <paramref name="snapped"/> 表示这个落点是不是吸到已有墙上去的。
     /// </summary>
-    private Point SnapChainPoint(Point m)
+    private Point SnapChainPoint(Point m, out bool snapped)
     {
         var tol = 10 / _scale;
         Point best = m;
@@ -2869,25 +3101,27 @@ public partial class FloorPlanEditorView : UserControl
                     Consider(v.At, h.At);
             }
         }
+        snapped = Math.Abs(best.X - m.X) > 1e-6 || Math.Abs(best.Y - m.Y) > 1e-6;
         return best;
     }
 
     /// <summary>
-    /// 斜向落点是否要拆成转角：偏离主线不足 22 屏幕像素时只取投影点，
+    /// 斜向落点是否要拆成转角：普通落点偏离主线不足 22 屏幕像素时只取投影点，
     /// 不再另外补一小段垂直墙——否则画完就会看到"多出来一截"。
+    /// 吸到已有墙上的落点本身就是对方的墙角 / 墙线，只要两段都够长就按转角落，保证严丝合缝。
     /// </summary>
-    private (Point End, bool Corner) ChainEndpoint(Point target)
+    private (Point End, bool Corner) ChainEndpoint(Point target, bool snapped)
     {
         var dx = target.X - _wallLast.X;
         var dy = target.Y - _wallLast.Y;
         var along = Math.Abs(dx) >= Math.Abs(dy);
-        var minorPx = Math.Min(Math.Abs(dx), Math.Abs(dy)) * _scale;
+        var minor = Math.Min(Math.Abs(dx), Math.Abs(dy));
         var end = along ? new Point(target.X, _wallLast.Y) : new Point(_wallLast.X, target.Y);
-        return (end, minorPx > 22);
+        return (end, snapped ? minor >= 0.05 : minor * _scale > 22);
     }
 
     /// <summary>从链上当前点向目标点落一段墙：保持横平竖直，明显斜向的目标才拆成 L 形两段。</summary>
-    private void CommitWallTo(Point target)
+    private void CommitWallTo(Point target, bool snapped)
     {
         var dx = target.X - _wallLast.X;
         var dy = target.Y - _wallLast.Y;
@@ -2897,7 +3131,7 @@ public partial class FloorPlanEditorView : UserControl
             return;
         }
         PushHistory();
-        var (end, corner) = ChainEndpoint(target);
+        var (end, corner) = ChainEndpoint(target, snapped);
         var stub = Math.Abs(end.X - target.X) + Math.Abs(end.Y - target.Y);
         if (corner && stub >= 0.05)
         {
@@ -2912,12 +3146,38 @@ public partial class FloorPlanEditorView : UserControl
         }
         _wallChainPath.Add(_wallLast);
         NormalizeWallNetwork();
-        // 交叉处收掉短尾巴后，链尾跟着落到真实的墙端点上，下一段不会从空中起笔
-        _wallLast = NearestWallEndpoint(_wallLast, 0.12);
+        // 交叉处收掉冒头后，链尾跟着落到真实的墙端点上，下一段不会从空中起笔
+        _wallLast = SnapChainTail(_wallLast);
         if (_wallChainPath.Count > 0) _wallChainPath[^1] = _wallLast;
         ClearSelection();
         RenderCanvas();
         UpdateStatus("已落一段墙");
+    }
+
+    /// <summary>
+    /// 链尾落到真实的墙端点上：先看 12 cm 内最近的端点；
+    /// 冒头刚被收掉时墙端会退到接头处，这时再认同一条线上 30 cm 内最近的端点。
+    /// </summary>
+    private Point SnapChainTail(Point p)
+    {
+        var best = NearestWallEndpoint(p, 0.12);
+        if (Math.Abs(best.X - p.X) > 1e-6 || Math.Abs(best.Y - p.Y) > 1e-6) return best;
+
+        var bestD = 0.30;
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                var sameLine = w.AlongX ? Math.Abs(q.Y - p.Y) < 0.02 : Math.Abs(q.X - p.X) < 0.02;
+                if (!sameLine) continue;
+                var d = Math.Sqrt((q.X - p.X) * (q.X - p.X) + (q.Y - p.Y) * (q.Y - p.Y));
+                if (d >= bestD) continue;
+                bestD = d;
+                best = q;
+            }
+        }
+        return best;
     }
 
     /// <summary>层高的默认值：取值与 3D 样张（ZiJing C2）的剖切高度一致。</summary>
@@ -2954,7 +3214,7 @@ public partial class FloorPlanEditorView : UserControl
         }
     }
 
-    /// <summary>到顶柜：衣柜、书架这类应该贴着层高的柜子，高度不做 2 米出头的死数字。</summary>
+    /// <summary>到顶柜：衣柜、书架、餐边柜、鞋柜这类应该贴着层高的柜子，高度不做 2 米出头的死数字。</summary>
     private static bool IsFullHeightCabinet(string? kind) => FloorPlanDocument.IsFullHeightCabinet(kind);
 
     /// <summary>
@@ -2972,7 +3232,10 @@ public partial class FloorPlanEditorView : UserControl
                 continue;
             }
 
-            if (f.H > h + 0.005)
+            // 餐边柜、鞋柜的定义就是做到顶：矮过层高也一律拉回来；
+            // 衣柜、书架仍只压不拉，尊重手动改矮过的柜子
+            var stretch = f.Kind is nameof(FurnitureKind.Sideboard) or nameof(FurnitureKind.ShoeCabinet);
+            if (f.H > h + 0.005 || (stretch && Math.Abs(f.H - h) > 0.005))
             {
                 f.H = h;
                 changed = true;
@@ -3011,7 +3274,7 @@ public partial class FloorPlanEditorView : UserControl
                 // 老方案没写窗型：按窗台标高回推，压到 0 的窗户就是落地窗
                 if (isWin)
                 {
-                    op.FloorWindow = op.Sill <= 0.02;
+                    op.WindowStyle ??= op.ResolveWindowStyle();
                     continue;   // 窗户不限宽，只受墙长约束
                 }
                 const double limit = 1.2;
@@ -3060,6 +3323,8 @@ public partial class FloorPlanEditorView : UserControl
         if (!_wallChain) return;
         _wallChain = false;
         _wallChainPath.Clear();
+        // 收笔时再收一次口：把这一段越过头多出来的小冒头切掉、同线墙并起来
+        NormalizeWallNetwork();
         var rooms = SyncAutoRooms();
         RenderCanvas();
         UpdateStatus(rooms > 0
@@ -3215,7 +3480,8 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>
     /// 墙体网络的收口：先把垂直相交的墙在交点处切开（T 形 / 十字都变成共享端点），
-    /// 再把同线相接或重叠的墙并成一段。切开后再并共线墙时，接口上的垂直墙会被保留。
+    /// 再把同线相接或重叠的墙并成一段，最后收掉越过接头的小冒头。
+    /// 切开后再并共线墙时，接口上的垂直墙会被保留。
     /// 门洞跨过切点时宁可这一刀不切，避免把一扇门切成两半。
     /// </summary>
     private int NormalizeWallNetwork()
@@ -3223,8 +3489,66 @@ public partial class FloorPlanEditorView : UserControl
         DropDegenerateWalls();
         var split = SplitWallIntersections();
         var merged = MergeWalls();
+        var stubs = TrimWallStubs();
+        // 冒头收掉后，接口两侧可能又变成可以直接并起来的共线墙
+        if (stubs > 0) merged += MergeWalls();
         DropDegenerateWalls();
-        return split + merged;
+        return split + merged + stubs;
+    }
+
+    /// <summary>
+    /// 收掉交叉处多出来的「冒头」：一段很短、一头挂在接头上、另一头悬空，
+    /// 而接头另一侧正好有同线墙体接过去的墙段——这是画墙 / 拖端点时越过接头多戳出来的一小截。
+    /// 成心做的短墙（另一侧没有同线墙接续）不动，带门窗洞口的也不动。
+    /// </summary>
+    private int TrimWallStubs()
+    {
+        const double maxStub = 0.25;
+        var trimmed = 0;
+        for (var i = _doc.Walls.Count - 1; i >= 0; i--)
+        {
+            var w = _doc.Walls[i];
+            if (Math.Abs(w.To - w.From) > maxStub) continue;
+            if (w.Openings.Count > 0) continue;
+            var (a, b) = WallEnds(w);
+            var aJoined = IsWallPointJoined(w, a);
+            var bJoined = IsWallPointJoined(w, b);
+            if (aJoined == bJoined) continue;   // 两头都接头或两头都悬空：不是冒头
+            if (!HasCollinearEndAt(w, aJoined ? a : b)) continue;
+            _doc.Walls.RemoveAt(i);
+            trimmed++;
+        }
+        return trimmed;
+    }
+
+    /// <summary>这个点上有没有别的墙接过来：端点重合，或者另一方向的墙身正好穿过。</summary>
+    private bool IsWallPointJoined(FloorPlanDocument.WallDto self, Point p)
+    {
+        foreach (var w in _doc.Walls)
+        {
+            if (ReferenceEquals(w, self)) continue;
+            var (s, e) = WallEnds(w);
+            if (NearPoint(s, p) || NearPoint(e, p)) return true;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            var perp = w.AlongX ? Math.Abs(p.Y - w.At) : Math.Abs(p.X - w.At);
+            var along = w.AlongX ? p.X : p.Y;
+            if (perp < 0.02 && along >= lo - 0.02 && along <= hi + 0.02) return true;
+        }
+        return false;
+    }
+
+    /// <summary>p 点上有没有一段和 w 同线的别的墙收在这一点：说明这截是越过接头继续出去的。</summary>
+    private bool HasCollinearEndAt(FloorPlanDocument.WallDto w, Point p)
+    {
+        foreach (var other in _doc.Walls)
+        {
+            if (ReferenceEquals(other, w) || other.AlongX != w.AlongX) continue;
+            if (Math.Abs(other.At - w.At) > 0.02) continue;
+            var (s, e) = WallEnds(other);
+            if (NearPoint(s, p) || NearPoint(e, p)) return true;
+        }
+        return false;
     }
 
     /// <summary>这个交点（米）上有没有除了 a、b 以外的垂直墙端点。</summary>
@@ -3363,8 +3687,9 @@ public partial class FloorPlanEditorView : UserControl
                     Kind = op.Kind,
                     HingeAtEnd = reversed ? !op.HingeAtEnd : op.HingeAtEnd,
                     Side = op.Side,
-                    FloorWindow = op.FloorWindow,
-                    Category = op.Category
+                    WindowStyle = op.WindowStyle,
+                    Category = op.Category,
+                    HasCurtain = op.HasCurtain
                 });
             }
 
@@ -3389,6 +3714,17 @@ public partial class FloorPlanEditorView : UserControl
         {
             if (w.AlongX) { Ext(w.From, w.At); Ext(w.To, w.At); }
             else { Ext(w.At, w.From); Ext(w.At, w.To); }
+            // 飘窗挑出墙面：挑出去的那段也算进内容范围，适应窗口时不会被裁掉
+            foreach (var op in w.Openings)
+            {
+                if (!string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase)) continue;
+                if (op.ResolveWindowStyle() != FloorPlanDocument.OpeningDto.WindowStyleBay) continue;
+                var d = FloorPlanDocument.OpeningDto.BayDepth;
+                var lo = Math.Min(op.From, op.To);
+                var hi = Math.Max(op.From, op.To);
+                if (w.AlongX) { Ext(lo, w.At - d); Ext(hi, w.At + d); }
+                else { Ext(w.At - d, lo); Ext(w.At + d, hi); }
+            }
         }
         foreach (var f in _doc.Furniture) { Ext(f.X, f.Y); Ext(f.X + f.W, f.Y + f.D); }
         foreach (var dv in _doc.Devices) { Ext(dv.X - 1, dv.Y - 1); Ext(dv.X + 1, dv.Y + 1); }
@@ -3398,11 +3734,15 @@ public partial class FloorPlanEditorView : UserControl
         return (x0, y0, x1, y1);
     }
 
-    private void FitIfNeeded(bool force = false)
+    /// <summary>
+    /// 按当前画布尺寸把户型居中铺满。返回是否真的出了这一帧：
+    /// 画布还没布局完（改窗 / 刚上屏）时什么都不做，等下一帧或 SizeChanged 再来。
+    /// </summary>
+    private bool FitIfNeeded(bool force = false)
     {
-        if (!force && _fitted) return;
+        if (!force && _fitted) return false;
         var b = CanvasHost.Bounds;
-        if (b.Width < 10 || b.Height < 10) return;
+        if (b.Width < 10 || b.Height < 10) return false;
         ResetPanVisual();   // 重新定位前丢掉未提交的平移
         var (x0, y0, x1, y1) = ContentBounds();
         var pad = 1.2;
@@ -3414,8 +3754,49 @@ public partial class FloorPlanEditorView : UserControl
             (b.Height - h * _scale) / 2 - (y0 - pad) * _scale);
         _defaultScale = _scale;
         _fitted = true;
+        _userAdjustedView = false;   // 已经是默认视图，之后改窗继续跟着居中
         RefreshZoomLabel();
         RenderCanvas();
+        return true;
+    }
+
+    /// <summary>
+    /// 页面露出来时收拾画布：布局还没跑完就等下一帧再试；用户没动过视图，
+    /// 或者当前机位已经把户型甩出屏幕（看着就是一片空白）时，重新居中适应窗口。
+    /// </summary>
+    private void EnsureViewReady(int attempt = 0)
+    {
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10)
+        {
+            // Loaded 早于首次布局，这时候出图会被跳过；贴到布局后再来一次，别停在空白帧上
+            if (attempt < 8)
+                Dispatcher.UIThread.Post(() => EnsureViewReady(attempt + 1), DispatcherPriority.Loaded);
+            return;
+        }
+        if (!_userAdjustedView || !ViewShowsContent())
+        {
+            FitIfNeeded(force: true);
+            return;
+        }
+        RenderCanvas();
+    }
+
+    /// <summary>当前机位里还能看到户型吗：完全甩出去就是一片空白，得重新居中。</summary>
+    private bool ViewShowsContent()
+    {
+        var b = CanvasHost.Bounds;
+        if (b.Width < 10 || b.Height < 10) return false;
+        if (!(_scale > 0) || double.IsNaN(_scale) || double.IsInfinity(_scale)) return false;
+        var (x0, y0, x1, y1) = ContentBounds();
+        var left = _pan.X + x0 * _scale;
+        var top = _pan.Y + y0 * _scale;
+        var right = _pan.X + x1 * _scale;
+        var bottom = _pan.Y + y1 * _scale;
+        var visibleW = Math.Max(0, Math.Min(b.Width, right) - Math.Max(0, left));
+        var visibleH = Math.Max(0, Math.Min(b.Height, bottom) - Math.Max(0, top));
+        // 画面上至少露出 50×50 像素的户型才算看得见，否则和空白没区别
+        return visibleW * visibleH >= 2500;
     }
 
     // ---------- 画布缩放 ----------
@@ -3442,6 +3823,7 @@ public partial class FloorPlanEditorView : UserControl
         var before = PixelToMeters(center);
         _scale = Math.Clamp(_scale * factor, 15, 400);
         _pan = new Point(center.X - before.X * _scale, center.Y - before.Y * _scale);
+        _userAdjustedView = true;
         RefreshZoomLabel();
         RenderCanvas();
     }
@@ -3667,7 +4049,7 @@ public partial class FloorPlanEditorView : UserControl
     public void ReleaseViewCache() => ReleaseFrameCache();
 
     /// <summary>重新露出来时按当前尺寸补一帧（缓存被释放过 / 切页回来都走这里）。</summary>
-    public void RefreshView() => RenderCanvas();
+    public void RefreshView() => EnsureViewReady();
 
     private void RenderCanvas()
     {
@@ -3739,10 +4121,11 @@ public partial class FloorPlanEditorView : UserControl
         canvas.DrawRect(PX((float)_doc.MinX), PY((float)_doc.MinY),
             SL((float)_doc.Width), SL((float)_doc.Depth), dashPaint);
 
-        // ---------- 地板（只有墙、还没建房间时，把墙围出的封闭区域铺成地板） ----------
-        if (_doc.Rooms.All(r => r.Polygon.Count < 3))
+        // ---------- 地板：永远按墙围出的封闭区域铺，墙挪了地板立刻跟着变 ----------
+        var floorRegions = FloorPlanDocument.WallEnclosedRegions(_doc.Walls);
+        if (floorRegions.Count > 0)
         {
-            foreach (var region in FloorPlanDocument.WallEnclosedRegions(_doc.Walls))
+            foreach (var region in floorRegions)
             {
                 if (region.Length < 3) continue;
                 using var floorPath = new SKPath();
@@ -3786,24 +4169,26 @@ public partial class FloorPlanEditorView : UserControl
                 canvas.Restore();
             }
         }
-
-        // ---------- 地面：墙围出来的区域只负责铺底，全图同一个色，不再按房间分块 ----------
-        foreach (var room in _doc.Rooms)
+        else
         {
-            if (room.Polygon.Count < 3) continue;
-            using var path = new SKPath();
-            path.MoveTo(PX((float)room.Polygon[0].X), PY((float)room.Polygon[0].Y));
-            for (var i = 1; i < room.Polygon.Count; i++)
-                path.LineTo(PX((float)room.Polygon[i].X), PY((float)room.Polygon[i].Y));
-            path.Close();
-            using var fillPaint = new SKPaint
+            // ---------- 还没画墙、只有房间框：退回按房间铺地面 ----------
+            foreach (var room in _doc.Rooms)
             {
-                Color = IsLightTheme
-                    ? new SKColor(0xD9, 0xDD, 0xF2, 0xC8)
-                    : new SKColor(0x1B, 0x21, 0x40, 0xB8),
-                IsAntialias = true
-            };
-            canvas.DrawPath(path, fillPaint);
+                if (room.Polygon.Count < 3) continue;
+                using var path = new SKPath();
+                path.MoveTo(PX((float)room.Polygon[0].X), PY((float)room.Polygon[0].Y));
+                for (var i = 1; i < room.Polygon.Count; i++)
+                    path.LineTo(PX((float)room.Polygon[i].X), PY((float)room.Polygon[i].Y));
+                path.Close();
+                using var fillPaint = new SKPaint
+                {
+                    Color = IsLightTheme
+                        ? new SKColor(0xD9, 0xDD, 0xF2, 0xC8)
+                        : new SKColor(0x1B, 0x21, 0x40, 0xB8),
+                    IsAntialias = true
+                };
+                canvas.DrawPath(path, fillPaint);
+            }
         }
 
         // ---------- 墙体（带门洞：开口处断开并画门弧） ----------
@@ -3815,10 +4200,14 @@ public partial class FloorPlanEditorView : UserControl
 
         // ---------- 家具 ----------
         if (_showFurnitureLayer)
-        foreach (var f in _doc.Furniture)
+        // 先画柜子再画别的：嵌入式电器落在柜子里，压在柜体和柜门上，
+        // 不用再给柜子单独算「这一截不出门」。
+        foreach (var f in _doc.Furniture
+                     .OrderBy(f => f.Kind is "KitchenCounter" or "WallCabinet" or "KitchenIsland" ? 0 : 1))
         {
             // 家具自己带朝向：先把本地宽深按「正面 / 反面」算好，再把画布转到对应方位。
-            // W / D 是世界包围盒，翻转只换门 / 靠背所在的一面，不交换宽深。
+            // W / D 是世界包围盒，翻转只换门 / 靠背所在的一面，不交换宽深；
+            // 面板里加的旋转角（Angle）在这个基础上继续转，和 3D 里的姿态一致。
             var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
             var localW = orient.Width;
             var localH = orient.Depth;
@@ -3829,8 +4218,9 @@ public partial class FloorPlanEditorView : UserControl
 
             canvas.Save();
             canvas.Translate(cx, cy);
-            if (orient.Angle != 0) canvas.RotateDegrees(orient.Angle);
-            DrawFurnitureShape(canvas, f.Kind, -w / 2, -h / 2, w, h, pal, localW, localH);
+            var totalAngle = orient.Angle + f.Angle;
+            if (Math.Abs(totalAngle) > 0.01) canvas.RotateDegrees((float)totalAngle);
+            DrawFurnitureShape(canvas, f.Kind, -w / 2, -h / 2, w, h, pal, localW, localH, f);
             canvas.Restore();
 
             // 只有放得开的大件才标字：小件到处都是短字会糊成一团
@@ -3906,15 +4296,34 @@ public partial class FloorPlanEditorView : UserControl
                     StrokeWidth = 2,
                     Color = pal.Selection
                 };
-                canvas.DrawRect(rx, ry, rw, rh, selPaint);
-                if (sel.Type == "furniture")
+                var furnitureSelected = sel.Type == "furniture"
+                                        && sel.Index >= 0 && sel.Index < _doc.Furniture.Count;
+                var turned = furnitureSelected && IsTurned(_doc.Furniture[sel.Index]);
+                if (turned)
                 {
-                    // 四角手柄：家具专用，拖它改宽深
+                    // 转过角度：选框跟着家具一起斜过来（四角顺序 左上 → 右上 → 右下 → 左下）
+                    var corners = FurnitureCorners(_doc.Furniture[sel.Index]);
+                    using var quad = new SKPath();
+                    quad.MoveTo(PX((float)corners[0].X), PY((float)corners[0].Y));
+                    quad.LineTo(PX((float)corners[1].X), PY((float)corners[1].Y));
+                    quad.LineTo(PX((float)corners[3].X), PY((float)corners[3].Y));
+                    quad.LineTo(PX((float)corners[2].X), PY((float)corners[2].Y));
+                    quad.Close();
+                    canvas.DrawPath(quad, selPaint);
+                }
+                else
+                {
+                    canvas.DrawRect(rx, ry, rw, rh, selPaint);
+                }
+                if (furnitureSelected)
+                {
+                    var f = _doc.Furniture[sel.Index];
+                    // 四角手柄：家具专用，拖它改宽深（按住 Shift 等比）；转过之后手柄挂在斜角上
                     var hs = 9 * (float)_renderScale;
-                    foreach (var (hx, hy) in new[]
-                             {
-                                 (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)
-                             })
+                    var handles = IsTurned(f)
+                        ? FurnitureCorners(f).Select(c => (PX((float)c.X), PY((float)c.Y))).ToArray()
+                        : new[] { (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh) };
+                    foreach (var (hx, hy) in handles)
                     {
                         using var handle = new SKPaint { Color = pal.Selection, IsAntialias = true };
                         canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, handle);
@@ -3928,9 +4337,33 @@ public partial class FloorPlanEditorView : UserControl
                         canvas.DrawRoundRect(hx - hs / 2, hy - hs / 2, hs, hs, 2.5f, 2.5f, ring);
                     }
 
+                    // 旋转圆点：挂在本地上方那条边外面，拖它任意角度旋转，按住 Shift 吸附 15°
+                    var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+                    var knob = FurnitureRotateKnob(f);
+                    var topMid = FurnitureLocalToWorld(f, 0, -orient.Depth / 2);
+                    var kx = PX((float)knob.X);
+                    var ky = PY((float)knob.Y);
+                    using (var stem = new SKPaint
+                           {
+                               Style = SKPaintStyle.Stroke,
+                               StrokeWidth = 1.4f * (float)_renderScale,
+                               Color = pal.Selection.WithAlpha(0xAA),
+                               IsAntialias = true
+                           })
+                        canvas.DrawLine(PX((float)topMid.X), PY((float)topMid.Y), kx, ky, stem);
+                    using (var dotFill = new SKPaint { Color = pal.Background, IsAntialias = true })
+                        canvas.DrawCircle(kx, ky, 6.5f * (float)_renderScale, dotFill);
+                    using (var dot = new SKPaint
+                           {
+                               Style = SKPaintStyle.Stroke,
+                               StrokeWidth = 2f * (float)_renderScale,
+                               Color = pal.Selection,
+                               IsAntialias = true
+                           })
+                        canvas.DrawCircle(kx, ky, 6.5f * (float)_renderScale, dot);
+
                     // 正面箭头：家具的门 / 靠背 / 屏幕朝哪边，一眼看出来
-                    if (sel.Index >= 0 && sel.Index < _doc.Furniture.Count)
-                        DrawFurnitureFrontArrow(canvas, _doc.Furniture[sel.Index], pal, PX, PY, SL);
+                    DrawFurnitureFrontArrow(canvas, f, pal, PX, PY, SL);
                 }
                 else if (sel.Type == "wall" && sel.Index >= 0 && sel.Index < _doc.Walls.Count)
                 {
@@ -4165,7 +4598,7 @@ public partial class FloorPlanEditorView : UserControl
         if (_wallChain)
         {
             var pm2 = _pointerMeters ?? _wallLast;
-            var target = SnapChainPoint(pm2);
+            var target = SnapChainPoint(pm2, out var snapC);
             var dx = target.X - _wallLast.X;
             var dy = target.Y - _wallLast.Y;
             using var chainPaint = new SKPaint
@@ -4179,7 +4612,7 @@ public partial class FloorPlanEditorView : UserControl
             };
             void ChainLine(Point a, Point b) =>
                 canvas.DrawLine(PX((float)a.X), PY((float)a.Y), PX((float)b.X), PY((float)b.Y), chainPaint);
-            var (end, corner) = ChainEndpoint(target);
+            var (end, corner) = ChainEndpoint(target, snapC);
             var stub = Math.Abs(end.X - target.X) + Math.Abs(end.Y - target.Y);
             ChainLine(_wallLast, end);
             if (corner && stub >= 0.05) ChainLine(end, target);
@@ -4235,9 +4668,7 @@ public partial class FloorPlanEditorView : UserControl
         if (_tool == "wall" && !_wallChain && _pointerMeters is { } idle)
         {
             var rs = (float)_renderScale;
-            var snap = SnapChainPoint(idle);
-            var moved = Math.Sqrt(Math.Pow(snap.X - idle.X, 2) + Math.Pow(snap.Y - idle.Y, 2));
-            var snapped = moved > 0.004;
+            var snap = SnapChainPoint(idle, out var snapped);
             var cx = PX((float)snap.X);
             var cy = PY((float)snap.Y);
             var rr = (snapped ? 8f : 6f) * rs;
@@ -4418,6 +4849,7 @@ public partial class FloorPlanEditorView : UserControl
     private static string KindShortName(string kind) => kind switch
     {
         "Bed" => "床", "Nightstand" => "柜", "Dresser" => "柜", "Wardrobe" => "衣柜", "Sofa" => "沙发",
+        "Sideboard" => "餐柜", "ShoeCabinet" => "鞋柜",
         "CoffeeTable" => "几", "TvCabinet" => "柜", "Tv" => "电视", "Rug" => "毯",
         "DiningTable" => "桌", "RoundDiningTable" => "圆桌", "Stool" => "凳", "Chair" => "椅", "KitchenCounter" => "厨",
         "Fridge" => "冰", "Toilet" => "厕", "Vanity" => "洗", "Mirror" => "镜",
@@ -4427,6 +4859,10 @@ public partial class FloorPlanEditorView : UserControl
         "WallArt" => "画", "Curtain" => "帘",
         "KitchenIsland" => "岛", "BathroomVanity" => "浴", "GasWaterHeater" => "热",
         "ElectricWaterHeater" => "热", "RangeHood" => "烟", "AirPurifier" => "净",
+        "WallCabinet" => "吊",
+        "MirrorCabinet" => "镜", "CeilingAc" => "风", "LightStrip" => "带",
+        "WasherDryerStack" => "洗烘", "Dishwasher" => "碗", "CountertopDishwasher" => "碗",
+        "SquatToilet" => "蹲", "ShowerHead" => "淋",
         "Box" => "方", "Cylinder" => "柱", "Sphere" => "球", "Disc" => "圆", _ => ""
     };
 
@@ -4434,7 +4870,9 @@ public partial class FloorPlanEditorView : UserControl
     {
         "Light" => "灯", "Ac" => "空", "Curtain" => "帘", "Camera" => "摄",
         "BathHeater" => "浴", "Fan" => "风", "Switch" => "开", "Speaker" => "音",
-        "Sensor" => "感", "Appliance" => "电", _ => "•"
+        "Sensor" => "感", "Appliance" => "电", "Projector" => "投", "Screen" => "幕",
+        "Computer" => "脑", "Tv" => "视", "AirPurifier" => "净", "Socket" => "插",
+        "Vacuum" => "扫", _ => "•"
     };
     private static readonly Dictionary<float, SKFont> LabelFonts = new();
 
@@ -4605,13 +5043,15 @@ public partial class FloorPlanEditorView : UserControl
         }
 
         PushHistory();
+        var bay = _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleBay;
+        var floor = _doorIsWindow && _windowStyle == FloorPlanDocument.OpeningDto.WindowStyleFloor;
         wall.Openings.Add(new FloorPlanDocument.OpeningDto
         {
             From = Math.Round(from, 3),
             To = Math.Round(to, 3),
-            Sill = _doorIsWindow ? (_floorWindow ? 0 : NormalWindowSill) : 0,
+            Sill = _doorIsWindow ? (floor ? 0 : bay ? BayWindowSill : NormalWindowSill) : 0,
             Top = _doorIsWindow
-                ? (_floorWindow ? FloorWindowTop : NormalWindowTop)
+                ? (_windowStyle == FloorPlanDocument.OpeningDto.WindowStyleNormal ? NormalWindowTop : FloorWindowTop)
                 : _doorMain ? 2.1 : 2.05,
             Kind = _doorIsWindow ? "Window" : "Door",
             Category = _doorIsWindow
@@ -4619,9 +5059,11 @@ public partial class FloorPlanEditorView : UserControl
                 : _doorMain
                     ? FloorPlanDocument.OpeningDto.CategoryMainDoor
                     : FloorPlanDocument.OpeningDto.CategoryInnerDoor,
-            FloorWindow = _doorIsWindow && _floorWindow,
+            WindowStyle = _doorIsWindow ? _windowStyle : null,
             HingeAtEnd = hingeAtEnd ?? _doorHingeAtEnd,
-            Side = side ?? _doorSide
+            Side = side ?? _doorSide,
+            // 新放的窗默认带帘：属性里那枚勾默认就是选上的
+            HasCurtain = _doorIsWindow ? true : null
         });
         wall.Openings = wall.Openings.OrderBy(o => o.From).ToList();
         // 落位后直接选中这扇门/窗，方便马上微调宽度和开启方向
@@ -4631,7 +5073,12 @@ public partial class FloorPlanEditorView : UserControl
         BuildProps();
         RenderCanvas();
         UpdateStatus(_doorIsWindow
-            ? (_floorWindow ? "已放置落地窗" : "已放置普通窗")
+            ? (_windowStyle switch
+            {
+                FloorPlanDocument.OpeningDto.WindowStyleFloor => "已放置落地窗",
+                FloorPlanDocument.OpeningDto.WindowStyleBay => "已放置飘窗",
+                _ => "已放置普通窗"
+            })
             : _doorMain ? "已放置大门" : "已放置室内门");
     }
 
@@ -4890,31 +5337,75 @@ public partial class FloorPlanEditorView : UserControl
         return changed;
     }
 
+    /// <summary>家具绕中心的实际旋转角（度，顺时针）：默认正面朝向 + 面板里加的旋转角。</summary>
+    private static double FurnitureAngle(FloorPlanDocument.FurnitureDto f) =>
+        FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped).Angle + f.Angle;
+
+    /// <summary>家具本地坐标（未旋转，中心为原点）→ 世界坐标（米）。</summary>
+    private static (double X, double Y) FurnitureLocalToWorld(FloorPlanDocument.FurnitureDto f, double u, double v)
+    {
+        var a = FurnitureAngle(f) * Math.PI / 180;
+        var cos = Math.Cos(a);
+        var sin = Math.Sin(a);
+        var cx = f.X + f.W / 2;
+        var cy = f.Y + f.D / 2;
+        return (cx + u * cos - v * sin, cy + u * sin + v * cos);
+    }
+
+    /// <summary>世界坐标（米）→ 家具本地坐标（未旋转，中心为原点）。</summary>
+    private static (double U, double V) FurnitureWorldToLocal(FloorPlanDocument.FurnitureDto f, double x, double y)
+    {
+        var a = -FurnitureAngle(f) * Math.PI / 180;
+        var cos = Math.Cos(a);
+        var sin = Math.Sin(a);
+        var dx = x - (f.X + f.W / 2);
+        var dy = y - (f.Y + f.D / 2);
+        return (dx * cos - dy * sin, dx * sin + dy * cos);
+    }
+
+    /// <summary>家具四个角的世界坐标：左上 / 右上 / 左下 / 右下（按本地坐标顺序）。</summary>
+    private static (double X, double Y)[] FurnitureCorners(FloorPlanDocument.FurnitureDto f)
+    {
+        var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+        var hw = orient.Width / 2;
+        var hd = orient.Depth / 2;
+        return
+        [
+            FurnitureLocalToWorld(f, -hw, -hd),
+            FurnitureLocalToWorld(f, hw, -hd),
+            FurnitureLocalToWorld(f, -hw, hd),
+            FurnitureLocalToWorld(f, hw, hd)
+        ];
+    }
+
+    /// <summary>选中家具时旋转圆点挂在本地上方多少米。</summary>
+    private const double RotateKnobOffset = 0.26;
+
+    /// <summary>旋转圆点的世界坐标：挂在本地上方那条边的正中间。</summary>
+    private static (double X, double Y) FurnitureRotateKnob(FloorPlanDocument.FurnitureDto f)
+    {
+        var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+        return FurnitureLocalToWorld(f, 0, -(orient.Depth / 2 + RotateKnobOffset));
+    }
+
+    /// <summary>家具是否转过角度：转过之后吸附、包围盒这些按轴对齐的算法都不再适用。</summary>
+    private static bool IsTurned(FloorPlanDocument.FurnitureDto f) => Math.Abs(f.Angle) > 0.05;
+
     /// <summary>选中家具时在正面画一个小箭头，标明门 / 靠背 / 屏幕朝向哪一面。</summary>
     private static void DrawFurnitureFrontArrow(SKCanvas canvas, FloorPlanDocument.FurnitureDto f,
         CanvasPalette pal, Func<float, float> px, Func<float, float> py, Func<float, float> sl)
     {
         var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
-        var (vx, vy) = FurnitureOrientation.FrontOfAngle(orient.Angle);
-        var (ex, ey) = orient.Angle switch
-        {
-            90 => (f.X, f.Y + f.D / 2),
-            180 => (f.X + f.W / 2, f.Y),
-            270 => (f.X + f.W, f.Y + f.D / 2),
-            _ => (f.X + f.W / 2, f.Y + f.D)
-        };
-
-        var tipX = px((float)(ex + vx * 0.04));
-        var tipY = py((float)(ey + vy * 0.04));
-        var b1X = px((float)(ex - vx * 0.18 - vy * 0.10));
-        var b1Y = py((float)(ey - vy * 0.18 + vx * 0.10));
-        var b2X = px((float)(ex - vx * 0.18 + vy * 0.10));
-        var b2Y = py((float)(ey - vy * 0.18 - vx * 0.10));
+        // 正面就是本地 +V 那一侧；转过角度之后箭头跟着家具一起转，不能再用世界方位算
+        var hd = orient.Depth / 2;
+        var (tx, ty) = FurnitureLocalToWorld(f, 0, hd + 0.04);
+        var (b1x, b1y) = FurnitureLocalToWorld(f, -0.10, hd - 0.18);
+        var (b2x, b2y) = FurnitureLocalToWorld(f, 0.10, hd - 0.18);
 
         using var path = new SKPath();
-        path.MoveTo(tipX, tipY);
-        path.LineTo(b1X, b1Y);
-        path.LineTo(b2X, b2Y);
+        path.MoveTo(px((float)tx), py((float)ty));
+        path.LineTo(px((float)b1x), py((float)b1y));
+        path.LineTo(px((float)b2x), py((float)b2y));
         path.Close();
         using var fill = new SKPaint { Color = pal.Selection.WithAlpha(0xB8), IsAntialias = true };
         canvas.DrawPath(path, fill);
@@ -4922,7 +5413,7 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>按家具类型画俯视图形状：床带枕头、沙发带扶手靠背、洁具带盆腔、灯具是圆……不再一律圆角块。</summary>
     private void DrawFurnitureShape(SKCanvas canvas, string kind, float x, float y, float w, float h, CanvasPalette pal,
-        double worldW = 0.5, double worldH = 0.5)
+        double worldW = 0.5, double worldH = 0.5, FloorPlanDocument.FurnitureDto? dto = null)
     {
         var rs = (float)_renderScale;
         using var fill = new SKPaint { Color = pal.FurnFill, IsAntialias = true };
@@ -5078,6 +5569,50 @@ public partial class FloorPlanEditorView : UserControl
                 // 下沿是正面：画控制条，换向时跟着转到新的一面
                 LN(x + w * 0.12f, y + h * 0.9f, x + w * 0.88f, y + h * 0.9f);
                 break;
+            case "WasherDryerStack":
+                // 上下两台叠放：两个同心的圆舱门，从俯视图上直接读成洗烘套装
+                RR(x, y, w, h, 2 * rs);
+                EL(x + w / 2, y + h * 0.3f, w * 0.26f, h * 0.18f);
+                EL(x + w / 2, y + h * 0.7f, w * 0.26f, h * 0.18f);
+                LN(x + w * 0.2f, y + h * 0.5f, x + w * 0.8f, y + h * 0.5f);
+                break;
+            case "Dishwasher":
+                // 嵌入式：门板和柜门齐平，画一道控制条 + 内腔
+                RR(x, y, w, h, 2 * rs);
+                LN(x + w * 0.08f, y + h * 0.2f, x + w * 0.92f, y + h * 0.2f);
+                RR(x + w * 0.14f, y + h * 0.34f, w * 0.72f, h * 0.44f, 2 * rs);
+                break;
+            case "CountertopDishwasher":
+                RR(x, y, w, h, 5 * rs);
+                CI(x + w / 2, y + h * 0.55f, m * 0.24f);
+                LN(x + w * 0.18f, y + h * 0.22f, x + w * 0.82f, y + h * 0.22f);
+                break;
+            case "MirrorCabinet":
+                RR(x, y, w, h, 1.5f * rs);
+                // 镜面：一条斜向高光
+                LN(x + w * 0.18f, y + h * 0.86f, x + w * 0.52f, y + h * 0.14f);
+                LN(x + w * 0.42f, y + h * 0.86f, x + w * 0.76f, y + h * 0.14f);
+                break;
+            case "CeilingAc":
+                RR(x, y, w, h, 2 * rs);
+                // 风管机底面：几道出风格栅
+                LN(x + w * 0.06f, y + h * 0.32f, x + w * 0.94f, y + h * 0.32f);
+                LN(x + w * 0.06f, y + h * 0.5f, x + w * 0.94f, y + h * 0.5f);
+                LN(x + w * 0.06f, y + h * 0.68f, x + w * 0.94f, y + h * 0.68f);
+                break;
+            case "LightStrip":
+                // 灯带：细长一条，中间压一道亮线
+                RR(x, y, w, h, h / 2);
+                LN(x + w * 0.06f, y + h / 2, x + w * 0.94f, y + h / 2);
+                break;
+            case "SquatToilet":
+                RR(x, y, w, h, 3 * rs);
+                EL(x + w / 2, y + h * 0.62f, w * 0.26f, h * 0.24f);
+                break;
+            case "ShowerHead":
+                CI(x + w / 2, y + h * 0.5f, m * 0.28f);
+                CI(x + w / 2, y + h * 0.5f, m * 0.1f);
+                break;
             case "Fridge":
                 RR(x, y, w, h, 2 * rs);
                 LN(x + w * 0.08f, y + h * 0.32f, x + w * 0.92f, y + h * 0.32f);
@@ -5085,13 +5620,43 @@ public partial class FloorPlanEditorView : UserControl
                 LN(x + w * 0.82f, y + h * 0.86f, x + w * 0.82f, y + h * 1.02f);
                 break;
             case "KitchenCounter":
+            case "WallCabinet":
+            {
+                // 一字型台面：柜门按宽度分叶；水槽 / 灶眼按「左 / 中 / 右」摆在台面上。
                 RR(x, y, w, h, 0);
-                // 正面门板随台面长度分叶，水槽 / 灶眼照旧
-                FrontDoors(LeafCount(worldW, 0.6, 1, 6), y + h);
-                CI(x + w * 0.22f, y + h * 0.5f, m * 0.24f);
-                CI(x + w * 0.68f, y + h * 0.35f, m * 0.12f);
-                CI(x + w * 0.84f, y + h * 0.65f, m * 0.12f);
+
+                var leaves = LeafCount(worldW, 0.6, 1, 6);
+                for (var i = 1; i < leaves; i++)
+                {
+                    var sx = x + w * i / leaves;
+                    LN(sx, y + h - 9 * rs, sx, y + h - 2 * rs);
+                }
+
+                // 水槽 / 灶眼：0 左、1 中、2 右，-1 不放；吊柜不摆这些
+                void Fixture(int at, bool sink)
+                {
+                    if (at < 0) return;
+                    var fx = x + w * (at == 0 ? 0.22f : at == 1 ? 0.5f : 0.78f);
+                    var fy = y + h * 0.52f;
+                    var r = Math.Max(2.5f, Math.Min(h, w) * 0.3f);
+                    if (sink)
+                    {
+                        CI(fx, fy, r);
+                    }
+                    else
+                    {
+                        var g = Math.Max(2f, r * 0.52f);
+                        CI(fx - r * 0.55f, fy, g);
+                        CI(fx + r * 0.55f, fy, g);
+                    }
+                }
+                if (kind == "KitchenCounter")
+                {
+                    Fixture(dto?.SinkAt ?? 1, true);
+                    Fixture(dto?.StoveAt ?? -1, false);
+                }
                 break;
+            }
             case "Bookshelf":
             case "Shelf":
                 RR(x, y, w, h, 0);
@@ -5108,6 +5673,16 @@ public partial class FloorPlanEditorView : UserControl
                 RR(x, y, w, h, 0);
                 // 正面（门面）在本地下方：门叶随宽度增减，换向只转画布
                 FrontDoors(LeafCount(worldW, 0.55, 1, 6), y + h);
+                break;
+            case "Sideboard":
+                // 餐边柜：和衣柜同样是门面柜，门叶按宽度分，比衣柜密一档
+                RR(x, y, w, h, 0);
+                FrontDoors(LeafCount(worldW, 0.5, 1, 6), y + h);
+                break;
+            case "ShoeCabinet":
+                // 鞋柜：薄柜，进深浅，门叶更窄
+                RR(x, y, w, h, 0);
+                FrontDoors(LeafCount(worldW, 0.45, 1, 4), y + h);
                 break;
             case "TvCabinet":
                 // 电视柜：直角柜体，正面门缝；宽度变了门叶数量跟着变
@@ -5171,6 +5746,72 @@ public partial class FloorPlanEditorView : UserControl
                 RR(x, y, w, h, 3 * rs);
                 break;
         }
+    }
+
+    /// <summary>飘窗：窗洞外侧挑出的三面玻璃，平面画成从墙线向外的矩形，双线表示玻璃。</summary>
+    private void DrawBayWindowGlyph(SKCanvas canvas, FloorPlanDocument.WallDto wall, double f, double t, int sign,
+        SKColor color, Func<double, float> px, Func<double, float> py)
+    {
+        if (t - f < 0.12) return;
+        var rs = (float)_renderScale;
+        var depth = FloorPlanDocument.OpeningDto.BayDepth;
+
+        void ThreeSides(double d, float width)
+        {
+            var at = wall.At + sign * d;
+            using var paint = new SKPaint
+            {
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = width,
+                Color = color,
+                IsAntialias = true,
+                StrokeCap = SKStrokeCap.Round
+            };
+            if (wall.AlongX)
+            {
+                canvas.DrawLine(px(f), py(wall.At), px(f), py(at), paint);
+                canvas.DrawLine(px(f), py(at), px(t), py(at), paint);
+                canvas.DrawLine(px(t), py(at), px(t), py(wall.At), paint);
+            }
+            else
+            {
+                canvas.DrawLine(px(wall.At), py(f), px(at), py(f), paint);
+                canvas.DrawLine(px(at), py(f), px(at), py(t), paint);
+                canvas.DrawLine(px(at), py(t), px(wall.At), py(t), paint);
+            }
+        }
+
+        ThreeSides(depth, Math.Max(1.8f, 2.2f * rs));
+        ThreeSides(depth - 0.06, Math.Max(1f, 1.2f * rs));
+    }
+
+    /// <summary>
+    /// 飘窗往墙外挑的方向：先看墙两侧哪边是屋里，往屋外挑；
+    /// 两侧都算不清（还没画房间、或正好落在两间房之间）时朝远离户型中心的一侧。
+    /// </summary>
+    private int BayOutwardSign(FloorPlanDocument.WallDto wall, double mid)
+    {
+        const double probe = 0.25;
+        var alongX = wall.AlongX;
+        var posIn = PointInAnyRoom(alongX ? mid : wall.At + probe, alongX ? wall.At + probe : mid);
+        var negIn = PointInAnyRoom(alongX ? mid : wall.At - probe, alongX ? wall.At - probe : mid);
+        if (posIn != negIn) return posIn ? -1 : 1;
+
+        var (x0, y0, x1, y1) = ContentBounds();
+        return alongX
+            ? (wall.At >= (y0 + y1) / 2 ? 1 : -1)
+            : (wall.At >= (x0 + x1) / 2 ? 1 : -1);
+    }
+
+    private bool PointInAnyRoom(double x, double y)
+    {
+        var p = new Point(x, y);
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count >= 3 && PointInPolygon(p, room.Polygon)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>门窗落位预览：在墙上压一条半透明色带，两端画竖线标出宽度。</summary>
@@ -5306,6 +5947,11 @@ public partial class FloorPlanEditorView : UserControl
             double f = Math.Max(a, Math.Min(op.From, op.To));
             double t = Math.Min(b, Math.Max(op.From, op.To));
             if (t - f < 0.1) continue;
+            if (op.ResolveWindowStyle() == FloorPlanDocument.OpeningDto.WindowStyleBay)
+            {
+                DrawBayWindowGlyph(canvas, wall, f, t, BayOutwardSign(wall, (f + t) / 2), pal.OpeningWindow, px, py);
+                continue;
+            }
             var rs = (float)_renderScale;
             DrawOpeningGhost(canvas, wall, f, t, pal.OpeningWindow.WithAlpha(0xC0),
                 (x) => px(x), (x) => py(x), (x) => sl(x));
@@ -5390,10 +6036,11 @@ public partial class FloorPlanEditorView : UserControl
         public readonly List<(FloorPlanDocument.WallDto Wall, bool AtFrom, bool AlongX, double At, double From, double To)> Movers = new();
     }
 
-    /// <summary>鼠标附近 10 px 内有没有墙体端点，有就把挂在它上面的墙都收集起来。</summary>
+    /// <summary>鼠标附近 12 px 内有没有墙体端点，有就把挂在它上面的墙都收集起来。</summary>
     private VertexDrag? HitWallVertex(Point m)
     {
-        var tol = 12 / _scale;
+        // 半径按屏幕像素折算后收进 4~30 cm：缩得很小时不会一点就把几十厘米外的墙角拽走
+        var tol = Math.Clamp(12 / _scale, 0.04, 0.30);
         var bestD = tol;
         var found = false;
         var best = default(Point);
@@ -5420,11 +6067,13 @@ public partial class FloorPlanEditorView : UserControl
             else if (NearPoint(b, best)) drag.Movers.Add((w, false, w.AlongX, w.At, w.From, w.To));
         }
 
-        return drag.Movers.Count == 0 ? null : drag;
+        if (drag.Movers.Count == 0) return null;
+        return drag;
     }
 
     /// <summary>
-    /// 端点拖动落点约束：只沿一个方向。优先级：别的墙角 → 别的墙身中线（拖出 T 形接口）→ 5 cm 网格。
+    /// 端点拖动落点约束。优先级：别的墙角（横竖两个方向一起对上去，把拐角真正接严）
+    /// → 同一线上别的墙角 → 别的墙身中线（拖出 T 形接口）→ 5 cm 网格。
     /// 拖到墙身上时，松手后会在这面墙上切一刀，两段墙就真正接上了。
     /// </summary>
     private Point ConstrainVertexMove(VertexDrag vd, Point m)
@@ -5435,9 +6084,29 @@ public partial class FloorPlanEditorView : UserControl
         var horizontal = Math.Abs(dx) >= Math.Abs(dy);
         var free = horizontal ? origin.X + dx : origin.Y + dy;
         var fixedPos = horizontal ? origin.Y : origin.X;
-        var tol = 12 / _scale;
+        // 吸附半径按屏幕像素折算，缩放后手感一致；再收进 4~30 cm，太小吸不住、太大会抢
+        var tol = Math.Clamp(12 / _scale, 0.04, 0.30);
 
         bool IsMover(FloorPlanDocument.WallDto w) => vd.Movers.Any(mv => ReferenceEquals(mv.Wall, w));
+
+        // 拐角吸附：鼠标压在别的墙角上，两个方向一起对过去。
+        // 两端差几厘米的墙也能重新接严，不会只沿一条线滑到附近却永远差一点。
+        var corner = default(Point?);
+        var cornerD = tol;
+        foreach (var w in _doc.Walls)
+        {
+            if (IsMover(w)) continue;
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                if (NearPoint(q, origin)) continue;
+                var d = Math.Sqrt((q.X - m.X) * (q.X - m.X) + (q.Y - m.Y) * (q.Y - m.Y));
+                if (d >= cornerD) continue;
+                cornerD = d;
+                corner = q;
+            }
+        }
+        if (corner is { } c) return new Point(Math.Round(c.X, 3), Math.Round(c.Y, 3));
 
         var best = free;
         var bestD = tol;
@@ -5447,7 +6116,7 @@ public partial class FloorPlanEditorView : UserControl
             foreach (var q in new[] { a, b })
             {
                 if (NearPoint(q, origin)) continue;   // 自己这个端点不参与吸附，否则起步有死区
-                if (Math.Abs((horizontal ? q.Y : q.X) - fixedPos) > 0.20) continue;
+                if (Math.Abs((horizontal ? q.Y : q.X) - fixedPos) > tol) continue;
                 var v = horizontal ? q.X : q.Y;
                 var d = Math.Abs(v - free);
                 if (d < bestD)
@@ -5550,20 +6219,214 @@ public partial class FloorPlanEditorView : UserControl
             : "墙体端点已移动");
     }
 
-    /// <summary>交叉切分后原墙对象可能被替换：按中点在新的墙段里找回选中的那一段。</summary>
-    private void ReselectWallAfterNormalize(FloorPlanDocument.WallDto old)
+    /// <summary>
+    /// 按住墙身整面平移时抓住的几何：墙本身按法线方向整体挪，接在它两端、和它垂直的墙
+    /// 跟着伸缩（接头不动，房间在这一侧变大或变小）。同向的墙不跟着走，免得把整条墙链拖散。
+    /// </summary>
+    private sealed class WallDrag
     {
-        var idx = _doc.Walls.IndexOf(old);
-        if (idx < 0)
+        public Point Origin;
+        public FloorPlanDocument.WallDto Wall = null!;
+        public bool AlongX;
+        public double At0;
+        public double Lo;
+        public double Hi;
+        public readonly List<(FloorPlanDocument.WallDto Wall, bool AtFrom, bool AlongX, double At, double From, double To)> Movers = new();
+        // 原先压在这面墙上的地面顶点：墙挪到哪，地板就跟到哪，房间不会留一条缝
+        public readonly List<(FloorPlanDocument.RoomDto Room, List<FloorPlanDocument.PointDto> Poly)> Floors = new();
+    }
+
+    /// <summary>这个地面顶点是不是压在这条墙线上（含墙段范围）。</summary>
+    private static bool PointOnWallLine(FloorPlanDocument.PointDto p, bool alongX,
+        double at, double lo, double hi, double tol = 0.03)
+    {
+        var perp = alongX ? p.Y : p.X;
+        var along = alongX ? p.X : p.Y;
+        return Math.Abs(perp - at) <= tol && along >= lo - tol && along <= hi + tol;
+    }
+
+    /// <summary>墙身平移时地面的抓取余量：老方案里地板边缘和墙线差着十几厘米的，也跟着一次拉齐。</summary>
+    private const double FloorStick = 0.45;
+
+    /// <summary>
+    /// 把压在这条墙线上的整条地板边搬到新墙线。只搬「两个端点都在这条线上」的边：
+    /// 只挪一个顶点会把方形地面拉成斜的，斜切角就是这么来的。
+    /// </summary>
+    private static void PullFloorEdgeToWallLine(FloorPlanDocument.RoomDto room,
+        List<FloorPlanDocument.PointDto> original, bool alongX,
+        double oldAt, double newAt, double lo, double hi)
+    {
+        var n = original.Count;
+        if (n < 3 || room.Polygon.Count != n) return;
+        var v = Math.Round(newAt, 3);
+        for (var i = 0; i < n; i++)
         {
-            var mid = (old.From + old.To) / 2;
-            idx = _doc.Walls.FindIndex(w =>
-                w.AlongX == old.AlongX
-                && Math.Abs(w.At - old.At) < 0.01
-                && mid >= Math.Min(w.From, w.To) - 0.001
-                && mid <= Math.Max(w.From, w.To) + 0.001);
+            var j = (i + 1) % n;
+            if (!PointOnWallLine(original[i], alongX, oldAt, lo, hi, FloorStick)) continue;
+            if (!PointOnWallLine(original[j], alongX, oldAt, lo, hi, FloorStick)) continue;
+            if (alongX)
+            {
+                room.Polygon[i].Y = v;
+                room.Polygon[j].Y = v;
+            }
+            else
+            {
+                room.Polygon[i].X = v;
+                room.Polygon[j].X = v;
+            }
         }
-        _selection = idx >= 0 ? ("wall", idx) : null;
+    }
+
+    private void BeginWallDrag(int index, Point m)
+    {
+        var wall = _doc.Walls[index];
+        var drag = new WallDrag
+        {
+            Origin = m,
+            Wall = wall,
+            AlongX = wall.AlongX,
+            At0 = wall.At,
+            Lo = Math.Min(wall.From, wall.To),
+            Hi = Math.Max(wall.From, wall.To)
+        };
+        var (ea, eb) = WallEnds(wall);
+        foreach (var w in _doc.Walls)
+        {
+            if (ReferenceEquals(w, wall)) continue;
+            if (w.AlongX == wall.AlongX) continue;   // 同向的墙不动，只带垂直的墙
+            var (a, b) = WallEnds(w);
+            if (NearPoint(a, ea) || NearPoint(a, eb))
+                drag.Movers.Add((w, true, w.AlongX, w.At, w.From, w.To));
+            else if (NearPoint(b, ea) || NearPoint(b, eb))
+                drag.Movers.Add((w, false, w.AlongX, w.At, w.From, w.To));
+        }
+
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3) continue;
+            if (!room.Polygon.Any(p => PointOnWallLine(p, drag.AlongX, drag.At0, drag.Lo, drag.Hi, FloorStick))) continue;
+            drag.Floors.Add((room, room.Polygon.Select(p => new FloorPlanDocument.PointDto(p.X, p.Y)).ToList()));
+        }
+
+        _wallDrag = drag;
+        _wallPushed = false;
+        _moving = null;
+        _selOpeningWall = null;
+        _selOpening = null;
+        _drag = DragMode.MoveWall;
+        RenderCanvas();
+    }
+
+    /// <summary>
+    /// 墙身平移的落点约束。位移只取垂直于墙面的分量；能吸上别的平行墙中线或墙角就吸上去，
+    /// 吸不上按 5 cm 网格走，保证墙永远是正的、和网格对得上。
+    /// </summary>
+    private double ConstrainWallMove(WallDrag drag, Point m)
+    {
+        var tol = Math.Clamp(14 / _scale, 0.04, 0.35);
+        var offset = drag.AlongX ? m.Y - drag.Origin.Y : m.X - drag.Origin.X;
+        var target = drag.At0 + offset;
+        var lo = Math.Min(drag.Wall.From, drag.Wall.To);
+        var hi = Math.Max(drag.Wall.From, drag.Wall.To);
+        var (ea, eb) = WallEnds(drag.Wall);
+
+        var best = target;
+        var bestD = tol;
+
+        // 平行墙的中线：两段墙沿线有重叠才算，免得吸到隔壁房间那条平行墙上去
+        foreach (var w in _doc.Walls)
+        {
+            if (ReferenceEquals(w, drag.Wall)) continue;
+            if (w.AlongX != drag.AlongX) continue;
+            var wLo = Math.Min(w.From, w.To);
+            var wHi = Math.Max(w.From, w.To);
+            if (Math.Max(lo, wLo) > Math.Min(hi, wHi) + 0.05) continue;
+            var d = Math.Abs(w.At - target);
+            if (d >= bestD) continue;
+            bestD = d;
+            best = w.At;
+        }
+
+        // 墙角 / 别的墙端点所在的横竖线也对齐，拖到房间外沿上能贴严
+        foreach (var w in _doc.Walls)
+        {
+            var (a, b) = WallEnds(w);
+            foreach (var q in new[] { a, b })
+            {
+                if (ReferenceEquals(w, drag.Wall)) continue;
+                if (NearPoint(q, ea) || NearPoint(q, eb)) continue;   // 自己两头的端点跟着一起走，不参与吸附
+                var v = drag.AlongX ? q.Y : q.X;
+                var d = Math.Abs(v - target);
+                if (d >= bestD) continue;
+                bestD = d;
+                best = v;
+            }
+        }
+
+        if (bestD >= tol) best = Math.Round(target / 0.05) * 0.05;
+        return Math.Round(best - drag.At0, 3);
+    }
+
+    /// <summary>按抓取时的原始几何整体重算；任何一面跟着伸缩的墙被压到 5 cm 以下或翻面，就整次不动。</summary>
+    private bool ApplyWallMove(WallDrag drag, double offset)
+    {
+        if (Math.Abs(offset) < 1e-4) return false;
+        var dx = drag.AlongX ? 0 : offset;
+        var dy = drag.AlongX ? offset : 0;
+
+        foreach (var mover in drag.Movers)
+        {
+            var (_, from, to) = VertexMoveValues(mover, dx, dy);
+            if (Math.Abs(to - from) < 0.05) return false;
+            if ((mover.To - mover.From) * (to - from) < 0) return false;
+        }
+
+        drag.Wall.At = Math.Round(drag.At0 + offset, 3);
+        foreach (var mover in drag.Movers)
+        {
+            var (at, from, to) = VertexMoveValues(mover, dx, dy);
+            mover.Wall.At = Math.Round(at, 3);
+            mover.Wall.From = Math.Round(from, 3);
+            mover.Wall.To = Math.Round(to, 3);
+        }
+
+        // 贴在这面墙上的地面跟着墙走：整条地板边一起搬到新墙线，地板始终填到墙边
+        var target = Math.Round(drag.At0 + offset, 3);
+        foreach (var (room, original) in drag.Floors)
+            PullFloorEdgeToWallLine(room, original, drag.AlongX, drag.At0, target, drag.Lo, drag.Hi);
+        return true;
+    }
+
+    /// <summary>墙线整体挪到 newAt 时，压在原墙线上的地面边一起挪过去（属性面板改「所在线」也走这里）。</summary>
+    private void PullFloorToWallLine(FloorPlanDocument.WallDto wall, double oldAt, double newAt)
+    {
+        var lo = Math.Min(wall.From, wall.To);
+        var hi = Math.Max(wall.From, wall.To);
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3) continue;
+            var original = room.Polygon.Select(p => new FloorPlanDocument.PointDto(p.X, p.Y)).ToList();
+            PullFloorEdgeToWallLine(room, original, wall.AlongX, oldAt, newAt, lo, hi);
+        }
+    }
+
+    /// <summary>拖完墙身：交叉处切分合并、丢掉残段，再按原对象把选择重挂回去。</summary>
+    private void FinishWallMove()
+    {
+        var wall = _wallDrag?.Wall;
+        var n = NormalizeWallNetwork();
+        var index = wall is null ? -1 : _doc.Walls.IndexOf(wall);
+        if (index >= 0)
+        {
+            _selection = ("wall", index);
+            BuildProps();
+        }
+        else
+        {
+            ClearSelection();
+        }
+        RenderCanvas();
+        UpdateStatus(n > 0 ? "墙体已移动，接口处已自动吸附合并" : "墙体已移动");
     }
 
     private void OnCanvasPressed(object? sender, PointerPressedEventArgs e)
@@ -5620,52 +6483,72 @@ public partial class FloorPlanEditorView : UserControl
                     break;
                 }
 
-                // 再判角点手柄：选中家具后拖四角改宽深
+                // 再判角点手柄：选中家具后拖四角改宽深，拖上面那枚圆点旋转
                 var handle = HitSelectionHandle(p);
                 if (handle >= 0 && _selection is { Type: "furniture" } selHandle
                     && selHandle.Index < _doc.Furniture.Count)
                 {
                     var f0 = _doc.Furniture[selHandle.Index];
+                    if (handle == 4)
+                    {
+                        var cx = f0.X + f0.W / 2;
+                        var cy = f0.Y + f0.D / 2;
+                        var startPointer = Math.Atan2(m.Y - cy, m.X - cx) * 180 / Math.PI;
+                        _rotating = (selHandle.Index, f0.Angle, startPointer);
+                        _rotatePushed = false;
+                        _drag = DragMode.RotateItem;
+                        UpdateStatus("拖动旋转：松手落位，按住 Shift 吸附 15°");
+                        break;
+                    }
                     _resizing = (selHandle.Type, selHandle.Index, handle, [f0.X, f0.Y, f0.W, f0.D]);
                     _resizePushed = false;
                     _drag = DragMode.ResizeItem;
                     break;
                 }
 
-                // 房间名文字压在最上层：点中就选中，可拖动挪位置
-                var labelHit = HitRoomLabel(m);
-                if (labelHit >= 0)
+                // 先用没吸附过的鼠标点命中最上层的家具 / 设备：贴在墙上的窗帘、镜面、挂画
+                // 和门窗洞口经常重叠，命中顺序反过来的话永远只能选中门窗，家具就点不动了
+                var hit = HitTest(m);
+                if (hit is not { Type: "furniture" or "device" })
                 {
-                    _selection = ("label", labelHit);
-                    _selOpeningWall = null;
-                    _selOpening = null;
-                    _moving = ("label", labelHit, m, SnapshotItem(("label", labelHit)));
-                    _movePushed = false;
-                    _drag = DragMode.MoveItem;
-                    BuildProps();
-                    RenderCanvas();
-                    break;
+                    // 房间名文字压在最上层：点中就选中，可拖动挪位置
+                    var labelHit = HitRoomLabel(m);
+                    if (labelHit >= 0)
+                    {
+                        _selection = ("label", labelHit);
+                        _selOpeningWall = null;
+                        _selOpening = null;
+                        _moving = ("label", labelHit, m, SnapshotItem(("label", labelHit)));
+                        _movePushed = false;
+                        _drag = DragMode.MoveItem;
+                        BuildProps();
+                        RenderCanvas();
+                        break;
+                    }
+
+                    // 门窗优先：点中墙上的洞口就选中它；拖洞内挪位置，拖两端改宽度
+                    if (HitOpening(m) is { } opHit)
+                    {
+                        _selection = ("opening", 0);
+                        _selOpeningWall = opHit.Wall;
+                        _selOpening = opHit.Op;
+                        _moving = null;
+                        BeginOpeningDrag(opHit.Wall, opHit.Op, m, p);
+                        BuildProps();
+                        RenderCanvas();
+                        break;
+                    }
                 }
 
-                // 门窗优先：点中墙上的洞口就选中它；拖洞内挪位置，拖两端改宽度
-                if (HitOpening(m) is { } opHit)
-                {
-                    _selection = ("opening", 0);
-                    _selOpeningWall = opHit.Wall;
-                    _selOpening = opHit.Op;
-                    _moving = null;
-                    BeginOpeningDrag(opHit.Wall, opHit.Op, m, p);
-                    BuildProps();
-                    RenderCanvas();
-                    break;
-                }
+                // 按住 Alt 拖家具 / 设备 = 拖出一份复制品（真拖起来的那一刻才复制，见 OnCanvasMoved）
+                var duplicating = hit is { Type: "furniture" or "device" }
+                                  && e.KeyModifiers.HasFlag(KeyModifiers.Alt);
 
-                var hit = HitTest(sm);
                 _selection = hit;
                 BuildProps();
 
                 // 双击设备点位 = 直接打开绑定窗；单击仍然是选中 / 拖动
-                if (e.ClickCount == 2 && hit is { Type: "device" } doubleHit)
+                if (!duplicating && e.ClickCount == 2 && hit is { Type: "device" } doubleHit)
                 {
                     e.Pointer.Capture(null);
                     _moving = null;
@@ -5675,22 +6558,34 @@ public partial class FloorPlanEditorView : UserControl
                     break;
                 }
 
-                if (hit is { } hitVal)
+                if (hit is { Type: "furniture" or "device" } moveHit)
                 {
                     // 家具 / 设备用按下时的精确位置做起算点：用 0.1m 网格点会在按下瞬间跳半格
-                    var startAt = hitVal.Type is "furniture" or "device" ? m : sm;
-                    _moving = (hitVal.Type, hitVal.Index, startAt, SnapshotItem(hitVal));
+                    _moving = (moveHit.Type, moveHit.Index, m, SnapshotItem(moveHit));
                     _movePushed = false;
+                    _altDrag = duplicating;
                     _drag = DragMode.MoveItem;
                 }
                 else
                 {
-                    _moving = null;
-                    _drag = DragMode.None;
+                    // 按住墙身 = 整面墙沿法线平移：两端挂着的垂直墙跟着伸缩，房间跟着变大变小。
+                    // 只让垂直于墙面走，避免手一抖把墙沿自身方向滑开、端点再也接不回去。
+                    if (hit is { Type: "wall", Index: var wallIndex }
+                        && wallIndex >= 0 && wallIndex < _doc.Walls.Count)
+                    {
+                        BeginWallDrag(wallIndex, m);
+                    }
+                    else
+                    {
+                        _moving = null;
+                        _drag = DragMode.None;
+                    }
                 }
                 RenderCanvas();
                 if (hit is { Type: "wall" })
-                    UpdateStatus("已选中墙体：拖两端圆点可拉长 / 缩短，拖到别的墙身上会自动吸附合并");
+                    UpdateStatus("已选中墙体：拖墙身整面平移，拖两端圆点改长度，拖端点对上去会自动合并");
+                else if (duplicating)
+                    UpdateStatus("按住 Alt 拖动会复制一份，原件留在原处");
                 break;
             }
             case "room":
@@ -5710,7 +6605,7 @@ public partial class FloorPlanEditorView : UserControl
                 // 单击落点连续画线：第一下精确从鼠标位置起笔，之后段段相连
                 if (!_wallChain)
                 {
-                    var start = SnapChainPoint(m);
+                    var start = SnapChainPoint(m, out _);
                     _wallChain = true;
                     _wallLast = new Point(Math.Round(start.X, 2), Math.Round(start.Y, 2));
                     _wallChainStart = _wallLast;
@@ -5722,10 +6617,10 @@ public partial class FloorPlanEditorView : UserControl
                 }
                 else
                 {
-                    var target = SnapChainPoint(m);
+                    var target = SnapChainPoint(m, out var snapped);
                     // 吸回起点 = 收口闭合：落最后一段墙并结束这一段
                     if (NearChainStart(target) && _wallChainPath.Count >= 2) CloseWallChain();
-                    else CommitWallTo(target);
+                    else CommitWallTo(target, snapped);
                 }
                 break;
             }
@@ -5761,18 +6656,37 @@ public partial class FloorPlanEditorView : UserControl
         }
     }
 
-    /// <summary>选中框四角手柄命中：按设备像素判断，返回 0=左上 1=右上 2=左下 3=右下。</summary>
+    /// <summary>选中框四角手柄命中：按设备像素判断，返回 0=左上 1=右上 2=左下 3=右下，4=旋转圆点，-1=没命中。</summary>
     private int HitSelectionHandle(Point logicalP)
     {
         if (_selection is not { } sel) return -1;
-        var (rx, ry, rw, rh) = SelectionRect(sel);
-        if (rw <= 0 || rh <= 0) return -1;
         var dx = logicalP.X * _renderScale;
         var dy = logicalP.Y * _renderScale;
         var tol = 10 * _renderScale;
-        var corners = new (float X, float Y)[] { (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh) };
-        for (var i = 0; i < corners.Length; i++)
-            if (Math.Abs(dx - corners[i].X) <= tol && Math.Abs(dy - corners[i].Y) <= tol) return i;
+        float Hx(double meters) => (float)((_pan.X + meters * _scale) * _renderScale);
+        float Hy(double meters) => (float)((_pan.Y + meters * _scale) * _renderScale);
+
+        if (sel.Type == "furniture" && sel.Index >= 0 && sel.Index < _doc.Furniture.Count)
+        {
+            var f = _doc.Furniture[sel.Index];
+            // 旋转圆点先判：它挂在本地上方那条边外面，不和四角手柄抢位置
+            var knob = FurnitureRotateKnob(f);
+            if (Math.Abs(dx - Hx(knob.X)) <= tol && Math.Abs(dy - Hy(knob.Y)) <= tol) return 4;
+            if (IsTurned(f))
+            {
+                var corners = FurnitureCorners(f);
+                for (var i = 0; i < corners.Length; i++)
+                    if (Math.Abs(dx - Hx(corners[i].X)) <= tol &&
+                        Math.Abs(dy - Hy(corners[i].Y)) <= tol) return i;
+                return -1;
+            }
+        }
+
+        var (rx, ry, rw, rh) = SelectionRect(sel);
+        if (rw <= 0 || rh <= 0) return -1;
+        var handleCorners = new (float X, float Y)[] { (rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh) };
+        for (var i = 0; i < handleCorners.Length; i++)
+            if (Math.Abs(dx - handleCorners[i].X) <= tol && Math.Abs(dy - handleCorners[i].Y) <= tol) return i;
         return -1;
     }
 
@@ -5786,6 +6700,7 @@ public partial class FloorPlanEditorView : UserControl
             var panDelta = p - _lastPixel;
             _lastPixel = p;
             _pan = new Point(_pan.X + panDelta.X, _pan.Y + panDelta.Y);
+            _userAdjustedView = true;
             PanVisualFollow(panDelta.X, panDelta.Y);
             return;
         }
@@ -5804,7 +6719,7 @@ public partial class FloorPlanEditorView : UserControl
                 ? CursorHand
                 : HitWallVertex(mm) is not null
                     ? CursorSizeAll
-                    : SelectHoverCursor(mm);
+                    : WallHoverCursor(mm) ?? SelectHoverCursor(mm);
         }
         switch (_drag)
         {
@@ -5822,14 +6737,32 @@ public partial class FloorPlanEditorView : UserControl
                 RequestRender();
                 break;
             }
-            case DragMode.MoveItem when _moving is { } mv:
+            case DragMode.MoveItem when _moving is not null:
             {
                 var m = PixelToMeters(p);
+                var mv = _moving.Value;
                 var dx = Math.Round(m.X - mv.Start.X, 3);
                 var dy = Math.Round(m.Y - mv.Start.Y, 3);
                 if (Math.Abs(dx) < 0.0005 && Math.Abs(dy) < 0.0005) break;
-                if (!_movePushed) { PushHistory(); _movePushed = true; }
-                if (mv.Type == "furniture" && mv.Index < _doc.Furniture.Count)
+                if (_altDrag)
+                {
+                    // 到这一步才算真的拖动：复制一份，接着拖的是复制品，原件留在原处
+                    var copy = DuplicateItemForDrag((mv.Type, mv.Index));
+                    _altDrag = false;
+                    _movePushed = true;          // 复制那一步已经记过历史，拖动不再记第二次
+                    _moving = (copy.Type, copy.Index, mv.Start, SnapshotItem(copy));
+                    _selection = copy;
+                    mv = _moving.Value;
+                    BuildProps();
+                    UpdateStatus("已复制一份，拖到想放的位置松手");
+                }
+                else if (!_movePushed)
+                {
+                    PushHistory();
+                    _movePushed = true;
+                }
+                if (mv.Type == "furniture" && mv.Index < _doc.Furniture.Count
+                    && !IsTurned(_doc.Furniture[mv.Index]))
                 {
                     // 家具拖动：先按鼠标算落点，再把边贴到附近的墙线 / 房间边 / 别的家具边上
                     var f = _doc.Furniture[mv.Index];
@@ -5851,18 +6784,43 @@ public partial class FloorPlanEditorView : UserControl
             {
                 var m = PixelToMeters(p);
                 if (!_resizePushed) { PushHistory(); _resizePushed = true; }
+                // 按住 Shift = 等比缩放；转过角度的家具不做边吸附（参考线会算歪）
+                var proportional = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+                if (proportional || rs.Index >= _doc.Furniture.Count || IsTurned(_doc.Furniture[rs.Index]))
+                {
+                    ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(m.X, 3), Math.Round(m.Y, 3), proportional);
+                    SetSnapGuides(null, null);
+                    RequestRender();
+                    break;
+                }
                 // 拖的那条边同样贴边：靠近墙线 / 房间边 / 别的家具边就吸上去
                 var (sx, sy, gx, gy) = SnapFurnitureCorner(rs.Index, m.X, m.Y);
-                ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(sx, 3), Math.Round(sy, 3));
+                ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(sx, 3), Math.Round(sy, 3), false);
                 // 参考线正好压在对面那条边上时会被吸成一条线：宁可放弃这次吸附
                 if (rs.Index < _doc.Furniture.Count
                     && (_doc.Furniture[rs.Index].W < 0.1 || _doc.Furniture[rs.Index].D < 0.1))
                 {
-                    ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(m.X, 3), Math.Round(m.Y, 3));
+                    ResizeFurniture(rs.Index, rs.Corner, rs.Orig, Math.Round(m.X, 3), Math.Round(m.Y, 3), false);
                     gx = null;
                     gy = null;
                 }
                 SetSnapGuides(gx, gy);
+                RequestRender();
+                break;
+            }
+            case DragMode.RotateItem when _rotating is { } rt && rt.Index < _doc.Furniture.Count:
+            {
+                var m = PixelToMeters(p);
+                if (!_rotatePushed) { PushHistory(); _rotatePushed = true; }
+                var f = _doc.Furniture[rt.Index];
+                var cx = f.X + f.W / 2;
+                var cy = f.Y + f.D / 2;
+                var pointerAngle = Math.Atan2(m.Y - cy, m.X - cx) * 180 / Math.PI;
+                var next = rt.StartAngle + (pointerAngle - rt.StartPointerAngle);
+                if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) next = Math.Round(next / 15) * 15;
+                next = Math.Round(NormalizeAngle(next), 1);
+                if (Math.Abs(f.Angle - next) < 0.05) break;
+                f.Angle = next;
                 RequestRender();
                 break;
             }
@@ -5886,6 +6844,15 @@ public partial class FloorPlanEditorView : UserControl
                 RequestRender();
                 break;
             }
+            case DragMode.MoveWall when _wallDrag is { } wd:
+            {
+                var offset = ConstrainWallMove(wd, PixelToMeters(p));
+                if (Math.Abs(offset) < 1e-4) break;
+                if (!_wallPushed) { PushHistory(); _wallPushed = true; }
+                ApplyWallMove(wd, offset);
+                RequestRender();
+                break;
+            }
             case DragMode.DrawDoor:
                 UpdateDoorDrag(PixelToMeters(p));
                 break;
@@ -5898,45 +6865,89 @@ public partial class FloorPlanEditorView : UserControl
         }
     }
 
-    /// <summary>拖四角改家具宽深：对角保持不动，最小 5cm。</summary>
-    private void ResizeFurniture(int index, int corner, double[] orig, double mx, double my)
+    /// <summary>
+    /// 拖四角改家具宽深：对角保持不动，最小 5cm。按住 Shift 等比缩放；
+    /// 转过角度的家具在本地坐标系里算，缩放方向跟着家具自己走。
+    /// </summary>
+    private void ResizeFurniture(int index, int corner, double[] orig, double mx, double my, bool proportional)
     {
         if (index < 0 || index >= _doc.Furniture.Count) return;
         var f = _doc.Furniture[index];
-        var ox = orig[0];
-        var oy = orig[1];
         var ow = Math.Max(0.05, orig[2]);
         var od = Math.Max(0.05, orig[3]);
-        var right = ox + ow;
-        var bottom = oy + od;
 
+        // 起算时刻的一件「原件」：中心、朝向、角度都按按下鼠标那一刻算，拖多久都不会越缩越偏
+        var start = new FloorPlanDocument.FurnitureDto
+        {
+            Kind = f.Kind,
+            X = orig[0],
+            Y = orig[1],
+            W = ow,
+            D = od,
+            H = f.H,
+            Z = f.Z,
+            Flipped = f.Flipped,
+            Angle = f.Angle
+        };
+        var orient = FurnitureOrientation.Of(start.Kind, ow, od, start.Flipped);
+        var hw = orient.Width / 2;
+        var hd = orient.Depth / 2;
+
+        // 对角（不动的那个角）在本地坐标里的位置
+        double au;
+        double av;
         switch (corner)
         {
-            case 0: // 左上
-                f.X = Math.Min(mx, right - 0.05);
-                f.Y = Math.Min(my, bottom - 0.05);
-                f.W = right - f.X;
-                f.D = bottom - f.Y;
-                break;
-            case 1: // 右上
-                f.X = ox;
-                f.Y = Math.Min(my, bottom - 0.05);
-                f.W = Math.Max(0.05, mx - ox);
-                f.D = bottom - f.Y;
-                break;
-            case 2: // 左下
-                f.X = Math.Min(mx, right - 0.05);
-                f.Y = oy;
-                f.W = right - f.X;
-                f.D = Math.Max(0.05, my - oy);
-                break;
-            default: // 右下
-                f.X = ox;
-                f.Y = oy;
-                f.W = Math.Max(0.05, mx - ox);
-                f.D = Math.Max(0.05, my - oy);
-                break;
+            case 0: au = hw; av = hd; break;      // 左上 → 对角在右下
+            case 1: au = -hw; av = hd; break;     // 右上
+            case 2: au = hw; av = -hd; break;     // 左下
+            default: au = -hw; av = -hd; break;   // 右下
         }
+        var su = au >= 0 ? 1 : -1;
+        var sv = av >= 0 ? 1 : -1;
+
+        var (pu, pv) = FurnitureWorldToLocal(start, mx, my);
+        var w1 = Math.Max(0.05, Math.Abs(pu - au));
+        var d1 = Math.Max(0.05, Math.Abs(pv - av));
+
+        if (proportional)
+        {
+            // 等比：按变化更大的一边定倍率，另一边跟着走，形状不变
+            var kx = w1 / Math.Max(0.01, orient.Width);
+            var ky = d1 / Math.Max(0.01, orient.Depth);
+            var k = Math.Max(0.05 / Math.Max(0.01, Math.Min(orient.Width, orient.Depth)),
+                Math.Abs(kx - 1) >= Math.Abs(ky - 1) ? kx : ky);
+            k = Math.Max(k, 0.05);
+            w1 = orient.Width * k;
+            d1 = orient.Depth * k;
+        }
+
+        // 新的本地矩形：对角钉住，拖着的那只角跟着指针
+        var du = au - su * w1;
+        var dv = av - sv * d1;
+        var uMin = Math.Min(au, du);
+        var vMin = Math.Min(av, dv);
+        var localW = Math.Abs(au - du);
+        var localD = Math.Abs(av - dv);
+
+        // 本地宽深换回 W / D（W / D 是未旋转矩形的宽深，两者差一个长轴方向）
+        f.W = Math.Round(orient.WidthAlongX ? localW : localD, 3);
+        f.D = Math.Round(orient.WidthAlongX ? localD : localW, 3);
+        f.W = Math.Max(0.05, f.W);
+        f.D = Math.Max(0.05, f.D);
+
+        // 本地矩形中心 → 世界中心，再换回左上角（X / Y 是未旋转矩形的左上角）
+        var (cx, cy) = FurnitureLocalToWorld(start, uMin + localW / 2, vMin + localD / 2);
+        f.X = Math.Round(cx - f.W / 2, 3);
+        f.Y = Math.Round(cy - f.D / 2, 3);
+    }
+
+    /// <summary>把角度收进 0～360，避免存出 -370° 这种数。</summary>
+    private static double NormalizeAngle(double deg)
+    {
+        var v = deg % 360;
+        if (v < 0) v += 360;
+        return Math.Abs(v - 360) < 1e-6 ? 0 : v;
     }
 
     private void OnCanvasReleased(object? sender, PointerReleasedEventArgs e)
@@ -5970,24 +6981,17 @@ public partial class FloorPlanEditorView : UserControl
                 break;
             case DragMode.MoveItem:
             {
-                var movedWall = _moving is { Type: "wall", Index: var movedWallIndex }
-                                && movedWallIndex >= 0 && movedWallIndex < _doc.Walls.Count
-                    ? _doc.Walls[movedWallIndex]
-                    : null;
-                if (movedWall is not null)
-                {
-                    NormalizeWallNetwork();
-                    ReselectWallAfterNormalize(movedWall);
-                }
                 // 家具拖完把嵌进墙里的部分推出来，3D 里才不会看着穿墙
                 if (_moving is { Type: "furniture", Index: var movedIndex }
-                    && movedIndex >= 0 && movedIndex < _doc.Furniture.Count
-                    && PushFurnitureOutOfWalls(_doc.Furniture[movedIndex]))
+                    && movedIndex >= 0 && movedIndex < _doc.Furniture.Count)
                 {
-                    _movePushed = true;
+                    if (PushFurnitureOutOfWalls(_doc.Furniture[movedIndex])) _movePushed = true;
+                    // 嵌入式电器拖到柜子上：自动对齐进柜内，柜门在那一截让位
+                    if (SnapBuiltInIntoCounter(_doc.Furniture[movedIndex])) _movePushed = true;
                 }
                 _moving = null;
                 _drag = DragMode.None;
+                _altDrag = false;
                 SetSnapGuides(null, null);
                 RenderCanvas();
                 if (_selection is { Type: "wall" } selWall && selWall.Index >= _doc.Walls.Count)
@@ -6001,10 +7005,10 @@ public partial class FloorPlanEditorView : UserControl
             }
             case DragMode.ResizeItem:
                 if (_resizing is { Type: "furniture", Index: var sizeIndex }
-                    && sizeIndex >= 0 && sizeIndex < _doc.Furniture.Count
-                    && PushFurnitureOutOfWalls(_doc.Furniture[sizeIndex]))
+                    && sizeIndex >= 0 && sizeIndex < _doc.Furniture.Count)
                 {
-                    _resizePushed = true;
+                    if (PushFurnitureOutOfWalls(_doc.Furniture[sizeIndex])) _resizePushed = true;
+                    if (SnapBuiltInIntoCounter(_doc.Furniture[sizeIndex])) _resizePushed = true;
                 }
                 _resizing = null;
                 _drag = DragMode.None;
@@ -6023,10 +7027,29 @@ public partial class FloorPlanEditorView : UserControl
                     UpdateStatus();
                 }
                 break;
+            case DragMode.RotateItem:
+                _rotating = null;
+                _drag = DragMode.None;
+                RenderCanvas();
+                if (_rotatePushed)
+                {
+                    BuildProps();
+                    var turned = _selection is { Type: "furniture", Index: var ri } && ri < _doc.Furniture.Count
+                        ? _doc.Furniture[ri]
+                        : null;
+                    UpdateStatus(turned is null ? "家具角度已更新" : $"家具已转到 {turned.Angle:0.#}°");
+                }
+                break;
             case DragMode.MoveWallVertex:
                 _drag = DragMode.None;
                 _vertexDrag = null;
                 if (_vertexPushed) FinishVertexDrag();
+                break;
+            case DragMode.MoveWall:
+                _drag = DragMode.None;
+                if (_wallPushed) FinishWallMove();
+                _wallDrag = null;
+                _wallPushed = false;
                 break;
             case DragMode.DrawDoor:
                 CommitDoorDrag();
@@ -6084,6 +7107,7 @@ public partial class FloorPlanEditorView : UserControl
         var pixelX = p.X;
         var pixelY = p.Y;
         _pan = new Point(pixelX - before.X * _scale, pixelY - before.Y * _scale);
+        _userAdjustedView = true;
         RefreshZoomLabel();
         RequestRender();
         e.Handled = true;
@@ -6134,6 +7158,15 @@ public partial class FloorPlanEditorView : UserControl
         return oh.Wall.AlongX ? CursorSizeWestEast : CursorSizeNorthSouth;
     }
 
+    /// <summary>悬在墙身上：给一个垂直墙面的双向箭头，提示这里按住能整面墙平移。</summary>
+    private Cursor? WallHoverCursor(Point m)
+    {
+        if (HitOpening(m) is not null) return null;   // 门窗洞口上按的还是门窗，交给它自己的光标
+        if (HitTest(m) is not { Type: "wall", Index: var wi }) return null;
+        if (wi < 0 || wi >= _doc.Walls.Count) return null;
+        return _doc.Walls[wi].AlongX ? CursorSizeNorthSouth : CursorSizeWestEast;
+    }
+
     private (string Type, int Index)? HitTest(Point m)
     {
         // 命中优先级：设备 > 家具 > 墙 > 房间；关掉的层不参与命中，点在藏起来的东西上会落到下层的墙 / 地面
@@ -6145,11 +7178,26 @@ public partial class FloorPlanEditorView : UserControl
                 return ("device", i);
         }
         if (_showFurnitureLayer)
-        for (var i = _doc.Furniture.Count - 1; i >= 0; i--)
         {
-            var f = _doc.Furniture[i];
-            if (m.X >= f.X && m.X <= f.X + f.W && m.Y >= f.Y && m.Y <= f.Y + f.D)
-                return ("furniture", i);
+            // 抓取余量：窗帘、镜面、挂画这类贴墙家具只有几厘米厚，按屏幕算不到 4px，
+            // 一丝余量都不给就基本点不中（老方案里已经下架的类型也就跟着无法编辑 / 删除）
+            var pad = 5 / Math.Max(1, _scale);
+            for (var i = _doc.Furniture.Count - 1; i >= 0; i--)
+            {
+                var f = _doc.Furniture[i];
+                // 转过角度的家具按本地坐标判：直接用轴对齐矩形会在四个角上误命中
+                if (IsTurned(f))
+                {
+                    var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+                    var (u, v) = FurnitureWorldToLocal(f, m.X, m.Y);
+                    if (Math.Abs(u) <= orient.Width / 2 + pad && Math.Abs(v) <= orient.Depth / 2 + pad)
+                        return ("furniture", i);
+                    continue;
+                }
+                if (m.X >= f.X - pad && m.X <= f.X + f.W + pad
+                    && m.Y >= f.Y - pad && m.Y <= f.Y + f.D + pad)
+                    return ("furniture", i);
+            }
         }
         for (var i = _doc.Walls.Count - 1; i >= 0; i--)
         {
@@ -6206,11 +7254,61 @@ public partial class FloorPlanEditorView : UserControl
         return inside;
     }
 
+    /// <summary>
+    /// 按住 Alt 拖之前的复制：原件留在原处，接着拖的是这份复制品。
+    /// 先把历史记在复制之前，撤销时连这份复制一起收回，不会留下一个孤儿。
+    /// </summary>
+    private (string Type, int Index) DuplicateItemForDrag((string Type, int Index) sel)
+    {
+        PushHistory();
+        switch (sel.Type)
+        {
+            case "furniture" when sel.Index < _doc.Furniture.Count:
+            {
+                var s = _doc.Furniture[sel.Index];
+                _doc.Furniture.Add(new FloorPlanDocument.FurnitureDto
+                {
+                    Kind = s.Kind, X = s.X, Y = s.Y, W = s.W, D = s.D, H = s.H, Z = s.Z,
+                    Color = s.Color, Rotation = s.Rotation, Flipped = s.Flipped,
+                    Glow = s.Glow, WithSeats = s.WithSeats, Angle = s.Angle,
+                    SinkAt = s.SinkAt, StoveAt = s.StoveAt
+                });
+                return ("furniture", _doc.Furniture.Count - 1);
+            }
+            case "device" when sel.Index < _doc.Devices.Count:
+            {
+                var s = _doc.Devices[sel.Index];
+                var n = _doc.Devices.Count(d => d.Icon == s.Icon) + 1;
+                _doc.Devices.Add(new FloorPlanDocument.DeviceDto
+                {
+                    Id = $"{s.Icon}{n}_{DateTime.Now:HHmmssfff}",
+                    Name = s.Name,
+                    Icon = s.Icon,
+                    X = s.X, Y = s.Y, Z = s.Z,
+                    RoomId = s.RoomId,
+                    IsOn = s.IsOn,
+                    SourceId = s.SourceId,
+                    // 绑定的真机与帘层一起带走：复制出来的点位也能直接控制
+                    BoundDids = new List<string>(s.BoundDids),
+                    CurtainLayers = s.CurtainLayers?.Select(c => new FloorPlanDocument.CurtainLayerDto
+                    {
+                        Role = c.Role,
+                        Motors = c.Motors
+                            .Select(m => new FloorPlanDocument.CurtainMotorDto { Did = m.Did, Siid = m.Siid })
+                            .ToList()
+                    }).ToList()
+                });
+                return ("device", _doc.Devices.Count - 1);
+            }
+            default:
+                return sel;
+        }
+    }
+
     private double[] SnapshotItem((string Type, int Index) sel) => sel.Type switch
     {
         "furniture" => [_doc.Furniture[sel.Index].X, _doc.Furniture[sel.Index].Y],
         "device" => [_doc.Devices[sel.Index].X, _doc.Devices[sel.Index].Y],
-        "wall" => [_doc.Walls[sel.Index].At, _doc.Walls[sel.Index].From, _doc.Walls[sel.Index].To],
         "label" => [_doc.RoomLabels[sel.Index].X, _doc.RoomLabels[sel.Index].Y],
         "room" => _doc.Rooms[sel.Index].Polygon.SelectMany(p => new[] { p.X, p.Y }).ToArray(),
         _ => []
@@ -6231,13 +7329,6 @@ public partial class FloorPlanEditorView : UserControl
             case "label" when index < _doc.RoomLabels.Count:
                 _doc.RoomLabels[index].X = orig[0] + dx;
                 _doc.RoomLabels[index].Y = orig[1] + dy;
-                break;
-            case "wall" when index < _doc.Walls.Count:
-                var w = _doc.Walls[index];
-                if (w.AlongX) w.At = orig[0] + dy;
-                else w.At = orig[0] + dx;
-                w.From = orig[1] + (w.AlongX ? dx : dy);
-                w.To = orig[2] + (w.AlongX ? dx : dy);
                 break;
             case "room" when index < _doc.Rooms.Count:
             {
@@ -6706,6 +7797,27 @@ public partial class FloorPlanEditorView : UserControl
             case FurnitureKind.RangeHood:
                 // 烟机底边离灶台约 0.75m，灶台按 0.9m 估
                 return WallMount(1.65);
+            case FurnitureKind.WallCabinet:
+                // 吊柜底面离台面约 0.6m：台面按 0.9m 算，装出来就是 1.5m
+                return WallMount(1.5);
+            case FurnitureKind.MirrorCabinet:
+                // 镜柜压在浴室柜台面上方：台面 0.85m，镜柜底再抬 0.25m
+                return WallMount(1.15);
+            case FurnitureKind.CeilingAc:
+                // 风管机半嵌在吊顶里，底面比层高低一档
+                return Math.Round(Math.Max(1.9, _wallHeight - Math.Max(0.22, h + 0.02)), 2);
+            case FurnitureKind.LightStrip:
+                // 灯带默认贴顶；想贴在柜底直接拖高度或用 Z 输入框调。
+                // 高度下限只用来兜矮墙，别把 Z 顶到墙顶外面去
+                return Math.Round(Math.Min(
+                    Math.Max(1.6, _wallHeight - Math.Max(0.06, h + 0.02)),
+                    Math.Max(0.2, _wallHeight - h)), 2);
+            case FurnitureKind.ShowerHead:
+                return WallMount(1.05);
+            case FurnitureKind.SquatToilet:
+            case FurnitureKind.Dishwasher:
+            case FurnitureKind.WasherDryerStack:
+                return 0;
             case FurnitureKind.AirConditionerFloor:
                 return 0;
             case FurnitureKind.Tv:
@@ -6759,6 +7871,74 @@ public partial class FloorPlanEditorView : UserControl
         return best;
     }
 
+    /// <summary>嵌入式电器的类型：落到柜子上时会被自动收进柜体里。</summary>
+    private static readonly HashSet<string> BuiltInKinds = new(StringComparer.Ordinal)
+    {
+        nameof(FurnitureKind.Dishwasher)
+    };
+
+    /// <summary>
+    /// 嵌入式电器对齐进柜体：落点盖住柜子一半以上就当作「装进这台柜子」——
+    /// 进深收成柜体主段深、正面和柜门齐平，宽度按 0.6m 一格的模数对到柜内某个槽位，
+    /// 3D 里柜门会在这一截让位给电器自己的面板。
+    /// </summary>
+    private bool SnapBuiltInIntoCounter(FloorPlanDocument.FurnitureDto f)
+    {
+        if (!BuiltInKinds.Contains(f.Kind)) return false;
+        if (IsTurned(f)) return false;
+
+        var area = Math.Max(0.0001, f.W * f.D);
+        FloorPlanDocument.FurnitureDto? host = null;
+        var bestOverlap = area * 0.5;
+        foreach (var other in _doc.Furniture)
+        {
+            if (ReferenceEquals(other, f)) continue;
+            if (other.Kind is not ("KitchenCounter" or "WallCabinet" or "KitchenIsland")) continue;
+            if (IsTurned(other)) continue;
+            var ix = Math.Min(f.X + f.W, other.X + other.W) - Math.Max(f.X, other.X);
+            var iy = Math.Min(f.Y + f.D, other.Y + other.D) - Math.Max(f.Y, other.Y);
+            if (ix <= 0.02 || iy <= 0.02) continue;
+            var overlap = ix * iy;
+            if (overlap <= bestOverlap) continue;
+            bestOverlap = overlap;
+            host = other;
+        }
+        if (host is null) return false;
+
+        // 柜子的进深：电器就装在这一段里，正面和柜门齐平
+        var mainDepth = Math.Min(host.D, host.Kind == "WallCabinet" ? 0.36 : 0.62);
+        var depth = Math.Max(0.3, Math.Min(0.6, mainDepth - 0.02));
+        var height = Math.Max(0.4, Math.Min(host.H, 0.82));
+
+        // 宽度按 0.6m 模数吸附：从柜子左端起数第几格，落在格子里居中
+        var slot = 0.6;
+        var offset = f.X + f.W / 2 - host.X;
+        var snappedCenter = host.X + Math.Clamp(Math.Round(offset / slot) * slot, slot / 2, host.W - slot / 2);
+        var width = Math.Min(f.W, host.W - 0.04);
+
+        var nextX = Math.Round(snappedCenter - width / 2, 3);
+        var nextY = Math.Round(host.Y + mainDepth - depth, 3);
+        var nextZ = host.Kind == "WallCabinet" ? Math.Round(host.Z, 3) : 0d;
+        var nextW = Math.Round(width, 3);
+        var nextD = Math.Round(depth, 3);
+        var nextH = Math.Round(height, 3);
+
+        if (Math.Abs(f.X - nextX) < 0.002 && Math.Abs(f.Y - nextY) < 0.002 &&
+            Math.Abs(f.W - nextW) < 0.002 && Math.Abs(f.D - nextD) < 0.002 &&
+            Math.Abs(f.H - nextH) < 0.002 && Math.Abs(f.Z - nextZ) < 0.002)
+        {
+            return false;
+        }
+
+        f.X = nextX;
+        f.Y = nextY;
+        f.W = nextW;
+        f.D = nextD;
+        f.H = nextH;
+        f.Z = nextZ;
+        return true;
+    }
+
     private void PlaceFurniture(Point m)
     {
         if (!_furnitureChosen)
@@ -6767,7 +7947,12 @@ public partial class FloorPlanEditorView : UserControl
             return;
         }
 
-        var kind = CurrentFurnitureKind;
+        PlaceFurnitureAt(CurrentFurnitureKind, m);
+    }
+
+    /// <summary>按指定类型落一件家具（从家具库长按拖出来时直接用拖的那一件，不改当前选择）。</summary>
+    private void PlaceFurnitureAt(FurnitureKind kind, Point m)
+    {
         var idx = Array.FindIndex(FurnitureItems, i => i.Kind == kind);
         var (label, w, d, h) = idx >= 0 ? FurnitureDefaults[idx] : ("", 0.5, 0.5, 0.5);
         // 朝向只决定门 / 靠背在哪一面，W / D 保持默认占地，不交换。
@@ -6792,16 +7977,35 @@ public partial class FloorPlanEditorView : UserControl
         };
         _doc.Furniture.Add(dto);
         PushFurnitureOutOfWalls(dto);   // 贴着墙落的时候按墙面收一下，别让半个墙厚吃进柜子里
+        // 嵌入式洗碗机直接落在柜子上：当场对齐进柜内，不用再手动挪
+        var embedded = SnapBuiltInIntoCounter(dto);
         _selection = ("furniture", _doc.Furniture.Count - 1);
-        // 停留在放置模式：连续点击就是连续放，右键 / 「选择」结束
+        // 一次只放一件：落位就收回选择模式，避免在图上连着点出一排
+        EndOneShotPlacement();
         BuildProps();
         RenderCanvas();
-        UpdateStatus($"已放置「{label}」· 继续点击可再放，右键结束");
+        UpdateStatus(embedded
+            ? $"已嵌入「{label}」· 放好可以接着改尺寸或再回家具库拿一件"
+            : $"已放置「{label}」· 放好可以接着改尺寸或再回家具库拿一件");
+    }
+
+    /// <summary>一次性的放置：落完这一件就把家具库 / 设备库的选中状态收掉，回到选择模式。</summary>
+    private void EndOneShotPlacement()
+    {
+        _furnitureChosen = false;
+        _deviceChosen = false;
+        BuildTypeGrids();
+        SelectTool("select");
     }
 
     private void PlaceDevice(Point m)
     {
-        var kind = CurrentDeviceKind;
+        PlaceDeviceAt(CurrentDeviceKind, _deviceDoubleCurtain, m);
+    }
+
+    /// <summary>按指定类型落一个设备点位（从设备库长按拖出来时用拖的那一个）。</summary>
+    private void PlaceDeviceAt(DeviceIconKind kind, bool doubleCurtainWanted, Point m)
+    {
         var roomId = "";
         foreach (var room in _doc.Rooms)
         {
@@ -6817,7 +8021,7 @@ public partial class FloorPlanEditorView : UserControl
         string id;
         // 落下来的永远是通用点位：真机在右侧「真实设备」卡片里显式绑定；
         // 没绑之前不编名字，等绑定后自动用那台真机的名称。
-        var doubleCurtain = kind == DeviceIconKind.Curtain && _deviceDoubleCurtain;
+        var doubleCurtain = kind == DeviceIconKind.Curtain && doubleCurtainWanted;
         var label = DeviceItems.First(i => i.Kind == kind && i.DoubleCurtain == doubleCurtain).Label;
         var n = _doc.Devices.Count(d => d.Icon == kind.ToString()) + 1;
         id = $"{kind}{n}_{DateTime.Now:HHmmssfff}";
@@ -6839,10 +8043,11 @@ public partial class FloorPlanEditorView : UserControl
         };
         _doc.Devices.Add(dto);
         _selection = ("device", _doc.Devices.Count - 1);
-        // 停留在放置模式：再点几下就是再放几个，右键 / 「选择」结束
+        // 一次只放一个点位：落位就收回选择模式
+        EndOneShotPlacement();
         BuildProps();
         RenderCanvas();
-        UpdateStatus($"已放置「{label}」点位 · 绑定真机后自动带上设备名称，继续点击可再放");
+        UpdateStatus($"已放置「{label}」点位 · 绑定真机后自动带上设备名称");
     }
 
     /// <summary>新窗帘点位默认的帘层：单层只有布帘，双层再补一层纱帘。</summary>
@@ -7149,6 +8354,7 @@ public partial class FloorPlanEditorView : UserControl
         var meters = PixelToMeters(new Point((left + right) / 2, (top + bottom) / 2));
         ResetPanVisual();
         _pan = new Point(b.Width / 2 - meters.X * _scale, b.Height / 2 - meters.Y * _scale);
+        _userAdjustedView = true;   // 已经按选中项挪过机位，别再被当默认视图重置
     }
 
     /// <summary>房间名现在是自由文字，不再按坐标归属；对象列表不再挂房间副标题。</summary>
@@ -7157,6 +8363,7 @@ public partial class FloorPlanEditorView : UserControl
     private static string FurnitureDisplayName(string kind) => kind switch
     {
         "Bed" => "床", "Nightstand" => "床头柜", "Dresser" => "斗柜", "Wardrobe" => "衣柜",
+        "Sideboard" => "餐边柜", "ShoeCabinet" => "鞋柜",
         "Sofa" => "沙发", "CoffeeTable" => "茶几", "TvCabinet" => "电视柜", "Tv" => "电视",
         "Rug" => "地毯", "DiningTable" => "餐桌", "RoundDiningTable" => "圆餐桌", "Stool" => "餐凳", "Chair" => "椅子",
         "KitchenCounter" => "橱柜", "Fridge" => "冰箱", "Toilet" => "马桶", "Vanity" => "洗手台",
@@ -7189,27 +8396,28 @@ public partial class FloorPlanEditorView : UserControl
 
     private NumericUpDown Num(double value, double min, double max, double step, string format)
     {
+        // 高度 / 字号 / 胶囊圆角统一交给视图里的 NumericUpDown 样式，
+        // 这里不再压成 26 高的小框，避免和 XAML 里那颗宽度框高低不一
         var num = new NumericUpDown
         {
             Value = (decimal)value,
             Minimum = (decimal)min,
             Maximum = (decimal)max,
             Increment = (decimal)step,
-            FormatString = format,
-            Height = 30
+            FormatString = format
         };
         return num;
     }
 
     private StackPanel Field(string label, Control control)
     {
-        var sp = new StackPanel { Spacing = 3 };
+        var sp = new StackPanel { Spacing = 2 };
         sp.Children.Add(new TextBlock
         {
             Text = label,
             // 字段名是这一屏的骨架文字，用次级正文色；三级灰在浅色白卡上太淡，读不出来
             Foreground = BrushOf("Text2Brush","#99A1B3"),
-            FontSize = 11.5
+            FontSize = 10.5
         });
         sp.Children.Add(control);
         return sp;
@@ -7229,13 +8437,13 @@ public partial class FloorPlanEditorView : UserControl
         {
             var chip = new Border
             {
-                Height = 30,
-                CornerRadius = new CornerRadius(15),
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
                 Margin = new Thickness(0, 0, 4, 0),
                 Child = new TextBlock
                 {
                     Text = label,
-                    FontSize = 12.5,
+                    FontSize = 11,
                     HorizontalAlignment = HA.Center,
                     VerticalAlignment = VA.Center
                 }
@@ -7258,7 +8466,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             Text = "只翻门、靠背、屏幕所在的一面，不改变宽高；柜门会按宽度自动增删，不硬拉单扇门。",
             Foreground = BrushOf("Text3Brush", "#778092"),
-            FontSize = 11,
+            FontSize = 10,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap
         });
         return wrap;
@@ -7269,6 +8477,47 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>哪些家具自带凳子：岛台是吧凳，餐桌是餐椅。</summary>
     private static bool IsSeatKind(string? kind) =>
         kind is "KitchenIsland" or "DiningTable" or "RoundDiningTable";
+
+    /// <summary>能在属性面板里绑设备点位的灯具：3D 里按那台设备的开关态亮灭。</summary>
+    private static bool IsBindableLamp(string? kind) =>
+        kind is "LightStrip" or "PendantLamp" or "FloorLamp" or "TableLamp";
+
+    /// <summary>灯具绑设备点位：选中的设备开着，3D 里这一件才发光。</summary>
+    private Control BuildDeviceBindPicker(FloorPlanDocument.FurnitureDto f)
+    {
+        var items = new List<string> { "不绑定" };
+        foreach (var d in _doc.Devices)
+            items.Add(string.IsNullOrWhiteSpace(d.Name) ? DeviceKindLabel(d.Icon) : d.Name);
+
+        var selected = 0;
+        if (!string.IsNullOrWhiteSpace(f.DeviceId))
+        {
+            var index = _doc.Devices.FindIndex(d => d.Id == f.DeviceId);
+            if (index >= 0) selected = index + 1;
+        }
+
+        var box = new ComboBox
+        {
+            ItemsSource = items,
+            SelectedIndex = selected,
+            HorizontalAlignment = HA.Stretch
+        };
+        box.SelectionChanged += (_, _) =>
+        {
+            var bound = box.SelectedIndex > 0 && box.SelectedIndex <= _doc.Devices.Count;
+            var next = bound ? _doc.Devices[box.SelectedIndex - 1].Id : "";
+            if (string.Equals(next, f.DeviceId ?? "", StringComparison.Ordinal)) return;
+
+            PushHistory();
+            f.DeviceId = string.IsNullOrEmpty(next) ? null : next;
+            MarkPropsDirty();
+            RenderCanvas();
+            UpdateStatus(bound
+                ? $"已绑定 {_doc.Devices[box.SelectedIndex - 1].Name}"
+                : "已取消绑定，这件灯具保持常亮");
+        };
+        return Field("绑定设备", box);
+    }
 
     /// <summary>岛台 / 餐桌的凳子开关：只影响 3D 里要不要多出那几把凳子。</summary>
     private Control BuildSeatPicker(FloorPlanDocument.FurnitureDto f)
@@ -7281,13 +8530,13 @@ public partial class FloorPlanEditorView : UserControl
         {
             var chip = new Border
             {
-                Height = 30,
-                CornerRadius = new CornerRadius(15),
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
                 Margin = new Thickness(0, 0, 4, 0),
                 Child = new TextBlock
                 {
                     Text = label,
-                    FontSize = 12.5,
+                    FontSize = 11,
                     HorizontalAlignment = HA.Center,
                     VerticalAlignment = VA.Center
                 }
@@ -7324,9 +8573,9 @@ public partial class FloorPlanEditorView : UserControl
     {
         var tile = new Border
         {
-            Width = 38,
-            Height = 38,
-            CornerRadius = new CornerRadius(11),
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(Color.Parse("#248E83F0")),
             BorderBrush = new SolidColorBrush(Color.Parse("#3D8E83F0")),
             BorderThickness = new Thickness(1),
@@ -7334,7 +8583,7 @@ public partial class FloorPlanEditorView : UserControl
             Child = new TextBlock
             {
                 Text = glyph,
-                FontSize = 15,
+                FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = BrushOf("Accent2Brush", "#B9B0FF"),
                 HorizontalAlignment = HA.Center,
@@ -7344,21 +8593,21 @@ public partial class FloorPlanEditorView : UserControl
 
         var title = new StackPanel
         {
-            Spacing = 3,
+            Spacing = 2,
             VerticalAlignment = VA.Center,
-            Margin = new Thickness(10, 0, 0, 0)
+            Margin = new Thickness(8, 0, 0, 0)
         };
         title.Children.Add(new TextBlock
         {
             Text = "设备点位",
-            FontSize = 14.5,
+            FontSize = 12.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = BrushOf("TextBrush", "#EEF1F6")
         });
         title.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(roomName) ? kindLabel : $"{kindLabel} · {roomName}",
-            FontSize = 10.5,
+            FontSize = 9.5,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         });
@@ -7373,17 +8622,17 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>开关做成一条整块可点的卡：标题下方带一句说明，和下面的绑定卡形成两个分区。</summary>
     private Control BuildDeviceSwitchCard(FloorPlanDocument.DeviceDto dv)
     {
-        var switchText = new StackPanel { Spacing = 2, VerticalAlignment = VA.Center };
+        var switchText = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center };
         switchText.Children.Add(new TextBlock
         {
             Text = "设备开启",
-            FontSize = 12,
+            FontSize = 11,
             Foreground = BrushOf("TextBrush", "#EEF1F6")
         });
         switchText.Children.Add(new TextBlock
         {
             Text = "只影响预览画面，不会开关真机",
-            FontSize = 9.8,
+            FontSize = 9,
             Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
@@ -7394,7 +8643,8 @@ public partial class FloorPlanEditorView : UserControl
             HorizontalAlignment = HA.Stretch,
             HorizontalContentAlignment = HA.Stretch,
             VerticalContentAlignment = VA.Center,
-            Padding = new Thickness(11, 0)
+            Padding = new Thickness(9, 0),
+            FontSize = 11
         };
         check.IsCheckedChanged += (_, _) =>
         {
@@ -7404,12 +8654,12 @@ public partial class FloorPlanEditorView : UserControl
 
         return new Border
         {
-            Height = 48,
-            CornerRadius = new CornerRadius(10),
+            Height = 38,
+            CornerRadius = new CornerRadius(9),
             Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
             BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 3, 0, 0),
+            Margin = new Thickness(0, 2, 0, 0),
             Child = check
         };
     }
@@ -7427,21 +8677,21 @@ public partial class FloorPlanEditorView : UserControl
         // 单层也要能说明这层是布还是纱：只有一层时就以它自己的角色为准
         var singleRole = blackout is not null ? CurtainLayerRole.Blackout : CurtainLayerRole.Sheer;
 
-        var stack = new StackPanel { Spacing = 9 };
+        var stack = new StackPanel { Spacing = 6 };
 
         // ---- 标题行 ----
         var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         titleRow.Children.Add(new Border
         {
-            Width = 3, Height = 13, CornerRadius = new CornerRadius(2),
+            Width = 3, Height = 12, CornerRadius = new CornerRadius(2),
             Background = BrushOf("Accent2Brush", "#7E76E0"),
             VerticalAlignment = VA.Center,
-            Margin = new Thickness(0, 0, 7, 0)
+            Margin = new Thickness(0, 0, 6, 0)
         });
         var title = new TextBlock
         {
             Text = "窗帘",
-            FontSize = 12.5,
+            FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
             VerticalAlignment = VA.Center
@@ -7450,9 +8700,9 @@ public partial class FloorPlanEditorView : UserControl
         titleRow.Children.Add(title);
         var chip = new Border
         {
-            Height = 18,
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 0, 7, 0),
+            Height = 16,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(6, 0, 6, 0),
             VerticalAlignment = VA.Center,
             Background = isDouble ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
             BorderBrush = isDouble ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
@@ -7460,7 +8710,7 @@ public partial class FloorPlanEditorView : UserControl
             Child = new TextBlock
             {
                 Text = isDouble ? "双层" : "单层",
-                FontSize = 9.5,
+                FontSize = 9,
                 FontWeight = FontWeight.SemiBold,
                 VerticalAlignment = VA.Center,
                 Foreground = BrushOf(isDouble ? "Accent2Brush" : "Text2Brush", isDouble ? "#B9B0FF" : "#99A1B3")
@@ -7479,13 +8729,13 @@ public partial class FloorPlanEditorView : UserControl
         // ---- 单层 / 双层 ----
         var modeGrid = new Grid
         {
-            Height = 32,
+            Height = 28,
             ColumnDefinitions = new ColumnDefinitions("*,*"),
             Margin = new Thickness(0, 0, 0, 1)
         };
         var modeBg = new Border
         {
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = new CornerRadius(8),
             Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
             BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
             BorderThickness = new Thickness(1)
@@ -7500,13 +8750,13 @@ public partial class FloorPlanEditorView : UserControl
         {
             var roleGrid = new Grid
             {
-                Height = 32,
+                Height = 28,
                 ColumnDefinitions = new ColumnDefinitions("*,*"),
-                Margin = new Thickness(0, 6, 0, 1)
+                Margin = new Thickness(0, 5, 0, 1)
             };
             roleGrid.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(9),
+                CornerRadius = new CornerRadius(8),
                 Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
                 BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
                 BorderThickness = new Thickness(1)
@@ -7577,7 +8827,7 @@ public partial class FloorPlanEditorView : UserControl
         var label = new TextBlock
         {
             Text = text,
-            FontSize = 11.5,
+            FontSize = 10.5,
             FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
             HorizontalAlignment = HA.Center,
             VerticalAlignment = VA.Center,
@@ -7616,7 +8866,7 @@ public partial class FloorPlanEditorView : UserControl
         };
         var button = new Border
         {
-            Height = 30,
+            Height = 26,
             CornerRadius = new CornerRadius(8),
             Background = BrushOf("FieldBgBrush", "#0AFFFFFF"),
             BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
@@ -7659,9 +8909,9 @@ public partial class FloorPlanEditorView : UserControl
 
         grid.Children.Add(new Border
         {
-            Width = 28,
-            Height = 28,
-            CornerRadius = new CornerRadius(8),
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
             Background = new SolidColorBrush(Color.Parse(role == CurtainLayerRole.Sheer ? "#1A6FC7FF" : "#1A8E83F0")),
             Child = new TextBlock
             {
@@ -7684,14 +8934,14 @@ public partial class FloorPlanEditorView : UserControl
         text.Children.Add(new TextBlock
         {
             Text = name,
-            FontSize = 12,
+            FontSize = 11,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         });
         text.Children.Add(new TextBlock
         {
             Text = meta,
-            FontSize = 9.8,
+            FontSize = 9,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         });
@@ -7700,9 +8950,9 @@ public partial class FloorPlanEditorView : UserControl
 
         var pick = new Border
         {
-            Height = 24,
+            Height = 22,
             CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(8, 0, 8, 0),
+            Padding = new Thickness(7, 0, 7, 0),
             VerticalAlignment = VA.Center,
             Background = motor is null ? new SolidColorBrush(Color.Parse("#248E83F0")) : BrushOf("FieldBgBrush", "#0CFFFFFF"),
             BorderBrush = motor is null ? new SolidColorBrush(Color.Parse("#3D8E83F0")) : BrushOf("LineBrush", "#14FFFFFF"),
@@ -7710,7 +8960,7 @@ public partial class FloorPlanEditorView : UserControl
             Child = new TextBlock
             {
                 Text = motor is null ? "选择" : "更换",
-                FontSize = 10,
+                FontSize = 9.5,
                 VerticalAlignment = VA.Center,
                 Foreground = BrushOf(motor is null ? "Accent2Brush" : "Text2Brush",
                     motor is null ? "#B9B0FF" : "#C9CFDB")
@@ -7723,16 +8973,16 @@ public partial class FloorPlanEditorView : UserControl
         {
             var clear = new Border
             {
-                Width = 24,
-                Height = 24,
+                Width = 22,
+                Height = 22,
                 CornerRadius = new CornerRadius(7),
-                Margin = new Thickness(4, 0, 0, 0),
+                Margin = new Thickness(3, 0, 0, 0),
                 VerticalAlignment = VA.Center,
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Child = new TextBlock
                 {
                     Text = "×",
-                    FontSize = 15,
+                    FontSize = 13,
                     HorizontalAlignment = HA.Center,
                     VerticalAlignment = VA.Center,
                     Foreground = BrushOf("Text2Brush", "#99A1B3")
@@ -8073,6 +9323,70 @@ public partial class FloorPlanEditorView : UserControl
 
 
     /// <summary>非窗帘点位的「真实设备」绑定卡：列出已绑设备，点按钮打开多选绑定窗。</summary>
+    /// <summary>一排胶囊选项：点一下选中并回调下标，当前项高亮。</summary>
+    private Control ChipRow(IReadOnlyList<string> options, int selected, Action<int> pick, int columns = 0)
+    {
+        Panel row = columns > 0
+            ? new Avalonia.Controls.Primitives.UniformGrid { Columns = columns }
+            : new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 4 };
+        for (var i = 0; i < options.Count; i++)
+        {
+            var index = i;
+            var chip = new Border
+            {
+                Height = 25,
+                CornerRadius = new CornerRadius(12.5),
+                Margin = new Thickness(0, 0, 4, 0),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = new TextBlock
+                {
+                    Text = options[i],
+                    FontSize = 10.5,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center
+                }
+            };
+            chip.Classes.Add("OptionChip");
+            if (i == selected) chip.Classes.Add("on");
+            chip.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                pick(index);
+            };
+            ((Panel)row).Children.Add(chip);
+        }
+        return row;
+    }
+
+    /// <summary>橱柜台面：在「无 / 水槽 / 灶台」里选一样，再选它落在台面左 / 中 / 右。</summary>
+    private void BuildCounterTopProps(FloorPlanDocument.FurnitureDto f)
+    {
+        var hasSink = f.SinkAt >= 0;
+        var hasStove = f.StoveAt >= 0;
+        var at = hasSink ? f.SinkAt : hasStove ? f.StoveAt : 1;
+
+        PropsStack.Children.Add(Field("台面", ChipRow(["无", "水槽", "灶台"], hasSink ? 1 : hasStove ? 2 : 0, i =>
+        {
+            PushHistory();
+            f.SinkAt = i == 1 ? (hasSink ? f.SinkAt : 1) : -1;
+            f.StoveAt = i == 2 ? (hasStove ? f.StoveAt : 1) : -1;
+            BuildProps();
+            RenderCanvas();
+        }, 3)));
+
+        if (hasSink || hasStove)
+        {
+            PropsStack.Children.Add(Field("位置", ChipRow(["左", "中", "右"], at, i =>
+            {
+                PushHistory();
+                if (hasSink) f.SinkAt = i;
+                else f.StoveAt = i;
+                BuildProps();
+                RenderCanvas();
+            }, 3)));
+        }
+    }
+
     private Control BuildDeviceBindingCard(FloorPlanDocument.DeviceDto dv, int index)
     {
         var bound = dv.BoundDids ??= new List<string>();
@@ -8093,7 +9407,7 @@ public partial class FloorPlanEditorView : UserControl
         var title = new TextBlock
         {
             Text = "真实设备",
-            FontSize = 12.5,
+            FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
             VerticalAlignment = VA.Center
@@ -8134,18 +9448,18 @@ public partial class FloorPlanEditorView : UserControl
         // ---- 已绑定列表 / 空态 ----
         if (bound.Count == 0)
         {
-            var emptyText = new StackPanel { Spacing = 3 };
+            var emptyText = new StackPanel { Spacing = 2 };
             emptyText.Children.Add(new TextBlock
             {
                 Text = "还没有绑定真实设备",
-                FontSize = 11.5,
+                FontSize = 10.5,
                 HorizontalAlignment = HA.Center,
                 Foreground = BrushOf("Text2Brush", "#99A1B3")
             });
             emptyText.Children.Add(new TextBlock
             {
                 Text = "绑定后自动使用设备名称，预览里点这个圆点即可开关",
-                FontSize = 10,
+                FontSize = 9.5,
                 HorizontalAlignment = HA.Center,
                 TextAlignment = Avalonia.Media.TextAlignment.Center,
                 TextWrapping = Avalonia.Media.TextWrapping.Wrap,
@@ -8175,7 +9489,7 @@ public partial class FloorPlanEditorView : UserControl
         var actionText = new TextBlock
         {
             Text = bound.Count == 0 ? "选择真实设备" : "管理绑定",
-            FontSize = 12,
+            FontSize = 11,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VA.Center,
             Foreground = BrushOf("Accent2Brush", "#B9B0FF")
@@ -8192,7 +9506,7 @@ public partial class FloorPlanEditorView : UserControl
 
         var action = new Border
         {
-            Height = 34,
+            Height = 28,
             CornerRadius = new CornerRadius(9),
             Background = new SolidColorBrush(Color.Parse("#248E83F0")),
             BorderBrush = new SolidColorBrush(Color.Parse("#3D8E83F0")),
@@ -8220,20 +9534,20 @@ public partial class FloorPlanEditorView : UserControl
         stack.Children.Add(new TextBlock
         {
             Text = "预览里点这个圆点，会一起开 / 关已绑定的真机；一个点位可以绑多台。",
-            FontSize = 10,
+            FontSize = 9.5,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            LineHeight = 15,
+            LineHeight = 14,
             Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
         return new Border
         {
-            CornerRadius = new CornerRadius(13),
+            CornerRadius = new CornerRadius(12),
             Background = BrushOf("FieldBgBrush", "#08FFFFFF"),
             BorderBrush = BrushOf("LineBrush", "#12FFFFFF"),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(11, 10, 11, 11),
-            Margin = new Thickness(0, 8, 0, 0),
+            Padding = new Thickness(9, 8, 9, 9),
+            Margin = new Thickness(0, 5, 0, 0),
             Child = stack
         };
     }
@@ -8243,8 +9557,8 @@ public partial class FloorPlanEditorView : UserControl
     {
         var avatar = new Grid
         {
-            Width = 28,
-            Height = 28,
+            Width = 24,
+            Height = 24,
             VerticalAlignment = VA.Center
         };
 
@@ -8253,8 +9567,8 @@ public partial class FloorPlanEditorView : UserControl
         {
             avatar.Children.Add(new Image
             {
-                Width = 26,
-                Height = 26,
+                Width = 22,
+                Height = 22,
                 Source = photo,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HA.Center,
@@ -8265,14 +9579,14 @@ public partial class FloorPlanEditorView : UserControl
         {
             avatar.Children.Add(new Border
             {
-                Width = 26,
-                Height = 26,
-                CornerRadius = new CornerRadius(8),
+                Width = 22,
+                Height = 22,
+                CornerRadius = new CornerRadius(7),
                 Background = new SolidColorBrush(Color.Parse("#1A8E83F0")),
                 Child = new TextBlock
                 {
                     Text = DeviceGlyph(dv.Icon),
-                    FontSize = 11,
+                    FontSize = 10,
                     HorizontalAlignment = HA.Center,
                     VerticalAlignment = VA.Center,
                     Foreground = BrushOf("Accent2Brush", "#B9B0FF")
@@ -8298,14 +9612,14 @@ public partial class FloorPlanEditorView : UserControl
         var name = new TextBlock
         {
             Text = real is null ? "已失效设备" : real.Name,
-            FontSize = 12,
+            FontSize = 11,
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         };
         var meta = new TextBlock
         {
             Text = real is null ? did : string.IsNullOrWhiteSpace(real.RoomName) ? "未分配房间" : real.RoomName,
-            FontSize = 10,
+            FontSize = 9,
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
             TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
         };
@@ -8316,8 +9630,8 @@ public partial class FloorPlanEditorView : UserControl
         var unbindIcon = new Avalonia.Controls.Shapes.Path
         {
             Data = Geo("FpCloseX"),
-            Width = 24,
-            Height = 24,
+            Width = 20,
+            Height = 20,
             Stretch = Stretch.None,
             StrokeThickness = 1.8,
             StrokeLineCap = PenLineCap.Round,
@@ -8328,8 +9642,8 @@ public partial class FloorPlanEditorView : UserControl
         };
         var unbind = new Border
         {
-            Width = 24,
-            Height = 24,
+            Width = 20,
+            Height = 20,
             CornerRadius = new CornerRadius(7),
             VerticalAlignment = VA.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
@@ -8371,10 +9685,10 @@ public partial class FloorPlanEditorView : UserControl
 
         var row = new Border
         {
-            Height = 40,
+            Height = 32,
             CornerRadius = new CornerRadius(9),
             Background = BrushOf("FieldBgBrush", "#07FFFFFF"),
-            Padding = new Thickness(6, 0, 4, 0),
+            Padding = new Thickness(5, 0, 4, 0),
             Child = grid
         };
         row.PointerEntered += (_, _) => row.Background = BrushOf("FieldBgHoverBrush", "#0FFFFFFF");
@@ -8387,19 +9701,19 @@ public partial class FloorPlanEditorView : UserControl
     {
         var border = new Border
         {
-            Height = 32,
-            CornerRadius = new CornerRadius(9),
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
             Background = BrushOf("DangerSoftBrush", "#1ADC2626"),
             BorderBrush = new SolidColorBrush(Color.Parse("#33DC2626")),
             BorderThickness = new Thickness(1),
             Cursor = new Cursor(StandardCursorType.Hand),
-            Padding = new Thickness(12, 0, 12, 0),
-            Margin = new Thickness(0, 10, 0, 0)
+            Padding = new Thickness(10, 0, 10, 0),
+            Margin = new Thickness(0, 6, 0, 0)
         };
         border.Child = new TextBlock
         {
             Text = text,
-            FontSize = 12.5,
+            FontSize = 11,
             VerticalAlignment = VA.Center,
             HorizontalAlignment = HA.Center,
             Foreground = BrushOf("DangerBrush","#FF5A5A")
@@ -8416,7 +9730,7 @@ public partial class FloorPlanEditorView : UserControl
     {
         var border = new Border
         {
-            Height = 32,
+            Height = 26,
             CornerRadius = new CornerRadius(8),
             Background = BrushOf("FieldBgBrush", "#00000000"),
             BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
@@ -8427,7 +9741,7 @@ public partial class FloorPlanEditorView : UserControl
         border.Child = new TextBlock
         {
             Text = text,
-            FontSize = 12,
+            FontSize = 11,
             HorizontalAlignment = HA.Center,
             VerticalAlignment = VA.Center,
             Foreground = BrushOf(enabled ? "TextBrush" : "Text3Brush", enabled ? "#EEF1F6" : "#99A1B3")
@@ -8451,16 +9765,16 @@ public partial class FloorPlanEditorView : UserControl
         {
             Text = "同类同步",
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
-            FontSize = 12.5,
+            FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(0, 6, 0, 0)
+            Margin = new Thickness(0, 4, 0, 0)
         });
 
         var link = new CheckBox
         {
             Content = "改宽时自动同步到同类",
             IsChecked = _doc.LinkOpeningWidth,
-            FontSize = 12
+            FontSize = 11
         };
         link.IsCheckedChanged += (_, _) =>
         {
@@ -8507,7 +9821,7 @@ public partial class FloorPlanEditorView : UserControl
                 {
                     Text = "房间名",
                     Foreground = BrushOf("TextBrush", "#EEF1F6"),
-                    FontSize = 14,
+                    FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
 
@@ -8547,7 +9861,7 @@ public partial class FloorPlanEditorView : UserControl
                 {
                     Text = "房间属性",
                     Foreground = BrushOf("TextBrush","#EEF1F6"),
-                    FontSize = 14,
+                    FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
 
@@ -8605,7 +9919,7 @@ public partial class FloorPlanEditorView : UserControl
                 {
                     Text = wall.AlongX ? "墙体属性（横向）" : "墙体属性（纵向）",
                     Foreground = BrushOf("TextBrush","#EEF1F6"),
-                    FontSize = 14,
+                    FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
 
@@ -8627,7 +9941,7 @@ public partial class FloorPlanEditorView : UserControl
                 });
                 PropsStack.Children.Add(new TextBlock
                 {
-                    Text = "拖动墙两端的圆点可以拉长 / 缩短；拖到别的墙身上会自动吸附成 T 形接口，松手后交叉处自动合并。",
+                    Text = "按住墙身可整面平移，只会垂直于墙面移动，两头的墙跟着伸缩；也可以拖两端圆点拉长 / 缩短，拖到别的墙身上会自动吸附成 T 形接口，松手后交叉处自动合并。",
                     Foreground = BrushOf("Text2Brush", "#99A1B3"),
                     FontSize = 11.5,
                     TextWrapping = Avalonia.Media.TextWrapping.Wrap,
@@ -8643,12 +9957,20 @@ public partial class FloorPlanEditorView : UserControl
                 PropsStack.Children.Add(Field(wall.AlongX ? "终点 X（毫米）" : "终点 Y（毫米）", endNum));
 
                 var atNum = Num(wall.At * 1000, -30000, 40000, 50, "0");
-                atNum.ValueChanged += (_, _) => { MarkPropsDirty(); wall.At = (double)(atNum.Value ?? (decimal)(wall.At * 1000)) / 1000.0; RenderCanvas(); };
+                atNum.ValueChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    var next = (double)(atNum.Value ?? (decimal)(wall.At * 1000)) / 1000.0;
+                    var old = wall.At;
+                    wall.At = next;
+                    if (Math.Abs(next - old) > 1e-4) PullFloorToWallLine(wall, old, next);
+                    RenderCanvas();
+                };
                 PropsStack.Children.Add(Field(wall.AlongX ? "所在 Y 线（毫米）" : "所在 X 线（毫米）", atNum));
 
                 var mergeBtn = new Border
                 {
-                    Height = 32,
+                    Height = 26,
                     CornerRadius = new CornerRadius(8),
                     Background = BrushOf("FieldBgBrush", "#00000000"),
                     BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
@@ -8657,7 +9979,7 @@ public partial class FloorPlanEditorView : UserControl
                     Child = new TextBlock
                     {
                         Text = "整理交叉并合并相邻墙体",
-                        FontSize = 12.5,
+                        FontSize = 11,
                         HorizontalAlignment = HA.Center,
                         VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
                         Foreground = BrushOf("Text2Brush", "#99A1B3")
@@ -8706,13 +10028,31 @@ public partial class FloorPlanEditorView : UserControl
                 {
                     Text = isWindow ? "窗户属性" : "门属性",
                     Foreground = BrushOf("TextBrush","#EEF1F6"),
-                    FontSize = 14,
+                    FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
 
                 if (isWindow)
                 {
                     PropsStack.Children.Add(Field("窗型", WindowStylePicker(op)));
+
+                    // 这扇窗在 3D 里挂不挂帘：默认勾上，取消就只剩窗洞
+                    var curtainCheck = new CheckBox
+                    {
+                        Content = "默认带窗帘",
+                        IsChecked = op.WantsCurtain,
+                        FontSize = 11
+                    };
+                    curtainCheck.IsCheckedChanged += (_, _) =>
+                    {
+                        var want = curtainCheck.IsChecked == true;
+                        if (want == op.WantsCurtain) return;
+                        MarkPropsDirty();
+                        op.HasCurtain = want;
+                        RenderCanvas();
+                        UpdateStatus(want ? "这扇窗会挂窗帘" : "这扇窗不挂窗帘");
+                    };
+                    PropsStack.Children.Add(curtainCheck);
                 }
 
                 var wallLo = Math.Min(ow.From, ow.To);
@@ -8750,16 +10090,16 @@ public partial class FloorPlanEditorView : UserControl
                         var on = op.HingeAtEnd == hingeEnd && (op.Side == 0 ? 1 : op.Side) == sd;
                         var chip = new Border
                         {
-                            Height = 28,
-                            Padding = new Thickness(9, 0, 9, 0),
-                            CornerRadius = new CornerRadius(14)
+                            Height = 24,
+                            Padding = new Thickness(8, 0, 8, 0),
+                            CornerRadius = new CornerRadius(12)
                         };
                         chip.Classes.Add("OptionChip");
                         if (on) chip.Classes.Add("on");
                         chip.Child = new TextBlock
                         {
                             Text = label,
-                            FontSize = 11.5,
+                            FontSize = 10.5,
                             VerticalAlignment = VA.Center,
                             HorizontalAlignment = HA.Center
                         };
@@ -8817,21 +10157,147 @@ public partial class FloorPlanEditorView : UserControl
                 var f = _doc.Furniture[sel.Index];
                 PropsStack.Children.Add(new TextBlock
                 {
-                    Text = $"家具 · {KindShortName(f.Kind)}",
+                    Text = $"家具 · {FurnitureDisplayName(f.Kind)}",
                     Foreground = BrushOf("TextBrush","#EEF1F6"),
-                    FontSize = 14,
+                    FontSize = 12.5,
                     FontWeight = FontWeight.SemiBold
                 });
 
                 var w = Num(f.W * 1000, 50, 10000, 50, "0");
-                w.ValueChanged += (_, _) => { MarkPropsDirty(); f.W = (double)(w.Value ?? (decimal)(f.W * 1000)) / 1000.0; RenderCanvas(); };
-                PropsStack.Children.Add(Field("宽 W（毫米）", w));
                 var d = Num(f.D * 1000, 50, 10000, 50, "0");
-                d.ValueChanged += (_, _) => { MarkPropsDirty(); f.D = (double)(d.Value ?? (decimal)(f.D * 1000)) / 1000.0; RenderCanvas(); };
+                // 两个输入框互锁：开了「等比」就改一个另一个跟着走，锁用 _propSync 防回环
+                void ApplySize(bool fromWidth)
+                {
+                    if (_propSync) return;
+                    _propSync = true;
+                    try
+                    {
+                        if (fromWidth)
+                        {
+                            var next = (double)(w.Value ?? (decimal)(f.W * 1000)) / 1000.0;
+                            var k = f.W > 0.001 ? next / f.W : 1;
+                            f.W = Math.Max(0.05, next);
+                            if (_furnitureRatioLock && k > 0)
+                            {
+                                f.D = Math.Max(0.05, Math.Round(f.D * k, 3));
+                                d.Value = (decimal)(f.D * 1000);
+                            }
+                        }
+                        else
+                        {
+                            var next = (double)(d.Value ?? (decimal)(f.D * 1000)) / 1000.0;
+                            var k = f.D > 0.001 ? next / f.D : 1;
+                            f.D = Math.Max(0.05, next);
+                            if (_furnitureRatioLock && k > 0)
+                            {
+                                f.W = Math.Max(0.05, Math.Round(f.W * k, 3));
+                                w.Value = (decimal)(f.W * 1000);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _propSync = false;
+                    }
+                    MarkPropsDirty();
+                    RenderCanvas();
+                }
+                w.ValueChanged += (_, _) => ApplySize(fromWidth: true);
+                d.ValueChanged += (_, _) => ApplySize(fromWidth: false);
+                PropsStack.Children.Add(Field("宽 W（毫米）", w));
                 PropsStack.Children.Add(Field("深 D（毫米）", d));
+
+                // 等比锁：面板里改宽 / 深时另一边按同样倍率走；画布上按住 Shift 拖四角也是同比
+                var ratioChip = new Border
+                {
+                    Height = 24,
+                    Padding = new Thickness(9, 0, 9, 0),
+                    CornerRadius = new CornerRadius(12),
+                    HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left
+                };
+                ratioChip.Classes.Add("OptionChip");
+                if (_furnitureRatioLock) ratioChip.Classes.Add("on");
+                ratioChip.Child = new TextBlock
+                {
+                    Text = "等比缩放",
+                    FontSize = 10.5,
+                    VerticalAlignment = VA.Center,
+                    HorizontalAlignment = HA.Center
+                };
+                ratioChip.PointerPressed += (_, _) =>
+                {
+                    _furnitureRatioLock = !_furnitureRatioLock;
+                    if (_furnitureRatioLock) ratioChip.Classes.Add("on");
+                    else ratioChip.Classes.Remove("on");
+                    UpdateStatus(_furnitureRatioLock ? "等比缩放：改宽 / 深另一边跟着变" : "自由缩放：宽、深各改各的");
+                };
+                PropsStack.Children.Add(new StackPanel
+                {
+                    Orientation = Avalonia.Layout.Orientation.Horizontal,
+                    Spacing = 6,
+                    Children = { ratioChip }
+                });
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "拖四角手柄改尺寸，按住 Shift 等比缩放。",
+                    FontSize = 9.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    Margin = new Thickness(0, -4, 0, 2)
+                });
+
                 var h = Num(f.H * 1000, 0, 4000, 50, "0");
                 h.ValueChanged += (_, _) => { MarkPropsDirty(); f.H = (double)(h.Value ?? (decimal)(f.H * 1000)) / 1000.0; };
                 PropsStack.Children.Add(Field("高 H（毫米）", h));
+
+                // ---- 角度：四个常用角度一键摆正，也可以直接敲度数 ----
+                var angleRow = new Avalonia.Controls.Primitives.UniformGrid { Columns = 4 };
+                foreach (var preset in new[] { 0.0, 90.0, 180.0, 270.0 })
+                {
+                    var on = Math.Abs(NormalizeAngle(f.Angle) - preset) < 0.5
+                             || (preset == 0 && Math.Abs(NormalizeAngle(f.Angle) - 360) < 0.5);
+                    var chip = new Border { Height = 26, CornerRadius = new CornerRadius(13), Margin = new Thickness(0, 0, 4, 0) };
+                    chip.Classes.Add("OptionChip");
+                    if (on) chip.Classes.Add("on");
+                    chip.Child = new TextBlock
+                    {
+                        Text = $"{preset:0}°",
+                        FontSize = 11,
+                        HorizontalAlignment = HA.Center,
+                        VerticalAlignment = VA.Center
+                    };
+                    var target = preset;
+                    chip.PointerPressed += (_, _) =>
+                    {
+                        PushHistory();
+                        f.Angle = target;
+                        BuildProps();
+                        RenderCanvas();
+                    };
+                    angleRow.Children.Add(chip);
+                }
+                PropsStack.Children.Add(Field("角度", angleRow));
+
+                var angleNum = Num(NormalizeAngle(f.Angle), 0, 359.9, 5, "0.#");
+                angleNum.ValueChanged += (_, _) =>
+                {
+                    f.Angle = NormalizeAngle((double)(angleNum.Value ?? 0));
+                    MarkPropsDirty();
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("角度（度）", angleNum));
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "拖选中框上方的圆点可以任意旋转，按住 Shift 吸附 15°。",
+                    FontSize = 9.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    Margin = new Thickness(0, -4, 0, 2)
+                });
+
+                // ---- 橱柜：台面上放不放水槽 / 灶台，放在哪一处（吊柜没有台面，不显示） ----
+                if (f.Kind is "KitchenCounter")
+                    BuildCounterTopProps(f);
 
                 if (IsFullHeightCabinet(f.Kind))
                 {
@@ -8851,8 +10317,8 @@ public partial class FloorPlanEditorView : UserControl
                     {
                         var flush = new Border
                         {
-                            Height = 28,
-                            Padding = new Thickness(10, 0, 10, 0),
+                            Height = 24,
+                            Padding = new Thickness(9, 0, 9, 0),
                             CornerRadius = new CornerRadius(8),
                             Background = BrushOf("FieldBgBrush", "#00000000"),
                             BorderBrush = BrushOf("LineBrush", "#22FFFFFF"),
@@ -8862,7 +10328,7 @@ public partial class FloorPlanEditorView : UserControl
                             Child = new TextBlock
                             {
                                 Text = "对齐层高",
-                                FontSize = 11.5,
+                                FontSize = 10.5,
                                 VerticalAlignment = VA.Center,
                                 Foreground = BrushOf("TextBrush", "#EEF1F6")
                             }
@@ -8882,6 +10348,10 @@ public partial class FloorPlanEditorView : UserControl
                 var z = Num(f.Z * 1000, 0, 3000, 50, "0");
                 z.ValueChanged += (_, _) => { MarkPropsDirty(); f.Z = (double)(z.Value ?? (decimal)(f.Z * 1000)) / 1000.0; };
                 PropsStack.Children.Add(Field("离地 Z（毫米）", z));
+
+                // 灯具绑一台设备点位：设备开着，3D 里这件才发光
+                if (IsBindableLamp(f.Kind))
+                    PropsStack.Children.Add(BuildDeviceBindPicker(f));
 
                 PropsStack.Children.Add(BuildOrientationPicker(f));
 

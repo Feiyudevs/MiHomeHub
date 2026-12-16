@@ -6,7 +6,7 @@
 
     <!-- 主界面里的一屏：3D 户型画布整块铺满内容区，原生顶栏浮在网页上方。
          WebView2 是原生子窗口，会盖住同一区域里的 Avalonia 控件，所以网页从
-         84px 处开始铺，最上面这条留给返回、工具胶囊和窗口按钮。 -->
+         FloorPlanWebBackdrop.TopInset 处开始铺，只留最上面这一条给返回、工具胶囊和窗口按钮。 -->
 
     <UserControl.Styles>
         <Style Selector="Border.BarCapsule">
@@ -68,6 +68,15 @@
             <Setter Property="Margin" Value="3,0" />
             <Setter Property="Background" Value="#26FFFFFF" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 窗口变窄：工具胶囊收成纯图标。文字、顺序、开关状态都不动，
+             含义交给悬停提示，把中间让出来，不再压到右上角那三颗窗口键上 -->
+        <Style Selector="Grid.TopBar.compact Border.BarChip">
+            <Setter Property="Padding" Value="6,0" />
+        </Style>
+        <Style Selector="Grid.TopBar.compact Border.BarChip TextBlock">
+            <Setter Property="IsVisible" Value="False" />
         </Style>
 
         <!-- 本页始终是深色画面：窗口按钮沿用主界面的尺寸与间距，悬停底按深底单独配一档 -->
@@ -167,9 +176,9 @@
         <Grid x:Name="SceneHost">
             <!-- 网页顶栏让位区：底色 + 网页首行背景续接，加载完再叠一层暗角 -->
             <Border x:Name="TopBleedBase"
-                    Height="85.5"
+                    Height="{x:Static fp:FloorPlanWebBackdrop.BandHeight}"
                     VerticalAlignment="Top"
-                    Background="#010204"
+                    Background="#0D1728"
                     IsHitTestVisible="False">
                 <Border.Transitions>
                     <Transitions>
@@ -178,7 +187,7 @@
                 </Border.Transitions>
             </Border>
             <Image x:Name="TopBleedImage"
-                   Height="85.5"
+                   Height="{x:Static fp:FloorPlanWebBackdrop.BandHeight}"
                    Stretch="Fill"
                    VerticalAlignment="Top"
                    Opacity="0"
@@ -189,7 +198,7 @@
                     </Transitions>
                 </Image.Transitions>
             </Image>
-            <Border Height="84" VerticalAlignment="Top" IsHitTestVisible="False">
+            <Border Height="{x:Static fp:FloorPlanWebBackdrop.TopInset}" VerticalAlignment="Top" IsHitTestVisible="False">
                 <Border.Background>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                         <GradientStop Color="#66070B12" Offset="0" />
@@ -201,16 +210,17 @@
 
             <!-- 顶栏空白处按住可以拖动窗口 -->
             <Border x:Name="DragBar"
-                    Height="84"
+                    Height="{x:Static fp:FloorPlanWebBackdrop.TopInset}"
                     VerticalAlignment="Top"
                     Background="Transparent"
                     PointerPressed="OnDragBarPressed" />
 
             <!-- 一行顶栏：返回 + 标题 / 工具胶囊 / 窗口按钮 -->
-            <Grid ColumnDefinitions="Auto,*,Auto"
+            <Grid x:Name="BarRoot" Classes="TopBar"
+                  ColumnDefinitions="Auto,*,Auto"
                   VerticalAlignment="Top"
                   Margin="20,12,18,0">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12"
+                <StackPanel x:Name="HeaderGroup" Grid.Column="0" Orientation="Horizontal" Spacing="12"
                             VerticalAlignment="Top">
                     <Border Classes="BackPill" PointerPressed="OnBackPressed" ToolTip.Tip="返回上一页">
                         <StackPanel Orientation="Horizontal" Spacing="5">
@@ -263,7 +273,7 @@
 
                 <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Top">
                     <Border Classes="BarCapsule">
-                        <StackPanel Orientation="Horizontal" Spacing="2">
+                        <StackPanel x:Name="ToolbarStack" Orientation="Horizontal" Spacing="2">
                             <Border x:Name="DevicesBtn" Classes="BarChip on"
                                     ToolTip.Tip="显示设备点位，点圆点直接开关真机"
                                     PointerPressed="OnToggleDevicesPressed">
@@ -289,6 +299,17 @@
                                     <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
                                           Data="{x:Static fp:PreviewIcons.PanelDoorsIcon}" />
                                     <TextBlock Text="门" />
+                                </StackPanel>
+                            </Border>
+                            <!-- 一键全开 / 全关灯：有灯亮着就是「全关灯」并亮成暖色，全灭才是「全开灯」 -->
+                            <Border x:Name="LightsBtn" Classes="BarChip"
+                                    IsVisible="False"
+                                    ToolTip.Tip="一键打开户型里的所有灯"
+                                    PointerPressed="OnAllLightsPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelLightsIcon}" />
+                                    <TextBlock x:Name="LightsText" Text="全开灯" />
                                 </StackPanel>
                             </Border>
                             <Border Classes="BarSep" />
@@ -322,6 +343,15 @@
                                     </Border>
                                 </Popup>
                             </Panel>
+                            <Border x:Name="GalleryBtn" Classes="BarChip"
+                                    ToolTip.Tip="家具体验馆：一览全部家具家电的 3D 陈列"
+                                    PointerPressed="OnGalleryPressed">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
+                                          Data="{x:Static fp:PreviewIcons.PanelGalleryIcon}" />
+                                    <TextBlock Text="展馆" />
+                                </StackPanel>
+                            </Border>
                             <Border x:Name="EditBtn" Classes="BarChip"
                                     ToolTip.Tip="进入户型编辑器"
                                     PointerPressed="OnEditPressed">
@@ -331,34 +361,6 @@
                                     <TextBlock Text="编辑" />
                                 </StackPanel>
                             </Border>
-                            <Panel>
-                                <Border x:Name="CeilBtn" Classes="BarChip"
-                                        ToolTip.Tip="3D 层高：墙体、家具按这个高度归一化"
-                                        PointerPressed="OnCeilPressed">
-                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                        <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
-                                              Data="{x:Static fp:PreviewIcons.PanelHeightIcon}" />
-                                        <TextBlock Text="层高" />
-                                    </StackPanel>
-                                </Border>
-                                <Popup x:Name="CeilPopup" PlacementTarget="{Binding #CeilBtn}"
-                                       Placement="Bottom" HorizontalOffset="-80" VerticalOffset="10"
-                                       IsLightDismissEnabled="True">
-                                    <Border Background="#FA121A26" CornerRadius="12"
-                                            BorderBrush="#22FFFFFF" BorderThickness="1" Padding="14,12">
-                                        <StackPanel Spacing="6" Width="220">
-                                            <Grid ColumnDefinitions="*,Auto">
-                                                <TextBlock Text="3D 层高" FontSize="12.5" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
-                                                <TextBlock x:Name="CeilValueText" Grid.Column="1" Text="2.70 m"
-                                                           FontSize="12.5" Foreground="#FFC46B" VerticalAlignment="Center" />
-                                            </Grid>
-                                            <Slider x:Name="CeilSlider" Minimum="1" Maximum="3"
-                                                    TickFrequency="0.05" IsSnapToTickEnabled="True"
-                                                    ValueChanged="OnCeilValueChanged" />
-                                        </StackPanel>
-                                    </Border>
-                                </Popup>
-                            </Panel>
                             <Border x:Name="Lock25DBtn" Classes="BarChip"
                                     ToolTip.Tip="锁定 2.5D 俯仰（俯角 30°）：上下角度固定，仍可左右旋转、缩放和平移"
                                     PointerPressed="OnToggle25DPressed">
@@ -380,17 +382,10 @@
                             </Border>
                         </StackPanel>
                     </Border>
-                    <TextBlock x:Name="HintText"
-                               Text="拖动旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦"
-                               FontSize="10.5"
-                               Foreground="#66FFFFFF"
-                               HorizontalAlignment="Center"
-                               Margin="0,6,0,0"
-                               IsHitTestVisible="False" />
                 </StackPanel>
 
                 <!-- 窗口按钮固定在右上角：图标 / 尺寸 / 间距直接复用主界面标题栏那一套 -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                <StackPanel x:Name="WinButtons" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
                     <Button Classes="WinBtn" Foreground="#D9FFFFFF" Click="OnMinClick" ToolTip.Tip="最小化">
                         <Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">

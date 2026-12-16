@@ -196,21 +196,21 @@ public static class AppSettingsStore
     /// <summary>用户单独隐藏的设备 did：主列表里折到末尾的「已隐藏」区，控制与场景不受影响。</summary>
     public static string[] HiddenDids { get; private set; } = Array.Empty<string>();
 
-    /// <summary>
-    /// 摄像头实时画面的通道：0 = 仅局域网 / 1 = 仅云端 / 2 = 局域网 + 云端（默认）。
-    /// 默认同网走局域网直连、不在同一网络时自动走云端，出门不用再手动切通道；
-    /// 不想让画面出内网的用户可以自己改回「仅局域网」。
-    /// </summary>
-    public static int CameraViewScope { get; private set; } = CameraViewBoth;
-    public const int CameraViewLan = 0;
-    public const int CameraViewCloud = 1;
-    public const int CameraViewBoth = 2;
+    /// <summary>直播和 SD 卡回看只允许局域网直连。默认关闭，按当前网络自动连接。</summary>
+    public static bool CameraLanOnly { get; private set; }
 
-    /// <summary>
-    /// 监控大屏标题栏「下次连接」：0 自动 / 1 局域网 / 2 打洞 / 3 中继。
-    /// 只作用于大屏之后新开的画面，不动全局观看方式。
-    /// </summary>
-    public static int CameraWallLinkMode { get; private set; }
+    // 沿用 app.json 和备份包的旧数字字段。保留「仅局域网」，「仅云端」与「局域网 + 云端」合并为自动。
+    internal static class CameraPrivacy
+    {
+        private const int LanOnly = 0;
+        private const int Automatic = 2;
+
+        internal static bool ReadLanOnly(JsonElement settings) =>
+            settings.TryGetProperty("cameraViewScope", out var value) && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt32(out var scope) && scope == LanOnly;
+
+        internal static int ToStoredValue(bool lanOnly) => lanOnly ? LanOnly : Automatic;
+    }
 
     /// <summary>打开摄像头实时画面时默认静音；关掉则接上就出声。</summary>
     public static bool CameraMuteOnOpen { get; private set; } = true;
@@ -289,6 +289,13 @@ public static class AppSettingsStore
     /// <summary>告警小窗距所选角的内缩距离（DIP），水平 / 垂直分开调，默认 18。</summary>
     public static int CameraAlertOffsetX { get; private set; } = 18;
     public static int CameraAlertOffsetY { get; private set; } = 18;
+
+    /// <summary>
+    /// 告警小窗被用户拖到的自定义落点（物理像素）；-1 = 没拖过，按设置的屏 / 角 / 边距摆。
+    /// 改了屏 / 角 / 边距设置后这份落点作废。
+    /// </summary>
+    public static int CameraAlertPosX { get; private set; } = -1;
+    public static int CameraAlertPosY { get; private set; } = -1;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
 
@@ -432,6 +439,32 @@ public static class AppSettingsStore
         {
             if (_cameraPtz.TryGetValue(did, out var old) && old == enabled.Value) return;
             _cameraPtz[did] = enabled.Value;
+        }
+        Save();
+    }
+
+    /// <summary>
+    /// 物理变焦键的用户选择：key = 摄像头 did。缺键 = 没选过，默认关——
+    /// 有变焦镜头的型号认不全，命令对没有变焦的摄像头又只是没反应，所以一律由用户自己开。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraZoom = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头的变焦键选择；null = 用户没选过。</summary>
+    public static bool? GetCameraZoomChoice(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraZoom.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下变焦键的选择；传 null = 忘掉这个选择。</summary>
+    public static void SetCameraZoomChoice(string did, bool? enabled)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (enabled == null)
+        {
+            if (!_cameraZoom.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraZoom.TryGetValue(did, out var old) && old == enabled.Value) return;
+            _cameraZoom[did] = enabled.Value;
         }
         Save();
     }
@@ -646,10 +679,7 @@ public static class AppSettingsStore
                 ArrangeLeftToRight = alr.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraMuteOnOpen", out var muteOnOpen)) 
                 CameraMuteOnOpen = muteOnOpen.ValueKind != JsonValueKind.False;
-            if (root.TryGetProperty("cameraViewScope", out var viewScope) && viewScope.ValueKind == JsonValueKind.Number)
-                CameraViewScope = Math.Clamp(viewScope.GetInt32(), CameraViewLan, CameraViewBoth);
-            if (root.TryGetProperty("cameraWallLinkMode", out var wallLinkMode) && wallLinkMode.ValueKind == JsonValueKind.Number)
-                CameraWallLinkMode = Math.Clamp(wallLinkMode.GetInt32(), 0, 3);
+            CameraLanOnly = CameraPrivacy.ReadLanOnly(root);
             if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("toastDismissSeconds", out var toastDismiss) && toastDismiss.ValueKind == JsonValueKind.Number)
@@ -694,6 +724,10 @@ public static class AppSettingsStore
                 CameraAlertOffsetX = Math.Clamp(camAlertOffX.GetInt32(), 0, 600);
             if (root.TryGetProperty("cameraAlertOffsetY", out var camAlertOffY) && camAlertOffY.ValueKind == JsonValueKind.Number)
                 CameraAlertOffsetY = Math.Clamp(camAlertOffY.GetInt32(), 0, 600);
+            if (root.TryGetProperty("cameraAlertPosX", out var camAlertPosX) && camAlertPosX.ValueKind == JsonValueKind.Number)
+                CameraAlertPosX = camAlertPosX.GetInt32();
+            if (root.TryGetProperty("cameraAlertPosY", out var camAlertPosY) && camAlertPosY.ValueKind == JsonValueKind.Number)
+                CameraAlertPosY = camAlertPosY.GetInt32();
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
             if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
@@ -711,6 +745,10 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         _cameraPtz[item.Name] = item.Value.ValueKind == JsonValueKind.True;
             }
+            if (root.TryGetProperty("cameraZoom", out var czoom) && czoom.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(czoom, _cameraZoom);
+            if (root.TryGetProperty("cameraZoom", out var cz) && cz.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cz, _cameraZoom);
             if (root.TryGetProperty("cameraWallMuted", out var cwm) && cwm.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cwm, _cameraWallMuted);
             if (root.TryGetProperty("cameraWallStopped", out var cws) && cws.ValueKind == JsonValueKind.Object)
@@ -1045,21 +1083,10 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>改摄像头画面的通道（仅局域网 / 仅云端 / 都能看）；下一路开播就按新选择走。</summary>
-    public static void SetCameraViewScope(int scope)
+    public static void SetCameraLanOnly(bool on)
     {
-        var value = Math.Clamp(scope, CameraViewLan, CameraViewBoth);
-        if (CameraViewScope == value) return;
-        CameraViewScope = value;
-        Save();
-    }
-
-    /// <summary>改监控大屏「下次连接」档位：只影响大屏新开的画面。</summary>
-    public static void SetCameraWallLinkMode(int mode)
-    {
-        var value = Math.Clamp(mode, 0, 3);
-        if (CameraWallLinkMode == value) return;
-        CameraWallLinkMode = value;
+        if (CameraLanOnly == on) return;
+        CameraLanOnly = on;
         Save();
     }
 
@@ -1201,6 +1228,7 @@ public static class AppSettingsStore
         var value = Math.Max(-1, index);
         if (CameraAlertScreen == value) return;
         CameraAlertScreen = value;
+        ClearCameraAlertPosition();
         Save();
     }
 
@@ -1210,6 +1238,7 @@ public static class AppSettingsStore
         var value = Math.Clamp(corner, 0, 3);
         if (CameraAlertCorner == value) return;
         CameraAlertCorner = value;
+        ClearCameraAlertPosition();
         Save();
     }
 
@@ -1221,7 +1250,34 @@ public static class AppSettingsStore
         if (CameraAlertOffsetX == nx && CameraAlertOffsetY == ny) return;
         CameraAlertOffsetX = nx;
         CameraAlertOffsetY = ny;
+        ClearCameraAlertPosition();
         Save();
+    }
+
+    /// <summary>记住告警小窗被拖到的落点（物理像素）；x / y 小于 0 时清除自定义落点、回到角落摆放。</summary>
+    public static void SetCameraAlertPosition(int x, int y)
+    {
+        if (x < 0 || y < 0)
+        {
+            if (CameraAlertPosX < 0 && CameraAlertPosY < 0) return;
+            CameraAlertPosX = -1;
+            CameraAlertPosY = -1;
+            Save();
+            return;
+        }
+
+        if (CameraAlertPosX == x && CameraAlertPosY == y) return;
+        CameraAlertPosX = x;
+        CameraAlertPosY = y;
+        Save();
+    }
+
+    /// <summary>屏 / 角 / 边距设置被改动后：自定义拖动落点作废，下次弹出重新按设置摆。</summary>
+    public static void ClearCameraAlertPosition()
+    {
+        if (CameraAlertPosX < 0 && CameraAlertPosY < 0) return;
+        CameraAlertPosX = -1;
+        CameraAlertPosY = -1;
     }
     public static void SetCardShadow(bool on)
     {
@@ -1885,6 +1941,7 @@ public static class AppSettingsStore
                || _lightMarks.ContainsKey(did)
                || _curtainTravel.ContainsKey(did)
                || _cameraPtz.ContainsKey(did)
+               || _cameraZoom.ContainsKey(did)
                || _cameraWallMuted.ContainsKey(did)
                || _cameraWallStopped.ContainsKey(did)
                || _desktopCameraSoundOn.ContainsKey(did)
@@ -1915,6 +1972,7 @@ public static class AppSettingsStore
         foreach (var key in _lightMarks.Keys) set.Add(key);
         foreach (var key in _curtainTravel.Keys) set.Add(key);
         foreach (var key in _cameraPtz.Keys) set.Add(key);
+        foreach (var key in _cameraZoom.Keys) set.Add(key);
         foreach (var key in _cameraWallMuted.Keys) set.Add(key);
         foreach (var key in _cameraWallStopped.Keys) set.Add(key);
         foreach (var key in _desktopCameraSoundOn.Keys) set.Add(key);
@@ -1951,6 +2009,7 @@ public static class AppSettingsStore
         RenameKey(_deviceNames, oldDid, newDid);
         RenameKey(_roomOverrides, oldDid, newDid);
         RenameKey(_cameraPtz, oldDid, newDid);
+        RenameKey(_cameraZoom, oldDid, newDid);
         RenameKey(_cameraWallMuted, oldDid, newDid);
         RenameKey(_cameraWallStopped, oldDid, newDid);
         RenameKey(_desktopCameraSoundOn, oldDid, newDid);
@@ -2045,8 +2104,7 @@ public static class AppSettingsStore
             go2rtcBase = Go2rtcBase,
             cameraCaptureDir = CameraCaptureDir,
             cameraMuteOnOpen = CameraMuteOnOpen,
-            cameraViewScope = CameraViewScope,
-            cameraWallLinkMode = CameraWallLinkMode,
+            cameraViewScope = CameraPrivacy.ToStoredValue(CameraLanOnly),
             cameraEventAlerts = CameraEventAlerts,
             toastDismissSeconds = ToastDismissSeconds,
             toastDismissCustomSeconds = ToastDismissCustomSeconds,
@@ -2063,8 +2121,11 @@ public static class AppSettingsStore
             cameraAlertCorner = CameraAlertCorner,
             cameraAlertOffsetX = CameraAlertOffsetX,
             cameraAlertOffsetY = CameraAlertOffsetY,
+            cameraAlertPosX = CameraAlertPosX,
+            cameraAlertPosY = CameraAlertPosY,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
+            cameraZoom = _cameraZoom,
             cameraWallMuted = _cameraWallMuted,
             cameraWallStopped = _cameraWallStopped,
             desktopCameraSoundOn = _desktopCameraSoundOn,

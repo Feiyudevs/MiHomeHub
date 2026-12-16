@@ -40,6 +40,9 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
     private CloudClip? _clip;
     private CameraCloudEvent? _clipEvent;
+
+    /// <summary>这一条已经完整播到结尾：再点播放要回到起点重放，而不是从最后一帧续上。</summary>
+    private bool _playEnded;
     /// <summary>用户想不想听云端片段的声音；换一条事件重建音轨时沿用。</summary>
     private bool _soundWanted;
     /// <summary>打开时就要定位并播放的事件（从告警提示跳过来）。</summary>
@@ -95,6 +98,15 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
     public string DeviceName => _device.Name;
     public ObservableCollection<CloudEventItem> Events { get; } = new();
 
+    /// <summary>
+    /// 云端这一天没有录像时，空列表里的「去 SD 卡回看」由此切到 SD 那一侧；
+    /// 由外层回看壳接线，云回看自己不认识切换逻辑。
+    /// </summary>
+    public Action? RequestSdReplay { get; set; }
+
+    [RelayCommand]
+    private void OpenSdReplay() => RequestSdReplay?.Invoke();
+
     [ObservableProperty] private DateTime _selectedDate;
     [ObservableProperty] private string _dateText = "";
     [ObservableProperty] private string _dayOfWeekText = "";
@@ -102,6 +114,9 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
     [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private string _listStatus = "正在读取…";
+    /// <summary>这一天读失败了（断网、登录态过期、接口报错）：左边面板给错误文案和刷新键，不假装是「没有事件」。</summary>
+    [ObservableProperty] private bool _isFailed;
+    [ObservableProperty] private string _errorText = "";
     [ObservableProperty] private CloudEventItem? _selectedEvent;
 
     [ObservableProperty] private bool _isBuffering;
@@ -137,7 +152,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
     partial void OnToastFolderChanged(string? value) => OnPropertyChanged(nameof(HasToastFolder));
 
     public bool HasEvents => Events.Count > 0;
-    public bool IsEmpty => !IsLoading && Events.Count == 0;
+    public bool IsEmpty => !IsLoading && !IsFailed && Events.Count == 0;
     public bool ShowPlayGlyph => !IsPlaying;
     public bool ShowPausedOverlay => HasClip && !IsPlaying;
     public bool ShowEmptyStage => !HasClip && !IsBuffering;
@@ -214,6 +229,8 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsEmpty));
     }
 
+    partial void OnIsFailedChanged(bool value) => OnPropertyChanged(nameof(IsEmpty));
+
     /// <summary>开始拖拽：先暂停，进度条不再被后台播放回推。</summary>
     public void BeginSeek()
     {
@@ -234,6 +251,8 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         if (_clip == null || !HasClip) return;
         ratio = Math.Clamp(ratio, 0, 1);
         var target = (int)(ratio * _clip.FrameCount);
+        // 手动拖到别处就不再算「已经播完」；拖到结尾这次播完会重新置上
+        _playEnded = false;
         _player.SeekToFrame(target);
         IsPlaying = true;
         IsBuffering = false;
@@ -372,7 +391,10 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         _thumbCts = new CancellationTokenSource();
 
         IsLoading = true;
-        ListStatus = "正在读取云端事件…";
+        IsFailed = false;
+        ErrorText = "";
+        // 读取中由面板中央的加载态说明，上面那行不再重复挂一句
+        ListStatus = "";
         Events.Clear();
         SelectedEvent = null;
         OnPropertyChanged(nameof(HasEvents));
@@ -381,8 +403,10 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         if (!_client.HasLogin)
         {
             IsLoading = false;
-            ListStatus = "还没有米家登录态，先在设置里扫码登录";
-            StageStatus = ListStatus;
+            IsFailed = true;
+            ErrorText = "还没有米家登录态，先在设置里扫码登录";
+            ListStatus = "";
+            StageStatus = ErrorText;
             return;
         }
 
@@ -393,7 +417,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
             foreach (var ev in list) Events.Add(new CloudEventItem(ev));
             IsLoading = false;
-            ListStatus = Events.Count == 0 ? "这一天没有云端事件" : $"{Events.Count} 条事件";
+            ListStatus = Events.Count == 0 ? "" : $"{Events.Count} 条事件";
             OnPropertyChanged(nameof(HasEvents));
             OnPropertyChanged(nameof(IsEmpty));
             _log($"{_device.Name} 云回看 {SelectedDate:yyyy-MM-dd}：{Events.Count} 条事件");
@@ -411,8 +435,10 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         {
             if (ct.IsCancellationRequested) return;
             IsLoading = false;
-            ListStatus = "读取失败：" + ex.GetBaseException().Message;
-            StageStatus = ListStatus;
+            IsFailed = true;
+            ErrorText = "读取失败：" + ex.GetBaseException().Message;
+            ListStatus = "";
+            StageStatus = ErrorText;
             _log($"{_device.Name} 云回看读取失败：{ex.GetBaseException().Message}");
         }
         finally
@@ -498,6 +524,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
         if (_clip != null && ReferenceEquals(_clipEvent, SelectedEvent.Event))
         {
+            _playEnded = false;
             _player.Play(_clip, 0);
             IsPlaying = true;
             IsBuffering = false;
@@ -521,7 +548,19 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
 
         if (_clip != null && _clipEvent == SelectedEvent?.Event)
         {
-            _player.SeekToFrame(_player.CurrentFrame);
+            // 已经播到结尾：再点播放从起点重放。否则又从最后一帧续播，一开就结束，看着像「按了没反应」。
+            // 用「播完了」这个标记判断，不能只看当前帧：解码器到结尾会少吐一两帧，当前帧未必等于最后一帧。
+            if (_playEnded || _player.CurrentFrame >= _clip.FrameCount - 1)
+            {
+                _playEnded = false;
+                ProgressValue = 0;
+                PositionText = "0:00";
+                _player.Play(_clip, 0);
+            }
+            else
+            {
+                _player.SeekToFrame(_player.CurrentFrame);
+            }
             IsPlaying = true;
             StageStatus = "正在播放云端片段";
             return;
@@ -534,6 +573,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
     private void StopPlayback()
     {
         _player.Stop();
+        _playEnded = false;
         IsPlaying = false;
         IsBuffering = false;
         ProgressValue = 0;
@@ -551,6 +591,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
         var ct = _playCts.Token;
 
         _player.Stop();
+        _playEnded = false;
         IsPlaying = false;
         IsBuffering = true;
         StageStatus = "正在取云端片段…";
@@ -573,7 +614,8 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
             _player.Play(clip, 0);
             IsPlaying = true;
             StageStatus = "正在播放云端片段";
-            _log($"{_device.Name} 云回看开始播放 {item.Event.LocalTime:HH:mm:ss}，{clip.Segments.Count} 段 / {clip.Duration:F1} 秒");
+            _log($"{_device.Name} 云回看开始播放 {item.Event.LocalTime:HH:mm:ss}，{clip.Segments.Count} 段 / {clip.Duration:F1} 秒"
+                 + (clip.RepairedMdats > 0 ? $"（{clip.RepairedMdats} 段 mdat 头已改写）" : ""));
         }
         catch (OperationCanceledException)
         {
@@ -721,6 +763,7 @@ public partial class CameraCloudVm : ObservableObject, IDisposable
             IsBuffering = false;
             if (reason == "播放结束")
             {
+                _playEnded = true;
                 ProgressValue = 1;
                 PositionText = DurationText;
                 StageStatus = "播放结束";

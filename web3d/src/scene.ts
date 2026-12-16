@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { Bounds, PlanDevice, PlanDocument } from './types';
+import type { Bounds, PlanDevice, PlanDocument, PlanFurniture } from './types';
 import { Materials } from './materials';
 import {
   buildBase,
@@ -12,14 +12,14 @@ import {
   type LabelEntry,
   type RoomVisual,
 } from './world';
-import { buildFurniture } from './furniture';
+import { buildFurniture, FULL_HEIGHT_KINDS } from './furniture';
 import { DeviceLayer } from './devices';
 import { CurtainSystem, type CurtainCommand } from './curtains';
 import { worldSizeForPixels } from './screen';
 import { RoomLightMap } from './lightmap';
 
-/** 房间名在屏幕上的目标高度（CSS 像素），不随视角远近缩放。 */
-const ROOM_LABEL_PIXELS = 26;
+/** 房间名在屏幕上的目标高度（CSS 像素），不随视角远近缩放；压小一号，别抢设备的视觉重心。 */
+const ROOM_LABEL_PIXELS = 24;
 
 export interface PlanLoadResult {
   rooms: RoomVisual[];
@@ -74,11 +74,22 @@ export class FloorplanViewer {
   private deviceScale = 1;
   private curtains: CurtainSystem | null = null;
   private curtainStateCache: Record<string, Record<string, number>> = {};
+  /**
+   * 宿主推来的真机开关态只是增量消息，场景重建（首进 / 切户型 / 换主题重载）后就没了。
+   * 缓存一份，每次 load 完重新落一遍——否则进 3D 时画面会停在户型文件里存的旧灯态。
+   */
+  private deviceStateCache: Record<string, boolean> = {};
   private warmGroup: THREE.Group | null = null;
   private rooms: RoomVisual[] = [];
   private roomPickables: THREE.Object3D[] = [];
   /** 家具按所属房间分组：开灯时只把这一间的家具染暖。 */
   private furnitureByRoom = new Map<string, THREE.Object3D[]>();
+  /** 绑了设备点位的灯具：各自的灯泡 / 灯罩材质按那台设备的开关态亮灭。 */
+  private deviceBulbs: Array<{
+    deviceId: string;
+    bulb: THREE.MeshStandardMaterial;
+    shade?: THREE.MeshStandardMaterial;
+  }> = [];
   /** 房间光贴图：按墙体切分房间，只有开灯那间房的地面会亮。 */
   private lightMap: RoomLightMap | null = null;
   /** 每盏灯一个真实点光源：负责家具/墙面的明暗过渡，光贴图只做地面反弹。 */
@@ -98,9 +109,15 @@ export class FloorplanViewer {
   private plan: PlanDocument | null = null;
   private bounds: Bounds | null = null;
   private baseGroup: THREE.Group | null = null;
+  /** 家具单独收在一层里：拖层高时整层换掉，不用动楼板和地板。 */
+  private furnitureGroup: THREE.Group | null = null;
   private cutHeight = 1.5;
   private maxWallHeight = 2.7;
   private ceilingHeight = 2.7;
+  /** 户型里原始的最高层高，层高滑杆按它换算缩放比例。 */
+  private storedMaxHeight = 2.7;
+  /** 户型自己的墙顶高度（不套 1.2m 下限）：贴顶件按它判断存的是不是「贴顶高度」。 */
+  private planTop = 2.7;
   private doorsVisible = true;
   /** 锁定 2.5D：相机固定在俯视角度，只允许平移 / 缩放，不再响应旋转。 */
   private locked25D = false;
@@ -113,7 +130,13 @@ export class FloorplanViewer {
   /** 当前聚焦 / 悬停的房间名，与左侧列表用同一套 key。 */
   private focusedLabelKey: string | null = null;
   private hoveredLabelKey: string | null = null;
+  /** 房间名是否显示：重建房间名时要按这个状态恢复。 */
+  private labelsVisible = true;
   private hoveredDeviceId: string | null = null;
+
+  /** 相机视角落盘键：拖拽 / 缩放 / 平移后记住当前机位，下次打开沿用同一角度。 */
+  private static readonly CameraStorageKey = 'mihome.preview.camera';
+  private cameraPersistTimer = 0;
 
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
@@ -185,7 +208,11 @@ export class FloorplanViewer {
     this.controls.zoomSpeed = 0.9;
     this.controls.panSpeed = 0.8;
     this.controls.target.set(0, 0.55, 0);
-    this.controls.addEventListener('change', () => this.updateWallCutaway());
+    this.controls.addEventListener('change', () => {
+      this.updateWallCutaway();
+      this.scheduleCameraPersist();
+    });
+    window.addEventListener('beforeunload', () => this.persistCamera());
 
     this.hemi = new THREE.HemisphereLight(0xd8e9ff, 0x516d99, 0.95);
     this.scene.add(this.hemi);
@@ -219,8 +246,8 @@ export class FloorplanViewer {
   }
 
   load(plan: PlanDocument): PlanLoadResult {
-    // 页面 ready 早于户型加载：先把宿主推来的帘层开合度接住，等帘子建好再落位。
-    const cachedCurtains = this.plan === null ? this.curtainStateCache : null;
+    // 场景重建期间设备层会被销毁，宿主推来的帘层开合度先留一份，建好帘子再落位。
+    const cachedCurtains = this.curtainStateCache;
     // 同一套户型原地重建（拖动层高走的就是这条路）：设备层连同网页层按钮整个留下，
     // 否则每动一格都把按钮删掉重加一遍，图标会在重建的空档闪一下。
     const keptDevices = this.plan === plan ? this.takeDevices() : null;
@@ -232,6 +259,9 @@ export class FloorplanViewer {
       ...plan.Walls.map((w) => w.Height || 2.7),
       plan.WallHeight || 0,
     );
+    this.storedMaxHeight = storedMax;
+    // 贴顶件判断用的墙顶高度：不套 1.2m 下限，剖切样张（1.05m 墙）也要认得出自己是贴顶存的。
+    this.planTop = Math.max(0, ...plan.Walls.map((w) => w.Height || 0), plan.WallHeight || 0);
     // 官方 3D Home 接近真实层高：把最矮的一套统一拉到设定层高。
     this.verticalScale = this.ceilingHeight / storedMax;
     // 这里的 WallHeight 是剖切高度：墙可以按层高拉高，家具高度本身是真实尺寸，
@@ -255,12 +285,7 @@ export class FloorplanViewer {
     this.baseGroup = base;
     root.add(base);
 
-    const lineMat = new THREE.LineBasicMaterial({
-      color: 0x3a4150,
-      transparent: true,
-      opacity: 0.055,
-    });
-    const floors = buildFloors(plan, this.materials, lineMat);
+    const floors = buildFloors(plan, this.materials);
     root.add(floors.group);
     this.rooms = floors.rooms;
     this.roomPickables = floors.rooms.flatMap((r) => [r.floor, r.overlay]);
@@ -277,21 +302,28 @@ export class FloorplanViewer {
 
     // 落地窗帘跟着墙体一起建：所有窗洞都挂帘，帘层与开合状态来自绑定设备。
     this.curtains = new CurtainSystem(plan, this.materials, this.cutHeight, this.verticalScale, this.wallsGroup);
-    if (cachedCurtains) this.curtains.setPositions(cachedCurtains);
+    if (Object.keys(cachedCurtains).length > 0) this.curtains.setPositions(cachedCurtains);
     root.add(this.curtains.group);
 
     this.furnitureByRoom.clear();
+    this.deviceBulbs = [];
+    const furnitureGroup = new THREE.Group();
+    furnitureGroup.name = 'furniture';
     for (const f of plan.Furniture) {
-      // 窗帘要跟墙一起拉到窗顶，不能按家具的真实高度缩成半截。
-      const scale = f.Kind === 'Curtain' ? this.verticalScale : this.furnitureScale;
-      const furn = buildFurniture(f, this.materials, this.maxWallHeight, scale);
-      root.add(furn);
+      // 窗帘、到顶柜要跟墙一起拉到墙顶，不能按家具的真实高度缩成半截。
+      const scale =
+        f.Kind === 'Curtain' || FULL_HEIGHT_KINDS.has(f.Kind) ? this.verticalScale : this.furnitureScale;
+      const furn = buildFurniture(f, this.materials, this.maxWallHeight, scale, plan.Furniture, this.planTop);
+      this.collectDeviceBulb(f, furn);
+      furnitureGroup.add(furn);
       const room = this.roomAt(f.X + f.W / 2, f.Y + f.D / 2);
       if (!room) continue;
       const list = this.furnitureByRoom.get(room.spec.Id);
       if (list) list.push(furn);
       else this.furnitureByRoom.set(room.spec.Id, [furn]);
     }
+    this.furnitureGroup = furnitureGroup;
+    root.add(furnitureGroup);
 
     this.warmGroup = buildWarmPools(plan);
     root.add(this.warmGroup);
@@ -299,6 +331,7 @@ export class FloorplanViewer {
     const labels = buildRoomLabels(plan, this.rooms, this.night, this.labelHeight());
     this.labelsGroup = labels.group;
     this.labelEntries = labels.entries;
+    this.labelsGroup.visible = this.labelsVisible;
     root.add(labels.group);
 
     const deviceLayer = keptDevices ?? new DeviceLayer(plan.Devices, this.maxWallHeight, {
@@ -324,7 +357,7 @@ export class FloorplanViewer {
       maxX: b.maxX,
       minZ: b.centerZ - b.depth / 2,
       maxZ: b.centerZ + b.depth / 2,
-    }, root, (plan.RoomLabels ?? []).map((l) => ({ x: l.X, z: l.Y })), plan.Rooms.map((r) => r.Polygon));
+    }, root, plan.Rooms.map((r) => r.Polygon));
 
     // 每盏灯配一个常驻点光源（强度 0 也算在场景里）：开灯只改 intensity，
     // 不增删灯、不改阴影配置，就不会触发材质重编译卡顿。
@@ -341,6 +374,13 @@ export class FloorplanViewer {
       bulb.userData.target = 0;
       this.roomLights.set(device.Id, bulb);
       root.add(bulb);
+    }
+
+    // 宿主推来的真机开关态是增量消息：进页面时往往先于户型加载到达，打在空场景上就丢了。
+    // 这里在设备层与点光源都建好之后重新落一遍，灯态、圆点、房间暖光一次就对齐真机。
+    if (Object.keys(this.deviceStateCache).length > 0) {
+      this.deviceLayer?.setStates(this.deviceStateCache);
+      this.curtains?.setStates(this.deviceStateCache);
     }
 
     const size = Math.max(b.width, b.depth, 6);
@@ -364,6 +404,8 @@ export class FloorplanViewer {
 
     this.applyTheme();
     this.resetView(false);
+    // 机位有记忆就沿用上次的角度；没有再留在默认全景。
+    this.restoreCamera();
     this.updateWallCutaway();
 
     const result: PlanLoadResult = {
@@ -406,6 +448,11 @@ export class FloorplanViewer {
 
   /** 宿主回写真机开关态：只改状态和灯圈，不再回调宿主。 */
   setDeviceStates(states: Record<string, boolean>): void {
+    // 与窗帘同一套处理：先记住，再往当前场景上落。
+    // 页面 ready 早于户型加载时，这批状态会打在空场景上，等 load() 建好设备层重新套一遍。
+    if (Object.keys(states).length > 0) {
+      this.deviceStateCache = { ...this.deviceStateCache, ...states };
+    }
     this.deviceLayer?.setStates(states);
     // 只有没带帘层的老点位才用 bool 兜底；带帘层的等 curtainStates 的百分比。
     this.curtains?.setStates(states);
@@ -437,6 +484,7 @@ export class FloorplanViewer {
   }
 
   setLabelsVisible(visible: boolean): void {
+    this.labelsVisible = visible;
     if (this.labelsGroup) this.labelsGroup.visible = visible;
   }
 
@@ -454,18 +502,101 @@ export class FloorplanViewer {
   setCeilingHeight(value: number): number {
     const next = THREE.MathUtils.clamp(value, 1.0, 3.0);
     if (Math.abs(next - this.ceilingHeight) < 0.001) return this.ceilingHeight;
-    // 重建前把机位记下来：层高变化要看得见，不能被 load() 里的自动取景抵消掉
-    const camPos = this.camera.position.clone();
-    const camTarget = this.controls.target.clone();
     this.ceilingHeight = next;
-    if (this.plan) {
-      this.load(this.plan);
-      this.camera.position.copy(camPos);
-      this.controls.target.copy(camTarget);
-      this.camera.lookAt(camTarget);
-      this.controls.update();
-    }
+    if (this.plan && this.root) this.rebuildForCeiling();
     return this.ceilingHeight;
+  }
+
+  /**
+   * 只重算跟层高有关的部分：墙、帘、家具、房间名和设备挂高。
+   * 楼板、地板、光贴图、点光源都跟层高无关，拖动滑杆时原地留着——
+   * 尤其楼板那圈轮廓靠 ExtrudeGeometry 三角化，一次就要几十毫秒，
+   * 每动一格都重来的话滑杆会拖不动。
+   */
+  private rebuildForCeiling(): void {
+    const plan = this.plan;
+    const root = this.root;
+    if (!plan || !root) return;
+
+    // 墙面按房间染过暖，重建前先还原回共享材质，避免旧克隆体被重复释放。
+    this.resetWallTints();
+    if (this.wallsGroup) {
+      root.remove(this.wallsGroup);
+      disposeGroup(this.wallsGroup, this.materials);
+      this.wallsGroup = null;
+    }
+    if (this.curtains) {
+      root.remove(this.curtains.group);
+      this.curtains.dispose();
+      this.curtains = null;
+    }
+    if (this.labelsGroup) {
+      root.remove(this.labelsGroup);
+      disposeGroup(this.labelsGroup, this.materials);
+      this.labelsGroup = null;
+      this.labelEntries = [];
+    }
+    if (this.furnitureGroup) {
+      root.remove(this.furnitureGroup);
+      disposeGroup(this.furnitureGroup, this.materials);
+      this.furnitureGroup = null;
+    }
+    this.furnitureByRoom.clear();
+    this.deviceBulbs = [];
+
+    this.verticalScale = this.ceilingHeight / this.storedMaxHeight;
+    this.furnitureScale = Math.min(1, this.verticalScale);
+    this.maxWallHeight = this.storedMaxHeight * this.verticalScale;
+    this.cutHeight = this.maxWallHeight;
+
+    this.wallsGroup = buildWalls(
+      plan,
+      this.materials,
+      this.cutHeight,
+      !!plan.DarkMainDoor,
+      this.verticalScale,
+    );
+    root.add(this.wallsGroup);
+    this.setDoorsVisible(this.doorsVisible);
+
+    this.curtains = new CurtainSystem(
+      plan,
+      this.materials,
+      this.cutHeight,
+      this.verticalScale,
+      this.wallsGroup,
+    );
+    this.curtains.setPositions(this.curtainStateCache);
+    root.add(this.curtains.group);
+
+    const furnitureGroup = new THREE.Group();
+    furnitureGroup.name = 'furniture';
+    for (const f of plan.Furniture) {
+      const scale =
+        f.Kind === 'Curtain' || FULL_HEIGHT_KINDS.has(f.Kind) ? this.verticalScale : this.furnitureScale;
+      const furn = buildFurniture(f, this.materials, this.maxWallHeight, scale, plan.Furniture, this.planTop);
+      this.collectDeviceBulb(f, furn);
+      furnitureGroup.add(furn);
+      const room = this.roomAt(f.X + f.W / 2, f.Y + f.D / 2);
+      if (!room) continue;
+      const list = this.furnitureByRoom.get(room.spec.Id);
+      if (list) list.push(furn);
+      else this.furnitureByRoom.set(room.spec.Id, [furn]);
+    }
+    this.furnitureGroup = furnitureGroup;
+    root.add(furnitureGroup);
+
+    const labels = buildRoomLabels(plan, this.rooms, this.night, this.labelHeight());
+    this.labelsGroup = labels.group;
+    this.labelEntries = labels.entries;
+    this.labelsGroup.visible = this.labelsVisible;
+    root.add(labels.group);
+
+    this.deviceLayer?.setWallHeight(this.maxWallHeight);
+    // 新家具沿用已经上过主题的共享材质，这里只需按房间灯光重新暖化；
+    // 不再整轮 applyTheme（那会把光贴图也重画一遍，拖滑杆时没必要）。
+    this.refreshRoomLighting();
+    this.updateWallCutaway();
   }
 
   /** 关「显示门」：门扇、门套一起收，洞口补回一段墙，等于把门还原成墙。 */
@@ -671,12 +802,114 @@ export class FloorplanViewer {
     }
   }
 
+  /** 拖拽 / 缩放 / 平移结束后防抖落盘，避免动画过程中的中间机位被记下来。 */
+  private scheduleCameraPersist(): void {
+    window.clearTimeout(this.cameraPersistTimer);
+    this.cameraPersistTimer = window.setTimeout(() => this.persistCamera(), 350);
+  }
+
+  private persistCamera(): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const len = offset.length();
+    if (len < 1e-3) return;
+    const az = Math.atan2(offset.x, offset.z);
+    const polar = Math.acos(THREE.MathUtils.clamp(offset.y / len, -1, 1));
+    const data = {
+      az,
+      polar,
+      dist: len,
+      tx: this.controls.target.x,
+      ty: this.controls.target.y,
+      tz: this.controls.target.z,
+    };
+    try {
+      window.localStorage.setItem(FloorplanViewer.CameraStorageKey, JSON.stringify(data));
+    } catch {
+      /* 隐私模式 / 存储不可用时静默跳过，不影响画面 */
+    }
+  }
+
+  /** 上次记住的机位；没有存过或数据坏了就留在默认全景。 */
+  private restoreCamera(): boolean {
+    let raw: string | null = null;
+    try {
+      raw = window.localStorage.getItem(FloorplanViewer.CameraStorageKey);
+    } catch {
+      return false;
+    }
+    if (!raw) return false;
+    try {
+      const d = JSON.parse(raw) as {
+        az?: number;
+        polar?: number;
+        dist?: number;
+        tx?: number;
+        ty?: number;
+        tz?: number;
+      };
+      const numbers = [d.az, d.polar, d.dist];
+      if (numbers.some((n) => !Number.isFinite(n))) return false;
+      // 注视点的水平位置锚到当前户型中心，避免换方案后镜头对着上一套户型的空地；
+      // 只保留记住的俯仰高度。
+      const centerX = this.bounds?.centerX ?? d.tx ?? 0;
+      const centerZ = this.bounds?.centerZ ?? d.tz ?? 0;
+      const target = new THREE.Vector3(centerX, d.ty ?? 0.55, centerZ);
+      const polar = THREE.MathUtils.clamp(
+        d.polar ?? 0.9,
+        this.controls.minPolarAngle,
+        this.controls.maxPolarAngle,
+      );
+      const dist = THREE.MathUtils.clamp(
+        d.dist ?? this.controls.minDistance,
+        this.controls.minDistance,
+        this.controls.maxDistance,
+      );
+      const horizontal = dist * Math.sin(polar);
+      const az = d.az ?? Math.PI / 4;
+      const pos = new THREE.Vector3(
+        target.x + Math.sin(az) * horizontal,
+        target.y + dist * Math.cos(polar),
+        target.z + Math.cos(az) * horizontal,
+      );
+      this.controls.target.copy(target);
+      this.camera.position.copy(pos);
+      this.camera.lookAt(target);
+      this.controls.update();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   zoomIn(): void {
     this.zoomByFactor(0.84);
   }
 
   zoomOut(): void {
     this.zoomByFactor(1.18);
+  }
+
+  /**
+   * 全景距离滑杆：按比例推拉当前机位，朝向和注视点都不动。
+   * 来回拖滑杆时每一步都立刻生效，不再等到松手才跳一下。
+   */
+  scaleDistance(factor: number): void {
+    if (!Number.isFinite(factor) || factor <= 0) return;
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const len = offset.length();
+    if (len < 1e-3) return;
+    const next = THREE.MathUtils.clamp(
+      len * factor,
+      this.controls.minDistance,
+      this.controls.maxDistance,
+    );
+    if (Math.abs(next - len) < 1e-4) return;
+    this.animation = null;
+    this.zoomAnim = null;
+    this.camera.position
+      .copy(this.controls.target)
+      .addScaledVector(offset.multiplyScalar(1 / len), next);
+    this.controls.update();
   }
 
   /**
@@ -728,6 +961,9 @@ export class FloorplanViewer {
     this.controls.dispose();
     this.clearRoot();
     this.deviceLayer?.dispose();
+    // 真正退出页面才丢掉宿主推来的状态缓存，重建场景时还要靠它们对齐真机。
+    this.deviceStateCache = {};
+    this.curtainStateCache = {};
     this.materials.dispose();
     this.envRT.dispose();
     this.renderer.dispose();
@@ -810,6 +1046,7 @@ export class FloorplanViewer {
     const labels = buildRoomLabels(this.plan, this.rooms, this.night, this.labelHeight());
     this.labelsGroup = labels.group;
     this.labelEntries = labels.entries;
+    this.labelsGroup.visible = this.labelsVisible;
     this.root.add(labels.group);
   }
 
@@ -861,7 +1098,8 @@ export class FloorplanViewer {
       if (device.Icon !== 'Light') continue;
       const bulb = this.roomLights.get(device.Id);
       if (!bulb) continue;
-      bulb.userData.target = this.night && device.IsOn ? 26 : 0;
+      // 26 会让整间地板被烤成奶油色，和没开灯的隔壁形成一条硬边；压到 12 只提亮不染色。
+      bulb.userData.target = this.night && device.IsOn ? 12 : 0;
       const near = reaches.find((r) => Math.hypot(r.x - device.X, r.z - device.Y) < 0.6);
       bulb.distance = near ? near.reach * 1.05 : 7.2;
     }
@@ -874,6 +1112,33 @@ export class FloorplanViewer {
         const amount = this.night ? Math.min(1, (this.lightMap?.sample(center.x, center.z) ?? 0) * 0.6) : 0;
         this.tintFurniture(furn, amount);
       }
+    }
+    this.refreshDeviceBulbs();
+  }
+
+  /** 记下这件家具自带的灯泡 / 灯罩材质，供设备开关态驱动；没绑设备的不记，走共享材质常亮。 */
+  private collectDeviceBulb(f: PlanFurniture, furn: THREE.Object3D): void {
+    const bulb = furn.userData.bulbMat as THREE.MeshStandardMaterial | undefined;
+    if (!f.DeviceId || !bulb) return;
+    this.deviceBulbs.push({
+      deviceId: f.DeviceId,
+      bulb,
+      shade: furn.userData.shadeMat as THREE.MeshStandardMaterial | undefined,
+    });
+  }
+
+  /**
+   * 绑定设备开着的灯具发光，关着的熄灭；设备点位被删掉就当没绑、保持常亮。
+   * 材质按件克隆，所以这里逐件改强度，不会把全屋的灯一起点亮或熄灭。
+   */
+  private refreshDeviceBulbs(): void {
+    const on = this.night ? 2.8 : 1.2;
+    const shadeOn = this.night ? 0.9 : 0.15;
+    for (const entry of this.deviceBulbs) {
+      const device = this.plan?.Devices.find((d) => d.Id === entry.deviceId);
+      const lit = device ? device.IsOn : true;
+      entry.bulb.emissiveIntensity = lit ? on : 0;
+      if (entry.shade) entry.shade.emissiveIntensity = lit ? shadeOn : 0;
     }
   }
 
@@ -949,11 +1214,11 @@ export class FloorplanViewer {
       // 用 sRGB 的 HSL 算，数值才和肉眼看到的深浅对得上。
       day.getHSL(hsl, THREE.SRGBColorSpace);
       // 夜景是深蓝灰的玻璃盒，但家具本身是灰色极简：不再整体染成海军蓝，
-      // 只留一丝冷调，明度铺到 12%–38%，体块靠深浅关系分开。
+      // 只留一丝冷调，明度铺到 15%–42%，体块靠深浅关系分开。
       mat.userData.nightColor = new THREE.Color().setHSL(
         THREE.MathUtils.lerp(hsl.h, 0.62, 0.4),
         THREE.MathUtils.clamp(hsl.s * 0.5 + 0.02, 0.02, 0.08),
-        THREE.MathUtils.clamp(0.04 + hsl.l * 0.46, 0.12, 0.38),
+        THREE.MathUtils.clamp(0.05 + hsl.l * 0.5, 0.15, 0.42),
         THREE.SRGBColorSpace,
       );
     }
@@ -966,39 +1231,40 @@ export class FloorplanViewer {
     this.resetWallTints();
     const fog = this.scene.fog as THREE.Fog;
     // 参考图：白天是一整片钴蓝展台，夜里是深海军蓝，模型靠磨砂白墙和暖光浮出来。
-    fog.color.set(night ? 0x1a2640 : 0x5b80b8);
+    fog.color.set(night ? 0x121c31 : 0x5b80b8);
     fog.near = night ? 40 : 60;
     fog.far = night ? 170 : 210;
 
-    // 夜景结构光：参考图是"发光的半透明模型"而不是黑盒子——
-    // 未开灯房间也要有 #2A3A5C 左右的可读亮度，靠冷蓝底光 + 白边把体块撑起来。
-    this.hemi.color.set(night ? 0xa8c0ea : 0xffffff);
-    this.hemi.groundColor.set(night ? 0x27365a : 0xcfd8e6);
+    // 环境亮度整体抬过一档后画面偏平：这里把散射光稍微收回来、主光提上去，
+    // 整体仍然比原来亮，但墙面之间、墙和地面之间重新拉出明暗差别。
+    this.hemi.color.set(night ? 0xb4cbf0 : 0xffffff);
+    this.hemi.groundColor.set(night ? 0x2c3c5e : 0xcfd8e6);
     // 夜里天光的投影也压淡，室内以灯光层次为主，不要出现大片硬暗区。
-    this.sun.shadow.intensity = night ? 0.55 : 0.9;
-    this.hemi.intensity = night ? 0.8 : 0.9;
+    this.sun.shadow.intensity = night ? 0.68 : 0.9;
+    this.hemi.intensity = night ? 0.92 : 0.9;
 
-    this.sun.color.set(night ? 0xc0d4f4 : 0xf2f7ff);
-    this.sun.intensity = night ? 0.42 : 0.85;
+    this.sun.color.set(night ? 0xc8daf6 : 0xf2f7ff);
+    this.sun.intensity = night ? 0.58 : 0.85;
 
-    this.fill.intensity = night ? 0.16 : 0.25;
+    this.fill.intensity = night ? 0.2 : 0.25;
     this.rim.color.set(night ? 0x9dc0ff : 0xffffff);
-    this.rim.intensity = night ? 0.5 : 0.12;
-    this.ambient.color.set(night ? 0x5c74a8 : 0xffffff);
-    this.ambient.intensity = night ? 0.26 : 0.1;
+    this.rim.intensity = night ? 0.52 : 0.12;
+    this.ambient.color.set(night ? 0x7189b8 : 0xffffff);
+    this.ambient.intensity = night ? 0.3 : 0.1;
 
-    this.renderer.toneMappingExposure = night ? 0.95 : 0.95;
-    this.scene.environmentIntensity = night ? 0.3 : 0.45;
+    this.renderer.toneMappingExposure = night ? 1.04 : 0.95;
+    this.scene.environmentIntensity = night ? 0.4 : 0.45;
 
     this.materials.glass.color.set(night ? 0x9fb4d8 : 0xe6f2fa);
     this.materials.glass.opacity = night ? 0.14 : 0.1;
     // 磨砂玻璃墙：夜里是半透明的蓝灰玻璃，靠渐变 alphaMap 出"上浓下淡"的体积感。
-    this.materials.wallGlass.color.set(night ? 0x33486d : 0xf3f8ff);
-    this.materials.wallGlass.opacity = night ? 0.7 : 0.5;
-    this.materials.wallGlass.emissive.set(night ? 0x18253e : 0x000000);
-    this.materials.wallGlass.emissiveIntensity = night ? 0.34 : 0;
-    this.materials.wallGlassInner.color.set(night ? 0x3a4f74 : 0xf5faff);
-    this.materials.wallGlassInner.opacity = night ? 0.6 : 0.34;
+    // 暗色下把玻璃再拨淡一档：墙更透，里面的家具、房间轮廓能透出来，房子才显得通透。
+    this.materials.wallGlass.color.set(night ? 0x415a86 : 0xf3f8ff);
+    this.materials.wallGlass.opacity = night ? 0.58 : 0.5;
+    this.materials.wallGlass.emissive.set(night ? 0x22334f : 0x000000);
+    this.materials.wallGlass.emissiveIntensity = night ? 0.4 : 0;
+    this.materials.wallGlassInner.color.set(night ? 0x4a618d : 0xf5faff);
+    this.materials.wallGlassInner.opacity = night ? 0.48 : 0.34;
     this.materials.wallGlassInner.emissive.set(night ? 0x1c2b46 : 0x000000);
     this.materials.wallGlassInner.emissiveIntensity = night ? 0.34 : 0;
     this.materials.windowGlass.color.set(night ? 0x243a5e : 0xe8f2fb);
@@ -1013,7 +1279,7 @@ export class FloorplanViewer {
     // 墙顶高光：浅色下 0.28 几乎看不出墙顶轮廓，抬到 0.4 才有亚克力顶面那圈亮；
     // 夜里维持 0.34，不让白线抢室内灯光。
     this.materials.railTop.opacity = night ? 0.34 : 0.4;
-    this.materials.wallSolid.color.set(night ? 0x2a3b58 : 0xe6ecf4);
+    this.materials.wallSolid.color.set(night ? 0x35486b : 0xe6ecf4);
     this.materials.wallSolid.opacity = 0.94;
     // 墙顶切面是参考图里最抓眼的一圈亮白边：模型像一块亚克力，顶面被灯光打亮。
     this.materials.wallTop.color.set(night ? 0xe8f0ff : 0xf2f6fb);
@@ -1024,22 +1290,24 @@ export class FloorplanViewer {
     this.materials.frameBlue.emissiveIntensity = night ? 0.22 : 0;
     this.materials.frameBlue.opacity = 0.9;
     // 窗框只留隐约一点：白天几乎融进玻璃墙，夜里一道淡淡的冷蓝细线。
-    this.materials.frameWindow.color.set(night ? 0x8fa6c8 : 0xe9f1fa);
-    this.materials.frameWindow.opacity = night ? 0.32 : 0.26;
+    this.materials.frameWindow.color.set(night ? 0x9db2d2 : 0xe9f1fa);
+    this.materials.frameWindow.opacity = night ? 0.36 : 0.26;
     // 窗帘：参考图里是冷白偏蓝的半透明纱帘，是暗画面里的一点亮，但绝不能糊成白板。
-    this.materials.curtain.color.set(night ? 0x8296b4 : 0xdfe8f2);
-    this.materials.curtain.opacity = night ? 0.38 : 0.6;
-    this.materials.curtainBlackout.color.set(night ? 0x7486a4 : 0xdde5ee);
-    this.materials.curtainSheer.color.set(night ? 0xa9b8d0 : 0xf2f7fd);
+    this.materials.curtain.color.set(night ? 0x93a7c6 : 0xdfe8f2);
+    this.materials.curtain.opacity = night ? 0.36 : 0.6;
+    this.materials.curtainBlackout.color.set(night ? 0x8395b2 : 0xdde5ee);
+    this.materials.curtainSheer.color.set(night ? 0xb8c6dd : 0xf2f7fd);
     this.materials.curtainSheer.opacity = night ? 0.2 : 0.35;
     // 楼板：夜里是比背景略深的藏青厚板，参考图 #2B3355。
-    this.materials.base.color.set(night ? 0x2b3b5e : 0x6b84ae);
-    this.materials.base.emissive.set(night ? 0x16233c : 0x000000);
-    this.materials.base.emissiveIntensity = night ? 0.4 : 0;
+    this.materials.base.color.set(night ? 0x354869 : 0x6b84ae);
+    this.materials.base.emissive.set(night ? 0x1d2c48 : 0x000000);
+    this.materials.base.emissiveIntensity = night ? 0.44 : 0;
     this.materials.contact.opacity = night ? 0.38 : 0.18;
     this.materials.lampShade.emissiveIntensity = night ? 0.9 : 0.15;
     this.materials.bulb.emissiveIntensity = night ? 2.8 : 1.2;
     this.materials.screen.emissiveIntensity = night ? 0.5 : 0.3;
+    // 按件克隆的灯泡 / 灯罩不跟共享材质走，昼夜切换后按绑定设备的开关态重算一遍。
+    this.refreshDeviceBulbs();
 
     // 底座冷光：参考图里几乎没有外溢光晕，只保留极淡一层，避免画面中间糊一团蓝。
     const baseGlow = this.baseGroup?.userData.glow as THREE.Mesh | undefined;
@@ -1054,11 +1322,15 @@ export class FloorplanViewer {
       baseShadow.visible = false;
     }
 
-    // 夜间地板不能压成黑块：参考图未开灯地面是 #212E4E，靠环境光自己落到这个亮度。
+    // 夜间地面：往夜色那一头靠，别落成一块中性灰。
+    // 取背景深海军蓝与墙面深蓝之间的一档深蓝灰，地面的色相跟房间连成一片，只靠明度轻轻分界。
     for (const room of this.rooms) {
       const mat = room.floor.material;
-      if (mat instanceof THREE.MeshStandardMaterial) {
-        mat.color.set(night ? 0x6f83ab : 0xffffff);
+      if (!(mat instanceof THREE.MeshStandardMaterial) && !(mat instanceof THREE.MeshBasicMaterial)) continue;
+      if (night) {
+        mat.color.set(0x3a4660);
+      } else if (mat.userData.dayColor instanceof THREE.Color) {
+        mat.color.copy(mat.userData.dayColor);
       }
     }
     const furnitureMats = new Set<THREE.MeshStandardMaterial>();
@@ -1206,11 +1478,11 @@ export class FloorplanViewer {
     this.deviceLayer = null;
     this.curtains?.dispose();
     this.curtains = null;
-    this.curtainStateCache = {};
     this.rooms = [];
     this.roomPickables = [];
     this.furnitureByRoom.clear();
     this.baseGroup = null;
+    this.furnitureGroup = null;
     this.wallsGroup = null;
     this.warmGroup = null;
     this.labelsGroup = null;
@@ -1472,15 +1744,19 @@ function buildWarmPools(plan: PlanDocument): THREE.Group {
   // 所以再按户型自带的落地灯 / 吊灯 / 台灯补两处氛围暖光，只在没有真灯亮着时显示。
   const hasLightDevices = plan.Devices.some((d) => d.Icon === 'Light');
 
-  const add = (x: number, z: number, role: WarmPool['role'], size: number) => {
-    const light = new THREE.PointLight(0xffd2a0, 1, 6.5, 1.85);
-    light.position.set(x, role === 'lamp' ? 1.35 : 1.8, z);
+  const add = (x: number, z: number, role: WarmPool['role'], size: number,
+               opts?: { tight?: boolean; y?: number; sx?: number; sz?: number }) => {
+    // 台灯 / 落地灯是近距离照明：照射距离压到 2.8m、衰减更陡，
+    // 光只落在灯下那一小块，不再整间房都泛一层暖光。
+    const tight = Boolean(opts?.tight);
+    const light = new THREE.PointLight(0xffd2a0, 1, tight ? 2.8 : 6.5, tight ? 2.35 : 1.85);
+    light.position.set(x, opts?.y ?? (role === 'lamp' ? 1.35 : 1.8), z);
     light.castShadow = false;
     light.userData.role = role;
     group.add(light);
 
     const glow = new THREE.Mesh(
-      new THREE.PlaneGeometry(size, size),
+      new THREE.PlaneGeometry(opts?.sx ?? size, opts?.sz ?? size),
       new THREE.MeshBasicMaterial({
         // 亮灯房间铺的是"整片奶油地板"，其它暖源才是灯下光斑。
         map: role === 'bed' ? warmFloorTexture() : texture,
@@ -1513,11 +1789,30 @@ function buildWarmPools(plan: PlanDocument): THREE.Group {
       const toBed = beds.length
         ? Math.min(...beds.map((b) => Math.hypot(x - (b.X + b.W / 2), z - (b.Y + b.D / 2))))
         : 0;
-      return { x, z, toBed };
+      return { x, z, toBed, kind: f.Kind };
     })
     .sort((a, b) => a.toBed - b.toBed)
     .slice(0, 2);
-  for (const lamp of lamps) add(lamp.x, lamp.z, 'lamp', 3.4);
+  for (const lamp of lamps) {
+    // 吊灯是整间的主光，落地灯 / 台灯只照自己脚下一圈
+    const tight = lamp.kind !== 'PendantLamp';
+    add(lamp.x, lamp.z, 'lamp', tight ? 1.9 : 3.4, {
+      tight,
+      y: lamp.kind === 'TableLamp' ? 0.9 : 1.4,
+    });
+  }
+
+  // 灯带是线性的：光沿整条铺出去，光斑压成细长一条，不是灯下一点。
+  for (const strip of plan.Furniture.filter((f) => f.Kind === 'LightStrip').slice(0, 4)) {
+    const sw = Math.max(1.2, strip.W);
+    const sd = Math.max(1.2, strip.D);
+    add(strip.X + strip.W / 2, strip.Y + strip.D / 2, 'lamp', Math.max(sw, sd), {
+      tight: true,
+      y: 2.3,
+      sx: sw * 0.95,
+      sz: Math.max(0.9, sd * 2.4),
+    });
+  }
 
   // 床和厨房台面永远建一组暖光池：真机户型经常只有一盏吸顶灯（甚至全关），
   // 没有它们夜景就完全没有参考图那种"一间卧室亮着"的焦点。有真灯亮起时自动让位。

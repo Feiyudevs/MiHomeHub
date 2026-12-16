@@ -496,6 +496,7 @@ public partial class MainViewModel : ObservableObject
         _lightCommitTimer = null;
         _speakerVolumeTimer?.Dispose();
         _speakerVolumeTimer = null;
+        _speakerVolumeMinaOnly.Clear();
         _loadGeneration++;
         _sharedDevices = null;
         _pollTick = 0;

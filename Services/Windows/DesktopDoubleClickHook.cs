@@ -174,6 +174,12 @@ internal static class DesktopDoubleClickHook
         var point = new DesktopNative.POINT { X = pt.X, Y = pt.Y };
         Dispatcher.UIThread.Post(() =>
         {
+            // 锁定时双击桌面只弹密码窗：桌面组件已经被收起，这一下不该把它放回来
+            if (PrivacyLock.IsLocked)
+            {
+                PrivacyLock.ShowPrompt();
+                return;
+            }
             // 判定放这里：现在是 UI 线程，慢一点只影响这一次双击，不会卡住全系统的鼠标
             if (IsDesktopBlank(point)) DesktopHost.ToggleVisibilityFromDesktop();
         }, DispatcherPriority.Input);

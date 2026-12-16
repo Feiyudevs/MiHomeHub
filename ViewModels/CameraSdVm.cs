@@ -54,6 +54,10 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     /// <summary>每次接声音各自一个号：晚接上的音轨发现号变了就自己收掉，别留成没人管的孤儿。</summary>
     private int _audioGeneration;
     private bool _autoNext;
+    /// <summary>续播换段的时间点与当时的帧号：到点还没新画面就退回整段重开，别把画面冻在那儿。</summary>
+    private long _switchAt;
+    private int _switchFrameVersion;
+    private const int SwitchFrameTimeoutMs = 8_000;
     private byte[]? _frameBuf;
     private int _frameWidth;
     private int _frameHeight;
@@ -378,14 +382,17 @@ public partial class CameraSdVm : ObservableObject, IDisposable
 
     private static string FriendlyError(string message)
     {
-        if (message.Contains("i/o timeout", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
+        if (IsTimeoutMessage(message))
             return "摄像机没有响应：先退出手机上的看家/回看，再点刷新。";
         if (message.Contains("401", StringComparison.Ordinal))
             return "SD 卡接口鉴权失败：重新登录后再试。";
         return message;
     }
+
+    private static bool IsTimeoutMessage(string message) =>
+        message.Contains("i/o timeout", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
 
     // ===== 左栏：按小时折叠 =====
 
@@ -518,7 +525,8 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         ExpandHourFor(file);
         Cursor = file.LocalStart;
         PositionText = file.LocalStart.ToString("HH:mm:ss");
-        DurationText = TimeSpan.FromSeconds(file.Duration).ToString(file.Duration >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
+        DurationText = FormatDuration(file.Duration);
+        _switchAt = 0;
 
         var cts = new CancellationTokenSource();
         _playCts = cts;
@@ -674,6 +682,7 @@ public partial class CameraSdVm : ObservableObject, IDisposable
                 if (_closed || !ReferenceEquals(_playCts, cts)) return;
                 _playCts = null;
                 _playClock = null;
+                _switchAt = 0;
                 if (token.IsCancellationRequested) return;
                 // 这一段自然播完：还在录就顺手收尾，别把录像挂在这一段上
                 StopRecording(notify: true);
@@ -842,18 +851,93 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         Cursor = at;
         PositionText = at.ToString("HH:mm:ss");
 
+        if (WatchContinuedPlayback()) return;
+
         if (clamped < _currentFile.Duration || _autoNext) return;
         var files = DayFiles;
         var next = files?.FirstOrDefault(f => f.Start > _currentFile.Start);
         if (next == null) return;
         _autoNext = true;
-        _ = PlayFileAsync(next).ContinueWith(_ => _autoNext = false, TaskScheduler.Default);
+        _ = NextFileAsync(next).ContinueWith(_ => _autoNext = false, TaskScheduler.Default);
     }
+
+    /// <summary>
+    /// 这一段播完接下一段：先在这条 P2P 会话里直接换段（画面 / 解码器 / 声音都不重开），
+    /// 画面源没接住（旧版内置画面源、会话已放掉）再退回整段重开。
+    /// </summary>
+    private async Task NextFileAsync(CameraSdFile next)
+    {
+        if (_closed) return;
+        if (await ContinueIntoAsync(next).ConfigureAwait(true)) return;
+        // 等这一下的工夫用户已经换了落点 / 停了播放：不要再把画面抢到下一段
+        if (_closed || _playCts == null) return;
+        await PlayFileAsync(next).ConfigureAwait(true);
+    }
+
+    /// <summary>同会话换段：只把簿记挪到下一段，解码线程继续从原来那条流里读。</summary>
+    private async Task<bool> ContinueIntoAsync(CameraSdFile next)
+    {
+        var cts = _playCts;
+        if (cts == null || cts.IsCancellationRequested) return false;
+
+        bool ok;
+        try
+        {
+            ok = await CameraGo2Rtc.ContinuePlaybackAsync(_device.Did, next.Start, Speed, cts.Token)
+                .ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+
+        if (!ok || _closed || cts.IsCancellationRequested || !ReferenceEquals(_playCts, cts)) return false;
+
+        _currentFile = next;
+        _playClock?.Restart();
+        SyncClipSelection(next);
+        ExpandHourFor(next);
+        Cursor = next.LocalStart;
+        PositionText = next.LocalStart.ToString("HH:mm:ss");
+        DurationText = FormatDuration(next.Duration);
+        ProgressValue = 0;
+        _pausedAt = null;
+        _switchAt = Environment.TickCount64;
+        _switchFrameVersion = FrameVersion;
+        _log($"{_device.Name} SD 回看续播 {next.LocalStart:HH:mm:ss}（同一会话，未重连）");
+        return true;
+    }
+
+    /// <summary>
+    /// 续播切过去之后画面迟迟不来（摄像机没接这条请求 / 会话已经断）：
+    /// 退回整段重开，别让画面一直停在上一段最后一帧。返回 true 表示已经转去重开。
+    /// </summary>
+    private bool WatchContinuedPlayback()
+    {
+        if (_switchAt == 0) return false;
+        if (FrameVersion != _switchFrameVersion)
+        {
+            _switchAt = 0;
+            return false;
+        }
+        if (Environment.TickCount64 - _switchAt < SwitchFrameTimeoutMs) return false;
+
+        _switchAt = 0;
+        var file = _currentFile;
+        if (file == null) return false;
+        _log($"{_device.Name} SD 回看续播没等到画面，改整段重开 {file.LocalStart:HH:mm:ss}");
+        _ = PlayFileAsync(file);
+        return true;
+    }
+
+    private static string FormatDuration(double seconds) =>
+        TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss");
 
     private async Task StopPlaybackCoreAsync(string status)
     {
         // 先收录像：播放一停，正在录的这段就到此为止
         StopRecording(notify: true);
+        _switchAt = 0;
         try { _playCts?.Cancel(); } catch { /* 已经停过：重复取消没有副作用 */ }
         _playCts = null;
         _playClock = null;

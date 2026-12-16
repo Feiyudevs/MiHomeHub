@@ -19,8 +19,9 @@ namespace MiHomeHub.Views;
 /// </summary>
 public partial class WeatherCityPickWindow : Window
 {
-    /// <summary>窗体相对卡片的设计留白（四周）：卡片投影画在这圈里，贴边会被切成硬边。</summary>
-    private const double EdgeInset = 48;
+    /// <summary>窗体相对卡片的设计留白（四周）：卡片投影画在这圈里，贴边会被切成硬边。
+    /// 数值与弹窗家族统一（Themes/WindowTokens.axaml 的 WindowDialogGutter）。</summary>
+    private const double EdgeInset = 58;
 
     /// <summary>卡片的设计宽高（与主界面里的城市弹窗同一档）。</summary>
     private const double CardWidth = 430;

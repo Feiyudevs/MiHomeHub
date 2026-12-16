@@ -1,0 +1,102 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MiHomeHub.Views.PrivacyLockWindow"
+        Title="隐私锁定"
+        Width="468" Height="404"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="True"
+        Topmost="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias">
+
+    <Window.Styles>
+        <!-- 密码框：和主界面输入框同一档高度，解锁按钮贴着它同高同中线 -->
+        <Style Selector="TextBox.LockBox">
+            <Setter Property="Height" Value="46" />
+            <Setter Property="FontSize" Value="14.5" />
+            <Setter Property="Padding" Value="14,0" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
+        <Style Selector="Button.Unlock">
+            <Setter Property="Width" Value="92" />
+            <Setter Property="Height" Value="46" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="FontSize" Value="13.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- 退出入口：忘了密码时不必只能去任务管理器强杀；退出不等于解锁，数据照样锁着 -->
+        <Style Selector="Button.LockExit">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="Button.LockExit:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <Style Selector="Button.LockExit:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 一块深色小卡：锁定状态不跟随主题变浅，问密码这几秒保持同一副面孔 -->
+    <Border x:Name="Card" Margin="20" CornerRadius="18"
+            BorderBrush="#1FFFFFFF" BorderThickness="1"
+            ClipToBounds="True"
+            BoxShadow="0 18 48 0 #80000000"
+            PointerPressed="OnCardPressed">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                <GradientStop Offset="0" Color="#161A23" />
+                <GradientStop Offset="1" Color="#0B0D12" />
+            </LinearGradientBrush>
+        </Border.Background>
+
+        <Grid RowDefinitions="*,Auto" Margin="26,26,26,16">
+            <StackPanel VerticalAlignment="Center">
+                <Border Width="56" Height="56" CornerRadius="18"
+                        Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1"
+                        HorizontalAlignment="Center">
+                    <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Path Data="{StaticResource GeoLock}"
+                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Viewbox>
+                </Border>
+
+                <TextBlock Text="已锁定" Margin="0,16,0,0" HorizontalAlignment="Center"
+                           FontSize="19" FontWeight="SemiBold" Foreground="#F4FFFFFF" />
+                <TextBlock Text="输入密码继续使用" Margin="0,5,0,0" HorizontalAlignment="Center"
+                           FontSize="12.5" Foreground="#8B93A6" />
+
+                <Grid Margin="0,22,0,0" ColumnDefinitions="*,Auto" ColumnSpacing="10" Height="46">
+                    <TextBox x:Name="PasswordBox" Grid.Column="0" Classes="LockBox"
+                             VerticalAlignment="Center"
+                             PasswordChar="●" MaxLength="32" TextChanged="OnPasswordChanged" />
+                    <Button x:Name="UnlockButton" Grid.Column="1" Classes="Unlock"
+                            Background="{DynamicResource AccentBrush}" Foreground="#FFFFFF"
+                            BorderThickness="0"
+                            Content="解锁" Click="OnUnlockClick" />
+                </Grid>
+
+                <TextBlock x:Name="ErrorText" Margin="0,10,0,0" HorizontalAlignment="Center"
+                           Height="16" FontSize="12" Foreground="#FF7E7E" />
+            </StackPanel>
+
+            <Button x:Name="ExitButton" Grid.Row="1" Classes="LockExit" Content="退出应用"
+                    HorizontalAlignment="Center" Click="OnExitClick" />
+        </Grid>
+    </Border>
+</Window>

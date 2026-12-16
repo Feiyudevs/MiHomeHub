@@ -62,31 +62,41 @@ internal static class CameraCloudProbe
         clip.SaveTo(path);
         Console.WriteLine($"saved {path} {new FileInfo(path).Length}B");
 
-        var relay = new CloudClipRelay();
-        var url = relay.Start(clip);
-        Console.WriteLine("relay " + url);
-        using var decoder = new CameraVideoDecoder(url);
-        if (!decoder.Open(out var error))
-        {
-            Console.WriteLine("decoder open failed: " + error);
-            relay.Dispose();
-            return;
-        }
-
-        Console.WriteLine($"decoder open {decoder.Width}x{decoder.Height} codec={decoder.Codec}");
-        var bgra = Array.Empty<byte>();
-        var frames = 0;
+        // 按播放器的分组方式解一遍：参数集一变就换一路解码器，看每组分别是什么尺寸、有没有坏帧
+        var totalDecoded = 0;
+        var totalDamage = 0;
         var sw = Stopwatch.StartNew();
-        while (frames < 5000 && sw.Elapsed < TimeSpan.FromSeconds(15))
+        foreach (var (segStart, segCount) in clip.PlaybackGroups(0))
         {
-            if (!decoder.TryReadFrame(ref bgra, CancellationToken.None)) break;
-            frames++;
-            if (frames == 1)
-                Console.WriteLine($"first frame {decoder.Width}x{decoder.Height} after {sw.ElapsedMilliseconds}ms");
+            var relay = new CloudClipRelay();
+            relay.Start(clip.BuildGroupFile(segStart, segCount));
+            Console.WriteLine($"relay {relay.Url} group={segStart}+{segCount}");
+            using var decoder = new CameraVideoDecoder(relay.Url);
+            if (!decoder.Open(out var error))
+            {
+                Console.WriteLine($"group {segStart}+{segCount} open failed: {error}");
+                relay.Dispose();
+                continue;
+            }
+
+            Console.WriteLine($"group {segStart}+{segCount} open {decoder.Width}x{decoder.Height} codec={decoder.Codec}");
+            var bgra = Array.Empty<byte>();
+            var frames = 0;
+            var groupSw = Stopwatch.StartNew();
+            while (frames < 5000 && groupSw.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                if (!decoder.TryReadFrame(ref bgra, CancellationToken.None)) break;
+                frames++;
+                if (frames == 1)
+                    Console.WriteLine($"  first frame {decoder.Width}x{decoder.Height} after {groupSw.ElapsedMilliseconds}ms");
+            }
+            Console.WriteLine($"  decoded={frames} skipped={decoder.DamagedFrames}");
+            totalDecoded += frames;
+            totalDamage += decoder.DamagedFrames;
+            decoder.Dispose();
+            relay.Dispose();
         }
-        Console.WriteLine($"decoded frames={frames} skipped={decoder.DamagedFrames} elapsed={sw.ElapsedMilliseconds}ms");
-        decoder.Dispose();
-        relay.Dispose();
+        Console.WriteLine($"decoded frames={totalDecoded} skipped={totalDamage} elapsed={sw.ElapsedMilliseconds}ms");
 
         // 声音自检：分片里的 AAC 音轨能不能被系统解码成 16k 单声道 PCM
         using (var audio = CameraClipAudioSource.Open(clip, 0, 0, out var audioError))

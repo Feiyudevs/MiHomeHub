@@ -74,13 +74,13 @@ public static class PlanIconRenderer
     // ---------- 调色 ----------
 
     private static SKColor Body(bool light) =>
-        light ? new SKColor(0xE9, 0xEE, 0xF5) : new SKColor(0xD3, 0xDA, 0xE3);
+        light ? new SKColor(0xE9, 0xEE, 0xF5) : new SKColor(0xE8, 0xEE, 0xFB, 0x26);
 
     private static SKColor BodyAlt(bool light) =>
-        light ? new SKColor(0xDA, 0xE1, 0xEB) : new SKColor(0xBD, 0xC6, 0xD2);
+        light ? new SKColor(0xDA, 0xE1, 0xEB) : new SKColor(0xE8, 0xEE, 0xFB, 0x14);
 
     private static SKColor Line(bool light) =>
-        light ? new SKColor(0x7E, 0x8B, 0x9C) : new SKColor(0x9A, 0xA6, 0xB6);
+        light ? new SKColor(0x7E, 0x8B, 0x9C) : new SKColor(0xC9, 0xD3, 0xE4);
 
     private static SKColor Warm(bool light) =>
         light ? new SKColor(0xE8, 0xA8, 0x5C) : new SKColor(0xFF, 0xC4, 0x6B);
@@ -138,6 +138,26 @@ public static class PlanIconRenderer
                     c.DrawLine(27, 26, 27, 38, s);
                     c.DrawLine(37, 26, 37, 38, s);
                 }
+                break;
+
+            case "Sideboard":
+                // 餐边柜：整件柜体，中间一道开放龛，上下都是柜门
+                Round(c, 8, 10, 48, 44, 5, body, line);
+                using (var niche = Fill(alt)) c.DrawRect(12, 26, 40, 11, niche);
+                using (var sideS = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(12, 26, 52, 26, sideS);
+                    c.DrawLine(12, 37, 52, 37, sideS);
+                    c.DrawLine(32, 10, 32, 26, sideS);
+                    c.DrawLine(32, 37, 32, 54, sideS);
+                }
+                break;
+
+            case "ShoeCabinet":
+                // 鞋柜：柜体 + 底下悬空一段放常穿鞋
+                Round(c, 14, 10, 36, 36, 4, body, line);
+                Round(c, 14, 46, 36, 8, 3, alt, line, 1.2f);
+                using (var shoeS = Stroke(line, 1.2f)) c.DrawLine(32, 10, 32, 46, shoeS);
                 break;
 
             case "Sofa":
@@ -220,6 +240,82 @@ public static class PlanIconRenderer
                     c.DrawCircle(24, 32, 6, s);
                 }
                 using (var s = Stroke(line, 1.6f)) c.DrawLine(46, 28, 46, 38, s);
+                break;
+
+            case "WallCabinet":
+                // 吊柜：上格收纳 + 下沿一条柜门线
+                Round(c, 8, 18, 48, 28, 4, body, line);
+                using (var p = Fill(alt)) c.DrawRect(13, 23, 38, 10, p);
+                using (var s = Stroke(line, 1.4f)) c.DrawLine(8, 37, 56, 37, s);
+                break;
+
+            case "MirrorCabinet":
+                // 镜柜：柜体 + 斜向两道高光
+                Round(c, 8, 16, 48, 32, 4, body, line);
+                using (var shine = Stroke(warm, 1.4f))
+                {
+                    c.DrawLine(20, 44, 34, 20, shine);
+                    c.DrawLine(32, 44, 46, 20, shine);
+                }
+                break;
+
+            case "CeilingAc":
+                // 风管机：长条机箱 + 三道出风格栅
+                Round(c, 4, 22, 56, 20, 4, body, line);
+                using (var g = Stroke(line, 1.3f))
+                {
+                    c.DrawLine(10, 28, 54, 28, g);
+                    c.DrawLine(10, 32, 54, 32, g);
+                    c.DrawLine(10, 36, 54, 36, g);
+                }
+                break;
+
+            case "LightStrip":
+                // 灯带：细长条 + 中间亮线
+                Round(c, 4, 27, 56, 10, 5, body, line);
+                using (var glow = Stroke(warm, 2f)) c.DrawLine(9, 32, 55, 32, glow);
+                break;
+
+            case "WasherDryerStack":
+                // 洗烘套装：上下两台，各一个圆舱门
+                Round(c, 16, 4, 32, 56, 6, body, line);
+                using (var s = Stroke(line, 1.3f))
+                {
+                    c.DrawLine(16, 32, 48, 32, s);
+                    c.DrawCircle(32, 18, 8, s);
+                    c.DrawCircle(32, 46, 8, s);
+                }
+                break;
+
+            case "Dishwasher":
+                // 嵌入式洗碗机：正面一块面板 + 顶控制条
+                Round(c, 10, 14, 44, 36, 5, body, line);
+                using (var s = Stroke(line, 1.3f)) c.DrawLine(10, 23, 54, 23, s);
+                using (var s2 = Stroke(line, 1.2f)) c.DrawRoundRect(16, 28, 32, 16, 3, 3, s2);
+                using (var led = Fill(warm)) c.DrawCircle(46, 19, 1.8f, led);
+                break;
+
+            case "CountertopDishwasher":
+                // 桌面洗碗机：小方机 + 上盖缝
+                Round(c, 12, 16, 40, 32, 8, body, line);
+                using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(12, 24, 52, 24, s);
+                    c.DrawCircle(32, 37, 6, s);
+                }
+                break;
+
+            case "SquatToilet":
+                // 蹲便器：外沿 + 内坑
+                Round(c, 12, 8, 40, 48, 8, body, line);
+                using (var s = Stroke(line, 1.3f)) c.DrawOval(new SKRect(22, 20, 42, 44), s);
+                break;
+
+            case "ShowerHead":
+                // 花洒：圆盘 + 手柄
+                using (var s = Stroke(line, 1.5f)) c.DrawCircle(38, 22, 12, s);
+                using (var s2 = Stroke(line, 2.2f)) c.DrawLine(30, 30, 22, 44, s2);
+                using (var p = Fill(warm)) c.DrawCircle(38, 22, 3, p);
                 break;
 
             case "Fridge":
@@ -612,6 +708,68 @@ public static class PlanIconRenderer
                 Round(c, 12, 16, 40, 34, 7, body, line);
                 using (var s = Stroke(line, 1.2f)) c.DrawLine(12, 28, 52, 28, s);
                 using (var p = Fill(warm)) c.DrawCircle(20, 22, 2.6f, p);
+                break;
+
+            case "Projector":
+                // 机身 + 镜头 + 出光
+                Round(c, 10, 24, 34, 18, 6, body, line);
+                using (var lens = Stroke(line, 2f)) c.DrawCircle(44, 33, 5.5f, lens);
+                using (var pLens = Fill(warm)) c.DrawCircle(44, 33, 2.6f, pLens);
+                using (var rays = Stroke(warm, 1.6f))
+                {
+                    c.DrawLine(52, 27, 57, 22, rays);
+                    c.DrawLine(52, 33, 58, 33, rays);
+                    c.DrawLine(52, 39, 57, 44, rays);
+                }
+                break;
+
+            case "Screen":
+                // 挂幕：幕面 + 上沿卷轴
+                using (var frame = Stroke(line, 1.4f)) c.DrawRect(12, 16, 40, 30, frame);
+                using (var face = Fill(alt)) c.DrawRect(16, 20, 32, 22, face);
+                Round(c, 10, 12, 44, 5, 2.5f, body, line);
+                using (var stem = Stroke(line, 1.2f)) c.DrawLine(32, 46, 32, 54, stem);
+                break;
+
+            case "Computer":
+                // 屏幕 + 主机
+                Round(c, 12, 14, 40, 26, 5, body, line);
+                using (var scr = Fill(alt)) c.DrawRect(17, 19, 30, 16, scr);
+                Round(c, 14, 44, 36, 6, 3, body, line);
+                using (var neck = Stroke(line, 1.3f)) c.DrawLine(32, 40, 32, 44, neck);
+                break;
+
+            case "Tv":
+                Round(c, 8, 16, 48, 30, 5, body, line);
+                using (var scr = Fill(alt)) c.DrawRect(13, 21, 38, 20, scr);
+                using (var stand = Stroke(line, 1.4f))
+                {
+                    c.DrawLine(26, 52, 38, 52, stand);
+                    c.DrawLine(32, 46, 32, 52, stand);
+                }
+                break;
+
+            case "AirPurifier":
+                // 立式机身 + 顶部出风格栅
+                Round(c, 17, 12, 30, 42, 9, body, line);
+                using (var grid = Stroke(line, 1.2f))
+                {
+                    c.DrawLine(23, 22, 41, 22, grid);
+                    c.DrawLine(23, 28, 41, 28, grid);
+                    c.DrawLine(23, 34, 41, 34, grid);
+                }
+                using (var led = Fill(warm)) c.DrawCircle(32, 43, 3.4f, led);
+                break;
+
+            case "Socket":
+                // 面板 + 两个插孔 + 地线孔
+                Round(c, 14, 14, 36, 36, 9, body, line);
+                using (var holes = Stroke(line, 1.6f))
+                {
+                    c.DrawLine(27, 25, 27, 31, holes);
+                    c.DrawLine(37, 25, 37, 31, holes);
+                    c.DrawLine(32, 38, 32, 43, holes);
+                }
                 break;
 
             default:

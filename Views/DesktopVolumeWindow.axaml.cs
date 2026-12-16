@@ -55,8 +55,8 @@ public partial class DesktopVolumeWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
 
-        // insetDip 16：窗口那圈透明边只用来放投影，贴边对齐的是卡片
-        PopupPlacement.AnchorTo(this, _anchor, insetDip: 16);
+        // insetDip 12：窗口那圈透明边只用来放投影（菜单档），贴边对齐的是卡片
+        PopupPlacement.AnchorTo(this, _anchor, insetDip: 12);
         Activate();
 
         // 抓屏磨砂：这一刻窗口还全透明、面板停在收起态，抓到的就是它将要盖住的画面；

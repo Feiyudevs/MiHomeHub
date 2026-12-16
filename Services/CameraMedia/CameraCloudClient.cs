@@ -71,9 +71,23 @@ public sealed class CameraCloudClient : IDisposable
     /// <summary>最近一次事件列表的原始单元数组 JSON（<see cref="CaptureRawEvents"/> 打开时才有值）。</summary>
     internal static string? LastRawUnitsJson;
 
-    private static void CaptureUnits(JsonElement? units)
+    /// <summary>
+    /// 最近一次事件列表的完整响应体 JSON（<see cref="CaptureRawEvents"/> 打开时才有值）。
+    /// 单元数组找不到时它就是唯一线索：能看出服务端换了字段名，还是这一天确实没有事件。
+    /// </summary>
+    internal static string? LastRawBodyJson;
+
+    /// <summary>
+    /// 诊断探针用：请求发出前改一次查询参数，用来核对服务端到底认哪套时间单位 / 类型名。
+    /// 正常运行时为 null。
+    /// </summary>
+    internal static Action<Dictionary<string, string>>? EventQueryTweak;
+
+    private static void CaptureUnits(JsonElement? units, JsonElement body)
     {
-        if (!CaptureRawEvents || units == null) return;
+        if (!CaptureRawEvents) return;
+        if (body.ValueKind == JsonValueKind.Object) LastRawBodyJson = body.GetRawText();
+        if (units == null) return;
         if (units.Value.ValueKind != JsonValueKind.Array) return;
         LastRawUnitsJson = units.Value.GetRawText();
     }
@@ -118,11 +132,12 @@ public sealed class CameraCloudClient : IDisposable
                 ["limit"] = EventPageLimit.ToString(CultureInfo.InvariantCulture),
             };
 
+            EventQueryTweak?.Invoke(data);
             var root = await GetJsonAsync("/common/app/get/eventlist", data, ct).ConfigureAwait(false);
             var body = Unwrap(root);
             var units = FindUnits(body);
+            CaptureUnits(units, body);
             if (units == null) break;
-            CaptureUnits(units);
 
             foreach (var u in units.Value.EnumerateArray())
             {
@@ -171,12 +186,13 @@ public sealed class CameraCloudClient : IDisposable
             ["limit"] = EventPageLimit.ToString(CultureInfo.InvariantCulture),
         };
 
+        EventQueryTweak?.Invoke(data);
         var root = await GetJsonAsync("/common/app/get/eventlist", data, ct).ConfigureAwait(false);
         var body = Unwrap(root);
         var units = FindUnits(body);
+        CaptureUnits(units, body);
         var list = new List<CameraCloudEvent>();
         if (units == null) return list;
-        CaptureUnits(units);
 
         foreach (var u in units.Value.EnumerateArray())
         {

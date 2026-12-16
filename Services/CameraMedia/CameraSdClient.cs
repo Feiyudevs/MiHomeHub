@@ -38,6 +38,30 @@ public sealed class CameraSdClient : IDisposable
     public async Task<CameraSdDay> GetDayAsync(
         string baseUrl, string streamName, DateTime day, CancellationToken ct = default)
     {
+        try
+        {
+            return await ReadDayAsync(baseUrl, streamName, day, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && LooksLikeTimeout(ex.GetBaseException().Message))
+        {
+            // 索引挂在实时流那条会话上：这台摄像机在局域网里对直连握手一声不吭时
+            // （新固件只认云端问到的端口），第一次必然是 i/o timeout，
+            // 把这一路换到云端通道再读一次，别让用户在「读不出 SD 卡」上反复点刷新。
+            if (!CameraGo2Rtc.TrySwitchToCloud(streamName)) throw;
+            CameraOpenLog.Write($"SD 卡读不到 {streamName}，改走云端通道再读一次：{ex.GetBaseException().Message}");
+            await Task.Delay(400, ct).ConfigureAwait(false);
+            return await ReadDayAsync(baseUrl, streamName, day, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool LooksLikeTimeout(string message) =>
+        message.Contains("i/o timeout", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+        message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<CameraSdDay> ReadDayAsync(
+        string baseUrl, string streamName, DateTime day, CancellationToken ct)
+    {
         var url = $"{baseUrl.TrimEnd('/')}/api/xiaomi/sd" +
                   $"?src={Uri.EscapeDataString(streamName)}&day={day:yyyyMMdd}";
         using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)

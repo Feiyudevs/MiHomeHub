@@ -121,6 +121,13 @@
         <Style Selector="Button.PtzToggle.On Path">
             <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
         </Style>
+        <!-- 双镜头开关：同样是描边图标，静息时跟文字同色，开着转主色 -->
+        <Style Selector="Button.LensToggle Path">
+            <Setter Property="Stroke" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+        <Style Selector="Button.LensToggle.On Path">
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
+        </Style>
         <!-- 流里没有音轨 / 声音还没接上：声音键置灰，别让人以为点了没反应 -->
         <Style Selector="Button.CamIc:disabled">
             <Setter Property="Opacity" Value="0.35" />
@@ -202,6 +209,23 @@
                         <ctl:CameraFrameView Frame="{Binding LiveFrame}"
                                             FrameVersion="{Binding FrameVersion}"
                                             IsVisible="{Binding IsPreviewVisible}" />
+
+                        <!-- 双镜头：压在画面左上角，点一下换到另一颗镜头（和独立窗、监控大屏同一套） -->
+                        <Button IsVisible="{Binding ShowLensSwitch}"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9"
+                                Height="24" Padding="8,0" CornerRadius="7" Cursor="Hand"
+                                Focusable="False" FontSize="10.5"
+                                Background="#B3101116" BorderBrush="#2EFFFFFF" BorderThickness="1"
+                                Foreground="#E8EAF0"
+                                Command="{Binding Lens.SwitchCommand}"
+                                ToolTip.Tip="{Binding Lens.SwitchTip}">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4" Width="9" Height="6" Stretch="None"
+                                      Stroke="#E8EAF0" StrokeThickness="1.1" StrokeLineCap="Round"
+                                      StrokeJoin="Round" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding Lens.Label}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
 
                         <!-- 放大窗开着：卡片这块小画面停住，只留一句提示 -->
                         <StackPanel IsVisible="{Binding IsTheater}" Spacing="6" Margin="14"
@@ -312,7 +336,7 @@
                                 <TextBlock Text="局域网" FontSize="9.5" Foreground="#9BE3B5" />
                             </Border>
                             <Border IsVisible="{Binding IsCloud}" CornerRadius="6" Padding="6,2" Background="#B0000000"
-                                    ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                    ToolTip.Tip="通过云端连接摄像头">
                                 <TextBlock Text="云端" FontSize="9.5" Foreground="#9BC4FF" />
                             </Border>
                         </StackPanel>
@@ -347,7 +371,7 @@
             </Border>
 
             <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 方向键 · 放大 · 分区菜单 ===== -->
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="5">
                 <Button Grid.Column="0" Classes="DskPick" Click="OnCameraPickClick"
                         ToolTip.Tip="{Binding CameraPickTip}"
                         HorizontalAlignment="Left" MaxWidth="220" VerticalAlignment="Center">
@@ -384,7 +408,7 @@
                     </Border>
                 </Button>
 
-                <Button Grid.Column="1" Classes="DskIcon CamIc" Width="26" Height="26"
+                <Button Grid.Column="1" Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Command="{Binding TogglePlayCommand}" ToolTip.Tip="播放 / 停止">
                     <!-- 图标与设备详情「实时画面」操作行同一套：圆角三角 9×11、停止方 10×10 -->
@@ -399,7 +423,7 @@
                 </Button>
 
                 <Button Grid.Column="2" Classes="DskIcon CamIc"
-                        Width="26" Height="26" VerticalAlignment="Center"
+                        Width="24" Height="24" VerticalAlignment="Center"
                         Command="{Binding ToggleSoundCommand}"
                         IsEnabled="{Binding CanToggleSound}"
                         ToolTip.Tip="{Binding SoundTip}">
@@ -424,7 +448,7 @@
                     </Panel>
                 </Button>
 
-                <Button x:Name="TalkButton" Grid.Column="3" Classes="DskIcon CamIc" Width="26" Height="26"
+                <Button x:Name="TalkButton" Grid.Column="3" Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Classes.on="{Binding IsTalking}"
                         Command="{Binding ToggleTalkCommand}"
@@ -440,7 +464,7 @@
 
                 <!-- 云台开关：这一枚亮了，画面右下角才有方向盘。
                      和详情页标题行那枚是同一个开关（按 did 记本机），两边点哪个都同步 -->
-                <Button Grid.Column="4" Classes="DskIcon CamIc PtzToggle" Width="26" Height="26"
+                <Button Grid.Column="4" Classes="DskIcon CamIc PtzToggle" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Classes.On="{Binding Ptz.Enabled}"
                         IsVisible="{Binding CanTogglePtz}"
@@ -454,7 +478,22 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <Button Grid.Column="5" Classes="DskIcon CamIc" Width="26" Height="26"
+                <!-- 双镜头开关：型号认不全，摄像头都先给这个入口；开了画面左上角才出现镜头 1 / 2 切换键。
+                     和详情页、播放窗那枚是同一个选择（按 did 记本机），在哪开都同步 -->
+                <Button Grid.Column="5" Classes="DskIcon CamIc LensToggle" Width="24" Height="24"
+                        VerticalAlignment="Center"
+                        Classes.On="{Binding Lens.Enabled}"
+                        IsVisible="{Binding ShowLensToggle}"
+                        Command="{Binding Lens.ToggleCommand}"
+                        ToolTip.Tip="双镜头：显示 / 隐藏镜头切换键">
+                    <!-- 双镜头开关：和播放窗、详情页同一枚图标（机身 + 镜头），开了画面左上角才出现切换键 -->
+                    <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                          Width="12" Height="12" Stretch="Uniform" Fill="Transparent"
+                          StrokeThickness="1.1" StrokeLineCap="Round" StrokeJoin="Round"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button>
+
+                <Button Grid.Column="6" Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Click="OnOpenClick" ToolTip.Tip="放大画面">
                     <!-- 放大：四角括号只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
@@ -465,7 +504,7 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4"
+                <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="4"
                             VerticalAlignment="Center" HorizontalAlignment="Right">
                     <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
                              IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
@@ -475,7 +514,7 @@
                                   Data="{StaticResource GeoLock}" />
                         </Panel>
                     </Viewbox>
-                    <Button Classes="DskIcon CamIc" Width="26" Height="26"
+                    <Button Classes="DskIcon CamIc" Width="24" Height="24"
                             VerticalAlignment="Center"
                             Click="OnMoreClick" ToolTip.Tip="分区菜单">
                         <StackPanel Orientation="Horizontal" Spacing="2.4"
@@ -504,7 +543,7 @@
                           Data="{StaticResource GeoLock}" />
                 </Panel>
             </Viewbox>
-            <Button Classes="DskIcon" Width="26" Height="26"
+            <Button Classes="DskIcon" Width="24" Height="24"
                     Click="OnMoreClick" ToolTip.Tip="分区菜单">
                 <StackPanel Orientation="Horizontal" Spacing="2.4"
                             HorizontalAlignment="Center" VerticalAlignment="Center">

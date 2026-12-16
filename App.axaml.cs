@@ -191,7 +191,14 @@ public partial class App : Application
                 RoutingStrategies.Bubble, handledEventsToo: true);
             desktop.MainWindow.AddHandler(Thumb.DragCompletedEvent, OnThumbDragCompleted,
                 RoutingStrategies.Bubble, handledEventsToo: true);
+            // 隐私锁定要在托盘、桌面组件、快捷键之前挂上：锁定后这些入口都要先问它
+            Services.PrivacyLock.Attach(window);
+            // 解锁成功就把主界面带出来：用户输密码就是为了进来
+            Services.PrivacyLock.Unlocked += () => ShowMainWindow(window);
             SetupTray(window, desktop, silent);
+
+            // 启动不自动锁：锁只由用户自己按下（托盘「隐私锁定」/ 设置里的「立即锁定」），
+            // 锁一次、输一次密码就恢复，重启后也不会再把界面收起来。
 
             // 单实例：重复启动的进程会发信号过来，弹出主界面
             Services.Windows.SingleInstance.BeginWatch(() => ShowMainWindow(window));
@@ -430,6 +437,7 @@ public partial class App : Application
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
         _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
         _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
+        _trayMenu.LockRequested += Services.PrivacyLock.Lock;
         _trayMenu.RestartRequested += () => RestartApplication(main);
         _trayMenu.ExitRequested += main.ExitApplication;
 
@@ -463,14 +471,36 @@ public partial class App : Application
                     // 卡片右上角的「钉住」可以把它转成常驻面板
                     _trayIcon.LeftClicked += () =>
                     {
+                        if (Services.PrivacyLock.IsLocked)
+                        {
+                            Services.PrivacyLock.ShowPrompt();
+                            return;
+                        }
                         _trayMenuOpenedAt = DateTime.UtcNow;
                         _trayMenu?.ToggleAtCursor();
                     };
                 }
                 else
                 {
-                    _trayIcon.LeftClicked += () => ShowMainWindow(main);
-                    _trayIcon.RightClicked += () => OpenTrayMenu(main);
+                    // 锁定期间托盘不给内容：只弹密码窗，连菜单都不开
+                    _trayIcon.LeftClicked += () =>
+                    {
+                        if (Services.PrivacyLock.IsLocked)
+                        {
+                            Services.PrivacyLock.ShowPrompt();
+                            return;
+                        }
+                        ShowMainWindow(main);
+                    };
+                    _trayIcon.RightClicked += () =>
+                    {
+                        if (Services.PrivacyLock.IsLocked)
+                        {
+                            Services.PrivacyLock.ShowPrompt();
+                            return;
+                        }
+                        OpenTrayMenu(main);
+                    };
                 }
 
                 // 点「发现新版本」气泡：把主窗口叫出来，用户自己去「设置 → 关于」安装
@@ -480,9 +510,15 @@ public partial class App : Application
             // 启动自动检查发现新版本时走托盘气泡，不抢焦点（强制更新另有模态框）
             if (main.DataContext is MainViewModel vm)
             {
-                vm.NotifyUser = (title, text) => _trayIcon?.Notify(title, text);
-                // 托盘图标刚建好，这时才弹得出来：补提示上次检查缓存的「有新版本」
-                vm.NotifyCachedUpdate();
+                // 锁定时不弹托盘气泡：标题里常带设备名 / 场景名，等于把内容漏到通知上
+                vm.NotifyUser = (title, text) =>
+                {
+                    if (Services.PrivacyLock.IsLocked) return;
+                    _trayIcon?.Notify(title, text);
+                };
+                // 托盘图标刚建好，这时才弹得出来：补提示上次检查缓存的「有新版本」。
+                // 锁定时不弹（标题里常带设备名）
+                if (!Services.PrivacyLock.IsLocked) vm.NotifyCachedUpdate();
             }
 
             if (silent)
@@ -529,6 +565,8 @@ public partial class App : Application
         {
             // 桌面组件最后几毫秒里的拖拽 / 拉伸可能还在待写队列里，退出前先落完再走
             Services.DesktopGroupStore.Flush();
+            // 密码窗会拦关闭，退出前先放行
+            Services.PrivacyLock.Shutdown();
             _trayIcon?.Dispose();
             VoicePopupHost.CloseForShutdown();
             // 退出前把剩余活跃时长和队列发出去（最多等 3 秒，不拖慢关闭）
@@ -538,6 +576,12 @@ public partial class App : Application
 
     private void OpenTrayMenu(MainWindow main)
     {
+        // 锁定期间托盘只弹密码窗：菜单里有设备名与场景，等于把内容漏出来
+        if (Services.PrivacyLock.IsLocked)
+        {
+            Services.PrivacyLock.ShowPrompt();
+            return;
+        }
         if (_trayMenu is null) return;
         _trayMenuOpenedAt = DateTime.UtcNow;
         // 锚点直接用鼠标：右键那一刻指针就压在图标上，差几个像素看不出来。
@@ -564,6 +608,11 @@ public partial class App : Application
     /// </summary>
     private void OpenTrayMenuFromHotkey(MainWindow main)
     {
+        if (Services.PrivacyLock.IsLocked)
+        {
+            Services.PrivacyLock.ShowPrompt();
+            return;
+        }
         if (_trayMenu is null) return;
         _trayMenuOpenedAt = DateTime.UtcNow;
         var anchor = TrayMenuWindow.CursorPosition();
@@ -601,6 +650,13 @@ public partial class App : Application
 
     private static void ShowMainWindow(MainWindow main)
     {
+        // 锁定期间所有「把界面叫出来」的路径（托盘、快捷键、第二实例、Dock）都换成弹密码窗
+        if (Services.PrivacyLock.IsLocked)
+        {
+            Services.PrivacyLock.ShowPrompt();
+            return;
+        }
+
         Services.DesktopLog.Write(
             $"[showmain] before visible={main.IsVisible} state={main.WindowState} opacity={main.Opacity} size={main.Width}x{main.Height} pos={main.Position}");
 

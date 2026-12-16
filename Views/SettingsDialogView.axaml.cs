@@ -5,6 +5,7 @@ using System;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -120,18 +121,47 @@ public partial class SettingsDialogView : UserControl
         if (DataContext is MainViewModel vm) vm.ResetCameraCaptureDir();
     }
 
-    /// <summary>打开 3D 全屋总览。</summary>
-    private void OnOpenFloorPlanDemo(object? sender, RoutedEventArgs e)
-    {
-        // 先关掉设置面板，再让主界面把户型工作区切上来（不再另开一扇窗）
-        var main = TopLevel.GetTopLevel(this) as MainWindow;
-        if (DataContext is MainViewModel vm) vm.CloseOverlaysCommand.Execute(null);
-        main?.OpenFloorPlan(FloorPlanPage.Overview);
-    }
-
     private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
+    }
+
+    // ===== 隐私锁定 =====
+
+    /// <summary>第一次设置密码：成功即开启隐私锁定。</summary>
+    private async void OnSetPrivacyPassword(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (!await PrivacyPasswordWindow.ShowAsync(owner, PrivacyPasswordMode.Create)) return;
+        FinishPrivacyChange("隐私锁定已开启");
+    }
+
+    /// <summary>改密码：先验当前密码，再收新密码。</summary>
+    private async void OnChangePrivacyPassword(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (!await PrivacyPasswordWindow.ShowAsync(owner, PrivacyPasswordMode.Change)) return;
+        FinishPrivacyChange("隐私锁定密码已更新");
+    }
+
+    /// <summary>关闭隐私锁定：验过当前密码就删掉记录，之后不再锁定。</summary>
+    private async void OnDisablePrivacyLock(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (!await PrivacyPasswordWindow.ShowAsync(owner, PrivacyPasswordMode.Disable)) return;
+        FinishPrivacyChange("隐私锁定已关闭");
+    }
+
+    /// <summary>立即锁定：设置页本身也会跟着主窗一起藏起来，解锁后回到这里。</summary>
+    private void OnLockNowClick(object? sender, RoutedEventArgs e) => PrivacyLock.Lock();
+
+    private void FinishPrivacyChange(string message)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            vm.RefreshPrivacyLock();
+            vm.Log(message);
+        }
     }
 
     /// <summary>导出用户数据：挑好保存位置后交给 VM 打包，导出完在资源管理器里选中文件。</summary>

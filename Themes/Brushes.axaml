@@ -55,7 +55,7 @@
             <BoxShadows x:Key="CardShadowHover">0 3 8 0 #0D0F172A, 0 10 24 0 #140F172A</BoxShadows>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="BgBrush" Color="#07080C"/>
+                    <SolidColorBrush x:Key="BgBrush" Color="#0B0C11"/>
                     <!-- ======== 摄像头实时画面：舞台与空态 ======== -->
                     <SolidColorBrush x:Key="CamStageBrush" Color="#0B0B10"/>
                     <SolidColorBrush x:Key="CamStageLineBrush" Color="#1AFFFFFF"/>
@@ -82,23 +82,25 @@
                     <SolidColorBrush x:Key="CamLoadGlassPanelBrush" Color="#26FFFFFF"/>
                     <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#2EFFFFFF"/>
                     <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#EFF2F8"/>
-                    <SolidColorBrush x:Key="PanelBrush" Color="#0E1014"/>
+                    <!-- 深色底整体是「中性深灰」而不是近黑：壁纸/桌面上压出来才是灰的，不是一块黑。
+                         面板、抽屉底、卡片按 +4~6 级的台阶往上排，别单改一处，否则卡片的层次会塌 -->
+                    <SolidColorBrush x:Key="PanelBrush" Color="#131519"/>
                     <!-- 户型编辑器底板：与画布地面同一支颜色，工具栏 / 侧栏直接铺在画布底色上，
                          中间不再夹一层浅灰面板色 -->
                     <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#10142A"/>
                     <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
                          不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
-                    <Color x:Key="PanelTopFadeColor">#FF0E1014</Color>
-                    <Color x:Key="PanelTopFadeClearColor">#000E1014</Color>
+                    <Color x:Key="PanelTopFadeColor">#FF131519</Color>
+                    <Color x:Key="PanelTopFadeClearColor">#00131519</Color>
                     <!-- 卡片：不另设色值，改用原卡色带一点透明度（82%），透出下层底色后
                          自然沉一档，也能吃到底下的色温；色相在中性灰与冷蓝灰之间取中 -->
-                    <SolidColorBrush x:Key="CardBrush" Color="#D11D1F26"/>
-                    <SolidColorBrush x:Key="Card2Brush" Color="#D1272932"/>
+                    <SolidColorBrush x:Key="CardBrush" Color="#D121232C"/>
+                    <SolidColorBrush x:Key="Card2Brush" Color="#D12C2E38"/>
                     <!-- 幽灵按钮（BtnGhost）：深色沿用卡面二档的浅底，浅色下 Card2Brush 接近纯白、
                          按钮轮廓会整块消失，这里单独给一档更实的冷灰底，
                          首页「全部场景 / 全部设备 / 刷新」和各个弹窗的次要按钮共用 -->
-                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#D1272932"/>
-                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#272934"/>
+                    <SolidColorBrush x:Key="GhostBtnBrush" Color="#D12C2E38"/>
+                    <SolidColorBrush x:Key="GhostBtnHoverBrush" Color="#2C2E3A"/>
                     <!-- ======== 抬升按钮（浅色主题的「白底 + 投影」胶囊） ========
                          同一组键给 PlayerIc / IconPill / IconDisc 用：浅色下是纯白底、
                          一圈极淡描边加贴地投影，深色下沿用原来的半透白一档（不描边、不投影），
@@ -113,7 +115,7 @@
                     <BoxShadows x:Key="RaisedBtnShadowHover">0 0 0 0 #00000000</BoxShadows>
                     <BoxShadows x:Key="RaisedBtnShadowPress">0 0 0 0 #00000000</BoxShadows>
                     <!-- 设置页内卡片：比全局 CardBrush 再淡一档，降低存在感 -->
-                    <SolidColorBrush x:Key="CardSoftBrush" Color="#D117181E"/>
+                    <SolidColorBrush x:Key="CardSoftBrush" Color="#D11C1E25"/>
                     <!-- 卡中卡（高级设置里的规格分组）：不能复用 CardBrush —— 它是 82% 半透明，
                          两层同色叠加会自抵消（合成色差只有 1~2 级），内层卡会彻底融进外层。
                          这里只提亮 3.5% 白（原来 6%），够说明「这是一组」，又不跟外层卡抢层次；
@@ -121,15 +123,16 @@
                     <SolidColorBrush x:Key="SubCardBrush" Color="#09FFFFFF"/>
                     <!-- 浮层专用：Popup / 独立置顶窗口背后的东西是屏幕上的其它内容（甚至桌面壁纸），
                          卡片那种半透会直接透出它们，所以这里给一支不透明的合成色（= 卡片叠在面板上的结果） -->
-                    <SolidColorBrush x:Key="CardSolidBrush" Color="#1A1C23"/>
-                    <!-- 托盘浮层卡底：里面还要再放一层设备卡（CardBrush），底色必须比卡片深一档才分得出层次。
-                         暗色下不能用 CardSolidBrush（#1A1C23）：卡片半透白叠上去正好也是 #1A1C23，
-                         面板和卡片只差 3 个色阶、整片糊在一起。取主界面面板 PanelBrush 同档，
-                         卡片叠上去是 #1A1C23，与面板差 12 级，和主界面一个观感。
-                         浅色那档单独给一支（见 Light 段） -->
-                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#0E1014"/>
+                    <SolidColorBrush x:Key="CardSolidBrush" Color="#20222A"/>
+                    <!-- 托盘浮层卡底：与所有弹窗同一个底色（PopupBgBrush），不跟主界面走。
+                         里面还要再放一层设备卡（TrayTileBrush），卡片比面板亮一档，
+                         两者差 20 级左右，层次还在、整块不发死。浅色那档单独给一支（见 Light 段） -->
+                    <SolidColorBrush x:Key="TrayPanelBrush" Color="#131519"/>
+                    <!-- 托盘里的设备卡：托盘面板是中性灰，卡片沿用 CardBrush 会糊成一片，
+                         这里给一档更亮的半透冷灰（= 主界面 Card2Brush 同档） -->
+                    <SolidColorBrush x:Key="TrayTileBrush" Color="#D12C2E38"/>
                     <!-- 搜索框底：CardBrush 50% 透明，比卡片更轻 -->
-                    <SolidColorBrush x:Key="SearchBgBrush" Color="#801D1F26"/>
+                    <SolidColorBrush x:Key="SearchBgBrush" Color="#8021232C"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
                     <SolidColorBrush x:Key="SearchLineBrush" Color="#09FFFFFF"/>
                     <!-- 下拉触发器：比搜索框再轻一档，靠浮层投影而不是描边区分层次 -->
@@ -143,9 +146,9 @@
                     <SolidColorBrush x:Key="FieldBgHoverBrush" Color="#0EFFFFFF"/>
                     <SolidColorBrush x:Key="FieldLineBrush" Color="#1AFFFFFF"/>
                     <SolidColorBrush x:Key="FieldLineFocusBrush" Color="#8B7CFF"/>
-                    <SolidColorBrush x:Key="HoverBrush" Color="#272934"/>
+                    <SolidColorBrush x:Key="HoverBrush" Color="#2C2E3A"/>
                     <!-- 淡入起点：必须与 HoverBrush 同色、只把透明位拉满，配色改一处要改两处 -->
-                    <SolidColorBrush x:Key="PlayHoverFromBrush" Color="#00272934"/>
+                    <SolidColorBrush x:Key="PlayHoverFromBrush" Color="#002C2E3A"/>
                     <SolidColorBrush x:Key="LineBrush" Color="#12FFFFFF"/>
                     <!-- 主窗口卡片外轮廓：比全局 LineBrush 深一档，窗口贴在桌面上时才立得住。
                          独立窗（弹窗、浮层菜单、重命名窗）的卡片描边也统一用它，全应用只有这一种「窗口边」颜色。 -->
@@ -483,11 +486,15 @@
                     <SolidColorBrush x:Key="DrawerMaskBrush" Color="#38000000"/>
                     <!-- 浅色遮罩层：叠在 DrawerMaskBrush 之上再补一点点深度 -->
                     <SolidColorBrush x:Key="MaskLightBrush" Color="#14000000"/>
+                    <!-- 弹窗统一底色：所有「浮在主界面之上的窗」都用这一支 —— 大弹窗、独立弹窗窗、
+                         监控大屏 / 画面窗、安装界面、托盘浮层。比主界面底（BgBrush）亮一档，
+                         和设置弹窗的卡片同色，浮起来才像一层东西，而不是把主界面挖了一块 -->
+                    <SolidColorBrush x:Key="PopupBgBrush" Color="#131519"/>
                     <!-- 抽屉托盘：与主内容面板同色，卡片在其上浮起 -->
-                    <SolidColorBrush x:Key="DrawerBgBrush" Color="#0E1014"/>
+                    <SolidColorBrush x:Key="DrawerBgBrush" Color="#131519"/>
                     <LinearGradientBrush x:Key="HeroBrush" StartPoint="0,0" EndPoint="1,1">
-                        <GradientStop Color="#171B24" Offset="0"/>
-                        <GradientStop Color="#141822" Offset="1"/>
+                        <GradientStop Color="#1C2029" Offset="0"/>
+                        <GradientStop Color="#181C27" Offset="1"/>
                     </LinearGradientBrush>
                     <LinearGradientBrush x:Key="BannerBrush" StartPoint="0,0" EndPoint="1,0.6">
                         <GradientStop Color="#1A2238" Offset="0"/>
@@ -506,7 +513,7 @@
                     <!-- 首页统计卡不再单独配底色，直接跟 CardBrush；只留这一圈细描边收轮廓 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#10FFFFFF"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#1EFFFFFF"/>
-                    <!-- 添加设备（选择器）里的设备卡：只在弹窗底 #0E1014 上淡淡浮起一层，
+                    <!-- 添加设备（选择器）里的设备卡：只在弹窗底（DrawerBgBrush #131519）上淡淡浮起一层，
                          做成「可点的卡」但不抢镜 -->
                     <SolidColorBrush x:Key="PickCardBrush" Color="#14161B"/>
                     <SolidColorBrush x:Key="PickCardHoverBrush" Color="#1E2027"/>
@@ -659,6 +666,8 @@
                          否则设备卡和卡底同色、整张卡糊成一片白。取页面底 BgBrush 同档，
                          卡片是白、面板是浅灰蓝，和主界面一个观感 -->
                     <SolidColorBrush x:Key="TrayPanelBrush" Color="#E6EAF1"/>
+                    <!-- 托盘里的设备卡：浅色下仍是纯白，与面板（浅灰蓝）拉开层次 -->
+                    <SolidColorBrush x:Key="TrayTileBrush" Color="#FFFFFF"/>
                     <!-- 搜索框底：Card2Brush 50% 透明，比面板更轻 -->
                     <SolidColorBrush x:Key="SearchBgBrush" Color="#80F0F3F8"/>
                     <!-- 搜索框边框：LineBrush 一半透明度 -->
@@ -984,6 +993,8 @@
                     <SolidColorBrush x:Key="DrawerMaskBrush" Color="#260F172A"/>
                     <!-- 浅色遮罩层：叠在 DrawerMaskBrush 之上再补一点点深度 -->
                     <SolidColorBrush x:Key="MaskLightBrush" Color="#0C0F172A"/>
+                    <!-- 弹窗统一底色（浅色）：与设置弹窗卡片同色，见深色那段的说明 -->
+                    <SolidColorBrush x:Key="PopupBgBrush" Color="#F7F9FC"/>
                     <!-- 抽屉托盘：与主内容面板同色，白卡在其上浮起（卡片式分布） -->
                     <SolidColorBrush x:Key="DrawerBgBrush" Color="#F7F9FC"/>
                     <LinearGradientBrush x:Key="HeroBrush" StartPoint="0,0" EndPoint="1,1">

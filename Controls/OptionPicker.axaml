@@ -182,6 +182,21 @@
         <Style Selector="Border.RoomTag">
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
         </Style>
+        <!-- 离线角标：琥珀小胶囊，主题自带深浅两套；只标记，不禁用（选离线设备做绑定是合法操作） -->
+        <Style Selector="Border.OffTag">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,1.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.OffTx">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.PickPanel.mini TextBlock.OffTx">
+            <Setter Property="FontSize" Value="9.5" />
+        </Style>
         <!-- ======== 强副标题（MetaStrong = True）：动作属性里同名项很多（多个「开关」「功率阈值」），
              服务名是唯一能区分的一项。做成带描边的小胶囊、字重加一档，扫一眼就能分清 -->
         <Style Selector="Border.PickPanel.meta-strong Border.RoomTag">
@@ -477,15 +492,20 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="m:IPickOption">
                                     <Button Classes="PickItem" Classes.is-on="{Binding IsSelected}" Tag="{Binding}">
-                                        <Grid ColumnDefinitions="*,Auto,Auto">
+                                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                                             <TextBlock Classes="Lbl" Text="{Binding Label}"
                                                        TextTrimming="CharacterEllipsis" />
-                                            <Border Classes="RoomTag" Grid.Column="1" Margin="8,0,0,0"
+                                            <!-- 离线设备的行尾琥珀角标：排最前，房间胶囊跟在后面 -->
+                                            <Border Classes="OffTag" Grid.Column="1" Margin="8,0,0,0"
+                                                    IsVisible="{Binding !IsOnline}">
+                                                <TextBlock Classes="OffTx" Text="离线" />
+                                            </Border>
+                                            <Border Classes="RoomTag" Grid.Column="2" Margin="8,0,0,0"
                                                     IsVisible="{Binding Meta, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                                                 <TextBlock Classes="Meta" Text="{Binding Meta}" />
                                             </Border>
                                             <!-- 多选才有的行尾多选框：选项多于一项时由代码打开 -->
-                                            <Border Grid.Column="2" Classes="Check" Margin="8,0,0,0"
+                                            <Border Grid.Column="3" Classes="Check" Margin="8,0,0,0"
                                                     VerticalAlignment="Center"
                                                     IsVisible="{Binding ShowCheck}">
                                                 <Path Classes="Tick" Width="8" Height="6.5" Stretch="Fill"

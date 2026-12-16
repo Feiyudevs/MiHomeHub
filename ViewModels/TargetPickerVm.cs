@@ -645,6 +645,9 @@ public partial class PickerItem : ObservableObject
     /// <summary>卡片名称：按键卡用「键名 · 父设备」，和首页卡片保持一致。</summary>
     public string Name => System?.Name ?? Scene?.Name ?? Device?.CardName ?? "";
 
+    /// <summary>设备已离线：卡片右侧摆「离线」角标、名称压暗；场景 / 系统入口没有这个状态。</summary>
+    public bool IsOffline => Device is { IsOnline: false };
+
     /// <summary>卡片副标题：设备类别 / 场景 / 系统（房间已经做成分组标题了，副标题再写房间是重复信息）。</summary>
     public string Category => System != null
         ? TargetPickerVm.SystemGroupTitle

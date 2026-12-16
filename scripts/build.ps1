@@ -1,4 +1,4 @@
-# One-click Release build: compile -> publish single-file exe -> launch
+﻿# One-click Release build: compile -> publish single-file exe -> launch
 # Usage: .\scripts\build.ps1          (compile + publish + launch)
 #        .\scripts\build.ps1 -NoRun   (compile only)
 param(

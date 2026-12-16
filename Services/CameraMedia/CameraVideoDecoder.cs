@@ -96,9 +96,19 @@ public sealed class CameraVideoDecoder : IDisposable
     private string _cameraIp;
     /// <summary>电池供电的摄像机：休眠时不接局域网连接，失败提示要按这个说。</summary>
     private readonly bool _batteryPowered;
+    internal Func<CancellationToken, Task>? WakeBatteryCamera { get; init; }
+    internal Action<CancellationToken>? BeforeRemoteOpen { get; init; }
+    private bool _remoteStarted;
+    internal CameraOpenHistory OpenHistory { get; private set; }
     /// <summary>这一路的 did：换码流档位要按它改画面源的源地址。</summary>
     private readonly string _did;
+    private readonly bool _live;
+    private CameraStreamFailure _lastFailure = CameraStreamFailure.None;
     private Fmp4LiveSource? _source;
+    /// <summary>正在打开 / 正在读的那一路源：停止画面时先掐它的网络连接，解码线程可能还卡在读取上。</summary>
+    private volatile Fmp4LiveSource? _activeSource;
+    /// <summary>外部已经要求停下：开流重试的每一步都看它一眼，别再拿新一轮超时去白等。</summary>
+    private readonly CancellationTokenSource _stop = new();
     private Fmp4LiveSource.VideoCodec _codec = Fmp4LiveSource.VideoCodec.Hevc;
     private IntPtr _hevc;
     private IntPtr _avc;
@@ -120,7 +130,6 @@ public sealed class CameraVideoDecoder : IDisposable
     private int _patchRows;
     private int _patchTop;
     private bool _patchReady;
-    private bool _eof;
     private bool _disposed;
     private int _frameCount;
     /// <summary>被判定为损坏、没有上屏的帧数：云端录像本身坏了的那段花屏帧记在这里。</summary>
@@ -129,14 +138,12 @@ public sealed class CameraVideoDecoder : IDisposable
     private const double DamagedVoidThreshold = 0.20;
     /// <summary>非空白色度里离中性灰过远的占比超过这个值，说明整帧是随机色花屏，按损坏帧处理。</summary>
     private const double DamagedCrazyThreshold = 0.06;
-    /// <summary>这一档开始取流的时间：到点还没画面就交给择优机换下一档。</summary>
+    /// <summary>本次开播时间，含换路和换档，用来统计首次有效解码耗时。</summary>
     private long _openedAt;
     /// <summary>这一路开播时还没定稿：需要边播边按实测画面选最高清的那一档。</summary>
     private bool _probeActive;
-    /// <summary>本轮择优的起点：预算用完就按目前量到的最好一档收尾，不再磨。</summary>
-    private long _probeStartedAt;
-    /// <summary>单档等首帧：云端建链本身就要 10-25 秒，普通机型给 35 秒，电池机再宽一些。</summary>
-    private long TierWaitMs => _batteryPowered ? 50_000 : 35_000;
+    /// <summary>下一次去问档位机「低清重试到点了没」的时刻，省得每帧都拿锁。</summary>
+    private long _qualityRetryAt;
     /// <summary>整轮择优的预算：算上每档重连，最多让用户多等这么久（只在第一次播这台时发生）。</summary>
     private const long ProbeBudgetMs = 90_000;
     private static readonly bool Debug = Environment.GetEnvironmentVariable("CAM_DEBUG") == "1";
@@ -157,6 +164,8 @@ public sealed class CameraVideoDecoder : IDisposable
         {
             _did = "";
         }
+        // 云录像中转没有 src，SD 回看用独立的 -sd 流名。回看允许暂停，不能套直播时限。
+        _live = _did.Length > 0 && !_did.EndsWith("-sd", StringComparison.Ordinal);
     }
 
     public int Width => _width;
@@ -191,7 +200,8 @@ public sealed class CameraVideoDecoder : IDisposable
     /// 最近一次流结束的原因：打开阶段失败、首帧没来、播着播着断掉都在这里。
     /// 正常停止（用户点了停止）时保持 <see cref="CameraStreamFailure.None"/>。
     /// </summary>
-    public CameraStreamFailure LastFailure => _source?.Failure ?? CameraStreamFailure.None;
+    public CameraStreamFailure LastFailure => _stop.IsCancellationRequested ? CameraStreamFailure.None :
+        _lastFailure.Kind != CameraStreamFailureKind.None ? _lastFailure : _source?.Failure ?? CameraStreamFailure.None;
 
     /// <summary>最后一次失败的体检结论，界面按「标题 / 说明 / 文件」三段排版。</summary>
     internal CameraNetDiagnostics.CameraDiagnosis Diagnosis { get; private set; }
@@ -199,14 +209,24 @@ public sealed class CameraVideoDecoder : IDisposable
     public bool Open(out string error)
     {
         error = "";
+        if (_disposed || _stop.IsCancellationRequested)
+        {
+            error = "已停止画面";
+            return false;
+        }
         try
         {
+            _lastFailure = CameraStreamFailure.None;
+            _openedAt = Environment.TickCount64;
             if (!CameraNative.Ensure())
             {
                 error = "内置解码库落盘失败";
+                _lastFailure = new CameraStreamFailure(CameraStreamFailureKind.Other, error, error);
                 return false;
             }
 
+            // 首档收不到视频时就要能换档，不能等到第一次开流成功才开始探测。
+            _probeActive = _live && CameraGo2Rtc.NeedsQualityProbe(_did);
             var source = OpenSource(out error);
             if (source == null) return false;
 
@@ -214,17 +234,14 @@ public sealed class CameraVideoDecoder : IDisposable
             _codec = source.Codec;
             AttachSource(source);
 
-            if (!PrepareDecoder(out error)) return false;
-
-            _openedAt = Environment.TickCount64;
-            // 没定稿的摄像头要在播放过程中把各档量一遍，取最高清那一档
-            _probeStartedAt = _openedAt;
-            _probeActive = CameraGo2Rtc.NeedsQualityProbe(_did);
-            return true;
+            if (PrepareDecoder(out error)) return true;
+            _lastFailure = new CameraStreamFailure(CameraStreamFailureKind.Other, error, error);
+            return false;
         }
         catch (Exception ex)
         {
             error = ex.GetBaseException().Message;
+            _lastFailure = CameraStreamFailure.FromException(ex);
             Dispose();
             return false;
         }
@@ -277,14 +294,14 @@ public sealed class CameraVideoDecoder : IDisposable
         _patchH = 0;
         _patchReady = false;
 
+        if (_avc != IntPtr.Zero)
+        {
+            WelsDestroyDecoder(_avc);
+            _avc = IntPtr.Zero;
+            _avcDecode = null;
+        }
         if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
         {
-            if (_avc != IntPtr.Zero)
-            {
-                try { WelsDestroyDecoder(_avc); } catch { }
-                _avc = IntPtr.Zero;
-                _avcDecode = null;
-            }
             if (_hevc != IntPtr.Zero)
             {
                 try { de265_free_decoder(_hevc); } catch { }
@@ -338,11 +355,13 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>
     /// 取流：画面源第一次不出流很常见（P2P 握手抖一下、上一条会话还没放掉），
     /// 换一次握手往往就通了，所以在这一层自动重试，界面不用感知。
-    /// 只有「重试可能有用」的失败才重试；配置类错误（没有这一路、型号不支持）直接报。
+    /// 直播还会在局域网没回应时换路、流登记丢失时补回一次。
     /// </summary>
     private Fmp4LiveSource? OpenSource(out string error)
     {
         error = "";
+        var stop = _stop.Token;
+        if (stop.IsCancellationRequested) return null;
         var maxAttempts = 3;
 
         // 摄像机不在本机任何一个网段里时只有云端一条路：打洞没打通就改走中继。
@@ -355,7 +374,9 @@ public sealed class CameraVideoDecoder : IDisposable
             sameSubnet = CameraNetDiagnostics.SameSubnet(_cameraIp, locals, out var localSummary);
             if (!sameSubnet)
             {
-                maxAttempts = 2;
+                // 电池机唤醒 + 云端建链本身就要十几二十秒，多留一次完整机会；
+                // 普通摄像机两次就够，第三次只是让界面多转一圈
+                maxAttempts = _batteryPowered ? 3 : 2;
                 subnetNote = $" 本机={localSummary}";
             }
         }
@@ -364,129 +385,169 @@ public sealed class CameraVideoDecoder : IDisposable
         // 安全防火墙会把前者指到 127.8.0.1。这时候云端那一路必失败，认出来就别再拿它兜底，
         // 也别让用户再白等一次握手超时。
         var cloud = CameraCloudDns.Probe();
+        if (stop.IsCancellationRequested) return null;
         if (!cloud.CloudUsable)
         {
             CameraOpenLog.Write($"云端通道不可用 {DeviceTag()} {cloud.Log}");
             if (!sameSubnet) maxAttempts = 1;
         }
 
-        // 电池摄像机唤醒要十几秒（门锁实测首字节 6~20 秒），云端打洞本身也要十几秒；
-        // 局域网那一套给 42 秒；远端要连着走完「打洞 → 中继」两轮，给 75 秒
-        var budget = Environment.TickCount64 + (sameSubnet ? 42_000 : 75_000);
-        CameraStreamFailure last = CameraStreamFailure.None;
+        // 已经回退到云端的同网段摄像机，用远端时间预算。
+        var lanFirst = CameraGo2Rtc.RequestedRoute(StreamName)?.IsLocal() == true;
+        var history = new CameraOpenHistory();
+        var remoteBudget = _batteryPowered ? 95_000 : 75_000;
+        var started = Environment.TickCount64;
+        var budget = started + ((_live ? lanFirst : sameSubnet) ? 42_000 : remoteBudget);
+        var last = CameraStreamFailure.None;
         var addressChecked = false;
-        var cloudTried = false;
-        var relayTried = false;
+        var retriedBatteryRpc = false;
         var rebuilt = false;
 
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        for (var attempt = 1; attempt <= maxAttempts && !stop.IsCancellationRequested; attempt++)
         {
             var attemptStarted = Environment.TickCount64;
-            // 电池机要先醒：云端建链 + 唤醒本身就要十几二十秒，给到 45 秒再判失败
+            if (_live && attemptStarted >= budget) break;
+            var route = CameraGo2Rtc.RequestedRoute(StreamName);
+            // 大屏在真正请求远程握手前错峰，包括同网段转远程、重试和全部播放。
+            // 在解码线程等待，不占用画面源的登记锁，也不扣掉握手本身的超时时间。
+            if (!_remoteStarted && route is { } selected && !selected.IsLocal() && BeforeRemoteOpen is { } wait)
+            {
+                wait(stop);
+                if (stop.IsCancellationRequested) break;
+                _remoteStarted = true;
+                var now = Environment.TickCount64;
+                budget += now - attemptStarted;
+                attemptStarted = now;
+                route = CameraGo2Rtc.RequestedRoute(StreamName);
+            }
+            var probeLan = route?.IsLocal() == true;
+            var waitMs = probeLan
+                ? (_batteryPowered ? 12_000 : 9_000)
+                : (_batteryPowered ? 45_000 : 30_000);
+            // 本地发现的短时限由画面源执行。HTTP 头还要等云端授权和媒体探测，
+            // 远端顺序打洞本身最多有两轮各 20 秒，不能在 30 秒时提前中止。
+            var headerMs = probeLan ? 30_000 : (_batteryPowered ? 65_000 : 55_000);
             var source = new Fmp4LiveSource
             {
-                FirstSampleTimeoutMs = _batteryPowered ? 45_000 : 30_000,
-                ExtradataTimeoutMs = _batteryPowered ? 45_000 : 30_000,
+                HeadersTimeoutMs = _live ? (int)Math.Min(headerMs, budget - attemptStarted) : 30_000,
+                OpenDeadlineMs = _live ? budget : long.MaxValue,
+                TrackDecodedFrames = _live,
+                FirstSampleTimeoutMs = waitMs,
+                ExtradataTimeoutMs = waitMs,
             };
-            if (source.Open(_url, out var raw))
+            _activeSource = source;
+            if (stop.IsCancellationRequested)
+            {
+                source.Dispose();
+                break;
+            }
+            history.Record(route);
+            var requested = route?.Label() ?? "未知";
+            if (source.Open(_url, out var raw) && !stop.IsCancellationRequested)
+            {
+                OpenHistory = history;
+                CameraOpenLog.Write($"收到视频参数 {DeviceTag()} 请求={requested} "
+                                    + $"耗时={Environment.TickCount64 - attemptStarted}ms 第={attempt}次");
                 return source;
+            }
 
             last = source.Failure;
             source.Dispose();
-            var took = Environment.TickCount64 - attemptStarted;
+            if (stop.IsCancellationRequested) break;
+            CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 请求={requested} 地址={_cameraIp} "
+                                + $"耗时={Environment.TickCount64 - attemptStarted}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
 
-            CameraOpenLog.Write($"打开画面失败（第 {attempt}/{maxAttempts} 次）{DeviceTag()} 地址={_cameraIp} "
-                                + $"耗时={took}ms {(last.Raw.Length > 0 ? last.Raw : raw)}");
+            // 画面源重启或流被摘掉时，只补回已登记的直播。旧的回看请求不能重新占用设备。
+            if (last.Kind == CameraStreamFailureKind.StreamMissing)
+            {
+                if (!_live || rebuilt || stop.IsCancellationRequested || !CameraGo2Rtc.RebuildStream(StreamName)) break;
+                rebuilt = true;
+                attempt--;
+                continue;
+            }
 
-            // 地址过期了：ARP 没人应就是「这个地址上没有设备」。直接问云端要它现在分到的地址，
-            // 换过去立刻重开。以前这一步丢给用户（回首页刷新设备列表），他不会知道为什么要这么做，
-            // 在监控大屏上更没有那个入口。
-            if (!addressChecked && sameSubnet && _cameraIp.Length > 0
-                && !CameraNetDiagnostics.TryArp(_cameraIp, out _))
+            // 电池门锁可能已经上报告警，视频主机却还没就绪。只有无具体权限错误的 RPC
+            // 失败允许在本轮等一次，唤醒方法本身另有按设备的 15 秒限频。
+            if (!retriedBatteryRpc && _batteryPowered && last.CanRetryBatteryRpc
+                && WakeBatteryCamera is { } wakeBattery && !AppSettingsStore.CameraLanOnly)
+            {
+                retriedBatteryRpc = true;
+                CameraOpenLog.Write($"电池机开流请求未成功，等待设备就绪后重试一次 {DeviceTag()}");
+                wakeBattery(stop).GetAwaiter().GetResult();
+                if (stop.WaitHandle.WaitOne(1_000)) break;
+                attempt--;
+                continue;
+            }
+
+            if (last.CanTryAnotherQuality && AdvanceTier(false))
+            {
+                stop.WaitHandle.WaitOne(600);
+                attempt--;
+                continue;
+            }
+
+            // 局域网握手无应答时，先换允许的线路。原路重建和查 IP 都可能再拖数秒。
+            if (route == CameraLiveRoute.Relay && CameraGo2Rtc.ProbeRoute == null)
+                CameraGo2Rtc.NoteRelayFailure(StreamName, last.Raw);
+            if (history.ShouldTryCloud(last) && cloud.CloudUsable
+                && !stop.IsCancellationRequested && CameraGo2Rtc.TrySwitchToCloud(StreamName))
+            {
+                budget = Math.Max(budget, started + remoteBudget);
+                if (!retriedBatteryRpc && WakeBatteryCamera is { } wake)
+                    wake(stop).GetAwaiter().GetResult();
+                // 换路必须能发出下一次请求，即使当前已在原线路的最后一次重试。
+                if (attempt == maxAttempts) attempt--;
+                continue;
+            }
+
+            if (stop.IsCancellationRequested) break;
+            // 即使本次从上次成功的远程线路起播，也先尝试独立中继，再核对本地地址。
+            if (history.ShouldTryRelay(last) && CameraGo2Rtc.TrySwitchToRelay(StreamName))
+            {
+                budget += 30_000;
+                stop.WaitHandle.WaitOne(300);
+                attempt--;
+                continue;
+            }
+
+            if (!addressChecked && history.ShouldCheckAddress(sameSubnet, last))
             {
                 addressChecked = true;
-                var fresh = CameraGo2Rtc.TryRefreshDeviceAddress(_did);
-                if (fresh.Length > 0 && !string.Equals(fresh, _cameraIp, StringComparison.Ordinal))
+                var fresh = CameraGo2Rtc.TryRecoverLan(StreamName, _cameraIp, !history.TriedLan, stop);
+                if (fresh.Length > 0)
                 {
-                    CameraOpenLog.Write($"设备地址已更新 {DeviceTag()} {_cameraIp} → {fresh}");
+                    CameraOpenLog.Write(fresh == _cameraIp
+                        ? $"远程线路失败，重新尝试局域网 {DeviceTag()}"
+                        : $"设备地址已更新，重新直连 {DeviceTag()} {_cameraIp} → {fresh}");
                     _cameraIp = fresh;
-                    Thread.Sleep(300);
+                    // 远程握手可能刚用完整轮时限，给新地址留一次有界的直连机会。
+                    budget = Math.Max(budget, Environment.TickCount64 + 12_000);
                     attempt--;
                     continue;
                 }
-                // 地址没变：这个地址上确实没设备，剩下的重试只会重复同一个超时，留给换云端那一次
-                if (maxAttempts > attempt + 1) maxAttempts = attempt + 1;
             }
 
-            // 画面源里这一路要是还留着上一次失败的会话，每次新请求都会被挂回同一条坏连接：
-            // 同一个地址、同一档，第一次失败之后再点永远失败，换一份新画面源立刻就好。
-            // 先按原通道把这一路删掉重加一次，清掉坏会话再试，不占重试次数。
+            // 剩下的是旧会话卡住或暂时无法换路的情况，按当前通道重建一次。
+            if (stop.IsCancellationRequested) break;
             if (!rebuilt && attempt == 1 && last.Kind == CameraStreamFailureKind.Transient
+                && !(history.LastWasRemote && last.CanTryRelay)
                 && CameraGo2Rtc.RebuildStream(StreamName))
             {
                 rebuilt = true;
-                Thread.Sleep(300);
+                stop.WaitHandle.WaitOne(300);
                 attempt--;
                 continue;
             }
 
-            // 局域网这一路连不上：摄像机对握手一声不吭（「手机能看、电脑连不上」多半是这类），
-            // 先让画面源改走云端通道再试一次——新固件不再守 32108，端口只有云端知道。
-            // 同一内网里换过去画面还是直连，不会中继出去，所以「仅局域网」也允许换。
-            if (!cloudTried && attempt == 1 && last.Kind == CameraStreamFailureKind.Transient)
+            // 两种远程连接都试过了，只有可能尚未醒来的电池机再等一轮。
+            if (route == CameraLiveRoute.Relay && CameraGo2Rtc.ProbeRoute == null)
             {
-                cloudTried = true;
-                if (!cloud.CloudUsable)
+                if (_live && _batteryPowered && last.Retryable && attempt < maxAttempts && Environment.TickCount64 < budget
+                    && CameraGo2Rtc.RebuildStream(StreamName))
                 {
-                    // 云端域名被路由器拦着：换过去只会再等一次一模一样的超时
-                    CameraOpenLog.Write($"跳过云端通道 {DeviceTag()} {cloud.Log}");
-                }
-                else if (CameraGo2Rtc.TrySwitchToCloud(StreamName))
-                {
-                    // 换到云端是另一段等待：打洞十几秒起步，预算跟着放开，别让它在半路被掐掉
-                    budget += 30_000;
-                    Thread.Sleep(400);
+                    stop.WaitHandle.WaitOne(3_000);
                     continue;
                 }
-            }
-
-            // 云端打洞没打通（对称 NAT / 运营商级 NAT 的典型样子）：打洞不成不代表看不了，
-            // 换中继再试一次——中继不要求两边都能打洞，代价是画面绕小米云一圈。
-            // 成不成只看有没有出第一帧：中继会话建起来不等于摄像机会往里推流。
-            // 同网段内已经改走云端的那几路也算在内：局域网连不上、云端又没打穿的，最容易两头落空。
-            var onCloud = !sameSubnet || cloudTried;
-            if (!relayTried && onCloud && last.Kind == CameraStreamFailureKind.Transient
-                && CameraStreamFailure.GuessFault(last.Raw) == CameraStreamFaultKind.PunchTimeout
-                && CameraGo2Rtc.TrySwitchToRelay(StreamName))
-            {
-                relayTried = true;
-                // 换通道不占重试次数：中继这条路本来就只该给打洞失败兜一次底
-                budget += 30_000;
-                Thread.Sleep(300);
-                attempt--;
-                continue;
-            }
-
-            // 新机型的高清未必在 3：母婴看护版在 4 / 5，老机型在 2，档不对时摄像机直接不给流。
-            // 这类失败换一档往往立刻就好，先换档再试，换档不占用重试次数。
-            // 但整整一个握手超时才回来的失败是设备离线 / 不在同一网络，换档没用，
-            // 而且会让界面白等两轮，所以只在「很快被拒」的时候换档。
-            if (took < 12_000 && last.Kind != CameraStreamFailureKind.StreamMissing && AdvanceTier(false))
-            {
-                Thread.Sleep(600);
-                attempt--;
-                continue;
-            }
-
-            // 中继也失败：打洞和中继两条路都走过了，再重试只是让界面多转一圈
-            if (relayTried)
-            {
-                // 「没有候选节点 / 节点不回握手 / 控制通道死」是这台设备压根没有中继，
-                // 记下来本次运行不再试；其它原因只放掉锁定，下次重开重新从打洞抽一次
-                if (CameraGo2Rtc.RelayHopeless(last.Raw))
-                    CameraGo2Rtc.GiveUpRelay(StreamName, _did, last.Raw);
-                else
-                    CameraGo2Rtc.DropRelay(StreamName);
                 break;
             }
 
@@ -494,15 +555,27 @@ public sealed class CameraVideoDecoder : IDisposable
             if (!retry) break;
 
             if (Debug) Console.WriteLine($"[dec] 第 {attempt} 次取流失败，重试：{last.Raw}");
-            Thread.Sleep(attempt * 600);
+            // 电池机每次重试前多留一点：它不是网络抖，是还没醒透
+            stop.WaitHandle.WaitOne(_batteryPowered ? 3_000 : attempt * 600);
         }
 
-        // 失败到底是地址变了、不在同一个网络，还是被会话占着：在这里分开说清楚，别让用户去猜
-        var diagnosis = CameraNetDiagnostics.Describe(_cameraIp, last, _batteryPowered);
+        if (stop.IsCancellationRequested)
+        {
+            error = "已停止画面";
+            return null;
+        }
+
+        _lastFailure = last;
+        if (history.TriedRemote) CameraGo2Rtc.ForgetFailedRoute(StreamName);
+        var diagnosis = CameraNetDiagnostics.Describe(_cameraIp, last, _batteryPowered, history)
+            .WithConnectionInfo(history, last);
         Diagnosis = diagnosis;
         FirewallSuspect = diagnosis.FirewallSuspect;
         error = diagnosis.Text;
-        CameraOpenLog.Write($"取流最终失败 {DeviceTag()} {diagnosis.Log}{subnetNote} 原因={last.Raw}");
+        if (!stop.IsCancellationRequested)
+            CameraOpenLog.Write($"取流最终失败 {DeviceTag()} 末次请求={history.Last?.Label() ?? "未知"} "
+                + $"直连={history.TriedLan} 远程={history.TriedRemote} 仅局域网={AppSettingsStore.CameraLanOnly} "
+                + $"{diagnosis.Log}{subnetNote} 原因={last.Raw}");
         return null;
     }
 
@@ -582,51 +655,96 @@ public sealed class CameraVideoDecoder : IDisposable
     /// 1920×1088 → 1536×1536），所以这里按需换一块更大的缓冲，再写回去给调用方。
     /// 返回 false 表示流结束或已被取消。
     /// </summary>
-    public unsafe bool TryReadFrame(ref byte[] bgra, CancellationToken ct)
+    public bool TryReadFrame(ref byte[] bgra, CancellationToken ct)
     {
-        if (_source == null) return false;
-        if (OperatingSystem.IsMacOS()) return TryReadMacFrame(ref bgra, ct);
-        if (_codec == Fmp4LiveSource.VideoCodec.Avc) return TryReadAvcFrame(ref bgra, ct);
-        if (_hevc == IntPtr.Zero) return false;
-
-        while (!ct.IsCancellationRequested)
+        // 每轮按当前解码器分派，试档后编码可能在 H.264 和 HEVC 之间切换。
+        while (!ct.IsCancellationRequested && !_stop.IsCancellationRequested && _source != null)
         {
-            if (TakePicture(ref bgra))
+            var decoded = false;
+            if (_vt != null)
             {
-                // 择优期间解出的第一帧只用来量尺寸，不交给界面，免得画面尺寸来回跳
-                if (ProbeStep(true)) continue;
-                return true;
+                if (_vt.TryTakeFrame(ref bgra))
+                {
+                    _width = _vt.Width;
+                    _height = _vt.Height;
+                    _frameCount++;
+                    decoded = true;
+                }
+            }
+            else if (_hevc != IntPtr.Zero)
+            {
+                decoded = TakePicture(ref bgra);
             }
 
-            // 这一档连上了却一张画面都解不出来：可能不是这台机型的高清档，换一档重开。
-            // 电池摄像机唤醒慢，这个判断只在流已经出了 moov、单档等待到点时才算数。
-            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
+            if (!decoded)
+            {
+                if (!_source.TryReadPacket(out var packet))
+                {
+                    if (ct.IsCancellationRequested || _stop.IsCancellationRequested) return false;
+                    var failure = _source.Failure;
+                    if (_live) CameraOpenLog.Write($"直播读取中断 {DeviceTag()} 原因={failure.Raw}");
+                    if (failure.CanTryAnotherQuality && AdvanceTier(false) && ReopenAtCurrentTier()) continue;
+                    return false;
+                }
+
+                if (ct.IsCancellationRequested || _stop.IsCancellationRequested) return false;
+                if (packet.ResetDecoder && !ResetLiveDecoder()) return false;
+
+                if (_vt != null)
+                {
+                    _vt.Feed(packet.Data, packet.Dts, packet.Duration, _source.Timescale);
+                    continue;
+                }
+                if (_codec == Fmp4LiveSource.VideoCodec.Hevc)
+                {
+                    if (_hevc == IntPtr.Zero) return false;
+                    FeedAnnexB(packet.Data);
+                    continue;
+                }
+                if (!DecodeAvc(packet.Data, ref bgra)) continue;
+            }
+
+            if (ct.IsCancellationRequested || _stop.IsCancellationRequested) return false;
+            if (AdvanceTier(true))
+            {
+                if (!ReopenAtCurrentTier()) return false;
                 continue;
-
-            if (_eof)
-            {
-                if (ProbeStep(false)) continue;
-                return false;
             }
 
-            if (!_source.TryReadPacket(out var packet))
+            if (_live)
             {
-                _eof = true;
-                continue;
+                _source.MarkFrameDecoded();
+                if (_frameCount == 1)
+                    CameraOpenLog.Write($"首帧解码成功 {DeviceTag()} {_width}×{_height} 总耗时={Environment.TickCount64 - _openedAt}ms");
             }
-
-            FeedAnnexB(packet.Data);
+            return true;
         }
 
         return false;
     }
 
-    /// <summary>
-    /// 择优检查：<paramref name="measured"/> 为 true 表示这一档量到了画面（尺寸取 <see cref="_width"/>×
-    /// <see cref="_height"/>），为 false 表示这一档没打通或到点没画面。
-    /// 返回 true = 已换到下一档并把这一路重开，调用方 continue。
-    /// </summary>
-    private bool ProbeStep(bool measured) => AdvanceTier(measured) && ReopenAtCurrentTier();
+    /// <summary>只重建解码器，保留原视频连接和录制订阅。当前关键帧已经补齐参数集。</summary>
+    private bool ResetLiveDecoder()
+    {
+        string error;
+        try
+        {
+            _vt?.Dispose();
+            _vt = null;
+            if (PrepareDecoder(out error))
+            {
+                CameraOpenLog.Write($"画面停滞，已在关键帧重建解码器 {DeviceTag()}");
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetBaseException().Message;
+        }
+        _lastFailure = new CameraStreamFailure(CameraStreamFailureKind.Stalled,
+            CameraStreamFailure.StalledText, $"关键帧恢复失败：{error}");
+        return false;
+    }
 
     /// <summary>
     /// 把这一档的结果交给档位机，由它决定定稿还是换下一档（画面不够大就继续往上试）。
@@ -634,9 +752,23 @@ public sealed class CameraVideoDecoder : IDisposable
     /// </summary>
     private bool AdvanceTier(bool measured)
     {
-        if (!_probeActive || _did.Length == 0) return false;
+        if (_stop.IsCancellationRequested) return false;
 
-        if (Environment.TickCount64 - _probeStartedAt > ProbeBudgetMs)
+        if (!_probeActive)
+        {
+            // 已经停在这一档了。要是上次定在低清（摄像机把主码流让给了别的会话），
+            // 到点就按最高档重开一路再要一次，而不是整场都糊着。
+            // 每秒问一次就够，不必让每一帧都去拿档位机的锁。
+            var now = Environment.TickCount64;
+            if (now < _qualityRetryAt) return false;
+            _qualityRetryAt = now + 1_000;
+            if (!CameraGo2Rtc.TakeLowQualityRetry(_did)) return false;
+            _probeActive = true;
+            _openedAt = now;
+            return true;
+        }
+
+        if (Environment.TickCount64 - _openedAt > ProbeBudgetMs)
         {
             CameraGo2Rtc.SettleQuality(_did);
             _probeActive = false;
@@ -653,11 +785,10 @@ public sealed class CameraVideoDecoder : IDisposable
     /// <summary>换档后重开这一路：流和解码器都按新档重建，界面继续停在「正在连接」。</summary>
     private bool ReopenAtCurrentTier()
     {
-        try { _source?.Dispose(); } catch { }
+        try { _source?.Dispose(); } catch { /* 这次即将重新取流，旧连接已中断也能继续 */ }
         _source = null;
         try { _vt?.Dispose(); } catch { /* 旧 mac 解码器释放失败也不影响按新档重建 */ }
         _vt = null;
-        _eof = false;
         _frameCount = 0;
 
         if (Debug) Console.WriteLine($"[dec] 换档重开 did={_did} subtype={CameraGo2Rtc.QualityFor(_did)}");
@@ -666,7 +797,6 @@ public sealed class CameraVideoDecoder : IDisposable
         if (source == null)
         {
             if (Debug) Console.WriteLine($"[dec] 换档后打不开：{error}");
-            _eof = true;
             return false;
         }
 
@@ -677,98 +807,13 @@ public sealed class CameraVideoDecoder : IDisposable
         if (!PrepareDecoder(out var initError))
         {
             if (Debug) Console.WriteLine($"[dec] 换档后解码器没起来：{initError}");
-            try { source.Dispose(); } catch { }
+            _lastFailure = new CameraStreamFailure(CameraStreamFailureKind.Other, initError, initError);
+            source.Dispose();
             _source = null;
-            _eof = true;
             return false;
         }
 
-        _openedAt = Environment.TickCount64;
         return true;
-    }
-
-    /// <summary>macOS 路径：一帧喂给 VideoToolbox，系统同步解完就把画面交出来。</summary>
-    private bool TryReadMacFrame(ref byte[] bgra, CancellationToken ct)
-    {
-        if (_vt == null) return false;
-
-        while (!ct.IsCancellationRequested)
-        {
-            var buf0 = bgra;
-            if (_vt.TryTakeFrame(ref buf0))
-            {
-                bgra = buf0;
-                SyncMacSize();
-                _frameCount++;
-                if (ProbeStep(true)) continue;
-                return true;
-            }
-            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
-                continue;
-            if (_eof)
-            {
-                if (ProbeStep(false)) continue;
-                return false;
-            }
-
-            if (!_source!.TryReadPacket(out var packet))
-            {
-                _eof = true;
-                continue;
-            }
-
-            _vt.Feed(packet.Data, packet.Dts, packet.Duration, _source.Timescale);
-
-            var buf = bgra;
-            if (_vt.TryTakeFrame(ref buf))
-            {
-                bgra = buf;
-                SyncMacSize();
-                _frameCount++;
-                if (ProbeStep(true)) continue;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>真正解出来的尺寸可能和参数集里写的差几行（1088 → 1080），上层按这个开位图。</summary>
-    private void SyncMacSize()
-    {
-        if (_vt == null) return;
-        _width = _vt.Width;
-        _height = _vt.Height;
-    }
-
-    /// <summary>H.264 路径：一个采样一次 DecodeFrameNoDelay，有画面就立刻转 BGRA。</summary>
-    private bool TryReadAvcFrame(ref byte[] bgra, CancellationToken ct)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            if (_frameCount == 0 && Environment.TickCount64 - _openedAt > TierWaitMs && ProbeStep(false))
-                continue;
-
-            if (_eof)
-            {
-                if (ProbeStep(false)) continue;
-                return false;
-            }
-
-            if (!_source!.TryReadPacket(out var packet))
-            {
-                _eof = true;
-                return false;
-            }
-
-            if (DecodeAvc(packet.Data, ref bgra))
-            {
-                if (ProbeStep(true)) continue;
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /// <summary>把一帧的 Annex B 数据拆成单个 NAL 推进解码器，再跑一次解码。</summary>
@@ -912,6 +957,8 @@ public sealed class CameraVideoDecoder : IDisposable
             {
                 _damagedFrames++;
                 if (Debug) Console.WriteLine($"[dec] 跳过损坏帧 #{_frameCount} void={voidRatio:F3} crazy={crazyRatio:F3}");
+                // 直播继续等下一帧，旧像素不能刷新停滞计时。回看仍按原采样推进时间轴。
+                if (_live) return false;
                 _frameCount++;
                 return true;
             }
@@ -1214,10 +1261,25 @@ public sealed class CameraVideoDecoder : IDisposable
 
     private static int Clip(int v) => v < 0 ? 0 : v > 255 ? 255 : v;
 
+    /// <summary>
+    /// 让这一路立刻停下来（停止画面 / 关窗）：断开正在进行的网络读取和开流握手，
+    /// 解码线程不必再等到超时才回来。
+    /// 原生解码器不在这里释放——解码线程还用着它，跨线程 free 会在原生层崩，留给线程自己收尾。
+    /// </summary>
+    public void Abort()
+    {
+        try { _stop.Cancel(); } catch (ObjectDisposedException) { /* 解码线程已完成释放 */ return; }
+        try { _activeSource?.Abort(); } catch { /* 连接已经断开：重复中断没有副作用 */ }
+        try { _source?.Abort(); } catch { /* 同上 */ }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _lastFailure = LastFailure;
+        if (!ReferenceEquals(_activeSource, _source)) _activeSource?.Dispose();
+        _activeSource = null;
         try { _source?.Dispose(); } catch { }
         try { _vt?.Dispose(); } catch { }
         try { if (_hevc != IntPtr.Zero) de265_free_decoder(_hevc); } catch { }
@@ -1227,6 +1289,7 @@ public sealed class CameraVideoDecoder : IDisposable
         _hevc = IntPtr.Zero;
         _avc = IntPtr.Zero;
         _avcDecode = null;
+        _stop.Dispose();
     }
 }
 

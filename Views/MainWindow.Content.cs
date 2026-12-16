@@ -80,6 +80,11 @@ public partial class MainWindow
         {
             if (!_deferInitialContent && !_presentingHiddenFrame && WindowState != WindowState.Minimized)
                 EnsureMainContent();
+            // 收起之后再点开：先把卡片摆回透明 + 略小，渲染这一帧之后才淡回来。
+            // 收起态必须在 Show 之前写好，否则第一帧会按展开态整块亮一下再重放。
+            var entrance = !IsVisible && !_deferInitialContent && !_presentingHiddenFrame
+                           && WindowState != WindowState.Minimized;
+            if (entrance) QueueWindowEntrance();
             base.Show();
             MiHomeHub.Services.DesktopLog.Write(
                 $"[show] after base.Show() visible={IsVisible} opacity={Opacity} contentLoaded={IsMainContentLoaded} size={Width}x{Height} pos={Position}");

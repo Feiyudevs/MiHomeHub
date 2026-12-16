@@ -105,11 +105,31 @@ public sealed class FloorPlanDocument
         /// <summary>门扇朝墙的哪一侧开：+1 为墙法线正方向，-1 为反向。</summary>
         public int Side { get; set; } = 1;
 
-        /// <summary>窗户样式：true = 落地窗（窗台到地），false = 普通窗。门忽略这一项。</summary>
-        public bool FloorWindow { get; set; }
+        /// <summary>窗型：普通窗（窗台抬高一截）。</summary>
+        public const string WindowStyleNormal = "Normal";
+        /// <summary>窗型：落地窗（窗台到地）。</summary>
+        public const string WindowStyleFloor = "Floor";
+        /// <summary>窗型：飘窗（窗台往墙外挑出一段）。</summary>
+        public const string WindowStyleBay = "Bay";
+
+        /// <summary>飘窗往墙外挑出的深度（米）：2D 平面与 3D 墙体共用这一个值。</summary>
+        public const double BayDepth = 0.55;
+
+        /// <summary>窗型：Normal / Floor / Bay。门忽略这一项，老文件没有它时按窗台标高回推。</summary>
+        public string? WindowStyle { get; set; }
 
         /// <summary>门窗大类：大门 / 室内门 / 窗户。老文件没有这一项，读档时按 Kind 与顶标高补上。</summary>
         public string? Category { get; set; }
+
+        /// <summary>
+        /// 这扇窗默认带不带窗帘：null = 老方案没写过，按带帘处理。
+        /// 关掉后 3D 里这扇窗就不挂帘布，也不再找窗边的窗帘点位。
+        /// </summary>
+        public bool? HasCurtain { get; set; }
+
+        /// <summary>这扇窗要不要挂帘：没选过的一律算要。</summary>
+        [JsonIgnore]
+        public bool WantsCurtain => HasCurtain ?? true;
 
         /// <summary>取门窗大类；落盘时没写 Category 的老方案在这里回推，大门与室内门不会混为一类。</summary>
         public string ResolveCategory()
@@ -125,6 +145,16 @@ public sealed class FloorPlanDocument
             if (string.Equals(Kind, "Window", StringComparison.OrdinalIgnoreCase)) return CategoryWindow;
             // 早期只有 Kind=Door：大门顶标高 2.10，室内门 2.05，按这条线区分
             return Top >= 2.08 ? CategoryMainDoor : CategoryInnerDoor;
+        }
+
+        /// <summary>取窗型；老方案没写过这一项时按窗台标高回推——压到地的就是落地窗。</summary>
+        public string ResolveWindowStyle()
+        {
+            var style = WindowStyle?.Trim().ToLowerInvariant();
+            if (style == "bay") return WindowStyleBay;
+            if (style == "floor") return WindowStyleFloor;
+            if (style == "normal") return WindowStyleNormal;
+            return Sill <= 0.02 ? WindowStyleFloor : WindowStyleNormal;
         }
     }
 
@@ -159,6 +189,20 @@ public sealed class FloorPlanDocument
 
         /// <summary>岛台 / 餐桌带不带凳子：老方案没这个字段时按「带」处理。</summary>
         public bool WithSeats { get; set; } = true;
+
+        /// <summary>绕自身中心额外旋转的角度（度，顺时针为正）；0 = 按正面 / 反面的默认朝向。</summary>
+        public double Angle { get; set; }
+
+        /// <summary>水槽落在台面的哪一处：-1 没有，0 / 1 / 2 = 左 / 中 / 右。与灶台互斥。</summary>
+        public int SinkAt { get; set; } = 1;
+
+        /// <summary>灶台落在台面的哪一处：-1 没有，0 / 1 / 2 = 左 / 中 / 右。与水槽互斥。</summary>
+        public int StoveAt { get; set; } = -1;
+
+        /// <summary>
+        /// 绑定的设备点位 Id：灯具开着时 3D 里这一件才发光。空 = 不跟设备走（常亮）。
+        /// </summary>
+        public string? DeviceId { get; set; }
     }
 
     /// <summary>平面图上的房间名文字：和地面区域无关，想放哪放哪，同一块地面可以放多个。</summary>
@@ -266,7 +310,7 @@ public sealed class FloorPlanDocument
                 {
                     From = o.From, To = o.To, Sill = o.Sill, Top = o.Top,
                     Kind = o.Kind.ToString(),
-                    FloorWindow = o.Kind == OpeningKind.Window && o.Sill <= 0.02
+                    WindowStyle = o.WindowStyle
                 };
                 opening.Category = o.IsMainDoor ? OpeningDto.CategoryMainDoor : opening.ResolveCategory();
                 dto.Openings.Add(opening);
@@ -284,6 +328,10 @@ public sealed class FloorPlanDocument
                 Rotation = f.Rotation,
                 Flipped = f.Flipped,
                 WithSeats = f.WithSeats,
+                Angle = f.Angle,
+                SinkAt = f.SinkAt,
+                StoveAt = f.StoveAt,
+                DeviceId = f.DeviceId,
                 Glow = Math.Clamp(f.Glow, 0.3, 3.0)
             });
 
@@ -623,7 +671,7 @@ public sealed class FloorPlanDocument
                 room.Id,
                 room.Name,
                 poly,
-                HexToColor(room.FloorColor) ?? new SKColor(0xC9, 0xCE, 0xD4),
+                HexToColor(room.FloorColor) ?? new SKColor(0xBC, 0xC4, 0xCF),
                 ParseEnum(room.Pattern, FloorPattern.Wood),
                 room.ShowLabel,
                 room.LabelX,
@@ -638,7 +686,8 @@ public sealed class FloorPlanDocument
                 var o = wall.Openings[i];
                 openings[i] = new OpeningSpec(
                     o.From, o.To, o.Sill, o.Top, ParseEnum(o.Kind, OpeningKind.Door),
-                    o.ResolveCategory() == OpeningDto.CategoryMainDoor);
+                    o.ResolveCategory() == OpeningDto.CategoryMainDoor,
+                    o.ResolveWindowStyle());
             }
             scene.Walls.Add(new WallSpec(
                 wall.AlongX, wall.At, wall.From, wall.To,
@@ -666,7 +715,11 @@ public sealed class FloorPlanDocument
                 Color = f.Color,
                 Rotation = f.Rotation,
                 Flipped = f.Flipped,
-                WithSeats = f.WithSeats
+                WithSeats = f.WithSeats,
+                Angle = f.Angle,
+                SinkAt = f.SinkAt,
+                StoveAt = f.StoveAt,
+                DeviceId = f.DeviceId
             };
             PushFurnitureOutOfWalls(placed);
 
@@ -680,7 +733,13 @@ public sealed class FloorPlanDocument
                 placed.Rotation,
                 Math.Clamp(f.Glow, 0.3, 3.0),
                 placed.Flipped,
-                placed.WithSeats));
+                placed.WithSeats)
+            {
+                Angle = f.Angle,
+                SinkAt = f.SinkAt,
+                StoveAt = f.StoveAt,
+                DeviceId = placed.DeviceId ?? ""
+            });
         }
 
         foreach (var d in Devices)
@@ -777,7 +836,7 @@ public sealed class FloorPlanDocument
                     $"wall_floor_{index}",
                     "",
                     poly,
-                    new SKColor(0xBF, 0xB7, 0xA8),   // 比样张地板压暗一档，整片铺开时不会发白
+                    new SKColor(0xB8, 0xC0, 0xCB),   // 冷灰板：和样板间地板同一档，整片铺开不偏暖
                     FloorPattern.Wood,
                     false));
             }
@@ -787,13 +846,15 @@ public sealed class FloorPlanDocument
     }
 
     /// <summary>
-    /// 到顶柜：衣柜、书架这类贴着层高做的柜子。它们的高度不写死，
+    /// 到顶柜：衣柜、书架、餐边柜、鞋柜这类贴着层高做的柜子。它们的高度不写死，
     /// 落场时按当前层高给，改层高时跟着一起变。
     /// </summary>
     public static bool IsFullHeightCabinet(string? kind) =>
         !string.IsNullOrWhiteSpace(kind)
         && (kind.Equals(nameof(FurnitureKind.Wardrobe), StringComparison.OrdinalIgnoreCase)
-            || kind.Equals(nameof(FurnitureKind.Bookshelf), StringComparison.OrdinalIgnoreCase));
+            || kind.Equals(nameof(FurnitureKind.Bookshelf), StringComparison.OrdinalIgnoreCase)
+            || kind.Equals(nameof(FurnitureKind.Sideboard), StringComparison.OrdinalIgnoreCase)
+            || kind.Equals(nameof(FurnitureKind.ShoeCabinet), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// 把家具从墙里推出来：只处理「半个墙厚」级别的浅重叠（贴在墙中线上放好的那种），
@@ -878,7 +939,17 @@ public sealed class FloorPlanDocument
         doc.RoomLabels ??= new();
         SeedLabelsFromRoomNames(doc);
         doc.MigrateLegacyFurnitureOrientation();
+        doc.MigrateCounterTop();
         return doc;
+    }
+
+    /// <summary>老方案里一台橱柜可以同时带水槽和灶台；现在一台只放一样，这里按水槽优先收成单选。</summary>
+    private void MigrateCounterTop()
+    {
+        foreach (var f in Furniture)
+        {
+            if (f.SinkAt >= 0 && f.StoveAt >= 0) f.StoveAt = -1;
+        }
     }
 
     /// <summary>
@@ -1023,9 +1094,8 @@ public sealed class FloorPlanDocument
     }
 
     /// <summary>
-    /// 样板间第一次修订：主卧 / 次卧 / 厨房 / 卫生间 / 儿童房原来只是两段墙之间的空档，
-    /// 3D 里一扇室内门都生不出来；这里把两段并回一整面墙，中间留真正的门洞。
-    /// 只认原始那套墙线，用户自己编辑过的地方不动；改完返回 true。
+    /// 样板间的迭代修订：补回室内门洞、把横放的茶几转正；阳台窗帘从客厅和阳台之间挪到阳台外窗两侧，
+    /// 客厅电视抬到壁挂高度并贴回墙面。只认原始那套尺寸，用户自己编辑过的地方不动；改完返回 true。
     /// </summary>
     private static bool UpgradeBuiltInShowroom(FloorPlanDocument doc)
     {
@@ -1048,6 +1118,33 @@ public sealed class FloorPlanDocument
             f.Y = 6.80;
             f.W = 0.55;
             f.D = 0.85;
+            changed = true;
+        }
+
+        // 阳台窗帘：原来挂在客厅与阳台的交界处（y≈10.1），像一道帘子把阳台隔成两半；
+        // 挪到阳台外窗两侧，按左右重新排开。只认原来那一对位置，自己挪过的帘子不动。
+        var balconyCurtains = doc.Furniture
+            .Where(f => string.Equals(f.Kind, "Curtain", StringComparison.Ordinal)
+                        && f.Y > 9.9 && f.Y < 10.35
+                        && f.X > 3.9 && f.X < 6.2)
+            .OrderBy(f => f.X)
+            .ToList();
+        for (var i = 0; i < balconyCurtains.Count && i < 2; i++)
+        {
+            balconyCurtains[i].X = i == 0 ? 3.60 : 6.50;
+            balconyCurtains[i].Y = 11.28;
+            changed = true;
+        }
+
+        // 客厅电视：底边原来只有 0.40m，还带着一根悬空的底座；抬到壁挂高度，背面也贴回墙面。
+        foreach (var f in doc.Furniture)
+        {
+            if (!string.Equals(f.Kind, "Tv", StringComparison.Ordinal)) continue;
+            if (Math.Abs(f.X - 3.55) > 0.02 || Math.Abs(f.Y - 6.52) > 0.02) continue;
+            if (Math.Abs(f.W - 0.05) > 0.02 || Math.Abs(f.D - 1.35) > 0.02) continue;
+            f.X = 3.47;
+            f.Y = 6.60;
+            f.Z = 0.75;
             changed = true;
         }
 

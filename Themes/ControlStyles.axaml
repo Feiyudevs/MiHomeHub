@@ -2078,14 +2078,14 @@
         <!-- ======== 弹窗基类 DialogPopup：遮罩 + 居中卡片 + 标题栏 + 可滚动正文 ======== -->
         <!-- 卡片四周 1px 描边用 WindowLineBrush：和主窗口卡片是同一条「窗口边」，别处不再另配一档颜色 -->
         <Style Selector="Border.DialogCard">
-            <Setter Property="Background" Value="{DynamicResource DrawerBgBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource PopupBgBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource WindowLineBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="24"/>
+            <Setter Property="CornerRadius" Value="{DynamicResource WindowDialogRadius}"/>
             <!-- 投影这里不能开 ClipToBounds：Avalonia 的 BoxShadow 画在控件自己的绘制上下文里，
                  开了就被自己的边界裁光。裁切下移到卡片内层的 Grid（它铺满卡片内容区，效果等价）。
-                 模糊 40 + 下偏 16 → 左右需 40、上 24、下 56 留白，独立弹窗窗体按四周 58 留边 -->
-            <Setter Property="BoxShadow" Value="0 16 40 0 #3311182B"/>
+                 数值在 Themes/WindowTokens.axaml（与四周 58 留白配套） -->
+            <Setter Property="BoxShadow" Value="{DynamicResource WindowDialogShadow}"/>
         </Style>
         <Style Selector="ctl|DialogPopup">
             <Setter Property="IsVisible" Value="{Binding IsOpen, RelativeSource={RelativeSource Self}}"/>

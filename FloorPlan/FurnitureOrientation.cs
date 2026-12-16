@@ -1,7 +1,7 @@
 namespace MiHomeHub.FloorPlan;
 
 /// <summary>家具在平面上的本地方向：Width 沿本体正面宽度，Depth 从背面指向正面。</summary>
-public readonly record struct FurnitureOrientationInfo(double Width, double Depth, int Angle);
+public readonly record struct FurnitureOrientationInfo(double Width, double Depth, int Angle, bool WidthAlongX);
 
 /// <summary>
 /// 家具朝向只分「正面 / 反面」：不交换 W / D，也不改变占地，只决定门、靠背、屏幕落在哪一侧。
@@ -33,7 +33,7 @@ public static class FurnitureOrientation
         // 基准正面：宽沿 X 时朝下（+Y），宽沿 Y 时朝右（+X）。
         var baseAngle = widthAxisIsX ? 0 : 270;
         var angle = flipped ? (baseAngle + 180) % 360 : baseAngle;
-        return new FurnitureOrientationInfo(width, depth, angle);
+        return new FurnitureOrientationInfo(width, depth, angle, widthAxisIsX);
     }
 
     /// <summary>朝向角对应的世界正面法线：0 下 / 90 左 / 180 上 / 270 右。</summary>

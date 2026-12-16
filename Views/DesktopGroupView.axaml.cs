@@ -577,6 +577,8 @@ public partial class DesktopGroupView : UserControl
         if (!point.Properties.IsLeftButtonPressed) return;
         if (DataContext is not DesktopZoneVm vm || (!vm.IsMedia && !vm.IsAc && !vm.IsCamera)) return;
         if (IsOnHeaderButton(e.Source)) return;
+        // 监控画面上的按住只归画面自己（放大后平移）：不再拖着整块分区走
+        if (IsCameraSurface(e.Source as Visual)) return;
 
         _bodyPressed = true;
         _bodyMoved = false;
@@ -593,6 +595,16 @@ public partial class DesktopGroupView : UserControl
         {
             if (visual is Button or ToggleButton or Slider or TextBox or OptionPicker) return true;
             if (visual is DesktopGroupView) break;
+        }
+        return false;
+    }
+
+    /// <summary>按下落在监控画面里：这一下只服务于画面自己的缩放平移，不算拖动分区。</summary>
+    private static bool IsCameraSurface(Visual? source)
+    {
+        for (var visual = source; visual is not null and not DesktopGroupView; visual = visual.GetVisualParent())
+        {
+            if (visual is CameraFrameView) return true;
         }
         return false;
     }

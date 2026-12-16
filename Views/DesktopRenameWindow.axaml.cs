@@ -27,6 +27,9 @@ public partial class DesktopRenameWindow : Window
     /// <summary>浮层紧凑高度（DIP）：CJK 名称文字墨迹约 14，配 LineHeight 15 后贴字面即可。</summary>
     private const double BoxHeightDip = 18;
 
+    /// <summary>窗口四周留白（DIP）：与菜单档一致，投影画在这圈里，贴边就会被窗口裁成硬边。</summary>
+    private const double GutterDip = 12;
+
     private PixelRect _anchor;
     private DateTime _openedAt;
     private bool _closing;
@@ -56,15 +59,16 @@ public partial class DesktopRenameWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
 
-        // Show 之后才知道真实缩放：宽度按名称实际宽度给，高度固定紧凑、以文字中心对齐
+        // Show 之后才知道真实缩放：宽度按名称实际宽度给，高度固定紧凑、以文字中心对齐；
+        // 两者都要加上四周留白（留白在窗口里、卡片之外）
         var scale = RenderScaling > 0 ? RenderScaling : 1;
-        Width = Math.Clamp(_anchor.Width / scale + PadDip * 2, 72, 240);
-        Height = BoxHeightDip;
+        Width = Math.Clamp(_anchor.Width / scale + PadDip * 2, 72, 240) + GutterDip * 2;
+        Height = BoxHeightDip + GutterDip * 2;
 
         var anchorCenterY = _anchor.Y + _anchor.Height / 2.0;
         Position = new PixelPoint(
-            _anchor.X - (int)Math.Round(PadDip * scale),
-            (int)Math.Round(anchorCenterY - BoxHeightDip * scale / 2.0));
+            _anchor.X - (int)Math.Round((PadDip + GutterDip) * scale),
+            (int)Math.Round(anchorCenterY - Height * scale / 2.0));
 
         Dispatcher.UIThread.Post(() =>
         {

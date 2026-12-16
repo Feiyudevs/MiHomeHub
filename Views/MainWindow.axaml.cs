@@ -23,7 +23,7 @@ using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Views;
 
-public partial class MainWindow : CustomWindow
+public partial class MainWindow : SurfaceWindow
 {
     // 上次运行时保存的位置与大小，等到窗口显示后再生效
     private WindowPlacementStore.Placement? _savedPlacement;
@@ -227,7 +227,8 @@ public partial class MainWindow : CustomWindow
             return;
         }
         e.Cancel = true;
-        Hide();
+        // 和系统窗体一样先缩小淡出，动画结束再真正收进托盘
+        PlayWindowExit();
         Vm?.PausePolling();
         // 内容不在这里拆：见 UpdateMainContentLifetime / ContentKeepAlive。
         // 立刻拆树 + 立即压工作集会跑两轮压缩 GC，正好卡在用户点托盘图标的时候；
@@ -666,10 +667,21 @@ public partial class MainWindow : CustomWindow
     /// 只会改变几何，所以以几何为准，避免 _isMaximized 卡住后普通边界再也不更新。
     /// 2 DIP 容差是设备像素取整误差。
     /// </summary>
-    private bool IsOnMaximizedBounds() =>
-        Position == _maximizedPosition
-        && Math.Abs(Width - _maximizedSize.Width) <= 2
-        && Math.Abs(Height - _maximizedSize.Height) <= 2;
+    private bool IsOnMaximizedBounds()
+    {
+        if (Position == _maximizedPosition && Math.Abs(Width - _maximizedSize.Width) <= 2
+            && Math.Abs(Height - _maximizedSize.Height) <= 2) return true;
+
+        // 修改系统缩放后，同一个工作区的 DIP 尺寸会变化。仍铺满时保留还原前的普通边界。
+        if (!UseShadowHost || Screens.ScreenFromWindow(this) is not { } screen) return false;
+        var work = screen.WorkingArea;
+        if (screen.Scaling <= 0 || work.Width <= 0 || work.Height <= 0 || Position != work.Position
+            || Math.Abs(Width - work.Width / screen.Scaling) > 2
+            || Math.Abs(Height - work.Height / screen.Scaling) > 2) return false;
+        _maximizedPosition = Position;
+        _maximizedSize = new Size(Width, Height);
+        return true;
+    }
 
     /// <summary>
     /// 还原到普通尺寸。
@@ -788,29 +800,17 @@ public partial class MainWindow : CustomWindow
     }
 
     /// <summary>
-    /// 把内容级圆角 / 投影留白对齐到 <see cref="CustomWindow"/> 的当前生效值。
-    /// 两层 Border 必须同步：投影层与裁切层分开，投影才不会被 ClipToBounds 裁成硬边。
+    /// 外壳三层（投影 / 卡片 / 裁剪）的留白与圆角由 <see cref="SurfaceWindow"/> 统一同步，
+    /// 这里只补一件主窗专属的事：留白一变，内容画布就得重算（画布 = 客户区 − 两侧留白）。
+    ///
+    /// 之前只在 SizeChanged 里同步，而还原最大化时窗口尺寸与留白是分两步写的
+    /// （SetSurfaceBounds 的 WM_SIZE 是同步回来的，那一刻留白还是最大化的 0），
+    /// 结果画布按「客户区 − 0」算大一整圈，内容被居中裁掉四周 —— 用户看到的就是
+    /// 「最大化再恢复后标题栏跑出卡片、右边和下边被切掉」。排到布局之后补一次。
     /// </summary>
     protected override void OnSurfaceGeometryChanged()
     {
-        var margin = new Thickness(EffectiveShadowMargin);
-        var radius = new CornerRadius(EffectiveCornerRadius);
-        // 内容裁剪层比外轮廓小一个描边宽度：1 位裁剪掩膜的硬台阶落在描边内侧的同色背景上，看不见。
-        var innerRadius = new CornerRadius(System.Math.Max(0d, EffectiveCornerRadius - 1d));
-
-        SurfaceShadow.Margin = margin;
-        SurfaceShadow.CornerRadius = radius;
-        SurfaceShadow.IsVisible = EffectiveShadowMargin > 0;
-
-        RootSurface.Margin = margin;
-        RootSurface.CornerRadius = radius;
-        SurfaceClip.CornerRadius = innerRadius;
-
-        // 留白一变，内容画布就得重算：画布 = 客户区 − 两侧留白。
-        // 之前只在 SizeChanged 里同步，而还原最大化时窗口尺寸与留白是分两步写的
-        //（SetSurfaceBounds 的 WM_SIZE 是同步回来的，那一刻留白还是最大化的 0），
-        // 结果画布按「客户区 − 0」算大一整圈，内容被居中裁掉四周 —— 用户看到的就是
-        // 「最大化再恢复后标题栏跑出卡片、右边和下边被切掉」。排到布局之后补一次。
+        base.OnSurfaceGeometryChanged();
         Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Background);
     }
 
@@ -824,11 +824,12 @@ public partial class MainWindow : CustomWindow
     /// </summary>
     protected override void OnResizeInteractionChanged(bool resizing)
     {
+        // 投影层由基类负责临时摘掉 / 补回，这里只管主窗自己的页面蒙版
+        base.OnResizeInteractionChanged(resizing);
         if (resizing)
         {
             if (_resizeLite) return;
             _resizeLite = true;
-            SurfaceShadow.IsVisible = false;
             if (PageCarousel is { } liteCarousel)
             {
                 _resizePageMask = liteCarousel.OpacityMask;
@@ -840,7 +841,6 @@ public partial class MainWindow : CustomWindow
         if (_resizeLite)
         {
             _resizeLite = false;
-            SurfaceShadow.IsVisible = EffectiveShadowMargin > 0;
             // 不还原旧蒙版：窗口尺寸变了，蒙版的渐变端点是按旧高度拼的。由它按当前滚动位置重挂一次。
             _resizePageMask = null;
             SyncPageTopFade();
@@ -849,9 +849,94 @@ public partial class MainWindow : CustomWindow
         QueueCaptureNormalBounds();
     }
 
+    /// <summary>
+    /// 窗体入场：卡片从小放大，影子窗同节奏一起亮起来。
+    /// 只动窗体（卡片透明度 / 缩放），里面的页面另有各自的入场动画。
+    /// 收起态当场摆好，淡入排到这一帧渲染之前 —— 先 Show 再归零的话第一帧会整块亮一遍。
+    /// </summary>
+    private void QueueWindowEntrance()
+    {
+        SnapSurfaceToEnter();
+        PrepareShadowEntrance();
+        Dispatcher.UIThread.Post(() =>
+        {
+            PlaySurfaceEntrance();
+            PlayShadowEntrance();
+        }, DispatcherPriority.Render);
+    }
+
+    // ================= 窗体收起动画（关窗进托盘 / 最小化） =================
+
+    /// <summary>收起动画时长，与 SurfaceWindow / ShadowWindow 的入场同一个数。</summary>
+    private static readonly TimeSpan WindowExitDuration = TimeSpan.FromMilliseconds(190);
+
+    private IDisposable? _windowShrinkTimer;
+    private bool _windowShrinking;
+
+    /// <summary>收进托盘：先像系统窗体那样缩小淡出，动画结束再真正 Hide。</summary>
+    private void PlayWindowExit() => PlayWindowShrink(Hide);
+
+    /// <summary>最小化：同样先缩小淡出，动画结束再真的收到任务栏。</summary>
+    private void PlayWindowMinimize() => PlayWindowShrink(() => WindowState = WindowState.Minimized);
+
+    /// <summary>
+    /// 窗口「收起来」的统一动画：卡片缩小淡出、影子跟着缩。
+    /// 这期间窗口还看得见，点托盘 / 重复启动唤回会走 <see cref="CancelWindowShrink"/> 把这次收起撤掉。
+    /// </summary>
+    private void PlayWindowShrink(Action finish)
+    {
+        if (_windowShrinking || _presentingHiddenFrame) return;
+        if (!IsVisible)
+        {
+            finish();
+            return;
+        }
+
+        _windowShrinking = true;
+        // 先把「动画播完再收」排上，动画本身出任何岔子都不会让窗口滞留
+        _windowShrinkTimer = DispatcherTimer.RunOnce(() =>
+        {
+            _windowShrinkTimer = null;
+            if (!_windowShrinking) return;
+            _windowShrinking = false;
+            finish();
+        }, WindowExitDuration);
+        PlaySurfaceExit();
+        PlayShadowExit();
+    }
+
+    /// <summary>取消正在播的收起动画：用户刚把窗口叫回来，别把播完的动画真的收掉。</summary>
+    internal void CancelWindowShrink()
+    {
+        if (!_windowShrinking) return;
+        _windowShrinking = false;
+        _windowShrinkTimer?.Dispose();
+        _windowShrinkTimer = null;
+        // 从当前的缩小态弹回原尺寸；直接落回终值会显得硬切
+        PlaySurfaceEntrance();
+        PlayShadowEntrance();
+        Vm?.ResumePolling();
+    }
+
+    /// <summary>最小化按钮 / Win+↓ / 任务栏菜单：先播收起动画，结束再真正最小化。</summary>
+    protected override bool OnMinimizeRequested()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized) return false;
+        PlayWindowMinimize();
+        return true;
+    }
+
     /// <summary>系统（Win+↑、贴边）发起的最大化同样会溢出屏幕，转成自己实现的铺满工作区。</summary>
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
+        // 从最小化恢复：同样先摆回收起态，等这一帧渲染前再淡回来。
+        // 必须赶在基类处理 WindowState 之前 —— 基类在同一步里就会把影子窗叫上屏。
+        var restoring = change.Property == WindowStateProperty
+                        && change.GetOldValue<WindowState>() == WindowState.Minimized
+                        && change.GetNewValue<WindowState>() == WindowState.Normal
+                        && IsVisible && !_presentingHiddenFrame;
+        if (restoring) QueueWindowEntrance();
+
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty || change.Property == WindowStateProperty)
         {
@@ -870,6 +955,9 @@ public partial class MainWindow : CustomWindow
                 // 记下收起时刻：macOS 的「激活即唤回」要避开用户刚关窗的那几秒
                 LastHiddenUtc = DateTime.UtcNow;
                 Vm?.PausePolling();
+                // 收起动画把卡片缩到了 0：窗口看不见时复位，之后任何路径再显示都不会是空白
+                _windowShrinking = false;
+                ResetSurfaceEntrance();
             }
         }
         if (change.Property == WindowStateProperty)
@@ -878,6 +966,9 @@ public partial class MainWindow : CustomWindow
             if (WindowState == WindowState.Minimized)
             {
                 Vm?.PausePolling();
+                // 收起动画已经把卡片缩到透明：这里复位，恢复时任何路径都不会是空白
+                _windowShrinking = false;
+                ResetSurfaceEntrance();
                 return;
             }
             // 从最小化恢复：重启状态轮询
@@ -977,10 +1068,15 @@ public partial class MainWindow : CustomWindow
     {
         if (WindowState != WindowState.Normal) return;
         if (_isMaximized && IsOnMaximizedBounds()) return;
-        _isMaximized = false;
         if (double.IsNaN(Width) || Width <= 0 || double.IsNaN(Height) || Height <= 0) return;
         // 离谱的尺寸不进「普通边界」：否则它会被还原时原样写回平台，继续滚雪球
         if (!WindowSizeLimits.IsSane(Width, Height)) return;
+        // 系统贴边或换屏退出自定义最大化时也要恢复圆角和投影。
+        if (_isMaximized)
+        {
+            _isMaximized = false;
+            SetSurfaceMaximized(false);
+        }
         // 借用别的屏期间用户自己挪了窗口 = 重新安家，此后这个位置就是它的家，照旧写盘
         if (_isExiled && Position != _exiledPosition) _isExiled = false;
         _normalPosition = Position;
@@ -1110,7 +1206,7 @@ public partial class MainWindow : CustomWindow
         }
     }
 
-    private void OnMinClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    private void OnMinClick(object? sender, RoutedEventArgs e) => PlayWindowMinimize();
 
     private void OnMaxClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
 
@@ -1191,6 +1287,9 @@ public partial class MainWindow : CustomWindow
         if (FloorPlanHost is not { } host || FloorPlanWorkspace is not { } workspace) return;
         Vm?.CloseOverlaysCommand.Execute(null);
         host.IsVisible = true;
+        // 3D 里的灯 / 设备圆点读的是设备缓存：进页先补一拍真机回读，
+        // 免得刚落地的那一屏还是上一次轮询的旧状态。
+        Vm?.RequestZoneRefresh(includeMetrics: false);
         workspace.Open(page);
     }
 

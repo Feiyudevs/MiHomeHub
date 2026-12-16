@@ -28,7 +28,7 @@
                     <TextBlock Classes="Hint Sub" FontSize="11" Text="下发指令的音箱" />
                 </StackPanel>
                 <!-- 下拉吃掉标题右侧整条剩余宽度（.wide 让触发器铺满），不再按内容宽右对齐 -->
-                <ctl:OptionPicker Grid.Column="2" Classes="wide" VerticalAlignment="Center"
+                <ctl:OptionPicker Grid.Column="2" x:Name="SpeakerPicker" Classes="wide" VerticalAlignment="Center"
                                   ToolTip.Tip="切换下发指令的音箱"
                                   Options="{Binding SpeakerOptions}"
                                   SelectedValue="{Binding SelectedSpeakerValue, Mode=TwoWay}" />

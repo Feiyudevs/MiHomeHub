@@ -11,6 +11,8 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 
 const query = new URLSearchParams(location.search);
 const embedded = query.get('embed') === '1';
+// 家具体验馆：和户型共用同一套渲染，只换页面级样式与说明文案。
+const galleryView = query.get('view') === 'gallery';
 const DEFAULT_CEILING = 2.7;
 
 interface HostBridge {
@@ -52,6 +54,7 @@ const deviceRange = $<HTMLInputElement>('deviceRange');
 const deviceValue = $<HTMLSpanElement>('deviceValue');
 const fileInput = $<HTMLInputElement>('fileInput');
 const toast = $<HTMLDivElement>('toast');
+const hint = $<HTMLDivElement>('hint');
 const dropMask = $<HTMLDivElement>('dropMask');
 const previewChip = $<HTMLDivElement>('previewChip');
 const previewGate = $<HTMLDivElement>('previewGate');
@@ -249,6 +252,12 @@ const ICON_LABELS: Record<string, string> = {
   Sensor: '传感器',
   Vacuum: '扫地机',
   Appliance: '电器',
+  Projector: '投影仪',
+  Screen: '幕布',
+  Computer: '电脑',
+  Tv: '电视',
+  AirPurifier: '空气净化器',
+  Socket: '插座',
 };
 
 function deviceLabel(device: PlanDevice): string {
@@ -434,6 +443,14 @@ document.addEventListener(
 
 async function boot(): Promise<void> {
   if (embedded) document.body.classList.add('embed');
+  if (galleryView) {
+    // 家具体验馆：同一套渲染，只把户型专属的设置项收起来，换个只做陈列的说明。
+    document.body.classList.add('gallery');
+    previewChip.textContent = '家具体验馆 · 只做陈列，不控制设备';
+    // 展馆里列的是展区，不是房间
+    const dockTitle = document.querySelector('#roomDock .room-dock-head span');
+    if (dockTitle) dockTitle.textContent = '展区';
+  }
   // 遮罩已经在 HTML 里、样式也内联好了，这里再确认一次文案，然后等首帧真正画出来。
   showLoading('正在搭建 3D 户型');
   await nextPaint();
@@ -522,7 +539,7 @@ function syncPreviewUi(): void {
 }
 
 function showPreviewGate(): void {
-  if (!previewOnly || previewGateSeen) return;
+  if (!previewOnly || previewGateSeen || galleryView) return;
   previewGateSeen = true;
   writeStored(STORAGE_PREVIEW_GATE, '1');
   previewGate.classList.add('show');
@@ -599,14 +616,17 @@ function bindUi(): void {
   });
 
   overviewRange.addEventListener('input', () => {
-    overviewDistance = clampNumber(Number(overviewRange.value), 0.7, 1.6);
+    const next = clampNumber(Number(overviewRange.value), 0.7, 1.6);
+    const factor = next / overviewDistance;
+    overviewDistance = next;
     overviewValue.textContent = `${overviewDistance.toFixed(2)}×`;
+    // 拖动过程中就推拉镜头：只看当前视角远近，松手时不再整屏跳一下。
+    if (Math.abs(factor - 1) > 0.0001) viewer?.scaleDistance(factor);
   });
 
   overviewRange.addEventListener('change', () => {
     writeStored(STORAGE_OVERVIEW, overviewDistance.toFixed(2));
     viewer?.setOverviewDistance(overviewDistance);
-    viewer?.resetView(true);
   });
 
   deviceRange.addEventListener('input', () => {
@@ -672,6 +692,12 @@ function bindUi(): void {
     syncHeightUi(applied);
   });
 
+  // 松手后把层高回给宿主落盘；拖动过程中只更新画面，不反复发消息。
+  cutRange.addEventListener('change', () => {
+    const next = Number(cutRange.value);
+    if (Number.isFinite(next)) postToHost({ type: 'wallHeight', value: next });
+  });
+
   btnOpen.addEventListener('click', () => {
     setSettingsOpen(false);
     fileInput.click();
@@ -726,11 +752,13 @@ function bindHostBridge(): void {
       type?: string;
       night?: boolean;
       on?: boolean;
+      ok?: boolean;
       mode?: string;
       value?: number;
       states?: Record<string, boolean>;
       curtains?: Record<string, Record<string, number>>;
       json?: unknown;
+      text?: string;
     };
 
     switch (message.type) {
@@ -761,8 +789,15 @@ function bindHostBridge(): void {
         locked25D = !!message.on;
         viewer?.setLock25D(locked25D);
         break;
+      case 'hint':
+        // 底部操作提示由宿主给文案：锁定 2.5D 时换成只能平移的那一句。
+        if (typeof message.text === 'string' && message.text) hint.textContent = message.text;
+        break;
       case 'wallHeight':
-        if (typeof message.value === 'number') viewer?.setCeilingHeight(message.value);
+        if (typeof message.value === 'number') {
+          const applied = viewer?.setCeilingHeight(message.value) ?? message.value;
+          syncHeightUi(applied);
+        }
         break;
       case 'reset':
         viewer?.focusRoom(null);
@@ -771,6 +806,22 @@ function bindHostBridge(): void {
       case 'deviceStates':
         // 真实控制下接受真机回读：本地点击后的状态由宿主轮询回来的实际值校正。
         if (realControl && !previewOnly) viewer?.setDeviceStates(message.states ?? {});
+        break;
+      case 'demoStates':
+        // 样板间的一键灯控：宿主已经把演示灯态翻好，直接对齐圆点和房间暖光。
+        viewer?.setDeviceStates(message.states ?? {});
+        break;
+      case 'allLights':
+        // 一键全开 / 全关灯的结果提示；有个别灯没响应时如实说明。
+        showToast(
+          message.ok === false
+            ? message.on
+              ? '有些灯没能打开，已按真机状态对齐'
+              : '有些灯没能关上，已按真机状态对齐'
+            : message.on
+              ? '所有灯已打开'
+              : '所有灯已关闭',
+        );
         break;
       case 'curtainStates':
         if (realControl && !previewOnly) viewer?.setCurtainPositions(message.curtains ?? {});

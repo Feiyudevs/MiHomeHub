@@ -113,6 +113,31 @@ function furnitureOrientation(kind: string, w: number, d: number, flipped: boole
 }
 
 /**
+ * 嵌入式电器占掉柜门的位置：返回这台柜体横向被电器占住的区间（柜体本地 X，米）。
+ * 编辑器里把洗碗机之类拖到柜子上就自动对齐进柜内，柜门在 3D 里让出这一段，
+ * 否则门板会从电器正面「穿」出来，看着像柜门长在机器上。
+ */
+function builtInSpans(host: PlanFurniture, all: PlanFurniture[]): Array<[number, number]> {
+  if (!all.length) return [];
+  const spans: Array<[number, number]> = [];
+  const hostCx = host.X + host.W / 2;
+  if (Math.abs(host.Angle || 0) > 1) return [];
+  for (const g of all) {
+    if (g === host) continue;
+    if (g.Kind !== 'Dishwasher') continue;
+    if (Math.abs(g.Angle || 0) > 1) continue;
+    // 高度差得太多说明不是同一层柜子
+    if (Math.abs((g.Z || 0) - (host.Z || 0)) > 0.45) continue;
+    const gCx = g.X + g.W / 2;
+    const gCy = g.Y + g.D / 2;
+    if (gCx < host.X - 0.06 || gCx > host.X + host.W + 0.06) continue;
+    if (gCy < host.Y - 0.06 || gCy > host.Y + host.D + 0.06) continue;
+    spans.push([gCx - g.W / 2 - hostCx, gCx + g.W / 2 - hostCx]);
+  }
+  return spans;
+}
+
+/**
  * 把一件家具变成真正的 3D 体块。原点在占地中心、地面高度，
  * 宽度沿 X，进深沿 Z，正面朝 +Z（床头顶 -Z、沙发靠背 -Z）。
  */
@@ -131,6 +156,12 @@ function isWallMounted(f: PlanFurniture): boolean {
     case 'GasWaterHeater':
     case 'ElectricWaterHeater':
     case 'RangeHood':
+    case 'WallCabinet':
+    case 'MirrorCabinet':
+    case 'ShowerHead':
+    // 风管机、灯带是贴顶的：层高一改就跟着上下走，不会被留在半空
+    case 'CeilingAc':
+    case 'LightStrip':
       return true;
     case 'Tv':
       // 带底座的电视是落地摆件，只有 Z 抬起来的才是壁挂
@@ -140,25 +171,60 @@ function isWallMounted(f: PlanFurniture): boolean {
   }
 }
 
+/** 能在编辑器里绑设备点位的灯具：3D 里按绑定设备的开关态亮灭。 */
+const LAMP_KINDS = new Set(['LightStrip', 'PendantLamp', 'FloorLamp', 'TableLamp']);
+
+/**
+ * 到顶柜：存档高度按「贴存档层高」记（剖切样张里就是 1.05m），3D 把墙拉到设定层高时
+ * 它们要跟着一起长、顶到墙顶，不能按普通家具的真实尺寸封顶缩放。
+ */
+export const FULL_HEIGHT_KINDS = new Set(['Wardrobe', 'Bookshelf', 'Sideboard', 'ShoeCabinet']);
+
+/** 贴着墙顶装的件：存的高度到过户型墙顶就当它本来就是要贴顶的。 */
+function isFlushCeiling(kind: string): boolean {
+  return kind === 'LightStrip' || kind === 'CeilingAc';
+}
+
 export function buildFurniture(
   f: PlanFurniture,
   mats: Materials,
   wallHeight: number,
   verticalScale = 1,
+  all: PlanFurniture[] = [],
+  planTop = wallHeight,
 ): THREE.Group {
   const group = new THREE.Group();
   // 朝向只分正面 / 反面：W / D 是世界包围盒，翻转不交换；只换门、靠背、屏幕所在的一侧。
   const orient = furnitureOrientation(f.Kind, f.W, f.D, Boolean(f.Flipped));
   const W = orient.width;
   const D = orient.depth;
-  const H = f.H * verticalScale;
+  const scaledH = f.H * verticalScale;
+  // 到顶柜跟墙一起拉到设定层高；老方案里存过真实尺寸（如 2m 衣柜）的压回墙内，别穿出天花
+  const H = FULL_HEIGHT_KINDS.has(f.Kind) ? Math.min(scaledH, wallHeight) : scaledH;
+  // 贴顶件（灯带、风管机）存的 Z 就是「户型墙顶下沿」：老方案层高按剖切值记（1.05 m），
+  // 默认高度又被 1.6 m 下限顶到墙外，而 3D 是按设定层高（2.7 m）拉墙的，直接用 Z 会悬在半空。
+  // 只要存的高度到过户型墙顶，就直接贴到 3D 墙顶下沿。
+  const flushTop = isFlushCeiling(f.Kind) && planTop > 0.5 && (f.Z || 0) >= planTop - 0.12;
   // 挂墙件的安装高度也跟着层高走，但别顶穿墙顶（层高压到 1m 时空调得跟着往下缩）
   const mountZ = isWallMounted(f)
-    ? Math.max(0, Math.min((f.Z || 0) * verticalScale, wallHeight - H))
+    ? Math.max(0, Math.min(flushTop ? wallHeight - H : (f.Z || 0) * verticalScale, wallHeight - H))
     : f.Z || 0;
   group.position.set(f.X + f.W / 2, mountZ, f.Y + f.D / 2);
-  group.rotation.y = THREE.MathUtils.degToRad(-orient.angle);
+  // 默认朝向 + 编辑器里转的角度一起算：和 2D 平面上的姿态保持一致
+  group.rotation.y = THREE.MathUtils.degToRad(-(orient.angle + (f.Angle || 0)));
   group.userData.kind = f.Kind;
+
+  // 绑了设备点位的灯具自带一份灯泡和灯罩材质：开关只动这一件，
+  // 不会把全屋的灯一起点亮或熄灭，夜里关掉的灯罩也不会自己发亮。
+  const boundLamp = LAMP_KINDS.has(f.Kind) && Boolean(f.DeviceId);
+  const bulbMat = boundLamp ? mats.bulb.clone() : mats.bulb;
+  const shadeMat = boundLamp ? mats.lampShade.clone() : mats.lampShade;
+  if (boundLamp) {
+    bulbMat.userData = { ...bulbMat.userData, deviceBulb: true };
+    group.userData.deviceId = f.DeviceId;
+    group.userData.bulbMat = bulbMat;
+    group.userData.shadeMat = shadeMat;
+  }
 
   // 家具颜色不读户型里存的原色：所有方案、所有家具都按同一套色板出图，
   // 木作收在浅灰米色里，织物统一成冷蓝灰，不会再出现一套偏黄、一套偏灰。
@@ -168,8 +234,8 @@ export function buildFurniture(
   const paleWood = mats.wood(FURNITURE.woodLight);
   const panel = mats.wood(FURNITURE.panel);
   const bedSoft = mats.fabric(FURNITURE.bedding);
-  const rugMat = mats.fabric(FURNITURE.rug);
-  const rugInner = mats.fabric(FURNITURE.rugInner);
+  const rugMat = mats.rug(FURNITURE.rug);
+  const rugInner = mats.rug(FURNITURE.rugInner);
   const white = mats.white;
   const metal = mats.metal;
   const dark = mats.metalDark;
@@ -199,8 +265,8 @@ export function buildFurniture(
     case 'Nightstand': {
       rbox(group, W, H * 0.92, D, paleWood, 0, H * 0.46, 0, 0.03);
       box(group, W * 0.94, 0.02, D * 0.94, white, 0, H * 0.93, 0);
+      // 无把手：只留一道抽屉缝
       box(group, W * 0.78, 0.012, 0.01, dark, 0, H * 0.62, D / 2 + 0.005);
-      cyl(group, 0.018, 0.018, 0.01, metal, 0, H * 0.75, D / 2 + 0.012, 10).rotation.x = Math.PI / 2;
       break;
     }
 
@@ -210,7 +276,6 @@ export function buildFurniture(
       for (let i = 0; i < 3; i += 1) {
         const y = H * (0.2 + i * 0.24);
         box(group, W * 0.88, H * 0.18, 0.012, panel, 0, y, D / 2 + 0.006);
-        cyl(group, 0.014, 0.014, 0.01, metal, 0, y, D / 2 + 0.016, 8).rotation.x = Math.PI / 2;
       }
       for (const sx of [-1, 1]) leg(group, dark, sx * (W / 2 - 0.05), D / 2 - 0.06, 0.08, 0.018);
       break;
@@ -233,6 +298,88 @@ export function buildFurniture(
           box(group, 0.004, ph, 0.012, mats.frame, cx + leafW / 2 + gap / 2, H * 0.5, D / 2 + 0.012);
         }
       }
+      break;
+    }
+
+    case 'Sideboard': {
+      // 餐边柜：下柜（两侧平开门 + 中间一摞抽屉）、中间开放龛（深色背板、台面出檐）、上柜门。
+      // 摆在餐厅靠墙时，龛和台面把上下两段柜门分开，不会看成一件大柜子。
+      const lowerH = Math.min(Math.max(0.62, H * 0.4), Math.max(0.55, H - 0.8));
+      const nicheH = Math.min(0.42, Math.max(0.22, H - lowerH - 0.4));
+      const upperH = Math.max(0.24, H - lowerH - nicheH);
+
+      // 门面按 0.5 m 一扇分叶：柜子变宽就加门，不是把一扇门拉长
+      const doorRun = (cx: number, runW: number, doorH: number, y: number) => {
+        const leaves = Math.max(1, Math.min(4, Math.round(runW / 0.5)));
+        const gap = 0.006;
+        const leafW = Math.max(0.06, (runW - 0.03 - gap * (leaves - 1)) / leaves);
+        for (let i = 0; i < leaves; i += 1) {
+          const dx = cx - runW / 2 + 0.015 + i * (leafW + gap) + leafW / 2;
+          box(group, leafW, doorH, 0.02, white, dx, y, D / 2 + 0.011);
+        }
+      };
+
+      // 下柜柜体 + 龛底那块伸出来的台面
+      rbox(group, W, lowerH, D, paleWood, 0, lowerH / 2, 0, 0.02);
+      box(group, W + 0.02, 0.035, D + 0.02, white, 0, lowerH + 0.0175, 0);
+
+      // 中间一摞抽屉：柜子够宽才出，窄柜还是通排柜门
+      const bankW = W >= 1.1 ? Math.min(0.62, W * 0.42) : 0;
+      if (bankW > 0) {
+        const sideW = (W - bankW) / 2;
+        doorRun(-W / 2 + sideW / 2, sideW, lowerH * 0.9, lowerH * 0.5);
+        doorRun(W / 2 - sideW / 2, sideW, lowerH * 0.9, lowerH * 0.5);
+        const drawerH = (lowerH * 0.84) / 3;
+        for (let i = 0; i < 3; i += 1) {
+          const dy = lowerH * 0.08 + drawerH * (i + 0.5);
+          box(group, bankW - 0.02, drawerH - 0.012, 0.02, panel, 0, dy, D / 2 + 0.011);
+        }
+      } else {
+        doorRun(0, W, lowerH * 0.9, lowerH * 0.5);
+      }
+
+      // 开放龛：深色背板 + 两侧立板，龛里的东西直接落在台面上
+      box(group, W, nicheH, 0.02, mats.plastic('#464c58'), 0, lowerH + nicheH / 2, -D / 2 + 0.014);
+      for (const sx of [-1, 1]) {
+        box(group, 0.022, nicheH, D, paleWood, sx * (W / 2 - 0.011), lowerH + nicheH / 2, 0);
+      }
+
+      // 上柜：一整件柜体 + 柜门，贴到层高
+      rbox(group, W, upperH, D, paleWood, 0, H - upperH / 2, 0, 0.02);
+      doorRun(0, W, upperH * 0.9, H - upperH / 2);
+      break;
+    }
+
+    case 'ShoeCabinet': {
+      // 到顶鞋柜：柜体从离地悬空一段一直做到层高，柜门上下分两段——
+      // 下段放常穿鞋，上段储物，不再是一扇两米多高的整门
+      const gapH = Math.min(0.18, Math.max(0.08, H * 0.1));
+      const bodyH = Math.max(0.4, H - gapH);
+      rbox(group, W, bodyH, D, paleWood, 0, gapH + bodyH / 2, 0, 0.02);
+      // 悬空段只留背板和一块薄底板，前面空着
+      box(group, W, gapH, 0.02, mats.plastic('#464c58'), 0, gapH / 2, -D / 2 + 0.014);
+      box(group, W, 0.02, D, paleWood, 0, 0.01, 0);
+
+      const leaves = Math.max(1, Math.min(4, Math.round(W / 0.45)));
+      const gap = 0.006;
+      const leafW = Math.max(0.06, (W - 0.03 - gap * (leaves - 1)) / leaves);
+      // 下段按放鞋的高度取（最多 1 m），上段一直接到顶
+      const lowerH = Math.min(1.0, Math.max(0.5, bodyH * 0.45));
+      const rows: Array<[number, number]> = [
+        [gapH, lowerH],
+        [gapH + lowerH, bodyH - lowerH],
+      ];
+      for (const [y0, h] of rows) {
+        if (h < 0.2) continue;
+        const doorH = h * 0.94;
+        // 无把手：上下两段之间留一道缝区分门叶
+        for (let i = 0; i < leaves; i += 1) {
+          const dx = -W / 2 + 0.015 + i * (leafW + gap) + leafW / 2;
+          box(group, leafW, doorH, 0.02, white, dx, y0 + h / 2, D / 2 + 0.011);
+        }
+      }
+      // 顶面收口板压到天花板
+      box(group, W + 0.012, 0.03, D + 0.012, white, 0, H - 0.015, 0);
       break;
     }
 
@@ -411,41 +558,198 @@ export function buildFurniture(
     }
 
     case 'KitchenCounter': {
+      // 一字型橱柜：背面贴墙（-Z），进深固定 0.62m。
       const bodyH = H - 0.04;
-      box(group, W, bodyH, D * 0.94, paleWood, 0, bodyH / 2, 0);
-      box(group, W + 0.03, 0.04, D + 0.03, white, 0, H - 0.02, 0);
-      const doors = Math.max(1, Math.min(6, Math.round(W / 0.6)));
-      for (let i = 0; i < doors; i += 1) {
-        const dw = (W - 0.08) / doors;
-        box(group, dw - 0.025, bodyH * 0.82, 0.012, panel, -W / 2 + 0.04 + dw * (i + 0.5), bodyH * 0.48, D / 2 + 0.006);
-        box(group, 0.14, 0.012, 0.012, metal, -W / 2 + 0.04 + dw * (i + 0.5), bodyH * 0.82, D / 2 + 0.02);
+      const backZ = -D / 2;
+      const mainD = Math.min(D, 0.62);
+      const mainFrontZ = backZ + mainD;
+      const mainCz = backZ + mainD / 2;
+
+      // 一段柜体：柜身 + 台面 + 门板（门朝 frontZ 那一侧）
+      // 嵌进来的电器会占掉柜门的位置，被占住的那几扇门直接不出，电器自己的面板正好补上这块。
+      const spans = builtInSpans(f, all);
+      const taken = (x: number) => spans.some(([a, b]) => x > a - 0.02 && x < b + 0.02);
+      const runBox = (cx: number, cz: number, w: number, d: number, frontZ: number, leaves: number) => {
+        box(group, w, bodyH, d * 0.94, paleWood, cx, bodyH / 2, cz);
+        box(group, w + 0.02, 0.04, d + 0.02, white, cx, H - 0.02, cz);
+        const n = Math.max(1, Math.min(6, leaves));
+        const dw = (w - 0.08) / n;
+        for (let i = 0; i < n; i += 1) {
+          const dx = cx - w / 2 + 0.04 + dw * (i + 0.5);
+          if (taken(dx)) continue;
+          box(group, dw - 0.025, bodyH * 0.82, 0.012, panel, dx, bodyH * 0.48, frontZ + 0.006);
+        }
+      };
+
+      runBox(0, mainCz, W, mainD, mainFrontZ, Math.round(W / 0.6));
+
+      // 水槽 / 灶眼：台面按宽度分三段，0 左 1 中 2 右，-1 不放
+      const slotX = (at: number) => -W / 2 + W * (at === 0 ? 0.22 : at === 1 ? 0.5 : 0.78);
+
+      if ((f.SinkAt ?? 1) >= 0) {
+        const sx = slotX(f.SinkAt ?? 1);
+        box(group, Math.min(0.55, W * 0.3), 0.02, mainD * 0.7, metal, sx, H + 0.002, mainCz);
+        box(group, Math.min(0.45, W * 0.24), 0.012, mainD * 0.52, dark, sx, H + 0.012, mainCz);
+        cyl(group, 0.018, 0.022, 0.24, metal, sx, H + 0.14, mainCz - mainD * 0.3, 10);
+        const spout = cyl(group, 0.014, 0.014, 0.2, metal, sx, H + 0.26, mainCz - mainD * 0.18, 8);
+        spout.rotation.x = Math.PI / 2;
       }
-      const sinkX = -W * 0.22;
-      box(group, Math.min(0.55, W * 0.32), 0.02, D * 0.56, metal, sinkX, H + 0.002, 0);
-      box(group, Math.min(0.45, W * 0.26), 0.012, D * 0.42, dark, sinkX, H + 0.012, 0);
-      cyl(group, 0.018, 0.022, 0.24, metal, sinkX + Math.min(0.32, W * 0.2), H + 0.14, -D * 0.12, 10);
-      const spout = cyl(group, 0.014, 0.014, 0.2, metal, sinkX + Math.min(0.32, W * 0.2), H + 0.26, -D * 0.02, 8);
-      spout.rotation.x = Math.PI / 2;
+
+      if ((f.StoveAt ?? -1) >= 0) {
+        const gx = slotX(f.StoveAt ?? -1);
+        // 灶面：一块黑色玻璃面板 + 两个灶眼
+        box(group, Math.min(0.62, W * 0.34), 0.018, mainD * 0.66, dark, gx, H + 0.008, mainCz);
+        for (const ox of [-0.16, 0.16]) {
+          cyl(group, 0.09, 0.09, 0.008, metal, gx + ox, H + 0.02, mainCz, 20);
+          cyl(group, 0.05, 0.05, 0.012, dark, gx + ox, H + 0.024, mainCz, 16);
+        }
+      }
+      break;
+    }
+
+    case 'WallCabinet': {
+      // 吊柜：薄薄的柜体挂在高处，开一扇门对面就是台面
+      const backZ = -D / 2;
+      const mainD = Math.min(D, 0.36);
+      const mainCz = backZ + mainD / 2;
+
+      const spans = builtInSpans(f, all);
+      const taken = (x: number) => spans.some(([a, b]) => x > a - 0.02 && x < b + 0.02);
+
+      const leaf = (cx: number, cz: number, w: number, d: number, frontZ: number, leaves: number) => {
+        rbox(group, w, H, d, paleWood, cx, H / 2, cz, 0.012);
+        const n = Math.max(1, Math.min(6, leaves));
+        const dw = (w - 0.06) / n;
+        for (let i = 0; i < n; i += 1) {
+          const dx = cx - w / 2 + 0.03 + dw * (i + 0.5);
+          if (taken(dx)) continue;
+          box(group, dw - 0.02, H * 0.86, 0.012, panel, dx, H * 0.47, frontZ + 0.006);
+        }
+      };
+
+      leaf(0, mainCz, W, mainD, mainCz + mainD / 2, Math.round(W / 0.6));
+      break;
+    }
+
+    case 'MirrorCabinet': {
+      // 镜柜：一块薄柜体 + 一整面镜门 + 下方一条灯带，压在浴室柜台面上方
+      const t = Math.max(0.1, D);
+      rbox(group, W, H, t, paleWood, 0, H / 2, 0, 0.015);
+      box(group, W * 0.95, H * 0.9, 0.006, mats.mirror, 0, H * 0.5, t / 2 + 0.004);
+      box(group, W * 0.9, 0.012, 0.02, mats.bulb, 0, 0.012, t / 2 + 0.012);
+      break;
+    }
+
+    case 'CeilingAc': {
+      // 风管机：贴吊顶的一条薄机箱，底面沿整条长边开出一条通长出风口，
+      // 风口内一片导风叶片；不再用几片小格栅拼，俯视 / 仰视都能一眼看出是出风口。
+      const bodyH = Math.max(0.14, H);
+      rbox(group, W, bodyH, D, white, 0, bodyH / 2, 0, 0.015);
+      const outletW = W * 0.94;
+      const outletD = Math.max(0.05, D * 0.4);
+      // 通长出风口：贴在机箱底面朝前一段，深色风口面
+      box(group, outletW, 0.008, outletD, dark, 0, 0.004, D * 0.18);
+      // 风口内一片导风叶片，顺着出风口通长铺开
+      box(group, outletW * 0.92, 0.005, outletD * 0.28, metal, 0, 0.006, D * 0.18);
+      break;
+    }
+
+    case 'LightStrip': {
+      // 灯带：一条细长灯体，下沿整条发光
+      const h = Math.max(0.02, H);
+      box(group, W, h, Math.max(0.02, D), white, 0, h / 2, 0);
+      // 发光面压在壳体下沿外面：塞在壳体里从任何角度看都只是一条白壳，看不见亮线
+      box(group, W * 0.985, 0.01, Math.max(0.014, D * 0.85), bulbMat, 0, -0.005, 0);
+      break;
+    }
+
+    case 'WasherDryerStack': {
+      // 洗烘套装：上下两台同尺寸机器，各自一个圆舱门和一条控制带
+      const eachH = H / 2;
+      for (let i = 0; i < 2; i += 1) {
+        const cy = eachH * i + eachH / 2;
+        const unit = eachH * 0.97;
+        rbox(group, W, unit, D, white, 0, cy, 0, 0.028);
+        // 舱门：深色玻璃圆门 + 一圈金属边
+        const rim = cyl(group, Math.min(W * 0.3, unit * 0.34), Math.min(W * 0.3, unit * 0.34), 0.014, metal, 0, cy, D / 2 + 0.008, 24);
+        rim.rotation.x = Math.PI / 2;
+        const glass = cyl(group, Math.min(W * 0.24, unit * 0.27), Math.min(W * 0.24, unit * 0.27), 0.016, dark, 0, cy, D / 2 + 0.016, 24);
+        glass.rotation.x = Math.PI / 2;
+        // 顶部控制带 + 一枚指示灯
+        box(group, W * 0.7, 0.012, 0.01, panel, 0, cy + unit * 0.42, D / 2 + 0.006);
+        box(group, 0.02, 0.008, 0.006, mats.bulb, W * 0.28, cy + unit * 0.42, D / 2 + 0.012);
+      }
+      break;
+    }
+
+    case 'Dishwasher': {
+      // 嵌入式洗碗机：机身塞进柜内，只有一块齐平的不锈钢面板露在柜门外
+      const bodyH = H;
+      box(group, W * 0.98, bodyH * 0.96, D * 0.92, dark, 0, bodyH / 2, -0.01);
+      box(group, W * 0.96, bodyH * 0.9, 0.012, metal, 0, bodyH * 0.47, D / 2 - 0.004);
+      // 顶部一条通长控制带，无拉手；一枚状态指示灯
+      box(group, W * 0.9, 0.014, 0.012, dark, 0, bodyH * 0.88, D / 2 + 0.004);
+      box(group, 0.03, 0.006, 0.006, mats.bulb, W * 0.4, bodyH * 0.92, D / 2 + 0.012);
+      break;
+    }
+
+    case 'CountertopDishwasher': {
+      // 桌面洗碗机：一台小方机，正面一块深色圆润的舱门
+      const h = H;
+      rbox(group, W, h, D, white, 0, h / 2, 0, Math.min(0.06, h * 0.18));
+      const face = rbox(group, W * 0.74, h * 0.56, 0.012, dark, 0, h * 0.44, D / 2 + 0.004, 0.05);
+      face.rotation.x = 0;
+      box(group, W * 0.6, 0.01, 0.01, panel, 0, h * 0.86, D / 2 + 0.006);
+      break;
+    }
+
+    case 'SquatToilet': {
+      // 蹲便器：贴地一块薄体 + 中间一个下沉的椭圆坑
+      const h = Math.max(0.06, H);
+      rbox(group, W, h, D, mats.porcelain, 0, h / 2, 0, 0.02);
+      const pit = cyl(group, Math.min(W * 0.3, D * 0.24), Math.min(W * 0.3, D * 0.24), h * 0.6, dark, 0, h * 0.55, D * 0.06, 24);
+      pit.scale.z = 1.45;
+      // 后沿的平台位置留给水阀
+      box(group, W * 0.6, 0.012, 0.02, metal, 0, h + 0.004, -D / 2 + 0.04);
+      break;
+    }
+
+    case 'ShowerHead': {
+      // 花洒：贴墙一根横臂 + 一块圆形大花洒面 + 一条升降杆
+      const armZ = -D / 2 + 0.09;
+      box(group, 0.026, 0.026, 0.022, metal, 0, H * 0.5, -D / 2 + 0.012);
+      box(group, 0.026, 0.026, Math.max(0.1, D * 0.7), metal, 0, H * 0.5, armZ);
+      const head = cyl(group, Math.max(0.08, W * 0.34), Math.max(0.08, W * 0.34), 0.018, metal, 0, H * 0.5 - 0.012, D * 0.22, 26);
+      head.rotation.x = 0;
+      // 花洒面上的出水点：一圈细孔用一圈亮色环表示
+      cyl(group, Math.max(0.06, W * 0.28), Math.max(0.06, W * 0.28), 0.004, mats.bulb, 0, H * 0.5 - 0.024, D * 0.22, 26);
+      // 竖向升降杆
+      cyl(group, 0.012, 0.012, Math.max(0.25, H * 0.9), metal, -W * 0.36, H * 0.45, -D / 2 + 0.02, 10);
       break;
     }
 
     case 'Fridge': {
       rbox(group, W, H, D, white, 0, H / 2, 0, 0.035);
+      // 无把手：只留上下门之间的一道缝
       box(group, W + 0.006, 0.012, D + 0.006, dark, 0, H * 0.62, 0);
-      for (const sx of [-0.36, 0.36]) {
-        box(group, 0.018, H * 0.16, 0.02, metal, W * sx, H * 0.78, D / 2 + 0.012);
-        box(group, 0.018, H * 0.16, 0.02, metal, W * sx, H * 0.42, D / 2 + 0.012);
-      }
       break;
     }
 
     case 'Toilet': {
-      rbox(group, W * 0.9, H * 0.3, D * 0.7, white, 0, H * 0.15, D * 0.06, 0.06);
-      const bowl = cyl(group, W * 0.4, W * 0.33, H * 0.28, white, 0, H * 0.36, D * 0.1, 24);
-      bowl.scale.z = D / W * 1.35;
-      cyl(group, W * 0.41, W * 0.41, 0.035, white, 0, H * 0.52, D * 0.1, 24).scale.z = D / W * 1.35;
-      rbox(group, W * 0.86, H * 0.52, D * 0.28, white, 0, H * 0.42, -D / 2 + D * 0.14, 0.05);
-      box(group, W * 0.5, 0.02, 0.02, metal, 0, H * 0.7, -D / 2 + D * 0.14);
+      // 一体式智能马桶：底座 + 椭圆座体 + 一片很薄的后背板，
+      // 去掉老式水箱和装饰线，只留一条座圈灯，看着干净、智能。
+      rbox(group, W * 0.58, H * 0.26, D * 0.6, white, 0, H * 0.13, D * 0.05, 0.05);
+      const body = rbox(group, W * 0.72, H * 0.34, D * 0.66, white, 0, H * 0.3, D * 0.04, 0.12);
+      body.scale.z = 1.04;
+      // 座圈：一圈稍亮的薄环，中间留出内盆
+      const seat = cyl(group, W * 0.34, W * 0.3, 0.03, white, 0, H * 0.47, D * 0.07, 28);
+      seat.scale.z = 1.28;
+      const inner = cyl(group, W * 0.24, W * 0.2, 0.026, mats.porcelain, 0, H * 0.48, D * 0.07, 28);
+      inner.scale.z = 1.28;
+      // 薄背板贴着后墙，转角用大圆角，不再是一整块方水箱
+      rbox(group, W * 0.8, H * 0.6, D * 0.14, white, 0, H * 0.4, -D / 2 + D * 0.09, 0.05);
+      // 座圈灯：一条很细的暖光，夜里看得出这是台智能马桶
+      box(group, W * 0.34, 0.008, 0.008, mats.bulb, 0, H * 0.44, D * 0.07 + W * 0.3);
       break;
     }
 
@@ -563,16 +867,16 @@ export function buildFurniture(
     case 'FloorLamp': {
       cyl(group, W * 0.42, W * 0.46, 0.03, dark, 0, 0.015, 0, 24);
       cyl(group, 0.014, 0.016, H * 0.78, metal, 0, H * 0.39, 0, 10);
-      cyl(group, H * 0.11, H * 0.16, H * 0.2, mats.lampShade, 0, H * 0.84, 0, 24);
-      put(group, new THREE.SphereGeometry(0.045, 12, 10), mats.bulb, 0, H * 0.8, 0);
+      cyl(group, H * 0.11, H * 0.16, H * 0.2, shadeMat, 0, H * 0.84, 0, 24);
+      put(group, new THREE.SphereGeometry(0.045, 12, 10), bulbMat, 0, H * 0.8, 0);
       break;
     }
 
     case 'TableLamp': {
       cyl(group, W * 0.32, W * 0.36, 0.025, dark, 0, 0.012, 0, 20);
       cyl(group, 0.012, 0.014, H * 0.52, metal, 0, H * 0.28, 0, 8);
-      cyl(group, H * 0.18, H * 0.25, H * 0.36, mats.lampShade, 0, H * 0.7, 0, 20);
-      put(group, new THREE.SphereGeometry(0.035, 12, 8), mats.bulb, 0, H * 0.64, 0);
+      cyl(group, H * 0.18, H * 0.25, H * 0.36, shadeMat, 0, H * 0.7, 0, 20);
+      put(group, new THREE.SphereGeometry(0.035, 12, 8), bulbMat, 0, H * 0.64, 0);
       break;
     }
 
@@ -581,8 +885,8 @@ export function buildFurniture(
       const cordH = Math.max(0.01, wallHeight - group.position.y - shadeH);
       cyl(group, 0.012, 0.012, cordH, dark, 0, shadeH + cordH / 2, 0, 8);
       cyl(group, 0.04, 0.09, 0.03, dark, 0, shadeH + cordH, 0, 16);
-      cyl(group, Math.min(W, D) * 0.3, Math.min(W, D) * 0.52, shadeH, mats.lampShade, 0, shadeH / 2, 0, 24);
-      put(group, new THREE.SphereGeometry(0.05, 12, 10), mats.bulb, 0, shadeH * 0.35, 0);
+      cyl(group, Math.min(W, D) * 0.3, Math.min(W, D) * 0.52, shadeH, shadeMat, 0, shadeH / 2, 0, 24);
+      put(group, new THREE.SphereGeometry(0.05, 12, 10), bulbMat, 0, shadeH * 0.35, 0);
       break;
     }
 
@@ -704,13 +1008,18 @@ export function buildFurniture(
     }
 
     case 'RangeHood': {
-      // 吸油烟机：下方集烟罩 + 上方风管，底部一条滤网缝。
+      // 吸油烟机：下方集烟罩 + 上方风管，罩面一条通长操控面板（黑屏 + 一枚指示灯），
+      // 罩底一块滤网面；面板和滤网之外不加把手、装饰线。
       const bodyH = Math.min(H * 0.34, 0.16);
-      const bodyY = H - bodyH / 2;
-      rbox(group, W, bodyH, D, white, 0, bodyY, 0, 0.02);
-      box(group, W * 0.9, 0.012, D * 0.82, mats.plastic('#aeb8cc'), 0, bodyY - bodyH / 2 + 0.004, 0);
+      rbox(group, W, bodyH, D, white, 0, bodyH / 2, 0, 0.02);
+      // 正面操控面板：贴在集烟罩朝室内一侧的整面深色带
+      box(group, W * 0.9, bodyH * 0.42, 0.012, mats.screen, 0, bodyH * 0.55, D / 2 + 0.006);
+      // 一枚状态指示灯
+      box(group, 0.022, 0.01, 0.006, mats.bulb, W * 0.36, bodyH * 0.55, D / 2 + 0.014);
+      // 罩底滤网：一块略深的平板
+      box(group, W * 0.9, 0.012, D * 0.82, mats.plastic('#aeb8cc'), 0, 0.004, 0);
       const ductH = Math.max(0.01, H - bodyH);
-      box(group, W * 0.52, ductH, D * 0.62, mats.plastic('#c6cede'), 0, ductH / 2, -D * 0.1);
+      box(group, W * 0.52, ductH, D * 0.62, mats.plastic('#c6cede'), 0, bodyH + ductH / 2, -D * 0.1);
       break;
     }
 

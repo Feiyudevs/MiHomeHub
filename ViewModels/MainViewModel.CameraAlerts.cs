@@ -39,6 +39,7 @@ public partial class MainViewModel
                 Label = c.Name,
                 Value = c.Did,
                 Meta = SpeakerRoom(c),
+                Device = c,
             });
         OnPropertyChanged(nameof(HasCameraAlertPick));
     }
@@ -115,7 +116,7 @@ public partial class MainViewModel
         HookCameraWindowHost();
         if (DrawerDevice?.Did == d.Did && (IsCameraLive || IsCameraConnecting)) StopCameraLiveCore("");
 
-        // 迷你窗只放两行字：顶上名字、底上时间与事件；「查看详情」直接进这台的云回看并定位到该事件
+        // 迷你窗只有画面这一层框：名字、时间与事件、查看详情都压在画面上；「查看详情」直接进这台的云回看并定位到该事件
         var body = ev is null
             ? $"{DateTime.Now:HH:mm:ss} 告警测试"
             : $"{ev.TimeText} 检测到{ev.TypeText}";

@@ -66,6 +66,9 @@ public static class HotkeyToast
     /// <summary>堆叠顺序：第 0 条贴着所选角落（最新），往后依次排开。</summary>
     private static readonly List<Entry> Stack = new();
 
+    /// <summary>当前第一张卡片的窗口原点 X（物理像素）：滑动帧里所有卡片同一条左右缘。</summary>
+    private static int _anchorX;
+
     private static DispatcherTimer? _slideTimer;
 
     /// <summary>一条提示的全部状态：自己的窗口、计时与目标落点。</summary>
@@ -121,6 +124,7 @@ public static class HotkeyToast
 
             entry.Window.SetContent(head, body, kind, glyph, onClick, () => _ = CloseAsync(entry),
                 entry.Persistent, thumbnail);
+            entry.Window.DragEnded += () => OnCardMoved(entry);
             entry.Window.ResetMotion();
             entry.Window.Opacity = 0;
             Stack.Insert(0, entry);
@@ -279,6 +283,22 @@ public static class HotkeyToast
         Layout(animate: true);
     }
 
+    /// <summary>
+    /// 卡片被拖到新位置：把这条的落点记成整张队列的锚点（和视频告警小窗共用同一份位置）。
+    /// 底角按底边存、顶角按顶边存，下次卡片高度不一样时贴边那侧不动；其余卡片以第一条为基准重新叠过去。
+    /// </summary>
+    private static void OnCardMoved(Entry entry)
+    {
+        if (entry.Closing) return;
+
+        var scale = entry.Window.RenderScaling > 0 ? entry.Window.RenderScaling : 1;
+        var heightPx = (int)Math.Ceiling(Math.Max(1, entry.HeightDip) * scale);
+        var bottomCorner = AppSettingsStore.CameraAlertCorner is 2 or 3;
+        var referenceY = bottomCorner ? entry.Window.Position.Y + heightPx : entry.Window.Position.Y;
+        AppSettingsStore.SetCameraAlertPosition(entry.Window.Position.X, referenceY);
+        Layout(animate: true);
+    }
+
     /// <summary>按上限收掉多出来的旧提示：从最上面（最老）开始，各自带退场动画。</summary>
     private static void TrimOverflow()
     {
@@ -332,17 +352,32 @@ public static class HotkeyToast
 
         var (wa, scale) = PopupPlacement.CornerWorkArea(first, AppSettingsStore.CameraAlertScreen);
         var topCorner = AppSettingsStore.CameraAlertCorner is 0 or 1;
-        var x = PlaceX(wa, scale, Stack[0].WidthDip > 1 ? Stack[0].WidthDip : 356);
+
+        var w0 = Stack[0].WidthDip > 1 ? Stack[0].WidthDip : 356;
+        var h0dip = Stack[0].HeightDip > 1 ? Stack[0].HeightDip : 96;
+        var h0 = Math.Max(1, h0dip * scale);
+
         var gap = CardGapDip * scale;
         var inset = (CardTopInsetDip + CardBottomInsetDip) * scale;
         var marginY = (int)Math.Round(Math.Max(0, AppSettingsStore.CameraAlertOffsetY) * scale);
         var topInset = (int)Math.Round(CardTopInsetDip * scale);
         var bottomInset = (int)Math.Round(CardBottomInsetDip * scale);
 
-        // 第一张的窗口边：底角按卡片底边离屏幕底 marginY，顶角按卡片顶边离屏幕顶 marginY
-        var cursor = topCorner
-            ? (double)(wa.Y + marginY - topInset)
-            : wa.Bottom - marginY + bottomInset;
+        // 第一张锚点：用户拖过（或视频小窗拖过）就回到那份自定义落点；否则按设置的角落 / 边距摆。
+        // 底角把第一张的底边当基准往上叠，顶角把第一张的顶边当基准往下叠。
+        double cursor;
+        if (PopupPlacement.PlaceSavedPosition(first, w0, h0dip))
+        {
+            _anchorX = first.Position.X;
+            cursor = topCorner ? first.Position.Y : first.Position.Y + h0;
+        }
+        else
+        {
+            _anchorX = PlaceX(wa, scale, w0);
+            cursor = topCorner
+                ? (double)(wa.Y + marginY - topInset)
+                : wa.Bottom - marginY + bottomInset;
+        }
 
         // 往后逐张排：窗口顶边 = 上一张卡片让开一条缝后的位置
         foreach (var e in Stack)
@@ -359,7 +394,7 @@ public static class HotkeyToast
             if (!animate || ReferenceEquals(e, snap))
             {
                 e.Y = e.TargetY;
-                e.Window.Position = new PixelPoint(x, (int)Math.Round(e.Y));
+                e.Window.Position = new PixelPoint(_anchorX, (int)Math.Round(e.Y));
             }
         }
 
@@ -407,9 +442,6 @@ public static class HotkeyToast
             return;
         }
 
-        var first = Stack[0].Window;
-
-        var (wa, scale) = PopupPlacement.CornerWorkArea(first, AppSettingsStore.CameraAlertScreen);
         var moving = false;
 
         foreach (var e in Stack)
@@ -424,8 +456,7 @@ public static class HotkeyToast
                 moving = true;
             }
 
-            var x = PlaceX(wa, scale, e.WidthDip > 1 ? e.WidthDip : 356);
-            e.Window.Position = new PixelPoint(x, (int)Math.Round(e.Y));
+            e.Window.Position = new PixelPoint(_anchorX, (int)Math.Round(e.Y));
         }
 
         if (!moving) StopSlide();

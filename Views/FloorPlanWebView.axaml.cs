@@ -21,6 +21,12 @@ namespace MiHomeHub.Views;
 /// </summary>
 public partial class FloorPlanWebView : UserControl
 {
+    /// <summary>
+    /// 底边给卡片圆角让出的高度（DIP）。卡片圆角 20、内层裁剪 19，
+    /// 让 22 就能保证圆角弧线整条落在 Avalonia 画的这一侧——原生网页够不到它。
+    /// </summary>
+    private const double BottomBand = 22;
+
     private FloorPlanDocument? _document;
     private bool _night = true;
     private bool _devicesOn = true;
@@ -33,6 +39,11 @@ public partial class FloorPlanWebView : UserControl
     private bool _previewOnly;
 
     public bool IsPreviewOnly => _previewOnly;
+
+    /// <summary>当前看的是家具体验馆：页面换成展厅 JSON，顶栏标题也跟着换。</summary>
+    private bool _gallery;
+
+    public bool IsGallery => _gallery;
 
     /// <summary>网页 JS 已经跑起来（收到过 ready）：可以走热切换，不必整页重载。</summary>
     private bool _pageReady;
@@ -72,9 +83,15 @@ public partial class FloorPlanWebView : UserControl
     /// </summary>
     public event Action<string, bool>? ViewToggleChanged;
 
+    /// <summary>网页设置菜单里拖动了层高（米）：通知总览页落盘，不回推网页避免来回套娃。</summary>
+    public event Action<double>? CeilingHeightChanged;
+
     public FloorPlanWebView()
     {
         InitializeComponent();
+        // 原生网页停在圆角弧线上方一条：让出来的那一块留给卡片自己的圆角
+        BottomBandHost.Height = BottomBand;
+        Host.Margin = new Thickness(1, 1, 1, 1 + BottomBand);
         UpdateWebBackdrop();
         Host.SurfaceNight = _night;
         Host.Ready += (_, _) =>
@@ -94,10 +111,14 @@ public partial class FloorPlanWebView : UserControl
     /// 垫在 WebView2 下面的底色：网页窗口还没挂出来、或者首帧还没到的这一小段时间露的就是它。
     /// 所以直接照抄网页 body 的背景——夜景是那条竖向渐变，白天是 #3D639F 压暗角后的深蓝；
     /// 网页加载时用加载遮罩的底色，免得先亮一块和整片遮罩对不上。
-    /// （底边圆角由网页自己 clip-path 裁，圆角外那一小块由 WebView2 的窗口底色兜，都走不到这里。）
+    /// （底边让位带用 BandNight / BandDay 的实色，和网页最下沿的渐隐色同一个数。）
     /// </summary>
     private void UpdateWebBackdrop()
     {
+        BottomBandHost.Background = new SolidColorBrush(_night
+            ? FloorPlanWebBackdrop.BandNight
+            : FloorPlanWebBackdrop.BandDay);
+
         if (!_loaded)
         {
             WebBackdrop.Background = new SolidColorBrush(Color.Parse(_night ? "#05070D" : "#3D639F"));
@@ -111,11 +132,13 @@ public partial class FloorPlanWebView : UserControl
                 EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                 GradientStops =
                 {
-                    new GradientStop(Color.Parse("#000212"), 0),
-                    new GradientStop(Color.Parse("#0A1226"), 0.26),
-                    new GradientStop(Color.Parse("#1A2545"), 0.52),
-                    new GradientStop(Color.Parse("#2A3558"), 0.76),
-                    new GradientStop(Color.Parse("#3B4A75"), 1),
+                    // 第一档取接缝那一行的实色：网页窗口内缩 1px，露出的就是这 1px 垫色；
+                    // 末档必须等于让位带底色，否则网页和带子之间会多出一条 1px 亮线
+                    new GradientStop(FloorPlanWebBackdrop.SeamNight, 0),
+                    new GradientStop(Color.Parse("#131F36"), 0.24),
+                    new GradientStop(Color.Parse("#1B2747"), 0.5),
+                    new GradientStop(Color.Parse("#28345A"), 0.76),
+                    new GradientStop(FloorPlanWebBackdrop.BandNight, 1),
                 },
             }
             : new LinearGradientBrush
@@ -124,8 +147,9 @@ public partial class FloorPlanWebView : UserControl
                 EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
                 GradientStops =
                 {
-                    new GradientStop(Color.Parse("#3D639F"), 0),
-                    new GradientStop(Color.Parse("#2E4D7F"), 1),
+                    new GradientStop(FloorPlanWebBackdrop.SeamDay, 0),
+                    new GradientStop(Color.Parse("#3B5C8E"), 0.5),
+                    new GradientStop(FloorPlanWebBackdrop.BandDay, 1),
                 },
             };
     }
@@ -135,8 +159,35 @@ public partial class FloorPlanWebView : UserControl
     {
         _document = LoadPlan(planName);
         _previewOnly = string.IsNullOrWhiteSpace(planName);
+        _gallery = false;
         _pageReady = false;
         ReloadPage();
+    }
+
+    /// <summary>
+    /// 打开家具体验馆：家具库里的全部品类按展区分区陈列，一比一真实尺寸。
+    /// 页面固定只做展示，任何设备 / 窗帘指令都不下发。
+    /// </summary>
+    public void OpenGallery()
+    {
+        _gallery = true;
+        _previewOnly = true;
+        _pageReady = false;
+        try
+        {
+            var assets = FloorPlanWebAssets.EnsureExtracted();
+            var document = FloorPlanDocument.FromScene(FloorPlanSamples.CreateGallery());
+            _document = document;
+            // 每次进来都重写一份：展品清单跟着家具库走，不缓存旧展馆。
+            System.IO.File.WriteAllText(
+                System.IO.Path.Combine(assets, "plan.gallery.json"),
+                document.ToJson());
+            ApplyDocument(assets, gallery: true);
+        }
+        catch (Exception ex)
+        {
+            ShowFallback($"展馆准备失败：{ex.Message}");
+        }
     }
 
     /// <summary>
@@ -145,13 +196,16 @@ public partial class FloorPlanWebView : UserControl
     /// </summary>
     public void SwitchPlan(FloorPlanDocument document)
     {
+        // 从展馆切回户型时整页重载：展厅那套页面级样式（隐藏墙高条、门开关）得一起退掉。
+        var wasGallery = _gallery;
         _document = document;
+        _gallery = false;
         try
         {
             var assets = FloorPlanWebAssets.EnsureExtracted();
             FloorPlanWebAssets.WriteCurrentPlan(document, assets);
 
-            if (_pageReady && Host.IsAvailable)
+            if (!wasGallery && _pageReady && Host.IsAvailable)
             {
                 PostPlan(document);
                 return;
@@ -211,15 +265,18 @@ public partial class FloorPlanWebView : UserControl
         }
     }
 
-    private void ApplyDocument(string assets)
+    private void ApplyDocument(string assets, bool gallery = false)
     {
         Host.AssetsDirectory = assets;
         Host.SurfaceNight = _night;
+        var planFile = gallery ? "plan.gallery.json" : "plan.current.json";
         Host.InitialUrl =
             $"https://{Host.VirtualHost}/index.html?embed=1" +
             $"&theme={(_night ? "night" : "day")}" +
             $"&ceiling={_ceiling.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}" +
-            $"&plan=plan.current.json&v={DateTime.Now.Ticks}" +
+            $"&plan={planFile}" +
+            (gallery ? "&view=gallery" : "") +
+            $"&v={DateTime.Now.Ticks}" +
             $"&preview={(_previewOnly ? "1" : "0")}";
 
         if (Host.IsAvailable) Host.Reload();
@@ -280,6 +337,16 @@ public partial class FloorPlanWebView : UserControl
         if (_lock25D == on) return;
         _lock25D = on;
         Host.PostJson(JsonSerializer.Serialize(new { type = "lock25d", on }));
+        PostHint();
+    }
+
+    /// <summary>底部操作提示由网页自己画（原生控件会被 WebView2 子窗口盖住）。</summary>
+    private void PostHint()
+    {
+        var text = _lock25D
+            ? "2.5D 俯仰已锁定 · 左右拖动旋转 · 滚轮缩放 · 右键平移"
+            : "拖动旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦";
+        Host.PostJson(JsonSerializer.Serialize(new { type = "hint", text }));
     }
 
     /// <summary>3D 层高：墙体、家具、设备按这个高度重新归一化。</summary>
@@ -301,6 +368,7 @@ public partial class FloorPlanWebView : UserControl
         Host.PostJson(JsonSerializer.Serialize(new { type = "labels", on = _labelsOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "doors", on = _doorsOn }));
         Host.PostJson(JsonSerializer.Serialize(new { type = "lock25d", on = _lock25D }));
+        PostHint();
         Host.PostJson(JsonSerializer.Serialize(new { type = "wallHeight", value = _ceiling }));
         PushDeviceStates();
         if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
@@ -343,6 +411,23 @@ public partial class FloorPlanWebView : UserControl
         Host.PostJson(JsonSerializer.Serialize(new { type = "curtainStates", curtains = states }));
     }
 
+    /// <summary>
+    /// 样板间的一键灯控：灯态已经在宿主侧翻好，这里只把演示状态推给网页，
+    /// 不走真机回读那道闸（样板间不轮询真机）。
+    /// </summary>
+    public void PushDemoStates(IReadOnlyDictionary<string, bool> states)
+    {
+        if (states.Count == 0 || !Host.IsAvailable) return;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "demoStates", states }));
+    }
+
+    /// <summary>一键灯控下发完：网页弹一句结果，圆点状态稍后由 deviceStates 对齐。</summary>
+    public void NotifyAllLights(bool on, bool ok)
+    {
+        if (!Host.IsAvailable) return;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "allLights", on, ok }));
+    }
+
     private async void OnHostMessage(object? sender, string json)
     {
         try
@@ -365,6 +450,12 @@ public partial class FloorPlanWebView : UserControl
                     _loaded = true;
                     UpdateWebBackdrop();
                     ViewLoaded?.Invoke(this, EventArgs.Empty);
+                    // 场景刚重建完（首次装载 / 切户型 / 换主题重载）：页面 ready 时推过去的那批
+                    // 状态常常早于户型加载、落在空场景上就丢了，这里按本页这份文档再补一次，
+                    // 圆点、窗帘和房间灯光立刻回到真机状态，不用等下一次真实变化。
+                    PushDeviceStates();
+                    if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
+                        PushCurtainStates(curtains);
                     break;
                 case "device":
                     await ToggleDeviceAsync(root);
@@ -374,6 +465,18 @@ public partial class FloorPlanWebView : UserControl
                     break;
                 case "viewToggle":
                     HandleViewToggle(root);
+                    break;
+                case "wallHeight":
+                    if (root.TryGetProperty("value", out var heightElement) &&
+                        heightElement.ValueKind == JsonValueKind.Number)
+                    {
+                        var height = Math.Clamp(heightElement.GetDouble(), 1.0, 3.0);
+                        if (Math.Abs(_ceiling - height) >= 0.001)
+                        {
+                            _ceiling = height;
+                            CeilingHeightChanged?.Invoke(height);
+                        }
+                    }
                     break;
             }
         }

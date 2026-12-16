@@ -31,6 +31,8 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         _keys = saved.Devices;
         _sceneIds = saved.Scenes;
         Devices.CollectionChanged += OnContentChanged;
+        Monitors.CollectionChanged += OnContentChanged;
+        Items.CollectionChanged += OnContentChanged;
         Scenes.CollectionChanged += OnContentChanged;
         main.DevicesReloaded += Reload;
         Reload();
@@ -38,7 +40,21 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
 
     public MainViewModel Main => _main;
 
+    /// <summary>常用里的全部设备（摄像头也在内，保存与勾选都按它认人）。</summary>
     public ObservableCollection<MijiaDevice> Devices { get; } = new();
+
+    /// <summary>
+    /// 常用里的摄像头：卡片上收成一块「监控」，点哪台就在卡片里直接播哪台。
+    /// 只收这里加过的摄像头——没加进托盘组件中心的一台都不会冒出来。
+    /// </summary>
+    public ObservableCollection<TrayMonitorVm> Monitors { get; } = new();
+
+    /// <summary>
+    /// 常用卡上的实际排布：摄像头是 <see cref="TrayMonitorVm"/>、其它是 <see cref="MijiaDevice"/>，
+    /// 顺序就是添加顺序——监控不单独成组、也不排到前面，和普通设备混在同一条列表里。
+    /// 两种元素靠类型自动挑模板（见 TrayMenuWindow 的 DataTemplates）。
+    /// </summary>
+    public ObservableCollection<object> Items { get; } = new();
 
     /// <summary>常用卡里的场景：只收手动场景（自动化没有「点一下就跑」的语义）。</summary>
     public ObservableCollection<SceneCardItem> Scenes { get; } = new();
@@ -46,7 +62,10 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     public bool IsEmpty => Devices.Count == 0 && Scenes.Count == 0;
 
     /// <summary>两块列表各自决定显不显示：只有场景的卡不该看到一排空设备格。</summary>
-    public bool HasDevices => Devices.Count > 0;
+    public bool HasDevices => Items.Count > 0;
+
+    /// <summary>常用里有没有摄像头：有就露一张监控卡。</summary>
+    public bool HasCameras => Monitors.Count > 0;
 
     public bool HasScenes => Scenes.Count > 0;
 
@@ -70,6 +89,7 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     {
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(HasDevices));
+        OnPropertyChanged(nameof(HasCameras));
         OnPropertyChanged(nameof(HasScenes));
     }
 
@@ -91,6 +111,9 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
             foreach (var d in next) Devices.Add(d);
         }
 
+        // 摄像头不再单独成组：按添加顺序混进同一条列表，监控卡就是列表里的某一行
+        SyncItems(next);
+
         var pool = _main.SceneItems;
         var nextScenes = _sceneIds
             .Select(id => pool.FirstOrDefault(s => string.Equals(s.Scene.SceneId, id, StringComparison.Ordinal)))
@@ -106,6 +129,51 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
 
     private void Save() => TrayQuickStore.Save(_keys, _sceneIds);
 
+    /// <summary>
+    /// 按添加顺序重排常用列表：普通设备直接放进去，摄像头换成 <see cref="TrayMonitorVm"/>。
+    /// 顺序没变就不重建——正在托盘里播的那一路不会因为一次后台刷新被掐断。
+    /// </summary>
+    private void SyncItems(List<MijiaDevice> next)
+    {
+        var signature = string.Join('\u0001', next.Select(d => d.CardKey));
+        if (signature == _itemsSignature) return;
+        _itemsSignature = signature;
+
+        var existing = Monitors.ToDictionary(m => m.Device.Did, StringComparer.Ordinal);
+        var monitors = new List<TrayMonitorVm>();
+        Items.Clear();
+        foreach (var d in next)
+        {
+            if (!d.IsCamera)
+            {
+                Items.Add(d);
+                continue;
+            }
+
+            if (!existing.TryGetValue(d.Did, out var monitor))
+                monitor = new TrayMonitorVm(d, _main.AppendLog);
+            monitors.Add(monitor);
+            Items.Add(monitor);
+        }
+
+        // 已经从常用里拿掉的监控：连正在播的画面一起收
+        foreach (var old in Monitors)
+        {
+            if (!monitors.Contains(old)) old.Dispose();
+        }
+
+        Monitors.Clear();
+        foreach (var m in monitors) Monitors.Add(m);
+    }
+
+    /// <summary>卡片收起 / 菜单关闭：所有正在托盘里播的画面一起停，不留后台解码。</summary>
+    public void StopAllMonitors()
+    {
+        foreach (var m in Monitors) m.Stop();
+    }
+
+    private string _itemsSignature = "";
+
     // ===== IPickerTarget：与桌面分区同一套语义，勾选即时生效 =====
 
     public bool Contains(string cardKey) => _keys.Contains(cardKey);
@@ -118,6 +186,7 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         if (_keys.Contains(device.CardKey)) return;
         _keys.Add(device.CardKey);
         if (!Devices.Contains(device)) Devices.Add(device);
+        Reload();
         Save();
     }
 
@@ -126,6 +195,7 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         if (device == null) return;
         _keys.Remove(device.CardKey);
         Devices.Remove(device);
+        Reload();
         Save();
     }
 
@@ -204,6 +274,60 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     {
         if (scene == null) return;
         _main.RunSceneCommand.Execute(scene);
+    }
+
+    // ===== 监控：点哪台就在卡片里播哪台，切走即停 =====
+
+    /// <summary>
+    /// 托盘监控卡上点一台摄像头：<b>就地在这张卡里出画面</b>，不跳独立播放窗。
+    /// 只留一路——点另一台先把上一台停掉，正好对上「画面被切出就关掉」这条；
+    /// 再点正在播的这一台就是停。
+    /// </summary>
+    [RelayCommand]
+    private void PlayCamera(TrayMonitorVm? monitor)
+    {
+        if (monitor == null) return;
+
+        // 已经在播就什么都不做：点画面只负责「开始看」，停用卡面上那颗暂停键
+        if (monitor.IsPlaying) return;
+
+        foreach (var other in Monitors)
+        {
+            if (!ReferenceEquals(other, monitor)) other.Stop();
+        }
+
+        // 同一台已经开着一扇独立画面窗：先收掉，别让两路抢同一条流
+        if (CameraPlayerHost.IsOpenFor(monitor.Device.Did)) CameraPlayerHost.CloseFor(monitor.Device.Did);
+
+        monitor.Play();
+    }
+
+    /// <summary>监控卡上那颗暂停键：只停这一路，卡面回到播放键。</summary>
+    [RelayCommand]
+    private void StopCamera(TrayMonitorVm? monitor) => monitor?.Stop();
+
+    /// <summary>
+    /// 监控卡上「放大」：收起卡片里这一路，改成独立播放窗（含声音、对讲、云台那一整套）。
+    /// 同一台不解两路，所以先把就地播的那一路停掉再开窗。
+    /// </summary>
+    [RelayCommand]
+    private void OpenMonitorWindow(TrayMonitorVm? monitor)
+    {
+        if (monitor == null) return;
+        monitor.Stop();
+        CameraPlayerHost.Open(_main, monitor.Device);
+    }
+
+    /// <summary>监控卡右键「从常用移除」：与设备同一套语义，只断开关联。</summary>
+    [RelayCommand]
+    private void RemoveCamera(TrayMonitorVm? monitor)
+    {
+        if (monitor == null) return;
+        var device = monitor.Device;
+        if (device == null || !Contains(device.CardKey)) return;
+        var name = device.CardName;
+        RemoveDevice(device);
+        _main.AppendLog($"「{name}」已从托盘常用移除");
     }
 
     /// <summary>场景卡右键「从常用移除」：与设备同一套语义，只断开关联。</summary>

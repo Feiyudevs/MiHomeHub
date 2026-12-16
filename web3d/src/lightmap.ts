@@ -13,12 +13,6 @@ export interface LightBounds {
   maxZ: number;
 }
 
-/** 房间名坐标：开放式大空间没有墙，用这些点把区域再按「这是哪间房」分一次。 */
-export interface LightLabel {
-  x: number;
-  z: number;
-}
-
 export interface LightFootprint {
   X: number;
   Y: number;
@@ -57,10 +51,8 @@ export class RoomLightMap {
   private rooms = new Map<number, number[]>();
   /** 每盏灯的实际照射半径，场景侧拿它限制点光源的 distance。 */
   readonly reaches: Array<{ x: number; z: number; reach: number }> = [];
-  /** 每个连通区域的包围盒面积：大区域=开放式空间，才需要再按房间名分区。 */
+  /** 每个连通区域的包围盒面积：大区域=开放式空间，照射半径按区域尺度放宽。 */
   private roomArea = new Map<number, number>();
-  private labels: LightLabel[] = [];
-  private zones = new Int16Array(0);
   private canvas: HTMLCanvasElement;
   /** 模糊用的离屏画布：把墙边、分区线这些硬切边柔化掉。 */
   private blurCanvas: HTMLCanvasElement;
@@ -70,10 +62,8 @@ export class RoomLightMap {
     walls: PlanWall[],
     bounds: LightBounds,
     parent: THREE.Object3D,
-    labels: LightLabel[] = [],
     footprints: LightFootprint[][] = [],
   ) {
-    this.labels = labels.filter((l) => Number.isFinite(l.x) && Number.isFinite(l.z));
     this.minX = bounds.minX - 0.6;
     this.minZ = bounds.minZ - 0.6;
     this.cols = Math.max(2, Math.ceil((bounds.maxX - bounds.minX + 1.2) / CELL));
@@ -84,7 +74,6 @@ export class RoomLightMap {
     this.markWalls(walls);
     this.markOutside(footprints);
     this.floodRooms();
-    this.computeZones();
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.cols;
@@ -100,7 +89,8 @@ export class RoomLightMap {
     const material = new THREE.MeshBasicMaterial({
       map: this.texture,
       transparent: true,
-      opacity: 0.72,
+      // 贴图本身就是整片奶油色、还不过色调映射：太浓的话开灯房间和隔壁之间会像被刀切了一刀。
+      opacity: 0.45,
       depthWrite: false,
       toneMapped: false,
     });
@@ -205,44 +195,6 @@ export class RoomLightMap {
     }
   }
 
-  /** 每个格子归到最近的一个房间名：开放式空间靠这一步拆成厨房 / 餐厅 / 客厅。 */
-  private computeZones(): void {
-    this.zones = new Int16Array(this.cols * this.rows);
-    if (!this.labels.length) return;
-    for (let r = 0; r < this.rows; r++) {
-      for (let c = 0; c < this.cols; c++) {
-        const i = r * this.cols + c;
-        if (!this.ids[i]) continue;
-        const x = this.minX + (c + 0.5) * CELL;
-        const z = this.minZ + (r + 0.5) * CELL;
-        let best = 0;
-        let bestD = Infinity;
-        for (let k = 0; k < this.labels.length; k++) {
-          const d = Math.hypot(this.labels[k].x - x, this.labels[k].z - z);
-          if (d < bestD) {
-            bestD = d;
-            best = k + 1;
-          }
-        }
-        this.zones[i] = best;
-      }
-    }
-  }
-
-  private zoneAt(x: number, z: number): number {
-    if (!this.labels.length) return 0;
-    let best = 0;
-    let bestD = Infinity;
-    for (let k = 0; k < this.labels.length; k++) {
-      const d = Math.hypot(this.labels[k].x - x, this.labels[k].z - z);
-      if (d < bestD) {
-        bestD = d;
-        best = k + 1;
-      }
-    }
-    return best;
-  }
-
   private indexAt(x: number, z: number): number {
     const c = Math.floor((x - this.minX) / CELL);
     const r = Math.floor((z - this.minZ) / CELL);
@@ -281,13 +233,12 @@ export class RoomLightMap {
       const room = this.roomOf(lamp.x, lamp.z);
       const all = this.rooms.get(room);
       if (!all) continue;
-      // 开放式区域（面积大、没有墙分隔）才按房间名再拆一次；
-      // 有墙围合的卧室/书房整间都算这盏灯的，不会被分区线切断。
+      // 开放式区域也不再按房间名切分区：分区线是一条笔直的切线，地板一亮一暗像被割开。
+      // 范围交给下面的 reach 圆形衰减，边界自然收干。
       const openArea = (this.roomArea.get(room) ?? 0) > 26;
-      const zone = this.zoneAt(lamp.x, lamp.z);
-      const zoneCells = openArea && this.labels.length ? all.filter((i) => this.zones[i] === zone) : all;
+      const zoneCells = all;
       if (!zoneCells.length) continue;
-      // 分区线是突然断的，往房间外扩几圈并逐圈衰减，边上看不出切线。
+      // 墙根处往外扩几圈并逐圈衰减，边上看不出硬边。
       const inZone = new Set(zoneCells);
       const weights = new Map<number, number>();
       for (const i of zoneCells) weights.set(i, 1);
@@ -366,7 +317,9 @@ export class RoomLightMap {
     ctx.clearRect(0, 0, this.cols, this.rows);
     ctx.drawImage(this.blurCanvas, 0, 0);
     this.texture.needsUpdate = true;
-    this.plane.visible = touched.size > 0;
+    // 贴图只留数据（家具染色、灯的距离），不再画到地面上：
+    // 地面是整屋一整片，被房间级暖光染色就会变成「一边亮一边暗」的两种颜色。
+    this.plane.visible = false;
   }
 
   /** 某个点被照亮到什么程度（0–1），家具染色用它。 */

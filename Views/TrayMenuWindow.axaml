@@ -143,6 +143,135 @@
             <Setter Property="Height" Value="24"/>
         </Style>
 
+        <!-- ======== 监控卡（常用里的摄像头） ======== -->
+        <!-- 一台一张 MINI 监控：整块预览铺底，房间 / 名字压在左上，播放键居中，
+             与桌面监控卡同一套排版（参考图 2）。悬停只用极淡的白色覆盖层，
+             不做亮底，也不在浅色 / 深色底之间插值。 -->
+        <Style Selector="Button.CamMini">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            ClipToBounds="True" Background="{TemplateBinding Background}">
+                        <Panel>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                            <!-- 悬停 / 按下的提亮盖在整块预览上，只翻一层透明度。
+                             这一层必须让点击穿过去，否则它盖在内容上面，卡里的暂停 / 放大这些键永远点不到 -->
+                            <Border Name="Glow" Background="#0DFFFFFF" Opacity="0"
+                                    IsHitTestVisible="False" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CamMini:pointerover /template/ Border#Glow">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.CamMini:pressed /template/ Border#Glow">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="Background" Value="#1FFFFFFF" />
+        </Style>
+        <Style Selector="Button.CamMini /template/ Border#Glow">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <!-- 画面上的三个基础小圆键：声音 / 对讲 / 放大。平时透明，鼠标压到卡上才淡出来。
+             底色是半透明黑（画面里白图才看得清），不是主题色，浅色主题下也不发白 -->
+        <Style Selector="Button.CamTool">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="#4D000000" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <!-- 只过渡底色透明度，不做前景/背景插值 -->
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CamTool:pointerover">
+            <Setter Property="Background" Value="#7A000000" />
+        </Style>
+        <Style Selector="Button.CamTool:pressed">
+            <Setter Property="Background" Value="#99000000" />
+        </Style>
+        <Style Selector="Button.CamTool.on">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <!-- 图里那几枚图标统一白描边，Fill 显式清空免得被填成实心 -->
+        <Style Selector="Button.CamTool Path">
+            <Setter Property="Stroke" Value="White" />
+            <Setter Property="Fill" Value="Transparent" />
+        </Style>
+        <Style Selector="Panel.CamSnd Path">
+            <Setter Property="Stroke" Value="White" />
+            <Setter Property="StrokeThickness" Value="1.15" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Fill" Value="White" />
+        </Style>
+        <!-- 三个键跟着整卡的悬停淡入淡出。默认透明必须写成样式而不是元素上的本地值：
+             本地值的优先高于样式，写 Opacity="0" 的话悬停那条样式永远压不上去 -->
+        <Style Selector="Button.CamMini Grid#CamTools">
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CamMini:pointerover Grid#CamTools">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+
+        <!-- 卡底那颗「更多操作」：整行铺满的中性小按钮，点进监控大屏 -->
+        <Style Selector="Button.CamMore">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource TrackBrush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CamMore:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.CamMore:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        </Style>
+
         <!-- ======== 左侧「常用设备」卡 ======== -->
         <!-- 右上角「＋」：与菜单项同一套悬停翻白 -->
         <Style Selector="Button.QuickAdd">
@@ -193,6 +322,8 @@
              动作不走 IDeviceCardHost（本窗口的 DataContext 是 MainViewModel），改绑到 Quick 上。 -->
         <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Card">
             <Setter Property="Margin" Value="4" />
+            <!-- 托盘面板改中性灰后，卡片要比面板亮一档才分得出来（否则两块糊成一片） -->
+            <Setter Property="Background" Value="{DynamicResource TrayTileBrush}" />
         </Style>
         <Style Selector="ctl|DeviceCardButton.DevCard /template/ Rectangle#DragHint">
             <Setter Property="Margin" Value="4" />
@@ -234,18 +365,18 @@
             <Setter Property="Template">
                 <ControlTemplate>
                     <Panel>
-                        <Border Name="Card" Height="60" CornerRadius="16" Padding="9,7"
+                        <Border Name="Card" Height="60" CornerRadius="{DynamicResource WindowMenuRadius}" Padding="9,7"
                                 ClipToBounds="True">
                             <Panel>
                                 <!-- 开启态的淡主色底：与主卡同一支画刷，0→1 淡入 -->
                                 <Border Name="OnFill" IsHitTestVisible="False"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                        Margin="-9,-7,-9,-7" CornerRadius="16"
+                                        Margin="-9,-7,-9,-7" CornerRadius="{DynamicResource WindowMenuRadius}"
                                         Background="{DynamicResource DevOnBrush}" />
                                 <!-- 底部彩色光晕：与主卡同一组渐变 + 纵向遮罩，负外边距是 Padding 9,7 的反向值 -->
                                 <Border Name="Glow" IsHitTestVisible="False"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                        Margin="-9,-7,-9,-7" CornerRadius="16">
+                                        Margin="-9,-7,-9,-7" CornerRadius="{DynamicResource WindowMenuRadius}">
                                     <Border.Background>
                                         <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
                                             <GradientStop Color="#005FD8FF" Offset="0" />
@@ -270,7 +401,7 @@
                                 <!-- 开启态右缘那层很淡的主色：只在带单个电源键的卡上出现（.on.sw） -->
                                 <Border Name="OnTint" IsHitTestVisible="False"
                                         HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                        Margin="-9,-7,-9,-7" CornerRadius="16"
+                                        Margin="-9,-7,-9,-7" CornerRadius="{DynamicResource WindowMenuRadius}"
                                         Background="{DynamicResource DevOnTintBrush}">
                                     <Border.OpacityMask>
                                         <LinearGradientBrush StartPoint="0%,50%" EndPoint="100%,50%">
@@ -347,20 +478,50 @@
         <Style Selector="Button.QuickCard:pressed">
             <Setter Property="RenderTransform" Value="translate(0px,0px) scale(0.985)" />
         </Style>
-        <!-- 离线设备卡：整卡停用后压暗到与主卡同档，光标回箭头，悬停光晕失效 -->
-        <Style Selector="Button.QuickCard:disabled">
+        <!-- 单列那张卡直接挂主界面的 offline 类（规则在 ControlStyles 里：压暗 0.5、悬停不抬、光晕失效）。
+             它以前走的是 IsEnabled=false，可 DevCard 没有 :disabled 压暗规则，
+             离线时看着和在线一模一样。
+             双列小卡壳是自己的一份模板，同一套离线规则在这里再写一遍 -->
+        <Style Selector="Button.QuickCard.offline">
             <Setter Property="Opacity" Value="0.5" />
             <Setter Property="Cursor" Value="Arrow" />
         </Style>
-        <Style Selector="Button.QuickCard:disabled:pointerover">
+        <Style Selector="Button.QuickCard.offline:pointerover">
             <Setter Property="RenderTransform" Value="translate(0px,0px)" />
         </Style>
-        <Style Selector="Button.QuickCard:disabled /template/ Border#Glow">
+        <Style Selector="Button.QuickCard.offline /template/ Border#Glow">
             <Setter Property="Opacity" Value="0" />
         </Style>
-        <!-- 卡内电源键跟着整卡一起压暗，不再叠自己的 :disabled -->
-        <Style Selector="Button.QuickCard:disabled ctl|DevicePowerButton.Power">
-            <Setter Property="Opacity" Value="1" />
+        <!-- 离线角标：整台离线写「离线」，灯组只掉了一盏写「部分离线」（文案由设备自己给） -->
+        <Style Selector="Border.OffChip">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="6,1.5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+        </Style>
+        <Style Selector="Border.OffChip TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
+            <Setter Property="FontSize" Value="9.5" />
+        </Style>
+        <!-- 双列小卡窄，角标跟着收一号 -->
+        <Style Selector="Button.QuickCard Border.OffChip">
+            <Setter Property="Padding" Value="5,1" />
+        </Style>
+        <Style Selector="Button.QuickCard Border.OffChip TextBlock">
+            <Setter Property="FontSize" Value="8.5" />
+        </Style>
+        <!-- 监控卡上的离线角标：卡面本来就是深色画面，颜色固定不跟主题翻 -->
+        <Style Selector="Border.CamOff">
+            <Setter Property="Background" Value="#26FFC868" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,1.5" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="Border.CamOff TextBlock">
+            <Setter Property="Foreground" Value="#FFD97A" />
+            <Setter Property="FontSize" Value="10.5" />
         </Style>
         <!-- 小卡里的文字：与主卡同一套键（DevName / DevMeta），元素上不写本地 Foreground -->
         <Style Selector="Button.QuickCard TextBlock.DevName">
@@ -465,17 +626,17 @@
         </Style>
     </Window.Styles>
 
-    <!-- 外边距留给阴影，改动前先确认阴影扩散不会顶到窗口边缘 -->
-    <Grid Margin="20">
+    <!-- 外边距留给阴影（取菜单档 12，见 Themes/WindowTokens.axaml），改动前先确认阴影扩散不会顶到窗口边缘 -->
+    <Grid Margin="12">
         <!-- 两张卡同一次弹出：左边常用设备、右边菜单，等高（高度在代码里按菜单卡量出来再钉给左边）。
              关掉「托盘组件中心」时左边整块连同间距一起收掉，窗口宽度在代码里跟着缩回菜单卡那么宽 -->
         <Grid x:Name="Root" ColumnDefinitions="Auto,Auto,Auto">
 
         <!-- ======== 左：常用设备（网格） ======== -->
-        <Border x:Name="QuickCard" Grid.Column="0" Width="340" CornerRadius="16"
+        <Border x:Name="QuickCard" Grid.Column="0" Width="340" CornerRadius="{DynamicResource WindowMenuRadius}"
                 Background="{DynamicResource TrayPanelBrush}"
-                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
+                BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1"
+                BoxShadow="{DynamicResource WindowMenuShadow}">
             <Grid Margin="7,7,7,0" RowDefinitions="Auto,Auto,*">
                 <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto">
                     <TextBlock x:Name="QuickTitle" Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
@@ -516,14 +677,126 @@
                                   IsVisible="{Binding !Quick.IsEmpty}">
                         <StackPanel>
                         <!-- 单列：与主界面设备列表同一张卡，整列贴顶排
-                             （以前用 UniformGrid 会把剩下的高度平摊给每一行，卡片被撑得七零八落） -->
-                        <ItemsControl ItemsSource="{Binding Quick.Devices}" Margin="2,2,2,0"
+                             （以前用 UniformGrid 会把剩下的高度平摊给每一行，卡片被撑得七零八落）。
+                             监控不再单独包一张卡：它和别的设备一样按添加顺序排在这条列表里，
+                             一台一张 16:9 的画面卡，点一下就地出画面 -->
+                        <ItemsControl ItemsSource="{Binding Quick.Items}" Margin="2,2,2,0"
                                       IsVisible="{Binding !Quick.IsTwoColumn}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="m:MijiaDevice">
+                            <ItemsControl.DataTemplates>
+                                <DataTemplate DataType="vm:TrayMonitorVm" x:DataType="vm:TrayMonitorVm">
+                                    <!-- 监控：和其它设备同一列、同一顺序；16:9 画面卡，点一下就在卡里播，再点停。
+                                         四周留 4 与设备卡内距（Border#Card 的 Margin=4）对齐，上下间距也跟着设备卡走 -->
+                                    <Button Classes="CamMini" Height="169" Margin="4,4,4,4"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.PlayCameraCommand}"
+                                            CommandParameter="{Binding}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCameraCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                        <Panel>
+                                            <Border CornerRadius="12" ClipToBounds="True"
+                                                    Background="{DynamicResource TrackBrush}">
+                                                <Panel>
+                                                    <!-- 画面本体：托盘里就地播，帧由这一路自己的播放器送进来 -->
+                                                    <ctl:CameraFrameView Frame="{Binding Tile.CameraLiveFrame}"
+                                                                         FrameVersion="{Binding Tile.CameraFrameVersion}" />
+                                                    <!-- 压一层淡黑：浅色主题下白字也压得住 -->
+                                                    <Border CornerRadius="12">
+                                                        <Border.Background>
+                                                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                                                <GradientStop Offset="0" Color="#40000000" />
+                                                                <GradientStop Offset="0.55" Color="#17000000" />
+                                                                <GradientStop Offset="1" Color="#52000000" />
+                                                            </LinearGradientBrush>
+                                                        </Border.Background>
+                                                    </Border>
+                                                </Panel>
+                                            </Border>
+
+                                            <!-- 左上角一行字：房间 · 名字，10.5 号弱化白，不抢画面；
+                                                 离线的「离线」角标排在同一行行尾（两列：名字占满剩余，角标按需出现） -->
+                                            <Grid Margin="11,9,11,0" VerticalAlignment="Top"
+                                                  ColumnDefinitions="*,Auto">
+                                                <TextBlock Text="{Binding Caption}" FontSize="10.5"
+                                                           Foreground="#A6FFFFFF" MaxLines="1"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Border Grid.Column="1" Classes="CamOff" Margin="6,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding ShowOffline}">
+                                                    <TextBlock Text="离线" />
+                                                </Border>
+                                            </Grid>
+
+                                            <!-- 还没播：居中一颗播放键（点整块也会播）。
+                                                 这里不再摆摄像机线稿——两枚都居中会叠在一起 -->
+                                            <Border Width="38" Height="38" CornerRadius="19"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                    Background="#52FFFFFF"
+                                                    IsVisible="{Binding ShowIdle}">
+                                                <Path Width="12" Height="12" Stretch="Uniform" Fill="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="{StaticResource GeoPlay}" />
+                                            </Border>
+
+                                            <!-- 点了还在连：居中来一颗小转圈代替播放键 -->
+                                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        Spacing="6" IsVisible="{Binding ShowConnecting}">
+                                                <ProgressBar IsIndeterminate="True" Width="44" Height="3" />
+                                                <TextBlock Text="连接中" FontSize="10" Foreground="#CCFFFFFF"
+                                                           HorizontalAlignment="Center" />
+                                            </StackPanel>
+
+                                            <!-- 播着时鼠标压在卡上才浮出的三个基础键：声音 / 暂停 / 放大。
+                                                 图标沿用桌面监控卡那一套，只是缩到 26 的小圆里；不挂提示气泡，免得飘在画面上 -->
+                                            <Grid Name="CamTools" Margin="10,0,10,10" VerticalAlignment="Bottom"
+                                                  ColumnDefinitions="*,*,*"
+                                                  IsVisible="{Binding IsPlaying}">
+                                                <Button Grid.Column="0" Classes="CamTool"
+                                                        HorizontalAlignment="Left"
+                                                        Command="{Binding Tile.ToggleCameraSoundCommand}">
+                                                    <Panel Width="13" Height="11" Classes="CamSnd"
+                                                           Classes.On="{Binding Tile.CameraSoundOn}">
+                                                        <Path Data="M0,3.2 L3,3.2 L6.2,0.4 L6.2,10.8 L3,8 L0,8 Z" />
+                                                        <Path Data="M8,2.4 C9.5,3.9 9.5,7.3 8,8.8" StrokeThickness="1.1"
+                                                              Fill="Transparent" IsVisible="{Binding Tile.CameraSoundOn}" />
+                                                        <Path Data="M9.9,0.7 C12.2,2.8 12.2,8.4 9.9,10.5" StrokeThickness="1.1"
+                                                              Fill="Transparent" IsVisible="{Binding Tile.CameraSoundOn}" />
+                                                        <Path Data="M8.8,1.4 L11.8,9.8 M11.8,1.4 L8.8,9.8" StrokeThickness="1.1"
+                                                              Fill="Transparent" IsVisible="{Binding !Tile.CameraSoundOn}" />
+                                                    </Panel>
+                                                </Button>
+                                                <Button Grid.Column="1" Classes="CamTool"
+                                                        HorizontalAlignment="Center"
+                                                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.StopCameraCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <Path Data="M0,0 H3.4 V11 H0 Z M5.4,0 H8.8 V11 H5.4 Z"
+                                                          Width="9" Height="11" Stretch="Uniform" Fill="White"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Button>
+                                                <Button Grid.Column="2" Classes="CamTool"
+                                                        HorizontalAlignment="Right"
+                                                        Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenMonitorWindowCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <Path Data="M0,3.2 L0,0 L3.2,0 M6.8,0 L10,0 L10,3.2 M10,6.8 L10,10 L6.8,10 M3.2,10 L0,10 L0,6.8"
+                                                          Width="10" Height="10" Stretch="None" Fill="Transparent"
+                                                          StrokeThickness="1.2"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Button>
+                                            </Grid>
+                                        </Panel>
+                                    </Button>
+                                </DataTemplate>
+
+                                <DataTemplate DataType="m:MijiaDevice" x:DataType="m:MijiaDevice">
+                                    <!-- 离线：整卡压暗、名称行挂「离线」角标，但照常能点开控制面板看状态——
+                                         与主界面同一套「能看不能控」：电源键由 ShowCardPower 直接不画 -->
                                     <ctl:DeviceCardButton Classes="DevCard" Classes.on="{Binding IsOn}"
                                             Classes.sw="{Binding ShowCardSwitch}"
-                                            IsEnabled="{Binding IsOnline}"
+                                            Classes.offline="{Binding !IsOnline}"
                                             ToolTip.Tip="{Binding CardTooltip}"
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
@@ -559,9 +832,16 @@
                                             </Panel>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,0,0"
                                                         Spacing="3" HorizontalAlignment="Stretch">
-                                                <TextBlock Classes="DevName" Text="{Binding CardName}" FontSize="13.5"
-                                                           FontWeight="Normal" TextTrimming="CharacterEllipsis"
-                                                           ToolTip.Tip="{Binding CardTooltip}" />
+                                                <!-- 名称行：名称吃剩余宽度，离线 / 部分离线角标跟在行尾 -->
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Classes="DevName" Text="{Binding CardName}" FontSize="13.5"
+                                                               FontWeight="Normal" TextTrimming="CharacterEllipsis"
+                                                               ToolTip.Tip="{Binding CardTooltip}" />
+                                                    <Border Grid.Column="1" Classes="OffChip" Margin="6,0,0,0"
+                                                            IsVisible="{Binding ShowOfflineBadge}">
+                                                        <TextBlock Text="{Binding OfflineBadgeText}" />
+                                                    </Border>
+                                                </Grid>
                                                 <TextBlock Classes="DevMeta" Text="{Binding RoomName}" FontSize="11"
                                                            TextTrimming="CharacterEllipsis"
                                                            IsVisible="{Binding ShowCardRoom}" />
@@ -600,7 +880,7 @@
                                         </Grid>
                                     </ctl:DeviceCardButton>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
+                            </ItemsControl.DataTemplates>
                         </ItemsControl>
 
                         <!-- 单列场景卡：与设备卡同一套壳（DevCard），点整卡直接执行 -->
@@ -666,18 +946,72 @@
                         <!-- 双列：同一批设备换成矮一档的小卡（图标 34 / 名称 12 / 电源键 26），
                              壳与四套状态规则和单列完全一致（见上面 Button.QuickCard 样式）；
                              AdaptiveGridPanel 按 MaxColumns 收住列数，行高跟着卡片走、不会把剩下的高度平摊掉 -->
-                        <ItemsControl ItemsSource="{Binding Quick.Devices}" Margin="2,2,2,0"
+                        <ItemsControl ItemsSource="{Binding Quick.Items}" Margin="2,2,2,0"
                                       IsVisible="{Binding Quick.IsTwoColumn}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <ctl:AdaptiveGridPanel MinItemWidth="90" MaxColumns="2" Spacing="0" />
                                 </ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="m:MijiaDevice">
+                            <ItemsControl.DataTemplates>
+                                <!-- 双列里的监控：同样排进网格，尺寸跟着格子走（16:9 的小一号） -->
+                                <DataTemplate DataType="vm:TrayMonitorVm" x:DataType="vm:TrayMonitorVm">
+                                    <Button Classes="CamMini" Height="88" Margin="0,2,0,4"
+                                            Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.PlayCameraCommand}"
+                                            CommandParameter="{Binding}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                                <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
+                                                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCameraCommand}"
+                                                          CommandParameter="{Binding}" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                        <Panel>
+                                            <Border CornerRadius="10" ClipToBounds="True"
+                                                    Background="{DynamicResource TrackBrush}">
+                                                <Panel>
+                                                    <ctl:CameraFrameView Frame="{Binding Tile.CameraLiveFrame}"
+                                                                         FrameVersion="{Binding Tile.CameraFrameVersion}" />
+                                                    <!-- 双列格子矮，播放键居中就够了；线稿与它同位会叠成一团，不再画 -->
+                                                    <Border CornerRadius="10">
+                                                        <Border.Background>
+                                                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                                                <GradientStop Offset="0" Color="#40000000" />
+                                                                <GradientStop Offset="0.55" Color="#17000000" />
+                                                                <GradientStop Offset="1" Color="#52000000" />
+                                                            </LinearGradientBrush>
+                                                        </Border.Background>
+                                                    </Border>
+                                                </Panel>
+                                            </Border>
+                                            <Grid Margin="8,6,8,0" VerticalAlignment="Top"
+                                                  ColumnDefinitions="*,Auto">
+                                                <TextBlock Text="{Binding Caption}" FontSize="9.5"
+                                                           Foreground="#A6FFFFFF" MaxLines="1"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <Border Grid.Column="1" Classes="CamOff" Margin="5,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding ShowOffline}">
+                                                    <TextBlock Text="离线" FontSize="9" />
+                                                </Border>
+                                            </Grid>
+                                            <Border Width="26" Height="26" CornerRadius="13"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                    Background="#52FFFFFF"
+                                                    IsVisible="{Binding ShowIdle}">
+                                                <Path Width="9" Height="9" Stretch="Uniform" Fill="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="{StaticResource GeoPlay}" />
+                                            </Border>
+                                        </Panel>
+                                    </Button>
+                                </DataTemplate>
+
+                                <DataTemplate DataType="m:MijiaDevice" x:DataType="m:MijiaDevice">
                                     <Button Classes="QuickCard" Classes.on="{Binding IsOn}"
                                             Classes.sw="{Binding ShowCardSwitch}"
-                                            IsEnabled="{Binding IsOnline}"
+                                            Classes.offline="{Binding !IsOnline}"
                                             ToolTip.Tip="{Binding CardTooltip}"
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
@@ -715,9 +1049,15 @@
                                             </Panel>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,4,0"
                                                         Spacing="1" HorizontalAlignment="Stretch">
-                                                <TextBlock Classes="DevName" Text="{Binding CardName}"
-                                                           TextTrimming="CharacterEllipsis" MaxLines="1"
-                                                           ToolTip.Tip="{Binding CardTooltip}" />
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Classes="DevName" Text="{Binding CardName}"
+                                                               TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                               ToolTip.Tip="{Binding CardTooltip}" />
+                                                    <Border Grid.Column="1" Classes="OffChip" Margin="5,0,0,0"
+                                                            IsVisible="{Binding ShowOfflineBadge}">
+                                                        <TextBlock Text="{Binding OfflineBadgeText}" />
+                                                    </Border>
+                                                </Grid>
                                                 <TextBlock Classes="DevMeta" Text="{Binding RoomName}"
                                                            TextTrimming="CharacterEllipsis" MaxLines="1"
                                                            IsVisible="{Binding ShowCardRoom}" />
@@ -755,7 +1095,7 @@
                                         </Grid>
                                     </Button>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
+                            </ItemsControl.DataTemplates>
                         </ItemsControl>
 
                         <!-- 双列场景小卡：与双列设备小卡同一套壳（Button.QuickCard），点整卡直接执行 -->
@@ -845,10 +1185,10 @@
         <!-- 两张卡之间的间距：跟常用卡一起显隐，不然关掉后菜单卡会孤零零贴着左边 -->
         <Border x:Name="QuickGap" Grid.Column="1" Width="10" />
 
-        <Border x:Name="Card" Grid.Column="2" Width="232" CornerRadius="16"
+        <Border x:Name="Card" Grid.Column="2" Width="232" CornerRadius="{DynamicResource WindowMenuRadius}"
                 Background="{DynamicResource TrayPanelBrush}"
-                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
-                BoxShadow="0 2 6 0 #33000000, 0 4 14 0 #4D000000">
+                BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1"
+                BoxShadow="{DynamicResource WindowMenuShadow}">
             <StackPanel Margin="7" Spacing="1">
                 <!-- 标题行：中间是名字，右边是「钉住」——钉住后整行就是独立面板的拖动把手 -->
                 <Panel Height="26" Margin="10,4,10,0">
@@ -1036,6 +1376,18 @@
                                           Data="{StaticResource GeoCog}" />
                                 </Border>
                                 <TextBlock Grid.Column="1" Text="设置" Margin="6,0,0,0" />
+                            </Grid>
+                        </Button>
+
+                        <!-- 隐私锁定：只在设过密码时出现，点一下立刻收起整个软件 -->
+                        <Button Classes="TrayItem" Click="OnLockClick"
+                                IsVisible="{Binding PrivacyLockConfigured}">
+                            <Grid ColumnDefinitions="20,*">
+                                <Border Width="20" Height="40" Grid.Column="0">
+                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Data="{StaticResource GeoLock}" />
+                                </Border>
+                                <TextBlock Grid.Column="1" Text="隐私锁定" Margin="6,0,0,0" />
                             </Grid>
                         </Button>
 

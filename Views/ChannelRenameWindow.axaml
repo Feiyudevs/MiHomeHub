@@ -3,7 +3,7 @@
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
         x:Class="MiHomeHub.Views.ChannelRenameWindow"
         Title="按键设置"
-        Width="460" Height="460"
+        Width="496" Height="476"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"

@@ -18,10 +18,11 @@
         <!-- 描边跟主窗口同一条「窗口边」色：以前写死 #40FFFFFF，压在彩色壁纸上像糊了一圈奶白 -->
         <Setter Property="BorderBrush" Value="{DynamicResource WindowLineBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="{DynamicResource WindowMenuRadius}" />
         <Setter Property="Padding" Value="6" />
-        <!-- 投影全落在窗口四周那圈透明留白里，别贴到窗口边上：贴边就会被窗口裁平，底边看着像直角 -->
-        <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
+        <!-- 投影全落在窗口四周那圈透明留白里，别贴到窗口边上：贴边就会被窗口裁平，底边看着像直角。
+             圆角 / 投影 / 留白三档规格见 Themes/WindowTokens.axaml -->
+        <Setter Property="BoxShadow" Value="{DynamicResource WindowMenuShadow}" />
         <Setter Property="Opacity" Value="0" />
         <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
         <Setter Property="RenderTransform" Value="scale(0.94) translate(0px,-6px)" />

@@ -4,7 +4,7 @@
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
         x:Class="MiHomeHub.Views.FolderPickerWindow"
         Title="选择安装位置"
-        Width="816" Height="620"
+        Width="816" Height="656"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"

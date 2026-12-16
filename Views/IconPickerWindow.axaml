@@ -5,7 +5,7 @@
         x:Class="MiHomeHub.Views.IconPickerWindow"
         x:DataType="vm:IconPickerVm"
         Title="{Binding Title}"
-        Width="756" Height="730"
+        Width="776" Height="746"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"

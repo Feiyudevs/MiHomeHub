@@ -48,7 +48,7 @@ public partial class DesktopQueueWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
         // 队列是竖着长的一条，贴在图标左边、顶边对齐图标 —— 挂到图标下方会整张盖住媒体卡
-        PopupPlacement.BesideLeft(this, _anchor, insetDip: 16);
+        PopupPlacement.BesideLeft(this, _anchor, insetDip: 12);
         Activate();
 
         // 队列最长按 34 首、列表区封顶 300：预留 400 足够抓到整块背景，

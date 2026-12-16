@@ -36,6 +36,9 @@ public sealed record MinaPlayStatus(
 
     /// <summary>设备端当前播放队列里的 audio_id（通常只包含云端一次下发的 20 首窗口）。</summary>
     public IReadOnlyList<string> TrackIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>回包里带没带 volume：播放器固件有不下发音量的情况，缺省时不能当成 0 去覆盖界面。</summary>
+    public bool HasVolume { get; init; }
 }
 
 internal sealed class MinaToken
@@ -271,6 +274,7 @@ public sealed class MinaClient : IDisposable
                 if (info.ValueKind != JsonValueKind.Object) return null;
 
                 var status = Int(info, "status", 0);
+                var hasVolume = info.TryGetProperty("volume", out _);
                 var volume = Int(info, "volume", 0);
                 var trackIds = StrList(info, "track_list");
                 var detail = info.TryGetProperty("play_song_detail", out var ps) && ps.ValueKind == JsonValueKind.Object
@@ -281,7 +285,8 @@ public sealed class MinaClient : IDisposable
                 {
                     return new MinaPlayStatus(status, volume, "", "", "", "", 0, 0, "", "")
                     {
-                        TrackIds = trackIds
+                        TrackIds = trackIds,
+                        HasVolume = hasVolume
                     };
                 }
 
@@ -297,7 +302,8 @@ public sealed class MinaClient : IDisposable
                     Str(detail, "audio_id"),
                     Str(detail, "cp_origin"))
                 {
-                    TrackIds = trackIds
+                    TrackIds = trackIds,
+                    HasVolume = hasVolume
                 };
             }
             finally

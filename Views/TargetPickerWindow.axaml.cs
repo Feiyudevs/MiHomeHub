@@ -44,7 +44,7 @@ public partial class TargetPickerWindow : Window
         {
             ClampToWorkArea();
             // 窗口可能被复用：上次滚动位置会残留，每次弹出都从顶部开始看
-            BodyScroll.Offset = new Vector(0, 0);
+            Dialog.ScrollToTop();
             FocusSearch();
         };
         PositionChanged += (_, _) => ClampToWorkArea();
@@ -119,8 +119,8 @@ public partial class TargetPickerWindow : Window
         var cardW = Math.Min(BaseCardWidth, maxW - CardInset);
         var cardH = Math.Min(BaseCardHeight, maxH - CardInset);
 
-        PickerCard.Width = cardW;
-        PickerCard.Height = cardH;
+        Dialog.CardWidth = cardW;
+        Dialog.CardHeight = cardH;
         Width = cardW + CardInset;
         Height = cardH + CardInset;
 
@@ -140,8 +140,8 @@ public partial class TargetPickerWindow : Window
         Width = w;
         Height = h;
 
-        PickerCard.Width = Math.Min(BaseCardWidth, Math.Max(560, w - CardInset));
-        PickerCard.Height = Math.Min(BaseCardHeight, Math.Max(380, h - CardInset));
+        Dialog.CardWidth = Math.Min(BaseCardWidth, Math.Max(560, w - CardInset));
+        Dialog.CardHeight = Math.Min(BaseCardHeight, Math.Max(380, h - CardInset));
     }
 
     /// <summary>拖动标题栏时不要把窗体拖出工作区：一旦底部出屏，正文就再也滚不到了。</summary>
@@ -178,26 +178,12 @@ public partial class TargetPickerWindow : Window
         }, DispatcherPriority.Input);
     }
 
-    private void OnHeaderPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        // 标题栏空白处按下才拖；右侧关闭按钮自己消费了事件
-        BeginMoveDrag(e);
-        e.Handled = true;
-    }
-
     /// <summary>点分类胶囊：下面只留那一组（「全部」= 全部分组），并把正文拉回顶部。</summary>
     private void OnRoomTabClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: PickerTab tab }) return;
         _vm.SelectTab(tab);
-        BodyScroll.Offset = new Vector(0, 0);
-        e.Handled = true;
-    }
-
-    private void OnMaskPressed(object? sender, PointerPressedEventArgs e)
-    {
-        Close(false);
+        Dialog.ScrollToTop();
         e.Handled = true;
     }
 

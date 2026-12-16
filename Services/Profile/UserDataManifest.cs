@@ -19,6 +19,7 @@ public enum UserDataCategory
     Icons,
     Timers,
     Calibration,
+    FloorPlan,
 }
 
 /// <summary>类别的界面文案，设置页与导入弹窗共用一份，避免两边写岔。</summary>
@@ -83,6 +84,13 @@ public sealed class UserDataCategoryInfo
             Key = "calibration",
             Title = "设备偏好与校准",
             Hint = "灯光色温区间、窗帘时长、电水气倍率、摄像头偏好与告警设置",
+        },
+        new UserDataCategoryInfo
+        {
+            Category = UserDataCategory.FloorPlan,
+            Key = "floorplan",
+            Title = "3D 户型",
+            Hint = "默认户型与另存的全部方案，含房间、墙体、家具、设备点位与门",
         },
     };
 }

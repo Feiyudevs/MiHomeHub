@@ -208,6 +208,8 @@ public sealed class CameraEventWatch : IDisposable
             if (File.Exists(file)) bytes = await File.ReadAllBytesAsync(file).ConfigureAwait(true);
             if (bytes == null || bytes.Length == 0)
             {
+                // 限制画面传输时只用已有缩略图，保留文字告警和用户主动打开的云回看。
+                if (AppSettingsStore.CameraLanOnly) return null;
                 bytes = await _client.GetThumbnailAsync(device, ev).ConfigureAwait(true);
                 if (bytes != null && bytes.Length > 0)
                 {

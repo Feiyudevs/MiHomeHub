@@ -24,10 +24,12 @@ public sealed class CloudClipRelay : IDisposable
     public string Url { get; private set; } = "";
 
     /// <summary>按段起播；返回解码器要连的地址。</summary>
-    public string Start(CloudClip clip, int startSegment = 0)
+    public string Start(CloudClip clip, int startSegment = 0) => Start(clip.BuildFile(startSegment));
+
+    /// <summary>直接喂一份已经拼好的 fMP4（分组播放时每组自带初始化段）；返回解码器要连的地址。</summary>
+    public string Start(byte[] bytes)
     {
         Stop();
-        var bytes = clip.BuildFile(startSegment);
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;

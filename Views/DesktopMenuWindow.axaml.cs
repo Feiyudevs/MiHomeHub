@@ -24,8 +24,8 @@ public partial class DesktopMenuWindow : Window
     /// <summary>按钮在屏幕上的矩形（物理像素）。</summary>
     private PixelRect _anchor;
 
-    /// <summary>窗口四周留给投影 / 圆角的透明边（和 XAML 里外层那个 Border 的 Padding 一致）。</summary>
-    private const double CardInset = 16;
+    /// <summary>窗口四周留给投影 / 圆角的透明边（和 XAML 里外层那个 Border 的 Padding 一致，取菜单档 12）。</summary>
+    private const double CardInset = 12;
 
     private DateTime _openedAt;
 

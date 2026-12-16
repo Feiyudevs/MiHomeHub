@@ -91,11 +91,13 @@
                                     VerticalAlignment="Center"
                                     Background="Transparent"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
-                                <Viewbox Width="13" Height="13" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Path Name="Tick" Data="M5,13 L9.6,17.6 L19,8.2"
-                                          Stroke="#FFFFFF" StrokeThickness="2"
-                                          StrokeLineCap="Round" IsVisible="False" />
-                                </Viewbox>
+                                <!-- 对勾直接画在 17×17 栅格正中：Stretch=None 不参与缩放，
+                                     描边外扩 0.9 后左右、上下包围盒中心都落在 8.5，勾不会偏 -->
+                                <Path Name="Tick" Data="M4.4,8.3 L7.4,11.3 L12.6,5.7"
+                                      Width="17" Height="17" Stretch="None"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="#FFFFFF" StrokeThickness="1.8"
+                                      StrokeLineCap="Round" StrokeJoin="Round" IsVisible="False" />
                             </Border>
                             <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
                                               Content="{TemplateBinding Content}" />
@@ -113,6 +115,78 @@
             <Style Selector="^:checked /template/ Path#Tick">
                 <Setter Property="IsVisible" Value="True" />
             </Style>
+        </ControlTheme>
+
+        <!-- ======== 数值框右侧的步进钮：两枚 21px 小圆点，只在悬停 / 按下时浮一层淡紫 ======== -->
+        <ControlTheme x:Key="FpSpinButton" TargetType="RepeatButton">
+            <Setter Property="Width" Value="21" />
+            <Setter Property="Height" Value="21" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="#00000000" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="SpinHit" CornerRadius="10.5"
+                            Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalContentAlignment="Center"
+                                          VerticalContentAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover /template/ Border#SpinHit">
+                <Setter Property="Background" Value="#1A7C5CFC" />
+            </Style>
+            <Style Selector="^:pressed /template/ Border#SpinHit">
+                <Setter Property="Background" Value="#2E7C5CFC" />
+            </Style>
+            <Style Selector="^:disabled">
+                <Setter Property="Opacity" Value="0.32" />
+            </Style>
+        </ControlTheme>
+
+        <!-- ======== 数字框内胆：外壳（胶囊边框 / 底色）交给外层 NumericUpDown，
+             这里只排「左输入 + 右两枚小步进钮」，箭头固定 9×5 细线，不随控件拉伸 ======== -->
+        <ControlTheme x:Key="{x:Type ButtonSpinner}" TargetType="ButtonSpinner">
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <DataValidationErrors>
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                            <DockPanel LastChildFill="True">
+                                <StackPanel Name="PART_SpinPanel" DockPanel.Dock="Right"
+                                            Orientation="Horizontal" Spacing="2"
+                                            Margin="0,0,3,0" VerticalAlignment="Center"
+                                            IsVisible="{TemplateBinding ShowButtonSpinner}">
+                                    <RepeatButton Name="PART_IncreaseButton" Theme="{StaticResource FpSpinButton}">
+                                        <Path Data="M0.9,4.1 L4.5,0.9 L8.1,4.1"
+                                              Width="9" Height="5" Stretch="None"
+                                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </RepeatButton>
+                                    <RepeatButton Name="PART_DecreaseButton" Theme="{StaticResource FpSpinButton}">
+                                        <Path Data="M0.9,0.9 L4.5,4.1 L8.1,0.9"
+                                              Width="9" Height="5" Stretch="None"
+                                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </RepeatButton>
+                                </StackPanel>
+                                <ContentPresenter Name="PART_ContentPresenter"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                  Padding="{TemplateBinding Padding}"
+                                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            </DockPanel>
+                        </Border>
+                    </DataValidationErrors>
+                </ControlTemplate>
+            </Setter>
         </ControlTheme>
     </UserControl.Resources>
 
@@ -563,10 +637,11 @@
         </Style>
 
         <!-- ================= 弹出面板（左侧） ================= -->
-        <!-- 侧栏是一张圆角卡片：淡一层底色 + 一圈描边，把家具库从画布上托起来 -->
+        <!-- 侧栏是一张圆角卡片：和右侧「方案 / 对象列表」用同一块实体卡片底，
+             整个编辑器只剩一种面板材质 -->
         <Style Selector="Border.Palette">
             <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+            <Setter Property="Background" Value="{DynamicResource CardSolidBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BoxShadow" Value="0 16 36 0 #4002040A" />
@@ -582,6 +657,14 @@
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- ================= 面板列表的滚动条 =================
+             滚动条的滑块是浮在内容右侧的（Avalonia 的 ScrollViewer 把滚动条压在内容上），
+             不给内容留一条右侧空隙就会盖住最后一列格子 / 文字。
+             这里统一往右让出一指宽，滑块正好落在面板的右边留白里。 -->
+        <Style Selector="ScrollViewer.PanelList">
+            <Setter Property="Padding" Value="0,0,10,0" />
         </Style>
         <Style Selector="Border.PaletteBadge">
             <Setter Property="Width" Value="30" />
@@ -789,7 +872,7 @@
         <Style Selector="Border.PlanRow">
             <Setter Property="Height" Value="32" />
             <Setter Property="CornerRadius" Value="9" />
-            <Setter Property="Padding" Value="10,0,8,0" />
+            <Setter Property="Padding" Value="10,0,3,0" />
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1021,14 +1104,57 @@
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Padding" Value="10,0" />
         </Style>
+        <!-- 数值输入：胶囊外壳 + 内嵌两枚小圆步进钮；悬停直接换底色 / 描边，不做画笔插值，
+             避免移走时两层半透明底色叠出一闪 -->
         <Style Selector="NumericUpDown">
             <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="CornerRadius" Value="15" />
             <Setter Property="Height" Value="30" />
-            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="12,0,3,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="NumericUpDown:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="NumericUpDown:focus-within">
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineFocusBrush}" />
+        </Style>
+        <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <!-- 内层 TextBox 自带的边框在悬停 / 聚焦时会被全局 TextBox 规则和 Fluent 内部状态重新描一圈，
+             三档连同过渡一起压掉，整个数值框只留外层胶囊这一圈边，鼠标移走也不会闪内框 -->
+        <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Transitions">
+                <Transitions />
+            </Setter>
+        </Style>
+        <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
         </Style>
         <Style Selector="TextBlock.PanelLabel">
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
@@ -1206,7 +1332,8 @@
                                                FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
                                                VerticalAlignment="Center" />
                                 </Grid>
-                                <ScrollViewer MaxHeight="300" HorizontalScrollBarVisibility="Disabled"
+                                <ScrollViewer MaxHeight="300" Classes="PanelList"
+                                              HorizontalScrollBarVisibility="Disabled"
                                               VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="PlanList" Spacing="3" />
                                 </ScrollViewer>
@@ -1555,7 +1682,7 @@
                                                 <TextBlock Classes="PaletteHint" Text="拖到平面图上作文字标注" />
                                             </StackPanel>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <StackPanel x:Name="RoomListStack" Spacing="1" />
                                         </ScrollViewer>
@@ -1574,7 +1701,7 @@
                                                 <TextBlock Classes="PaletteHint" Text="先选一件，再连续点击放置" />
                                             </StackPanel>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <!-- 家具列表不再自带圆角卡片框，直接铺在侧栏外框里 -->
                                             <StackPanel x:Name="FurnitureGrid" Spacing="1" />
@@ -1594,7 +1721,7 @@
                                                 <TextBlock Classes="PaletteHint" Text="点一次放一个，可连续点击" />
                                             </StackPanel>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <StackPanel x:Name="DeviceGrid" Spacing="1" />
                                         </ScrollViewer>
@@ -1613,7 +1740,7 @@
                                                 <TextBlock Classes="PaletteHint" Text="点墙上放置，或在墙上拖一段" />
                                             </StackPanel>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <StackPanel Spacing="12">
                                                 <StackPanel Spacing="6">
@@ -1644,7 +1771,7 @@
                                                 </StackPanel>
                                                 <StackPanel Spacing="6">
                                                     <TextBlock Classes="PanelLabel" Text="窗型" />
-                                                    <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
                                                         <Border Grid.Column="0" x:Name="WindowNormal" Classes="ActBtn"
                                                                 PointerPressed="OnWindowNormal" ToolTip.Tip="保留窗台的普通窗">
                                                             <TextBlock Text="普通窗" HorizontalAlignment="Center" />
@@ -1652,6 +1779,10 @@
                                                         <Border Grid.Column="1" x:Name="WindowFloor" Classes="ActBtn"
                                                                 PointerPressed="OnWindowFloor" ToolTip.Tip="窗台到地，顶到层高下沿">
                                                             <TextBlock Text="落地窗" HorizontalAlignment="Center" />
+                                                        </Border>
+                                                        <Border Grid.Column="2" x:Name="WindowBay" Classes="ActBtn"
+                                                                PointerPressed="OnWindowBay" ToolTip.Tip="窗台往墙外挑出一段">
+                                                            <TextBlock Text="飘窗" HorizontalAlignment="Center" />
                                                         </Border>
                                                     </Grid>
                                                 </StackPanel>
@@ -1698,7 +1829,7 @@
                                                 </Viewbox>
                                             </Border>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <StackPanel Spacing="14">
 
@@ -1825,6 +1956,7 @@
                                     </Viewbox>
                                 </Grid>
                                 <ScrollViewer x:Name="ObjectListScroller" MaxHeight="232" IsVisible="False"
+                                              Classes="PanelList"
                                               HorizontalScrollBarVisibility="Disabled"
                                               VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="ObjectListStack" Spacing="1" />
@@ -1834,13 +1966,14 @@
 
                         <!-- 对象属性（右侧浮层） -->
                         <Border x:Name="PropsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                Margin="16,14,16,0" Width="272" CornerRadius="18"
+                                Margin="14,12,14,0" Width="232" CornerRadius="14"
                                 Background="{DynamicResource CardSolidBrush}"
                                 BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
-                                BoxShadow="0 20 46 0 #6602040A"
-                                Padding="14" IsVisible="False">
-                            <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled">
-                                <StackPanel x:Name="PropsStack" Spacing="10" />
+                                BoxShadow="0 16 36 0 #5902040A"
+                                Padding="10" IsVisible="False">
+                            <ScrollViewer MaxHeight="560" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="PropsStack" Spacing="7" />
                             </ScrollViewer>
                         </Border>
                     </Grid>
@@ -1872,6 +2005,8 @@
                                 <TextBlock Classes="KeyHint" Text="滚轮缩放" />
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="中键/右键平移" />
+                                <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="Alt 拖动 = 复制" />
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="Delete 删除" />
                                 <TextBlock Classes="KeyHint" Text="·" />

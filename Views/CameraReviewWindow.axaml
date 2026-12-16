@@ -8,7 +8,7 @@
         Title="摄像头回看"
         Width="1120" Height="760"
         MinWidth="920" MinHeight="620"
-        Background="{DynamicResource BgBrush}"
+        Background="{DynamicResource PopupBgBrush}"
         WindowStartupLocation="Manual"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
@@ -23,7 +23,7 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,*" Background="{DynamicResource BgBrush}">
+    <Grid RowDefinitions="Auto,*" Background="{DynamicResource PopupBgBrush}">
         <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10"
               Background="Transparent"
               PointerPressed="OnTitleBarPressed" DoubleTapped="OnTitleBarDoubleTapped">

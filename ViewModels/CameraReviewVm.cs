@@ -93,6 +93,8 @@ public sealed partial class CameraReviewVm : ObservableObject, IDisposable
         if (_isCloud)
         {
             Cloud = new CameraCloudVm(_device, _log, _focusEvent);
+            // 云端没有录像时，列表里的空状态给一个直达 SD 回看的入口
+            Cloud.RequestSdReplay = () => SwitchTo(CameraReviewMode.Sd);
             _focusEvent = null; // 只在首次创建时用一次，手动切云/SD 不再跳
             OnPropertyChanged(nameof(Cloud));
         }

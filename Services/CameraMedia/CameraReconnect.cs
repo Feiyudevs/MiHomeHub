@@ -3,42 +3,237 @@
 
 using System;
 using System.Threading;
+using System.Threading.Tasks;
+using MiHomeHub.Models;
 
 namespace MiHomeHub.Services.CameraMedia;
 
 /// <summary>
-/// 断流之后的重连节奏：1 秒、2 秒、4 秒、8 秒、15 秒，之后一直按 15 秒，
-/// 一共给 6 次机会。加一点抖动，避免一屏多路同时断流时在同一毫秒一起重连、一起失败。
-///
-/// 只负责「等多久、还值不值得试」，不碰任何播放状态：
-/// 界面该显示什么、什么时候放弃，仍由各自的视图模型决定。
+/// 一次点播一份。固定本轮的设备和镜头，重连时按当前网络重新选路并获取端口。
+/// 解码和事件回调在后台执行，界面只接收新帧和状态变化。
 /// </summary>
-internal static class CameraReconnect
+internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl, CancellationToken token,
+    bool secondLens = false)
 {
-    private static readonly int[] StepsMs = { 1_000, 2_000, 4_000, 8_000, 15_000 };
+    private readonly CameraRetryBudget _budget = new();
+    private CameraOpenHistory _missedFrames;
+    private volatile CameraVideoDecoder? _decoder;
+    public CameraVideoDecoder? Decoder => _decoder;
+    public CancellationToken ActiveToken { get; private set; } = new(canceled: true);
 
-    /// <summary>连续重连的总次数：约 40 秒的窗口，够跨过摄像头重启和 Wi-Fi 抖动。</summary>
-    public const int MaxAttempts = 6;
+    public required Action<byte[], int, int, CancellationToken> FrameReady { get; init; }
+    public required Action<bool, CancellationToken> LinkChanged { get; init; }
+    public Action<string, CancellationToken>? BadgeChanged { get; init; }
+    public Action<CancellationToken>? StartAudio { get; init; }
+    internal Action<CancellationToken>? BeforeRemoteOpen { get; init; }
+    public required Action<string, CameraNetDiagnostics.CameraDiagnosis?> OpenFailed { get; init; }
+    public required Action<CameraStreamFailure> Broken { get; init; }
+    public required Action<int> Reconnecting { get; init; }
+    public required Action<CameraStreamFailure> GaveUp { get; init; }
 
-    /// <summary>
-    /// 第 <paramref name="attempt"/> 次重连还要不要等、等多久。
-    /// 返回 false 表示次数已经用完，调用方该把失败原因交给用户了。
-    /// </summary>
-    public static bool TryNext(int attempt, out int waitMs)
+    public void Start(string threadName)
     {
-        waitMs = 0;
-        if (attempt < 0 || attempt >= MaxAttempts) return false;
+        var thread = new Thread(Run) { IsBackground = true, Name = threadName };
+        if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+    }
 
-        var baseMs = StepsMs[Math.Min(attempt, StepsMs.Length - 1)];
-        waitMs = baseMs + Random.Shared.Next(0, baseMs / 4 + 1);
+    private void Run()
+    {
+        try
+        {
+            var baseUrl = initialBaseUrl;
+            while (!token.IsCancellationRequested)
+            {
+                // 第一轮已经由界面登记。断流后不能直接请求旧地址，画面源可能连端口都换了。
+                if (_budget.NeedsRegistration)
+                {
+                    var ensure = CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, _missedFrames)
+                        .GetAwaiter().GetResult();
+                    if (token.IsCancellationRequested) return;
+                    if (!ensure.ok)
+                    {
+                        // 只有已知画面源地址的临时登记失败值得重试，权限 / 配置错误直接提示。
+                        if (_budget.Attempts > 0 && !string.IsNullOrEmpty(ensure.baseUrl) && WaitForRetry()) continue;
+                        if (!token.IsCancellationRequested) OpenFailed(ensure.error, null);
+                        return;
+                    }
+                    baseUrl = ensure.baseUrl;
+                }
+
+                var name = CameraGo2Rtc.StreamName(device.Did, secondLens);
+                var url = $"{baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(name)}";
+                var openingIp = device.LocalIp;
+                var (opened, failure, error, diagnosis) = PlayOnce(url, openingIp);
+                if (token.IsCancellationRequested) return;
+
+                if (!opened)
+                {
+                    // 开流期间可能刚收到新的设备地址，此时格子仍在连接，不会另起一条流。
+                    var addressChanged = !string.IsNullOrEmpty(device.LocalIp) && openingIp != device.LocalIp;
+                    if (_budget.TryRefreshInitialSource(failure, baseUrl != CameraGo2Rtc.BaseUrl, addressChanged)) continue;
+                    if (_budget.Attempts > 0 && (failure.Retryable || failure.Kind == CameraStreamFailureKind.StreamMissing)
+                        && WaitForRetry()) continue;
+                    if (!token.IsCancellationRequested) OpenFailed(error, diagnosis);
+                    return;
+                }
+
+                Broken(failure);
+                if (!WaitForRetry())
+                {
+                    if (!token.IsCancellationRequested && _missedFrames.LastWasRemote)
+                        CameraGo2Rtc.ForgetFailedRoute(name);
+                    if (!token.IsCancellationRequested) GaveUp(failure);
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // 用户停播时，界面已同步收尾。旧线程不能再发一个停止事件打断下一台摄像机。
+        }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested)
+            {
+                Broken(CameraStreamFailure.FromException(ex));
+                OpenFailed(ex.GetBaseException().Message, null);
+            }
+        }
+    }
+
+    private (bool opened, CameraStreamFailure failure, string error, CameraNetDiagnostics.CameraDiagnosis? diagnosis)
+        PlayOnce(string url, string openingIp)
+    {
+        using var decoder = new CameraVideoDecoder(url, openingIp, device.IsBatteryCamera)
+        {
+            WakeBatteryCamera = device.IsBatteryCamera ? ct => CameraWake.EnsureAwakeAsync(device, ct) : null,
+            BeforeRemoteOpen = BeforeRemoteOpen,
+        };
+        // 先挂中断再开流，用户关窗时无需等完 HTTP 超时。
+        using var abort = token.Register(decoder.Abort);
+        if (!decoder.Open(out var error))
+            return (false, decoder.LastFailure, error, decoder.Diagnosis);
+
+        // 每次重连都是新的一路声音和局域网探测，旧连接迟到的结果随这一轮失效。
+        using var playing = CancellationTokenSource.CreateLinkedTokenSource(token);
+        ActiveToken = playing.Token;
+        _decoder = decoder;
+        try
+        {
+            DecodeFrames(decoder, ActiveToken);
+            if (decoder.LastFailure.Kind == CameraStreamFailureKind.FirstFrame)
+                _missedFrames.Include(decoder.OpenHistory);
+            else
+                _missedFrames = default;
+            return (true, decoder.LastFailure, "", null);
+        }
+        finally
+        {
+            _decoder = null;
+            playing.Cancel();
+        }
+    }
+
+    private void DecodeFrames(CameraVideoDecoder decoder, CancellationToken active)
+    {
+        var lan = new CameraLanProbe(value => LinkChanged(value, active));
+        var bgra = new byte[Math.Max(1, decoder.Width * decoder.Height * 4)];
+        var first = true;
+        var frames = 0;
+        var window = Environment.TickCount64;
+
+        while (!active.IsCancellationRequested && decoder.TryReadFrame(ref bgra, active))
+        {
+            var w = decoder.Width;
+            var h = decoder.Height;
+            if (active.IsCancellationRequested) break;
+            if (w <= 0 || h <= 0 || (long)w * h * 4 > bgra.Length) continue;
+
+            var now = Environment.TickCount64;
+            _budget.OnFrame(now);
+            FrameReady(bgra, w, h, active);
+            if (first)
+            {
+                first = false;
+                _missedFrames = default;
+                window = now;
+                BadgeChanged?.Invoke($"{w}×{h}", active);
+                // 视频已经出帧，不能在解码线程上等 RTSP 音轨握手和数轮重试。
+                if (StartAudio is { } audio) _ = Task.Run(() => audio(active), active);
+            }
+            lan.Tick(device.Did, device.LocalIp, secondLens);
+
+            frames++;
+            var elapsed = now - window;
+            if (elapsed < 2_000) continue;
+            BadgeChanged?.Invoke($"{w}×{h} · {frames * 1000d / elapsed:F1} fps", active);
+            window = now;
+            frames = 0;
+        }
+    }
+
+    private bool WaitForRetry()
+    {
+        if (token.IsCancellationRequested || !_budget.TryNext(out var waitMs)) return false;
+        Reconnecting(_budget.Attempts);
+        return Wait(waitMs, token);
+    }
+
+    public static string Notice(int attempt) => attempt <= 1
+        ? "画面中断，正在重连…"
+        : $"画面中断，正在重连（第 {attempt} 次）…";
+
+    public static bool Wait(int waitMs, CancellationToken token)
+    {
+        try
+        {
+            // UI 停播会立即释放 CancellationTokenSource，不能在后台访问它的 WaitHandle。
+            Task.Delay(waitMs, token).GetAwaiter().GetResult();
+            return !token.IsCancellationRequested;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>只限制连续失败。刚连上就掉线不能把次数清零，稳定出帧后再给完整的恢复机会。</summary>
+internal sealed class CameraRetryBudget
+{
+    private static readonly int[] StepsMs = { 1_000, 2_000, 4_000, 8_000, 15_000, 15_000 };
+    private long? _firstFrame;
+    private long _lastFrame;
+    private bool _refreshingInitialSource;
+    public int Attempts { get; private set; }
+    public bool NeedsRegistration => _refreshingInitialSource || Attempts > 0;
+
+    public bool TryRefreshInitialSource(CameraStreamFailure failure, bool endpointChanged, bool addressChanged = false)
+    {
+        if (NeedsRegistration) return false;
+        if (!failure.CanRefreshSource(endpointChanged) && !(addressChanged && failure.CanRecoverOnNetworkChange)) return false;
+        _refreshingInitialSource = true;
         return true;
     }
 
-    /// <summary>重连期间界面上的一句话。</summary>
-    public static string Notice(int attempt) => attempt <= 0
-        ? "画面中断，正在重连…"
-        : $"画面中断，正在重连（第 {attempt + 1} 次）…";
+    public bool TryNext(out int waitMs)
+    {
+        waitMs = 0;
+        // 补登记后只拿到视频参数、仍然没有画面，不能接着进入整套断流重试。
+        if (_refreshingInitialSource || Attempts >= StepsMs.Length) return false;
+        _firstFrame = null;
+        var step = StepsMs[Attempts++];
+        waitMs = step + Random.Shared.Next(0, step / 4 + 1);
+        return true;
+    }
 
-    /// <summary>可被取消的等待：用户在等待里点了停止就立刻返回 false。</summary>
-    public static bool Wait(int waitMs, CancellationToken token) => !token.WaitHandle.WaitOne(waitMs);
+    public void OnFrame(long now)
+    {
+        _refreshingInitialSource = false;
+        if (Attempts == 0) return;
+        if (!_firstFrame.HasValue || now - _lastFrame > 3_000) _firstFrame = now;
+        _lastFrame = now;
+        if (now - _firstFrame.Value >= 10_000) Attempts = 0;
+    }
 }

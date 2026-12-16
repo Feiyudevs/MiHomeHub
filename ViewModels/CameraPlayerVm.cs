@@ -46,12 +46,6 @@ public partial class CameraPlayerVm : ObservableObject
     /// </summary>
     public bool StartMuted { get; set; }
 
-    /// <summary>
-    /// 这一路下一次开流走哪条链路。大屏标题栏的「下次连接」写进来；
-    /// 已经播着的不受影响，停止后重新播放才按新选择连。
-    /// </summary>
-    public CameraLinkMode LinkMode { get; set; } = CameraLinkMode.Auto;
-
     public CameraPlayerVm(MijiaDevice device, Action<string> log, bool muteOnOpen, bool? startMuted = null,
         Func<IReadOnlyList<MijiaDevice>>? cameras = null)
     {
@@ -65,6 +59,8 @@ public partial class CameraPlayerVm : ObservableObject
         // 云台转向只认正在播的那条会话；方向盘按这台自己的选择决定露不露
         Ptz.Log = log;
         Ptz.Configure(device);
+        Zoom.Log = log;
+        Zoom.Configure(device);
         // 镜头切换：换镜头要停旧流再按新源重连；本来停着就只记选择，下次开播生效
         Lens.Log = log;
         Lens.Configure(device);
@@ -102,21 +98,36 @@ public partial class CameraPlayerVm : ObservableObject
     // ===== 告警迷你窗 =====
 
     /// <summary>
-    /// 这一扇是告警直接弹出来的迷你窗：顶栏收成一行名字 + 关闭，画面上的镜头 / 云台 / 播放键都不出现，
-    /// 底部只留一条事件信息和「查看详情」。手动打开的窗一律是 false。
+    /// 这一扇是告警直接弹出来的迷你窗：整块只有画面这一层框，名字、事件与「查看详情」直接压在画面上，
+    /// 镜头和云台键不出现，画面打不开时可就地重试。手动打开的窗一律是 false。
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowActionBar))]
     private bool _isAlertMini;
 
-    /// <summary>迷你窗顶上那行：摄像头名字。</summary>
+    /// <summary>迷你窗下沿的摄像头名字。</summary>
     [ObservableProperty] private string _alertHead = "";
 
-    /// <summary>迷你窗底部那条：时间 + 检测到什么。</summary>
+    /// <summary>迷你窗下沿那条：时间 + 检测到什么。</summary>
     [ObservableProperty] private string _alertBody = "";
 
     /// <summary>点「查看详情」时由宿主接的回调（一般是打开这台的云回看并定位到该事件）。</summary>
     public Action? AlertDetail { get; set; }
+
+    private long _nextAlertRetryAt;
+
+    /// <summary>新告警只唤醒上次失败的迷你窗。手动停止会清空错误，正在重连时也不能另起一条流。</summary>
+    internal void RetryFailedAlert(MijiaDevice device)
+    {
+        if (device.Did != Did || !ShouldRetryAlert(IsAlertMini, IsReview, IsCameraLive || IsCameraConnecting,
+                CameraLiveError, Environment.TickCount64, _nextAlertRetryAt)) return;
+        // 同一设备的对象可能已被刷新，用新上报的地址重开。
+        _device = device;
+        _ = RestartCameraLive();
+    }
+
+    internal static bool ShouldRetryAlert(bool mini, bool review, bool busy, string? error, long now, long retryAt)
+        => mini && !review && !busy && !string.IsNullOrEmpty(error) && now >= retryAt;
 
     /// <summary>画面已经解出帧、正在播。</summary>
     [ObservableProperty] private bool _isCameraLive;
@@ -138,12 +149,6 @@ public partial class CameraPlayerVm : ObservableObject
     public bool CameraCloud => IsCameraLive && CameraLanKnown && !CameraLan;
     partial void OnCameraLanChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
     partial void OnCameraLanKnownChanged(bool value) => OnPropertyChanged(nameof(CameraCloud));
-    private CameraLanProbe? _lanProbe;
-    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() =>
-    {
-        CameraLan = v;
-        CameraLanKnown = true;
-    }));
 
     [ObservableProperty] private string _cameraLiveHint = "";
 
@@ -160,7 +165,7 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 声音 =====
 
-    /// <summary>这一路有没有接上音轨；没接上时声音键置灰，不假装能响。</summary>
+    /// <summary>这一路有没有接上音轨；没接上时声音键不显示「正在出声」，但仍能预置下次开播的选择。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundAvailable;
@@ -169,10 +174,14 @@ public partial class CameraPlayerVm : ObservableObject
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
     private bool _cameraSoundOn;
 
-    /// <summary>声音接上了，但采到的几乎全是静音（多半是摄像机麦克风没开）。</summary>
-    [ObservableProperty] private bool _cameraSoundSilent;
+    /// <summary>
+    /// 声音键永远能点：只按这台有没有声音通路（第二颗镜头没有音轨）决定，
+    /// 和画面开没开、音轨接没接上无关——没开播时点一下改的是「下次开播要不要出声」。
+    /// </summary>
+    public bool CanToggleSound => !_device.IsCameraVideoOnly && !SecondLens;
 
-    public string CameraSoundLabel => CameraSoundAvailable ? (CameraSoundOn ? "声音" : "静音") : "声音";
+    /// <summary>声音键上的字按预置 / 当前状态写，未开播时也能看出下次开播出不出声。</summary>
+    public string CameraSoundLabel => CameraSoundOn ? "声音" : "静音";
 
     // ===== 对讲（点击开关） =====
 
@@ -207,6 +216,9 @@ public partial class CameraPlayerVm : ObservableObject
 
     public CameraPtzPad Ptz { get; } = new();
 
+    /// <summary>物理变焦键：只有画面在播才发得出去，没有变焦镜头的摄像头按用户自己的选择露出。</summary>
+    public CameraZoomPad Zoom { get; } = new();
+
     // ===== 双镜头切换 =====
 
     /// <summary>双摄摄像头的镜头切换；单摄不显示。大屏瓦片继承这份，重连策略自己再覆一层。</summary>
@@ -226,6 +238,7 @@ public partial class CameraPlayerVm : ObservableObject
             OnPropertyChanged();
             OnPropertyChanged(nameof(StreamName));
             OnPropertyChanged(nameof(TalkSupported));
+            OnPropertyChanged(nameof(CanToggleSound));
             RefreshTalkState();
         }
     }
@@ -238,6 +251,7 @@ public partial class CameraPlayerVm : ObservableObject
     partial void OnIsCameraLiveChanged(bool value)
     {
         Ptz.SetLive(value);
+        Zoom.SetLive(value);
         RefreshTalkState();
         OnPropertyChanged(nameof(CameraCloud));
         // 耗电提示只挂在真在看画面上：停止后「看完请停止」已经没有对象
@@ -254,7 +268,7 @@ public partial class CameraPlayerVm : ObservableObject
     private void RefreshTalkState()
     {
         CanTalk = TalkSupported && IsCameraLive && !IsCameraConnecting;
-        if (!CanTalk && IsTalking) StopTalking("画面已停止，对讲已结束");
+        if (!CanTalk && (IsTalking || _talkPending != null)) StopTalking("画面已停止，对讲已结束");
     }
 
     // ===== 耗电提示 =====
@@ -313,7 +327,10 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 运行时状态 =====
 
-    private CameraVideoDecoder? _decoder;
+    private CameraReconnect? _playback;
+    private protected Action<CancellationToken>? BeforeRemoteOpen { get; init; }
+    private protected CameraNetDiagnostics.CameraDiagnosis? OpenDiagnosis { get; private set; }
+    private protected bool RecoverOnNetworkChange { get; private set; }
     private CameraAudioSource? _audio;
     private CameraAudioPlayer? _audioPlayer;
     private CameraMp4Recorder? _recorder;
@@ -338,33 +355,51 @@ public partial class CameraPlayerVm : ObservableObject
     private int _frameWidth;
     private int _frameHeight;
     private bool _frameDirty;
+    private CancellationToken _frameToken;
     private DispatcherTimer? _uiTimer;
-    private int _drawnFrames;
 
     /// <summary>窗打开就自己连：用户点「放大」的意思是现在就想看，不用再点一次播放。</summary>
     [RelayCommand]
-    public async Task StartCameraLive()
+    public Task StartCameraLive() => StartCameraLiveCore(refresh: CameraLiveError.Length > 0);
+
+    /// <summary>手动重试或设备恢复在线时，重新确认这一路的画面源登记。</summary>
+    protected Task RestartCameraLive() => StartCameraLiveCore(refresh: true);
+
+    private async Task StartCameraLiveCore(bool refresh)
     {
         // 正在连（IsCameraLive 在第一次 await 前就置上了）或已经在播：再点不算，
         // 不靠额外的 _starting 标志——那个标志一旦被异常跳过就永远点不动了。
         if (IsCameraLive || IsCameraConnecting) return;
+        // 告警连发时限制自动重试频率，手动重试无需等待。
+        if (IsAlertMini && refresh) _nextAlertRetryAt = Environment.TickCount64 + 15_000;
         var generation = ++_startGeneration;
 
         CameraLiveStatus = "正在连接…";
         CameraLiveBadge = "";
+        OpenDiagnosis = null;
+        RecoverOnNetworkChange = false;
         CameraLiveHint = "";
         CameraLiveError = "";
         CameraLanKnown = false;
         CameraLan = false;
-        Lan.Reset();
         IsCameraLive = true;
+        // 大屏达到并发上限时，状态通知可能已同步撤销本次开播。
+        if (generation != _startGeneration) return;
         IsCameraConnecting = true;
         StartHostPowerWatch();
         _log($"{_device.Name} 独立窗开始连接");
 
         try
         {
-            var ensure = await CameraGo2Rtc.EnsureAsync(_device, default, SecondLens, LinkMode).ConfigureAwait(true);
+            var device = _device;
+            var secondLens = SecondLens;
+            _cts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            var token = cts.Token;
+            var ensure = refresh
+                ? await CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens).ConfigureAwait(true)
+                : await CameraGo2Rtc.EnsureAsync(device, token, secondLens).ConfigureAwait(true);
             // 等画面源的这段时间里用户停了画面 / 切了镜头：这一轮作废，别再挂一条没人要的流
             if (generation != _startGeneration) return;
             if (!ensure.ok)
@@ -373,19 +408,29 @@ public partial class CameraPlayerVm : ObservableObject
                 return;
             }
 
-            _streamVideoOnly = _device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(_device) || SecondLens;
-            var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(StreamName)}";
-            var cts = new CancellationTokenSource();
-            _cts = cts;
-
-            var thread = new Thread(() => DecodeLoop(url, cts))
+            _streamVideoOnly = device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(device) || secondLens;
+            _playback = new CameraReconnect(device, ensure.baseUrl, token, secondLens)
             {
-                IsBackground = true,
-                Name = "CameraPlayerDecode",
+                FrameReady = QueueFrame,
+                LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
+                {
+                    if (active.IsCancellationRequested) return;
+                    CameraLan = value;
+                    CameraLanKnown = true;
+                }),
+                BadgeChanged = (badge, active) => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!active.IsCancellationRequested) CameraLiveBadge = badge;
+                }),
+                StartAudio = StartAudio,
+                BeforeRemoteOpen = BeforeRemoteOpen,
+                OpenFailed = (error, diagnosis) => PostOpenFailed(cts, error, diagnosis),
+                Broken = failure => PostStreamBroken(cts, failure),
+                Reconnecting = attempt => ShowReconnecting(cts, attempt),
+                GaveUp = failure => PostGaveUp(cts, failure),
             };
-            // Media Foundation 必须在 MTA 线程上跑；macOS 没有公寓模型，设了会抛异常。
-            if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
+            _playback.Start("CameraPlayerDecode");
+            StartFramePump();
         }
         catch (Exception ex)
         {
@@ -398,6 +443,7 @@ public partial class CameraPlayerVm : ObservableObject
     /// <summary>连接阶段失败：状态收干净，把原因留在空态上，播放键还能再点一次。</summary>
     private void FailToOpen(string error, string log)
     {
+        RecoverOnNetworkChange = error == CameraGo2Rtc.LocalNetworkRequired;
         CameraLiveError = error;
         CameraLiveHint = error;
         IsCameraLive = false;
@@ -445,18 +491,19 @@ public partial class CameraPlayerVm : ObservableObject
         CameraSoundAvailable = false;
         // 停掉后声音键回到「下次开播要不要出声」的预置值；不是一律清零
         CameraSoundOn = !StartMuted;
-        CameraSoundSilent = false;
         CameraLanKnown = false;
         CameraLan = false;
-        Lan.Reset();
         _cts?.Dispose();
         _cts = null;
+        _playback = null;
         _uiTimer?.Stop();
         _uiTimer = null;
         IsCameraLive = false;
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
+        OpenDiagnosis = null;
+        RecoverOnNetworkChange = false;
         CameraLiveError = "";
         CameraLiveFrame = null;
         _bitmap = null;
@@ -473,7 +520,7 @@ public partial class CameraPlayerVm : ObservableObject
     // ===== 声音：单独走画面源的 RTSP 音频轨，起不来就静默降级 =====
 
     /// <summary>
-    /// 在解码线程上跑（接不上会重试几秒）：流被停掉了就别再把晚接上的音轨挂回去。
+    /// 在首帧后异步接声音，旧连接中止后不再挂回音轨。
     /// </summary>
     private void StartAudio(CancellationToken token)
     {
@@ -482,7 +529,7 @@ public partial class CameraPlayerVm : ObservableObject
         var name = StreamName;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(name)) return;
 
-        var player = new CameraAudioPlayer();
+        var player = new CameraAudioPlayer { Muted = true };
         if (!player.Available)
         {
             player.Dispose();
@@ -492,42 +539,27 @@ public partial class CameraPlayerVm : ObservableObject
         // 画面源在流刚起来的一小段时间里会把 RTSP 连接掐掉，重试几次基本就能接上
         CameraAudioSource? source = null;
         var error = "";
-        long silentSamples = 0;
-        var silentPeak = 0;
-        var silentChecked = false;
-        var silentCleared = true;
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            if (attempt > 0) Thread.Sleep(1500);
-            if (token.IsCancellationRequested) { player.Dispose(); return; }
+            if (token.IsCancellationRequested || (attempt > 0 && !CameraReconnect.Wait(1500, token)))
+            {
+                player.Dispose();
+                return;
+            }
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                if (token.IsCancellationRequested) return;
                 _recorder?.AddPcm(pcm);
                 _wavRecorder?.AddPcm(pcm);
                 player.Add(pcm);
-                silentSamples += pcm.Length / 2;
-                for (var i = 0; i + 1 < pcm.Length; i += 2)
-                {
-                    var v = Math.Abs(BitConverter.ToInt16(pcm, i));
-                    if (v > silentPeak) silentPeak = v;
-                }
-                // 先静、后来又出声的（刚接上时头两秒常是空的），提示要自己撤掉
-                if (silentCleared && silentChecked && silentPeak > 900)
-                {
-                    silentCleared = false;
-                    Dispatcher.UIThread.Post(() => CameraSoundSilent = false);
-                }
-                if (silentChecked || silentSamples < 16000 * 5) return;
-                silentChecked = true;
-                if (silentPeak < 400) Dispatcher.UIThread.Post(() => CameraSoundSilent = true);
             };
             // 这条被同一台设备别处（抽屉 / 桌面卡）新接的音轨顶掉了：声音已停，按钮要收回去
             candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
             {
                 if (ReferenceEquals(_audio, candidate)) CameraSoundOn = false;
             });
-            if (candidate.Start(rtsp, name, out error))
+            if (candidate.Start(rtsp, name, out error, token))
             {
                 source = candidate;
                 break;
@@ -542,23 +574,21 @@ public partial class CameraPlayerVm : ObservableObject
             return;
         }
 
-        // 重试这几秒里流可能已经被停了：这时候再挂回去就是一条没人管的孤儿音轨
-        if (token.IsCancellationRequested)
-        {
-            source.Dispose();
-            player.Dispose();
-            return;
-        }
-
-        _audio = source;
-        _audioPlayer = player;
+        // 停播和换台都在界面线程，确认是当前这一轮才接管音轨。
         Dispatcher.UIThread.Post(() =>
         {
-            if (!ReferenceEquals(_audio, source)) return;
+            if (token.IsCancellationRequested)
+            {
+                source.Dispose();
+                player.Dispose();
+                return;
+            }
+            _audio = source;
+            _audioPlayer = player;
             CameraSoundAvailable = true;
             // 按这一路的预置来：想听就点一下「声音」；对讲开始时会把 StartMuted 置回 false
-            CameraSoundOn = !StartMuted;
-            player.Muted = StartMuted;
+            CameraSoundOn = source.IsRunning && !StartMuted;
+            player.Muted = !CameraSoundOn;
         });
     }
 
@@ -571,7 +601,6 @@ public partial class CameraPlayerVm : ObservableObject
         _audioPlayer = null;
         CameraSoundAvailable = false;
         CameraSoundOn = false;
-        CameraSoundSilent = false;
     }
 
     /// <summary>声音开关：接上了就真出声 / 真静音。音轨已经断了（被顶掉或随流掉线）就重新接一条。</summary>
@@ -592,7 +621,7 @@ public partial class CameraPlayerVm : ObservableObject
         StartMuted = !CameraSoundOn;
         if (CameraSoundOn && _audio is { IsRunning: false })
         {
-            var token = _cts?.Token ?? new CancellationToken(canceled: true);
+            var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
             StopAudio();
             if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
             return;
@@ -743,7 +772,7 @@ public partial class CameraPlayerVm : ObservableObject
     {
         StartMuted = false;
         CameraSoundOn = true;
-        if (_audioPlayer != null)
+        if (_audioPlayer != null && _audio is { IsRunning: true })
         {
             _audioPlayer.Muted = false;
             return;
@@ -751,7 +780,7 @@ public partial class CameraPlayerVm : ObservableObject
 
         if (_audio != null && !_audio.IsRunning)
         {
-            var token = _cts?.Token ?? new CancellationToken(canceled: true);
+            var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
             StopAudio();
             if (!token.IsCancellationRequested) Task.Run(() => StartAudio(token));
         }
@@ -786,6 +815,7 @@ public partial class CameraPlayerVm : ObservableObject
                     Meta = cam.RoomName is { Length: > 0 } room && room != "未分配房间" ? room : null,
                     Did = cam.Did,
                     IsCurrent = string.Equals(cam.Did, _device.Did, StringComparison.Ordinal),
+                    IsOnline = cam.IsOnline,
                 });
             }
         }
@@ -938,8 +968,8 @@ public partial class CameraPlayerVm : ObservableObject
         }
         if (_recorder != null) return;
 
-        var decoder = _decoder;
-        if (decoder == null)
+        var decoder = _playback?.Decoder;
+        if (decoder is not { IsOpen: true })
         {
             ShowToast("画面还在连接，稍等一下再录");
             return;
@@ -1009,7 +1039,7 @@ public partial class CameraPlayerVm : ObservableObject
         IsCameraRecording = false;
         CameraRecordLabel = "录像";
 
-        var decoder = _decoder;
+        var decoder = _playback?.Decoder;
         if (decoder != null) decoder.SampleCaptured -= OnSampleCaptured;
 
         var recorder = _recorder;
@@ -1074,129 +1104,30 @@ public partial class CameraPlayerVm : ObservableObject
 
     // ===== 解码 =====
 
-    private void DecodeLoop(string url, CancellationTokenSource cts)
+    /// <summary>只留最新一帧。停播后到达的旧帧不能覆盖下一次连接的画面。</summary>
+    private void QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
     {
-        var token = cts.Token;
-        var attempt = 0;
-
-        while (!token.IsCancellationRequested)
+        lock (_frameLock)
         {
-            // 重连前先把这一路从画面源摘掉重补：不然新连接可能挂回那个已经卡死的旧会话上，
-            // 12 秒首帧超时反复触发，永远解不出画面
-            if (attempt > 0) CameraGo2Rtc.ResetStream(StreamName);
-
-            var decoder = new CameraVideoDecoder(url, _device.LocalIp, _device.IsBatteryCamera);
-            if (!decoder.Open(out var error))
-            {
-                var failed = decoder.LastFailure;
-                decoder.Dispose();
-                if (token.IsCancellationRequested) break;
-
-                // 第一次打开就失败：画面源内部已经试过几轮，直接把体检结论交回界面。
-                // 重连过程中又打不开：还有次数就接着等，次数用完才把最后这个原因显示出来。
-                if (attempt == 0 || !failed.Retryable || !CameraReconnect.TryNext(attempt, out var openWait))
-                {
-                    PostOpenFailed(cts, error);
-                    return;
-                }
-
-                ShowReconnecting(attempt);
-                attempt++;
-                if (!CameraReconnect.Wait(openWait, token)) break;
-                continue;
-            }
-
-            _decoder = decoder;
-            var w = decoder.Width;
-            var h = decoder.Height;
-            var bgra = new byte[Math.Max(1, w * h * 4)];
-            var frames = 0;
-            var audioStarted = false;
-            var fpsWindow = DateTime.Now;
-
-            Dispatcher.UIThread.Post(StartFramePump);
-
-            while (!token.IsCancellationRequested)
-            {
-                if (!decoder.TryReadFrame(ref bgra, token)) break;
-
-                // 第一帧出来说明画面源这边的流已经真跑起来了，这时再接声音才不会被打回
-                if (!audioStarted) { audioStarted = true; StartAudio(token); }
-
-                // 局域网标签：第一次立刻查，之后 10 秒一次
-                Lan.Tick(_device.Did, _device.LocalIp);
-
-                // 参数集里是编码高度（1088），真正解出来的画面往往裁到 1080：
-                // 按实际尺寸裁掉下面那几行空数据，否则画面底部会挂一条杂色。
-                var fw = decoder.Width;
-                var fh = decoder.Height;
-                if (fw > 0 && fh > 0 && (fw != w || fh != h))
-                {
-                    w = fw;
-                    h = fh;
-                    Dispatcher.UIThread.Post(() => CameraLiveBadge = $"{w}×{h}");
-                }
-
-                lock (_frameLock)
-                {
-                    var need = w * h * 4;
-                    if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-                    Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
-                    _frameWidth = w;
-                    _frameHeight = h;
-                    _frameDirty = true;
-                }
-
-                frames++;
-                if ((DateTime.Now - fpsWindow).TotalSeconds >= 2)
-                {
-                    var fps = frames / (DateTime.Now - fpsWindow).TotalSeconds;
-                    frames = 0;
-                    fpsWindow = DateTime.Now;
-                    var shown = $"{fps:F1}";
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        CameraLiveBadge = $"{w}×{h} · {shown} fps";
-                        CameraLiveStatus = "播放中";
-                    });
-                }
-            }
-
-            // 首帧没来、播放中卡住、连接被掐断：这里都归成「断流」，交给下面的重连。
-            // 用户主动停止时 token 已经取消，不会走到这条路。
-            var last = decoder.LastFailure;
-            decoder.Dispose();
-            if (ReferenceEquals(_decoder, decoder)) _decoder = null;
-            if (token.IsCancellationRequested) break;
-
-            PostStreamBroken(cts, last);
-
-            if (!CameraReconnect.TryNext(attempt, out var wait))
-            {
-                PostGaveUp(cts, last);
-                return;
-            }
-
-            ShowReconnecting(attempt);
-            attempt++;
-            if (!CameraReconnect.Wait(wait, token)) break;
+            if (token.IsCancellationRequested) return;
+            var need = w * h * 4;
+            if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
+            Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+            _frameWidth = w;
+            _frameHeight = h;
+            _frameToken = token;
+            _frameDirty = true;
         }
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!token.IsCancellationRequested) return;
-            // 只收自己这一路：换镜头这类「停完立刻重开」的场景，新流已经挂上，
-            // 旧线程晚到的收尾不能把新画面一起停掉
-            if (ReferenceEquals(_cts, cts) && (IsCameraLive || IsCameraConnecting)) StopCore("");
-        });
     }
 
     /// <summary>打开阶段就失败：把原因留在空态上，播放键还能再点一次。</summary>
-    private void PostOpenFailed(CancellationTokenSource cts, string error)
+    private void PostOpenFailed(CancellationTokenSource cts, string error, CameraNetDiagnostics.CameraDiagnosis? diagnosis)
     {
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(_cts, cts)) return;
+            OpenDiagnosis = diagnosis;
+            RecoverOnNetworkChange = diagnosis?.TransportFailed == true || error == CameraGo2Rtc.LocalNetworkRequired;
             CameraLiveError = $"打开画面失败：{error}";
             CameraLiveHint = $"打开画面失败：{error}";
             IsCameraLive = false;
@@ -1221,22 +1152,23 @@ public partial class CameraPlayerVm : ObservableObject
                 ? failure.Text
                 : "画面中断：摄像机可能离线或网络断开。";
             CameraLiveStatus = "重连中";
+            CameraLanKnown = false;
+            CameraLiveBadge = "";
             _log($"独立窗断流：{failure.Kind} {failure.Raw}");
         });
     }
 
-    private void ShowReconnecting(int attempt)
+    private void ShowReconnecting(CancellationTokenSource cts, int attempt)
     {
         var text = CameraReconnect.Notice(attempt);
         Dispatcher.UIThread.Post(() =>
         {
-            if (_cts is null) return;
+            if (!ReferenceEquals(_cts, cts)) return;
             // 保持「播着但要重连」的语义：格子上显示转圈和这句话，不掉成失败按钮
             IsCameraLive = true;
             IsCameraConnecting = true;
             CameraLiveStatus = "重连中";
             CameraLiveHint = text;
-            StartFramePump();
         });
     }
 
@@ -1248,10 +1180,14 @@ public partial class CameraPlayerVm : ObservableObject
             if (!ReferenceEquals(_cts, cts)) return;
             StopAudio();
             StopRecording(notify: true);
-            CameraLiveError = failure.Text;
-            CameraLiveHint = failure.Text.Length > 0
-                ? failure.Text
-                : "画面中断：摄像机可能离线或网络断开。";
+            RecoverOnNetworkChange = failure.Retryable;
+            CameraLiveError = failure.Kind switch
+            {
+                CameraStreamFailureKind.FirstFrame => "已连接，但没有收到画面，请重试。",
+                CameraStreamFailureKind.Stalled => "画面已中断，请重试。",
+                _ => string.IsNullOrEmpty(failure.Text) ? "画面已中断，请重试。" : failure.Text,
+            };
+            CameraLiveHint = CameraLiveError;
             IsCameraLive = false;
             IsCameraConnecting = false;
             CameraLiveStatus = "未打开";
@@ -1276,9 +1212,14 @@ public partial class CameraPlayerVm : ObservableObject
         {
             if (!_frameDirty || _frameBuf == null) return;
             _frameDirty = false;
+            if (_frameToken.IsCancellationRequested) return;
             Blit(_frameBuf, _frameWidth, _frameHeight);
-            _drawnFrames++;
-            if (IsCameraConnecting) IsCameraConnecting = false;
+            if (IsCameraConnecting)
+            {
+                IsCameraConnecting = false;
+                CameraLiveHint = "";
+                CameraLiveStatus = "播放中";
+            }
         }
     }
 

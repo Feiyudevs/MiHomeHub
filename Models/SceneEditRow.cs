@@ -118,12 +118,88 @@ public sealed partial class SceneEditActionRow : ObservableObject
     public bool IsDeviceGroup => Kind == SceneEditRowKind.DeviceGroup;
     public bool IsUnknown => Kind == SceneEditRowKind.Unknown;
 
-    /// <summary>设备属性写入项（set_properties 才有，通常是 1 条）。</summary>
-    public IReadOnlyList<SceneActionEditItem> Values { get; init; } = Array.Empty<SceneActionEditItem>();
-    public bool HasValues => Values.Count > 0;
-    public bool HasSingleValue => Values.Count == 1;
-    public bool HasMultipleValues => Values.Count > 1;
-    public SceneActionEditItem? Primary => Values.Count > 0 ? Values[0] : null;
+    /// <summary>设备属性写入项（set_properties 才有，通常是 1 条）。单值行换属性时整项替换。</summary>
+    private IReadOnlyList<SceneActionEditItem> _values = Array.Empty<SceneActionEditItem>();
+
+    public IReadOnlyList<SceneActionEditItem> Values
+    {
+        get => _values;
+        init => _values = value;
+    }
+
+    public bool HasValues => _values.Count > 0;
+    public bool HasSingleValue => _values.Count == 1;
+    public bool HasMultipleValues => _values.Count > 1;
+    public SceneActionEditItem? Primary => _values.Count > 0 ? _values[0] : null;
+
+    /// <summary>
+    /// 属性切换候选：设备可写的属性（多开开关每一路各一条）。
+    /// 只在设备属性单值行上填充；行构建时按 MIoT 规格一次性取好，不每次点开都去读规格。
+    /// </summary>
+    [ObservableProperty] private IReadOnlyList<OptionItem> _propertyOptions = Array.Empty<OptionItem>();
+
+    /// <summary>当前选中的属性键 "siid.piid"，与值左侧的属性胶囊双向绑定。</summary>
+    [ObservableProperty] private string _selectedPropertyKey = "";
+
+    /// <summary>
+    /// 用户从胶囊里换了属性：视图模型挂的回调负责改报文、换取值控件。
+    /// 行自己只知道「选了哪个键」，不认识设备规格，也不直接碰 JSON。
+    /// </summary>
+    public Action<SceneEditActionRow, string>? PropertySwitchRequested { get; set; }
+
+    /// <summary>程序回填选中项 / 切换失败回滚时不再触发一次切换。</summary>
+    private bool _suppressPropertySwitch;
+
+    partial void OnPropertyOptionsChanged(IReadOnlyList<OptionItem> value)
+        => OnPropertyChanged(nameof(HasPropertySwitch));
+
+    partial void OnSelectedPropertyKeyChanged(string value)
+    {
+        if (!_ready || _suppressPropertySwitch) return;
+        if (string.IsNullOrEmpty(value)) return;
+        PropertySwitchRequested?.Invoke(this, value);
+    }
+
+    /// <summary>当前动作节点上写的属性键 "siid.piid"，读不出来就是空串。</summary>
+    public string CurrentPropertyKey => Primary is { } p
+        ? $"{IntOf(p.Node["siid"])}.{IntOf(p.Node["piid"])}"
+        : "";
+
+    /// <summary>能不能换属性：设备属性单值行，且这台设备有不止一个可写属性。</summary>
+    public bool HasPropertySwitch =>
+        Kind == SceneEditRowKind.DeviceProp && HasSingleValue && PropertyOptions.Count > 1;
+
+    /// <summary>点设备名能换设备：带 payload.did 的设备类动作行。</summary>
+    public bool CanReplaceDevice =>
+        Kind is SceneEditRowKind.DeviceProp or SceneEditRowKind.DeviceAction or SceneEditRowKind.Tts
+        && Payload?["did"]?.ToString() is { Length: > 0 };
+
+    public string? DevicePickTip => CanReplaceDevice ? "点击设备名更换设备" : null;
+
+    /// <summary>
+    /// 换属性后替换单值项：控件类型（开关 / 步进器 / 下拉 / 输入框）与副标题
+    /// 都从新项重新算，卡片不用整行重建。
+    /// </summary>
+    public void SetPrimaryValue(SceneActionEditItem item)
+    {
+        if (Primary is { } old) old.PropertyChanged -= OnPrimaryChanged;
+        _values = new[] { item };
+        OnPropertyChanged(nameof(Values));
+        OnPropertyChanged(nameof(HasValues));
+        OnPropertyChanged(nameof(HasSingleValue));
+        OnPropertyChanged(nameof(HasMultipleValues));
+        OnPropertyChanged(nameof(Primary));
+        OnPropertyChanged(nameof(Caption));
+        if (_ready) item.PropertyChanged += OnPrimaryChanged;
+    }
+
+    /// <summary>把胶囊选中项改回指定键，不再触发切换（切换失败回滚 / 初始回填）。</summary>
+    public void SetSelectedPropertyKeySilently(string key)
+    {
+        _suppressPropertySwitch = true;
+        SelectedPropertyKey = key;
+        _suppressPropertySwitch = false;
+    }
 
     // ===== 延时 =====
 

@@ -18,8 +18,8 @@
         <StyleInclude Source="avares://MiHomeHub/Themes/GlassPickStyles.axaml" />
     </Window.Styles>
 
-    <!-- 窗口四周留 16 的透明：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
-    <Border Padding="16" Background="Transparent">
+    <!-- 窗口四周留 12 的透明（菜单档，Themes/WindowTokens.axaml）：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
+    <Border Padding="12" Background="Transparent">
         <Border x:Name="Card" Classes="GlassPanel" VerticalAlignment="Top" HorizontalAlignment="Left">
             <StackPanel Spacing="1">
                 <TextBlock Text="显示读数" FontSize="10.5" Margin="10,4,10,5"

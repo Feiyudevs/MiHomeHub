@@ -245,10 +245,27 @@ internal sealed class SetupService
             var appNew = Path.Combine(root, SetupProtocol.NewDirName);
             var appOld = Path.Combine(root, SetupProtocol.OldDirName);
             var appPrevious = Path.Combine(root, SetupProtocol.PreviousDirName);
-            if (Directory.Exists(appNew) || Directory.Exists(appPrevious))
-                throw new SetupFailureException("检查安装环境",
-                    "发现上次安装未完成的残留（app.new / app.previous）",
-                    fixHint: "请手动删除后再重试");
+
+            // 上一轮安装中断会在轮转中途留下 app.new / app.previous / app.old。
+            // 这些都是失效的临时/旧版本目录，本轮直接清掉；被占用删不掉才中止并提示手动处理。
+            var staleDirs = new[] { appNew, appPrevious, appOld };
+            foreach (var stale in staleDirs)
+            {
+                if (!Directory.Exists(stale)) continue;
+                try
+                {
+                    SetupFiles.DeleteDirectory(stale);
+                    SetupLog.Info("cleanup-stale", "ok", path: stale);
+                }
+                catch (Exception staleEx)
+                {
+                    SetupLog.Fail("cleanup-stale", staleEx, path: stale);
+                    throw new SetupFailureException("检查安装环境",
+                        "发现上次安装未完成的残留目录，且被占用无法自动删除",
+                        staleEx,
+                        "请退出正在运行的程序后手动删除该目录再重试");
+                }
+            }
 
             var source = SetupFiles.Check(_options.TempDir);
             if (!File.Exists(Path.Combine(source, SetupProtocol.ExeName)))

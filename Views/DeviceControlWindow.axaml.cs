@@ -26,7 +26,12 @@ public partial class DeviceControlWindow : Window
         _vm = vm;
         DataContext = vm;
         vm.PropertyChanged += OnVmPropertyChanged;
-        Closed += (_, _) => vm.PropertyChanged -= OnVmPropertyChanged;
+        Closed += (_, _) =>
+        {
+            vm.PropertyChanged -= OnVmPropertyChanged;
+            // 窗关掉就没人看这一路了：把解码、声音收干净，别在后台接着吃 CPU
+            vm.ReleaseCameraPanelStream();
+        };
     }
 
     /// <summary>

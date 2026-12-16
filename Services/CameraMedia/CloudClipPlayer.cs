@@ -72,14 +72,12 @@ public sealed class CloudClipPlayer : IDisposable
         var startFrame = clip.FrameAtSegment(startSegment);
         _currentFrame = startFrame;
 
-        _relay = new CloudClipRelay();
-        var url = _relay.Start(clip, startSegment);
         _cts = new CancellationTokenSource();
         var cts = _cts;
         var frames = clip.FrameCount;
         var fps = clip.Fps;
 
-        _thread = new Thread(() => DecodeLoop(url, cts, clip, startSegment, startFrame, frames, fps, targetFrame))
+        _thread = new Thread(() => DecodeLoop(cts, clip, startSegment, startFrame, frames, fps, targetFrame))
         {
             IsBackground = true,
             Name = "CloudClipDecode",
@@ -122,23 +120,10 @@ public sealed class CloudClipPlayer : IDisposable
         cts?.Dispose();
     }
 
-    private void DecodeLoop(string url, CancellationTokenSource cts, CloudClip clip, int startSegment,
+    private void DecodeLoop(CancellationTokenSource cts, CloudClip clip, int startSegment,
         int startFrame, int totalFrames, double fps, int targetFrame)
     {
         var token = cts.Token;
-        var decoder = new CameraVideoDecoder(url);
-        if (!decoder.Open(out var error))
-        {
-            decoder.Dispose();
-            if (!token.IsCancellationRequested)
-                Ended?.Invoke("打开云端片段失败：" + error);
-            return;
-        }
-
-        _decoder = decoder;
-        var w = decoder.Width;
-        var h = decoder.Height;
-        var bgra = new byte[Math.Max(1, w) * Math.Max(1, h) * 4];
         var frame = startFrame;
         var clock = Stopwatch.StartNew();
         var waitingSeek = targetFrame >= 0;
@@ -159,45 +144,79 @@ public sealed class CloudClipPlayer : IDisposable
 
         try
         {
-            while (!token.IsCancellationRequested)
+            // 一条事件里可能中途换码流（例如前几秒低清子码流、之后转高清）：
+            // 按视频参数集分组，每组用自己那段的 moov 单独解，别拿第一段的 SPS/PPS 硬解后面的分片。
+            foreach (var (segStart, segCount) in clip.PlaybackGroups(startSegment))
             {
-                if (!decoder.TryReadFrame(ref bgra, token)) break;
-
-                var fw = decoder.Width;
-                var fh = decoder.Height;
-                if (fw <= 0 || fh <= 0) continue;
-                if (fw != w || fh != h)
-                {
-                    w = fw;
-                    h = fh;
-                    bgra = new byte[w * h * 4];
-                }
-
-                // 跳转后先把目标帧之前的参考帧喂给解码器，画面先不上屏
-                if (waitingSeek)
-                {
-                    if (frame < targetFrame) { frame++; continue; }
-                    waitingSeek = false;
-                    clock.Restart();
-                }
-
-                // 画面开始走了，声音才跟着起（跳转时两者都从目标位置开始）
-                EnsureAudio();
-
-                // 按帧率节流：解码比实时快，不节流会几秒放完一分钟
-                var due = (frame - startFrame) * interval;
-                while (!token.IsCancellationRequested)
-                {
-                    var left = due - clock.Elapsed.TotalSeconds;
-                    if (left <= 0.002) break;
-                    Thread.Sleep((int)Math.Clamp(left * 1000, 1, 200));
-                }
                 if (token.IsCancellationRequested) break;
 
-                _currentFrame = frame;
-                FrameReady?.Invoke(bgra, w, h);
-                frame++;
-                Progress?.Invoke(Math.Min(frame, totalFrames), totalFrames);
+                // 解码器可能少吐几帧（受损帧被跳过），到这里按真实段起点对齐一次，别让后面越播越慢
+                frame = Math.Max(frame, clip.FrameAtSegment(segStart));
+
+                var relay = new CloudClipRelay();
+                _relay = relay;
+                var decoder = new CameraVideoDecoder(relay.Start(clip.BuildGroupFile(segStart, segCount)));
+                try
+                {
+                    if (!decoder.Open(out var error))
+                    {
+                        failure = "打开云端片段失败：" + error;
+                        break;
+                    }
+
+                    _decoder = decoder;
+                    var w = decoder.Width;
+                    var h = decoder.Height;
+                    var bgra = new byte[Math.Max(1, w) * Math.Max(1, h) * 4];
+
+                    while (!token.IsCancellationRequested)
+                    {
+                        if (!decoder.TryReadFrame(ref bgra, token)) break;
+
+                        var fw = decoder.Width;
+                        var fh = decoder.Height;
+                        if (fw <= 0 || fh <= 0) continue;
+                        if (fw != w || fh != h)
+                        {
+                            w = fw;
+                            h = fh;
+                            bgra = new byte[w * h * 4];
+                        }
+
+                        // 跳转后先把目标帧之前的参考帧喂给解码器，画面先不上屏
+                        if (waitingSeek)
+                        {
+                            if (frame < targetFrame) { frame++; continue; }
+                            waitingSeek = false;
+                            clock.Restart();
+                        }
+
+                        // 画面开始走了，声音才跟着起（跳转时两者都从目标位置开始）
+                        EnsureAudio();
+
+                        // 按帧率节流：解码比实时快，不节流会几秒放完一分钟
+                        var due = (frame - startFrame) * interval;
+                        while (!token.IsCancellationRequested)
+                        {
+                            var left = due - clock.Elapsed.TotalSeconds;
+                            if (left <= 0.002) break;
+                            Thread.Sleep((int)Math.Clamp(left * 1000, 1, 200));
+                        }
+                        if (token.IsCancellationRequested) break;
+
+                        _currentFrame = frame;
+                        FrameReady?.Invoke(bgra, w, h);
+                        frame++;
+                        Progress?.Invoke(Math.Min(frame, totalFrames), totalFrames);
+                    }
+                }
+                finally
+                {
+                    if (ReferenceEquals(_decoder, decoder)) _decoder = null;
+                    decoder.Dispose();
+                    if (ReferenceEquals(_relay, relay)) _relay = null;
+                    relay.Stop();
+                }
             }
         }
         catch (OperationCanceledException)
@@ -209,8 +228,6 @@ public sealed class CloudClipPlayer : IDisposable
         }
         finally
         {
-            decoder.Dispose();
-            if (ReferenceEquals(_decoder, decoder)) _decoder = null;
             StopAudio();
             if (!token.IsCancellationRequested)
                 Ended?.Invoke(failure ?? "播放结束");

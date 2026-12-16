@@ -1,4 +1,4 @@
-<Window xmlns="https://github.com/avaloniaui"
+<ctl:SurfaceWindow xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
@@ -7,11 +7,9 @@
         Title="监控大屏"
         Width="1320" Height="820"
         MinWidth="820" MinHeight="520"
-        Background="{DynamicResource BgBrush}"
-        WindowStartupLocation="Manual"
-        ExtendClientAreaToDecorationsHint="True"
-        ExtendClientAreaChromeHints="NoChrome"
-        ExtendClientAreaTitleBarHeightHint="-1">
+        SurfaceCornerRadius="20"
+        ShadowMargin="34"
+        WindowStartupLocation="Manual">
     <!-- 监控大屏：首页「监控」统计卡点进来，一屏铺开家里所有摄像头。
          每一格都是一路自己的 <see cref="CameraWallTileVm"/>（复用单路独立窗的取流 / 解码 / 声音），
          静音、停止各管各的，状态按 did 记在本机；关掉窗口只收自己的流，不影响别的窗口。 -->
@@ -201,9 +199,9 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource BgBrush}">
+    <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource PopupBgBrush}">
         <!-- 顶栏：身份 + 台数，右侧是窗口键（macOS 亮自绘红绿灯，右上角三键藏掉） -->
-        <!-- 顶栏不再单独挂拖动：整扇窗都走 WindowDragSurface，空白处、画面格上按下都能拖 -->
+        <!-- 顶栏不再单独挂拖动：整扇窗都走 WindowDragSurface，空白处按下能拖；画面格本身只负责放大后的平移 -->
         <Grid x:Name="TitleRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="20,14,12,10"
               Background="Transparent"
               DoubleTapped="OnTitleBarDoubleTapped">
@@ -231,15 +229,6 @@
             </StackPanel>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <!-- 下次连接：先隐藏入口；默认仍走自动竞速，已开着的画面不打断 -->
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
-                            IsVisible="False"
-                            ToolTip.Tip="下次连接走哪条链路；自动会按网络选，局域网 / 打洞 / 中继按所选走，已打开的画面不受影响">
-                    <TextBlock Text="下次连接" FontSize="12" Foreground="{DynamicResource Text3Brush}"
-                               VerticalAlignment="Center" />
-                    <ctl:OptionPicker Width="112" Options="{Binding LinkModeOptions}"
-                                      SelectedValue="{Binding NextLinkMode, Mode=TwoWay}" />
-                </StackPanel>
                 <!-- 一键全部播放 / 全部停止：把屏上各路一起拉起或停下 -->
                 <Button Classes="PlayerIc" Command="{Binding PlayAllCommand}"
                         IsEnabled="{Binding CanPlayAll}" ToolTip.Tip="播放全部在线监控">
@@ -318,9 +307,8 @@
             </Grid>
         </Border>
 
-        <!-- 整屏宫格：列数由 VM 按台数算，格子等宽等高铺满；外面不再套一圈亮描边 -->
-        <Border Grid.Row="2" Margin="20,0,20,18" CornerRadius="18" ClipToBounds="True"
-                Background="{DynamicResource CamStageBrush}" BorderThickness="0">
+        <!-- 整屏宫格：列数由 VM 按台数算，格子等宽等高铺满；外面不套底板、圆角与描边 -->
+        <Border Grid.Row="2" Margin="20,0,20,18" ClipToBounds="True" BorderThickness="0">
             <Panel>
                 <ItemsControl ItemsSource="{Binding Tiles}" IsVisible="{Binding HasTiles}" Margin="2">
                     <ItemsControl.ItemsPanel>
@@ -377,6 +365,8 @@
                                                 Margin="16,0" MaxWidth="360">
                                         <TextBlock Text="{Binding FailureText}" FontSize="11.5"
                                                    Foreground="{DynamicResource CamIdleTextBrush}"
+                                                   MaxLines="3" TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{Binding FailureText}"
                                                    TextWrapping="Wrap" TextAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" Spacing="8"
                                                     HorizontalAlignment="Center">
@@ -406,7 +396,7 @@
                                         </Border>
                                         <Border IsVisible="{Binding CameraCloud}" CornerRadius="6" Padding="6,2"
                                                 Background="#B0000000"
-                                                ToolTip.Tip="画面经云端信令直连，不在同一个局域网">
+                                                ToolTip.Tip="通过云端连接摄像头">
                                             <TextBlock Text="云端" FontSize="9.5" Foreground="#9BC4FF" />
                                         </Border>
                                     </StackPanel>
@@ -514,6 +504,17 @@
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
+                                                <!-- 双镜头开关：型号认不全，先给这枚入口；开了这里才出现「镜头 1 / 2」切换键 -->
+                                                <Button Classes="WallIc" IsVisible="{Binding ShowLensToggle}"
+                                                        Classes.On="{Binding Lens.Enabled}"
+                                                        Command="{Binding Lens.ToggleCommand}"
+                                                        ToolTip.Tip="双镜头：显示 / 隐藏镜头切换键">
+                                                    <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
+                                                          Width="13" Height="13" Stretch="Uniform"
+                                                          Stroke="#E8EAF0" StrokeThickness="1.1"
+                                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Button>
                                                 <!-- 双镜头：一格里的这颗在播，就地点一下换另一颗；核对完状态才知道有没有这一路 -->
                                                 <Button Classes="WallPill" IsVisible="{Binding ShowLensSwitch}"
                                                         Command="{Binding Lens.SwitchCommand}"
@@ -683,9 +684,5 @@
                            IsVisible="{Binding IsLayoutEmpty}" />
             </StackPanel>
         </ctl:DialogPopup>
-        <!-- 窗口最外圈 1px 描边：DWM 那条边由壁纸去饱和得来、给什么颜色都发灰，这一圈自己画，
-             颜色取主窗口那条 WindowLineBrush；最大化时窗口贴满工作区，由 UpdateMaxGlyph 收掉 -->
-        <Border x:Name="WinFrame" Grid.RowSpan="3" IsHitTestVisible="False"
-                BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1" CornerRadius="8" />
     </Grid>
-</Window>
+</ctl:SurfaceWindow>

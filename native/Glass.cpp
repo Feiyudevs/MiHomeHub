@@ -6,6 +6,9 @@
 #include <dispatcherqueue.h>
 #include <d2d1effects.h>
 #include <d2d1.h>
+#include <windows.graphics.interop.h>
+#include <winrt/Windows.Graphics.h>
+#include <memory>
 #include <windows.graphics.effects.interop.h>
 #include <windows.ui.composition.h>
 #include <windows.ui.composition.interop.h>
@@ -332,6 +335,7 @@ static WUI::Color Argb(uint32_t v)
 // ---------------------------------------------------------------- 宿主对象
 struct GlassHost
 {
+    WUC::CompositionPathGeometry shadowRing{ nullptr };
     WUC::Compositor compositor{ nullptr };
     WUC::CompositionTarget target{ nullptr };
     WUC::ContainerVisual root{ nullptr };
@@ -509,10 +513,53 @@ static bool RebuildMaterial(GlassHost* h)
     }
 }
 
+// 投影窗只绘制圆角卡片以外的部分。合成树内挖空，避免半透明卡面采到黑色剪影。
+struct ShadowRingSource : winrt::implements<ShadowRingSource,
+    winrt::Windows::Graphics::IGeometrySource2D, ABI::Windows::Graphics::IGeometrySource2DInterop>
+{
+    D2D1_RECT_F outer;
+    D2D1_ROUNDED_RECT inner;
+
+    ShadowRingSource(float w, float ht, float m, float radius)
+        : outer{ 0, 0, w + 2*m, ht + 2*m }, inner{ { m, m, w + m, ht + m }, radius, radius } {}
+
+    HRESULT __stdcall TryGetGeometryUsingFactory(ID2D1Factory* factory, ID2D1Geometry** value) noexcept override
+    {
+        if (!factory || !value) return E_POINTER;
+        *value = nullptr;
+        winrt::com_ptr<ID2D1RectangleGeometry> bounds;
+        winrt::com_ptr<ID2D1RoundedRectangleGeometry> card;
+        HRESULT hr = factory->CreateRectangleGeometry(outer, bounds.put());
+        if (FAILED(hr)) return hr;
+        hr = factory->CreateRoundedRectangleGeometry(inner, card.put());
+        if (FAILED(hr)) return hr;
+        ID2D1Geometry* parts[]{ bounds.get(), card.get() };
+        winrt::com_ptr<ID2D1GeometryGroup> ring;
+        hr = factory->CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, parts, 2, ring.put());
+        if (SUCCEEDED(hr)) *value = ring.detach();
+        return hr;
+    }
+
+    HRESULT __stdcall GetGeometry(ID2D1Geometry** value) noexcept override
+    {
+        winrt::com_ptr<ID2D1Factory> factory;
+        HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, factory.put());
+        return FAILED(hr) ? hr : TryGetGeometryUsingFactory(factory.get(), value);
+    }
+};
+
+static void UpdateShadowRing(GlassHost* h, float w, float ht)
+{
+    if (!h->shadowRing || w <= 0 || ht <= 0) return;
+    auto source = winrt::make<ShadowRingSource>(w, ht, h->margin, h->radius);
+    h->shadowRing.Path(WUC::CompositionPath(source));
+}
+
 static void ApplySize(GlassHost* h, float w, float ht)
 {
     if (!h || w <= 0 || ht <= 0) return;
     const bool sizeChanged = fabsf(w - h->width) > 0.01f || fabsf(ht - h->height) > 0.01f;
+    if (sizeChanged) UpdateShadowRing(h, w, ht);
     h->width = w;
     h->height = ht;
     const float m = h->margin;
@@ -550,6 +597,7 @@ static void ApplyRadius(GlassHost* h, float radius)
     if (h->clip) h->clip.CornerRadius(r);
     if (h->materialClip) h->materialClip.CornerRadius(r);
     if (h->maskGeo) h->maskGeo.CornerRadius(r);
+    UpdateShadowRing(h, h->width, h->height);
 }
 
 // 把 host 上存的投影参数写进两个 DropShadow。附着时和运行时改参数走同一条路径，
@@ -1442,9 +1490,9 @@ extern "C"
     {
         return RunMultiPanelProbe(mode);
     }
-    // radiusDip：面板圆角（DIP）；blurAmount：模糊半径（DIP）；marginDip：窗口比面板大出来的部分（放阴影）
-    __declspec(dllexport) HRESULT __stdcall ZonexGlassAttach(HWND hwnd, float radiusDip, float blurAmount,
-        float marginDip, void** out)
+    // 沿用原导出的参数名，传入的长度均已按卡窗 DPI 换成物理像素。
+    static HRESULT AttachCore(HWND hwnd, float radiusDip, float blurAmount,
+        float marginDip, void** out, bool shadowOnly)
     {
         if (!hwnd || !out) return E_INVALIDARG;
         *out = nullptr;
@@ -1453,7 +1501,8 @@ extern "C"
             EnsureDispatcher();
             ProbeEffectVariantsOnce();   // 一次性自检：把几种裁剪写法逐个试出来（结果写 %TEMP%）
 
-            auto* host = new GlassHost();
+            auto owned = std::make_unique<GlassHost>();
+            auto* host = owned.get();
             host->radius = radiusDip;
             host->margin = marginDip;
             host->compositor = WUC::Compositor();
@@ -1507,7 +1556,12 @@ extern "C"
             // 注意：这里不用 MaskBrush 包 HostBackdropBrush —— backdrop 画刷只允许作为
             // effect 的 source 参数，塞进 MaskBrush.Source 会直接抛异常（实测阴影整个消失）。
             // 本 visual 自身没有 Shadow，用 Clip 切圆角不会误伤投影。
-            if (blurAmount <= 0.0f)
+            if (shadowOnly)
+            {
+                host->shadowRing = host->compositor.CreatePathGeometry();
+                host->root.Clip(host->compositor.CreateGeometricClip(host->shadowRing));
+            }
+            else if (blurAmount <= 0.0f)
             {
                 host->passthrough = host->compositor.CreateSpriteVisual();
                 host->passthrough.Brush(host->compositor.CreateHostBackdropBrush());
@@ -1536,10 +1590,23 @@ extern "C"
             host->target.Root(host->root);
             ApplyContentVisible(host);
 
-            *out = host;
+            *out = owned.release();
             return S_OK;
         }
         catch (...) { return winrt::to_hresult(); }
+    }
+
+    __declspec(dllexport) HRESULT __stdcall ZonexGlassAttach(HWND hwnd, float radius, float blur,
+        float margin, void** out)
+    {
+        return AttachCore(hwnd, radius, blur, margin, out, false);
+    }
+
+    __declspec(dllexport) HRESULT __stdcall ZonexGlassAttachShadow(HWND hwnd, float radius,
+        float margin, void** out)
+    {
+        if (margin <= 0) return E_INVALIDARG;
+        return AttachCore(hwnd, radius, 0, margin, out, true);
     }
 
     __declspec(dllexport) HRESULT __stdcall ZonexGlassResize(void* handle, float widthDip, float heightDip)
@@ -1637,7 +1704,7 @@ extern "C"
         catch (...) { return winrt::to_hresult(); }
     }
 
-    // 投影参数：opacity 0–1（浓度）、blurDip 0–64（模糊半径）、offsetYDip 0–32（纵向偏移）。
+    // 托管侧已按 DIP 限制 64 / 32，这里给换算后的像素留出 500% 缩放空间。
     // 只改已有 DropShadow 的属性，不重建合成树 → 拖动滑条可以做到逐帧跟手。
     __declspec(dllexport) HRESULT __stdcall ZonexGlassSetShadow(void* handle, float opacity, float blurDip,
         float offsetYDip)
@@ -1647,8 +1714,8 @@ extern "C"
         try
         {
             host->shadowOpacity = fminf(1.0f, fmaxf(0.0f, opacity));
-            host->shadowBlur = fminf(64.0f, fmaxf(0.0f, blurDip));
-            host->shadowOffsetY = fminf(32.0f, fmaxf(0.0f, offsetYDip));
+            host->shadowBlur = fminf(320.0f, fmaxf(0.0f, blurDip));
+            host->shadowOffsetY = fminf(160.0f, fmaxf(0.0f, offsetYDip));
             ApplyShadow(host);
             return S_OK;
         }

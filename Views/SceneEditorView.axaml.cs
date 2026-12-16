@@ -63,12 +63,14 @@ public partial class SceneEditorView : UserControl
         {
             _triggerHostVm.TriggerEditorOpened -= OnTriggerEditorOpened;
             _triggerHostVm.ActionEditorOpened -= OnActionEditorOpened;
+            _triggerHostVm.SceneRowDevicePickRequested -= OnSceneRowDevicePickRequested;
         }
         _triggerHostVm = vm;
         if (_triggerHostVm != null)
         {
             _triggerHostVm.TriggerEditorOpened += OnTriggerEditorOpened;
             _triggerHostVm.ActionEditorOpened += OnActionEditorOpened;
+            _triggerHostVm.SceneRowDevicePickRequested += OnSceneRowDevicePickRequested;
         }
     }
 
@@ -125,6 +127,39 @@ public partial class SceneEditorView : UserControl
             vm.CancelAddActionCommand.Execute(null);
             vm.Log($"[ActionEditor] 打开弹窗失败：{ex.GetType().Name} {ex.Message}");
             System.Diagnostics.Debug.WriteLine($"[ActionEditor] 打开弹窗失败：{ex}");
+        }
+    }
+
+    // ===== 行内换设备：点设备名后弹选择窗 =====
+
+    /// <summary>动作行里点了设备名：弹设备选择窗，确定后把这一条动作换到新设备上。</summary>
+    private async void OnSceneRowDevicePickRequested(object? sender, SceneEditActionRow row)
+    {
+        var vm = _triggerHostVm;
+        if (vm == null) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+        {
+            vm.Log("[SceneEditor] 编辑面板不在窗口树里，换设备的弹窗起不来");
+            return;
+        }
+
+        try
+        {
+            var picker = new TargetPickerWindow();
+            picker.ConfigureSingleDevice(
+                vm.TriggerDeviceCandidates,
+                row.Device?.Did ?? row.Payload?["did"]?.ToString(),
+                "没有可替换的设备",
+                "点一台设备，把这一步换到它上面");
+            picker.FitTo(owner);
+            await picker.ShowDialog(owner);
+            if (picker.SelectedDevice is { } device)
+                await vm.ReplaceSceneRowDeviceAsync(row, device);
+        }
+        catch (Exception ex)
+        {
+            vm.Log($"[SceneEditor] 更换设备失败：{ex.GetType().Name} {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[SceneEditor] 更换设备失败：{ex}");
         }
     }
 

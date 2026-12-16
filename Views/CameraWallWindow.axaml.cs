@@ -19,7 +19,7 @@ namespace MiHomeHub.Views;
 /// 每一路画面与静音 / 停止都在 <see cref="ViewModels.CameraWallVm"/> 的格子里。
 /// 一台电脑只开一扇，入口在首页「监控」统计卡；关掉窗口时宿主会把这几十路流一起收掉。
 /// </summary>
-public partial class CameraWallWindow : Window
+public partial class CameraWallWindow : SurfaceWindow
 {
     private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
     private const string RestoreData = "M0,3 L7,3 L7,10 L0,10 Z M3,3 L3,0 L10,0 L10,7 L7,7";
@@ -27,10 +27,15 @@ public partial class CameraWallWindow : Window
     private CameraWallVm? _vm;
     private ReorderListDrag<CameraWallLayoutItemVm>? _layoutDrag;
 
+    // 铺满工作区前的普通态落点 / 尺寸：最大化与还原都按这一份写回
+    private PixelPoint _normalPosition;
+    private Size _normalSize;
+    private bool _hasNormalBounds;
+
     public CameraWallWindow()
     {
         InitializeComponent();
-        // 顶栏之外，任意一格画面和空白处按住也能拖窗（格里的按钮自己处理，不抢）
+        // 顶栏之外，画面格以外的空白处按住也能拖窗（格里的画面只负责放大后的平移，按钮自己处理）
         WindowDragSurface.Attach(this);
         // mac 上系统红绿灯被 NoChrome 一起藏了，这里亮出自绘那一组并藏掉右上角三键
         MacWindowCaption.Apply(MacLights, WinCaptionGroup, WinCaptionDivider);
@@ -39,6 +44,22 @@ public partial class CameraWallWindow : Window
             if (e.Property != WindowStateProperty) return;
             UpdateMaxGlyph();
         };
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        // 带着「铺满工作区」的几何关窗，下次打开会按最大化尺寸居中：先收掉再关
+        if (IsSurfaceMaximized)
+        {
+            SetSurfaceMaximized(false);
+            if (_hasNormalBounds)
+            {
+                Position = _normalPosition;
+                Width = _normalSize.Width;
+                Height = _normalSize.Height;
+            }
+        }
+        base.OnClosed(e);
     }
 
     protected override void OnDataContextChanged(EventArgs e)
@@ -77,9 +98,7 @@ public partial class CameraWallWindow : Window
 
     private void UpdateMaxGlyph()
     {
-        var maximized = WindowState == WindowState.Maximized;
-        // 最大化铺满工作区时最外圈那 1px 自绘描边要收掉，否则屏幕边上会多一条线
-        if (WinFrame is not null) WinFrame.IsVisible = !maximized;
+        var maximized = IsSurfaceMaximized;
         if (MaxGlyph is not null)
         {
             MaxGlyph.Data = Avalonia.Media.Geometry.Parse(maximized ? RestoreData : MaxData);
@@ -146,8 +165,64 @@ public partial class CameraWallWindow : Window
 
     private void ToggleMaximize()
     {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        if (IsSurfaceMaximized) RestoreFromWorkArea();
+        else MaximizeToWorkArea();
         UpdateMaxGlyph();
+    }
+
+    /// <summary>
+    /// 铺满当前屏工作区。系统最大化对外壳窗不能用：透明留白 + 缩放边换算会让卡片贴不到工作区边，
+    /// 边上会露出一圈桌面。这里和主窗一样自己算几何，一次写完位置与尺寸。
+    /// </summary>
+    private void MaximizeToWorkArea()
+    {
+        var screen = Screens.ScreenFromWindow(this)
+                     ?? Screens.ScreenFromPoint(Position)
+                     ?? Screens.Primary;
+        if (screen is null) return;
+
+        var work = screen.WorkingArea;
+        // 工作区为空（显示器热插拔的瞬态）时不能往下走：会把窗口塌成 0×0，之后每弹一次还会越涨越大
+        if (work.Width <= 0 || work.Height <= 0) return;
+
+        // 普通态的落点 / 尺寸只在这里记一次，还原时原样写回
+        if (!IsSurfaceMaximized && Width > 0 && Height > 0)
+        {
+            _normalPosition = Position;
+            _normalSize = new Size(Width, Height);
+            _hasNormalBounds = true;
+        }
+
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        // 先把系统外框压干净，再算边界：否则 Width 会按「客户区 + frame」换算，外层溢出工作区
+        ApplyWindowChromeNow();
+        SetSurfaceMaximized(true);
+        SetSurfaceBounds(work);
+        Position = work.Position;
+        Width = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+        Height = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+    }
+
+    /// <summary>还原：先缩回普通边界，再放回四周留白（顺序反了卡片会被工作区裁一圈）。</summary>
+    private void RestoreFromWorkArea()
+    {
+        ApplyWindowChromeNow();
+        if (_hasNormalBounds)
+        {
+            // 落点所在的屏决定换算比例；macOS 的落位单位是逻辑点（Scaling 恒为 1）
+            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
+                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
+            if (scale <= 0) scale = 1;
+            var width = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+            var height = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+            SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
+                (int)Math.Round(width * scale),
+                (int)Math.Round(height * scale))));
+            Position = _normalPosition;
+            Width = width;
+            Height = height;
+        }
+        SetSurfaceMaximized(false);
     }
 
     private void OnMinimize(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

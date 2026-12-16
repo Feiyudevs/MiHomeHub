@@ -22,6 +22,10 @@ internal sealed class Program
         AppPaths.TryMigrateLegacy();
         AppPaths.TryMigrateLayout();
 
+        // 隐私锁定密码要早于主视图模型 / 托盘菜单读出来：设置页的开关状态、托盘里的「锁定」入口
+        // 都按「有没有设过密码」决定，晚一步首帧就是错的
+        Services.PrivacyLockStore.Load();
+
         // 安装/卸载入口必须早于单实例、托盘与所有探针：--setup / --uninstall 参数由这里接管。
         // macOS 不做程序内安装（走 .app/.dmg 打包分发），整个 Setup 分支在非 Windows 上跳过。
         if (OperatingSystem.IsWindows() && SetupEntry.TryRun(args)) return;

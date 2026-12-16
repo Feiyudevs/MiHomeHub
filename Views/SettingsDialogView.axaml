@@ -192,6 +192,43 @@
                         </Grid>
                     </StackPanel>
                 </Border>
+                <!-- 隐私锁定：设了密码就能一键收起整个软件，要进主界面得先输密码 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="16">
+                        <TextBlock Text="隐私锁定" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoLock}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="密码锁定" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="{Binding PrivacyLockHint}" Classes="Hint Sub"
+                                           Margin="0,2,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Center">
+                                <Button Classes="BtnGhost" Height="34" Content="立即锁定"
+                                        Click="OnLockNowClick"
+                                        IsVisible="{Binding PrivacyLockConfigured}" />
+                                <Button Classes="BtnGhost" Height="34" Content="修改密码"
+                                        Click="OnChangePrivacyPassword"
+                                        IsVisible="{Binding PrivacyLockConfigured}" />
+                                <Button Classes="BtnGhost" Height="34" Content="关闭"
+                                        Click="OnDisablePrivacyLock"
+                                        IsVisible="{Binding PrivacyLockConfigured}" />
+                                <Button Classes="BtnPrimary" Height="34" Content="设置密码"
+                                        Click="OnSetPrivacyPassword"
+                                        IsVisible="{Binding !PrivacyLockConfigured}" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <!-- 设备：怎么刷新、哪些设备不显示、语音落到哪台音箱 -->
@@ -334,58 +371,35 @@
                 </Border>
             </StackPanel>
 
-            <!-- 摄像头：先定画面从哪来、存哪，再定告警怎么弹，最后才是小窗贴在哪 -->
+            <!-- 摄像头：保存位置、告警、提示位置和高级设置 -->
             <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=2}">
                 <Border Classes="Card">
                     <StackPanel Spacing="18">
                         <TextBlock Text="摄像头" FontSize="14.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextBrush}" />
 
-                        <!-- 画面与存储：看哪条链路、截下来的东西存哪 -->
-                        <StackPanel Spacing="12">
-                            <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="默认在家走局域网直连、出门自动走云端；不想让画面出内网就选「仅局域网」">
-                                <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoWifi}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="观看方式" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="在家直连，出门自动走云端"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="150"
-                                                  Options="{Binding CameraViewScopeOptions}"
-                                                  SelectedValue="{Binding CameraViewScope, Mode=TwoWay}" />
-                            </Grid>
-
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Panel Width="24" Height="24">
-                                            <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoCamera}" />
-                                        </Panel>
-                                    </Viewbox>
-                                </Border>
-                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="截图与录像保存位置" FontSize="13.5" FontWeight="Normal"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="{Binding CameraCaptureDirDisplay}"
-                                               Classes="Hint Sub" Margin="0,2,0,0" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                            Content="更改" Click="OnPickCameraCaptureDir" />
-                                    <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
-                                            Content="恢复默认" IsVisible="{Binding HasCustomCameraCaptureDir}"
-                                            Click="OnResetCameraCaptureDir" />
-                                </StackPanel>
-                            </Grid>
-                        </StackPanel>
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoCamera}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="截图与录像保存位置" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="{Binding CameraCaptureDirDisplay}"
+                                           Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="更改" Click="OnPickCameraCaptureDir" />
+                                <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                        Content="恢复默认" IsVisible="{Binding HasCustomCameraCaptureDir}"
+                                        Click="OnResetCameraCaptureDir" />
+                            </StackPanel>
+                        </Grid>
 
                         <!-- 告警：来不来、弹什么、什么时候别弹、哪几台、多久查一次 -->
                         <StackPanel Spacing="12">
@@ -433,7 +447,7 @@
                             </Grid>
 
                             <Grid ColumnDefinitions="Auto,*,Auto"
-                                  ToolTip.Tip="玩游戏、看全屏视频时不弹告警，免得打断">
+                                  ToolTip.Tip="打开后玩游戏、看全屏视频时也弹告警；关掉就在全屏里不打扰">
                                 <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Panel Width="24" Height="24">
@@ -442,13 +456,13 @@
                                     </Viewbox>
                                 </Border>
                                 <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                                    <TextBlock Text="全屏时不提醒" FontSize="13.5" FontWeight="Normal"
+                                    <TextBlock Text="全屏时也提醒" FontSize="13.5" FontWeight="Normal"
                                                Foreground="{DynamicResource TextBrush}" />
-                                    <TextBlock Text="玩游戏、看全屏视频时不弹"
+                                    <TextBlock Text="玩游戏、看全屏视频时也弹"
                                                Classes="Hint Sub" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
-                                              IsChecked="{Binding CameraAlertPauseFullscreen}" />
+                                              IsChecked="{Binding CameraAlertDuringFullscreen, Mode=TwoWay}" />
                             </Grid>
 
                             <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding HasCameraAlertPick}"
@@ -588,6 +602,29 @@
                                     <ctl:NumberStepper Value="{Binding CameraAlertOffsetY, Mode=TwoWay}"
                                                        Minimum="0" Maximum="600" Step="4" Unit="px" ValueWidth="44" />
                                 </StackPanel>
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="高级" FontSize="13" FontWeight="Normal"
+                                       Foreground="{DynamicResource Text2Brush}" Margin="0,2,0,0" />
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoWifi}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="仅允许局域网传输画面" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="开启时会重置连接，直播和 SD 卡回看仅限同一局域网"
+                                               Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleButton Grid.Column="2" Classes="Switch" VerticalAlignment="Center"
+                                              AutomationProperties.Name="仅允许局域网传输画面"
+                                              IsChecked="{Binding CameraLanOnly, Mode=TwoWay}" />
                             </Grid>
                         </StackPanel>
                     </StackPanel>
@@ -1091,28 +1128,11 @@
                             <Button Classes="BtnGhost" Height="34" Content="赞赏支持"
                                     Command="{Binding OpenSupportCommand}" />
                         </StackPanel>
-                    </StackPanel>
-                </Border>
 
-                <!-- 3D 全屋总览入口 -->
-                <Border Classes="Card">
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
-                            <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <Panel Width="24" Height="24">
-                                    <Path Stroke="{DynamicResource BlueBrush}"
-                                          Data="M3,11 L12,4 L21,11 V21 H3 Z M9,21 V14 H15 V21" />
-                                </Panel>
-                            </Viewbox>
-                        </Border>
-                        <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Spacing="2">
-                            <TextBlock Text="3D 户型总览" FontSize="13.5" FontWeight="Normal"
-                                       Foreground="{DynamicResource TextBrush}" />
-                            <TextBlock Text="96㎡ 三房样板间：全屋 3D 模型与设备点控" Classes="Hint Sub" />
-                        </StackPanel>
-                        <Button Grid.Column="2" Classes="BtnGhost" Height="34" Content="打开总览"
-                                Click="OnOpenFloorPlanDemo" />
-                    </Grid>
+                        <!-- 非官方声明：与小米无隶属关系、接口可能随时调整，字压淡一档，不抢关于页视线 -->
+                        <TextBlock Classes="Hint Sub" TextWrapping="Wrap" Opacity="0.7" Margin="0,-8,0,0"
+                                   Text="非官方客户端，与小米科技无隶属关系；控制经米家云端完成，接口可能随时调整，账号与设备使用风险请自行评估。" />
+                    </StackPanel>
                 </Border>
 
                 <!-- 账户：身份本身收进关于，设备行为仍在「设备」栏 -->
@@ -1188,7 +1208,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 数据与备份：把命名、排序、桌面布局、自定义图标导出成一个文件，换电脑再导入 -->
+                <!-- 数据与备份：把命名、排序、桌面布局、自定义图标、3D 户型导出成一个文件，换电脑再导入 -->
                 <Border Classes="Card">
                     <StackPanel Spacing="16">
                         <TextBlock Text="数据与备份" FontSize="14.5" FontWeight="SemiBold"
@@ -1204,7 +1224,7 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="跨电脑同步" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="命名、排序、桌面布局、自定义图标打包成一个文件；登录态不在其中，新电脑扫码即可"
+                                <TextBlock Text="命名、排序、桌面布局、图标与 3D 户型打包成一个文件；登录态不在其中，新电脑扫码即可"
                                            Classes="Hint Sub" Margin="0,2,0,0" TextWrapping="Wrap" />
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"

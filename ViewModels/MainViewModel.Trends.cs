@@ -1696,7 +1696,8 @@ public partial class MainViewModel
             {
                 Label = d.Name,
                 Value = d.TargetDid,
-                Meta = SourceMeta(d)
+                Meta = SourceMeta(d),
+                Device = d
             });
 
         return list;
@@ -1712,6 +1713,7 @@ public partial class MainViewModel
                 Label = d.Name,
                 Value = d.TargetDid,
                 Meta = SourceMeta(d),
+                Device = d,
                 IsDefaultOn = IsHomeDevice(d)
             });
 

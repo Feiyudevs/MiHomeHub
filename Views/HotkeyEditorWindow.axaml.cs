@@ -61,7 +61,7 @@ public partial class HotkeyEditorWindow : Window
         Width = owner.ClientSize.Width;
         Height = owner.ClientSize.Height;
 
-        OverlayWindowChrome.AlignMask(OverlayRoot, Mask, owner);
+        OverlayWindowChrome.AlignPopup(EditorPopup, owner);
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -269,19 +269,6 @@ public partial class HotkeyEditorWindow : Window
         {
             System.Diagnostics.Debug.WriteLine($"[HotkeyEditor] 打开选择弹窗失败：{ex}");
         }
-    }
-
-    private void OnHeaderPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        BeginMoveDrag(e);
-        e.Handled = true;
-    }
-
-    private void OnMaskPressed(object? sender, PointerPressedEventArgs e)
-    {
-        _vm.CancelHotkeyEditorCommand.Execute(null);
-        e.Handled = true;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

@@ -4,6 +4,7 @@
 using System.ComponentModel;
 using System.Collections.ObjectModel;
 using Avalonia;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
@@ -194,6 +195,15 @@ public partial class DesktopMediaVm : DesktopZoneVm
     /// <summary>播放队列弹窗：与音量同一套独立小窗，落点由 View 换算。</summary>
     public void OpenQueue(PixelRect anchor) => DesktopHost.OpenQueueWindow(this, anchor);
 
+    /// <summary>
+    /// 小爱同学面板是否正贴着这块分区开着：胶囊据此换成主色描边，一眼看出这枚面板归谁。
+    /// 由 DesktopHost 在开 / 关时写，窗口失焦、Esc、点入口再收都从这里落回去。
+    /// </summary>
+    [ObservableProperty] private bool _isVoicePanelOpen;
+
+    /// <summary>小爱同学入口：弹贴着胶囊的指令面板（同一份 VoicePanelView，独立小窗才拿得到键盘焦点）。</summary>
+    public void OpenVoice(PixelRect anchor) => DesktopHost.OpenVoicePanel(this, anchor);
+
     // ===== 换音箱浮层 =====
 
     public ObservableCollection<SpeakerPickItem> SpeakerPicks { get; } = new();
@@ -211,7 +221,8 @@ public partial class DesktopMediaVm : DesktopZoneVm
                 Label = o.Label,
                 Meta = o.Meta,
                 Did = did,
-                IsCurrent = did.Length > 0 && did == current
+                IsCurrent = did.Length > 0 && did == current,
+                IsOnline = o.IsOnline
             });
         }
     }
@@ -249,4 +260,7 @@ public sealed class SpeakerPickItem
 
     /// <summary>是否就是当前正在控制的这台（选中态只用颜色区分，不加勾）。</summary>
     public bool IsCurrent { get; init; }
+
+    /// <summary>设备是否在线：离线行尾标「离线」，名称压暗一档。</summary>
+    public bool IsOnline { get; init; } = true;
 }

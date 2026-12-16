@@ -28,6 +28,10 @@ export interface PlanOpening {
   HingeAtEnd?: boolean;
   Side?: number;
   Category?: string | null;
+  /** 窗型：Normal / Floor / Bay。老方案没有这一项，按窗台标高回推。 */
+  WindowStyle?: string | null;
+  /** 这扇窗默认带不带窗帘：缺省 / null 都按带帘处理。 */
+  HasCurtain?: boolean | null;
 }
 
 export interface PlanWall {
@@ -56,6 +60,14 @@ export interface PlanFurniture {
   /** 岛台 / 餐桌带不带凳子：缺省按带处理，老户型不受影响。 */
   WithSeats?: boolean;
   Glow?: number;
+  /** 绕自身中心额外旋转的角度（度，顺时针为正）：0 = 默认朝向。 */
+  Angle?: number;
+  /** 水槽落在台面的哪一处：-1 不放，0 / 1 / 2 = 左 / 中 / 右。与灶台互斥。 */
+  SinkAt?: number;
+  /** 灶台落在台面的哪一处：-1 不放，0 / 1 / 2 = 左 / 中 / 右。与水槽互斥。 */
+  StoveAt?: number;
+  /** 绑定的设备点位 Id：灯具开着时这一件才发光，空 = 不跟设备走（常亮）。 */
+  DeviceId?: string;
 }
 
 /** 窗帘点位的帘层：单层只有布帘，双层是布帘 + 纱帘各绑一台电机。 */
@@ -99,6 +111,21 @@ export interface PlanDocument {
   Furniture: PlanFurniture[];
   Devices: PlanDevice[];
   RoomLabels?: PlanRoomLabel[];
+}
+
+/** 窗型：普通窗（窗台抬高一截）/ 落地窗（窗台到地）/ 飘窗（窗台往墙外挑出一段）。 */
+export type WindowStyle = 'Normal' | 'Floor' | 'Bay';
+
+/** 飘窗往墙外挑出的深度（米）：与 C# 的 FloorPlanDocument.OpeningDto.BayDepth 保持一致。 */
+export const BAY_DEPTH = 0.55;
+
+/** 取窗型：老方案没写过这一项时按窗台标高回推——压到地的就是落地窗。 */
+export function resolveWindowStyle(o: PlanOpening): WindowStyle {
+  const style = (o.WindowStyle || '').toLowerCase();
+  if (style === 'bay') return 'Bay';
+  if (style === 'floor') return 'Floor';
+  if (style === 'normal') return 'Normal';
+  return o.Sill <= 0.02 ? 'Floor' : 'Normal';
 }
 
 export interface Bounds {
@@ -166,6 +193,7 @@ export function normalizePlan(raw: unknown): PlanDocument {
               Kind: o.Kind ?? 'Door',
               HingeAtEnd: Boolean(o.HingeAtEnd),
               Side: o.Side === -1 ? -1 : 1,
+              HasCurtain: o.HasCurtain !== false,
             }))
           : [],
       }))
@@ -184,6 +212,9 @@ export function normalizePlan(raw: unknown): PlanDocument {
         Flipped: Boolean(f.Flipped),
         WithSeats: f.WithSeats !== false,
         Glow: num(f.Glow, 1),
+        Angle: num(f.Angle),
+        SinkAt: num(f.SinkAt, 1),
+        StoveAt: num(f.StoveAt, -1),
       }))
       .filter((f) => f.W > 0 && f.D > 0 && f.H > 0),
     Devices: devices

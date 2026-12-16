@@ -6,7 +6,7 @@
         x:Class="MiHomeHub.Views.WeatherCityPickWindow"
         x:DataType="vm:MainViewModel"
         Title="切换城市"
-        Width="526" Height="716"
+        Width="546" Height="736"
         SystemDecorations="None" CanResize="False"
         ShowInTaskbar="False" Topmost="True" ShowActivated="True"
         WindowStartupLocation="Manual"

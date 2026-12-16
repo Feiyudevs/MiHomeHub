@@ -192,6 +192,9 @@ public interface IPickOption
 
     /// <summary>多选下拉里的「空串＝默认项」口径用；不参与这项语义的实现默认全选。</summary>
     bool IsDefaultOn => true;
+
+    /// <summary>选项对应的设备是否在线。非设备选项不实现时默认在线，不摆离线标注。</summary>
+    bool IsOnline => true;
 }
 
 /// <summary>自绘下拉项：Value 是与调用方状态直接比对的任意值（bool、字符串…）。</summary>
@@ -202,6 +205,15 @@ public sealed partial class OptionItem : ObservableObject, IPickOption
 
     /// <summary>见 <see cref="IPickOption.Meta"/>：同名的设备靠它区分。</summary>
     public string? Meta { get; init; }
+
+    /// <summary>
+    /// 这一项对应的设备。在线状态直接读它，不另存快照 ——
+    /// 候选只在设备列表刷新时重建，而轮询会随时改 Online，存快照会让下拉显示成掉线前的旧状态。
+    /// </summary>
+    public MijiaDevice? Device { get; init; }
+
+    /// <summary>这一项对应的设备是否在线（不是设备的选项恒为 true）：离线的在行尾标「离线」。</summary>
+    public bool IsOnline => Device is null || Device.IsOnline;
 
     /// <summary>
     /// 多选下拉在「全部叠加」这种默认口径下，这一项算不算勾上。

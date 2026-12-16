@@ -20,8 +20,9 @@ namespace MiHomeHub.Views;
 /// <summary>
 /// 安装/更新/卸载界面：单窗口五态（准备 → 进度 → 完成 / 失败 / 卸载确认）。
 /// 复用 MiHomeHub 的主题画刷、BtnPrimary/BtnGhost 与 ToggleButton.Switch，不另造一套视觉。
+/// 外壳（投影 + 圆角卡片 + 1px 描边）走 <see cref="Controls.SurfaceWindow"/>，与主窗同一套规格。
 /// </summary>
-public partial class SetupWindow : Window
+public partial class SetupWindow : Controls.SurfaceWindow
 {
     private enum Phase
     {

@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Net.NetworkInformation;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -37,6 +39,7 @@ public partial class CameraWallVm : ObservableObject
         _main.DevicesReloaded += OnDevicesReloaded;
         // 同一个摄像头的单路独立窗开 / 关：大屏这格让位 / 接回来，别解两路
         CameraPlayerHost.Changed += OnPlayerWindowChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         // 一屏都在「正在连接」多半是取流组件真被拦着：进大屏就先对一次，不用等每一格都失败
         RefreshFirewallAllow();
     }
@@ -49,27 +52,6 @@ public partial class CameraWallVm : ObservableObject
 
     /// <summary>标题下面那行：几台、几路在播、几台离线。</summary>
     [ObservableProperty] private string _subtitle = "";
-
-    /// <summary>
-    /// 标题栏「下次连接」：入口先藏着，默认固定自动竞速。
-    /// 恢复下拉时再改回读 <see cref="AppSettingsStore.CameraWallLinkMode"/>。
-    /// </summary>
-    [ObservableProperty] private int _nextLinkMode = (int)CameraLinkMode.Auto;
-
-    public IReadOnlyList<OptionItem> LinkModeOptions { get; } =
-    [
-        new() { Label = "自动", Value = (int)CameraLinkMode.Auto },
-        new() { Label = "局域网", Value = (int)CameraLinkMode.Lan },
-        new() { Label = "打洞", Value = (int)CameraLinkMode.Punch },
-        new() { Label = "中继", Value = (int)CameraLinkMode.Relay },
-    ];
-
-    partial void OnNextLinkModeChanged(int value)
-    {
-        AppSettingsStore.SetCameraWallLinkMode(value);
-        // 屏上已有的格子一起记住新选择：它们下次点播放 / 重试时按这个走。
-        foreach (var tile in Tiles) tile.LinkMode = (CameraLinkMode)value;
-    }
 
     [ObservableProperty] private bool _hasTiles;
 
@@ -139,18 +121,8 @@ public partial class CameraWallVm : ObservableObject
         RefreshFirewallAllow(offerOnFailure: true);
     }
 
-    /// <summary>屏上有没有「就在本机网段里、正停在取流失败提示上」的格子。</summary>
-    private bool AnyFailingTileOnLan()
-    {
-        var locals = CameraNetDiagnostics.LocalIPv4();
-        foreach (var tile in Tiles)
-        {
-            if (!tile.IsOnline || !tile.ShowFailure) continue;
-            var ip = tile.Device.LocalIp;
-            if (!string.IsNullOrEmpty(ip) && CameraNetDiagnostics.SameSubnet(ip, locals, out _)) return true;
-        }
-        return false;
-    }
+    /// <summary>依据本次连接的实际线路判断，远程失败和门锁验证错误都不提示放行。</summary>
+    private bool AnyFailingTileOnLan() => Tiles.Any(tile => tile.HasLocalFailure);
 
     /// <summary>后台查一次要不要放行；带版本号，放行成功后晚到的旧结果不会把提示又挂回来。</summary>
     /// <param name="offerOnFailure">
@@ -168,7 +140,8 @@ public partial class CameraWallVm : ObservableObject
                 : CameraFirewallCheck.NeedsAllow();
             Dispatcher.UIThread.Post(() =>
             {
-                if (version == _firewallCheckVersion) FirewallNeedAllow = need;
+                if (!_disposed && version == _firewallCheckVersion)
+                    FirewallNeedAllow = need && (!offerOnFailure || AnyFailingTileOnLan());
             });
         });
     }
@@ -180,7 +153,7 @@ public partial class CameraWallVm : ObservableObject
     private void RecheckFirewallAfterRecovery()
     {
         if (!FirewallNeedAllow) return;
-        if (Tiles.Any(t => t.IsOnline && t.ShowFailure)) return;
+        if (AnyFailingTileOnLan()) return;
         RefreshFirewallAllow();
     }
 
@@ -230,8 +203,7 @@ public partial class CameraWallVm : ObservableObject
     {
         foreach (var tile in Tiles)
         {
-            if (tile.IsYielded || tile.IsUserStopped || !tile.IsOnline) continue;
-            if (!tile.IsCameraLive && !tile.IsCameraConnecting) tile.RetryCommand.Execute(null);
+            if (tile.HasLocalFailure) tile.RetryCommand.Execute(null);
         }
     }
 
@@ -249,7 +221,11 @@ public partial class CameraWallVm : ObservableObject
     [RelayCommand]
     private void PlayAll()
     {
-        foreach (var tile in Tiles) tile.PlayFromWall();
+        foreach (var tile in Tiles)
+        {
+            if (!HasFreeSlot()) break;
+            tile.PlayFromWall();
+        }
         ApplyAutoBudget();
         RefreshBatchStates();
     }
@@ -265,7 +241,8 @@ public partial class CameraWallVm : ObservableObject
     /// <summary>按当前格子状态刷新两个批量键的可用性。</summary>
     private void RefreshBatchStates()
     {
-        CanPlayAll = Tiles.Any(t => !t.IsStreamingNow && !t.IsYielded && t.IsOnline);
+        CanPlayAll = HasFreeSlot()
+            && Tiles.Any(t => !t.IsStreamingNow && !t.IsYielded && t.IsOnline);
         OnPropertyChanged(nameof(CanStopAll));
     }
 
@@ -277,8 +254,7 @@ public partial class CameraWallVm : ObservableObject
     {
         if (_disposed || tile == null || !tile.IsOnline) return;
         tile.YieldToPlayerWindow();
-        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens,
-            linkMode: (CameraLinkMode)NextLinkMode);
+        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens);
     }
 
     /// <summary>窗口关掉：每一格自己的解码、声音、录像一起收掉（录到一半的先落盘）。</summary>
@@ -289,6 +265,9 @@ public partial class CameraWallVm : ObservableObject
 
         _main.DevicesReloaded -= OnDevicesReloaded;
         CameraPlayerHost.Changed -= OnPlayerWindowChanged;
+        NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        _networkSettled?.Stop();
+        _networkSettled = null;
 
         foreach (var tile in Tiles.ToList())
         {
@@ -306,8 +285,26 @@ public partial class CameraWallVm : ObservableObject
         Subtitle = "";
     }
 
-    /// <summary>这一屏已经错峰开了几路远端的：每铺一格加一，重铺时从头算。</summary>
-    private int _remoteAutoStarts;
+    private readonly CameraWallRemoteStarts _remoteStarts = new();
+    private DispatcherTimer? _networkSettled;
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs args)
+    {
+        // 换 Wi-Fi 常连续收到旧地址移除、新地址加入等多次通知。等地址稳定后只恢复失败的格子。
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            _networkSettled?.Stop();
+            _networkSettled = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) =>
+            {
+                _networkSettled?.Stop();
+                _networkSettled = null;
+                if (_disposed) return;
+                foreach (var tile in Tiles) tile.RetryAfterNetworkChange();
+            });
+            _networkSettled.Start();
+        });
+    }
 
     private void OnDevicesReloaded()
     {
@@ -347,7 +344,6 @@ public partial class CameraWallVm : ObservableObject
             tile.DisposeTile();
         }
 
-        _remoteAutoStarts = 0;
         foreach (var entry in visible)
         {
             if (!Tiles.Any(t => t.SettingsKey == entry.Key))
@@ -378,7 +374,9 @@ public partial class CameraWallVm : ObservableObject
         foreach (var camera in _main.CamerasForWall)
         {
             entries.Add((camera, false, CameraGo2Rtc.StreamName(camera.Did, false)));
-            if (CameraGo2Rtc.IsDualLens(camera))
+            // 只有机型 / 名称本身就是双摄的才在大屏上拆成两格：手动打开「双镜头」只控制切换键，
+            // 实际只有一颗镜头的机型不会凭空多出一格一直连不上的「镜头 2」
+            if (camera.IsCameraDualLensDefault)
                 entries.Add((camera, true, CameraGo2Rtc.StreamName(camera.Did, true)));
         }
 
@@ -512,18 +510,21 @@ public partial class CameraWallVm : ObservableObject
     /// </summary>
     private const int MaxAutoPlay = 6;
 
+    private bool HasFreeSlot() => Tiles.Count(t => t.IsStreamingNow) < MaxAutoPlay;
+
     /// <summary>
     /// 把同时在播（含正在连）压到预算内：优先停自动开的，从后往前停；
     /// 用户自己点开的留着，被停的格子退回排队态。
     /// </summary>
-    private void ApplyAutoBudget()
+    private void ApplyAutoBudget(CameraWallTileVm? requested = null)
     {
         var active = Tiles.Where(t => t.IsCameraLive || t.IsCameraConnecting).ToList();
         if (active.Count <= MaxAutoPlay) return;
 
         // 先停自动开的（从屏上靠后的开始），确实不够再退而停用户点的最后一路
-        var victims = active.Where(t => !t.IsUserStarted).Reverse()
-            .Concat(active.Where(t => t.IsUserStarted).Reverse())
+        var candidates = active.Where(t => t != requested);
+        var victims = candidates.Where(t => !t.IsUserStarted).Reverse()
+            .Concat(candidates.Where(t => t.IsUserStarted).Reverse())
             .Take(active.Count - MaxAutoPlay);
 
         foreach (var tile in victims)
@@ -541,16 +542,10 @@ public partial class CameraWallVm : ObservableObject
         var muted = AppSettingsStore.GetCameraWallMuted(key) ?? _main.CameraMuteOnOpen;
         var stopped = AppSettingsStore.GetCameraWallStopped(key) ?? false;
         // 预算按屏上顺序发：排在前面的先播，后面的先排队
-        var autoStart = Tiles.Count(t => t.IsCameraLive || t.IsCameraConnecting) < MaxAutoPlay;
+        var autoStart = HasFreeSlot();
 
-        // 远端几路同时开，等于几路同时往同一个 CGNAT 打洞、互相抢映射：错开一点再开。
-        // 局域网直连不用等，本来就不经过云端。
-        var startDelayMs = 0;
-        if (autoStart && !CameraGo2Rtc.OnSameLan(camera.LocalIp))
-            startDelayMs = _remoteAutoStarts++ * 1500;
-
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, startDelayMs,
-            (CameraLinkMode)NextLinkMode);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait);
+        tile.HasFreeSlot = HasFreeSlot;
         // 格子上的「放行」转给大屏统一执行；状态先按当前这一屏对齐
         tile.AllowFirewallAsync = AllowFirewall;
         tile.FirewallAllowOffered = FirewallNeedAllow;
@@ -570,8 +565,9 @@ public partial class CameraWallVm : ObservableObject
             RefreshSubtitle();
             RefreshBatchStates();
             // 用户点了排队的格子：同时在播超过预算时换掉一路（先停自动开的）
-            if (sender is CameraWallTileVm { IsCameraLive: true } or CameraWallTileVm { IsCameraConnecting: true })
-                ApplyAutoBudget();
+            if (e.PropertyName == nameof(CameraWallTileVm.IsCameraLive)
+                && sender is CameraWallTileVm { IsCameraLive: true } tile)
+                ApplyAutoBudget(tile.IsUserStarted ? tile : null);
         }
 
         // 有在线格子因为取流失败停在提示上：顺手对一次防火墙（有没有放行、有没有被安全软件拦）。
@@ -621,5 +617,31 @@ public partial class CameraWallVm : ObservableObject
     {
         if (_disposed) return;
         foreach (var tile in Tiles) tile.SyncWithPlayerWindow();
+    }
+}
+
+/// <summary>同一屏的首次远程握手至少隔 1.5 秒。等待期间可取消，取消的格子不预占后续时间。</summary>
+internal sealed class CameraWallRemoteStarts
+{
+    private readonly object _gate = new();
+    private long _nextStart;
+
+    internal int TryStart(long now)
+    {
+        lock (_gate)
+        {
+            if (now < _nextStart) return (int)(_nextStart - now);
+            _nextStart = now + 1_500;
+            return 0;
+        }
+    }
+
+    internal void Wait(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            var remaining = TryStart(Environment.TickCount64);
+            if (remaining == 0 || !CameraReconnect.Wait(remaining, token)) return;
+        }
     }
 }

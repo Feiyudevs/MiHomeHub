@@ -866,6 +866,13 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     private async Task ExecuteHotkeyAsync(HotkeyBinding binding)
     {
+        // 隐私锁定着：快捷键既能开界面也能直接控设备，一律不执行（连提示气泡都不弹），只弹密码窗
+        if (PrivacyLock.IsLocked)
+        {
+            PrivacyLock.ShowPrompt();
+            return;
+        }
+
         var combo = HotkeyKeyMap.Describe((HotkeyModifier)binding.Modifiers, binding.VirtualKey);
         var hotkeyName = string.IsNullOrWhiteSpace(binding.Title) ? StepsLabel(binding.Steps) : binding.Title;
         DesktopLog.Write($"hotkey triggered → {combo} steps={binding.Steps.Count}");

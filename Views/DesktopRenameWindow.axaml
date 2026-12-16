@@ -4,7 +4,7 @@
         x:Class="MiHomeHub.Views.DesktopRenameWindow"
         x:DataType="vm:DesktopZoneVm"
         Title="重命名分区"
-        Width="180" Height="18" MinHeight="0"
+        Width="180" Height="42" MinHeight="0"
         SystemDecorations="None" CanResize="False"
         ShowInTaskbar="False" Topmost="True"
         WindowStartupLocation="Manual"
@@ -39,14 +39,21 @@
         </Style>
     </Window.Styles>
 
-    <Border Name="Card"
-            Background="#CCFFFFFF"
-            BorderBrush="#40FFFFFF"
-            BorderThickness="1"
-            CornerRadius="4"
-            Height="18" VerticalAlignment="Top" ClipToBounds="True"
-            BoxShadow="0 1 3 0 #1A0F172A, 0 6 18 0 #260F172A">
-        <TextBox Name="NameBox" Classes="ZoneNameEdit" MaxLength="24" Watermark="分区名称"
-                 MinHeight="0" MaxHeight="18" Height="18" VerticalAlignment="Center" />
-    </Border>
+    <!-- 窗口四周留 12 的透明（菜单档，Themes/WindowTokens.axaml）：投影要画在窗口边界以内，贴边就会被裁成硬边 -->
+    <Panel Margin="12">
+        <!-- 投影层：单独一块不参与命中，卡片本体再压在上面（投影画在本控件自己身上时会被卡片裁掉） -->
+        <Border CornerRadius="{DynamicResource WindowMenuRadius}"
+                BoxShadow="{DynamicResource WindowMenuShadow}"
+                IsHitTestVisible="False" />
+
+        <Border Name="Card"
+                Background="#CCFFFFFF"
+                BorderBrush="{DynamicResource WindowLineBrush}"
+                BorderThickness="1"
+                CornerRadius="{DynamicResource WindowMenuRadius}"
+                ClipToBounds="True">
+            <TextBox Name="NameBox" Classes="ZoneNameEdit" MaxLength="24" Watermark="分区名称"
+                     MinHeight="0" MaxHeight="18" Height="18" VerticalAlignment="Center" />
+        </Border>
+    </Panel>
 </Window>

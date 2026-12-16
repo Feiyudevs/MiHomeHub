@@ -52,6 +52,39 @@ internal static class ForegroundFullScreen
             && rect.Bottom >= info.rcMonitor.Bottom - CoverTolerance;
     }
 
+    /// <summary>
+    /// 把窗口抢到前台：前台锁生效时 SetForegroundWindow 会被系统静默忽略，
+    /// 借前台窗口线程的输入队列（AttachThreadInput）再调一次才真的交接。
+    /// </summary>
+    public static bool TryTakeForeground(nint hwnd)
+    {
+        if (hwnd == 0 || !Win32.IsWindowVisible(hwnd)) return false;
+
+        var foreground = Win32.GetForegroundWindow();
+        if (foreground == hwnd) return true;
+
+        var fgThread = foreground != 0 ? Win32.GetWindowThreadProcessId(foreground, out _) : 0;
+        var self = Win32.GetCurrentThreadId();
+        var attached = fgThread != 0 && fgThread != self && Win32.AttachThreadInput(self, fgThread, true);
+        try
+        {
+            Win32.SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached) Win32.AttachThreadInput(self, fgThread, false);
+        }
+        return Win32.GetForegroundWindow() == hwnd;
+    }
+
+    /// <summary>只重申置顶位（不动位置、不抢前台）：别的窗把层级插到上面后补一枪。</summary>
+    public static void ReassertTopmost(nint hwnd)
+    {
+        if (hwnd == 0) return;
+        Win32.SetWindowPos(hwnd, Win32.HWND_TOPMOST, 0, 0, 0, 0,
+            Win32.SWP_NOMOVE | Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
+    }
+
     private static bool IsShellWindow(nint hwnd)
     {
         var sb = new StringBuilder(64);

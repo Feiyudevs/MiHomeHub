@@ -70,6 +70,7 @@ public static class DesktopHost
     private static DesktopVolumeWindow? _volume;
     private static DesktopQueueWindow? _queue;
     private static DesktopSpeakerPickWindow? _speakerPicker;
+    private static DesktopVoiceWindow? _voice;
     private static DesktopRenameWindow? _rename;
     private static DesktopAcPickWindow? _acPicker;
     private static DesktopAcReadoutWindow? _readoutPicker;
@@ -701,6 +702,8 @@ public static class DesktopHost
     private static void ShowAllCore()
     {
         if (_main == null) return;
+        // 隐私锁定锁着时任何入口都不许把卡片放回桌面（双击、快捷键、登录恢复都会走到这里）
+        if (PrivacyLock.IsLocked) return;
         if (!DesktopOwner.IsOwner)
         {
             // 桌面在别的实例手里（设置页打开开关 / 重新登录 / 双击桌面都会走到这里）：
@@ -953,6 +956,7 @@ public static class DesktopHost
     public static void ToggleVisibilityFromDesktop()
     {
         if (_main == null) return;
+        if (PrivacyLock.IsLocked) return;
         _main.DesktopWidgetsEnabled = !WidgetsVisible;
     }
 
@@ -962,6 +966,7 @@ public static class DesktopHost
     public static void ToggleFromTray()
     {
         if (_main == null) return;
+        if (PrivacyLock.IsLocked) return;
         _main.DesktopWidgetsEnabled = !WidgetsVisible;
     }
 
@@ -3267,6 +3272,38 @@ public static class DesktopHost
         RaisePopup(win);
     }
 
+    /// <summary>
+    /// 音箱胶囊右边那枚「小爱同学」：弹一块贴着按钮的指令面板，再点一次收起。
+    /// 面板就是主界面标题栏那块 <see cref="VoicePanelView"/>，只是外面套一扇能激活的小窗 ——
+    /// 贴桌面的分区窗是 NOACTIVATE，输入框在卡里永远拿不到键盘焦点。
+    /// 同一时间只留一份：主界面浮层和快捷键弹窗都先收掉。
+    /// </summary>
+    public static void OpenVoicePanel(DesktopMediaVm vm, PixelRect anchor)
+    {
+        if (_voice is { IsVisible: true } open && ReferenceEquals(open.Target, vm))
+        {
+            open.Close();
+            return;
+        }
+        _voice?.Close();
+
+        var win = new DesktopVoiceWindow();
+        _voice = win;
+        win.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_voice, win)) _voice = null;
+            vm.IsVoicePanelOpen = false;
+        };
+
+        vm.Main.IsVoiceOpen = false;
+        vm.Main.CloseVoicePopupRequested?.Invoke();
+
+        win.Bind(vm, anchor);
+        vm.IsVoicePanelOpen = true;
+        win.Show();
+        RaisePopup(win);
+    }
+
     /// <summary>空调名：弹一个贴着的空调选择窗，选完即写回全局默认空调。</summary>
     public static void OpenAcPicker(DesktopAcVm vm, PixelRect anchor)
     {
@@ -3336,6 +3373,7 @@ public static class DesktopHost
         if (_volume is { IsVisible: true } v && ReferenceEquals(v.Target, vm)) v.Close();
         if (_queue is { IsVisible: true } q && ReferenceEquals(q.Target, vm)) q.Close();
         if (_speakerPicker is { IsVisible: true } s && ReferenceEquals(s.Target, vm)) s.Close();
+        if (_voice is { IsVisible: true } vc && ReferenceEquals(vc.Target, vm)) vc.Close();
         if (_acPicker is { IsVisible: true } a && ReferenceEquals(a.Target, vm)) a.Close();
         if (_readoutPicker is { IsVisible: true } rp && ReferenceEquals(rp.Target, vm)) rp.Close();
         if (_cameraPicker is { IsVisible: true } cp && ReferenceEquals(cp.Target, vm)) cp.Close();

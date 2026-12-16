@@ -232,6 +232,53 @@ internal static class PopupPlacement
     }
 
     /// <summary>
+    /// 把窗摆回用户上次拖到的自定义落点（物理像素）。落点按所选角落对齐：底角存的是底边，
+    /// 顶角存的是顶边——下次卡片高度不一样时，贴边那一侧不动，新卡片仍从这条基准往上叠。
+    /// 落点已经不在任何一块屏上（显示器拔了 / 换过位置、缩放大变）就返回 false，
+    /// 让调用方回落到角落摆放；仍在屏内时夹进那块屏的工作区，不会半个窗挂到屏外面。
+    /// </summary>
+    public static bool PlaceSavedPosition(Window win, double widthDip, double heightDip)
+    {
+        if (AppSettingsStore.CameraAlertPosX < 0 || AppSettingsStore.CameraAlertPosY < 0) return false;
+
+        var screens = ScreensOf(win);
+        if (screens == null) return false;
+
+        var bottom = AppSettingsStore.CameraAlertCorner is 2 or 3;
+        var scaleFallback = win.RenderScaling;
+
+        var scale = scaleFallback > 0 ? scaleFallback : 1;
+        var w = (int)Math.Ceiling(Math.Max(1, widthDip) * scale);
+        var h = (int)Math.Ceiling(Math.Max(1, heightDip) * scale);
+
+        var savedX = AppSettingsStore.CameraAlertPosX;
+        var savedY = AppSettingsStore.CameraAlertPosY;
+        // 底边基准：存的是底边，还原成顶边；顶角基准直接就是顶边
+        var originY = bottom ? savedY - h : savedY;
+
+        var screen = screens.ScreenFromPoint(new PixelPoint(savedX, originY))
+                     ?? screens.ScreenFromPoint(new PixelPoint(savedX, savedY))
+                     ?? screens.ScreenFromWindow(win)
+                     ?? screens.Primary;
+        if (screen == null) return false;
+
+        scale = screen.Scaling > 0 ? screen.Scaling : scale;
+        if (scale <= 0) scale = 1;
+        // 缩放可能和拖动时不一样：宽高按屏缩放重算一次
+        w = (int)Math.Ceiling(Math.Max(1, widthDip) * scale);
+        h = (int)Math.Ceiling(Math.Max(1, heightDip) * scale);
+        var wa = screen.WorkingArea;
+
+        var x = Math.Clamp(savedX, wa.X, Math.Max(wa.X, wa.Right - w));
+        var y = Math.Clamp(originY, wa.Y, Math.Max(wa.Y, wa.Bottom - h));
+
+        win.Position = new PixelPoint(x, y);
+        DesktopLog.Write($"[popup] {win.GetType().Name} saved ref=({savedX},{savedY}) bottom={bottom} " +
+                         $"size={w}x{h} scale={scale:F2} wa={wa} → ({x},{y})");
+        return true;
+    }
+
+    /// <summary>
     /// 按用户选的屏幕挑工作区：<paramref name="screenIndex"/> -1 = 主屏，n = <c>Screens.All[n]</c>（选不中落回主屏）。
     /// 提示卡和小窗都按这一份口径落位，屏幕选同一块时两者贴的就是同一角。
     /// </summary>

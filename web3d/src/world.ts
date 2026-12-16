@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { Bounds, PlanDocument, PlanOpening, PlanPoint, PlanRoom, PlanWall } from './types';
+import { BAY_DEPTH, resolveWindowStyle } from './types';
 import { Materials } from './materials';
 
 let warmPool: THREE.CanvasTexture | null = null;
@@ -35,7 +36,6 @@ export interface RoomVisual {  spec: PlanRoom;
   overlayMaterial: THREE.MeshBasicMaterial;
   /** 开灯时铺满整间房的暖沙色地面层，透明度由场景按灯态渐变。 */
   warmMaterial: THREE.MeshBasicMaterial;
-  line: THREE.Line;
 }
 
 export function computeBounds(plan: PlanDocument): Bounds {
@@ -144,30 +144,26 @@ function shapeFromPolygon(points: { X: number; Y: number }[]): THREE.Shape {
 export function buildFloors(
   plan: PlanDocument,
   materials: Materials,
-  lineMaterial: THREE.LineBasicMaterial,
 ): { group: THREE.Group; rooms: RoomVisual[] } {
   const group = new THREE.Group();
   group.name = 'floors';
   const rooms: RoomVisual[] = [];
 
+  // 地板逐间铺，不再走「网格追外轮廓 → 整片三角化」。
+  // 那套追边在房间拼成的大矩形（样板间、家具体验馆这种一整片）上会追出首尾交叉的环，
+  // 三角化后是一块互相盖住的「蝴蝶结」，中间一大片地板直接缺掉。
+  // 逐间铺：每间按自己的多边形独立三角化，相邻房间共享同一条边、同一材质同一高度，
+  // 拼起来就是完整一块，不可能自交出洞。
+  const sheetMat = materials.floor('#aab8c7', 'Wood');
+
   plan.Rooms.forEach((room, index) => {
     const name = roomDisplayName(room, index, plan.Rooms.length);
     const shape = shapeFromPolygon(room.Polygon);
-    // 地面只留 2cm 板厚，正好搭在楼板顶面（-0.02）上：
-    // 再厚的话地面侧边会和楼板外沿重在同一片面上，边缘会闪。
-    const geometry = new THREE.ExtrudeGeometry(shape, {
-      depth: 0.02,
-      bevelEnabled: false,
-      curveSegments: 4,
-    });
+    const geometry = new THREE.ShapeGeometry(shape, 6);
     geometry.rotateX(Math.PI / 2);
-
-    const floorMat = materials.floor(
-      room.FloorColor || '#aebccb',
-      room.Pattern || 'Wood',
-    );
-    const mesh = new THREE.Mesh(geometry, floorMat);
+    const mesh = new THREE.Mesh(geometry, sheetMat);
     mesh.receiveShadow = true;
+    mesh.name = 'floor-sheet';
     mesh.userData.roomId = room.Id;
     group.add(mesh);
 
@@ -216,12 +212,6 @@ export function buildFloors(
     overlay.userData.roomId = room.Id;
     group.add(overlay);
 
-    const points = room.Polygon.map((p) => new THREE.Vector3(p.X, 0.01, p.Y));
-    points.push(points[0].clone());
-    const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
-    const line = new THREE.Line(lineGeo, lineMaterial);
-    group.add(line);
-
     const c = roomCentroid(room.Polygon);
     const xs = room.Polygon.map((p) => p.X);
     const ys = room.Polygon.map((p) => p.Y);
@@ -240,7 +230,6 @@ export function buildFloors(
       overlay,
       overlayMaterial,
       warmMaterial,
-      line,
     });
   });
 
@@ -366,7 +355,7 @@ export function buildWalls(
       const doorTop = Math.max(sill + 0.2, top - doorHead);
       if (sill > 0.015) addSegment(o.a, o.b, 0, sill);
       if (doorTop < height - 0.015) addSegment(o.a, o.b, doorTop, height);
-      addOpeningDetails(wallGroup, wall, o, height, materials, darkMainDoor, isGlass, bodyMat, doorTop);
+      addOpeningDetails(wallGroup, plan, wall, o, height, materials, darkMainDoor, isGlass, bodyMat, doorTop);
       cursor = Math.max(cursor, o.b);
     }
     if (cursor < b) addSegment(cursor, b, 0, height);
@@ -429,6 +418,7 @@ interface ClampedOpening extends PlanOpening {
 
 function addOpeningDetails(
   group: THREE.Group,
+  plan: PlanDocument,
   wall: PlanWall,
   o: ClampedOpening,
   wallHeight: number,
@@ -447,6 +437,12 @@ function addOpeningDetails(
   if (top - sill < 0.05) return;
 
   if (isWindow) {
+    const style = resolveWindowStyle(o);
+    if (style === 'Bay') {
+      addBayWindow(group, plan, wall, o, sill, top, thickness, materials);
+      return;
+    }
+
     // 极简窄边框：外框和中梃都收细，只留一道中竖梃把窗分成两列。
     // 材质换成极淡的窗框专用料，整扇窗只隐约可见。
     const frameW = 0.012;
@@ -594,6 +590,100 @@ function addOpeningDetails(
   group.add(pivot);
 }
 
+/**
+ * 飘窗：窗台往墙外挑出一段，三面玻璃；台板和顶板从墙中线一直挑到最外侧。
+ * 窗框留得和普通窗一样细，整扇窗只隐隐约约一道边。
+ */
+function addBayWindow(
+  group: THREE.Group,
+  plan: PlanDocument,
+  wall: PlanWall,
+  o: ClampedOpening,
+  sill: number,
+  top: number,
+  thickness: number,
+  materials: Materials,
+): void {
+  const height = top - sill;
+  if (height < 0.08) return;
+
+  const sign = bayOutwardSign(plan, wall, (o.a + o.b) / 2);
+  const depth = BAY_DEPTH;
+  const frameW = 0.012;
+  const mullionW = 0.008;
+  const along = (o.a + o.b) / 2;
+  const yy = sill + height / 2;
+
+  const place = (mesh: THREE.Mesh, a: number, y: number, out: number, crosswise = false) => {
+    // crosswise：构件长度沿墙法线（飘窗两侧的玻璃和台板端），要绕开墙向转一次
+    if (wall.AlongX) {
+      mesh.position.set(a, y, wall.At + sign * out);
+      if (crosswise) mesh.rotation.y = Math.PI / 2;
+    } else {
+      mesh.position.set(wall.At + sign * out, y, a);
+      if (!crosswise) mesh.rotation.y = Math.PI / 2;
+    }
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    group.add(mesh);
+  };
+
+  // 台板 / 顶板：从墙中线挑到最外侧，窗台和窗顶各压一块
+  const slabLen = depth + thickness / 2;
+  const slabOut = depth / 2 - thickness / 4;
+  for (const y of [sill - 0.025, top + 0.025]) {
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(o.b - o.a + 0.04, 0.05, slabLen),
+      materials.wallTop,
+    );
+    place(slab, along, y, slabOut);
+  }
+
+  // 正面玻璃 + 细框：和普通窗一样只留一道中竖梃
+  const paneW = Math.max(0.02, o.b - o.a - frameW * 2);
+  const paneH = Math.max(0.02, height - frameW * 2);
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(paneW, paneH), materials.windowGlass);
+  place(front, along, yy, depth);
+
+  const bar = (w: number, h: number, a: number, y: number, out: number, deep: number) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, deep), materials.frameWindow);
+    place(mesh, a, y, out);
+  };
+  bar(frameW, height, o.a + frameW / 2, yy, depth, 0.02);
+  bar(frameW, height, o.b - frameW / 2, yy, depth, 0.02);
+  bar(o.b - o.a, frameW, along, sill + frameW / 2, depth, 0.02);
+  bar(o.b - o.a, frameW, along, top - frameW / 2, depth, 0.02);
+  bar(mullionW, paneH, along, yy, depth, 0.024);
+
+  // 两侧玻璃：从墙外面一直接到正面，角落由正面的竖框收口
+  const sideLen = Math.max(0.04, depth - thickness / 2);
+  const sideMid = (depth + thickness / 2) / 2;
+  for (const a of [o.a + 0.004, o.b - 0.004]) {
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(sideLen, paneH), materials.windowGlass);
+    place(pane, a, yy, sideMid, true);
+  }
+}
+
+/** 飘窗往哪一侧挑：墙两侧哪边是屋里，就往另一边挑；都算不清时朝远离户型中心的一侧。 */
+function bayOutwardSign(plan: PlanDocument, wall: PlanWall, mid: number): 1 | -1 {
+  const probe = 0.25;
+  const alongX = wall.AlongX;
+  const posInside = insideRooms(plan, alongX ? mid : wall.At + probe, alongX ? wall.At + probe : mid);
+  const negInside = insideRooms(plan, alongX ? mid : wall.At - probe, alongX ? wall.At - probe : mid);
+  if (posInside !== negInside) return posInside ? -1 : 1;
+
+  const bounds = computeBounds(plan);
+  return alongX
+    ? (wall.At >= bounds.centerZ ? 1 : -1)
+    : (wall.At >= bounds.centerX ? 1 : -1);
+}
+
+function insideRooms(plan: PlanDocument, x: number, z: number): boolean {
+  return plan.Rooms.some(
+    (room) => room.Polygon.length >= 3 && pointInPolygon(room.Polygon, x, z),
+  );
+}
+
 const FOOTPRINT_CELL = 0.02;
 
 function pointInPolygon(points: PlanPoint[], x: number, y: number): boolean {
@@ -701,10 +791,17 @@ function glassPlateSides(plan: PlanDocument, wall: PlanWall, half: number): numb
 }
 
 /** 把各房间多边形并成一块整片楼板轮廓：房间之间被内墙隔开的小缝也一起填上，
- *  免得底板在墙根断成一条条拼板。 */
+ *  免得底板在墙根断成一条条拼板。
+ *
+ *  【已停用】这块输出在一整片大矩形（样板间、家具体验馆）上会追出首尾交叉的环，
+ *  三角化后地板中间缺一大块。地板与楼板现在都改成逐间铺，不要再接回调用处。 */
 function footprintLoops(plan: PlanDocument): PlanPoint[][] {
   const polys = plan.Rooms.map((room) => room.Polygon).filter((poly) => poly.length >= 3);
   if (!polys.length) return [];
+  // 没有墙就定不出外轮廓：网格追边在无墙场景会追出首尾交叉的环，
+  // 三角化后就是一块互相盖住的「蝴蝶结」地板。这种情况直接交给调用方逐间铺，
+  // 每间按自己的多边形三角化，相邻房间严丝合缝也不会自交。
+  if (!plan.Walls.length) return [];
 
   const cell = FOOTPRINT_CELL;
   let minX = Infinity;
@@ -995,17 +1092,15 @@ export function buildBase(
   const group = new THREE.Group();
   group.name = 'base';
 
-  const loops = footprintLoops(plan);
   const plateTop = -0.02;
   const plateDepth = 0.16;
 
-  if (loops.length) {
-    // 浅色参考图里楼板是一块浅蓝灰厚板：轮廓贴着房子外围走，
-    // 外沿和墙面齐平——不留倒角、不外扩，墙根外面看不到台阶。
-    for (const loop of loops) {
-      const simplified = simplifyLoop(snapLoopToPlan(loop, plan));
-      if (simplified.length < 3) continue;
-      const geometry = new THREE.ExtrudeGeometry(shapeFromPolygon(simplified), {
+  if (plan.Rooms.length) {
+    // 楼板跟着房间走：每间按自己的多边形挤一块厚板，和地板用同一套边界。
+    // 不再用「网格追外轮廓」——那套在一整片矩形上会追出交叉的环，板子缺一大块。
+    // 相邻房间同材质同高度，拼起来就是完整一块；墙压在房间边上，不会露出台阶。
+    for (const room of plan.Rooms) {
+      const geometry = new THREE.ExtrudeGeometry(shapeFromPolygon(room.Polygon), {
         depth: plateDepth,
         bevelEnabled: false,
         curveSegments: 5,
@@ -1132,9 +1227,10 @@ function makeLabelMesh(
   night: boolean,
   scale: number,
 ): { mesh: THREE.Sprite; texture: THREE.CanvasTexture } {
-  const fontSize = 48;
-  const spacing = 4;
-  const padX = 26;
+  // 画布尺寸和字体都收紧一点：房间名是辅助信息，字比设备按钮还抢眼就把房间压住了。
+  const fontSize = 40;
+  const spacing = 3;
+  const padX = 30;
   const canvas = document.createElement('canvas');
   const measure = canvas.getContext('2d')!;
   const font = `500 ${fontSize}px "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif`;
@@ -1142,37 +1238,35 @@ function makeLabelMesh(
   const chars = Array.from(text);
   const textWidth =
     Math.ceil(measure.measureText(text).width) + spacing * Math.max(0, chars.length - 1);
-  canvas.width = Math.max(112, textWidth + padX * 2);
-  canvas.height = 96;
+  canvas.width = Math.max(104, textWidth + padX * 2);
+  canvas.height = 88;
   const ctx = canvas.getContext('2d')!;
   ctx.font = font;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.letterSpacing = `${spacing}px`;
 
-  // 胶囊磨砂底板 + 细描边 + 轻阴影：叠在墙面 / 家具上时浅色和夜景都读得清，又不抢画面。
-  const inset = 6;
+  // 纯色薄底胶囊：不渐变、不高光、不描边，只留一块半透明底色把字托住。
+  // inset 留够阴影空间（blur 5 + 偏移 1），阴影不会被画布边缘裁成一条黑边。
+  const inset = 12;
   const w = canvas.width - inset * 2;
   const h = canvas.height - inset * 2;
   const radius = h / 2;
+
   ctx.save();
-  ctx.shadowColor = night ? 'rgba(0, 0, 0, 0.45)' : 'rgba(36, 48, 70, 0.2)';
-  ctx.shadowBlur = 8;
-  ctx.shadowOffsetY = 2;
+  ctx.shadowColor = night ? 'rgba(0, 0, 0, 0.26)' : 'rgba(40, 60, 90, 0.14)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 1;
   ctx.beginPath();
   ctx.roundRect(inset, inset, w, h, radius);
-  ctx.fillStyle = night ? 'rgba(20, 28, 44, 0.6)' : 'rgba(255, 255, 255, 0.72)';
+  // 白天要盖得住浅色地板和米白家具：底色更实一档，字才立得住。
+  ctx.fillStyle = night ? 'rgba(13, 21, 35, 0.56)' : 'rgba(255, 255, 255, 0.92)';
   ctx.fill();
   ctx.restore();
-  ctx.beginPath();
-  ctx.roundRect(inset + 0.75, inset + 0.75, w - 1.5, h - 1.5, radius);
-  ctx.strokeStyle = night ? 'rgba(160, 185, 220, 0.26)' : 'rgba(255, 255, 255, 0.9)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
 
-  ctx.fillStyle = night ? 'rgba(230, 239, 252, 0.95)' : 'rgba(45, 60, 86, 0.92)';
+  ctx.fillStyle = night ? 'rgba(238, 245, 255, 0.96)' : 'rgba(24, 34, 52, 0.96)';
   // letterSpacing 会在末字后多算一份间距，中心右移半格抵消。
-  ctx.fillText(text, canvas.width / 2 + spacing / 2, canvas.height / 2 + 1);
+  ctx.fillText(text, canvas.width / 2 + spacing / 2, canvas.height / 2 + 0.5);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -1191,6 +1285,11 @@ function makeLabelMesh(
       depthTest: false,
       // 透明度已画进底板和文字里，这里不再整体压暗，避免字发灰。
       opacity: 1,
+      // 场景开了 ACES 色调映射（设备按钮走网页层不受影响，标签是 Sprite 会中招）：
+      // 不关掉的话白天深色字被压成灰、白底被压成灰白，叠在浅色地板上几乎读不出。
+      toneMapped: false,
+      // 房间名是界面级信息，不该跟着远处的雾一起被冲淡。
+      fog: false,
     }),
   );
   mesh.scale.set(worldWidth, worldHeight, 1);

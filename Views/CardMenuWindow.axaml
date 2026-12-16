@@ -21,8 +21,9 @@
 
     <!-- 图标一律按 24 网格画好，再交给 13×13 的 Viewbox 包住 24×24 的 Panel 统一缩放，
          逐行刻度与视觉中心跟分区菜单同一套（原因见 DesktopMenuWindow） -->
-    <!-- 窗口四周留一圈透明：卡片不贴窗口边，圆角、1px 描边和投影才画得完整（贴边会被裁成直角） -->
-    <Border Padding="16" Background="Transparent">
+    <!-- 窗口四周留一圈透明：卡片不贴窗口边，圆角、1px 描边和投影才画得完整（贴边会被裁成直角）。
+         留白取菜单档 12（Themes/WindowTokens.axaml 的 WindowMenuGutter），与定位用的 CardInset 一致 -->
+    <Border Padding="12" Background="Transparent">
     <Border x:Name="Card" Classes="PopupCard" VerticalAlignment="Top" HorizontalAlignment="Right">
         <StackPanel>
             <!-- 天气卡专属：换城市。点开的是首页天气胶囊同一套城市弹窗（常用城市 / 搜索 / 点选即换），

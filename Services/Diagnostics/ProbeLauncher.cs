@@ -43,7 +43,8 @@ internal static class ProbeLauncher
             var did = rest.Length > 0 ? rest[0] : null;
             var model = rest.Length > 1 ? rest[1] : null;
             var day = rest.Length > 2 ? rest[2] : null;
-            Services.CameraMedia.CameraEventProbe.RunAsync(did, model, day).GetAwaiter().GetResult();
+            var variants = rest.Any(a => a.Equals("variants", StringComparison.OrdinalIgnoreCase));
+            Services.CameraMedia.CameraEventProbe.RunAsync(did, model, day, variants).GetAwaiter().GetResult();
             return true;
         }
 
@@ -108,9 +109,12 @@ internal static class ProbeLauncher
             var rest = args.Skip(crp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
             var did = rest.Length > 0 ? rest[0] : null;
             var count = rest.Length > 1 && int.TryParse(rest[1], out var n) ? n : 30;
-            var priorScope = Services.AppSettingsStore.CameraViewScope;
-            Services.AppSettingsStore.SetCameraViewScope(Services.AppSettingsStore.CameraViewBoth);
-            Services.CameraMedia.CameraGo2Rtc.ForceCloud = true;
+            if (AppSettingsStore.CameraLanOnly)
+            {
+                Console.WriteLine("已开启局域网限制，跳过远程画面自检。");
+                return true;
+            }
+            CameraGo2Rtc.ProbeRoute = CameraLiveRoute.Punch;
             Console.WriteLine("连接方式：云端信令 + 打洞（强制）");
             try
             {
@@ -118,8 +122,7 @@ internal static class ProbeLauncher
             }
             finally
             {
-                Services.CameraMedia.CameraGo2Rtc.ForceCloud = false;
-                Services.AppSettingsStore.SetCameraViewScope(priorScope);
+                CameraGo2Rtc.ProbeRoute = null;
             }
             return true;
         }
@@ -131,10 +134,12 @@ internal static class ProbeLauncher
             var rest = args.Skip(crrp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
             var did = rest.Length > 0 ? rest[0] : null;
             var count = rest.Length > 1 && int.TryParse(rest[1], out var n) ? n : 20;
-            var priorScope = Services.AppSettingsStore.CameraViewScope;
-            Services.AppSettingsStore.SetCameraViewScope(Services.AppSettingsStore.CameraViewBoth);
-            Services.CameraMedia.CameraGo2Rtc.ForceCloud = true;
-            Services.CameraMedia.CameraGo2Rtc.ForceRace = true;
+            if (AppSettingsStore.CameraLanOnly)
+            {
+                Console.WriteLine("已开启局域网限制，跳过远程画面自检。");
+                return true;
+            }
+            CameraGo2Rtc.ProbeRoute = CameraLiveRoute.Race;
             Console.WriteLine("连接方式：中继 + 打洞并发（强制）");
             try
             {
@@ -142,9 +147,7 @@ internal static class ProbeLauncher
             }
             finally
             {
-                Services.CameraMedia.CameraGo2Rtc.ForceRace = false;
-                Services.CameraMedia.CameraGo2Rtc.ForceCloud = false;
-                Services.AppSettingsStore.SetCameraViewScope(priorScope);
+                CameraGo2Rtc.ProbeRoute = null;
             }
             return true;
         }

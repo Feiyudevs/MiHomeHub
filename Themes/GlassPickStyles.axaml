@@ -17,10 +17,10 @@
         <!-- 描边跟主窗口同一条「窗口边」色，别在浮层上另配一档更亮的白 -->
         <Setter Property="BorderBrush" Value="{DynamicResource WindowLineBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="{DynamicResource WindowMenuRadius}" />
         <Setter Property="Padding" Value="5" />
         <Setter Property="MaxHeight" Value="300" />
-        <Setter Property="BoxShadow" Value="0 2 5 0 #2E000000, 0 4 11 0 #3A000000" />
+        <Setter Property="BoxShadow" Value="{DynamicResource WindowMenuShadow}" />
         <Setter Property="Opacity" Value="0" />
         <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
         <Setter Property="RenderTransform" Value="scale(0.94) translate(0px,-6px)" />
@@ -80,6 +80,21 @@
         <Setter Property="StrokeThickness" Value="1.2" />
         <Setter Property="StrokeLineCap" Value="Round" />
         <Setter Property="StrokeJoin" Value="Round" />
+    </Style>
+    <!-- 离线行：名称压暗一档，行尾琥珀角标（玻璃底固定深色，颜色写死不跟主题翻） -->
+    <Style Selector="Button.GItem.off TextBlock.GLbl">
+        <Setter Property="Foreground" Value="#59FFFFFF" />
+    </Style>
+    <Style Selector="Button.GItem Border.GOff">
+        <Setter Property="Background" Value="#26FFC868" />
+        <Setter Property="CornerRadius" Value="5" />
+        <Setter Property="Padding" Value="5,1.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.GItem TextBlock.GOff">
+        <Setter Property="Foreground" Value="#FFD97A" />
+        <Setter Property="FontSize" Value="10.5" />
+        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <!-- 悬停：叠一层白，整行文字与图标亮一档（不回到刺眼纯白） -->
     <Style Selector="Button.GItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">

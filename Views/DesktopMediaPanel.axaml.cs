@@ -113,6 +113,16 @@ public partial class DesktopMediaPanel : UserControl
         vm.OpenSpeakerPicker(ScreenRect(anchor));
     }
 
+    /// <summary>
+    /// 小爱同学：贴着这枚胶囊弹指令面板（与主界面标题栏那块同一份面板）。
+    /// 贴桌面窗是 NOACTIVATE，输入框必须落在能激活的独立小窗里，这里只负责把落点矩形带过去。
+    /// </summary>
+    private void OnVoiceClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not DesktopMediaVm vm || sender is not Control anchor) return;
+        vm.OpenVoice(ScreenRect(anchor));
+    }
+
     /// <summary>媒体卡没有标题栏，⋯ 就是这块分区唯一的菜单入口（外观设置 / 关闭媒体分区）。</summary>
     private void OnMoreClick(object? sender, RoutedEventArgs e)
     {

@@ -105,6 +105,11 @@ public static class CameraRelayProbe
         if (path != null) Console.WriteLine($"规格原文：{path}");
 
         if (!call) return;
+        if (AppSettingsStore.CameraLanOnly)
+        {
+            Console.WriteLine("已开启局域网限制，跳过中继画面自检。");
+            return;
+        }
         if (start == null)
         {
             Console.WriteLine("!! 没有 start-p2p-stream，无法做实验 A");
@@ -242,8 +247,7 @@ public static class CameraRelayProbe
 
         // c：动作后连试三轮，给设备留出「按云端调度去登记」的时间
         var rounds = mode == "c" ? 3 : 1;
-        CameraGo2Rtc.ForceCloud = true;
-        CameraGo2Rtc.ForceRelay = true;
+        CameraGo2Rtc.ProbeRoute = CameraLiveRoute.Relay;
         try
         {
             for (var round = 1; round <= rounds; round++)
@@ -255,8 +259,7 @@ public static class CameraRelayProbe
         }
         finally
         {
-            CameraGo2Rtc.ForceRelay = false;
-            CameraGo2Rtc.ForceCloud = false;
+            CameraGo2Rtc.ProbeRoute = null;
         }
 
         await StopAsync(device, auth, siid, stopAiid).ConfigureAwait(false);
@@ -268,8 +271,7 @@ public static class CameraRelayProbe
     /// </summary>
     private static async Task RelayWhileCallingAsync(MijiaDevice device, MijiaAuth auth, int siid, int startAiid)
     {
-        CameraGo2Rtc.ForceCloud = true;
-        CameraGo2Rtc.ForceRelay = true;
+        CameraGo2Rtc.ProbeRoute = CameraLiveRoute.Relay;
         try
         {
             for (var round = 1; round <= 3; round++)
@@ -293,8 +295,7 @@ public static class CameraRelayProbe
         }
         finally
         {
-            CameraGo2Rtc.ForceRelay = false;
-            CameraGo2Rtc.ForceCloud = false;
+            CameraGo2Rtc.ProbeRoute = null;
         }
     }
 

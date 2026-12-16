@@ -33,6 +33,13 @@ public static class SystemEntryHost
     /// <summary>按入口 id 打开对应窗口；未知 / 尚未注册时只记一条日志，不抛异常。</summary>
     public static void Open(string id)
     {
+        // 隐私锁定着：主界面 / 托盘 / 大屏 / 小爱全是内容入口，统一只弹密码窗
+        if (PrivacyLock.IsLocked)
+        {
+            PrivacyLock.ShowPrompt();
+            return;
+        }
+
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(() => Open(id));

@@ -131,7 +131,10 @@ public partial class DeviceDetailView : UserControl
     }
 
     private void OnCameraStagePointerExited(object? sender, PointerEventArgs e)
-        => CameraPtzInput.Leave((DataContext as MainViewModel)?.Ptz);
+    {
+        CameraPtzInput.Leave((DataContext as MainViewModel)?.Ptz);
+        GetZoom()?.StopRepeat();
+    }
 
     private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
         => CameraPtzInput.Press((DataContext as MainViewModel)?.Ptz, sender as Border, e);
@@ -141,4 +144,36 @@ public partial class DeviceDetailView : UserControl
 
     private void OnPtzCaptureLost(object? sender, RoutedEventArgs e)
         => CameraPtzInput.CaptureLost((DataContext as MainViewModel)?.Ptz, sender as Border, e);
+
+    // ===== 物理变焦键：和云台键同一套「按住连发、松开即停」 =====
+
+    private void OnZoomPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var pad = GetZoom();
+        if (pad == null || sender is not Border key) return;
+        if (!e.GetCurrentPoint(key).Properties.IsLeftButtonPressed) return;
+
+        key.Classes.Add("PtzOn");
+        pad.Start(key.Tag as string == "in");
+        e.Pointer.Capture(key);
+        e.Handled = true;
+    }
+
+    private void OnZoomReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var pad = GetZoom();
+        if (pad == null || sender is not Border key) return;
+        key.Classes.Remove("PtzOn");
+        pad.StopRepeat();
+        e.Handled = true;
+    }
+
+    private void OnZoomCaptureLost(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Border key) return;
+        key.Classes.Remove("PtzOn");
+        GetZoom()?.StopRepeat();
+    }
+
+    private CameraZoomPad? GetZoom() => (DataContext as MainViewModel)?.Zoom;
 }

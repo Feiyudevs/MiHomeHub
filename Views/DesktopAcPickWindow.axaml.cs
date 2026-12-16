@@ -48,8 +48,8 @@ public partial class DesktopAcPickWindow : Window
         base.OnOpened(e);
         _openedAt = DateTime.UtcNow;
 
-        // insetDip 16：窗口四周留着画投影的透明边，贴边对齐的是面板而不是窗口
-        PopupPlacement.AnchorTo(this, _anchor, rightAligned: false, insetDip: 16);
+        // insetDip 12：窗口四周留着画投影的透明边（菜单档），贴边对齐的是面板而不是窗口
+        PopupPlacement.AnchorTo(this, _anchor, rightAligned: false, insetDip: 12);
         Activate();
 
         // 抓屏磨砂：这一刻窗口还全透明、面板停在收起态，抓到的就是它将要盖住的那块画面；

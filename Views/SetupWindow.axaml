@@ -1,17 +1,18 @@
-<Window xmlns="https://github.com/avaloniaui"
+<ctl:SurfaceWindow xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
         x:Class="MiHomeHub.Views.SetupWindow"
         Title="MiHomeHub"
         Width="540"
         MinHeight="680"
         SizeToContent="Height"
         CanResize="False"
-        SystemDecorations="None"
         WindowStartupLocation="Manual"
         ShowInTaskbar="True"
-        TransparencyLevelHint="Transparent"
-        Background="Transparent"
-        RenderOptions.TextRenderingMode="Antialias">
+        SurfaceCornerRadius="20"
+        ShadowMargin="34"
+        UseShadowHost="False"
+        ShellBackgroundKey="PopupBgBrush">
 
     <Window.Styles>
         <!-- 安装器主按钮：飞度桌面同款整宽胶囊按钮 -->
@@ -129,21 +130,10 @@
         </Style>
     </Window.Styles>
 
-    <Grid Margin="20">
-        <!-- 投影层：留白区不拦点击，命中交给下面的实体卡片 -->
-        <Border CornerRadius="22"
-                Background="Transparent"
-                BoxShadow="{DynamicResource CardShadow}"
-                IsHitTestVisible="False" />
-
-        <!-- 实体卡片：安装器是独立顶层，用不透明合成色，不透出桌面 -->
-        <Border Name="Surface"
-                CornerRadius="22"
-                Background="{DynamicResource CardSolidBrush}"
-                BorderBrush="{DynamicResource WindowLineBrush}"
-                BorderThickness="1"
-                ClipToBounds="True">
-            <Grid RowDefinitions="Auto,*,Auto">
+    <!-- 外壳（投影 + 大圆角卡片 + 1px 描边 + 圆角裁剪）由 SurfaceWindow 统一画，参数与主窗同一套：
+         卡片 + 34 留白（Themes/WindowTokens.axaml）。安装器是独立顶层、要不透桌面，
+         所以底色刻意用 CardSolidBrush 而不是 BgBrush -->
+    <Grid RowDefinitions="Auto,*,Auto">
 
                 <!-- 品牌区（居中，参考飞度桌面）；整行可拖动窗口 -->
                 <Grid Grid.Row="0"
@@ -457,6 +447,4 @@
                           Width="10" Height="10" Stretch="None" />
                 </Button>
             </Grid>
-        </Border>
-    </Grid>
-</Window>
+</ctl:SurfaceWindow>

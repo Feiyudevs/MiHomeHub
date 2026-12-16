@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Url = "http://127.0.0.1:5183/?theme=night&embed=1",
   [string]$Expression = "1",
   [int]$WaitMs = 12000,

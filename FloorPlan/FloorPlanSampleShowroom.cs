@@ -30,15 +30,15 @@ public static partial class FloorPlanSamples
         };
 
         // ---------- 地面分区 ----------
-        Room(scene, "master", "主卧", 0, 0, 3.8, 3.8, C(0xCBB69B), FloorPattern.Wood);
-        Room(scene, "second", "次卧", 3.8, 0, 7.2, 3.8, C(0xC9B095), FloorPattern.Wood);
-        Room(scene, "corridor", "", 0, 3.8, 7.2, 5.0, C(0xC6B093), FloorPattern.Wood, false);
+        Room(scene, "master", "主卧", 0, 0, 3.8, 3.8, C(0xBCC4CF), FloorPattern.Wood);
+        Room(scene, "second", "次卧", 3.8, 0, 7.2, 3.8, C(0xBDC4CE), FloorPattern.Wood);
+        Room(scene, "corridor", "", 0, 3.8, 7.2, 5.0, C(0xB9C1CC), FloorPattern.Wood, false);
         Room(scene, "kitchen", "厨房", 7.2, 0, 9.4, 2.8, C(0xB4C2C4), FloorPattern.Tile);
-        Room(scene, "foyer", "玄关", 7.2, 2.8, 9.4, 5.0, C(0xC6B093), FloorPattern.Wood);
+        Room(scene, "foyer", "玄关", 7.2, 2.8, 9.4, 5.0, C(0xB9C1CC), FloorPattern.Wood);
         Room(scene, "bath", "卫生间", 0, 5.0, 3.4, 7.2, C(0xA9B9BD), FloorPattern.Tile);
-        Room(scene, "kids", "儿童房", 0, 7.2, 3.4, 10.2, C(0xCDB89A), FloorPattern.Wood);
-        Room(scene, "living", "客厅", 3.4, 5.0, 7.2, 10.2, C(0xD0BA9D), FloorPattern.Wood);
-        Room(scene, "dining", "餐厅", 7.2, 5.0, 9.4, 10.2, C(0xCBB396), FloorPattern.Wood);
+        Room(scene, "kids", "儿童房", 0, 7.2, 3.4, 10.2, C(0xBEC5CF), FloorPattern.Wood);
+        Room(scene, "living", "客厅", 3.4, 5.0, 7.2, 10.2, C(0xC2C9D2), FloorPattern.Wood);
+        Room(scene, "dining", "餐厅", 7.2, 5.0, 9.4, 10.2, C(0xBEC5CE), FloorPattern.Wood);
         Room(scene, "balcony", "阳台", 3.4, 10.2, 7.2, 11.4, C(0xAFBAB8), FloorPattern.Tile);
 
         // ---------- 外墙 ----------
@@ -83,8 +83,6 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Nightstand, 2.88, 0.34, 0.36, 0.36, 0.50, color: C(0x8E6E50));
         F(scene, FurnitureKind.Wardrobe, 0.05, 1.55, 0.32, 1.45, 1.55, color: C(0x7A5C44));
         F(scene, FurnitureKind.Dresser, 3.46, 1.85, 0.30, 1.20, 0.86, color: C(0x8A6748), flipped: true);
-        F(scene, FurnitureKind.Curtain, 1.15, 0.06, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
-        F(scene, FurnitureKind.Curtain, 2.55, 0.06, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
         F(scene, FurnitureKind.FloorLamp, 3.45, 3.35, 0.28, 0.28, 1.45, color: C(0x2B2E33));
         F(scene, FurnitureKind.PendantLamp, 1.95, 1.65, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
 
@@ -95,8 +93,6 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Nightstand, 6.48, 0.34, 0.34, 0.34, 0.48, color: C(0x8E6E50));
         F(scene, FurnitureKind.Wardrobe, 6.86, 1.45, 0.30, 1.30, 1.50, color: C(0x7A5C44), flipped: true);
         F(scene, FurnitureKind.Bookshelf, 3.86, 2.55, 0.28, 0.90, 1.40, color: C(0x7A5C44));
-        F(scene, FurnitureKind.Curtain, 4.35, 0.06, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
-        F(scene, FurnitureKind.Curtain, 6.15, 0.06, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
         F(scene, FurnitureKind.PendantLamp, 5.50, 1.70, 0.34, 0.34, 0.16, 2.25, C(0x2B2E33));
 
         // ---------- 儿童房 ----------
@@ -107,13 +103,12 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Monitor, 2.05, 9.50, 0.50, 0.05, 0.36, 0.72, C(0x1D2126), flipped: true);
         F(scene, FurnitureKind.Chair, 2.10, 9.05, 0.40, 0.40, 0.45, color: C(0x5E5F5A));
         F(scene, FurnitureKind.Bookshelf, 3.08, 7.30, 0.28, 0.80, 1.45, color: C(0x7A5C44), flipped: true);
-        F(scene, FurnitureKind.Curtain, 0.45, 10.14, 0.45, 0.06, 0.95, 0.10, C(0xE8DFD0));
-        F(scene, FurnitureKind.Curtain, 1.75, 10.14, 0.45, 0.06, 0.95, 0.10, C(0xE8DFD0));
         F(scene, FurnitureKind.PendantLamp, 1.70, 8.75, 0.32, 0.32, 0.16, 2.20, C(0x2B2E33));
 
         // ---------- 厨房 ----------
-        F(scene, FurnitureKind.KitchenCounter, 8.05, 0.15, 1.20, 0.58, 0.90, color: C(0xB9B3A6));
-        F(scene, FurnitureKind.KitchenCounter, 8.78, 0.80, 0.55, 1.45, 0.90, color: C(0xB9B3A6), flipped: true);
+        // 两块一字型台面沿北墙、东墙摆成转角：北墙那块放灶台，东墙那块放水槽
+        F(scene, FurnitureKind.KitchenCounter, 8.05, 0.15, 1.20, 0.58, 0.90, color: C(0xB9B3A6), sinkAt: -1, stoveAt: 1);
+        F(scene, FurnitureKind.KitchenCounter, 9.55, 0.80, 0.55, 1.45, 0.90, color: C(0xB9B3A6), flipped: true, sinkAt: 1, stoveAt: -1);
         F(scene, FurnitureKind.Fridge, 7.28, 0.15, 0.62, 0.68, 1.65, color: C(0xD7D9D6));
         F(scene, FurnitureKind.PendantLamp, 8.25, 1.25, 0.30, 0.30, 0.15, 2.20, C(0x2B2E33));
 
@@ -126,12 +121,11 @@ public static partial class FloorPlanSamples
         // ---------- 客厅 ----------
         F(scene, FurnitureKind.Rug, 4.15, 6.15, 2.55, 2.35, 0.01, color: C(0x8D7C68));
         F(scene, FurnitureKind.TvCabinet, 3.52, 6.40, 0.32, 1.75, 0.38, color: C(0x6E523C));
-        F(scene, FurnitureKind.Tv, 3.55, 6.52, 0.05, 1.35, 0.55, 0.40, C(0x1A1D22));
+        // 电视壁挂：底边离地 0.75m，背面贴墙，柜面上方留出正常的一段空档
+        F(scene, FurnitureKind.Tv, 3.47, 6.60, 0.05, 1.35, 0.55, 0.75, C(0x1A1D22));
         F(scene, FurnitureKind.Sofa, 6.02, 6.15, 0.95, 1.95, 0.78, color: C(0x8C8F86), flipped: true);
         F(scene, FurnitureKind.CoffeeTable, 4.90, 6.80, 0.55, 0.85, 0.38, color: C(0x7A5C44));
         F(scene, FurnitureKind.FloorLamp, 6.78, 8.35, 0.28, 0.28, 1.55, color: C(0x2B2E33));
-        F(scene, FurnitureKind.Curtain, 4.35, 10.14, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
-        F(scene, FurnitureKind.Curtain, 5.75, 10.14, 0.50, 0.06, 0.95, 0.10, C(0xE8DFD0));
         F(scene, FurnitureKind.PendantLamp, 5.20, 7.25, 0.36, 0.36, 0.17, 2.25, C(0x2B2E33));
 
         // ---------- 餐厅 ----------
@@ -149,8 +143,6 @@ public static partial class FloorPlanSamples
         // ---------- 卫生间 ----------
         F(scene, FurnitureKind.Toilet, 0.30, 5.28, 0.42, 0.55, 0.72, color: C(0xE4E6E4));
         F(scene, FurnitureKind.Vanity, 0.06, 6.25, 0.55, 0.90, 0.82, color: C(0xE4E6E4));
-        F(scene, FurnitureKind.Mirror, 0.05, 6.42, 0.04, 0.65, 0.85, 1.15, C(0x9FC4D6));
-        F(scene, FurnitureKind.Shower, 2.45, 5.12, 0.90, 0.90, 0.06, color: C(0xDDE2E2));
         F(scene, FurnitureKind.WashingMachine, 2.75, 6.55, 0.55, 0.55, 0.85, color: C(0xD7D9D6), flipped: true);
         F(scene, FurnitureKind.PendantLamp, 1.70, 6.10, 0.32, 0.32, 0.16, 2.30, C(0x2B2E33));
 

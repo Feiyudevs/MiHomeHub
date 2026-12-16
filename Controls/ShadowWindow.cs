@@ -3,6 +3,8 @@
 
 using System;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Media;
 using MiHomeHub.Services.Windows;
@@ -45,20 +47,113 @@ internal sealed class ShadowWindow : Window
         _shadow = new Border
         {
             IsHitTestVisible = false,
-            // 和 MainWindow.axaml 里 SurfaceShadow 的那圈投影保持一致
+            // 和 SurfaceWindow 里 SurfaceShadow 的那圈投影保持一致
             BoxShadow = BoxShadows.Parse("0 8 24 0 #4D11182B"),
         };
         Content = _shadow;
     }
 
-    /// <summary>外扩留白与圆角都用 DIP；窗口尺寸由 <see cref="CustomWindow"/> 按物理像素写。</summary>
-    public void SetChrome(double marginDip, double radiusDip)
+    private double _effectScale = 1;
+
+    /// <summary>留白与圆角按影子窗的 DIP 设置，模糊和下移量同时补偿两窗的缩放差。</summary>
+    public void SetChrome(double marginDip, double radiusDip, double effectScale = 1)
     {
+        if (Math.Abs(_effectScale - effectScale) > 0.0001)
+        {
+            _effectScale = effectScale;
+            _shadow.BoxShadow = new BoxShadows(new BoxShadow
+            {
+                OffsetY = 8 * effectScale,
+                Blur = 24 * effectScale,
+                Color = Color.FromArgb(0x4D, 0x11, 0x18, 0x2B),
+            });
+        }
         if (Math.Abs(_shadow.Margin.Left - marginDip) > 0.01
             || Math.Abs(_shadow.Margin.Top - marginDip) > 0.01)
             _shadow.Margin = new Thickness(marginDip);
         if (Math.Abs(_shadow.CornerRadius.TopLeft - radiusDip) > 0.01)
             _shadow.CornerRadius = new CornerRadius(radiusDip);
+    }
+
+    // ---------------- 入场 / 收起 ----------------
+    // 主窗卡片会从小放大、收起时缩小淡出；影子窗是另一扇顶层窗，只能自己管自己这一半，
+    // 让投影跟着卡片一起缩放、一起淡，不然卡片还没亮、桌面上先浮出一圈投影。
+    // 三个数与 SurfaceWindow 的卡片动画对齐（起止缩放 / 时长）。
+
+    private const int EntranceMs = 190;
+    private const double EntranceScaleFrom = 0.88;
+    private const double ExitScaleTo = 0.86;
+
+    private ScaleTransform? _entranceScale;
+
+    /// <summary>摆到「入场前」：透明 + 缩小一圈（无过渡，不能播成一次收起）。</summary>
+    internal void SnapToEnter() => WriteEntrance(0d, EntranceScaleFrom, animate: false);
+
+    /// <summary>摆回正常显示：不透明、原尺寸（无过渡）。</summary>
+    internal void SnapToShown() => WriteEntrance(1d, 1d, animate: false);
+
+    /// <summary>跟主窗卡片同节奏放大淡入。</summary>
+    internal void PlayEntrance() => WriteEntrance(1d, 1d, animate: true);
+
+    /// <summary>跟主窗卡片同节奏缩小淡出（窗口随后才真正隐藏）。</summary>
+    internal void PlayExit() => WriteEntrance(0d, ExitScaleTo, animate: true);
+
+    private void WriteEntrance(double opacity, double scaleValue, bool animate)
+    {
+        var scale = EnsureEntrance();
+        // 投影跟着主窗一起朝任务栏方向缩放。影子比卡片外扩一圈留白，
+        // 锚点按自身边界算会差几个像素，投影本身就是模糊的，看不出来。
+        _shadow.RenderTransformOrigin = SurfaceWindow.TaskbarAnchorFor(this);
+        var shadeTransitions = _shadow.Transitions;
+        var scaleTransitions = scale.Transitions;
+        if (!animate)
+        {
+            _shadow.Transitions = null;
+            scale.Transitions = null;
+        }
+        _shadow.Opacity = opacity;
+        scale.ScaleX = scale.ScaleY = scaleValue;
+        if (!animate)
+        {
+            _shadow.Transitions = shadeTransitions;
+            scale.Transitions = scaleTransitions;
+        }
+    }
+
+    private ScaleTransform EnsureEntrance()
+    {
+        if (_entranceScale is { } ready) return ready;
+
+        var ease = new CubicEaseOut();
+        var scale = new ScaleTransform(1, 1);
+        _entranceScale = scale;
+        _shadow.RenderTransform = scale;
+        _shadow.RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative);
+        _shadow.Transitions = new Transitions
+        {
+            new DoubleTransition
+            {
+                Property = Visual.OpacityProperty,
+                Duration = TimeSpan.FromMilliseconds(EntranceMs),
+                Easing = ease,
+            },
+        };
+        scale.Transitions = new Transitions
+        {
+            new DoubleTransition
+            {
+                Property = ScaleTransform.ScaleXProperty,
+                Duration = TimeSpan.FromMilliseconds(EntranceMs),
+                Easing = ease,
+            },
+            new DoubleTransition
+            {
+                Property = ScaleTransform.ScaleYProperty,
+                Duration = TimeSpan.FromMilliseconds(EntranceMs),
+                Easing = ease,
+            },
+        };
+        return scale;
     }
 
     protected override void OnOpened(EventArgs e)

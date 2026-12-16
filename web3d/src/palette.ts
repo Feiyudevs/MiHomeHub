@@ -14,32 +14,32 @@ export const UI = {
  */
 export const FURNITURE = {
   /** 床架、柜体、桌面这类大面积木作（L≈62%）。 */
-  woodLight: '#9b9da1',
+  woodLight: '#979da8',
   /** 床头板、椅背、柜内隔板这类深一档的木作（L≈56%）。 */
-  wood: '#8a8d93',
+  wood: '#868c96',
   /** 更深的木色，只用来压边和点缀（L≈48%）。 */
-  woodDeep: '#76797f',
+  woodDeep: '#727883',
   /** 抽屉面、柜门面板，比柜体再亮一档（L≈68%）。 */
-  panel: '#abacb0',
+  panel: '#a8aeb8',
   /** 沙发、椅面的织物主色（L≈52%）。 */
-  fabric: '#808389',
+  fabric: '#7c838e',
   /** 坐垫、靠包这类更浅的织物（L≈60%）。 */
-  fabricLight: '#95979d',
+  fabricLight: '#9298a2',
   /** 床品：比织物再亮一档，靠白色床单提亮（L≈64%）。 */
-  bedding: '#a0a2a7',
+  bedding: '#9da3ad',
   /** 地毯主色与内圈。 */
-  rug: '#8b8d92',
-  rugInner: '#abacb0',
+  rug: '#878d96',
+  rugInner: '#a8aeb8',
   /** 窗帘布面：比墙略深，半透明。 */
-  curtain: '#c1c3c6',
+  curtain: '#bec3cb',
   /** 花盆、花盆压边。 */
-  pot: '#9b9da1',
-  potRim: '#808389',
+  pot: '#979da8',
+  potRim: '#7c838e',
   /** 绿植：只保留一丝冷绿，仍压在灰调里。 */
-  leaf: '#888c8d',
-  stem: '#787c7d',
+  leaf: '#83898d',
+  stem: '#747a7d',
   /** 摆件书籍：同一色阶上的深浅穿插，不跳出灰阶。 */
-  books: ['#7c7e83', '#6e7075', '#9a9ca2', '#7e807f', '#a5a7ab', '#7e8085'],
+  books: ['#787e88', '#6a7079', '#969ca6', '#7a8085', '#a1a7b1', '#7a8089'],
 } as const;
 
 /** 把户型里已有的家具色拉回白模调：降饱和、提亮，保留一点原色倾向。 */
@@ -51,7 +51,7 @@ export function soften(color: THREE.Color, desaturate = 0.62, lift = 0.16): THRE
   return new THREE.Color().setHSL(hsl.h, hsl.s, Math.min(0.98, hsl.l));
 }
 
-export function parseColor(value: string | null | undefined, fallback = '#d9d3c8'): THREE.Color {
+export function parseColor(value: string | null | undefined, fallback = '#dbe3ec'): THREE.Color {
   if (!value) return new THREE.Color(fallback);
   try {
     return new THREE.Color(value);

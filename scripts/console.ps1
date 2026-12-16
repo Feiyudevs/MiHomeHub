@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Url = "http://127.0.0.1:5183/?theme=night&camera=3d",
   [int]$WaitMs = 20000,
   [int]$Port = 9444

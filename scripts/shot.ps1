@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Url = "http://127.0.0.1:5183/?theme=night&embed=1",
   [string]$Out = "I:\AICode\MiHomeWin-floorplan-3d\_night_now.png",
   [int]$WaitMs = 7000,

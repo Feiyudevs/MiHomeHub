@@ -154,12 +154,10 @@ public sealed class SdTimeline : ContentControl
     private double DayEpochStart => new DateTimeOffset(Day.Date).ToUnixTimeSeconds();
 
     /// <summary>
-    /// 窗口起点：指针下的时间永远在正中，标尺从它下面滚。
-    /// 只有「正好全天」这一档按日期边界夹住 —— 全天再居中，两边会各露半天空白，反而看不出是完整一天。
+    /// 窗口起点：指针下的时间永远在正中，标尺从它下面滚，缩到最全（全天档）也一样。
+    /// 这一档窗口正好压满 24 小时，指针偏到哪儿，那一头就会露出窗口外的空白，这是居中的代价。
     /// </summary>
-    private double ViewStart => _viewLen >= DaySeconds
-        ? Clamp(_focus - _viewLen / 2, 0, Math.Max(0, DaySeconds - _viewLen))
-        : _focus - _viewLen / 2;
+    private double ViewStart => _focus - _viewLen / 2;
     private double ViewEnd => ViewStart + _viewLen;
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)

@@ -68,6 +68,11 @@ internal sealed class GlassBackdropHost : IDisposable
     private static readonly Win32.WndProcDelegate ClassProc = static (h, m, w, l) => Win32.DefWindowProcW(h, m, w, l);
 
     private nint _hwnd;
+    internal nint WindowHandle => _hwnd;
+    internal bool ShadowOnly { get; init; }
+
+    [DllImport("Zonex.Glass.dll")]
+    private static extern int ZonexGlassAttachShadow(nint hwnd, float radius, float margin, out nint handle);
     private nint _handle;
     private nint _owner;
     private int _radiusDip = -1;
@@ -232,7 +237,7 @@ internal sealed class GlassBackdropHost : IDisposable
 
     /// <summary>
     /// 跟随面板同步位置/尺寸/圆角/染色，并在 <paramref name="owner"/> 正下方重排 Z 序。
-    /// 参数都是物理像素（<paramref name="scale"/> 为 DPI 缩放，合成层需要 DIP）。
+    /// 矩形用物理像素，圆角、边距和投影按卡窗的 <paramref name="scale"/> 换算一次。
     /// </summary>
     internal bool Sync(nint owner, int x, int y, int width, int height, double scale, int radiusDip, uint tint)
     {
@@ -255,7 +260,7 @@ internal sealed class GlassBackdropHost : IDisposable
         if (scale <= 0.1) scale = 1.0;
         // 从「收起」变回「显示」：DWM 在隐藏期间丢了 backdrop 采样，显示后必须重采一次，
         // 否则玻璃停在隐藏前的最后一帧（隐藏前可能正被别的窗口盖着 → 背景里是别人的画面）。
-        var wasHidden = !_shown;
+        var wasHidden = !_shown || (_hwnd != nint.Zero && !Win32.IsWindowVisible(_hwnd));
 
         var groupOwner = _desktopLayer
             ? Win32.FindWindowW("Progman", null)
@@ -313,8 +318,9 @@ internal sealed class GlassBackdropHost : IDisposable
             // 弹窗宿主：owner 正下方，跟它一起进退。
             // 桌面分区宿主：全部卡片之下的锚点正下方（见 InsertAfterOf）——宿主背后只允许是壁纸。
             // NOOWNERZORDER：只改宿主自己的 Z，禁止系统联动抬/压整条 owner 组（Pane 实证）
-            Win32.SetWindowPos(_hwnd, InsertAfterOf(owner), wantX, wantY, wantW, wantH,
-                Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW | Win32.SWP_NOOWNERZORDER);
+            if (!Win32.SetWindowPos(_hwnd, InsertAfterOf(owner), wantX, wantY, wantW, wantH,
+                Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW | Win32.SWP_NOOWNERZORDER))
+                return false;
             // 几何或显隐变了，旧的落位目标已过期 → 守卫可以重新尝试
             ResetRepinGuard();
         }
@@ -337,8 +343,9 @@ internal sealed class GlassBackdropHost : IDisposable
 
         if (_handle == nint.Zero)
         {
-            var hr = ZonexGlassAttach(_hwnd, Px(radiusDip), Px(_blurDip),
-                (float)margin, out _handle);
+            var hr = ShadowOnly
+                ? ZonexGlassAttachShadow(_hwnd, Px(radiusDip), margin, out _handle)
+                : ZonexGlassAttach(_hwnd, Px(radiusDip), Px(_blurDip), margin, out _handle);
             if (hr < 0 || _handle == nint.Zero)
             {
                 _handle = nint.Zero;
@@ -349,8 +356,6 @@ internal sealed class GlassBackdropHost : IDisposable
             }
             _radiusDip = radiusDip;
             _attachedScale = _scale;
-            _lastWUnit = wUnit;
-            _lastHUnit = hUnit;
             // ⭐ 落位这一拍：合成层刚建好、内容默认是打开的，而后面还要建材质图（几十毫秒）。
             // 这段时间里宿主窗口已经上屏了，DWM 会把那块只有磨砂、没有卡片的底板真合成出去 ——
             // 一块接一块建窗时，用户看到的就是「连续闪几次模糊底」。所以一挂上就先关内容，
@@ -360,22 +365,19 @@ internal sealed class GlassBackdropHost : IDisposable
                 try { ZonexGlassSetContentVisible(_handle, 0); } catch { /* 合成层刚建好，关内容失败最多闪一帧模糊底 */ }
                 _contentSuppressed = true;
             }
-            ZonexGlassResize(_handle, wUnit, hUnit);
+            sizeChanged = true;
         }
-        else
+        else if (radiusDip != _radiusDip)
         {
-            if (radiusDip != _radiusDip)
-            {
-                _radiusDip = radiusDip;
-                ZonexGlassSetRadius(_handle, Px(radiusDip));
-            }
-            // 位置每帧都会同步（拖动/让位动画），尺寸没变就别再打扰合成层
-            if (sizeChanged)
-            {
-                _lastWUnit = wUnit;
-                _lastHUnit = hUnit;
-                ZonexGlassResize(_handle, wUnit, hUnit);
-            }
+            if (ZonexGlassSetRadius(_handle, Px(radiusDip)) < 0) return false;
+            _radiusDip = radiusDip;
+        }
+        // 原生层成功后才记尺寸，否则下一帧仍需重试。
+        if (sizeChanged)
+        {
+            if (ZonexGlassResize(_handle, wUnit, hUnit) < 0) return false;
+            _lastWUnit = wUnit;
+            _lastHUnit = hUnit;
         }
 
         if (tint != _tint)
@@ -387,14 +389,15 @@ internal sealed class GlassBackdropHost : IDisposable
         // 投影参数：第一次挂上、或用户改了滑条之后才写一次（SetShadow 里已做去重）
         if (_shadowDirty)
         {
+            if (ZonexGlassSetShadow(_handle, _shadowOpacity,
+                Px(_shadowBlur), Px(_shadowOffsetY)) < 0) return false;
             _shadowDirty = false;
-            ZonexGlassSetShadow(_handle, _shadowOpacity,
-                Px(_shadowBlur), Px(_shadowOffsetY));
         }
 
         _owner = owner;
 
         // 放在最后：此时合成层已按新尺寸/参数挂好，重采才是对最终矩形采的
+        if (ShadowOnly) return true;
         if (wasHidden) RefreshBackdropSampling("resync");
         LogMaterialMode();
         return true;
@@ -1430,7 +1433,7 @@ internal sealed class GlassBackdropHost : IDisposable
         SetDwm(_hwnd, Win32.DWMWA_BORDER_COLOR, Win32.DWMWA_COLOR_NONE);
         SetDwm(_hwnd, Win32.DWMWA_TRANSITIONS_FORCEDISABLED, 1);
         // 关键：不开这个，HostBackdropBrush 采不到宿主背景（实测画面全黑）
-        SetDwm(_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, 1);
+        if (!ShadowOnly) SetDwm(_hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, 1);
 
         // 子类化宿主窗口：校验「宿主紧贴 owner 正下方」，见 HostWndProc
         _hostProc = HostWndProc;

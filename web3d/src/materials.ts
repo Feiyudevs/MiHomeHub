@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { hashString, parseColor, seededRandom } from './palette';
+import { parseColor } from './palette';
 
 /**
  * 材质库：墙体、玻璃、金属共享，家具按颜色缓存。
@@ -320,12 +320,30 @@ export class Materials {
 
   /** 墙体剖切面材质：比墙身略深，剖切后能看出厚度。 */
   solid(color?: string | THREE.Color): THREE.MeshStandardMaterial {
-    return this.cachedStandard('solid', parseColor(color as string, '#d9d3c8'), 0.86);
+    return this.cachedStandard('solid', parseColor(color as string, '#dbe3ec'), 0.86);
   }
 
   fabric(color: string | THREE.Color): THREE.MeshStandardMaterial {
     const c = typeof color === 'string' ? parseColor(color) : color;
     return this.cachedStandard('fabric', c, 0.96);
+  }
+
+  /**
+   * 地毯专用：比普通布料多一层深度偏移。地毯顶面离地面光贴图只有 2~9mm，
+   * 旋转视角时大三角形的深度插值会在这段距离里来回翻，地毯表面就会成片闪。
+   */
+  rug(color: string | THREE.Color): THREE.MeshStandardMaterial {
+    const c = typeof color === 'string' ? parseColor(color) : color;
+    const key = `rug:${c.getHexString()}`;
+    const hit = this.cache.get(key);
+    if (hit) return hit as THREE.MeshStandardMaterial;
+    const mat = new THREE.MeshStandardMaterial({ color: c, roughness: 0.96, metalness: 0 });
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = 0;
+    mat.polygonOffsetUnits = -8;
+    this.cache.set(key, mat);
+    this.shared.add(mat);
+    return mat;
   }
 
   wood(color: string | THREE.Color): THREE.MeshStandardMaterial {
@@ -343,39 +361,29 @@ export class Materials {
     return this.cachedStandard('door', c, 0.5);
   }
 
-  floor(colorHex: string, pattern: string): THREE.MeshStandardMaterial {
+  floor(colorHex: string, pattern: string): THREE.MeshBasicMaterial {
     const key = `floor:${colorHex}:${pattern}`;
     const hit = this.cache.get(key);
-    if (hit) return hit as THREE.MeshStandardMaterial;
+    if (hit) return hit as THREE.MeshBasicMaterial;
 
-    // 地面统一是蓝灰：户型里的地板色只保留一点点倾向。
-    // 明度压在 58%–70%，和参考图的地板（#7484AA / #99A4C4）同一档。
+    // 地面统一是中性冷灰：户型里的地板色只保留一点点倾向。
+    // 明度压在 58%–70%，不铺砖缝 / 板缝 / 木纹，纯色一块。
     const tint = parseColor(colorHex, '#aab8c7');
     const hsl = { h: 0, s: 0, l: 0 };
     tint.getHSL(hsl);
-    hsl.s = Math.min(hsl.s, 0.22);
+    hsl.s = Math.min(hsl.s, 0.16);
     hsl.l = Math.min(0.70, Math.max(0.58, hsl.l));
     tint.setHSL(hsl.h, hsl.s, hsl.l);
-    const base = new THREE.Color(0x6a7fa8).lerp(tint, 0.12);
-    const textureKey = `${pattern}:${base.getHexString()}`;
-    let map = this.textures.get(textureKey);
-    if (!map) {
-      map = makeFloorTexture(base, pattern);
-      // 平面图里的地板纹理很大块：木地板约 0.5m 一条，瓷砖约 0.6m 一格。
-      // ExtrudeGeometry 的 UV 按米走，这里直接把重复次数压下来。
-      map.repeat.set(
-        pattern === 'Tile' ? 0.6 : 1,
-        pattern === 'Wood' ? 0.34 : pattern === 'Tile' ? 0.6 : 1,
-      );
-      this.textures.set(textureKey, map);
-    }
-
-    const mat = new THREE.MeshStandardMaterial({
-      map,
-      color: 0xffffff,
-      roughness: pattern === 'Tile' ? 0.42 : 0.75,
-      metalness: 0,
+    const base = new THREE.Color(0x93a0ae).lerp(tint, 0.12);
+    // 地板是整屋一整片，必须是一体色：房间级点光源、开灯暖光贴图都会把它染成
+    // 「这间亮那间暗」，只隔一道玻璃墙就看着像被切开。这里直接用不受光、不受影的纯色。
+    const mat = new THREE.MeshBasicMaterial({
+      color: base,
+      // 地板是 ShapeGeometry 绕 X 轴转了 90° 铺平的，法线朝下：
+      // 只画正面的话整片地板都会被背面剔除，看到的其实是下面那层深蓝楼板。
+      side: THREE.DoubleSide,
     });
+    mat.userData.dayColor = base.clone();
     this.cache.set(key, mat);
     this.shared.add(mat);
     return mat;
@@ -462,91 +470,5 @@ function makeContactTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function makeFloorTexture(base: THREE.Color, pattern: string): THREE.Texture {
-  const size = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const rand = seededRandom(hashString(`${pattern}:${base.getHexString()}`));
-  const baseCss = `#${base.getHexString()}`;
-  ctx.fillStyle = baseCss;
-  ctx.fillRect(0, 0, size, size);
-
-  if (pattern === 'Tile') {
-    const cells = 3;
-    const cell = size / cells;
-    for (let y = 0; y < cells; y += 1) {
-      for (let x = 0; x < cells; x += 1) {
-        const shade = 0.94 + rand() * 0.1;
-        const c = base.clone().multiplyScalar(shade);
-        ctx.fillStyle = `#${c.getHexString()}`;
-        ctx.fillRect(x * cell + 1.5, y * cell + 1.5, cell - 3, cell - 3);
-      }
-    }
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 1.4;
-    for (let i = 0; i <= cells; i += 1) {
-      const p = i * cell;
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, size);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, p);
-      ctx.lineTo(size, p);
-      ctx.stroke();
-    }
-  } else if (pattern === 'Carpet') {
-    for (let i = 0; i < 9000; i += 1) {
-      const c = base.clone().multiplyScalar(0.9 + rand() * 0.18);
-      ctx.fillStyle = `#${c.getHexString()}`;
-      const x = rand() * size;
-      const y = rand() * size;
-      ctx.fillRect(x, y, 1.6, 1.6);
-    }
-  } else {
-    // 木地板：6 条横向板，接缝错开，细木纹走向板长方向
-    const planks = 6;
-    const ph = size / planks;
-    for (let row = 0; row < planks; row += 1) {
-      const c = base.clone().multiplyScalar(0.95 + rand() * 0.08);
-      ctx.fillStyle = `#${c.getHexString()}`;
-      ctx.fillRect(0, row * ph, size, ph - 1);
-      ctx.strokeStyle = 'rgba(42,56,74,0.1)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(0, row * ph + 0.5);
-      ctx.lineTo(size, row * ph + 0.5);
-      ctx.stroke();
-
-      const seam = Math.floor(rand() * size);
-      ctx.strokeStyle = 'rgba(42,56,74,0.09)';
-      ctx.beginPath();
-      ctx.moveTo(seam, row * ph);
-      ctx.lineTo(seam, row * ph + ph);
-      ctx.stroke();
-
-      for (let g = 0; g < 7; g += 1) {
-        const y = row * ph + 6 + rand() * (ph - 12);
-        ctx.strokeStyle = `rgba(54,68,88,${0.02 + rand() * 0.035})`;
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        for (let x = 0; x <= size; x += 32) {
-          ctx.lineTo(x, y + Math.sin((x + row * 41) * 0.02) * 1.6);
-        }
-        ctx.stroke();
-      }
-    }
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
   return tex;
 }

@@ -78,7 +78,8 @@ public sealed record OpeningSpec(
     double Sill,
     double Top,
     OpeningKind Kind,
-    bool IsMainDoor = false);
+    bool IsMainDoor = false,
+    string? WindowStyle = null);
 
 public sealed record WallSpec(
     bool AlongX,
@@ -146,7 +147,29 @@ public enum FurnitureKind
     Sphere,
     Disc,
     /// <summary>圆餐桌：圆形台面 + 中柱，带餐椅时绕桌沿摆四把。</summary>
-    RoundDiningTable
+    RoundDiningTable,
+    /// <summary>吊柜：挂在高处的薄柜，和地柜台面分开摆。</summary>
+    WallCabinet,
+    /// <summary>镜柜：浴室柜台面上方的挂墙镜柜。</summary>
+    MirrorCabinet,
+    /// <summary>风管机 / 中央空调：嵌在吊顶里的长条机箱，底面出风。</summary>
+    CeilingAc,
+    /// <summary>灯带：线性灯，贴顶、贴柜底都行。</summary>
+    LightStrip,
+    /// <summary>洗烘套装：洗衣机和烘干机竖向叠放，一台占两格高度。</summary>
+    WasherDryerStack,
+    /// <summary>嵌入式洗碗机：塞进橱柜里，面板和柜门齐平。</summary>
+    Dishwasher,
+    /// <summary>桌面洗碗机：摆在台面上的小机器。</summary>
+    CountertopDishwasher,
+    /// <summary>蹲便器：贴地的蹲坑。</summary>
+    SquatToilet,
+    /// <summary>花洒：挂墙的淋浴花洒。</summary>
+    ShowerHead,
+    /// <summary>餐边柜：上柜 + 中间开放龛 + 下柜（带一摞抽屉），餐厅靠墙收纳。</summary>
+    Sideboard,
+    /// <summary>鞋柜：玄关靠墙的薄柜，柜体底下悬空一段放常穿鞋。</summary>
+    ShoeCabinet
 }
 
 public sealed record FurnitureSpec(
@@ -162,7 +185,20 @@ public sealed record FurnitureSpec(
     double Glow = 1,
     bool Flipped = false,
     /// <summary>岛台 / 餐桌要不要带凳子：false 时 3D 只出一张台面。</summary>
-    bool WithSeats = true);
+    bool WithSeats = true)
+{
+    /// <summary>绕自身中心额外旋转的角度（度，顺时针为正）：0 就是默认朝向。</summary>
+    public double Angle { get; init; }
+
+    /// <summary>水槽落在台面的哪一处：-1 没有，0 / 1 / 2 = 左 / 中 / 右。与灶台互斥。</summary>
+    public int SinkAt { get; init; } = 1;
+
+    /// <summary>灶台落在台面的哪一处：-1 没有，0 / 1 / 2 = 左 / 中 / 右。与水槽互斥。</summary>
+    public int StoveAt { get; init; } = -1;
+
+    /// <summary>绑定的设备点位 Id：灯具开着时 3D 里这一件才发光，空 = 不跟设备走。</summary>
+    public string DeviceId { get; init; } = "";
+}
 
 public enum DeviceIconKind
 {
@@ -176,7 +212,21 @@ public enum DeviceIconKind
     Speaker,
     Sensor,
     Vacuum,
-    Appliance
+    Appliance,
+
+    // ---------- 后补的常用设备，一律追加在末尾，老方案里的枚举名照旧 ----------
+    /// <summary>投影仪：吊装 / 摆在柜上的机器。</summary>
+    Projector,
+    /// <summary>投影幕布：挂在墙上的一块幕。</summary>
+    Screen,
+    /// <summary>电脑：台式机 / 迷你主机。</summary>
+    Computer,
+    /// <summary>电视：客厅、卧室的屏。</summary>
+    Tv,
+    /// <summary>空气净化器：落地机身 + 顶部出风。</summary>
+    AirPurifier,
+    /// <summary>插座：给普通家电供电的智能插座。</summary>
+    Socket
 }
 
 /// <summary>窗帘的两种帘层：布帘（遮光）和纱帘（透光）。</summary>
@@ -296,7 +346,7 @@ public static partial class FloorPlanSamples
         scene.Rooms.Add(new RoomSpec(
             "bedroom", "卧室",
             Rect(0.15, 0.15, 3.20, 2.60),
-            C(0xC7B49A), FloorPattern.Wood));
+            C(0xBCC4CF), FloorPattern.Wood));
 
         scene.Rooms.Add(new RoomSpec(
             "bath", "卫生间",
@@ -306,12 +356,12 @@ public static partial class FloorPlanSamples
         scene.Rooms.Add(new RoomSpec(
             "study", "书房",
             Rect(5.16, 0.15, 6.25, 2.60),
-            C(0xBFAD94), FloorPattern.Wood));
+            C(0xB9C1CC), FloorPattern.Wood));
 
         scene.Rooms.Add(new RoomSpec(
             "living", "客厅",
             Rect(0.15, 2.76, 3.50, 4.85),
-            C(0xCBB89C), FloorPattern.Wood));
+            C(0xC2C9D2), FloorPattern.Wood));
 
         scene.Rooms.Add(new RoomSpec(
             "kitchen", "餐厨",
@@ -354,16 +404,11 @@ public static partial class FloorPlanSamples
         F(scene, FurnitureKind.Nightstand, 2.45, 0.35, 0.38, 0.38, 0.50, color: C(0x8E6E50));
         F(scene, FurnitureKind.TableLamp, 0.62, 0.48, 0.16, 0.16, 0.30, 0.54, C(0xC9A46A));
         F(scene, FurnitureKind.Dresser, 0.25, 1.35, 0.50, 1.00, 0.80, color: C(0x9A7A5A));
-        F(scene, FurnitureKind.WallArt, 1.25, 0.215, 0.90, 0.04, 0.60, 1.45, C(0xC9A46A));
-        F(scene, FurnitureKind.Curtain, 0.85, 0.22, 0.18, 0.06, 2.15, 0.20, C(0xE8DFD0));
-        F(scene, FurnitureKind.Curtain, 2.35, 0.22, 0.18, 0.06, 2.15, 0.20, C(0xE8DFD0));
         F(scene, FurnitureKind.PendantLamp, 1.67, 1.28, 0.36, 0.36, 0.18, 2.35, C(0x2B2E33));
 
         // 卫生间
         F(scene, FurnitureKind.Toilet, 3.50, 0.30, 0.42, 0.62, 0.72, color: C(0xE4E6E4));
         F(scene, FurnitureKind.Vanity, 4.35, 0.30, 0.60, 0.50, 0.82, color: C(0xE4E6E4));
-        F(scene, FurnitureKind.Mirror, 4.40, 0.215, 0.50, 0.05, 0.90, 1.15, C(0x9FC4D6));
-        F(scene, FurnitureKind.Shower, 3.45, 1.55, 0.85, 0.90, 0.06, color: C(0xDDE2E2));
         F(scene, FurnitureKind.WashingMachine, 4.45, 1.30, 0.50, 0.55, 0.85, color: C(0xD7D9D6));
         F(scene, FurnitureKind.PendantLamp, 4.10, 1.20, 0.32, 0.32, 0.16, 2.35, C(0x2B2E33));
 
@@ -387,7 +432,6 @@ public static partial class FloorPlanSamples
 
         // 餐厨
         F(scene, FurnitureKind.KitchenCounter, 3.85, 2.80, 1.75, 0.55, 0.90, color: C(0xB9B3A6));
-        F(scene, FurnitureKind.Shelf, 3.90, 2.79, 1.50, 0.22, 0.04, 1.62, C(0x7A5C44));
         F(scene, FurnitureKind.Fridge, 5.70, 2.80, 0.50, 0.60, 1.75, color: C(0xD7D9D6));
         F(scene, FurnitureKind.DiningTable, 4.30, 3.55, 1.00, 0.70, 0.74, color: C(0x8A6748));
         F(scene, FurnitureKind.Stool, 3.95, 3.70, 0.38, 0.38, 0.45, color: C(0x6F523A));
@@ -439,9 +483,15 @@ public static partial class FloorPlanSamples
         double h,
         double z = 0,
         SKColor? color = null,
-        bool flipped = false)
+        bool flipped = false,
+        int sinkAt = 1,
+        int stoveAt = -1)
     {
-        scene.Furniture.Add(new FurnitureSpec(kind, x, y, w, d, h, z, color, Flipped: flipped));
+        scene.Furniture.Add(new FurnitureSpec(kind, x, y, w, d, h, z, color, Flipped: flipped)
+        {
+            SinkAt = sinkAt,
+            StoveAt = stoveAt
+        });
     }
 
     private static Point2[] Rect(double x0, double y0, double x1, double y1) =>

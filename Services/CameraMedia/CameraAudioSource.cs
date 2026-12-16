@@ -3,7 +3,7 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -61,7 +61,7 @@ public sealed class CameraAudioSource : IDisposable
     /// 各走各的缓冲同时出声，同一份声音错开零点几秒叠在一起，听感就是回声。
     /// 后接上的那条把先前的顶掉，先前的通过 <see cref="Preempted"/> 通知主人收 UI。
     /// </summary>
-    private static readonly ConcurrentDictionary<string, CameraAudioSource> Active = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, CameraAudioSource> Active = new(StringComparer.Ordinal);
     private string? _registered;
 
     /// <summary>这条音轨被同一台设备的另一处播放顶掉了：声音已经停，主人要把「声音开」的界面收回去。</summary>
@@ -73,14 +73,17 @@ public sealed class CameraAudioSource : IDisposable
     public bool IsRunning => _running;
 
     /// <summary>连上并开始收包；失败时给出可读原因，画面照常播。</summary>
-    public bool Start(string rtspUrl, string streamName, out string error)
+    public bool Start(string rtspUrl, string streamName, out string error, CancellationToken token = default)
     {
         error = "";
         try
         {
+            token.ThrowIfCancellationRequested();
             var uri = rtspUrl.TrimEnd('/') + "/" + Uri.EscapeDataString(streamName);
             var hostPort = new Uri(rtspUrl);
             _tcp = new TcpClient();
+            // 握手卡在读写上时只关本次的套接字，避免跨线程清空正在初始化的成员。
+            using var abort = token.Register(_tcp.Dispose);
             _tcp.Connect(hostPort.Host, hostPort.Port);
             _tcp.NoDelay = true;
             _stream = _tcp.GetStream();
@@ -152,19 +155,24 @@ public sealed class CameraAudioSource : IDisposable
                 return false;
             }
 
-            // 同一台设备只留这一条：先前别处接的那条停掉，别让两份声音叠着放
-            if (Active.TryGetValue(streamName, out var previous) && !ReferenceEquals(previous, this))
-                previous.Preempt();
-            Active[streamName] = this;
-            _registered = streamName;
-
-            _running = true;
-            _reader = new Thread(() => ReadLoop(sessionId))
+            // 旧连接的 PLAY 响应可能晚于重连。检查取消和接管音轨必须和新连接串行。
+            CameraAudioSource? previous;
+            lock (Active)
             {
-                IsBackground = true,
-                Name = "CameraAudio",
-            };
-            _reader.Start();
+                token.ThrowIfCancellationRequested();
+                Active.TryGetValue(streamName, out previous);
+                _running = true;
+                _reader = new Thread(() => ReadLoop(sessionId))
+                {
+                    IsBackground = true,
+                    Name = "CameraAudio",
+                };
+                _registered = streamName;
+                _reader.Start();
+                Active[streamName] = this;
+            }
+            // 旧线程退出也要注销，不能持锁等待它。
+            if (previous != null && !ReferenceEquals(previous, this)) previous.Preempt();
             return true;
         }
         catch (Exception ex)
@@ -283,6 +291,7 @@ public sealed class CameraAudioSource : IDisposable
         }
         finally
         {
+            _running = false;
             Unregister();
         }
     }
@@ -437,10 +446,13 @@ public sealed class CameraAudioSource : IDisposable
 
     private void Unregister()
     {
-        var key = _registered;
-        if (key == null) return;
-        _registered = null;
-        ((ICollection<KeyValuePair<string, CameraAudioSource>>)Active).Remove(new(key, this));
+        lock (Active)
+        {
+            var key = _registered;
+            _registered = null;
+            if (key != null && Active.TryGetValue(key, out var current) && ReferenceEquals(current, this))
+                Active.Remove(key);
+        }
     }
 
     private string Send(string request)

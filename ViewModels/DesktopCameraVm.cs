@@ -41,12 +41,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private MijiaDevice? _camera;
     private MijiaDevice? _subscribed;
 
-    private CameraVideoDecoder? _decoder;
+    private CameraReconnect? _playback;
     private CancellationTokenSource? _cts;
     private byte[]? _frameBuf;
     private int _frameWidth;
     private int _frameHeight;
     private bool _frameDirty;
+    private CancellationToken _frameToken;
     private DispatcherTimer? _uiTimer;
     private WriteableBitmap? _bitmap;
     private int _bitmapWidth;
@@ -62,13 +63,25 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private int _attachHolders;
 
     /// <summary>
-    /// 用户点过「播放」：启动时不自动取流（一块桌面上真的解一路 1080p 是实打实的开销），
-    /// 只有点过播放之后，折叠再展开才会接着播。
+    /// 要不要出画面：默认不出（启动、重开桌面时先停在播放键上，点一下才取流）。
+    /// 用户点过播放才置 true，之后折叠再展开会接着播；点了停止又置回 false。
     /// </summary>
     private bool _wantLive;
 
     // ===== 云台方向键（和详情抽屉、详情页放大窗共用 CameraPtzPad）=====
     public CameraPtzPad Ptz { get; } = new();
+
+    // ===== 双镜头切换（和详情抽屉、独立窗、监控大屏共用 CameraLensSwitch）=====
+    public CameraLensSwitch Lens { get; } = new();
+
+    /// <summary>镜头切换键：双摄才露；放大窗接管时这一路归窗管，卡片上不露。</summary>
+    public bool ShowLensSwitch => Lens.Visible && !IsTheater;
+
+    /// <summary>双镜头开关：摄像头常显，开着也留着这枚——再点一下就把切换键收起来。</summary>
+    public bool CanToggleLens => _camera is { IsCamera: true };
+
+    /// <summary>和 <see cref="CanToggleLens"/> 同一个条件：开了双镜头后开关不消失，可以再点关回去。</summary>
+    public bool ShowLensToggle => CanToggleLens;
 
     // ===== 声音（走内置画面源的 RTSP 音频轨，与详情页同一套）=====
     private CameraAudioSource? _audioSource;
@@ -122,6 +135,26 @@ public partial class DesktopCameraVm : DesktopZoneVm
         : base(main, model)
     {
         Ptz.Log = main.Log;
+        // 切镜头＝停掉这一路 → 换源地址 → 按新镜头重连；没在播就只记选择，下次开播生效
+        Lens.Log = main.Log;
+        Lens.Restart = async second =>
+        {
+            var did = _camera?.Did ?? "";
+            // 放大窗接管时不在卡片上换：那一路的会话归窗，这边换了只会把它顶断
+            if (string.IsNullOrEmpty(did) || IsTheater) return;
+            var resume = IsLive || IsConnecting || (_wantLive && _attached);
+            if (IsLive || IsConnecting) StopLiveCore("正在切换镜头…");
+            CameraGo2Rtc.SetLens(did, second);
+            if (resume) await StartLiveAsync();
+        };
+        Lens.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(CameraLensSwitch.Visible))
+            {
+                OnPropertyChanged(nameof(ShowLensSwitch));
+                OnPropertyChanged(nameof(ShowLensToggle));
+            }
+        };
         main.PropertyChanged += OnMainChanged;
         // 同一个摄像头的独立窗开 / 关都要回到这张卡：开了就让位，关了接着播
         CameraPlayerHost.Changed += OnPlayerWindowChanged;
@@ -248,12 +281,6 @@ public partial class DesktopCameraVm : DesktopZoneVm
     public bool IsCloud => IsLive && IsLanKnown && !IsLan;
     partial void OnIsLanChanged(bool value) => OnPropertyChanged(nameof(IsCloud));
     partial void OnIsLanKnownChanged(bool value) => OnPropertyChanged(nameof(IsCloud));
-    private CameraLanProbe? _lanProbe;
-    private CameraLanProbe Lan => _lanProbe ??= new CameraLanProbe(v => Dispatcher.UIThread.Post(() =>
-    {
-        IsLan = v;
-        IsLanKnown = true;
-    }));
 
     /// <summary>还在等第一帧：画面上转圈，别先给一块黑。</summary>
     [ObservableProperty]
@@ -371,7 +398,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private void RefreshTalkState()
     {
         CanTalk = TalkSupported && IsLive && !IsConnecting;
-        if (!CanTalk && IsTalking) StopTalkCore("画面已停止，对讲已结束");
+        if (!CanTalk && (IsTalking || _talkPending != null)) StopTalkCore("画面已停止，对讲已结束");
     }
 
     /// <summary>正在播或在连：控制行里的主键换成「停止」。</summary>
@@ -404,6 +431,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
     [NotifyPropertyChangedFor(nameof(ShowLoading))]
     [NotifyPropertyChangedFor(nameof(ShowPlayPrompt))]
     [NotifyPropertyChangedFor(nameof(ShowFailure))]
+    [NotifyPropertyChangedFor(nameof(ShowLensSwitch))]
     private bool _isTheater;
 
     /// <summary>卡片上那块小画面该不该画。</summary>
@@ -452,6 +480,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// </summary>
     private void SyncWithPlayerWindow()
     {
+        // 窗开 / 关都可能伴随「双镜头」开关的改动（那扇窗里也能开），回来顺手按最新设置重配一次
+        Lens.Configure(_camera);
         var open = CameraPlayerHost.IsOpenFor(_camera?.Did);
         if (open == IsTheater) return;
         IsTheater = open;
@@ -503,6 +533,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     private async Task StartLiveAsync()
     {
+        // 开播前按本机最新记录重配：在别处开关过双镜头，这边不必等下次换设备才跟上
+        Lens.Configure(_camera);
         var gen = ++_generation;
         // 开播前先落一次声音预置：用户没点过就按「打开时静音」，点过就按他的选择
         SoundOn = _soundWanted ?? !Main.CameraMuteOnOpen;
@@ -519,9 +551,6 @@ public partial class DesktopCameraVm : DesktopZoneVm
         LiveFrame = null;
         LiveHint = "";
         LiveStatus = "正在连接…";
-        // 这台电脑要靠电池撑一路解码：耗电提示挂上，插拔电源自动跟着变
-        StartHostPowerWatch();
-
         if (!cam.IsOnline)
         {
             IsConnecting = false;
@@ -530,20 +559,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
             return;
         }
 
-        // 桌面这一格只有一小块地方：观看方式挡住时只留最短一句，别把整段说明铺满画面
-        var scope = CameraGo2Rtc.CheckViewScope(cam.LocalIp);
-        if (!scope.ok)
-        {
-            IsConnecting = false;
-            LiveStatus = "未连接";
-            LiveHint = "只允许局域网查看，远程看请在设置里改成「局域网 + 云端」";
-            Main.AppendLog($"{cam.Name} 桌面画面未打开：观看方式只允许局域网");
-            return;
-        }
-
         try
         {
-            var ensure = await CameraGo2Rtc.EnsureAsync(cam).ConfigureAwait(true);
+            _cts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            var token = cts.Token;
+            var ensure = await CameraGo2Rtc.EnsureAsync(cam, token).ConfigureAwait(true);
             if (gen != _generation) return;
 
             if (!ensure.ok)
@@ -555,26 +577,32 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 return;
             }
 
-            var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(cam.Did)}";
-            var cts = new CancellationTokenSource();
-            _cts = cts;
-            var token = cts.Token;
-
-            var thread = new Thread(() => DecodeLoop(url, cam.Did, cam.LocalIp, cam.IsBatteryCamera,
-                cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam), token))
+            // 开始解码后再监听电源变化，离线或连接失败的卡片无需常驻定时器。
+            StartHostPowerWatch();
+            _playback = new CameraReconnect(cam, ensure.baseUrl, token)
             {
-                IsBackground = true,
-                Name = "CameraZoneDecode",
+                FrameReady = QueueFrame,
+                LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
+                {
+                    if (active.IsCancellationRequested) return;
+                    IsLan = value;
+                    IsLanKnown = true;
+                }),
+                StartAudio = cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam)
+                    ? null : active => StartCameraSound(cam.Did, active),
+                OpenFailed = (error, _) => PostDesktopFailed(token, error),
+                Broken = failure => PostDesktopBroken(token, failure),
+                Reconnecting = attempt => ShowDesktopReconnecting(token, attempt),
+                GaveUp = failure => PostDesktopGaveUp(token, failure),
             };
-            // Media Foundation / 解码调用统一放 MTA 线程，别占主线程的消息泵；
-            // macOS 上 SetApartmentState 不支持（PlatformNotSupportedException），普通后台线程即可
-            if (PlatformInfo.IsWindows) thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
+            _playback.Start("CameraZoneDecode");
+            StartFramePump();
             Main.AppendLog($"{cam.Name} 桌面画面开始连接");
         }
         catch (Exception ex)
         {
             if (gen != _generation) return;
+            StopHostPowerWatch();
             IsConnecting = false;
             LiveStatus = "未连接";
             LiveHint = $"连接画面出错：{ex.GetBaseException().Message}";
@@ -595,18 +623,16 @@ public partial class DesktopCameraVm : DesktopZoneVm
         _cts?.Dispose();
         _cts = null;
 
+        _playback = null;
+
         // 停画面连带停声音：声音是为这一路流接的，画面没了它就成了孤儿
         StopTalkCore("");
         StopLiveAudio();
-        Volatile.Write(ref _lastAudioTick, 0);
-        SoundLive = false;
 
         _uiTimer?.Stop();
         _uiTimer = null;
-        _decoder = null;
         IsLanKnown = false;
         IsLan = false;
-        Lan.Reset();
 
         IsLive = false;
         IsConnecting = false;
@@ -632,115 +658,24 @@ public partial class DesktopCameraVm : DesktopZoneVm
         _audioSource = null;
         _audioPlayer = null;
         SoundAvailable = false;
+        Volatile.Write(ref _lastAudioTick, 0);
+        SoundLive = false;
         // SoundOn 不跟着清零：没播的时候它记的是「下次开播要不要出声」，用户定过就别丢
     }
 
-    /// <summary>
-    /// 解码线程：解出来的帧先放暂存，界面按自己的节奏只取最新一帧。
-    /// 界面慢时直接丢中间帧，不会把过期帧堆在消息队列里越积越久。
-    /// </summary>
-    private void DecodeLoop(string url, string did, string cameraIp, bool batteryPowered, bool videoOnly, CancellationToken token)
+    /// <summary>只留最新一帧。停播后到达的旧帧不能覆盖下一次连接的画面。</summary>
+    private void QueueFrame(byte[] bgra, int w, int h, CancellationToken token)
     {
-        var attempt = 0;
-
-        while (!token.IsCancellationRequested)
+        lock (_frameLock)
         {
-            // 重连前先把这一路从画面源摘掉重补：不然新连接可能挂回那个已经卡死的旧会话上
-            if (attempt > 0) CameraGo2Rtc.ResetStream(did);
-
-            var decoder = new CameraVideoDecoder(url, cameraIp, batteryPowered);
-            if (!decoder.Open(out var error))
-            {
-                var failed = decoder.LastFailure;
-                decoder.Dispose();
-                if (token.IsCancellationRequested) return;
-
-                // 第一次打开失败：画面源内部已经试过几轮，直接把原因交给卡片；
-                // 重连过程中再失败，还有次数就继续等，次数用完才显示最后一次的原因
-                if (attempt == 0 || !failed.Retryable || !CameraReconnect.TryNext(attempt, out var openWait))
-                {
-                    PostDesktopFailed(token, error);
-                    return;
-                }
-
-                ShowDesktopReconnecting(token, attempt);
-                attempt++;
-                if (!CameraReconnect.Wait(openWait, token)) return;
-                continue;
-            }
-
-            _decoder = decoder;
-            var w = decoder.Width;
-            var h = decoder.Height;
-            // 参数集读不出尺寸时按 1080p 先备一块，别拿 1 字节的缓冲去接第一帧
-            var frameBytes = w > 0 && h > 0 ? w * h * 4 : 1920 * 1080 * 4;
-            var bgra = new byte[frameBytes];
-
-            Dispatcher.UIThread.Post(StartFramePump);
-
-            var audioStarted = false;
-            while (!token.IsCancellationRequested)
-            {
-                if (!decoder.TryReadFrame(ref bgra, token)) break;
-
-                // 第一帧出来说明这一路流真跑起来了，这时再接声音才不会被打回
-                if (!audioStarted)
-                {
-                    audioStarted = true;
-                    IsLanKnown = false;
-                    IsLan = false;
-                    Lan.Reset();
-                    // 触屏音箱的摄像头只有视频轨，接声音只会空转重试
-                    if (!videoOnly)
-                    {
-                        var gen = _generation;
-                        StartCameraSound(did, gen);
-                    }
-                }
-
-                // 局域网标签：第一次立刻查，之后 10 秒一次
-                Lan.Tick(did, _camera?.LocalIp);
-
-                // 参数集里是编码高度（1088），真解出来的画面往往裁到 1080：
-                // 按实际尺寸裁掉下面那几行空数据，否则预览底部会挂一条杂色。
-                var fw = decoder.Width;
-                var fh = decoder.Height;
-                if (fw > 0 && fh > 0 && fw * fh * 4 > bgra.Length) bgra = new byte[fw * fh * 4];
-                if (fw > 0 && fh > 0)
-                {
-                    w = fw;
-                    h = fh;
-                }
-
-                lock (_frameLock)
-                {
-                    var need = w * h * 4;
-                    if (need <= 0) continue;
-                    if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
-                    Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
-                    _frameWidth = w;
-                    _frameHeight = h;
-                    _frameDirty = true;
-                }
-            }
-
-            var last = decoder.LastFailure;
-            decoder.Dispose();
-            if (ReferenceEquals(_decoder, decoder)) _decoder = null;
             if (token.IsCancellationRequested) return;
-
-            // 断流（首帧没来、播放中卡住、连接被掐）：声音和录像先收尾，退避后重连
-            PostDesktopBroken(token, last);
-
-            if (!CameraReconnect.TryNext(attempt, out var wait))
-            {
-                PostDesktopGaveUp(token, last);
-                return;
-            }
-
-            ShowDesktopReconnecting(token, attempt);
-            attempt++;
-            if (!CameraReconnect.Wait(wait, token)) return;
+            var need = w * h * 4;
+            if (_frameBuf == null || _frameBuf.Length != need) _frameBuf = new byte[need];
+            Buffer.BlockCopy(bgra, 0, _frameBuf, 0, need);
+            _frameWidth = w;
+            _frameHeight = h;
+            _frameToken = token;
+            _frameDirty = true;
         }
     }
 
@@ -754,6 +689,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             IsLive = false;
             LiveStatus = "未连接";
             LiveHint = $"打开画面失败：{error}";
+            StopHostPowerWatch();
             _uiTimer?.Stop();
             _uiTimer = null;
             Main.AppendLog($"桌面画面解码失败：{error}");
@@ -768,6 +704,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (token.IsCancellationRequested) return;
             StopLiveAudio();
             StopRecording(notify: true);
+            IsLanKnown = false;
             IsLive = true;
             IsConnecting = true;
             LiveStatus = "重连中";
@@ -786,7 +723,6 @@ public partial class DesktopCameraVm : DesktopZoneVm
             IsConnecting = true;
             LiveStatus = "重连中";
             LiveHint = text;
-            StartFramePump();
         });
     }
 
@@ -798,6 +734,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (token.IsCancellationRequested) return;
             StopLiveAudio();
             StopRecording(notify: true);
+            StopHostPowerWatch();
             _uiTimer?.Stop();
             _uiTimer = null;
             IsLive = false;
@@ -824,11 +761,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
         {
             if (!_frameDirty || _frameBuf == null) return;
             _frameDirty = false;
+            if (_frameToken.IsCancellationRequested) return;
             BlitFrame(_frameBuf, _frameWidth, _frameHeight);
-            if (IsConnecting) IsConnecting = false;
-            if (!IsLive)
+            if (IsConnecting || !IsLive)
             {
+                IsConnecting = false;
                 IsLive = true;
+                LiveHint = "";
                 LiveStatus = "播放中";
             }
         }
@@ -883,12 +822,12 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// 和详情页大画面走完全同一套（自己当 RTSP 客户端、NAudio 直接出声，不装任何东西）。
     /// 起不来就静默降级，画面照常。
     /// </summary>
-    private void StartCameraSound(string did, int gen)
+    private void StartCameraSound(string did, CancellationToken token)
     {
         var rtsp = CameraGo2Rtc.RtspUrl;
         if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(did)) return;
 
-        var player = new CameraAudioPlayer();
+        var player = new CameraAudioPlayer { Muted = true };
         if (!player.Available)
         {
             player.Dispose();
@@ -900,11 +839,15 @@ public partial class DesktopCameraVm : DesktopZoneVm
         var error = "";
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (gen != _generation) { player.Dispose(); return; }
-            if (attempt > 0) Thread.Sleep(1200);
+            if (token.IsCancellationRequested || (attempt > 0 && !CameraReconnect.Wait(1200, token)))
+            {
+                player.Dispose();
+                return;
+            }
             var candidate = new CameraAudioSource();
             candidate.Pcm += pcm =>
             {
+                if (token.IsCancellationRequested) return;
                 Volatile.Write(ref _lastAudioTick, Environment.TickCount64);
                 _cameraRecorder?.AddPcm(pcm);
                 _cameraWavRecorder?.AddPcm(pcm);
@@ -913,9 +856,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
             // 这条被同一台设备别处（抽屉 / 独立窗）新接的音轨顶掉了：声音已停，卡上的喇叭图标要收回去
             candidate.Preempted += () => Dispatcher.UIThread.Post(() =>
             {
-                if (gen == _generation) SoundOn = false;
+                if (ReferenceEquals(_audioSource, candidate)) SoundOn = false;
             });
-            if (candidate.Start(rtsp, did, out error))
+            if (candidate.Start(rtsp, did, out error, token))
             {
                 source = candidate;
                 break;
@@ -930,24 +873,23 @@ public partial class DesktopCameraVm : DesktopZoneVm
             return;
         }
 
-        _audioSource = source;
-        _audioPlayer = player;
+        // 停播和换台都在界面线程，确认是当前这一轮才接管音轨。
         Dispatcher.UIThread.Post(() =>
         {
-            if (gen != _generation)
+            if (token.IsCancellationRequested)
             {
-                try { source.Dispose(); } catch { }
-                try { player.Dispose(); } catch { }
-                if (ReferenceEquals(_audioSource, source)) _audioSource = null;
-                if (ReferenceEquals(_audioPlayer, player)) _audioPlayer = null;
+                source.Dispose();
+                player.Dispose();
                 return;
             }
+            _audioSource = source;
+            _audioPlayer = player;
             SoundAvailable = true;
             // 桌面上突然出声比在详情页里更扰人，默认仍按「打开时静音」；
             // 对讲开始时临时打开，这张卡上点过声音键的就按用户的选择，不再被全局偏好盖掉
             var want = _soundWanted ?? (IsTalking || !Main.CameraMuteOnOpen);
-            SoundOn = want;
-            player.Muted = !want;
+            SoundOn = source.IsRunning && want;
+            player.Muted = !SoundOn;
             RefreshSoundLive();
         });
     }
@@ -968,11 +910,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
         // 音轨已经断了（被别处顶掉或随流掉线）：按用户的意思重新接一条
         if (SoundOn && _audioPlayer != null && _audioSource is { IsRunning: false })
         {
-            var gen = _generation;
+            var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
             var did = _camera?.Did;
             StopLiveAudio();
-            if (!string.IsNullOrEmpty(did) && IsStreaming)
-                _ = Task.Run(() => StartCameraSound(did, gen));
+            if (!string.IsNullOrEmpty(did) && IsStreaming && !token.IsCancellationRequested)
+                _ = Task.Run(() => StartCameraSound(did, token), token);
             return;
         }
 
@@ -1170,8 +1112,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         }
         if (_cameraRecorder != null) return;
 
-        var decoder = _decoder;
-        if (decoder == null)
+        var decoder = _playback?.Decoder;
+        if (decoder is not { IsOpen: true })
         {
             ShowCaptureToast("画面还在连接，稍等一下再录");
             return;
@@ -1246,7 +1188,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         IsCameraRecording = false;
         CameraRecordLabel = "录像";
 
-        var decoder = _decoder;
+        var decoder = _playback?.Decoder;
         if (decoder != null) decoder.SampleCaptured -= OnSampleCaptured;
 
         var recorder = _cameraRecorder;
@@ -1351,6 +1293,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 Meta = option.Meta,
                 Did = did,
                 IsCurrent = did.Length > 0 && did == current,
+                IsOnline = option.IsOnline,
             });
         }
 
@@ -1363,7 +1306,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
     }
 
     /// <summary>
-    /// 在这块卡上换一台：先停掉当前画面，且不自动接着播新设备，要点播放才重新取流。
+    /// 在这块卡上换一台：先把旧那一路彻底停掉（画面、声音、对讲、录像一起收），
+    /// 再按新那台直接开播——换台就是「我要看这台」，不该还要再点一次播放。
     /// 钉住 did 的副卡改自己的 <see cref="DesktopGroupModel.CameraDid"/>；
     /// 主监控卡跟随设置，改的是全局选中项，设置页和首页同步。
     /// </summary>
@@ -1372,8 +1316,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
         if (string.IsNullOrEmpty(did)) return;
         if (string.Equals(did, _camera?.Did, StringComparison.Ordinal)) return;
 
-        _wantLive = false;
-        StopLiveCore("已暂停");
+        // 切台就是要看新的：先让旧流收干净，再把意愿置回「要播」，由 LoadDevices 接上新的那台
+        _wantLive = true;
+        StopLiveCore("正在切换摄像头…");
 
         if (!string.IsNullOrEmpty(Model.CameraDid))
         {
@@ -1413,6 +1358,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             RestoreSoundForCamera();
         }
         Ptz.Configure(next);
+        // 镜头开关与当前镜头按这台记的设置还原：换设备 / 设备表换代都跟着走
+        Lens.Configure(next);
         if (!ReferenceEquals(_subscribed, next))
         {
             if (_subscribed != null) _subscribed.PropertyChanged -= OnCameraChanged;
@@ -1464,6 +1411,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             case nameof(MijiaDevice.Name):
             case nameof(MijiaDevice.RoomName):
                 OnPropertyChanged(nameof(CameraName));
+                // 名称里写着「双镜头 / 双摄」的靠它认，改了名顺手重判一次
+                Lens.Configure(_camera);
                 OnPropertyChanged(nameof(CameraRoom));
                 break;
             case nameof(MijiaDevice.IsBatteryCamera):
@@ -1484,7 +1433,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
                      nameof(Camera), nameof(ShowControls), nameof(IsLoading), nameof(IsEmpty),
                      nameof(ShowCornerMenu), nameof(CameraName), nameof(CameraRoom), nameof(CameraMeta),
                      nameof(IsOnline), nameof(IsBatteryCamera), nameof(ShowPowerWarn), nameof(PowerWarnText),
-                     nameof(CanToggleSound), nameof(CanTogglePtz), nameof(SoundLabel), nameof(SoundTip)
+                     nameof(CanToggleSound), nameof(CanTogglePtz), nameof(SoundLabel), nameof(SoundTip),
+                     nameof(ShowLensSwitch), nameof(CanToggleLens), nameof(ShowLensToggle)
                  })
         {
             OnPropertyChanged(name);
@@ -1527,4 +1477,7 @@ public sealed class CameraPickItem
 
     /// <summary>是否就是这块卡眼下在看的那台（选中态只用颜色区分，不加勾）。</summary>
     public bool IsCurrent { get; init; }
+
+    /// <summary>设备是否在线：离线行尾标「离线」，名称压暗一档。</summary>
+    public bool IsOnline { get; init; } = true;
 }

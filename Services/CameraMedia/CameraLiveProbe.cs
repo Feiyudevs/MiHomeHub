@@ -36,7 +36,7 @@ public static class CameraLiveProbe
             ? "内置解码：系统 VideoToolbox（HEVC / H.264，不依赖 ffmpeg / 外置播放器）"
             : "内置软解：HEVC + H.264（不依赖系统组件 / ffmpeg）");
 
-        var warmUrl = Environment.GetEnvironmentVariable("CAM_PROBE_URL");
+        var warmUrl = AppSettingsStore.CameraLanOnly ? null : Environment.GetEnvironmentVariable("CAM_PROBE_URL");
         if (!string.IsNullOrEmpty(warmUrl))
         {
             DecodeOnMta(warmUrl, device.Did, device.LocalIp, device.IsBatteryCamera, frames);
@@ -110,7 +110,8 @@ public static class CameraLiveProbe
     public static async Task RunMultiAsync(int seconds)
     {
         var devices = DeviceCacheStore.Load() ?? new List<MijiaDevice>();
-        var cams = devices.Where(d => d.IsCamera && !string.IsNullOrEmpty(d.LocalIp)).ToList();
+        var cams = devices.Where(d => d.IsCamera && !string.IsNullOrEmpty(d.Did)
+            && (!AppSettingsStore.CameraLanOnly || CameraGo2Rtc.OnSameLan(d.LocalIp))).ToList();
         if (cams.Count == 0)
         {
             Console.WriteLine("没有可用摄像头。");
@@ -119,15 +120,17 @@ public static class CameraLiveProbe
 
         // 一次把所有摄像头登记进去，让它们共用同一个画面源（和界面里 Prime 的做法一致）
         CameraGo2Rtc.Prime(cams);
-        var ensure = await CameraGo2Rtc.EnsureAsync(cams[0]).ConfigureAwait(false);
-        Console.WriteLine($"内置画面源：{(ensure.ok ? "就绪" : "失败")} {ensure.baseUrl} {ensure.error}");
-        if (!ensure.ok) return;
-
         Console.WriteLine($"同时解码 {cams.Count} 路，{Math.Max(1, seconds)} 秒…");
         var results = new System.Collections.Concurrent.ConcurrentBag<string>();
         var tasks = new List<Task>();
         foreach (var cam in cams)
         {
+            var ensure = await CameraGo2Rtc.EnsureAsync(cam).ConfigureAwait(false);
+            if (!ensure.ok)
+            {
+                results.Add($"{cam.Name} {ensure.error}");
+                continue;
+            }
             var url = $"{ensure.baseUrl}/api/stream.mp4?src={Uri.EscapeDataString(cam.Did)}";
             tasks.Add(Task.Run(() => results.Add(ProbeOne(cam.Name, url, cam.LocalIp, cam.IsBatteryCamera, seconds))));
         }
@@ -213,7 +216,7 @@ public static class CameraLiveProbe
             return;
         }
 
-        var overrideRtsp = Environment.GetEnvironmentVariable("CAM_RTSP_URL");
+        var overrideRtsp = AppSettingsStore.CameraLanOnly ? null : Environment.GetEnvironmentVariable("CAM_RTSP_URL");
         var keepVideo = false;
         string mp4Url = "";
         if (string.IsNullOrEmpty(overrideRtsp))

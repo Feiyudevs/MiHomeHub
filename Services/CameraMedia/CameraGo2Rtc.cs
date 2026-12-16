@@ -49,8 +49,11 @@ public static class CameraGo2Rtc
     /// <summary>释放到数据目录的文件名：Windows 要 .exe 后缀，macOS 不能带后缀才能直接执行。</summary>
     private static string ExeName => OperatingSystem.IsMacOS() ? "go2rtc" : "go2rtc.exe";
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
-    private static readonly HttpClient HttpPlayback = new() { Timeout = TimeSpan.FromSeconds(15) };
+    // 只连本机画面源。系统 HTTP 代理不应参与流的登记、替换与健康检查。
+    private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false })
+        { Timeout = TimeSpan.FromSeconds(2) };
+    private static readonly HttpClient HttpPlayback = new(new HttpClientHandler { UseProxy = false })
+        { Timeout = TimeSpan.FromSeconds(15) };
 
     private static readonly object Gate = new();
     private static Process? _process;
@@ -65,8 +68,7 @@ public static class CameraGo2Rtc
 
     /// <summary>
     /// 当前进程的配置里已经有哪些流、各自写的是哪条源地址（流名 → 源地址）。
-    /// 新来一台不在其中才需要重启画面源；设备换了局域网地址、或用户改了观看方式，
-    /// 靠这里对比出地址变了，就地换掉那一路，不用重启。
+    /// 设备换了局域网地址或自动切换线路时，就地更新这一路。
     /// </summary>
     private static readonly Dictionary<string, string> Configured = new(StringComparer.Ordinal);
 
@@ -79,8 +81,12 @@ public static class CameraGo2Rtc
     /// 小米画面源的 miss 协议用 0~5 表示档位，但哪一档是主码流各机型不一样：老机型高清在 2，
     /// 新的 3K / 4K 搬到了 3，母婴看护版（chuangmi.camera.066a01，主码流 2880×1620）这种
     /// 连 3 都只给子码流（1280×720）。写死一档必然有机型拿不到最高清，所以开播时按
-    /// <see cref="QualityCandidates"/> 逐档试、量真正解出来的画面尺寸，到了主码流就定稿，
+    /// <see cref="QualityCandidates"/> 逐档试、量真正解出来的画面尺寸，量到最高清那一档就定稿，
     /// 定稿结果按流名和型号记进 quality.json，下次不再白试。
+    /// <para>
+    /// 摄像机把主码流让给别的会话（米家 App、另一扇窗）时只会回 640×360 这类子码流，
+    /// 这种低清结论不落盘，过一会儿按最高档再要一次，不把一路画面整场钉在低清。
+    /// </para>
     /// </summary>
     private static readonly Dictionary<string, QualityRecord> Quality = new(StringComparer.Ordinal);
 
@@ -105,8 +111,18 @@ public static class CameraGo2Rtc
     /// </summary>
     private const long MainTierArea = 2_000_000;
 
-    /// <summary>各档都只量到子码流时，要连量满这么多轮才认这台真的只有这么高（不落盘前每轮都重看）。</summary>
-    private const int SubTierRounds = 3;
+    /// <summary>
+    /// 量到 720p 就先认这一档，不再为了「也许还有更大的」继续往下换：
+    /// 主码流被别的会话占着时摄像机只会回子码流，拿面积一路往下试，最后反而会把整台钉在低档。
+    /// </summary>
+    private const long GoodEnoughArea = 921_600;
+
+    /// <summary>
+    /// 连 720p 都没量到（640×360 这类子码流）时的重试节奏：
+    /// 摄像机多半只是把主码流让给了别的会话（米家 App、另一扇窗），过一会儿再按最高档要一次。
+    /// 间隔逐次翻倍，最多试这么多次就不再纠缠，免得一直「正在连接」。
+    /// </summary>
+    private static readonly int[] LowQualityRetryDelaysMs = [8_000, 30_000, 120_000];
 
     /// <summary>电池供电的摄像机 / 门锁猫眼：一轮择优最多试这么多档，免得反复把它叫醒。</summary>
     private const int BatteryCandidateRounds = 3;
@@ -128,11 +144,15 @@ public static class CameraGo2Rtc
         /// <summary>本轮不再换档（进程内的止损，别一直「正在连接」）。</summary>
         public bool Decided;
 
-        /// <summary>结论可落盘：下次启动直接按这一档开播。</summary>
+        /// <summary>结论可落盘：下次启动直接按这一档开播。只有量到主码流的结论才允许落盘。</summary>
         public bool Persisted;
 
-        /// <summary>「各档都试过但仍不到主码流」的轮数，攒满 <see cref="SubTierRounds"/> 轮才认。</summary>
-        public int LowTries;
+        /// <summary>定稿在低清档后，下一次重新要最高档的时刻与已重试次数。</summary>
+        public long RetryAt;
+        public int Retries;
+
+        /// <summary>这一轮只是「再要一次最高档」的重试，量完就收，不再把各档重跑一遍。</summary>
+        public bool RetryRound;
     }
 
     private sealed record StreamEntry
@@ -151,8 +171,6 @@ public static class CameraGo2Rtc
         public bool QualityProbe { get; init; }
         /// <summary>电池供电（电池摄像机、门锁猫眼）：唤醒一次很贵，择优只试前三档就收尾。</summary>
         public bool Battery { get; init; }
-        /// <summary>这一路这次开流走的链路；由大屏标题栏「下次连接」写入。</summary>
-        public CameraLinkMode LinkMode { get; init; } = CameraLinkMode.Auto;
     }
 
     /// <summary>
@@ -164,6 +182,54 @@ public static class CameraGo2Rtc
 
     /// <summary>SD 回看专用流名：和实时流分开，切时间时只换这一路，不碰直播配置。</summary>
     public static string PlaybackStreamName(string did) => did + "-sd";
+
+    /// <summary>
+    /// 挂在画面源上的 SD 回看流：流名 → 这一路的回放参数与当前通道。
+    /// 回看流不进实时流的 Streams（那里会写进配置），
+    /// 但失败后要和实时流一样能改走云端：新固件的摄像机在局域网里对直连握手一声不吭，
+    /// 端口只有云端问得到，回看写死直连就会一直拉不出来。
+    /// </summary>
+    private sealed record PlaybackEntry
+    {
+        public string Did { get; init; } = "";
+        public string Ip { get; init; } = "";
+        public string Model { get; init; } = "";
+        public long StartUnix { get; init; }
+        public int Speed { get; init; } = 1;
+        public int Channel { get; init; }
+        public bool WithAudio { get; init; }
+        public required CameraLiveRoute Route { get; init; }
+    }
+
+    private static readonly Dictionary<string, PlaybackEntry> Playbacks = new(StringComparer.Ordinal);
+
+    /// <summary>回看那一流的源地址：局域网直连，或（直连握不上手时）走云端信令。</summary>
+    private static string PlaybackUrl(PlaybackEntry entry, string uid)
+    {
+        var sb = new StringBuilder();
+        sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
+            .Append("?did=").Append(entry.Did)
+            .Append("&model=").Append(entry.Model)
+            .Append("&playback=").Append(entry.StartUnix)
+            .Append("&speed=").Append(Math.Clamp(entry.Speed, 1, 16))
+            .Append("&channel=").Append(entry.Channel);
+        // 只有视频：高倍速下设备不一定推音频，画面源等音轨会报 no audio 把整条流一起废掉。
+        // 正常倍速观看时保留音频，声音由 RTSP 那条路单独接（mp4 里只有视频轨）。
+        if (!entry.WithAudio) sb.Append("&audio=0");
+        sb.Append(entry.Route.Query());
+        return sb.ToString();
+    }
+
+    /// <summary>重新登记和接播前都要校验，旧会话不能越过开启后的局域网限制。</summary>
+    private static bool CanPlay(PlaybackEntry playback)
+        => !AppSettingsStore.CameraLanOnly || (playback.Route.IsLocal() && OnSameLan(playback.Ip));
+
+    private static bool ReplacePlaybackLocked(PlaybackEntry entry, string src)
+    {
+        if (!CanPlay(entry)) return false;
+        return CameraStreamRegistration.PutAsync(Http, _baseUrl, PlaybackStreamName(entry.Did), src, null, default)
+            .GetAwaiter().GetResult() != null;
+    }
 
     /// <summary>
     /// 开一路 SD 回看：先确保画面源进程在跑，再摘掉这台的实时流（摄像机只允许一条会话），
@@ -183,54 +249,62 @@ public static class CameraGo2Rtc
         var ensure = await EnsureAsync(device, ct).ConfigureAwait(false);
         if (!ensure.ok) return (false, "", ensure.baseUrl, ensure.error);
 
-        string uid, liveName;
+        var liveName = StreamName(device.Did, false);
+        var name = PlaybackStreamName(device.Did);
+        const string changed = "画面连接已切换，请重新打开回看。";
         lock (Gate)
         {
-            uid = _uid;
-            liveName = StreamName(device.Did, false);
+            if (_baseUrl != ensure.baseUrl) return (false, "", "", changed);
+            // 直播和回看共用摄像机的会话配额，先释放直播。
+            ResetStream(liveName);
         }
-        if (string.IsNullOrEmpty(uid))
-            return (false, "", ensure.baseUrl, "画面源还没有拿到账号，稍后重试。");
-
-        // 回看和直播不能并行：先把实时流摘掉，摄像机会立刻放掉那条会话。
-        ResetStream(liveName);
         await Task.Delay(250, ct).ConfigureAwait(false);
 
-        var name = PlaybackStreamName(device.Did);
-        var sb = new StringBuilder();
-        sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(device.LocalIp)
-            .Append("?did=").Append(device.Did)
-            .Append("&model=").Append(device.Model)
-            .Append("&playback=").Append(startUnix)
-            .Append("&speed=").Append(Math.Clamp(speed, 1, 16))
-            .Append("&channel=").Append(channel);
-        // 只有视频：高倍速下设备不一定推音频，画面源等音轨会报 no audio 把整条流一起废掉。
-        // 正常倍速观看时保留音频，声音由 RTSP 那条路单独接（mp4 里只有视频轨）。
-        if (!withAudio) sb.Append("&audio=0");
-        if (UseCloud(device.LocalIp)) sb.Append("&p2p=cloud");
-        var src = sb.ToString();
+        PlaybackEntry playback;
+        string src;
+        lock (Gate)
+        {
+            // 等待期间网络、登录账号或传输限制可能变化。按当前设备和设置重新选路。
+            if (_baseUrl != ensure.baseUrl || _uid.Length == 0 || !Streams.TryGetValue(liveName, out var entry))
+                return (false, "", "", changed);
+            var route = ChooseRouteLocked(liveName, entry.Did, entry.Ip);
+            if (route == null) return (false, "", "", LocalNetworkRequired);
+            playback = new PlaybackEntry
+            {
+                Did = device.Did, Ip = entry.Ip, Model = entry.Model,
+                StartUnix = startUnix, Speed = speed, Channel = channel,
+                WithAudio = withAudio, Route = route.Value,
+            };
+            src = PlaybackUrl(playback, _uid);
+            Playbacks[name] = playback;
+        }
 
+        var started = false;
         try
         {
-            using (var del = await HttpPlayback.DeleteAsync(
-                       $"{ensure.baseUrl}/api/streams?src={Uri.EscapeDataString(name)}", ct)
-                       .ConfigureAwait(false))
+            var result = await CameraStreamRegistration.PutAsync(HttpPlayback, ensure.baseUrl, name, src, null, ct)
+                .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            lock (Gate)
             {
-                // 没有旧流也继续
+                if (_baseUrl != ensure.baseUrl || !ReferenceEquals(Playbacks.GetValueOrDefault(name), playback))
+                    return (false, "", "", changed);
+                if (!CanPlay(playback)) return (false, "", "", LocalNetworkRequired);
+                if (result == null) return (false, "", ensure.baseUrl, "回看连接失败，请稍后重试。");
+                started = true;
+                return (true, name, ensure.baseUrl, "");
             }
-            var url = $"{ensure.baseUrl}/api/streams?name={Uri.EscapeDataString(name)}" +
-                      $"&src={Uri.EscapeDataString(src)}";
-            using var resp = await HttpPlayback.PutAsync(url, null, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                return (false, "", ensure.baseUrl, $"回看流没有挂上：HTTP {(int)resp.StatusCode}");
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
+        finally
         {
-            return (false, "", ensure.baseUrl, "回看流没有挂上：" + ex.GetBaseException().Message);
+            if (!started)
+            {
+                lock (Gate)
+                {
+                    if (ReferenceEquals(Playbacks.GetValueOrDefault(name), playback)) Playbacks.Remove(name);
+                }
+            }
         }
-
-        return (true, name, ensure.baseUrl, "");
     }
 
     /// <summary>
@@ -243,7 +317,12 @@ public static class CameraGo2Rtc
         if (string.IsNullOrEmpty(did)) return;
         var name = PlaybackStreamName(did);
         string baseUrl;
-        lock (Gate) baseUrl = _baseUrl;
+        lock (Gate)
+        {
+            // 这一路不再挂着：留着参数只会让下一次失败后按旧参数换通道
+            Playbacks.Remove(name);
+            baseUrl = _baseUrl;
+        }
         if (baseUrl.Length == 0) return;
         try
         {
@@ -253,6 +332,39 @@ public static class CameraGo2Rtc
         catch
         {
             // 画面源已经退出时删不掉也没关系
+        }
+    }
+
+    /// <summary>
+    /// 在正在播的那条 P2P 会话里直接换到下一段录像：会话、MP4 取流、音轨都不重开，
+    /// 播放器接着读就是下一段（摄像机只认一条会话，另开一条会把当前这段挤掉）。
+    /// 画面源没有这个接口（旧版内置 exe、macOS 那份）或这会儿没在播，返回 false，调用方整段重开。
+    /// </summary>
+    public static async Task<bool> ContinuePlaybackAsync(string did, long startUnix, int speed,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(did) || startUnix <= 0) return false;
+        string baseUrl;
+        lock (Gate)
+        {
+            if (!Playbacks.TryGetValue(PlaybackStreamName(did), out var playback) || !CanPlay(playback))
+                return false;
+            baseUrl = _baseUrl;
+        }
+        if (baseUrl.Length == 0) return false;
+
+        var url = $"{baseUrl}/api/xiaomi/sdnext?src={Uri.EscapeDataString(PlaybackStreamName(did))}" +
+                  $"&start={startUnix}&speed={Math.Clamp(speed, 1, 16)}&channel=0";
+        try
+        {
+            using var resp = await HttpPlayback.GetAsync(url, ct).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch
+        {
+            // 画面源没起来 / 端口变了：交给整段重开
+            return false;
         }
     }
 
@@ -268,8 +380,8 @@ public static class CameraGo2Rtc
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
-        ? "1.9.15-x6a-audio2-talk3-cloud8"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd3-cloud11";
+        ? "1.9.15-x6a-audio2-talk3-cloud9-zoom1-v6lan1"
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud12-zoom1-v6lan1";
 
     private static string VersionStamp => Version;
 
@@ -284,68 +396,6 @@ public static class CameraGo2Rtc
     /// <summary>取流组件在数据目录里的位置：放行防火墙时要指名这个文件。</summary>
     public static string ExePath => Path.Combine(AppPaths.Dir, "camera", ExeName);
 
-    /// <summary>
-    /// 画面源日志尾部最近一次失败，按断在哪一段分三档：鉴权被拒、端口没连上、连上了不回话。
-    /// 这份日志是所有摄像头共用的，所以只在刚写过（窗口内）才认，
-    /// 免得拿上一次的旧错误去解释这一次打不开。
-    /// </summary>
-    public static (CameraStreamFaultKind Kind, string Line) RecentStreamFault(TimeSpan window)
-    {
-        try
-        {
-            var path = Path.Combine(AppPaths.LogsDir, "go2rtc.log");
-            if (!File.Exists(path)) return (CameraStreamFaultKind.None, "");
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > window) return (CameraStreamFaultKind.None, "");
-
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            var take = (int)Math.Min(fs.Length, 8192);
-            if (take <= 0) return (CameraStreamFaultKind.None, "");
-            fs.Seek(-take, SeekOrigin.End);
-
-            var text = new StreamReader(fs, Encoding.UTF8).ReadToEnd();
-            var lines = text.Split('\n');
-            for (var i = lines.Length - 1; i >= 0; i--)
-            {
-                var line = lines[i].Trim();
-                if (line.Length == 0) continue;
-                // 只看报错行：日志里 INFO 的地址、端口不参与归因
-                if (!line.Contains("error", StringComparison.OrdinalIgnoreCase)) continue;
-                var lower = line.ToLowerInvariant();
-
-                var kind = CameraStreamFaultKind.None;
-                // 具体原因优先交给共享的识别器（同一套关键词，别在两处各养一份）
-                kind = CameraStreamFailure.GuessFault(line);
-                if (kind != CameraStreamFaultKind.None)
-                {
-                    return (kind, line.Length > 200 ? line[..200] : line);
-                }
-                if (lower.Contains("rpc response code error") || lower.Contains("rpc handshake")
-                    || lower.Contains("auth error") || lower.Contains("auth:"))
-                    kind = CameraStreamFaultKind.Auth;
-                else if (lower.Contains("cs2: cloud"))
-                    kind = CameraStreamFaultKind.Remote;
-                // 「拨号」失败：连都没连上（被拦的出站也是长这样，所以这一档要把防火墙留在话里）
-                else if (lower.Contains("dial tcp") || lower.Contains("connection refused")
-                         || lower.Contains("no route to host") || lower.Contains("unreachable"))
-                    kind = CameraStreamFaultKind.NoPort;
-                // 「读」超时 / 对端掐断：三次握手成了，摄像机却不回包
-                else if (lower.Contains("read raw") || lower.Contains("read media") || lower.Contains("read tcp")
-                         || lower.Contains("i/o timeout") || lower.Contains("forcibly closed")
-                         || lower.Contains("connection reset") || lower.Contains("broken pipe")
-                         || lower.Contains("eof"))
-                    kind = CameraStreamFaultKind.NoReply;
-
-                if (kind == CameraStreamFaultKind.None) continue;
-                return (kind, line.Length > 200 ? line[..200] : line);
-            }
-        }
-        catch
-        {
-            // 日志读不到就不参与归因，按原来的网络体检说
-        }
-        return (CameraStreamFaultKind.None, "");
-    }
 
     /// <summary>声音走 RTSP 那条路：只有它带音频轨（mp4 里只有视频）。</summary>
     public static string RtspUrl
@@ -371,13 +421,13 @@ public static class CameraGo2Rtc
         {
             try
             {
-                using var resp = await Http.GetAsync(baseUrl + "/api/streams", ct).ConfigureAwait(false);
+                using var resp = await Http.GetAsync($"{baseUrl}/api/streams?src={Uri.EscapeDataString(name)}", ct)
+                    .ConfigureAwait(false);
                 if (resp.IsSuccessStatusCode)
                 {
                     var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     using var doc = JsonDocument.Parse(body);
-                    if (doc.RootElement.TryGetProperty(name, out var stream)
-                        && stream.TryGetProperty("producers", out var producers)
+                    if (doc.RootElement.TryGetProperty("producers", out var producers)
                         && producers.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var producer in producers.EnumerateArray())
@@ -408,40 +458,18 @@ public static class CameraGo2Rtc
             }
         }
 
-        // 接口里还没有这一路（刚点开、画面源还没建好）就看配置：
-        // 我们写进去的 producer 地址就是设备自己的局域网地址
-        return IsLanFromConfig(did, localIp);
-    }
-
-    /// <summary>从画面源配置里找这一路：`did: "xiaomi://uid:token@192.168.31.254?did=…"`。</summary>
-    private static bool IsLanFromConfig(string did, string? localIp)
-    {
-        try
-        {
-            var path = Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "go2rtc.yaml");
-            if (!File.Exists(path)) return false;
-            var marker = "did=" + did;
-            foreach (var line in File.ReadLines(path))
-            {
-                // 令牌段（xiaomi: 下的 did: token）既没有 @ 也没有 did=，跳过
-                if (!line.Contains('@', StringComparison.Ordinal)) continue;
-                if (!line.Contains(marker, StringComparison.Ordinal)) continue;
-                var at = line.IndexOf('@');
-                return IsLanTarget("x://" + line[(at + 1)..], localIp);
-            }
-        }
-        catch
-        {
-            // 配置读不到就当不是，标签不亮总好过乱亮
-        }
-        return false;
+        // 动态登记未必已写回磁盘。使用准确的流名，避免把同一设备另一颗镜头的线路当成当前线路。
+        lock (Gate)
+            return _baseUrl == baseUrl && Configured.TryGetValue(name, out var source)
+                   && IsLanTarget(source, localIp);
     }
 
     /// <summary>xiaomi://uid:token@192.168.31.254?did=… → 取 host，内网地址（和设备自己报的局域网地址一致）才算局域网。
     /// 只在流还没跑起来、接口没给对端地址时用：源地址带 p2p=cloud 是云端信令，主机名只是占位。</summary>
-    private static bool IsLanTarget(string url, string? localIp)
+    internal static bool IsLanTarget(string url, string? localIp)
     {
-        if (url.Contains("p2p=cloud", StringComparison.OrdinalIgnoreCase)) return false;
+        if (url.Contains("p2p=cloud", StringComparison.OrdinalIgnoreCase)
+            || url.Contains("p2p=relay", StringComparison.OrdinalIgnoreCase)) return false;
         var at = url.IndexOf('@');
         var host = at >= 0 ? url[(at + 1)..] : "";
         if (host.Length == 0)
@@ -472,7 +500,9 @@ public static class CameraGo2Rtc
             ip = IPAddress.None;
             return false;
         }
-        return IPAddress.TryParse(text[..at].Trim('[', ']'), out ip);
+        var parsed = IPAddress.TryParse(text[..at].Trim('[', ']'), out var address);
+        ip = address ?? IPAddress.None;
+        return parsed;
     }
 
     /// <summary>这个地址是不是就在本机这一侧的网络里：摄像机自己的地址，或内网私有地址。
@@ -514,16 +544,14 @@ public static class CameraGo2Rtc
                 var entry = new StreamEntry
                 {
                     Did = c.Did,
-                    Model = c.Model,
-                    Ip = c.LocalIp,
+                    Model = c.CameraStreamModel,
+                    Ip = RecentAddressLocked(c.Did, c.LocalIp) ?? c.LocalIp,
                     VideoOnly = c.IsCameraVideoOnly,
                     StartAudio = c.IsCameraAudioStart,
                     QualityProbe = c.SupportsQualityProbe,
                     Battery = c.IsBatteryCamera,
                 };
-                // 单路看（详情 / 独立窗）：按本机记的镜头选哪一颗
-                Streams[StreamName(c.Did, false)] = entry with { Second = false };
-                // 双摄：第二颗镜头也登记一路，大屏要用它同屏铺开；没被拉流时画面源不会去握手，不占资源
+                Streams[StreamName(c.Did, false)] = entry;
                 if (IsDualLens(c)) Streams[StreamName(c.Did, true)] = entry with { Second = true };
             }
         }
@@ -538,21 +566,31 @@ public static class CameraGo2Rtc
     /// 确保画面源在跑，并把这台摄像机的流登记进去。返回可直接播放的 api 根地址。
     /// 失败时给出可读原因，界面直接显示。
     /// </summary>
-    public static async Task<(bool ok, string baseUrl, string error)> EnsureAsync(
-        MijiaDevice device, CancellationToken ct = default, bool secondLens = false,
-        CameraLinkMode linkMode = CameraLinkMode.Auto)
+    public static Task<(bool ok, string baseUrl, string error)> EnsureAsync(
+        MijiaDevice device, CancellationToken ct = default, bool secondLens = false)
+        => EnsureCoreAsync(device, ct, secondLens, reconnect: false);
+
+    /// <summary>重连时重新读取本机端口、补回丢失的登记，并保留仍有其他窗口观看的流。</summary>
+    internal static Task<(bool ok, string baseUrl, string error)> EnsureLiveReconnectAsync(
+        MijiaDevice device, CancellationToken ct, bool secondLens = false,
+        CameraOpenHistory missedFrames = default)
+        => EnsureCoreAsync(device, ct, secondLens, reconnect: true, missedFrames: missedFrames);
+
+    private static async Task<(bool ok, string baseUrl, string error)> EnsureCoreAsync(
+        MijiaDevice device, CancellationToken ct, bool secondLens, bool reconnect,
+        CameraOpenHistory missedFrames = default)
     {
+        ct.ThrowIfCancellationRequested();
         var host = MijiaAuth.LoadOrEmpty();
         var uid = host.Auth.UserId;
         var token = host.Auth.PassToken;
         var ip = device.LocalIp;
 
-        // 自检探针仍在用 ForceRelay / ForceCloud 控制通道；显式中继优先于下拉里的普通模式。
-        if (ForceRelay) linkMode = CameraLinkMode.Relay;
-
         // 这一路刚在别处刷新过地址（局域网地址过期，已经向云端要过新的）：
         // 别再拿设备对象上那份旧的去连，否则下一次打开又打在没人应答的地址上
-        if (RefreshedIps.TryGetValue(device.Did, out var refreshed) && refreshed.Length > 0)
+        string? refreshed;
+        lock (Gate) refreshed = RecentAddressLocked(device.Did, ip);
+        if (!string.IsNullOrEmpty(refreshed))
         {
             ip = refreshed;
             if (!string.Equals(device.LocalIp, refreshed, StringComparison.Ordinal)) device.LocalIp = refreshed;
@@ -560,112 +598,88 @@ public static class CameraGo2Rtc
 
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
             return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
-        if (string.IsNullOrEmpty(ip))
-        {
-            // 显式选了局域网：没有地址就是没法直连，别拿 0.0.0.0 去碰运气。
-            if (linkMode == CameraLinkMode.Lan)
-                return (false, "", "当前选择局域网连接，但这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
-            // 云端设备不一定有局域网地址（换了网、路由器没上报、跨城市访问）。
-            // 只开局域网时确实没法看；允许云端时给个占位地址继续走 p2p=cloud，
-            // 不能让「没有 LAN IP」直接变成「打不开」。
-            if (linkMode == CameraLinkMode.Auto
-                && AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !ForceCloud)
-                return (false, "", "这台摄像机还没有局域网地址：先在米家 App 里打开一次画面，让它上报地址再回来重试。");
-            ip = "0.0.0.0";
-        }
-
-        // 观看方式卡一道：只开局域网时，不在同一网络就别去云端中继。
-        // 标题栏显式选了打洞 / 中继，就是用户明确要绕开这个限制。
-        if (linkMode == CameraLinkMode.Lan)
-        {
-            if (!OnSameLan(ip))
-                return (false, "",
-                    "当前选择局域网连接，但这台摄像机和本机不在同一网络；要远程看，把标题栏「下次连接」改成自动、打洞或中继。");
-        }
-        else if (linkMode == CameraLinkMode.Auto)
-        {
-            var scope = CheckViewScope(ip);
-            if (!scope.ok) return (false, "", scope.error);
-        }
-
-        // 电池设备（门锁、电池摄像机）平时在睡：不叫醒它，打洞包发过去没人接，
-        // 中继会话建起来也没人往里推流——「云里查得到、画面怎么都打不开」多半就是它还没醒。
-        if (device.IsBatteryCamera && !OnSameLan(ip))
-            await CameraWake.EnsureAwakeAsync(device, ct).ConfigureAwait(false);
-
-        string exe;
-        try { exe = EnsureBinary(); }
-        catch (Exception ex) { return (false, "", BinaryErrorText(ex)); }
+        if (AppSettingsStore.CameraLanOnly && (!OnSameLan(ip) || ProbeRoute != null))
+            return (false, "", LocalNetworkRequired);
+        // 外网设备不一定上报本地地址。占位地址只用于拼接 URL，实际地址由云端提供。
+        if (string.IsNullOrEmpty(ip)) ip = "0.0.0.0";
 
         var name = StreamName(device.Did, secondLens);
-
+        string baseUrl;
+        bool started;
         lock (Gate)
         {
+            ct.ThrowIfCancellationRequested();
+            if (reconnect && Playbacks.ContainsKey(PlaybackStreamName(device.Did)))
+                return (false, "", "这台摄像机正在回看，结束回看后可重新播放。");
             Streams[name] = new StreamEntry
             {
                 Did = device.Did,
                 Second = secondLens,
-                Model = device.Model,
+                Model = device.CameraStreamModel,
                 Ip = ip,
                 VideoOnly = device.IsCameraVideoOnly,
                 StartAudio = device.IsCameraAudioStart,
                 QualityProbe = device.SupportsQualityProbe,
                 Battery = device.IsBatteryCamera,
-                LinkMode = linkMode,
             };
 
-            bool alive;
-            try { alive = _process is { HasExited: false }; }
-            catch { alive = false; }
-
-            // 进程活着就用它的接口补流，不为了补一路重启：重启会把正在播的其余几路一起掐断，
-            // 重连又要等一轮 P2P 握手，大屏上就表现为「另外两格一直正在连接」。
-            if (alive)
-            {
-                var entry = Streams[name];
-                var desired = StreamUrl(entry, uid, forceCloud: IsCloudFallbackLocked(name));
-                if (!Configured.TryGetValue(name, out var current))
-                {
-                    if (!TryAddStreamLocked(entry, uid))
-                    {
-                        StopLocked();
-                        alive = false;
-                    }
-                }
-                // 设备换了局域网地址、或者观看方式从局域网改成云端（反之亦然）：这一路要按新地址重写。
-                // 不重写的话画面源会一直拿旧的 IP / 通道去连，用户刷新设备列表、改成云端都不生效，
-                // 看起来就是「怎么都打不开」。
-                else if (!string.Equals(current, desired, StringComparison.Ordinal))
-                {
-                    if (!ReplaceStreamLocked(entry, desired))
-                    {
-                        StopLocked();
-                        alive = false;
-                    }
-                    else
-                    {
-                        CameraOpenLog.Write($"画面源换了这一路的地址 {name}（设备地址或观看方式变了）");
-                    }
-                }
-            }
-
-            if (!alive)
+            started = !IsRunning;
+            if (started)
             {
                 try
                 {
-                    StartProcess(exe, uid, token);
+                    // 首次同时打开多路时只释放一次程序，其他路等同一个进程就绪。
+                    StartProcess(EnsureBinary(), uid, token);
                 }
                 catch (Exception ex)
                 {
                     return (false, "", BinaryErrorText(ex, "启动内置画面源失败"));
                 }
             }
+            baseUrl = _baseUrl;
         }
 
-        var baseUrl = BaseUrl;
+        // 先等监听端口就绪再补流。进程已创建不代表已经可以接收 PUT。
         if (!await WaitReadyAsync(baseUrl, ct).ConfigureAwait(false))
             return (false, baseUrl, "内置画面源没有在 8 秒内就绪：端口可能被占用或被安全软件拦了，稍后重试。");
 
+        lock (Gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_baseUrl != baseUrl || _uid != uid || !Streams.TryGetValue(name, out var entry))
+                return (false, baseUrl, "画面源已切换，请重新连接。");
+            if (reconnect && Playbacks.ContainsKey(PlaybackStreamName(device.Did)))
+                return (false, "", "这台摄像机正在回看，结束回看后可重新播放。");
+
+            var desired = StreamUrl(entry, uid);
+            if (desired == null) return (false, "", LocalNetworkRequired);
+            var unchanged = Configured.TryGetValue(name, out var current) && current == desired;
+            if (!unchanged || (reconnect && !started))
+            {
+                // 有参数却没有首帧时，给尚未试过的线路一次机会，不打断其他观看者。
+                var switchRoute = unchanged && missedFrames.Last.HasValue && ProbeRoute == null
+                    && !AppSettingsStore.CameraLanOnly
+                    && missedFrames.ShouldChangeAfterMissingFrame(CameraLiveRouting.FromSource(desired), OnSameLan(entry.Ip));
+                if (switchRoute) desired = missedFrames.LastWasRemote
+                    ? StreamUrl(entry, uid, localRetry: true)
+                    : StreamUrl(entry, uid, forceCloud: true);
+                if (desired == null) return (false, "", LocalNetworkRequired);
+                // 单路登记失败只影响当前观看者，不能重启其余摄像机共用的画面源。
+                if (!ReplaceStreamLocked(entry, desired, reuseActive: unchanged, ct: ct))
+                    return (false, baseUrl, "这一路画面暂时没有准备好，请稍后重试。");
+                if (switchRoute && Configured[name] == desired && desired != current)
+                {
+                    if (missedFrames.LastWasRemote) ClearFallbackLocked(name);
+                    else RememberCloudLocked(name);
+                    CameraOpenLog.Write($"{missedFrames.Last?.Label()}未出首帧 {name}，改用{CameraLiveRouting.Describe(desired)}");
+                }
+            }
+        }
+        // 本机和异地摄像机可能恰好使用相同网段，是否唤醒以实际登记的线路为准。
+        if (device.IsBatteryCamera && RequestedRoute(name) is { } route && !route.IsLocal())
+            await CameraWake.EnsureAwakeAsync(device, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (baseUrl != BaseUrl) return (false, baseUrl, "画面源已切换，请重新连接。");
         return (true, baseUrl, "");
     }
 
@@ -748,7 +762,12 @@ public static class CameraGo2Rtc
     {
         lock (Gate)
         {
-            Configured.Clear();
+            Streams.Clear();
+            CloudFallback.Clear();
+            RelayFallback.Clear();
+            RelayUnusable.Clear();
+            RefreshedIps.Clear();
+            LastAddressRefresh.Clear();
             // 先收进程再删配置：Windows 上被占用的文件删不掉，留一份带令牌的 yaml 就等于没清
             StopLocked();
             try
@@ -791,7 +810,7 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>
-    /// 按当前通道把这一路删掉重加一次：把画面源里可能残留的失败会话清干净。
+    /// 按当前通道重新登记空闲的流，清掉残留的失败会话，保留其他窗口正在看的流。
     /// 同一路第一次打不开、再点却怎么都打不开时用它——坏会话留在画面源里，
     /// 每次新请求都会被挂回它；换一份新画面源立刻就好，这里做的是同一件事。
     /// 返回是否重建成功（不在配置里 / 画面源没起来时返回 false，调用方照旧走云端回退）。
@@ -802,9 +821,13 @@ public static class CameraGo2Rtc
         lock (Gate)
         {
             if (_baseUrl.Length == 0 || _uid.Length == 0) return false;
-            if (!Streams.TryGetValue(streamName, out var entry)) return false;
-            var src = StreamUrl(entry, _uid, forceCloud: IsCloudFallbackLocked(streamName));
-            return ReplaceStreamLocked(entry, src);
+            // 回看那一路不在实时配置里，按回放参数原样重挂一次
+            if (Playbacks.TryGetValue(streamName, out var playback))
+                return ReplacePlaybackLocked(playback, PlaybackUrl(playback, _uid));
+            if (!Streams.TryGetValue(streamName, out var entry)
+                || Playbacks.ContainsKey(PlaybackStreamName(entry.Did))) return false;
+            var src = StreamUrl(entry, _uid);
+            return ReplaceStreamLocked(entry, src, reuseActive: Configured.GetValueOrDefault(streamName) == src);
         }
     }
 
@@ -839,6 +862,37 @@ public static class CameraGo2Rtc
         }
     }
 
+    /// <summary>
+    /// 给带变焦镜头的摄像头设光学 / 混合变焦倍率（value = 倍率 ×10，10 = 1 倍）。
+    /// 命令走这一路流已经握住的 P2P 会话，画面没播就发不了；没有变焦镜头的摄像头收到也只是忽略。
+    /// 失败原因直接给界面，不抛异常。
+    /// </summary>
+    public static async Task<string?> ZoomAsync(string did, int value, CancellationToken ct = default)
+    {
+        string baseUrl;
+        lock (Gate) baseUrl = _baseUrl;
+        if (baseUrl.Length == 0) return "画面源还没起来";
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post,
+                $"{baseUrl}/api/xiaomi/zoom?src={Uri.EscapeDataString(did)}&value={value}");
+            // 变焦命令同样即发即忘：不等设备回包，别把按住连发拖慢
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode) return null;
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return body.Trim();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return "画面源没响应";
+        }
+        catch (Exception ex)
+        {
+            return ex.GetBaseException().Message;
+        }
+    }
+
     private static void StopLocked()
     {
         try
@@ -855,6 +909,7 @@ public static class CameraGo2Rtc
         _rtspPort = 0;
         _uid = "";
         Configured.Clear();
+        Playbacks.Clear();
     }
 
     /// <summary>从程序资源里释放画面源可执行文件，版本变了就覆盖。一键放行也要先有这份文件才能加规则。</summary>
@@ -930,168 +985,180 @@ public static class CameraGo2Rtc
         }
     }
 
-    /// <summary>
-    /// 画面源已经在跑时，用它的 HTTP 接口把这一路补进配置（不重启进程）。
-    /// 成功返回 true；接口不认 / 超时返回 false，调用方再退回重启。
-    /// </summary>
-    private static bool TryAddStreamLocked(StreamEntry entry, string uid)
+
+    /// <summary>仅命令行自检使用，不写入用户设置。</summary>
+    internal static CameraLiveRoute? ProbeRoute { get; set; }
+
+    internal const string LocalNetworkRequired = "仅允许局域网传输画面，请连接摄像机所在的网络。";
+
+    /// <summary>打开限制时结束旧的画面源，防止旧中继和已经发出的回看请求继续传输。</summary>
+    internal static void OnLanOnlyChanged(bool enabled)
     {
-        var name = StreamName(entry.Did, entry.Second);
-        if (_baseUrl.Length == 0) return false;
-        try
+        lock (Gate)
         {
-            var src = StreamUrl(entry, uid);
-            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(name)}&src={Uri.EscapeDataString(src)}";
-            using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
-            if (resp.IsSuccessStatusCode)
-            {
-                Configured[name] = src;
-                return true;
-            }
-
-            // 有的版本在回写 config 时会报 400（尤其是 streams 还是空 map 的时候），
-            // 但内存里的流其实已经加上了；以 /api/streams 的实际结果为准。
-            using var check = Http.GetAsync(_baseUrl + "/api/streams").GetAwaiter().GetResult();
-            if (!check.IsSuccessStatusCode) return false;
-            var body = check.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-            using var doc = JsonDocument.Parse(body);
-            if (!doc.RootElement.TryGetProperty(name, out _)) return false;
-            Configured[name] = src;
-            return true;
+            CloudFallback.Clear();
+            RelayFallback.Clear();
+            if (enabled) StopLocked();
         }
-        catch
-        {
-            return false;
-        }
-    }
-
-    /// <summary>自检用：强制走云端信令，不看本机是否同网段。</summary>
-    public static bool ForceCloud { get; set; }
-
-    /// <summary>
-    /// 自检用：只走中继（画面源那边是 `p2p=relay`），不参与自动回退。
-    /// 只给 --camera-relay-probe 这类一次性验证用，正常播放不会碰它。
-    /// </summary>
-    public static bool ForceRelay { get; set; }
-
-    /// <summary>自检用：远端同时起跑中继与打洞，先到先得（`p2p_race=1`）。</summary>
-    public static bool ForceRace { get; set; }
-
-    /// <summary>
-    /// 这一路能不能开：按「设置 → 设备 → 摄像头 → 观看方式」的通道选择先卡一道。
-    /// 只开局域网时，人在外面（和摄像机不在同一网段）直接拒绝并说清去哪儿改，
-    /// 不悄悄改走云端把画面中继出去。
-    /// </summary>
-    public static (bool ok, string error) CheckViewScope(string? cameraIp)
-    {
-        if (ForceCloud) return (true, "");
-        // 还没上报地址时交给 EnsureAsync 说「先在米家 App 里打开一次」，这里不抢话
-        if (string.IsNullOrEmpty(cameraIp)) return (true, "");
-        if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !OnSameLan(cameraIp))
-            return (false,
-                "当前只允许局域网查看；要远程看，到设置 → 设备 → 摄像头 → 观看方式 改成「局域网 + 云端」。");
-        return (true, "");
     }
 
     /// <summary>
     /// 局域网这一路怎么都连不上（摄像机对握手一声不吭，或者缓存地址上根本没设备）时，
-    /// 把它换成云端通道再试一次。云端只是替我们问一句「摄像机现在在哪个端口」，
-    /// 画面还是这台电脑和摄像机之间直连，所以同一内网里照样不出去。
-    /// 不在同一网络、又选了「仅局域网」的，绝不偷偷把画面中继出去。
+    /// 在允许云端时切换到打洞和中继。只允许局域网时，不允许自动走中继。
     /// 返回是否真的换了通道，换了才值得重试。
     /// </summary>
     public static bool TrySwitchToCloud(string streamName)
     {
-        if (ForceCloud) return false;
+        if (ProbeRoute != null || AppSettingsStore.CameraLanOnly) return false;
         if (string.IsNullOrEmpty(streamName)) return false;
         lock (Gate)
         {
             if (_baseUrl.Length == 0) return false;
-            if (!Streams.TryGetValue(streamName, out var entry)) return false;
-            // 标题栏显式选了局域网 / 打洞 / 中继：这条链路是用户点的，不自动换。
-            if (entry.LinkMode != CameraLinkMode.Auto) return false;
-            // 已经在走云端的不用换；选了「仅局域网」但人就在这个内网里，仍然允许换
-            // （直连不出网），只有真正远程时才遵守「仅局域网」。
-            if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewCloud) return false;
-            if (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewLan && !OnSameLan(entry.Ip))
-                return false;
+            // SD 回看那一路不在实时配置里：按回放参数换到云端
+            if (Playbacks.TryGetValue(streamName, out var playback))
+                return SwitchPlaybackToCloudLocked(playback);
+            if (!Streams.TryGetValue(streamName, out var entry)
+                || Playbacks.ContainsKey(PlaybackStreamName(entry.Did))) return false;
             var src = StreamUrl(entry, _uid, forceCloud: true);
+            if (src == null || !src.Contains("&p2p=")) return false;
             if (Configured.TryGetValue(streamName, out var current)
                 && string.Equals(current, src, StringComparison.Ordinal)) return false;
-            if (!ReplaceStreamLocked(entry, src)) return false;
-            CloudFallback[streamName] = AppSettingsStore.CameraViewScope;
-            FallbackNet[streamName] = NetSignature();
-            CameraOpenLog.Write($"局域网连不上 {streamName}，先改走云端通道再试一次");
+            if (!ReplaceStreamLocked(entry, src, reuseActive: true) || Configured.GetValueOrDefault(streamName) != src)
+            {
+                CameraOpenLog.Write($"暂未切到远程线路 {streamName}，原流在用或登记未成功");
+                return false;
+            }
+            RememberCloudLocked(streamName);
+            CameraOpenLog.Write($"切换线路 {streamName}，改用{CameraLiveRouting.Describe(src)}");
             return true;
         }
     }
 
     /// <summary>
-    /// 局域网地址过期时，向云端要一次这台摄像机现在的地址，并把这一路按新地址重写。
-    /// 以前的结论是「回首页刷新一次设备列表」——把活儿丢回给用户，而他在监控大屏上没有这个入口，
-    /// 只能反复点重试，每次还是打在同一个没人应答的旧地址上。
-    /// 返回新地址；地址没变、拿不到或这台没登记时返回空串。
+    /// SD 回看那一流的云端兜底：和实时流同一套判断，只是把回放地址按 cloud 重写。
+    /// 顺带把同一台摄像机的实时流也记成「直连握不上手」，下次开播不用再白等一轮局域网。
     /// </summary>
-    public static string TryRefreshDeviceAddress(string did)
+    private static bool SwitchPlaybackToCloudLocked(PlaybackEntry playback, bool relay = false)
     {
-        if (string.IsNullOrEmpty(did)) return "";
+        if (relay && playback.Route is not (CameraLiveRoute.Punch or CameraLiveRoute.Race)) return false;
+        if (!relay && !playback.Route.IsLocal() && playback.Route != CameraLiveRoute.Relay) return false;
+        var live = StreamName(playback.Did, false);
+        var route = ChooseRouteLocked(live, playback.Did, playback.Ip, forceCloud: true, forceRelay: relay);
+        if (route == null || route.Value.IsLocal() || (relay && route != CameraLiveRoute.Relay)) return false;
+        var updated = playback with { Route = route.Value };
+        if (!ReplacePlaybackLocked(updated, PlaybackUrl(updated, _uid))) return false;
+        Playbacks[PlaybackStreamName(updated.Did)] = updated;
 
-        string oldIp;
+        RememberCloudLocked(live, relay);
+        CameraOpenLog.Write($"回看切换线路 {PlaybackStreamName(updated.Did)}，改用{route.Value.Label()}");
+        return true;
+    }
+
+    /// <summary>
+    /// 本轮自动换路仍失败时，只为出错的那一路核对地址。镜头和回看的流名不是云端的设备编号。
+    /// 从缓存的远程线路起播时，即使地址没变，也给尚未试过的局域网一次机会。
+    /// </summary>
+    internal static string TryRecoverLan(string streamName, string observedIp, bool retryOriginal,
+        CancellationToken ct)
+    {
+        string did, oldIp, baseUrl, uid;
+        PlaybackEntry? playback;
+        bool fetch;
+        string? fresh;
         lock (Gate)
         {
-            if (!Streams.TryGetValue(StreamName(did, false), out var entry)) return "";
-            oldIp = entry.Ip;
+            if (_baseUrl.Length == 0 || ProbeRoute != null || ct.IsCancellationRequested) return "";
+            if (Playbacks.TryGetValue(streamName, out playback))
+            {
+                did = playback.Did;
+                oldIp = playback.Ip;
+            }
+            else if (Streams.TryGetValue(streamName, out var live) && !Playbacks.ContainsKey(PlaybackStreamName(live.Did)))
+            {
+                did = live.Did;
+                oldIp = live.Ip;
+            }
+            else return "";
+
+            baseUrl = _baseUrl;
+            uid = _uid;
+            // 另一颗镜头刚更新过地址就复用。同一台一分钟内只查一次。
+            fresh = RecentAddressLocked(did, oldIp);
+            fetch = !LastAddressRefresh.TryGetValue(did, out var stamp) || Environment.TickCount64 - stamp >= 60_000;
+            if (fetch) LastAddressRefresh[did] = Environment.TickCount64;
         }
 
-        // 同一台一分钟内只问一次：大屏几路一起失败时不要一起打云端
-        lock (RefreshGate)
+        if (fetch) fresh = ReadDeviceAddress(did, uid, ct);
+        if (ct.IsCancellationRequested) return "";
+        var target = CameraLiveRouting.RecoveryAddress(observedIp, fresh, retryOriginal);
+        if (target == null || !OnSameLan(target)) return "";
+
+        lock (Gate)
         {
-            if (LastAddressRefresh.TryGetValue(did, out var stamp)
-                && Environment.TickCount64 - stamp < 60_000) return "";
-            LastAddressRefresh[did] = Environment.TickCount64;
-        }
+            // 查询期间可能换了账号、关掉小窗，或用户已经跳到另一段回看。
+            if (ct.IsCancellationRequested || _baseUrl != baseUrl || _uid != uid || ProbeRoute != null) return "";
+            var liveName = StreamName(did, false);
+            var route = AppSettingsStore.CameraLanOnly ? CameraLiveRoute.Lan : CameraLiveRoute.QuickLan;
+            if (playback != null)
+            {
+                if (!ReferenceEquals(Playbacks.GetValueOrDefault(streamName), playback)) return "";
+                var updated = playback with { Ip = target, Route = route };
+                if (!ReplacePlaybackLocked(updated, PlaybackUrl(updated, uid))) return "";
+                Playbacks[streamName] = updated;
+                ClearFallbackLocked(liveName);
+            }
+            else
+            {
+                if (!Streams.TryGetValue(streamName, out var current) || current.Did != did || current.Ip != oldIp
+                    || Playbacks.ContainsKey(PlaybackStreamName(did))) return "";
+                var updated = current with { Ip = target };
+                var src = StreamUrl(updated, uid, localRetry: true);
+                // 其他窗口仍在看旧会话时不改它，且不能把复用旧流算作换到了新地址。
+                if (src == null || !ReplaceStreamLocked(updated, src, reuseActive: true, ct: ct)
+                    || Configured.GetValueOrDefault(streamName) != src) return "";
+                Streams[streamName] = updated;
+                ClearFallbackLocked(streamName);
+            }
 
-        var fresh = "";
+            if (fresh == target && target != observedIp)
+            {
+                RefreshedIps[did] = (oldIp, target, Environment.TickCount64);
+                ClearFallbackLocked(liveName);
+                ClearFallbackLocked(StreamName(did, true));
+            }
+            return target;
+        }
+    }
+
+    private static string? ReadDeviceAddress(string did, string uid, CancellationToken ct)
+    {
         try
         {
             var auth = MijiaAuth.LoadOrEmpty();
-            if (string.IsNullOrEmpty(auth.Auth.PassToken) && string.IsNullOrEmpty(auth.Auth.ServiceToken))
-                return "";
-
+            if (auth.Auth.UserId != uid || ct.IsCancellationRequested) return null;
             using var client = new MijiaClient(auth);
-            // 只是查个地址，不该把取流那一侧拖住：设备再多也给 8 秒
-            var task = client.GetAllDevicesAsync();
-            if (!task.Wait(TimeSpan.FromSeconds(8))) return "";
-            foreach (var device in task.Result)
-            {
-                if (!string.Equals(device.Did, did, StringComparison.Ordinal)) continue;
-                fresh = device.LocalIp ?? "";
-                break;
-            }
+            var devices = client.GetAllDevicesAsync().WaitAsync(TimeSpan.FromSeconds(5), ct).GetAwaiter().GetResult();
+            return devices.FirstOrDefault(device => device.Did == did)?.LocalIp;
         }
-        catch
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return "";
+            return null;
         }
-
-        if (fresh.Length == 0 || string.Equals(fresh, oldIp, StringComparison.Ordinal)) return "";
-
-        lock (Gate)
+        catch (Exception ex)
         {
-            // 双摄的两颗镜头都登记过：一起换，别只换正在看的那一路
-            foreach (var name in new List<string>(Streams.Keys))
-            {
-                var entry = Streams[name];
-                if (!string.Equals(entry.Did, did, StringComparison.Ordinal)) continue;
-                var updated = entry with { Ip = fresh };
-                Streams[name] = updated;
-                if (_baseUrl.Length > 0 && _uid.Length > 0)
-                    ReplaceStreamLocked(updated, StreamUrl(updated, _uid, forceCloud: IsCloudFallbackLocked(name)));
-            }
-            RefreshedIps[did] = fresh;
+            CameraOpenLog.Write($"核对摄像机地址失败 did={did} 原因={ex.GetType().Name}");
+            return null;
         }
+    }
 
-        return fresh;
+    private static string? RecentAddressLocked(string did, string? observed)
+    {
+        if (!RefreshedIps.TryGetValue(did, out var cached)) return null;
+        // 只能替换当时核对过的旧地址，不能覆盖设备列表后来上报的新地址。
+        if (Environment.TickCount64 - cached.UpdatedAt < 60_000)
+            return cached.Previous == observed ? cached.Ip : null;
+        RefreshedIps.Remove(did);
+        return null;
     }
 
     /// <summary>本机是否有和摄像头同网段的 IPv4：有就走局域网直连（快，不依赖云），
@@ -1100,7 +1167,8 @@ public static class CameraGo2Rtc
     /// </summary>
     public static bool OnSameLan(string? cameraIp)
     {
-        if (!IPAddress.TryParse(cameraIp, out var cam) || cam.AddressFamily != AddressFamily.InterNetwork)
+        if (!IPAddress.TryParse(cameraIp, out var cam) || cam.AddressFamily != AddressFamily.InterNetwork
+            || cam.Equals(IPAddress.Any) || cam.Equals(IPAddress.Broadcast) || IPAddress.IsLoopback(cam))
             return false;
         var cb = cam.GetAddressBytes();
         try
@@ -1114,8 +1182,9 @@ public static class CameraGo2Rtc
                     if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                     var b = ua.Address.GetAddressBytes();
                     if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) continue;
-                    var mask = ua.IPv4Mask?.GetAddressBytes();
-                    if (mask == null) continue;
+                    var subnetMask = ua.IPv4Mask;
+                    if (subnetMask == null || subnetMask.Equals(IPAddress.Any)) continue;
+                    var mask = subnetMask.GetAddressBytes();
                     var same = true;
                     for (var i = 0; i < 4; i++)
                     {
@@ -1134,47 +1203,27 @@ public static class CameraGo2Rtc
         return false;
     }
 
-    /// <summary>
-    /// 这一路走不走云端信令：仅云端一律走云端打洞；仅局域网一律直连；
-    /// 都行时同网段直连、不在同一网络才回落云端。
-    /// </summary>
-    private static bool UseCloud(string? cameraIp, CameraLinkMode linkMode = CameraLinkMode.Auto) => linkMode switch
-    {
-        CameraLinkMode.Lan => false,
-        CameraLinkMode.Punch or CameraLinkMode.Relay => true,
-        _ => AppSettingsStore.CameraViewScope switch
-        {
-            AppSettingsStore.CameraViewCloud => true,
-            AppSettingsStore.CameraViewLan => false,
-            _ => ForceCloud || !OnSameLan(cameraIp),
-        },
-    };
-
-    /// <summary>
-    /// 局域网怎么都连不上、已经改走云端的那几路：流名 → 当时的观看方式。
-    /// 有了它，重开时不会又被改回局域网去白等一轮；用户一改观看方式作废，重新按他的选择来。
-    /// </summary>
-    private static readonly Dictionary<string, int> CloudFallback = new(StringComparer.Ordinal);
+    /// <summary>摄像机直连失败时记下当时的本机网络。换网后重新尝试直连。</summary>
+    private static readonly Dictionary<string, string> CloudFallback = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> RelayFallback = new(StringComparer.Ordinal);
 
     /// <summary>刚从云端刷新到的局域网地址：did → 地址。设备对象上的 localip 是打开首页时那一份，
     /// 靠这张表盖住它，用户不用回首页刷新设备列表。</summary>
-    private static readonly Dictionary<string, string> RefreshedIps = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (string Previous, string Ip, long UpdatedAt)> RefreshedIps = new(StringComparer.Ordinal);
 
     /// <summary>上次为哪台问过云端地址（did → TickCount）：一分钟内只问一次。</summary>
     private static readonly Dictionary<string, long> LastAddressRefresh = new(StringComparer.Ordinal);
-    private static readonly object RefreshGate = new();
 
-    /// <summary>这一路现在是不是「因为局域网连不上才走云端」。</summary>
     private static bool IsCloudFallbackLocked(string name)
-        => CloudFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope
-           && NetSignatureStillSame(name);
+        => !AppSettingsStore.CameraLanOnly && CloudFallback.TryGetValue(name, out var network)
+           && network == NetSignature();
 
-    /// <summary>
-    /// 改走云端 / 中继时本机的网卡长什么样：插上网线、拔掉网线、开关手机共享都会变。
-    /// 变了就说明网络换了环境，之前「局域网连不上」这个结论不再成立，得重新直连试一次。
-    /// 不加这条，插回网线后仍会一直从云端走，门锁这种只能直连的设备就再也打不开。
-    /// </summary>
-    private static readonly Dictionary<string, string> FallbackNet = new(StringComparer.Ordinal);
+    private static void RememberCloudLocked(string name, bool relay = false)
+    {
+        CloudFallback[name] = NetSignature();
+        if (relay) RelayFallback.Add(name);
+        else RelayFallback.Remove(name);
+    }
 
     private static string NetSignature()
     {
@@ -1183,27 +1232,54 @@ public static class CameraGo2Rtc
         return string.Join("|", locals.Select(l => l.Ip).OrderBy(ip => ip, StringComparer.Ordinal));
     }
 
-    private static bool NetSignatureStillSame(string name)
-        => FallbackNet.TryGetValue(name, out var net) && net == NetSignature();
+    private static CameraLiveRoute? ChooseRouteLocked(string name, string did, string ip,
+        bool forceCloud = false, bool forceRelay = false)
+    {
+        var fallback = IsCloudFallbackLocked(name);
+        return CameraLiveRouting.Select(AppSettingsStore.CameraLanOnly, OnSameLan(ip),
+            forceCloud || fallback, forceRelay || (!forceCloud && fallback && RelayFallback.Contains(name)),
+            RelayAvailableLocked(did), ProbeRoute);
+    }
 
     /// <summary>
-    /// 打洞怎么都不通、已经改走中继的那几路：流名 → 当时的观看方式。
-    /// 中继不看两边的 NAT，代价是画面绕小米云一圈，所以只在远端失败后临时用；
-    /// 只活在内存里，重开程序或回到局域网就自动回到打洞 / 直连。
+    /// 信令暂时没有中继候选时仅暂停一分钟。换网络后立即重新尝试。
     /// </summary>
-    private static readonly Dictionary<string, int> RelayFallback = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (long At, string Network)> RelayUnusable = new(StringComparer.Ordinal);
 
-    /// <summary>这一路现在是不是「打洞没打通才改走中继」：用户一改观看方式、网络一换就作废。</summary>
-    private static bool IsRelayLocked(string name)
-        => RelayFallback.TryGetValue(name, out var scope) && scope == AppSettingsStore.CameraViewScope
-           && NetSignatureStillSame(name);
+    private static bool RelayAvailableLocked(string did)
+    {
+        if (!RelayUnusable.TryGetValue(did, out var paused)) return true;
+        if (Environment.TickCount64 - paused.At < 60_000 && paused.Network == NetSignature()) return false;
+        RelayUnusable.Remove(did);
+        return true;
+    }
 
-    /// <summary>
-    /// 实测中继这条路走不通的那几台：did → 本次运行不再尝试。
-    /// 有的固件压根不注册中继节点（握手直接回 `relay: no candidates`），
-    /// 对它们每次多试一遍就是白等十几二十秒，记住它别再试。
-    /// </summary>
-    private static readonly HashSet<string> RelayUnusable = new(StringComparer.Ordinal);
+    /// <summary>每次打开 HTTP 流前记录当时登记的来源，失败后不能根据本机 IP 猜测线路。</summary>
+    internal static CameraLiveRoute? RequestedRoute(string streamName)
+    {
+        lock (Gate)
+        {
+            if (Playbacks.TryGetValue(streamName, out var playback)) return playback.Route;
+            return Configured.TryGetValue(streamName, out var src) ? CameraLiveRouting.FromSource(src) : null;
+        }
+    }
+
+    private static void ClearFallbackLocked(string name)
+    {
+        CloudFallback.Remove(name);
+        RelayFallback.Remove(name);
+    }
+
+    /// <summary>未接通的远程线路不能让此后的每次开播都跳过直连。</summary>
+    internal static void ForgetFailedRoute(string streamName)
+    {
+        lock (Gate)
+        {
+            if (Playbacks.TryGetValue(streamName, out var playback))
+                streamName = StreamName(playback.Did, false);
+            ClearFallbackLocked(streamName);
+        }
+    }
 
     /// <summary>
     /// 中继握手明确说这条路对这台设备不成立：信令服务器没有这台设备的候选。
@@ -1222,97 +1298,69 @@ public static class CameraGo2Rtc
     /// <summary>
     /// 远端打洞没打通时，把这一路换成「中继」再试一次：中继只认信令服务器牵的线，
     /// 不要求两边都能打洞，代价是画面从摄像机绕小米云到本机。
-    /// 只给真正在云端的那几路兜底——同网段直连失败转中继是白绕一圈。
+    /// 只有允许云端、且已经尝试过云端路径的流才能再次单独尝试中继。
     /// 返回是否真的换了通道，换了才值得重开一次。
     /// </summary>
     public static bool TrySwitchToRelay(string streamName)
     {
-        if (ForceRelay) return false;
+        if (ProbeRoute != null || AppSettingsStore.CameraLanOnly)
+            return false;
         if (string.IsNullOrEmpty(streamName)) return false;
         lock (Gate)
         {
             if (_baseUrl.Length == 0) return false;
-            if (!Streams.TryGetValue(streamName, out var entry)) return false;
-            // 标题栏显式选了局域网 / 打洞 / 中继：尊重用户的选择，不能背着他换通道。
-            if (entry.LinkMode != CameraLinkMode.Auto) return false;
-            if (IsRelayLocked(streamName)) return false;
-            // 这台已经被证实没有中继可用（固件不注册中继节点）：别再让它白等一轮
-            if (RelayUnusable.Contains(entry.Did)) return false;
-            // 人在摄像机那个局域网里：直连才是近路，中继是绕远，不换
-            if (OnSameLan(entry.Ip)) return false;
+            if (Playbacks.TryGetValue(streamName, out var playback))
+                return SwitchPlaybackToCloudLocked(playback, relay: true);
+            if (!Streams.TryGetValue(streamName, out var entry)
+                || Playbacks.ContainsKey(PlaybackStreamName(entry.Did))) return false;
             // 只给「已经在走云端」的那几路兜底：不在局域网就走云端，
             // 局域网连不上、已经改走云端的也算；同网段直连好好的时候转中继是白绕一圈。
-            if (!UseCloud(entry.Ip) && !IsCloudFallbackLocked(streamName)) return false;
+            if (!Configured.TryGetValue(streamName, out var current) || !current.Contains("&p2p=cloud")) return false;
 
-            var scope = AppSettingsStore.CameraViewScope;
-            RelayFallback[streamName] = scope;
-            // 这一路从此按「云端」记账：重连 / 换档 / 写配置时才会把中继带回来
-            CloudFallback[streamName] = scope;
-            FallbackNet[streamName] = NetSignature();
-            var src = StreamUrl(entry, _uid, forceCloud: true);
-            if (!ReplaceStreamLocked(entry, src))
-            {
-                RelayFallback.Remove(streamName);
+            var src = StreamUrl(entry, _uid, forceCloud: true, forceRelay: true);
+            if (src == null || !src.Contains("&p2p=relay")) return false;
+            if (!ReplaceStreamLocked(entry, src, reuseActive: true) || Configured.GetValueOrDefault(streamName) != src)
                 return false;
-            }
+            RememberCloudLocked(streamName, relay: true);
             CameraOpenLog.Write($"云端打洞没打通 {streamName}，改走中继再试一次");
             return true;
         }
     }
 
-    /// <summary>中继这次没出画面：放掉锁定，下次重开重新从打洞抽一次（打洞每轮都是新映射）。</summary>
-    public static void DropRelay(string streamName)
-    {
-        lock (Gate) RelayFallback.Remove(streamName);
-    }
-
-    /// <summary>
-    /// 中继这条路对这台设备明确走不通：把它从云端记账里放掉、记进「本次运行不再试」，
-    /// 下次重开直接回打洞（或回到局域网直连），不再白等一轮十几二十秒。
-    /// </summary>
-    public static void GiveUpRelay(string streamName, string did, string raw)
+    /// <summary>去掉单独中继的偏好。只有明确没有节点时才短暂跳过这台设备的中继。</summary>
+    internal static void NoteRelayFailure(string streamName, string raw)
     {
         lock (Gate)
         {
+            string did;
+            if (Playbacks.TryGetValue(streamName, out var playback))
+            {
+                did = playback.Did;
+                streamName = StreamName(did, false);
+            }
+            else if (Streams.TryGetValue(streamName, out var entry)) did = entry.Did;
+            else return;
             RelayFallback.Remove(streamName);
-            if (!string.IsNullOrEmpty(did)) RelayUnusable.Add(did);
+            if (!RelayHopeless(raw)) return;
+            RelayUnusable[did] = (Environment.TickCount64, NetSignature());
         }
-        CameraOpenLog.Write($"中继走不通，这台之后不再试 {streamName} 原因={raw}");
+        CameraOpenLog.Write($"暂未找到中继节点 {streamName}，一分钟或换网后再试");
     }
 
     /// <summary>写进 config / 接口的一路画面源地址：令牌在 xiaomi: 段里，这里只带 uid 与局域网地址。</summary>
-    private static string StreamUrl(StreamEntry entry, string uid, bool forceCloud = false)
+    private static string? StreamUrl(StreamEntry entry, string uid, bool forceCloud = false, bool forceRelay = false,
+        bool localRetry = false)
     {
         var name = StreamName(entry.Did, entry.Second);
         var sb = new StringBuilder();
         sb.Append("xiaomi://").Append(uid).Append(":cn@").Append(entry.Ip)
             .Append("?did=").Append(entry.Did).Append("&model=").Append(entry.Model);
-        // 不在摄像头那个局域网里：让画面源走云信令拿到设备公网地址再打洞，
-        // 相机地址只作占位，真正连哪由云端告诉它。
-        // 打洞一直不通的那几路记着改用中继，else 分支按云端重新组地址时会自动带回来。
-        var linkMode = ForceRelay ? CameraLinkMode.Relay : entry.LinkMode;
-        var cloud = linkMode switch
-        {
-            CameraLinkMode.Lan => false,
-            CameraLinkMode.Punch or CameraLinkMode.Relay => true,
-            _ => forceCloud || UseCloud(entry.Ip, linkMode),
-        };
-        // 远端实时流让中继和打洞同时起跑：中继不要求两边能打洞，先到先得；
-        // 同网段直连失败后的云端兜底仍只打洞，不走中继绕远。
-        // 下拉显式选了打洞 / 中继就不并发，按用户点的那一条走。
-        var raceRelay = linkMode == CameraLinkMode.Auto && !ForceRelay && cloud
-            && (ForceRace || (!RelayUnusable.Contains(entry.Did) && !ForceCloud
-                && (AppSettingsStore.CameraViewScope == AppSettingsStore.CameraViewCloud || !OnSameLan(entry.Ip))));
-        // 中继只兜「人不在摄像机那个局域网」的底：回到同一网段就该先试直连，
-        // 不能因为刚才在外面打洞失败过，回到家还绕小米云一圈
-        if (linkMode == CameraLinkMode.Relay
-            || (linkMode == CameraLinkMode.Auto && cloud && IsRelayLocked(name) && !OnSameLan(entry.Ip)))
-            sb.Append("&p2p=relay");
-        else if (cloud)
-        {
-            sb.Append("&p2p=cloud");
-            if (raceRelay) sb.Append("&p2p_race=1");
-        }
+        if (localRetry && !OnSameLan(entry.Ip)) return null;
+        var route = localRetry
+            ? CameraLiveRouting.Select(AppSettingsStore.CameraLanOnly, sameLan: true)
+            : ChooseRouteLocked(name, entry.Did, entry.Ip, forceCloud, forceRelay);
+        if (route == null) return null;
+        sb.Append(route.Value.Query());
         // 码流档位：一律显式写，值由「按实测画面择优」定下来。
         // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));
@@ -1338,7 +1386,7 @@ public static class CameraGo2Rtc
         lock (Gate)
         {
             if (_baseUrl.Length > 0 && _uid.Length > 0 && Streams.TryGetValue(StreamName(did, false), out var entry))
-                ReplaceStreamLocked(entry, StreamUrl(entry, _uid, forceCloud: IsCloudFallbackLocked(StreamName(did, false))));
+                ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
         }
     }
 
@@ -1370,7 +1418,8 @@ public static class CameraGo2Rtc
                 foreach (var item in models.EnumerateObject())
                 {
                     var rec = ReadRecord(item.Value);
-                    if (rec != null) QualityByModel[item.Name] = rec;
+                    // 只认「这个型号量到过主码流」的记录；子码流的旧记录不能再扩散给同款设备
+                    if (rec is { Persisted: true }) QualityByModel[item.Name] = rec;
                 }
             }
 
@@ -1399,13 +1448,15 @@ public static class CameraGo2Rtc
         rec.Tried.Add(quality);
         if (el.TryGetProperty("w", out var w) && w.ValueKind == JsonValueKind.Number) rec.BestWidth = w.GetInt32();
         if (el.TryGetProperty("h", out var h) && h.ValueKind == JsonValueKind.Number) rec.BestHeight = h.GetInt32();
-        if (el.TryGetProperty("tries", out var t) && t.ValueKind == JsonValueKind.Number) rec.LowTries = t.GetInt32();
-        if (el.TryGetProperty("decided", out var d) && d.ValueKind == JsonValueKind.True)
+        rec.BestArea = (long)rec.BestWidth * rec.BestHeight;
+        // 只有「量到至少 720p 并定稿」的结论才认：旧版本把 480p 子码流也钉死过，
+        // 那种记录继续信下去会让这台永远停在低档，这次启动重新按最高档试一遍。
+        if (rec.BestArea >= GoodEnoughArea &&
+            el.TryGetProperty("decided", out var d) && d.ValueKind == JsonValueKind.True)
         {
             rec.Persisted = true;
             rec.Decided = true;
         }
-        rec.BestArea = (long)rec.BestWidth * rec.BestHeight;
         return rec;
     }
 
@@ -1420,7 +1471,7 @@ public static class CameraGo2Rtc
             var devices = new JsonObject();
             foreach (var (name, rec) in Quality)
             {
-                if (rec.BestArea > 0 && (rec.Persisted || rec.LowTries > 0)) devices[name] = WriteRecord(rec);
+                if (rec.Persisted) devices[name] = WriteRecord(rec);
             }
             var models = new JsonObject();
             foreach (var (model, rec) in QualityByModel)
@@ -1443,7 +1494,6 @@ public static class CameraGo2Rtc
         ["q"] = rec.Current,
         ["w"] = rec.BestWidth,
         ["h"] = rec.BestHeight,
-        ["tries"] = rec.LowTries,
         ["decided"] = rec.Persisted,
     };
 
@@ -1504,6 +1554,10 @@ public static class CameraGo2Rtc
         }
     }
 
+    /// <summary>同型号已经量到过的最大画面；没有档案记录就是 0。</summary>
+    private static long KnownModelBestLocked(StreamEntry entry)
+        => entry.Model.Length > 0 && QualityByModel.TryGetValue(entry.Model, out var known) ? known.BestArea : 0;
+
     /// <summary>
     /// 这一路还在择优中：调用方（解码器）要为它继续试下一档。
     /// 没在画面源登记过的流（SD 回看那一路）不受档位管，直接算定稿。
@@ -1546,9 +1600,23 @@ public static class CameraGo2Rtc
             }
 
             var seen = area > 0 ? $"{width}×{height}" : "没出画面";
-            if (area >= MainTierArea)
+            // 机型档案里量到过更大的画面：别停在眼前这一档，接着试到追上那个尺寸为止
+            var knownBest = KnownModelBestLocked(entry);
+            if (area >= Math.Max(MainTierArea, knownBest))
             {
-                SettleLocked(streamName, rec, entry, "已到主码流");
+                SettleLocked(streamName, rec, entry, "已到最高档");
+                return false;
+            }
+            // 重试轮只是再要一次最高档，量完就收：各档上一轮已经试过了
+            if (rec.RetryRound)
+            {
+                SettleLocked(streamName, rec, entry, "重试最高档");
+                return false;
+            }
+            // 720p 且机型也没量到过更大的：这台机器给到这就是上限，认下来
+            if (area >= GoodEnoughArea && knownBest <= area)
+            {
+                SettleLocked(streamName, rec, entry, "已是高清");
                 return false;
             }
 
@@ -1595,30 +1663,83 @@ public static class CameraGo2Rtc
     }
 
     /// <summary>
+    /// 定稿在低清档的重试到点了：调用方（解码器）按最高档重开这一路，再向摄像机要一次高清。
+    /// 主码流被别的会话占着时摄像机只会回子码流，过一会儿再要是唯一能把高清拿回来的办法。
+    /// </summary>
+    public static bool TakeLowQualityRetry(string streamName)
+    {
+        if (string.IsNullOrEmpty(streamName)) return false;
+        lock (Gate)
+        {
+            EnsureQualityLoadedLocked();
+            if (!Streams.TryGetValue(streamName, out var entry) || !entry.QualityProbe) return false;
+            if (!Quality.TryGetValue(streamName, out var rec)) return false;
+            if (rec.RetryAt == 0 || Environment.TickCount64 < rec.RetryAt) return false;
+            rec.RetryAt = 0;
+            return true;
+        }
+    }
+
+    /// <summary>
     /// 定稿：把最佳档写回配置，再决定这个结论能不能落盘钉死。
-    /// 量到主码流当然可以；各档都试过却只量到子码流的，先算一轮、不落盘 —— 
-    /// 主码流被别的会话占着时摄像机只会回子码流，一轮就把低档钉死，画面就永久糊了。
-    /// 同一个低档结果连量满 <see cref="SubTierRounds"/> 轮才认它是真的只有这么高。
+    /// 只认「各档都试过、并且量到至少 720p」的结论：640×360 这类子码流多半是主码流被别的会话占着，
+    /// 钉死会让这台（和按型号扩散的同款）永远停在低清，这种结论只在低清档上排一次重试。
     /// </summary>
     private static void SettleLocked(string streamName, QualityRecord rec, StreamEntry entry, string reason)
     {
         rec.Decided = true;
-
-        if (reason == "各档都试过") rec.LowTries++;
+        rec.RetryRound = false;
 
         if (rec.BestArea > 0 && rec.BestQuality.Length > 0 && rec.BestQuality != rec.Current)
         {
             rec.Current = rec.BestQuality;
             ApplyQualityLocked(entry);
         }
+        else if (rec.BestArea == 0)
+        {
+            // 全程没量到画面：没有任何证据说明低档更好，回这台机型的最高档，
+            // 别把这一路留在最后试的那一档（往往是列表里最低的 0 档）
+            var top = CandidatesFor(entry)[0];
+            if (top != rec.Current)
+            {
+                rec.Current = top;
+                ApplyQualityLocked(entry);
+            }
+        }
 
-        // 预算用完的收尾不算结论：那一轮各档没试完，落盘会把没试到的高清档永远挡掉
-        rec.Persisted = reason != "择优超时" &&
-                        (rec.BestArea >= MainTierArea || rec.LowTries >= SubTierRounds);
+        // 预算用完的收尾不算结论：那一轮各档没试完，落盘会把没试到的高清档永远挡掉。
+        // 各档都试过、也量到至少 720p 的结论可以落盘（这台机器的上限就是这一档）；
+        // 连 720p 都没到的先不落盘，下面另排重试，下次启动也重新按最高档试。
+        var conclusive = reason is "各档都试过" or "已是高清" or "已到最高档" or "重试最高档" or "电池机只试三档";
+        rec.Persisted = conclusive && rec.BestArea >= GoodEnoughArea;
+
+        // 连 720p 都没量到（640×360 这类子码流）：摄像机多半只是把主码流让给了别的会话。
+        // 这一轮先按最好的一档播着，过一会儿再按最高档要一次，不把这一路钉死在低清。
+        // 电池机唤醒一次很贵、也不适合频繁重连，不参与这种重试。
+        if (rec.BestArea < GoodEnoughArea
+            && reason != "择优超时"
+            && !entry.Battery
+            && entry.QualityProbe
+            && rec.Retries < LowQualityRetryDelaysMs.Length)
+        {
+            rec.RetryAt = Environment.TickCount64 + LowQualityRetryDelaysMs[rec.Retries];
+            rec.Retries++;
+            rec.RetryRound = true;
+            var top = CandidatesFor(entry)[0];
+            if (top != rec.Current)
+            {
+                rec.Current = top;
+                ApplyQualityLocked(entry);
+            }
+            rec.Tried.Clear();
+            CameraOpenLog.Write($"清晰度暂定低清 {entry.Did}（{entry.Model}）：{rec.Retries} 次后重试最高档");
+        }
 
         if (rec.BestArea > 0)
         {
-            if (rec.Persisted && entry.QualityProbe)
+            // 同型号的档案只往上记：这台这次量到的小尺寸（可能只是主码流被别人占着）
+            // 不能把同款已经量到的更清晰结果覆盖掉，否则同款下一台就跟着降档。
+            if (rec.Persisted && entry.QualityProbe && rec.BestArea >= KnownModelBestLocked(entry))
             {
                 QualityByModel[entry.Model] = new QualityRecord
                 {
@@ -1638,7 +1759,10 @@ public static class CameraGo2Rtc
         CameraOpenLog.Write($"清晰度定稿 {entry.Did}（{entry.Model}）：用 {rec.Current} 档（{seen}，{reason}）{note}");
     }
 
-    /// <summary>这一路当前的档位记录：新流先按同型号已量到的结果起步，同款已经量到主码流就不再试。</summary>
+    /// <summary>
+    /// 这一路当前的档位记录：新流先按同型号已量到的那一档起步，
+    /// 但「同款量过」只当参考，这台自己量一次才算数（同一个型号的几台机器画质可能不一样）。
+    /// </summary>
     private static QualityRecord RecordForLocked(string streamName)
     {
         if (Quality.TryGetValue(streamName, out var existing))
@@ -1661,14 +1785,6 @@ public static class CameraGo2Rtc
             {
                 var supported = CandidatesFor(entry);
                 rec.Current = supported.Contains(known.Current) ? known.Current : supported[0];
-                rec.BestArea = known.BestArea;
-                rec.BestQuality = known.BestQuality;
-                rec.BestWidth = known.BestWidth;
-                rec.BestHeight = known.BestHeight;
-                if (known.BestQuality.Length > 0) rec.Tried.Add(known.BestQuality);
-                rec.LowTries = known.LowTries;
-                rec.Decided = known.Persisted;
-                rec.Persisted = known.Persisted;
             }
         }
         Quality[streamName] = rec;
@@ -1679,34 +1795,22 @@ public static class CameraGo2Rtc
     private static void ApplyQualityLocked(StreamEntry entry)
     {
         if (_baseUrl.Length == 0 || _uid.Length == 0) return;
+        // 换档不能把已经改走云端的那一路又写回局域网直连：下一格画面马上又要在那儿超时
         ReplaceStreamLocked(entry, StreamUrl(entry, _uid));
     }
 
-    /// <summary>把画面源里这一路换成新的源地址（换码流档位 / 换镜头用）。</summary>
-    private static bool ReplaceStreamLocked(StreamEntry entry, string src)
+    /// <summary>用同名 PUT 原子替换，避免在 DELETE 和 PUT 之间丢掉并发请求。</summary>
+    private static bool ReplaceStreamLocked(StreamEntry entry, string? src, bool reuseActive = false,
+        CancellationToken ct = default)
     {
         var name = StreamName(entry.Did, entry.Second);
-        try
-        {
-            using (var del = Http.DeleteAsync(
-                       $"{_baseUrl}/api/streams?src={Uri.EscapeDataString(name)}").GetAwaiter().GetResult())
-            {
-                // 删不掉也继续，PUT 会覆盖同名流
-            }
-
-            var url = $"{_baseUrl}/api/streams?name={Uri.EscapeDataString(name)}&src={Uri.EscapeDataString(src)}";
-            using var resp = Http.PutAsync(url, null).GetAwaiter().GetResult();
-            if (resp.IsSuccessStatusCode)
-            {
-                Configured[name] = src;
-                return true;
-            }
-        }
-        catch
-        {
-            // 换不进去，重开时还会走到重启画面源那条路
-        }
-        return false;
+        if (_baseUrl.Length == 0 || src == null) return false;
+        var existing = reuseActive ? Configured.GetValueOrDefault(name) : null;
+        var registered = CameraStreamRegistration.PutAsync(Http, _baseUrl, name, src, existing, ct)
+            .GetAwaiter().GetResult();
+        if (registered == null) return false;
+        Configured[name] = registered;
+        return true;
     }
 
     private static void StartProcess(string exe, string uid, string token)
@@ -1725,21 +1829,16 @@ public static class CameraGo2Rtc
 
         // 一次把登记过的摄像头全写进去：桌面监控卡与详情页各看一台时也不用重启画面源
         Configured.Clear();
-        if (Streams.Count == 0)
+        foreach (var entry in Streams.Values)
         {
-            yaml.Append("streams: {}\n");
+            var src = StreamUrl(entry, uid);
+            if (src == null) continue;
+            var name = StreamName(entry.Did, entry.Second);
+            if (Configured.Count == 0) yaml.Append("streams:\n");
+            yaml.Append("  ").Append(name).Append(": \"").Append(src).Append("\"\n");
+            Configured[name] = src;
         }
-        else
-        {
-            yaml.Append("streams:\n");
-            foreach (var entry in Streams.Values)
-            {
-                var name = StreamName(entry.Did, entry.Second);
-                var src = StreamUrl(entry, uid, forceCloud: IsCloudFallbackLocked(name));
-                yaml.Append("  ").Append(name).Append(": \"").Append(src).Append("\"\n");
-                Configured[name] = src;
-            }
-        }
+        if (Configured.Count == 0) yaml.Append("streams: {}\n");
 
         var configPath = Path.Combine(dir, "go2rtc.yaml");
         File.WriteAllText(configPath, yaml.ToString(), new UTF8Encoding(false));
@@ -1878,20 +1977,31 @@ public static class CameraGo2Rtc
 
     private static async Task<bool> WaitReadyAsync(string baseUrl, CancellationToken ct)
     {
-        for (var i = 0; i < 40; i++)
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try
         {
-            try
+            while (true)
             {
-                using var resp = await Http.GetAsync(baseUrl + "/api/streams", ct).ConfigureAwait(false);
-                if (resp.IsSuccessStatusCode) return true;
+                try
+                {
+                    // 按不存在的名字查询只做一次映射查找，不枚举其他正在开流的摄像机。
+                    using var resp = await Http.GetAsync(baseUrl + "/api/streams?src=__ready__", deadline.Token)
+                        .ConfigureAwait(false);
+                    if (resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.NotFound) return true;
+                }
+                catch (HttpRequestException) { /* 进程已创建，监听端口可能还没有打开。 */ }
+                catch (OperationCanceledException) when (!deadline.IsCancellationRequested)
+                {
+                    // 单次健康检查超时，剩余时间内仍可重试。
+                }
+                await Task.Delay(200, deadline.Token).ConfigureAwait(false);
             }
-            catch
-            {
-                // 还没起来，继续等
-            }
-            await Task.Delay(200, ct).ConfigureAwait(false);
         }
-        return false;
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 
     private static int FreePort()

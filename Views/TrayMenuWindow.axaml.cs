@@ -25,7 +25,8 @@ namespace MiHomeHub.Views;
 /// </summary>
 public partial class TrayMenuWindow : Window
 {
-    private const double ShadowMargin = 20;
+    /// <summary>窗口四周留给投影的透明边（DIP）：与菜单档一致（Themes/WindowTokens.axaml）。</summary>
+    private const double ShadowMargin = 12;
 
     /// <summary>菜单卡宽度（DIP）。两张卡各写死宽度，窗口总宽 = 常用卡 + 间距 + 菜单卡 + 两侧阴影留白。</summary>
     private const double MenuCardWidth = 232;
@@ -45,8 +46,10 @@ public partial class TrayMenuWindow : Window
     private Screen? _screen;
     private PixelPoint _anchor;
 
-    // 点托盘图标时窗口会先失活隐藏，紧接着才收到 Clicked；用时间戳区分「关闭」和「重新打开」
-    private long _hiddenAt;
+    // 右键任务栏图标时，焦点被任务栏抢走会让窗口先失活、紧接着才收到托盘点击。
+    // 收起动作挂一个小延迟：这条延迟内真等到了托盘点击就取消，用户看到的是「又弹出来」，
+    // 而不是「先消失一下再重开」的那一下闪烁。
+    private DispatcherTimer? _deferDismiss;
 
     // 音量滑条：只有真实拖动 / 键盘 / 滚轮才算用户改动，轮询回填不能被当成音量下发
     private bool _volPointerInput;
@@ -78,6 +81,10 @@ public partial class TrayMenuWindow : Window
     public event Action? ToggleDesktopWidgetsRequested;
     public event Action? ToggleThemeRequested;
     public event Action? OpenSettingsRequested;
+
+    /// <summary>隐私锁定：收起菜单并立刻锁定（只在设过密码时才有这一项）。</summary>
+    public event Action? LockRequested;
+
     public event Action? RestartRequested;
     public event Action? ExitRequested;
 
@@ -92,19 +99,22 @@ public partial class TrayMenuWindow : Window
         Root.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
         Root.RenderTransformOrigin = new RelativePoint(1, 1, RelativeUnit.Relative);
 
+        // 入场只做「轻轻一亮」。原来是从 0.94 弹到 1：622px 宽的卡片贴右下角缩放，
+        // 左边一路扫过去 37px，看着就像整块面板在抖一下；现在缩到 0.985 / 5px，
+        // 只是给个方向暗示，不再有那种大范围位移。
         var ease = new CubicEaseOut();
         Root.Transitions = new Transitions
         {
-            new DoubleTransition { Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(140), Easing = ease }
+            new DoubleTransition { Property = Visual.OpacityProperty, Duration = TimeSpan.FromMilliseconds(130), Easing = ease }
         };
         _scale.Transitions = new Transitions
         {
-            new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease },
-            new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease }
+            new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = TimeSpan.FromMilliseconds(160), Easing = ease },
+            new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = TimeSpan.FromMilliseconds(160), Easing = ease }
         };
         _slide.Transitions = new Transitions
         {
-            new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(220), Easing = ease }
+            new DoubleTransition { Property = TranslateTransform.YProperty, Duration = TimeSpan.FromMilliseconds(160), Easing = ease }
         };
         Root.Opacity = 0;
         Deactivated += (_, _) =>
@@ -114,7 +124,7 @@ public partial class TrayMenuWindow : Window
             // 「添加设备」弹窗就是从这张卡上点开的：它抢走焦点不算用户切走，菜单留在原地，
             // 弹窗里勾选设备时常用卡能当场跟着变
             if (DesktopHost.IsPickerOpen) return;
-            Dismiss();
+            ScheduleDismiss();
         };
         // 拖动结束后把新位置记下来：下次从菜单里叫出来还在老地方
         PositionChanged += (_, e) =>
@@ -127,6 +137,14 @@ public partial class TrayMenuWindow : Window
         };
         DesktopHost.PickerClosed += OnPickerClosed;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+        // 卡片一收起就把正在托盘里播的监控停掉：没人看着的画面不该继续解码、继续占会话
+        PropertyChanged += OnWindowPropertyChanged;
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != IsVisibleProperty || IsVisible) return;
+        _vm.Quick?.StopAllMonitors();
     }
 
     /// <summary>弹窗关掉后把焦点收回来：菜单已经失活过，再没人点它就永远收不起来了。</summary>
@@ -141,11 +159,15 @@ public partial class TrayMenuWindow : Window
         Activate();
     }
 
-    /// <summary>设备/音箱数据在菜单开着时到货：媒体区从骨架换成真控件，或家里其实没音箱要收掉，窗口高度跟着重排。</summary>
+    /// <summary>
+    /// 音箱区 / 组件中心开关在菜单开着时变化。
+    /// <b>只有「用户亲手改的那个开关」才当场重排</b>：音箱数据晚到一步不再动窗口尺寸——
+    /// 卡片弹出后再改高度，无论怎么合并都会让整块面板往上挪一下，用户看到的就是「抖」。
+    /// 数据晚到的情况留着下次弹出时按新内容量，代价只是这一次少画一块。
+    /// </summary>
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(MainViewModel.TrayMediaSlot) &&
-            e.PropertyName != nameof(MainViewModel.ShowTrayQuick)) return;
+        if (e.PropertyName != nameof(MainViewModel.ShowTrayQuick)) return;
         if (!IsVisible || _screen is null) return;
         // 同步收尾可能在线程池回来，窗口尺寸/位置只能在 UI 线程改
         if (!Dispatcher.UIThread.CheckAccess())
@@ -172,7 +194,7 @@ public partial class TrayMenuWindow : Window
     private bool FitToContent()
     {
         // 量卡片本身（它没有外边距，DesiredSize 就是「内容 + 1px 边框」），
-        // 再补上四周留给阴影的 20px 就是窗口该有的高度
+        // 再补上四周留给阴影的留白（ShadowMargin）就是窗口该有的高度
         Card.Measure(new Size(MenuCardWidth, double.PositiveInfinity));
         var needed = Card.DesiredSize.Height;
         if (!(needed > 0) || double.IsInfinity(needed)) return false;
@@ -199,24 +221,56 @@ public partial class TrayMenuWindow : Window
         QuickText.Text = show ? "隐藏托盘组件中心" : "显示托盘组件中心";
     }
 
-    /// <summary>贴着托盘图标弹出；已经打开时再次触发就是收起。</summary>
+    /// <summary>
+    /// 托盘右键：<b>每次右键都把菜单摆出来</b>，已经开着就重新贴边、叫到前面，不收起。
+    /// 以前这里是开 / 关切换，叠加「点别处就收起」和 280ms 防抖，
+    /// 连续右键时会先被失活收掉、再被防抖挡掉，用户看到的就是菜单闪一下又没了。
+    /// </summary>
     public void ToggleNearAnchor(Screen? screen, PixelPoint anchor)
     {
+        // 真右键到了：刚才那次「失活」不算用户切走
+        CancelDeferredDismiss();
+
         if (IsVisible)
         {
-            Dismiss();
+            // 已经摆着：只换位置、抬到最前，卡片留在原地，不再重放入场动画
+            if (screen is not null)
+            {
+                // 位置没变就别再写一次；入场动画还没演完也别动它——
+                // 右键偶尔会补发第二条消息，动画中途重新贴边就是那一下「抖」
+                var moved = anchor != _anchor || !ReferenceEquals(screen, _screen);
+                var settling = Environment.TickCount64 - _openedAt < 600;
+                _screen = screen;
+                _anchor = anchor;
+                if (moved && !settling) PlaceNear(screen, anchor);
+            }
+            Activate();
+            _openedAt = Environment.TickCount64;
             return;
         }
-        if (Environment.TickCount64 - _hiddenAt < 280)
-        {
-            _hiddenAt = 0;
-            return;
-        }
-        // 一次右键偶尔会来两条开窗消息（托盘区重绘、溢出区收起都会补发），
-        // 刚弹出来就再收到一次的话直接丢掉，不然卡片会当着用户的面「开第二遍」
-        if (Environment.TickCount64 - _openedAt < 250) return;
+
+        // 同一次右键偶尔会来两条开窗消息（托盘区重绘、溢出区收起都会补发），挡掉后到的那条
+        if (Environment.TickCount64 - _openedAt < 120) return;
         Open(screen, anchor);
     }
+
+    /// <summary>延迟收起：等一小会儿看是不是托盘右键带出来的失活，是就当场取消。</summary>
+    private void ScheduleDismiss()
+    {
+        _deferDismiss ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _deferDismiss.Tick -= OnDeferDismissTick;
+        _deferDismiss.Tick += OnDeferDismissTick;
+        _deferDismiss.Stop();
+        _deferDismiss.Start();
+    }
+
+    private void OnDeferDismissTick(object? sender, EventArgs e)
+    {
+        _deferDismiss?.Stop();
+        Dismiss();
+    }
+
+    private void CancelDeferredDismiss() => _deferDismiss?.Stop();
 
     /// <summary>
     /// 快捷键唤出：只负责弹出。已经开着时叫到前面，不做「再按一次收起」的反向操作，
@@ -236,7 +290,7 @@ public partial class TrayMenuWindow : Window
             return;
         }
 
-        _hiddenAt = 0;
+        CancelDeferredDismiss();
         _openedAt = 0;
         Open(screen, anchor);
     }
@@ -272,7 +326,7 @@ public partial class TrayMenuWindow : Window
         if (screen is null) return;
 
         // 菜单栏图标在 WorkingArea 上方，PlaceNear 会按「上方那条边」把卡片挂到图标下面
-        _hiddenAt = 0;
+        CancelDeferredDismiss();
         _openedAt = 0;
         Open(screen, anchor);
     }
@@ -334,8 +388,8 @@ public partial class TrayMenuWindow : Window
         _slide.Transitions = null;
 
         Root.Opacity = 0;
-        _scale.ScaleX = _scale.ScaleY = 0.94;
-        _slide.Y = 8;
+        _scale.ScaleX = _scale.ScaleY = 0.985;
+        _slide.Y = 5;
 
         Root.Transitions = cardTransitions;
         _scale.Transitions = scaleTransitions;
@@ -354,6 +408,7 @@ public partial class TrayMenuWindow : Window
     private void Dismiss()
     {
         if (!IsVisible) return;
+        CancelDeferredDismiss();
         // 窗口 Hide 不会带走 Popup：下拉开着时先把它一起收起，否则会留在桌面上
         SpeakerPicker.CloseDropDown();
         // 收起时滑条可能正被拖着：清掉输入标记，下次轮询回填不会被当成用户改音量
@@ -361,7 +416,6 @@ public partial class TrayMenuWindow : Window
         // 悬停胶囊跟着窗口收起：下次展开时不要还亮在上次那一项上
         MenuPill.Reset();
         Hide();
-        _hiddenAt = Environment.TickCount64;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -398,6 +452,13 @@ public partial class TrayMenuWindow : Window
     {
         Dismiss();
         OpenSettingsRequested?.Invoke();
+    }
+
+    /// <summary>「锁定」：菜单先收起，锁定动作排到下一拍再走（菜单本身也要被藏起来）。</summary>
+    private void OnLockClick(object? sender, RoutedEventArgs e)
+    {
+        Dismiss();
+        Dispatcher.UIThread.Post(() => LockRequested?.Invoke(), DispatcherPriority.Background);
     }
 
     private void OnToggleDesktopClick(object? sender, RoutedEventArgs e)

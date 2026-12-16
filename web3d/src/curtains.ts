@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { PlanDevice, PlanDocument, PlanPoint, PlanWall } from './types';
+import type { PlanDevice, PlanDocument, PlanPoint, PlanWall, WindowStyle } from './types';
+import { BAY_DEPTH, resolveWindowStyle } from './types';
 import { Materials } from './materials';
 
 /**
@@ -33,6 +34,10 @@ interface WindowSpec {
   b: number;
   /** 这面墙当前可见的顶高（已按层高归一化、已剖切）。 */
   wallTop: number;
+  /** 洞口底 / 顶标高（已按墙高收过），飘窗帘子要挂在这段里。 */
+  sill: number;
+  top: number;
+  style: WindowStyle;
 }
 
 interface LayerState {
@@ -230,13 +235,21 @@ export class CurtainSystem {
     device: PlanDevice | null,
   ): CurtainEntry | null {
     const wall = window.wall;
+    // 飘窗：帘子挂到最外侧那面玻璃里侧，宽度就按洞口收，不再往两侧压过洞口。
+    const bay = window.style === 'Bay';
+    const overhang = bay ? 0 : SIDE_OVERHANG;
     const wallMin = Math.min(wall.From, wall.To) + 0.02;
     const wallMax = Math.max(wall.From, wall.To) - 0.02;
-    let a = Math.max(wallMin, window.a - SIDE_OVERHANG);
-    let b = Math.min(wallMax, window.b + SIDE_OVERHANG);
+    let a = Math.max(wallMin, window.a - overhang);
+    let b = Math.min(wallMax, window.b + overhang);
     if (b - a < 0.12) {
       a = window.a;
       b = window.b;
+    }
+    // 飘窗两侧有玻璃：帘布只收到贴住侧玻璃，中间不能留缝。
+    if (bay && b - a > 0.2) {
+      a += 0.004;
+      b -= 0.004;
     }
     const width = b - a;
     if (width < 0.12) return null;
@@ -246,8 +259,10 @@ export class CurtainSystem {
     const inward = inwardSign(plan, wall, mid);
     const thickness = Math.max(0.03, wall.Thickness || 0.08);
 
-    const rodY = window.wallTop - ROD_GAP;
-    const height = rodY - PANEL_BOTTOM;
+    // 飘窗：帘布从上到下铺满整个洞口（顶板下沿到台板上沿），不能露出玻璃。
+    const rodY = bay ? Math.min(window.top, window.wallTop) : window.wallTop - ROD_GAP;
+    const bottom = bay ? Math.max(0, window.sill) : PANEL_BOTTOM;
+    const height = rodY - bottom;
     if (height < 0.3) return null;
 
     const holder = new THREE.Group();
@@ -259,8 +274,11 @@ export class CurtainSystem {
     const x0 = -(width / 2);
     const x1 = width / 2;
     // 两层贴墙叠放：布帘靠窗，纱帘再往室内让一截，侧面看是两层。
+    // 飘窗反过来——布帘贴最外侧的玻璃，纱帘再往室内让一截。
     const offset = (role: CurtainRole) =>
-      inward * (thickness / 2 + (role === 'Sheer' ? 0.085 : 0.038));
+      bay
+        ? -inward * (BAY_DEPTH - (role === 'Sheer' ? 0.12 : 0.075))
+        : inward * (thickness / 2 + (role === 'Sheer' ? 0.085 : 0.038));
 
     const open = device?.IsOn ?? false;
     const percent = open ? 100 : 0;
@@ -268,7 +286,9 @@ export class CurtainSystem {
 
     for (const role of roles) {
       const z = offset(role);
-      this.addRod(holder, x0 - 0.07, x1 + 0.07, rodY, z, role, thickness);
+      // 飘窗的杆就在玻璃箱里，两头不用再伸出洞口，也不画连回墙面的挂臂。
+      const pad = bay ? 0 : 0.07;
+      this.addRod(holder, x0 - pad, x1 + pad, rodY, z, role, thickness, !bay);
 
       const geometry = panelGeometry(height, width, role);
       const material =
@@ -278,7 +298,7 @@ export class CurtainSystem {
 
       const makePanel = (x: number, direction: 1 | -1): THREE.Mesh => {
         const mesh = new THREE.Mesh(geometry, material);
-        mesh.position.set(x, PANEL_BOTTOM, z);
+        mesh.position.set(x, bottom, z);
         mesh.scale.x = direction * closedPanel;
         mesh.castShadow = false;
         mesh.receiveShadow = false;
@@ -320,6 +340,7 @@ export class CurtainSystem {
     z: number,
     role: CurtainRole,
     wallThickness: number,
+    arms: boolean,
   ): void {
     const length = x1 - x0;
     const radius = role === 'Sheer' ? 0.009 : 0.011;
@@ -342,7 +363,7 @@ export class CurtainSystem {
 
     // 两端各一小段挂臂，把帘杆连回墙面，不然杆子像浮在半空。
     const armLength = Math.abs(z) - wallThickness / 2;
-    if (armLength > 0.02) {
+    if (arms && armLength > 0.02) {
       for (const end of [x0 + 0.03, x1 - 0.03]) {
         const arm = new THREE.Mesh(
           new THREE.BoxGeometry(0.014, 0.014, armLength),
@@ -462,11 +483,17 @@ function collectWindows(
       const isWindow =
         kind === 'window' || (opening.Category || '').toLowerCase() === 'window';
       if (!isWindow) continue;
+      // 关掉「默认带窗帘」的窗不挂帘：连窗边的窗帘点位也不再被它认领
+      if (opening.HasCurtain === false) continue;
 
       const a = Math.max(from, Math.min(opening.From, opening.To));
       const b = Math.min(to, Math.max(opening.From, opening.To));
       if (b - a < 0.12) continue;
-      windows.push({ wall, a, b, wallTop });
+      // 洞口标高和墙高一样按层高归一化：3D 里的飘窗箱体就是这么长高的，
+      // 帘布要贴着台板 / 顶板，两边的数必须同一条尺子。
+      const sill = Math.max(0, Math.min(opening.Sill * verticalScale, wallTop));
+      const top = Math.max(sill, Math.min(opening.Top * verticalScale, wallTop));
+      windows.push({ wall, a, b, wallTop, sill, top, style: resolveWindowStyle(opening) });
     }
   }
   return windows;

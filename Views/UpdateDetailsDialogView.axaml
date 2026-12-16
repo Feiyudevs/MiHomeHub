@@ -15,8 +15,9 @@
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
                 <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
-                    <TextBlock Text="{Binding UpdateBannerText}" FontSize="11"
+                    <TextBlock Text="如果更新较慢请使用网盘下载" FontSize="11"
                                Foreground="{DynamicResource TextSubBrush}" VerticalAlignment="Center"
+                               IsVisible="{Binding HasUpdateDiskUrl}"
                                TextTrimming="CharacterEllipsis" />
                     <Button Grid.Column="1" Classes="BtnGhost" Height="34" Content="跳过此版本"
                             Command="{Binding SkipUpdateVersionCommand}" Margin="0,0,8,0" />

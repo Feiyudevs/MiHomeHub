@@ -19,6 +19,8 @@
                 <ResourceInclude Source="avares://MiHomeHub/Themes/Converters.axaml" />
                 <ResourceInclude Source="avares://MiHomeHub/Themes/Icons.axaml" />
                 <ResourceInclude Source="avares://MiHomeHub/Themes/Brushes.axaml" />
+                <!-- 独立窗口的圆角 / 留白 / 投影规格（三档），所有窗只引用这里 -->
+                <ResourceInclude Source="avares://MiHomeHub/Themes/WindowTokens.axaml" />
                 <ResourceInclude Source="avares://MiHomeHub/Themes/Templates.axaml" />
                 <ResourceInclude Source="avares://MiHomeHub/Themes/DrawerTemplates.axaml" />
             </ResourceDictionary.MergedDictionaries>

@@ -151,14 +151,33 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
+                    <ctl:CameraLoadingView IsVisible="{Binding IsLoading}" Label="正在读取云端事件…"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+
                     <StackPanel IsVisible="{Binding IsEmpty}" Spacing="8"
                                 HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock Text="这一天没有云端事件" FontSize="12.5"
+                        <TextBlock Text="这一天云端没有录像" FontSize="12.5"
                                    Foreground="{DynamicResource Text3Brush}" HorizontalAlignment="Center" />
-                        <TextBlock Text="云端只存报警片段；没开通云存或当天没报警时这里为空"
+                        <TextBlock Text="云回看只保存报警片段，没开通云存时为空"
                                    FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
                                    HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="240"
                                    TextAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                            <Button Classes="SegBtn" Content="刷新" Height="26" Padding="12,0"
+                                    Command="{Binding RefreshCommand}" />
+                            <Button Classes="SegBtn" Content="去 SD 卡回看" Height="26" Padding="10,0"
+                                    Command="{Binding OpenSdReplayCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding IsFailed}" Spacing="10" MaxWidth="250"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding ErrorText}" FontSize="11.5"
+                                   Foreground="{DynamicResource Text3Brush}"
+                                   TextWrapping="Wrap" TextAlignment="Center" />
+                        <Button Classes="SegBtn" Content="刷新" Height="26" Padding="12,0"
+                                HorizontalAlignment="Center"
+                                Command="{Binding RefreshCommand}" />
                     </StackPanel>
                 </Panel>
             </Grid>

@@ -1,3 +1,111 @@
+diff --git a/internal/streams/api.go b/internal/streams/api.go
+index d6142eb..b0365ac 100644
+--- a/internal/streams/api.go
++++ b/internal/streams/api.go
+@@ -18,7 +18,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 	// without source - return all streams list
+ 	if src == "" && r.Method != "POST" {
+-		api.ResponseJSON(w, streams)
++		api.ResponseJSON(w, snapshotStreams())
+ 		return
+ 	}
+ 
+@@ -43,7 +43,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 
+ 			stream.RemoveConsumer(cons)
+ 		} else {
+-			api.ResponsePrettyJSON(w, streams[src])
++			api.ResponsePrettyJSON(w, stream)
+ 		}
+ 
+ 	case "PUT":
+@@ -98,7 +98,7 @@ func apiStreams(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 
+ 	case "DELETE":
+-		delete(streams, src)
++		Delete(src)
+ 
+ 		if err := app.PatchConfig([]string{"streams", src}, nil); err != nil {
+ 			http.Error(w, err.Error(), http.StatusBadRequest)
+@@ -113,12 +113,12 @@ func apiStreamsDOT(w http.ResponseWriter, r *http.Request) {
+ 	dot = append(dot, "digraph {\n"...)
+ 	if query.Has("src") {
+ 		for _, name := range query["src"] {
+-			if stream := streams[name]; stream != nil {
++			if stream := Get(name); stream != nil {
+ 				dot = AppendDOT(dot, stream)
+ 			}
+ 		}
+ 	} else {
+-		for _, stream := range streams {
++		for _, stream := range snapshotStreams() {
+ 			dot = AppendDOT(dot, stream)
+ 		}
+ 	}
+diff --git a/internal/streams/api_test.go b/internal/streams/api_test.go
+index 2cb93d2..c7d048f 100644
+--- a/internal/streams/api_test.go
++++ b/internal/streams/api_test.go
+@@ -4,12 +4,57 @@ import (
+ 	"encoding/json"
+ 	"net/http"
+ 	"net/http/httptest"
++	"sync"
+ 	"testing"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+ 	"github.com/stretchr/testify/require"
+ )
+ 
++func TestConcurrentStreamRegistry(t *testing.T) {
++	const name = "camera-registry-test"
++	defer Delete(name)
++	stream, err := New(name)
++	require.NoError(t, err)
++	snapshot := snapshotStreams()
++	Delete(name)
++	require.Same(t, stream, snapshot[name])
++
++	var wg sync.WaitGroup
++	wg.Go(func() {
++		for range 200 {
++			if _, err := New(name); err != nil {
++				t.Error(err)
++				return
++			}
++			// No config file is enabled in unit tests. Only the in-memory
++			// registry should change, regardless of the persistence result.
++			req := httptest.NewRequest("DELETE", "/api/streams?src="+name, nil)
++			apiStreams(httptest.NewRecorder(), req)
++			if Get(name) != nil {
++				t.Error("deleted stream still registered")
++				return
++			}
++		}
++	})
++	for _, suffix := range []string{"", "?src=" + name} {
++		wg.Go(func() {
++			for range 100 {
++				w := httptest.NewRecorder()
++				apiStreams(w, httptest.NewRequest("GET", "/api/streams"+suffix, nil))
++				if w.Code == http.StatusNotFound && suffix != "" {
++					continue
++				}
++				if w.Code != http.StatusOK || !json.Valid(w.Body.Bytes()) {
++					t.Errorf("invalid stream registry response (%d)", w.Code)
++					return
++				}
++			}
++		})
++	}
++	wg.Wait()
++}
++
+ func TestApiSchemes(t *testing.T) {
+ 	// Setup: Register some test handlers and redirects
+ 	HandleFunc("rtsp", func(url string) (core.Producer, error) { return nil, nil })
 diff --git a/internal/streams/producer.go b/internal/streams/producer.go
 index 09e2dcc..3894213 100644
 --- a/internal/streams/producer.go
@@ -45,6 +153,60 @@ index 984c73e..9764a6f 100644
  func (s *Stream) RemoveConsumer(cons core.Consumer) {
  	_ = cons.Stop()
  
+diff --git a/internal/streams/stream_test.go b/internal/streams/stream_test.go
+index bc4c18b..f8db4b6 100644
+--- a/internal/streams/stream_test.go
++++ b/internal/streams/stream_test.go
+@@ -9,8 +9,11 @@ import (
+ )
+ 
+ func TestRecursion(t *testing.T) {
+-	// create stream with some source
+-	stream1, err := New("from_yaml", "does_not_matter")
++	// New validates the scheme before registering a source.
++	HandleFunc("rtsp", func(url string) (core.Producer, error) { return nil, nil })
++	stream1, err := New("from_yaml", "rtsp://example.com")
++	defer Delete("from_yaml")
++	defer Delete("rtsp://localhost:8554/from_yaml?video")
+ 	require.NoError(t, err)
+ 	require.Len(t, streams, 1)
+ 
+@@ -29,6 +32,8 @@ func TestRecursion(t *testing.T) {
+ 
+ func TestTempate(t *testing.T) {
+ 	HandleFunc("rtsp", func(url string) (core.Producer, error) { return nil, nil }) // bypass HasProducer
++	HandleFunc("ffmpeg", func(url string) (core.Producer, error) { return nil, nil })
++	defer Delete("camera.from_hass")
+ 
+ 	// config from yaml
+ 	stream1, err := New("camera.from_hass", "ffmpeg:{input}#video=copy")
+diff --git a/internal/streams/streams.go b/internal/streams/streams.go
+index f3b8df0..4a47054 100644
+--- a/internal/streams/streams.go
++++ b/internal/streams/streams.go
+@@ -2,6 +2,7 @@ package streams
+ 
+ import (
+ 	"errors"
++	"maps"
+ 	"net/url"
+ 	"sync"
+ 	"time"
+@@ -143,6 +144,14 @@ var log zerolog.Logger
+ var streams = map[string]*Stream{}
+ var streamsMu sync.Mutex
+ 
++// Copy the registry while locked, never while serializing the response.
++// A slow HTTP reader must not block registration of another camera.
++func snapshotStreams() map[string]*Stream {
++	streamsMu.Lock()
++	defer streamsMu.Unlock()
++	return maps.Clone(streams)
++}
++
+ func Get(name string) *Stream {
+ 	streamsMu.Lock()
+ 	defer streamsMu.Unlock()
 diff --git a/internal/xiaomi/speaker.go b/internal/xiaomi/speaker.go
 new file mode 100644
 index 0000000..a6048b1
@@ -328,7 +490,7 @@ index 0000000..a6048b1
 +	}
 +}
 diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
-index 1e57842..a81f832 100644
+index 1e57842..82b075f 100644
 --- a/internal/xiaomi/xiaomi.go
 +++ b/internal/xiaomi/xiaomi.go
 @@ -1,14 +1,17 @@
@@ -358,13 +520,23 @@ index 1e57842..a81f832 100644
  	"github.com/rs/zerolog"
  )
  
-@@ -48,6 +53,56 @@ func Init() {
+@@ -42,12 +47,107 @@ func Init() {
+ 			}
+ 		}
+ 
+-		log.Debug().Msgf("xiaomi: dial %s", rawURL)
++		// The expanded URL contains Xiaomi device credentials and signing keys.
++		log.Debug().Msgf("xiaomi: dial model=%s", u.Query().Get("model"))
+ 
+ 		return xiaomi.Dial(rawURL)
  	})
  
  	api.HandleFunc("api/xiaomi", apiXiaomi)
 +	api.HandleFunc("api/xiaomi/motor", apiXiaomiMotor)
++	api.HandleFunc("api/xiaomi/zoom", apiXiaomiZoom)
 +	api.HandleFunc("api/xiaomi/speaker", apiXiaomiSpeaker)
 +	api.HandleFunc("api/xiaomi/sd", apiXiaomiSD)
++	api.HandleFunc("api/xiaomi/sdnext", apiXiaomiSDNext)
 +	api.HandleFunc("api/xiaomi/rdt", apiXiaomiRDT)
 +	api.HandleFunc("api/xiaomi/rdtprobe", apiXiaomiRDTProbe)
 +	api.HandleFunc("api/xiaomi/pulltest", apiXiaomiPullTest)
@@ -375,6 +547,11 @@ index 1e57842..a81f832 100644
 +// Motorer is implemented by producers that can move their camera one step.
 +type Motorer interface {
 +	Motor(operation int) error
++}
++
++// Zoomer is implemented by producers that can set the lens zoom of their camera.
++type Zoomer interface {
++	Zoom(value int) error
 +}
 +
 +// apiXiaomiMotor: POST /api/xiaomi/motor?src=<stream>&operation=<1-4|-1001>
@@ -412,10 +589,47 @@ index 1e57842..a81f832 100644
 +	}
 +
 +	http.Error(w, "camera is not connected", http.StatusConflict)
++}
++
++// apiXiaomiZoom: POST /api/xiaomi/zoom?src=<stream>&value=<zoom×10>
++// 10 = 1x, 30 = 3x. Only cameras with a zoom lens act on it; the rest ignore it.
++// The command rides the session the stream already holds.
++func apiXiaomiZoom(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "POST" {
++		http.Error(w, "POST only", http.StatusMethodNotAllowed)
++		return
++	}
++
++	query := r.URL.Query()
++	src := query.Get("src")
++	value, err := strconv.Atoi(query.Get("value"))
++	if src == "" || err != nil || value < 10 || value > 200 {
++		http.Error(w, "src and value (zoom ×10, 10..200) required", http.StatusBadRequest)
++		return
++	}
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++
++	for _, conn := range stream.Conns() {
++		if z, ok := conn.(Zoomer); ok {
++			if err = z.Zoom(value); err != nil {
++				http.Error(w, err.Error(), http.StatusInternalServerError)
++				return
++			}
++			api.ResponseJSON(w, map[string]any{"value": value})
++			return
++		}
++	}
++
++	http.Error(w, "camera is not connected", http.StatusConflict)
  }
  
  var log zerolog.Logger
-@@ -90,6 +145,14 @@ func cloudUserRequest(user *url.Userinfo, apiURL, params string) ([]byte, error)
+@@ -90,6 +190,14 @@ func cloudUserRequest(user *url.Userinfo, apiURL, params string) ([]byte, error)
  	return cloudRequest(userID, region, apiURL, params)
  }
  
@@ -430,7 +644,7 @@ index 1e57842..a81f832 100644
  func getCameraURL(url *url.URL) (string, error) {
  	model := url.Query().Get("model")
  
-@@ -173,7 +236,8 @@ func getMissURL(url *url.URL) (string, error) {
+@@ -173,7 +281,8 @@ func getMissURL(url *url.URL) (string, error) {
  		Vendor struct {
  			ID     byte `json:"vendor"`
  			Params struct {
@@ -440,7 +654,7 @@ index 1e57842..a81f832 100644
  			} `json:"vendor_params"`
  		} `json:"vendor"`
  		PublicKey string `json:"public_key"`
-@@ -193,6 +257,19 @@ func getMissURL(url *url.URL) (string, error) {
+@@ -193,6 +302,19 @@ func getMissURL(url *url.URL) (string, error) {
  		query.Set("uid", v.Vendor.Params.UID)
  	}
  
@@ -460,7 +674,7 @@ index 1e57842..a81f832 100644
  	url.RawQuery = query.Encode()
  	return url.String(), nil
  }
-@@ -218,6 +295,486 @@ func wakeUpCamera(url *url.URL) error {
+@@ -218,6 +340,531 @@ func wakeUpCamera(url *url.URL) error {
  	return err
  }
  
@@ -510,6 +724,51 @@ index 1e57842..a81f832 100644
 +		resp["eventsError"] = eventsErr.Error()
 +	}
 +	_ = json.NewEncoder(w).Encode(resp)
++}
++
++// playbackContinuer is a producer whose MISS session can roll into another recording
++// without renegotiating the P2P session.
++type playbackContinuer interface {
++	ContinuePlayback(start, speed, channel string) error
++}
++
++// apiXiaomiSDNext: GET /api/xiaomi/sdnext?src=<stream>&start=<unix>&speed=1&channel=0
++// Rolls the recording the stream is already playing onto the next SD file. The P2P session,
++// the MP4 viewer and the audio track all stay as they are, so the player just keeps reading:
++// that is what makes one clip flow into the next without a reconnect.
++func apiXiaomiSDNext(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "GET" {
++		http.Error(w, "GET only", http.StatusMethodNotAllowed)
++		return
++	}
++	query := r.URL.Query()
++	src, start := query.Get("src"), query.Get("start")
++	if src == "" || start == "" {
++		http.Error(w, "src and start required", http.StatusBadRequest)
++		return
++	}
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++
++	for _, conn := range stream.Conns() {
++		player, ok := conn.(playbackContinuer)
++		if !ok {
++			continue
++		}
++		if err := player.ContinuePlayback(start, query.Get("speed"), query.Get("channel")); err != nil {
++			http.Error(w, err.Error(), http.StatusBadGateway)
++			return
++		}
++		w.WriteHeader(http.StatusNoContent)
++		return
++	}
++
++	// 这一路这会儿没有在播的回放（会话已经放掉 / 流刚挂上还没连）：让调用方整段重开。
++	http.Error(w, "no active playback", http.StatusConflict)
 +}
 +
 +// rdtRawer is implemented by MISS clients that can exchange raw RDT commands.
@@ -947,8 +1206,649 @@ index 1e57842..a81f832 100644
  func apiXiaomi(w http.ResponseWriter, r *http.Request) {
  	switch r.Method {
  	case "GET":
+diff --git a/pkg/tutk/conn.go b/pkg/tutk/conn.go
+index e061069..ed06e15 100644
+--- a/pkg/tutk/conn.go
++++ b/pkg/tutk/conn.go
+@@ -149,6 +149,10 @@ func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
+ 	return c.session.RecvFrameData()
+ }
+ 
++func (c *Conn) ReadPacketUntil(timeout <-chan time.Time) (hdr, payload []byte, err error) {
++	return c.session.RecvFrameDataUntil(timeout)
++}
++
+ func (c *Conn) WritePacket(hdr, payload []byte) error {
+ 	buf := c.session.SendFrameData(hdr, payload)
+ 	return c.session.SessionWrite(1, buf)
+@@ -163,6 +167,14 @@ func (c *Conn) Error() error {
+ 
+ func (c *Conn) worker() {
+ 	defer c.session.Close()
++	// A legacy firmware variant may send a frame layout unknown to this
++	// reader. Finish this session only. Never log the packet or credentials.
++	defer func() {
++		if recover() != nil {
++			c.err = fmt.Errorf("tutk: invalid session packet")
++			_ = c.UDPConn.Close()
++		}
++	}()
+ 
+ 	buf := make([]byte, 1200)
+ 
+diff --git a/pkg/tutk/session16.go b/pkg/tutk/session16.go
+index 5344bdb..37fcf62 100644
+--- a/pkg/tutk/session16.go
++++ b/pkg/tutk/session16.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/binary"
+ 	"io"
+ 	"net"
++	"os"
+ 	"time"
+ )
+ 
+@@ -18,6 +19,7 @@ type Session interface {
+ 
+ 	RecvIOCtrl() (ctrlType uint32, ctrlData []byte, err error)
+ 	RecvFrameData() (frameInfo, frameData []byte, err error)
++	RecvFrameDataUntil(timeout <-chan time.Time) (frameInfo, frameData []byte, err error)
+ 
+ 	SessionRead(chID byte, buf []byte) int
+ 	SessionWrite(chID byte, buf []byte) error
+@@ -171,11 +173,20 @@ func (s *Session16) RecvIOCtrl() (ctrlType uint32, ctrlData []byte, err error) {
+ }
+ 
+ func (s *Session16) RecvFrameData() (frameInfo, frameData []byte, err error) {
+-	buf, ok := <-s.rawPkt
+-	if !ok {
+-		return nil, nil, io.EOF
++	return s.RecvFrameDataUntil(nil)
++}
++
++// Do not expire the underlying UDP reader when only an optional track is late.
++func (s *Session16) RecvFrameDataUntil(timeout <-chan time.Time) (frameInfo, frameData []byte, err error) {
++	select {
++	case buf, ok := <-s.rawPkt:
++		if !ok {
++			return nil, nil, io.EOF
++		}
++		return buf[0], buf[1], nil
++	case <-timeout:
++		return nil, nil, os.ErrDeadlineExceeded
+ 	}
+-	return buf[0], buf[1], nil
+ }
+ 
+ func (s *Session16) SessionRead(chID byte, cmd []byte) int {
+diff --git a/pkg/xiaomi/legacy/client.go b/pkg/xiaomi/legacy/client.go
+index 57bd0a0..baa8c98 100644
+--- a/pkg/xiaomi/legacy/client.go
++++ b/pkg/xiaomi/legacy/client.go
+@@ -5,12 +5,17 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net/url"
++	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/tutk"
+ 	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
+ )
+ 
+ func NewClient(rawURL string) (*Client, error) {
++	return newClient(rawURL, tutk.Dial)
++}
++
++func newClient(rawURL string, dial func(host, uid, username, password string) (*tutk.Conn, error)) (*Client, error) {
+ 	u, err := url.Parse(rawURL)
+ 	if err != nil {
+ 		return nil, err
+@@ -18,6 +23,11 @@ func NewClient(rawURL string) (*Client, error) {
+ 
+ 	query := u.Query()
+ 	model := query.Get("model")
++	if model == ModelXiaobaiV6 {
++		if err = checkV6Source(u, query); err != nil {
++			return nil, err
++		}
++	}
+ 
+ 	var username, password string
+ 	var key []byte
+@@ -33,7 +43,7 @@ func NewClient(rawURL string) (*Client, error) {
+ 			`{"public_key":"%s","sign":"%s","account":"admin"}`,
+ 			query.Get("client_public"), query.Get("sign"),
+ 		)
+-	} else if model == ModelMijia || model == ModelXiaobai {
++	} else if model == ModelMijia || model == ModelXiaobai || model == ModelXiaobaiV6 {
+ 		username = "admin"
+ 		password = query.Get("password")
+ 	} else if model == ModelDafang || model == ModelXiaofang {
+@@ -42,8 +52,11 @@ func NewClient(rawURL string) (*Client, error) {
+ 		return nil, fmt.Errorf("xiaomi: unsupported model: %s", model)
+ 	}
+ 
+-	conn, err := tutk.Dial(u.Host, query.Get("uid"), username, password)
++	conn, err := dial(u.Host, query.Get("uid"), username, password)
+ 	if err != nil {
++		if model == ModelXiaobaiV6 {
++			return nil, fmt.Errorf("xiaomi/legacy: v6 connect: %w", err)
++		}
+ 		return nil, err
+ 	}
+ 
+@@ -99,10 +112,17 @@ func (c *Client) Version() string {
+ }
+ 
+ func (c *Client) ReadPacket() (hdr, payload []byte, err error) {
+-	hdr, payload, err = c.Conn.ReadPacket()
++	return c.readPacketUntil(nil)
++}
++
++func (c *Client) readPacketUntil(timeout <-chan time.Time) (hdr, payload []byte, err error) {
++	hdr, payload, err = c.Conn.ReadPacketUntil(timeout)
+ 	if err != nil {
+ 		return
+ 	}
++	if len(hdr) == 0 || (c.key != nil && len(payload) < 8) {
++		return nil, nil, errors.New("xiaomi/legacy: incomplete media packet")
++	}
+ 	if c.key != nil {
+ 		if c.model == ModelAqaraG2 && hdr[0] == tutk.CodecH265 {
+ 			payload, err = DecodeVideo(payload, c.key)
+@@ -132,6 +152,12 @@ func (c *Client) WriteCommandJSON(ctrlType uint32, format string, a ...any) erro
+ 
+ func (c *Client) StartMedia(video, audio string) error {
+ 	switch c.model {
++	case ModelXiaobaiV6:
++		// Dial's five-second deadline includes the entire handshake. A slow
++		// optional audio ACK must not close the worker before probing video.
++		_ = c.SetDeadline(time.Now().Add(12 * time.Second))
++		return startV6(c.WriteCommand, audio != "0")
++
+ 	case ModelAqaraG2:
+ 		// 0 - 1920x1080, 1 - 1280x720, 2 - ?
+ 		switch video {
+diff --git a/pkg/xiaomi/legacy/producer.go b/pkg/xiaomi/legacy/producer.go
+index 92375fa..23afc84 100644
+--- a/pkg/xiaomi/legacy/producer.go
++++ b/pkg/xiaomi/legacy/producer.go
+@@ -22,13 +22,19 @@ func Dial(rawURL string) (*Producer, error) {
+ 	u, _ := url.Parse(rawURL)
+ 	query := u.Query()
+ 
+-	err = client.StartMedia(query.Get("subtype"), "")
++	err = client.StartMedia(query.Get("subtype"), query.Get("audio"))
+ 	if err != nil {
+ 		_ = client.Close()
+ 		return nil, err
+ 	}
+ 
+-	medias, err := probe(client)
++	var medias []*core.Media
++	if client.model == ModelXiaobaiV6 {
++		_ = client.SetDeadline(time.Now().Add(15 * time.Second))
++		medias, err = probeV6(client.readPacketUntil, query.Get("audio") != "0")
++	} else {
++		medias, err = probe(client)
++	}
+ 	if err != nil {
+ 		_ = client.Close()
+ 		return nil, err
+diff --git a/pkg/xiaomi/legacy/v6.go b/pkg/xiaomi/legacy/v6.go
+new file mode 100644
+index 0000000..2bfd89c
+--- /dev/null
++++ b/pkg/xiaomi/legacy/v6.go
+@@ -0,0 +1,167 @@
++package legacy
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net"
++	"net/url"
++	"os"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/aac"
++	"github.com/AlexxIT/go2rtc/pkg/core"
++	"github.com/AlexxIT/go2rtc/pkg/h264"
++	"github.com/AlexxIT/go2rtc/pkg/h264/annexb"
++	"github.com/AlexxIT/go2rtc/pkg/h265"
++	"github.com/AlexxIT/go2rtc/pkg/tutk"
++)
++
++// Intentionally absent from Supported: let the cloud select MISS first.
++// Only a devicepass response after the normal vendor fallback reaches this path.
++const ModelXiaobaiV6 = "chuangmi.camera.v6"
++
++func checkV6Source(u *url.URL, q url.Values) error {
++	ip := net.ParseIP(u.Hostname())
++	if q.Get("p2p") != "" || u.Port() != "" || ip.To4() == nil || !ip.IsGlobalUnicast() || !ip.IsPrivate() {
++		return errors.New("xiaomi/legacy: v6 requires LAN")
++	}
++	if q.Has("playback") {
++		return errors.New("xiaomi/legacy: v6 unsupported SD playback")
++	}
++	if q.Get("uid") == "" {
++		return errors.New("xiaomi/legacy: v6 missing authorization")
++	}
++	if q.Has("sign") {
++		if q.Get("sign") == "" || len(q.Get("device_public")) != 64 ||
++			len(q.Get("client_public")) != 64 || len(q.Get("client_private")) != 64 {
++			return errors.New("xiaomi/legacy: v6 missing authorization")
++		}
++	} else if q.Get("password") == "" {
++		return errors.New("xiaomi/legacy: v6 missing authorization")
++	}
++	return nil
++}
++
++// The two older Chuangmi families share the start commands, but disagree
++// on binary vs JSON quality selection. Keep the device's default stream.
++func startV6(write func(uint32, []byte) error, audio bool) error {
++	if err := write(cmdVideoStart, []byte("{}")); err != nil {
++		return fmt.Errorf("xiaomi/legacy: v6 start video: %w", err)
++	}
++	if audio {
++		_ = write(cmdAudioStart, []byte("{}")) // audio is optional on older firmware
++	}
++	return nil
++}
++
++// Keep only parameter sets, not entire pictures. Older streams may send
++// each in a separate packet, or put SEI before the first parameter set.
++type v6Video struct {
++	codec         byte
++	vps, sps, pps []byte
++}
++
++func (v *v6Video) add(codec byte, payload []byte) *core.Codec {
++	if v.codec != codec {
++		*v = v6Video{codec: codec}
++	}
++	data := annexb.EncodeToAVCC(payload)
++	for len(data) >= 5 {
++		n := int(binary.BigEndian.Uint32(data))
++		if n <= 0 || n > len(data)-4 {
++			break
++		}
++		nal := data[:4+n]
++		data = data[4+n:]
++		if n > 65535 {
++			continue
++		}
++		if codec == tutk.CodecH264 {
++			switch h264.NALUType(nal) {
++			case h264.NALUTypeSPS:
++				if n >= 4 {
++					v.sps = append(v.sps[:0], nal...)
++				}
++			case h264.NALUTypePPS:
++				v.pps = append(v.pps[:0], nal...)
++			}
++		} else if n >= 2 {
++			switch h265.NALUType(nal) {
++			case h265.NALUTypeVPS:
++				v.vps = append(v.vps[:0], nal...)
++			case h265.NALUTypeSPS:
++				v.sps = append(v.sps[:0], nal...)
++			case h265.NALUTypePPS:
++				v.pps = append(v.pps[:0], nal...)
++			}
++		}
++	}
++	if v.sps == nil || v.pps == nil {
++		return nil
++	}
++	if codec == tutk.CodecH264 {
++		return h264.AVCCToCodec(append(v.sps, v.pps...))
++	}
++	if v.vps == nil {
++		return nil
++	}
++	return h265.AVCCToCodec(append(append(v.vps, v.sps...), v.pps...))
++}
++
++func probeV6(read func(<-chan time.Time) ([]byte, []byte, error), audio bool) ([]*core.Media, error) {
++	var sets v6Video
++	var video, sound *core.Codec
++	var timeout <-chan time.Time
++	frames := 0
++	for {
++		header, data, err := read(timeout)
++		if video != nil && errors.Is(err, os.ErrDeadlineExceeded) {
++			break
++		}
++		if err != nil {
++			return nil, fmt.Errorf("xiaomi/legacy: v6 media: %w", err)
++		}
++		if len(header) == 0 || len(data) == 0 {
++			continue
++		}
++		switch header[0] {
++		case tutk.CodecH264, tutk.CodecH265:
++			if video == nil {
++				video = sets.add(header[0], data)
++				if video == nil {
++					continue
++				}
++				if audio && sound == nil {
++					timer := time.NewTimer(time.Second)
++					defer timer.Stop()
++					timeout = timer.C
++				}
++			}
++			frames++
++		case tutk.CodecPCMA, codecXiaobaiPCMA:
++			sound = &core.Codec{Name: core.CodecPCMA, ClockRate: 8000}
++		case tutk.CodecPCML:
++			sound = &core.Codec{Name: core.CodecPCML, ClockRate: 8000}
++		case tutk.CodecAACLATM:
++			if len(data) >= 7 {
++				sound = aac.ADTSToCodec(data)
++				if sound != nil {
++					sound.PayloadType = core.PayloadTypeRAW
++				}
++			}
++		}
++		if video == nil {
++			continue
++		}
++		if audio && sound == nil && frames < 8 {
++			continue
++		}
++		break
++	}
++	medias := []*core.Media{{Kind: core.KindVideo, Direction: core.DirectionRecvonly, Codecs: []*core.Codec{video}}}
++	if audio && sound != nil {
++		medias = append(medias, &core.Media{Kind: core.KindAudio, Direction: core.DirectionRecvonly, Codecs: []*core.Codec{sound}})
++	}
++	return medias, nil
++}
+diff --git a/pkg/xiaomi/legacy/v6_test.go b/pkg/xiaomi/legacy/v6_test.go
+new file mode 100644
+index 0000000..70b5c2c
+--- /dev/null
++++ b/pkg/xiaomi/legacy/v6_test.go
+@@ -0,0 +1,273 @@
++package legacy
++
++import (
++	"bytes"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"io"
++	"net/url"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/core"
++	"github.com/AlexxIT/go2rtc/pkg/h264"
++	"github.com/AlexxIT/go2rtc/pkg/h265"
++	"github.com/AlexxIT/go2rtc/pkg/tutk"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
++)
++
++const (
++	v6TestURL = "xiaomi://192.168.1.8?model=chuangmi.camera.v6"
++	v6TestUID = "ABCDEFGHIJKLMNOPQRST"
++)
++
++func TestV6LegacyLogin(t *testing.T) {
++	if ModelXiaobaiV6 != "chuangmi.camera.v6" || Supported(ModelXiaobaiV6) {
++		t.Fatal("V6 must still try MISS before the legacy fallback")
++	}
++	public, private, err := crypto.GenerateKey()
++	if err != nil {
++		t.Fatal(err)
++	}
++	device, _, err := crypto.GenerateKey()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, mode := range []string{"password", "signed"} {
++		t.Run(mode, func(t *testing.T) {
++			q := url.Values{"uid": {v6TestUID}}
++			if mode == "password" {
++				q.Set("password", "test-password")
++			} else {
++				q.Set("client_public", hex.EncodeToString(public))
++				q.Set("client_private", hex.EncodeToString(private))
++				q.Set("device_public", hex.EncodeToString(device))
++				q.Set("sign", "test-signature")
++			}
++			stop := errors.New("test dial")
++			_, err := newClient(v6TestURL+"&"+q.Encode(), func(host, uid, user, password string) (*tutk.Conn, error) {
++				if host != "192.168.1.8" || uid != v6TestUID {
++					t.Fatal("client did not use the supplied LAN endpoint and UID")
++				}
++				if mode == "password" {
++					if user != "admin" || password != q.Get("password") {
++						t.Fatal("unexpected password login")
++					}
++				} else {
++					var login map[string]string
++					if json.Unmarshal([]byte(user), &login) != nil || password != "" ||
++						login["account"] != "admin" || login["public_key"] != q.Get("client_public") ||
++						login["sign"] != q.Get("sign") {
++						t.Fatal("unexpected signed login")
++					}
++				}
++				return nil, stop
++			})
++			if !errors.Is(err, stop) {
++				t.Fatalf("legacy dial not reached: %v", err)
++			}
++		})
++	}
++}
++
++func TestV6RejectsInvalidSourceBeforeDial(t *testing.T) {
++	const source = v6TestURL + "&uid=" + v6TestUID + "&password=test"
++	for name, raw := range map[string]string{
++		"cloud":                 source + "&p2p=cloud&p2p_race=1",
++		"relay":                 source + "&p2p=relay",
++		"playback":              source + "&playback=123456",
++		"invalid signature":     source + "&sign=bad",
++		"missing local address": "xiaomi://0.0.0.0?model=chuangmi.camera.v6&uid=test&password=test",
++		"public address":        "xiaomi://203.0.113.5?model=chuangmi.camera.v6&uid=test&password=test",
++		"missing UID":           v6TestURL + "&password=test",
++		"missing credentials":   v6TestURL + "&uid=" + v6TestUID,
++		"unknown model":         "xiaomi://192.168.1.8?model=other.camera.unknown&uid=" + v6TestUID + "&password=test",
++	} {
++		t.Run(name, func(t *testing.T) {
++			_, err := newClient(raw, func(_, _, _, _ string) (*tutk.Conn, error) {
++				t.Fatal("must not dial")
++				return nil, nil
++			})
++			if err == nil {
++				t.Fatal("expected an error")
++			}
++		})
++	}
++}
++
++func TestV6StartMedia(t *testing.T) {
++	for _, tc := range []struct {
++		name  string
++		audio bool
++		fail  uint32
++	}{
++		{"video only", false, 0},
++		{"video and audio", true, 0},
++		{"optional audio unavailable", true, cmdAudioStart},
++		{"video unavailable", true, cmdVideoStart},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			failed := errors.New("command failed")
++			var video, audio int
++			err := startV6(func(command uint32, payload []byte) error {
++				switch command {
++				case cmdVideoStart:
++					video++
++					if string(payload) != "{}" {
++						t.Fatalf("unexpected video start payload %q", payload)
++					}
++				case cmdAudioStart:
++					audio++
++				default:
++					t.Fatalf("unexpected command %x", command)
++				}
++				if command == tc.fail {
++					return failed
++				}
++				return nil
++			}, tc.audio)
++			if video != 1 || audio > 1 || !tc.audio && audio != 0 || tc.audio && tc.fail != cmdVideoStart && audio != 1 {
++				t.Fatalf("video commands=%d, audio commands=%d", video, audio)
++			}
++			if tc.fail == cmdVideoStart {
++				if !errors.Is(err, failed) {
++					t.Fatalf("video error lost: %v", err)
++				}
++			} else if err != nil {
++				t.Fatal(err)
++			}
++		})
++	}
++}
++
++type v6TestPacket struct {
++	codec byte
++	data  []byte
++}
++
++func v6TestProbe(t *testing.T, audio bool, packets ...v6TestPacket) []*core.Media {
++	t.Helper()
++	n := 0
++	medias, err := probeV6(func(_ <-chan time.Time) ([]byte, []byte, error) {
++		if n == len(packets) {
++			t.Fatalf("probe kept waiting after %d packets", n)
++		}
++		p := packets[n]
++		n++
++		header := make([]byte, 20)
++		header[0] = p.codec
++		return header, p.data, nil
++	}, audio)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return medias
++}
++
++func v6TestCodec(t *testing.T, medias []*core.Media, kind, name string) *core.Codec {
++	t.Helper()
++	for _, media := range medias {
++		if media.Kind == kind && len(media.Codecs) == 1 && media.Codecs[0].Name == name {
++			return media.Codecs[0]
++		}
++	}
++	t.Fatalf("missing %s codec %s", kind, name)
++	return nil
++}
++
++const (
++	v6SPS = "\x00\x00\x00\x01\x67\x64\x00\x33\xac\x15\x14\xa0\x28\x00\xf1\x90"
++	v6PPS = "\x00\x00\x00\x01\x68\xee\x3c\xb0"
++)
++
++func TestV6ProbeH264(t *testing.T) {
++	for name, packets := range map[string][]v6TestPacket{
++		"combined": {{tutk.CodecH264, []byte(v6SPS + v6PPS)}},
++		"separate": {{tutk.CodecH264, []byte(v6SPS)}, {tutk.CodecH264, []byte(v6PPS)}},
++	} {
++		t.Run(name, func(t *testing.T) {
++			medias := v6TestProbe(t, false, packets...)
++			codec := v6TestCodec(t, medias, core.KindVideo, core.CodecH264)
++			sps, pps := h264.GetParameterSet(codec.FmtpLine)
++			if len(medias) != 1 || string(sps) != v6SPS[4:] || string(pps) != v6PPS[4:] {
++				t.Fatalf("expected a single video track with both parameter sets: %v", medias)
++			}
++		})
++	}
++}
++
++func TestV6ProbeH265(t *testing.T) {
++	// Parameter sets from the Annex B tests in pkg/h264/annexb.
++	data, err := hex.DecodeString("0000000140010c01ffff01600000030090000003000003005dba0240" +
++		"0000000142010101600000030090000003000003005da00280802d165bab930bc05a7080000003008000000c04" +
++		"000000014401c1718312")
++	if err != nil {
++		t.Fatal(err)
++	}
++	medias := v6TestProbe(t, false, v6TestPacket{tutk.CodecH265, data})
++	codec := v6TestCodec(t, medias, core.KindVideo, core.CodecH265)
++	vps, sps, pps := h265.GetParameterSet(codec.FmtpLine)
++	sets := bytes.Split(data, []byte{0, 0, 0, 1})
++	if len(medias) != 1 || !bytes.Equal(vps, sets[1]) || !bytes.Equal(sps, sets[2]) || !bytes.Equal(pps, sets[3]) {
++		t.Fatalf("expected a single video track with VPS, SPS and PPS: %v", medias)
++	}
++}
++
++func TestV6ProbeAudio(t *testing.T) {
++	video := v6TestPacket{tutk.CodecH264, []byte(v6SPS + v6PPS)}
++	audio := v6TestPacket{tutk.CodecPCMA, make([]byte, 160)}
++	for _, packets := range [][]v6TestPacket{{video, audio}, {audio, video}} {
++		medias := v6TestProbe(t, true, packets...)
++		v6TestCodec(t, medias, core.KindAudio, core.CodecPCMA)
++		v6TestCodec(t, medias, core.KindVideo, core.CodecH264)
++	}
++}
++
++func TestV6ProbeWithoutAudioIsBounded(t *testing.T) {
++	packets := []v6TestPacket{{tutk.CodecH264, []byte(v6SPS + v6PPS + "\x00\x00\x01\x65\x88")}}
++	for len(packets) < 8 {
++		packets = append(packets, v6TestPacket{tutk.CodecH264, []byte{0, 0, 1, 0x41, 0x80}})
++	}
++	medias := v6TestProbe(t, true, packets...)
++	if len(medias) != 1 {
++		t.Fatalf("expected video without audio: %v", medias)
++	}
++	v6TestCodec(t, medias, core.KindVideo, core.CodecH264)
++}
++
++func TestV6ProbeKeepsVideoOnOptionalAudioTimeout(t *testing.T) {
++	var reads int
++	medias, err := probeV6(func(timeout <-chan time.Time) ([]byte, []byte, error) {
++		reads++
++		if reads == 1 && timeout == nil {
++			return []byte{tutk.CodecH264}, []byte(v6SPS + v6PPS), nil
++		}
++		if timeout == nil {
++			t.Fatal("optional audio wait has no timeout")
++		}
++		return nil, nil, os.ErrDeadlineExceeded
++	}, true)
++	if err != nil || len(medias) != 1 || reads != 2 {
++		t.Fatalf("expected video with no late audio: %v %v", medias, err)
++	}
++}
++
++func TestV6ProbeIgnoresEmptyData(t *testing.T) {
++	var reads int
++	_, err := probeV6(func(_ <-chan time.Time) ([]byte, []byte, error) {
++		reads++
++		switch reads {
++		case 1:
++			return nil, nil, nil
++		case 2:
++			return []byte{tutk.CodecH264}, nil, nil
++		default:
++			return nil, nil, io.EOF
++		}
++	}, false)
++	if err == nil {
++		t.Fatal("empty packets cannot produce a video track")
++	}
++}
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..3282653 100644
+index 3113632..ec232d9 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
 @@ -4,10 +4,17 @@ import (
@@ -969,7 +1869,7 @@ index 3113632..3282653 100644
  	"time"
  
  	"github.com/AlexxIT/go2rtc/pkg/tutk"
-@@ -55,7 +62,48 @@ func NewClient(rawURL string) (*Client, error) {
+@@ -55,7 +62,49 @@ func NewClient(rawURL string) (*Client, error) {
  	var conn Conn
  	switch s := query.Get("vendor"); s {
  	case "cs2":
@@ -977,8 +1877,7 @@ index 3113632..3282653 100644
 +		// p2p=cloud: the camera is not on our LAN. Ask the CS2 rendezvous
 +		// servers from init_string where it is, then punch it. p2p_race=1 also
 +		// starts the relay handshake and returns whichever path first proves it
-+		// has the camera. Without the flag everything stays on the LAN handshake
-+		// (backward compatible).
++		// has the camera. Otherwise only use the requested transport.
 +		if query.Get("p2p") == "cloud" || query.Get("p2p") == "relay" {
 +			// init_string can be empty or stale for a regional account. Keep
 +			// the returned servers first and append the app's fixed fallback
@@ -1013,17 +1912,31 @@ index 3113632..3282653 100644
 +				query.Get("transport"),
 +				query.Get("p2p_race") == "1",
 +			)
++		} else if query.Get("quick_lan") == "1" {
++			conn, err = cs2.DialLAN(u.Host, query.Get("transport"), query.Get("p2p_id"))
 +		} else {
 +			conn, err = cs2.Dial(u.Host, query.Get("transport"))
 +		}
  	case "tutk":
  		conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
  	default:
-@@ -72,13 +120,88 @@ func NewClient(rawURL string) (*Client, error) {
+@@ -72,13 +121,100 @@ func NewClient(rawURL string) (*Client, error) {
  		return nil, err
  	}
  
 -	return &Client{Conn: conn, key: key, model: model}, nil
++	// A successful carrier handshake alone doesn't prove that the device
++	// accepted the login. Log only the actual route, once per authenticated session.
++	if cs, ok := conn.(*cs2.Conn); ok {
++		route := "lan"
++		if cs.Protocol() == "cs2+relay" {
++			route = "relay"
++		} else if query.Get("p2p") == "cloud" {
++			route = "punch"
++		}
++		fmt.Printf("cs2: authenticated route=%s\n", route)
++	}
++
 +	id := query.Get("did") // the recordings cache key: the camera (the app knows its did)
 +	if id == "" {
 +		id = query.Get("uid")
@@ -1109,7 +2022,16 @@ index 3113632..3282653 100644
  }
  
  const (
-@@ -193,6 +316,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+@@ -101,6 +237,8 @@ const (
+ 	cmdDevInfoRes        = 0x111
+ 	cmdMotorReq          = 0x112
+ 	cmdMotorRes          = 0x113
++	cmdZoomReq           = 0x212
++	cmdZoomRes           = 0x213
+ 	cmdEncoded           = 0x1001
+ )
+ 
+@@ -193,6 +331,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
  	return c.WriteCommand(data)
  }
  
@@ -1371,7 +2293,7 @@ index 3113632..3282653 100644
  func (c *Client) StopMedia() error {
  	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
  	return c.WriteCommand(data)
-@@ -203,17 +581,33 @@ func (c *Client) StartAudio() error {
+@@ -203,17 +596,42 @@ func (c *Client) StartAudio() error {
  	return c.WriteCommand(data)
  }
  
@@ -1381,6 +2303,15 @@ index 3113632..3282653 100644
 +func (c *Client) Motor(operation int) error {
 +	data := binary.BigEndian.AppendUint32(nil, cmdMotorReq)
 +	data = fmt.Appendf(data, `{"operation":%d}`, operation)
++	return c.WriteCommand(data)
++}
++
++// Zoom sets the lens zoom of cameras that carry one: value is zoom ×10
++// (10 = 1x, 30 = 3x). Same channel as Motor: it rides the session the stream
++// already holds. Cameras without a zoom lens ignore the command.
++func (c *Client) Zoom(value int) error {
++	data := binary.BigEndian.AppendUint32(nil, cmdZoomReq)
++	data = fmt.Appendf(data, `{"value":%d}`, value)
 +	return c.WriteCommand(data)
 +}
 +
@@ -1407,10 +2338,21 @@ index 3113632..3282653 100644
  	}
  	return 0
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
-index 2c1b395..d834e98 100644
+index 2c1b395..3a4e25a 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
 +++ b/pkg/xiaomi/miss/cs2/conn.go
-@@ -17,26 +17,38 @@ func Dial(host, transport string) (*Conn, error) {
+@@ -13,30 +13,48 @@ import (
+ )
+ 
+ func Dial(host, transport string) (*Conn, error) {
+-	conn, err := handshake(host, transport)
++	return DialLAN(host, transport, "")
++}
++
++// DialLAN uses a short discovery window only when the caller permits fallback
++// and negotiation returned an identifier that the remote paths can actually use.
++func DialLAN(host, transport, fallbackID string) (*Conn, error) {
++	conn, err := handshake(host, transport, fallbackID)
  	if err != nil {
  		return nil, err
  	}
@@ -1454,7 +2396,7 @@ index 2c1b395..d834e98 100644
  	seqCh3 uint16
  
  	channels [4]*dataChannel
-@@ -57,12 +69,11 @@ const (
+@@ -57,20 +75,29 @@ const (
  	msgDrwAck    = 0xD1
  	msgPing      = 0xE0
  	msgPong      = 0xE1
@@ -1465,11 +2407,40 @@ index 2c1b395..d834e98 100644
  
 -func handshake(host, transport string) (net.Conn, error) {
 -	conn, err := newUDPConn(host, 32108)
-+func handshake(host, transport string) (net.Conn, error) {	conn, err := newUDPConn(host, 32108)
++func handshake(host, transport, fallbackID string) (net.Conn, error) {
++	budget, retry := 5*time.Second, time.Second
++	quick := false
++	if fallbackID != "" {
++		if _, err := p2pIDBlock(fallbackID); err == nil {
++			quick = true
++			budget, retry = 1200*time.Millisecond, 350*time.Millisecond
++		}
++	}
++	conn, err := newUDPConn(host, 32108, quick)
  	if err != nil {
  		return nil, err
  	}
-@@ -106,9 +117,23 @@ func handshake(host, transport string) (net.Conn, error) {
+ 
+-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
++	deadline := time.Now().Add(budget)
++	_ = conn.SetDeadline(deadline)
+ 
+ 	req := []byte{magic, msgLanSearch, 0, 0}
+-	res, err := conn.(*udpConn).WriteUntil(req, func(res []byte) bool {
++	res, err := conn.writeUntil(req, deadline, retry, func(res []byte) bool {
+ 		return res[1] == msgPunchPkt
+ 	})
+ 	if err != nil {
+@@ -87,7 +114,7 @@ func handshake(host, transport string) (net.Conn, error) {
+ 		msgTCP = msgP2PRdyTCP
+ 	}
+ 
+-	res, err = conn.(*udpConn).WriteUntil(res, func(res []byte) bool {
++	res, err = conn.writeUntil(res, deadline, retry, func(res []byte) bool {
+ 		return res[1] == msgUDP || res[1] == msgTCP
+ 	})
+ 	if err != nil {
+@@ -106,13 +133,27 @@ func handshake(host, transport string) (net.Conn, error) {
  	return conn, nil
  }
  
@@ -1493,7 +2464,22 @@ index 2c1b395..d834e98 100644
  		c.channels[2].Close()
  	}()
  
-@@ -131,6 +156,13 @@ func (c *Conn) worker() {
+-	var keepaliveTS time.Time // only for TCP
++	var keepaliveTS time.Time
+ 
+ 	buf := make([]byte, 1200)
+ 
+@@ -122,6 +163,9 @@ func (c *Conn) worker() {
+ 			c.err = fmt.Errorf("%s: %w", "cs2", err)
+ 			return
+ 		}
++		if n < 4 || (buf[1] == msgDrw && n < 8) {
++			continue
++		}
+ 
+ 		// 0  f1d0  magic
+ 		// 2  005d  size = total size + 4
+@@ -131,16 +175,23 @@ func (c *Conn) worker() {
  		switch buf[1] {
  		case msgDrw:
  			ch := buf[5]
@@ -1506,8 +2492,25 @@ index 2c1b395..d834e98 100644
 +			}
  			channel := c.channels[ch]
  
- 			if c.isTCP {
-@@ -163,7 +195,10 @@ func (c *Conn) worker() {
+-			if c.isTCP {
+-				// For TCP we should send ping every second to keep connection alive.
+-				// Based on PCAP analysis: official Mi Home app sends PING every ~1s.
+-				if now := time.Now(); now.After(keepaliveTS) {
+-					_, _ = c.Conn.Write([]byte{magic, msgPing, 0, 0})
+-					keepaliveTS = now.Add(time.Second)
+-				}
++			// Keep both UDP and TCP sessions alive while media is arriving.
++			// Packet acknowledgments don't replace the session heartbeat.
++			if now := time.Now(); !now.Before(keepaliveTS) {
++				_, _ = c.Conn.Write([]byte{magic, msgPing, 0, 0})
++				keepaliveTS = now.Add(time.Second)
++			}
+ 
++			if c.isTCP {
+ 				err = channel.Push(buf[8:n])
+ 			} else {
+ 				var pushed int
+@@ -163,7 +214,10 @@ func (c *Conn) worker() {
  
  		case msgPing:
  			_, _ = c.Conn.Write([]byte{magic, msgPong, 0, 0})
@@ -1519,7 +2522,7 @@ index 2c1b395..d834e98 100644
  		case msgDrwAck: // only for UDP
  			if c.cmdAck != nil {
  				c.cmdAck()
-@@ -175,6 +210,9 @@ func (c *Conn) worker() {
+@@ -175,6 +229,9 @@ func (c *Conn) worker() {
  }
  
  func (c *Conn) Protocol() string {
@@ -1529,7 +2532,7 @@ index 2c1b395..d834e98 100644
  	if c.isTCP {
  		return "cs2+tcp"
  	}
-@@ -216,6 +254,11 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+@@ -216,6 +273,11 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
  
  	var repeat atomic.Int32
  	repeat.Store(5)
@@ -1541,7 +2544,7 @@ index 2c1b395..d834e98 100644
  
  	timeout := time.NewTicker(time.Second)
  	defer timeout.Stop()
-@@ -242,6 +285,33 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+@@ -242,6 +304,33 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
  
  const hdrSize = 32
  
@@ -1575,7 +2578,7 @@ index 2c1b395..d834e98 100644
  func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
  	data, ok := c.channels[2].Pop()
  	if !ok {
-@@ -265,7 +335,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
+@@ -265,7 +354,9 @@ func (c *Conn) WritePacket(hdr, payload []byte) error {
  	c.seqCh3++
  	binary.BigEndian.PutUint32(req[8:], n)
  	copy(req[offset:], hdr)
@@ -1586,6 +2589,262 @@ index 2c1b395..d834e98 100644
  
  	_, err := c.Conn.Write(req)
  	return err
+@@ -297,18 +388,68 @@ func marshalCmd(channel byte, seq uint16, cmd uint32, payload []byte) []byte {
+ 	return req
+ }
+ 
+-func newUDPConn(host string, port int) (net.Conn, error) {
+-	// We using raw net.UDPConn, because RemoteAddr should be changed during handshake.
+-	conn, err := net.ListenUDP("udp", nil)
++// Only pin the source if there is a single usable IPv4 address on the camera's
++// subnet. Ambiguous VPNs and overlapping LANs keep the normal routing policy.
++func uniqueLANSource(target net.IP, addrs []net.Addr) net.IP {
++	var source net.IP
++	for _, a := range addrs {
++		link, ok := a.(*net.IPNet)
++		if !ok || !link.Contains(target) {
++			continue
++		}
++		ip := link.IP.To4()
++		if ip == nil || !ip.IsPrivate() || ip.Equal(target) {
++			continue
++		}
++		if source != nil {
++			return nil
++		}
++		source = ip
++	}
++	return source
++}
++
++func lanSource(target net.IP) net.IP {
++	if target.To4() == nil || !target.IsPrivate() {
++		return nil
++	}
++	interfaces, err := net.Interfaces()
+ 	if err != nil {
+-		return nil, err
++		return nil
+ 	}
++	var candidates []net.Addr
++	for _, iface := range interfaces {
++		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
++			continue
++		}
++		addrs, err := iface.Addrs()
++		if err != nil {
++			return nil
++		}
++		candidates = append(candidates, addrs...)
++	}
++	return uniqueLANSource(target, candidates)
++}
+ 
++func newUDPConn(host string, port int, quick bool) (*udpConn, error) {
+ 	addr, err := net.ResolveUDPAddr("udp", host)
+ 	if err != nil {
+ 		addr = &net.UDPAddr{IP: net.ParseIP(host), Port: port}
+ 	}
+ 
++	// Keep the socket unconnected because the camera can change ports.
++	if quick {
++		if source := lanSource(addr.IP); source != nil {
++			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: source})
++			if err == nil {
++				return &udpConn{UDPConn: conn, addr: addr}, nil
++			}
++		}
++	}
++	conn, err := net.ListenUDP("udp", nil)
++	if err != nil {
++		return nil, err
++	}
+ 	return &udpConn{UDPConn: conn, addr: addr}, nil
+ }
+ 
+@@ -325,7 +466,7 @@ func (c *udpConn) Read(b []byte) (n int, err error) {
+ 			return 0, err
+ 		}
+ 
+-		if string(addr.IP) == string(c.addr.IP) || n >= 8 {
++		if addr.IP.Equal(c.addr.IP) || n >= 8 {
+ 			//log.Printf("<- %x", b[:n])
+ 			return
+ 		}
+@@ -341,30 +482,33 @@ func (c *udpConn) RemoteAddr() net.Addr {
+ 	return c.addr
+ }
+ 
+-func (c *udpConn) WriteUntil(req []byte, ok func(res []byte) bool) ([]byte, error) {
+-	var t *time.Timer
+-	t = time.AfterFunc(1, func() {
+-		if _, err := c.Write(req); err == nil && t != nil {
+-			t.Reset(time.Second)
+-		}
+-	})
+-	defer t.Stop()
+-
++// Send and receive on the same goroutine: no retry can run after a response
++// changes the peer port. Both phases share the original absolute deadline.
++func (c *udpConn) writeUntil(req []byte, deadline time.Time, retry time.Duration, ok func(res []byte) bool) ([]byte, error) {
+ 	buf := make([]byte, 1200)
+-
+ 	for {
+-		n, addr, err := c.UDPConn.ReadFromUDP(buf)
+-		if err != nil {
++		if _, err := c.Write(req); err != nil {
+ 			return nil, err
+ 		}
+-
+-		if string(addr.IP) != string(c.addr.IP) || n < 16 {
+-			continue // skip messages from another IP
++		next := time.Now().Add(retry)
++		if next.After(deadline) {
++			next = deadline
+ 		}
+-
+-		if ok(buf[:n]) {
+-			c.addr.Port = addr.Port
+-			return buf[:n], nil
++		if err := c.SetReadDeadline(next); err != nil {
++			return nil, err
++		}
++		for {
++			n, addr, err := c.UDPConn.ReadFromUDP(buf)
++			if err != nil {
++				if e, ok := err.(net.Error); ok && e.Timeout() && time.Now().Before(deadline) {
++					break
++				}
++				return nil, err
++			}
++			if addr.IP.Equal(c.addr.IP) && n >= 16 && ok(buf[:n]) {
++				c.addr.Port = addr.Port
++				return buf[:n], nil
++			}
+ 		}
+ 	}
+ }
+diff --git a/pkg/xiaomi/miss/cs2/conn_test.go b/pkg/xiaomi/miss/cs2/conn_test.go
+new file mode 100644
+index 0000000..2da2fe9
+--- /dev/null
++++ b/pkg/xiaomi/miss/cs2/conn_test.go
+@@ -0,0 +1,115 @@
++package cs2
++
++import (
++	"net"
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestUniqueLANSource(t *testing.T) {
++	target := net.ParseIP("192.168.2.3")
++	lan := &net.IPNet{IP: net.IPv4(192, 168, 2, 6).To4(), Mask: net.CIDRMask(24, 32)}
++	vpn := &net.IPNet{IP: net.IPv4(198, 18, 0, 1), Mask: net.CIDRMask(15, 32)}
++	second := &net.IPNet{IP: net.IPv4(192, 168, 2, 100), Mask: net.CIDRMask(24, 32)}
++	if got := uniqueLANSource(target, []net.Addr{vpn, lan}); !got.Equal(lan.IP) {
++		t.Fatalf("got %v instead of the unique on-link source", got)
++	}
++	for _, addrs := range [][]net.Addr{{vpn}, {lan, second}} {
++		if got := uniqueLANSource(target, addrs); got != nil {
++			t.Fatalf("expected system routing, got %v", got)
++		}
++	}
++}
++
++func TestLANDiscoveryBudget(t *testing.T) {
++	for _, tc := range []struct {
++		name, fallbackID string
++		budget           time.Duration
++	}{
++		{"no fallback", "", 5 * time.Second},
++		{"invalid ID", "invalid", 5 * time.Second},
++		{"quick", "TEST-1-CHECK", 1200 * time.Millisecond},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer peer.Close()
++			start := time.Now()
++			_, err = handshake(peer.LocalAddr().String(), "udp", tc.fallbackID)
++			if e, ok := err.(net.Error); !ok || !e.Timeout() {
++				t.Fatalf("expected a silent peer timeout, got %v", err)
++			}
++			if elapsed := time.Since(start); elapsed < tc.budget-50*time.Millisecond || elapsed > tc.budget+time.Second {
++				t.Fatalf("elapsed %s, expected %s", elapsed, tc.budget)
++			}
++			if tc.budget < 5*time.Second {
++				// Even in the short window a lost first packet can be retried twice.
++				_ = peer.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
++				for range 3 {
++					var pkt [4]byte
++					if _, _, err := peer.ReadFromUDP(pkt[:]); err != nil || pkt[1] != msgLanSearch {
++						t.Fatalf("missing discovery probe: %v", err)
++					}
++				}
++			}
++		})
++	}
++}
++
++func TestLANReplyFromNewPort(t *testing.T) {
++	// udp4 returns a four-byte peer IP, net.ParseIP returns a mapped IPv4.
++	listen := func() *net.UDPConn {
++		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Cleanup(func() { _ = conn.Close() })
++		return conn
++	}
++	discovery, session, client := listen(), listen(), listen()
++	dest := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: discovery.LocalAddr().(*net.UDPAddr).Port}
++	c := &udpConn{UDPConn: client, addr: dest}
++	reply := make([]byte, 24)
++	reply[0], reply[1], reply[3] = magic, msgPunchPkt, 20
++	if _, err := session.WriteToUDP(reply, client.LocalAddr().(*net.UDPAddr)); err != nil {
++		t.Fatal(err)
++	}
++	_, err := c.writeUntil([]byte{magic, msgLanSearch, 0, 0}, time.Now().Add(time.Second), time.Second,
++		func(res []byte) bool { return res[1] == msgPunchPkt })
++	if err != nil || c.RemoteAddr().String() != session.LocalAddr().String() {
++		t.Fatalf("failed to follow IPv4 session endpoint: %v", err)
++	}
++}
++
++func TestUDPHeartbeat(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		local, peer := net.Pipe()
++		defer local.Close()
++		defer peer.Close()
++		_ = peer.SetDeadline(time.Now().Add(3 * time.Second))
++		newConn(local)
++		expect := func(kind byte) {
++			t.Helper()
++			var reply [10]byte
++			if _, err := peer.Read(reply[:]); err != nil || reply[1] != kind {
++				t.Fatalf("expected %x, got %x, err=%v", kind, reply, err)
++			}
++		}
++		for seq := range 3 {
++			if seq == 2 {
++				time.Sleep(time.Second)
++			}
++			if _, err := peer.Write([]byte{magic, msgDrw, 0, 4, magicDrw, 2, 0, byte(seq)}); err != nil {
++				t.Fatal(err)
++			}
++			if seq != 1 {
++				expect(msgPing)
++			}
++			expect(msgDrwAck)
++		}
++	})
++}
 diff --git a/pkg/xiaomi/miss/cs2/relay.go b/pkg/xiaomi/miss/cs2/relay.go
 new file mode 100644
 index 0000000..4875124
@@ -3268,7 +4527,7 @@ index 0000000..e8299bf
 +	return out, true
 +}
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index dcea284..593f6b7 100644
+index dcea284..a617700 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
 @@ -26,7 +26,17 @@ func Dial(rawURL string) (core.Producer, error) {
@@ -3290,7 +4549,7 @@ index dcea284..593f6b7 100644
  	if err != nil {
  		_ = client.Close()
  		return nil, err
-@@ -52,6 +62,14 @@ func Dial(rawURL string) (core.Producer, error) {
+@@ -52,6 +62,21 @@ func Dial(rawURL string) (core.Producer, error) {
  	}, nil
  }
  
@@ -3302,16 +4561,28 @@ index dcea284..593f6b7 100644
 +	return p.client.SDEvents(day, timeout)
 +}
 +
++// ContinuePlayback rolls the session this producer already holds onto another recording,
++// so a player can walk from one SD file into the next without dialing a second session
++// (these cameras keep a single P2P session and would drop the first one).
++func (p *Producer) ContinuePlayback(start, speed, channel string) error {
++	return p.client.StartPlayback(start, speed, channel)
++}
++
  func probe(client *Client, audio bool) ([]*core.Media, error) {
  	_ = client.SetDeadline(time.Now().Add(15 * time.Second))
  
-@@ -198,6 +216,11 @@ func (p *Producer) Stop() error {
+@@ -198,6 +223,16 @@ func (p *Producer) Stop() error {
  	return p.Connection.Stop()
  }
  
 +// Motor moves the camera behind this producer one step over its live session.
 +func (p *Producer) Motor(operation int) error {
 +	return p.client.Motor(operation)
++}
++
++// Zoom sets the lens zoom behind this producer over its live session (value = zoom ×10).
++func (p *Producer) Zoom(value int) error {
++	return p.client.Zoom(value)
 +}
 +
  // TimeToRTP convert time in milliseconds to RTP time

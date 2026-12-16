@@ -34,7 +34,8 @@ const DEVICE_SCALE_MAX = 1.6;
 /** 光晕按这套基准折算成屏幕大小，按钮底托缩放后不再跟着一起胀大。 */
 const HALO_REFERENCE = 0.44;
 /** 图标按 24 格圆角线性规范绘制（参考 Kubai Icons 线性风格），线宽统一，底托与图标之间只留很小的呼吸位。 */
-const ICON_SCALE = 56 / 24;
+const ICON_GRID = 24;
+const ICON_SCALE = 56 / ICON_GRID;
 const ICON_STROKE = 1.8;
 /** 毛玻璃底图：半分辨率抓屏再整体模糊一次，按钮只负责裁切。 */
 const FROST_SCALE = 0.4;
@@ -456,16 +457,11 @@ function makeIconTexture(icon: string, on: boolean, night: boolean): THREE.Canva
 
   ctx.save();
   ctx.translate(c, c);
-  // 24 格坐标按 56/24 放大到纹理里，线宽保持 1.1 格。
+  // 24 格坐标按 56/24 放大到纹理里，线宽保持 1.8 格。
   ctx.scale(ICON_SCALE, ICON_SCALE);
-  ctx.translate(-12, -12);
-  ctx.strokeStyle = iconColor;
-  ctx.fillStyle = iconColor;
-  ctx.lineWidth = ICON_STROKE;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.translate(-ICON_GRID / 2, -ICON_GRID / 2);
 
-  drawGlyphShape(ctx, icon);
+  drawGlyphCentered(ctx, icon, iconColor);
 
   ctx.restore();
 
@@ -510,6 +506,24 @@ function drawGlyphShape(ctx: CanvasRenderingContext2D, icon: string): void {
     case 'Appliance':
       drawAppliance(ctx);
       break;
+    case 'Projector':
+      drawProjector(ctx);
+      break;
+    case 'Screen':
+      drawScreen(ctx);
+      break;
+    case 'Computer':
+      drawComputer(ctx);
+      break;
+    case 'Tv':
+      drawTv(ctx);
+      break;
+    case 'AirPurifier':
+      drawAirPurifier(ctx);
+      break;
+    case 'Socket':
+      drawSocket(ctx);
+      break;
     default:
       drawDot(ctx);
   }
@@ -531,12 +545,79 @@ function paintGlyph(canvas: HTMLCanvasElement, icon: string, color: string): voi
   ctx.save();
   ctx.translate(c, c);
   ctx.scale(ICON_SCALE, ICON_SCALE);
-  ctx.translate(-12, -12);
+  ctx.translate(-ICON_GRID / 2, -ICON_GRID / 2);
+  drawGlyphCentered(ctx, icon, color);
+  ctx.restore();
+}
+
+/** 图标墨迹在 24 格里的外接框；每个图标量一次缓存，纹理和网页按钮共用同一份。 */
+const glyphBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
+
+/**
+ * 手写的图标着墨中心并不都落在 12,12：吊灯偏上，空调和窗帘偏下。
+ * 先按 4 倍比例试画一遍量出非透明像素的外接框，画的时候整体挪到位，
+ * 所有设备按钮的图标才会稳稳落在圆心，而不是各自歪上一两个像素。
+ */
+function glyphBox(icon: string): { x: number; y: number; w: number; h: number } {
+  const cached = glyphBoxes.get(icon);
+  if (cached) return cached;
+
+  const scale = 4;
+  const pad = 6;
+  const size = Math.ceil((ICON_GRID + pad * 2) * scale);
+  const probe = document.createElement('canvas');
+  probe.width = size;
+  probe.height = size;
+  const ctx = probe.getContext('2d')!;
+  ctx.save();
+  ctx.translate(pad * scale, pad * scale);
+  ctx.scale(scale, scale);
+  ctx.strokeStyle = '#fff';
+  ctx.fillStyle = '#fff';
+  ctx.lineWidth = ICON_STROKE;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  drawGlyphShape(ctx, icon);
+  ctx.restore();
+
+  const pixels = ctx.getImageData(0, 0, size, size).data;
+  let minX = size;
+  let minY = size;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      if (pixels[(y * size + x) * 4 + 3] <= 8) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  const box =
+    maxX < 0
+      ? { x: 0, y: 0, w: ICON_GRID, h: ICON_GRID }
+      : {
+          x: minX / scale - pad,
+          y: minY / scale - pad,
+          w: (maxX - minX + 1) / scale,
+          h: (maxY - minY + 1) / scale,
+        };
+  glyphBoxes.set(icon, box);
+  return box;
+}
+
+/** 在「24 格中心 = 0,0」的画布上画图标，并按实测墨迹把中心扶正。 */
+function drawGlyphCentered(ctx: CanvasRenderingContext2D, icon: string, color: string): void {
+  const box = glyphBox(icon);
+  ctx.save();
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineWidth = ICON_STROKE;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  ctx.translate(ICON_GRID / 2 - (box.x + box.w / 2), ICON_GRID / 2 - (box.y + box.h / 2));
   drawGlyphShape(ctx, icon);
   ctx.restore();
 }
@@ -633,6 +714,54 @@ function drawAppliance(ctx: CanvasRenderingContext2D): void {
 
 function drawDot(ctx: CanvasRenderingContext2D): void {
   fillCircle(ctx, 12, 12, 2.5);
+}
+
+function drawProjector(ctx: CanvasRenderingContext2D): void {
+  // 投影仪：机身 + 右侧镜头 + 三道光
+  strokeBox(ctx, 2, 8, 12, 8, 2.5);
+  strokeCircle(ctx, 15.5, 12, 2.4);
+  fillCircle(ctx, 15.5, 12, 1);
+  strokeLine(ctx, 18.5, 9, 21, 6.5);
+  strokeLine(ctx, 18.5, 12, 21.5, 12);
+  strokeLine(ctx, 18.5, 15, 21, 17.5);
+}
+
+function drawScreen(ctx: CanvasRenderingContext2D): void {
+  // 幕布：上沿卷轴 + 幕面 + 一根支杆
+  strokeLine(ctx, 3, 4, 21, 4);
+  strokeBox(ctx, 4, 5, 16, 12, 1.5);
+  strokeLine(ctx, 12, 17, 12, 21);
+}
+
+function drawComputer(ctx: CanvasRenderingContext2D): void {
+  // 电脑：屏幕 + 支架
+  strokeBox(ctx, 3, 3, 18, 12, 2);
+  strokeLine(ctx, 9, 20, 15, 20);
+  strokeLine(ctx, 12, 15, 12, 20);
+}
+
+function drawTv(ctx: CanvasRenderingContext2D): void {
+  // 电视：宽屏 + 底座
+  strokeBox(ctx, 2, 5, 20, 12, 2);
+  strokeLine(ctx, 7, 20, 17, 20);
+  strokeLine(ctx, 12, 17, 12, 20);
+}
+
+function drawAirPurifier(ctx: CanvasRenderingContext2D): void {
+  // 空气净化器：立式机身 + 三道出风格栅 + 底部指示灯
+  strokeBox(ctx, 5, 2, 14, 20, 3);
+  strokeLine(ctx, 7.5, 7, 16.5, 7);
+  strokeLine(ctx, 7.5, 11, 16.5, 11);
+  strokeLine(ctx, 7.5, 15, 16.5, 15);
+  fillCircle(ctx, 12, 19, 0.9);
+}
+
+function drawSocket(ctx: CanvasRenderingContext2D): void {
+  // 插座：面板 + 两个插孔 + 地线孔
+  strokeBox(ctx, 4, 4, 16, 16, 3);
+  strokeLine(ctx, 9.5, 8.5, 9.5, 11);
+  strokeLine(ctx, 14.5, 8.5, 14.5, 11);
+  strokeLine(ctx, 12, 14.5, 12, 17);
 }
 
 function strokePath(ctx: CanvasRenderingContext2D, d: string): void {

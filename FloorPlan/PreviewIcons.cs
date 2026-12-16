@@ -95,6 +95,11 @@ public static class PreviewIcons
         "A2,2 0 0 1 5.5,18.5 V12.5 A2,2 0 0 1 7.5,10.5 Z " +
         "M8.5,10.5 V7.5 A3.5,3.5 0 0 1 15.5,7.5 V10.5 M12,14.2 V16.8";
 
+    // 家具体验馆：一座陈列架，两根立杆 + 三层横板，上面摆着两件展品
+    private const string PanelGallery =
+        "M5,3.5 V20.5 M19,3.5 V20.5 M5,9 H19 M5,15 H19 " +
+        "M9,9 V6.5 M14.5,9 V5.5 M11.5,15 V12.5";
+
     // ===================== 设备点位 =====================
 
     // 空调：壁挂机机身 + 出风口 + 两道风
@@ -172,6 +177,7 @@ public static class PreviewIcons
     private static readonly Geometry PanelCubeGeometry = Center(Geometry.Parse(PanelCube), 4, 3.2, 20, 20.8);
     private static readonly Geometry PanelHeightGeometry = Center(Geometry.Parse(PanelHeight), 5, 4, 19, 20);
     private static readonly Geometry PanelLock25DGeometry = Center(Geometry.Parse(PanelLock25D), 5.5, 7, 18.5, 20.5);
+    private static readonly Geometry PanelGalleryGeometry = Center(Geometry.Parse(PanelGallery), 5, 3.5, 19, 20.5);
     private static readonly Geometry BackGeometry = Center(Geometry.Parse(Back), 8.75, 5.5, 15.25, 18.5);
 
     // ---- 设备点位 ----
@@ -203,6 +209,7 @@ public static class PreviewIcons
     public static Geometry PanelCubeIcon => PanelCubeGeometry;
     public static Geometry PanelHeightIcon => PanelHeightGeometry;
     public static Geometry PanelLock25DIcon => PanelLock25DGeometry;
+    public static Geometry PanelGalleryIcon => PanelGalleryGeometry;
     public static Geometry BackIcon => BackGeometry;
 
     /// <summary>平面上的设备点位图标；未知类型落到方框减号，不硬编一个不存在的形状。</summary>

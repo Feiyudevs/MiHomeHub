@@ -20,7 +20,7 @@ namespace MiHomeHub.Services;
 /// 同一个摄像头在哪儿点「放大」都回到同一扇已开的窗，不会重复解一路。
 /// </para>
 /// </summary>
-/// <summary>告警迷你窗里那两行字（顶上名字 / 底上时间与事件）和「查看详情」的去处。</summary>
+/// <summary>告警迷你窗下沿那一行（摄像头名字 + 时间与事件）和「查看详情」的去处。</summary>
 public sealed record CameraAlertNotice(string Head, string Body, Action? Detail);
 
 public static class CameraPlayerHost
@@ -35,14 +35,14 @@ public static class CameraPlayerHost
     public static int Count => Windows.Count;
 
     /// <summary>
-    /// 打开（或唤起）这台摄像头的窗。已经在开着就只激活、不重开。
+    /// 打开（或唤起）这台摄像头的窗。后续告警复用迷你窗，更新事件并按需重试。
     /// 调用方负责把自己那边的小画面停掉，避免同一个摄像头解两路。
     /// <paramref name="startMuted"/> 为空时按全局「打开时静音」；从监控大屏放大时传这一格当前的状态。
     /// <paramref name="secondLens"/> 从大屏「镜头 2」那格放大时传 true：窗里就播第二颗镜头。
     /// <paramref name="alert"/> 非空时按告警迷你窗开：小尺寸、只留画面 + 一行事件 + 查看详情。
     /// </summary>
     public static void Open(MainViewModel main, MijiaDevice device, bool? startMuted = null, bool secondLens = false,
-        CameraAlertNotice? alert = null, CameraLinkMode linkMode = CameraLinkMode.Auto)
+        CameraAlertNotice? alert = null)
     {
         if (string.IsNullOrEmpty(device.Did)) return;
 
@@ -50,8 +50,23 @@ public static class CameraPlayerHost
         // 窗里两扇抢同一条会话只会互相踢）
         if (Windows.TryGetValue(device.Did, out var existing))
         {
+            if (alert != null)
+            {
+                if (existing.DataContext is CameraPlayerVm { IsAlertMini: true, IsReview: false } mini)
+                {
+                    // 更新下沿信息、详情目标和关闭倒计时。正在播放时不动会话。
+                    existing.ShowAlert(alert);
+                    mini.RetryFailedAlert(device);
+                }
+                else
+                {
+                    // 用户可能正在看回放，或主动停了实时画面。告警不能替用户切回直播。
+                    existing.BringToFront();
+                }
+                return;
+            }
             if (existing.DataContext is CameraPlayerVm existingVm && existingVm.IsReview) existingVm.ShowLive();
-            if (alert != null) existing.BringToFront(); else existing.ShowCentered();
+            existing.ShowCentered();
             return;
         }
 
@@ -59,7 +74,6 @@ public static class CameraPlayerHost
         var vm = new CameraPlayerVm(device, main.Log, main.CameraMuteOnOpen, startMuted,
             () => main.CamerasForWall);
         vm.SecondLens = secondLens;
-        vm.LinkMode = linkMode;
         var window = new CameraPlayerWindow { DataContext = vm };
         Windows[did] = window;
         // 回看里换一台：窗口不重开，就地换设备（见 SwitchReviewDevice）
@@ -138,6 +152,15 @@ public static class CameraPlayerHost
     {
         if (did is not { Length: > 0 }) return;
         if (Windows.TryGetValue(did, out var window)) window.Close();
+    }
+
+    /// <summary>收掉所有告警迷你窗（关掉告警提醒时用）；用户自己开的播放窗 / 回看窗不动。</summary>
+    public static void CloseAlerts()
+    {
+        var alerts = Windows.Values
+            .Where(w => w.DataContext is CameraPlayerVm { IsAlertMini: true })
+            .ToList();
+        foreach (var window in alerts) window.Close();
     }
 
     /// <summary>

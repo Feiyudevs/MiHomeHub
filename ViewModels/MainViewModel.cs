@@ -350,16 +350,8 @@ public partial class MainViewModel : ObservableObject
     /// <summary>启动加载完设备后，有掉线设备就弹一条提示；点提示直接打开离线清单。</summary>
     [ObservableProperty] private bool _offlineReminderOnStart = AppSettingsStore.OfflineReminderOnStart;
 
-    /// <summary>摄像头画面通道：0 仅局域网 / 1 仅云端 / 2 局域网 + 云端（默认）。</summary>
-    [ObservableProperty] private int _cameraViewScope = AppSettingsStore.CameraViewScope;
-
-    /// <summary>设置页「观看方式」下拉：默认局域网 + 云端（同网直连、出门自动走云端），也能手动收紧成仅局域网。</summary>
-    public IReadOnlyList<OptionItem> CameraViewScopeOptions { get; } =
-    [
-        new() { Label = "仅局域网", Value = AppSettingsStore.CameraViewLan },
-        new() { Label = "仅云端", Value = AppSettingsStore.CameraViewCloud },
-        new() { Label = "局域网 + 云端", Value = AppSettingsStore.CameraViewBoth }
-    ];
+    /// <summary>仅允许局域网传输直播和 SD 卡回看画面。</summary>
+    [ObservableProperty] private bool _cameraLanOnly = AppSettingsStore.CameraLanOnly;
 
     /// <summary>
     /// 摄像头告警提示自己的消失方式：<see cref="AppSettingsStore.CameraAlertDismissFollow"/> 跟随全局 /
@@ -397,6 +389,20 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹告警，免得打断。</summary>
     [ObservableProperty] private bool _cameraAlertPauseFullscreen = AppSettingsStore.CameraAlertPauseFullscreen;
+
+    /// <summary>
+    /// 设置页那个开关是正向文案「全屏时也提醒」：打开 = 全屏里照样弹（也就是底层的「全屏时不提醒」关掉）。
+    /// 双重否定写着容易看反，界面上只露这一面。
+    /// </summary>
+    public bool CameraAlertDuringFullscreen
+    {
+        get => !CameraAlertPauseFullscreen;
+        set
+        {
+            if (CameraAlertPauseFullscreen == !value) return;
+            CameraAlertPauseFullscreen = !value;
+        }
+    }
 
     /// <summary>告警弹出方式：0 = 右下角一张带截图的消息卡（默认）/ 1 = 直接弹实时画面小窗。</summary>
     [ObservableProperty]
@@ -483,11 +489,11 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnGo2rtcBaseChanged(string value) => AppSettingsStore.SetGo2rtcBase(value);
     partial void OnCameraMuteOnOpenChanged(bool value) => AppSettingsStore.SetCameraMuteOnOpen(value);
-    partial void OnCameraViewScopeChanged(int value)
+    partial void OnCameraLanOnlyChanged(bool value)
     {
-        AppSettingsStore.SetCameraViewScope(value);
-        // 刚才因为「仅局域网」被挡下的提示：改了设置就收掉，用户点播放即可按新通道重连
-        if (CameraNotice?.CanOpenCameraSettings == true) CameraNotice = null;
+        AppSettingsStore.SetCameraLanOnly(value);
+        MiHomeHub.Services.CameraMedia.CameraGo2Rtc.OnLanOnlyChanged(value);
+        if (!value && CameraNotice?.CanOpenCameraSettings == true) CameraNotice = null;
     }
     partial void OnToastDismissSecondsChanged(int value) => AppSettingsStore.SetToastDismissSeconds(value);
     partial void OnToastDismissCustomSecondsChanged(int value) => AppSettingsStore.SetToastDismissCustomSeconds(value);
@@ -511,7 +517,11 @@ public partial class MainViewModel : ObservableObject
         _cameraEventWatch?.SetPollSeconds(AppSettingsStore.CameraAlertPollSeconds);
     }
     partial void OnCameraAlertPauseFullscreenChanged(bool value)
-        => AppSettingsStore.SetCameraAlertPauseFullscreen(value);
+    {
+        AppSettingsStore.SetCameraAlertPauseFullscreen(value);
+        // 界面上那个开关是反过来的正向文案，值变了要让它一起刷
+        OnPropertyChanged(nameof(CameraAlertDuringFullscreen));
+    }
     partial void OnCameraAlertViewChanged(int value) => AppSettingsStore.SetCameraAlertView(value);
 
     partial void OnCameraAlertScreenChanged(int value)
@@ -551,6 +561,8 @@ public partial class MainViewModel : ObservableObject
     {
         AppSettingsStore.SetCameraEventAlerts(value);
         SyncCameraEventWatch();
+        // 关掉告警提醒：屏幕上还挂着的告警小窗一起收掉，别让它留在别人的全屏画面上
+        if (!value) CameraPlayerHost.CloseAlerts();
     }
 
     // ===== 自动化极客版：端口随设备类型走（独立网关 80，内置中枢的路由器 8086），只有 IP 需要确定 =====
@@ -1433,6 +1445,7 @@ public partial class MainViewModel : ObservableObject
         DesktopAppearance.Log = Log;
         Accent.Log = Log;
         Ptz.Log = Log;
+        Zoom.Log = Log;
         // 跟随系统时，系统明暗一变会换 ActualThemeVariant：标题栏的太阳/月亮跟着翻，桌面分区也重算
         if (Application.Current is { } app)
         {
@@ -2578,7 +2591,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 每隔约一分钟只对齐一次设备列表里的在线位（不重建卡片、不换实例）。
+    /// 每隔约一分钟对齐一次在线位和摄像头地址（不重建卡片、不换实例）。
     /// 蓝牙 / 蓝牙 Mesh 设备能不能连通由网关实时上报，掉线和重连都会变；
     /// 只靠启动那一次列表的话，设备重连后界面会一直停在离线，卡片上的开关也点不动。
     /// </summary>
@@ -2589,6 +2602,9 @@ public partial class MainViewModel : ObservableObject
         if (now - _lastOnlineFlagsAt < OnlineFlagsIntervalMs) return;
         var home = client.FindHome(SelectedHome.Id);
         if (home == null) return;
+        var generation = _loadGeneration;
+        bool IsCurrentPoll() => ReferenceEquals(client, _client) && SelectedHome?.Id == home.Id
+            && generation == _loadGeneration;
 
         // 个人蓝牙设备（蓝牙灯、传感器）不在家庭清单里，只走「我的设备」接口：
         // 列表里确实有这类设备时才顺带对齐一次，没有的用户不多发一次请求
@@ -2599,9 +2615,10 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var fresh = await client.GetDevicesAsync(home);
-            var online = new Dictionary<string, bool>(StringComparer.Ordinal);
+            if (!IsCurrentPoll()) return;
+            var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
             foreach (var d in fresh)
-                if (!string.IsNullOrEmpty(d.Did)) online[d.Did] = d.IsOnline;
+                if (!string.IsNullOrEmpty(d.Did)) byDid[d.Did] = d;
 
             List<MijiaDevice>? personal = null;
             if (needPersonal)
@@ -2611,7 +2628,7 @@ public partial class MainViewModel : ObservableObject
                     personal = await client.GetSharedDevicesAsync();
                     // 家庭清单是主来源，个人清单只补家庭里没有的那几台
                     foreach (var d in personal)
-                        if (!string.IsNullOrEmpty(d.Did)) online.TryAdd(d.Did, d.IsOnline);
+                        if (!string.IsNullOrEmpty(d.Did)) byDid.TryAdd(d.Did, d);
                 }
                 catch
                 {
@@ -2619,15 +2636,17 @@ public partial class MainViewModel : ObservableObject
                 }
             }
 
-            if (online.Count == 0 || _client == null) return;
+            if (byDid.Count == 0) return;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                // 等个人设备清单或排队切回界面期间，可能切了账号、家庭或刚刷新过完整列表。
+                if (!IsCurrentPoll()) return;
                 if (personal != null) _sharedDevices = personal;
                 var changed = 0;
                 foreach (var d in _allDevices)
-                    if (!string.IsNullOrEmpty(d.Did) && online.TryGetValue(d.Did, out var on)
-                        && d.SetOnlineFromPoll(on)) changed++;
+                    if (!string.IsNullOrEmpty(d.Did) && byDid.TryGetValue(d.Did, out var state)
+                        && d.SetOnlineFromPoll(state.IsOnline, state.LocalIp)) changed++;
                 if (changed == 0) return;
                 Log($"在线状态已对齐：{changed} 台设备状态变化");
                 // 组里某盏灯掉线 / 重连：组卡角标在「部分离线」和正常之间切
@@ -2790,8 +2809,10 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
 
-                // 音箱音量回读；拖动滑杆期间设备在抑制窗口内，不会走到这里
-                if (d.IsSpeaker && d.SpeakerVolumeSiid > 0 &&
+                // 音箱音量回读；拖动滑杆期间设备在抑制窗口内，不会走到这里。
+                // 只能走小爱通道的音箱不回读 MIoT volume：那条属性写不进去，读数长期是旧值，
+                // 拿它覆盖刚拖出来的音量，滑杆几秒后又会自己跳回去（音量由播放器状态回填）。
+                if (d.IsSpeaker && d.SpeakerVolumeSiid > 0 && !_speakerVolumeMinaOnly.Contains(d.Did) &&
                     map.TryGetValue((d.TargetDid, d.SpeakerVolumeSiid, d.SpeakerVolumePiid), out var vv) && vv != null)
                 {
                     var vol = Math.Clamp(ToInt(vv), 0, 100);
@@ -4844,6 +4865,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// 一份清单里还能开 / 还开着的量：灯按盏算（多键只数标了灯的键，绑灯的按键也算一盏），
     /// 窗帘 / 空调按台算。离线的不进任何一边——它现在收不到指令。
+    /// 亮着的盏数和清单分段同一口径，只认 <see cref="MijiaDevice.LitLightUnits"/>。
     /// </summary>
     private static (int On, int Off) BatchUnitCounts(IReadOnlyList<MijiaDevice> scope, StatListKind kind)
     {
@@ -4855,7 +4877,7 @@ public partial class MainViewModel : ObservableObject
             if (kind == StatListKind.Lights)
             {
                 var units = Math.Max(d.LightUnitCount, d.IsBoundLightKey ? 1 : 0);
-                var lit = Math.Max(d.LitLightUnits, d.IsBoundLightKey && d.IsOn ? 1 : 0);
+                var lit = Math.Max(0, d.LitLightUnits);
                 on += Math.Max(0, units - lit);
                 off += lit;
             }
@@ -4882,15 +4904,18 @@ public partial class MainViewModel : ObservableObject
     /// <summary>
     /// 清单里的一台设备算不算「已打开」：灯光看亮着的盏数（多键只算标了灯的键），
     /// 窗帘 / 空调看整机开关；离线的一律算未打开——它现在发不出指令，放上面反而误导。
+    /// 灯一律只认 <see cref="MijiaDevice.LitLightUnits"/>：绑灯的按键已经在那里按被绑定灯
+    /// （在线且开）算过了，不能再拿整张卡的 IsOn 兜底——那可能是被绑定灯掉线前留下的旧值，
+    /// 也可能是同一块多键面板上另一路（风扇 / 插座）还在开，两种都会把灯数算多一盏，
+    /// 和首页「灯光 N / M」那张卡对不上。
     /// </summary>
     private static bool IsOnUnit(MijiaDevice device, StatListKind kind) =>
         device.IsOnline && (kind == StatListKind.Lights
-            ? device.LitLightUnits > 0 || (device.IsBoundLightKey && device.IsOn)
+            ? device.LitLightUnits > 0
             : device.IsOn);
 
-    /// <summary>这张灯光卡现在是不是亮着：真灯 / 标注的键看灯数，绑灯的按键看它跟的那盏灯。</summary>
-    private static bool IsLitLightCard(MijiaDevice device) =>
-        device.LitLightUnits > 0 || (device.IsBoundLightKey && device.IsOn);
+    /// <summary>这张灯光卡现在是不是亮着：真灯 / 标注的键看灯数，绑灯的按键也看它跟的那盏灯（同一口径）。</summary>
+    private static bool IsLitLightCard(MijiaDevice device) => device.LitLightUnits > 0;
 
     /// <summary>同实例同顺序就不重建：重构集合会让卡片全部重绑重排，字体缓存只增不减。</summary>
     private static void FillStatDevices(ObservableCollection<MijiaDevice> target, List<MijiaDevice> items)
@@ -5506,7 +5531,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private void OpenSettings() => IsSettingsOpen = true;
 
-    /// <summary>从摄像头提示卡跳设置：直接落在「摄像头」页，观看方式与告警都在那一页。</summary>
+    /// <summary>从摄像头提示卡直接打开「摄像头」设置页。</summary>
     [RelayCommand]
     private void OpenCameraSettings()
     {
@@ -6100,7 +6125,8 @@ public partial class MainViewModel : ObservableObject
             {
                 Label = d.Name,
                 Value = d.Did,
-                Meta = string.IsNullOrEmpty(d.RoomName) ? null : d.RoomName
+                Meta = string.IsNullOrEmpty(d.RoomName) ? null : d.RoomName,
+                Device = d
             });
         }
 
@@ -6454,6 +6480,7 @@ public partial class MainViewModel : ObservableObject
             {
                 var row = await BuildSceneEditRowAsync(action, sceneOptions);
                 row.Device = ResolveRowDevice(row);
+                await AttachRowPropertySwitcherAsync(row);
                 row.MarkReady();
                 SceneElseRows.Add(row);
             }
@@ -6827,6 +6854,8 @@ public partial class MainViewModel : ObservableObject
             var row = await BuildSceneEditRowAsync(action, sceneOptions);
             // 行首图标要用的设备对象：按 payload.did 找回，与标题/房间用的是同一台
             row.Device = ResolveRowDevice(row);
+            // 属性胶囊的候选：规格里的可写属性（这里趁行还没上屏填好，避免先闪一下空胶囊）
+            await AttachRowPropertySwitcherAsync(row);
             row.MarkReady();
             rows.Add(row);
         }
@@ -7243,6 +7272,314 @@ public partial class MainViewModel : ObservableObject
     }
 
     // ===================================================================
+    // 行内快速改：点设备名换设备 / 值左边的胶囊换写哪个属性
+    // 两者都只改 scene_action / scene_else_action 里那一条动作的节点，
+    // 保存时随整条场景一起回传，不额外走接口。
+    // ===================================================================
+
+    /// <summary>点设备名换设备：由视图负责弹出设备选择窗（视图模型不引用窗口类型）。</summary>
+    public event EventHandler<SceneEditActionRow>? SceneRowDevicePickRequested;
+
+    [RelayCommand]
+    private void PickSceneRowDevice(SceneEditActionRow? row)
+    {
+        if (row == null || !row.CanReplaceDevice || _editingScene?.Raw == null) return;
+        SceneRowDevicePickRequested?.Invoke(this, row);
+    }
+
+    /// <summary>
+    /// 属性胶囊的候选：设备规格里所有可写属性。多开开关的几路名字都叫「开关」，
+    /// 用与「添加动作」相同的键名口径写成「左键 开关」，否则下拉里几项长得一模一样。
+    /// 当前动作的属性不在可写列表里时补一条占位，保证胶囊显示得出当前项。
+    /// </summary>
+    private async Task AttachRowPropertySwitcherAsync(SceneEditActionRow row)
+    {
+        row.PropertySwitchRequested = (r, key) => _ = SwitchSceneRowPropertyAsync(r, key);
+
+        if (row.Kind != SceneEditRowKind.DeviceProp || !row.HasSingleValue ||
+            row.Device is not { } device || _client == null) return;
+
+        var spec = await LoadSpecAsync(device);
+        if (spec == null) return;
+
+        var keyNames = DeviceActionKeys.ChannelNames(device, spec);
+        var options = new List<OptionItem>();
+        foreach (var p in spec.ActionWritableProperties())
+        {
+            options.Add(new OptionItem
+            {
+                Label = DeviceActionKeys.Label(
+                    DeviceActionKeys.DisplayNameOf(keyNames, p.Siid, p.Piid), p.Desc),
+                Value = $"{p.Siid}.{p.Piid}"
+            });
+        }
+
+        var current = row.CurrentPropertyKey;
+        if (current.Length > 0 && options.All(o => !Equals(o.Value, current)))
+        {
+            options.Add(new OptionItem
+            {
+                Label = row.Primary?.PropName is { Length: > 0 } name ? name : "当前属性",
+                Value = current
+            });
+        }
+
+        row.PropertyOptions = options;
+        row.SetSelectedPropertyKeySilently(current);
+    }
+
+    /// <summary>换这一步写的属性：改 siid / piid / 默认值，再把行上的取值项整项换掉。</summary>
+    private async Task SwitchSceneRowPropertyAsync(SceneEditActionRow row, string key)
+    {
+        var currentKey = row.CurrentPropertyKey;
+        if (key == currentKey) return;
+        if (_editingScene?.Raw == null || row.Kind != SceneEditRowKind.DeviceProp ||
+            !row.HasSingleValue || row.Primary is not { } primary || row.Action is not { } action)
+        {
+            row.SetSelectedPropertyKeySilently(currentKey);
+            return;
+        }
+
+        var seg = key.Split('.');
+        if (seg.Length != 2 || !int.TryParse(seg[0], out var siid) || !int.TryParse(seg[1], out var piid))
+        {
+            row.SetSelectedPropertyKeySilently(currentKey);
+            return;
+        }
+
+        var device = row.Device ?? _allDevices.FirstOrDefault(d =>
+            MijiaScene.SameDid(d.Did, row.Payload?["did"]?.ToString()));
+        var spec = device == null ? null : await LoadSpecAsync(device);
+        var prop = spec?.FindProp(siid, piid);
+        if (prop == null)
+        {
+            row.SetSelectedPropertyKeySilently(currentKey);
+            Log("这台设备的属性读不出来，暂时没法切换");
+            return;
+        }
+
+        try
+        {
+            primary.Node["siid"] = siid;
+            primary.Node["piid"] = piid;
+            primary.Node["value"] = DefaultPropertyValue(prop);
+            if (device != null) primary.Node["did"] = TargetDidOf(device);
+            action["name"] = string.IsNullOrWhiteSpace(prop.Desc) ? prop.Name : prop.Desc;
+        }
+        catch (Exception ex)
+        {
+            Log($"切换动作属性失败：{ex.Message}");
+            row.SetSelectedPropertyKeySilently(currentKey);
+            return;
+        }
+
+        var keyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(device, spec), siid, piid);
+        row.SetPrimaryValue(SceneActionEditItem.Create(
+            primary.Node, device?.Name ?? row.Title, prop, keyName));
+        row.SetSelectedPropertyKeySilently(key);
+        Log($"已把「{row.Title}」这一步改为{DeviceActionKeys.Label(keyName, prop.Desc)}");
+    }
+
+    /// <summary>
+    /// 把一条设备动作换成另一台设备：payload 与 value 里的 did 一起换，
+    /// 名称 / 型号 / uid 跟着改写；属性优先沿用同名项（旧值能对上就带过去），
+    /// 新设备没有同名属性时落到它的第一个可写属性。
+    /// </summary>
+    public async Task ReplaceSceneRowDeviceAsync(SceneEditActionRow row, MijiaDevice device)
+    {
+        if (_editingScene?.Raw == null || row.Action is not { } action ||
+            row.Payload is not { } payload || !row.CanReplaceDevice) return;
+
+        var targetDid = TargetDidOf(device);
+        if (string.IsNullOrEmpty(targetDid) ||
+            MijiaScene.SameDid(row.Payload?["did"]?.ToString(), targetDid)) return;
+
+        var oldSpec = row.Device is { } oldDevice ? await LoadSpecAsync(oldDevice) : null;
+        var newSpec = await LoadSpecAsync(device);
+        if (row.Kind is SceneEditRowKind.DeviceProp or SceneEditRowKind.DeviceAction && newSpec == null)
+        {
+            Log($"读不到「{device.Name}」的设备规格，暂时没法把这一步换过去");
+            return;
+        }
+        if (row.Kind == SceneEditRowKind.DeviceProp && newSpec!.ActionWritableProperties().Count == 0)
+        {
+            Log($"「{device.Name}」没有可写的属性，这一步换过去也没法执行");
+            return;
+        }
+        if (row.Kind == SceneEditRowKind.DeviceAction && newSpec != null &&
+            payload["value"] is JsonObject commandNow)
+        {
+            var oldAction = oldSpec?.Actions.FirstOrDefault(a =>
+                a.Siid == SceneEditActionRow.IntOf(commandNow["siid"]) &&
+                a.Aiid == SceneEditActionRow.IntOf(commandNow["aiid"]));
+            if (oldAction != null && newSpec.FindAction(oldAction.Name) == null)
+            {
+                Log($"「{device.Name}」没有「{oldAction.Desc}」这个动作，换过去会失效，先不换");
+                return;
+            }
+        }
+
+        try
+        {
+            var oldDid = Str(row.Payload?["did"]);
+            payload["did"] = targetDid;
+            payload["device_name"] = device.Name;
+            payload["model"] = device.Model;
+            payload["uid"] = device.Uid.ToString();
+            if (action["did"] != null) action["did"] = targetDid;
+
+            // 云端按 value 里的 did 定位设备：属性写入是 value[] 数组，
+            // 设备动作 / 播报是 value 对象，两处都得跟着换
+            if (!string.IsNullOrEmpty(oldDid))
+                RewriteActionDid(payload, oldDid, targetDid);
+
+            // 设备属性动作：逐条值按「同名属性优先」重新映射到新设备；
+            // 对不上同名属性时落到它的第一个可写属性（多值动作也逐条处理，不能只改第一条）
+            if (row.Kind == SceneEditRowKind.DeviceProp && newSpec != null)
+            {
+                var writable = newSpec.ActionWritableProperties();
+                string? firstName = null;
+                foreach (var item in row.Values)
+                {
+                    var oldDef = oldSpec?.FindProp(
+                        SceneEditActionRow.IntOf(item.Node["siid"]),
+                        SceneEditActionRow.IntOf(item.Node["piid"]));
+                    var def = oldDef == null
+                        ? null
+                        : newSpec.Properties.FirstOrDefault(p => p.Writable && p.Name == oldDef.Name);
+                    def ??= writable.FirstOrDefault();
+                    if (def == null) continue;
+
+                    item.Node["siid"] = def.Siid;
+                    item.Node["piid"] = def.Piid;
+                    item.Node["value"] = oldDef != null && oldDef.Name == def.Name
+                        ? CarryOverValue(item, def)
+                        : DefaultPropertyValue(def);
+                    firstName ??= string.IsNullOrWhiteSpace(def.Desc) ? def.Name : def.Desc;
+                }
+
+                if (firstName != null) action["name"] = firstName;
+                else Log($"「{device.Name}」没有可写的属性，这一步换过去后无法执行");
+            }
+            // 设备动作（command=action）：按动作名在新设备里找对应项，siid / aiid 一起换
+            else if (row.Kind == SceneEditRowKind.DeviceAction &&
+                     newSpec != null && payload["value"] is JsonObject command)
+            {
+                var siid = SceneEditActionRow.IntOf(command["siid"]);
+                var aiid = SceneEditActionRow.IntOf(command["aiid"]);
+                var oldAction = oldSpec?.Actions.FirstOrDefault(a => a.Siid == siid && a.Aiid == aiid);
+                if (oldAction != null)
+                {
+                    var newAction = newSpec.FindAction(oldAction.Name);
+                    if (newAction != null)
+                    {
+                        command["siid"] = newAction.Siid;
+                        command["aiid"] = newAction.Aiid;
+                        action["name"] = string.IsNullOrWhiteSpace(newAction.Desc)
+                            ? newAction.Name
+                            : newAction.Desc;
+                    }
+                    else
+                    {
+                        Log($"「{device.Name}」没有「{oldAction.Desc}」这个动作，换过去后需要手动调整");
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log($"更换设备失败：{ex.Message}");
+            return;
+        }
+
+        if (SceneElseRows.Contains(row)) await RefreshElseRowsAsync();
+        else await RefreshActionRowsAsync();
+        Log($"已把这一步换成「{device.Name}」");
+    }
+
+    private async Task<DeviceSpec?> LoadSpecAsync(MijiaDevice device)
+    {
+        if (_client == null) return null;
+        try { return await DeviceSpecService.GetAsync(_client, device); }
+        catch { return null; }
+    }
+
+    /// <summary>换到一台不认识的设备上时，挑一台设备实际能写的目标 did（通道子设备写回父 did）。</summary>
+    private static string TargetDidOf(MijiaDevice device) =>
+        string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
+
+    private static string? Str(JsonNode? node)
+    {
+        if (node is not JsonValue value) return null;
+        if (value.TryGetValue<string>(out var text)) return text;
+        return value.ToJsonString();
+    }
+
+    /// <summary>
+    /// 把动作 payload 里指向旧设备的 did 换成新设备：
+    /// set_properties 的 value[]、command=action 的 value 对象、打包控制的 filter_dids。
+    /// 只认完整相等，<c>&lt;did&gt;.sN</c> 这种子通道引用不顺手带走。
+    /// </summary>
+    private static void RewriteActionDid(JsonObject payload, string oldDid, string newDid)
+    {
+        switch (payload["value"])
+        {
+            case JsonArray writes:
+                foreach (var write in writes.OfType<JsonObject>())
+                {
+                    if (Str(write["did"]) is { } did &&
+                        string.Equals(did, oldDid, StringComparison.Ordinal))
+                        write["did"] = newDid;
+                }
+                break;
+
+            case JsonObject command:
+                if (Str(command["did"]) is { } commandDid &&
+                    string.Equals(commandDid, oldDid, StringComparison.Ordinal))
+                    command["did"] = newDid;
+                break;
+        }
+
+        if (payload["filter_dids"] is not JsonArray filters) return;
+        for (var i = 0; i < filters.Count; i++)
+        {
+            if (Str(filters[i]) is { } did &&
+                string.Equals(did, oldDid, StringComparison.Ordinal))
+                filters[i] = newDid;
+        }
+    }
+
+    /// <summary>新属性的默认值：「开 / 第一个选项 / 最小值 / 空文字」，与添加动作的草稿同一口径。</summary>
+    private static JsonNode? DefaultPropertyValue(SpecPropertyDef prop)
+    {
+        if (prop.IsBool) return JsonValue.Create(true);
+        if (prop.Options.Count > 0) return JsonValue.Create(prop.Options[0].Value);
+        if (prop.IsNumeric) return JsonValue.Create(prop.HasRange ? Math.Round(prop.Min) : 0);
+        return JsonValue.Create("");
+    }
+
+    /// <summary>换成同一种属性（新设备也有同名项）时尽量沿用旧值，量程 / 选项对不上再回默认。</summary>
+    private static JsonNode? CarryOverValue(SceneActionEditItem item, SpecPropertyDef def)
+    {
+        if (def.IsBool) return JsonValue.Create(item.BoolValue);
+        if (def.Options.Count > 0)
+        {
+            var current = item.OptionValue;
+            var value = def.Options.Any(o => o.Value == current) ? current : def.Options[0].Value;
+            return JsonValue.Create(value);
+        }
+        if (def.IsNumeric)
+        {
+            var value = item.NumValue;
+            if (def.HasRange) value = Math.Clamp(value, def.Min, def.Max);
+            return JsonValue.Create(Math.Abs(value - Math.Round(value)) < 0.0001
+                ? (long)Math.Round(value)
+                : Math.Round(value, 2));
+        }
+        return JsonValue.Create(item.TextValue);
+    }
+
+    // ===================================================================
     // 添加动作（内联小面板：① 类型 → 按类型填写，确认后直接追加到 scene_action）
     // 设备动作只做 set_properties（写属性）；延时不是独立动作，云端把延时写在
     // 「后面那条动作」的 payload.delay_time 上，所以这里用待生效机制承接；
@@ -7417,7 +7754,8 @@ public partial class MainViewModel : ObservableObject
             {
                 Label = d.Name,
                 Value = d.Did,
-                Meta = string.IsNullOrWhiteSpace(d.RoomName) ? null : d.RoomName
+                Meta = string.IsNullOrWhiteSpace(d.RoomName) ? null : d.RoomName,
+                Device = d
             });
         }
 

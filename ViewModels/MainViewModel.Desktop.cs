@@ -224,6 +224,13 @@ public partial class MainViewModel : IDeviceCardHost
         UpdateDrawerScenes();
         // 还没拉过场景（例如只在桌面分区里操作）就先补一次，索引回来后会自行重填清单
         if (!_scenesLoadedOnce && _client != null) _ = LoadScenesAsync();
+        // 摄像头：点开就直接看，不用再点一下画面上的播放键。
+        // 这台已经有独立画面窗在播就让位给那扇窗，同一台不解两路。
+        if (device is { IsCamera: true } camera && SupportsCameraLive &&
+            !CameraPlayerHost.IsOpenFor(camera.Did) && !IsCameraLive && !IsCameraConnecting)
+        {
+            _ = StartCameraLive();
+        }
     }
 
     [RelayCommand]

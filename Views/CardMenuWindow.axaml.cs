@@ -22,8 +22,8 @@ public partial class CardMenuWindow : Window
     /// <summary>尺寸变化引起的重新定位已排队，避免同一次布局连发多次。</summary>
     private bool _reanchorQueued;
 
-    /// <summary>窗口四周留给投影 / 圆角的透明边（和 XAML 里外层那个 Border 的 Padding 一致）。</summary>
-    private const double CardInset = 16;
+    /// <summary>窗口四周留给投影 / 圆角的透明边（和 XAML 里外层那个 Border 的 Padding 一致，取菜单档 12）。</summary>
+    private const double CardInset = 12;
 
     public CardMenuWindow()
     {

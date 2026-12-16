@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -19,7 +20,35 @@ namespace MiHomeHub.Services.CameraMedia;
 /// </summary>
 internal static class CameraEventProbe
 {
-    public static async Task RunAsync(string? did, string? model, string? dayText)
+    /// <summary>参数变体：核对服务端到底认哪套时间单位与类型名（列表为空时用来排除请求参数写错）。</summary>
+    private static readonly (string Name, Action<Dictionary<string, string>> Tweak)[] Variants =
+    {
+        ("baseline", _ => { }),
+        ("seconds", d =>
+        {
+            d["beginTime"] = (long.Parse(d["beginTime"]) / 1000).ToString(CultureInfo.InvariantCulture);
+            d["endTime"] = (long.Parse(d["endTime"]) / 1000).ToString(CultureInfo.InvariantCulture);
+        }),
+        ("no-eventType", d => d.Remove("eventType")),
+        ("eventType=All", d => d["eventType"] = "All"),
+        ("needMerge=false", d => d["needMerge"] = "false"),
+        ("sortType=ASC", d => d["sortType"] = "ASC"),
+        ("limit=100", d => d["limit"] = "100"),
+        // 事件类型名可能是白名单枚举：逐个试设备上真实出现过的类型
+        ("eventType=PeopleMotion", d => d["eventType"] = "PeopleMotion"),
+        ("eventType=ObjectMotion", d => d["eventType"] = "ObjectMotion"),
+        ("eventType=Motion", d => d["eventType"] = "Motion"),
+        ("eventType=Alarm", d => d["eventType"] = "Alarm"),
+        // 最近 7 天：排除「只有所选这天没录像」这种可能，顺便验证时间单位确实按毫秒算
+        ("last7d", d =>
+        {
+            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            d["beginTime"] = (now - 7L * 24 * 3600 * 1000).ToString(CultureInfo.InvariantCulture);
+            d["endTime"] = now.ToString(CultureInfo.InvariantCulture);
+        }),
+    };
+
+    public static async Task RunAsync(string? did, string? model, string? dayText, bool variants = false)
     {
         var outDir = AppPaths.DiagnosticsDir;
         Directory.CreateDirectory(outDir);
@@ -29,7 +58,7 @@ internal static class CameraEventProbe
         if (string.IsNullOrWhiteSpace(did) || string.IsNullOrWhiteSpace(model))
         {
             File.WriteAllText(summaryPath,
-                "用法：MiHomeHub.exe --camera-event-probe <did> <model> [yyyyMMdd]" + Environment.NewLine,
+                "用法：MiHomeHub.exe --camera-event-probe <did> <model> [yyyyMMdd] [variants]" + Environment.NewLine,
                 Encoding.UTF8);
             return;
         }
@@ -50,11 +79,37 @@ internal static class CameraEventProbe
             return;
         }
 
+        if (variants)
+        {
+            CameraCloudClient.CaptureRawEvents = true;
+            text.AppendLine("variants:");
+            foreach (var (name, tweak) in Variants)
+            {
+                CameraCloudClient.LastRawBodyJson = null;
+                CameraCloudClient.LastRawUnitsJson = null;
+                CameraCloudClient.EventQueryTweak = tweak;
+                try
+                {
+                    var list = await client.GetEventsAsync(device, day).ConfigureAwait(false);
+                    text.AppendLine($"  {name}: events={list.Count} body={CameraCloudClient.LastRawBodyJson}");
+                }
+                catch (Exception ex)
+                {
+                    text.AppendLine($"  {name}: {ex.GetBaseException().Message}");
+                }
+            }
+            CameraCloudClient.EventQueryTweak = null;
+            File.WriteAllText(summaryPath, text.ToString(), Encoding.UTF8);
+            return;
+        }
+
         CameraCloudClient.CaptureRawEvents = true;
         var events = await client.GetEventsAsync(device, day).ConfigureAwait(false);
-        var raw = CameraCloudClient.LastRawUnitsJson;
+        // 整份响应体最有信息量（分页标志、单元数组都在里面）；只有拿不到体时才退回单元数组
+        var raw = CameraCloudClient.LastRawBodyJson ?? CameraCloudClient.LastRawUnitsJson;
 
         text.AppendLine($"events={events.Count}");
+        text.AppendLine($"units={(CameraCloudClient.LastRawUnitsJson ?? "(none)").Length}B");
         foreach (var e in events)
         {
             text.AppendLine(

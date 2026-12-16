@@ -4,7 +4,7 @@
         xmlns:ctl="clr-namespace:MiHomeHub.Controls"
         x:Class="MiHomeHub.Views.ColorPickerWindow"
         Title="自定义调色盘"
-        Width="476" Height="654"
+        Width="496" Height="656"
         SystemDecorations="None"
         CanResize="False"
         ShowInTaskbar="False"

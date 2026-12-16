@@ -59,10 +59,10 @@
         font-size: 12.5px;
         font-weight: 600;
         letter-spacing: 0.06em;
-        color: #14243b;
+        color: #ffffff;
       }
       body[data-theme='night'] #loading .loading-text {
-        color: #9ea8bd;
+        color: #f2f6fc;
       }
       @keyframes loading-spin {
         to {
@@ -154,7 +154,7 @@
                 <input type="range" id="overviewRange" min="0.7" max="1.6" step="0.05" value="1" aria-label="默认全景距离" />
               </div>
 
-              <div class="settings-section">
+              <div class="settings-section settings-section--device">
                 <div class="settings-row">
                   <span>设备大小</span>
                   <span class="settings-value" id="deviceValue">100%</span>
@@ -162,7 +162,7 @@
                 <input type="range" id="deviceRange" min="0.65" max="1.6" step="0.05" value="1" aria-label="设备按钮大小" />
               </div>
 
-              <div class="settings-section">
+              <div class="settings-section settings-section--ceiling">
                 <div class="settings-row">
                   <span>层高</span>
                   <span class="settings-value" id="cutValue">2.70m</span>
@@ -217,7 +217,7 @@
         </button>
       </div>
 
-      <div class="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦 · 点设备开关</div>
+      <div class="hint" id="hint">拖拽旋转 · 滚轮缩放 · 右键平移 · 点房间名聚焦 · 点设备开关</div>
       <div class="toast" id="toast" role="status"></div>
       <div class="drop-mask" id="dropMask"><div>松开即可打开户型</div></div>
       <input type="file" id="fileInput" accept=".json,application/json" hidden />

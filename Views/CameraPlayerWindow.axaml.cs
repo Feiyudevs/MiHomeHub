@@ -9,8 +9,11 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using MiHomeHub.Controls;
 using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
+using MiHomeHub.Services.Windows;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -20,7 +23,7 @@ namespace MiHomeHub.Views;
 /// <see cref="ViewModels.CameraPlayerVm"/> 里。一台摄像头一扇，可以同时开好几扇，
 /// 关掉详情或桌面卡都不会把这扇窗带走。
 /// </summary>
-public partial class CameraPlayerWindow : Window
+public partial class CameraPlayerWindow : SurfaceWindow
 {
     private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
     private const string RestoreData = "M0,3 L7,3 L7,10 L0,10 Z M3,3 L3,0 L10,0 L10,7 L7,7";
@@ -55,16 +58,24 @@ public partial class CameraPlayerWindow : Window
     /// <summary>告警迷你窗的自动关闭计时；0 秒（常驻）或用户动手后为 null。</summary>
     private DispatcherTimer? _alertCloseTimer;
 
+    /// <summary>告警迷你窗在场期间重申置顶位的看护计时。</summary>
+    private DispatcherTimer? _alertTopmostTimer;
+
+    // 铺满工作区前的普通态落点 / 尺寸：最大化与还原都按这一份写回
+    private PixelPoint _normalPosition;
+    private Size _normalSize;
+    private bool _hasNormalBounds;
+
     public CameraPlayerWindow()
     {
         InitializeComponent();
 
-        // 顶栏之外，画面和空白处按住也能拖窗（按钮 / 云台键 / 回看内容自己处理，不抢）
-        WindowDragSurface.Attach(this);
+        // 空白处按住拖窗；普通态画面负责放大平移不拖窗，告警迷你态整块都能拖，拖完记住落点
+        WindowDragSurface.Attach(this, _ => SaveAlertPosition(), BlockDragSource);
 
         // 顶栏「收进更多」要判断的那几颗：槽位按显示顺序放，右边先让位
-        _slots = new[] { SlotLens, SlotPtz, SlotSd, SlotCloud, SlotSnap, SlotRec, SlotTalk, SlotDesktop };
-        _slotRows = new[] { MoreLens, MorePtz, MoreSd, MoreCloud, MoreSnap, MoreRec, MoreTalk, MoreDesktop };
+        _slots = new[] { SlotLens, SlotPtz, SlotZoom, SlotSd, SlotCloud, SlotSnap, SlotRec, SlotTalk, SlotDesktop };
+        _slotRows = new[] { MoreLens, MorePtz, MoreZoom, MoreSd, MoreCloud, MoreSnap, MoreRec, MoreTalk, MoreDesktop };
 
         // mac 上系统红绿灯被 NoChrome 一起藏了，这里亮出自绘那一组并藏掉右上角三键；
         // Windows 保持原排布（红绿灯隐藏、右上角三键照常）。
@@ -81,13 +92,33 @@ public partial class CameraPlayerWindow : Window
 
         // 迷你窗到点自己收掉；用户先动手（点画面、拖窗、点查看详情）就不再替他关
         AddHandler(PointerPressedEvent, OnAlertPointerPressed, RoutingStrategies.Tunnel, true);
-        Closed += (_, _) => StopAlertAutoClose();
+        Closed += (_, _) =>
+        {
+            StopAlertAutoClose();
+            StopTopmostGuard();
+        };
     }
 
     /// <summary>
     /// 底部按钮条一行放不下时，把靠右的摄像头功能键收进「更多」：镜头 / 云台先留，
     /// 对讲、录像、截图这些先让位。宽度按每颗键的文字实时算，不写死窗口断点。
     /// </summary>
+    protected override void OnClosed(EventArgs e)
+    {
+        // 带着「铺满工作区」的几何关窗，窗口再次打开会按最大化尺寸居中：先收掉再关
+        if (IsSurfaceMaximized)
+        {
+            SetSurfaceMaximized(false);
+            if (_hasNormalBounds)
+            {
+                Position = _normalPosition;
+                Width = _normalSize.Width;
+                Height = _normalSize.Height;
+            }
+        }
+        base.OnClosed(e);
+    }
+
     private void UpdateActionOverflow()
     {
         EnsureMetrics();
@@ -104,9 +135,11 @@ public partial class CameraPlayerWindow : Window
         }
 
         var talk = vm?.TalkSupported == true;
-        var available = new[] { true, true, true, true, true, true, talk, true };
-        // 按钮条在窗口底部居中，可用宽度就是窗宽减两端留白，和标题各占各的
-        var budget = ClientSize.Width - BottomBarPadX * 2;
+        // 顺序与 _slots 一一对应：镜头 / 云台 / 变焦 / SD 卡 / 回看 / 截图 / 录像 / 对讲 / 桌面
+        var available = new[] { true, true, true, true, true, true, true, talk, true };
+        // 按钮条在窗口底部居中，可用宽度就是正文宽度减两端留白，和标题各占各的
+        // （正文宽度要扣掉外壳给投影留的那圈透明边，客户区本身比卡片宽两圈）
+        var budget = ClientSize.Width - ContentInset * 2 - BottomBarPadX * 2;
 
         // 先试全展开；放不下再从右往左逐颗收进「更多」
         var shown = (bool[])available.Clone();
@@ -146,7 +179,7 @@ public partial class CameraPlayerWindow : Window
     private void UpdateTitleWidth()
     {
         var captionWidth = WinCaptionGroup.IsVisible ? DividerWidth + StripSpacing + WinGroupWidth : 0;
-        var titleMax = ClientSize.Width
+        var titleMax = ClientSize.Width - ContentInset * 2
                        - RowMarginLeft - RowMarginRight
                        - (MacLights.IsVisible ? MacLightsWidth + 10 : 0)
                        - TitleIconSize - IconTitleGap - TitleActionGap
@@ -211,6 +244,7 @@ public partial class CameraPlayerWindow : Window
         {
             Pill("镜头", 11),
             Pill("云台", 11),
+            Pill("变焦", 12),
             Pill("SD 卡", 9),
             Pill("回看", 12),
             Pill("截图", 12),
@@ -232,6 +266,8 @@ public partial class CameraPlayerWindow : Window
     public void ShowCentered(double cascadeDip = 0)
     {
         UpdateActionOverflow();
+        // 这扇还停在告警提示态（桌面卡 / 详情里点「放大」）：先恢复成常开窗，再按大窗重新摆位
+        var leftMini = ExitAlertMiniIfNeeded();
         if (!IsVisible)
         {
             PopupPlacement.CenterOnScreen(this, Width, Height);
@@ -246,6 +282,7 @@ public partial class CameraPlayerWindow : Window
             return;
         }
 
+        if (leftMini) PopupPlacement.CenterOnScreen(this, Width, Height);
         // 最小化过的窗在 Avalonia 里 IsVisible 仍是 true：点「放大」要把它从任务栏叫回来
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
@@ -276,8 +313,8 @@ public partial class CameraPlayerWindow : Window
         if (!IsVisible) return;
         var top = Topmost;
         Topmost = true;
-        Topmost = false;
-        Topmost = top;
+        // 已经是置顶的窗（告警迷你窗）不要在同一轮里落回普通层再抬起来，白闪一下
+        if (!top) Topmost = false;
         Activate();
     }
 
@@ -298,22 +335,36 @@ public partial class CameraPlayerWindow : Window
         if (!IsVisible)
         {
             // 先放开最小尺寸再收窗口，不然会被 XAML 里的 760×500 顶住
-            MinWidth = 320;
-            MinHeight = 236;
-            Width = 380;
-            Height = 288;
-            // 迷你态不要那圈大边距，画面尽量占满
-            StageBorder.Margin = new Thickness(10, 2, 10, 10);
-            PopupPlacement.PlaceAtCorner(this, Width, Height,
-                AppSettingsStore.CameraAlertScreen, AppSettingsStore.CameraAlertCorner,
-                AppSettingsStore.CameraAlertOffsetX, AppSettingsStore.CameraAlertOffsetY);
+            // 卡片按画面本身的 16:9 收：380 宽就是画面铺满整张卡
+            var inset = ContentInset * 2;
+            MinWidth = 320 + inset;
+            MinHeight = 180 + inset;
+            Width = 380 + inset;
+            Height = 214 + inset;
+            // 迷你态只留外壳这一层框：画面铺满整张卡，文字压在画面上
+            ApplyAlertStage(true);
+            // 以前被用户拖到过别的位置就回那里；落点已经不在任何屏上（换过显示器）才按设置的角 / 边距摆
+            if (!PopupPlacement.PlaceSavedPosition(this, Width, Height))
+            {
+                PopupPlacement.PlaceAtCorner(this, Width, Height,
+                    AppSettingsStore.CameraAlertScreen, AppSettingsStore.CameraAlertCorner,
+                    AppSettingsStore.CameraAlertOffsetX, AppSettingsStore.CameraAlertOffsetY);
+            }
+            // 告警是打断式的提示：关掉「全屏时不提醒」后要压在别人的全屏画面（视频、游戏）之上，
+            // 不置顶的话 Show 出来就被前台全屏窗盖住，等于没弹
             Show();
+            Topmost = true;
             RaiseAfterInput();
             StartAlertAutoClose();
+            RaiseAboveFullscreen();
+            StartTopmostGuard();
             return;
         }
 
+        Topmost = true;
         BringToFront();
+        RaiseAboveFullscreen();
+        StartTopmostGuard();
         // 同一条提示已经在场（用户没动它）：重新计时，别让上一次的倒计时提前收掉这条
         StartAlertAutoClose();
     }
@@ -346,8 +397,126 @@ public partial class CameraPlayerWindow : Window
         _alertCloseTimer = null;
     }
 
+    /// <summary>
+    /// 前台是别的程序的全屏画面（视频、游戏）时，光有 Topmost 也露不出来：
+    /// 这类窗口把整块屏幕独占住，只有把前台权接过来它才退出全屏。用户在屏幕 2 点一下主界面
+    /// 就能看到小窗，走的正是同一条路——这里替用户点这一下；平时不在全屏就照旧不打断。
+    /// </summary>
+    private void RaiseAboveFullscreen()
+    {
+        if (!PlatformInfo.IsWindows || !ForegroundFullScreen.IsActive()) return;
+
+        // 窗口刚 Show 完可能还没挂上句柄 / 还没画出来，隔一拍再补一次
+        Dispatcher.UIThread.Post(TakeForegroundFromFullscreen, DispatcherPriority.Background);
+        var retry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        retry.Tick += (_, _) =>
+        {
+            retry.Stop();
+            TakeForegroundFromFullscreen();
+        };
+        retry.Start();
+    }
+
+    private void TakeForegroundFromFullscreen()
+    {
+        if (!IsVisible || DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
+        if (!ForegroundFullScreen.IsActive()) return;
+
+        var hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (!ForegroundFullScreen.TryTakeForeground(hwnd)) return;
+        Topmost = true;
+        DesktopLog.Write("[alert] 前台全屏中，迷你窗已抢回前台");
+    }
+
+    /// <summary>
+    /// 迷你窗在场期间盯着置顶位：Avalonia 重写窗口样式、或别的置顶窗（播放器全屏）插到上面后补一枪，
+    /// 别让提示悄无声息掉到下面去。退出提示态 / 关窗就停。
+    /// </summary>
+    private void StartTopmostGuard()
+    {
+        if (!PlatformInfo.IsWindows || _alertTopmostTimer != null) return;
+
+        _alertTopmostTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+        _alertTopmostTimer.Tick += (_, _) =>
+        {
+            if (!IsVisible || DataContext is not CameraPlayerVm { IsAlertMini: true })
+            {
+                StopTopmostGuard();
+                return;
+            }
+            Topmost = true;
+            ForegroundFullScreen.ReassertTopmost(TryGetPlatformHandle()?.Handle ?? nint.Zero);
+        };
+        _alertTopmostTimer.Start();
+    }
+
+    private void StopTopmostGuard()
+    {
+        _alertTopmostTimer?.Stop();
+        _alertTopmostTimer = null;
+    }
+
     /// <summary>用户按到窗里任何地方（画面、标题、查看详情、拖窗）：这条提示交给他，停掉自动关闭。</summary>
     private void OnAlertPointerPressed(object? sender, PointerPressedEventArgs e) => StopAlertAutoClose();
+
+    /// <summary>
+    /// 追加的拖拽拦截：普通播放窗里画面负责放大平移，压在画面上不拖窗；
+    /// 告警迷你态没有云台 / 变焦，画面、转圈、空态整块都拿来挪窗。
+    /// </summary>
+    private bool BlockDragSource(Visual? source)
+    {
+        if (DataContext is CameraPlayerVm { IsAlertMini: true }) return false;
+        for (var v = source; v is not null and not Window; v = v.GetVisualParent())
+            if (v is CameraFrameView) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 拖完记住告警小窗的落点：底角按底边存、顶角按顶边存（下次高度不一样时底边 / 顶边不动，
+    /// 新卡片仍从这条基准往上叠）。只记迷你态，常开窗的拖动不占用告警落点。
+    /// </summary>
+    private void SaveAlertPosition()
+    {
+        if (DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
+
+        var scale = RenderScaling > 0 ? RenderScaling : 1;
+        var heightDip = ClientSize.Height > 1 ? ClientSize.Height : Height;
+        var heightPx = (int)Math.Ceiling(Math.Max(1, heightDip) * scale);
+        var bottomCorner = AppSettingsStore.CameraAlertCorner is 2 or 3;
+        var referenceY = bottomCorner ? Position.Y + heightPx : Position.Y;
+        AppSettingsStore.SetCameraAlertPosition(Position.X, referenceY);
+    }
+
+    /// <summary>
+    /// 迷你窗只留外壳这一层框：画面自己的留白、描边和圆角都收掉，直接铺到卡片边缘，
+    /// 名字与事件压在画面上（见 XAML 里 IsAlertMini 那块浮层）；退出迷你态时恢复原样。
+    /// </summary>
+    private void ApplyAlertStage(bool mini)
+    {
+        StageBorder.Margin = mini ? new Thickness(0) : new Thickness(20, 0, 20, 12);
+        StageBorder.BorderThickness = new Thickness(mini ? 0 : 1);
+        StageBorder.CornerRadius = new CornerRadius(mini ? 0 : 16);
+    }
+
+    /// <summary>
+    /// 退出告警提示态：尺寸、边距与外壳都恢复成常开窗那一套（「查看详情」整窗放大时走这里）。
+    /// 返回这之前是否真的是提示态，调用方据此决定要不要重新摆位。
+    /// </summary>
+    private bool ExitAlertMiniIfNeeded()
+    {
+        if (DataContext is not CameraPlayerVm vm || !vm.IsAlertMini) return false;
+
+        vm.IsAlertMini = false;
+        // 提示态结束就回到普通窗的层级：常开的画面窗不该一直压在别的程序上面
+        Topmost = false;
+        StopTopmostGuard();
+        MinWidth = 760;
+        MinHeight = 500;
+        Width = 1040;
+        Height = 660;
+        ApplyAlertStage(false);
+        return true;
+    }
 
     /// <summary>
     /// 设置里改了屏幕 / 角落 / 边距：迷你窗当场挪到新落点。
@@ -376,12 +545,7 @@ public partial class CameraPlayerWindow : Window
         vm.AlertDetail = null;
 
         // 回看是大界面：先退出迷你态、把窗和边距恢复成常开那套，再切内容
-        vm.IsAlertMini = false;
-        MinWidth = 760;
-        MinHeight = 500;
-        Width = 1040;
-        Height = 660;
-        StageBorder.Margin = new Thickness(20, 0, 20, 12);
+        ExitAlertMiniIfNeeded();
         // 迷你窗已经开着，ShowCentered 只负责唤起不会重新落位：这里先把大窗摆回该屏正中
         PopupPlacement.CenterOnScreen(this, Width, Height);
 
@@ -391,9 +555,7 @@ public partial class CameraPlayerWindow : Window
 
     private void UpdateMaxGlyph()
     {
-        var maximized = WindowState == WindowState.Maximized;
-        // 最大化铺满工作区时最外圈那 1px 自绘描边要收掉，否则屏幕边上会多一条线
-        if (WinFrame is not null) WinFrame.IsVisible = !maximized;
+        var maximized = IsSurfaceMaximized;
         if (MaxGlyph is not null)
         {
             MaxGlyph.Data = Avalonia.Media.Geometry.Parse(maximized ? RestoreData : MaxData);
@@ -405,8 +567,63 @@ public partial class CameraPlayerWindow : Window
 
     private void ToggleMaximize()
     {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        if (IsSurfaceMaximized) RestoreFromWorkArea();
+        else MaximizeToWorkArea();
         UpdateMaxGlyph();
+    }
+
+    /// <summary>
+    /// 铺满当前屏工作区。系统最大化对外壳窗不能用：透明留白 + 缩放边换算会让卡片贴不到工作区边，
+    /// 边上会露出一圈桌面。这里和主窗、监控大屏一样自己算几何，一次写完位置与尺寸。
+    /// </summary>
+    private void MaximizeToWorkArea()
+    {
+        var screen = Screens.ScreenFromWindow(this)
+                     ?? Screens.ScreenFromPoint(Position)
+                     ?? Screens.Primary;
+        if (screen is null) return;
+
+        var work = screen.WorkingArea;
+        // 工作区为空（显示器热插拔的瞬态）时不能往下走：会把窗口塌成 0×0
+        if (work.Width <= 0 || work.Height <= 0) return;
+
+        if (!IsSurfaceMaximized && Width > 0 && Height > 0)
+        {
+            _normalPosition = Position;
+            _normalSize = new Size(Width, Height);
+            _hasNormalBounds = true;
+        }
+
+        var scaling = screen.Scaling <= 0 ? 1 : screen.Scaling;
+        // 先把系统外框压干净，再算边界：否则 Width 会按「客户区 + frame」换算，外层溢出工作区
+        ApplyWindowChromeNow();
+        SetSurfaceMaximized(true);
+        SetSurfaceBounds(work);
+        Position = work.Position;
+        Width = WindowSizeLimits.ClampWidth(work.Width / scaling, MinWidth);
+        Height = WindowSizeLimits.ClampHeight(work.Height / scaling, MinHeight);
+    }
+
+    /// <summary>还原：先缩回普通边界，再放回四周留白（顺序反了卡片会被工作区裁一圈）。</summary>
+    private void RestoreFromWorkArea()
+    {
+        ApplyWindowChromeNow();
+        if (_hasNormalBounds)
+        {
+            // 落点所在的屏决定换算比例；macOS 的落位单位是逻辑点（Scaling 恒为 1）
+            var scale = Screens.ScreenFromPoint(_normalPosition)?.Scaling
+                        ?? (OperatingSystem.IsMacOS() ? 1 : RenderScaling);
+            if (scale <= 0) scale = 1;
+            var width = WindowSizeLimits.ClampWidth(_normalSize.Width, MinWidth);
+            var height = WindowSizeLimits.ClampHeight(_normalSize.Height, MinHeight);
+            SetSurfaceBounds(new PixelRect(_normalPosition, new PixelSize(
+                (int)Math.Round(width * scale),
+                (int)Math.Round(height * scale))));
+            Position = _normalPosition;
+            Width = width;
+            Height = height;
+        }
+        SetSurfaceMaximized(false);
     }
 
     private void OnMinimize(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -431,7 +648,11 @@ public partial class CameraPlayerWindow : Window
     }
 
     private void OnStagePointerExited(object? sender, PointerEventArgs e)
-        => CameraPtzInput.Leave(GetPtz());
+    {
+        CameraPtzInput.Leave(GetPtz());
+        // 变焦也收掉：鼠标离开画面就停在当前倍率，不会一直变下去
+        GetZoom()?.StopRepeat();
+    }
 
     private void OnPtzPressed(object? sender, PointerPressedEventArgs e)
         => CameraPtzInput.Press(GetPtz(), sender as Border, e);
@@ -444,4 +665,37 @@ public partial class CameraPlayerWindow : Window
 
     private ViewModels.CameraPtzPad? GetPtz()
         => (DataContext as ViewModels.CameraPlayerVm)?.Ptz;
+
+    // ===== 物理变焦键：和云台键同一套「按住连发、松开即停」的指针处理 =====
+
+    private void OnZoomPressed(object? sender, PointerPressedEventArgs e)
+    {
+        var pad = GetZoom();
+        if (pad == null || sender is not Border key) return;
+        if (!e.GetCurrentPoint(key).Properties.IsLeftButtonPressed) return;
+
+        key.Classes.Add("PtzOn");
+        pad.Start(key.Tag as string == "in");
+        e.Pointer.Capture(key);
+        e.Handled = true;
+    }
+
+    private void OnZoomReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var pad = GetZoom();
+        if (pad == null || sender is not Border key) return;
+        key.Classes.Remove("PtzOn");
+        pad.StopRepeat();
+        e.Handled = true;
+    }
+
+    private void OnZoomCaptureLost(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Border key) return;
+        key.Classes.Remove("PtzOn");
+        GetZoom()?.StopRepeat();
+    }
+
+    private ViewModels.CameraZoomPad? GetZoom()
+        => (DataContext as ViewModels.CameraPlayerVm)?.Zoom;
 }

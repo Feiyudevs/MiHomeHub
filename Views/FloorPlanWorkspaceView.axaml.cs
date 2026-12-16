@@ -196,7 +196,9 @@ public partial class FloorPlanWorkspaceView : UserControl
             // 画布的 Delete / Ctrl+Z 走本控件的按键处理，得等布局跑完再抢焦点
             Dispatcher.UIThread.Post(() =>
             {
-                if (restore) editor.RefreshView();
+                // 每次露出编辑器都确认画布有内容：缓存刚释放过、或上次布局没跑完时，
+                // 这里会把空白画布重新居中出图（用户动过的缩放与位置原样保留）
+                editor.RefreshView();
                 editor.Focus();
             }, DispatcherPriority.Loaded);
         }

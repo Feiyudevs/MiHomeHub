@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Avalonia.Media.Imaging;
@@ -2024,13 +2026,16 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     public bool IsCameraAudioStart => Model.Equals("xiaomi.wifispeaker.x6a", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 机身自带猫眼、但规格里没写摄像头服务的门锁型号：早期机型的画面与对讲能力写在
+    /// 机身自带猫眼、但规格里没写摄像头服务的门锁型号：这些机型的画面与对讲能力写在
     /// 米家插件里，规格只回锁体、电池、门，按能力判断会把它们当普通门锁、连入口都不给。
     /// 和 <see cref="CameraDisplayModels"/> 分开放：这些设备带麦克风，不能按「只有画面轨」处理。
     /// </summary>
     private static readonly HashSet<string> LockCameraModels = new(StringComparer.Ordinal)
     {
-        "loock.lock.t1pro",  // 小米全自动智能门锁 Pro（172° 猫眼 + 可视对讲）
+        "loock.lock.t1pro",   // 小米全自动智能门锁 Pro（172° 猫眼 + 可视对讲）
+        "loock.lock.t3pul",   // 实际播放记录确认有猫眼视频流，设备规格缺少视频服务时也保留入口。
+        "loock.lock.fvl109",  // 鹿客猫眼智能锁 S50M（指静脉 + 猫眼）
+        "loock.lock.fcl112",  // 鹿客智能锁 S50M Pro（1536P 猫眼 + 门内屏）
     };
 
     /// <summary>
@@ -2066,7 +2071,14 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// 触屏音箱、家庭屏这类只是把画面当一路视频源，档位参数对它们没意义，试了只是白等几轮。
     /// </summary>
     [JsonIgnore]
-    public bool SupportsQualityProbe => IsCamera && !IsCameraVideoOnly && !IsCameraAudioStart;
+    public bool SupportsQualityProbe => IsCamera && !IsCameraVideoOnly && !IsCameraAudioStart
+        && CameraStreamModel != XiaobaiV6;
+
+    internal const string XiaobaiV6 = "chuangmi.camera.v6";
+
+    // 只对已知型号兼容尾随反斜线。设备列表、规格查询和其他型号仍使用云端原值。
+    [JsonIgnore] internal string CameraStreamModel =>
+        string.Equals(Model.Trim().TrimEnd('\\'), XiaobaiV6, StringComparison.OrdinalIgnoreCase) ? XiaobaiV6 : Model;
 
     /// <summary>
     /// 能不能对这个设备「点一下开始对讲」：真摄像机 / 门铃 / 猫眼默认可以，
@@ -2094,7 +2106,8 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// 电池供电的摄像头 / 可视门铃 / 门锁猫眼：实时画面是实打实从它电池里取电，
     /// 界面得给一条醒目提示，别让用户一开就是几个小时。
     /// </summary>
-    [JsonIgnore] public bool IsBatteryCamera => IsCamera && HasBattery;
+    // 猫眼门锁可能在规格加载前就收到告警，不能等电池服务到齐才允许唤醒。
+    [JsonIgnore] public bool IsBatteryCamera => IsCamera && (HasBattery || LockCameraModels.Contains(Model.ToLowerInvariant()));
 
     /// <summary>耗材列表里的电量项（门锁干电池、电池摄像机的锂电）；没有就是 null。</summary>
     [JsonIgnore] public ConsumableState? BatteryState => Consumables.FirstOrDefault(c => c.IsBattery);
@@ -2158,9 +2171,20 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         "isa.camera.hlmax",      // 小米室外摄像机 CW500 双摄版
     };
 
-    /// <summary>按型号推出的默认：已知双摄型号默认显示镜头切换，其余默认关。</summary>
+    /// <summary>
+    /// 名称里直说自己是双镜头 / 双摄的（米家初始名就常这么写）：型号表认不全时靠它兜底。
+    /// 只是默认值，用户随时能在镜头开关里改掉。
+    /// </summary>
     [JsonIgnore]
-    public bool IsCameraDualLensDefault => IsCamera && DualLensCameraModels.Contains(Model.ToLowerInvariant());
+    private bool NameLooksDualLens =>
+        Name.Contains("双镜头", StringComparison.Ordinal) ||
+        Name.Contains("双摄", StringComparison.Ordinal) ||
+        Name.Contains("dual", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>按型号 / 名称推出的默认：已知双摄型号与名称自述双摄的默认显示镜头切换，其余默认关。</summary>
+    [JsonIgnore]
+    public bool IsCameraDualLensDefault =>
+        IsCamera && (DualLensCameraModels.Contains(Model.ToLowerInvariant()) || NameLooksDualLens);
 
     /// <summary>
     /// 是否中枢网关（xiaomi.gateway.hub1 等）：局域网里自带「自动化极客版」网页（80 端口），
@@ -3649,15 +3673,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
 
         Uid = other.Uid;
 
-        if (IsOnline != other.IsOnline)
-        {
-            IsOnline = other.IsOnline;
-            OnPropertyChanged(nameof(IsOnline));
-            // 卡片右侧开关跟着在线状态一起显隐；离线角标文案也跟着「离线 / 部分离线」切
-            OnPropertyChanged(nameof(ShowCardPower));
-            OnPropertyChanged(nameof(ShowOfflineBadge));
-            OnPropertyChanged(nameof(OfflineBadgeText));
-        }
+        ApplyConnectionState(other.IsOnline, other.LocalIp, fromPoll: false);
 
         // 链路类型（pid）：缓存里没有的老数据是 0，刷新后补上，排障才分得清蓝牙 / Wi-Fi
         if (Pid != other.Pid)
@@ -3671,9 +3687,6 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             SpecType = other.SpecType;
             NotifySensorProps();
         }
-
-        if (!string.Equals(LocalIp, other.LocalIp, StringComparison.Ordinal))
-            LocalIp = other.LocalIp;
 
         // 灯组成员来自设备列表的原始响应（DTO 不映射），刷新时复用旧实例，
         // 不在这里同步就会把成员表清空，单灯再也反查不到「只写了 group.xxx」的场景。
@@ -3691,20 +3704,44 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     }
 
     /// <summary>
-    /// 只对齐在线位（轮询期间从设备列表同步）：卡片、统计、全屋清单都绑在 IsOnline 上，
-    /// 这里连同受它影响的派生属性一起通知，蓝牙设备被网关重新连上后界面能自己变回在线。
-    /// 返回是否真的发生了变化。
+    /// 轮询时同步在线状态，摄像头另接收有效的新地址。返回值只统计在线状态变化，
+    /// 单纯换地址由监控窗口响应，无需重排首页。
     /// </summary>
-    public bool SetOnlineFromPoll(bool online)
+    public bool SetOnlineFromPoll(bool online, string? localIp = null)
     {
-        if (IsOnline == online) return false;
-        IsOnline = online;
-        OnPropertyChanged(nameof(IsOnline));
-        OnPropertyChanged(nameof(ShowCardPower));
-        OnPropertyChanged(nameof(ValveStateText));
-        OnPropertyChanged(nameof(ShowOfflineBadge));
-        OnPropertyChanged(nameof(OfflineBadgeText));
-        return true;
+        var address = !string.IsNullOrEmpty(localIp) && localIp != LocalIp && IsCamera && IsCameraAddress(localIp)
+            ? localIp : LocalIp;
+        return ApplyConnectionState(online, address, fromPoll: true);
+    }
+
+    private static bool IsCameraAddress(string value)
+    {
+        // TryParse 也接受单段整数和缩写，设备的 localip 只接受标准点分十进制单播地址。
+        if (!IPAddress.TryParse(value, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork
+            || ip.ToString() != value) return false;
+        var octets = ip.GetAddressBytes();
+        return octets[0] is > 0 and < 224 and not 127
+            && !(octets[0] == 169 && octets[1] == 254)
+            && !(octets[0] == 198 && octets[1] is 18 or 19);
+    }
+
+    private bool ApplyConnectionState(bool online, string localIp, bool fromPoll)
+    {
+        // 上线通知会同步触发监控重连，必须已经能读到新地址。地址通知也要看到本次的在线状态。
+        var addressChanged = LocalIp != localIp;
+        var onlineChanged = IsOnline != online;
+        if (addressChanged) LocalIp = localIp;
+        if (onlineChanged)
+        {
+            IsOnline = online;
+            OnPropertyChanged(nameof(IsOnline));
+            OnPropertyChanged(nameof(ShowCardPower));
+            if (fromPoll) OnPropertyChanged(nameof(ValveStateText));
+            OnPropertyChanged(nameof(ShowOfflineBadge));
+            OnPropertyChanged(nameof(OfflineBadgeText));
+        }
+        if (addressChanged) OnPropertyChanged(nameof(LocalIp));
+        return onlineChanged;
     }
 
     /// <summary>

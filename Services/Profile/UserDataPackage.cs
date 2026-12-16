@@ -9,6 +9,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MiHomeHub.FloorPlan;
 
 namespace MiHomeHub.Services.Profile;
 
@@ -33,14 +34,15 @@ public sealed class UserDataImportResult
 }
 
 /// <summary>
-/// 用户数据的打包与合并：一个 zip 装下命名、排序、桌面布局、自定义图标、定时与校准，
+/// 用户数据的打包与合并：一个 zip 装下命名、排序、桌面布局、自定义图标、定时与校准、3D 户型，
 /// 换电脑时导出再导入即可，不经过云端。
 ///
 /// 刻意不装进包里的东西：<c>auth.json</c> / <c>mina.json</c>（DPAPI / 钥匙串加密，换机解不开）、
 /// <c>telemetry.json</c>（deviceId 复制过去会让两台机器的统计互相污染）、
 /// <c>devices.json</c>（云端缓存，登录后自动重建）、
 /// <c>env-history.json</c> / <c>usage-records.json</c>（本机采样与云端缓存，合在一起会重复计数）、
-/// <c>window.json</c>（窗口位置换屏没意义）、<c>hubIps</c>（局域网地址换网络就失效）。
+/// <c>window.json</c>（窗口位置换屏没意义）、<c>hubIps</c>（局域网地址换网络就失效）、
+/// <c>floorplan-base.json</c>（户型描图底图记的是本机绝对路径，换机后用不了）。
 ///
 /// 导入只做文件层合并，不碰任何 Store；写完由调用方重启应用，静态 Store 才会读到新值。
 /// 这不是体验问题：Store 在进程里缓存着旧值，不重启下一次保存会把导入结果覆盖回去。
@@ -52,6 +54,8 @@ public static class UserDataPackage
 
     private const string AppEntry = "profile/app.json";
     private const string DesktopEntry = "profile/desktop.json";
+    private const string FloorPlanEntry = "profile/floorplan.json";
+    private const string FloorPlanPlansPrefix = "profile/floorplans/";
 
     /// <summary>单个条目的解压上限：图标正常几百 KB，挡住被塞了奇怪内容的包。</summary>
     private const long MaxEntryBytes = 20 * 1024 * 1024;
@@ -147,6 +151,8 @@ public static class UserDataPackage
         AddFile(entries, "profile/timers.json", Path.Combine(AppPaths.ConfigDir, "timers.json"));
         AddFile(entries, "profile/hotkeys.json", Path.Combine(AppPaths.ConfigDir, "hotkeys.json"));
         AddFile(entries, "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"));
+        AddFile(entries, FloorPlanEntry, FloorPlanDocument.DefaultPath);
+        AddFloorPlans(entries);
         AddFile(entries, "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"));
         AddFile(entries, "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"));
 
@@ -281,6 +287,8 @@ public static class UserDataPackage
             "profile/iconstyle.json", Path.Combine(AppPaths.ConfigDir, "iconstyle.json"), Backup);
         files += ReplaceIfSelected(archive, selected, UserDataCategory.Timers,
             "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"), Backup);
+
+        files += ImportFloorPlans(archive, selected, Backup);
 
         files += MergeIfSelected(archive, selected, UserDataCategory.Ordering,
             "profile/tray-quick.json", Path.Combine(AppPaths.ConfigDir, "tray-quick.json"), MergeTrayQuick, Backup);
@@ -510,6 +518,45 @@ public static class UserDataPackage
         return 1;
     }
 
+    /// <summary>
+    /// 户型：默认户型整体替换，方案目录里的同名方案以包里的为准，本机独有的方案保留。
+    /// 方案里的描图底图记的是本机绝对路径，换机后多半已经不在，编辑器会按「没有底图」打开。
+    /// </summary>
+    private static int ImportFloorPlans(ZipArchive archive, HashSet<UserDataCategory> selected, Action<string> backup)
+    {
+        if (!selected.Contains(UserDataCategory.FloorPlan)) return 0;
+
+        var written = 0;
+        foreach (var entry in archive.Entries)
+        {
+            var target = FloorPlanTarget(entry.FullName);
+            if (target is null || entry.Length <= 0) continue;
+
+            var bytes = ReadBytes(entry);
+            if (bytes.Length == 0) continue;
+
+            backup(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var tmp = target + ".tmp";
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, target, true);
+            written++;
+        }
+        return written;
+    }
+
+    /// <summary>包内条目名 → 本机户型文件路径；不是户型条目时返回 null。</summary>
+    private static string? FloorPlanTarget(string entryName)
+    {
+        if (entryName == FloorPlanEntry) return FloorPlanDocument.DefaultPath;
+        if (!entryName.StartsWith(FloorPlanPlansPrefix, StringComparison.Ordinal)) return null;
+
+        var name = entryName[FloorPlanPlansPrefix.Length..];
+        if (name.Length == 0 || name.Contains('/') || name.Contains('\\')) return null;
+        if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return null;
+        return Path.Combine(FloorPlanDocument.PlansDir, name);
+    }
+
     /// <summary>自定义图标：manifest 按「作用域:key」合并，图片按文件名复制（同名即同内容）。</summary>
     private static int ImportIcons(ZipArchive archive, Action<string> backup, ref int files)
     {
@@ -590,6 +637,32 @@ public static class UserDataPackage
         catch
         {
             // 单个文件读不出来就不带它
+        }
+    }
+
+    /// <summary>方案目录里的多套户型：一个方案一个 json，文件名就是方案名。</summary>
+    private static void AddFloorPlans(SortedDictionary<string, byte[]> entries)
+    {
+        try
+        {
+            if (!Directory.Exists(FloorPlanDocument.PlansDir)) return;
+            foreach (var file in Directory.EnumerateFiles(FloorPlanDocument.PlansDir, "*.json"))
+            {
+                var name = Path.GetFileName(file);
+                if (name.Length == 0) continue;
+                try
+                {
+                    entries[FloorPlanPlansPrefix + name] = File.ReadAllBytes(file);
+                }
+                catch
+                {
+                    // 单个方案读不出来就不带它，其余方案照常进包
+                }
+            }
+        }
+        catch
+        {
+            // 目录读不了就当没有方案
         }
     }
 

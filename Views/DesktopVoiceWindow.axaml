@@ -1,0 +1,90 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
+        x:Class="MiHomeHub.Views.DesktopVoiceWindow"
+        x:DataType="vm:MainViewModel"
+        Title="小爱同学"
+        Width="426" SizeToContent="Height"
+        SystemDecorations="None" CanResize="False"
+        ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias"
+        RequestedThemeVariant="Dark">
+
+    <Window.Styles>
+        <!-- 面板那套样式挂在 MainWindow 上（VoicePanel / VoiceInput / VoiceFeed 与发送图标动画），
+             独立窗口要自己再引一次 -->
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml"/>
+
+        <!-- 卡片本体＝桌面下拉菜单那一档墨色玻璃：1px 淡白描边、圆角、投影、入场缩放。
+             底不是固定色 —— 开窗前先抓一块屏幕，模糊压深后铺上来（Services/Windows/WindowFrostBackdrop.cs），
+             和分区菜单、换音箱、音量浮层是同一套观感 -->
+        <Style Selector="Border.VoiceCard">
+            <!-- 首帧 / 抓不到屏时的兜底：与 ScreenFrost.SolidFallback 同一支深墨色 -->
+            <Setter Property="Background" Value="#E6171D2C" />
+            <Setter Property="BorderBrush" Value="{DynamicResource WindowLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="BoxShadow" Value="{DynamicResource WindowMenuShadow}" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="RenderTransformOrigin" Value="50%, 0%" />
+            <Setter Property="RenderTransform" Value="scale(0.96) translate(0px,-4px)" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.2" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.VoiceCard.open">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="RenderTransform" Value="scale(1) translate(0px,0px)" />
+        </Style>
+
+        <!-- 面板原来那层实底（深色卡面 + 自己的投影 + 1px 描边）在这里让给外层卡片：
+             只留 400 的宽度和自己的 18/20 内距，文字与输入框直接落在磨砂玻璃上，
+             不再叠出「玻璃上的第二块卡」 -->
+        <Style Selector="Border.VoicePanel">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
+        </Style>
+
+        <!-- 输入框也走玻璃：主界面那档是实色底（Card2Brush），压在磨砂上会是一块实心黑框。
+             这里只留薄薄一层白（12%）+ 一圈淡描边，底下的磨砂透得上来；
+             悬停 / 聚焦只多亮 3%，不变实、不加深，也不上紫色焦点框 -->
+        <Style Selector="TextBox.VoiceInput">
+            <Setter Property="Background" Value="#1AFFFFFF" />
+            <Setter Property="BorderBrush" Value="#2BFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBox.VoiceInput /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#1AFFFFFF" />
+            <Setter Property="BorderBrush" Value="#2BFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBox.VoiceInput:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#21FFFFFF" />
+            <Setter Property="BorderBrush" Value="#36FFFFFF" />
+        </Style>
+        <Style Selector="TextBox.VoiceInput:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#21FFFFFF" />
+            <Setter Property="BorderBrush" Value="#36FFFFFF" />
+        </Style>
+        <Style Selector="TextBox.VoiceInput:focus:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#21FFFFFF" />
+            <Setter Property="BorderBrush" Value="#36FFFFFF" />
+        </Style>
+    </Window.Styles>
+
+    <!-- 窗口四周留 12 的透明（菜单档，Themes/WindowTokens.axaml）：投影画在这圈里，贴边会被窗口裁成硬边 -->
+    <Border Padding="12" Background="Transparent">
+        <!-- 420 = 400 面板 + 左右各 1px 描边；外层再各 12 的留白，窗口正好 426 -->
+        <Border x:Name="Card" Classes="VoiceCard" VerticalAlignment="Top" HorizontalAlignment="Left">
+            <views:VoicePanelView x:Name="Panel" PopupMode="True" />
+        </Border>
+    </Border>
+</Window>

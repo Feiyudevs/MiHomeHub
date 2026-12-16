@@ -40,12 +40,12 @@ public static class CameraWake
 
     /// <summary>
     /// 叫醒这台设备，返回是否真的发出了动作。
-    /// 只在「电池机 + 不在同一个局域网」时做：局域网直连不需要它醒。
+    /// 选中远程线路后或电池设备开流请求未成功时调用。
     /// </summary>
     public static async Task<bool> EnsureAwakeAsync(MijiaDevice device, CancellationToken ct = default)
     {
         if (!device.IsBatteryCamera && WakeMethod(device.Model) is null) return false;
-        if (SameLan(device.LocalIp)) return false;
+        if (AppSettingsStore.CameraLanOnly || ct.IsCancellationRequested) return false;
 
         var method = WakeMethod(device.Model);
 
@@ -63,18 +63,31 @@ public static class CameraWake
             return true;
 
         var action = await ResolveAsync(device, ct).ConfigureAwait(false);
-        if (action is not { } hit) return false;
+        if (ct.IsCancellationRequested || AppSettingsStore.CameraLanOnly) return false;
+        if (action is not { } hit)
+        {
+            // 规格里没有开流动作的门锁（新款把开流藏在米家插件里）：再按猫眼同款 wakeup 叫一次。
+            // 发错了设备只会回一条错误，不影响后面照常开流。
+            if (device.Model.Contains(".lock.", StringComparison.Ordinal) &&
+                await WakeRpcAsync(device, device.Model, "wakeup", ct).ConfigureAwait(false))
+                return true;
+            return false;
+        }
         var auth = MijiaAuth.LoadOrEmpty();
         if (string.IsNullOrEmpty(auth.Auth.ServiceToken)) return false;
 
         try
         {
             using var client = new MijiaClient(auth);
-            await client.RunActionAsync(device.Did, hit.Siid, hit.Aiid).ConfigureAwait(false);
+            await client.RunActionAsync(device.Did, hit.Siid, hit.Aiid).WaitAsync(ct).ConfigureAwait(false);
             CameraOpenLog.Write($"开流前先唤醒 {device.Name} siid={hit.Siid} aiid={hit.Aiid}");
             // 给设备一点起床时间再让画面源去握手，撞上它刚睁眼成功率明显更高
             await Task.Delay(900, ct).ConfigureAwait(false);
             return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (DeviceActionRejectedException ex)
         {
@@ -112,7 +125,7 @@ public static class CameraWake
         try
         {
             using var client = new MijiaClient(auth);
-            await client.HomeRpcAsync(device.Did, request).ConfigureAwait(false);
+            await client.HomeRpcAsync(device.Did, request).WaitAsync(ct).ConfigureAwait(false);
             CameraOpenLog.Write($"开流前先唤醒 {device.Name} method={method}");
             await Task.Delay(900, ct).ConfigureAwait(false);
             return true;
@@ -165,7 +178,7 @@ public static class CameraWake
 
     /// <summary>
     /// 先问设备级规格（最准，含该机型的真实 iid），拿不到再退回公开规格站。
-    /// 两条都失败就按「没有」处理，本次运行不再问。
+    /// 查询失败不缓存，避免一次超时阻止之后的唤醒。
     /// </summary>
     private static async Task<JsonElement?> LoadSpecAsync(MijiaDevice device, CancellationToken ct)
     {
@@ -175,8 +188,12 @@ public static class CameraWake
             try
             {
                 using var client = new MijiaClient(auth);
-                var local = await client.GetSpecAsync(device.Did).ConfigureAwait(false);
+                var local = await client.GetSpecAsync(device.Did).WaitAsync(ct).ConfigureAwait(false);
                 if (local.ValueKind == JsonValueKind.Object) return local;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {
@@ -198,6 +215,10 @@ public static class CameraWake
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object) return doc.RootElement.Clone();
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch
             {
                 // 公开规格站连不上就当这台没有
@@ -207,27 +228,30 @@ public static class CameraWake
     }
 
     /// <summary>规格里找 p2p-stream 服务下的 start-p2p-stream 方法号。</summary>
-    private static (int Siid, int Aiid)? FindStartAction(JsonElement spec)
+    internal static (int Siid, int Aiid)? FindStartAction(JsonElement spec)
     {
-        if (!spec.TryGetProperty("services", out var services) || services.ValueKind != JsonValueKind.Array)
+        if (spec.ValueKind != JsonValueKind.Object || !spec.TryGetProperty("services", out var services)
+            || services.ValueKind != JsonValueKind.Array)
             return null;
 
         foreach (var service in services.EnumerateArray())
         {
             var type = ReadType(service);
-            if (!type.Contains(ServiceMark, StringComparison.Ordinal)) continue;
+            if (type != "p2p-stream" && !type.Contains(ServiceMark, StringComparison.Ordinal)) continue;
             var siid = ReadInt(service, "iid");
             if (siid <= 0) continue;
             if (!service.TryGetProperty("actions", out var actions) || actions.ValueKind != JsonValueKind.Array)
-                return null;
+                continue;
 
             foreach (var action in actions.EnumerateArray())
             {
-                if (ReadType(action) != "start-p2p-stream") continue;
+                // 设备规格有短名和完整的 MIoT URN 两种写法，均须精确匹配开流动作。
+                var name = ReadType(action);
+                if (name != "start-p2p-stream" && !name.Contains(":action:start-p2p-stream:", StringComparison.Ordinal))
+                    continue;
                 var aiid = ReadInt(action, "iid");
                 if (aiid > 0) return (siid, aiid);
             }
-            return null;
         }
         return null;
     }
@@ -241,13 +265,8 @@ public static class CameraWake
     }
 
     private static int ReadInt(JsonElement element, string name)
-        => element.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
-            ? v.GetInt32()
+        => element.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var iid)
+            ? iid
             : 0;
 
-    private static bool SameLan(string? cameraIp)
-    {
-        if (string.IsNullOrEmpty(cameraIp)) return false;
-        return CameraNetDiagnostics.SameSubnet(cameraIp, CameraNetDiagnostics.LocalIPv4(), out _);
-    }
 }

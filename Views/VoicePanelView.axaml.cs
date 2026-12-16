@@ -102,6 +102,17 @@ public partial class VoicePanelView : UserControl
     /// <summary>独立弹窗打开后把光标放进输入框。</summary>
     public void FocusInputOnOpen() => FocusInputSoon();
 
+    /// <summary>
+    /// 音箱下拉换成桌面组件那档玻璃菜单（<c>OptionPicker.Glass</c>：白透明悬停行 + 自己的抓屏磨砂弹层）。
+    /// 给压在磨砂玻璃上的独立窗口用 —— 主界面那档深色下拉在这种底上会再浮出一块黑板。
+    /// 只动本视图实例，主界面标题栏那块面板不受影响。
+    /// </summary>
+    public void UseGlassPicker()
+    {
+        SpeakerPicker.Glass = true;
+        SpeakerPicker.TopmostPopup = true;
+    }
+
     private void OnPopupCloseClick(object? sender, RoutedEventArgs e)
         => CloseRequested?.Invoke(this, EventArgs.Empty);
 
@@ -117,7 +128,11 @@ public partial class VoicePanelView : UserControl
 
     private void FocusInput()
     {
-        if (Vm?.IsVoiceOpen != true || !VoicePanel.IsVisible) return;
+        // 独立窗口形态（快捷键弹窗、桌面媒体分区那枚）里面板常显，主界面浮层才是 IsVoiceOpen 驱动：
+        // 只看 IsVoiceOpen 的话，这两种窗口打开后光标永远进不了输入框。
+        if (Vm is null) return;
+        if (!_popupMode && !Vm.IsVoiceOpen) return;
+        if (!VoicePanel.IsVisible) return;
         if (VoiceInputBox.IsFocused) return;   // 已经在输入里，别抢光标、别动选区
         VoiceInputBox.Focus();
         VoiceInputBox.CaretIndex = VoiceInputBox.Text?.Length ?? 0;

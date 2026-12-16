@@ -416,7 +416,8 @@ public partial class DesktopAcVm : DesktopZoneVm
                 Label = o.Label,
                 Meta = o.Meta,
                 Did = did,
-                IsCurrent = did.Length > 0 && did == current
+                IsCurrent = did.Length > 0 && did == current,
+                IsOnline = o.IsOnline
             });
         }
     }
@@ -488,4 +489,7 @@ public sealed class AcPickItem
 
     /// <summary>是否就是当前正在控制的这台（选中态只用颜色区分，不加勾）。</summary>
     public bool IsCurrent { get; init; }
+
+    /// <summary>设备是否在线：离线行尾标「离线」，名称压暗一档。</summary>
+    public bool IsOnline { get; init; } = true;
 }

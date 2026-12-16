@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using MiHomeHub.Services;
 
 namespace MiHomeHub.Views;
@@ -31,6 +34,13 @@ public partial class HotkeyToastWindow : Window
     private Action? _onClicked;
     private Action? _dismiss;
 
+    /// <summary>拖动开始前的窗口位置：松手时位置变了就算拖过，避免拖完误触发卡片点击。</summary>
+    private PixelPoint? _dragStart;
+    private bool _dragged;
+
+    /// <summary>拖完松手：落点交给宿主记成整张提示队列的锚点。</summary>
+    public event Action? DragEnded;
+
     public HotkeyToastWindow()
     {
         InitializeComponent();
@@ -44,12 +54,19 @@ public partial class HotkeyToastWindow : Window
         // 可点击的提示走 Card 命中；普通提示 IsHitTestVisible=false，不挡鼠标
         Card.PointerReleased += (_, _) =>
         {
+            // 刚拖过窗：这次松手是拖拽收尾，不再当点击打开对应内容
+            if (_dragged)
+            {
+                _dragged = false;
+                return;
+            }
             var action = _onClicked;
             if (action == null) return;
             _onClicked = null;
             _dismiss?.Invoke();
             action();
         };
+        Card.PointerPressed += OnCardPointerPressed;
         CloseButton.Click += (_, _) =>
         {
             _onClicked = null;
@@ -57,6 +74,37 @@ public partial class HotkeyToastWindow : Window
         };
         Card.RenderTransform = _lift;
         ProgressFill.RenderTransform = _progressScale;
+    }
+
+    /// <summary>
+    /// 卡片空白处按住拖着整窗走；关闭按钮自己处理点击，不抢。拖完位置有变化就把落点交回宿主，
+    /// 同一条提示队列下次还从这里开始叠。
+    /// </summary>
+    private void OnCardPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+
+        for (var v = e.Source as Visual; v != null && !ReferenceEquals(v, this); v = v.GetVisualParent())
+            if (v is Button) return;
+
+        _dragStart = Position;
+        _dragged = false;
+        try
+        {
+            BeginMoveDrag(e);
+        }
+        catch (Exception ex)
+        {
+            // 某些窗口状态下不允许拖动，记一行就走，不挡点击
+            DesktopLog.Write($"提示卡拖动失败：{ex.Message}");
+            return;
+        }
+
+        if (_dragStart is { } start && Position != start)
+        {
+            _dragged = true;
+            DragEnded?.Invoke();
+        }
     }
 
     /// <summary>写入两行文案、开关状态与左侧图标：第一行是任务名，第二行是这次执行结果。</summary>
