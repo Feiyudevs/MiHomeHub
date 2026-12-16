@@ -167,7 +167,7 @@
                 </ctl:SlidingTabPanel>
             </Border>
 
-            <!-- 内置图标：米家「更换图标」里的通用设备图，首次联网取图并缓存；40 枚一排 10 个正好四排 -->
+            <!-- 内置图标：前 10 枚是随包的通用品类图（离线可用），后面是米家「更换图标」里的通用设备图，首次联网取图并缓存 -->
             <StackPanel Spacing="0" MinHeight="240" IsVisible="{Binding IsBuiltinMode}">
                 <ItemsControl ItemsSource="{Binding BuiltinIcons}"
                               IsVisible="{Binding HasBuiltinIcons}">

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services.DeviceState;
 
@@ -89,6 +90,10 @@ public static class DeviceStateReader
                 if (ac.TempPiid > 0) Add((did, ac.TempSiid, ac.TempPiid));
                 if (ac.FanPiid > 0) Add((did, ac.FanSiid, ac.FanPiid));
             }
+
+            // 扫地机：状态、运行位与电量都来自同一次 get_status，读电量键即可触发这一拍回读
+            if (d.IsVacuum)
+                Add((did, ThirdPartyProjection.VacuumBatterySiid, ThirdPartyProjection.VacuumBatteryPiid));
 
             // 用电卡要的是全屋所有报功率的设备：空调、浴霸这类默认外显温湿度，
             // 以前从没请求过 electric-power，整台设备就被漏在「全部设备（叠加）」之外。

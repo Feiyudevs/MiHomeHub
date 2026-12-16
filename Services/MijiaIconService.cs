@@ -200,6 +200,42 @@ public static class MijiaIconService
     }
 
     /// <summary>
+    /// 只按给定地址取图并落盘（第三方品牌云端下发的设备图走这里）。
+    /// 不做型号查表，也不打任何产品库接口：品牌云的图是「这台设备一张」，和米家型号无关。
+    /// </summary>
+    public static Task<Bitmap?> GetFromUrlAsync(string cacheKey, string url)
+    {
+        if (string.IsNullOrWhiteSpace(cacheKey) || string.IsNullOrWhiteSpace(url))
+            return Task.FromResult<Bitmap?>(null);
+        var key = "url:" + cacheKey;
+        var task = Cache.GetOrAdd(key, _ => LoadDirectAsync(key, url));
+        TouchLru(key);
+        return task;
+    }
+
+    private static async Task<Bitmap?> LoadDirectAsync(string cacheKey, string url)
+    {
+        // 磁盘缓存还在有效期内直接复用，CDN 挂了也能出图
+        var cached = TryReadDisk(cacheKey, out var entry);
+        if (cached != null && entry != null &&
+            DateTime.UtcNow - DateTimeOffset.FromUnixTimeMilliseconds(entry.SavedAt) < DiskTtl)
+            return cached;
+
+        try
+        {
+            var bytes = await Http.GetByteArrayAsync(url);
+            WriteDisk(cacheKey, url, bytes);
+            var bitmap = FromBytes(bytes);
+            cached?.Dispose();
+            return bitmap;
+        }
+        catch
+        {
+            return cached;
+        }
+    }
+
+    /// <summary>
     /// 查不到图的型号不留在缓存：首屏可能先用本地缓存铺卡片（此时还没有云端型号表），
     /// 设备刷新后同一个型号要能重新走一遍新来源，否则会一直显示矢量图标。
     /// </summary>

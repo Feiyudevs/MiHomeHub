@@ -332,6 +332,12 @@ public sealed partial class SpecActionVm : ObservableObject
     /// <summary>同名动作（多路面板每个服务各有一个）用服务名区分。</summary>
     public string? TitleOverride { get; init; }
 
+    /// <summary>
+    /// 动作背后挂的可写属性（出粮份数 / 复位开关这类「写一次即触发」的写-only 项）。
+    /// 为 null 表示这是一条无入参米家动作（run_action）。
+    /// </summary>
+    public SpecPropVm? Prop { get; init; }
+
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _isConfirming;
 

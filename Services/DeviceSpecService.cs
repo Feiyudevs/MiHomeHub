@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services;
 
@@ -56,6 +57,10 @@ public static class DeviceSpecService
     /// <summary>拉取并解析某台设备的规格；同 spec_type 的设备共用一次请求。</summary>
     public static Task<DeviceSpec?> GetAsync(MijiaClient client, MijiaDevice device)
     {
+        // 涂鸦这类设备的规格是本地按功能点表合成的：did 不在米家账号里，云端与公开规格站都查不到
+        if (ThirdPartyHub.Instance.SpecFor(device.Did) is { Valid: true } thirdParty)
+            return Task.FromResult<DeviceSpec?>(thirdParty);
+
         var key = string.IsNullOrEmpty(device.SpecType) ? device.Did : device.SpecType;
         var task = Cache.GetOrAdd(key, _ => new Lazy<Task<DeviceSpec?>>(() => FetchAsync(client, device, key))).Value;
         // 每次访问都更新 LRU：热门规格留在缓存里，冷门规格优先淘汰

@@ -28,6 +28,12 @@ public sealed class DeviceIconConverter : IValueConverter
     // 摄像头：机身 + 镜头圆 + 顶部支架，一眼能和音箱/插座区分
     private const string Camera = "M5,9 H19 A1.5,1.5 0 0 1 20.5,10.5 V15 A1.5,1.5 0 0 1 19,16.5 H5 A1.5,1.5 0 0 1 3.5,15 V10.5 A1.5,1.5 0 0 1 5,9 Z M9.5,12.8 A2.8,2.8 0 0 1 15.1,12.8 A2.8,2.8 0 0 1 9.5,12.8 Z M8,9 V7.5 A1.5,1.5 0 0 1 9.5,6 H15";
     private const string Device = "M6,5.5 H18 V18.5 H6 Z M10.5,12 H13.5";
+    // 洗衣机：沿用房间图标里的那副（机身 + 滚筒 + 控制区），全应用同一个设备同一副画
+    private const string Washer = "M5.5,3.2 H18.5 A1.6,1.6 0 0 1 20.1,4.8 V19.2 A1.6,1.6 0 0 1 18.5,20.8 H5.5 A1.6,1.6 0 0 1 3.9,19.2 V4.8 A1.6,1.6 0 0 1 5.5,3.2 Z M3.9,7.2 H20.1 M8.4,14.2 A3.6,3.6 0 1 0 15.6,14.2 A3.6,3.6 0 1 0 8.4,14.2 Z M7,5.2 H10.4 M17.2,5.2 V5.21";
+    // 干衣机：机身 + 滚筒 + 顶部一条门把手，和洗衣机靠控制区小圆点区分
+    private const string Dryer = "M5.5,3.5 H18.5 A1.5,1.5 0 0 1 20,5 V19 A1.5,1.5 0 0 1 18.5,20.5 H5.5 A1.5,1.5 0 0 1 4,19 V5 A1.5,1.5 0 0 1 5.5,3.5 Z M4,7.5 H20 M8.6,14 A3.4,3.4 0 1 0 15.4,14 A3.4,3.4 0 1 0 8.6,14 Z M7.4,5.4 H10.6";
+    // 蒸烤箱：面板 + 两颗旋钮 + 玻璃门
+    private const string Oven = "M4.5,4.5 H19.5 V19.5 H4.5 Z M4.5,8.3 H19.5 M7.1,6.3 H7.11 M10.3,6.3 H10.31 M7.6,11 H16.4 V16.8 H7.6 Z";
 
     // 图标形状固定，所有卡片只读共享，避免滚动重新绑定时重复解析和分配原生路径。
     private static readonly Geometry LightGeometry = Geometry.Parse(Light);
@@ -38,6 +44,9 @@ public sealed class DeviceIconConverter : IValueConverter
     private static readonly Geometry AirConGeometry = Geometry.Parse(AirCon);
     private static readonly Geometry FanGeometry = Geometry.Parse(Fan);
     private static readonly Geometry CameraGeometry = Geometry.Parse(Camera);
+    private static readonly Geometry WasherGeometry = Geometry.Parse(Washer);
+    private static readonly Geometry DryerGeometry = Geometry.Parse(Dryer);
+    private static readonly Geometry OvenGeometry = Geometry.Parse(Oven);
     private static readonly Geometry DeviceGeometry = Geometry.Parse(Device);
 
     public static readonly DeviceIconConverter Instance = new();
@@ -71,6 +80,9 @@ public sealed class DeviceIconConverter : IValueConverter
         "ac" => AirConGeometry,
         "fan" => FanGeometry,
         "camera" => CameraGeometry,
+        "washer" => WasherGeometry,
+        "dryer" => DryerGeometry,
+        "oven" => OvenGeometry,
         _ => DeviceGeometry
     };
 

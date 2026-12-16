@@ -29,6 +29,7 @@ using MiHomeHub.Services.DeviceCommands;
 using MiHomeHub.Services.DeviceState;
 using MiHomeHub.Services.Scenes;
 using MiHomeHub.Services.Telemetry;
+using MiHomeHub.Services.ThirdParty;
 using MiHomeHub.Services.Update;
 using QRCoder;
 using MiHomeHub.Services.Windows;
@@ -1182,6 +1183,7 @@ public partial class MainViewModel : ObservableObject
     {
         2 => "搜索场景、自动化、定时…",
         3 => "搜索已绑定的快捷键…",
+        4 => "搜索第三方设备…",
         _ => "搜索设备、房间…",
     };
 
@@ -1418,6 +1420,8 @@ public partial class MainViewModel : ObservableObject
             await PollSensorEventsAsync();
             // 智能页/抽屉在前台时顺带对齐自动化启停态（最小间隔 30s，内部节流）
             if (IsSceneSurfaceActive) await SyncSceneEnableStatesAsync(force: false);
+            // 第三方设备按 5 分钟节流重扫：补掉线设备、纠正换过的 IP
+            _ = LoadThirdPartyDevicesAsync(force: false);
         }
         finally
         {
@@ -1509,6 +1513,8 @@ public partial class MainViewModel : ObservableObject
         if (value == 3 && !string.IsNullOrEmpty(SearchText)) SearchText = "";
         // 切到智能页：立刻对齐一次启停态，避免看到手机端已改过的旧状态
         if (value == 2) _ = SyncSceneEnableStatesAsync(force: true);
+        // 切到第三方页：补一次局域网扫描（自带节流与并发保护），早进页面也能自己长出来
+        if (value == 4) _ = LoadThirdPartyDevicesAsync(force: false);
     }
 
     partial void OnIsDarkChanged(bool value)
@@ -1974,6 +1980,13 @@ public partial class MainViewModel : ObservableObject
                     ResetExtraSourcesForHome(home.Id);
                     // 只留本次拉到的那批：其他家庭的旧卡片在这里被丢掉
                     _allDevices = MergeDevices(_allDevices, fresh);
+                    // 第三方设备不在云端清单里：重载后把本机已发现的那一段补回来，
+                    // 否则要等下一次局域网重扫（最长 5 分钟）它们才会重新出现
+                    if (ThirdPartyEnabled)
+                    {
+                        var thirdParty = ThirdPartyHub.Instance.ProjectionsFor(home.Id);
+                        if (thirdParty.Count > 0) _allDevices.AddRange(thirdParty);
+                    }
                     ApplyRoomOverrides(_allDevices);
                     ApplyNameOverrides(_allDevices);
                     RebuildVisibleDevices();
@@ -2020,6 +2033,10 @@ public partial class MainViewModel : ObservableObject
 
             // 开关开着时补拉其他家庭的数据源设备（已经在手上的不重复请求）
             EnsureAllHomesSourcesLoaded();
+
+            // 第三方设备走局域网：先让列表出来，扫描与合并放后台，不占首屏那一拍
+            // 这里必须带上本次加载的 home.Id：SelectedHome 在这一拍还没赋值，不能依赖它
+            _ = LoadThirdPartyDevicesAsync(force: true, home.Id);
 
             Log($"「{homeName}」已加载 {_allDevices.Count} 个设备、{SceneItems.Count} 个场景");
             TelemetryService.Track("devices_loaded", "加载设备", new Dictionary<string, object?>
@@ -2133,7 +2150,10 @@ public partial class MainViewModel : ObservableObject
     private async Task ResolveSpecsAsync(List<MijiaDevice> devices, int generation)
     {
         if (_client is not { } client) return;
+        // 第三方设备的控制模型是本地注入的（见 ThirdPartyHub），不能拿去问米家规格：
+        // did 不在账号里，云端必然失败，还会把公开规格的 siid/piid 覆盖掉本地约定
         var groups = devices
+            .Where(d => !ThirdPartyHub.Instance.Handles(d.Did))
             .GroupBy(d => string.IsNullOrEmpty(d.SpecType) ? d.Did : d.SpecType)
             .Select(g => g.OrderByDescending(x => x.IsOnline).ToList())
             .ToList();
@@ -3187,6 +3207,12 @@ public partial class MainViewModel : ObservableObject
             if (map.TryGetValue((d.TargetDid, vm.Def.Siid, vm.Def.Piid), out var v))
                 vm.Load(v);
         }
+        // 喂食器首屏状态行（喂食状态 / 充电中）
+        foreach (var vm in DrawerFeederStatusProps)
+        {
+            if (map.TryGetValue((d.TargetDid, vm.Def.Siid, vm.Def.Piid), out var v))
+                vm.Load(v);
+        }
         // 模式 / 光效的选中态跟着轮询回读走
         d.ApplyLightChoiceValues(map);
         // 路由器的常用开关与连接状态
@@ -3212,12 +3238,80 @@ public partial class MainViewModel : ObservableObject
     };
 
     /// <summary>
+    /// 第三方设备的产品图：品牌云端下发了逐台图片就用它（三家目前都不提供），
+    /// 否则按品类铺一张通用产品图（空调 / 洗衣机 / 干衣机 / 蒸烤箱 / 扫地机 /
+    /// 灯 / 插座 / 开关 / 净化器 / 风扇），品类没收录的继续用矢量图标。
+    /// </summary>
+    private async Task LoadThirdPartyIconsAsync(List<MijiaDevice> devices)
+    {
+        var thirdParty = devices.Where(d => ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+        if (thirdParty.Count == 0) return;
+
+        // 1) 云端逐台图优先：同一张图按 URL 分组，一次取多台共用
+        var byUrl = thirdParty
+            .Where(d => !string.IsNullOrWhiteSpace(d.ThirdPartyIconUrl))
+            .GroupBy(d => d.ThirdPartyIconUrl, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        using (var gate = new SemaphoreSlim(3))
+        {
+            try
+            {
+                await Task.WhenAll(byUrl.Select(async g =>
+                {
+                    await gate.WaitAsync();
+                    try
+                    {
+                        var bmp = await MijiaIconService.GetFromUrlAsync(g.Key!, g.Key!);
+                        if (bmp == null) return;
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            foreach (var d in g) d.Icon = bmp;
+                        });
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                Log($"第三方设备图读取失败：{ex.Message}");
+            }
+        }
+
+        // 2) 没有云端图时按品类铺一张通用产品图（格力空调、涂鸦灯 / 插座 / 开关 / 风扇等）
+        var artApplied = 0;
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            foreach (var d in thirdParty)
+            {
+                if (d.Icon != null) continue;
+                // 开关按通道数取单开 / 双开 / 三开 / 四开的图，其余按品类
+                var art = string.Equals(d.ThirdPartyCategory, "switch", StringComparison.OrdinalIgnoreCase)
+                    ? ThirdPartyCategoryArt.GetSwitch(d.Channels.Count)
+                    : ThirdPartyCategoryArt.Get(d.ThirdPartyCategory);
+                if (art is null) continue;
+                d.Icon = art;
+                artApplied++;
+            }
+        });
+        Services.RuntimeDiagnostics.Note($"thirdparty icons devices={thirdParty.Count} cloud={byUrl.Count} art={artApplied}");
+    }
+
+    /// <summary>
     /// 按型号取真机图回填卡片。型号数量有限且同型号共用一张图，所以先按 model 分组，
     /// 并发限制在 5，避免几十个型号同时打产品库。
     /// </summary>
     private async Task LoadIconsAsync(List<MijiaDevice> devices)
     {
-        var groups = devices.GroupBy(d => d.Model).Where(g => !string.IsNullOrEmpty(g.Key)).ToList();
+        // 第三方品牌云端下发了设备图时先铺上（目前只有型号没有图，这段就是空转）
+        await LoadThirdPartyIconsAsync(devices);
+
+        // 第三方设备的型号不在米家产品库里，去查只会白打接口，卡片用矢量图标
+        var groups = devices
+            .Where(d => !ThirdPartyHub.Instance.Handles(d.Did))
+            .GroupBy(d => d.Model).Where(g => !string.IsNullOrEmpty(g.Key)).ToList();
 
         // 型号 → 拟物图地址：走米家 App 同款的产品配置接口，整批一次问齐（每批最多 100 个型号）。
         // 内置型号快照没有收录的新设备（trytogo 这类三方灯具），靠这里拿到它们自己的产品图。
@@ -3595,7 +3689,10 @@ public partial class MainViewModel : ObservableObject
         // 房间以米家房间表为底，再并上上屏卡用到的房间：
         // 只用卡片房间的话，整间只有一台设备、而那台设备又被并进别的卡片（多键开关的一路、灯组成员）时，
         // 这间房会整行消失——米家 App 里明明有「厨房」。
-        var names = RoomIndex.Build(CloudRoomNames(), _cardDevices.Select(d => d.RoomName), _roomOrder);
+        // 第三方设备默认落在「第三方」伪房间，那一段由侧栏的「第三方」导航页负责，不进房间清单。
+        var names = RoomIndex.Build(CloudRoomNames(),
+            _cardDevices.Where(d => d.RoomName != ThirdPartyProjection.ThirdPartyRoomName).Select(d => d.RoomName),
+            _roomOrder);
         if (!names.Contains(_selectedRoom)) _selectedRoom = "全部";
 
         // 房间没变化就不重建侧栏 chip：重建同样会触发文本重排
@@ -3864,6 +3961,9 @@ public partial class MainViewModel : ObservableObject
             HiddenDevices.Clear();
             foreach (var d in hidden) HiddenDevices.Add(d);
         }
+
+        // 第三方导航页：单独一份清单（只认品牌标识），和房间过滤互不影响
+        RefreshThirdPartyPage();
         var collectMs = Environment.TickCount64 - collectStarted;
 
         HasOfflineDevices = offline.Count > 0;

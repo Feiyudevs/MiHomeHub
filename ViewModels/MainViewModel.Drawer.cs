@@ -23,6 +23,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.DeviceCommands;
+using MiHomeHub.Services.ThirdParty;
 using QRCoder;
 
 namespace MiHomeHub.ViewModels;
@@ -67,6 +68,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>高级设置：抽屉侧边栏只留常用控制卡，其余规格属性（按 MIoT 服务分组）与无入参动作全部收进这里。</summary>
     public ObservableCollection<SpecGroupVm> DrawerSpecAdvancedGroups { get; } = new();
     public ObservableCollection<SpecActionVm> DrawerSpecAdvancedActions { get; } = new();
+
+    /// <summary>喂食器的首屏状态行（喂食状态 / 充电中 / 电量）：常用信息提到上面，不再占高级设置。</summary>
+    public ObservableCollection<SpecPropVm> DrawerFeederStatusProps { get; } = new();
 
     /// <summary>详情顶部的实时读数卡（功率/电压/电流/温度/湿度/PM2.5/照度等）；
     /// 点一下即切换「是否显示在主页设备卡」，原「卡片外显」配置区已并进这一排。</summary>
@@ -1225,6 +1229,24 @@ public partial class MainViewModel : ObservableObject
     /// <summary>抽屉「智能场景」：默认折叠，点标题展开（与高级设置同一套开合交互）。</summary>
     [ObservableProperty] private bool _isSmartSceneExpanded;
 
+    /// <summary>「协议能力（调试）」：默认折叠。扫地机看能力位、涂鸦看功能点表，换型号时对照用。</summary>
+    [ObservableProperty] private bool _isProtocolDebugExpanded;
+
+    /// <summary>
+    /// 「正在下发…」提示的显示开关。直接跟着 IsBusy 走会一闪而过（快回包几百毫秒就没了），
+    /// 所以按耗时决定露不露：见 <see cref="SendWithSendingHintAsync"/>。
+    /// </summary>
+    [ObservableProperty] private bool _isVacuumSendingShown;
+
+    /// <summary>命令超过这个时长还没回包，才把「正在下发」露出来：快操作根本不该闪一下。</summary>
+    private const int VacuumSendingShowDelayMs = 400;
+
+    /// <summary>提示一旦露面，至少停留这么久再收：刚看清就消失同样难受。</summary>
+    private const int VacuumSendingMinShowMs = 500;
+
+    /// <summary>下发序号：只让最新一次下发决定提示的收放，避免两次连点互相踩。</summary>
+    private int _vacuumSendingSeq;
+
     /// <summary>滑杆防抖提交定时器（每个属性一份）与动作二次确认超时。</summary>
     private readonly Dictionary<SpecPropVm, IDisposable> _specCommitTimers = new();
     private IDisposable? _actionConfirmTimer;
@@ -1403,6 +1425,10 @@ public partial class MainViewModel : ObservableObject
         DrawerSpecActionColumns = 3;
         IsAdvancedExpanded = false;
         IsSmartSceneExpanded = false;
+        // 调试区收起：下次点开别的设备时不该继承上一台的展开状态
+        IsProtocolDebugExpanded = false;
+        // 下发提示也一并收掉：抽屉都关了，转圈还挂着就成了幽灵提示
+        IsVacuumSendingShown = false;
     }
 
     /// <summary>
@@ -1493,6 +1519,336 @@ public partial class MainViewModel : ObservableObject
 
         // 在抽屉里把另一台空调打开了：桌面空调卡若正盯着一台没开的，就跟着切到这台
         if (device.IsAc) FollowRunningAc(device);
+    }
+
+    /// <summary>
+    /// 扫地机动作：开始 / 暂停 / 回充 / 找机。四个按钮共用一条下发路径，
+    /// 动作类命令成功后立刻回读一次，按钮与状态文字跟着设备真实状态走。
+    /// </summary>
+    [RelayCommand]
+    private Task VacuumStartAsync(MijiaDevice? device) =>
+        VacuumActionAsync(device, ThirdPartyCommandKind.Start, "开始清扫");
+
+    [RelayCommand]
+    private Task VacuumPauseAsync(MijiaDevice? device) =>
+        VacuumActionAsync(device, ThirdPartyCommandKind.Pause, "暂停");
+
+    [RelayCommand]
+    private Task VacuumChargeAsync(MijiaDevice? device) =>
+        VacuumActionAsync(device, ThirdPartyCommandKind.Charge, "回充");
+
+    [RelayCommand]
+    private Task VacuumFindAsync(MijiaDevice? device) =>
+        VacuumActionAsync(device, ThirdPartyCommandKind.FindMe, "找机");
+
+    private async Task VacuumActionAsync(MijiaDevice? device, ThirdPartyCommandKind kind, string label)
+    {
+        if (device == null || !device.HasVacuumPanel || device.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+
+        device.IsBusy = true;
+        try
+        {
+            await SendWithSendingHintAsync(() =>
+                ThirdPartyHub.Instance.SetVacuumActionAsync(device.TargetDid, kind, CancellationToken.None));
+            Log($"{device.Name} → {label}");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+
+        // 找机不改状态，不用为它多读一次
+        if (kind != ThirdPartyCommandKind.FindMe) await RefreshStatesAsync(includeMetrics: false);
+    }
+
+    /// <summary>
+    /// 下发命令，并按实际耗时决定露不露「正在下发」：
+    /// <list type="bullet">
+    /// <item>400ms 内回包 → 一次都不露——快操作闪一下提示反而像故障；</item>
+    /// <item>超过 400ms 才露，且露面后至少停留 500ms 再收——慢操作也读得清，不会一闪而过。</item>
+    /// </list>
+    /// 提示的收放期间调用方保持 <c>IsBusy</c>，卡片禁用与提示同生共死，不会出现「提示还在、却能连点」。
+    /// </summary>
+    private async Task SendWithSendingHintAsync(Func<Task> send)
+    {
+        var seq = ++_vacuumSendingSeq;
+        var shownAt = 0L;
+        try
+        {
+            var task = send();
+            // 等一小段再决定露不露：命令先跑着，别为了提示去拖慢它
+            var first = await Task.WhenAny(task, Task.Delay(VacuumSendingShowDelayMs));
+            if (first != task)
+            {
+                IsVacuumSendingShown = true;
+                shownAt = Environment.TickCount64;
+            }
+            await task;
+        }
+        finally
+        {
+            if (shownAt != 0)
+            {
+                var remain = VacuumSendingMinShowMs - (int)(Environment.TickCount64 - shownAt);
+                if (remain > 0) await Task.Delay(remain);
+            }
+            // 只有最新一次下发有权收提示：连点时把收放交给后来那次
+            if (seq == _vacuumSendingSeq) IsVacuumSendingShown = false;
+        }
+    }
+
+    /// <summary>扫地机吸力档：值就是石头原始档位码，选完立即下发并回读真值。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task SetVacuumFanAsync(int value) => SetVacuumOptionAsync(ThirdPartyCommandKind.VacuumFan, value);
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task SetVacuumWaterAsync(int value) => SetVacuumOptionAsync(ThirdPartyCommandKind.VacuumWater, value);
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task SetVacuumMopAsync(int value) => SetVacuumOptionAsync(ThirdPartyCommandKind.VacuumMop, value);
+
+    /// <summary>清洁模式切换：边扫边拖 / 拖地 / 扫地，由客户端翻译成吸力与水量两条原始档位。</summary>
+    [RelayCommand]
+    private Task SetVacuumCleanModeAsync(string? mode)
+    {
+        var code = mode switch
+        {
+            "mop" => VacuumCleanModes.Mop,
+            "sweep" => VacuumCleanModes.Sweep,
+            _ => VacuumCleanModes.SweepMop,
+        };
+        return SetVacuumOptionAsync(ThirdPartyCommandKind.VacuumCleanMode, code);
+    }
+
+    /// <summary>
+    /// 扫地机档位下发：点下去先把选择落到界面上（乐观更新），设备回包只做校正，
+    /// 失败再按原值回滚；加载提示由 <see cref="SendWithSendingHintAsync"/> 按耗时决定露不露。
+    /// </summary>
+    private async Task SetVacuumOptionAsync(ThirdPartyCommandKind kind, int value)
+    {
+        if (DrawerDevice is not { HasVacuumPanel: true } device || device.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+
+        var label = VacuumOptionLabel(device, kind, value);
+        //点下去先本地落位：选中态立刻翻过去，设备回包只用来校正。
+        // 之前是「下发 → 全量回读 → 才重算选中态」，一次回读要过完第三方与米家云端，
+        // 卡片就会静止一两秒——界面毫无反馈，看起来跟卡死一样
+        var previous = VacuumSelection(device, kind);
+        ApplyVacuumSelection(device, kind, value);
+        device.IsBusy = true;
+        try
+        {
+            await SendWithSendingHintAsync(() =>
+                ThirdPartyHub.Instance.SetVacuumOptionAsync(device.TargetDid, kind, value, CancellationToken.None));
+            Log($"{device.Name} → {label}");
+        }
+        catch (Exception ex)
+        {
+            // 设备拒绝或超时：把刚才的乐观选择撤回去，界面不显示设备上并不存在的档位
+            ApplyVacuumSelection(device, kind, previous);
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+        // 档位写完不再整表回读：Provider 的快照已按本地意图更新，而 15 秒内的状态读取
+        // 本来也只返回这份缓存，再刷一遍既等不到新值、又多一次全设备的网络往返；
+        // 设备真实值交给下一次周期轮询校正
+    }
+
+    /// <summary>档位类指令当前落在界面上的值：乐观更新要能按原值回滚，四类各存一个字段。</summary>
+    private static int VacuumSelection(MijiaDevice device, ThirdPartyCommandKind kind) => kind switch
+    {
+        ThirdPartyCommandKind.VacuumCleanMode => device.VacuumCleanMode,
+        ThirdPartyCommandKind.VacuumFan => device.VacuumFanValue,
+        ThirdPartyCommandKind.VacuumWater => device.VacuumWaterValue,
+        ThirdPartyCommandKind.VacuumMop => device.VacuumMopValue,
+        _ => 0,
+    };
+
+    /// <summary>把档位选择写到对应字段；档位值变化会顺带点亮分段按钮的选中态（见 MijiaDevice）。</summary>
+    private static void ApplyVacuumSelection(MijiaDevice device, ThirdPartyCommandKind kind, int value)
+    {
+        switch (kind)
+        {
+            case ThirdPartyCommandKind.VacuumCleanMode: device.VacuumCleanMode = value; break;
+            case ThirdPartyCommandKind.VacuumFan: device.VacuumFanValue = value; break;
+            case ThirdPartyCommandKind.VacuumWater: device.VacuumWaterValue = value; break;
+            case ThirdPartyCommandKind.VacuumMop: device.VacuumMopValue = value; break;
+        }
+    }
+
+    /// <summary>
+    /// 勿扰：开关的双绑已把目标状态写进设备，这里按它下发；
+    /// 下发失败就把开关翻回去，不让界面显示一个设备上并不存在的状态。
+    /// </summary>
+    [RelayCommand]
+    private async Task ToggleVacuumDndAsync(MijiaDevice? device)
+    {
+        if (device == null || !device.HasVacuumDnd || device.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            device.VacuumDndEnabled = !device.VacuumDndEnabled;
+            return;
+        }
+
+        var on = device.VacuumDndEnabled;
+        device.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetVacuumOptionAsync(device.TargetDid,
+                ThirdPartyCommandKind.VacuumDnd, on ? 1 : 0, CancellationToken.None);
+            Log($"{device.Name} → 勿扰{(on ? "开启" : "关闭")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+            device.VacuumDndEnabled = !on;
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+        // 开关的双绑已经把状态翻过去了，Provider 里也同步了能力表；
+        // 时段文案等下一次能力补读（10 分钟一拍）自然带出来，不必为它等一次全量回读
+    }
+
+    /// <summary>档位原始码 → 日志里的中文名；认不出的码原样记下来，方便对着固件核对。</summary>
+    private static string VacuumOptionLabel(MijiaDevice device, ThirdPartyCommandKind kind, int value)
+    {
+        if (kind == ThirdPartyCommandKind.VacuumCleanMode)
+        {
+            var mode = value switch
+            {
+                VacuumCleanModes.Mop => "拖地",
+                VacuumCleanModes.Sweep => "扫地",
+                _ => "边扫边拖",
+            };
+            return $"清洁模式 · {mode}";
+        }
+
+        var options = kind switch
+        {
+            ThirdPartyCommandKind.VacuumFan => device.VacuumSchema?.FanOptions,
+            ThirdPartyCommandKind.VacuumWater => device.VacuumSchema?.WaterOptions,
+            ThirdPartyCommandKind.VacuumMop => device.VacuumSchema?.MopOptions,
+            _ => null,
+        };
+        return options is { Count: > 0 } list
+            ? VacuumControlSchema.LabelOf(list, value)
+            : value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// 家电（洗衣机 / 干衣机）启动、暂停：下发后立刻回读一次，
+    /// 按钮文案与剩余时间跟着设备真实状态走，不做本地乐观切换。
+    /// </summary>
+    [RelayCommand]
+    private async Task StartPauseDeviceAsync(MijiaDevice? device)
+    {
+        if (device == null || !device.CanStartPause) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+        if (device.IsBusy) return;
+
+        var start = !device.ApplianceRunning;
+        device.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetApplianceStartAsync(device.TargetDid, start, CancellationToken.None);
+            Log($"{device.Name} → {(start ? "启动" : "暂停")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+
+        await RefreshStatesAsync(includeMetrics: false);
+    }
+
+    /// <summary>洗衣机 / 干衣机按自定义洗涤参数启动（试验）：改参数块里的程序与两个档位再下发。</summary>
+    [RelayCommand]
+    private async Task WasherStartWithParamsAsync(MijiaDevice? device)
+    {
+        if (device == null || !device.CanStartWithParams || device.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+
+        device.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetApplianceStartWithParamsAsync(device.TargetDid,
+                (int)Math.Round(device.WasherProgramInput),
+                (int)Math.Round(device.WasherParam1Input),
+                (int)Math.Round(device.WasherParam2Input), CancellationToken.None);
+            Log($"{device.Name} → 按参数启动（程序 {device.WasherProgramInput:0}）");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+
+        await RefreshStatesAsync(includeMetrics: false);
+    }
+
+    /// <summary>蒸烤箱开火：模式 + 温度 + 时长一次下发，下发后立刻回读确认。</summary>
+    [RelayCommand]
+    private async Task OvenCookAsync(MijiaDevice? device)
+    {
+        if (device == null || !device.IsOven || device.IsBusy) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+
+        device.IsBusy = true;
+        try
+        {
+            await ThirdPartyHub.Instance.SetOvenCookAsync(device.TargetDid, device.OvenModeRaw,
+                (int)Math.Round(device.OvenTempInput), (int)Math.Round(device.OvenMinutesInput),
+                CancellationToken.None);
+            Log($"{device.Name} → 开始烹饪（{device.OvenTempInput:0}℃ / {device.OvenMinutesInput:0} 分钟）");
+        }
+        catch (Exception ex)
+        {
+            Log($"控制失败：{ex.Message}");
+        }
+        finally
+        {
+            device.IsBusy = false;
+        }
+
+        await RefreshStatesAsync(includeMetrics: false);
     }
 
     /// <summary>
@@ -1999,6 +2355,13 @@ public partial class MainViewModel : ObservableObject
         var query = new List<(string Did, int Siid, int Piid)>();
         foreach (var vm in DrawerSpecAdvancedGroups.SelectMany(g => g.Items))
             query.Add((device.TargetDid, vm.Def.Siid, vm.Def.Piid));
+        // 喂食器首屏状态行：打开抽屉就把喂食状态 / 充电中读回来
+        foreach (var vm in DrawerFeederStatusProps)
+            query.Add((device.TargetDid, vm.Def.Siid, vm.Def.Piid));
+        // 耗材卡（电量 / 滤芯）：这些行已从高级设置里拿掉，查询列表得单独补上，否则开抽屉先显示「—」
+        if (device.Spec is { } consumableSpec)
+            foreach (var c in consumableSpec.ConsumableProps)
+                query.Add((device.TargetDid, c.Siid, c.Piid));
         // 顶部读数卡：把能读的指标一起取了，打开抽屉立刻有值
         foreach (var tile in DrawerMetricTiles)
             query.Add((device.TargetDid, tile.Def.Siid, tile.Def.Piid));
@@ -2122,6 +2485,204 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// 喂食器首屏面板：份数（只选不下发）、立即喂食、状态行（喂食状态 / 充电中）都提到上面。
+    /// 喂食是这类设备唯一的常用操作，埋在折叠的高级设置里等于没有按钮；条目少了，
+    /// 高级设置自然就空了，整块不显示。
+    /// </summary>
+    private void BuildFeederPanel(MijiaDevice device)
+    {
+        DrawerFeederStatusProps.Clear();
+        device.FeederPortions.Clear();
+        device.HasFeederPanel = false;
+        device.FeederFeedSiid = 0;
+        device.FeederFeedPiid = 0;
+        var spec = device.Spec;
+        if (spec == null) return;
+
+        var feed = spec.Properties.FirstOrDefault(p => p.Writable && p.Name == "manual-feed");
+        if (feed is { Options.Count: > 0 })
+        {
+            foreach (var option in feed.Options)
+                device.FeederPortions.Add(new FeederPortionVm { Value = option.Value, Label = option.Label });
+            device.FeederFeedSiid = feed.Siid;
+            device.FeederFeedPiid = feed.Piid;
+            var first = device.FeederPortions[0];
+            device.FeederPortion = first.Value;
+            first.IsSelected = true;
+        }
+
+        // 状态行复用规格行模板（只读），值随轮询回读；电量已在「耗材」卡里，这里不重复
+        foreach (var name in new[] { "feed-state", "charging" })
+        {
+            var prop = spec.Properties.FirstOrDefault(p => !p.Writable && p.Name == name);
+            if (prop == null) continue;
+            var vm = new SpecPropVm { Device = device, Def = prop };
+            foreach (var option in prop.Options)
+                vm.Options.Add(new SpecOptionVm { Prop = vm, Def = option });
+            vm.InitDefaults();
+            DrawerFeederStatusProps.Add(vm);
+        }
+
+        // 喂食计划：meal_plan 原始 DP 解出来的时间表；解不出就空着，原始值在「协议能力（调试）」
+        var (planLines, _) = ThirdPartyHub.Instance.TuyaFeederPlanFor(device.TargetDid);
+        device.FeederPlanLines.Clear();
+        foreach (var line in planLines) device.FeederPlanLines.Add(line);
+        device.HasFeederPlan = planLines.Count > 0;
+
+        device.HasFeederPanel = device.FeederPortions.Count > 0 || DrawerFeederStatusProps.Count > 0;
+    }
+
+    /// <summary>选份数只改选中态：必须再点「立即喂食」才下发，点错一次不会多喂一份。</summary>
+    [RelayCommand]
+    private void SelectFeederPortion(FeederPortionVm? portion)
+    {
+        if (portion == null || DrawerDevice is not { } device) return;
+        device.FeederPortion = portion.Value;
+        foreach (var item in device.FeederPortions)
+            item.IsSelected = ReferenceEquals(item, portion);
+    }
+
+    /// <summary>立即喂食：按当前选中的份数写一次出粮 DP，写完让轮询把状态刷新回来。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task FeedNowAsync()
+    {
+        if (_client == null || DrawerDevice is not { } device) return;
+        if (device.FeederBusy || device.FeederFeedSiid == 0) return;
+        if (!device.IsOnline)
+        {
+            Log($"{device.Name} 离线，指令未下发");
+            return;
+        }
+        device.FeederBusy = true;
+        device.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+        try
+        {
+            await _client.SetPropAsync(device.TargetDid, device.FeederFeedSiid, device.FeederFeedPiid,
+                device.FeederPortion);
+            Log($"{device.Name} · 立即喂食 {device.FeederPortion} 份");
+        }
+        catch (Exception ex)
+        {
+            Log($"{device.Name} · 立即喂食失败：{ex.Message}");
+        }
+        finally
+        {
+            device.FeederBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// 喂食记录：设备端只留「最近一次」，完整历史只能读涂鸦云设备日志。
+    /// 项目没开「设备日志」权限时把原因原样显示出来，不假装没有记录。
+    /// </summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task LoadFeederHistoryAsync()
+    {
+        if (DrawerDevice is not { } device || device.FeederHistoryBusy) return;
+        device.FeederHistoryBusy = true;
+        // 先清空，避免「读失败」时旧记录还挂在下面，看着像刚喂过
+        device.FeederLogsMessage = "";
+        try
+        {
+            var (ok, message, items) = await ThirdPartyHub.Instance
+                .ReadTuyaFeederHistoryAsync(device.TargetDid, CancellationToken.None);
+            device.FeederLogs.Clear();
+            foreach (var (time, text) in items)
+                device.FeederLogs.Add(new FeederLogEntry { Time = time, Text = text });
+            device.FeederLogsMessage = ok && items.Count > 0 ? "" : message;
+        }
+        catch (Exception ex)
+        {
+            device.FeederLogsMessage = $"读不到喂食记录：{ex.Message}";
+        }
+        finally
+        {
+            device.FeederHistoryBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// 把「写一次即触发」的写-only 属性收成一条确认按钮，挂进顶部快捷操作格：
+    /// 出粮份数（manual_feed）按滑杆当前选的份数下发，复位开关（factory_reset）确认后写 true。
+    /// 这些属性没有可读状态，留在高级设置里只会显示成一行静态文本，用户无法直接操作。
+    /// </summary>
+    private void BuildTriggerActions(MijiaDevice device, DeviceSpec spec, Dictionary<int, string> groupTitles)
+    {
+        var existing = DrawerSpecAdvancedActions
+            .Where(a => a.Prop is not null)
+            .Select(a => a.Prop!.Def)
+            .ToHashSet();
+
+        foreach (var prop in spec.Properties)
+        {
+            if (!prop.Writable || existing.Contains(prop)) continue;
+            if (!IsTriggerProp(prop, out var actionName, out var actionDesc)) continue;
+
+            var vm = new SpecPropVm
+            {
+                Device = device,
+                Def = prop,
+                SliderCommit = ScheduleSpecCommit,
+                ChoiceCommit = (p, v) =>
+                {
+                    p.Arm();
+                    var opt = p.Options.FirstOrDefault(o => o.Value == v);
+                    if (opt is not null) _ = SetSpecChoiceAsync(opt);
+                }
+            };
+            foreach (var opt in prop.Options)
+                vm.Options.Add(new SpecOptionVm { Prop = vm, Def = opt });
+            vm.InitDefaults();
+
+            var serviceTitle = groupTitles.TryGetValue(prop.Siid, out var title) ? title : prop.ServiceDesc;
+            DrawerSpecAdvancedActions.Add(new SpecActionVm
+            {
+                Device = device,
+                Def = new SpecActionDef
+                {
+                    Siid = prop.Siid,
+                    Aiid = 0,
+                    Name = actionName,
+                    Desc = actionDesc,
+                    ServiceDesc = serviceTitle
+                },
+                Prop = vm
+            });
+        }
+    }
+
+    /// <summary>
+    /// 识别「写一次即触发」的属性：出粮份数按滑杆数值下发，复位类布尔确认后写 true。
+    /// 返回动作短名与按钮文案；不是触发项时返回 false。
+    /// </summary>
+    private static bool IsTriggerProp(SpecPropertyDef p, out string actionName, out string actionDesc)
+    {
+        actionName = "";
+        actionDesc = "";
+
+        // 已经铺成快选按钮的属性（出粮份数这类）本身就是直接操作，不再收成顶部动作格
+        if (!p.IsBool && p.Options.Count > 0) return false;
+
+        // 出粮 / 投喂份数：写几份就出几份，滑杆选完点按钮下发
+        if (p.Name is "manual-feed" or "manual_feed" or "feed-num" or "feed_num" or "portion" or "pour-size")
+        {
+            actionName = "manual-feed";
+            actionDesc = "立即出粮";
+            return true;
+        }
+
+        // 恢复出厂 / 复位：布尔写-only，确认后下发 true，属于危险动作
+        if (p.IsBool && p.Name is "factory-reset" or "factory_reset" or "reset" or "restore-factory")
+        {
+            actionName = "factory-reset";
+            actionDesc = "恢复出厂设置";
+            return true;
+        }
+
+        return false;
+    }
+
     /// <summary>只读属性只有在有信息量时才列出：布尔/枚举状态、温湿度等读数、电源类指标。</summary>
     private static readonly HashSet<string> MetricPropNames = new(StringComparer.Ordinal)
     {
@@ -2155,6 +2716,8 @@ public partial class MainViewModel : ObservableObject
         }
 
         BuildMetricTiles(device);
+        // 喂食器：份数选择、立即喂食与状态行提到首屏，高级设置里不再重复铺
+        BuildFeederPanel(device);
         // 传感器状态文案带「已持续 / 已无人 X 分钟」，每次打开按当前时刻重算一遍
         if (device.IsBodySensor) device.RefreshSensorText(DateTime.Now);
 
@@ -2208,6 +2771,11 @@ public partial class MainViewModel : ObservableObject
             });
         }
 
+        // 写-only 的触发项：出粮份数 / 复位开关这类属性没有持久状态，滑杆翻一下就触发一次，
+        // 界面上必须给一条「执行」按钮，而不是让用户对着只读状态干瞪眼。
+        // 它们先占动作格，下面真正的米家无入参动作再按同名服务区分标题。
+        BuildTriggerActions(device, spec, groupTitles);
+
         var actionCounts = actions.GroupBy(a => a.Desc).ToDictionary(g => g.Key, g => g.Count());
         foreach (var action in actions)
         {
@@ -2225,6 +2793,12 @@ public partial class MainViewModel : ObservableObject
 
         HasAdvancedPanel = DrawerSpecAdvancedGroups.Count > 0;
         HasAdvancedActions = DrawerSpecAdvancedActions.Count > 0;
+        // 涂鸦这类设备的功能几乎全在规格属性里（出粮、模式、档位），没有整排的米家专用面板：
+        // 属性不多时直接摊开，别让用户为了点一次出粮先去展开「高级设置」
+        // （专用服务之外还会多出一组「更多控制」，阈值放到 3 组）
+        if (device.Did.StartsWith("tuya:", StringComparison.OrdinalIgnoreCase) &&
+            DrawerSpecAdvancedGroups.Count is > 0 and <= 3)
+            IsAdvancedExpanded = true;
         // 顶部动作格的列数：最多三列；2 枚并一排、4 枚排成 2×2，末尾不留半行空格
         DrawerSpecActionColumns = DrawerSpecAdvancedActions.Count switch
         {
@@ -2414,6 +2988,12 @@ public partial class MainViewModel : ObservableObject
 
     private static bool ShouldShowProp(MijiaDevice device, SpecPropertyDef p)
     {
+        // 写-only 触发项（出粮份数 / 复位开关）已收成顶部快捷操作按钮，高级设置里不再重复铺一行
+        if (p.Writable && IsTriggerProp(p, out _, out _)) return false;
+
+        // 喂食器的份数与状态已经在首屏「喂食」面板里：条目少时整块高级设置自然不出现
+        if (device.HasFeederPanel && p.Name is "manual-feed" or "feed-state" or "charging") return false;
+
         // 虚拟子设备只是父设备的一路通道，别把父设备的灯/窗帘服务也铺到它身上
         if (device.IsVirtual && p.Siid != device.ChannelSiid) return false;
 
@@ -2514,6 +3094,9 @@ public partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void ToggleSmartScenes() => IsSmartSceneExpanded = !IsSmartSceneExpanded;
+
+    [RelayCommand]
+    private void ToggleProtocolDebug() => IsProtocolDebugExpanded = !IsProtocolDebugExpanded;
 
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task ToggleSpecAsync(SpecPropVm? prop)
@@ -2720,8 +3303,16 @@ public partial class MainViewModel : ObservableObject
         d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
         try
         {
-            await _client.RunActionAsync(d.TargetDid, action.Def.Siid, action.Def.Aiid);
-            Log($"{d.Name} · {action.Title} 已执行");
+            if (action.Prop is { } prop)
+            {
+                // 写-only 触发项：按滑杆 / 开关当前值下发，出粮份数随所选份数、复位开关确认后写 true
+                await RunTriggerPropAsync(prop, action.Def.Name);
+            }
+            else
+            {
+                await _client.RunActionAsync(d.TargetDid, action.Def.Siid, action.Def.Aiid);
+                Log($"{d.Name} · {action.Title} 已执行");
+            }
             await RefreshStatesAsync(includeMetrics: false);
         }
         catch (Exception ex)
@@ -2731,6 +3322,35 @@ public partial class MainViewModel : ObservableObject
         finally
         {
             action.IsBusy = false;
+        }
+    }
+
+    /// <summary>下发一条写-only 触发属性：布尔复位写 true，数值按滑杆当前值下发。</summary>
+    private async Task RunTriggerPropAsync(SpecPropVm prop, string actionName)
+    {
+        var d = prop.Device;
+        if (prop.IsBusy) return;
+        prop.IsBusy = true;
+        try
+        {
+            object value;
+            if (prop.Def.IsBool)
+            {
+                // 复位 / 恢复出厂这类开关：确认动作本身就代表「打开复位」，固定写 true，不回填开关态
+                value = true;
+            }
+            else
+            {
+                value = prop.Def.Format is "float" or "double"
+                    ? Math.Round(prop.Number, 1)
+                    : (int)Math.Round(prop.Number);
+            }
+            await _client.SetPropAsync(d.TargetDid, prop.Def.Siid, prop.Def.Piid, value);
+            Log($"{d.Name} · {prop.Title} → {prop.SliderText}");
+        }
+        finally
+        {
+            prop.IsBusy = false;
         }
     }
 

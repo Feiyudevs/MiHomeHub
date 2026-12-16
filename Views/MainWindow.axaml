@@ -328,6 +328,9 @@
                                 Content="智能" Click="OnGotoScenes" />
                         <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=3}" Tag="hotkey"
                                 Content="快捷键" Click="OnGotoHotkeys" />
+                        <!-- 第三方：格力 / 美的 / 石头这类局域网直连设备单开一页，不混在房间清单里 -->
+                        <Button Classes="NavRow" Classes.on="{Binding SelectedNavIndex, Converter={StaticResource IntEq}, ConverterParameter=4}" Tag="thirdparty"
+                                Content="第三方" Click="OnGotoThirdParty" />
                     </StackPanel>
                     <TextBlock DockPanel.Dock="Top" Classes="NavCaption" Text="{Binding RoomCount, StringFormat='房间 · {0}'}" />
                     <!-- 所有房间 -->
@@ -408,8 +411,8 @@
                          蒙版会让整块内容走「离屏渲染 + 贴蒙版」，滚动时更贵，所以由 OnPageScrollChanged
                          只在页面真的滚起来、有卡片跨过面板上沿时才挂上，静止和拖窗口时完全不挂。
                          蒙版本身在 MainWindow.Content.cs 里拼，24px 渐变 + Pad，和窗口高度无关。 -->
-                    <!-- 四个页面不再在 XAML 里字面量实例化：四棵页面树加起来是开屏前最大的一块耗时
-                         （首页 1500 行、其余三页各约 280 行，全部要在首帧前建完、绑上视觉树）。
+                    <!-- 五个页面不再在 XAML 里字面量实例化：五棵页面树加起来是开屏前最大的一块耗时
+                         （首页 1500 行、其余各约 280 行，全部要在首帧前建完、绑上视觉树）。
                          这里只留空宿主，由 MainWindow.EnsurePage 按「当前页立刻建、其余页首帧后空闲帧逐个建」填，
                          开屏只付当前页的钱；页面类本身没有外部引用（只有滚动探针按类型查找，找不到会自己跳过）。 -->
                     <Carousel x:Name="PageCarousel" SelectedIndex="{Binding SelectedNavIndex}"
@@ -436,6 +439,12 @@
                                       ScrollChanged="OnPageScrollChanged">
                             <Border Padding="0,24,0,0">
                                 <ContentControl x:Name="HotkeysPageHost" />
+                            </Border>
+                        </ScrollViewer>
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      ScrollChanged="OnPageScrollChanged">
+                            <Border Padding="0,24,0,0">
+                                <ContentControl x:Name="ThirdPartyPageHost" />
                             </Border>
                         </ScrollViewer>
                     </Carousel>

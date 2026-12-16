@@ -21,13 +21,49 @@ using Avalonia.Platform;
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 米家 App「更换图标」里的通用设备图标：清单随程序内置（id / 名称 / 分类 / 图片地址），
-/// 图片首次用到时从米家 CDN 下载并缓存到数据目录，之后离线也能选。
-/// 不在安装包里塞米家的图片素材，安装包不因此变大，图标本身也始终和米家一致。
+/// 图标选择器里的内置图库，两个来源合在一起：
+/// <para>
+/// 1. 随包内置的通用品类图（空调 / 洗衣机 / 干衣机 / 蒸烤箱 / 扫地机 / 灯 / 插座 / 开关 /
+/// 净化器 / 风扇），就是第三方设备卡片用的那一套，离线也立刻可选，排在最前；
+/// </para>
+/// <para>
+/// 2. 米家 App「更换图标」里的通用设备图标：清单随程序内置（id / 名称 / 分类 / 图片地址），
+/// 图片首次用到时从米家 CDN 下载并缓存到数据目录。不在安装包里塞米家的图片素材，
+/// 安装包不因此变大，图标本身也始终和米家一致。
+/// </para>
 /// </summary>
 public static class BuiltinIconCatalog
 {
     private const string ManifestAsset = "avares://MiHomeHub/Assets/device-icon-catalog.json";
+
+    /// <summary>随包内置的品类图：id 从 9001 起，避让米家清单里的编号。</summary>
+    private const string LocalAssetRoot = "avares://MiHomeHub/Assets/thirdparty/";
+
+    private static readonly (uint Id, string Name, string File)[] LocalList =
+    {
+        (9001, "空调", "ac.png"),
+        (9002, "洗衣机", "washer.png"),
+        (9003, "干衣机", "dryer.png"),
+        (9004, "蒸烤箱", "oven.png"),
+        (9005, "扫地机", "vacuum.png"),
+        (9006, "灯", "light.png"),
+        (9007, "插座", "outlet.png"),
+        (9008, "开关", "switch.png"),
+        (9009, "净化器", "purifier.png"),
+        (9010, "风扇", "fan.png"),
+        (9011, "单开", "switch-1.png"),
+        (9012, "双开", "switch-2.png"),
+        (9013, "三开", "switch-3.png"),
+        (9014, "四开", "switch-4.png"),
+        (9015, "窗帘", "curtain.png"),
+        (9016, "温湿度", "sensor.png"),
+        (9017, "门锁", "lock.png"),
+        (9018, "摄像头", "camera.png"),
+        (9019, "热水器", "water-heater.png"),
+        (9020, "电饭煲", "rice-cooker.png"),
+        (9021, "洗碗机", "dishwasher.png"),
+        (9022, "加湿器", "humidifier.png"),
+    };
 
     private static readonly string CacheDir = Path.Combine(AppPaths.Dir, "icons", "builtin");
 
@@ -62,6 +98,9 @@ public static class BuiltinIconCatalog
 
     private static async Task<BuiltinIconLoadResult> LoadCoreAsync()
     {
+        // 随包品类图先铺上：没有网络也能选，所以放在图库最前面
+        var icons = LoadLocalIcons();
+
         List<ManifestItem> manifest;
         try
         {
@@ -70,7 +109,9 @@ public static class BuiltinIconCatalog
         }
         catch (Exception ex)
         {
-            return new BuiltinIconLoadResult(Array.Empty<BuiltinIcon>(), 0, "内置图标清单读取失败：" + ex.Message);
+            return icons.Count > 0
+                ? new BuiltinIconLoadResult(icons, 0, null)
+                : new BuiltinIconLoadResult(Array.Empty<BuiltinIcon>(), 0, "内置图标清单读取失败：" + ex.Message);
         }
 
         try
@@ -85,13 +126,14 @@ public static class BuiltinIconCatalog
         for (var i = 0; i < manifest.Count; i++) manifest[i].Order = i;
 
         var loaded = await Task.WhenAll(manifest.Select(LoadOneAsync)).ConfigureAwait(false);
-        var icons = loaded
+        var remote = loaded
             .Where(item => item is not null)
             .OrderBy(item => item!.Order)
             .Select(item => item!.Icon)
             .ToList();
+        icons.AddRange(remote);
 
-        var failed = manifest.Count - icons.Count;
+        var failed = manifest.Count - remote.Count;
         if (failed > 0)
         {
             // 允许下次打开弹窗重试失败项；成功项已落盘，不会重复下载
@@ -102,6 +144,39 @@ public static class BuiltinIconCatalog
             icons,
             failed,
             icons.Count == 0 && failed > 0 ? "内置图标需要联网加载一次，加载失败时检查网络后再打开" : null);
+    }
+
+    /// <summary>读随包的品类图。某一张读不出来就跳过，不影响其余图标。</summary>
+    private static List<BuiltinIcon> LoadLocalIcons()
+    {
+        var list = new List<BuiltinIcon>(LocalList.Length);
+        foreach (var (id, name, file) in LocalList)
+        {
+            try
+            {
+                using var stream = AssetLoader.Open(new Uri(LocalAssetRoot + file));
+                using var buffer = new MemoryStream();
+                stream.CopyTo(buffer);
+                var bytes = buffer.ToArray();
+                var image = TryDecode(bytes);
+                if (image is null) continue;
+
+                list.Add(new BuiltinIcon
+                {
+                    Id = id,
+                    Name = name,
+                    Category = "通用",
+                    Image = image,
+                    Bytes = bytes,
+                    IsLocal = true,
+                });
+            }
+            catch
+            {
+                // 单张缺图只少一个格子
+            }
+        }
+        return list;
     }
 
     private static async Task<LoadedIcon?> LoadOneAsync(ManifestItem item)
@@ -197,6 +272,9 @@ public sealed class BuiltinIcon
     public string Category { get; init; } = "";
     public required IImage Image { get; init; }
     public required byte[] Bytes { get; init; }
+
+    /// <summary>随包内置（不联网就有），界面文案写「通用图标」而不是「米家图标」。</summary>
+    public bool IsLocal { get; init; }
 }
 
 /// <summary>内置图标加载结果：Icons 为空时 Hint 说明原因（没网 / 清单坏了）。</summary>

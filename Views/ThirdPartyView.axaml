@@ -1,0 +1,107 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             xmlns:views="clr-namespace:MiHomeHub.Views"
+             x:Class="MiHomeHub.Views.ThirdPartyView">
+    <!-- 右 16 内距：给页面右侧滚动条让出空白（与首页 / 房间 / 快捷键同一套算法） -->
+    <StackPanel x:DataType="vm:MainViewModel" Margin="0,0,16,20" Spacing="14"
+                HorizontalAlignment="Stretch">
+
+        <!-- 页头：标题 + 接入概览；右侧扫描与设置入口复用第三方接入已有的命令与状态 -->
+        <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Border Width="42" Height="42" CornerRadius="14" VerticalAlignment="Center"
+                        Background="{DynamicResource PurpleSoftBrush}">
+                    <Viewbox Width="22" Height="22"
+                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Panel Width="24" Height="24">
+                            <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
+                                  Stroke="{DynamicResource PurpleBrush}"
+                                  Data="{StaticResource GeoWifi}" />
+                        </Panel>
+                    </Viewbox>
+                </Border>
+                <StackPanel VerticalAlignment="Center" Spacing="3">
+                    <TextBlock Text="第三方设备" FontSize="19" FontWeight="Bold"
+                               Foreground="{DynamicResource TextBrush}" />
+                    <TextBlock Text="{Binding ThirdPartyPageSummary}" FontSize="12"
+                               Foreground="{DynamicResource Text3Brush}" />
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <Button Classes="BtnGhost" Height="34" Padding="12,0"
+                        Command="{Binding ScanThirdPartyCommand}"
+                        IsEnabled="{Binding CanScanThirdParty}"
+                        ToolTip.Tip="在局域网里重新广播一次，找回掉线或换过 IP 的设备">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="{StaticResource GeoBolt}" />
+                        <TextBlock Text="扫描局域网" FontSize="12" FontWeight="Normal" />
+                    </StackPanel>
+                </Button>
+                <Button Classes="BtnGhost" Height="34" Padding="12,0"
+                        Command="{Binding OpenThirdPartySettingsCommand}"
+                        ToolTip.Tip="账号登录、手工 IP 与接入开关都在「设置 · 第三方」">
+                    <TextBlock Text="接入设置" FontSize="12" FontWeight="Normal" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 状态行：扫描结果 / 失败原因，与设置页同一句文案 -->
+        <TextBlock Text="{Binding ThirdPartyStatusText}" FontSize="11.5" Margin="2,0,0,0"
+                   Foreground="{DynamicResource Text3Brush}" TextTrimming="CharacterEllipsis" />
+
+        <!-- 首次扫描 / 重扫中又还没设备：先铺骨架宫格转圈，设备到手整块换掉；
+             早进页面（刚开机局域网还没热）就落在这块，不会空白也不会误报「没有设备」 -->
+        <StackPanel IsVisible="{Binding ShowThirdPartyPageLoading}" Spacing="12">
+            <StackPanel Orientation="Horizontal" Spacing="10" Margin="8,6,0,2">
+                <Path Classes="Spinner" Width="15" Height="15" Stretch="Uniform"
+                      Stroke="{DynamicResource Accent2Brush}" StrokeThickness="2.4"
+                      StrokeLineCap="Round" Data="{StaticResource GeoSpinner}"
+                      Classes.run="{Binding ShowThirdPartyPageLoading}" />
+                <TextBlock Classes="SecTitle" Margin="0" Text="正在扫描局域网中的第三方设备…" />
+            </StackPanel>
+            <ItemsControl ItemsSource="{Binding SkeletonSlots}"
+                          ItemTemplate="{StaticResource SkeletonCardTemplate}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ctl:AdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </StackPanel>
+
+        <!-- 设备宫格：和首页 / 房间页共用同一张设备卡（「第三方」角标由那张卡自己画） -->
+        <ctl:RecyclingItemsControl ItemsSource="{Binding ThirdPartyPageDevices}"
+                                   ItemTemplate="{StaticResource DeviceCardTemplate}"
+                                   IsVisible="{Binding HasThirdPartyPageDevices}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ctl:RecyclingItemsControl>
+
+        <!-- 离线：和首页同一段样式，这页只有第三方设备就不再折叠一次，直接摊在末尾 -->
+        <StackPanel Spacing="8" IsVisible="{Binding HasThirdPartyPageOfflineDevices}">
+            <TextBlock Text="离线" FontSize="12.5" Margin="8,10,0,0"
+                       Foreground="{DynamicResource Text2Brush}" />
+            <ctl:RecyclingItemsControl ItemsSource="{Binding ThirdPartyPageOfflineDevices}"
+                                       ItemTemplate="{StaticResource DeviceCardTemplate}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <ctl:VirtualizingAdaptiveGridPanel MinItemWidth="240" Spacing="0" KeepAlive="True" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ctl:RecyclingItemsControl>
+        </StackPanel>
+
+        <views:EmptyState IsVisible="{Binding ShowThirdPartyPageEmpty}"
+                          Icon="{StaticResource GeoWifi}"
+                          Title="还没有第三方设备"
+                          Description="在「设置 · 第三方」里打开局域网接入并扫描，格力 / 美的 / 石头会自动出现在这里" />
+    </StackPanel>
+</UserControl>

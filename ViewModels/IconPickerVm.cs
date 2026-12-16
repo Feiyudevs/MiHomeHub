@@ -378,10 +378,14 @@ public partial class IconPickerVm : ObservableObject
         _builtinName = option.Icon.Name;
 
         Preview = option.Icon.Image;
-        BuiltinLabel = "米家图标 · " + option.Icon.Name;
+        BuiltinLabel = LabelFor(option.Icon);
         Status = "";
         UpdateCanApply();
     }
+
+    /// <summary>随包的品类图写「通用图标」，米家图库里的写「米家图标」，用户一眼知道图从哪来。</summary>
+    private static string LabelFor(BuiltinIcon icon) =>
+        (icon.IsLocal ? "通用图标 · " : "米家图标 · ") + icon.Name;
 
     /// <summary>改用 SVG / 自选 PNG 时，把内置图标的高亮和待保存数据一起收掉，避免应用时存错来源。</summary>
     private void ClearBuiltinSelection()
@@ -417,7 +421,7 @@ public partial class IconPickerVm : ObservableObject
                     _selectedBuiltin = current.Icon;
                     _builtinBytes = current.Icon.Bytes;
                     _builtinName = current.Icon.Name;
-                    BuiltinLabel = "米家图标 · " + current.Icon.Name;
+                    BuiltinLabel = LabelFor(current.Icon);
                 }
             }
 

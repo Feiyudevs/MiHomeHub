@@ -4,8 +4,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using MiHomeHub.Models;
+using MiHomeHub.Services.ThirdParty;
 
 namespace MiHomeHub.Services;
 
@@ -74,8 +76,12 @@ public static class DeviceCacheStore
         if (!MijiaAuth.PersistToDisk) return;
         try
         {
+            // 第三方设备不进缓存：它们靠每次启动的局域网扫描重建，
+            // 落盘只会让缓存里多一批「上次离线」的假设备
+            var persistent = devices.Where(d => !ThirdPartyHub.Instance.Handles(d.Did)).ToList();
+            if (persistent.Count == 0) return;
             Directory.CreateDirectory(Dir);
-            var payload = JsonSerializer.Serialize(new Payload { Devices = devices.ToList() }, Json);
+            var payload = JsonSerializer.Serialize(new Payload { Devices = persistent }, Json);
             File.WriteAllText(FilePath, payload);
         }
         catch

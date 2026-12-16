@@ -325,6 +325,19 @@ public partial class MijiaDevice : ObservableObject
     /// 免得读数标签叠出卡片；房间在分组标题上已经写着。由读数同步时一起刷新。</summary>
     [property: JsonIgnore] [ObservableProperty] private bool _showCardRoom = true;
 
+    /// <summary>房间这一行写房间名：第三方设备的房间名恒为「第三方」，
+    /// 这一行改画「第三方」标识，两者二选一，免得同一行重复两遍。</summary>
+    [JsonIgnore] public bool ShowCardRoomText => ShowCardRoom && !IsThirdParty;
+
+    /// <summary>「第三方」标识占的就是房间位：读数太多让出房间时一起收起。</summary>
+    [JsonIgnore] public bool ShowThirdPartyBadge => ShowCardRoom && IsThirdParty;
+
+    partial void OnShowCardRoomChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowCardRoomText));
+        OnPropertyChanged(nameof(ShowThirdPartyBadge));
+    }
+
     /// <summary>外显读数缓存：属性短名 → 最近一次格式化后的文本。
     /// 温湿度这类慢速读数不是每拍都读，靠这份缓存保证副标题不会在两拍之间闪没。</summary>
     [JsonIgnore] public Dictionary<string, string> CardMetricTexts { get; } = new(StringComparer.Ordinal);
@@ -857,6 +870,8 @@ public partial class MijiaDevice : ObservableObject
         OnPropertyChanged(nameof(BatteryState));
         OnPropertyChanged(nameof(BatteryPercent));
         OnPropertyChanged(nameof(BatteryCameraTip));
+        // 扫地机电量文案跟着耗材变化一起刷新
+        OnPropertyChanged(nameof(VacuumBatteryText));
     }
 
     // ===== 小爱音箱：音量与播放 =====
@@ -952,6 +967,33 @@ public partial class MijiaDevice : ObservableObject
     [JsonIgnore] public string TargetDid { get; private set; } = "";
     [JsonIgnore] public int ChannelSiid { get; private set; }
     [JsonIgnore] public bool IsVirtual => ChannelSiid > 0;
+
+    // ---- 喂食器：份数选择 + 立即喂食（常用操作放首屏，不埋进高级设置） ----
+
+    /// <summary>可选份数：点选只改选中态，点「立即喂食」才真正下发，防误触。</summary>
+    public ObservableCollection<FeederPortionVm> FeederPortions { get; } = new();
+
+    /// <summary>份数表建好后才亮面板：抽屉绑定的是这个开关，不能等集合自己通知。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _hasFeederPanel;
+
+    [property: JsonIgnore] [ObservableProperty] private int _feederPortion = 1;
+    [property: JsonIgnore] [ObservableProperty] private bool _feederBusy;
+
+    /// <summary>出粮 DP 的本地伪 siid/piid（规格里是 manual-feed 那条），抽屉打开时按规格填一次。</summary>
+    public int FeederFeedSiid { get; set; }
+    public int FeederFeedPiid { get; set; }
+
+    /// <summary>喂食计划（meal_plan 解出来的行）；解不出就是空，原始值在「协议能力（调试）」里。</summary>
+    public ObservableCollection<string> FeederPlanLines { get; } = new();
+
+    /// <summary>计划解出来的行数大于 0：界面上用它切换「时间表 / 未识别」两种显示。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _hasFeederPlan;
+
+    /// <summary>喂食记录：最近几天云日志里的出粮事件。</summary>
+    public ObservableCollection<FeederLogEntry> FeederLogs { get; } = new();
+
+    [property: JsonIgnore] [ObservableProperty] private bool _feederHistoryBusy;
+    [property: JsonIgnore] [ObservableProperty] private string _feederLogsMessage = "";
 
     /// <summary>是否灯（决定抽屉显示亮度/色温面板）。</summary>
     [JsonIgnore] public bool IsLight => Category == "light";
@@ -1705,6 +1747,300 @@ public partial class MijiaDevice : ObservableObject
     /// <summary>是否空调（决定抽屉显示模式/温度/风速面板）。</summary>
     [JsonIgnore] public bool IsAc => Category == "air-conditioner";
 
+    /// <summary>是否第三方家电（洗衣机 / 干衣机 / 蒸烤箱）：抽屉显示运行状态卡，不套空调面板。</summary>
+    [JsonIgnore] public bool IsAppliance => Category is "washer" or "dryer" or "oven";
+
+    /// <summary>设备卡/抽屉是否显示家电运行状态卡。</summary>
+    [JsonIgnore] public bool HasAppliancePanel => IsAppliance;
+
+    /// <summary>只有洗衣机和干衣机有启动 / 暂停；蒸烤箱只有开关。</summary>
+    [JsonIgnore] public bool CanStartPause => Category is "washer" or "dryer";
+
+    /// <summary>是否扫地机（第三方投影借用米家 vacuum 大类）：抽屉给状态 + 电量 + 四个动作。</summary>
+    [JsonIgnore] public bool IsVacuum => Category == "vacuum";
+
+    [JsonIgnore] public bool HasVacuumPanel => IsVacuum;
+
+    /// <summary>扫地机电量文案：电量项由投影挂进耗材表，轮询回读后更新。</summary>
+    [JsonIgnore]
+    public string VacuumBatteryText => BatteryPercent >= 0 ? $"电量 {BatteryPercent}%" : "电量 —";
+
+    /// <summary>
+    /// 扫地机可调项（吸力 / 水量 / 拖布 / 勿扰）：能力表从设备回包实测得出，
+    /// 还没读到就为 null，抽屉里整块控制区不出现。
+    /// </summary>
+    [JsonIgnore] public VacuumControlSchema? VacuumSchema { get; private set; }
+
+    /// <summary>当前吸力档原始码（-1 = 这一拍没读到）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _vacuumFanValue = -1;
+
+    /// <summary>当前水量档原始码（200 关 / 201 低 / 202 中 / 203 高）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _vacuumWaterValue = -1;
+
+    /// <summary>当前拖布模式原始码（300 标准 / 301 深度 …）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _vacuumMopValue = -1;
+
+    /// <summary>清洁模式（0 边扫边拖 / 1 拖地 / 2 扫地）：由吸力 + 水量两个原始档位反推，设备没有这个字段。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _vacuumCleanMode;
+
+    [JsonIgnore] public bool IsVacuumSweepMop => VacuumCleanMode == VacuumCleanModes.SweepMop;
+    [JsonIgnore] public bool IsVacuumMop => VacuumCleanMode == VacuumCleanModes.Mop;
+    [JsonIgnore] public bool IsVacuumSweep => VacuumCleanMode == VacuumCleanModes.Sweep;
+
+    /// <summary>档位行按模式出现：拖地不出吸力，扫地不出水量与拖布，和官方 App 的分组一致。</summary>
+    [JsonIgnore] public bool ShowVacuumFanRow => VacuumSchema is { HasFan: true } && !IsVacuumMop;
+    [JsonIgnore] public bool ShowVacuumWaterRow => VacuumSchema is { HasWater: true } && !IsVacuumSweep;
+    [JsonIgnore] public bool ShowVacuumMopRow => VacuumSchema is { HasMop: true } && !IsVacuumSweep;
+
+    partial void OnVacuumCleanModeChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsVacuumSweepMop));
+        OnPropertyChanged(nameof(IsVacuumMop));
+        OnPropertyChanged(nameof(IsVacuumSweep));
+        OnPropertyChanged(nameof(ShowVacuumFanRow));
+        OnPropertyChanged(nameof(ShowVacuumWaterRow));
+        OnPropertyChanged(nameof(ShowVacuumMopRow));
+    }
+
+    // 档位一变就重点亮分段按钮：乐观更新（点下去先翻）与设备回读走同一条路，
+    // 高亮才不会比选中值晚一拍（之前只有回读时才点亮，切换期间看着像没反应）
+    partial void OnVacuumFanValueChanged(int value)
+    {
+        if (VacuumSchema is { } schema) MarkSelected(schema.FanOptions, value);
+    }
+
+    partial void OnVacuumWaterValueChanged(int value)
+    {
+        if (VacuumSchema is { } schema) MarkSelected(schema.WaterOptions, value);
+    }
+
+    partial void OnVacuumMopValueChanged(int value)
+    {
+        if (VacuumSchema is { } schema) MarkSelected(schema.MopOptions, value);
+    }
+
+    /// <summary>勿扰是否开启（设备回包为准，开关下发后下一拍校正）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _vacuumDndEnabled;
+
+    /// <summary>勿扰时段文案（如「22:00–08:00」）；设备没设过时为空。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _vacuumDndWindowText = "";
+
+    /// <summary>能力清单一句话（设备实测支持哪些功能项），收在折叠的调试区里。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _vacuumFeatureText = "";
+
+    /// <summary>固件版本与能力位摘要，只读，排障与跨型号对比用。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _vacuumDetailText = "";
+
+    /// <summary>耗材寿命行（复用具名的耗材行模型：名字 + 进度条宽度 + 百分比）。</summary>
+    [property: JsonIgnore] [ObservableProperty]
+    private IReadOnlyList<ConsumableItem> _vacuumConsumables = Array.Empty<ConsumableItem>();
+
+    [JsonIgnore] public bool HasVacuumOptions => VacuumSchema is { HasOptions: true };
+    [JsonIgnore] public bool HasVacuumDnd => VacuumSchema is { HasDnd: true };
+    [JsonIgnore] public bool HasVacuumFeatureText => VacuumFeatureText.Length > 0;
+    [JsonIgnore] public bool HasVacuumDetailText => VacuumDetailText.Length > 0;
+    [JsonIgnore] public bool HasVacuumConsumables => VacuumConsumables.Count > 0;
+
+    /// <summary>能力表就绪：把可选项目录挂上，并按当前值点亮选中项。能力不会中途变，只挂一次。</summary>
+    public void ApplyVacuumCapability(bool hasFan, bool hasWater, bool hasMop, bool hasDnd)
+    {
+        if (VacuumSchema != null) return;
+        VacuumSchema = VacuumControlSchema.Create(hasFan, hasWater, hasMop, hasDnd);
+        MarkSelected(VacuumSchema.FanOptions, VacuumFanValue);
+        MarkSelected(VacuumSchema.WaterOptions, VacuumWaterValue);
+        MarkSelected(VacuumSchema.MopOptions, VacuumMopValue);
+        OnPropertyChanged(nameof(VacuumSchema));
+        OnPropertyChanged(nameof(HasVacuumOptions));
+        OnPropertyChanged(nameof(HasVacuumDnd));
+        OnPropertyChanged(nameof(ShowVacuumFanRow));
+        OnPropertyChanged(nameof(ShowVacuumWaterRow));
+        OnPropertyChanged(nameof(ShowVacuumMopRow));
+    }
+
+    /// <summary>能力清单与固件摘要：只读文字，随回读刷新。</summary>
+    public void ApplyVacuumInfo(string featureText, string detailText)
+    {
+        if (VacuumFeatureText != featureText)
+        {
+            VacuumFeatureText = featureText;
+            OnPropertyChanged(nameof(HasVacuumFeatureText));
+            OnPropertyChanged(nameof(HasDebugInfo));
+            OnPropertyChanged(nameof(DebugFeatureText));
+            OnPropertyChanged(nameof(HasDebugFeatureText));
+        }
+        if (VacuumDetailText != detailText)
+        {
+            VacuumDetailText = detailText;
+            OnPropertyChanged(nameof(HasVacuumDetailText));
+            OnPropertyChanged(nameof(HasDebugInfo));
+            OnPropertyChanged(nameof(DebugDetailText));
+            OnPropertyChanged(nameof(HasDebugDetailText));
+        }
+    }
+
+    /// <summary>
+    /// 协议能力清单（空调与家电的能力清单 + 原始字段）。和扫地机的能力清单、涂鸦的功能点表
+    /// 共用抽屉里同一块「协议能力（调试）」：扫地机优先用自己那份，其它品牌用这份。
+    /// </summary>
+    [property: JsonIgnore] [ObservableProperty] private string _protocolFeatureText = "";
+
+    /// <summary>协议能力的明细行：原始字段（空调 / 家电）或功能表统计（涂鸦），只读，排障用。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _protocolDetailText = "";
+
+    /// <summary>调试区里真正显示的两行：扫地机的能力优先，其次是通用协议能力。</summary>
+    [JsonIgnore] public string DebugFeatureText => VacuumFeatureText.Length > 0 ? VacuumFeatureText : ProtocolFeatureText;
+    [JsonIgnore] public string DebugDetailText => VacuumDetailText.Length > 0 ? VacuumDetailText : ProtocolDetailText;
+    [JsonIgnore] public bool HasDebugFeatureText => DebugFeatureText.Length > 0;
+    [JsonIgnore] public bool HasDebugDetailText => DebugDetailText.Length > 0;
+
+    /// <summary>调试区里有没有东西可展开：扫地机能力或品牌协议能力任一有值。</summary>
+    [JsonIgnore] public bool HasDebugInfo => HasDebugFeatureText || HasDebugDetailText;
+
+    /// <summary>协议能力文本按拍刷新：内容没变就不通知，避免每拍轮询重建文本控件。</summary>
+    public void ApplyProtocolInfo(string featureText, string detailText)
+    {
+        if (ProtocolFeatureText != featureText)
+        {
+            ProtocolFeatureText = featureText;
+            OnPropertyChanged(nameof(DebugFeatureText));
+            OnPropertyChanged(nameof(HasDebugFeatureText));
+            OnPropertyChanged(nameof(HasDebugInfo));
+        }
+        if (ProtocolDetailText != detailText)
+        {
+            ProtocolDetailText = detailText;
+            OnPropertyChanged(nameof(DebugDetailText));
+            OnPropertyChanged(nameof(HasDebugDetailText));
+            OnPropertyChanged(nameof(HasDebugInfo));
+        }
+    }
+
+    /// <summary>设备上报的档位与勿扰状态：只回填读得到的那几项，-1 表示这一拍没读到。</summary>
+    public void ApplyVacuumState(int fan, int water, int mop, bool dnd, string dndWindow)
+    {
+        if (fan >= 0 && VacuumFanValue != fan) VacuumFanValue = fan;
+        if (water >= 0 && VacuumWaterValue != water) VacuumWaterValue = water;
+        if (mop >= 0 && VacuumMopValue != mop) VacuumMopValue = mop;
+        if (VacuumDndEnabled != dnd) VacuumDndEnabled = dnd;
+        if (VacuumDndWindowText != dndWindow) VacuumDndWindowText = dndWindow;
+
+        // 模式不是设备字段：两条原始档位都读到才反推，缺一条就先不动，免得模式跟着乱跳
+        if (fan >= 0 && water >= 0) VacuumCleanMode = VacuumCleanModes.FromLevels(fan, water);
+        // 分段按钮的选中态由各档位字段的变更回调点亮，这里不再单独刷一遍
+    }
+
+    /// <summary>按原始码点亮一行的选中态；-1（还没读到）时全部熄掉，不假装选了某一档。</summary>
+    private static void MarkSelected(IReadOnlyList<OptionItem> options, int value)
+    {
+        foreach (var option in options)
+        {
+            var on = value >= 0 && option.Value is int code && code == value;
+            if (option.IsSelected != on) option.IsSelected = on;
+        }
+    }
+
+    /// <summary>
+    /// 扫地机耗材寿命：单独一块行内进度条，不混进米家的耗材表。
+    /// 这些件不走 MIoT 规格，塞进同一条列表会带出「耗材不足」这类只属于米家的汇总口径。
+    /// 整份替换而不是就地改值：一个集合一次赋值，界面重建一次就对齐。
+    /// </summary>
+    public void ApplyVacuumConsumables(IReadOnlyList<ConsumableItem> items)
+    {
+        VacuumConsumables = items;
+        OnPropertyChanged(nameof(HasVacuumConsumables));
+    }
+
+    [property: JsonIgnore] [ObservableProperty] private bool _applianceRunning;
+
+    /// <summary>运行状态一句话：待机 / 洗涤中 / 已暂停 / 工作中 …</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _applianceStatusText = "待机";
+
+    /// <summary>剩余时间文案（如「剩余约 42 分钟」）；为空表示不显示。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _applianceRemainText = "";
+
+    [JsonIgnore] public bool HasApplianceRemain => ApplianceRemainText.Length > 0;
+
+    /// <summary>是否蒸烤箱（抽屉给「模式 + 温度 + 时长」开火面板）。</summary>
+    [JsonIgnore] public bool IsOven => Category == "oven";
+
+    /// <summary>
+    /// 蒸烤箱可选模式：原始码取自上游 bf 的 workMode 映射（高字节 &lt;&lt; 8 | 低字节）。
+    /// 6 个模式铺分段按钮要挤成三列两行，直接给下拉（OptionPicker），选中只改本地，真正下发在「开始烹饪」。
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<OptionItem> OvenModePickerOptions { get; } = new List<OptionItem>
+    {
+        new() { Value = 0x2900, Label = "纯蒸" },
+        new() { Value = 0x5300, Label = "上下烤" },
+        new() { Value = 0x5400, Label = "热风" },
+        new() { Value = 0x5900, Label = "上下+热风" },
+        new() { Value = 0x0100, Label = "微波" },
+        new() { Value = 0x5800, Label = "发酵" },
+    };
+
+    /// <summary>开火面板的目标温度（℃）。</summary>
+    [JsonIgnore] [ObservableProperty] private double _ovenTempInput = 100;
+
+    /// <summary>开火面板的时长（分钟）。</summary>
+    [JsonIgnore] [ObservableProperty] private double _ovenMinutesInput = 20;
+
+    /// <summary>当前选中的模式原始码，默认纯蒸（下拉的 SelectedValue 双向绑这里）。</summary>
+    [JsonIgnore] [ObservableProperty] private int _ovenModeRaw = 0x2900;
+
+    /// <summary>是否支持「按自定义洗涤参数启动」（洗衣机 / 干衣机，试验功能）。</summary>
+    [JsonIgnore] public bool CanStartWithParams => Category is "washer" or "dryer";
+
+    /// <summary>干衣机的参数块布局与洗衣机不同（强度 / 干燥度），参数默认值按这个分支取值。</summary>
+    [JsonIgnore] public bool UsesDryerParamLayout => Category == "dryer";
+
+    /// <summary>第二个参数的名字：洗衣机是水温档，干衣机是干衣强度。</summary>
+    [JsonIgnore] public string WasherParam1Label => Category == "dryer" ? "干衣强度" : "水温档";
+
+    /// <summary>第三个参数的名字：洗衣机是脱水档，干衣机是干燥度。</summary>
+    [JsonIgnore] public string WasherParam2Label => Category == "dryer" ? "干燥度" : "脱水档";
+
+    /// <summary>程序号（取自设备上报，可按需改）。</summary>
+    [JsonIgnore] [ObservableProperty] private double _washerProgramInput;
+
+    /// <summary>水温档 / 干衣强度。</summary>
+    [JsonIgnore] [ObservableProperty] private double _washerParam1Input;
+
+    /// <summary>脱水档 / 干燥度。</summary>
+    [JsonIgnore] [ObservableProperty] private double _washerParam2Input;
+
+    private bool _washerParamsLoaded;
+
+    /// <summary>参数面板初值：只在第一次读到设备参数时填，之后用户改的值不被轮询覆盖。</summary>
+    public void ApplyWasherParams(int program, int param1, int param2)
+    {
+        if (_washerParamsLoaded) return;
+        if (program >= 0) WasherProgramInput = program;
+        if (param1 >= 0) WasherParam1Input = param1;
+        if (param2 >= 0) WasherParam2Input = param2;
+        _washerParamsLoaded = program >= 0;
+    }
+
+    [JsonIgnore] public string ApplianceStartPauseLabel => ApplianceRunning ? "暂停" : "启动";
+
+    /// <summary>轮询把家电状态贴回来：状态文案、剩余时间与运行位一起刷新（原始字段走「协议能力（调试）」）。</summary>
+    public void ApplyApplianceState(bool running, string status, int? remainingMinutes)
+    {
+        if (ApplianceRunning != running)
+        {
+            ApplianceRunning = running;
+            OnPropertyChanged(nameof(ApplianceStartPauseLabel));
+        }
+        if (!string.IsNullOrWhiteSpace(status) && ApplianceStatusText != status)
+            ApplianceStatusText = status;
+
+        var remain = remainingMinutes is > 0 ? $"剩余约 {remainingMinutes} 分钟" : "";
+        if (ApplianceRemainText != remain)
+        {
+            ApplianceRemainText = remain;
+            OnPropertyChanged(nameof(HasApplianceRemain));
+        }
+    }
+
     /// <summary>
     /// 是否用水设备（燃气/电热水器、净水器）：它们的 temperature 是水温，不是室温，
     /// 不能混进环境概览和温度趋势，首页用水卡按它们的水表单独统计。
@@ -2133,6 +2469,36 @@ public partial class MijiaDevice : ObservableObject
 
     /// <summary>组再进设备列表时卡片上的标签：灯组要能一眼认出来，其他组归为设备组。</summary>
     [JsonIgnore] public string GroupTag => IsGroup ? (IsLight ? "灯组" : "设备组") : "";
+
+    /// <summary>
+    /// 第三方品牌名（格力 / 美的 / 石头）：由第三方投影写入，米家设备保持空串。
+    /// 卡片角标「第三方」与第三方导航页都按它分流。
+    /// </summary>
+    [JsonIgnore] public string ThirdPartyBrand { get; set; } = "";
+
+    /// <summary>是不是第三方（局域网直连）设备。</summary>
+    [JsonIgnore] public bool IsThirdParty => ThirdPartyBrand.Length > 0;
+
+    /// <summary>卡片角标的悬停提示：带上品牌，一眼知道是哪家的设备。</summary>
+    [JsonIgnore] public string ThirdPartyTip => IsThirdParty ? $"第三方设备 · {ThirdPartyBrand}" : "";
+
+    /// <summary>
+    /// 第三方品牌云端档案里的真实市售型号（美的 productModel）。局域网协议拿不到它，只有登录品牌云才有；
+    /// 设置页的设备清单显示它，比「干衣机」这种类型名更有用。
+    /// </summary>
+    [JsonIgnore] public string ThirdPartyMarketModel { get; set; } = "";
+
+    /// <summary>
+    /// 第三方品牌云端下发的设备图片地址（目前美的官方不下发，恒为空）。
+    /// 有值时卡片用它做真机图，没有就退回矢量图标。
+    /// </summary>
+    [JsonIgnore] public string ThirdPartyIconUrl { get; set; } = "";
+
+    /// <summary>
+    /// 第三方设备的品类（ac / washer / dryer / oven / vacuum）：卡片按它取品类官方图兜底。
+    /// </summary>
+    [JsonIgnore] public string ThirdPartyCategory { get; set; } = "";
+
 
     /// <summary>多键开关被米家拆出来的单键虚拟设备（did 形如 &lt;parent&gt;.sN）。</summary>
     [JsonIgnore] public bool IsSplitChild => ChannelSiid > 0;
@@ -3141,6 +3507,9 @@ public partial class MijiaDevice : ObservableObject
                 case "bath-heater": return "light"; // 浴霸的整机开关主要控照明，按灯归类与统计
                 case "fan": return "fan";
                 case "camera": return "camera";
+                case "washer": return "washer";
+                case "dryer": return "dryer";
+                case "oven": return "oven";
                 case "": break;
                 default: return "device";
             }
@@ -3265,7 +3634,7 @@ public partial class MijiaDevice : ObservableObject
         ParseDid();
         if (Spec != null) return;
         var key = IconKey;
-        var legacyPower = key is "light" or "socket" or "ac" or "fan" or "camera";
+        var legacyPower = key is "light" or "socket" or "ac" or "fan" or "camera" or "washer" or "dryer" or "oven";
         HasPower = legacyPower;
         if (legacyPower)
         {
@@ -3992,4 +4361,21 @@ public class MijiaRoom
 }
 
 // 场景 / 自动化模型见 Models/MijiaScene.cs（探针确认的完整结构）。
+
+/// <summary>喂食面板里的一个份数选项：只负责显示与选中态，选中本身不下发。</summary>
+public sealed partial class FeederPortionVm : ObservableObject
+{
+    public required int Value { get; init; }
+    public required string Label { get; init; }
+
+    [ObservableProperty] private bool _isSelected;
+}
+
+/// <summary>一条喂食记录：时间 + 描述（「喂食 2 份」）。</summary>
+public sealed class FeederLogEntry
+{
+    public required DateTime Time { get; init; }
+    public required string Text { get; init; }
+    public string TimeText => Time.ToString("MM-dd HH:mm");
+}
 

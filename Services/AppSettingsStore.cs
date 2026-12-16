@@ -139,6 +139,12 @@ public static class AppSettingsStore
     public static bool HideSwitches { get; private set; }
 
     /// <summary>
+    /// 是否扫描并接入第三方品牌设备（目前是格力，纯局域网、无账号）。
+    /// 默认开：这是应用的核心卖点之一；关掉后不再发广播、列表里也不再出现第三方设备。
+    /// </summary>
+    public static bool ThirdPartyEnabled { get; private set; } = true;
+
+    /// <summary>
     /// true = 多键开关在设备列表里按「一个键一张卡」铺开，直接在卡片上开关；
     /// false = 仍是一台设备一张卡，逐路操作进详情抽屉。
     /// </summary>
@@ -530,6 +536,9 @@ public static class AppSettingsStore
                 ReadBoolMap(vwo, _valveWaterWhenOff);
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
+            // 缺省是开：老配置文件里没有这一项时保持「第三方设备接入」可用
+            if (root.TryGetProperty("thirdPartyEnabled", out var tpe))
+                ThirdPartyEnabled = tpe.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("splitSwitchKeys", out var ssk))
                 SplitSwitchKeys = ssk.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("switchSplit", out var ssp) && ssp.ValueKind == JsonValueKind.Object)
@@ -945,6 +954,14 @@ public static class AppSettingsStore
     public static void SetHideSwitches(bool on)
     {
         HideSwitches = on;
+        Save();
+    }
+
+    /// <summary>第三方品牌设备的接入开关（关掉即停止局域网扫描）。</summary>
+    public static void SetThirdPartyEnabled(bool on)
+    {
+        if (ThirdPartyEnabled == on) return;
+        ThirdPartyEnabled = on;
         Save();
     }
 
@@ -1615,6 +1632,7 @@ public static class AppSettingsStore
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
+            thirdPartyEnabled = ThirdPartyEnabled,
             splitSwitchKeys = SplitSwitchKeys,
             switchSplit = _switchSplit,
             channelNames = _channelNames,

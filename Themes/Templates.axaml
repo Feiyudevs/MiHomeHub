@@ -376,7 +376,17 @@
                                     <TextBlock Grid.Column="0" Classes="DevMeta" Text="{Binding RoomName}"
                                                FontSize="11" Margin="0,0,6,2" VerticalAlignment="Center"
                                                TextTrimming="CharacterEllipsis"
-                                               IsVisible="{Binding ShowCardRoom}" />
+                                               IsVisible="{Binding ShowCardRoomText}" />
+                                    <!-- 第三方标识就顶在房间的位置：这行原本写的房间名对第三方设备恒为「第三方」，
+                                         标识和房间名并排会重复一遍，所以二选一 -->
+                                    <Border Grid.Column="0" CornerRadius="8" Padding="6,1.5" Margin="0,0,6,2"
+                                            VerticalAlignment="Center"
+                                            Background="{DynamicResource PurpleSoftBrush}"
+                                            IsVisible="{Binding ShowThirdPartyBadge}"
+                                            ToolTip.Tip="{Binding ThirdPartyTip}">
+                                        <TextBlock Text="第三方" FontSize="9.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource PurpleBrush}" />
+                                    </Border>
                                     <ItemsControl Grid.Column="1" ItemsSource="{Binding CardMetricTags}"
                                                   VerticalAlignment="Center">
                                         <ItemsControl.ItemsPanel>

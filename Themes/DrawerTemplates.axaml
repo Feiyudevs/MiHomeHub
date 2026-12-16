@@ -43,6 +43,26 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetWaterHeaterModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
+        <!-- 扫地机三档（吸力 / 水量 / 拖布）：与空调、热水器同一套分段按钮，
+             值就是石头协议原始码，模板只换命令，不再各自写一套样式 -->
+        <DataTemplate x:Key="VacuumFanOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumFanCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="VacuumWaterOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumWaterCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
+        <DataTemplate x:Key="VacuumMopOptionTemplate" x:DataType="m:OptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetVacuumMopCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
         <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
         <DataTemplate x:Key="BathHeatLevelOptionTemplate" x:DataType="m:AcOptionItem">
             <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
