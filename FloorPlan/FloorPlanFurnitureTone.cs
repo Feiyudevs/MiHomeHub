@@ -53,6 +53,7 @@ public static class FloorPlanFurnitureTone
         FurnitureKind.DiningTable => WoodLight,
         FurnitureKind.RoundDiningTable => WoodLight,
         FurnitureKind.Desk => WoodLight,
+        FurnitureKind.ComputerDesk => WoodLight,
         FurnitureKind.Bookshelf => WoodLight,
         FurnitureKind.KitchenCounter => WoodLight,
         FurnitureKind.KitchenIsland => WoodLight,

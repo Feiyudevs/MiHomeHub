@@ -236,6 +236,7 @@
                         </StackPanel>
 
                         <ctl:CameraLoadingView Classes="Glass" IsVisible="{Binding ShowLoading}"
+                                               Label="{Binding LoadingLabel}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                         <!-- 没开播 / 手动停过：一枚播放键，点了才真取流 -->
@@ -270,9 +271,17 @@
                                            Foreground="{DynamicResource DskText3Brush}" TextWrapping="Wrap" TextAlignment="Center"
                                            MaxWidth="228" HorizontalAlignment="Center" />
                             </StackPanel>
-                            <Button Classes="CamRetry" Content="重试" HorizontalAlignment="Center"
-                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                    Command="{Binding RetryCommand}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                                <Button Classes="CamRetry" Content="一键放行" HorizontalContentAlignment="Center"
+                                        VerticalContentAlignment="Center"
+                                        IsVisible="{Binding ShowFirewallAllow}"
+                                        IsEnabled="{Binding !FirewallBusy}"
+                                        Command="{Binding AllowFirewallCommand}"
+                                        ToolTip.Tip="放行 Windows 防火墙；被第三方安全软件拦着的，还要在它那里单独放行" />
+                                <Button Classes="CamRetry" Content="重试" HorizontalContentAlignment="Center"
+                                        VerticalContentAlignment="Center"
+                                        Command="{Binding RetryCommand}" />
+                            </StackPanel>
                         </StackPanel>
 
                         <!-- 云台方向键：和详情页共用 CameraPtzPad，开关打开 + 画面在播就常驻右下角。

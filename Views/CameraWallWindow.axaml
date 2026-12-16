@@ -300,7 +300,7 @@
                 </StackPanel>
                 <!-- 提示条自带放行入口：不用等某一格真的掉到失败态才点得到 -->
                 <Button Grid.Column="2" Classes="BtnGhost" Height="30" Padding="14,0" FontSize="12.5"
-                        Content="放行" VerticalAlignment="Center"
+                        Content="一键放行" VerticalAlignment="Center"
                         IsEnabled="{Binding !FirewallBusy}"
                         Command="{Binding AllowFirewallCommand}"
                         ToolTip.Tip="给取流组件放行 Windows 防火墙，需要管理员确认" />
@@ -331,6 +331,7 @@
 
                                     <!-- 连接中：和单路窗同一套点阵加载态 -->
                                     <ctl:CameraLoadingView IsVisible="{Binding ShowLoading}"
+                                                           Label="{Binding CameraLoadingLabel}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                                     <!-- 正在独立窗里播：这一格让位，给一句说明 -->
@@ -370,7 +371,7 @@
                                                    TextWrapping="Wrap" TextAlignment="Center" />
                                         <StackPanel Orientation="Horizontal" Spacing="8"
                                                     HorizontalAlignment="Center">
-                                            <Button Classes="WallPill" Content="放行"
+                                            <Button Classes="WallPill" Content="一键放行"
                                                     IsVisible="{Binding ShowFirewallAllow}"
                                                     IsEnabled="{Binding !FirewallBusy}"
                                                     Command="{Binding AllowFirewallCommand}"

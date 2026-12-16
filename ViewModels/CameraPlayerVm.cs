@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -73,6 +74,11 @@ public partial class CameraPlayerVm : ObservableObject
         };
         // 窗一开先把电源状态摸一次：电池摄像机 / 这台电脑在用电池，进窗就该看到提示
         RefreshHostPower();
+        // 防火墙放行是全局一份状态：任意一处放行成功，所有画面上的提示一起收起
+        FirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        FirewallBusy = CameraFirewallAllow.Busy;
+        CameraFirewallAllow.Changed += OnFirewallAllowChanged;
+        CameraFirewallAllow.Allowed += OnFirewallAllowed;
     }
 
     public MijiaDevice Device => _device;
@@ -110,6 +116,9 @@ public partial class CameraPlayerVm : ObservableObject
 
     /// <summary>迷你窗下沿那条：时间 + 检测到什么。</summary>
     [ObservableProperty] private string _alertBody = "";
+
+    /// <summary>迷你窗右上角的自动关闭倒计时（如「15 秒后自动关闭」）；常驻窗为空串。</summary>
+    [ObservableProperty] private string _alertCountdown = "";
 
     /// <summary>点「查看详情」时由宿主接的回调（一般是打开这台的云回看并定位到该事件）。</summary>
     public Action? AlertDetail { get; set; }
@@ -157,6 +166,68 @@ public partial class CameraPlayerVm : ObservableObject
     /// 独立窗的空态把它摆在播放键下面——不然点完播放又退回空态，用户不知道是为什么。
     /// </summary>
     [ObservableProperty] private string _cameraLiveError = "";
+
+    // ===== 唤醒提示（门锁猫眼 / 电池机） =====
+
+    /// <summary>电池机 / 门锁猫眼正在被唤醒：加载态文案换成「正在唤醒…」，别让人以为一直卡在连接。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraLoadingLabel))]
+    private bool _isCameraWaking;
+
+    /// <summary>连接中的加载态文案：唤醒阶段明确说正在唤醒，其余时间仍是正在连接。</summary>
+    public string CameraLoadingLabel =>
+        IsCameraWaking && IsCameraConnecting ? "正在唤醒设备…" : "正在连接摄像机…";
+
+    /// <summary>唤醒开始 / 结束从后台线程切回 UI 更新文案；已经不在连接时不再点亮。</summary>
+    private void SetCameraWaking(bool waking) => Dispatcher.UIThread.Post(() =>
+    {
+        if (waking && !IsCameraConnecting) return;
+        IsCameraWaking = waking;
+    });
+
+    // ===== 防火墙放行 =====
+
+    /// <summary>本机防火墙还没放行取流组件（或画面失败后判定需要放行）：空态里挂「一键放行」。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFirewallAllow))]
+    private bool _firewallNeedAllow;
+
+    /// <summary>正在等管理员确认：按钮一起置灰。</summary>
+    [ObservableProperty]
+    private bool _firewallBusy;
+
+    /// <summary>
+    /// 画面打开失败、本机防火墙又没放行取流组件时，在空态上挂「一键放行」。
+    /// 放行成功后由 <see cref="CameraFirewallAllow"/> 全局收起，其他画面上的提示一起消失。
+    /// </summary>
+    public virtual bool ShowFirewallAllow =>
+        FirewallNeedAllow && !IsReview && !IsAlertMini
+        && !IsCameraLive && !IsCameraConnecting && CameraLiveError.Length > 0;
+
+    private void OnFirewallAllowChanged()
+    {
+        FirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        FirewallBusy = CameraFirewallAllow.Busy;
+    }
+
+    /// <summary>放行办成了：收起提示，失败停着的这一路自动重新加载一遍。</summary>
+    private void OnFirewallAllowed()
+    {
+        FirewallNeedAllow = false;
+        FirewallBusy = false;
+        if (!IsCameraLive && !IsCameraConnecting && CameraLiveError.Length > 0)
+            _ = RestartCameraLive();
+    }
+
+    /// <summary>空态一键放行：和监控大屏、详情页共用同一次管理员确认。</summary>
+    [RelayCommand]
+    private async Task AllowFirewall()
+    {
+        var (ok, error) = await CameraFirewallAllow.AllowAsync();
+        _log(ok
+            ? $"{_device.Name} 已给取流组件放行防火墙"
+            : $"{_device.Name} 没能放行防火墙：{(string.IsNullOrEmpty(error) ? "管理员确认被取消了" : error)}");
+    }
 
     [ObservableProperty] private IImage? _cameraLiveFrame;
 
@@ -262,6 +333,17 @@ public partial class CameraPlayerVm : ObservableObject
     {
         RefreshTalkState();
         OnPropertyChanged(nameof(ShowPowerWarn));
+    }
+
+    /// <summary>空态的「一键放行」跟着播放 / 失败状态一起刷新。</summary>
+    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.PropertyName is nameof(IsCameraLive) or nameof(IsCameraConnecting)
+            or nameof(CameraLiveError) or nameof(IsReview) or nameof(IsAlertMini))
+            OnPropertyChanged(nameof(ShowFirewallAllow));
+        if (e.PropertyName == nameof(IsCameraConnecting))
+            OnPropertyChanged(nameof(CameraLoadingLabel));
     }
 
     /// <summary>只有画面真接上了才能说话；停流时把正在说的收掉。</summary>
@@ -380,6 +462,7 @@ public partial class CameraPlayerVm : ObservableObject
         RecoverOnNetworkChange = false;
         CameraLiveHint = "";
         CameraLiveError = "";
+        IsCameraWaking = false;
         CameraLanKnown = false;
         CameraLan = false;
         IsCameraLive = true;
@@ -398,8 +481,9 @@ public partial class CameraPlayerVm : ObservableObject
             _cts = cts;
             var token = cts.Token;
             var ensure = refresh
-                ? await CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens).ConfigureAwait(true)
-                : await CameraGo2Rtc.EnsureAsync(device, token, secondLens).ConfigureAwait(true);
+                ? await CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, onWaking: SetCameraWaking)
+                    .ConfigureAwait(true)
+                : await CameraGo2Rtc.EnsureAsync(device, token, secondLens, SetCameraWaking).ConfigureAwait(true);
             // 等画面源的这段时间里用户停了画面 / 切了镜头：这一轮作废，别再挂一条没人要的流
             if (generation != _startGeneration) return;
             if (!ensure.ok)
@@ -428,6 +512,7 @@ public partial class CameraPlayerVm : ObservableObject
                 Broken = failure => PostStreamBroken(cts, failure),
                 Reconnecting = attempt => ShowReconnecting(cts, attempt),
                 GaveUp = failure => PostGaveUp(cts, failure),
+                WakingChanged = SetCameraWaking,
             };
             _playback.Start("CameraPlayerDecode");
             StartFramePump();
@@ -448,6 +533,7 @@ public partial class CameraPlayerVm : ObservableObject
         CameraLiveHint = error;
         IsCameraLive = false;
         IsCameraConnecting = false;
+        IsCameraWaking = false;
         CameraLiveStatus = "未打开";
         CameraLiveBadge = "";
         StopHostPowerWatch();
@@ -467,6 +553,8 @@ public partial class CameraPlayerVm : ObservableObject
     /// <summary>窗关掉：这一路彻底停下，录到一半的先收尾落盘。</summary>
     public void Dispose()
     {
+        CameraFirewallAllow.Changed -= OnFirewallAllowChanged;
+        CameraFirewallAllow.Allowed -= OnFirewallAllowed;
         StopCore("已关闭窗口");
         Review?.Dispose();
         Review = null;
@@ -498,6 +586,7 @@ public partial class CameraPlayerVm : ObservableObject
         _playback = null;
         _uiTimer?.Stop();
         _uiTimer = null;
+        IsCameraWaking = false;
         IsCameraLive = false;
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
@@ -1136,6 +1225,9 @@ public partial class CameraPlayerVm : ObservableObject
             _uiTimer?.Stop();
             StopHostPowerWatch();
             _log($"独立窗解码失败：{error}");
+            // 本机直连失败：重查防火墙，需要时把「一键放行」挂出来（仅局域网开着还会自动申请一次）
+            if (diagnosis is { LocalConnectionFailed: true } or { FirewallSuspect: true })
+                CameraFirewallAllow.NotifyLocalFailure();
         });
     }
 

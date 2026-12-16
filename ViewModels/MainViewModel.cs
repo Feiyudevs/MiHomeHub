@@ -308,6 +308,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>摄像头云端告警事件来了就在右下角弹提示；点击提示直接打开那台的实时画面。</summary>
     [ObservableProperty] private bool _cameraEventAlerts = AppSettingsStore.CameraEventAlerts;
 
+    /// <summary>摄像头云端告警来了播一声提示音；默认开，用户可自己关。</summary>
+    [ObservableProperty] private bool _cameraAlertSound = AppSettingsStore.CameraAlertSound;
+
     [ObservableProperty] private string _go2rtcBase = AppSettingsStore.Go2rtcBase;
 
     /// <summary>
@@ -384,6 +387,18 @@ public partial class MainViewModel : ObservableObject
     /// 「none」= 一台都不弹。写回格式由多选下拉统一给出。
     /// </summary>
     [ObservableProperty] private string _cameraAlertDids = AppSettingsStore.CameraAlertDids;
+
+    /// <summary>
+    /// 哪些事件类型弹告警提示：逗号分隔的中文类型标签，空串 = 全部已知类型，
+    /// 「none」= 一类都不弹。写回格式由多选下拉统一给出。
+    /// </summary>
+    [ObservableProperty] private string _cameraAlertEventTypes = AppSettingsStore.CameraAlertEventTypes;
+
+    /// <summary>设置页「告警事件类型」多选下拉的候选：与云端事件的中文归一同名。</summary>
+    public IReadOnlyList<OptionItem> CameraAlertEventTypeOptions { get; } =
+        CameraEventWatch.KnownAlertTypes
+            .Select(t => new OptionItem { Label = t, Value = t })
+            .ToList();
 
     /// <summary>摄像头告警多久查一次云端事件（秒），和设备状态刷新节奏互不影响。</summary>
     [ObservableProperty] private int _cameraAlertPollSeconds = AppSettingsStore.CameraAlertPollSeconds;
@@ -511,6 +526,8 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnCameraAlertDidsChanged(string value) => AppSettingsStore.SetCameraAlertDids(value);
 
+    partial void OnCameraAlertEventTypesChanged(string value) => AppSettingsStore.SetCameraAlertEventTypes(value);
+
     partial void OnCameraAlertPollSecondsChanged(int value)
     {
         AppSettingsStore.SetCameraAlertPollSeconds(value);
@@ -565,6 +582,8 @@ public partial class MainViewModel : ObservableObject
         // 关掉告警提醒：屏幕上还挂着的告警小窗一起收掉，别让它留在别人的全屏画面上
         if (!value) CameraPlayerHost.CloseAlerts();
     }
+
+    partial void OnCameraAlertSoundChanged(bool value) => AppSettingsStore.SetCameraAlertSound(value);
 
     // ===== 自动化极客版：端口随设备类型走（独立网关 80，内置中枢的路由器 8086），只有 IP 需要确定 =====
 
@@ -3533,6 +3552,8 @@ public partial class MainViewModel : ObservableObject
         d.ApplyLightChoiceValues(map);
         // 路由器的常用开关与连接状态
         d.ApplyRouterStates(map);
+        // 电饭煲 / 电热水壶的工作状态、温度、剩余时间与控制参数
+        d.ApplyCookingStates(map);
     }
 
     private static int ToInt(object? v) => v switch

@@ -113,6 +113,9 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
     private bool AuthRejected { get; init; }
     internal CameraStreamFaultKind Fault => AuthRejected ? CameraStreamFaultKind.Auth : GuessFault(Raw);
     internal bool CanRetryBatteryRpc => Fault == CameraStreamFaultKind.RpcRejected;
+    // 刚唤醒时视频主机可能还没向服务器报到。单纯没有中继节点则继续原有换路逻辑。
+    internal bool CanWaitForBatteryWake => CanRetryBatteryRpc
+        || (Fault == CameraStreamFaultKind.CloudOffline && Raw.Contains("no device at servers", StringComparison.OrdinalIgnoreCase));
     internal bool IsV6Legacy => !AuthRejected && Raw?.Contains("xiaomi/legacy: v6 ", StringComparison.OrdinalIgnoreCase) == true;
     internal bool V6AddressFailure => IsV6Legacy && (Raw.Contains("v6 connect:", StringComparison.OrdinalIgnoreCase)
         || Raw.Contains("v6 requires LAN", StringComparison.OrdinalIgnoreCase));

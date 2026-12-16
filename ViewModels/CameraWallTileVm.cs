@@ -4,7 +4,6 @@
 using System;
 using System.ComponentModel;
 using System.Threading;
-using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -132,24 +131,12 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     public bool ShowFailure => !IsYielded && !IsUserStopped && !IsQueued && !IsStreaming
         && (!IsOnline || CameraLiveError.Length > 0);
 
-    /// <summary>大屏判断这一屏需要放行防火墙：失败格子在「重试」左边挂一枚「放行」。</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowFirewallAllow))]
-    private bool _firewallAllowOffered;
+    /// <summary>大屏判断这一屏需要放行防火墙：每一个停在这路失败上的在线画面都挂「一键放行」。</summary>
+    public override bool ShowFirewallAllow => FirewallNeedAllow && ShowFailure && IsOnline;
 
-    /// <summary>大屏正在等管理员确认：每一格的放行键一起置灰。</summary>
-    [ObservableProperty] private bool _firewallBusy;
-
+    /// <summary>这次失败是不是本机直连上被掐掉的：只有这种才值得对大屏说「可能是防火墙」。</summary>
     internal bool HasLocalFailure => ShowFailure && IsOnline
         && OpenDiagnosis is { LocalConnectionFailed: true } or { FirewallSuspect: true };
-
-    public bool ShowFirewallAllow => FirewallAllowOffered && HasLocalFailure;
-
-    /// <summary>大屏统一的一键放行：格子上的按钮转给它，所有失败格子一起重连。</summary>
-    public Func<Task>? AllowFirewallAsync { get; set; }
-
-    [RelayCommand]
-    private Task AllowFirewall() => AllowFirewallAsync?.Invoke() ?? Task.CompletedTask;
 
     public string FailureText => !IsOnline ? "设备离线，恢复联网后会自动重连"
         : OpenDiagnosis?.Text ?? CameraLiveError;
@@ -157,7 +144,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     /// <summary>底栏那行小字：在线 / 连接中 / 分辨率帧率 / 已停止 / 失败原因。</summary>
     public string StatusText =>
         !IsOnline ? "设备离线" :
-        IsCameraConnecting ? "正在连接…" :
+        IsCameraConnecting ? (IsCameraWaking ? "正在唤醒…" : "正在连接…") :
         IsCameraLive ? (string.IsNullOrEmpty(CameraLiveBadge) ? "播放中" : CameraLiveBadge) :
         IsUserStopped ? "已停止" :
         IsQueued ? "未开播，点播放" :
@@ -402,6 +389,9 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         base.OnPropertyChanged(e);
         switch (e.PropertyName)
         {
+            case nameof(IsCameraWaking):
+                OnPropertyChanged(nameof(StatusText));
+                break;
             case nameof(IsCameraLive):
             case nameof(IsCameraConnecting):
                 OnPropertyChanged(nameof(PlayLabel));

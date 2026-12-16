@@ -401,11 +401,26 @@ internal static class DesktopEmbed
                 | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
     }
 
+    /// <summary>
+    /// 把 <paramref name="hwnd"/> 插到 <paramref name="belowAnchor"/> 的正上方（只在桌面层内部调序，不进 topmost）。
+    /// 对齐辅助线覆盖层用它压在桌面组件之上、普通窗口之下。
+    /// </summary>
+    public static void PlaceAbove(nint hwnd, nint belowAnchor)
+    {
+        if (OperatingSystem.IsMacOS()) return;
+        if (hwnd == nint.Zero || belowAnchor == nint.Zero) return;
+        if (!DesktopNative.IsWindow(hwnd) || !DesktopNative.IsWindow(belowAnchor)) return;
+        using (AllowZOrderChange())
+            DesktopNative.SetWindowPos(hwnd, belowAnchor, 0, 0, 0, 0,
+                DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+                | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
+    }
+
     /// <summary>确保 WS_EX_NOACTIVATE 在位（Avalonia 合成时会重置 ExStyle）。返回是否真的改过。</summary>
     public static bool EnsureNoActivate(nint hwnd)
     {
-        // macOS：等价物是 ShowActivated=false + NSWindow 子类覆写 canBecomeKeyWindow（MacOsWindowInterop.MakeNonActivating），
-        // 分区窗创建时就已经设好，这里无事可做
+        // macOS：等价物是 ShowActivated=false + 在窗口类上替换 canBecomeKeyWindow/MainWindow 实现
+        // （MacOsWindowInterop.MakeNonActivating，按实例标记返回 NO、不动 isa），分区窗创建时就已经设好，这里无事可做
         if (OperatingSystem.IsMacOS()) return false;
 
         if (hwnd == nint.Zero) return false;

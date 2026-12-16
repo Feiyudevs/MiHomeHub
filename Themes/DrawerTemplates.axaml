@@ -50,6 +50,13 @@
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetWaterHeaterModeCommand}"
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
+        <!-- 电饭煲 / 电热水壶的模式（烹饪模式 / 水质模式）：与热水器同一套分段按钮 -->
+        <DataTemplate x:Key="CookingModeOptionTemplate" x:DataType="m:AcOptionItem">
+            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetCookingModeCommand}"
+                    CommandParameter="{Binding Value}" />
+        </DataTemplate>
         <!-- 浴霸取暖档位 / 风速档位：与空调、风扇同一套分段按钮 -->
         <DataTemplate x:Key="BathHeatLevelOptionTemplate" x:DataType="m:AcOptionItem">
             <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"

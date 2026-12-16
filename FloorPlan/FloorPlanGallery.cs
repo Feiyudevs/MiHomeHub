@@ -41,6 +41,8 @@ public static partial class FloorPlanSamples
         public double Z { get; init; }
         /// <summary>餐桌 / 岛台要不要一起出餐椅。</summary>
         public bool Seats { get; init; }
+        /// <summary>洞洞板要不要带一圈边框灯带。</summary>
+        public bool EdgeLight { get; init; }
     }
 
     private sealed class GallerySection
@@ -125,7 +127,10 @@ public static partial class FloorPlanSamples
             var centerX = section.CellX + (column + 0.5) * slotWidth;
             var centerZ = bodyTop + (row + 0.5) * slotDepth;
 
-            scene.Furniture.Add(new FurnitureSpec(
+            // 展厅里所有展品统一正面朝 +Z（平面图下方、展签那一侧）：
+            // 家具按品类默认朝向可能会把宽深较长的展品转到侧面，这里补一个角度把正面掰回来。
+            var facing = (360 - FurnitureOrientation.Of(item.Kind, item.W, item.D, false).Angle) % 360;
+            var spec = new FurnitureSpec(
                 item.Kind,
                 Round(centerX - item.W / 2),
                 Round(centerZ - item.D / 2),
@@ -134,7 +139,12 @@ public static partial class FloorPlanSamples
                 item.H,
                 item.Z,
                 GalleryTone(item.Kind),
-                WithSeats: item.Seats));
+                WithSeats: item.Seats)
+            {
+                EdgeLight = item.EdgeLight,
+                Angle = facing
+            };
+            scene.Furniture.Add(spec);
 
             // 展签落在展品正前方：俯视时一行排开，读起来像展厅里的说明牌。
             scene.Labels.Add(new RoomLabelSpec(
@@ -226,6 +236,7 @@ public static partial class FloorPlanSamples
                 new GalleryItem { Kind = FurnitureKind.DiningTable, Name = "长餐桌", W = 1.40, D = 0.80, H = 0.75, Seats = true },
                 new GalleryItem { Kind = FurnitureKind.RoundDiningTable, Name = "圆餐桌", W = 1.10, D = 1.10, H = 0.74, Seats = true },
                 new GalleryItem { Kind = FurnitureKind.Desk, Name = "书桌", W = 1.30, D = 0.60, H = 0.74 },
+                new GalleryItem { Kind = FurnitureKind.ComputerDesk, Name = "电脑桌", W = 1.50, D = 0.70, H = 0.75 },
                 new GalleryItem { Kind = FurnitureKind.CoffeeTable, Name = "茶几", W = 1.10, D = 0.60, H = 0.40 },
             }
         },
@@ -236,7 +247,8 @@ public static partial class FloorPlanSamples
             Items =
             {
                 new GalleryItem { Kind = FurnitureKind.Sofa, Name = "三人沙发", W = 2.10, D = 0.90, H = 0.80 },
-                new GalleryItem { Kind = FurnitureKind.Chair, Name = "办公椅", W = 0.50, D = 0.50, H = 0.95 },
+                new GalleryItem { Kind = FurnitureKind.BeanBag, Name = "懒人沙发", W = 0.95, D = 0.95, H = 0.75 },
+                new GalleryItem { Kind = FurnitureKind.Chair, Name = "电竞椅", W = 0.58, D = 0.58, H = 1.05 },
                 new GalleryItem { Kind = FurnitureKind.Stool, Name = "吧凳", W = 0.38, D = 0.38, H = 0.65 },
             }
         },
@@ -248,7 +260,7 @@ public static partial class FloorPlanSamples
             {
                 new GalleryItem { Kind = FurnitureKind.KitchenCounter, Name = "橱柜", W = 2.40, D = 0.60, H = 0.90 },
                 new GalleryItem { Kind = FurnitureKind.WallCabinet, Name = "吊柜", W = 1.20, D = 0.35, H = 0.70, Z = 1.45 },
-                new GalleryItem { Kind = FurnitureKind.KitchenIsland, Name = "中岛台", W = 1.60, D = 0.80, H = 0.90, Seats = true },
+                new GalleryItem { Kind = FurnitureKind.KitchenIsland, Name = "中岛台", W = 2.20, D = 0.80, H = 0.90, Seats = true },
             }
         },
         new GallerySection
@@ -257,7 +269,7 @@ public static partial class FloorPlanSamples
             Name = "卫浴洁具",
             Items =
             {
-                new GalleryItem { Kind = FurnitureKind.Toilet, Name = "坐便器", W = 0.40, D = 0.68, H = 0.78 },
+                new GalleryItem { Kind = FurnitureKind.Toilet, Name = "智能马桶", W = 0.40, D = 0.68, H = 0.52 },
                 new GalleryItem { Kind = FurnitureKind.SquatToilet, Name = "蹲便器", W = 0.50, D = 0.70, H = 0.20 },
                 new GalleryItem { Kind = FurnitureKind.Vanity, Name = "洗手台", W = 0.80, D = 0.50, H = 0.82 },
                 new GalleryItem { Kind = FurnitureKind.BathroomVanity, Name = "浴室柜", W = 0.90, D = 0.50, H = 0.85 },
@@ -278,6 +290,7 @@ public static partial class FloorPlanSamples
                 new GalleryItem { Kind = FurnitureKind.WasherDryerStack, Name = "洗烘套装", W = 0.60, D = 0.65, H = 1.80 },
                 new GalleryItem { Kind = FurnitureKind.Dishwasher, Name = "嵌入式洗碗机", W = 0.60, D = 0.60, H = 0.82 },
                 new GalleryItem { Kind = FurnitureKind.CountertopDishwasher, Name = "台面洗碗机", W = 0.55, D = 0.50, H = 0.45 },
+                new GalleryItem { Kind = FurnitureKind.RobotVacuum, Name = "扫地机基站", W = 0.36, D = 0.42, H = 0.58 },
             }
         },
         new GallerySection
@@ -286,7 +299,7 @@ public static partial class FloorPlanSamples
             Name = "灯具",
             Items =
             {
-                new GalleryItem { Kind = FurnitureKind.PendantLamp, Name = "吊灯", W = 0.40, D = 0.40, H = 0.20, Z = 2.30 },
+                new GalleryItem { Kind = FurnitureKind.PendantLamp, Name = "吊灯", W = 0.40, D = 0.40, H = 0.20, Z = 1.70 },
                 new GalleryItem { Kind = FurnitureKind.FloorLamp, Name = "落地灯", W = 0.35, D = 0.35, H = 1.55 },
                 new GalleryItem { Kind = FurnitureKind.TableLamp, Name = "台灯", W = 0.18, D = 0.18, H = 0.32 },
                 new GalleryItem { Kind = FurnitureKind.LightStrip, Name = "灯带", W = 1.20, D = 0.08, H = 0.06, Z = 2.55 },
@@ -299,7 +312,7 @@ public static partial class FloorPlanSamples
             Items =
             {
                 new GalleryItem { Kind = FurnitureKind.AirConditioner, Name = "壁挂空调", W = 0.90, D = 0.20, H = 0.30, Z = 2.20 },
-                new GalleryItem { Kind = FurnitureKind.CeilingAc, Name = "风管机", W = 1.20, D = 0.60, H = 0.25, Z = 2.45 },
+                new GalleryItem { Kind = FurnitureKind.CeilingAc, Name = "风管机", W = 1.80, D = 0.60, H = 0.25, Z = 2.45 },
                 new GalleryItem { Kind = FurnitureKind.AirConditionerFloor, Name = "立式空调", W = 0.45, D = 0.35, H = 1.80 },
                 new GalleryItem { Kind = FurnitureKind.AirPurifier, Name = "空气净化器", W = 0.30, D = 0.30, H = 0.70 },
                 new GalleryItem { Kind = FurnitureKind.RangeHood, Name = "吸油烟机", W = 0.90, D = 0.50, H = 0.60, Z = 1.55 },
@@ -310,11 +323,12 @@ public static partial class FloorPlanSamples
         new GallerySection
         {
             Id = "gallery-screen",
-            Name = "屏幕",
+            Name = "屏幕与主机",
             Items =
             {
                 new GalleryItem { Kind = FurnitureKind.Tv, Name = "壁挂电视", W = 1.25, D = 0.06, H = 0.72, Z = 1.10 },
                 new GalleryItem { Kind = FurnitureKind.Monitor, Name = "显示器", W = 0.60, D = 0.05, H = 0.40, Z = 0.74 },
+                new GalleryItem { Kind = FurnitureKind.PcCase, Name = "电脑主机", W = 0.45, D = 0.32, H = 0.50 },
             }
         },
         new GallerySection
@@ -340,6 +354,7 @@ public static partial class FloorPlanSamples
                 new GalleryItem { Kind = FurnitureKind.Sideboard, Name = "餐边柜", W = 1.40, D = 0.40, H = 0.90 },
                 new GalleryItem { Kind = FurnitureKind.ShoeCabinet, Name = "鞋柜", W = 1.00, D = 0.35, H = 1.10 },
                 new GalleryItem { Kind = FurnitureKind.Shelf, Name = "置物架", W = 0.90, D = 0.28, H = 1.20 },
+                new GalleryItem { Kind = FurnitureKind.Pegboard, Name = "洞洞板", W = 0.90, D = 0.04, H = 0.90, Z = 1.04, EdgeLight = true },
             }
         },
         new GallerySection

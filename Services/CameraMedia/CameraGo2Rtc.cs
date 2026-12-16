@@ -567,18 +567,19 @@ public static class CameraGo2Rtc
     /// 失败时给出可读原因，界面直接显示。
     /// </summary>
     public static Task<(bool ok, string baseUrl, string error)> EnsureAsync(
-        MijiaDevice device, CancellationToken ct = default, bool secondLens = false)
-        => EnsureCoreAsync(device, ct, secondLens, reconnect: false);
+        MijiaDevice device, CancellationToken ct = default, bool secondLens = false,
+        Action<bool>? onWaking = null)
+        => EnsureCoreAsync(device, ct, secondLens, reconnect: false, onWaking: onWaking);
 
     /// <summary>重连时重新读取本机端口、补回丢失的登记，并保留仍有其他窗口观看的流。</summary>
     internal static Task<(bool ok, string baseUrl, string error)> EnsureLiveReconnectAsync(
         MijiaDevice device, CancellationToken ct, bool secondLens = false,
-        CameraOpenHistory missedFrames = default)
-        => EnsureCoreAsync(device, ct, secondLens, reconnect: true, missedFrames: missedFrames);
+        CameraOpenHistory missedFrames = default, Action<bool>? onWaking = null)
+        => EnsureCoreAsync(device, ct, secondLens, reconnect: true, missedFrames: missedFrames, onWaking: onWaking);
 
     private static async Task<(bool ok, string baseUrl, string error)> EnsureCoreAsync(
         MijiaDevice device, CancellationToken ct, bool secondLens, bool reconnect,
-        CameraOpenHistory missedFrames = default)
+        CameraOpenHistory missedFrames = default, Action<bool>? onWaking = null)
     {
         ct.ThrowIfCancellationRequested();
         var host = MijiaAuth.LoadOrEmpty();
@@ -675,9 +676,9 @@ public static class CameraGo2Rtc
                 }
             }
         }
-        // 本机和异地摄像机可能恰好使用相同网段，是否唤醒以实际登记的线路为准。
-        if (device.IsBatteryCamera && RequestedRoute(name) is { } route && !route.IsLocal())
-            await CameraWake.EnsureAwakeAsync(device, ct).ConfigureAwait(false);
+        // 门锁在线时猫眼仍可能休眠。两颗镜头在登记锁外等同一次唤醒，再分别握手。
+        if (RequestedRoute(name) is { } route && CameraWake.ShouldWakeBeforeOpen(device, route, AppSettingsStore.CameraLanOnly))
+            await CameraWake.EnsureAwakeAsync(device, ct, host, onWaking).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (baseUrl != BaseUrl) return (false, baseUrl, "画面源已切换，请重新连接。");
         return (true, baseUrl, "");
@@ -760,6 +761,7 @@ public static class CameraGo2Rtc
     /// </summary>
     public static void ClearAccountConfig()
     {
+        CameraWake.ClearAccount();
         lock (Gate)
         {
             Streams.Clear();
@@ -1364,15 +1366,20 @@ public static class CameraGo2Rtc
         // 码流档位：一律显式写，值由「按实测画面择优」定下来。
         // 不写就是画面源默认的 2，新机型上那是子码流，画面糊成 480p / 720p。
         sb.Append("&subtype=").Append(QualityFor(name));
-        // 双镜头摄像头的第二颗：画面源认 channel 参数（非 0 即切第二颗镜头）。
-        // 单路看时哪颗按本机记的选择，第二路流永远固定第二颗（大屏同屏用）。
-        if (entry.Second || AppSettingsStore.GetCameraLens(entry.Did)) sb.Append("&channel=2");
-        // 只有视频轨的设备（多数触屏音箱）：不关音频，画面源会一直等一条不存在的音轨而超时。
-        // 家庭屏 6 例外，它靠主动开麦能出音轨，见下面的 startaudio。
-        if (entry.VideoOnly || (entry.StartAudio && !AudioStartSupported)) sb.Append("&audio=0");
-        // 家庭屏 6：保留音频，并让画面源主动发 cmdAudioStart 把麦克风打开
-        else if (entry.StartAudio) sb.Append("&startaudio=1");
+        sb.Append(LiveLensQuery(entry.Second, AppSettingsStore.GetCameraLens(entry.Did),
+            entry.VideoOnly, entry.StartAudio));
         return sb.ToString();
+    }
+
+    internal static string LiveLensQuery(bool fixedSecond, bool selectedSecond, bool videoOnly, bool startAudio)
+    {
+        // 同屏的固定副画面只收视频，避免取流组件为了等音轨而放弃已经收到的画面。
+        if (fixedSecond) return "&channel=2&audio=0";
+
+        // 单路手动切到第二颗镜头时仍沿用主会话的声音设置。家庭屏 6 还需显式开启音频。
+        var channel = selectedSecond ? "&channel=2" : "";
+        if (videoOnly || (startAudio && !AudioStartSupported)) return channel + "&audio=0";
+        return startAudio ? channel + "&startaudio=1" : channel;
     }
 
     /// <summary>

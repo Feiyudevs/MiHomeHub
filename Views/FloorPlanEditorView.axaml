@@ -67,7 +67,12 @@
             <GradientStop Color="#3D7C5CFC" Offset="0"/>
             <GradientStop Color="#1A7C5CFC" Offset="1"/>
         </LinearGradientBrush>
-        <SolidColorBrush x:Key="FpSelLineBrush" Color="#8C7C5CFC"/>
+        <SolidColorBrush x:Key="FpSelLineBrush" Color="#337C5CFC"/>
+
+        <!-- 本页浮层卡片底色：深色下贴画布的蓝紫板，浅色下保持纯白，不和全局灰卡混在一起 -->
+        <SolidColorBrush x:Key="FpPanelBgBrush" Color="#141728"/>
+        <SolidColorBrush x:Key="FpFieldBgBrush" Color="#0E1122"/>
+        <SolidColorBrush x:Key="FpFieldHoverBrush" Color="#1A1D33"/>
 
         <!-- 顶栏氛围光：主色在左上角晕开，两套主题都吃得住 -->
         <RadialGradientBrush x:Key="FpGlow" Center="26%,0%" GradientOrigin="26%,0%" RadiusX="50%" RadiusY="90%">
@@ -163,15 +168,16 @@
                                             Orientation="Horizontal" Spacing="2"
                                             Margin="0,0,3,0" VerticalAlignment="Center"
                                             IsVisible="{TemplateBinding ShowButtonSpinner}">
-                                    <RepeatButton Name="PART_IncreaseButton" Theme="{StaticResource FpSpinButton}">
-                                        <Path Data="M0.9,4.1 L4.5,0.9 L8.1,4.1"
-                                              Width="9" Height="5" Stretch="None"
+                                    <!-- 左减右加：左边一枚减号、右边一枚加号，符合横向步进器的习惯 -->
+                                    <RepeatButton Name="PART_DecreaseButton" Theme="{StaticResource FpSpinButton}">
+                                        <Path Data="M0.9,4.5 H8.1"
+                                              Width="9" Height="9" Stretch="None"
                                               Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
                                               StrokeLineCap="Round" StrokeJoin="Round" />
                                     </RepeatButton>
-                                    <RepeatButton Name="PART_DecreaseButton" Theme="{StaticResource FpSpinButton}">
-                                        <Path Data="M0.9,0.9 L4.5,4.1 L8.1,0.9"
-                                              Width="9" Height="5" Stretch="None"
+                                    <RepeatButton Name="PART_IncreaseButton" Theme="{StaticResource FpSpinButton}">
+                                        <Path Data="M0.9,4.5 H8.1 M4.5,0.9 V8.1"
+                                              Width="9" Height="9" Stretch="None"
                                               Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
                                               StrokeLineCap="Round" StrokeJoin="Round" />
                                     </RepeatButton>
@@ -544,7 +550,7 @@
             <Setter Property="Stroke" Value="#C9BFFF" />
         </Style>
 
-        <!-- ================= 步骤胶囊（底图 → 墙体 → 门窗 → 家具 → 房间 → 设备） =================
+        <!-- ================= 步骤胶囊（底图 → 墙体 → 门窗 → 家具 → 房间 → 控制器） =================
              一条浅凹槽托住六颗胶囊，同一时刻只有一颗是主色实心 —— 步骤是单选，不是多选。 -->
         <Style Selector="Border.StepTrack">
             <Setter Property="Height" Value="38" />
@@ -641,7 +647,7 @@
              整个编辑器只剩一种面板材质 -->
         <Style Selector="Border.Palette">
             <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="Background" Value="{DynamicResource CardSolidBrush}" />
+            <Setter Property="Background" Value="{StaticResource FpPanelBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BoxShadow" Value="0 16 36 0 #4002040A" />
@@ -1085,17 +1091,56 @@
         </Style>
 
         <!-- ================= 表单控件 ================= -->
+        <!-- 下拉框：与输入框同一套半透明凹槽底 + 极淡描边，悬停/聚焦换成淡紫描边；
+             弹出列表单独走深紫灰面板，悬停淡紫、选中品牌紫实心，统一到品牌科技风 -->
         <Style Selector="ComboBox">
-            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="CornerRadius" Value="9" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ComboBox:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpFieldHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="ComboBox:focus-within">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <!-- 弹出浮层配色走主题资源 ComboBoxDropDownBackground / BorderBrush，
+             不再用存在性不稳定的模板部件选择器（会导致 XAML 编译失败） -->
+        <Style Selector="ComboBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ComboBoxItem:pointerover">
+            <Setter Property="Background" Value="#267C5CFC" />
+        </Style>
+        <Style Selector="ComboBoxItem:selected">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="ComboBoxItem:selected:pointerover">
+            <Setter Property="Background" Value="{StaticResource FpAccentGrad}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
         <Style Selector="TextBox">
-            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1107,7 +1152,7 @@
         <!-- 数值输入：胶囊外壳 + 内嵌两枚小圆步进钮；悬停直接换底色 / 描边，不做画笔插值，
              避免移走时两层半透明底色叠出一闪 -->
         <Style Selector="NumericUpDown">
-            <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1119,7 +1164,7 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="NumericUpDown:pointerover">
-            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+            <Setter Property="Background" Value="{StaticResource FpFieldHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
         <Style Selector="NumericUpDown:focus-within">
@@ -1320,8 +1365,8 @@
                            IsLightDismissEnabled="True" Closed="OnPlanPopupClosed">
                         <Border x:Name="PlanPopupCard" MinWidth="170" MaxWidth="300"
                                 CornerRadius="16" Padding="8,7,8,8"
-                                Background="{DynamicResource CardSolidBrush}"
-                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                Background="{StaticResource FpPanelBgBrush}"
+                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 18 40 0 #6602040A">
                             <StackPanel Spacing="6">
                                 <Grid ColumnDefinitions="*,Auto" Margin="6,1,6,0">
@@ -1397,7 +1442,7 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- 按绘制步骤顺序：底图 → 墙体 → 门窗 → 家具 → 房间 → 设备
+                                    <!-- 按绘制步骤顺序：底图 → 墙体 → 门窗 → 家具 → 房间 → 控制器
                                          六颗胶囊单选：选中哪一步，左侧就显示那一步的内容 -->
                                     <Border Classes="StepTrack">
                                         <StackPanel Orientation="Horizontal" Spacing="2">
@@ -1435,7 +1480,7 @@
                                                     <Viewbox Classes="Ic17" VerticalAlignment="Center">
                                                         <Path Classes="Ic" Data="{StaticResource FpSofa}" />
                                                     </Viewbox>
-                                                    <TextBlock Text="家具" />
+                                                    <TextBlock Text="家具家电" />
                                                 </StackPanel>
                                             </Border>
                                             <Border Classes="StepPill" x:Name="ToolRoom" PointerPressed="OnStepRoom"
@@ -1448,13 +1493,14 @@
                                                     <TextBlock Text="房间" />
                                                 </StackPanel>
                                             </Border>
-                                            <Border Classes="StepPill" x:Name="ToolDevice" PointerPressed="OnToolDevice">
+                                            <Border Classes="StepPill" x:Name="ToolDevice" PointerPressed="OnToolDevice"
+                                                    ToolTip.Tip="控制器：家具家电旁控制真实设备开关的按钮">
                                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                                     <Border Classes="StepNo"><TextBlock Text="6" /></Border>
                                                     <Viewbox Classes="Ic17" VerticalAlignment="Center">
                                                         <Path Classes="Ic" Data="{StaticResource FpChip}" />
                                                     </Viewbox>
-                                                    <TextBlock Text="设备" />
+                                                    <TextBlock Text="控制器" />
                                                 </StackPanel>
                                             </Border>
                                         </StackPanel>
@@ -1466,6 +1512,17 @@
                                  隐藏点开是画布显示勾选；两颗同高同圆角，排在工具栏最右端 -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                         Margin="8,0,0,0" VerticalAlignment="Center">
+                                <Border x:Name="LivePreviewBtn" Classes="MenuBtn"
+                                        PointerPressed="OnToggleLivePreview"
+                                        ToolTip.Tip="另开一个窗口实时看 3D 效果，改哪看哪">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpEye}" />
+                                        </Viewbox>
+                                        <TextBlock Text="实时预览" />
+                                    </StackPanel>
+                                </Border>
+
                                 <Border x:Name="PlanBtn" Classes="MenuBtn"
                                         PointerPressed="OnTogglePlanPanel"
                                         ToolTip.Tip="切换已保存的户型方案">
@@ -1499,8 +1556,8 @@
                                            Placement="BottomEdgeAlignedRight" VerticalOffset="8"
                                            IsLightDismissEnabled="True" Closed="OnHidePopupClosed">
                                         <Border Width="220" CornerRadius="14" Padding="6,8,6,10"
-                                                Background="{DynamicResource CardSolidBrush}"
-                                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
+                                                Background="{StaticResource FpPanelBgBrush}"
+                                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                                 BoxShadow="0 18 40 0 #6602040A">
                                             <StackPanel Spacing="2">
                                                 <Grid ColumnDefinitions="*,Auto" Margin="8,1,8,5">
@@ -1553,7 +1610,7 @@
                                                             <Path Classes="Ic" Data="{StaticResource FpChip}"
                                                                   Stroke="{DynamicResource Text3Brush}" />
                                                         </Viewbox>
-                                                        <TextBlock Text="设备" FontSize="12.5"
+                                                        <TextBlock Text="控制器" FontSize="12.5"
                                                                    Foreground="{DynamicResource Text2Brush}" />
                                                     </StackPanel>
                                                 </CheckBox>
@@ -1634,7 +1691,7 @@
                         <Border Grid.Column="1" x:Name="ZoomBar"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="0,0,16,16" CornerRadius="19" Padding="3"
-                                Background="{DynamicResource CardSolidBrush}"
+                                Background="{StaticResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 8 22 0 #3302040A">
                             <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
@@ -1663,7 +1720,7 @@
                         </Border>
 
                         <!-- ============ 左侧素材栏：内容跟着顶部步骤走 ============
-                             底图 / 家具 / 房间 / 设备 / 门窗 各占一页，点顶部对应的步骤才显示那一页；
+                             底图 / 家具 / 房间 / 控制器 / 门窗 各占一页，点顶部对应的步骤才显示那一页；
                              列宽固定，换页不牵动画布尺寸，画面不会跳动。 -->
                         <Border Classes="Palette" Grid.Column="0"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -1688,8 +1745,8 @@
                                         </ScrollViewer>
                                     </Grid>
 
-                                    <!-- 家具库 -->
-                                    <Grid x:Name="FurniturePalette" RowDefinitions="Auto,*" IsVisible="False">
+                                    <!-- 家具家电库：顶部分段切家具 / 家电两套列表 -->
+                                    <Grid x:Name="FurniturePalette" RowDefinitions="Auto,Auto,*" IsVisible="False">
                                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
                                             <Border Grid.Column="0" Classes="PaletteBadge">
                                                 <Viewbox Classes="Ic18" HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -1697,18 +1754,28 @@
                                                 </Viewbox>
                                             </Border>
                                             <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                                                <TextBlock Classes="PaletteTitle" Text="家具库" />
+                                                <TextBlock Classes="PaletteTitle" Text="家具家电" />
                                                 <TextBlock Classes="PaletteHint" Text="先选一件，再连续点击放置" />
                                             </StackPanel>
                                         </Grid>
-                                        <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                        <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="6" Margin="0,0,0,8">
+                                            <Border Grid.Column="0" x:Name="FurnitureTabBtn" Classes="ActBtn"
+                                                    PointerPressed="OnFurnitureTabFurniture" ToolTip.Tip="床柜桌椅、灯具、通用体块">
+                                                <TextBlock Text="家具" HorizontalAlignment="Center" />
+                                            </Border>
+                                            <Border Grid.Column="1" x:Name="ApplianceTabBtn" Classes="ActBtn"
+                                                    PointerPressed="OnFurnitureTabAppliance" ToolTip.Tip="冰箱、洗烘、油烟机、空调与热水器">
+                                                <TextBlock Text="家电" HorizontalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="2" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
                                                       VerticalScrollBarVisibility="Auto">
                                             <!-- 家具列表不再自带圆角卡片框，直接铺在侧栏外框里 -->
                                             <StackPanel x:Name="FurnitureGrid" Spacing="1" />
                                         </ScrollViewer>
                                     </Grid>
 
-                                    <!-- 设备库（按大类型分组） -->
+                                    <!-- 控制器库（按大类型分组） -->
                                     <Grid x:Name="DevicePalette" RowDefinitions="Auto,*" IsVisible="False">
                                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
                                             <Border Grid.Column="0" Classes="PaletteBadge">
@@ -1717,8 +1784,8 @@
                                                 </Viewbox>
                                             </Border>
                                             <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                                                <TextBlock Classes="PaletteTitle" Text="设备库" />
-                                                <TextBlock Classes="PaletteHint" Text="点一次放一个，可连续点击" />
+                                                <TextBlock Classes="PaletteTitle" Text="控制器" />
+                                                <TextBlock Classes="PaletteHint" Text="点一次放一个，绑定设备后控制开关" />
                                             </StackPanel>
                                         </Grid>
                                         <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
@@ -1928,11 +1995,11 @@
 
 
                         <!-- 对象列表：固定在画布右侧（缩放条上方），默认折叠成一条标题，
-                             展开后把已经放进视图的家具 / 设备按名字列出来，点一行就能选中 -->
+                             展开后把已经放进视图的家具 / 控制器按名字列出来，点一行就能选中 -->
                         <Border x:Name="ObjectListPanel" Grid.Column="1"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="0,0,16,66" Width="159" MinWidth="159" MaxWidth="236" CornerRadius="16"
-                                Background="{DynamicResource CardSolidBrush}"
+                                Background="{StaticResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 10 26 0 #3802040A" Padding="9,7">
                             <StackPanel Spacing="5">
@@ -1964,18 +2031,29 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 对象属性（右侧浮层） -->
-                        <Border x:Name="PropsPanel" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                Margin="14,12,14,0" Width="232" CornerRadius="14"
-                                Background="{DynamicResource CardSolidBrush}"
-                                BorderBrush="{DynamicResource DialogLineBrush}" BorderThickness="1"
-                                BoxShadow="0 16 36 0 #5902040A"
-                                Padding="10" IsVisible="False">
-                            <ScrollViewer MaxHeight="560" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
-                                          VerticalScrollBarVisibility="Auto">
-                                <StackPanel x:Name="PropsStack" Spacing="7" />
-                            </ScrollViewer>
-                        </Border>
+                        <!-- 对象属性（右侧浮层）：基础属性一张卡，设备绑定 / 删除等操作单独一张独立面板，上下排列、互不嵌套 -->
+                        <StackPanel x:Name="PropsColumn" Grid.Column="1" Orientation="Vertical"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="14,12,14,0" Spacing="10" IsVisible="False">
+                            <Border x:Name="PropsPanel" Width="232" CornerRadius="14"
+                                    Background="{StaticResource FpPanelBgBrush}"
+                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                    BoxShadow="0 16 36 0 #5902040A" Padding="10">
+                                <ScrollViewer MaxHeight="420" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="PropsStack" Spacing="7" />
+                                </ScrollViewer>
+                            </Border>
+                            <Border x:Name="PropsActionPanel" Width="232" CornerRadius="14"
+                                    Background="{StaticResource FpPanelBgBrush}"
+                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                    BoxShadow="0 16 36 0 #5902040A" Padding="10" IsVisible="False">
+                                <ScrollViewer MaxHeight="300" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="ActionStack" Spacing="7" />
+                                </ScrollViewer>
+                            </Border>
+                        </StackPanel>
                     </Grid>
 
                     <!-- ============ 底部状态条：一条底色 + 顶部细线，把提示和画布分开 ============ -->

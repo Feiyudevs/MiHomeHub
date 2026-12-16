@@ -108,6 +108,7 @@ public partial class FloorPlanWorkspaceView : UserControl
         _cachesReleased = true;
         _overview?.ReleaseCaches();
         _editor?.ReleaseViewCache();
+        _editor?.CloseLivePreview();
     }
 
     /// <summary>刚释放过缓存：重新显示时要在布局跑完后再补一帧，否则页面会是空的。</summary>
@@ -173,6 +174,8 @@ public partial class FloorPlanWorkspaceView : UserControl
 
         if (overview is not null) overview.IsVisible = page == FloorPlanPage.Overview;
         if (editor is not null) editor.IsVisible = page == FloorPlanPage.Editor;
+        // 离开编辑器回到总览：独立实时预览窗一起收掉，免留一个没人管的 3D 窗口在后台
+        if (page != FloorPlanPage.Editor) editor?.CloseLivePreview();
 
         // 换页时整块重绘一帧：窗口偶发会在空白处留下 1px 的旧像素（上一屏的残影），
         // 这块区域没有任何控件覆盖，不主动作废就会一直摆在那儿
@@ -233,6 +236,10 @@ public partial class FloorPlanWorkspaceView : UserControl
 
         var view = new FloorPlanEditorView { IsVisible = false };
         view.DeviceListProvider = _deviceListProvider;
+        view.DevicePowerController = _devicePowerController;
+        view.DevicePowerState = _devicePowerState;
+        view.CurtainPositionProvider = _curtainPositionProvider;
+        view.CurtainMotorController = _curtainMotorController;
         view.BackRequested += (_, _) => GoBack();
         // 保存 / 切方案只做静默同步：总览这一页在前台才跟着换，不打断手上的编辑
         view.SceneCommitted = scene =>

@@ -166,6 +166,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
         RefreshHostPower();
         // 刚建卡时这台可能已经有窗开着（比如先在详情里点过放大）
         SyncWithPlayerWindow();
+        // 防火墙放行是全局一份状态：任意一处放行成功，所有画面上的提示一起收起
+        FirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        FirewallBusy = CameraFirewallAllow.Busy;
+        CameraFirewallAllow.Changed += OnFirewallAllowChanged;
+        CameraFirewallAllow.Allowed += OnFirewallAllowed;
     }
 
     protected override string DangerText => "关闭监控分区";
@@ -358,7 +363,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
         OnPropertyChanged(nameof(HasLiveHint));
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
+        OnPropertyChanged(nameof(ShowFirewallAllow));
     }
+
+    partial void OnIsTheaterChanged(bool value) => OnPropertyChanged(nameof(ShowFirewallAllow));
 
     /// <summary>画面没开也没在连：显示占位。</summary>
     public bool ShowPlaceholder => !IsLive && !IsConnecting;
@@ -372,6 +380,47 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     /// <summary>取流失败 / 中断：占位上给原因与重试。</summary>
     public bool ShowFailure => ShowPlaceholder && HasLiveHint;
+
+    // ===== 防火墙放行 =====
+
+    /// <summary>本机防火墙还没放行取流组件（或画面失败后判定需要放行）：失败态里挂「一键放行」。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowFirewallAllow))]
+    private bool _firewallNeedAllow;
+
+    /// <summary>正在等管理员确认：按钮一起置灰。</summary>
+    [ObservableProperty]
+    private bool _firewallBusy;
+
+    /// <summary>
+    /// 画面打开失败、本机防火墙又没放行取流组件时挂「一键放行」；
+    /// 放行成功后由 <see cref="CameraFirewallAllow"/> 全局收起，其他画面上的提示一起消失。
+    /// </summary>
+    public bool ShowFirewallAllow => FirewallNeedAllow && ShowFailure && !IsTheater;
+
+    private void OnFirewallAllowChanged()
+    {
+        FirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        FirewallBusy = CameraFirewallAllow.Busy;
+    }
+
+    /// <summary>放行办成了：收起提示，失败停着的这一路自动重新加载一遍。</summary>
+    private void OnFirewallAllowed()
+    {
+        FirewallNeedAllow = false;
+        FirewallBusy = false;
+        if (ShowFailure && !IsTheater && _wantLive) Retry();
+    }
+
+    /// <summary>失败态一键放行：和监控大屏、独立窗、详情页共用同一次管理员确认。</summary>
+    [RelayCommand]
+    private async Task AllowFirewall()
+    {
+        var (ok, error) = await CameraFirewallAllow.AllowAsync();
+        Main.AppendLog(ok
+            ? $"{CameraName} 桌面画面已给取流组件放行防火墙"
+            : $"{CameraName} 桌面画面没能放行防火墙：{(string.IsNullOrEmpty(error) ? "管理员确认被取消了" : error)}");
+    }
 
     /// <summary>播放键下面那句话：从没开过是「点击查看」，手动停过是「已暂停」。</summary>
     public string PlayPrompt => LiveStatus == "已暂停" ? "已暂停，点播放继续" : "点击查看实时画面";
@@ -393,7 +442,25 @@ public partial class DesktopCameraVm : DesktopZoneVm
     {
         NotifyPlaceholder();
         RefreshTalkState();
+        OnPropertyChanged(nameof(LoadingLabel));
     }
+
+    // ===== 唤醒提示（门锁猫眼 / 电池机） =====
+
+    /// <summary>电池机 / 门锁猫眼正在被唤醒：加载态文案换成「正在唤醒…」，别让人以为一直卡在连接。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LoadingLabel))]
+    private bool _isWaking;
+
+    /// <summary>卡片加载态文案：唤醒阶段明确说正在唤醒，其余时间仍是正在连接。</summary>
+    public string LoadingLabel => IsWaking && IsConnecting ? "正在唤醒设备…" : "正在连接摄像机…";
+
+    /// <summary>唤醒开始 / 结束从后台线程切回 UI 更新文案；已经不在连接时不再点亮。</summary>
+    private void SetWaking(bool waking) => Dispatcher.UIThread.Post(() =>
+    {
+        if (waking && !IsConnecting) return;
+        IsWaking = waking;
+    });
 
     private void RefreshTalkState()
     {
@@ -412,6 +479,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         OnPropertyChanged(nameof(ShowPlaceholder));
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
+        OnPropertyChanged(nameof(ShowFirewallAllow));
         OnPropertyChanged(nameof(IsStreaming));
         OnPropertyChanged(nameof(PlayButtonLabel));
         // 声音键的说明分「播着 / 没播」两套说法，开播与停止时要跟着换
@@ -547,6 +615,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         }
 
         IsConnecting = true;
+        IsWaking = false;
         IsLive = false;
         LiveFrame = null;
         LiveHint = "";
@@ -565,7 +634,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var cts = new CancellationTokenSource();
             _cts = cts;
             var token = cts.Token;
-            var ensure = await CameraGo2Rtc.EnsureAsync(cam, token).ConfigureAwait(true);
+            var ensure = await CameraGo2Rtc.EnsureAsync(cam, token, onWaking: SetWaking).ConfigureAwait(true);
             if (gen != _generation) return;
 
             if (!ensure.ok)
@@ -590,10 +659,11 @@ public partial class DesktopCameraVm : DesktopZoneVm
                 }),
                 StartAudio = cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam)
                     ? null : active => StartCameraSound(cam.Did, active),
-                OpenFailed = (error, _) => PostDesktopFailed(token, error),
+                OpenFailed = (error, diagnosis) => PostDesktopFailed(token, error, diagnosis),
                 Broken = failure => PostDesktopBroken(token, failure),
                 Reconnecting = attempt => ShowDesktopReconnecting(token, attempt),
                 GaveUp = failure => PostDesktopGaveUp(token, failure),
+                WakingChanged = SetWaking,
             };
             _playback.Start("CameraZoneDecode");
             StartFramePump();
@@ -634,6 +704,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         IsLanKnown = false;
         IsLan = false;
 
+        IsWaking = false;
         IsLive = false;
         IsConnecting = false;
         LiveFrame = null;
@@ -680,7 +751,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
     }
 
     /// <summary>打开阶段就失败：卡片停在失败态，重试键还能再点一次。</summary>
-    private void PostDesktopFailed(CancellationToken token, string error)
+    private void PostDesktopFailed(CancellationToken token, string error,
+        CameraNetDiagnostics.CameraDiagnosis? diagnosis)
     {
         Dispatcher.UIThread.Post(() =>
         {
@@ -693,6 +765,9 @@ public partial class DesktopCameraVm : DesktopZoneVm
             _uiTimer?.Stop();
             _uiTimer = null;
             Main.AppendLog($"桌面画面解码失败：{error}");
+            // 本机直连失败：重查防火墙，需要时把「一键放行」挂出来（仅局域网开着还会自动申请一次）
+            if (diagnosis is { LocalConnectionFailed: true } or { FirewallSuspect: true })
+                CameraFirewallAllow.NotifyLocalFailure();
         });
     }
 
@@ -1462,6 +1537,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         // 这一条是静态事件：不退订的话整块卡会被播放器一直拎着，
         // 每次开合窗口还会把已作废的实例叫起来对齐一次
         CameraPlayerHost.Changed -= OnPlayerWindowChanged;
+        CameraFirewallAllow.Changed -= OnFirewallAllowChanged;
+        CameraFirewallAllow.Allowed -= OnFirewallAllowed;
     }
 }
 

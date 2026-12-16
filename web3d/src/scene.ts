@@ -207,6 +207,8 @@ export class FloorplanViewer {
     this.controls.rotateSpeed = 0.72;
     this.controls.zoomSpeed = 0.9;
     this.controls.panSpeed = 0.8;
+    // 中键拖动也走平移（和右键一样），不再用来拉近拉远；滚轮负责缩放
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
     this.controls.target.set(0, 0.55, 0);
     this.controls.addEventListener('change', () => {
       this.updateWallCutaway();
@@ -245,7 +247,10 @@ export class FloorplanViewer {
     this.loop();
   }
 
-  load(plan: PlanDocument): PlanLoadResult {
+  load(plan: PlanDocument, keepView = false): PlanLoadResult {
+    // 实时预览：场景原地重建，但镜头保持原样（位置 / 注视点不动），改完一处还能接着看同一角度。
+    const keptCamPos = keepView ? this.camera.position.clone() : null;
+    const keptCamTarget = keepView ? this.controls.target.clone() : null;
     // 场景重建期间设备层会被销毁，宿主推来的帘层开合度先留一份，建好帘子再落位。
     const cachedCurtains = this.curtainStateCache;
     // 同一套户型原地重建（拖动层高走的就是这条路）：设备层连同网页层按钮整个留下，
@@ -368,7 +373,8 @@ export class FloorplanViewer {
     this.roomLights.clear();
     for (const device of plan.Devices ?? []) {
       if (device.Icon !== 'Light') continue;
-      const bulb = new THREE.PointLight(0xffd3a1, 0, 7.2, 2);
+      // 灯光偏奶白而不是橘黄：暖一点就够，太黄会把家具、柜面整片烤成黄调。
+      const bulb = new THREE.PointLight(0xffeedd, 0, 7.2, 2);
       bulb.position.set(device.X, 2.32, device.Y);
       bulb.castShadow = false;
       bulb.userData.target = 0;
@@ -403,9 +409,20 @@ export class FloorplanViewer {
     this.controls.maxDistance = size * 4.2;
 
     this.applyTheme();
-    this.resetView(false);
-    // 机位有记忆就沿用上次的角度；没有再留在默认全景。
-    this.restoreCamera();
+    if (keptCamPos && keptCamTarget) {
+      // 实时预览：不重置机位，也不套上次存的相机记忆
+      this.animation = null;
+      this.zoomAnim = null;
+      this.camera.position.copy(keptCamPos);
+      this.controls.target.copy(keptCamTarget);
+      this.camera.lookAt(keptCamTarget);
+      this.controls.update();
+      if (this.locked25D) this.applyLockBounds();
+    } else {
+      this.resetView(false);
+      // 机位有记忆就沿用上次的角度；没有再留在默认全景。
+      this.restoreCamera();
+    }
     this.updateWallCutaway();
 
     const result: PlanLoadResult = {
@@ -1081,15 +1098,16 @@ export class FloorplanViewer {
    * 这里只负责把多房间户型的整屋地面点亮、并把家具还原成夜间基色。
    */
   private refreshRoomLighting(): void {
-    const lit = new Set<string>();
     const lamps: Array<{ x: number; z: number }> = [];
     for (const device of this.plan?.Devices ?? []) {
       if (device.Icon !== 'Light' || !device.IsOn) continue;
       lamps.push({ x: device.X, z: device.Y });
-      const roomId = device.RoomId || this.roomAt(device.X, device.Y)?.spec.Id;
-      if (roomId) lit.add(roomId);
     }
+    // 地面暖光由光贴图按每盏灯的圆形范围和墙体阻挡来画，不再整间房一刀切点亮。
     this.lightMap?.update(this.night ? lamps : []);
+    for (const room of this.rooms) {
+      room.warmMaterial.userData.target = 0;
+    }
     // 真实点光源的明暗交给 three 算：墙面、柜面、床品都会按法线出现层次，
     // 不再是把家具整体提亮成一片死白。distance 用光贴图算出的房间半径，
     // 光到墙根就衰减到 0，不投阴影也不会照亮隔壁房间。
@@ -1098,8 +1116,8 @@ export class FloorplanViewer {
       if (device.Icon !== 'Light') continue;
       const bulb = this.roomLights.get(device.Id);
       if (!bulb) continue;
-      // 26 会让整间地板被烤成奶油色，和没开灯的隔壁形成一条硬边；压到 12 只提亮不染色。
-      bulb.userData.target = this.night && device.IsOn ? 12 : 0;
+      // 20 时整间屋子偏暗，34 亮度够看清；颜色已经收成奶白，多亮一点也不会烤成橘黄。
+      bulb.userData.target = this.night && device.IsOn ? 34 : 0;
       const near = reaches.find((r) => Math.hypot(r.x - device.X, r.z - device.Y) < 0.6);
       bulb.distance = near ? near.reach * 1.05 : 7.2;
     }
@@ -1155,8 +1173,10 @@ export class FloorplanViewer {
   private tintFurniture(group: THREE.Object3D, amount: number): void {
     const night = this.night;
     const k = THREE.MathUtils.clamp(amount, 0, 1);
-    // 暗色参考图的亮灯家具是暖桃色（#F1CAAE），浅色参考图里只是轻微泛暖的灰米色。
-    const warmTint = new THREE.Color(night ? 0xf0cbab : 0xd9cfc6);
+    // 亮灯只是把家具「照亮一点、泛一点暖」：目标色用很淡的暖白，不拿桃色去染。
+    // 之前按 #f0cbab 混到 55%，深灰沙发会整件烤成米黄，看着像换了一件家具。
+    const warmTint = new THREE.Color(night ? 0xfdf3e9 : 0xe4dcd3);
+    const mix = (night ? 0.20 : 0.10) * k;
     group.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       const list = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -1183,12 +1203,12 @@ export class FloorplanViewer {
         this.applyFurnitureBase(mat);
         // 只在颜色上做暖化，且按距离衰减；不给家具加自发光，
         // 否则柜子会像自带灯一样发亮，完全不像被照亮的。
-        if (k > 0.002) mat.color.lerp(warmTint, (night ? 0.55 : 0.35) * k);
+        if (mix > 0.002) mat.color.lerp(warmTint, mix);
         // 夜里的环境光是冷蓝的，暖色底色在蓝光下会被压回灰紫；补一点很淡的暖自发光当"灯光反弹"，
-        // 强度按 k 衰减，房间外的家具一点都拿不到。
+        // 强度按 k 衰减，房间外的家具一点都拿不到。这一层也给得很轻，免得家具自己发黄。
         if (night) {
-          mat.emissive.setHex(0x16233c).lerp(new THREE.Color(0x8a5a30), 0.28 * k);
-          mat.emissiveIntensity = 0.2 + 0.3 * k;
+          mat.emissive.setHex(0x16233c).lerp(new THREE.Color(0x93836f), 0.14 * k);
+          mat.emissiveIntensity = 0.14 + 0.20 * k;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -1213,14 +1233,31 @@ export class FloorplanViewer {
       const hsl = { h: 0, s: 0, l: 0 };
       // 用 sRGB 的 HSL 算，数值才和肉眼看到的深浅对得上。
       day.getHSL(hsl, THREE.SRGBColorSpace);
-      // 夜景是深蓝灰的玻璃盒，但家具本身是灰色极简：不再整体染成海军蓝，
-      // 只留一丝冷调，明度铺到 15%–42%，体块靠深浅关系分开。
-      mat.userData.nightColor = new THREE.Color().setHSL(
-        THREE.MathUtils.lerp(hsl.h, 0.62, 0.4),
-        THREE.MathUtils.clamp(hsl.s * 0.5 + 0.02, 0.02, 0.08),
-        THREE.MathUtils.clamp(0.05 + hsl.l * 0.5, 0.15, 0.42),
-        THREE.SRGBColorSpace,
-      );
+      const tone = (mat.userData.tone as string | undefined)?.toLowerCase();
+      if (tone === 'white' || tone === 'black' || tone === 'brown') {
+        // 选过配色的家具夜里也要认得出颜色：保留色相，只压暗，不染成灰蓝
+        const l = tone === 'white'
+          ? Math.min(0.84, Math.max(0.5, hsl.l * 0.9))
+          : tone === 'black'
+            ? Math.min(0.26, Math.max(0.06, hsl.l * 0.82))
+            : Math.min(0.6, Math.max(0.16, hsl.l * 0.84));
+        const s = tone === 'brown' ? Math.min(0.48, Math.max(0.3, hsl.s)) : Math.min(hsl.s, 0.05);
+        mat.userData.nightColor = new THREE.Color().setHSL(
+          hsl.h,
+          s,
+          l,
+          THREE.SRGBColorSpace,
+        );
+      } else {
+        // 夜景是深蓝灰的玻璃盒，但家具本身是灰色极简：不再整体染成海军蓝，
+        // 只留一丝冷调，明度铺到 15%–42%，体块靠深浅关系分开。
+        mat.userData.nightColor = new THREE.Color().setHSL(
+          THREE.MathUtils.lerp(hsl.h, 0.62, 0.4),
+          THREE.MathUtils.clamp(hsl.s * 0.5 + 0.02, 0.02, 0.08),
+          THREE.MathUtils.clamp(0.05 + hsl.l * 0.5, 0.15, 0.42),
+          THREE.SRGBColorSpace,
+        );
+      }
     }
     mat.color.copy(mat.userData.nightColor as THREE.Color);
   }

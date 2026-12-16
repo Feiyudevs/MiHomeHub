@@ -241,11 +241,11 @@ public sealed class DeviceSpec
         Properties.Any(p => p.ServiceName == "door-lock-camera" && p.Name == "live-video-streaming");
 
     /// <summary>
-    /// 靠电池供电：规格里有 battery 服务，或带 battery-level / charge-progress 这类电量属性。
-    /// 电池摄像机、可视门铃、门锁猫眼都在这里；纯插电的机型规格里没有电量项。
+    /// 靠电池供电：规格里有 battery 服务，或带百分比型的电量属性（battery-level / charge-progress，
+    /// 值域落在 2–100）。0/1 的「低电 / 正常」这类状态量不算，免得把插电设备误认成电池设备。
     /// </summary>
     public bool HasBattery =>
-        HasService("battery") || Properties.Any(p => p.IsBatteryName);
+        HasService("battery") || Properties.Any(p => p.IsBatteryName && p.LooksPercent);
 
     public bool Valid => Properties.Count > 0 || Actions.Count > 0 || Events.Count > 0;
 

@@ -5,16 +5,21 @@ public readonly record struct FurnitureOrientationInfo(double Width, double Dept
 
 /// <summary>
 /// 家具朝向只分「正面 / 反面」：不交换 W / D，也不改变占地，只决定门、靠背、屏幕落在哪一侧。
-/// 柜子、沙发、电视这类家具的正面在长边上；床和马桶的正面在短边上（床尾 / 马桶前沿）。
+/// 柜子、沙发、电视这类家具的正面在长边上；床、马桶、蹲便器、洗烘套装、扫地机基站的正面在短边上
+/// （床尾 / 马桶前沿 / 蹲坑前端 / 舱门面 / 基站正面）。
 /// </summary>
 public static class FurnitureOrientation
 {
     public static bool FrontOnShortSide(FurnitureKind kind) =>
-        kind is FurnitureKind.Bed or FurnitureKind.Toilet;
+        kind is FurnitureKind.Bed or FurnitureKind.Toilet or FurnitureKind.SquatToilet
+            or FurnitureKind.WasherDryerStack or FurnitureKind.RobotVacuum;
 
     public static bool FrontOnShortSide(string kind) =>
         string.Equals(kind, nameof(FurnitureKind.Bed), StringComparison.Ordinal)
-        || string.Equals(kind, nameof(FurnitureKind.Toilet), StringComparison.Ordinal);
+        || string.Equals(kind, nameof(FurnitureKind.Toilet), StringComparison.Ordinal)
+        || string.Equals(kind, nameof(FurnitureKind.SquatToilet), StringComparison.Ordinal)
+        || string.Equals(kind, nameof(FurnitureKind.WasherDryerStack), StringComparison.Ordinal)
+        || string.Equals(kind, nameof(FurnitureKind.RobotVacuum), StringComparison.Ordinal);
 
     public static FurnitureOrientationInfo Of(FurnitureKind kind, double w, double d, bool flipped) =>
         Of(FrontOnShortSide(kind), w, d, flipped);

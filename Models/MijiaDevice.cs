@@ -2025,13 +2025,15 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     [JsonIgnore]
     public bool IsCameraAudioStart => Model.Equals("xiaomi.wifispeaker.x6a", StringComparison.OrdinalIgnoreCase);
 
+    internal const string XiaomiLockS2 = "xiaomi.lock.s2";
+
     /// <summary>
-    /// 机身自带猫眼、但规格里没写摄像头服务的门锁型号：这些机型的画面与对讲能力写在
-    /// 米家插件里，规格只回锁体、电池、门，按能力判断会把它们当普通门锁、连入口都不给。
+    /// 已知带猫眼的门锁。部分机型的规格没有视频服务，告警也可能早于规格加载。
     /// 和 <see cref="CameraDisplayModels"/> 分开放：这些设备带麦克风，不能按「只有画面轨」处理。
     /// </summary>
     private static readonly HashSet<string> LockCameraModels = new(StringComparer.Ordinal)
     {
+        XiaomiLockS2,         // 小米智能门锁 4 Pro 双摄版
         "loock.lock.t1pro",   // 小米全自动智能门锁 Pro（172° 猫眼 + 可视对讲）
         "loock.lock.t3pul",   // 实际播放记录确认有猫眼视频流，设备规格缺少视频服务时也保留入口。
         "loock.lock.fvl109",  // 鹿客猫眼智能锁 S50M（指静脉 + 猫眼）
@@ -2102,12 +2104,16 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         }
     }
 
+    // 先确认有实时画面。普通门锁即使带电池，也不能按猫眼开流。
+    [JsonIgnore] internal bool IsDoorLockCamera => IsCamera &&
+        (Model.Contains(".lock.", StringComparison.OrdinalIgnoreCase) || Spec?.HasService("door-lock-camera") == true);
+
     /// <summary>
     /// 电池供电的摄像头 / 可视门铃 / 门锁猫眼：实时画面是实打实从它电池里取电，
     /// 界面得给一条醒目提示，别让用户一开就是几个小时。
     /// </summary>
     // 猫眼门锁可能在规格加载前就收到告警，不能等电池服务到齐才允许唤醒。
-    [JsonIgnore] public bool IsBatteryCamera => IsCamera && (HasBattery || LockCameraModels.Contains(Model.ToLowerInvariant()));
+    [JsonIgnore] public bool IsBatteryCamera => IsDoorLockCamera || (IsCamera && HasBattery);
 
     /// <summary>耗材列表里的电量项（门锁干电池、电池摄像机的锂电）；没有就是 null。</summary>
     [JsonIgnore] public ConsumableState? BatteryState => Consumables.FirstOrDefault(c => c.IsBattery);
@@ -2167,6 +2173,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     /// </summary>
     private static readonly HashSet<string> DualLensCameraModels = new(StringComparer.Ordinal)
     {
+        XiaomiLockS2,            // 小米智能门锁 4 Pro 双摄版
         "mxiang.camera.c500ch",  // 小米智能摄像机 C500 双摄版
         "isa.camera.hlmax",      // 小米室外摄像机 CW500 双摄版
     };
@@ -2962,6 +2969,235 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         if (schema.HasModes &&
             map.TryGetValue((TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
             WaterHeaterMode = ToInt(mv);
+    }
+
+    // ===== 电饭煲 / 电热水壶：工作状态、读数与常用控制（siid/piid 与量程由设备规格解析） =====
+
+    /// <summary>该设备的面板控制参数；规格里没有烹饪类服务或没有可用项时为 null。</summary>
+    [property: JsonIgnore] [ObservableProperty] private CookingControlSchema? _cookingSchema;
+
+    /// <summary>工作状态文案（取规格值表里的中文标签，如「烹饪中」「保温中」）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _cookingStatusText = "";
+
+    /// <summary>设备是否在干活（烹饪 / 预约 / 加热 / 保温 / 降温…）：状态圆点点亮。</summary>
+    [property: JsonIgnore] [ObservableProperty] private bool _cookingIsActive;
+
+    /// <summary>故障文案（无故障时为空）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _cookingFaultText = "";
+
+    [property: JsonIgnore] [ObservableProperty] private string _cookingTempText = "";
+
+    [property: JsonIgnore] [ObservableProperty] private string _cookingLeftTimeText = "";
+
+    /// <summary>当前（或已选定的）模式值；-1 表示型号没有模式枚举。</summary>
+    [property: JsonIgnore] [ObservableProperty] private int _cookingMode = -1;
+
+    [property: JsonIgnore] [ObservableProperty] private double _cookingTargetTemp = 100;
+
+    [property: JsonIgnore] [ObservableProperty] private double _cookingKeepWarmTemp = 55;
+
+    /// <summary>最近一次读到的 mode-id 字符串（部分水壶启动动作的入参）。</summary>
+    [property: JsonIgnore] [ObservableProperty] private string _cookingModeId = "";
+
+    /// <summary>设备上一次上报的模式值：只读模式（如不少电饭煲的 cook-mode）只在设备值真的变了时才回填，免得把用户刚点的待启动模式顶回去。</summary>
+    [JsonIgnore] private int _cookingReportedMode = int.MinValue;
+
+    partial void OnCookingSchemaChanged(CookingControlSchema? value)
+    {
+        OnPropertyChanged(nameof(HasCookingPanel));
+        OnPropertyChanged(nameof(HasCookingStatusText));
+        OnPropertyChanged(nameof(ShowCookingHeader));
+    }
+
+    partial void OnCookingStatusTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCookingStatusText));
+        OnPropertyChanged(nameof(ShowCookingHeader));
+        CookingIsActive = CookingStatusLooksActive(value);
+    }
+
+    partial void OnCookingFaultTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCookingFault));
+        OnPropertyChanged(nameof(ShowCookingHeader));
+    }
+
+    partial void OnCookingTempTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCookingTemp));
+        OnPropertyChanged(nameof(ShowCookingHeader));
+    }
+
+    partial void OnCookingLeftTimeTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCookingLeftTime));
+        OnPropertyChanged(nameof(ShowCookingHeader));
+    }
+    partial void OnCookingTargetTempChanged(double value) => OnPropertyChanged(nameof(CookingTargetTempInput));
+    partial void OnCookingKeepWarmTempChanged(double value) => OnPropertyChanged(nameof(CookingKeepWarmTempInput));
+
+    partial void OnCookingModeChanged(int value)
+    {
+        if (_cookingSchema == null) return;
+        foreach (var o in _cookingSchema.Modes) o.IsSelected = o.Value == value;
+    }
+
+    /// <summary>详情页是否出电饭煲 / 电热水壶面板。</summary>
+    [JsonIgnore] public bool HasCookingPanel => CookingSchema is { Valid: true };
+    [JsonIgnore] public bool HasCookingStatusText => CookingSchema is { HasStatus: true } && CookingStatusText.Length > 0;
+    [JsonIgnore] public bool HasCookingFault => CookingFaultText.Length > 0;
+    [JsonIgnore] public bool HasCookingTemp => CookingTempText.Length > 0;
+    [JsonIgnore] public bool HasCookingLeftTime => CookingLeftTimeText.Length > 0;
+    [JsonIgnore] public bool ShowCookingHeader => HasCookingStatusText || HasCookingTemp || HasCookingLeftTime || HasCookingFault;
+
+    /// <summary>目标温度 / 保温温度步进器写入点，由详情抽屉接到下发逻辑。</summary>
+    [JsonIgnore] public Action<double>? CookingTargetTempSink { get; set; }
+    [JsonIgnore] public Action<double>? CookingKeepWarmTempSink { get; set; }
+
+    /// <summary>步进器读到的当前目标温度；写回时转给 <see cref="CookingTargetTempSink"/>。</summary>
+    [JsonIgnore]
+    public double CookingTargetTempInput
+    {
+        get => CookingTargetTemp;
+        set => CookingTargetTempSink?.Invoke(value);
+    }
+
+    /// <summary>步进器读到的当前保温温度；写回时转给 <see cref="CookingKeepWarmTempSink"/>。</summary>
+    [JsonIgnore]
+    public double CookingKeepWarmTempInput
+    {
+        get => CookingKeepWarmTemp;
+        set => CookingKeepWarmTempSink?.Invoke(value);
+    }
+
+    /// <summary>下发失败或设备回读后把界面拨回真实值。</summary>
+    public void RefreshCookingTempInputs()
+    {
+        OnPropertyChanged(nameof(CookingTargetTempInput));
+        OnPropertyChanged(nameof(CookingKeepWarmTempInput));
+    }
+
+    /// <summary>用一轮读取结果回填工作状态、温度、剩余时间、模式、温度与开关。</summary>
+    public void ApplyCookingStates(Dictionary<(string Did, int Siid, int Piid), object?> map)
+    {
+        if (CookingSchema is not { } schema) return;
+
+        if (schema.HasStatus &&
+            map.TryGetValue((TargetDid, schema.StatusSiid, schema.StatusPiid), out var sv) && sv != null)
+        {
+            var code = ToInt(sv);
+            var label = schema.StatusOptions.FirstOrDefault(o => o.Value == code)?.Label ?? "";
+            if (CookingStatusText != label) CookingStatusText = label;
+        }
+
+        if (schema.HasFault &&
+            map.TryGetValue((TargetDid, schema.FaultSiid, schema.FaultPiid), out var fv) && fv != null)
+        {
+            var code = ToInt(fv);
+            var text = "";
+            if (code != 0)
+            {
+                var label = schema.FaultOptions.FirstOrDefault(o => o.Value == code)?.Label;
+                text = string.IsNullOrWhiteSpace(label) ? $"故障（{code}）" : $"故障：{label}";
+            }
+            if (CookingFaultText != text) CookingFaultText = text;
+        }
+
+        if (schema.HasTemp &&
+            map.TryGetValue((TargetDid, schema.TempSiid, schema.TempPiid), out var tv) && tv != null)
+        {
+            var temp = ToDouble(tv);
+            // 个别型号按 0.1℃ 上报（485 表示 48.5℃）：明显超出温度上限才折算
+            if (temp > 150 && temp / 10 >= -30 && temp / 10 <= 130) temp /= 10;
+            var text = $"{temp:0.#}℃";
+            if (CookingTempText != text) CookingTempText = text;
+        }
+
+        if (schema.HasLeftTime &&
+            map.TryGetValue((TargetDid, schema.LeftTimeSiid, schema.LeftTimePiid), out var lv) && lv != null)
+        {
+            var text = FormatCookingLeftTime(schema.LeftTimeToMinutes(ToDouble(lv)));
+            if (CookingLeftTimeText != text) CookingLeftTimeText = text;
+        }
+
+        if (schema.HasModes &&
+            map.TryGetValue((TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
+        {
+            var mode = ToInt(mv);
+            if (schema.ModeWritable)
+            {
+                if (CookingMode != mode) CookingMode = mode;
+            }
+            else if (mode != _cookingReportedMode)
+            {
+                // 只读模式：设备那边真的换了模式才跟，用户点选等待下发的模式不被打断
+                _cookingReportedMode = mode;
+                if (CookingMode != mode) CookingMode = mode;
+            }
+        }
+
+        if (schema.ModeIdPiid > 0 &&
+            map.TryGetValue((TargetDid, schema.ModeIdSiid, schema.ModeIdPiid), out var idv) && idv != null)
+        {
+            var id = idv.ToString() ?? "";
+            if (CookingModeId != id) CookingModeId = id;
+        }
+
+        if (schema.HasTargetTemp &&
+            map.TryGetValue((TargetDid, schema.TargetTempSiid, schema.TargetTempPiid), out var tt) && tt != null)
+        {
+            var temp = ToDouble(tt);
+            if (temp > schema.TargetTempMax && temp / 10 >= schema.TargetTempMin) temp /= 10;
+            temp = Math.Clamp(temp, schema.TargetTempMin, schema.TargetTempMax);
+            if (temp >= 1 && Math.Abs(CookingTargetTemp - temp) > 0.01) CookingTargetTemp = temp;
+        }
+
+        if (schema.HasKeepWarmTemp &&
+            map.TryGetValue((TargetDid, schema.KeepWarmTempSiid, schema.KeepWarmTempPiid), out var kt) && kt != null)
+        {
+            var temp = ToDouble(kt);
+            if (temp > schema.KeepWarmTempMax && temp / 10 >= schema.KeepWarmTempMin) temp /= 10;
+            temp = Math.Clamp(temp, schema.KeepWarmTempMin, schema.KeepWarmTempMax);
+            if (temp >= 1 && Math.Abs(CookingKeepWarmTemp - temp) > 0.01) CookingKeepWarmTemp = temp;
+        }
+
+        foreach (var t in schema.Toggles)
+        {
+            if (!map.TryGetValue((TargetDid, t.Siid, t.Piid), out var ov) || ov == null) continue;
+            var on = ov is true || (ov is not bool && ToInt(ov) != 0);
+            if (t.IsOn != on) t.IsOn = on;
+        }
+    }
+
+    /// <summary>剩余时间读数：按分钟折算成「剩余 X 分钟 / X 小时 Y 分钟」，没有剩余时为空。</summary>
+    private static string FormatCookingLeftTime(double minutes)
+    {
+        if (double.IsNaN(minutes) || minutes <= 0) return "";
+        if (minutes < 1) return "剩余不到 1 分钟";
+        var total = (int)Math.Round(minutes);
+        if (total >= 60)
+        {
+            var h = total / 60;
+            var m = total % 60;
+            return m > 0 ? $"剩余 {h} 小时 {m} 分钟" : $"剩余 {h} 小时";
+        }
+        return $"剩余 {total} 分钟";
+    }
+
+    /// <summary>工作状态是不是「正在工作」：待机 / 完成 / 故障不算，烹饪 / 预约 / 加热 / 保温 / 降温算。</summary>
+    private static bool CookingStatusLooksActive(string label)
+    {
+        if (label.Length == 0) return false;
+        if (label.Contains("故障") || label.Contains("错误") || label.Contains("异常")) return false;
+        if (label.Contains("待机") || label.Contains("完成") || label.Contains("关机") ||
+            label.Contains("关闭") || label.Contains("空闲") || label.Contains("idle", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return label.Contains("烹饪") || label.Contains("预约") || label.Contains("加热") ||
+               label.Contains("烧水") || label.Contains("沸腾") || label.Contains("保温") ||
+               label.Contains("定温") || label.Contains("工作") || label.Contains("除氯") ||
+               label.Contains("降温") || label.Contains("冷却") || label.Contains("速冷") ||
+               label.Contains("风冷") || label.Contains("升压") || label.Contains("保压") ||
+               label.Contains("升级");
     }
 
     // ===== 灯：亮度 / 色温（siid-piid 与值域由设备规格解析） =====
@@ -3826,6 +4062,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         ApplyAirer(spec);
         ApplyBathHeater(spec);
         ApplyWaterHeater(spec);
+        ApplyCooking(spec);
         ApplyRouter(spec);
         ApplyConsumables(spec);
         // 无线遥控 / 旋钮：按键事件与键名也在规格里，抽屉的虚拟按键照它铺
@@ -4031,6 +4268,45 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         WaterHeaterSchema = schema.Valid ? schema : null;
         if (schema.Valid)
             foreach (var o in schema.Modes) o.IsSelected = o.Value == WaterHeaterMode;
+    }
+
+    /// <summary>
+    /// 按规格重建电饭煲 / 压力锅 / 电热水壶 / 养生壶的控制面板；
+    /// 规格里没有烹饪类服务或没有可用项时清空。
+    /// </summary>
+    private void ApplyCooking(DeviceSpec spec)
+    {
+        var isKettle = IsKettle || Category is "health-pot" or "electric-kettle";
+        var schema = CookingControlSchema.Build(spec, isKettle);
+        if (schema == null)
+        {
+            CookingSchema = null;
+            return;
+        }
+
+        // 沿用上次读到的值：规格重载后别把用户刚选好的模式 / 温度重置回去
+        if (schema.HasModes)
+        {
+            if (schema.Modes.All(o => o.Value != CookingMode))
+                CookingMode = schema.Modes[0].Value;
+        }
+        else
+        {
+            CookingMode = -1;
+        }
+        if (schema.HasTargetTemp)
+        {
+            var clamped = Math.Clamp(CookingTargetTemp, schema.TargetTempMin, schema.TargetTempMax);
+            if (Math.Abs(clamped - CookingTargetTemp) > 0.001) CookingTargetTemp = clamped;
+        }
+        if (schema.HasKeepWarmTemp)
+        {
+            var clamped = Math.Clamp(CookingKeepWarmTemp, schema.KeepWarmTempMin, schema.KeepWarmTempMax);
+            if (Math.Abs(clamped - CookingKeepWarmTemp) > 0.001) CookingKeepWarmTemp = clamped;
+        }
+
+        CookingSchema = schema;
+        foreach (var o in schema.Modes) o.IsSelected = o.Value == CookingMode;
     }
 
     /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板、投影。</summary>

@@ -55,11 +55,20 @@ public partial class CameraPlayerWindow : SurfaceWindow
     private double _moreWidth;
     private bool _metricsReady;
 
-    /// <summary>告警迷你窗的自动关闭计时；0 秒（常驻）或用户动手后为 null。</summary>
+    /// <summary>告警迷你窗的自动关闭倒计时；null 为不自动关闭（常驻或用户已经动手）。</summary>
     private DispatcherTimer? _alertCloseTimer;
+
+    /// <summary>告警迷你窗自动关闭还剩几秒；和 <see cref="_alertCloseTimer"/> 同步走。</summary>
+    private int _alertCloseRemaining;
 
     /// <summary>告警迷你窗在场期间重申置顶位的看护计时。</summary>
     private DispatcherTimer? _alertTopmostTimer;
+
+    /// <summary>告警迷你窗里按下画面后的点击 / 拖动判定：没挪出阈值算点击，挪出去了才开始拖窗。</summary>
+    private PointerPressedEventArgs? _alertPressArgs;
+    private Point _alertPressPoint;
+    private bool _alertPressMoved;
+    private const double AlertDragThresholdDip = 6;
 
     // 铺满工作区前的普通态落点 / 尺寸：最大化与还原都按这一份写回
     private PixelPoint _normalPosition;
@@ -92,6 +101,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
 
         // 迷你窗到点自己收掉；用户先动手（点画面、拖窗、点查看详情）就不再替他关
         AddHandler(PointerPressedEvent, OnAlertPointerPressed, RoutingStrategies.Tunnel, true);
+        AddHandler(PointerMovedEvent, OnAlertPointerMoved, RoutingStrategies.Tunnel, true);
+        AddHandler(PointerReleasedEvent, OnAlertPointerReleased, RoutingStrategies.Tunnel, true);
         Closed += (_, _) =>
         {
             StopAlertAutoClose();
@@ -371,21 +382,37 @@ public partial class CameraPlayerWindow : SurfaceWindow
 
     /// <summary>
     /// 迷你窗按设置里的消失方式到点自动收掉：0 秒（常驻）不计时，
-    /// 消息卡和小窗共用同一套秒数（跟随通用 / 自定义都算在 <see cref="AppSettingsStore.EffectiveCameraAlertDismissSeconds"/> 里）。
+    /// 但电池摄像头在常驻档下仍按 <see cref="AppSettingsStore.BatteryCameraAlertFallbackSeconds"/> 兜底，
+    /// 免得一直取流耗电；消息卡和小窗共用同一套秒数（跟随通用 / 自定义都算在
+    /// <see cref="AppSettingsStore.EffectiveCameraAlertDismissSeconds"/> 里）。
     /// </summary>
     private void StartAlertAutoClose()
     {
         StopAlertAutoClose();
 
-        var seconds = AppSettingsStore.EffectiveCameraAlertDismissSeconds;
+        if (DataContext is not CameraPlayerVm vm) return;
+        var seconds = AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(vm.Device.IsBatteryCamera);
         if (seconds <= 0) return;
 
-        _alertCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        // 每秒刷新小窗右上角的倒计时，剩到 0 再收窗
+        _alertCloseRemaining = seconds;
+        vm.AlertCountdown = $"{seconds} 秒后自动关闭";
+        _alertCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _alertCloseTimer.Tick += (_, _) =>
         {
+            // 已经点「查看详情」切进回看 / 放大成正常窗：那会儿它已经不是一条提示了，不再计时
+            if (DataContext is not CameraPlayerVm { IsAlertMini: true } current)
+            {
+                StopAlertAutoClose();
+                return;
+            }
+            _alertCloseRemaining--;
+            if (_alertCloseRemaining > 0)
+            {
+                current.AlertCountdown = $"{_alertCloseRemaining} 秒后自动关闭";
+                return;
+            }
             StopAlertAutoClose();
-            // 已经点「查看详情」切进回看 / 放大成正常窗：那会儿它已经不是一条提示了，不收
-            if (DataContext is CameraPlayerVm vm && !vm.IsAlertMini) return;
             Close();
         };
         _alertCloseTimer.Start();
@@ -395,6 +422,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
     {
         _alertCloseTimer?.Stop();
         _alertCloseTimer = null;
+        _alertCloseRemaining = 0;
+        if (DataContext is CameraPlayerVm vm) vm.AlertCountdown = "";
     }
 
     /// <summary>
@@ -457,15 +486,82 @@ public partial class CameraPlayerWindow : SurfaceWindow
     }
 
     /// <summary>用户按到窗里任何地方（画面、标题、查看详情、拖窗）：这条提示交给他，停掉自动关闭。</summary>
-    private void OnAlertPointerPressed(object? sender, PointerPressedEventArgs e) => StopAlertAutoClose();
+    private void OnAlertPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        StopAlertAutoClose();
+
+        _alertPressArgs = null;
+        _alertPressMoved = false;
+        if (DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 按钮（关闭 / 查看详情）自己处理点击，不参与拖窗与放大
+        if (WindowDragSurface.IsInteractive(e.Source as Visual)) return;
+        _alertPressArgs = e;
+        _alertPressPoint = e.GetPosition(this);
+    }
+
+    /// <summary>
+    /// 告警迷你窗按住画面挪动超过阈值才开始拖窗：不挪就是点击画面，抬手时进正常大小的实时播放。
+    /// </summary>
+    private void OnAlertPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_alertPressArgs == null || _alertPressMoved) return;
+        if (DataContext is not CameraPlayerVm { IsAlertMini: true })
+        {
+            _alertPressArgs = null;
+            return;
+        }
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            _alertPressArgs = null;
+            return;
+        }
+
+        var p = e.GetPosition(this);
+        if (Math.Abs(p.X - _alertPressPoint.X) < AlertDragThresholdDip &&
+            Math.Abs(p.Y - _alertPressPoint.Y) < AlertDragThresholdDip) return;
+
+        _alertPressMoved = true;
+        var pressed = _alertPressArgs;
+        _alertPressArgs = null;
+        BeginMoveDrag(pressed);
+        SaveAlertPosition();
+    }
+
+    private void OnAlertPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var pressed = _alertPressArgs;
+        var moved = _alertPressMoved;
+        _alertPressArgs = null;
+        _alertPressMoved = false;
+        if (pressed == null || moved) return;
+        if (DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
+        if (WindowDragSurface.IsInteractive(e.Source as Visual)) return;
+        MaximizeAlertToLive();
+    }
+
+    /// <summary>
+    /// 点一下告警迷你窗的画面：退出迷你态，回到正常大小的实时播放窗（对讲、云台等操作栏一起回来）。
+    /// 「查看详情」仍按原路进云回看。
+    /// </summary>
+    private void MaximizeAlertToLive()
+    {
+        if (DataContext is not CameraPlayerVm vm || !vm.IsAlertMini) return;
+        StopAlertAutoClose();
+        vm.AlertDetail = null;
+        ExitAlertMiniIfNeeded();
+        PopupPlacement.CenterOnScreen(this, Width, Height);
+        if (vm.IsReview) vm.ShowLive();
+        Activate();
+    }
 
     /// <summary>
     /// 追加的拖拽拦截：普通播放窗里画面负责放大平移，压在画面上不拖窗；
-    /// 告警迷你态没有云台 / 变焦，画面、转圈、空态整块都拿来挪窗。
+    /// 告警迷你态的拖窗由本窗的指针处理按阈值起拖（为了区分点击放大），这里不走整窗即时拖动。
     /// </summary>
     private bool BlockDragSource(Visual? source)
     {
-        if (DataContext is CameraPlayerVm { IsAlertMini: true }) return false;
+        if (DataContext is CameraPlayerVm { IsAlertMini: true }) return true;
         for (var v = source; v is not null and not Window; v = v.GetVisualParent())
             if (v is CameraFrameView) return true;
         return false;

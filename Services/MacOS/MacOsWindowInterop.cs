@@ -22,8 +22,9 @@ namespace MiHomeHub.Services.MacOS;
 /// <item>HWND_BOTTOM（永远压在普通窗口之下）→ <c>NSWindow.setLevel(kCGDesktopWindowLevel)</c>。</item>
 /// <item>HWND_TOPMOST（浮在所有窗口之上）→ <c>NSWindow.setLevel(kCGFloatingWindowLevel)</c>。</item>
 /// <item>贴壁纸层还要「跟着所有桌面空间走、不进 Cmd+Tab」→ <c>setCollectionBehavior</c>。</item>
-/// <item>WS_EX_NOACTIVATE（点卡片不抢焦点）→ <c>MakeNonActivating</c>（运行时把窗口换成
-/// 「不能成为 key window」的子类；<c>ShowActivated=false</c> 只管显示时不要激活，管不了点击）。</item>
+/// <item>WS_EX_NOACTIVATE（点卡片不抢焦点）→ <c>MakeNonActivating</c>（在窗口类上替换
+/// canBecomeKeyWindow / canBecomeMainWindow 的 IMP，按实例标记决定返回 NO 还是透传；
+/// <c>ShowActivated=false</c> 只管显示时不要激活，管不了点击）。</item>
 /// </list>
 /// </para>
 ///
@@ -177,6 +178,14 @@ internal static class MacOsWindowInterop
     [DllImport(ObjC, EntryPoint = "method_getTypeEncoding")]
     private static extern nint method_getTypeEncoding(nint method);
 
+    /// <summary>替换一个方法的实现并返回原 IMP（method_setImplementation）。</summary>
+    [DllImport(ObjC, EntryPoint = "method_setImplementation")]
+    private static extern nint method_setImplementation(nint method, nint imp);
+
+    /// <summary>取父类（class_getSuperclass）。</summary>
+    [DllImport(ObjC, EntryPoint = "class_getSuperclass")]
+    private static extern nint class_getSuperclass(nint cls);
+
     /// <summary>把实例换到另一个类上（子类才允许）。</summary>
     [DllImport(ObjC, EntryPoint = "object_setClass")]
     private static extern nint object_setClass(nint obj, nint cls);
@@ -200,6 +209,16 @@ internal static class MacOsWindowInterop
 
     /// <summary>OBJC_ASSOCIATION_RETAIN_NONATOMIC：窗口自己持有这层视图，窗口释放时跟着走。</summary>
     private const nint AssociationRetain = 1;
+
+    /// <summary>OBJC_ASSOCIATION_ASSIGN：不持有关联值，用于指向常驻类对象的“不抢焦点”标记。</summary>
+    private const nint AssociationAssign = 0;
+
+    /// <summary>
+    /// 关联键：标记某个 NSWindow 是「桌面卡、不抢焦点」。
+    /// canBecomeKeyWindow / canBecomeMainWindow 的替换实现靠它判断返回 NO 还是透传原实现。
+    /// 同样只需进程内唯一地址（同 <see cref="EffectViewKey"/>）。
+    /// </summary>
+    private static readonly nint NonActivateKey = Marshal.AllocHGlobal(1);
 
     /// <summary>
     /// 取 TopLevel 对应的 NSWindow 指针。取不到返回 false，调用方走降级路径。
@@ -506,6 +525,15 @@ internal static class MacOsWindowInterop
                 return false;
             }
 
+            // 刚建窗 / SizeToContent 还没量出高度时，ClientSize 可能为 0、Height 还是 NaN。
+            // 把 NaN / 0 / 负数交给 -[NSView setFrameSize:] 会进 AppKit 几何校验并在 macOS 26/27 上
+            // 抛异常拖死主线程；尺寸没就绪就先藏起效果层，等布局出真实尺寸后再重贴。
+            if (!double.IsFinite(width) || !double.IsFinite(height) || width < 1 || height < 1)
+            {
+                if (view != nint.Zero) objc_msgSend_bool(view, sel_registerName("setHidden:"), 1);
+                return false;
+            }
+
             if (view == nint.Zero)
             {
                 view = CreateEffectView();
@@ -724,9 +752,11 @@ internal static class MacOsWindowInterop
     /// <para>
     /// NSWindowStyleMaskNonactivatingPanel 对普通 NSWindow 无效：AppKit 直接把这一位丢掉
     /// （本机实测 styleMask 加 1&lt;&lt;7 后读回原值）。
-    /// 真正管用的是「这个窗口不能成为 key window」—— 这里在运行时给它的类建一个子类，
-    /// 把 canBecomeKeyWindow / canBecomeMainWindow 覆写成 NO，再把窗口实例换到该子类上。
-    /// 影响面只限这一个窗口实例：主窗口照旧能正常接收键盘输入。
+    /// 真正管用的是「这个窗口不能成为 key window」。这里不再用 object_setClass 换 isa（macOS 26/27 上
+    /// AppKit 会按窗口原类挂 KVO，换类后关窗移除 <c>_windowLayerContext</c> 观察者时抛 NSRangeException → SIGABRT），
+    /// 改为在窗口类上一次性替换 canBecomeKeyWindow / canBecomeMainWindow 的 IMP：
+    /// 带 <see cref="NonActivateKey"/> 标记的窗口返回 NO，其余透传原实现，isa 不动、KVO 不受影响。
+    /// 影响面只限被标记的窗口实例：主窗口照旧能正常接收键盘输入。
     /// </para>
     /// </summary>
     public static bool MakeNonActivating(TopLevel top)
@@ -734,33 +764,15 @@ internal static class MacOsWindowInterop
         if (!TryGetNativeWindow(top, out var win)) return false;
         try
         {
-            var current = object_getClass(win);
-            if (current == nint.Zero) return false;
+            var cls = object_getClass(win);
+            if (cls == nint.Zero) return false;
+            if (!EnsureNoActivatePatch(cls)) return false;
 
-            var name = Marshal.PtrToStringAnsi(object_getClassName(current)) ?? string.Empty;
-            if (name.StartsWith("MiHomeHubNonactivating", StringComparison.Ordinal))
-                return true;   // 已经换过，别再套一层
-
-            if (!_nonActivatingClasses.TryGetValue(current, out var subclass))
-            {
-                subclass = objc_allocateClassPair(current, "MiHomeHubNonactivatingWindow", nint.Zero);
-                if (subclass == nint.Zero) return false;
-
-                // 借用 NSWindow 自带的 isOpaque 实现当「返回 NO 的函数」：
-                // 它的签名正是 BOOL (id, SEL)，而卡片窗是透明的 → isOpaque 为 NO。
-                // 这样不用写任何原生回调，绕开托管委托被非托管线程调用时的崩溃风险。
-                var imp = class_getMethodImplementation(objc_getClass("NSWindow"), sel_registerName("isOpaque"));
-                if (imp != nint.Zero)
-                {
-                    class_addMethod(subclass, sel_registerName("canBecomeKeyWindow"), imp, "B@:");
-                    class_addMethod(subclass, sel_registerName("canBecomeMainWindow"), imp, "B@:");
-                }
-                objc_registerClassPair(subclass);
-                _nonActivatingClasses[current] = subclass;
-            }
-
-            if (subclass == nint.Zero) return false;
-            object_setClass(win, subclass);
+            // 关联值用 NSNumber 类对象（进程级常驻、永非零），策略 ASSIGN 不持有不释放：
+            // 回调只在窗口存活期间读它，窗口 dealloc 后不再有人读，类对象指针始终有效。
+            var marker = objc_getClass("NSNumber");
+            if (marker == nint.Zero) return false;
+            objc_setAssociatedObject(win, NonActivateKey, marker, AssociationAssign);
             return true;
         }
         catch (Exception ex)
@@ -770,8 +782,104 @@ internal static class MacOsWindowInterop
         }
     }
 
-    /// <summary>每个原生窗口类只建一次非激活子类。</summary>
-    private static readonly Dictionary<nint, nint> _nonActivatingClasses = new();
+    /// <summary>
+    /// 在窗口类上一次性替换 canBecomeKeyWindow / canBecomeMainWindow 的实现。
+    /// 必须打在实际定义这两个方法的最底窗类（AvnWindow）上：它自己 override 了这两个方法，
+    /// 打在 NSWindow 基类会被它挡住。原 IMP 按「定义该方法的类」记表，回调沿 self 的继承链向上找。
+    /// </summary>
+    private static bool EnsureNoActivatePatch(nint cls)
+    {
+        lock (_noActivatePatchLock)
+        {
+            var ok = true;
+            unsafe
+            {
+                ok &= PatchMethod(cls, "canBecomeKeyWindow", _origCanBecomeKey,
+                    (nint)(delegate* unmanaged[Cdecl]<nint, nint, byte>)&NoActivateKeyImp);
+                ok &= PatchMethod(cls, "canBecomeMainWindow", _origCanBecomeMain,
+                    (nint)(delegate* unmanaged[Cdecl]<nint, nint, byte>)&NoActivateMainImp);
+            }
+            return ok;
+        }
+    }
+
+    private static unsafe bool PatchMethod(nint cls, string selector, Dictionary<nint, nint> originals, nint callback)
+    {
+        var sel = sel_registerName(selector);
+        var method = class_getInstanceMethod(cls, sel);
+        if (method == nint.Zero) return false;
+
+        var owner = FindDefiningClass(cls, sel, method);
+        if (owner == nint.Zero) return false;
+        if (originals.ContainsKey(owner)) return true;   // 这个类的这个方法已经换过
+
+        var original = method_setImplementation(method, callback);
+        if (original == nint.Zero) return false;
+        originals[owner] = original;
+        DesktopLog.Write($"[mac] no-activate patch installed: {selector} on {Marshal.PtrToStringAnsi(object_getClassName(owner))}");
+        return true;
+    }
+
+    /// <summary>找定义了这个方法的那个类（class_getInstanceMethod 对继承来的方法会返回父类的同一个 Method）。</summary>
+    private static nint FindDefiningClass(nint cls, nint sel, nint method)
+    {
+        for (var c = cls; c != nint.Zero; c = class_getSuperclass(c))
+        {
+            var super = class_getSuperclass(c);
+            var superMethod = super != nint.Zero ? class_getInstanceMethod(super, sel) : nint.Zero;
+            if (class_getInstanceMethod(c, sel) != superMethod) return c;
+        }
+        return nint.Zero;
+    }
+
+    /// <summary>按实例的类（含 AppKit 动态 KVO 子类）向上找原 IMP。</summary>
+    private static nint FindOriginalImp(nint self, Dictionary<nint, nint> originals)
+    {
+        for (var c = object_getClass(self); c != nint.Zero; c = class_getSuperclass(c))
+            if (originals.TryGetValue(c, out var imp)) return imp;
+        return nint.Zero;
+    }
+
+    /// <summary>canBecomeKeyWindow 的替换实现：带标记的窗口返回 NO，其余透传原 IMP。</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static byte NoActivateKeyImp(nint self, nint cmd)
+    {
+        if (objc_getAssociatedObject(self, NonActivateKey) != nint.Zero) return 0;
+        var original = FindOriginalImp(self, _origCanBecomeKey);
+        if (original == nint.Zero) return 1;   // 找不到原实现时放行，宁可抢焦点也别让普通窗口变残废
+        unsafe { return ((delegate* unmanaged[Cdecl]<nint, nint, byte>)original)(self, cmd); }
+    }
+
+    /// <summary>canBecomeMainWindow 的替换实现：带标记的窗口返回 NO，其余透传原 IMP。</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static byte NoActivateMainImp(nint self, nint cmd)
+    {
+        if (objc_getAssociatedObject(self, NonActivateKey) != nint.Zero) return 0;
+        var original = FindOriginalImp(self, _origCanBecomeMain);
+        if (original == nint.Zero) return 1;
+        unsafe { return ((delegate* unmanaged[Cdecl]<nint, nint, byte>)original)(self, cmd); }
+    }
+
+    private static readonly object _noActivatePatchLock = new();
+
+    /// <summary>每个被替换的方法（按定义它的类）对应的原 IMP。只在主线程读写。</summary>
+    private static readonly Dictionary<nint, nint> _origCanBecomeKey = new();
+    private static readonly Dictionary<nint, nint> _origCanBecomeMain = new();
+
+    /// <summary>把窗口抬到指定层级并置前（<c>orderFrontRegardless</c>，不受 App 是否激活影响）。</summary>
+    public static void RaiseToLevel(TopLevel top, long level)
+    {
+        SetLevel(top, level);
+        if (!TryGetNativeWindow(top, out var win)) return;
+        try
+        {
+            objc_msgSend_void(win, sel_registerName("orderFrontRegardless"));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[mac] orderFrontRegardless 失败: {ex.Message}");
+        }
+    }
 
     /// <summary>设置窗口行为：跟随所有桌面空间、不参与 Cmd+Tab。</summary>
     public static void SetCollectionBehavior(TopLevel top)

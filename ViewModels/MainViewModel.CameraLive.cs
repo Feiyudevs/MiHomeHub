@@ -64,7 +64,26 @@ public partial class MainViewModel
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowCameraLoading))]
     [NotifyPropertyChangedFor(nameof(ShowPowerWarn))]
+    [NotifyPropertyChangedFor(nameof(CameraLoadingLabel))]
     private bool _isCameraConnecting;
+
+    // ===== 唤醒提示（门锁猫眼 / 电池机） =====
+
+    /// <summary>电池机 / 门锁猫眼正在被唤醒：加载态文案换成「正在唤醒…」，别让人以为一直卡在连接。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraLoadingLabel))]
+    private bool _cameraWaking;
+
+    /// <summary>抽屉小画面加载态文案：唤醒阶段明确说正在唤醒，其余时间仍是正在连接。</summary>
+    public string CameraLoadingLabel =>
+        CameraWaking && IsCameraConnecting ? "正在唤醒设备…" : "正在连接摄像机…";
+
+    /// <summary>唤醒开始 / 结束从后台线程切回 UI 更新文案；已经不在连接时不再点亮。</summary>
+    private void SetCameraWaking(bool waking) => Dispatcher.UIThread.Post(() =>
+    {
+        if (waking && !IsCameraConnecting) return;
+        CameraWaking = waking;
+    });
     /// <summary>当前画面流里有没有音轨；没有时声音开关置灰，不假装能响。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CameraSoundLabel))]
@@ -157,21 +176,35 @@ public partial class MainViewModel
     public bool ShowCameraFirewallAllow =>
         CameraFirewallNeedAllow && ShowCameraPanel && !(CameraNotice?.CanAutoFix ?? false);
 
-    private int _firewallAllowCheckVersion;
+    private bool _cameraFirewallHooked;
 
-    /// <summary>后台重查一次「要不要放行」；带版本号，放行成功后在途的旧结果不会把按钮又挂回来。</summary>
+    /// <summary>
+    /// 后台重查一次「要不要放行」。放行状态全局只有一份（见 CameraFirewallAllow），
+    /// 任意一处放行成功，抽屉和所有画面上的提示一起收起。
+    /// </summary>
     private void RefreshCameraFirewallAllow()
     {
         if (!PlatformInfo.IsWindows) { CameraFirewallNeedAllow = false; return; }
-        var version = ++_firewallAllowCheckVersion;
-        _ = Task.Run(() =>
+        if (!_cameraFirewallHooked)
         {
-            var need = CameraFirewallCheck.NeedsAllow();
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (version == _firewallAllowCheckVersion) CameraFirewallNeedAllow = need;
-            });
-        });
+            _cameraFirewallHooked = true;
+            CameraFirewallAllow.Changed += OnCameraFirewallAllowChanged;
+            CameraFirewallAllow.Allowed += OnCameraFirewallAllowed;
+        }
+        CameraFirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        // 别的画面已经挂出来的失败提示不在这里收回（keepOffer）
+        CameraFirewallAllow.Refresh(offerOnFailure: false, keepOffer: true);
+    }
+
+    private void OnCameraFirewallAllowChanged() => CameraFirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+
+    /// <summary>放行办成了：收起提示，停在失败卡上的这台自动重新打开画面。</summary>
+    private void OnCameraFirewallAllowed()
+    {
+        CameraFirewallNeedAllow = false;
+        if (IsCameraLive || IsCameraConnecting) return;
+        if (DrawerDevice is not { IsCamera: true } d || _cameraStreamDid != d.Did) return;
+        if (CameraNotice is { Tone: CameraNoteTone.Block }) _ = StartCameraLive();
     }
 
     [RelayCommand]
@@ -369,7 +402,11 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(CameraCloud));
     }
 
-    partial void OnIsCameraConnectingChanged(bool value) => RefreshCameraTalkState();
+    partial void OnIsCameraConnectingChanged(bool value)
+    {
+        RefreshCameraTalkState();
+        OnPropertyChanged(nameof(CameraLoadingLabel));
+    }
 
     private void RefreshCameraTalkState()
     {
@@ -445,6 +482,7 @@ public partial class MainViewModel
         _cameraStreamDid = d.Did;
 
         CameraNeedHevc = false;
+        CameraWaking = false;
         IsCameraLive = true;
         IsCameraConnecting = true;
         CameraLiveStatus = "正在连接…";
@@ -462,7 +500,7 @@ public partial class MainViewModel
             var cts = new CancellationTokenSource();
             _cameraCts = cts;
             var token = cts.Token;
-            var ensure = await CameraGo2Rtc.EnsureAsync(d, token).ConfigureAwait(true);
+            var ensure = await CameraGo2Rtc.EnsureAsync(d, token, onWaking: SetCameraWaking).ConfigureAwait(true);
             // 等画面源的这会儿用户已经把画面停了：这一轮作废
             if (generation != _cameraStartGeneration) return;
             if (!ensure.ok)
@@ -502,10 +540,12 @@ public partial class MainViewModel
                 OpenFailed = (error, diagnosis) => PostCameraOpenFailed(token, error,
                     diagnosis is { } value && !string.IsNullOrEmpty(value.Title)
                         ? CameraNoteCard.From(value)
-                        : new CameraNoteCard(CameraNoteTone.Block, "画面没打开", error)),
+                        : new CameraNoteCard(CameraNoteTone.Block, "画面没打开", error),
+                    diagnosis),
                 Broken = failure => PostCameraBroken(token, failure),
                 Reconnecting = attempt => ShowCameraReconnecting(token, attempt),
                 GaveUp = failure => PostCameraGaveUp(token, failure),
+                WakingChanged = SetCameraWaking,
             };
             _cameraPlayback.Start("CameraLiveDecode");
             StartFramePump();
@@ -523,6 +563,7 @@ public partial class MainViewModel
     /// <summary>连接阶段失败：收干净转圈和耗电监听，让播放键能再点一次。</summary>
     private void FailCameraOpen(string status)
     {
+        CameraWaking = false;
         IsCameraLive = false;
         IsCameraConnecting = false;
         CameraLiveStatus = status;
@@ -560,26 +601,17 @@ public partial class MainViewModel
     [RelayCommand]
     private async Task FixCameraFirewall()
     {
-        var (ok, error) = await Task.Run(() =>
-        {
-            // 还没播过也要能放行：先把取流组件释放出来，netsh 才有文件可指
-            try { CameraGo2Rtc.EnsureBinary(); }
-            catch (Exception ex) { return (false, ex.GetBaseException().Message); }
-            var done = CameraFirewallCheck.TryAddAllowRules(
-                CameraGo2Rtc.ExePath, Environment.ProcessPath ?? "", out var message);
-            return (done, message);
-        }).ConfigureAwait(true);
+        // 放行状态全局只有一份：和监控大屏、独立窗、桌面监控卡共用同一次管理员确认，
+        // 办成后所有画面上的「一键放行」一起收起，失败停着的画面自动重新加载。
+        var (ok, error) = await CameraFirewallAllow.AllowAsync().ConfigureAwait(true);
 
         if (!ok)
         {
             CameraNotice = new CameraNoteCard(CameraNoteTone.Block, "没能放行防火墙",
                 string.IsNullOrEmpty(error) ? "管理员确认被取消了。" : error);
-            RefreshCameraFirewallAllow();
             return;
         }
 
-        // 放行已办成：作废在途的旧检查，常驻入口立刻收掉
-        _firewallAllowCheckVersion++;
         CameraFirewallNeedAllow = false;
         CameraNotice = null;
         if (IsCameraLive)
@@ -1162,6 +1194,7 @@ public partial class MainViewModel
         _cameraPlayback = null;
         _uiTimer?.Stop();
         _uiTimer = null;
+        CameraWaking = false;
         IsCameraLive = false;
         IsCameraConnecting = false;
         CameraLiveStatus = "未打开";
@@ -1200,7 +1233,9 @@ public partial class MainViewModel
     }
 
     /// <summary>打开阶段就失败：抽屉停在失败卡上，播放键还能再点一次。</summary>
-    private void PostCameraOpenFailed(CancellationToken token, string error, CameraNoteCard note)
+    /// <param name="diagnosis">这次失败的体检结论：本机直连上被掐掉时据此挂出「一键放行」。</param>
+    private void PostCameraOpenFailed(CancellationToken token, string error, CameraNoteCard note,
+        CameraNetDiagnostics.CameraDiagnosis? diagnosis = null)
     {
         Dispatcher.UIThread.Post(() =>
         {
@@ -1215,8 +1250,12 @@ public partial class MainViewModel
             CameraLiveStatus = "未打开";
             StopHostPowerWatch();
             _uiTimer?.Stop();
-            // 诊断卡之后可能被别的原因顶掉：放行状态单独再对一次，没放行就一直留着入口
-            RefreshCameraFirewallAllow();
+            // 本机直连失败：重查防火墙，需要时把「一键放行」挂出来（仅局域网开着还会自动申请一次）
+            if (diagnosis is { LocalConnectionFailed: true } or { FirewallSuspect: true })
+                CameraFirewallAllow.NotifyLocalFailure();
+            else
+                // 诊断卡之后可能被别的原因顶掉：放行状态单独再对一次，没放行就一直留着入口
+                RefreshCameraFirewallAllow();
             Log($"内置画面解码失败：{error}");
         });
     }

@@ -275,12 +275,12 @@
                     <Border Classes="BarCapsule">
                         <StackPanel x:Name="ToolbarStack" Orientation="Horizontal" Spacing="2">
                             <Border x:Name="DevicesBtn" Classes="BarChip on"
-                                    ToolTip.Tip="显示设备点位，点圆点直接开关真机"
+                                    ToolTip.Tip="显示控制器，点圆点直接开关设备"
                                     PointerPressed="OnToggleDevicesPressed">
                                 <StackPanel Orientation="Horizontal" Spacing="5">
                                     <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
                                           Data="{x:Static fp:PreviewIcons.PanelDevicesIcon}" />
-                                    <TextBlock Text="设备" />
+                                    <TextBlock Text="控制器" />
                                 </StackPanel>
                             </Border>
                             <Border x:Name="LabelsBtn" Classes="BarChip on"
@@ -349,7 +349,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="5">
                                     <Path RenderTransform="scale(0.72)" RenderTransformOrigin="50%,50%"
                                           Data="{x:Static fp:PreviewIcons.PanelGalleryIcon}" />
-                                    <TextBlock Text="展馆" />
+                                    <TextBlock x:Name="GalleryText" Text="展馆" />
                                 </StackPanel>
                             </Border>
                             <Border x:Name="EditBtn" Classes="BarChip"

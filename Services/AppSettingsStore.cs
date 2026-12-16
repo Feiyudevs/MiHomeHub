@@ -216,6 +216,8 @@ public static class AppSettingsStore
     public static bool CameraMuteOnOpen { get; private set; } = true;
     /// <summary>摄像头云端告警事件来了弹提示；默认开，用户可自己关。</summary>
     public static bool CameraEventAlerts { get; private set; } = true;
+    /// <summary>摄像头云端告警来了播一声提示音；默认开，用户可自己关。</summary>
+    public static bool CameraAlertSound { get; private set; } = true;
     /// <summary>
     /// 右下角提示几秒后自动消失：0 = 常驻到手动点 × 关闭，&gt;0 = 秒数，
     /// <see cref="DismissCustom"/> = 用 <see cref="ToastDismissCustomSeconds"/>；默认 5 秒。
@@ -262,8 +264,30 @@ public static class AppSettingsStore
         DismissCustom => CameraAlertDismissCustomSeconds,
         _ => Math.Max(0, CameraAlertDismiss)
     };
+
+    /// <summary>
+    /// 电池摄像头的告警兜底秒数：上面选了常驻（手动关闭）也不让它一直开着取流耗电。
+    /// 选了几秒就按那档走，只有 0 才换成这一档。
+    /// </summary>
+    public const int BatteryCameraAlertFallbackSeconds = 15;
+
+    /// <summary>
+    /// 某台摄像头告警真正生效的消失秒数：电池摄像头在 0（常驻）时走
+    /// <see cref="BatteryCameraAlertFallbackSeconds"/> 兜底，有线摄像头原样不变。
+    /// </summary>
+    public static int EffectiveCameraAlertDismissSecondsFor(bool batteryCamera) =>
+        ResolveCameraAlertDismissSeconds(EffectiveCameraAlertDismissSeconds, batteryCamera);
+
+    /// <summary>按摄像头类型收口告警消失秒数：只把电池机的「常驻」改成兜底秒数，其余原样。</summary>
+    public static int ResolveCameraAlertDismissSeconds(int configuredSeconds, bool batteryCamera) =>
+        batteryCamera && configuredSeconds <= 0 ? BatteryCameraAlertFallbackSeconds : configuredSeconds;
     /// <summary>哪些摄像头弹告警提示：逗号分隔的 did；空串 = 全部摄像头，「none」= 一台都不弹。</summary>
     public static string CameraAlertDids { get; private set; } = "";
+    /// <summary>
+    /// 哪些事件类型弹告警提示：逗号分隔的中文类型标签（如「有人,门铃」）；
+    /// 空串 = 全部已知类型，「none」= 一类都不弹。
+    /// </summary>
+    public static string CameraAlertEventTypes { get; private set; } = "";
     /// <summary>
     /// 摄像头告警多久查一次云端事件（秒），默认 5 秒，与设备状态轮询互不影响。
     /// 只收 1 / 5 / 10 / 15 / 30 / 60 这几档：再快云端压力大，再慢弹提示就跟不上事发现场了。
@@ -682,6 +706,8 @@ public static class AppSettingsStore
             CameraLanOnly = CameraPrivacy.ReadLanOnly(root);
             if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("cameraAlertSound", out var alertSound))
+                CameraAlertSound = alertSound.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("toastDismissSeconds", out var toastDismiss) && toastDismiss.ValueKind == JsonValueKind.Number)
                 ToastDismissSeconds = NormalizeDismissSeconds(toastDismiss.GetInt32());
             else if (root.TryGetProperty("toastAutoDismiss", out var oldToastDismiss))
@@ -702,11 +728,19 @@ public static class AppSettingsStore
                 OfflineNotifiedDids = dids.ToArray();
             }
             if (root.TryGetProperty("cameraAlertDismiss", out var camDismiss) && camDismiss.ValueKind == JsonValueKind.Number)
-                CameraAlertDismiss = MigrateCameraAlertDismiss(camDismiss.GetInt32());
+            {
+                // 新版一定会连自定义秒数一起写盘；没有这个键的才是旧版 -1=跟随 的口径，不能再拿旧规则去改新值
+                // （否则 -1 自定义会被换成 -2 跟随，-2 跟随又会被换成 -1 自定义，重启一次换一次）
+                CameraAlertDismiss = root.TryGetProperty("cameraAlertDismissCustomSeconds", out _)
+                    ? NormalizeCameraAlertDismiss(camDismiss.GetInt32())
+                    : MigrateCameraAlertDismiss(camDismiss.GetInt32());
+            }
             if (root.TryGetProperty("cameraAlertDismissCustomSeconds", out var camDismissCustom) && camDismissCustom.ValueKind == JsonValueKind.Number)
                 CameraAlertDismissCustomSeconds = Math.Clamp(camDismissCustom.GetInt32(), 1, 3600);
             if (root.TryGetProperty("cameraAlertDids", out var camAlertDids) && camAlertDids.ValueKind == JsonValueKind.String)
                 CameraAlertDids = camAlertDids.GetString() ?? "";
+            if (root.TryGetProperty("cameraAlertEventTypes", out var camAlertTypes) && camAlertTypes.ValueKind == JsonValueKind.String)
+                CameraAlertEventTypes = camAlertTypes.GetString() ?? "";
             if (root.TryGetProperty("cameraAlertPollSeconds", out var camAlertPoll) && camAlertPoll.ValueKind == JsonValueKind.Number)
             {
                 var secs = camAlertPoll.GetInt32();
@@ -1096,6 +1130,13 @@ public static class AppSettingsStore
         Save();
     }
 
+    public static void SetCameraAlertSound(bool on)
+    {
+        if (CameraAlertSound == on) return;
+        CameraAlertSound = on;
+        Save();
+    }
+
     /// <summary>改「提示几秒后消失」：0 常驻 / &gt;0 秒数 / <see cref="DismissCustom"/> 自定义档。</summary>
     public static void SetToastDismissSeconds(int seconds)
     {
@@ -1128,6 +1169,15 @@ public static class AppSettingsStore
         0 => 0,
         1 => 5,
         < 0 => DismissCustom,
+        _ => Math.Clamp(mode, 1, 3600)
+    };
+
+    /// <summary>新口径直接收：-2 跟随 / -1 自定义原样保留，0 常驻，正数按秒数夹进 1～3600。</summary>
+    private static int NormalizeCameraAlertDismiss(int mode) => mode switch
+    {
+        CameraAlertDismissFollow => CameraAlertDismissFollow,
+        DismissCustom => DismissCustom,
+        <= 0 => 0,
         _ => Math.Clamp(mode, 1, 3600)
     };
 
@@ -1185,6 +1235,14 @@ public static class AppSettingsStore
     {
         if (CameraAlertDids == dids) return;
         CameraAlertDids = dids;
+        Save();
+    }
+
+    /// <summary>改「哪些事件类型弹告警提示」：值由 <c>OptionPicker</c> 多选写回（空 = 全部 / none = 都不弹）。</summary>
+    public static void SetCameraAlertEventTypes(string types)
+    {
+        if (CameraAlertEventTypes == types) return;
+        CameraAlertEventTypes = types;
         Save();
     }
 
@@ -2106,6 +2164,7 @@ public static class AppSettingsStore
             cameraMuteOnOpen = CameraMuteOnOpen,
             cameraViewScope = CameraPrivacy.ToStoredValue(CameraLanOnly),
             cameraEventAlerts = CameraEventAlerts,
+            cameraAlertSound = CameraAlertSound,
             toastDismissSeconds = ToastDismissSeconds,
             toastDismissCustomSeconds = ToastDismissCustomSeconds,
             toastStackLimit = ToastStackLimit,
@@ -2114,6 +2173,7 @@ public static class AppSettingsStore
             cameraAlertDismiss = CameraAlertDismiss,
             cameraAlertDismissCustomSeconds = CameraAlertDismissCustomSeconds,
             cameraAlertDids = CameraAlertDids,
+            cameraAlertEventTypes = CameraAlertEventTypes,
             cameraAlertPollSeconds = CameraAlertPollSeconds,
             cameraAlertPauseFullscreen = CameraAlertPauseFullscreen,
             cameraAlertView = CameraAlertView,

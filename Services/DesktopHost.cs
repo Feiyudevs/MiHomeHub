@@ -107,6 +107,15 @@ public static class DesktopHost
 
     public static IReadOnlyList<DesktopZoneVm> GroupList => Groups;
 
+    /// <summary>此刻可见的桌面组件窗快照（对齐辅助线读取其它组件矩形用）。</summary>
+    internal static List<IDesktopWindow> WindowSnapshot()
+    {
+        var list = new List<IDesktopWindow>(Windows.Count);
+        foreach (var w in Windows.Values)
+            if (w.Window.IsVisible) list.Add(w);
+        return list;
+    }
+
     /// <summary>
     /// 桌面数据卡增删 / 显隐变化：设置页摘要和「数据看板」编辑弹窗据此把开关回写成当前状态。
     /// 只在这些真正改变数据卡在不在桌面的入口触发，尺寸、位置、外观变化不发。

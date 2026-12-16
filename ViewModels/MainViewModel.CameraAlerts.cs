@@ -73,7 +73,8 @@ public partial class MainViewModel
             () => IsLoggedIn && CameraEventAlerts,
             Log,
             OnCameraAlert,
-            CameraAlertPollSeconds);
+            CameraAlertPollSeconds,
+            () => AppSettingsStore.CameraAlertEventTypes);
         _cameraEventWatch.Start();
     }
 
@@ -85,6 +86,9 @@ public partial class MainViewModel
             Log($"{device.Name}：全屏中，{ev.TypeText} 提示先不弹");
             return;
         }
+
+        // 设置里开着提示音就先响一声，消息卡和画面小窗都照此
+        if (CameraAlertSound) AlertSound.Play();
 
         // 设置里选了「画面小窗」：直接把这台的实时画面弹到右下角，不再另弹一张消息卡
         if (CameraAlertView == AppSettingsStore.CameraAlertViewWindow)
@@ -99,7 +103,7 @@ public partial class MainViewModel
             HotkeyToastKind.Alert,
             HotkeyToastGlyph.Camera,
             () => OpenCloudReviewFromAlert(device, ev),
-            AppSettingsStore.EffectiveCameraAlertDismissSeconds,
+            AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(device.IsBatteryCamera),
             thumb);
     }
 
@@ -139,6 +143,9 @@ public partial class MainViewModel
     {
         var cam = _allDevices.FirstOrDefault(x => x.IsCamera);
 
+        // 测试提醒和真实告警走同一套：开着提示音就一并响一声
+        if (CameraAlertSound) AlertSound.Play();
+
         // 选了画面小窗就按真实告警来：直接弹那台的小窗；一台摄像头都没有时退回消息卡
         if (CameraAlertView == AppSettingsStore.CameraAlertViewWindow && cam is not null)
         {
@@ -153,7 +160,7 @@ public partial class MainViewModel
             HotkeyToastKind.Alert,
             HotkeyToastGlyph.Camera,
             cam is { } target ? () => OpenCloudReviewFromAlert(target, null) : null,
-            AppSettingsStore.EffectiveCameraAlertDismissSeconds);
+            AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(cam?.IsBatteryCamera == true));
         Log("已弹出摄像头告警示例提示");
     }
 

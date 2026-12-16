@@ -1145,6 +1145,120 @@
                 </StackPanel>
             </StackPanel>
         </Border>
+        <!-- 电饭煲 / 压力锅 / 电热水壶 / 养生壶：工作状态、温度、剩余时间这些读数，
+             以及烹饪模式、目标温度、保温温度、自动保温等开关和开始 / 停止按钮，直接放首屏 -->
+        <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
+                IsVisible="{Binding DrawerDevice.HasCookingPanel}"
+                IsEnabled="{Binding DrawerDevice.IsOnline}">
+            <StackPanel Spacing="12">
+                <StackPanel Spacing="6" IsVisible="{Binding DrawerDevice.ShowCookingHeader}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                                    IsVisible="{Binding DrawerDevice.HasCookingStatusText}">
+                            <Ellipse Classes="StatusDot" Classes.is-on="{Binding DrawerDevice.CookingIsActive}"
+                                     VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding DrawerDevice.CookingStatusText}" FontSize="14"
+                                       FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <TextBlock FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="{Binding DrawerDevice.HasCookingTemp}"
+                                       Text="{Binding DrawerDevice.CookingTempText}" />
+                            <TextBlock FontSize="12.5" Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="{Binding DrawerDevice.HasCookingLeftTime}"
+                                       Text="{Binding DrawerDevice.CookingLeftTimeText}" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock FontSize="12" TextWrapping="Wrap"
+                               Foreground="{DynamicResource AmberTextBrush}"
+                               IsVisible="{Binding DrawerDevice.HasCookingFault}"
+                               Text="{Binding DrawerDevice.CookingFaultText}" />
+                </StackPanel>
+                <!-- 目标温度 / 保温温度：与空调、热水器同一个步进器，双击数字即可手输 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.CookingSchema.HasTargetTemp}">
+                    <TextBlock Text="{Binding DrawerDevice.CookingSchema.TargetTempLabel}" FontSize="12.5"
+                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.CookingTargetTempInput, Mode=TwoWay}"
+                                       Minimum="{Binding DrawerDevice.CookingSchema.TargetTempMin}"
+                                       Maximum="{Binding DrawerDevice.CookingSchema.TargetTempMax}"
+                                       Step="{Binding DrawerDevice.CookingSchema.TargetTempStep}"
+                                       Unit="℃" ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                      IsVisible="{Binding DrawerDevice.CookingSchema.HasKeepWarmTemp}">
+                    <TextBlock Text="{Binding DrawerDevice.CookingSchema.KeepWarmTempLabel}" FontSize="12.5"
+                               Foreground="{DynamicResource Text2Brush}" VerticalAlignment="Center" />
+                    <ctl:NumberStepper Grid.Column="1" IsPlain="True" VerticalAlignment="Center"
+                                       Value="{Binding DrawerDevice.CookingKeepWarmTempInput, Mode=TwoWay}"
+                                       Minimum="{Binding DrawerDevice.CookingSchema.KeepWarmTempMin}"
+                                       Maximum="{Binding DrawerDevice.CookingSchema.KeepWarmTempMax}"
+                                       Step="{Binding DrawerDevice.CookingSchema.KeepWarmTempStep}"
+                                       Unit="℃" ValueWidth="56" ValueFontSize="15.5" ValueFontWeight="Bold" />
+                </Grid>
+                <!-- 模式：4 档以内铺分段按钮；电饭煲常有八九种烹饪模式，一行放不下就收成下拉 -->
+                <StackPanel Spacing="7" IsVisible="{Binding DrawerDevice.CookingSchema.HasModes}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{Binding DrawerDevice.CookingSchema.ModeTitle}" FontSize="12.5"
+                                   VerticalAlignment="Center" Foreground="{DynamicResource Text2Brush}" />
+                        <ctl:OptionPicker Grid.Column="1" VerticalAlignment="Center"
+                                          IsVisible="{Binding DrawerDevice.CookingSchema.ModeUsePicker}"
+                                          Options="{Binding DrawerDevice.CookingSchema.PickerOptions}"
+                                          SelectedValue="{Binding DrawerDevice.CookingMode}"
+                                          Command="{Binding SetCookingModeCommand}" />
+                    </Grid>
+                    <Border Classes="SegTrack" HorizontalAlignment="Left"
+                            IsVisible="{Binding DrawerDevice.CookingSchema.ModeUseButtons}">
+                        <ItemsControl ItemsSource="{Binding DrawerDevice.CookingSchema.Modes}"
+                                      ItemTemplate="{StaticResource CookingModeOptionTemplate}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                    </Border>
+                </StackPanel>
+                <!-- 自动保温 / 除氯 / 快速降温等开关 -->
+                <ItemsControl ItemsSource="{Binding DrawerDevice.CookingSchema.Toggles}"
+                              IsVisible="{Binding DrawerDevice.CookingSchema.HasToggles}"
+                              Margin="0,0,0,-8">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="m:CookingToggleItem">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,0,0,8">
+                                <TextBlock Text="{Binding Label}" FontSize="12.5" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}"
+                                           TextTrimming="CharacterEllipsis">
+                                    <ToolTip.Tip>
+                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                                    </ToolTip.Tip>
+                                </TextBlock>
+                                <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
+                                              IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                              IsEnabled="{Binding !IsBusy}"
+                                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ToggleCookingToggleCommand}"
+                                              CommandParameter="{Binding}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <!-- 开始烹饪 / 停止烹饪（水壶为开始烧水 / 停止加热） -->
+                <StackPanel Orientation="Horizontal" Spacing="8"
+                            IsVisible="{Binding DrawerDevice.CookingSchema.HasActions}">
+                    <Button Classes="BtnPrimary" Height="34" Padding="18,0" FontSize="13"
+                            Content="{Binding DrawerDevice.CookingSchema.StartLabel}"
+                            IsVisible="{Binding DrawerDevice.CookingSchema.HasStart}"
+                            Command="{Binding StartCookingCommand}" />
+                    <Button Classes="BtnGhost" Height="34" Padding="16,0" FontSize="13"
+                            Content="{Binding DrawerDevice.CookingSchema.CancelLabel}"
+                            IsVisible="{Binding DrawerDevice.CookingSchema.HasCancel}"
+                            Command="{Binding CancelCookingCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
         <!-- 运行功率：只报累计电量的设备（空调、浴霸）没有瞬时瓦数，
              点一下按开机时段的电量差折算平均功率，待机与关机的时间不进分母 -->
         <Border Classes="DrCard" IsVisible="{Binding DrawerDevice.HasEnergyCounter}">
@@ -2311,6 +2425,7 @@
                                 </StackPanel>
 
                                 <ctl:CameraLoadingView IsVisible="{Binding ShowCameraLoading}"
+                                                       Label="{Binding CameraLoadingLabel}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                                 <!-- 画面右上角：耗电提示压在最上，录像红点挂在它下面，两样都不占版面 -->

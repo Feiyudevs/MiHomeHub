@@ -12,6 +12,7 @@ using MiHomeHub.Services;
 using MiHomeHub.Services.MacOS;
 using Path = Avalonia.Controls.Shapes.Path;
 using MiHomeHub.Services.Windows;
+using MiHomeHub.Views;
 
 namespace MiHomeHub.Widgets;
 
@@ -533,6 +534,17 @@ internal sealed class WidgetResizeSession
         if (_zone.KeepsRightEdge()) x = _startPos.X + (int)Math.Round((_startW - w) * _scale);
         if (_zone.KeepsBottomEdge()) y = _startPos.Y + (int)Math.Round((_startH - h) * _scale);
 
+        // 对齐辅助线：把跟着手走的那几条边吸附到其它组件的边上（吸附量写回位置与宽高）
+        if (_win is IDesktopWindow desktop)
+        {
+            var rect = new AlignRectPx(x, y, w * _scale, h * _scale);
+            var snapped = DesktopAlignGuide.ApplyResize(desktop, rect, EdgesOf(_zone));
+            w = Math.Clamp(snapped.W / _scale, _min.Width, _max.Width);
+            h = Math.Clamp(snapped.H / _scale, _min.Height, _max.Height);
+            x = (int)Math.Round(snapped.X);
+            y = (int)Math.Round(snapped.Y);
+        }
+
         bool sizeChanged = Math.Abs(w - _w) > 0.5 || Math.Abs(h - _h) > 0.5;
         var pos = new PixelPoint(x, y);
         bool posChanged = _win.Position != pos;
@@ -546,5 +558,20 @@ internal sealed class WidgetResizeSession
 
         if (!sizeChanged && !posChanged) return;
         try { _live(); } catch { }
+    }
+
+    /// <summary>缩放热区对应的「跟着手走」的边：左边 / 右边 / 上边 / 下边。</summary>
+    private static AlignEdges EdgesOf(WidgetResizeZone zone)
+    {
+        var edges = AlignEdges.None;
+        if (zone is WidgetResizeZone.Left or WidgetResizeZone.TopLeft or WidgetResizeZone.BottomLeft)
+            edges |= AlignEdges.Left;
+        if (zone is WidgetResizeZone.Right or WidgetResizeZone.TopRight or WidgetResizeZone.BottomRight)
+            edges |= AlignEdges.Right;
+        if (zone is WidgetResizeZone.Top or WidgetResizeZone.TopLeft or WidgetResizeZone.TopRight)
+            edges |= AlignEdges.Top;
+        if (zone is WidgetResizeZone.Bottom or WidgetResizeZone.BottomLeft or WidgetResizeZone.BottomRight)
+            edges |= AlignEdges.Bottom;
+        return edges;
     }
 }

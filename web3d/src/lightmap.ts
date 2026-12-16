@@ -89,8 +89,8 @@ export class RoomLightMap {
     const material = new THREE.MeshBasicMaterial({
       map: this.texture,
       transparent: true,
-      // 贴图本身就是整片奶油色、还不过色调映射：太浓的话开灯房间和隔壁之间会像被刀切了一刀。
-      opacity: 0.45,
+      // 灯下圆形光池叠在暗色地面上，透明度够看清又不糊成一片奶油色。
+      opacity: 0.8,
       depthWrite: false,
       toneMapped: false,
     });
@@ -233,9 +233,7 @@ export class RoomLightMap {
       const room = this.roomOf(lamp.x, lamp.z);
       const all = this.rooms.get(room);
       if (!all) continue;
-      // 开放式区域也不再按房间名切分区：分区线是一条笔直的切线，地板一亮一暗像被割开。
-      // 范围交给下面的 reach 圆形衰减，边界自然收干。
-      const openArea = (this.roomArea.get(room) ?? 0) > 26;
+      // 开放式区域也按同一间连通空间取格子，光池范围由下面的圆形 reach 收住。
       const zoneCells = all;
       if (!zoneCells.length) continue;
       // 墙根处往外扩几圈并逐圈衰减，边上看不出硬边。
@@ -275,11 +273,9 @@ export class RoomLightMap {
         const cz = this.minZ + (r + 0.5) * CELL;
         radius = Math.max(radius, Math.hypot(cx - lamp.x, cz - lamp.z));
       }
-      // 有墙围合的房间：半径略大于房间对角线，墙根也留一层暖色，不会黑边；
-      // 开放式区域：半径封顶 4.2m，只照亮灯附近这一片。
-      const reach = openArea
-        ? Math.min(4.2, Math.max(2.0, radius))
-        : Math.min(5.2, Math.max(2.2, radius * 1.14));
+      // 只给灯下一个圆形光池（封顶 4.2m），不再拉大到铺满整间房：
+      // 开放式客餐厅/厨房也能看到光从灯附近晕开、到范围外自然收干。
+      const reach = Math.min(REACH, Math.max(2.2, radius));
       // 每盏灯的照射半径回传给场景：点光源 distance 用它，光刚好落在自己房间里。
       this.reaches.push({ x: lamp.x, z: lamp.z, reach });
       for (const cell of cells) {
@@ -301,9 +297,10 @@ export class RoomLightMap {
         img.data[o + 3] = 0;
         continue;
       }
+      // 光池本身微暖：亮度交给光源，颜色只带一点暖，别把浅灰地板染成橘色。
       img.data[o] = 255;
-      img.data[o + 1] = 226;
-      img.data[o + 2] = 188;
+      img.data[o + 1] = 224;
+      img.data[o + 2] = 186;
       img.data[o + 3] = Math.round(255 * Math.min(1, v));
     }
     ctx.putImageData(img, 0, 0);
@@ -317,9 +314,9 @@ export class RoomLightMap {
     ctx.clearRect(0, 0, this.cols, this.rows);
     ctx.drawImage(this.blurCanvas, 0, 0);
     this.texture.needsUpdate = true;
-    // 贴图只留数据（家具染色、灯的距离），不再画到地面上：
-    // 地面是整屋一整片，被房间级暖光染色就会变成「一边亮一边暗」的两种颜色。
-    this.plane.visible = false;
+    // 光贴图直接铺回地面：每个开着的灯只画自己那圈圆形光池，
+    // 格子在墙体处被封死，光不会翻墙漏到隔壁房间。
+    this.plane.visible = touched.size > 0;
   }
 
   /** 某个点被照亮到什么程度（0–1），家具染色用它。 */

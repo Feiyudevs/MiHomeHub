@@ -427,6 +427,29 @@
                             </Grid>
 
                             <Grid ColumnDefinitions="Auto,*,Auto"
+                                  ToolTip.Tip="告警来了播一声提示音，音量跟随系统">
+                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoVolume}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="告警提示音" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="告警来了播一声提示"
+                                               Classes="Hint Sub" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Button Classes="BtnGhost" Height="28" Padding="12,0" FontSize="12"
+                                            Content="试听" Click="OnPreviewCameraAlertSound" />
+                                    <ToggleButton Classes="Switch" VerticalAlignment="Center"
+                                                  IsChecked="{Binding CameraAlertSound, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="Auto,*,Auto"
                                   ToolTip.Tip="消息提示弹一张带截图的卡；视频小窗直接出这台的画面，只留事件信息和查看详情">
                                 <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -489,6 +512,29 @@
                             </Grid>
 
                             <Grid ColumnDefinitions="Auto,*,Auto"
+                                  ToolTip.Tip="勾选哪几类事件弹提示，不勾就是全部类型；一类都不勾就不再弹">
+                                <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
+                                    <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path Stroke="{DynamicResource AmberBrush}" Data="{StaticResource GeoGrid}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Border>
+                                <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                    <TextBlock Text="告警事件类型" FontSize="13.5" FontWeight="Normal"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="只弹勾选的，不勾就是全部"
+                                               Classes="Hint Sub" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center" MaxWidth="170"
+                                                  Multi="True" AllLabel="全部类型" MultiSummary="提醒 {0} 类"
+                                                  NoneLabel="都不提醒" MultiNoneValue="none"
+                                                  ToolTip.Tip="勾选要弹提示的事件类型，不勾就是全部"
+                                                  Options="{Binding CameraAlertEventTypeOptions}"
+                                                  SelectedValue="{Binding CameraAlertEventTypes, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="Auto,*,Auto"
                                   ToolTip.Tip="多久查一次云端告警；调快更及时，云端请求也更多">
                                 <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -510,7 +556,7 @@
 
                             <!-- 告警的消失方式：消息卡和视频小窗共用这一套，独立于外观页的通用设置 -->
                             <Grid ColumnDefinitions="Auto,*,Auto,Auto"
-                                  ToolTip.Tip="摄像头告警可以单独选，也可以跟随外观页的通用提示设置；消息卡和视频小窗共用">
+                                  ToolTip.Tip="摄像头告警可以单独选，也可以跟随外观页的通用提示设置；消息卡和视频小窗共用；电池摄像头选「手动关闭」时也会 15 秒后自动关闭">
                                 <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
                                     <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Panel Width="24" Height="24">

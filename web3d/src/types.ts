@@ -32,6 +32,8 @@ export interface PlanOpening {
   WindowStyle?: string | null;
   /** 这扇窗默认带不带窗帘：缺省 / null 都按带帘处理。 */
   HasCurtain?: boolean | null;
+  /** 窗帘是否铺满整面墙：缺省 / null 都按只盖洞口处理。 */
+  CurtainFullWall?: boolean | null;
 }
 
 export interface PlanWall {
@@ -68,6 +70,12 @@ export interface PlanFurniture {
   StoveAt?: number;
   /** 绑定的设备点位 Id：灯具开着时这一件才发光，空 = 不跟设备走（常亮）。 */
   DeviceId?: string;
+  /** 洞洞板沿板边做一圈灯带：同样可以绑设备点位，设备开着才亮。 */
+  EdgeLight?: boolean;
+  /** 洞洞板板面颜色：false / 缺省 = 白色，true = 黑色。 */
+  DarkBoard?: boolean;
+  /** 家具配色：Brown / Black / White / Gray（缺省 = Gray）。 */
+  Tone?: string;
 }
 
 /** 窗帘点位的帘层：单层只有布帘，双层是布帘 + 纱帘各绑一台电机。 */
@@ -194,6 +202,7 @@ export function normalizePlan(raw: unknown): PlanDocument {
               HingeAtEnd: Boolean(o.HingeAtEnd),
               Side: o.Side === -1 ? -1 : 1,
               HasCurtain: o.HasCurtain !== false,
+              CurtainFullWall: Boolean(o.CurtainFullWall),
             }))
           : [],
       }))
@@ -215,6 +224,11 @@ export function normalizePlan(raw: unknown): PlanDocument {
         Angle: num(f.Angle),
         SinkAt: num(f.SinkAt, 1),
         StoveAt: num(f.StoveAt, -1),
+        EdgeLight: Boolean(f.EdgeLight),
+        DarkBoard: Boolean(f.DarkBoard),
+        Tone: f.Tone === 'Brown' || f.Tone === 'Black' || f.Tone === 'White' || f.Tone === 'Gray'
+          ? f.Tone
+          : 'Gray',
       }))
       .filter((f) => f.W > 0 && f.D > 0 && f.H > 0),
     Devices: devices

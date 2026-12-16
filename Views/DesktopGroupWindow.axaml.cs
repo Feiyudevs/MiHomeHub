@@ -476,9 +476,12 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         var look = DesktopHost.Look;
         // ClientSize 在布局跑完前可能是 0（刚打开时），退回窗口自身的宽高。
+        // SizeToContent=Height 的窗口在这时 Height 还是 NaN，不能把 NaN 传给效果层 setFrameSize:
+        // 先跳过，等 OnSizeChanged / 巡检拿到真实尺寸后再贴。
         var size = ClientSize;
         var width = size.Width > 1 ? size.Width : Width;
         var height = size.Height > 1 ? size.Height : Height;
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width < 1 || height < 1) return;
         var ok = MacOsWindowInterop.SetDesktopBlur(this, look.Glass, MacCorner, width, height);
         DesktopLog.Write($"[chrome] macOS 毛玻璃 glass={look.Glass} ok={ok} size={width:F0}x{height:F0}");
     }
@@ -865,6 +868,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        if (_dragging || _resizing) DesktopAlignGuide.End();
         _vm.PropertyChanged -= OnVmPropertyChanged;
         if (_group != null)
         {
@@ -1211,6 +1215,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
+        DesktopAlignGuide.BeginDrag(this);
         // Win10 上先摘掉磨砂/投影，拖动期间只有分区窗跟手（松手在 EndDrag 补回来）
         _frame.BeginDragLite();
     }
@@ -1218,14 +1223,16 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     public void UpdateDrag()
     {
         if (!_dragging || !CursorPosition.TryGet(out var p)) return;
-        Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
+        var candidate = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
+        Position = DesktopAlignGuide.ApplyMove(this, candidate);
     }
 
     public void EndDrag()
     {
         if (!_dragging) return;
         _dragging = false;
+        DesktopAlignGuide.End();
         _frame.EndDragLite();
         SavePosition();
     }
@@ -1240,6 +1247,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _dragCursor = (p.X, p.Y);
         _resizeStartWidth = Width;
         _resizeStartX = Position.X;
+        DesktopAlignGuide.BeginResize(this);
         _frame.BeginDragLite();
     }
 
@@ -1250,25 +1258,52 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // macOS：光标（CGEventGetLocation）、Width、Position 全是「点」，同一个单位，换算会把速度搞错一倍。
         var scale = OperatingSystem.IsMacOS() ? 1 : (RenderScaling <= 0 ? 1 : RenderScaling);
 
+        double width;
+        var x = _resizeStartX;
+
         if (!_resizeFromLeft)
         {
             var delta = (p.X - _dragCursor.X) / scale;
-            var next = Math.Clamp(_resizeStartWidth + delta,
+            width = Math.Clamp(_resizeStartWidth + delta,
                 Models.DesktopGroupModel.MinWidth, Models.DesktopGroupModel.MaxWidth);
-            if (Math.Abs(Width - next) < 0.5) return;
-            Width = next;
-            return;
+        }
+        else
+        {
+            // 左缘拉伸：右边缘钉住，宽度变化量反推 X；不允许把左缘拖出这块屏
+            var (vx, _, _, _) = DesktopEmbed.VirtualScreen();
+            var maxWidth = Math.Max(Models.DesktopGroupModel.MinWidth,
+                Math.Min(Models.DesktopGroupModel.MaxWidth,
+                         _resizeStartWidth + (_resizeStartX - vx) / scale));
+            var deltaLeft = (p.X - _dragCursor.X) / scale;
+            width = Math.Clamp(_resizeStartWidth - deltaLeft,
+                Models.DesktopGroupModel.MinWidth, maxWidth);
+            x = _resizeStartX + (int)Math.Round((_resizeStartWidth - width) * scale);
         }
 
-        // 左缘拉伸：右边缘钉住，宽度变化量反推 X；不允许把左缘拖出这块屏
-        var (vx, _, _, _) = DesktopEmbed.VirtualScreen();
-        var maxWidth = Math.Max(Models.DesktopGroupModel.MinWidth,
-            Math.Min(Models.DesktopGroupModel.MaxWidth,
-                     _resizeStartWidth + (_resizeStartX - vx) / scale));
-        var deltaLeft = (p.X - _dragCursor.X) / scale;
-        var width = Math.Clamp(_resizeStartWidth - deltaLeft,
-            Models.DesktopGroupModel.MinWidth, maxWidth);
-        var x = _resizeStartX + (int)Math.Round((_resizeStartWidth - width) * scale);
+        // 对齐辅助线：只吸附跟着手走的那条竖边（左边 / 右边），高度不变
+        double heightDip = Bounds.Height > 1 ? Bounds.Height : HeightDip();
+        var rect = new AlignRectPx(x, Position.Y, Math.Max(1, width) * scale, Math.Max(1, heightDip) * scale);
+        var snapped = DesktopAlignGuide.ApplyResize(this, rect,
+            _resizeFromLeft ? AlignEdges.Left : AlignEdges.Right);
+        width = snapped.W / scale;
+        x = (int)Math.Round(snapped.X);
+
+        // 吸附量很小，仍按原上下限夹一次，避免在极限处越界
+        double minW = Models.DesktopGroupModel.MinWidth;
+        double maxW = Models.DesktopGroupModel.MaxWidth;
+        if (_resizeFromLeft)
+        {
+            var (vx, _, _, _) = DesktopEmbed.VirtualScreen();
+            maxW = Math.Max(minW, Math.Min(maxW, _resizeStartWidth + (_resizeStartX - vx) / scale));
+        }
+        double clampedW = Math.Clamp(width, minW, maxW);
+        if (Math.Abs(clampedW - width) > 0.01)
+        {
+            width = clampedW;
+            if (_resizeFromLeft)
+                x = _resizeStartX + (int)Math.Round((_resizeStartWidth - width) * scale);
+        }
+
         if (x != Position.X) Position = new PixelPoint(x, Position.Y);
         if (Math.Abs(Width - width) >= 0.5) Width = width;
     }
@@ -1277,6 +1312,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     {
         if (!_resizing || _cornerResize) return;
         _resizing = false;
+        DesktopAlignGuide.End();
         _vm.Width = Math.Round(Width);
         _frame.EndDragLite();
         ApplyChrome();
@@ -1318,6 +1354,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
             Height = Math.Max(MinExpandedHeight, current);
             _resizeStartHeight = Height;
         }
+        DesktopAlignGuide.BeginResize(this);
         _frame.BeginDragLite();
     }
 
@@ -1363,25 +1400,75 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
                 Models.DesktopGroupModel.MinWidth, Models.DesktopGroupModel.MaxWidth);
         }
 
+        double height = Bounds.Height > 1 ? Bounds.Height : HeightDip();
+        var y = _resizeStartY;
+
+        if (SupportsCustomHeight)
+        {
+            if (_resizeFromTop)
+            {
+                var maxHeight = Math.Max(MinExpandedHeight,
+                    Math.Min(MaxExpandedHeight,
+                             _resizeStartHeight + (_resizeStartY - vy) / scale));
+                height = Math.Clamp(_resizeStartHeight - dy, MinExpandedHeight, maxHeight);
+                y = _resizeStartY + (int)Math.Round((_resizeStartHeight - height) * scale);
+            }
+            else
+            {
+                height = Math.Clamp(_resizeStartHeight + dy, MinExpandedHeight, MaxExpandedHeight);
+            }
+        }
+
+        // 对齐辅助线：只吸附跟着手走的边（角上就是两条边，上下缘只有一条横边）
+        var edges = AlignEdges.None;
+        if (!_verticalOnly) edges |= _resizeFromLeft ? AlignEdges.Left : AlignEdges.Right;
+        if (SupportsCustomHeight) edges |= _resizeFromTop ? AlignEdges.Top : AlignEdges.Bottom;
+
+        if (edges != AlignEdges.None)
+        {
+            var rect = new AlignRectPx(x, y, Math.Max(1, width) * scale, Math.Max(1, height) * scale);
+            var snapped = DesktopAlignGuide.ApplyResize(this, rect, edges);
+            width = snapped.W / scale;
+            height = snapped.H / scale;
+            x = (int)Math.Round(snapped.X);
+            y = (int)Math.Round(snapped.Y);
+        }
+
+        // 吸附量很小，仍按原上下限夹一次，避免在极限处越界
+        if (!_verticalOnly)
+        {
+            double minW = Models.DesktopGroupModel.MinWidth;
+            double maxW = Models.DesktopGroupModel.MaxWidth;
+            if (_resizeFromLeft)
+                maxW = Math.Max(minW, Math.Min(maxW, _resizeStartWidth + (_resizeStartX - vx) / scale));
+            double clampedW = Math.Clamp(width, minW, maxW);
+            if (Math.Abs(clampedW - width) > 0.01)
+            {
+                width = clampedW;
+                if (_resizeFromLeft)
+                    x = _resizeStartX + (int)Math.Round((_resizeStartWidth - width) * scale);
+            }
+        }
+
+        if (SupportsCustomHeight)
+        {
+            double minH = MinExpandedHeight;
+            double maxH = MaxExpandedHeight;
+            if (_resizeFromTop)
+                maxH = Math.Max(minH, Math.Min(maxH, _resizeStartHeight + (_resizeStartY - vy) / scale));
+            double clampedH = Math.Clamp(height, minH, maxH);
+            if (Math.Abs(clampedH - height) > 0.01)
+            {
+                height = clampedH;
+                if (_resizeFromTop)
+                    y = _resizeStartY + (int)Math.Round((_resizeStartHeight - height) * scale);
+            }
+        }
+
         if (Math.Abs(Width - width) >= 0.5) Width = width;
         if (x != Position.X) Position = new PixelPoint(x, Position.Y);
 
         if (!SupportsCustomHeight) return;
-
-        double height;
-        var y = _resizeStartY;
-        if (_resizeFromTop)
-        {
-            var maxHeight = Math.Max(MinExpandedHeight,
-                Math.Min(MaxExpandedHeight,
-                         _resizeStartHeight + (_resizeStartY - vy) / scale));
-            height = Math.Clamp(_resizeStartHeight - dy, MinExpandedHeight, maxHeight);
-            y = _resizeStartY + (int)Math.Round((_resizeStartHeight - height) * scale);
-        }
-        else
-        {
-            height = Math.Clamp(_resizeStartHeight + dy, MinExpandedHeight, MaxExpandedHeight);
-        }
 
         if (Math.Abs(Height - height) >= 0.5) Height = height;
         if (y != Position.Y) Position = new PixelPoint(Position.X, y);
@@ -1393,6 +1480,7 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         _resizing = false;
         _cornerResize = false;
         _verticalOnly = false;
+        DesktopAlignGuide.End();
 
         _vm.Width = Math.Round(Width);
         if (SupportsCustomHeight)

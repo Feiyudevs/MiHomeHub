@@ -382,7 +382,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         var size = ClientSize;
         var width = size.Width > 1 ? size.Width : Width;
         var height = size.Height > 1 ? size.Height : Height;
-        if (width <= 0 || height <= 0) return;
+        if (!double.IsFinite(width) || !double.IsFinite(height) || width < 1 || height < 1) return;
         var ok = MacOsWindowInterop.SetDesktopBlur(this, DesktopHost.Look.Glass, MacCorner, width, height);
         DesktopLog.Write($"[data-card] mac blur glass={DesktopHost.Look.Glass} ok={ok} size={width:F0}x{height:F0}");
     }
@@ -934,6 +934,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         _dragging = true;
         _dragCursor = (p.X, p.Y);
         _dragOrigin = Position;
+        DesktopAlignGuide.BeginDrag(this);
         // Win10 上先摘掉磨砂/投影，拖动期间只有卡窗跟手（松手在 EndDrag 补回来）；
         // macOS 的磨砂层跟着窗口走，不用降载
         if (!IsMac) _frame.BeginDragLite();
@@ -942,14 +943,16 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     public void UpdateDrag()
     {
         if (!_dragging || !TryCursor(out var p)) return;
-        Position = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
+        var candidate = new PixelPoint(_dragOrigin.X + (p.X - _dragCursor.X),
             _dragOrigin.Y + (p.Y - _dragCursor.Y));
+        Position = DesktopAlignGuide.ApplyMove(this, candidate);
     }
 
     public void EndDrag()
     {
         if (!_dragging) return;
         _dragging = false;
+        DesktopAlignGuide.End();
         if (!IsMac) _frame.EndDragLite();
         SavePosition();
         if (IsMac) MacOsWindowInterop.Redraw(this);
@@ -981,6 +984,10 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
             _resizing = false;
             if (!IsMac) _frame.EndDragLite();
         }
+        else
+        {
+            DesktopAlignGuide.BeginResize(this);
+        }
     }
 
     public void EndResize()
@@ -988,6 +995,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
         if (!_resizing) return;
         _resizing = false;
         _resizeSession = null;
+        DesktopAlignGuide.End();
 
         // 真值直接落在模型的 Width/Height 上：desktop.json 不引入 widgets.json 那套 w/h 键，
         // 尺寸与位置一起由 PersistGroup 统一落盘。
@@ -1011,6 +1019,7 @@ public partial class DataCardWindow : Window, IDesktopWindow, IWidgetWindow
     private void OnClosed(object? sender, EventArgs e)
     {
         _closing = true;
+        if (_dragging || _resizing) DesktopAlignGuide.End();
         _vm.PropertyChanged -= OnVmPropertyChanged;
         _guard?.Stop();
         _guard = null;

@@ -169,7 +169,17 @@ public enum FurnitureKind
     /// <summary>餐边柜：上柜 + 中间开放龛 + 下柜（带一摞抽屉），餐厅靠墙收纳。</summary>
     Sideboard,
     /// <summary>鞋柜：玄关靠墙的薄柜，柜体底下悬空一段放常穿鞋。</summary>
-    ShoeCabinet
+    ShoeCabinet,
+    /// <summary>洞洞板：挂墙的穿孔薄板，孔里插挂钩；可选边框一圈灯带。</summary>
+    Pegboard,
+    /// <summary>扫地机基站：靠墙的底座 + 立柱，扫地机停在上面。</summary>
+    RobotVacuum,
+    /// <summary>电脑桌：可升降的办公桌，两副立柱腿、不带抽屉。</summary>
+    ComputerDesk,
+    /// <summary>懒人沙发：摊在地上的软豆袋，没有硬框架。</summary>
+    BeanBag,
+    /// <summary>电脑主机：双面玻璃的海景房机箱，里面一圈风扇灯，可绑设备点位开机亮灯。</summary>
+    PcCase
 }
 
 public sealed record FurnitureSpec(
@@ -187,6 +197,9 @@ public sealed record FurnitureSpec(
     /// <summary>岛台 / 餐桌要不要带凳子：false 时 3D 只出一张台面。</summary>
     bool WithSeats = true)
 {
+    /// <summary>家具在户型文档里的稳定 Id：控制器通过它挂靠到家具上。</summary>
+    public string Id { get; init; } = "";
+
     /// <summary>绕自身中心额外旋转的角度（度，顺时针为正）：0 就是默认朝向。</summary>
     public double Angle { get; init; }
 
@@ -196,8 +209,17 @@ public sealed record FurnitureSpec(
     /// <summary>灶台落在台面的哪一处：-1 没有，0 / 1 / 2 = 左 / 中 / 右。与水槽互斥。</summary>
     public int StoveAt { get; init; } = -1;
 
-    /// <summary>绑定的设备点位 Id：灯具开着时 3D 里这一件才发光，空 = 不跟设备走。</summary>
+    /// <summary>绑定的主控制器 Id：灯具开着时 3D 里这一件才发光，空 = 不跟控制器走。</summary>
     public string DeviceId { get; init; } = "";
+
+    /// <summary>洞洞板要不要沿板边做一圈灯带：只在洞洞板上有效，灯带同样可绑设备点位。</summary>
+    public bool EdgeLight { get; init; }
+
+    /// <summary>洞洞板板面颜色：false = 白色，true = 黑色。</summary>
+    public bool DarkBoard { get; init; }
+
+    /// <summary>家具配色：Brown / Black / White / Gray（缺省 = Gray）。</summary>
+    public string Tone { get; init; } = "Gray";
 }
 
 public enum DeviceIconKind
@@ -320,10 +342,13 @@ public sealed class DeviceSpec
         CurtainLayers.SelectMany(l => l.Motors);
 
     /// <summary>
-    /// 这个点位绑定的真实设备 did，可多台：预览里点一下圆点，绑定的设备一起开 / 关。
+    /// 这个控制器绑定的真实设备 did，可多台：预览里点一下圆点，绑定的设备一起开 / 关。
     /// 只是在平面上摆个通用图标、还没绑真机时为空。
     /// </summary>
     public List<string> BoundDids { get; init; } = new();
+
+    /// <summary>控制器挂靠的家具 Id（家具旁边的设备控制按钮）；空 = 独立控制器。</summary>
+    public string HostFurnitureId { get; init; } = "";
 }
 
 /// <summary>

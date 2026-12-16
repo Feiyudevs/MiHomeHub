@@ -11,6 +11,49 @@
             <CornerRadius x:Key="R">16</CornerRadius>
             <CornerRadius x:Key="RSm">12</CornerRadius>
             <CornerRadius x:Key="RCtl">10</CornerRadius>
+
+            <!-- ======== CheckBox 全局主题：勾选态跟随主色，不用 Fluent 默认紫罗兰 ======== -->
+            <ControlTheme x:Key="CheckBoxTheme" TargetType="CheckBox">
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Border Name="Root" CornerRadius="9" Padding="8,7" Background="Transparent">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                                </Transitions>
+                            </Border.Transitions>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                <Border Name="Box" Width="17" Height="17" CornerRadius="5"
+                                        VerticalAlignment="Center" Background="Transparent"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                                    <!-- 对勾画在 17×17 栅格正中，描边外扩后包围盒中心落在 8.5，勾不偏 -->
+                                    <Path Name="Tick" Data="M4.4,8.3 L7.4,11.3 L12.6,5.7"
+                                          Width="17" Height="17" Stretch="None"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="#FFFFFF" StrokeThickness="1.8"
+                                          StrokeLineCap="Round" StrokeJoin="Round" IsVisible="False" />
+                                </Border>
+                                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"
+                                                  Content="{TemplateBinding Content}" />
+                            </Grid>
+                        </Border>
+                    </ControlTemplate>
+                </Setter>
+                <Style Selector="^:pointerover /template/ Border#Root">
+                    <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+                </Style>
+                <Style Selector="^:checked /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource SwitchOnBrush}" />
+                    <Setter Property="BorderBrush" Value="Transparent" />
+                </Style>
+                <Style Selector="^:checked /template/ Path#Tick">
+                    <Setter Property="IsVisible" Value="True" />
+                </Style>
+                <Style Selector="^:disabled">
+                    <Setter Property="Opacity" Value="0.4" />
+                </Style>
+            </ControlTheme>
             <!-- ======== 全局 ToolTip：纯白胶囊 ========
                  与滚动条那组一样，直接在应用资源顶层覆盖 Fluent 的同名键（优先级高于
                  FluentTheme 的主题字典）。恒浅色、不随深浅主题漂移：白底 + 深字 + 极细边。

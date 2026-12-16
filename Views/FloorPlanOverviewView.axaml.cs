@@ -41,6 +41,11 @@ public partial class FloorPlanOverviewView : UserControl
     private bool _webOpened;
     private bool _webLoaded;
 
+    /// <summary>独立实时预览窗模式：只跟着编辑器这一套场景走，不切方案、不进展馆。</summary>
+    private bool _livePreview;
+    /// <summary>页面还没 loaded 时编辑器又改了：先存着，等页面就绪再补推。</summary>
+    private FloorPlanDocument? _livePending;
+
     /// <summary>编辑器在后台保存的最新场景：等本页重新露出来再热推给网页。</summary>
     private FloorPlanScene? _pendingScene;
 
@@ -230,6 +235,7 @@ public partial class FloorPlanOverviewView : UserControl
             // 顶部让出顶栏那一整条（WebView2 是原生子窗口，会盖住它下沿抢点击）
             Margin = new Thickness(0, FloorPlanWebBackdrop.TopInset, 0, 0)
         };
+        view.LivePreviewMode = _livePreview;
         view.DevicePowerController = DevicePowerController;
         view.DevicePowerState = DevicePowerState;
         view.CurtainMotorController = CurtainMotorController;
@@ -239,6 +245,11 @@ public partial class FloorPlanOverviewView : UserControl
         view.ViewLoaded += (_, _) => OnWebLoaded();
         view.ViewToggleChanged += OnWebViewToggleChanged;
         view.CeilingHeightChanged += OnWebCeilingChanged;
+        view.RealControlChanged += OnWebRealControlChanged;
+        view.ExitGalleryRequested += (_, _) =>
+        {
+            if (_galleryOpen && !_livePreview) CloseGallery();
+        };
         SceneHost.Children.Add(view);
         _web = view;
         return view;
@@ -267,6 +278,7 @@ public partial class FloorPlanOverviewView : UserControl
             TopBleedImage.Opacity = 0;
             UpdateTopBleed(animateBase: false);
             if (openFirst is not null) openFirst(web);
+            else if (_livePreview && _document is not null) web.OpenLiveDocument(_document);
             else web.OpenPlan(CurrentPlanName);
             _webOpened = true;
         }
@@ -299,6 +311,13 @@ public partial class FloorPlanOverviewView : UserControl
         _deviceSignature = "";
         _curtainSignature = "";
         SyncStates(force: true);
+        // 实时预览窗首屏期间编辑器又改过：页面就绪后把最新那份补推过去
+        if (_livePreview && _livePending is not null)
+        {
+            var pending = _livePending;
+            _livePending = null;
+            _web?.PushLiveDocument(pending);
+        }
     }
 
     /// <summary>
@@ -495,7 +514,7 @@ public partial class FloorPlanOverviewView : UserControl
     private bool LightIsOn(FloorPlanDocument.DeviceDto light)
     {
         var did = light.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
-        if (!IsDefaultPlan && !string.IsNullOrWhiteSpace(did) && DevicePowerState?.Invoke(did) is { } actual)
+        if (!IsDemoOnly && !string.IsNullOrWhiteSpace(did) && DevicePowerState?.Invoke(did) is { } actual)
             return actual;
         return light.IsOn;
     }
@@ -527,8 +546,8 @@ public partial class FloorPlanOverviewView : UserControl
 
         var on = !lights.Any(LightIsOn);
 
-        // 默认样板间：只改画面里的演示状态，不下发任何真机
-        if (IsDefaultPlan)
+        // 样板间 / 关掉了「控制真实设备」：只改画面里的演示状态，不下发任何真机
+        if (IsDemoOnly)
         {
             var demo = new Dictionary<string, bool>(StringComparer.Ordinal);
             foreach (var light in lights)
@@ -591,6 +610,8 @@ public partial class FloorPlanOverviewView : UserControl
     {
         _galleryOpen = true;
         GalleryBtn.Classes.Add("on");
+        GalleryText.Text = "退出展馆";
+        ToolTip.SetTip(GalleryBtn, "退出家具体验馆，回到当前户型");
         SubtitleText.Text = "家具体验馆 · 一览全部家具";
         DemoBadge.IsVisible = false;
         // 展馆里没有设备点位、门和方案：把用不上的胶囊收起来，顶栏只留能用的。
@@ -610,11 +631,7 @@ public partial class FloorPlanOverviewView : UserControl
     {
         if (!_galleryOpen) return;
         _galleryOpen = false;
-        GalleryBtn.Classes.Remove("on");
-        DevicesBtn.IsVisible = true;
-        DoorsBtn.IsVisible = true;
-        PlanBtn.IsVisible = true;
-        EditBtn.IsVisible = true;
+        ResetGalleryBar();
         UpdateHeader();
         _web?.SetPreviewOnly(IsDefaultPlan);
         if (_document is not null) _web?.SwitchPlan(_document);
@@ -625,11 +642,20 @@ public partial class FloorPlanOverviewView : UserControl
     {
         if (!_galleryOpen) return;
         _galleryOpen = false;
+        ResetGalleryBar();
+    }
+
+    /// <summary>退出展馆后恢复顶栏按钮与文案（灯控键按当前户型里有没有灯重新显隐）。</summary>
+    private void ResetGalleryBar()
+    {
         GalleryBtn.Classes.Remove("on");
+        GalleryText.Text = "展馆";
+        ToolTip.SetTip(GalleryBtn, "家具体验馆：一览全部家具家电的 3D 陈列");
         DevicesBtn.IsVisible = true;
         DoorsBtn.IsVisible = true;
         PlanBtn.IsVisible = true;
         EditBtn.IsVisible = true;
+        UpdateLightsChip();
     }
 
     /// <summary>顶栏「方案」：弹出已保存方案列表，点一条就把当前视图原地换成那套户型。</summary>
@@ -855,6 +881,9 @@ public partial class FloorPlanOverviewView : UserControl
     /// <summary>默认样板间只做演示：不读真机、不下发任何控制。</summary>
     private bool IsDefaultPlan => _planName is null;
 
+    /// <summary>只演示、不下发真机：默认样板间 / 体验馆，或者网页里关掉了「控制真实设备」。</summary>
+    private bool IsDemoOnly => IsDefaultPlan || _web?.RealControlEnabled == false;
+
     /// <summary>
     /// 编辑器那边换了方案：只更新「当前方案」这个身份与记忆，不动画面——
     /// 场景内容由 ApplyScene 同步，这里只保证下次启动、点「编辑」还是同一套。
@@ -955,6 +984,13 @@ public partial class FloorPlanOverviewView : UserControl
 
     // ===================== 层高 =====================
 
+    /// <summary>网页里切了「控制真实设备」：顶栏按钮文案跟着换，重新按开关态对齐一次。</summary>
+    private void OnWebRealControlChanged()
+    {
+        UpdateLightsChip();
+        SyncStates(force: true);
+    }
+
     /// <summary>网页设置菜单里拖动了层高：记下新值并落盘，下次打开沿用。</summary>
     private void OnWebCeilingChanged(double height)
     {
@@ -970,8 +1006,8 @@ public partial class FloorPlanOverviewView : UserControl
         // 按钮文案跟着灯的真实状态走，和网页是否露着无关
         UpdateLightsChip();
         if (_web is null || !_web.IsVisible) return;
-        // 默认样板间是纯演示：不轮询真机，也不把任何状态推回网页。
-        if (IsDefaultPlan) return;
+        // 样板间 / 仅界面调试都是纯演示：不轮询真机，也不把任何状态推回网页。
+        if (IsDemoOnly) return;
 
         var states = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var device in _document.Devices)
@@ -1064,6 +1100,43 @@ public partial class FloorPlanOverviewView : UserControl
 
     // ===================== 场景同步（编辑器 / 方案） =====================
 
+    /// <summary>
+    /// 独立实时预览窗初始化：直接挂上编辑器当前这套场景与方案名，
+    /// 不读盘、不写方案记忆、不弹样板间说明；只收起会切走当前方案的入口。
+    /// </summary>
+    public void EnterLivePreview(string? planName, FloorPlanScene scene)
+    {
+        _livePreview = true;
+        _planName = string.IsNullOrWhiteSpace(planName) ? null : planName.Trim();
+        _galleryOpen = false;
+        _scene = scene;
+        _document = FloorPlanDocument.FromScene(scene);
+        _pendingScene = null;
+        _livePending = null;
+        PlanBtn.IsVisible = false;
+        GalleryBtn.IsVisible = false;
+        UpdateHeader();
+        UpdateThemeUi();
+    }
+
+    /// <summary>实时预览窗：编辑器改动后的最新场景，页面就绪就热推（留机位、不亮遮罩）。</summary>
+    public void ApplyLiveScene(FloorPlanScene scene)
+    {
+        if (!_livePreview || scene is null) return;
+        _scene = scene;
+        _document = FloorPlanDocument.FromScene(scene);
+        UpdateHeader();
+        _deviceSignature = "";
+        _curtainSignature = "";
+        if (_web is null || !_webLoaded)
+        {
+            _livePending = _document;
+            return;
+        }
+        _livePending = null;
+        _web.PushLiveDocument(_document);
+    }
+
     /// <summary>从编辑器返回时推进来的场景：整体换内容并热推给 3D。</summary>
     public void ApplyScene(FloorPlanScene scene) => ApplySceneCore(scene, push: true);
 
@@ -1125,9 +1198,15 @@ public partial class FloorPlanOverviewView : UserControl
     private void OnCloseClick(object? sender, RoutedEventArgs e)
         => BackRequested?.Invoke(this, EventArgs.Empty);
 
-    /// <summary>最大化和主界面走同一套（自行铺满工作区）。</summary>
+    /// <summary>最大化和主界面走同一套（自行铺满工作区）；独立预览窗就切自己的窗口状态。</summary>
     private void ToggleHostMaximize()
     {
         if (HostWindow is MainWindow main) main.ToggleMaximize();
+        else if (HostWindow is Window window)
+        {
+            window.WindowState = window.WindowState == WindowState.Maximized
+                ? WindowState.Normal
+                : WindowState.Maximized;
+        }
     }
 }

@@ -43,6 +43,11 @@
         <Style Selector="TextBlock.SecTitle:first-child">
             <Setter Property="Margin" Value="2,0,0,12"/>
         </Style>
+        <!-- 普通勾选框：统一走全局 CheckBoxTheme，勾选底用主色 SwitchOnBrush；
+             编辑器「隐藏」下拉里的 FpHideRow 自带本地 Theme，不受这里影响 -->
+        <Style Selector="CheckBox">
+            <Setter Property="Theme" Value="{StaticResource CheckBoxTheme}"/>
+        </Style>
         <!-- 首页房间标题行：整行可点，点一下收起 / 展开该房间的设备卡片。
              不给整行铺底色，只在悬停时把标题与箭头提亮一档，避免一排房间标题变成一排按钮 -->
         <Style Selector="Button.RoomHead">

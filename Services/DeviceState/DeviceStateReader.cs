@@ -121,6 +121,9 @@ public static class DeviceStateReader
                 // 晾衣架高度：手机端把衣架升 / 降过，本机的读数要跟上
                 if (d.AirerSchema is { HasPosition: true } airer)
                     Add((did, airer.PositionSiid, airer.PositionPiid));
+                // 电饭煲 / 电热水壶：工作状态、温度、剩余时间与控制参数跟着每拍回读
+                if (d.CookingSchema is { Valid: true } cooking)
+                    foreach (var (siid, piid) in cooking.PollKeys()) Add((did, siid, piid));
                 // 路由器常用开关与连接状态（WiFi / 访客 / 指示灯 / 上网方式 / IP / 在线时长）
                 if (d.RouterSchema is { } router)
                     foreach (var (siid, piid) in router.PollKeys()) Add((did, siid, piid));

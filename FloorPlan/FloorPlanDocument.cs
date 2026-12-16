@@ -127,9 +127,16 @@ public sealed class FloorPlanDocument
         /// </summary>
         public bool? HasCurtain { get; set; }
 
+        /// <summary>窗帘是否铺满整面墙：null = 老方案没写过，按只盖洞口处理。</summary>
+        public bool? CurtainFullWall { get; set; }
+
         /// <summary>这扇窗要不要挂帘：没选过的一律算要。</summary>
         [JsonIgnore]
         public bool WantsCurtain => HasCurtain ?? true;
+
+        /// <summary>窗帘是否铺满整面墙：没选过一律按不铺整面墙。</summary>
+        [JsonIgnore]
+        public bool WantsCurtainFullWall => CurtainFullWall ?? false;
 
         /// <summary>取门窗大类；落盘时没写 Category 的老方案在这里回推，大门与室内门不会混为一类。</summary>
         public string ResolveCategory()
@@ -172,6 +179,9 @@ public sealed class FloorPlanDocument
 
     public sealed class FurnitureDto
     {
+        /// <summary>家具的稳定 Id：控制器通过它挂靠到具体家具上，复制 / 移动时保持不变。</summary>
+        public string Id { get; set; } = "";
+
         public string Kind { get; set; } = "Bed";
         public double X { get; set; }
         public double Y { get; set; }
@@ -200,9 +210,19 @@ public sealed class FloorPlanDocument
         public int StoveAt { get; set; } = -1;
 
         /// <summary>
-        /// 绑定的设备点位 Id：灯具开着时 3D 里这一件才发光。空 = 不跟设备走（常亮）。
+        /// 主控制器 Id：灯具开着时 3D 里这一件才发光。空 = 不跟控制器走（常亮）。
+        /// 控制器本身再绑定真实设备，所以设备永远经由控制器控制。
         /// </summary>
         public string? DeviceId { get; set; }
+
+        /// <summary>洞洞板沿板边做一圈灯带：3D 里沿板四周亮一圈，同样可以绑设备点位。</summary>
+        public bool EdgeLight { get; set; }
+
+        /// <summary>洞洞板板面颜色：false = 白色，true = 黑色。其他家具不看这一项。</summary>
+        public bool DarkBoard { get; set; }
+
+        /// <summary>家具配色：Brown / Black / White / Gray（缺省 = Gray）。</summary>
+        public string Tone { get; set; } = "Gray";
     }
 
     /// <summary>平面图上的房间名文字：和地面区域无关，想放哪放哪，同一块地面可以放多个。</summary>
@@ -232,10 +252,16 @@ public sealed class FloorPlanDocument
         public string? SourceId { get; set; }
 
         /// <summary>
-        /// 这个点位绑定的真实设备 did 列表（可多台），是「已绑定」的唯一依据。
+        /// 这个控制器绑定的真实设备 did 列表（可多台），是「已绑定」的唯一依据。
         /// 没在「真实设备」卡片里绑过就是空列表，总览里点它也不会下发指令。
         /// </summary>
         public List<string> BoundDids { get; set; } = new();
+
+        /// <summary>
+        /// 控制器挂靠的家具 Id：相当于家具旁边那枚「设备控制」按钮。空 = 独立控制器。
+        /// 挂靠后家具和设备都通过它关联：家具引用主控制器 DeviceId，控制器绑定真实设备。
+        /// </summary>
+        public string? HostFurnitureId { get; set; }
 
         /// <summary>
         /// 窗帘帘层：单层只有布帘，双层按布帘 + 纱帘各绑一台电机。
@@ -322,6 +348,7 @@ public sealed class FloorPlanDocument
         foreach (var f in scene.Furniture)
             doc.Furniture.Add(new FurnitureDto
             {
+                Id = f.Id ?? "",
                 Kind = f.Kind.ToString(),
                 X = f.X, Y = f.Y, W = f.W, D = f.D, H = f.H, Z = f.Z,
                 Color = f.Color is null ? null : ColorToHex(f.Color.Value),
@@ -332,7 +359,10 @@ public sealed class FloorPlanDocument
                 SinkAt = f.SinkAt,
                 StoveAt = f.StoveAt,
                 DeviceId = f.DeviceId,
-                Glow = Math.Clamp(f.Glow, 0.3, 3.0)
+                EdgeLight = f.EdgeLight,
+                DarkBoard = f.DarkBoard,
+                Glow = Math.Clamp(f.Glow, 0.3, 3.0),
+                Tone = NormalizeTone(f.Tone)
             });
 
         foreach (var d in scene.Devices)
@@ -342,6 +372,7 @@ public sealed class FloorPlanDocument
             {
                 Id = d.Id, Name = d.Name, Icon = d.Icon.ToString(),
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
+                HostFurnitureId = string.IsNullOrWhiteSpace(d.HostFurnitureId) ? null : d.HostFurnitureId,
                 BoundDids = bound.ToList(),
                 CurtainLayers = d.CurtainLayers.Select(l => new CurtainLayerDto
                 {
@@ -359,6 +390,7 @@ public sealed class FloorPlanDocument
 
         SeedLabelsFromRoomNames(doc);
         doc.MigrateLegacyFurnitureOrientation();
+        doc.EnsureRelations();
         return doc;
     }
 
@@ -393,8 +425,11 @@ public sealed class FloorPlanDocument
             }
         }
 
-        var xLines = WallAxisLines(xRaw);
-        var yLines = WallAxisLines(yRaw);
+        // 墙段手拖 / 吸附后端点常差几毫米对不齐（比如 0.48 和 0.485），按 2cm 容差并线并补齐端点，
+        // 否则漫水会顺着这道毫米缝漏到屋外，整块地板都铺不出来。
+        const double snap = 0.02;
+        var xLines = WallAxisLines(xRaw, snap);
+        var yLines = WallAxisLines(yRaw, snap);
         // 一个规规矩矩的矩形房间每轴只有 2 条线，这里只挡住「连一条完整轴都没有」的情况
         if (xLines.Count < 2 || yLines.Count < 2) return regions;
 
@@ -415,10 +450,10 @@ public sealed class FloorPlanDocument
         {
             if (w.AlongX)
             {
-                var j = NearestLine(yLines, w.At);
+                var j = NearestLine(yLines, w.At, snap);
                 if (j < 0) continue;
-                var a = Math.Min(w.From, w.To);
-                var b = Math.Max(w.From, w.To);
+                var a = Math.Min(w.From, w.To) - snap;
+                var b = Math.Max(w.From, w.To) + snap;
                 for (var i = 0; i < nx; i++)
                 {
                     if (Math.Min(b, xLines[i + 1]) - Math.Max(a, xLines[i]) > 1e-4) blockV[i, j] = true;
@@ -426,10 +461,10 @@ public sealed class FloorPlanDocument
             }
             else
             {
-                var i = NearestLine(xLines, w.At);
+                var i = NearestLine(xLines, w.At, snap);
                 if (i < 0) continue;
-                var a = Math.Min(w.From, w.To);
-                var b = Math.Max(w.From, w.To);
+                var a = Math.Min(w.From, w.To) - snap;
+                var b = Math.Max(w.From, w.To) + snap;
                 for (var j = 0; j < ny; j++)
                 {
                     if (Math.Min(b, yLines[j + 1]) - Math.Max(a, yLines[j]) > 1e-4) blockH[i, j] = true;
@@ -573,26 +608,31 @@ public sealed class FloorPlanDocument
         return regions;
     }
 
-    private static List<double> WallAxisLines(List<double> raw)
+    private static List<double> WallAxisLines(List<double> raw, double snap)
     {
         raw.Sort();
         var lines = new List<double>();
         foreach (var v in raw)
         {
-            if (lines.Count == 0 || Math.Abs(lines[^1] - v) > 1e-3) lines.Add(v);
+            if (lines.Count == 0 || v - lines[^1] > snap) lines.Add(v);
         }
 
         return lines;
     }
 
-    private static int NearestLine(List<double> lines, double value)
+    private static int NearestLine(List<double> lines, double value, double snap)
     {
+        var best = -1;
+        var bestDist = double.MaxValue;
         for (var i = 0; i < lines.Count; i++)
         {
-            if (Math.Abs(lines[i] - value) <= 1e-3) return i;
+            var d = Math.Abs(lines[i] - value);
+            if (d >= bestDist) continue;
+            bestDist = d;
+            best = i;
         }
 
-        return -1;
+        return bestDist <= snap ? best : -1;
     }
 
     /// <summary>轮廓转成米制坐标，并把同一条直线上的中间点去掉。</summary>
@@ -705,6 +745,7 @@ public sealed class FloorPlanDocument
             // 贴着墙中线的老数据在这里往墙面上让半个墙厚：2D 里看不出来，3D 里是明显的穿墙
             var placed = new FurnitureDto
             {
+                Id = f.Id,
                 Kind = f.Kind,
                 X = f.X,
                 Y = f.Y,
@@ -719,7 +760,10 @@ public sealed class FloorPlanDocument
                 Angle = f.Angle,
                 SinkAt = f.SinkAt,
                 StoveAt = f.StoveAt,
-                DeviceId = f.DeviceId
+                DeviceId = f.DeviceId,
+                EdgeLight = f.EdgeLight,
+                DarkBoard = f.DarkBoard,
+                Tone = NormalizeTone(f.Tone)
             };
             PushFurnitureOutOfWalls(placed);
 
@@ -735,10 +779,14 @@ public sealed class FloorPlanDocument
                 placed.Flipped,
                 placed.WithSeats)
             {
+                Id = placed.Id ?? "",
                 Angle = f.Angle,
                 SinkAt = f.SinkAt,
                 StoveAt = f.StoveAt,
-                DeviceId = placed.DeviceId ?? ""
+                DeviceId = placed.DeviceId ?? "",
+                EdgeLight = placed.EdgeLight,
+                DarkBoard = placed.DarkBoard,
+                Tone = NormalizeTone(placed.Tone)
             });
         }
 
@@ -808,6 +856,7 @@ public sealed class FloorPlanDocument
                 Name = bound.Count > 0 ? d.Name : "",
                 Icon = ParseEnum(d.Icon, DeviceIconKind.Light),
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
+                HostFurnitureId = d.HostFurnitureId ?? "",
                 BoundDids = bound,
                 CurtainLayers = layers
             });
@@ -940,7 +989,149 @@ public sealed class FloorPlanDocument
         SeedLabelsFromRoomNames(doc);
         doc.MigrateLegacyFurnitureOrientation();
         doc.MigrateCounterTop();
+        doc.MigratePegboardDefaultHeight();
+        doc.MigratePendantDefaultHeight();
+        doc.EnsureRelations();
         return doc;
+    }
+
+    // ---------- 家具 / 控制器 / 设备 关联 ----------
+
+    /// <summary>为家具生成一个全文档唯一的稳定 Id。</summary>
+    public string NewFurnitureId()
+    {
+        var used = new HashSet<string>(Furniture.Select(f => f.Id ?? ""), StringComparer.Ordinal);
+        string id;
+        do id = "f_" + Guid.NewGuid().ToString("N")[..8];
+        while (used.Contains(id));
+        return id;
+    }
+
+    /// <summary>控制器挂靠的家具；HostFurnitureId 为空或已失效时返回 null。</summary>
+    public FurnitureDto? HostOf(DeviceDto controller) =>
+        string.IsNullOrWhiteSpace(controller.HostFurnitureId)
+            ? null
+            : Furniture.FirstOrDefault(f => string.Equals(f.Id, controller.HostFurnitureId, StringComparison.Ordinal));
+
+    /// <summary>挂靠在这件家具上的控制器（主控制器排最前）。</summary>
+    public List<DeviceDto> ControllersOf(FurnitureDto furniture)
+    {
+        var list = Devices
+            .Where(d => string.Equals(d.HostFurnitureId, furniture.Id, StringComparison.Ordinal)
+                        && !string.Equals(d.Id, furniture.DeviceId, StringComparison.Ordinal))
+            .ToList();
+        if (!string.IsNullOrWhiteSpace(furniture.DeviceId))
+        {
+            var primary = Devices.FirstOrDefault(d =>
+                string.Equals(d.Id, furniture.DeviceId, StringComparison.Ordinal));
+            if (primary is not null) list.Insert(0, primary);
+        }
+        return list;
+    }
+
+    /// <summary>家具名下所有控制器绑定的真实设备 did（去重）。</summary>
+    public List<string> DeviceDidsOf(FurnitureDto furniture) =>
+        ControllersOf(furniture)
+            .SelectMany(c => c.BoundDids ?? new List<string>())
+            .Where(did => !string.IsNullOrWhiteSpace(did))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>
+    /// 读档 / 场景转换后的关系自愈：补齐家具 Id、清掉指向不存在对象的挂靠、
+    /// 把灯具的主控制器反向挂到灯具上（老方案里两边的关联只写了一半）。
+    /// </summary>
+    public void EnsureRelations()
+    {
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var f in Furniture)
+        {
+            var id = f.Id?.Trim() ?? "";
+            if (id.Length == 0 || !used.Add(id))
+            {
+                // 空的 / 重复的 Id 重新发放；先出现的保留原 Id
+                do id = "f_" + Guid.NewGuid().ToString("N")[..8];
+                while (used.Contains(id));
+                used.Add(id);
+            }
+            f.Id = id;
+        }
+
+        // 去掉重复 / 空洞的控制器 Id，保证后续查找安全
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var d in Devices)
+        {
+            if (string.IsNullOrWhiteSpace(d.Id) || !seen.Add(d.Id))
+            {
+                var n = Devices.Count(x => x.Icon == d.Icon) + 1;
+                string fresh;
+                do fresh = $"{d.Icon}{n}_{Guid.NewGuid():N}"[..16];
+                while (!seen.Add(fresh));
+                d.Id = fresh;
+            }
+        }
+
+        var controllerById = new Dictionary<string, DeviceDto>(StringComparer.Ordinal);
+        foreach (var d in Devices) controllerById[d.Id] = d;
+        foreach (var d in Devices)
+        {
+            if (!string.IsNullOrWhiteSpace(d.HostFurnitureId) && !used.Contains(d.HostFurnitureId))
+                d.HostFurnitureId = null;
+        }
+        foreach (var f in Furniture)
+        {
+            if (string.IsNullOrWhiteSpace(f.DeviceId)) continue;
+            if (!controllerById.TryGetValue(f.DeviceId, out var ctrl))
+            {
+                f.DeviceId = null;
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(ctrl.HostFurnitureId))
+                ctrl.HostFurnitureId = f.Id;
+        }
+    }
+
+    /// <summary>吊灯默认挂高：按 0.8m 长灯线从层高往下吊，灯罩底不低于 0.9m。</summary>
+    public static double PendantDefaultZ(double h) =>
+        Math.Round(Math.Max(0.9, AppSettingsStore.FloorPlanCeiling - h - 0.8), 2);
+
+    /// <summary>老默认把吊灯贴着吊顶挂（灯线只剩十几厘米）：灯线短于 0.55m 的换成长灯线，已经拉长的保持。</summary>
+    private void MigratePendantDefaultHeight()
+    {
+        var ceiling = AppSettingsStore.FloorPlanCeiling;
+        foreach (var f in Furniture)
+        {
+            if (!string.Equals(f.Kind, nameof(FurnitureKind.PendantLamp), StringComparison.Ordinal)) continue;
+            if (ceiling - f.Z - f.H > 0.55) continue;
+            f.Z = PendantDefaultZ(f.H);
+        }
+    }
+
+    /// <summary>
+    /// 洞洞板默认挂高：挂在整面墙的中线偏上一点（板心在 55% 墙高处），按真实米记。
+    /// 户型里的墙高是剖切高度（常见 1.05 / 1.5m），跟家具的真实高度不是一套尺，不能拿来减板高。
+    /// </summary>
+    public static double PegboardDefaultZ(double h) =>
+        Math.Round(Math.Max(0.2, AppSettingsStore.FloorPlanCeiling * 0.55 - h / 2), 2);
+
+    /// <summary>
+    /// 老默认值换成新默认：上一版先按「剖切墙高减真实板高」落到墙脚三分之一，后来改成贴墙顶，
+    /// 这两种算出来的位置都当作默认值抬到墙中偏上；用户自己拖过的高度不动。
+    /// </summary>
+    private void MigratePegboardDefaultHeight()
+    {
+        var wall = Walls.Count > 0 ? Walls[0].Height : WallHeight;
+        if (wall < 0.4 || wall > 8) wall = 1.05;
+        var ceiling = AppSettingsStore.FloorPlanCeiling;
+        foreach (var f in Furniture)
+        {
+            if (!string.Equals(f.Kind, nameof(FurnitureKind.Pegboard), StringComparison.Ordinal)) continue;
+            var lowerDefault = Math.Round(
+                Math.Clamp(wall - Math.Max(0.15, f.H + 0.1), 0.2, Math.Max(0.2, wall - f.H)), 2);
+            var topDefault = Math.Round(Math.Max(0.2, ceiling - f.H - 0.06), 2);
+            if (Math.Abs(f.Z - lowerDefault) > 0.011 && Math.Abs(f.Z - topDefault) > 0.011) continue;
+            f.Z = PegboardDefaultZ(f.H);
+        }
     }
 
     /// <summary>老方案里一台橱柜可以同时带水槽和灶台；现在一台只放一样，这里按水槽优先收成单选。</summary>
@@ -1004,6 +1195,13 @@ public sealed class FloorPlanDocument
 
     public static string PlanPath(string name) =>
         Path.Combine(PlansDir, SanitizeFileName(name) + ".json");
+
+    /// <summary>家具配色只认棕 / 黑 / 白 / 灰四档，其他值（含老文件空值）一律落回灰。</summary>
+    public static string NormalizeTone(string? tone) => tone switch
+    {
+        "Brown" or "Black" or "White" or "Gray" => tone,
+        _ => "Gray"
+    };
 
     public static string SanitizeFileName(string name)
     {

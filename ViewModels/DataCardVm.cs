@@ -352,14 +352,16 @@ public partial class DataCardVm : DesktopZoneVm
            && (Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5);
 
     /// <summary>
-    /// 四周拖拽的尺寸上下限（DIP）：大卡最低 200×150（半宽 = 两列并排的最小单位，
-    /// 高度 150 仍是带曲线的大卡档），最高 800×600；空气小卡按自己那一档 150×90 ~ 400×240。
+    /// 四周拖拽的尺寸上下限（DIP）：非紧凑数据卡既能是大卡（默认 400×200），也能切成
+    /// 「切换小卡」那一档（SmallWidth×SmallHeight，宽屏 194×100），所以下限跟着小卡走，
+    /// 不能再把 194×100 当成越界尺寸；上限 800×600。空气小卡按自己那一档 150×90 ~ 400×240。
     /// 窗口里的缩放会话与这里共用同一份数字（见 <see cref="DesktopCardSize"/>），
     /// 拖到头就停住，不会出现「拖到 1200 宽、重开又缩回来」。
     /// </summary>
     public Size MinSize => _def.Compact
         ? new Size(DesktopCardSize.CompactMinWidth, DesktopCardSize.CompactMinHeight)
-        : new Size(DesktopCardSize.CardMinWidth, DesktopCardSize.CardMinHeight);
+        : new Size(Math.Min(DesktopCardSize.CardMinWidth, DesktopCardSize.SmallWidth),
+            Math.Min(DesktopCardSize.CardMinHeight, DesktopCardSize.SmallHeight));
 
     /// <summary>四周拖拽的尺寸上限（DIP），见 <see cref="MinSize"/>。</summary>
     public Size MaxSize => _def.Compact
@@ -378,7 +380,9 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>空气卡只有一档、天气卡版式固定，右键菜单不显示「切换大小」。</summary>
     public bool CanChangeSize => !_def.Compact && !IsWeatherCard;
 
-    public string SizeActionText => IsFull ? "切换小卡 194×100" : "切换大卡 400×200";
+    public string SizeActionText => IsFull
+        ? $"切换小卡 {DesktopCardSize.SmallWidth:0}×{DesktopCardSize.SmallHeight:0}"
+        : $"切换大卡 {DesktopCardSize.BigWidth:0}×{DesktopCardSize.BigHeight:0}";
 
     public override bool ShowCount => false;
 

@@ -400,7 +400,7 @@ public sealed class CameraVideoDecoder : IDisposable
         var budget = started + ((_live ? lanFirst : sameSubnet) ? 42_000 : remoteBudget);
         var last = CameraStreamFailure.None;
         var addressChecked = false;
-        var retriedBatteryRpc = false;
+        var waitedForWake = false;
         var rebuilt = false;
 
         for (var attempt = 1; attempt <= maxAttempts && !stop.IsCancellationRequested; attempt++)
@@ -466,15 +466,14 @@ public sealed class CameraVideoDecoder : IDisposable
                 continue;
             }
 
-            // 电池门锁可能已经上报告警，视频主机却还没就绪。只有无具体权限错误的 RPC
-            // 失败允许在本轮等一次，唤醒方法本身另有按设备的 15 秒限频。
-            if (!retriedBatteryRpc && _batteryPowered && last.CanRetryBatteryRpc
+            // 电池机的控制器在线时，视频主机仍可能在启动。每轮只等一次，明确的鉴权失败立即返回。
+            if (_live && !waitedForWake && _batteryPowered && last.CanWaitForBatteryWake
                 && WakeBatteryCamera is { } wakeBattery && !AppSettingsStore.CameraLanOnly)
             {
-                retriedBatteryRpc = true;
-                CameraOpenLog.Write($"电池机开流请求未成功，等待设备就绪后重试一次 {DeviceTag()}");
+                waitedForWake = true;
+                CameraOpenLog.Write($"电池机等待视频主机就绪后重试一次 {DeviceTag()} 阶段={last.Fault}");
                 wakeBattery(stop).GetAwaiter().GetResult();
-                if (stop.WaitHandle.WaitOne(1_000)) break;
+                if (stop.WaitHandle.WaitOne(last.CanRetryBatteryRpc ? 1_000 : 2_500)) break;
                 attempt--;
                 continue;
             }
@@ -493,7 +492,7 @@ public sealed class CameraVideoDecoder : IDisposable
                 && !stop.IsCancellationRequested && CameraGo2Rtc.TrySwitchToCloud(StreamName))
             {
                 budget = Math.Max(budget, started + remoteBudget);
-                if (!retriedBatteryRpc && WakeBatteryCamera is { } wake)
+                if (!waitedForWake && WakeBatteryCamera is { } wake)
                     wake(stop).GetAwaiter().GetResult();
                 // 换路必须能发出下一次请求，即使当前已在原线路的最后一次重试。
                 if (attempt == maxAttempts) attempt--;

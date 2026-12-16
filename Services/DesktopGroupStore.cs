@@ -143,9 +143,13 @@ public static class DesktopGroupStore
                 continue;
             }
 
-            var minW = def.Compact ? DesktopCardSize.CompactMinWidth : DesktopCardSize.CardMinWidth;
+            // 非紧凑数据卡也能切成小卡（SmallWidth×SmallHeight），下限必须放得下那一档，
+            // 否则 194×100 每次启动都会被夹成 200×150 再写回配置。
+            var minW = def.Compact ? DesktopCardSize.CompactMinWidth
+                : Math.Min(DesktopCardSize.CardMinWidth, DesktopCardSize.SmallWidth);
             var maxW = def.Compact ? DesktopCardSize.CompactMaxWidth : DesktopCardSize.CardMaxWidth;
-            var minH = def.Compact ? DesktopCardSize.CompactMinHeight : DesktopCardSize.CardMinHeight;
+            var minH = def.Compact ? DesktopCardSize.CompactMinHeight
+                : Math.Min(DesktopCardSize.CardMinHeight, DesktopCardSize.SmallHeight);
             var maxH = def.Compact ? DesktopCardSize.CompactMaxHeight : DesktopCardSize.CardMaxHeight;
             var w = double.IsFinite(g.Width) && g.Width > 0
                 ? Math.Clamp(g.Width, minW, maxW)

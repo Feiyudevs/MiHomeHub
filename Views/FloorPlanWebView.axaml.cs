@@ -40,13 +40,30 @@ public partial class FloorPlanWebView : UserControl
 
     public bool IsPreviewOnly => _previewOnly;
 
+    /// <summary>网页设置里的「控制真实设备」开关：关掉后只更新画面，任何入口都不下发真机。</summary>
+    private bool _realControlEnabled = true;
+
+    public bool RealControlEnabled => _realControlEnabled && !_previewOnly;
+
+    /// <summary>网页里切了「控制真实设备」：通知总览页对齐顶栏按钮与真机回读。</summary>
+    public event Action? RealControlChanged;
+
     /// <summary>当前看的是家具体验馆：页面换成展厅 JSON，顶栏标题也跟着换。</summary>
     private bool _gallery;
 
     public bool IsGallery => _gallery;
 
+    /// <summary>独立实时预览窗：只读展示、不弹样板间说明、改户型时原地重建场景且保持镜头不动。</summary>
+    private bool _livePreview;
+
+    /// <summary>当前页面读的户型文件名：总览 / 展馆 / 实时预览各用各的，互不覆盖。</summary>
+    private string _planFile = "plan.current.json";
+
     /// <summary>网页 JS 已经跑起来（收到过 ready）：可以走热切换，不必整页重载。</summary>
     private bool _pageReady;
+
+    /// <summary>整页重载的序号：连点展馆 / 方案时顶掉前一次还没发出去的导航。</summary>
+    private int _reloadSeq;
 
     /// <summary>网页遮罩已经淡出、真实画面露出来了（决定圆角底下垫哪一种底色）。</summary>
     private bool _loaded;
@@ -85,6 +102,12 @@ public partial class FloorPlanWebView : UserControl
 
     /// <summary>网页设置菜单里拖动了层高（米）：通知总览页落盘，不回推网页避免来回套娃。</summary>
     public event Action<double>? CeilingHeightChanged;
+
+    /// <summary>展馆说明胶囊尾部点了「退出展馆」：通知总览页收起展馆。</summary>
+    public event EventHandler? ExitGalleryRequested;
+
+    /// <summary>实时预览窗：页面按 live=1 起，不弹样板间说明，后面只在原场景上热更新。</summary>
+    public bool LivePreviewMode { get; set; }
 
     public FloorPlanWebView()
     {
@@ -160,8 +183,42 @@ public partial class FloorPlanWebView : UserControl
         _document = LoadPlan(planName);
         _previewOnly = string.IsNullOrWhiteSpace(planName);
         _gallery = false;
+        _livePreview = false;
+        _planFile = "plan.current.json";
         _pageReady = false;
         ReloadPage();
+    }
+
+    /// <summary>实时预览窗首屏：直接吃宿主给的最新户型，页面按 live=1 起，不弹样板间说明。</summary>
+    public void OpenLiveDocument(FloorPlanDocument document)
+    {
+        _document = document;
+        _gallery = false;
+        _livePreview = LivePreviewMode;
+        _planFile = "plan.live.json";
+        _pageReady = false;
+        try
+        {
+            var assets = FloorPlanWebAssets.EnsureExtracted();
+            System.IO.File.WriteAllText(System.IO.Path.Combine(assets, _planFile), document.ToJson());
+            ApplyDocument(assets);
+        }
+        catch (Exception ex)
+        {
+            ShowFallback($"实时预览准备失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 实时预览窗：编辑器每改一下就推一版最新户型，网页不亮遮罩、不重置镜头，原地重建场景。
+    /// 页面还没就绪时由总览页先把最新一版存着，等 loaded 再补推。
+    /// </summary>
+    public void PushLiveDocument(FloorPlanDocument document)
+    {
+        _document = document;
+        if (!_pageReady || !Host.IsAvailable) return;
+        using var payload = JsonDocument.Parse(document.ToJson());
+        Host.PostJson(JsonSerializer.Serialize(new { type = "livePlan", json = payload.RootElement }));
     }
 
     /// <summary>
@@ -172,7 +229,8 @@ public partial class FloorPlanWebView : UserControl
     {
         _gallery = true;
         _previewOnly = true;
-        _pageReady = false;
+        _livePreview = false;
+        _planFile = "plan.gallery.json";
         try
         {
             var assets = FloorPlanWebAssets.EnsureExtracted();
@@ -180,9 +238,9 @@ public partial class FloorPlanWebView : UserControl
             _document = document;
             // 每次进来都重写一份：展品清单跟着家具库走，不缓存旧展馆。
             System.IO.File.WriteAllText(
-                System.IO.Path.Combine(assets, "plan.gallery.json"),
+                System.IO.Path.Combine(assets, _planFile),
                 document.ToJson());
-            ApplyDocument(assets, gallery: true);
+            _ = ReloadWithLoadingAsync(assets, gallery: true, "正在搭建家具体验馆");
         }
         catch (Exception ex)
         {
@@ -200,6 +258,8 @@ public partial class FloorPlanWebView : UserControl
         var wasGallery = _gallery;
         _document = document;
         _gallery = false;
+        _livePreview = false;
+        _planFile = "plan.current.json";
         try
         {
             var assets = FloorPlanWebAssets.EnsureExtracted();
@@ -211,8 +271,7 @@ public partial class FloorPlanWebView : UserControl
                 return;
             }
 
-            _pageReady = false;
-            ApplyDocument(assets);
+            _ = ReloadWithLoadingAsync(assets, gallery: false, "正在加载户型");
         }
         catch (Exception ex)
         {
@@ -265,17 +324,36 @@ public partial class FloorPlanWebView : UserControl
         }
     }
 
+    /// <summary>
+    /// 整页重载前先让旧页面把加载遮罩亮出来，等它真的画到屏幕上再开始导航。
+    /// 导航提交前旧页面继续显示转圈，不会点了展馆两三秒毫无反应；
+    /// 连着点两次时只让最后一次真正重载，避免旧导航把新页面盖回去。
+    /// </summary>
+    private async Task ReloadWithLoadingAsync(string assets, bool gallery, string text)
+    {
+        var seq = ++_reloadSeq;
+        if (_pageReady && Host.IsAvailable)
+        {
+            Host.PostJson(JsonSerializer.Serialize(new { type = "reloadStart", text }));
+            await Task.Delay(90);
+            if (seq != _reloadSeq) return;
+        }
+        ApplyDocument(assets, gallery);
+    }
+
     private void ApplyDocument(string assets, bool gallery = false)
     {
+        _pageReady = false;
         Host.AssetsDirectory = assets;
         Host.SurfaceNight = _night;
-        var planFile = gallery ? "plan.gallery.json" : "plan.current.json";
+        var planFile = _planFile;
         Host.InitialUrl =
             $"https://{Host.VirtualHost}/index.html?embed=1" +
             $"&theme={(_night ? "night" : "day")}" +
             $"&ceiling={_ceiling.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}" +
             $"&plan={planFile}" +
             (gallery ? "&view=gallery" : "") +
+            (_livePreview ? "&live=1" : "") +
             $"&v={DateTime.Now.Ticks}" +
             $"&preview={(_previewOnly ? "1" : "0")}";
 
@@ -294,6 +372,7 @@ public partial class FloorPlanWebView : UserControl
     {
         if (_previewOnly == on) return;
         _previewOnly = on;
+        RealControlChanged?.Invoke();
         if (Host.IsAvailable) Host.PostJson(JsonSerializer.Serialize(new { type = "previewOnly", on }));
     }
 
@@ -459,6 +538,20 @@ public partial class FloorPlanWebView : UserControl
                     break;
                 case "device":
                     await ToggleDeviceAsync(root);
+                    break;
+                case "realControl":
+                {
+                    var on = root.TryGetProperty("on", out var onElement) &&
+                             onElement.ValueKind == JsonValueKind.True;
+                    if (_realControlEnabled != on)
+                    {
+                        _realControlEnabled = on;
+                        RealControlChanged?.Invoke();
+                    }
+                    break;
+                }
+                case "exitGallery":
+                    ExitGalleryRequested?.Invoke(this, EventArgs.Empty);
                     break;
                 case "curtain":
                     await CurtainActionAsync(root);

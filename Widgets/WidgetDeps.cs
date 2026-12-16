@@ -34,12 +34,6 @@ internal static class GlassStyleService
     public const double WidgetCornerRadius = 20;
 }
 
-/// <summary>对齐辅助线在 MiHome 数据卡上不启用。</summary>
-internal static class WidgetAlignGuide
-{
-    public static void End() { }
-}
-
 /// <summary>
 /// Zonex 玻璃宿主带过来的日志入口。MiHome 没有 AppLog，统一落到 DesktopLog。
 /// </summary>

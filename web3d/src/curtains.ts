@@ -38,6 +38,8 @@ interface WindowSpec {
   sill: number;
   top: number;
   style: WindowStyle;
+  /** 窗帘是否铺满整面墙：是则帘布拉到墙两头，不再按洞口加余量。 */
+  fullWall: boolean;
 }
 
 interface LayerState {
@@ -237,11 +239,13 @@ export class CurtainSystem {
     const wall = window.wall;
     // 飘窗：帘子挂到最外侧那面玻璃里侧，宽度就按洞口收，不再往两侧压过洞口。
     const bay = window.style === 'Bay';
+    // 铺满整面墙：帘布拉到墙两头，不再按洞口加两侧余量；飘窗仍只收在洞口内。
+    const fullWall = window.fullWall && !bay;
     const overhang = bay ? 0 : SIDE_OVERHANG;
     const wallMin = Math.min(wall.From, wall.To) + 0.02;
     const wallMax = Math.max(wall.From, wall.To) - 0.02;
-    let a = Math.max(wallMin, window.a - overhang);
-    let b = Math.min(wallMax, window.b + overhang);
+    let a = fullWall ? wallMin : Math.max(wallMin, window.a - overhang);
+    let b = fullWall ? wallMax : Math.min(wallMax, window.b + overhang);
     if (b - a < 0.12) {
       a = window.a;
       b = window.b;
@@ -493,7 +497,16 @@ function collectWindows(
       // 帘布要贴着台板 / 顶板，两边的数必须同一条尺子。
       const sill = Math.max(0, Math.min(opening.Sill * verticalScale, wallTop));
       const top = Math.max(sill, Math.min(opening.Top * verticalScale, wallTop));
-      windows.push({ wall, a, b, wallTop, sill, top, style: resolveWindowStyle(opening) });
+      windows.push({
+        wall,
+        a,
+        b,
+        wallTop,
+        sill,
+        top,
+        style: resolveWindowStyle(opening),
+        fullWall: opening.CurtainFullWall === true,
+      });
     }
   }
   return windows;

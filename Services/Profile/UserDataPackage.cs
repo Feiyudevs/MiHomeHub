@@ -97,7 +97,8 @@ public static class UserDataPackage
         {
             "lightRanges", "curtainTravel", "cameraPtz", "cameraLens", "cameraWallMuted", "cameraWallStopped",
             "cameraDualLens", "valveWaterWhenOff", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
-            "toastAutoDismiss", "cameraAlertDismiss", "cameraAlertDids", "cameraAlertPollSeconds",
+            "cameraAlertSound",
+            "toastAutoDismiss", "cameraAlertDismiss", "cameraAlertDids", "cameraAlertEventTypes", "cameraAlertPollSeconds",
             "cameraAlertPauseFullscreen", "voiceReplyMode",
         },
     };

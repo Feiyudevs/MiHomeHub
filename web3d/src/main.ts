@@ -57,6 +57,8 @@ const toast = $<HTMLDivElement>('toast');
 const hint = $<HTMLDivElement>('hint');
 const dropMask = $<HTMLDivElement>('dropMask');
 const previewChip = $<HTMLDivElement>('previewChip');
+const previewChipText = $<HTMLSpanElement>('previewChipText');
+const previewChipExit = $<HTMLButtonElement>('previewChipExit');
 const previewGate = $<HTMLDivElement>('previewGate');
 const previewGateOk = $<HTMLButtonElement>('previewGateOk');
 const settingsNote = $<HTMLDivElement>('settingsNote');
@@ -109,6 +111,8 @@ let labelsOn = query.get('labels') === '1';
 let devicesOn = query.get('devices') === '1';
 /** 默认样板间：只放演示动画，不向宿主发送任何真实控制指令。 */
 let previewOnly = query.get('preview') === '1';
+/** 户型编辑器的独立实时预览窗：只读展示，不弹样板间说明，改户型时原地更新且镜头不动。 */
+const livePreview = query.get('live') === '1';
 // 默认直接控制真机；只有样板间 / 默认户型（preview）和用户主动关掉时才不落地。
 let realControl =
   query.get('real') !== null ? query.get('real') === '1' : readStored(STORAGE_REAL_CONTROL, '1') === '1';
@@ -446,13 +450,20 @@ async function boot(): Promise<void> {
   if (galleryView) {
     // 家具体验馆：同一套渲染，只把户型专属的设置项收起来，换个只做陈列的说明。
     document.body.classList.add('gallery');
-    previewChip.textContent = '家具体验馆 · 只做陈列，不控制设备';
+    previewChipText.textContent = '家具体验馆 · 只做陈列，不控制设备';
+    if (embedded) {
+      previewChipExit.hidden = false;
+      previewChipExit.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        postToHost({ type: 'exitGallery' });
+      });
+    }
     // 展馆里列的是展区，不是房间
     const dockTitle = document.querySelector('#roomDock .room-dock-head span');
     if (dockTitle) dockTitle.textContent = '展区';
   }
   // 遮罩已经在 HTML 里、样式也内联好了，这里再确认一次文案，然后等首帧真正画出来。
-  showLoading('正在搭建 3D 户型');
+  showLoading(galleryView ? '正在搭建家具体验馆' : '正在搭建 3D 户型');
   await nextPaint();
 
   let sceneModule: typeof import('./scene');
@@ -522,6 +533,11 @@ function setSettingsOpen(open: boolean): void {
   btnSettings.setAttribute('aria-expanded', String(open));
 }
 
+/** 把当前是否允许控制真机告诉宿主：顶栏的「全开灯 / 全关灯」也要跟着走同一道闸。 */
+function postRealControl(): void {
+  postToHost({ type: 'realControl', on: realControl && !previewOnly });
+}
+
 function syncSettingsUi(): void {
   toggleRealControl.checked = realControl && !previewOnly;
   toggleRealControl.disabled = previewOnly;
@@ -535,11 +551,11 @@ function syncSettingsUi(): void {
 }
 
 function syncPreviewUi(): void {
-  previewChip.classList.toggle('show', previewOnly);
+  previewChip.classList.toggle('show', previewOnly && !livePreview);
 }
 
 function showPreviewGate(): void {
-  if (!previewOnly || previewGateSeen || galleryView) return;
+  if (!previewOnly || previewGateSeen || galleryView || livePreview) return;
   previewGateSeen = true;
   writeStored(STORAGE_PREVIEW_GATE, '1');
   previewGate.classList.add('show');
@@ -568,6 +584,7 @@ function setPreviewOnly(on: boolean): void {
   }
   syncSettingsUi();
   syncPreviewUi();
+  postRealControl();
 }
 
 function bindUi(): void {
@@ -612,6 +629,7 @@ function bindUi(): void {
     realControl = toggleRealControl.checked;
     writeStored(STORAGE_REAL_CONTROL, realControl ? '1' : '0');
     syncSettingsUi();
+    postRealControl();
     showToast(realControl ? '已开启真实设备控制' : '已切换为仅界面调试');
   });
 
@@ -826,6 +844,10 @@ function bindHostBridge(): void {
       case 'curtainStates':
         if (realControl && !previewOnly) viewer?.setCurtainPositions(message.curtains ?? {});
         break;
+      case 'reloadStart':
+        // 宿主准备整页重载（进 / 出展馆）：先把遮罩立刻顶出来，别让旧画面停在那一动不动。
+        showLoading(typeof message.text === 'string' && message.text ? message.text : '正在加载 3D 场景');
+        break;
       case 'plan':
         if (message.json) {
           try {
@@ -835,9 +857,20 @@ function bindHostBridge(): void {
           }
         }
         break;
+      case 'livePlan':
+        // 实时预览窗专用：不亮遮罩、不重置镜头，静默把最新户型落进场景
+        if (message.json) {
+          try {
+            applyLivePlan(normalizePlan(message.json));
+          } catch (error) {
+            console.error(error);
+          }
+        }
+        break;
     }
   });
   postToHost({ type: 'ready' });
+  postRealControl();
 }
 
 function bindDrop(): void {
@@ -910,6 +943,16 @@ async function applyPlanWithLoading(plan: PlanDocument, text: string): Promise<v
   await runWithLoading(text, () => applyPlan(plan));
 }
 
+/** 实时预览推送：编辑器里每改一下就调用一次，沿用现有镜头原地重建，不闪遮罩。 */
+function applyLivePlan(plan: PlanDocument): void {
+  planEpoch += 1;
+  if (!viewer) {
+    pendingPlan = plan;
+    return;
+  }
+  applyPlan(plan, true);
+}
+
 async function tryFetchPlan(url: string): Promise<PlanDocument | null> {
   try {
     const response = await fetch(url, { cache: 'no-store' });
@@ -922,12 +965,12 @@ async function tryFetchPlan(url: string): Promise<PlanDocument | null> {
   }
 }
 
-function applyPlan(plan: PlanDocument): void {
+function applyPlan(plan: PlanDocument, keepView = false): void {
   if (!viewer) return;
   closeCurtainPanel();
   let result: PlanLoadResult;
   try {
-    result = viewer.load(plan);
+    result = viewer.load(plan, keepView);
   } catch (error) {
     console.error(error);
     showToast('户型数据读不出来');
@@ -954,10 +997,12 @@ function applyPlan(plan: PlanDocument): void {
   viewer.setLabelsVisible(labelsOn);
   viewer.setDevicesVisible(devicesOn);
   viewer.setDoorsVisible(doorsOn);
-  // 切方案时如果开着 2.5D，直接落固定机位（不要在加载后另做一段动画）
-  viewer.setLock25D(locked25D, false);
-  // 先按这套户型的包围盒取一次景，再套机位：否则换到更大的户型会贴脸
-  viewer.resetView(false);
+  // 实时预览沿用当前镜头：不落 2.5D 固定机位，也不重新取景
+  if (!keepView) {
+    viewer.setLock25D(locked25D, false);
+    // 先按这套户型的包围盒取一次景，再套机位：否则换到更大的户型会贴脸
+    viewer.resetView(false);
+  }
   btnLabels.classList.toggle('on', labelsOn);
   btnDevices.classList.toggle('on', devicesOn);
   syncSpaceSelection(null);

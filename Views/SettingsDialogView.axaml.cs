@@ -126,6 +126,9 @@ public partial class SettingsDialogView : UserControl
         if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
     }
 
+    /// <summary>试听告警提示音：不受开关影响，点了就播一声。</summary>
+    private void OnPreviewCameraAlertSound(object? sender, RoutedEventArgs e) => AlertSound.Play();
+
     // ===== 隐私锁定 =====
 
     /// <summary>第一次设置密码：成功即开启隐私锁定。</summary>

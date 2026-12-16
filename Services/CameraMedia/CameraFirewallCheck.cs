@@ -172,6 +172,21 @@ internal static class CameraFirewallCheck
     }
 
     /// <summary>
+    /// 画面打开失败时要不要直接自动走一次放行（不等用户点按钮）：
+    /// 防火墙里真压着一条拦取流组件的规则 / 出站默认被改成阻止，
+    /// 或者用户开着「仅允许局域网传输画面」而防火墙还没放行当前这份取流组件。
+    /// 仅限局域网时画面一律走本机直连，缺了放行规则就足以把画面掐掉。
+    /// </summary>
+    public static bool ShouldAutoAllowOnFailure()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var r = Probe(detectSuite: false);
+        if (r.HasBlockRule) return true;
+        if (r.Enabled && r.OutboundBlocked && !r.HasAllowRule) return true;
+        return AppSettingsStore.CameraLanOnly && r.Enabled && !r.HasAllowRule;
+    }
+
+    /// <summary>
     /// 让用户点一下、由管理员确认后放行取流组件：
     /// 先删掉这个程序名下的所有规则（包括拦它的那条），再加出站 / 入站放行。
     /// 返回 false 表示用户取消了 UAC 或系统不允许。

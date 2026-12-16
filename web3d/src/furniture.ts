@@ -71,11 +71,99 @@ function cyl(
   return put(parent, new THREE.CylinderGeometry(rTop, rBottom, Math.max(0.005, h), segments), mat, x, y, z);
 }
 
+/** 每层椭圆截面的放样参数：s 为高度比例，zf / zb 为前后沿（按 D 的倍数），hw 为半宽（按 W 的倍数）。 */
+type LoftKey = { s: number; zf: number; zb: number; hw: number };
+
+/** 按一组椭圆截面放样成一只平滑壳体：用来做前后连体、带斜坡靠背的一体式马桶。 */
+function loft(
+  parent: THREE.Object3D,
+  keys: LoftKey[],
+  H: number,
+  W: number,
+  D: number,
+  mat: Mat,
+  segments = 44,
+  power = 2,
+): THREE.Mesh {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const ringCount = keys.length;
+  const exp = 2 / power;
+  for (let i = 0; i < ringCount; i += 1) {
+    const k = keys[i];
+    const cy = k.s * H;
+    const rz = Math.max(0.002, (k.zf - k.zb) * 0.5 * D);
+    const cz = (k.zf + k.zb) * 0.5 * D;
+    const rx = Math.max(0.002, k.hw * W);
+    for (let j = 0; j < segments; j += 1) {
+      const a = (j / segments) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      // power=2 是椭圆，>2 收成圆角矩形（方中带圆的现代机身）
+      const sx = power === 2 ? ca : Math.sign(ca) * Math.pow(Math.abs(ca), exp);
+      const sz = power === 2 ? sa : Math.sign(sa) * Math.pow(Math.abs(sa), exp);
+      positions.push(sx * rx, cy, cz + sz * rz);
+    }
+  }
+  for (let i = 0; i < ringCount - 1; i += 1) {
+    for (let j = 0; j < segments; j += 1) {
+      const a = i * segments + j;
+      const b = i * segments + ((j + 1) % segments);
+      const c = (i + 1) * segments + j;
+      const d = (i + 1) * segments + ((j + 1) % segments);
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  // 顶底封口：各取中心一点与首末环相连
+  const last = keys[ringCount - 1];
+  const first = keys[0];
+  const capTop = positions.length / 3;
+  positions.push(0, last.s * H, (last.zf + last.zb) * 0.5 * D);
+  const capBottom = capTop + 1;
+  positions.push(0, first.s * H, (first.zf + first.zb) * 0.5 * D);
+  const topStart = (ringCount - 1) * segments;
+  for (let j = 0; j < segments; j += 1) {
+    const jn = (j + 1) % segments;
+    indices.push(capTop, topStart + jn, topStart + j);
+    indices.push(capBottom, j, jn);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return put(parent, geo, mat);
+}
+
+/** 圆角矩形薄板（俯视是方中带圆的超椭圆，上下沿略收圆，边角不会像方盒子那样生硬）。 */
+function roundedSlab(
+  parent: THREE.Object3D,
+  w: number,
+  h: number,
+  d: number,
+  mat: Mat,
+  x: number,
+  y: number,
+  z: number,
+  power = 3.6,
+  taper = 0.82,
+): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, y - h / 2, z);
+  parent.add(g);
+  loft(g, [
+    { s: 0, zf: 0.5 * taper, zb: -0.5 * taper, hw: 0.5 * taper },
+    { s: 0.3, zf: 0.5, zb: -0.5, hw: 0.5 },
+    { s: 0.7, zf: 0.5, zb: -0.5, hw: 0.5 },
+    { s: 1, zf: 0.5 * taper, zb: -0.5 * taper, hw: 0.5 * taper },
+  ], h, w, d, mat, 56, power);
+  return g;
+}
+
 function leg(parent: THREE.Object3D, mat: Mat, x: number, z: number, h: number, r = 0.024): void {
   cyl(parent, r, r * 0.82, h, mat, x, h / 2, z, 10);
 }
 
-/** 一把小吧凳：圆坐面 + 三根外撇的细腿，岛台和餐桌共用。 */
+/** 一把小吧凳：双层软包圆坐面 + 四根外撇细腿 + 一圈金属脚踏，岛台和餐桌共用。 */
 function stoolAt(
   parent: THREE.Object3D,
   cx: number,
@@ -83,25 +171,83 @@ function stoolAt(
   seatH: number,
   seatMat: Mat,
   legMat: Mat,
+  radius = 0,
 ): void {
-  const r = 0.17;
-  cyl(parent, r, r * 0.94, 0.05, seatMat, cx, seatH, cz, 20);
-  for (let i = 0; i < 3; i += 1) {
-    const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-    const x = cx + Math.cos(a) * r * 0.62;
-    const z = cz + Math.sin(a) * r * 0.62;
-    const l = cyl(parent, 0.014, 0.018, seatH * 0.94, legMat, x, seatH * 0.47, z, 8);
-    l.rotation.z = Math.cos(a) * 0.05;
-    l.rotation.x = -Math.sin(a) * 0.05;
+  const r = radius > 0 ? radius : Math.min(0.18, Math.max(0.13, seatH * 0.28));
+  // 坐垫：上软下硬（金属托底），边缘收圆
+  cyl(parent, r, r * 0.98, 0.055, seatMat, cx, seatH, cz, 24);
+  cyl(parent, r * 0.94, r * 0.82, 0.026, legMat, cx, seatH - 0.04, cz, 24);
+  // 四条细腿，微微外撇
+  for (let i = 0; i < 4; i += 1) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const sx = Math.cos(a);
+    const sz = Math.sin(a);
+    const l = cyl(parent, 0.011, 0.016, seatH * 0.92, legMat,
+      cx + sx * r * 0.64, seatH * 0.46 - 0.02, cz + sz * r * 0.64, 8);
+    l.rotation.z = sx * 0.07;
+    l.rotation.x = -sz * 0.07;
+  }
+  // 脚踏圈：半高位置一圈细金属环
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 0.74, 0.008, 8, 24), legMat);
+  ring.rotation.x = Math.PI / 2;
+  ring.position.set(cx, seatH * 0.34, cz);
+  ring.castShadow = true;
+  ring.receiveShadow = true;
+  parent.add(ring);
+}
+
+/**
+ * 软包餐椅：软垫坐面 + 微微后仰的弧形靠背 + 四条外撇细腿，正面朝 +Z。
+ * 餐桌、圆餐桌自带的四把椅子都走这套，不再是平板凳拼出来的方块椅。
+ */
+function diningChair(
+  parent: THREE.Object3D,
+  x: number,
+  z: number,
+  yaw: number,
+  seatH: number,
+  seatMat: Mat,
+  frameMat: Mat,
+  woodMat: Mat,
+): void {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = yaw;
+  parent.add(g);
+  const cw = 0.44;
+  const cd = 0.42;
+  // 坐垫：软包 + 底下一圈硬托
+  rbox(g, cw, 0.07, cd, seatMat, 0, seatH - 0.035, 0, 0.03);
+  rbox(g, cw * 0.96, 0.026, cd * 0.96, woodMat, 0, seatH - 0.078, 0, 0.018);
+  // 靠背：上沿收圆的软包弧背，微微后仰，两根细背柱落在坐垫后沿
+  const back = new THREE.Group();
+  back.position.set(0, seatH, -cd / 2 + 0.035);
+  back.rotation.x = -0.12;
+  g.add(back);
+  rbox(back, cw * 0.96, 0.3, 0.055, seatMat, 0, 0.19, 0, 0.032);
+  rbox(back, cw * 0.82, 0.07, 0.075, seatMat, 0, 0.325, 0.006, 0.032);
+  for (const sx of [-1, 1]) box(back, 0.024, 0.26, 0.024, frameMat, sx * cw * 0.36, 0.11, -0.032);
+  // 四条微外撇细腿
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const l = cyl(g, 0.013, 0.021, seatH - 0.05, frameMat,
+      sx * (cw / 2 - 0.055), (seatH - 0.05) / 2, sz * (cd / 2 - 0.05), 8);
+    l.rotation.z = sx * 0.07;
+    l.rotation.x = -sz * 0.07;
   }
 }
 
 /**
  * 家具朝向只分「正面 / 反面」：不交换 W / D，只决定门、靠背、屏幕落在哪一侧。
- * 柜子、沙发、电视的正面在长边；床和马桶的正面在短边（床尾 / 马桶前沿）。
+ * 柜子、沙发、电视的正面在长边；床、马桶、蹲便器、洗烘套装、扫地机基站的正面在短边
+ * （床尾 / 马桶前沿 / 蹲坑前端 / 舱门面 / 基站正面）。
  */
 function furnitureOrientation(kind: string, w: number, d: number, flipped: boolean) {
-  const frontOnShortSide = kind === 'Bed' || kind === 'Toilet';
+  const frontOnShortSide =
+    kind === 'Bed' ||
+    kind === 'Toilet' ||
+    kind === 'SquatToilet' ||
+    kind === 'WasherDryerStack' ||
+    kind === 'RobotVacuum';
   const longAxisIsX = w >= d;
   const widthAxisIsX = frontOnShortSide ? !longAxisIsX : longAxisIsX;
   const width = widthAxisIsX ? w : d;
@@ -159,6 +305,8 @@ function isWallMounted(f: PlanFurniture): boolean {
     case 'WallCabinet':
     case 'MirrorCabinet':
     case 'ShowerHead':
+    // 洞洞板是挂墙件：离地高度跟层高走
+    case 'Pegboard':
     // 风管机、灯带是贴顶的：层高一改就跟着上下走，不会被留在半空
     case 'CeilingAc':
     case 'LightStrip':
@@ -205,9 +353,15 @@ export function buildFurniture(
   // 默认高度又被 1.6 m 下限顶到墙外，而 3D 是按设定层高（2.7 m）拉墙的，直接用 Z 会悬在半空。
   // 只要存的高度到过户型墙顶，就直接贴到 3D 墙顶下沿。
   const flushTop = isFlushCeiling(f.Kind) && planTop > 0.5 && (f.Z || 0) >= planTop - 0.12;
-  // 挂墙件的安装高度也跟着层高走，但别顶穿墙顶（层高压到 1m 时空调得跟着往下缩）
+  // 挂墙件的安装高度也跟着层高走，但别顶穿墙顶（层高压到 1m 时空调得跟着往下缩）。
+  // 洞洞板、吊灯例外：它们存的是真实米数（编辑器按 3D 层高算的），再乘一次剖切比例就会被压回半空。
+  const storedMount = f.Kind === 'Pegboard' || f.Kind === 'PendantLamp'
+    ? (f.Z || 0)
+    : flushTop
+      ? wallHeight - H
+      : (f.Z || 0) * verticalScale;
   const mountZ = isWallMounted(f)
-    ? Math.max(0, Math.min(flushTop ? wallHeight - H : (f.Z || 0) * verticalScale, wallHeight - H))
+    ? Math.max(0, Math.min(storedMount, wallHeight - H))
     : f.Z || 0;
   group.position.set(f.X + f.W / 2, mountZ, f.Y + f.D / 2);
   // 默认朝向 + 编辑器里转的角度一起算：和 2D 平面上的姿态保持一致
@@ -216,7 +370,11 @@ export function buildFurniture(
 
   // 绑了设备点位的灯具自带一份灯泡和灯罩材质：开关只动这一件，
   // 不会把全屋的灯一起点亮或熄灭，夜里关掉的灯罩也不会自己发亮。
-  const boundLamp = LAMP_KINDS.has(f.Kind) && Boolean(f.DeviceId);
+  // 洞洞板的边框灯带也算一件灯：开了边框灯带才跟设备走。
+  const lampLike = LAMP_KINDS.has(f.Kind)
+    || (f.Kind === 'Pegboard' && Boolean(f.EdgeLight))
+    || f.Kind === 'PcCase';
+  const boundLamp = lampLike && Boolean(f.DeviceId);
   const bulbMat = boundLamp ? mats.bulb.clone() : mats.bulb;
   const shadeMat = boundLamp ? mats.lampShade.clone() : mats.lampShade;
   if (boundLamp) {
@@ -383,6 +541,28 @@ export function buildFurniture(
       break;
     }
 
+    case 'BeanBag': {
+      // 懒人沙发：摊在地上的软豆袋，没有硬框架——一大团坐垫 + 后侧鼓起来的靠背，
+      // 前面再搭一块坐垫压出陷下去的坐窝。
+      const r = Math.min(W, D) * 0.5;
+      const bodyH = H * 0.94;
+      // 主豆袋：压扁的球体，底面贴地
+      const bag = put(group, new THREE.SphereGeometry(r, 26, 18), soft, 0, bodyH * 0.46, 0);
+      bag.scale.set(1, bodyH / (2 * r), 1);
+      // 后侧鼓起来的靠背
+      const back = put(group, new THREE.SphereGeometry(r * 0.72, 22, 16), soft, 0, bodyH * 0.62, -D * 0.2);
+      back.scale.set(1.02, 1.05, 0.9);
+      // 坐窝：前面一块浅色软垫，压低一点，看出是坐进去的
+      const seat = put(group, new THREE.SphereGeometry(r * 0.66, 22, 16), cloth, 0, bodyH * 0.5, D * 0.12);
+      seat.scale.set(1, 0.42, 1);
+      // 两侧鼓边
+      for (const sx of [-1, 1]) {
+        const side = put(group, new THREE.SphereGeometry(r * 0.4, 18, 12), cloth, sx * r * 0.66, bodyH * 0.42, D * 0.02);
+        side.scale.set(0.7, 0.95, 1.1);
+      }
+      break;
+    }
+
     case 'Sofa': {
       const baseH = H * 0.32;
       rbox(group, W, baseH, D, soft, 0, baseH / 2, 0, 0.06);
@@ -413,11 +593,41 @@ export function buildFurniture(
     }
 
     case 'CoffeeTable': {
-      rbox(group, W, 0.055, D, paleWood, 0, H, 0, 0.02);
-      box(group, W * 0.86, 0.025, D * 0.82, paleWood, 0, H * 0.36, 0);
-      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-        leg(group, dark, sx * (W / 2 - 0.06), sz * (D / 2 - 0.06), H, 0.02);
+      // 意式椭圆茶几：大椭圆白岩板台面，下沿压一圈黄铜收边；底下是竖纹椭圆鼓座，
+      // 台面和鼓座之间只靠一根内缩细颈托住，留出一道悬浮阴影缝。
+      // 台面留白，什么都不放。
+      const topT = 0.05;
+      const rx = W / 2;
+      const rz = D / 2;
+      const brass = mats.plastic('#c7a873');
+      // 台面：椭圆白岩板
+      const slab = cyl(group, 1, 1, topT, white, 0, H - topT / 2, 0, 48);
+      slab.scale.set(rx, 1, rz);
+      // 台面下沿一圈黄铜收边（比台面略大一圈的薄椭圆盘）
+      const trim = cyl(group, 1, 1, 0.016, brass, 0, H - topT - 0.006, 0, 48);
+      trim.scale.set(rx * 1.012, 1, rz * 1.012);
+      // 悬浮缝里的内缩连接颈
+      const neckH = Math.max(0.05, H * 0.14);
+      const neck = cyl(group, 1, 1, neckH, mats.plastic('#3f444d'), 0, H - topT - neckH / 2, 0, 36);
+      neck.scale.set(rx * 0.46, 1, rz * 0.46);
+      // 竖纹椭圆鼓座：深色芯 + 一圈浅木竖条，上下各压一圈黄铜沿
+      const drumH = Math.max(0.08, H - topT - neckH + 0.02);
+      const drumRx = rx * 0.6;
+      const drumRz = rz * 0.6;
+      const drum = cyl(group, 1, 1, drumH, mats.plastic('#454a53'), 0, drumH / 2, 0, 40);
+      drum.scale.set(drumRx, 1, drumRz);
+      const ribs = 44;
+      for (let i = 0; i < ribs; i += 1) {
+        const a = (i / ribs) * Math.PI * 2;
+        cyl(group, 0.013, 0.013, drumH * 0.96, paleWood,
+          Math.cos(a) * drumRx * 1.012, drumH / 2, Math.sin(a) * drumRz * 1.012, 8);
       }
+      const rimTop = cyl(group, 1, 1, 0.016, brass, 0, drumH - 0.008, 0, 44);
+      rimTop.scale.set(drumRx * 1.04, 1, drumRz * 1.04);
+      const rimBot = cyl(group, 1, 1, 0.02, brass, 0, 0.01, 0, 44);
+      rimBot.scale.set(drumRx * 1.05, 1, drumRz * 1.05);
+
+      // 台面摆件：桌面留白，什么都不放
       break;
     }
 
@@ -465,16 +675,12 @@ export function buildFurniture(
       // 官方餐厅视图里餐椅是标配；户型数据没有单列椅子，这里按餐桌尺寸补四把。
       // 属性里选了「不放凳子」时只留一张桌子。
       if (f.WithSeats !== false) {
-        const chairW = 0.42;
-        const chairD = 0.42;
+        const chairD = 0.44;
+        const seatH = 0.45;
         for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
           const cx = sx * W * 0.3;
-          const cz = sz * (D / 2 + chairD / 2 + 0.2);
-          rbox(group, chairW, 0.05, chairD, paleWood, cx, 0.44, cz, 0.025);
-          rbox(group, chairW, 0.42, 0.045, wood, cx, 0.65, cz + sz * chairD * 0.4, 0.02);
-          for (const lx of [-1, 1]) for (const lz of [-1, 1]) {
-            leg(group, dark, cx + lx * (chairW / 2 - 0.04), cz + lz * (chairD / 2 - 0.04), 0.42, 0.016);
-          }
+          const cz = sz * (D / 2 + chairD / 2 + 0.16);
+          diningChair(group, cx, cz, sz > 0 ? Math.PI : 0, seatH, cloth, dark, wood);
         }
       }
       break;
@@ -491,69 +697,116 @@ export function buildFurniture(
       cyl(group, colR, colR * 1.16, colH, wood, 0, colH / 2, 0, 18);
       cyl(group, colR * 3.1, colR * 3.4, 0.03, wood, 0, 0.015, 0, 28);
       if (f.WithSeats !== false) {
-        const chairW = 0.42;
-        const chairD = 0.42;
-        const seatH = 0.44;
+        const chairD = 0.44;
+        const seatH = 0.45;
         // 椅面前沿塞进桌沿下面一点，俯视看着是一圈围坐，不是四张凳子杵在远处
         const ring = topR + chairD * 0.12;
         for (let i = 0; i < 4; i += 1) {
           const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-          const chair = new THREE.Group();
-          chair.position.set(Math.cos(a) * ring, 0, Math.sin(a) * ring);
-          chair.rotation.y = Math.PI / 2 - a;
-          group.add(chair);
-          rbox(chair, chairW, 0.05, chairD, paleWood, 0, seatH, 0, 0.025);
-          rbox(chair, chairW, 0.42, 0.045, wood, 0, seatH + 0.21, chairD / 2 - 0.03, 0.02);
-          for (const lx of [-1, 1]) for (const lz of [-1, 1]) {
-            leg(chair, dark, lx * (chairW / 2 - 0.04), lz * (chairD / 2 - 0.04), seatH - 0.02, 0.016);
-          }
+          diningChair(group, Math.cos(a) * ring, Math.sin(a) * ring, Math.PI * 1.5 - a, seatH, cloth, dark, wood);
         }
       }
       break;
     }
 
     case 'KitchenIsland': {
-      // 中岛台：柜体 + 外挑台面，正面按宽度分门；带凳子时在长边外摆几张吧凳。
-      const bodyH = Math.max(0.1, H - 0.04);
-      rbox(group, W, bodyH, D, paleWood, 0, bodyH / 2, 0, 0.03);
-      box(group, W + 0.06, 0.04, D + 0.06, white, 0, H - 0.02, 0);
-      // 带吧凳时坐人的是 +Z 这一面，柜门让到背面，坐那边留一整块净台面
+      // 中岛台：白色岩板台面 + 两端落地瀑布边；两条长边都做镂空——台面两侧外挑、
+      // 底下各让出一段腿位，柜体收在中间，柜体两面都贴竖条木饰面；台面不放别的东西，一侧外摆吧凳。
+      const topT = 0.045;
+      const bodyH = Math.max(0.1, H - topT);
       const seated = f.WithSeats !== false && H > 0.45;
-      const face = seated ? -1 : 1;
-      const doors = Math.max(1, Math.min(6, Math.round(W / 0.6)));
-      const dw = (W - 0.08) / doors;
-      for (let i = 0; i < doors; i += 1) {
-        box(group, dw - 0.02, bodyH * 0.72, 0.012, panel, -W / 2 + 0.04 + dw * (i + 0.5), bodyH * 0.45, face * (D / 2 + 0.006));
+      const knee = 0.24;
+      const bodyD = Math.max(0.24, D - knee * 2);
+      const bodyZ = 0;
+
+      // 柜体（两条长边都往里收，前后各让出一段腿位）+ 台面外挑 + 两端瀑布边
+      rbox(group, W - 0.02, bodyH, bodyD, paleWood, 0, bodyH / 2, bodyZ, 0.02);
+      box(group, W + 0.06, topT, D + 0.06, white, 0, H - topT / 2, 0);
+      for (const sx of [-1, 1]) {
+        box(group, 0.045, H, D + 0.06, white, sx * (W / 2 + 0.0075), H / 2, 0);
       }
+      // 两侧外挑台面的下沿各一道细白收边
+      box(group, W, 0.03, 0.03, white, 0, H - topT - 0.015, D / 2 + 0.012);
+      box(group, W, 0.03, 0.03, white, 0, H - topT - 0.015, -D / 2 - 0.012);
+
+      // 柜体两面都做竖条木饰面：一排半圆木条，远看是细密竖纹
+      const slatR = 0.016;
+      const pitch = 0.05;
+      const count = Math.max(3, Math.floor((W - 0.12) / pitch));
+      const slatH = bodyH * 0.94;
+      for (let i = 0; i < count; i += 1) {
+        const sx = -W / 2 + 0.06 + pitch * (i + 0.5);
+        cyl(group, slatR, slatR, slatH, wood, sx, slatH / 2 + 0.01, bodyD / 2 + 0.004, 10);
+        cyl(group, slatR, slatR, slatH, wood, sx, slatH / 2 + 0.01, -bodyD / 2 - 0.004, 10);
+      }
+
+      // 台面留白：水槽、龙头一概不要，整块岩板干干净净。
       if (seated) {
         const seats = W > 1.7 ? 3 : 2;
         const seatH = Math.min(0.68, H - 0.16);
         for (let i = 0; i < seats; i += 1) {
-          stoolAt(group, -W / 2 + (W * (i + 0.5)) / seats, D / 2 + 0.3, seatH, cloth, wood);
+          // 吧凳推进外挑的腿位里一点，俯视是一圈靠着岛台的坐席
+          stoolAt(group, -W / 2 + (W * (i + 0.5)) / seats, D / 2 + 0.2, seatH, cloth, dark);
         }
       }
       break;
     }
 
     case 'Stool': {
-      cyl(group, W * 0.46, W * 0.42, H * 0.12, cloth, 0, H * 0.94, 0, 20);
-      for (let i = 0; i < 3; i += 1) {
-        const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
-        const x = Math.cos(a) * W * 0.3;
-        const z = Math.sin(a) * D * 0.3;
-        const l = cyl(group, 0.016, 0.02, H * 0.9, wood, x, H * 0.45, z, 8);
-        l.rotation.z = Math.cos(a) * 0.06;
-        l.rotation.x = -Math.sin(a) * 0.06;
-      }
+      // 餐凳 / 吧凳：双层圆软包坐面 + 四根细腿 + 一圈脚踏
+      stoolAt(group, 0, 0, H * 0.95, cloth, dark, Math.min(W, D) * 0.46);
       break;
     }
 
     case 'Chair': {
-      rbox(group, W, 0.055, D, cloth, 0, H * 0.55, 0, 0.02);
-      rbox(group, W, H * 0.42, 0.045, cloth, 0, H * 0.77, D / 2 - 0.02, 0.02);
-      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-        leg(group, wood, sx * (W / 2 - 0.05), sz * (D / 2 - 0.05), H * 0.55, 0.018);
+      // 电竞椅：五星脚带轮子 + 气压杆 + 加厚坐垫和两侧护翼 + 高靠背（带护翼、头枕、腰靠）。
+      // 老户型里椅子 H 记的是椅背高度（0.45 左右），按真实电竞椅比例托个下限，别压成小板凳。
+      const chH = Math.max(H, 0.95);
+      const seatH = chH * 0.47;
+      const backH = chH - seatH;
+      const w = Math.max(0.42, W);
+      const d = Math.max(0.42, D);
+      const frameDark = mats.plastic('#33373f');
+      const accent = mats.plastic('#4c5563');
+      // 五星脚 + 轮子
+      const footR = Math.min(0.32, Math.max(0.24, w * 0.52));
+      for (let i = 0; i < 5; i += 1) {
+        const a = (i / 5) * Math.PI * 2;
+        const spoke = box(group, 0.045, 0.03, footR, frameDark,
+          Math.cos(a) * footR * 0.5, 0.075, Math.sin(a) * footR * 0.5);
+        spoke.rotation.y = Math.PI / 2 - a;
+        put(group, new THREE.SphereGeometry(0.028, 10, 8), frameDark,
+          Math.cos(a) * footR, 0.03, Math.sin(a) * footR);
       }
+      // 气压杆 + 底座套筒
+      cyl(group, 0.032, 0.042, Math.max(0.05, seatH - 0.09), metal, 0, 0.09 + Math.max(0.05, seatH - 0.09) / 2, 0, 16);
+      cyl(group, 0.04, 0.05, 0.06, frameDark, 0, Math.max(0.07, seatH - 0.13), 0, 16);
+      // 坐垫 + 两侧护翼
+      rbox(group, w * 0.84, 0.1, d * 0.8, cloth, 0, seatH - 0.05, d * 0.04, 0.045);
+      for (const sx of [-1, 1]) {
+        rbox(group, w * 0.14, 0.075, d * 0.74, soft, sx * w * 0.4, seatH + 0.012, d * 0.04, 0.035);
+      }
+      // 扶手
+      for (const sx of [-1, 1]) {
+        box(group, 0.028, 0.2, 0.1, frameDark, sx * w * 0.45, seatH + 0.04, -d * 0.04);
+        rbox(group, w * 0.1, 0.032, d * 0.5, frameDark, sx * w * 0.46, seatH + 0.15, d * 0.02, 0.016);
+      }
+      // 靠背：微微后仰的高靠背 + 两侧护翼 + 头枕 + 腰靠
+      const back = new THREE.Group();
+      back.position.set(0, seatH - 0.02, -d * 0.32);
+      back.rotation.x = -0.1;
+      group.add(back);
+      rbox(back, w * 0.7, backH, 0.09, soft, 0, backH / 2, 0, 0.055);
+      for (const sx of [-1, 1]) {
+        rbox(back, w * 0.14, backH * 0.58, 0.13, cloth, sx * w * 0.37, backH * 0.42, 0.045, 0.045);
+      }
+      rbox(back, w * 0.84, 0.1, 0.11, cloth, 0, backH - 0.04, 0, 0.045);
+      // 头枕
+      rbox(back, w * 0.38, 0.12, 0.08, cloth, 0, backH - 0.16, 0.09, 0.04);
+      // 腰靠
+      rbox(back, w * 0.5, 0.1, 0.06, cloth, 0, backH * 0.3, 0.08, 0.03);
+      // 靠背中间一条深色赛博饰条
+      box(back, w * 0.1, backH * 0.34, 0.012, accent, 0, backH * 0.62, 0.05);
       break;
     }
 
@@ -641,16 +894,20 @@ export function buildFurniture(
     }
 
     case 'CeilingAc': {
-      // 风管机：贴吊顶的一条薄机箱，底面沿整条长边开出一条通长出风口，
-      // 风口内一片导风叶片；不再用几片小格栅拼，俯视 / 仰视都能一眼看出是出风口。
+      // 风管机：贴吊顶的一条薄长机箱，正面下缘一条通长出风口 + 导风叶片，
+      // 底面再压一条深色风口面，从正面和仰角都能看见风口。
       const bodyH = Math.max(0.14, H);
       rbox(group, W, bodyH, D, white, 0, bodyH / 2, 0, 0.015);
       const outletW = W * 0.94;
-      const outletD = Math.max(0.05, D * 0.4);
-      // 通长出风口：贴在机箱底面朝前一段，深色风口面
-      box(group, outletW, 0.008, outletD, dark, 0, 0.004, D * 0.18);
-      // 风口内一片导风叶片，顺着出风口通长铺开
-      box(group, outletW * 0.92, 0.005, outletD * 0.28, metal, 0, 0.006, D * 0.18);
+      const outletH = Math.max(0.045, bodyH * 0.34);
+      const outletY = outletH * 0.62;
+      // 正面出风口：深色风口面压出机箱正面下缘
+      box(group, outletW, outletH, 0.014, dark, 0, outletY, D / 2 + 0.004);
+      // 导风叶片：风口里两道通长浅色叶片
+      box(group, outletW * 0.96, 0.008, 0.02, metal, 0, outletY + outletH * 0.22, D / 2 + 0.009);
+      box(group, outletW * 0.96, 0.008, 0.02, metal, 0, outletY - outletH * 0.24, D / 2 + 0.009);
+      // 底面回风：机箱下方一条深色风口面（露出机箱底面）
+      box(group, outletW, 0.008, D * 0.5, dark, 0, -0.004, -D * 0.06);
       break;
     }
 
@@ -660,6 +917,71 @@ export function buildFurniture(
       box(group, W, h, Math.max(0.02, D), white, 0, h / 2, 0);
       // 发光面压在壳体下沿外面：塞在壳体里从任何角度看都只是一条白壳，看不见亮线
       box(group, W * 0.985, 0.01, Math.max(0.014, D * 0.85), bulbMat, 0, -0.005, 0);
+      break;
+    }
+
+    case 'Pegboard': {
+      // 洞洞板：挂墙的一块薄板 + 细边框，板面密排小孔；开了边框灯带就沿板边亮一圈。
+      // 板面分白、黑两种：黑板的边框压深一档，孔用浅一点的灰才看得出孔位。
+      const t = Math.max(0.015, Math.min(D, 0.06));
+      const boardZ = t / 2;
+      const boardMat = f.DarkBoard ? mats.plastic('#23262c') : white;
+      const trimMat = f.DarkBoard ? mats.plastic('#3a3f48') : paleWood;
+      const holeColor = f.DarkBoard ? '#5b6270' : '#4a5060';
+      rbox(group, W, H, t, boardMat, 0, H / 2, 0, 0.006);
+
+      const frameW = Math.min(0.035, Math.max(0.018, Math.min(W, H) * 0.04));
+      const frontZ = boardZ + 0.002;
+      box(group, W, frameW, 0.008, trimMat, 0, frameW / 2, frontZ);
+      box(group, W, frameW, 0.008, trimMat, 0, H - frameW / 2, frontZ);
+      box(group, frameW, Math.max(0.01, H - frameW * 2), 0.008, trimMat, -W / 2 + frameW / 2, H / 2, frontZ);
+      box(group, frameW, Math.max(0.01, H - frameW * 2), 0.008, trimMat, W / 2 - frameW / 2, H / 2, frontZ);
+
+      // 孔按 6 cm 间距密排：一块板几百个孔，实例化一次画完，逐帧不卡。
+      const pitch = 0.06;
+      const innerW = W - frameW * 2 - 0.04;
+      const innerH = H - frameW * 2 - 0.04;
+      const cols = Math.min(30, Math.floor(innerW / pitch));
+      const rows = Math.min(30, Math.floor(innerH / pitch));
+      if (cols > 0 && rows > 0) {
+        const radius = Math.min(0.012, Math.max(0.005, pitch * 0.16));
+        const holes = new THREE.InstancedMesh(
+          new THREE.CylinderGeometry(radius, radius, 0.008, 10),
+          mats.plastic(holeColor),
+          cols * rows,
+        );
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0));
+        const one = new THREE.Vector3(1, 1, 1);
+        const pos = new THREE.Vector3();
+        const startX = -(cols * pitch) / 2 + pitch / 2;
+        const startY = H / 2 - (rows * pitch) / 2 + pitch / 2;
+        let n = 0;
+        for (let i = 0; i < cols; i += 1) {
+          for (let j = 0; j < rows; j += 1) {
+            pos.set(startX + i * pitch, startY + j * pitch, frontZ + 0.004);
+            m.compose(pos, q, one);
+            holes.setMatrixAt(n, m);
+            n += 1;
+          }
+        }
+        holes.instanceMatrix.needsUpdate = true;
+        holes.castShadow = false;
+        holes.receiveShadow = false;
+        // 实例化几何的包围球不会自动跟着矩阵走，关掉视锥剔除，转到侧面也不会整片孔消失
+        holes.frustumCulled = false;
+        group.add(holes);
+      }
+
+      // 边框灯带：沿板面四周一圈细灯管，压在边框前方，亮起来像一圈描边
+      if (f.EdgeLight) {
+        const lt = 0.014;
+        const lz = boardZ + lt;
+        box(group, W + lt, lt, lt, bulbMat, 0, H - lt / 2, lz);
+        box(group, W + lt, lt, lt, bulbMat, 0, lt / 2, lz);
+        box(group, lt, Math.max(lt, H - lt), lt, bulbMat, -W / 2 + lt / 2, H / 2, lz);
+        box(group, lt, Math.max(lt, H - lt), lt, bulbMat, W / 2 - lt / 2, H / 2, lz);
+      }
       break;
     }
 
@@ -704,13 +1026,30 @@ export function buildFurniture(
     }
 
     case 'SquatToilet': {
-      // 蹲便器：贴地一块薄体 + 中间一个下沉的椭圆坑
-      const h = Math.max(0.06, H);
-      rbox(group, W, h, D, mats.porcelain, 0, h / 2, 0, 0.02);
-      const pit = cyl(group, Math.min(W * 0.3, D * 0.24), Math.min(W * 0.3, D * 0.24), h * 0.6, dark, 0, h * 0.55, D * 0.06, 24);
-      pit.scale.z = 1.45;
-      // 后沿的平台位置留给水阀
-      box(group, W * 0.6, 0.012, 0.02, metal, 0, h + 0.004, -D / 2 + 0.04);
+      // 蹲便器：一块方形陶瓷踏板，中央向下收成长椭圆蹲坑，
+      // 左右踏面各一排防滑横纹，坑后端留一个深的排水口（照参考图）。
+      const t = 0.05;
+      const porcelain = mats.porcelain;
+      rbox(group, W, t, D, porcelain, 0, t / 2, 0, 0.012);
+
+      // 左右踏面防滑横纹
+      for (const sx of [-1, 1]) {
+        for (let i = 0; i < 8; i += 1) {
+          box(group, W * 0.22, 0.006, 0.014, mats.plastic('#c2cbd5'),
+            sx * W * 0.32, t + 0.001, -D * 0.33 + (D * 0.66 * i) / 7);
+        }
+      }
+
+      // 坑沿 → 内壁 → 坑底：一层层薄椭圆叠在板面上，从上面看就是向下收的坡
+      const bowlZ = D * 0.04;
+      const outer = cyl(group, W * 0.3, W * 0.3, 0.004, mats.plastic('#e8edf2'), 0, t + 0.002, bowlZ, 32);
+      outer.scale.z = 1.65;
+      const wall = cyl(group, W * 0.25, W * 0.25, 0.004, mats.plastic('#c9d2db'), 0, t + 0.0045, bowlZ, 32);
+      wall.scale.z = 1.55;
+      const pit = cyl(group, W * 0.2, W * 0.2, 0.004, mats.plastic('#9aa5b1'), 0, t + 0.007, bowlZ, 28);
+      pit.scale.z = 1.5;
+      // 后端深色排水口
+      cyl(group, W * 0.07, W * 0.07, 0.005, dark, 0, t + 0.0095, bowlZ - D * 0.26, 20);
       break;
     }
 
@@ -729,27 +1068,202 @@ export function buildFurniture(
     }
 
     case 'Fridge': {
-      rbox(group, W, H, D, white, 0, H / 2, 0, 0.035);
-      // 无把手：只留上下门之间的一道缝
-      box(group, W + 0.006, 0.012, D + 0.006, dark, 0, H * 0.62, 0);
+      // 十字门冰箱：上面对开两扇冷藏门，下面对开两扇冷冻门，正面一道竖缝 + 一道横缝。
+      rbox(group, W, H, D, white, 0, H / 2, 0, 0.04);
+      const gap = 0.01;
+      const splitY = H * 0.58;
+      const doorT = 0.018;
+      const halfW = (W - gap) / 2;
+      const upH = splitY - gap / 2 - 0.012;
+      const loH = H - splitY - gap / 2 - 0.012;
+      const dz = D / 2 + doorT / 2 - 0.004;
+      for (const sx of [-1, 1]) {
+        rbox(group, halfW, upH, doorT, white, sx * (gap / 2 + halfW / 2), H - upH / 2 - 0.012, dz, 0.02);
+        rbox(group, halfW, loH, doorT, white, sx * (gap / 2 + halfW / 2), loH / 2 + 0.012, dz, 0.02);
+      }
+      // 十字门缝压深（无把手：两扇门纯平，只留十字缝）
+      box(group, gap * 1.3, H - 0.03, 0.008, dark, 0, H / 2, D / 2 + 0.003);
+      box(group, W - 0.04, gap * 1.2, 0.008, dark, 0, splitY, D / 2 + 0.003);
+      break;
+    }
+
+    case 'ComputerDesk': {
+      // 升降电脑桌：薄桌面 + 两侧两副升降立柱与落地脚，中间一道横梁，桌下留空、不带抽屉。
+      const topT = 0.03;
+      const legX = Math.max(0.18, W / 2 - 0.11);
+      const colW = 0.07;
+      const footH = 0.05;
+      const underH = Math.max(0.3, H - topT);
+      rbox(group, W, topT, D, paleWood, 0, H - topT / 2, 0, 0.012);
+      // 桌面下沿一道压深收边，看出是薄板
+      box(group, W * 0.985, 0.012, D * 0.985, mats.plastic('#cfd6dd'), 0, H - topT - 0.004, 0);
+      for (const sx of [-1, 1]) {
+        const x = sx * legX;
+        // 落地脚：前后伸出的扁铁
+        rbox(group, colW * 1.3, footH, D * 0.7, metal, x, footH / 2, 0, 0.012);
+        // 外套筒
+        rbox(group, colW, underH * 0.55, colW * 0.85, metal, x, footH * 0.8 + underH * 0.275, 0, 0.01);
+        // 内升降柱
+        rbox(group, colW * 0.6, underH * 0.52, colW * 0.58, mats.metalDark, x, H - topT * 1.4 - underH * 0.26, 0, 0.008);
+        // 立柱顶端的电机盒
+        rbox(group, colW * 1.5, 0.09, colW * 1.5, mats.plastic('#3c424b'), x, H - topT - 0.05, 0, 0.014);
+      }
+      // 底部横梁：两副立柱腿之间的连接管
+      box(group, Math.max(0.1, legX * 2 - colW), 0.05, 0.05, metal, 0, footH + 0.05, 0);
+      // 桌面下沿的升降控制板
+      rbox(group, 0.2, 0.036, 0.06, dark, W * 0.26, H - topT - 0.032, D / 2 - 0.1, 0.012);
+      break;
+    }
+
+    case 'PcCase': {
+      // 海景房电脑主机：白色铝框 + 正面和侧面两块透光玻璃，里面一圈风扇灯。
+      // 风扇环用 bulbMat 自发光：绑了设备点位时 bulbMat 是克隆件，设备开着才亮；不绑就常亮。
+      const w = Math.max(0.3, W);
+      const d = Math.max(0.24, D);
+      const h = Math.max(0.3, H);
+      const shellWhite = mats.plastic('#eef1f6');
+      const innerDark = mats.plastic('#3a3f48');
+      const footH = 0.035;
+      const y0 = footH;
+      const boxH = h - footH;
+      // 四个橡胶脚垫
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        cyl(group, 0.02, 0.024, footH, mats.plastic('#2c3038'),
+          sx * (w / 2 - 0.05), footH / 2, sz * (d / 2 - 0.05), 12);
+      }
+      // 顶板、底板、后背板、左侧板（白色）
+      rbox(group, w, 0.024, d, shellWhite, 0, y0 + 0.012, 0, 0.012);
+      rbox(group, w, 0.024, d, shellWhite, 0, h - 0.012, 0, 0.012);
+      box(group, w, boxH - 0.05, 0.014, shellWhite, 0, y0 + boxH / 2, -d / 2 + 0.007);
+      box(group, 0.014, boxH - 0.05, d, shellWhite, -w / 2 + 0.007, y0 + boxH / 2, 0);
+      // 正面（+Z）和右侧（+X）两块全景玻璃
+      box(group, w - 0.04, boxH - 0.07, 0.008, mats.glassSoft, 0, y0 + boxH / 2, d / 2 - 0.008);
+      box(group, 0.008, boxH - 0.07, d - 0.04, mats.glassSoft, w / 2 - 0.008, y0 + boxH / 2, 0);
+      // 四角立框（白色铝框）
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        box(group, 0.026, boxH, 0.026, shellWhite, sx * (w / 2 - 0.013), y0 + boxH / 2, sz * (d / 2 - 0.013));
+      }
+      // 底部电源仓盖板
+      rbox(group, w * 0.92, 0.07, d * 0.9, shellWhite, 0, y0 + 0.06, 0, 0.012);
+      // 主板（贴左侧板立着）+ CPU 冷头
+      box(group, 0.014, boxH * 0.64, d * 0.68, innerDark, -w / 2 + 0.04, y0 + boxH * 0.56, -d * 0.06);
+      box(group, 0.03, boxH * 0.18, 0.09, mats.metal, -w / 2 + 0.06, y0 + boxH * 0.62, -d * 0.02);
+      // 显卡：从主板探出来的横插长卡，朝玻璃那面贴一块浅色饰板
+      const gpuW = w * 0.62;
+      const gpuX = -w / 2 + 0.05 + gpuW / 2;
+      rbox(group, gpuW, 0.055, d * 0.72, mats.plastic('#dfe4ec'), gpuX, y0 + boxH * 0.34, 0, 0.012);
+      box(group, 0.012, 0.036, d * 0.5, innerDark, gpuX + gpuW / 2, y0 + boxH * 0.34, 0);
+      // 顶部冷排
+      box(group, w * 0.7, 0.04, d * 0.36, mats.plastic('#e4e8ee'), -w * 0.06, h - 0.05, -d * 0.14);
+
+      // 风扇：白色扇框 + 发光环 + 扇叶
+      const fanR = Math.min(0.058, Math.min(d, boxH) * 0.18);
+      const bladeMat = mats.plastic('#e9edf3');
+      const fan = (axis: 'x' | 'z', x: number, y: number, z: number) => {
+        const t = 0.026;
+        const frameCyl = cyl(group, fanR, fanR, t, mats.plastic('#f2f5fa'), x, y, z, 22);
+        const hub = cyl(group, fanR * 0.34, fanR * 0.34, t * 1.12, innerDark, x, y, z, 16);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(fanR * 0.8, fanR * 0.14, 8, 26), bulbMat);
+        ring.position.set(x, y, z);
+        ring.castShadow = false;
+        if (axis === 'z') {
+          frameCyl.rotation.x = Math.PI / 2;
+          hub.rotation.x = Math.PI / 2;
+        } else {
+          frameCyl.rotation.z = Math.PI / 2;
+          hub.rotation.z = Math.PI / 2;
+          ring.rotation.y = Math.PI / 2;
+        }
+        group.add(ring);
+        for (let i = 0; i < 5; i += 1) {
+          const a = (i / 5) * Math.PI * 2;
+          if (axis === 'z') {
+            const b = box(group, fanR * 0.52, fanR * 0.16, 0.006, bladeMat,
+              x + Math.cos(a) * fanR * 0.45, y + Math.sin(a) * fanR * 0.45, z);
+            b.rotation.z = a;
+          } else {
+            const b = box(group, 0.006, fanR * 0.16, fanR * 0.52, bladeMat,
+              x, y + Math.sin(a) * fanR * 0.45, z + Math.cos(a) * fanR * 0.45);
+            b.rotation.x = -a;
+          }
+        }
+      };
+      // 正面三把进风扇竖着排
+      for (let i = 0; i < 3; i += 1) {
+        fan('z', -w * 0.2, y0 + boxH * (0.26 + i * 0.25), d / 2 - 0.08);
+      }
+      // 侧面两把排风扇竖着排（透过侧玻璃看）
+      for (let i = 0; i < 2; i += 1) {
+        fan('x', w / 2 - 0.08, y0 + boxH * (0.36 + i * 0.32), -d * 0.06);
+      }
+      // 机顶一枚电源指示灯
+      box(group, w * 0.1, 0.006, 0.008, bulbMat, w * 0.3, h + 0.004, d / 2 - 0.03);
       break;
     }
 
     case 'Toilet': {
-      // 一体式智能马桶：底座 + 椭圆座体 + 一片很薄的后背板，
-      // 去掉老式水箱和装饰线，只留一条座圈灯，看着干净、智能。
-      rbox(group, W * 0.58, H * 0.26, D * 0.6, white, 0, H * 0.13, D * 0.05, 0.05);
-      const body = rbox(group, W * 0.72, H * 0.34, D * 0.66, white, 0, H * 0.3, D * 0.04, 0.12);
-      body.scale.z = 1.04;
-      // 座圈：一圈稍亮的薄环，中间留出内盆
-      const seat = cyl(group, W * 0.34, W * 0.3, 0.03, white, 0, H * 0.47, D * 0.07, 28);
-      seat.scale.z = 1.28;
-      const inner = cyl(group, W * 0.24, W * 0.2, 0.026, mats.porcelain, 0, H * 0.48, D * 0.07, 28);
-      inner.scale.z = 1.28;
-      // 薄背板贴着后墙，转角用大圆角，不再是一整块方水箱
-      rbox(group, W * 0.8, H * 0.6, D * 0.14, white, 0, H * 0.4, -D / 2 + D * 0.09, 0.05);
-      // 座圈灯：一条很细的暖光，夜里看得出这是台智能马桶
-      box(group, W * 0.34, 0.008, 0.008, mats.bulb, 0, H * 0.44, D * 0.07 + W * 0.3);
+      // 一体式智能马桶（照 ARROW 参考图）：真实马桶比例——总高约半米、机身比宽长得多。
+      // 老方案里存的 H 有 0.72 的（按柜子记的），直接照用会立成垃圾桶，这里按真实高度封顶；
+      // 深度不足时按宽度补长。座盖低、前脸大圆弧微微前倾；后部模块独立抬高、顶面斜盖深灰玻璃数显，
+      // 左后肩一枚金属大圆旋钮。没有外露水箱。
+      const porcelain = mats.porcelain;
+      const seam = mats.plastic('#454b55');
+      const rimMat = mats.plastic('#c9ced7');
+      const glassMat = mats.plastic('#4c525d');
+      const ledMat = mats.plastic('#eef4ff');
+      const th = Math.min(Math.max(H, 0.42), 0.55);
+      const tw = W;
+      const td = Math.max(D, W * 1.55);
+      const lidY = th * 0.74;
+
+      // 机身：D 形截面（前脸圆弧、后沿略方），底部内收、往上渐鼓，到座盖高度收口
+      loft(group, [
+        { s: 0.000, zf: 0.395, zb: -0.415, hw: 0.395 },
+        { s: 0.060, zf: 0.450, zb: -0.455, hw: 0.448 },
+        { s: 0.260, zf: 0.482, zb: -0.478, hw: 0.476 },
+        { s: 0.700, zf: 0.500, zb: -0.492, hw: 0.492 },
+        { s: 1.000, zf: 0.494, zb: -0.490, hw: 0.487 },
+      ], lidY, tw, td, porcelain, 56, 2.35);
+
+      // 座盖：薄盖板微微前倾（前沿略低），下压一圈深色细缝
+      const lidD = td * 0.60;
+      const lidZ = td * 0.185;
+      const seamG = roundedSlab(group, tw * 0.94, 0.012, lidD * 1.02, seam, 0, lidY + 0.006, lidZ, 2.35, 0.96);
+      seamG.rotation.x = 0.05;
+      const lidG = roundedSlab(group, tw * 0.92, 0.034, lidD, porcelain, 0, lidY + 0.028, lidZ, 2.35, 0.88);
+      lidG.rotation.x = 0.05;
+
+      // 后部模块：比机身略窄、独立抬到总高，前沿一道竖缝跟座盖分开
+      const modD = td * 0.34;
+      const modZ = -td * 0.325;
+      const modH = th - lidY + 0.055;
+      roundedSlab(group, tw * 0.965, modH, modD, porcelain, 0, th, modZ, 2.6, 0.9);
+      box(group, tw * 0.9, 0.01, 0.008, seam, 0, lidY + 0.012, modZ + modD / 2 + 0.004);
+
+      // 玻璃数显面板：盖在后模块顶面、向前倾斜，一圈细金属边框
+      const glassG = new THREE.Group();
+      glassG.position.set(0, th + 0.004, modZ + td * 0.01);
+      glassG.rotation.x = 0.16;
+      group.add(glassG);
+      roundedSlab(glassG, tw * 0.92, 0.018, modD * 0.98, rimMat, 0, 0.009, 0, 2.8, 0.9);
+      roundedSlab(glassG, tw * 0.885, 0.02, modD * 0.92, glassMat, 0, 0.012, 0, 2.8, 0.9);
+      // 简化白色数显：三小段数码管 + 一枚状态点
+      for (const dx of [-0.030, 0, 0.030]) {
+        box(glassG, 0.016, 0.003, 0.005, ledMat, dx, 0.024, -0.010);
+        box(glassG, 0.016, 0.003, 0.005, ledMat, dx, 0.024, 0.010);
+      }
+      cyl(glassG, 0.004, 0.004, 0.003, ledMat, 0.058, 0.024, 0, 10);
+
+      // 左后肩的微凸安装面 + 金属大圆旋钮
+      const knobY = th - modH * 0.45;
+      const knobZ = modZ;
+      rbox(group, 0.014, 0.09, 0.12, mats.plastic('#eef1f6'), -tw * 0.478, knobY, knobZ, 0.02);
+      const knobOuter = cyl(group, 0.030, 0.030, 0.018, metal, -tw * 0.492, knobY, knobZ, 24);
+      knobOuter.rotation.z = Math.PI / 2;
+      const knobInner = cyl(group, 0.020, 0.020, 0.024, mats.plastic('#e7ecf3'), -tw * 0.497, knobY, knobZ, 20);
+      knobInner.rotation.z = Math.PI / 2;
+      const knobDot = cyl(group, 0.007, 0.007, 0.026, metal, -tw * 0.499, knobY, knobZ, 16);
+      knobDot.rotation.z = Math.PI / 2;
       break;
     }
 
@@ -1034,6 +1548,41 @@ export function buildFurniture(
       break;
     }
 
+    case 'RobotVacuum': {
+      // 扫地机基站：深色塔式基站，正面一块拉丝金属面板和一条细指示灯，
+      // 底部向外伸出一块托板，扫地机收在塔身下面。
+      const shell = mats.plastic('#23262c');
+      const inner = mats.plastic('#2b2f36');
+      const towerD = Math.max(0.18, D * 0.7);
+      const towerBottom = 0.13;
+      const baseH = 0.03;
+      const towerH = Math.max(0.08, H - towerBottom);
+
+      // 底盘 + 进站坡板
+      rbox(group, W, baseH, D, shell, 0, baseH / 2, 0, 0.02);
+      box(group, W * 0.92, 0.012, D * 0.24, shell, 0, baseH + 0.008, D / 2 - D * 0.12);
+      // 塔体：贴后墙，底面留出让扫地机钻进去的空档
+      rbox(group, W * 0.98, towerH, towerD, shell, 0, towerBottom + towerH / 2, -D / 2 + towerD / 2, 0.05);
+      // 机顶浅色饰条
+      box(group, W * 0.9, 0.008, towerD * 0.82, mats.metal, 0, H - 0.004, -D / 2 + towerD / 2);
+      // 背面封板：塔身底下留的空档背面用整板封到地台，背面看过去不是悬空的
+      const sealH = Math.max(0.02, towerBottom - baseH + 0.01);
+      rbox(group, W * 0.98, sealH, towerD * 0.98, shell, 0, baseH + sealH / 2, -D / 2 + towerD / 2, 0.02);
+      // 正面金属面板
+      box(group, W * 0.8, towerH * 0.58, 0.008, inner, 0, towerBottom + towerH * 0.5, -D / 2 + towerD + 0.004);
+      // 面板上方的一条细指示灯
+      box(group, W * 0.14, 0.006, 0.004, mats.bulb, 0, towerBottom + towerH * 0.72, -D / 2 + towerD + 0.01);
+
+      // 扫地机：深色圆盘，前脸一块传感器窗，顶面一截激光雷达
+      const r = Math.max(0.09, Math.min(W * 0.45, D * 0.4));
+      const robotH = Math.min(0.08, H * 0.15);
+      const robotZ = D / 2 - r - 0.02;
+      cyl(group, r, r, robotH, shell, 0, baseH + robotH / 2, robotZ, 36);
+      box(group, r * 0.62, robotH * 0.36, 0.008, mats.screen, 0, baseH + robotH * 0.56, robotZ + r * 0.52);
+      cyl(group, r * 0.24, r * 0.24, 0.018, inner, 0, baseH + robotH + 0.009, robotZ, 20);
+      break;
+    }
+
     // ---------- 通用体块：没有专门模型时先摆个体量看比例 ----------
     case 'Box': {
       rbox(group, W, H, D, white, 0, H / 2, 0, 0.035);
@@ -1098,6 +1647,10 @@ export function buildFurniture(
     }
   }
 
+  // 棕 / 黑 / 白三档：给这一件家具的实色材质整体换成对应色系（玻璃、屏幕、灯罩、镜子、画保持原样）
+  const tone = f.Tone || 'Gray';
+  if (tone !== 'Gray') applyFurnitureTone(group, mats, tone);
+
   // 落地家具加一层柔和接触阴影，让白模也有“坐在地上”的重量感
   if ((f.Z || 0) < 0.02 && f.Kind !== 'Rug') {
     const shadow = new THREE.Mesh(
@@ -1111,4 +1664,25 @@ export function buildFurniture(
   }
 
   return group;
+}
+
+/**
+ * 单件家具换色：只动实色标准材质（布艺、木作、台面、柜门、机身、五金），
+ * 透明件、带贴图的画、会发光的屏幕 / 灯罩 / 灯泡、镜子都不参与。
+ */
+function applyFurnitureTone(group: THREE.Group, mats: Materials, tone: string): void {
+  group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+    let changed = false;
+    const next = list.map((mat) => {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
+      if (mat === mats.mirror || mat.transparent || mat.map) return mat;
+      if (mat.emissive.getHex() !== 0) return mat;
+      changed = true;
+      return mats.toned(mat, tone);
+    });
+    if (!changed) return;
+    obj.material = Array.isArray(obj.material) ? next : next[0];
+  });
 }

@@ -1954,6 +1954,8 @@ public partial class MainViewModel : ObservableObject
             _detailDevice.AcTargetTempSink = null;
             _detailDevice.BathTargetTempSink = null;
             _detailDevice.WaterHeaterTargetTempSink = null;
+            _detailDevice.CookingTargetTempSink = null;
+            _detailDevice.CookingKeepWarmTempSink = null;
             if (_curtainChannelHandler != null)
                 _detailDevice.CurtainChannelTargetEdited -= _curtainChannelHandler;
         }
@@ -1966,6 +1968,8 @@ public partial class MainViewModel : ObservableObject
         device.AcTargetTempSink = temp => _ = ApplyAcTargetTempAsync(device, temp);
         device.BathTargetTempSink = temp => _ = ApplyBathTargetTempAsync(device, temp);
         device.WaterHeaterTargetTempSink = temp => _ = ApplyWaterHeaterTargetTempAsync(device, temp);
+        device.CookingTargetTempSink = temp => _ = ApplyCookingTempAsync(device, false, temp);
+        device.CookingKeepWarmTempSink = temp => _ = ApplyCookingTempAsync(device, true, temp);
         _detailHandler = (_, e) =>
         {
             // 只读提示 / 虚拟按键都取决于规格解析结果：HasRemoteKeys 变了就要重算
@@ -2219,6 +2223,10 @@ public partial class MainViewModel : ObservableObject
                 if (waterTemp != null) query.Add((device.TargetDid, waterTemp.Siid, waterTemp.Piid));
             }
         }
+        // 电饭煲 / 电热水壶：工作状态、温度、剩余时间与控制参数一次读齐
+        if (device.CookingSchema is { Valid: true } cooking)
+            foreach (var (siid, piid) in cooking.PollKeys())
+                query.Add((device.TargetDid, siid, piid));
         // 路由器常用开关与连接状态：打开抽屉就立刻读一轮
         if (device.RouterSchema is { } router)
             foreach (var (siid, piid) in router.PollKeys())
@@ -2265,6 +2273,7 @@ public partial class MainViewModel : ObservableObject
             // 晾衣架高度 / 热水器目标水温与洗浴模式：同一批读数里一起回填
             device.ApplyAirerStates(map);
             device.ApplyWaterHeaterStates(map);
+            device.ApplyCookingStates(map);
             UpdateDrawerMetricTiles(device, map);
             // 打开抽屉这一批值里就带着有人状态与照度，先回填一次，不等下一拍轮询
             ApplySensorState(device, map);
@@ -2631,6 +2640,9 @@ public partial class MainViewModel : ObservableObject
             ((heater.HasTargetTemp && p.Siid == heater.TempSiid && p.Piid == heater.TempPiid) ||
              (heater.HasModes && p.Siid == heater.ModeSiid && p.Piid == heater.ModePiid)))
             return false;
+        // 电饭煲 / 电热水壶的状态读数与常用控制已在首屏面板里，高级设置不再重复
+        if (device.HasCookingPanel && device.CookingSchema is { } cooking && cooking.Covers(p))
+            return false;
 
         // 规格没给描述（Desc 退化成短名）的多是厂商内部参数（lock-state、light-mode-one），不铺面板
         if (p.Desc == p.Name) return false;
@@ -2690,6 +2702,10 @@ public partial class MainViewModel : ObservableObject
         // 浴霸的「停止 / 关闭浴霸」已经提升成顶部一键收尾按钮，高级设置里不再重复
         if (device.IsBathHeater && device.BathSchema is { HasStopAction: true } bath &&
             a.Siid == bath.StopSiid && a.Aiid == bath.StopAiid) return false;
+
+        // 电饭煲 / 电热水壶的开始 / 停止按钮已经在首屏面板里，动作格不再重复
+        if (device.HasCookingPanel && device.CookingSchema is { } cooking && cooking.CoversAction(a))
+            return false;
 
         // 开机/关机动作已提升成主电源卡（红外遥控器类），高级设置里不再重复列两枚按钮
         if (device.HasActionPower && a.Name is "turn-on" or "turn-off" or "power-on" or "power-off")

@@ -458,6 +458,7 @@
                                             IsVisible="{Binding IsCameraLive}" />
 
                         <ctl:CameraLoadingView IsVisible="{Binding IsCameraConnecting}"
+                                               Label="{Binding CameraLoadingLabel}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                         <StackPanel IsVisible="{Binding !IsCameraLive}" Spacing="12"
@@ -479,6 +480,15 @@
                                        TextWrapping="Wrap" TextAlignment="Center"
                                        IsVisible="{Binding CameraLiveError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                                        HorizontalAlignment="Center" />
+                            <!-- 打开失败且本机防火墙没放行取流组件：空态直接给一键放行 -->
+                            <Button Classes="SegBtn" Height="30" Padding="16,0"
+                                    Background="{DynamicResource Surface4Brush}"
+                                    HorizontalAlignment="Center"
+                                    IsVisible="{Binding ShowFirewallAllow}"
+                                    IsEnabled="{Binding !FirewallBusy}"
+                                    Content="一键放行防火墙"
+                                    Command="{Binding AllowFirewallCommand}"
+                                    ToolTip.Tip="放行 Windows 防火墙；被第三方安全软件拦着的，还要在它那里单独放行" />
                             <Button Classes="SegBtn" Height="34" Padding="18,0"
                                     Background="{DynamicResource Surface4Brush}"
                                     HorizontalAlignment="Center"
@@ -628,6 +638,12 @@
                               Stroke="#F2F4F8" StrokeThickness="1.4"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
+
+                    <!-- 自动关闭倒计时：贴在关闭键左侧，提醒这条提示会自己收掉 -->
+                    <TextBlock Text="{Binding AlertCountdown}" FontSize="11"
+                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,10,42,0"
+                               Foreground="#D3D6DF"
+                               IsVisible="{Binding AlertCountdown, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
                     <!-- 下沿一行：摄像头名字 · 时间与事件 + 查看详情 -->
                     <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="7" Margin="12,0,9,9"

@@ -419,6 +419,27 @@ export class Materials {
     return mat;
   }
 
+  /**
+   * 家具配色专用克隆：基于共享底材质按棕 / 黑 / 白改色，原材质不动，
+   * 同一档配色全屋共用一份，随材质库一起释放。
+   */
+  toned(base: THREE.MeshStandardMaterial, tone: string): THREE.MeshStandardMaterial {
+    const key = `tone:${tone}:${base.uuid}`;
+    const hit = this.cache.get(key);
+    if (hit) return hit as THREE.MeshStandardMaterial;
+    const clone = base.clone();
+    // 原材质上可能带着上一轮场景的昼夜缓存色，必须清掉，否则主题重排会把它拉回灰色
+    clone.userData = { ...base.userData, tone };
+    delete clone.userData.dayColor;
+    delete clone.userData.nightColor;
+    delete clone.userData.warmClone;
+    delete clone.userData.nightBaseEmissive;
+    applyToneColor(clone.color, tone);
+    this.cache.set(key, clone);
+    this.shared.add(clone);
+    return clone;
+  }
+
   private cachedStandard(
     prefix: string,
     color: THREE.Color,
@@ -436,6 +457,43 @@ export class Materials {
     this.shared.add(mat);
     return mat;
   }
+}
+
+/**
+ * 3D 里门扇的白（world.ts 的门面就差这一个色）：家具选「白」时按它取色，
+ * 白柜、白桌子、白坐面和门看上去是同一种白，不再比门发灰、发蓝。
+ */
+const DOOR_WHITE = new THREE.Color(0xe8edf3);
+const DOOR_WHITE_HSL = (() => {
+  const hsl = { h: 0, s: 0, l: 0 };
+  DOOR_WHITE.getHSL(hsl, THREE.SRGBColorSpace);
+  return hsl;
+})();
+
+/**
+ * 家具四档配色（棕 / 黑 / 白 / 灰）按明度关系重排：保留深浅层次，只换色相、饱和度和明暗区间。
+ * 灰 = 默认色板，不经过这里（保持原样）。
+ */
+function applyToneColor(color: THREE.Color, tone: string): void {
+  const hsl = { h: 0, s: 0, l: 0 };
+  color.getHSL(hsl, THREE.SRGBColorSpace);
+  const l = hsl.l;
+  if (tone === 'white') {
+    // 色相、饱和度直接取门色，明度贴着门白只按原材质深浅浮动一点点：
+    // 柜面 / 柜门 / 坐面之间仍分得出层次，整体是一眼的白。
+    hsl.h = DOOR_WHITE_HSL.h;
+    hsl.s = DOOR_WHITE_HSL.s;
+    hsl.l = DOOR_WHITE_HSL.l - (0.72 - Math.min(0.72, l)) * 0.06;
+  } else if (tone === 'black') {
+    hsl.h = 220 / 360;
+    hsl.s = 0.045;
+    hsl.l = Math.min(0.30, Math.max(0.035, l * 0.36));
+  } else if (tone === 'brown') {
+    hsl.h = 26 / 360;
+    hsl.s = 0.36 + (1 - l) * 0.12;
+    hsl.l = Math.min(0.72, Math.max(0.12, 0.08 + l * 0.62));
+  }
+  color.setHSL(hsl.h, hsl.s, hsl.l, THREE.SRGBColorSpace);
 }
 
 /** 玻璃墙垂直渐变：墙顶浓、墙脚淡，参考图那种磨砂玻璃盒的关键。 */

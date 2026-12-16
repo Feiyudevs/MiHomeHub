@@ -41,7 +41,7 @@ public partial class CameraWallVm : ObservableObject
         CameraPlayerHost.Changed += OnPlayerWindowChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         // 一屏都在「正在连接」多半是取流组件真被拦着：进大屏就先对一次，不用等每一格都失败
-        RefreshFirewallAllow();
+        InitFirewallAllow();
     }
 
     /// <summary>一屏里的每一路；顺序按用户在「布局」里排的，没排过的按「在线优先、再按名称」接在后面。</summary>
@@ -68,7 +68,7 @@ public partial class CameraWallVm : ObservableObject
 
     // ===== 防火墙放行 =====
 
-    /// <summary>防火墙里有规则真拦着取流组件：一屏都连不上，顶上给一条提示带一键放行。</summary>
+    /// <summary>防火墙还没放行取流组件：一屏都连不上，顶上给一条提示带一键放行。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowFirewallNotice))]
     private bool _firewallNeedAllow;
@@ -82,69 +82,50 @@ public partial class CameraWallVm : ObservableObject
 
     public bool ShowFirewallNotice => FirewallNeedAllow;
 
-    /// <summary>大屏判断需要放行：把每一格失败时的「放行」一起挂出来 / 收起。</summary>
-    partial void OnFirewallNeedAllowChanged(bool value)
-    {
-        foreach (var tile in Tiles) tile.FirewallAllowOffered = value;
-    }
-
-    /// <summary>等管理员确认期间，每一格的放行键一起置灰。</summary>
-    partial void OnFirewallBusyChanged(bool value)
-    {
-        foreach (var tile in Tiles) tile.FirewallBusy = value;
-    }
-
     /// <summary>提示条下面那行：不在放行流程里就给默认说明，放行中 / 失败才换成实际结果。</summary>
     public string FirewallHint => FirewallMessage.Length > 0
         ? FirewallMessage
         : "放行后这一屏会自动重连；被第三方安全软件拦着的，还得在它那里单独放行。";
 
-    private int _firewallCheckVersion;
-    private long _firewallFailureCheckedAt;
-    private bool _firewallFailureCheckedOnce;
+    private void InitFirewallAllow()
+    {
+        if (!PlatformInfo.IsWindows) return;
+        CameraFirewallAllow.Changed += OnFirewallAllowChanged;
+        SyncFirewallState();
+        // 一屏都在「正在连接」多半是取流组件真被拦着：进大屏先严格检查一次，不用等每一格都失败。
+        // 别的窗口已经挂出来的失败提示不在这里收回（keepOffer）。
+        CameraFirewallAllow.Refresh(offerOnFailure: false, keepOffer: true);
+    }
+
+    private void OnFirewallAllowChanged()
+    {
+        if (_disposed) return;
+        SyncFirewallState();
+    }
+
+    /// <summary>和全局放行状态对齐：每一格的「一键放行」读的都是这份状态，放行成功一起收起。</summary>
+    private void SyncFirewallState()
+    {
+        FirewallNeedAllow = CameraFirewallAllow.NeedAllow;
+        FirewallBusy = CameraFirewallAllow.Busy;
+        if (!FirewallNeedAllow) FirewallMessage = "";
+    }
 
     /// <summary>
     /// 格子因为取流失败停在提示上时再看一次：大屏开着之后才改防火墙、或者一开始没拦后来拦上的，
-    /// 也能自己把放行入口挂出来。第一次失败一定查——进大屏时那次严格检查可能刚跑过，
-    /// 不能被 3 秒节流挡掉；之后一屏同时掉线不会把检查打成一串。
+    /// 也能自己把放行入口挂出来；仅限局域网开着时还会自动申请一次放行。
     /// </summary>
-    private void RefreshFirewallAllowOnTileFailure()
+    private void OnTileLocalFailure()
     {
         if (!PlatformInfo.IsWindows || FirewallNeedAllow) return;
         // 只有局域网直连那一路才可能是本机防火墙拦的：远端走云端打洞 / 中继，是出站连接，
         // 普通电脑出站默认就放行，本机防火墙管不到——这时候再挂「一键放行」只会把人引去白折腾。
         if (!AnyFailingTileOnLan()) return;
-        if (_firewallFailureCheckedOnce &&
-            Environment.TickCount64 - _firewallFailureCheckedAt < 3000) return;
-        _firewallFailureCheckedOnce = true;
-        _firewallFailureCheckedAt = Environment.TickCount64;
-        RefreshFirewallAllow(offerOnFailure: true);
+        CameraFirewallAllow.NotifyLocalFailure();
     }
 
     /// <summary>依据本次连接的实际线路判断，远程失败和门锁验证错误都不提示放行。</summary>
     private bool AnyFailingTileOnLan() => Tiles.Any(tile => tile.HasLocalFailure);
-
-    /// <summary>后台查一次要不要放行；带版本号，放行成功后晚到的旧结果不会把提示又挂回来。</summary>
-    /// <param name="offerOnFailure">
-    /// 取流失败后放宽到「防火墙开着、取流组件没有放行规则」就挂出按钮；
-    /// 进大屏时的常驻检查仍只认明确被拦，避免没坏的时候也顶着一条提示。
-    /// </param>
-    private void RefreshFirewallAllow(bool offerOnFailure = false)
-    {
-        if (!PlatformInfo.IsWindows) return;
-        var version = ++_firewallCheckVersion;
-        _ = Task.Run(() =>
-        {
-            var need = offerOnFailure
-                ? CameraFirewallCheck.ShouldOfferOnFailure()
-                : CameraFirewallCheck.NeedsAllow();
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_disposed && version == _firewallCheckVersion)
-                    FirewallNeedAllow = need && (!offerOnFailure || AnyFailingTileOnLan());
-            });
-        });
-    }
 
     /// <summary>
     /// 失败时挂出来的放行提示，等屏上没有在线格子还在失败时收回：
@@ -154,57 +135,26 @@ public partial class CameraWallVm : ObservableObject
     {
         if (!FirewallNeedAllow) return;
         if (AnyFailingTileOnLan()) return;
-        RefreshFirewallAllow();
+        CameraFirewallAllow.Refresh(offerOnFailure: false);
     }
 
     /// <summary>
-    /// 一键放行：走一次管理员确认，放行成功就收起提示、把失败 / 停着的格子重新连一遍。
-    /// 第三方安全软件不进 Windows 防火墙规则表，这条对它无效——提示里会点名那个软件。
+    /// 提示条上的一键放行：走一次管理员确认，和每一格、独立窗、详情页共用同一次放行。
+    /// 成功后全局状态收起所有画面上的提示，失败停着的格子自己重新加载。
     /// </summary>
     [RelayCommand]
     private async Task AllowFirewall()
     {
         if (FirewallBusy) return;
-        FirewallBusy = true;
         FirewallMessage = "正在等待管理员确认…";
-        try
+        var (ok, error) = await CameraFirewallAllow.AllowAsync();
+        if (!ok)
         {
-            var (ok, error) = await Task.Run(() =>
-            {
-                try { CameraGo2Rtc.EnsureBinary(); }
-                catch (Exception ex) { return (false, ex.GetBaseException().Message); }
-                var done = CameraFirewallCheck.TryAddAllowRules(
-                    CameraGo2Rtc.ExePath, Environment.ProcessPath ?? "", out var message);
-                return (done, message);
-            });
-
-            if (!ok)
-            {
-                FirewallMessage = string.IsNullOrEmpty(error) ? "管理员确认被取消了" : error;
-                // 取消 / 失败也把入口留着，用户想再试一次不用等下一次掉线
-                RefreshFirewallAllow(offerOnFailure: true);
-                return;
-            }
-
-            _firewallCheckVersion++;
-            FirewallNeedAllow = false;
-            FirewallMessage = "";
-            _main.Log("监控大屏：已给取流组件放行防火墙");
-            RetryStalledTiles();
+            FirewallMessage = string.IsNullOrEmpty(error) ? "管理员确认被取消了" : error;
+            return;
         }
-        finally
-        {
-            FirewallBusy = false;
-        }
-    }
-
-    /// <summary>放行之后：没在播、停在失败上的格子重新取一次流（正在播的不动）。</summary>
-    private void RetryStalledTiles()
-    {
-        foreach (var tile in Tiles)
-        {
-            if (tile.HasLocalFailure) tile.RetryCommand.Execute(null);
-        }
+        FirewallMessage = "";
+        _main.Log("监控大屏：已给取流组件放行防火墙");
     }
 
     // ===== 全部播放 / 全部停止 =====
@@ -266,6 +216,7 @@ public partial class CameraWallVm : ObservableObject
         _main.DevicesReloaded -= OnDevicesReloaded;
         CameraPlayerHost.Changed -= OnPlayerWindowChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        CameraFirewallAllow.Changed -= OnFirewallAllowChanged;
         _networkSettled?.Stop();
         _networkSettled = null;
 
@@ -546,10 +497,6 @@ public partial class CameraWallVm : ObservableObject
 
         var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait);
         tile.HasFreeSlot = HasFreeSlot;
-        // 格子上的「放行」转给大屏统一执行；状态先按当前这一屏对齐
-        tile.AllowFirewallAsync = AllowFirewall;
-        tile.FirewallAllowOffered = FirewallNeedAllow;
-        tile.FirewallBusy = FirewallBusy;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
         tile.SyncWithPlayerWindow();
@@ -575,7 +522,7 @@ public partial class CameraWallVm : ObservableObject
         if (e.PropertyName is nameof(CameraWallTileVm.ShowFailure)
             && sender is CameraWallTileVm { ShowFailure: true, IsOnline: true })
         {
-            RefreshFirewallAllowOnTileFailure();
+            OnTileLocalFailure();
         }
 
         // 失败的那几格自己恢复了：失败时挂出来的放行提示没用了，收回

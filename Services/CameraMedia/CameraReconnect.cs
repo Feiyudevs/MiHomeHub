@@ -31,6 +31,9 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
     public required Action<int> Reconnecting { get; init; }
     public required Action<CameraStreamFailure> GaveUp { get; init; }
 
+    /// <summary>电池机 / 门锁猫眼正在唤醒：true 进入唤醒等待，false 结束（握手或失败）。</summary>
+    public Action<bool>? WakingChanged { get; init; }
+
     public void Start(string threadName)
     {
         var thread = new Thread(Run) { IsBackground = true, Name = threadName };
@@ -48,7 +51,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
                 // 第一轮已经由界面登记。断流后不能直接请求旧地址，画面源可能连端口都换了。
                 if (_budget.NeedsRegistration)
                 {
-                    var ensure = CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, _missedFrames)
+                    var ensure = CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, _missedFrames, WakingChanged)
                         .GetAwaiter().GetResult();
                     if (token.IsCancellationRequested) return;
                     if (!ensure.ok)
@@ -107,7 +110,8 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
     {
         using var decoder = new CameraVideoDecoder(url, openingIp, device.IsBatteryCamera)
         {
-            WakeBatteryCamera = device.IsBatteryCamera ? ct => CameraWake.EnsureAwakeAsync(device, ct) : null,
+            WakeBatteryCamera = device.IsBatteryCamera
+                ? ct => CameraWake.EnsureAwakeAsync(device, ct, null, WakingChanged) : null,
             BeforeRemoteOpen = BeforeRemoteOpen,
         };
         // 先挂中断再开流，用户关窗时无需等完 HTTP 超时。

@@ -37,16 +37,23 @@ public sealed class CameraEventWatch : IDisposable
 
     /// <summary>值得弹提示的具体事件（云端原始类型经 <see cref="CameraCloudEvent.TypeText"/> 归一）。
     /// 「画面变化」= 米家手机端说的「移动侦测」，是最常见的告警，必须算进来——之前漏掉它，
-    /// 就出现「手机弹了、桌面没弹」。真正不当告警的只有空类型。</summary>
-    private static readonly HashSet<string> AlertTypes = new(StringComparer.Ordinal)
+    /// 就出现「手机弹了、桌面没弹」。真正不当告警的只有空类型和认不出的兜底文案。</summary>
+    public static readonly IReadOnlyList<string> KnownAlertTypes = new[]
     {
-        "有人", "哭声", "宠物", "车辆", "包裹", "人脸", "门铃", "逗留", "经过", "声音", "画面变化"
+        "有人", "画面变化", "门铃", "人脸", "访客", "哭声", "宠物", "车辆", "包裹",
+        "逗留", "经过", "跌倒", "区域入侵", "开锁", "上锁", "报警", "声音"
     };
+
+    private static readonly HashSet<string> AlertTypeSet = new(KnownAlertTypes, StringComparer.Ordinal);
+
+    /// <summary>事件类型筛选里「一类都不提醒」的口径（与 OptionPicker 的 MultiNoneValue 一致）。</summary>
+    public const string AlertTypeNoneValue = "none";
 
     private readonly Func<IReadOnlyList<MijiaDevice>> _devices;
     private readonly Func<bool> _enabled;
     private readonly Action<string> _log;
     private readonly Action<CameraCloudEvent, MijiaDevice, Bitmap?> _alert;
+    private readonly Func<string> _alertTypeFilter;
 
     private DispatcherTimer? _timer;
     private CameraCloudClient? _client;
@@ -65,14 +72,31 @@ public sealed class CameraEventWatch : IDisposable
         Func<bool> enabled,
         Action<string> log,
         Action<CameraCloudEvent, MijiaDevice, Bitmap?> alert,
-        int pollSeconds = DefaultPollSeconds)
+        int pollSeconds = DefaultPollSeconds,
+        Func<string>? alertTypeFilter = null)
     {
         _devices = devices;
         _enabled = enabled;
         _log = log;
         _alert = alert;
+        _alertTypeFilter = alertTypeFilter ?? (() => "");
         _pollSeconds = Math.Max(pollSeconds, 1);
         _lookbackSeconds = Math.Max(_pollSeconds * 3, MinLookbackSeconds);
+    }
+
+    /// <summary>
+    /// 这条事件要不要弹提示：空串 = 全部已知类型，<see cref="AlertTypeNoneValue"/> = 都不提醒，
+    /// 否则只认用户勾选的那几类（中文标签与 <see cref="CameraCloudEvent.TypeText"/> 一致）。
+    /// 认不出的兜底文案（「事件」「报警事件」）永远不算告警。
+    /// </summary>
+    private bool IsAlertTypeAllowed(string typeText)
+    {
+        if (!AlertTypeSet.Contains(typeText)) return false;
+        var raw = (_alertTypeFilter() ?? "").Trim();
+        if (raw.Length == 0) return true;
+        if (StringComparer.OrdinalIgnoreCase.Equals(raw, AlertTypeNoneValue)) return false;
+        return raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(t => StringComparer.Ordinal.Equals(t, typeText));
     }
 
     /// <summary>启动定时检查；重复调用不会叠 timer。必须 / 自动回到 UI 线程。</summary>
@@ -167,7 +191,7 @@ public sealed class CameraEventWatch : IDisposable
                     // 就不该因为「刚开启监听」被当成基线吞掉。靠回看窗口 + 去重防止把旧事件全弹一遍。
                     if (ev.CreateTimeMs < nowMs - _lookbackSeconds * 1000L) continue;
                     if (ev.CreateTimeMs > nowMs + 60_000L) continue;
-                    if (!AlertTypes.Contains(ev.TypeText)) continue;
+                    if (!IsAlertTypeAllowed(ev.TypeText)) continue;
                     if (newest == null || ev.CreateTimeMs > newest.Value.Ev.CreateTimeMs)
                         newest = (ev, d);
                 }

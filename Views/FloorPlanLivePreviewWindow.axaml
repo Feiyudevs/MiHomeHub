@@ -1,0 +1,20 @@
+<ctl:SurfaceWindow xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
+        x:Class="MiHomeHub.Views.FloorPlanLivePreviewWindow"
+        Title="3D 实时预览"
+        Width="1180" Height="740"
+        MinWidth="760" MinHeight="480"
+        SurfaceCornerRadius="20"
+        ShadowMargin="34"
+        UseShadowHost="True"
+        Background="#080D14"
+        WindowStartupLocation="CenterOwner">
+    <!-- 户型编辑器的独立实时预览窗：就是另开一页 3D 总览（同一套顶栏 + 圆角画布），
+         编辑器每改一下就推一版最新户型过来，网页原地重建且保持当前镜头不动。 -->
+    <Window.Styles>
+        <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+    </Window.Styles>
+    <views:FloorPlanOverviewView x:Name="Overview" />
+</ctl:SurfaceWindow>

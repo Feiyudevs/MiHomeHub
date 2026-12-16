@@ -6,6 +6,7 @@ using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -1362,6 +1363,9 @@ public partial class MainWindow : SurfaceWindow
         if (IsWithin(src, HomeChipBtn) || IsWithin(src, HomePanelView)) return;
         if (IsWithin(src, XiaoAiBtn) || IsWithin(src, VoicePanelView)) return;
         if (IsWithin(src, MusicBtn) || IsWithin(src, MusicPanelView)) return;
+        // 面板里的下拉浮层展开时，点空白收起它的那一下会落在窗口自己的 LightDismissOverlayLayer 上；
+        // 这一击只收浮层，不能顺带把整块面板收掉
+        if (IsPopupLayerPress(src)) return;
         // 音乐浮层里点开的音量卡挂在独立浮层宿主上，视觉父链不通到面板；
         // 按在它上面（尤其拖滑条）不能算“点了外面”，否则整块浮层会被收掉。
         if (MusicPanelView?.HitTestVolumePopup(this, e.GetPosition(this)) == true) return;
@@ -1397,11 +1401,23 @@ public partial class MainWindow : SurfaceWindow
         if (IsWithin(src, DeviceDrawerView)) return;
         if (IsWithin(src, DeviceInfoPopup)) return;
         if (IsWithin(src, DeviceMask) || IsWithin(src, DeviceMaskLight)) return;
+        // 抽屉里的下拉浮层展开时，再点触发器 / 点空白收起浮层的那一下命中的是窗口的
+        // LightDismissOverlayLayer（浮层宿主本身也挂在 OverlayLayer 里），不是抽屉里的控件；
+        // 这一击只该把下拉收起来，不能顺手把整个设备详情抽屉关掉
+        if (IsPopupLayerPress(src)) return;
         // 模态弹窗盖在抽屉之上（根层 ZIndex 200）：按在弹窗里是在操作弹窗，不能算「点抽屉外面」——
         // 否则这一击会先走 CloseOverlays，把抽屉连同弹窗自己一起关掉。
         if (IsWithinDialogPopup(src)) return;
         RuntimeDiagnostics.Note($"outside press closes drawer: src={src.GetType().Name}");
         vm.CloseOverlaysCommand.Execute(null);
+    }
+
+    /// <summary>这一下按的是不是浮层自己的关闭层 / 浮层宿主（下拉菜单、右键菜单这类临时浮层）。</summary>
+    private static bool IsPopupLayerPress(Visual src)
+    {
+        for (Visual? v = src; v != null; v = v.GetVisualParent())
+            if (v is LightDismissOverlayLayer || v is OverlayPopupHost) return true;
+        return false;
     }
 
     /// <summary>这一下按的是不是某个模态弹窗（DialogPopup）里的东西。</summary>

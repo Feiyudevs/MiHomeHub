@@ -172,6 +172,11 @@ public static class PlanIconRenderer
             case "Desk":
                 Round(c, 12, 20, 40, 24, 7, alt, line);
                 Round(c, 16, 24, 32, 16, 5, body);
+                if (kind == "CoffeeTable")
+                {
+                    // 茶几：台面下压一层岩板嵌边，看得出是双层岩板几
+                    using (var s = Stroke(line, 1.1f)) c.DrawLine(19, 32, 45, 32, s);
+                }
                 if (kind == "DiningTable")
                 {
                     foreach (var (x, y) in new[] { (7f, 44f), (30f, 44f), (53f, 44f) })
@@ -202,14 +207,52 @@ public static class PlanIconRenderer
                 break;
 
             case "Stool":
-            case "Chair":
+                // 餐凳 / 吧凳：圆坐面 + 一圈脚踏
                 using (var p = Fill(alt)) using (var s = Stroke(line, 1.5f))
                 {
-                    c.DrawCircle(32, 34, 12, p);
-                    c.DrawCircle(32, 34, 12, s);
+                    c.DrawCircle(32, 32, 13, p);
+                    c.DrawCircle(32, 32, 13, s);
+                    c.DrawCircle(32, 32, 7, s);
                 }
-                if (kind == "Chair")
-                    Round(c, 20, 16, 24, 7, 3.5f, body, line, 1.3f);
+                break;
+
+            case "Chair":
+                // 电竞椅：高靠背带两侧护翼 + 坐垫 + 五星轮脚
+                Round(c, 17, 8, 30, 26, 7, alt, line, 1.4f);     // 靠背
+                Round(c, 13, 14, 6, 16, 3, body, line, 1.2f);    // 左护翼
+                Round(c, 45, 14, 6, 16, 3, body, line, 1.2f);    // 右护翼
+                Round(c, 17, 34, 30, 12, 5, body, line, 1.4f);   // 坐垫
+                using (var s = Stroke(line, 1.4f))
+                {
+                    c.DrawLine(32, 46, 32, 53, s);
+                    c.DrawLine(20, 55, 44, 55, s);
+                }
+                break;
+
+            case "BeanBag":
+                // 懒人沙发：一团软豆袋 + 靠背那道弧
+                using (var p = Fill(body)) using (var s = Stroke(line, 1.5f))
+                {
+                    c.DrawOval(new SKRect(10, 12, 54, 54), p);
+                    c.DrawOval(new SKRect(10, 12, 54, 54), s);
+                }
+                using (var p = Fill(alt)) using (var s = Stroke(line, 1.2f))
+                {
+                    c.DrawOval(new SKRect(20, 16, 44, 34), p);
+                    c.DrawOval(new SKRect(20, 16, 44, 34), s);
+                }
+                break;
+
+            case "PcCase":
+                // 电脑主机：双面玻璃海景房机箱，里面一圈风扇灯
+                Round(c, 14, 10, 36, 44, 5, new SKColor(0x3A, 0x41, 0x4D), line, 1.4f);
+                Round(c, 18, 14, 28, 36, 3, new SKColor(0x55, 0x63, 0x77));
+                using (var p = Fill(warm)) using (var s = Stroke(line, 1.1f))
+                    for (var i = 0; i < 3; i++)
+                    {
+                        c.DrawCircle(32f, 21f + i * 11f, 4.2f, p);
+                        c.DrawCircle(32f, 21f + i * 11f, 4.2f, s);
+                    }
                 break;
 
             case "TvCabinet":
@@ -319,9 +362,13 @@ public static class PlanIconRenderer
                 break;
 
             case "Fridge":
+                // 十字门冰箱：十字门缝，无把手
                 Round(c, 20, 10, 24, 44, 5, body, line);
-                using (var s = Stroke(line, 1.4f)) c.DrawLine(20, 28, 44, 28, s);
-                using (var s = Stroke(line, 1.4f)) c.DrawLine(38, 16, 38, 24, s);
+                using (var s = Stroke(line, 1.4f))
+                {
+                    c.DrawLine(20, 28, 44, 28, s);
+                    c.DrawLine(32, 13, 32, 51, s);
+                }
                 break;
 
             case "Toilet":
@@ -418,6 +465,20 @@ public static class PlanIconRenderer
                 }
                 break;
 
+            case "Pegboard":
+                // 洞洞板：薄板 + 细边框 + 满板小孔，外圈暖色勾出可选的边框灯带
+                Round(c, 10, 8, 44, 48, 4, body, line);
+                Round(c, 14, 12, 36, 40, 3, BodyAlt(light), line, 1.1f);
+                using (var hole = Fill(line.WithAlpha(0x99)))
+                {
+                    for (var gy = 0; gy < 5; gy++)
+                    for (var gx = 0; gx < 4; gx++)
+                        c.DrawCircle(20 + gx * 8.5f, 19 + gy * 7.5f, 1.5f, hole);
+                }
+                using (var glow = Stroke(warm, 1.6f))
+                    c.DrawRoundRect(10, 8, 44, 48, 4, 4, glow);
+                break;
+
             case "WallArt":
                 Round(c, 14, 12, 36, 40, 4, body, line);
                 using (var p = Fill(warm.WithAlpha(0x55)))
@@ -480,9 +541,9 @@ public static class PlanIconRenderer
                 break;
 
             case "KitchenIsland":
-                // 岛台：一块外挑台面 + 两把吧凳，和靠墙橱柜区分开
-                Round(c, 8, 16, 48, 24, 4, body, line);
-                Round(c, 12, 22, 40, 12, 3, alt);
+                // 岛台：外挑台面 + 坐人那侧镂空，台面底下留出腿位
+                Round(c, 8, 14, 48, 18, 4, body, line);
+                using (var s = Stroke(alt, 3.2f)) c.DrawLine(12, 36, 52, 36, s);
                 using (var p = Fill(alt)) using (var s = Stroke(line, 1.3f))
                 {
                     c.DrawCircle(20, 47, 5, p);
@@ -572,6 +633,26 @@ public static class PlanIconRenderer
                     c.DrawCircle(32, 32, 19, s);
                     c.DrawCircle(32, 32, 12, s);
                 }
+                break;
+
+            case "RobotVacuum":
+                // 扫地机基站：方底座 + 靠墙的充电条 + 停在中间的扫地机
+                Round(c, 10, 12, 44, 40, 5, body, line);
+                Round(c, 14, 15, 36, 9, 3, BodyAlt(light), line, 1.1f);
+                using (var s = Stroke(line, 1.5f))
+                {
+                    c.DrawCircle(32, 37, 11, s);
+                    c.DrawCircle(32, 37, 3.6f, s);
+                }
+                using (var p = Fill(warm)) c.DrawCircle(32, 37, 2.2f, p);
+                break;
+
+            case "ComputerDesk":
+                // 电脑桌：一条薄桌面 + 两侧升降立柱，中间一道横梁，没有抽屉
+                Round(c, 10, 19, 44, 7, 2.5f, body, line);
+                Round(c, 15, 26, 6, 22, 2, body, line);
+                Round(c, 43, 26, 6, 22, 2, body, line);
+                using (var s = Stroke(line, 1.4f)) c.DrawLine(21, 34, 43, 34, s);
                 break;
 
             default:
