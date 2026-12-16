@@ -3,6 +3,7 @@
 
 using System;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using MiHomeHub.ViewModels;
@@ -23,6 +24,19 @@ public partial class SettingsDialogView : UserControl
             && DataContext is MainViewModel vm)
         {
             vm.SettingsTab = idx;
+            // 切到 AI 分栏时跟随管家当前在用的服务商与模型
+            if (idx == 4) vm.Ai.SyncFromActive();
+        }
+    }
+
+    /// <summary>AI 分栏里的二级切换：Tag 即二级页序号，切到语音时重读一次凭证。</summary>
+    private void OnAiSubTabClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
+            && DataContext is MainViewModel vm)
+        {
+            vm.AiSettingsSection = idx;
+            if (idx == 1) vm.Speech.Reload();
         }
     }
 
@@ -117,6 +131,32 @@ public partial class SettingsDialogView : UserControl
     private void OnTestCameraAlert(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel vm) vm.ShowDemoCameraAlert();
+    }
+
+    /// <summary>模型标签：点一下切到这个模型，已保存的服务商即时生效。</summary>
+    private void OnModelTagPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: AiModelTag tag })
+            vm.Ai.SelectModel(tag);
+    }
+
+    /// <summary>右上角圆形关闭：点一下直接移除。</summary>
+    private void OnModelRemovePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 别让点击继续冒泡到标签本体，否则会顺手切模型
+        e.Handled = true;
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: AiModelTag tag })
+            vm.Ai.RemoveModel(tag);
+    }
+
+    /// <summary>模型输入框回车直接添加。</summary>
+    private void OnModelInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || DataContext is not MainViewModel vm) return;
+        vm.Ai.AddModelCommand.Execute(null);
+        e.Handled = true;
     }
 
     /// <summary>导出用户数据：挑好保存位置后交给 VM 打包，导出完在资源管理器里选中文件。</summary>

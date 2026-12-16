@@ -150,6 +150,52 @@ internal static class SceneDraftFactory
     }
 
     /// <summary>
+    /// 造一条设备动作（command=action）：不写属性，直接调设备规格里的 siid/aiid。
+    /// 灯的「切换」就走这里——设备按当前状态翻转，开着就关、关着就开，
+    /// 所以一条手动场景也能同时管开和关。
+    /// </summary>
+    public static JsonObject BuildDeviceAction(MijiaDevice device, SpecActionDef action, int order)
+    {
+        var targetDid = string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
+        var actionName = string.IsNullOrWhiteSpace(action.Desc) ? action.Name : action.Desc;
+
+        return new JsonObject
+        {
+            ["group_id"] = 0,
+            ["id"] = order,
+            ["order"] = order,
+            ["type"] = 0,
+            ["name"] = actionName,
+            ["payload"] = "",
+            ["payload_json"] = new JsonObject
+            {
+                ["command"] = "action",
+                ["delay_time"] = 0,
+                ["device_name"] = device.Name,
+                ["did"] = targetDid,
+                ["model"] = device.Model,
+                ["uid"] = device.Uid.ToString(),
+                // 设备动作的 value 是对象，不是 set_properties 那种数组；无入参也要给空 in
+                ["value"] = new JsonObject
+                {
+                    ["did"] = targetDid,
+                    ["siid"] = action.Siid,
+                    ["aiid"] = action.Aiid,
+                    ["in"] = new JsonArray(),
+                },
+            },
+            ["protocol_type"] = 2,
+            ["sa_id"] = NextSaId(),
+            ["from"] = 1,
+            ["device_group_id"] = 0,
+            ["nested_scene_info"] = null,
+            ["std_sa_id"] = "",
+            ["option_ids"] = new JsonArray(),
+            ["data_ver"] = 0,
+        };
+    }
+
+    /// <summary>
     /// 造一条「执行另一条场景」动作（type=2）。
     /// 结构按真实报文（scene-probe/04-scene-list.json 里「执行 “回家”」那条）：
     /// payload_json 只带 delay_time + scene_id，nested_scene_info 补场景名供展示。
@@ -183,6 +229,67 @@ internal static class SceneDraftFactory
             ["data_ver"] = 0
         };
     }
+
+    /// <summary>
+    /// 造一条「播报文字」动作（type=0、command=tts）。
+    /// 结构对齐解析口径：payload_json.value 是 JsonArray，第 0 项是文字。
+    /// </summary>
+    public static JsonObject BuildTtsAction(MijiaDevice speaker, string text, int order)
+    {
+        var targetDid = string.IsNullOrEmpty(speaker.TargetDid) ? speaker.Did : speaker.TargetDid;
+        return new JsonObject
+        {
+            ["group_id"] = 0,
+            ["id"] = order,
+            ["order"] = order,
+            ["type"] = 0,
+            ["name"] = speaker.Name,
+            ["payload"] = "",
+            ["payload_json"] = new JsonObject
+            {
+                ["command"] = "tts",
+                ["delay_time"] = 0,
+                ["device_name"] = speaker.Name,
+                ["did"] = targetDid,
+                ["model"] = speaker.Model,
+                ["uid"] = speaker.Uid.ToString(),
+                ["value"] = new JsonArray(JsonValue.Create(text))
+            },
+            ["protocol_type"] = 2,
+            ["sa_id"] = 0,
+            ["from"] = 0,
+            ["device_group_id"] = 0,
+            ["nested_scene_info"] = null,
+            ["std_sa_id"] = "",
+            ["option_ids"] = new JsonArray(),
+            ["data_ver"] = 0
+        };
+    }
+
+    /// <summary>造一条「发送手机通知」动作（type=1，title / desc 走 payload_json）。</summary>
+    public static JsonObject BuildNotifyAction(string title, string desc, int order) => new()
+    {
+        ["group_id"] = 0,
+        ["id"] = order,
+        ["order"] = order,
+        ["type"] = 1,
+        ["name"] = "发送手机通知",
+        ["payload"] = "",
+        ["payload_json"] = new JsonObject
+        {
+            ["delay_time"] = 0,
+            ["title"] = title,
+            ["desc"] = desc
+        },
+        ["protocol_type"] = 2,
+        ["sa_id"] = 0,
+        ["from"] = 0,
+        ["device_group_id"] = 0,
+        ["nested_scene_info"] = null,
+        ["std_sa_id"] = "",
+        ["option_ids"] = new JsonArray(),
+        ["data_ver"] = 0
+    };
 
     /// <summary>米家云端用的时区名：国内固定 Asia/Shanghai，其它地区退回本机时区 id。</summary>
     private static string TimeZoneId()

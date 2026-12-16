@@ -14,6 +14,7 @@ using Avalonia.Controls.Primitives.PopupPositioning;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -52,6 +53,10 @@ public partial class OptionPicker : UserControl
     /// <summary>小号档：触发器和浮层一起收紧，嵌在信息卡角上这类窄处用。</summary>
     public static readonly StyledProperty<bool> CompactProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(Compact));
+
+    /// <summary>窄档：只把触发器的 112 最小宽解开，高度、字号、圆角都保持原样。</summary>
+    public static readonly StyledProperty<bool> TightProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(Tight));
 
     /// <summary>胶囊形触发器：24 高配 12 圆角，左右半圆，用在卡片角上的小控件。</summary>
     public static readonly StyledProperty<bool> PillProperty =
@@ -167,6 +172,12 @@ public partial class OptionPicker : UserControl
         set => SetValue(CompactProperty, value);
     }
 
+    public bool Tight
+    {
+        get => GetValue(TightProperty);
+        set => SetValue(TightProperty, value);
+    }
+
     public IEnumerable? Options
     {
         get => GetValue(OptionsProperty);
@@ -190,6 +201,7 @@ public partial class OptionPicker : UserControl
         OptionsProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.Rebind());
         SelectedValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         CompactProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncCompact());
+        TightProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncTight());
         PillProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPill());
         ShowMetaProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MetaStrongProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncMetaStrong());
@@ -273,6 +285,7 @@ public partial class OptionPicker : UserControl
         ActualThemeVariantChanged += (_, _) => SyncTheme();
         SyncTheme();
         SyncCompact();
+        SyncTight();
         SyncPill();
         SyncGlass();
         SyncMetaStrong();
@@ -354,6 +367,18 @@ public partial class OptionPicker : UserControl
         // 行内的字号靠继承：浮层挂 11，列表项自己不再写死字号
         Panel.SetValue(TextBlock.FontSizeProperty, 11d);
         Panel.Padding = new Thickness(4);
+    }
+
+    /// <summary>窄档：只解开触发器的 112 最小宽，高度和字号仍按标准档。</summary>
+    private void SyncTight()
+    {
+        if (Tight)
+        {
+            Trigger.MinWidth = 0;
+            return;
+        }
+
+        if (!Compact) Trigger.ClearValue(Layoutable.MinWidthProperty);
     }
 
     /// <summary>胶囊形：类挂在触发器上，圆角在模板里的 Border 上，只能靠样式改。</summary>

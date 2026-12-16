@@ -21,6 +21,7 @@ using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.Services.CameraMedia;
+using MiHomeHub.Services.Speech;
 using QRCoder;
 
 namespace MiHomeHub.ViewModels;
@@ -172,11 +173,16 @@ public partial class MainViewModel : ObservableObject
             // 标题栏浮层和独立弹窗是同一套指令界面的两种形态：浮层打开就把弹窗收掉
             CloseVoicePopupRequested?.Invoke();
         }
+        else
+        {
+            AbortVoiceDictation();
+        }
     }
 
     partial void OnIsVoicePopupOpenChanged(bool value)
     {
         if (value) IsVoiceOpen = false;
+        else AbortVoiceDictation();
     }
 
     partial void OnIsMusicOpenChanged(bool value)
@@ -456,6 +462,95 @@ public partial class MainViewModel : ObservableObject
         {
             IsVoiceSending = false;
         }
+    }
+
+    // ===== 语音输入：豆包流式识别，识别完只把文字填进输入框，发不发由用户决定 =====
+
+    [ObservableProperty] private bool _isVoiceListening;
+
+    private VolcAsrSession? _voiceDictation;
+
+    /// <summary>点麦克风：没在听就开始，在听就收尾。</summary>
+    [RelayCommand]
+    private async Task ToggleVoiceDictationAsync()
+    {
+        if (_voiceDictation is { IsRunning: true })
+        {
+            await StopVoiceDictationAsync();
+            return;
+        }
+
+        await StartVoiceDictationAsync();
+    }
+
+    private async Task StartVoiceDictationAsync()
+    {
+        if (_voiceDictation is not null) return;
+
+        var session = new VolcAsrSession(SpeechConfigStore.Current);
+        session.PartialText += text => Dispatcher.UIThread.Post(() => VoiceText = text);
+        session.Level += _ => { };
+        session.Completed += text => Dispatcher.UIThread.Post(() => FinishVoiceDictation(session, text));
+        session.Failed += message => Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_voiceDictation, session)) return;
+            FinishVoiceDictation(session, null);
+            SetVoiceHint(message, true);
+            Log($"语音输入失败：{message}");
+        });
+
+        _voiceDictation = session;
+        try
+        {
+            await session.StartAsync();
+            IsVoiceListening = true;
+            SetVoiceHint("正在听…说完再点一下麦克风", false);
+        }
+        catch (Exception ex)
+        {
+            _voiceDictation = null;
+            session.Dispose();
+            SetVoiceHint(ex is SpeechException ? ex.Message : $"语音输入起不来：{ex.Message}", true);
+        }
+    }
+
+    private async Task StopVoiceDictationAsync()
+    {
+        var session = _voiceDictation;
+        if (session is null) return;
+        SetVoiceHint("正在收尾…", false);
+        await session.StopAsync();
+    }
+
+    private void FinishVoiceDictation(VolcAsrSession session, string? text)
+    {
+        if (!ReferenceEquals(_voiceDictation, session)) return;
+
+        _voiceDictation = null;
+        IsVoiceListening = false;
+        session.Dispose();
+
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            VoiceText = text;
+            SetVoiceHint("识别好了，回车发送", false);
+            Log($"语音识别：{text}");
+        }
+        else
+        {
+            SetVoiceHint("没听清，再说一次", true);
+        }
+    }
+
+    private void AbortVoiceDictation()
+    {
+        var session = _voiceDictation;
+        if (session is null) return;
+
+        _voiceDictation = null;
+        IsVoiceListening = false;
+        session.Abort();
+        session.Dispose();
     }
 
     /// <summary>

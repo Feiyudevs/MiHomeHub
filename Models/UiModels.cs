@@ -282,6 +282,9 @@ public sealed partial class SceneCardItem : ObservableObject
 
     public bool IsAutomation => Scene.IsAutomation;
 
+    /// <summary>有没有可退回的上一版：本地版本历史里有记录才把右键菜单那一项露出来。</summary>
+    public bool CanUndo => SceneVersionStore.Has(Scene.HomeId, Scene.SceneId);
+
     /// <summary>卡片主说明：自动化优先展示触发条件，手动场景展示动作摘要。</summary>
     public string Summary => IsAutomation
         ? (string.IsNullOrWhiteSpace(Scene.TriggerSummary) ? Scene.ActionSummary : Scene.TriggerSummary)

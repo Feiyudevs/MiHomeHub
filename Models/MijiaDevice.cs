@@ -2041,6 +2041,12 @@ public partial class MijiaDevice : ObservableObject
         }
     }
 
+    /// <summary>门锁类：开锁 / 布防这类动作不可逆，AI 代操作一律拦掉，只留给用户手动。</summary>
+    [JsonIgnore]
+    public bool IsLockLike =>
+        Category.Contains("lock", StringComparison.OrdinalIgnoreCase)
+        || Model.Contains(".lock.", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>卡片是否显示单个开关：整机电源、窗帘、单路通断模块都算；墙壁开关 / 场景按键、网关 / 路由 / 门锁 / 音箱 / 传感器不算。
     /// 单键墙开和米家拆出来的单键虚拟设备例外：它们本来就只有一路，卡上必须给开关；多键仍进抽屉操作。</summary>
     [JsonIgnore] public bool ShowCardSwitch => !HasNoCardPower &&

@@ -261,6 +261,17 @@
                 </StackPanel>
             </Border>
             <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- AI 入口：品牌紫胶囊，排在日志左侧；点开独立面板，Ctrl+K 同效 -->
+                <Button Classes="AiEntry" Margin="0,0,8,0"
+                        Command="{Binding OpenAiChatCommand}" ToolTip.Tip="AI 小爱管家 · Ctrl+K">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="13" Height="13" Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              VerticalAlignment="Center"
+                              Data="M12 1.6 C12.9 7.7 16.3 11.1 22.4 12 C16.3 12.9 12.9 16.3 12 22.4 C11.1 16.3 7.7 12.9 1.6 12 C7.7 11.1 11.1 7.7 12 1.6 Z" />
+                        <TextBlock Text="AI 小爱管家" />
+                    </StackPanel>
+                </Button>
                 <Button Classes="ThemeBtn" Margin="0,0,6,0" Command="{Binding OpenLogCommand}" ToolTip.Tip="操作日志">
                     <Path Width="15" Height="15" Stretch="Uniform"
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"

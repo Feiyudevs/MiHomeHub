@@ -2102,11 +2102,18 @@
                                  超出一行的内容不会再画到卡片圆角外面，同时不挡卡片的投影 -->
                             <Grid RowDefinitions="Auto,Auto,*,Auto" ClipToBounds="True">
                                 <Panel Name="DialogHeader" Background="Transparent" Margin="28,20,22,0">
-                                    <StackPanel>
-                                        <TextBlock Text="{TemplateBinding Title}" FontSize="19" FontWeight="Bold"
-                                                   Foreground="{DynamicResource TextBrush}"/>
-                                        <TextBlock Classes="Hint" Margin="0,5,0,0" Text="{TemplateBinding Subtitle}"
-                                                   IsVisible="{Binding Subtitle, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="14">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{TemplateBinding Title}" FontSize="19" FontWeight="Bold"
+                                                       Foreground="{DynamicResource TextBrush}"/>
+                                            <TextBlock Classes="Hint" Margin="0,5,0,0" Text="{TemplateBinding Subtitle}"
+                                                       IsVisible="{Binding Subtitle, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                        </StackPanel>
+                                        <!-- 贴着标题的控件（切换模型这类）：靠左排，不和右上角动作钮抢位置 -->
+                                        <ContentControl Content="{TemplateBinding HeaderLead}" IsTabStop="False"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding HeaderLead, RelativeSource={RelativeSource TemplatedParent},
+                                                                    Converter={x:Static ObjectConverters.IsNotNull}}"/>
                                     </StackPanel>
                                     <!-- 动作区 + 关闭钮同一行靠右：整块靠右对齐，所以有没有动作钮，关闭钮都钉在原位 -->
                                     <StackPanel Orientation="Horizontal" Spacing="6"
@@ -2133,12 +2140,21 @@
                                               ClipToBounds="True"
                                               VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled">
-                                    <ContentPresenter Content="{TemplateBinding Content}" Margin="0,0,16,0"/>
+                                    <ContentPresenter Name="DialogContent" Content="{TemplateBinding Content}" Margin="0,0,16,0"
+                                                      HorizontalContentAlignment="Stretch"
+                                                      VerticalContentAlignment="Stretch"/>
                                 </ScrollViewer>
                                 <!-- 底部常驻操作区：正文滚到哪都在，Footer 为空时整行高度为 0、不占位 -->
                                 <ContentPresenter Grid.Row="3" Content="{TemplateBinding Footer}"
                                                   IsVisible="{Binding Footer, RelativeSource={RelativeSource TemplatedParent},
                                                               Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                                <!-- 二级页面浮层：从标题栏下缘铺到底，不跟正文滚动；
+                                     为空时整层不占位，其他弹窗不受影响 -->
+                                <ContentPresenter Grid.Row="1" Grid.RowSpan="3" IsTabStop="False"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  VerticalContentAlignment="Stretch"
+                                                  Content="{TemplateBinding Overlay}"
+                                                  IsVisible="{TemplateBinding IsOverlayOpen}"/>
                             </Grid>
                         </Border>
                     </Grid>
@@ -2393,6 +2409,75 @@
         </Style>
         <Style Selector="Button.Tab.on Border.TabBadge">
             <Setter Property="Background" Value="#33FFFFFF"/>
+        </Style>
+
+        <!-- ======== 二级 Tab：分栏内部再分类（设置 → AI 的服务与语音），比顶部分栏小一号 ======== -->
+        <Style Selector="Border.SubTabBar">
+            <Setter Property="Background" Value="{DynamicResource SearchBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="3"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+        </Style>
+        <Style Selector="Button.SubTab">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}"/>
+            <Setter Property="Padding" Value="12,4"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="8" Background="Transparent">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="8" Opacity="0"
+                                    Background="{DynamicResource HoverBrush}">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut"/>
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.SubTab:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        </Style>
+        <Style Selector="Button.SubTab:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="Button.SubTab.on">
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <Style Selector="Button.SubTab.on:pointerover">
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <Style Selector="Button.SubTab.on:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="0"/>
+        </Style>
+        <Style Selector="Border.SubTabSlider">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}"/>
+            <Setter Property="CornerRadius" Value="8"/>
+        </Style>
+        <Style Selector="Border.SubTabSlider.ready">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Canvas.Left" Duration="0:0:0.24" Easing="CubicEaseInOut"/>
+                    <DoubleTransition Property="Canvas.Top" Duration="0:0:0.24" Easing="CubicEaseInOut"/>
+                    <DoubleTransition Property="Width" Duration="0:0:0.24" Easing="CubicEaseInOut"/>
+                    <DoubleTransition Property="Height" Duration="0:0:0.24" Easing="CubicEaseInOut"/>
+                </Transitions>
+            </Setter>
         </Style>
 
         <!-- 预设色块：按钮本体透明，色点与选中环都是内层 Border（避开 Fluent 模板的边框冲突） -->

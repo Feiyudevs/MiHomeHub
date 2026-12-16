@@ -650,6 +650,9 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设置弹窗当前 Tab：0 通用 / 1 桌面组件 / 2 账户 / 3 关于。</summary>
     [ObservableProperty] private int _settingsTab;
 
+    /// <summary>AI 分栏内的二级页：0 对话模型（含控制权限）/ 1 语音识别。内容多，不铺成一长条。</summary>
+    [ObservableProperty] private int _aiSettingsSection;
+
     /// <summary>写注册表失败回滚开关时置位，避免回滚本身又触发一次写入。</summary>
     private bool _revertingAutoStart;
     [ObservableProperty] private int _totalCount;
@@ -1258,6 +1261,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>主色调：预设几支常用色 + 调色盘自定义，强调色与配套辅助色整套跟着换。</summary>
     public AccentVm Accent { get; } = new();
 
+    /// <summary>AI 服务配置：服务商预设 + 接口地址 / 密钥 / 模型，后续 AI 功能统一读这一份。</summary>
+    public AiSettingsVm Ai { get; } = new();
+
+    /// <summary>设置 → 语音：豆包流式识别的凭证，与两处麦克风共用一份配置。</summary>
+    public SpeechSettingsVm Speech { get; } = new();
+
     public MainViewModel()
     {
         var ctorSw = Stopwatch.StartNew();
@@ -1265,6 +1274,7 @@ public partial class MainViewModel : ObservableObject
         // 桌面组件外观 VM 也管着「排列规则」：挂上主窗口日志，改完能在日志面板里看到
         DesktopAppearance.Log = Log;
         Accent.Log = Log;
+        Ai.Log = Log;
         Ptz.Log = Log;
         // 跟随系统时，系统明暗一变会换 ActualThemeVariant：标题栏的太阳/月亮跟着翻，桌面分区也重算
         if (Application.Current is { } app)
@@ -5105,7 +5115,16 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void OpenSettings() => IsSettingsOpen = true;
+    private void OpenSettings()
+    {
+        // 停在 AI 分栏时，先把选择对齐到管家当前在用的那家，语音配置也重读一遍
+        if (SettingsTab == 4)
+        {
+            Ai.SyncFromActive();
+            Speech.Reload();
+        }
+        IsSettingsOpen = true;
+    }
 
     /// <summary>从摄像头提示卡跳设置：直接落在「设备」页，观看方式就在那一页的摄像头卡里。</summary>
     [RelayCommand]
@@ -6187,6 +6206,11 @@ public partial class MainViewModel : ObservableObject
 
     public bool IsSceneEditMode => !IsSceneNew;
 
+    /// <summary>面板底部「退回上一版」：本地留过旧报文才显示；新建的对象没有上一版。</summary>
+    public bool SceneEditCanUndo => IsSceneEditMode
+        && _editingScene is { } scene
+        && SceneVersionStore.Has(scene.HomeId, scene.SceneId);
+
     /// <summary>当前编辑的是不是自动化：手动场景没有触发条件，整块卡片不显示。</summary>
     public bool IsAutomationEditor => _editingScene?.IsAutomation == true;
 
@@ -6297,6 +6321,7 @@ public partial class MainViewModel : ObservableObject
             ? null
             : CustomIconStore.Get(CustomIconStore.SceneScope, scene.SceneId);
         OnPropertyChanged(nameof(SceneEditCanChangeIcon));
+        OnPropertyChanged(nameof(SceneEditCanUndo));
         OnPropertyChanged(nameof(SceneEditIconTip));
         OnPropertyChanged(nameof(SceneEditIconGeometry));
         // 编辑模式留一份快照，取消时回滚；新建模式对象本就是临时的，不需要快照
@@ -6692,13 +6717,18 @@ public partial class MainViewModel : ObservableObject
                 return row;
             }
 
+            var actionText = string.IsNullOrWhiteSpace(name) ? "设备动作" : name;
+            // 切换类动作不写属性，执行结果随当前状态变，卡片上直接说明
+            if (name.Contains("切换", StringComparison.Ordinal) || name.Contains("翻转", StringComparison.Ordinal))
+                actionText = "切换（开→关 / 关→开）";
+
             var actionRow = new SceneEditActionRow
             {
                 Action = action,
                 Payload = payload,
                 Kind = SceneEditRowKind.DeviceAction,
                 Title = shown,
-                Subtitle = string.IsNullOrWhiteSpace(name) ? "设备动作" : $"{name} · 设备动作"
+                Subtitle = actionText
             };
             return actionRow;
         }
@@ -6876,7 +6906,7 @@ public partial class MainViewModel : ObservableObject
     {
         "delay" => ActionDelaySeconds >= 1,
         "scene" => !string.IsNullOrEmpty(SelectedActionSceneId?.ToString()),
-        _ => ActionDraftValue != null
+        _ => ActionDraftValue != null || _actionToggle != null
     };
     public bool DraftIsBool => ActionDraftValue?.IsBool == true;
     public bool DraftIsNumber => ActionDraftValue?.IsNumber == true;
@@ -6888,8 +6918,8 @@ public partial class MainViewModel : ObservableObject
     public IReadOnlyList<string> DraftOptionNames => ActionDraftValue?.OptionNames ?? new List<string>();
 
     /// <summary>
-    /// 当前选中的是开关量拆出来的「开 / 关」固定动作：值在属性那一步就定了，
-    /// 不再摆一个值控件让人再拨一次。
+    /// 当前选中的是开关量拆出来的「开 / 关」固定动作，或设备自带的「切换」动作：
+    /// 值在属性那一步就定了（切换按当前状态翻转），不再摆一个值控件让人再拨一次。
     /// </summary>
     [ObservableProperty] private bool _actionDraftFixedSwitch;
 
@@ -6907,6 +6937,7 @@ public partial class MainViewModel : ObservableObject
 
     private MijiaDevice? _actionDevice;
     private SpecPropertyDef? _actionProp;
+    private SpecActionDef? _actionToggle;
     private DeviceSpec? _actionSpec;
 
     /// <summary>程序内回填时不要触发「换设备 → 重拉属性」这类联动。</summary>
@@ -6995,6 +7026,7 @@ public partial class MainViewModel : ObservableObject
 
         _actionDevice = null;
         _actionProp = null;
+        _actionToggle = null;
         _actionSpec = null;
         ActionCapabilityOptions.Clear();
         ActionDraftValue = null;
@@ -7023,6 +7055,10 @@ public partial class MainViewModel : ObservableObject
                 ? "还没有可执行的手动场景，先在米家或本应用里建一个"
                 : "选一条手动场景，自动化保存后会按顺序执行它";
         }
+        else if (_actionToggle is not null)
+        {
+            ActionEditorHint = "执行时按设备当前状态翻转：开着就关，关着就开";
+        }
         else
         {
             ActionEditorHint = "先选设备，再选要改的属性";
@@ -7040,6 +7076,7 @@ public partial class MainViewModel : ObservableObject
     {
         _actionDevice = null;
         _actionProp = null;
+        _actionToggle = null;
         _actionSpec = null;
         ActionCapabilityOptions.Clear();
         ActionDraftValue = null;
@@ -7058,6 +7095,7 @@ public partial class MainViewModel : ObservableObject
     {
         _actionDevice = _allDevices.FirstOrDefault(d => d.Did == did);
         _actionProp = null;
+        _actionToggle = null;
         _actionSpec = null;
         ActionCapabilityOptions.Clear();
         ActionDraftValue = null;
@@ -7106,6 +7144,15 @@ public partial class MainViewModel : ObservableObject
                         Meta = "开关"
                     });
                 }
+                if (AiHomeTools.FindToggleActionForProp(_actionSpec, p) is not null)
+                {
+                    ActionCapabilityOptions.Add(new OptionItem
+                    {
+                        Label = $"{keyName} 切换",
+                        Value = $"{p.Siid}.{p.Piid}#t",
+                        Meta = "切换"
+                    });
+                }
                 continue;
             }
 
@@ -7126,6 +7173,16 @@ public partial class MainViewModel : ObservableObject
                         Label = SwitchActionLabel(p.Desc, on),
                         Value = $"{p.Siid}.{p.Piid}#{(on ? 1 : 0)}",
                         Meta = p.ServiceDesc
+                    });
+                }
+                // 设备规格带 toggle 动作时，多给一条「切换」：执行时按当前状态翻转
+                if (AiHomeTools.FindToggleActionForProp(_actionSpec, p) is not null)
+                {
+                    ActionCapabilityOptions.Add(new OptionItem
+                    {
+                        Label = SwitchToggleLabel(p.Desc),
+                        Value = $"{p.Siid}.{p.Piid}#t",
+                        Meta = "切换"
                     });
                 }
                 continue;
@@ -7156,17 +7213,22 @@ public partial class MainViewModel : ObservableObject
     {
         ActionDraftValue = null;
         _actionProp = null;
+        _actionToggle = null;
         ActionDraftFixedSwitch = false;
 
         var key = SelectedActionCapabilityKey?.ToString() ?? "";
         if (_actionSpec == null || _actionDevice == null || key.Length == 0) return;
 
-        // 开关量的候选带「#1 / #0」后缀：同一个属性拆成开、关两条固定动作
+        // 开关量的候选带「#1 / #0」后缀：同一个属性拆成开、关两条固定动作；
+        // 「#t」是设备自带的切换动作，选中后不需要再给值。
         bool? fixedOn = null;
+        var isToggle = false;
         var hash = key.IndexOf('#');
         if (hash >= 0)
         {
-            fixedOn = key[(hash + 1)..] == "1";
+            var suffix = key[(hash + 1)..];
+            if (suffix == "t") isToggle = true;
+            else fixedOn = suffix == "1";
             key = key[..hash];
         }
 
@@ -7178,6 +7240,18 @@ public partial class MainViewModel : ObservableObject
         var prop = _actionSpec.FindProp(siid, piid);
         if (prop == null) return;
         _actionProp = prop;
+
+        if (isToggle)
+        {
+            if (!prop.IsBool) return;
+            _actionToggle = AiHomeTools.FindToggleActionForProp(_actionSpec, prop);
+            if (_actionToggle == null) return;
+
+            ActionDraftFixedSwitch = true;
+            RaiseActionDraft();
+            UpdateActionEditorHint();
+            return;
+        }
 
         JsonNode? value;
         if (prop.IsBool) value = JsonValue.Create(fixedOn ?? true);
@@ -7197,6 +7271,7 @@ public partial class MainViewModel : ObservableObject
         var keyName = DeviceActionKeys.DisplayNameOf(
             DeviceActionKeys.ChannelNames(_actionDevice, _actionSpec), siid, piid);
         ActionDraftValue = SceneActionEditItem.Create(write, _actionDevice.Name, prop, keyName);
+        UpdateActionEditorHint();
     }
 
     /// <summary>开关量在动作下拉里的写法：「开关」只留开 / 关，「夜灯开关」写成「夜灯 开 / 夜灯 关」。</summary>
@@ -7207,6 +7282,15 @@ public partial class MainViewModel : ObservableObject
         if (name is "开/关" or "开 / 关") name = "";
         var word = on ? "开" : "关";
         return name.Length == 0 ? word : $"{name} {word}";
+    }
+
+    /// <summary>「切换」动作在下拉里的写法：开关类只写「切换」，其它属性带上属性名。</summary>
+    private static string SwitchToggleLabel(string desc)
+    {
+        var name = (desc ?? "").Trim();
+        if (name.EndsWith("开关", StringComparison.Ordinal)) name = name[..^2].Trim();
+        if (name is "开/关" or "开 / 关") name = "";
+        return name.Length == 0 ? "切换（开→关 / 关→开）" : $"{name} 切换";
     }
 
     /// <summary>确认添加：按类型把草稿写进 scene_action.actions，并按当前顺序重排 order / group_id。</summary>
@@ -7246,6 +7330,12 @@ public partial class MainViewModel : ObservableObject
 
             node = SceneDraftFactory.BuildRunSceneAction(target, arr.Count + 1);
             summary = $"执行「{target.Name}」";
+        }
+        else if (_actionToggle is { } toggle && _actionDevice is { } toggleDevice)
+        {
+            // 设备自带切换动作：执行时按当前状态翻转，报错只写 siid/aiid，不写属性值
+            node = SceneDraftFactory.BuildDeviceAction(toggleDevice, toggle, arr.Count + 1);
+            summary = $"{toggleDevice.Name} · 切换（开→关 / 关→开）";
         }
         else
         {
@@ -7470,7 +7560,7 @@ public partial class MainViewModel : ObservableObject
                 body["common_use"] = false;
                 body["create_time"] = now;
                 body["update_time"] = now;
-            });
+            }, _editingSceneBackup);
             Log(isNew ? $"已新建「{name}」，id={sceneId}" : $"已保存「{name}」");
             IsSceneEditorOpen = false;
             _editingScene = null;
@@ -7516,6 +7606,74 @@ public partial class MainViewModel : ObservableObject
         catch (Exception ex)
         {
             Log($"新建副本失败：{ex.Message}");
+        }
+        finally
+        {
+            SceneEditBusy = false;
+        }
+    }
+
+    /// <summary>把一条场景 / 自动化退回上一个版本（本地版本轨往前挪一格），连点几次就一路往前退。</summary>
+    [RelayCommand]
+    private async Task RestoreSceneVersionAsync(SceneCardItem? item)
+    {
+        if (_client == null || item == null) return;
+
+        var scene = item.Scene;
+        var previous = SceneVersionStore.Previous(scene.HomeId, scene.SceneId);
+        if (previous is null)
+        {
+            Log($"「{scene.Name}」已经是第一版，没有更早的版本可退");
+            return;
+        }
+
+        try
+        {
+            await _client.RestoreSceneVersionAsync(scene);
+            var left = SceneVersionStore.Remaining(scene.HomeId, scene.SceneId);
+            Log($"「{scene.Name}」已退回到 {previous.LocalTime:MM-dd HH:mm} 的版本"
+                + (left > 0 ? $"，还能再退 {left} 版" : "，这是第一版了"));
+            await LoadScenesAsync();
+        }
+        catch (Exception ex)
+        {
+            Log($"退回上一版失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>面板里的「退回上一版」：退回后关掉面板刷新列表，免得编辑中的行和云端内容对不上。</summary>
+    [RelayCommand]
+    private async Task RestoreEditingSceneVersionAsync()
+    {
+        if (_client == null || _editingScene == null || SceneEditBusy || IsSceneNew) return;
+
+        var scene = _editingScene;
+        var previous = SceneVersionStore.Previous(scene.HomeId, scene.SceneId);
+        if (previous is null)
+        {
+            SceneEditError = "已经是第一版，没有更早的版本可退";
+            return;
+        }
+
+        SceneEditBusy = true;
+        try
+        {
+            await _client.RestoreSceneVersionAsync(scene);
+            var left = SceneVersionStore.Remaining(scene.HomeId, scene.SceneId);
+            Log($"「{scene.Name}」已退回到 {previous.LocalTime:MM-dd HH:mm} 的版本"
+                + (left > 0 ? $"，还能再退 {left} 版" : "，这是第一版了"));
+
+            if (_editingSceneBackup != null) scene.Raw = _editingSceneBackup;
+            IsSceneEditorOpen = false;
+            _editingScene = null;
+            _editingSceneBackup = null;
+            SceneEditRows.Clear();
+            await LoadScenesAsync();
+        }
+        catch (Exception ex)
+        {
+            SceneEditError = $"退回上一版失败：{ex.Message}";
+            Log(SceneEditError);
         }
         finally
         {

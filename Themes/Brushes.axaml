@@ -162,6 +162,8 @@
                     <!-- 次级强调：主色提亮一档（深色底上更轻），用于提示文字、图标与拖拽落点 -->
                     <SolidColorBrush x:Key="Accent2Brush" Color="#9B8CFF"/>
                     <Color x:Key="Accent2Color">#9B8CFF</Color>
+                    <!-- 用户气泡底：Accent2 压深一档，白字对比度从 2.8:1 提到 5.2:1，字才看得清 -->
+                    <SolidColorBrush x:Key="MsgUserBgBrush" Color="#6555E6"/>
                     <!-- 实心填充档 + 填充上的字：深色主题沿用品牌紫，与浅色主题一一对应 -->
                     <SolidColorBrush x:Key="AccentFillBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#9B8CFF"/>
@@ -630,6 +632,8 @@
                     <SolidColorBrush x:Key="AccentBrush" Color="#8E83F0"/>
                     <SolidColorBrush x:Key="Accent2Brush" Color="#7E76E0"/>
                     <Color x:Key="Accent2Color">#7E76E0</Color>
+                    <!-- 用户气泡底：与深色主题同一支，白字对比度同样压到 6:1 上下 -->
+                    <SolidColorBrush x:Key="MsgUserBgBrush" Color="#5B4BD6"/>
                     <!-- 实心填充档 + 填充上的字：品牌紫实心 + 白字 -->
                     <SolidColorBrush x:Key="AccentFillBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#8B7CFF"/>

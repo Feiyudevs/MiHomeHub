@@ -197,6 +197,13 @@
                                 Command="{Binding DuplicateSceneCommand}"
                                 IsEnabled="{Binding !SceneEditBusy}"
                                 ToolTip.Tip="复制成一个新的副本，副本默认关闭" />
+                        <!-- 退回上一版：改坏了的救急入口；点过之后面板关掉，列表按云端内容重载 -->
+                        <Button Grid.Column="2" Classes="BtnGhost" Content="退回上一版"
+                                HorizontalAlignment="Left" Margin="8,0,0,0" FontWeight="Normal"
+                                IsVisible="{Binding SceneEditCanUndo}"
+                                Command="{Binding RestoreEditingSceneVersionCommand}"
+                                IsEnabled="{Binding !SceneEditBusy}"
+                                ToolTip.Tip="写回上一次保存前的样子（本地留了最近 5 版）" />
                         <Button Grid.Column="3" Classes="BtnGhost" Content="取消" Margin="0,0,8,0"
                                 Command="{Binding CloseSceneEditorCommand}" />
                         <Button Grid.Column="4" Classes="BtnPrimary" Content="{Binding SaveSceneButtonText}"

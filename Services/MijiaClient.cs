@@ -961,13 +961,50 @@ public class MijiaClient : IDisposable
     /// <summary>
     /// 保存（编辑或新建）场景。整条原始对象原样回传，只做必要字段覆盖，避免漏字段被服务端拒绝。
     /// <paramref name="mutate"/> 就地修改报文（改名称、改动作值等）。
+    /// <paramref name="before"/> 是这次改动之前的报文：编辑器在本地改过 <see cref="MijiaScene.Raw"/>，
+    /// 得由调用方把开面板时留的那份快照传进来，历史版本记的才是真正的上一版。
     /// 返回服务端确认的 scene_id（新建时是新 id）。
     /// </summary>
-    public async Task<string> SaveSceneAsync(MijiaScene scene, Action<System.Text.Json.Nodes.JsonObject>? mutate = null)
+    public async Task<string> SaveSceneAsync(
+        MijiaScene scene,
+        Action<System.Text.Json.Nodes.JsonObject>? mutate = null,
+        System.Text.Json.Nodes.JsonObject? before = null)
     {
         var body = BuildEditPayload(scene);
         mutate?.Invoke(body);
-        return await PostEditAsync(body, scene.SceneId);
+        var previous = before ?? scene.Raw;
+        var id = await PostEditAsync(body, scene.SceneId);
+
+        // 存成功才记：失败时场景没变，记下来反而会让「退回上一版」退回同一个内容
+        if (previous is not null) SceneVersionStore.Capture(scene, previous, body, "保存");
+        return id;
+    }
+
+    /// <summary>
+    /// 把一条场景 / 自动化写回上一版（本地版本轨里游标前一格）。
+    /// 成功之后游标前移，连点几次就一路往前退。
+    /// </summary>
+    public async Task RestoreSceneVersionAsync(MijiaScene scene)
+    {
+        var previous = SceneVersionStore.Previous(scene.HomeId, scene.SceneId)
+                       ?? throw new Exception("没有可退回的版本");
+
+        if (System.Text.Json.Nodes.JsonNode.Parse(previous.Raw) is not System.Text.Json.Nodes.JsonObject version)
+            throw new Exception("上一版内容已损坏");
+
+        var body = (System.Text.Json.Nodes.JsonObject)version.DeepClone();
+        var owner = _homes.Find(h => h.Id == scene.HomeId)?.Uid
+                    ?? (long.TryParse(body["uid"]?.ToString(), out var u) ? u : 0);
+
+        body["app_version"] = SceneAppVersion;
+        body["home_id"] = scene.HomeId;
+        body["owner_uid"] = owner;
+        if (body["uid"] == null) body["uid"] = owner.ToString();
+        // 旧报文里的 id 就是这条对象的 id；显式盖一遍，避免历史里带的别的 id 把它写串
+        body["scene_id"] = scene.SceneId;
+
+        await PostEditAsync(body, scene.SceneId);
+        SceneVersionStore.MarkRestored(scene.HomeId, scene.SceneId);
     }
 
     /// <summary>

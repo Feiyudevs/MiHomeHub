@@ -1319,6 +1319,13 @@ public partial class MainWindow : CustomWindow
             Vm?.CloseOverlaysCommand.Execute(null);
             return;
         }
+        // Ctrl+K 打开 AI 助手：带修饰键，放在「纯按键」判断之前
+        if (e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control)
+        {
+            e.Handled = true;
+            Vm?.OpenAiChatCommand.Execute(null);
+            return;
+        }
         if (typing || e.KeyModifiers != KeyModifiers.None) return;
 
         switch (e.Key)

@@ -472,6 +472,23 @@
                             </Viewbox>
                         </MenuItem.Icon>
                     </MenuItem>
+                    <!-- 退回上一版：每次改之前本地留了旧报文，只有有历史时才露出来 -->
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Header="退回上一版"
+                              IsVisible="{Binding CanUndo}"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RestoreSceneVersionCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M9,5.5 L4,10.5 L9,15.5 M4,10.5 H14.5 A5.5,5.5 0 0 1 14.5,21.5 H11" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
                 </ContextMenu>
             </DataTemplate>
 

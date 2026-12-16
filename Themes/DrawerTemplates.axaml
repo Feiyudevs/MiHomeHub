@@ -24,8 +24,7 @@
                     CommandParameter="{Binding Value}" />
         </DataTemplate>
         <!-- 风扇档位/模式：与空调同一套分段按钮，命令换成风扇自己的 -->
-        <DataTemplate x:Key="FanLevelOptionTemplate" x:DataType="m:AcOptionItem">
-            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
+        <DataTemplate x:Key="FanLevelOptionTemplate" x:DataType="m:AcOptionItem">            <Button Classes="SegBtn" Content="{Binding Label}" Classes.is-on="{Binding IsSelected}"
                     HorizontalAlignment="Stretch" VerticalAlignment="Center"
                     Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).SetFanLevelCommand}"
                     CommandParameter="{Binding Value}" />

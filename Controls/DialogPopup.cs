@@ -5,6 +5,7 @@ using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -43,6 +44,13 @@ public class DialogPopup : ContentControl
         AvaloniaProperty.Register<DialogPopup, double>(nameof(CardMaxHeight), 640);
 
     /// <summary>
+    /// 卡片直接撑满宿主客户区：整窗就是这张卡片的独立窗口用，
+    /// 不再居中留白、不再限高，窗口缩放 / 最大化时卡片跟着铺满。
+    /// </summary>
+    public static readonly StyledProperty<bool> CardStretchProperty =
+        AvaloniaProperty.Register<DialogPopup, bool>(nameof(CardStretch));
+
+    /// <summary>
     /// 遮罩圆角。铺满宿主整块客户区的独立弹窗窗体（触发条件 / 添加动作 / 定时 / 分区选择…）宿主是自绘圆角卡片时，
     /// 遮罩要跟着卡片圆角收边，否则方角会压到卡片外面。嵌在主窗口里的弹窗不用设：外层圆角裁切已经接管。
     /// </summary>
@@ -60,6 +68,10 @@ public class DialogPopup : ContentControl
     public static readonly StyledProperty<object?> HeaderActionsProperty =
         AvaloniaProperty.Register<DialogPopup, object?>(nameof(HeaderActions));
 
+    /// <summary>紧跟在标题右侧的控件（切换模型这类下拉）：贴着标题排，不和右上角动作钮抢位置。</summary>
+    public static readonly StyledProperty<object?> HeaderLeadProperty =
+        AvaloniaProperty.Register<DialogPopup, object?>(nameof(HeaderLead));
+
     /// <summary>
     /// 标题与正文之间的常驻条（房间页签这类筛选）：不跟着正文滚，滚到哪都在。
     /// 为空时整行高度为 0，不影响其他弹窗。
@@ -73,6 +85,20 @@ public class DialogPopup : ContentControl
     /// </summary>
     public static readonly StyledProperty<object?> FooterProperty =
         AvaloniaProperty.Register<DialogPopup, object?>(nameof(Footer));
+
+    /// <summary>
+    /// 盖在标题栏下方、铺满正文与底栏的整页浮层（对话记录这类二级页面）。
+    /// 不跟正文滚动，自己管自己的滚动；为空时不占位，也不挡下面的内容。
+    /// </summary>
+    public static readonly StyledProperty<object?> OverlayProperty =
+        AvaloniaProperty.Register<DialogPopup, object?>(nameof(Overlay));
+
+    /// <summary>
+    /// 浮层是否展开。收起时整层连命中也一起撤掉，不会挡住下面的输入区；
+    /// 默认收起，只有真放了浮层的弹窗才需要打开。
+    /// </summary>
+    public static readonly StyledProperty<bool> IsOverlayOpenProperty =
+        AvaloniaProperty.Register<DialogPopup, bool>(nameof(IsOverlayOpen));
 
     /// <summary>
     /// 标题栏按住可拖动，默认开启，不用每个弹窗再单独写一次。
@@ -119,6 +145,12 @@ public class DialogPopup : ContentControl
         set => SetValue(CardMaxHeightProperty, value);
     }
 
+    public bool CardStretch
+    {
+        get => GetValue(CardStretchProperty);
+        set => SetValue(CardStretchProperty, value);
+    }
+
     public Thickness ContentMargin
     {
         get => GetValue(ContentMarginProperty);
@@ -143,6 +175,12 @@ public class DialogPopup : ContentControl
         set => SetValue(HeaderActionsProperty, value);
     }
 
+    public object? HeaderLead
+    {
+        get => GetValue(HeaderLeadProperty);
+        set => SetValue(HeaderLeadProperty, value);
+    }
+
     public object? SubHeader
     {
         get => GetValue(SubHeaderProperty);
@@ -155,6 +193,18 @@ public class DialogPopup : ContentControl
         set => SetValue(FooterProperty, value);
     }
 
+    public object? Overlay
+    {
+        get => GetValue(OverlayProperty);
+        set => SetValue(OverlayProperty, value);
+    }
+
+    public bool IsOverlayOpen
+    {
+        get => GetValue(IsOverlayOpenProperty);
+        set => SetValue(IsOverlayOpenProperty, value);
+    }
+
     public bool CanDrag
     {
         get => GetValue(CanDragProperty);
@@ -165,6 +215,7 @@ public class DialogPopup : ContentControl
     {
         // 运行中改了 CanDrag 就顺手把标题栏的手型光标换过来
         CanDragProperty.Changed.AddClassHandler<DialogPopup>((popup, _) => popup.UpdateHeaderCursor());
+        CardStretchProperty.Changed.AddClassHandler<DialogPopup>((popup, _) => popup.ApplyCardStretch());
     }
 
     /// <summary>模板里的标题栏，拖动与手型光标都挂在它上面。</summary>
@@ -175,6 +226,9 @@ public class DialogPopup : ContentControl
 
     /// <summary>模板里的正文滚动区：每次打开都回到顶部，不留上次的滚动位置。</summary>
     private ScrollViewer? _scroll;
+
+    /// <summary>正文宿主：把最小高度顶到视口高，空态才能真的在正文里上下居中。</summary>
+    private ContentPresenter? _content;
 
     /// <summary>拖卡片时记下按下位置和当时的位移，移动量按差值算，不会越拖越飘。</summary>
     private Point _pressPoint;
@@ -197,6 +251,9 @@ public class DialogPopup : ContentControl
         if (e.NameScope.Find<Border>("DialogCard") is { } card)
             _card = card;
 
+        // 独立窗口用：卡片铺满客户区，先于任何尺寸计算生效
+        ApplyCardStretch();
+
         if (e.NameScope.Find<ScrollViewer>("DialogScroll") is { } scroll)
         {
             _scroll = scroll;
@@ -207,6 +264,9 @@ public class DialogPopup : ContentControl
             scroll.ScrollChanged -= OnScrollChanged;
             scroll.ScrollChanged += OnScrollChanged;
         }
+
+        if (e.NameScope.Find<ContentPresenter>("DialogContent") is { } content)
+            _content = content;
 
         // 模板里的标题栏（Panel 名为 DialogHeader）负责拖动
         if (e.NameScope.Find<Control>("DialogHeader") is { } header)
@@ -233,7 +293,7 @@ public class DialogPopup : ContentControl
     /// </summary>
     private void ApplyCardMaxHeight()
     {
-        if (_card is null) return;
+        if (_card is null || CardStretch) return;
 
         var max = CardMaxHeight;
         var host = Bounds.Height;
@@ -256,6 +316,22 @@ public class DialogPopup : ContentControl
         // 同时存在时按 Height 排，卡片照样顶出宿主，被外层圆角面板一刀切掉底部圆角和底距。
         // 这里把高度本身也钉在可用范围里；没给 CardHeight（自适应）就交回模板绑定。
         _card.Height = double.IsNaN(CardHeight) ? double.NaN : Math.Min(CardHeight, max);
+    }
+
+    /// <summary>
+    /// 卡片撑满宿主：宽高交给宿主排（模板里的固定宽高与限高一律让位），
+    /// 供整窗即一张卡片的独立窗口做最大化 / 自由缩放。
+    /// </summary>
+    private void ApplyCardStretch()
+    {
+        if (_card is null || !CardStretch) return;
+
+        _card.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+        _card.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
+        _card.Width = double.NaN;
+        _card.Height = double.NaN;
+        _card.MaxWidth = double.PositiveInfinity;
+        _card.MaxHeight = double.PositiveInfinity;
     }
 
     private void UpdateHeaderCursor()
@@ -333,6 +409,13 @@ public class DialogPopup : ContentControl
         if (_card is not null) _card.RenderTransform = null;
     }
 
+    /// <summary>正文滚到底：聊天这类不断往下追加内容的弹窗用，追一条就贴到底。</summary>
+    public void ScrollBodyToEnd()
+    {
+        if (_scroll is null) return;
+        Dispatcher.UIThread.Post(() => _scroll?.ScrollToEnd(), DispatcherPriority.Background);
+    }
+
     /// <summary>正文滚回顶部：布局还没跑完时先记下，等这一轮排完再补一次。</summary>
     private void ResetScroll()
     {
@@ -367,6 +450,12 @@ public class DialogPopup : ContentControl
 
         var viewport = _scroll.Viewport.Height;
         var extent = _scroll.Extent.Height;
+
+        // 正文宿主撑到视口高：内容不满一屏时，VerticalAlignment=Center 的空态才真的居中，
+        // 而不是被 ScrollViewer 按内容高度贴到顶上。内容更高时最小高度不起作用，照旧滚动。
+        if (_content is not null && viewport > 0 && Math.Abs(_content.MinHeight - viewport) > 0.5)
+            _content.MinHeight = viewport;
+
         if (viewport <= 0 || extent <= 0) return;
 
         var hasTop = _scroll.Offset.Y > 0.5;

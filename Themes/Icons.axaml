@@ -65,6 +65,8 @@
             <PathGeometry x:Key="GeoWifi">M5,12.5 A7,7 0 0 1 19,12.5 M8.5,15.5 A3.5,3.5 0 0 1 15.5,15.5 M12,18.5 m-1.2,0 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0</PathGeometry>
             <PathGeometry x:Key="GeoClock">M12,12 m-9,0 a9,9 0 1 0 18,0 a9,9 0 1 0 -18,0 M12,7 L12,12 L15,14</PathGeometry>
             <PathGeometry x:Key="GeoArrow">M9,5 L16,12 L9,19</PathGeometry>
+            <!-- 发送：一支上箭头（竖杆 + 两撇箭头），比纸飞机在小尺寸下更好认 -->
+            <PathGeometry x:Key="GeoSend">M12,19.4 V5.4 M6.5,10.9 L12,5.4 L17.5,10.9</PathGeometry>
             <!-- ======== 分区标题栏图标（24 网格线性，圆角居中，与主程序其它图标同族） ======== -->
             <PathGeometry x:Key="GeoChevron">M6,9 L12,15 L18,9</PathGeometry>
             <PathGeometry x:Key="GeoPlus">M12,5 V19 M5,12 H19</PathGeometry>
@@ -85,8 +87,12 @@
             <PathGeometry x:Key="GeoVolume">M4,9.5 V14.5 H7.5 L12,18 V6 L7.5,9.5 Z M15.2,9.2 A4,4 0 0 1 15.2,14.8</PathGeometry>
             <!-- 操作日志：圆角屏 + 底座 + 两行正文，与月亮/齿轮/窗口按钮同为圆润风格 -->
             <PathGeometry x:Key="GeoLog">M4,6 A2,2 0 0 1 6,4 H18 A2,2 0 0 1 20,6 V14 A2,2 0 0 1 18,16 H6 A2,2 0 0 1 4,14 Z M7,19 H17 M8,8 H16 M8,11 H14</PathGeometry>
+            <!-- 清空对话：扫帚（斜柄 + 扇形刷头，口部两道刷毛分出毛束），与麦克风/图片键同一套 24 网格线性 -->
+            <PathGeometry x:Key="GeoBroom">M20.4,3.6 L13.8,10.2 M13.0,9.8 L14.6,11.4 L9.7,20.9 L3.1,14.3 Z M13.2,10.9 L5.6,16.9 M14.0,11.9 L7.6,18.9</PathGeometry>
             <PathGeometry x:Key="GeoRefresh">M21,12 A9,9 0 1 1 18,5.3 M21,3 L21,9 L15,9</PathGeometry>
             <PathGeometry x:Key="GeoLock">M5,10 L19,10 L19,21 L5,21 Z M8,10 L8,7 A4,4 0 0 1 16,7 L16,10</PathGeometry>
+            <!-- 麦克风：胶囊 + 托架 + 支杆，24 网格、包围盒 6..18 / 3..21，线性描边用 -->
+            <PathGeometry x:Key="GeoMic">M12,3.2 A2.9,2.9 0 0 1 14.9,6.1 V11.9 A2.9,2.9 0 0 1 9.1,11.9 V6.1 A2.9,2.9 0 0 1 12,3.2 Z M6.2,11.2 V12 A5.8,5.8 0 0 0 17.8,12 V11.2 M12,17.8 V20.8</PathGeometry>
             <!-- 开锁：锁梁右侧留一段缺口，菜单里的「全部解锁」用它 -->
             <PathGeometry x:Key="GeoUnlock">M5,10 L19,10 L19,21 L5,21 Z M8,10 L8,7 A4,4 0 0 1 16,7 L16,8.6</PathGeometry>
             <PathGeometry x:Key="GeoUser">M12,12 m-4,0 a4,4 0 1 0 8,0 a4,4 0 1 0 -8,0 M4,21 A8,8 0 0 1 20,21</PathGeometry>

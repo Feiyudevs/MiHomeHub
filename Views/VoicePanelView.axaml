@@ -36,10 +36,27 @@
                 <Border x:Name="PopupCloseSpacer" Grid.Column="3" Width="32" IsVisible="False" />
             </Grid>
             <!-- 输入 + 发送同行，发送收成图标按钮，把宽度让给输入框 -->
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2,0,0">
-                <TextBox x:Name="VoiceInputBox" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,2,0,0">
+                <!-- 语音输入：点一下开始听，再点一下收尾，识别结果直接填进右边输入框 -->
+                <Button Grid.Column="0" Classes="IconBtn" Width="38" Height="38" Padding="0"
+                        VerticalAlignment="Center"
+                        ToolTip.Tip="语音输入（豆包流式识别）"
+                        Command="{Binding ToggleVoiceDictationCommand}">
+                    <Panel>
+                        <Path Width="16" Height="16" Stretch="Uniform"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text2Brush}"
+                              Data="{StaticResource GeoMic}" />
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource DangerBrush}"
+                                 HorizontalAlignment="Right" VerticalAlignment="Top"
+                                 Margin="0,3,3,0"
+                                 IsVisible="{Binding IsVoiceListening}" />
+                    </Panel>
+                </Button>
+                <TextBox x:Name="VoiceInputBox" Grid.Column="1" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
                          Text="{Binding VoiceText, Mode=TwoWay}" KeyDown="OnVoiceKeyDown" />
-                <Button Grid.Column="1" Classes="BtnPrimary" Width="38" Height="38"
+                <Button Grid.Column="2" Classes="BtnPrimary" Width="38" Height="38"
                         VerticalAlignment="Center"
                         Padding="0" MinWidth="0" ToolTip.Tip="发送指令"
                         Command="{Binding SendVoiceCommand}"
