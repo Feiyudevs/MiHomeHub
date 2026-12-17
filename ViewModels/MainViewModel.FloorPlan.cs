@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
@@ -169,5 +170,712 @@ public partial class MainViewModel
 
         UpdateStats();
         return ok;
+    }
+
+    // ===================== 户型控制器快捷面板 =====================
+
+    /// <summary>点位图标 → 快捷面板形态；真机规格缺能力时仍按图标给对应的空面板，而不是退成纯开关。</summary>
+    private static string FloorPlanControlKind(string icon) => icon switch
+    {
+        "Light" => "light",
+        "Ac" => "ac",
+        "Curtain" => "curtain",
+        "BathHeater" => "bathHeater",
+        "Fan" => "fan",
+        "AirPurifier" => "airPurifier",
+        "WaterHeater" => "waterHeater",
+        "Airer" => "airer",
+        "Camera" or "Sensor" or "Lock" => "status",
+        _ => "power",
+    };
+
+    private List<MijiaDevice> ResolvePlanDevices(IReadOnlyList<string>? dids)
+    {
+        var list = new List<MijiaDevice>();
+        if (dids is null) return list;
+        foreach (var did in dids)
+        {
+            if (string.IsNullOrWhiteSpace(did)) continue;
+            var device = FindDeviceByDid(did);
+            if (device is not null && list.All(x => !ReferenceEquals(x, device))) list.Add(device);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 按点位图标 + 绑定真机拼出快捷面板描述：该品类有什么能力就铺什么控件，
+    /// 没绑真机时只回 Kind 与 Bound=false，网页据此走本地演示并提示未绑定。
+    /// </summary>
+    public FloorPlanDeviceControl BuildFloorPlanControl(string icon, IReadOnlyList<string>? dids)
+    {
+        var kind = FloorPlanControlKind(icon);
+        var devices = ResolvePlanDevices(dids);
+        var control = new FloorPlanDeviceControl
+        {
+            Kind = kind,
+            Bound = devices.Count > 0,
+            Online = devices.Any(d => d.IsOnline),
+        };
+        if (devices.Count == 0)
+        {
+            if (kind == "status") control.StatusText = "未绑定真实设备";
+            return control;
+        }
+
+        var d = devices.FirstOrDefault(x => x.IsOnline) ?? devices[0];
+        switch (kind)
+        {
+            case "light":
+                FillLightControl(control, d);
+                break;
+            case "ac":
+                FillAcControl(control, d);
+                break;
+            case "fan":
+            case "airPurifier":
+                FillFanControl(control, d);
+                break;
+            case "bathHeater":
+                FillBathControl(control, d);
+                break;
+            case "waterHeater":
+                FillWaterHeaterControl(control, d);
+                break;
+            case "airer":
+                FillAirerControl(control, d);
+                break;
+            case "status":
+                control.StatusText = d.IsOnline ? "只读设备" : "设备离线";
+                break;
+            default:
+                // 开关 / 插座 / 电视 / 投影仪 / 电脑 / 音箱 / 幕布 / 电器 / 扫地机：一颗总开关就够
+                if (d.HasPower || d.Channels.Count > 0) control.Power = d.IsOn;
+                break;
+        }
+
+        if (d.IsOnline == false) control.StatusText = "设备离线";
+        return control;
+    }
+
+    private static void FillLightControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        c.Power = d.IsOn;
+        var schema = d.LightSchema;
+        if (schema is null || schema.HasBrightness)
+        {
+            (c.Sliders ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "brightness",
+                Label = "亮度",
+                Value = Math.Clamp(d.Brightness, d.BrightnessMin, d.BrightnessMax),
+                Min = d.BrightnessMin,
+                Max = d.BrightnessMax,
+                Step = schema?.BrightStep > 0 ? schema.BrightStep : 1,
+                Unit = "%",
+            });
+        }
+        if (d.HasColorTemp)
+        {
+            (c.Sliders ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "colorTemp",
+                Label = "色温",
+                Value = Math.Clamp(d.ColorTemp, d.ColorTempMin, d.ColorTempMax),
+                Min = d.ColorTempMin,
+                Max = d.ColorTempMax,
+                Step = d.ColorTempStep > 0 ? d.ColorTempStep : 1,
+                Unit = "K",
+            });
+        }
+    }
+
+    private static void FillAcControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        c.Power = d.IsOn;
+        if (d.AcSchema is not { Valid: true } s) return;
+
+        (c.Steppers ??= new()).Add(new FloorPlanControlSlider
+        {
+            Key = "targetTemp",
+            Label = "温度",
+            Value = Math.Clamp(d.AcTargetTemp, s.TempMin, s.TempMax),
+            Min = s.TempMin,
+            Max = s.TempMax,
+            Step = s.TempStep > 0 ? s.TempStep : 1,
+            Unit = "℃",
+        });
+        if (s.Modes.Count > 0)
+        {
+            (c.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = "mode",
+                Label = "模式",
+                Value = d.AcMode,
+                Options = ToControlOptions(s.Modes),
+            });
+        }
+        if (s.Fans.Count > 0)
+        {
+            (c.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = "fan",
+                Label = "风速",
+                Value = d.AcFanLevel,
+                Options = ToControlOptions(s.Fans),
+            });
+        }
+    }
+
+    private static void FillFanControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        var s = d.FanSchema;
+        c.Power = s is { HasOn: true } ? d.FanOn : d.HasPower ? d.IsOn : null;
+        if (s is not { Valid: true }) return;
+
+        if (s.HasLevels)
+        {
+            (c.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = "level",
+                Label = "档位",
+                Value = d.FanLevel,
+                Options = ToControlOptions(s.Levels),
+            });
+        }
+        else if (s.HasLevelRange)
+        {
+            (c.Sliders ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "level",
+                Label = "档位",
+                Value = Math.Clamp(d.FanLevel, s.LevelMin, s.LevelMax),
+                Min = s.LevelMin,
+                Max = s.LevelMax,
+                Step = s.LevelStep > 0 ? s.LevelStep : 1,
+            });
+        }
+        if (s.HasSpeed)
+        {
+            (c.Sliders ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "speed",
+                Label = "风速",
+                Value = Math.Clamp(d.FanSpeed, s.SpeedMin, s.SpeedMax),
+                Min = s.SpeedMin,
+                Max = s.SpeedMax,
+                Step = s.SpeedStep > 0 ? s.SpeedStep : 1,
+                Unit = "%",
+            });
+        }
+        if (s.HasModes)
+        {
+            (c.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = "mode",
+                Label = "模式",
+                Value = d.FanMode,
+                Options = ToControlOptions(s.Modes),
+            });
+        }
+    }
+
+    private static void FillBathControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        // 浴霸的总开关就是照明：不重复放一颗电源行，功能键里的「照明」负责它
+        if (d.BathSchema is not { } s) return;
+        var functions = s.Functions
+            .Select(f => new FloorPlanControlFunction
+            {
+                Key = $"{f.Kind}:{f.Label}",
+                Label = f.Label,
+                On = f.IsOn,
+            })
+            .ToList();
+        if (functions.Count > 0) c.Functions = functions;
+        if (s.HasTargetTemp)
+        {
+            (c.Steppers ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "targetTemp",
+                Label = "取暖温度",
+                Value = Math.Clamp(d.BathTargetTemp, s.TargetTempMin, s.TargetTempMax),
+                Min = s.TargetTempMin,
+                Max = s.TargetTempMax,
+                Step = s.TargetTempStep > 0 ? s.TargetTempStep : 1,
+                Unit = "℃",
+            });
+        }
+    }
+
+    private static void FillWaterHeaterControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        if (d.HasPower) c.Power = d.IsOn;
+        if (d.WaterHeaterSchema is not { } s) return;
+
+        if (s.HasTargetTemp)
+        {
+            (c.Steppers ??= new()).Add(new FloorPlanControlSlider
+            {
+                Key = "targetTemp",
+                Label = "水温",
+                Value = Math.Clamp(d.WaterHeaterTargetTemp, s.TempMin, s.TempMax),
+                Min = s.TempMin,
+                Max = s.TempMax,
+                Step = s.TempStep > 0 ? s.TempStep : 1,
+                Unit = "℃",
+            });
+        }
+        if (s.HasModes)
+        {
+            (c.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = "mode",
+                Label = "模式",
+                Value = d.WaterHeaterMode,
+                Options = ToControlOptions(s.Modes),
+            });
+        }
+    }
+
+    private static void FillAirerControl(FloorPlanDeviceControl c, MijiaDevice d)
+    {
+        if (!d.HasAirerPanel)
+        {
+            c.StatusText = "设备暂不支持升降控制";
+            return;
+        }
+        c.Actions = new List<FloorPlanControlAction>
+        {
+            new() { Key = "up", Label = "上升" },
+            new() { Key = "pause", Label = "暂停" },
+            new() { Key = "down", Label = "下降" },
+        };
+    }
+
+    private static List<FloorPlanControlOption> ToControlOptions(IEnumerable<AcOptionItem> items) =>
+        items.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList();
+
+    /// <summary>
+    /// 快捷面板打开时按真机回读一次：亮度 / 色温 / 空调温度模式风速 / 风扇档位 / 浴霸 / 晾衣架 / 热水器。
+    /// 这些读数平时并非每拍都轮询，点开面板现读一次，面板显示的就是真机当前值。
+    /// </summary>
+    public async Task RefreshFloorPlanControlAsync(IReadOnlyList<string>? dids)
+    {
+        if (_client is not { } client) return;
+
+        foreach (var d in ResolvePlanDevices(dids))
+        {
+            if (!d.IsOnline) continue;
+            try
+            {
+                if (d.Spec == null)
+                {
+                    var spec = await DeviceSpecService.GetAsync(client, d);
+                    if (spec != null)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            d.ApplySpec(spec);
+                            NormalizeLightRange(d);
+                        });
+                    }
+                }
+
+                if (d.IsAc && d.AcSchema is not { Valid: true })
+                {
+                    var schema = await MijiaSpecService.GetAcSchemaAsync(d.SpecType);
+                    await Dispatcher.UIThread.InvokeAsync(() => d.AcSchema = schema);
+                }
+
+                if (d.ShowLightPanel)
+                {
+                    var st = await client.GetLightStateAsync(d.TargetDid, d.LightSchema);
+                    if (st != null)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            if (st.Brightness is { } b && d.LightSchema?.HasBrightness != false) d.Brightness = b;
+                            if (st.ColorTemp is { } ct && d.LightSchema?.HasColorTemp != false) d.ColorTemp = ct;
+                            d.LightMode = st.Mode;
+                        });
+                    }
+                }
+                else if (d.IsAc && d.AcSchema is { Valid: true } ac)
+                {
+                    var st = await client.GetAcStateAsync(d.TargetDid, ac);
+                    if (st != null)
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            d.AcMode = st.Mode;
+                            d.AcTargetTemp = st.TargetTemp;
+                            d.AcFanLevel = st.FanLevel;
+                        });
+                    }
+                }
+
+                if (d.HasFanPanel && d.FanSchema is { Valid: true } fs)
+                    await ReadFanStatesForFloorPlanAsync(client, d, fs);
+
+                var query = new List<(string Did, int Siid, int Piid)>();
+                if (d.IsBathHeater && d.BathSchema is { } bath)
+                    foreach (var (siid, piid) in bath.PollKeys()) query.Add((d.TargetDid, siid, piid));
+                if (d.AirerSchema is { } airer)
+                {
+                    if (airer.HasPosition) query.Add((d.TargetDid, airer.PositionSiid, airer.PositionPiid));
+                    if (airer.HasTarget) query.Add((d.TargetDid, airer.TargetSiid, airer.TargetPiid));
+                }
+                if (d.WaterHeaterSchema is { } heater)
+                {
+                    if (heater.HasTargetTemp) query.Add((d.TargetDid, heater.TempSiid, heater.TempPiid));
+                    if (heater.HasModes) query.Add((d.TargetDid, heater.ModeSiid, heater.ModePiid));
+                }
+                if (query.Count > 0)
+                {
+                    var map = await client.ReadPropsAsync(query.Distinct().ToList());
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        d.ApplyBathStates(map);
+                        d.ApplyAirerStates(map);
+                        d.ApplyWaterHeaterStates(map);
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"读取 {d.Name} 快捷控制状态失败：{ex.Message}");
+            }
+        }
+        UpdateStats();
+    }
+
+    private async Task ReadFanStatesForFloorPlanAsync(MijiaClient client, MijiaDevice device, FanControlSchema schema)
+    {
+        var query = new List<(string Did, int Siid, int Piid)>();
+        if (schema.LevelPiid > 0) query.Add((device.TargetDid, schema.LevelSiid, schema.LevelPiid));
+        if (schema.HasSpeed) query.Add((device.TargetDid, schema.SpeedSiid, schema.SpeedPiid));
+        if (schema.ModePiid > 0) query.Add((device.TargetDid, schema.ModeSiid, schema.ModePiid));
+        if (schema.HasOn) query.Add((device.TargetDid, schema.OnSiid, schema.OnPiid));
+        if (query.Count == 0) return;
+
+        var map = await client.ReadPropsAsync(query);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (schema.LevelPiid > 0 && map.TryGetValue((device.TargetDid, schema.LevelSiid, schema.LevelPiid), out var lv) && lv != null)
+                device.FanLevel = (int)Math.Round(ToDouble(lv));
+            if (schema.HasSpeed && map.TryGetValue((device.TargetDid, schema.SpeedSiid, schema.SpeedPiid), out var sp) && sp != null)
+                device.FanSpeed = (int)Math.Round(ToDouble(sp));
+            if (schema.ModePiid > 0 && map.TryGetValue((device.TargetDid, schema.ModeSiid, schema.ModePiid), out var mv) && mv != null)
+                device.FanMode = ToInt(mv);
+            if (schema.HasOn && map.TryGetValue((device.TargetDid, schema.OnSiid, schema.OnPiid), out var ov))
+                device.FanOn = ov is true;
+        });
+    }
+
+    /// <summary>
+    /// 快捷面板一步控制：power 走原有的批量电源下发，其余动作按真机规格逐台执行。
+    /// 任意一台失败都返回 false，网页据此把乐观更新的值退回。
+    /// </summary>
+    public async Task<bool> ApplyFloorPlanControlAsync(
+        IReadOnlyList<string>? dids,
+        string action,
+        double number,
+        bool flag,
+        string? text)
+    {
+        if (_client == null) return false;
+        var devices = ResolvePlanDevices(dids);
+        if (devices.Count == 0) return false;
+        if (action == "power") return await SetDevicesPowerAsync(dids!, flag);
+
+        var ok = true;
+        foreach (var d in devices)
+        {
+            if (!d.IsOnline)
+            {
+                Log($"{d.Name} 离线，户型指令未下发");
+                ok = false;
+                continue;
+            }
+            // 浴霸功能键自己按单键忙标记挡重复点击，这里不替它占设备的 IsBusy
+            var managesBusy = action != "function";
+            if (managesBusy)
+            {
+                if (d.IsBusy) continue;
+                d.IsBusy = true;
+            }
+            d.PendingUntilMs = Environment.TickCount64 + SuppressMs;
+            try
+            {
+                if (!await ApplyDeviceControlAsync(d, action, number, text)) ok = false;
+            }
+            catch (Exception ex)
+            {
+                Log($"户型控制失败（{d.Name}）：{ex.Message}");
+                ok = false;
+            }
+            finally
+            {
+                if (managesBusy) d.IsBusy = false;
+            }
+        }
+
+        UpdateStats();
+        return ok;
+    }
+
+    private async Task<bool> ApplyDeviceControlAsync(MijiaDevice d, string action, double number, string? text)
+    {
+        if (_client is not { } client) return false;
+
+        switch (action)
+        {
+            case "brightness":
+            {
+                if (d.LightSchema?.HasBrightness == false) return false;
+                var next = (int)Math.Round(Math.Clamp(number, d.BrightnessMin, d.BrightnessMax));
+                var prev = d.Brightness;
+                d.Brightness = next;
+                try
+                {
+                    await client.SetLightBrightnessAsync(d.TargetDid, next, d.LightSchema);
+                    Log($"{d.Name} 亮度 → {next}%");
+                    return true;
+                }
+                catch
+                {
+                    d.Brightness = prev;
+                    throw;
+                }
+            }
+            case "colorTemp":
+            {
+                if (!d.HasColorTemp) return false;
+                var schema = d.LightSchema;
+                var next = (int)Math.Round(Math.Clamp(number, d.ColorTempMin, d.ColorTempMax));
+                var prev = d.ColorTemp;
+                // 灯停在预设场景里时写色温不生效：先把模式拨回可调色温档
+                if (schema is { ResetModeValue: >= 0, ModePiid: > 0 } && d.LightMode != schema.ResetModeValue)
+                {
+                    await client.SetPropAsync(d.TargetDid, schema.ModeSiid, schema.ModePiid, schema.ResetModeValue);
+                    d.LightMode = schema.ResetModeValue;
+                }
+                d.ColorTemp = next;
+                try
+                {
+                    await client.SetLightColorTempAsync(d.TargetDid, next, schema, d.ColorTempMin, d.ColorTempMax);
+                    Log($"{d.Name} 色温 → {next}K");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    // 自定义量程越界时按设备规格夹一次重试（与抽屉里同一套兜底），夹成功就停在真机端点
+                    var failures = new List<string>();
+                    if (await TryClampColorTempAsync(client, d, schema, ex, failures)) return true;
+                    d.ColorTemp = prev;
+                    throw;
+                }
+            }
+            case "targetTemp":
+            {
+                if (d.IsAc && d.AcSchema is { Valid: true } ac)
+                {
+                    var step = ac.TempStep > 0 ? ac.TempStep : 1;
+                    var next = Math.Clamp(Math.Round(number / step) * step, ac.TempMin, ac.TempMax);
+                    var prev = d.AcTargetTemp;
+                    d.AcTargetTemp = next;
+                    try
+                    {
+                        await client.SetAcTargetTempAsync(d.TargetDid, ac.TempSiid, ac.TempPiid, next, ac);
+                        Log($"{d.Name} 温度 → {next:0.#}℃");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.AcTargetTemp = prev;
+                        throw;
+                    }
+                }
+                if (d.IsBathHeater && d.BathSchema is { HasTargetTemp: true } bath)
+                {
+                    var step = bath.TargetTempStep > 0 ? bath.TargetTempStep : 1;
+                    var next = Math.Clamp(Math.Round(number / step) * step, bath.TargetTempMin, bath.TargetTempMax);
+                    var prev = d.BathTargetTemp;
+                    d.BathTargetTemp = next;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, bath.TargetTempSiid, bath.TargetTempPiid, next);
+                        Log($"{d.Name} 取暖温度 → {next:0.#}℃");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.BathTargetTemp = prev;
+                        throw;
+                    }
+                }
+                if (d.IsWaterHeater && d.WaterHeaterSchema is { HasTargetTemp: true } wh)
+                {
+                    var step = wh.TempStep > 0 ? wh.TempStep : 1;
+                    var next = Math.Clamp(Math.Round(number / step) * step, wh.TempMin, wh.TempMax);
+                    var prev = d.WaterHeaterTargetTemp;
+                    d.WaterHeaterTargetTemp = next;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, wh.TempSiid, wh.TempPiid, (int)Math.Round(next));
+                        Log($"{d.Name} 水温 → {next:0.#}℃");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.WaterHeaterTargetTemp = prev;
+                        throw;
+                    }
+                }
+                return false;
+            }
+            case "mode":
+            {
+                var mode = (int)Math.Round(number);
+                if (d.IsAc && d.AcSchema is { Valid: true } ac)
+                {
+                    var prev = d.AcMode;
+                    d.AcMode = mode;
+                    try
+                    {
+                        await client.SetAcModeAsync(d.TargetDid, ac.ModeSiid, ac.ModePiid, mode);
+                        Log($"{d.Name} 模式 → {ControlOptionLabel(ac.Modes, mode, "模式")}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.AcMode = prev;
+                        throw;
+                    }
+                }
+                if (d.IsWaterHeater && d.WaterHeaterSchema is { HasModes: true } wh)
+                {
+                    var prev = d.WaterHeaterMode;
+                    d.WaterHeaterMode = mode;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, wh.ModeSiid, wh.ModePiid, mode);
+                        Log($"{d.Name} 模式 → {ControlOptionLabel(wh.Modes, mode, "模式")}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.WaterHeaterMode = prev;
+                        throw;
+                    }
+                }
+                if (d.FanSchema is { HasModes: true } fs)
+                {
+                    var prev = d.FanMode;
+                    d.FanMode = mode;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, fs.ModeSiid, fs.ModePiid, mode);
+                        Log($"{d.Name} 模式 → {ControlOptionLabel(fs.Modes, mode, "模式")}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.FanMode = prev;
+                        throw;
+                    }
+                }
+                return false;
+            }
+            case "fan":
+            {
+                if (d.IsAc && d.AcSchema is { Valid: true } ac)
+                {
+                    var level = (int)Math.Round(number);
+                    var prev = d.AcFanLevel;
+                    d.AcFanLevel = level;
+                    try
+                    {
+                        await client.SetAcFanLevelAsync(d.TargetDid, ac.FanSiid, ac.FanPiid, level);
+                        Log($"{d.Name} 风速 → {ControlOptionLabel(ac.Fans, level, "档")}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.AcFanLevel = prev;
+                        throw;
+                    }
+                }
+                return false;
+            }
+            case "level":
+            {
+                if (d.FanSchema is { Valid: true } fs && fs.LevelPiid > 0)
+                {
+                    var level = (int)Math.Round(number);
+                    var prev = d.FanLevel;
+                    d.FanLevel = level;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, fs.LevelSiid, fs.LevelPiid, level);
+                        Log($"{d.Name} 档位 → {ControlOptionLabel(fs.Levels, level, "档")}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.FanLevel = prev;
+                        throw;
+                    }
+                }
+                return false;
+            }
+            case "speed":
+            {
+                if (d.FanSchema is { Valid: true, HasSpeed: true } fs)
+                {
+                    var speed = (int)Math.Round(Math.Clamp(number, fs.SpeedMin, fs.SpeedMax));
+                    var prev = d.FanSpeed;
+                    d.FanSpeed = speed;
+                    try
+                    {
+                        await client.SetPropAsync(d.TargetDid, fs.SpeedSiid, fs.SpeedPiid, speed);
+                        Log($"{d.Name} 风速 → {speed}");
+                        return true;
+                    }
+                    catch
+                    {
+                        d.FanSpeed = prev;
+                        throw;
+                    }
+                }
+                return false;
+            }
+            case "function":
+            {
+                if (d.IsBathHeater && d.BathSchema is { } bath && !string.IsNullOrWhiteSpace(text))
+                {
+                    var fn = bath.Functions.FirstOrDefault(f => $"{f.Kind}:{f.Label}" == text);
+                    if (fn is null) return false;
+                    await ToggleBathFunctionCoreAsync(d, fn);
+                    return true;
+                }
+                return false;
+            }
+            case "airer":
+            {
+                if (d.AirerSchema is not { Valid: true }) return false;
+                var direction = text switch { "down" => 2, "up" => 1, _ => 0 };
+                await SendAirerMotorCoreAsync(d, direction, direction == 1 ? "上升" : direction == 2 ? "下降" : "暂停");
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private static string ControlOptionLabel(IEnumerable<AcOptionItem> options, int value, string fallback)
+    {
+        var item = options.FirstOrDefault(o => o.Value == value);
+        return string.IsNullOrWhiteSpace(item?.Label) ? $"{value}{fallback}" : item.Label!;
     }
 }

@@ -1330,6 +1330,12 @@ public partial class MainWindow : SurfaceWindow
             workspace.CurtainPositionProvider = (did, siid) => Vm?.GetCurtainPosition(did, siid);
             workspace.CurtainMotorController = (motors, action) =>
                 Vm?.SetCurtainMotorsAsync(motors, action) ?? Task.FromResult(false);
+            workspace.DeviceControlProvider = device =>
+                Vm?.BuildFloorPlanControl(device.Icon, device.BoundDids);
+            workspace.DeviceControlRefresher = dids =>
+                Vm?.RefreshFloorPlanControlAsync(dids) ?? Task.CompletedTask;
+            workspace.DeviceControlController = (dids, action, number, flag, text) =>
+                Vm?.ApplyFloorPlanControlAsync(dids, action, number, flag, text) ?? Task.FromResult(false);
         }
     }
 

@@ -1,0 +1,652 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MiHomeHub.Services.Utilities;
+
+/// <summary>南网在线账号下绑定的一个缴费号（登录后由官方接口返回）。</summary>
+public sealed record CsgBoundAccount(
+    string AccountNumber,
+    string AreaCode,
+    string CustomerId,
+    string Address,
+    string UserName);
+
+/// <summary>
+/// 南网在线 App 接口用到的两层加密：
+/// 登录参数整体走 AES-128-CBC（零填充，固定 key/iv），密码字段再套 RSA PKCS#1 v1.5。
+/// 两个固定值来自公开的社区抓包实现（95598.csg.cn 前端 JS），站点改版可能需要更新。
+/// </summary>
+public static class CsgCrypto
+{
+    private const string ParamKey = "cOdHFNHUNkZrjNaN";
+    private const string ParamIv = "oMChoRLZnTivcQyR";
+    private const string CredentialPublicKey =
+        "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQD1RJE6GBKJlFQvTU6g0ws9R" +
+        "+qXFccKl4i1Rf4KVR8Rh3XtlBtvBxEyTxnVT294RVvYz6THzHGQwREnlgdkjZyGBf7tmV2CgwaHF+ttvupuzOmRVQ" +
+        "/difIJtXKM+SM0aCOqBk0fFaLiHrZlZS4qI2/rBQN8VBoVKfGinVMM+USswwIDAQAB";
+
+    /// <summary>登录参数：紧凑 JSON 的 UTF-8 字节按 16 字节零填充 → AES-CBC → Base64。</summary>
+    public static string EncryptParams(string json)
+    {
+        var plain = Encoding.UTF8.GetBytes(json);
+        var pad = 16 - plain.Length % 16;
+        var padded = new byte[plain.Length + pad];
+        Buffer.BlockCopy(plain, 0, padded, 0, plain.Length);
+
+        using var aes = Aes.Create();
+        aes.KeySize = 128;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.None;
+        aes.Key = Encoding.UTF8.GetBytes(ParamKey);
+        aes.IV = Encoding.UTF8.GetBytes(ParamIv);
+        using var encryptor = aes.CreateEncryptor();
+        return Convert.ToBase64String(encryptor.TransformFinalBlock(padded, 0, padded.Length));
+    }
+
+    /// <summary>密码字段：RSA 公钥 PKCS#1 v1.5 填充加密后 Base64。</summary>
+    public static string EncryptCredential(string password)
+    {
+        using var rsa = RSA.Create();
+        rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(CredentialPublicKey), out _);
+        var encrypted = rsa.Encrypt(Encoding.UTF8.GetBytes(password), RSAEncryptionPadding.Pkcs1);
+        return Convert.ToBase64String(encrypted);
+    }
+}
+
+/// <summary>
+/// 南网在线（95598.csg.cn，App 接口 ucs/ma/zt/）的只读客户端。
+/// 只做登录、绑定户号与电费查询，不包含任何缴费 / 写操作。
+/// </summary>
+public sealed class CsgApiClient
+{
+    public const string DefaultBaseUrl = "https://95598.csg.cn/ucs/ma/zt/";
+    private const string AreaCodeFallback = "030000";
+    private const string UserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+    private readonly HttpClient _http;
+    private readonly string _baseUrl;
+
+    public CsgApiClient(HttpClient? http = null, string? baseUrl = null)
+    {
+        _http = http ?? SharedHttp;
+        _baseUrl = (baseUrl ?? DefaultBaseUrl).TrimEnd('/') + "/";
+    }
+
+    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(25) };
+
+    public async Task SendSmsAsync(string phone, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["areaCode"] = AreaCodeFallback,
+            ["phoneNumber"] = phone,
+            ["vcType"] = "1",
+            ["msgType"] = "1",
+        };
+        await PostAsync("center/sendMsg", body, null, null, needCrypto: false, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>短信验证码登录，返回 x-auth-token。</summary>
+    public async Task<string> LoginWithSmsAsync(string phone, string smsCode, CancellationToken ct = default)
+    {
+        var plain = Serialize(new Dictionary<string, object?>
+        {
+            ["areaCode"] = AreaCodeFallback,
+            ["acctId"] = phone,
+            ["logonChan"] = "4",
+            ["credType"] = "11",
+            ["code"] = smsCode,
+        });
+        var body = new Dictionary<string, object?> { ["param"] = CsgCrypto.EncryptParams(plain) };
+
+        var (root, headers) = await SendAsync("center/login", body, null, null, needCrypto: true, ct)
+            .ConfigureAwait(false);
+        var token = FirstHeader(headers, "x-auth-token");
+        if (string.IsNullOrWhiteSpace(token))
+            throw new UtilityAuthException(ErrorMessage(root) ?? "南网登录未返回令牌，请检查验证码");
+
+        EnsureSuccess(root);
+        return token!;
+    }
+
+    /// <summary>用登录令牌换客户编号（后续请求头的 custNumber）。</summary>
+    public async Task<string> GetCustomerNumberAsync(string authToken, CancellationToken ct = default)
+    {
+        var root = await PostAsync("user/getUserInfo", null, authToken, null, needCrypto: false, ct)
+            .ConfigureAwait(false);
+        var data = DataOf(root);
+        var cust = JsonAccess.Text(JsonAccess.Get(data, "custNumber"));
+        if (string.IsNullOrWhiteSpace(cust))
+            throw new UtilityAuthException("南网登录态无效：拿不到客户编号，请重新授权");
+        return cust!;
+    }
+
+    /// <summary>该登录账号下绑定的全部缴费号。</summary>
+    public async Task<IReadOnlyList<CsgBoundAccount>> QueryBoundAccountsAsync(string authToken,
+        string custNumber, CancellationToken ct = default)
+    {
+        var root = await PostAsync("eleCustNumber/queryBindEleUsers",
+            new Dictionary<string, object?>(), authToken, custNumber, needCrypto: false, ct)
+            .ConfigureAwait(false);
+        var data = DataOf(root);
+
+        IEnumerable<JsonElement> rows;
+        if (data.ValueKind == JsonValueKind.Array) rows = data.EnumerateArray();
+        else if (JsonAccess.Get(data, "list") is { ValueKind: JsonValueKind.Array } list) rows = list.EnumerateArray();
+        else rows = Array.Empty<JsonElement>();
+
+        var result = new List<CsgBoundAccount>();
+        foreach (var row in rows)
+        {
+            var accountNo = Text(row, "eleCustNumber", "eleCustNo", "accountNumber");
+            var customerId = Text(row, "bindingId", "eleCustId", "customerId");
+            if (accountNo.Length == 0 && customerId.Length == 0) continue;
+            if (accountNo.Length == 0) accountNo = customerId;
+            if (customerId.Length == 0) customerId = accountNo;
+            result.Add(new CsgBoundAccount(
+                accountNo,
+                Text(row, "areaCode"),
+                customerId,
+                Text(row, "eleAddress", "address"),
+                Text(row, "userName", "consName")));
+        }
+        return result;
+    }
+
+    public async Task<JsonElement> QuerySurplusAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryUserAccountNumberSurplus", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["eleCustId"] = eleCustId,
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    public async Task<JsonElement> QueryMeteringPointAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryMeteringPoint", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["eleCustNumberList"] = new[] { new Dictionary<string, object?> { ["eleCustId"] = eleCustId, ["areaCode"] = areaCode } },
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    /// <summary>昨日用电量（kWh），接口偶尔返回 null。</summary>
+    public async Task<JsonElement> QueryYesterdayAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryDayElectricByMPointYesterday", new Dictionary<string, object?>
+        {
+            ["eleCustId"] = eleCustId,
+            ["areaCode"] = areaCode,
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    /// <summary>某月逐日用电量与电费（含阶梯信息），请求较慢（约数十秒）。</summary>
+    public async Task<JsonElement> QueryMonthDailyAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, string yearMonth, string meteringPointId,
+        CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryDayElectricChargeByMPoint", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["eleCustId"] = eleCustId,
+            ["yearMonth"] = yearMonth,
+            ["meteringPointId"] = meteringPointId,
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    /// <summary>某年度逐月电量与电费。</summary>
+    public async Task<JsonElement> QueryYearBillAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, int year, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/getAnalyzeFeeDetails", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["electricityBillYear"] = year,
+            ["eleCustId"] = eleCustId,
+            ["meteringPointId"] = null,
+        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    // ---------- 传输 ----------
+
+    private async Task<JsonElement> PostAsync(string path, object? body, string? authToken,
+        string? custNumber, bool needCrypto, CancellationToken ct)
+    {
+        var (root, _) = await SendAsync(path, body, authToken, custNumber, needCrypto, ct).ConfigureAwait(false);
+        EnsureSuccess(root);
+        return root;
+    }
+
+    private async Task<(JsonElement Root, System.Net.Http.Headers.HttpResponseHeaders Headers)> SendAsync(
+        string path, object? body, string? authToken, string? custNumber, bool needCrypto,
+        CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl + path);
+        if (body is not null)
+        {
+            var json = Serialize(body);
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        }
+        else
+        {
+            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        }
+
+        request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
+        request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,cn;q=0.9");
+        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+        request.Headers.TryAddWithoutValidation("Origin", "file://");
+        if (!string.IsNullOrWhiteSpace(authToken))
+            request.Headers.TryAddWithoutValidation("x-auth-token", authToken);
+        if (!string.IsNullOrWhiteSpace(custNumber))
+            request.Headers.TryAddWithoutValidation("custNumber", custNumber);
+        if (needCrypto) request.Headers.TryAddWithoutValidation("need-crypto", "true");
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException)
+        {
+            throw new UtilityTransientException("南网接口网络请求失败：" + ex.Message, ex);
+        }
+
+        using (response)
+        {
+            var status = (int)response.StatusCode;
+            if (status is 401 or 403) throw new UtilityAuthException($"南网登录态已失效（HTTP {status}）");
+            if (status == 429 || status >= 500) throw new UtilityTransientException($"南网接口暂时不可用（HTTP {status}）");
+            if (!response.IsSuccessStatusCode) throw new UtilitySchemaException($"南网接口返回异常（HTTP {status}）");
+
+            string text;
+            try
+            {
+                text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new UtilityTransientException("读取南网响应失败：" + ex.Message, ex);
+            }
+
+            var start = text.IndexOf('{');
+            var end = text.LastIndexOf('}');
+            if (start < 0 || end <= start)
+                throw new UtilitySchemaException("南网接口返回的不是有效 JSON");
+            try
+            {
+                using var document = JsonDocument.Parse(text[start..(end + 1)]);
+                return (document.RootElement.Clone(), response.Headers);
+            }
+            catch (JsonException ex)
+            {
+                throw new UtilitySchemaException("南网接口返回的 JSON 解析失败", ex);
+            }
+        }
+    }
+
+    private static void EnsureSuccess(JsonElement root)
+    {
+        var sta = JsonAccess.Text(JsonAccess.Get(root, "sta")) ?? "";
+        if (sta == "00") return;
+        var message = JsonAccess.Text(JsonAccess.Get(root, "message"));
+        if (sta == "04") throw new UtilityAuthException(message is { Length: > 0 } ? message : "南网登录态已失效，请重新登录");
+        throw new UtilitySchemaException($"南网接口返回错误（sta={sta}）：{message ?? "未知错误"}");
+    }
+
+    private static string? ErrorMessage(JsonElement root)
+    {
+        var sta = JsonAccess.Text(JsonAccess.Get(root, "sta")) ?? "";
+        if (sta == "00") return null;
+        var message = JsonAccess.Text(JsonAccess.Get(root, "message"));
+        return string.IsNullOrWhiteSpace(message) ? $"南网接口返回错误（sta={sta}）" : message;
+    }
+
+    internal static JsonElement DataOf(JsonElement root)
+    {
+        return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data)
+            ? data
+            : default;
+    }
+
+    private static string Text(JsonElement obj, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var value)) continue;
+            var text = JsonAccess.Text(value);
+            if (!string.IsNullOrWhiteSpace(text)) return text!.Trim();
+        }
+        return "";
+    }
+
+    private static string? FirstHeader(System.Net.Http.Headers.HttpResponseHeaders headers, string name)
+    {
+        if (headers.TryGetValues(name, out var values)) return values.FirstOrDefault();
+        foreach (var (key, value) in headers)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+                return value.FirstOrDefault();
+        }
+        return null;
+    }
+
+    private static string Serialize(object value)
+    {
+        return JsonSerializer.Serialize(value, new JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+    }
+}
+
+/// <summary>
+/// 南方电网适配器：登录（短信验证码 / 导入会话）→ 绑定缴费号 → 余额欠费、昨日与当月逐日用量、年度逐月账单。
+/// 只读取官方接口返回的字段：没有缴费流水的地方保持 null，不推算。
+/// </summary>
+public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
+{
+    public const string ProviderId = "csg-south";
+    public const string ProtocolFamily = "csg-app";
+    private static readonly TimeSpan SessionLife = TimeSpan.FromHours(72);
+
+    private readonly CsgApiClient _client;
+    private readonly Func<DateTimeOffset> _clock;
+
+    public ProviderDescriptor Descriptor { get; } = new(
+        ProviderId,
+        "南方电网（南网在线）",
+        ProtocolFamily,
+        new[] { UtilityKind.Electricity },
+        new[] { "44", "45", "46", "52", "53", "广东", "广西", "海南", "贵州", "云南" },
+        new[] { UtilityAuthMode.SessionImport, UtilityAuthMode.SmsCode },
+        ProviderCapability.Balance | ProviderCapability.Arrears | ProviderCapability.Bills | ProviderCapability.DailyUsage,
+        ProviderTier.BuiltIn,
+        "1.0");
+
+    public CsgUtilityProvider(HttpClient? http = null, Func<DateTimeOffset>? clock = null, string? baseUrl = null)
+    {
+        _client = new CsgApiClient(http, baseUrl);
+        _clock = clock ?? (() => DateTimeOffset.Now);
+    }
+
+    public Task SendLoginCodeAsync(string phone, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) throw new UtilityAuthException("请先填写手机号");
+        return _client.SendSmsAsync(phone.Trim(), ct);
+    }
+
+    /// <summary>短信验证码登录：返回一份带 authToken / custNumber 的会话，可直接 DiscoverAccountsAsync。</summary>
+    public async Task<ProviderSession> LoginWithSmsAsync(string phone, string smsCode, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) throw new UtilityAuthException("请先填写手机号");
+        if (string.IsNullOrWhiteSpace(smsCode)) throw new UtilityAuthException("请先获取并填写短信验证码");
+
+        var token = await _client.LoginWithSmsAsync(phone.Trim(), smsCode.Trim(), ct).ConfigureAwait(false);
+        var cust = await _client.GetCustomerNumberAsync(token, ct).ConfigureAwait(false);
+        return BuildSession("", token, cust);
+    }
+
+    public async Task<ProviderSession> ConnectAsync(string accountId, AuthInput input, CancellationToken ct = default)
+    {
+        if (input.Mode == UtilityAuthMode.SessionImport)
+        {
+            input.Fields.TryGetValue("authToken", out var token);
+            if (string.IsNullOrWhiteSpace(token)) input.Fields.TryGetValue("token", out token);
+            if (string.IsNullOrWhiteSpace(token)) throw new UtilityAuthException("缺少南网会话参数：authToken");
+            input.Fields.TryGetValue("custNumber", out var cust);
+            cust ??= await _client.GetCustomerNumberAsync(token!, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(cust)) throw new UtilityAuthException("缺少南网会话参数：custNumber");
+            return BuildSession(accountId, token!, cust!);
+        }
+
+        if (input.Mode == UtilityAuthMode.SmsCode)
+        {
+            input.Fields.TryGetValue("phone", out var phone);
+            input.Fields.TryGetValue("smsCode", out var smsCode);
+            if (string.IsNullOrWhiteSpace(smsCode)) throw new UtilityAuthException("请先获取并填写短信验证码");
+            var session = await LoginWithSmsAsync(phone ?? "", smsCode, ct).ConfigureAwait(false);
+            return session with { AccountId = accountId };
+        }
+
+        throw new UtilityAuthException("南网暂只支持短信验证码登录或导入会话");
+    }
+
+    /// <summary>用已登录会话列出该手机号下的缴费号（供界面添加多个户号）。</summary>
+    public async Task<IReadOnlyList<CsgBoundAccount>> DiscoverAccountsAsync(ProviderSession session,
+        CancellationToken ct = default)
+    {
+        var (token, cust) = RequireCredentials(session);
+        return await _client.QueryBoundAccountsAsync(token, cust, ct).ConfigureAwait(false);
+    }
+
+    public async Task<ProviderSnapshot> FetchAsync(UtilityAccount account, ProviderSession session,
+        FetchScope scope, CancellationToken ct = default)
+    {
+        var (token, cust) = RequireCredentials(session);
+        var bound = await _client.QueryBoundAccountsAsync(token, cust, ct).ConfigureAwait(false);
+
+        var binding = bound.FirstOrDefault(b =>
+            string.Equals(b.AccountNumber, account.AccountNo, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(b.CustomerId, account.AccountNo, StringComparison.OrdinalIgnoreCase));
+        if (binding is null)
+        {
+            if (account.AccountNo.Length == 0 && bound.Count > 0) binding = bound[0];
+            else
+            {
+                var known = bound.Count == 0
+                    ? "该账号下没有绑定缴费号"
+                    : "已绑定：" + string.Join("、", bound.Select(b => b.AccountNumber));
+                throw new UtilityAuthException($"当前南网账号下找不到缴费号 {account.AccountNo}（{known}），请重新授权对应账号");
+            }
+        }
+
+        var now = _clock();
+        var today = DateOnly.FromDateTime(now.LocalDateTime);
+        var readings = new List<MeterReading>();
+        var bills = new List<UtilityBill>();
+
+        // 余额 / 欠费
+        double? balance = null, arrears = null;
+        var surplus = await _client.QuerySurplusAsync(token, cust, binding.AreaCode, binding.CustomerId, ct)
+            .ConfigureAwait(false);
+        var surplusNode = FirstRow(surplus);
+        if (surplusNode is { } surplusRow)
+        {
+            balance = JsonAccess.Number(JsonAccess.Get(surplusRow, "balance"));
+            arrears = JsonAccess.Number(JsonAccess.Get(surplusRow, "arrears"));
+        }
+
+        // 昨日用电量
+        try
+        {
+            var yesterday = await _client.QueryYesterdayAsync(token, cust, binding.AreaCode, binding.CustomerId, ct)
+                .ConfigureAwait(false);
+            var power = JsonAccess.Number(JsonAccess.Get(yesterday, "power"));
+            if (power is { } kwh)
+            {
+                readings.Add(new MeterReading(account.AccountNo + ":day", now,
+                    Math.Round(kwh, 2), "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+            }
+        }
+        catch (UtilityProviderException)
+        {
+            // 昨日用量是补充字段：接口这次没给不影响余额与账单
+        }
+
+        // 当月逐日用电量与电费（含阶梯）
+        string? ladderNote = null;
+        double? monthCharge = null;
+        try
+        {
+            var metering = await _client.QueryMeteringPointAsync(token, cust, binding.AreaCode, binding.CustomerId, ct)
+                .ConfigureAwait(false);
+            var point = FirstRow(metering);
+            var meteringPointId = point is { } p ? JsonAccess.Text(JsonAccess.Get(p, "meteringPointId")) ?? "" : "";
+            if (meteringPointId.Length > 0 && scope.IncludeReadings)
+            {
+                var month = now.LocalDateTime.ToString("yyyyMM", CultureInfo.InvariantCulture);
+                var daily = await _client.QueryMonthDailyAsync(token, cust, binding.AreaCode, binding.CustomerId,
+                    month, meteringPointId, ct).ConfigureAwait(false);
+                monthCharge = JsonAccess.Number(JsonAccess.Get(daily, "totalPower"));
+
+                foreach (var row in JsonAccess.Items(daily, "result"))
+                {
+                    var date = JsonAccess.Date(JsonAccess.Get(row, "date"));
+                    var power = JsonAccess.Number(JsonAccess.Get(row, "power"));
+                    if (date is { } d && power is { } used)
+                    {
+                        readings.Add(new MeterReading(account.AccountNo + ":month-day",
+                            new DateTimeOffset(d.ToDateTime(TimeOnly.MinValue), now.Offset),
+                            Math.Round(used, 2), "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+                    }
+                }
+
+                var ladder = JsonAccess.Text(JsonAccess.Get(daily, "ladderEle"));
+                var ladderLeft = JsonAccess.Number(JsonAccess.Get(daily, "ladderEleSurplus"));
+                var ladderTariff = JsonAccess.Number(JsonAccess.Get(daily, "ladderEleTariff"));
+                if (!string.IsNullOrWhiteSpace(ladder) || ladderLeft is not null || ladderTariff is not null)
+                {
+                    var parts = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(ladder)) parts.Add($"阶梯 {ladder}");
+                    if (ladderLeft is not null) parts.Add($"剩余 {ladderLeft:0.##} kWh");
+                    if (ladderTariff is not null) parts.Add($"电价 {ladderTariff:0.###} 元/kWh");
+                    ladderNote = string.Join(" · ", parts);
+                }
+            }
+        }
+        catch (UtilityTransientException)
+        {
+            // 逐日明细较慢：网络抖动时保留其它数据
+        }
+        catch (UtilitySchemaException)
+        {
+            // 逐日接口结构变化不拖累余额 / 欠费
+        }
+
+        // 年度逐月账单
+        double? currentBill = null;
+        if (scope.IncludeBills)
+        {
+            try
+            {
+                var year = await _client.QueryYearBillAsync(token, cust, binding.AreaCode, binding.CustomerId,
+                    now.LocalDateTime.Year, ct).ConfigureAwait(false);
+                foreach (var row in JsonAccess.Items(year, "electricAndChargeList"))
+                {
+                    var period = NormalizePeriod(JsonAccess.Text(JsonAccess.Get(row, "yearMonth")));
+                    var amount = JsonAccess.Number(JsonAccess.Get(row, "actualTotalAmount"));
+                    if (period.Length == 0 || amount is null) continue;
+                    var kwh = JsonAccess.Number(JsonAccess.Get(row, "billingElectricity"));
+                    bills.Add(new UtilityBill(
+                        $"{account.Id}:{period}", account.Id, period, Math.Round(amount.Value, 2),
+                        null, false, null, null, null,
+                        kwh is { } billed ? $"用电量 {billed:0.##} kWh" : null));
+
+                    if (scope.IncludeReadings && kwh is { } usage)
+                    {
+                        readings.Add(new MeterReading(account.AccountNo + ":month",
+                            new DateTimeOffset(new DateTime(int.Parse(period[..4]), int.Parse(period[5..7]), 1), now.Offset),
+                            Math.Round(usage, 2), "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+                    }
+                }
+                var latest = bills.OrderByDescending(b => b.Period, StringComparer.Ordinal).FirstOrDefault();
+                currentBill = latest?.Amount ?? monthCharge;
+            }
+            catch (UtilityTransientException)
+            {
+                // 年度账单失败仍保留余额与用量
+            }
+            catch (UtilitySchemaException)
+            {
+                // 年度账单结构变化：不把它当致命错误，保留余额/欠费
+            }
+        }
+
+        // 没有月度账单时退回到当月接口返回的总电费
+        currentBill ??= monthCharge;
+
+        var noteParts = new List<string> { "南网在线官方接口" };
+        if (binding.Address.Length > 0) noteParts.Add(binding.Address);
+        if (ladderNote is not null) noteParts.Add(ladderNote);
+
+        return new ProviderSnapshot(
+            account.Id, ProviderId, now,
+            balance, arrears, currentBill,
+            DueDate: null,
+            LastPaymentDate: null, LastPaymentAmount: null,
+            readings, bills, Array.Empty<UtilityPayment>(),
+            string.Join(" · ", noteParts));
+    }
+
+    private ProviderSession BuildSession(string accountId, string token, string custNumber)
+    {
+        var now = _clock();
+        var credentials = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["authToken"] = token,
+            ["custNumber"] = custNumber,
+        };
+        return new ProviderSession(accountId, ProviderId, UtilityAuthState.Valid, credentials,
+            now, now + SessionLife);
+    }
+
+    private static (string Token, string Cust) RequireCredentials(ProviderSession session)
+    {
+        session.Credentials.TryGetValue("authToken", out var token);
+        session.Credentials.TryGetValue("custNumber", out var cust);
+        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(cust))
+            throw new UtilityAuthException("南网会话缺少参数，请重新登录或导入会话");
+        return (token!, cust!);
+    }
+
+    private static JsonElement? FirstRow(JsonElement data)
+    {
+        return data.ValueKind switch
+        {
+            JsonValueKind.Array when data.GetArrayLength() > 0 => data[0],
+            JsonValueKind.Object => data,
+            _ => null,
+        };
+    }
+
+    /// <summary>账单期间统一成 yyyy-MM：接口可能是 202611、2026-11、2026/11。</summary>
+    internal static string NormalizePeriod(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return "";
+        var digits = new string(text.Where(char.IsDigit).ToArray());
+        if (digits.Length < 6) return text;
+        return digits[..4] + "-" + digits.Substring(4, 2);
+    }
+}

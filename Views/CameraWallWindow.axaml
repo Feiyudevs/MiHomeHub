@@ -502,6 +502,14 @@
                                                         <TextBlock Text="{Binding RoomName}" FontSize="9.5"
                                                                    Foreground="#D8DCE6" />
                                                     </Border>
+                                                    <!-- 开了「显示所有家庭」才挂这一枚：一眼看出这路是哪个家的 -->
+                                                    <Border IsVisible="{Binding HasHomeLabel}"
+                                                            CornerRadius="5" Padding="5,1" Background="#664A90FF"
+                                                            VerticalAlignment="Center"
+                                                            ToolTip.Tip="这一路摄像头所属的家庭">
+                                                        <TextBlock Text="{Binding HomeLabel}" FontSize="9.5"
+                                                                   Foreground="#E4EDFF" />
+                                                    </Border>
                                                 </StackPanel>
                                                 <TextBlock Text="{Binding StatusText}" FontSize="10.5"
                                                            Foreground="#AEB3C2"

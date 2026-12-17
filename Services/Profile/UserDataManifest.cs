@@ -20,6 +20,7 @@ public enum UserDataCategory
     Timers,
     Calibration,
     FloorPlan,
+    Utilities,
 }
 
 /// <summary>类别的界面文案，设置页与导入弹窗共用一份，避免两边写岔。</summary>
@@ -55,7 +56,7 @@ public sealed class UserDataCategoryInfo
             Category = UserDataCategory.Ordering,
             Key = "ordering",
             Title = "排序与显示",
-            Hint = "房间 / 设备 / 场景顺序、隐藏设备、托盘常用、数据卡",
+            Hint = "房间 / 设备 / 场景顺序、隐藏设备、托盘常用与分组、数据卡",
         },
         new UserDataCategoryInfo
         {
@@ -91,6 +92,13 @@ public sealed class UserDataCategoryInfo
             Key = "floorplan",
             Title = "3D 户型",
             Hint = "默认户型与另存的全部方案，含房间、墙体、家具、设备点位与门",
+        },
+        new UserDataCategoryInfo
+        {
+            Category = UserDataCategory.Utilities,
+            Key = "utilities",
+            Title = "水电燃气账单",
+            Hint = "手动记的账单、户号与已接入的缴费账户；登录态与快照缓存不带走，换机后重新授权即可",
         },
     };
 }

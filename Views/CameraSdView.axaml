@@ -173,6 +173,21 @@
             <Setter Property="Foreground" Value="White" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
+        <!-- 无录像那天：整枚日期压淡一档，右边挂一枚更小的「无」，一眼看出不用点进去 -->
+        <Style Selector="Button.DayChip.empty">
+            <Setter Property="Opacity" Value="0.62" />
+        </Style>
+        <!-- 选中的那天哪怕没录像也要亮着，别被上面的淡化盖住 -->
+        <Style Selector="Button.DayChip.sel.empty">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="TextBlock.DayEmptyMark">
+            <Setter Property="FontSize" Value="8.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Button.DayChip.sel TextBlock.DayEmptyMark">
+            <Setter Property="Foreground" Value="#CCFFFFFF" />
+        </Style>
 
         <!-- 底部控制条：主播放键实心主色、倍速是一个小分段组，其余是悬停才浮底的幽灵键，
              一排不会糊成整片灰块，每天都要点的截图 / 录像也留在这里 -->
@@ -317,6 +332,7 @@
                                             BoxShadow="{DynamicResource CardShadowHover}">
                                         <ctl:ReviewCalendar x:Name="DateCalendar"
                                                   SelectedDate="{Binding SelectedDate, Mode=TwoWay}"
+                                                  RecordedDates="{Binding RecordedDates}"
                                                   DateClicked="OnCalendarDatePicked" />
                                     </Border>
                                 </Flyout>
@@ -556,9 +572,17 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:SdDayChip">
                                 <Button Classes="DayChip" Classes.sel="{Binding IsSelected}"
-                                        Content="{Binding Label}"
+                                        Classes.empty="{Binding IsEmpty}"
                                         Command="{Binding $parent[UserControl].((vm:CameraSdVm)DataContext).PickDayCommand}"
-                                        CommandParameter="{Binding}" />
+                                        CommandParameter="{Binding}">
+                                    <StackPanel Orientation="Horizontal" Spacing="2"
+                                                VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding Label}" />
+                                        <TextBlock Text="无" Classes="DayEmptyMark"
+                                                   IsVisible="{Binding IsEmpty}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>

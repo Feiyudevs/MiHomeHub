@@ -248,7 +248,15 @@ public enum DeviceIconKind
     /// <summary>空气净化器：落地机身 + 顶部出风。</summary>
     AirPurifier,
     /// <summary>插座：给普通家电供电的智能插座。</summary>
-    Socket
+    Socket,
+    /// <summary>热水器：挂墙横桶，快捷面板调水温 / 模式。</summary>
+    WaterHeater,
+    /// <summary>晾衣架：阳台顶上带升降电机的晾衣杆。</summary>
+    Airer,
+    /// <summary>洗衣机：落地滚筒机身。</summary>
+    Washer,
+    /// <summary>门锁：入户门上的智能锁，只读状态。</summary>
+    Lock
 }
 
 /// <summary>窗帘的两种帘层：布帘（遮光）和纱帘（透光）。</summary>

@@ -59,6 +59,11 @@ public partial class FloorPlanEditorView : UserControl
     public Func<string, int, int?>? CurtainPositionProvider { get; set; }
     public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
 
+    /// <summary>控制器快捷面板描述 / 回读 / 下发：编辑器的独立实时预览窗用。</summary>
+    public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? DeviceControlProvider { get; set; }
+    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher { get; set; }
+    public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController { get; set; }
+
     /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
     public event EventHandler? BackRequested;
 
@@ -253,13 +258,16 @@ public partial class FloorPlanEditorView : UserControl
     {
         ("照明", [("灯", DeviceIconKind.Light, false)]),
         ("环境", [("空调", DeviceIconKind.Ac, false), ("风扇", DeviceIconKind.Fan, false),
-                  ("空气净化器", DeviceIconKind.AirPurifier, false), ("浴霸", DeviceIconKind.BathHeater, false)]),
+                  ("空气净化器", DeviceIconKind.AirPurifier, false), ("浴霸", DeviceIconKind.BathHeater, false),
+                  ("热水器", DeviceIconKind.WaterHeater, false)]),
         ("影音", [("电视", DeviceIconKind.Tv, false), ("投影仪", DeviceIconKind.Projector, false),
                   ("幕布", DeviceIconKind.Screen, false), ("电脑", DeviceIconKind.Computer, false),
                   ("音箱", DeviceIconKind.Speaker, false)]),
         ("窗帘", [("窗帘", DeviceIconKind.Curtain, false), ("双层窗帘", DeviceIconKind.Curtain, true)]),
-        ("清洁", [("扫地机", DeviceIconKind.Vacuum, false)]),
-        ("安防", [("摄像头", DeviceIconKind.Camera, false), ("传感器", DeviceIconKind.Sensor, false)]),
+        ("清洁", [("扫地机", DeviceIconKind.Vacuum, false), ("洗衣机", DeviceIconKind.Washer, false),
+                  ("晾衣架", DeviceIconKind.Airer, false)]),
+        ("安防", [("摄像头", DeviceIconKind.Camera, false), ("传感器", DeviceIconKind.Sensor, false),
+                  ("门锁", DeviceIconKind.Lock, false)]),
         ("通用开关", [("开关", DeviceIconKind.Switch, false), ("插座", DeviceIconKind.Socket, false),
                       ("电器", DeviceIconKind.Appliance, false)])
     };
@@ -960,6 +968,11 @@ public partial class FloorPlanEditorView : UserControl
         DeviceIconKind.AirPurifier => 0.05,
         DeviceIconKind.Socket => 0.35,
         DeviceIconKind.Appliance => 0.4,
+        // 热水器挂墙、晾衣架吊阳台顶、洗衣机和门锁按落地 / 门高摆
+        DeviceIconKind.WaterHeater => 1.75,
+        DeviceIconKind.Airer => 2.25,
+        DeviceIconKind.Washer => 0.45,
+        DeviceIconKind.Lock => 1.25,
         _ => 2.4
     };
 
@@ -2512,7 +2525,10 @@ public partial class FloorPlanEditorView : UserControl
                 DevicePowerController,
                 DevicePowerState,
                 CurtainPositionProvider,
-                CurtainMotorController);
+                CurtainMotorController,
+                DeviceControlProvider,
+                DeviceControlRefresher,
+                DeviceControlController);
             win.Closed += (_, _) =>
             {
                 if (!ReferenceEquals(_livePreviewWindow, win)) return;
@@ -5254,7 +5270,8 @@ public partial class FloorPlanEditorView : UserControl
         "BathHeater" => "浴", "Fan" => "风", "Switch" => "开", "Speaker" => "音",
         "Sensor" => "感", "Appliance" => "电", "Projector" => "投", "Screen" => "幕",
         "Computer" => "脑", "Tv" => "视", "AirPurifier" => "净", "Socket" => "插",
-        "Vacuum" => "扫", _ => "•"
+        "Vacuum" => "扫", "WaterHeater" => "热", "Airer" => "晾", "Washer" => "洗", "Lock" => "锁",
+        _ => "•"
     };
     private static readonly Dictionary<float, SKFont> LabelFonts = new();
 
@@ -9614,8 +9631,9 @@ public partial class FloorPlanEditorView : UserControl
         "Tv" or "Monitor" or "Projector" or "Screen" => DeviceIconKind.Tv,
         "AirPurifier" => DeviceIconKind.AirPurifier,
         "RobotVacuum" => DeviceIconKind.Vacuum,
-        "Fridge" or "WashingMachine" or "WasherDryerStack" or "Dishwasher" or "CountertopDishwasher"
-            or "GasWaterHeater" or "ElectricWaterHeater" or "RangeHood" => DeviceIconKind.Appliance,
+        "WashingMachine" or "WasherDryerStack" or "Dishwasher" or "CountertopDishwasher" => DeviceIconKind.Washer,
+        "GasWaterHeater" or "ElectricWaterHeater" => DeviceIconKind.WaterHeater,
+        "Fridge" or "RangeHood" => DeviceIconKind.Appliance,
         _ => DeviceIconKind.Switch
     };
 
@@ -9957,10 +9975,9 @@ public partial class FloorPlanEditorView : UserControl
         {
             var f = _doc.Furniture[sel.Index];
             var current = _doc.DeviceDidsOf(f);
-            var catalog = BindableDevices();
-            var candidates = catalog.Any(d => d.IsControllable)
-                ? catalog.Where(d => d.IsControllable || current.Contains(d.Did, StringComparer.Ordinal)).ToList()
-                : catalog;
+            var controllerIcon = _doc.ControllerOf(f)?.Icon
+                ?? InferControllerKindForFurniture(f).ToString();
+            var candidates = BindableDevicesForController(controllerIcon, current);
 
             var picker = new TargetPickerWindow();
             picker.ConfigureMultipleDevices(
@@ -11443,6 +11460,60 @@ public partial class FloorPlanEditorView : UserControl
         PropsStack.Children.Add(sync);
     }
 
+    /// <summary>
+    /// 多选里按家具种类分组：同一类选中两件以上就能合成一件。
+    /// 合并取整体外接矩形，原先各自的控制器并成一台（真机绑定取并集），
+    /// 这样洞洞板、一圈灯带这类摆了好几件的东西，控制器下拉里只剩一条。
+    /// </summary>
+    private void AddMergeFurnitureSection()
+    {
+        var groups = _selected
+            .Where(s => s.Type == "furniture" && s.Index >= 0 && s.Index < _doc.Furniture.Count)
+            .Select(s => _doc.Furniture[s.Index])
+            .GroupBy(f => f.Kind, StringComparer.Ordinal)
+            .Where(g => g.Count() >= 2)
+            .ToList();
+        if (groups.Count == 0) return;
+
+        PropsStack.Children.Add(new TextBlock
+        {
+            Text = "合并同类家具",
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        PropsStack.Children.Add(new TextBlock
+        {
+            Text = "同类选中两件以上可真正合成一件：取整体外框、控制器与设备并到一处，撤销可还原。",
+            FontSize = 9.5,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            Foreground = BrushOf("Text2Brush", "#99A1B3"),
+            Margin = new Thickness(0, 2, 0, 4)
+        });
+
+        foreach (var group in groups)
+        {
+            var members = group.ToList();
+            var name = FurnitureDisplayName(group.Key);
+            var label = $"把 {members.Count} 件{name}合并为一件";
+            var button = SoftButton(label, true);
+            button.PointerPressed += (_, _) =>
+            {
+                PushHistory();
+                var merged = _doc.MergeFurniture(members);
+                if (merged is null) return;
+                // setter 会清空多选集合；接着选中合成后的那一件
+                _selection = ("furniture", _doc.Furniture.IndexOf(merged));
+                BuildProps();
+                RefreshObjectList();
+                RenderCanvas();
+                UpdateStatus($"已把 {members.Count} 件{name}合并为一件，控制器与设备已并到一处");
+            };
+            PropsStack.Children.Add(button);
+        }
+    }
+
     /// <summary>多选时的属性面板：只给整组操作，不做单件尺寸那些会互相打架的字段。</summary>
     private void BuildMultiProps()
     {
@@ -11462,6 +11533,8 @@ public partial class FloorPlanEditorView : UserControl
             Foreground = BrushOf("Text2Brush", "#99A1B3"),
             Margin = new Thickness(0, 2, 0, 4)
         });
+
+        AddMergeFurnitureSection();
 
         var turnLeft = SoftButton("逆时针 90°", true);
         turnLeft.PointerPressed += (_, _) => RotateSelectionBy(-90);
@@ -12249,6 +12322,69 @@ public partial class FloorPlanEditorView : UserControl
         return DeviceCacheStore.Load() ?? new List<MijiaDevice>();
     }
 
+    /// <summary>传感器 / 摄像头这类只上报状态、下发不了开关指令的设备。</summary>
+    private static bool IsStatusOnlyDevice(MijiaDevice d) =>
+        d.IsCamera || d.IsPresenceSensor || d.IsMotionSensor || d.IsContactSensor
+        || d.IsBodySensor || d.HasSensorCard || d.IsEventOnlySensor;
+
+    /// <summary>
+    /// 某类控制器接纳哪些真机：宽松归组，同类互通、相邻品类互选，
+    /// 传感器和摄像头一律不进可开关控制器的候选。
+    /// </summary>
+    private static bool DeviceFitsController(string icon, MijiaDevice d)
+    {
+        // 状态类点位本来就是拿来读数的：摄像头回摄像头，传感器回传感器，门锁回门锁。
+        if (icon == nameof(DeviceIconKind.Camera)) return d.IsCamera;
+        if (icon == nameof(DeviceIconKind.Sensor))
+            return d.IsPresenceSensor || d.IsMotionSensor || d.IsContactSensor
+                   || d.IsBodySensor || d.HasSensorCard;
+        if (icon == nameof(DeviceIconKind.Lock))
+            return d.CategoryName.Contains("lock", StringComparison.OrdinalIgnoreCase)
+                   || d.Model.Contains(".lock.", StringComparison.OrdinalIgnoreCase);
+
+        // 下面都是可开关控制器，只上报状态的设备不掺进来。
+        if (IsStatusOnlyDevice(d)) return false;
+        return icon switch
+        {
+            // 灯光：灯具本身 + 插座 / 单路通断器（可当灯用）
+            nameof(DeviceIconKind.Light) => d.IsLightLike || d.CanStandInForLight,
+            // 空调 / 风扇 / 净化器：送风这一类互选
+            nameof(DeviceIconKind.Ac) or nameof(DeviceIconKind.Fan) or nameof(DeviceIconKind.AirPurifier) =>
+                d.IsAc || d.IsFan
+                || (!d.IsWaterDevice && (d.CategoryName.Contains("purifier", StringComparison.OrdinalIgnoreCase)
+                                       || d.Model.Contains("purifier", StringComparison.OrdinalIgnoreCase))),
+            nameof(DeviceIconKind.BathHeater) => d.IsBathHeater,
+            nameof(DeviceIconKind.WaterHeater) => d.IsWaterHeater,
+            nameof(DeviceIconKind.Airer) => d.IsAirer,
+            nameof(DeviceIconKind.Curtain) => d.IsCurtainLike,
+            nameof(DeviceIconKind.Speaker) => d.IsSpeaker,
+            // 插座 / 开关 / 电器 / 电视 / 洗衣机 / 扫地机…：能开关的真机都行
+            _ => d.IsControllable
+        };
+    }
+
+    /// <summary>
+    /// 给某类控制器挑候选设备：按类型归组；已绑的都留着（否则没法解绑）；
+    /// 这类一台都没同步到时退回通用可开关列表，别让下拉空掉。
+    /// </summary>
+    private IReadOnlyList<MijiaDevice> BindableDevicesForController(
+        string icon, IReadOnlyList<string> current)
+    {
+        var catalog = BindableDevices();
+        if (catalog.Count == 0) return catalog;
+
+        var matched = catalog.Where(d => DeviceFitsController(icon, d)).ToList();
+        foreach (var d in catalog)
+            if (!matched.Any(x => string.Equals(x.Did, d.Did, StringComparison.Ordinal))
+                && current.Contains(d.Did, StringComparer.Ordinal))
+                matched.Add(d);
+
+        if (matched.Count > 0) return matched;
+        return catalog.Any(d => d.IsControllable)
+            ? catalog.Where(d => d.IsControllable || current.Contains(d.Did, StringComparer.Ordinal)).ToList()
+            : catalog;
+    }
+
     private MijiaDevice? FindBindableDevice(string did) =>
         BindableDevices().FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
 
@@ -12360,12 +12496,9 @@ public partial class FloorPlanEditorView : UserControl
 
             var current = dv.BoundDids ?? new List<string>();
 
-            // 候选只留能开关的（灯 / 插座 / 窗帘 / 多键开关…）：传感器、摄像头这类绑上去也发不了开关指令。
-            // 实时设备列表里没有任何可控设备时（比如还没同步完规格）就不筛，免得列表空掉。
-            var catalog = BindableDevices();
-            var candidates = catalog.Any(d => d.IsControllable)
-                ? catalog.Where(d => d.IsControllable || current.Contains(d.Did, StringComparer.Ordinal)).ToList()
-                : catalog;
+            // 候选按这个控制器的类型归组：灯光连插座 / 通断器，空调风扇互选，
+            // 传感器、摄像头这类只上报状态的不列进来；已绑的始终留着，没同步到同类时退回通用列表。
+            var candidates = BindableDevicesForController(dv.Icon, current);
 
             // 复用全局的设备选择弹窗（房间胶囊 + 搜索 + 卡片网格），只切到「多选真机」这一种用法
             var picker = new TargetPickerWindow();

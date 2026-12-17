@@ -27,9 +27,11 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
     private bool _disposed;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
-        bool secondLens = false, bool autoStart = true, Action<CancellationToken>? beforeRemoteOpen = null)
+        bool secondLens = false, bool autoStart = true, Action<CancellationToken>? beforeRemoteOpen = null,
+        string homeLabel = "")
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
+        HomeLabel = homeLabel ?? "";
         SecondLens = secondLens;
         BeforeRemoteOpen = beforeRemoteOpen;
         IsUserStopped = startStopped;
@@ -78,6 +80,14 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     /// <summary>这一格的设置键：双摄两路各记各的（静音、停着），流名天然唯一。</summary>
     public string SettingsKey => StreamName;
+
+    /// <summary>
+    /// 所属家庭名：只在监控大屏开了「显示所有家庭」时挂上去，单家庭留空不显示标签。
+    /// 家里共用一份设备池，标签随大屏的开关变化，重建宫格时同步更新。
+    /// </summary>
+    [ObservableProperty] private string _homeLabel = "";
+
+    public bool HasHomeLabel => !string.IsNullOrWhiteSpace(HomeLabel);
 
     /// <summary>台数多于同时在播的预算：这一格先排队，等用户点播放。</summary>
     [ObservableProperty] private bool _isQueued;

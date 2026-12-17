@@ -118,10 +118,20 @@ public partial class MainViewModel : ObservableObject
     /// 首页「监控」卡与监控大屏的同一份清单：上屏的摄像头，在线的排前面，再按名称。
     /// 与统计卡数字（<see cref="CameraOnlineCount"/> / <see cref="CameraTotalText"/>）同口径。
     /// </summary>
-    public IReadOnlyList<MijiaDevice> CamerasForWall =>
-        OrderDevices(_visibleDevices.Where(d => d.IsCamera))
-            .OrderBy(d => d.IsOnline ? 0 : 1)
-            .ToList();
+    public IReadOnlyList<MijiaDevice> CamerasForWall
+    {
+        get
+        {
+            var cameras = _visibleDevices.Where(d => d.IsCamera);
+            // 大屏开了「所有家庭」：把其他家庭拉进来的摄像头接在这一份后面。
+            // 池子按 did 和本家庭去重过，这里只再挡一次已隐藏的本家庭设备。
+            if (CameraWallAllHomes && _extraSourceDevices.Count > 0)
+                cameras = cameras.Concat(_extraSourceDevices.Where(d => d.IsCamera));
+            return OrderDevices(cameras)
+                .OrderBy(d => d.IsOnline ? 0 : 1)
+                .ToList();
+        }
+    }
 
     /// <summary>
     /// 监控大屏上每一路摄像头的实际先后：默认在线优先、按名称，用户在大屏「布局」里拖过就按拖出来的次序，

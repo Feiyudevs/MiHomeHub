@@ -40,6 +40,12 @@
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
         </Style>
 
+        <!-- 无录像那天的淡「无」：比日期再淡一档，不抢日子本身 -->
+        <Style Selector="TextBlock.CalEmptyMark">
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Opacity" Value="0.72" />
+        </Style>
+
         <!-- 日期格：静息淡底，悬停叠一层淡胶囊 -->
         <Style Selector="Border.CalCell">
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />

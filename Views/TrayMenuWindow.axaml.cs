@@ -12,7 +12,9 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform;
+using Avalonia.Styling;
 using Avalonia.Threading;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 using MiHomeHub.Services.Windows;
@@ -65,6 +67,12 @@ public partial class TrayMenuWindow : Window
     /// </summary>
     private static PixelPoint? s_pinnedPos;
 
+    /// <summary>右键菜单里动态挂上去的分组项（含分组线）标记：每次打开前按它清掉重算。</summary>
+    private const string QuickMenuTag = "quick-group-entry";
+
+    /// <summary>已经挂过「常用卡属性变化」监听：首次展开时才接，别在启动时把常用卡提前建出来。</summary>
+    private bool _quickHooked;
+
     private static readonly Cursor MoveCursor = new(StandardCursorType.SizeAll);
 
     /// <summary>true = 独立面板形态：失焦不收起、可拖动、位置固定；false = 贴着托盘弹出的菜单。</summary>
@@ -94,6 +102,9 @@ public partial class TrayMenuWindow : Window
         _vm = vm;
         DataContext = vm;
         WireVolumeSlider();
+        // 页签条超出一行时滚轮横向推动：隧道阶段先接住，别让外层 ScrollViewer 当纵向滚轮处理
+        QuickTabScroll.AddHandler(PointerWheelChangedEvent, OnQuickTabWheel,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
 
         // 入场动画挂在包住两张卡的那层网格上：两张卡要一起弹出来，分开挂会各动各的
         Root.RenderTransform = new TransformGroup { Children = { _scale, _slide } };
@@ -214,6 +225,7 @@ public partial class TrayMenuWindow : Window
     /// </summary>
     private void ApplyQuickLayout()
     {
+        EnsureQuickHooks();
         var show = _vm.ShowTrayQuick;
         QuickCard.IsVisible = show;
         QuickGap.IsVisible = show;
@@ -413,6 +425,8 @@ public partial class TrayMenuWindow : Window
     {
         if (!IsVisible) return;
         CancelDeferredDismiss();
+        // 正在输入分组名就收起菜单：当成取消，别让下一次打开还挂着半截输入行
+        if (_vm.Quick.IsEditingGroup) _vm.Quick.CancelGroupEditCommand.Execute(null);
         // 窗口 Hide 不会带走 Popup：下拉开着时先把它一起收起，否则会留在桌面上
         SpeakerPicker.CloseDropDown();
         // 收起时滑条可能正被拖着：清掉输入标记，下次轮询回填不会被当成用户改音量
@@ -425,8 +439,162 @@ public partial class TrayMenuWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.Key == Key.Escape) Dismiss();
+        if (e.Key != Key.Escape) return;
+        // 输入分组名时 Esc 只退出编辑，不把整块菜单收起
+        if (_vm.Quick.IsEditingGroup)
+        {
+            _vm.Quick.CancelGroupEditCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        Dismiss();
     }
+
+    // ===== 托盘常用卡：分组页签、重命名输入行与右键归组 =====
+
+    private void EnsureQuickHooks()
+    {
+        if (_quickHooked) return;
+        _quickHooked = true;
+        _vm.Quick.PropertyChanged += OnQuickPropertyChanged;
+    }
+
+    /// <summary>输入行一出现就把焦点送进文本框并全选，直接打字就能覆盖默认名。</summary>
+    private void OnQuickPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TrayQuickVm.IsEditingGroup)) return;
+        if (!_vm.Quick.IsEditingGroup || !IsVisible) return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnQuickPropertyChanged(sender, e));
+            return;
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            GroupNameBox.Focus();
+            GroupNameBox.SelectAll();
+        }, DispatcherPriority.Input);
+    }
+
+    private void OnGroupNameKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            _vm.Quick.CommitGroupEditCommand.Execute(null);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            _vm.Quick.CancelGroupEditCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>双击分组页签直接进重命名；「全部」页签不支持改名。</summary>
+    private void OnQuickTabDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is Control { DataContext: TrayGroupTabVm tab } && tab.CanManage)
+        {
+            tab.RenameCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>页签超出一行时鼠标滚轮横向推动，不额外画一条占地方的滚动条。</summary>
+    private void OnQuickTabWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (sender is not ScrollViewer scroll) return;
+        var overflow = scroll.Extent.Width - scroll.Viewport.Width;
+        if (overflow <= 0) return;
+        var delta = e.Delta.Y != 0 ? e.Delta.Y : e.Delta.X;
+        if (delta == 0) return;
+        var next = Math.Clamp(scroll.Offset.X - delta * 44, 0, overflow);
+        scroll.Offset = new Vector(next, scroll.Offset.Y);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// 常用项右键菜单每次打开时按当前分组重建「移到分组」那几项：
+    /// 列出其余分组 + 已分组时的「移出分组」+「新建分组并移入…」，点完即时生效。
+    /// </summary>
+    private void OnQuickItemMenuOpening(object? sender, CancelEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+
+        for (var i = menu.Items.Count - 1; i >= 0; i--)
+        {
+            if (menu.Items[i] is Control control && Equals(control.Tag, QuickMenuTag))
+                menu.Items.RemoveAt(i);
+        }
+
+        var target = menu.PlacementTarget?.DataContext;
+        string key;
+        var isScene = false;
+        switch (target)
+        {
+            case MijiaDevice device:
+                key = device.CardKey;
+                break;
+            case TrayMonitorVm monitor:
+                key = monitor.Device.CardKey;
+                break;
+            case SceneCardItem scene:
+                key = scene.Scene.SceneId;
+                isScene = true;
+                break;
+            default:
+                return;
+        }
+        if (string.IsNullOrEmpty(key)) return;
+
+        var quick = _vm.Quick;
+        var current = isScene ? quick.SceneGroupId(key) : quick.DeviceGroupId(key);
+        var hasEntry = false;
+
+        void AddEntry(string header, Action action)
+        {
+            if (!hasEntry)
+            {
+                var separator = new Separator { Tag = QuickMenuTag };
+                if (FindTheme("CardMenuSeparator") is { } sepTheme) separator.Theme = sepTheme;
+                menu.Items.Add(separator);
+                hasEntry = true;
+            }
+            var item = new MenuItem { Header = header, Tag = QuickMenuTag };
+            if (FindTheme("CardMenuItem") is { } itemTheme) item.Theme = itemTheme;
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+
+        foreach (var tab in quick.GroupTabs)
+        {
+            if (string.Equals(tab.Id, current, StringComparison.Ordinal)) continue;
+            var groupId = tab.Id;
+            AddEntry($"移到「{tab.Name}」", () =>
+            {
+                if (isScene) quick.AssignScene(key, groupId);
+                else quick.AssignDevice(key, groupId);
+            });
+        }
+
+        if (!string.IsNullOrEmpty(current))
+        {
+            AddEntry("移出分组", () =>
+            {
+                if (isScene) quick.AssignScene(key, null);
+                else quick.AssignDevice(key, null);
+            });
+        }
+
+        AddEntry("新建分组并移入…", () =>
+        {
+            if (isScene) quick.BeginAddGroupAssigningScene(key);
+            else quick.BeginAddGroupAssigningDevice(key);
+        });
+    }
+
+    private ControlTheme? FindTheme(string key) =>
+        this.TryFindResource(key, ActualThemeVariant, out var value) ? value as ControlTheme : null;
 
     /// <summary>
     /// 菜单只该隐藏、不该关闭：窗口一旦被真正关掉（Alt+F4、系统菜单），

@@ -853,6 +853,71 @@ public static class PlanIconRenderer
                 }
                 break;
 
+            case "WaterHeater":
+                // 挂墙横桶 + 中间一枚水滴 + 底部进出水管
+                Round(c, 12, 20, 40, 20, 10, body, line);
+                using (var pipes = Stroke(line, 1.4f))
+                {
+                    c.DrawLine(21, 40, 21, 51, pipes);
+                    c.DrawLine(43, 40, 43, 51, pipes);
+                }
+                using (var drop = Fill(warm))
+                {
+                    using var path = new SKPath();
+                    path.MoveTo(32, 25);
+                    path.CubicTo(27, 31, 26, 33, 26, 34.5f);
+                    path.ArcTo(new SKRect(26, 28.5f, 38, 40.5f), 180, -180, false);
+                    path.CubicTo(38, 33, 37, 31, 32, 25);
+                    path.Close();
+                    c.DrawPath(path, drop);
+                }
+                break;
+
+            case "Airer":
+                // 吊顶晾衣架：顶杆 + 两根吊索 + 晾衣杆 + 三枚挂钩
+                using (var rod = Stroke(line, 1.8f))
+                {
+                    c.DrawLine(12, 12, 52, 12, rod);
+                    c.DrawLine(18, 12, 18, 24, rod);
+                    c.DrawLine(46, 12, 46, 24, rod);
+                }
+                Round(c, 12, 22, 40, 8, 4, body, line);
+                using (var hooks = Stroke(warm, 1.6f))
+                {
+                    c.DrawLine(21, 30, 21, 43, hooks);
+                    c.DrawLine(32, 30, 32, 46, hooks);
+                    c.DrawLine(43, 30, 43, 43, hooks);
+                }
+                break;
+
+            case "Washer":
+                // 滚筒洗衣机：机身 + 顶部控制条 + 圆形舱门
+                Round(c, 14, 8, 36, 48, 7, body, line);
+                using (var panel = Stroke(line, 1.2f)) c.DrawLine(14, 19, 50, 19, panel);
+                using (var door = Stroke(line, 1.6f)) c.DrawCircle(32, 36, 11, door);
+                using (var glass = Stroke(alt, 3f)) c.DrawCircle(32, 36, 6, glass);
+                using (var led = Fill(warm)) c.DrawCircle(20, 14, 2.4f, led);
+                break;
+
+            case "Lock":
+                // 门锁：锁体 + 弧形锁梁 + 锁孔
+                Round(c, 16, 28, 32, 24, 7, body, line);
+                using (var shackle = Stroke(line, 2f))
+                {
+                    using var path = new SKPath();
+                    path.MoveTo(23, 28);
+                    path.LineTo(23, 22);
+                    path.ArcTo(new SKRect(23, 12, 41, 30), 180, -180, false);
+                    path.LineTo(41, 28);
+                    c.DrawPath(path, shackle);
+                }
+                using (var key = Fill(warm))
+                {
+                    c.DrawCircle(32, 37, 3.4f, key);
+                    c.DrawRoundRect(30.6f, 38, 2.8f, 7, 1.2f, 1.2f, key);
+                }
+                break;
+
             default:
                 using (var p = Fill(alt)) using (var s = Stroke(line, 1.6f))
                 {

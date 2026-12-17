@@ -1526,6 +1526,9 @@ public partial class MainViewModel : ObservableObject
         // 本机定时任务：装载 timers.json 并启动每秒调度（进程退出即停，界面有明示）
         RuntimeDiagnostics.Phase("vm.timers");
         InitTimers();
+        // 水电燃气账单：装载账号与缓存快照，首次刷新由设置页按钮或用户手动触发
+        RuntimeDiagnostics.Phase("vm.utilities");
+        InitUtilities();
         RuntimeDiagnostics.Phase("vm.idle");
 
         // 房间 / 场景自定义图标换过：只刷新对应那一枚，不重建整个列表

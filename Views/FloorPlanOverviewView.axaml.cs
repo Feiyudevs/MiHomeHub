@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Avalonia;
@@ -58,6 +59,7 @@ public partial class FloorPlanOverviewView : UserControl
 
     private string _deviceSignature = "";
     private string _curtainSignature = "";
+    private string _controlSignature = "";
 
     private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromMilliseconds(900) };
     private readonly DispatcherTimer _bleedTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
@@ -103,6 +105,15 @@ public partial class FloorPlanOverviewView : UserControl
 
     /// <summary>按帘层下发窗帘电机：一个帘层可以有多台电机。</summary>
     public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
+
+    /// <summary>控制器快捷面板描述：按点位图标 + 绑定 did 返回该品类能显示的控件。</summary>
+    public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? DeviceControlProvider { get; set; }
+
+    /// <summary>快捷面板打开时回读真机能力与状态（亮度 / 温度 / 模式…）。</summary>
+    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher { get; set; }
+
+    /// <summary>快捷面板一步控制：按 did 列表 + 动作名下发到真机。</summary>
+    public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController { get; set; }
 
     public FloorPlanOverviewView()
     {
@@ -241,6 +252,9 @@ public partial class FloorPlanOverviewView : UserControl
         view.CurtainMotorController = CurtainMotorController;
         view.CurtainActionRequested = OnWebCurtainActionRequested;
         view.CurtainStateProvider = BuildCurtainStates;
+        view.ControlProvider = DeviceControlProvider;
+        view.ControlQueryRequested = OnWebControlQueryRequested;
+        view.ControlActionRequested = OnWebControlActionRequested;
         view.ViewLoading += (_, _) => OnWebLoading();
         view.ViewLoaded += (_, _) => OnWebLoaded();
         view.ViewToggleChanged += OnWebViewToggleChanged;
@@ -309,6 +323,7 @@ public partial class FloorPlanOverviewView : UserControl
         // 网页刚把场景重建完：进页面时那批状态会打在空场景上，签名却没变、之后不再推。
         // 清掉签名强制对齐一次，3D 里的设备圆点、窗帘和灯光跟着真机走，而不是停在户型文件里的旧值。
         _deviceSignature = "";
+        _controlSignature = "";
         _curtainSignature = "";
         SyncStates(force: true);
         // 实时预览窗首屏期间编辑器又改过：页面就绪后把最新那份补推过去
@@ -861,6 +876,7 @@ public partial class FloorPlanOverviewView : UserControl
             AppSettingsStore.SetFloorPlanPlan(planName ?? "");
             _web?.SetPreviewOnly(IsDefaultPlan);
             _deviceSignature = "";
+        _controlSignature = "";
             _curtainSignature = "";
 
             _document = doc;
@@ -1000,12 +1016,14 @@ public partial class FloorPlanOverviewView : UserControl
 
     // ===================== 真机状态同步 =====================
 
-    /// <summary>按 900ms 回读真机：开关态与逐层窗帘开合度有变化才推给网页。</summary>
+    /// <summary>按 900ms 回读真机：开关态、逐层窗帘开合度与快捷面板描述有变化才推给网页。</summary>
     private void SyncStates(bool force = false)
     {
         // 按钮文案跟着灯的真实状态走，和网页是否露着无关
         UpdateLightsChip();
         if (_web is null || !_web.IsVisible) return;
+        // 面板描述是显示信息（未绑定时 Bound=false），演示模式下也推一份，网页照着铺本地演示面板
+        PushControlDescriptors(force);
         // 样板间 / 仅界面调试都是纯演示：不轮询真机，也不把任何状态推回网页。
         if (IsDemoOnly) return;
 
@@ -1037,6 +1055,58 @@ public partial class FloorPlanOverviewView : UserControl
             _curtainSignature = curtainSignature;
             _web.PushCurtainStates(curtains);
         }
+    }
+
+    /// <summary>快捷面板描述有变化才推：每台设备拼一份，签名用序列化后的整份描述比对。</summary>
+    private void PushControlDescriptors(bool force)
+    {
+        var provider = DeviceControlProvider;
+        if (provider is null || _web is null) return;
+
+        var controls = new Dictionary<string, FloorPlanDeviceControl>(StringComparer.Ordinal);
+        foreach (var device in _document.Devices)
+        {
+            if (provider(device) is { } control) controls[device.Id] = control;
+        }
+        if (controls.Count == 0) return;
+
+        var signature = string.Join(
+            "|", controls.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => $"{pair.Key}:{JsonSerializer.Serialize(pair.Value)}"));
+        if (!force && signature == _controlSignature) return;
+        _controlSignature = signature;
+        _web.PushControls(controls);
+    }
+
+    private string[] BoundDidsOf(FloorPlanDocument.DeviceDto? device) =>
+        device?.BoundDids?.Where(did => !string.IsNullOrWhiteSpace(did)).ToArray() ?? Array.Empty<string>();
+
+    /// <summary>网页快捷面板刚打开：按真机回读一次亮度 / 温度 / 模式等面板读数。</summary>
+    private async Task OnWebControlQueryRequested(string deviceId)
+    {
+        if (IsDefaultPlan) return;
+        var device = _document.Devices.FirstOrDefault(d => d.Id == deviceId);
+        var dids = BoundDidsOf(device);
+        if (dids.Length == 0 || DeviceControlRefresher is null) return;
+        await DeviceControlRefresher(dids);
+    }
+
+    /// <summary>网页快捷面板下发一步控制：交给主视图模型逐台执行，失败让网页把值退回去。</summary>
+    private async Task<bool> OnWebControlActionRequested(
+        string deviceId,
+        string action,
+        double number,
+        bool flag,
+        string? text)
+    {
+        var device = _document.Devices.FirstOrDefault(d => d.Id == deviceId);
+        var dids = BoundDidsOf(device);
+        if (dids.Length == 0 || DeviceControlController is null) return false;
+        var ok = await DeviceControlController(dids, action, number, flag, text);
+        _controlSignature = "";
+        _deviceSignature = "";
+        _controlSignature = "";
+        return ok;
     }
 
     /// <summary>逐层窗帘开合度：{ 设备 Id: { Blackout: 0-100, Sheer: 0-100 } }。</summary>
@@ -1127,6 +1197,7 @@ public partial class FloorPlanOverviewView : UserControl
         _document = FloorPlanDocument.FromScene(scene);
         UpdateHeader();
         _deviceSignature = "";
+        _controlSignature = "";
         _curtainSignature = "";
         if (_web is null || !_webLoaded)
         {
@@ -1170,6 +1241,7 @@ public partial class FloorPlanOverviewView : UserControl
         }
 
         _deviceSignature = "";
+        _controlSignature = "";
         _curtainSignature = "";
     }
 

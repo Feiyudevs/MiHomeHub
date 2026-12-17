@@ -124,6 +124,14 @@ public partial class CameraSdVm : ObservableObject, IDisposable
     /// <summary>时间轴上方那条日期：默认铺到最近两个月，左右滚动看更早的日期。</summary>
     public ObservableCollection<SdDayChip> DayChips { get; } = new();
 
+    /// <summary>
+    /// SD 卡全量文件表里出现过录像的日期；null = 还没成功读到文件表（连不上卡时别误判成"没录像"）。
+    /// 一次 GetDayAsync 就能拿全，所以日历和日期横条都能标出哪些天不用点进去看。
+    /// </summary>
+    [ObservableProperty] private IReadOnlySet<DateTime>? _recordedDates;
+
+    partial void OnRecordedDatesChanged(IReadOnlySet<DateTime>? value) => RefreshDayChipEmpty();
+
     [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private string _listStatus = "正在读 SD 卡…";
     [ObservableProperty] private SdEventItem? _selectedEvent;
@@ -287,8 +295,22 @@ public partial class CameraSdVm : ObservableObject, IDisposable
         {
             var day = _dayStripStart.AddDays(i);
             if (day > DateTime.Today) break;
-            DayChips.Add(new SdDayChip(day) { IsSelected = day == SelectedDate.Date });
+            DayChips.Add(new SdDayChip(day)
+            {
+                IsSelected = day == SelectedDate.Date,
+                IsEmpty = IsDayEmpty(day),
+            });
         }
+    }
+
+    /// <summary>读到文件表之前一律不算"无"（不误判）；读到之后按集合判断某天有没有录像。</summary>
+    private bool IsDayEmpty(DateTime day) =>
+        RecordedDates is { } recorded && !recorded.Contains(day.Date);
+
+    /// <summary>文件表到手后重刷横条每一格；跨天翻页重建时也走这里。</summary>
+    private void RefreshDayChipEmpty()
+    {
+        foreach (var chip in DayChips) chip.IsEmpty = IsDayEmpty(chip.Date);
     }
 
     [RelayCommand]
@@ -334,6 +356,10 @@ public partial class CameraSdVm : ObservableObject, IDisposable
             var day = await _sd.GetDayAsync(ensure.baseUrl, _device.Did, SelectedDate, ct)
                 .ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
+
+            // 接口返回的 files 是整张卡的全量文件表（day 只筛事件），拿它建"有录像的日期"集合，
+            // 日历和横条就能标出没录像的日子。只有真正读成功才赋值，失败/超时保持 null 不误判。
+            RecordedDates = day.Files.Select(f => f.LocalStart.Date).ToHashSet();
 
             var from = SelectedDate.Date;
             var to = from.AddDays(1);

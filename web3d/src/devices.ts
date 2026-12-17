@@ -524,20 +524,32 @@ function drawGlyphShape(ctx: CanvasRenderingContext2D, icon: string): void {
     case 'Socket':
       drawSocket(ctx);
       break;
+    case 'WaterHeater':
+      drawWaterHeater(ctx);
+      break;
+    case 'Airer':
+      drawAirer(ctx);
+      break;
+    case 'Washer':
+      drawWasher(ctx);
+      break;
+    case 'Lock':
+      drawLock(ctx);
+      break;
     default:
       drawDot(ctx);
   }
 }
 
 /** 图标颜色跟着昼夜走：夜里换成亮色线条，压在深色玻璃上才看得清。 */
-function glyphColor(icon: string, on: boolean, night: boolean): string {
+export function glyphColor(icon: string, on: boolean, night: boolean): string {
   const light = icon === 'Light';
   if (night) return on ? (light ? '#ffd79a' : '#a9d0ff') : '#e8f2ff';
   return on ? (light ? '#a96812' : '#355f9e') : '#4a607f';
 }
 
-/** 设备图标单独画在透明画布上，给网页层的毛玻璃按钮使用。 */
-function paintGlyph(canvas: HTMLCanvasElement, icon: string, color: string): void {
+/** 设备图标单独画在透明画布上，给网页层的毛玻璃按钮和快捷面板徽标共用。 */
+export function paintGlyph(canvas: HTMLCanvasElement, icon: string, color: string): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -762,6 +774,41 @@ function drawSocket(ctx: CanvasRenderingContext2D): void {
   strokeLine(ctx, 9.5, 8.5, 9.5, 11);
   strokeLine(ctx, 14.5, 8.5, 14.5, 11);
   strokeLine(ctx, 12, 14.5, 12, 17);
+}
+
+function drawWaterHeater(ctx: CanvasRenderingContext2D): void {
+  // 热水器：挂墙横桶 + 中央水滴 + 两根进出水管
+  strokeBox(ctx, 2.5, 4, 19, 11, 4);
+  strokePath(ctx, 'M12 7.2C10.4 9 9.4 10.3 9.4 11.6A2.6 2.6 0 0 0 14.6 11.6C14.6 10.3 13.6 9 12 7.2Z');
+  strokeLine(ctx, 7, 15, 7, 21);
+  strokeLine(ctx, 17, 15, 17, 21);
+}
+
+function drawAirer(ctx: CanvasRenderingContext2D): void {
+  // 晾衣架：顶部吊杆 + 两根吊索 + 横晾衣杆 + 三枚挂钩
+  strokeLine(ctx, 2, 3.5, 22, 3.5);
+  strokeLine(ctx, 7, 3.5, 7, 8);
+  strokeLine(ctx, 17, 3.5, 17, 8);
+  strokeBox(ctx, 3, 8, 18, 3.6, 1.4);
+  strokeLine(ctx, 7, 11.6, 7, 17);
+  strokeLine(ctx, 12, 11.6, 12, 19);
+  strokeLine(ctx, 17, 11.6, 17, 17);
+}
+
+function drawWasher(ctx: CanvasRenderingContext2D): void {
+  // 洗衣机：滚筒机身 + 控制条 + 圆形舱门
+  strokeBox(ctx, 3, 2, 18, 20, 3);
+  strokeLine(ctx, 3.75, 7, 20.25, 7);
+  strokeCircle(ctx, 12, 14, 4.8);
+  strokeCircle(ctx, 12, 14, 2.2);
+}
+
+function drawLock(ctx: CanvasRenderingContext2D): void {
+  // 门锁：方形锁体 + 弧形锁梁 + 锁孔
+  strokeBox(ctx, 5, 10.5, 14, 10.5, 2.5);
+  strokePath(ctx, 'M8.2 10.5V8A3.8 3.8 0 0 1 15.8 8V10.5');
+  fillCircle(ctx, 12, 15.2, 1);
+  strokeLine(ctx, 12, 15.8, 12, 17.8);
 }
 
 function strokePath(ctx: CanvasRenderingContext2D, d: string): void {

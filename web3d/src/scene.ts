@@ -39,7 +39,7 @@ export interface RoomLabelInfo {
 export interface ViewerCallbacks {
   onDeviceHover?: (device: PlanDevice | null, clientX: number, clientY: number) => void;
   onDeviceChange?: (device: PlanDevice) => void;
-  /** 点窗帘点位：场景不直接翻转，交给页面弹开 / 停 / 关控制卡。 */
+  /** 点设备控件：场景不直接翻转，交给页面按品类弹对应的快捷面板。 */
   onDeviceMenu?: (device: PlanDevice, clientX: number, clientY: number) => void;
   /** 悬停房间名：页面借这枚回调贴出「点击聚焦」的小提示；null 表示移开。 */
   onLabelHover?: (label: RoomLabelInfo | null, clientX: number, clientY: number) => void;
@@ -1613,13 +1613,9 @@ export class FloorplanViewer {
   private handleClick(x: number, y: number): void {
     const hit = this.pick(x, y);
     if (hit.device) {
-      // 窗帘不再一点就整台开 / 关：弹出控制卡，布帘 / 纱帘各自开、停、关。
-      if (hit.device.Icon === 'Curtain' && (hit.device.CurtainLayers?.length ?? 0) > 0) {
-        this.callbacks.onDeviceMenu?.(hit.device, x, y);
-        this.updateHover(x, y);
-        return;
-      }
-      this.deviceLayer?.toggle(hit.device);
+      // 点任何控制器都弹它的快捷面板：不同品类面板不一样（灯光调亮度色温、空调调温度模式、
+      // 开关只给总开关、窗帘仍走分层控制卡），由页面按宿主推来的品类描述铺控件。
+      this.callbacks.onDeviceMenu?.(hit.device, x, y);
       this.updateHover(x, y);
       return;
     }

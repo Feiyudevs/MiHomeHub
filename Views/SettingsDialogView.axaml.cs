@@ -33,6 +33,13 @@ public partial class SettingsDialogView : UserControl
         }
     }
 
+    /// <summary>水电燃气列表里点「移除」：Tag 是账户 id。</summary>
+    private void OnRemoveUtilityAccountClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string accountId } && DataContext is MainViewModel vm)
+            vm.RemoveUtilityAccount(accountId);
+    }
+
     /// <summary>预设色块：色块在 ItemsControl 的 DataTemplate 里，DataContext 已是 ColorSwatch，
     /// 用 Tag 带出 hex 直接调分区外观 VM 选色（避开编译绑定拿不到父级命令的问题）；
     /// 背景 / 前景两行共用同一个模板，靠 ForText 分派到各自命令。</summary>

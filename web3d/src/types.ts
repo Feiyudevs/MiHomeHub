@@ -104,6 +104,57 @@ export interface PlanRoomLabel {
   Y: number;
 }
 
+/**
+ * 控制器快捷面板描述：与 MiHomeHub.FloorPlan.FloorPlanDeviceControl 对齐。
+ * 宿主按绑定的真机规格拼好这一份推给网页，网页只照着铺控件；
+ * 没有这份描述（样板间 / 未绑真机）时按设备图标给默认演示面板。
+ */
+export interface PlanControlSlider {
+  Key: string;
+  Label: string;
+  Value: number;
+  Min: number;
+  Max: number;
+  Step: number;
+  Unit?: string | null;
+}
+
+export interface PlanControlOption {
+  Value: number;
+  Label: string;
+}
+
+export interface PlanControlChips {
+  Key: string;
+  Label: string;
+  Value: number;
+  Options: PlanControlOption[];
+}
+
+export interface PlanControlFunction {
+  Key: string;
+  Label: string;
+  On: boolean;
+}
+
+export interface PlanControlAction {
+  Key: string;
+  Label: string;
+}
+
+export interface PlanDeviceControl {
+  Kind: string;
+  Bound: boolean;
+  Online: boolean;
+  Power?: boolean | null;
+  Sliders?: PlanControlSlider[] | null;
+  Steppers?: PlanControlSlider[] | null;
+  Chips?: PlanControlChips[] | null;
+  Functions?: PlanControlFunction[] | null;
+  Actions?: PlanControlAction[] | null;
+  StatusText?: string | null;
+}
+
 export interface PlanDocument {
   Version?: number;
   Name: string;

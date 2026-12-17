@@ -490,6 +490,7 @@ public partial class MainViewModel : ObservableObject
         // 其他家庭的数据源设备跟着会话一起清掉，重新登录后再按开关补拉
         _extraSourceDevices.Clear();
         _extraSourcesHomeId = "";
+        RaiseAllHomesSourcesChanged();
         _selectedRoom = "全部";
         _detailDevice = null;
         _lightCommitTimer?.Dispose();

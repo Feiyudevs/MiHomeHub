@@ -1096,6 +1096,119 @@ public sealed class FloorPlanDocument
             .ToList();
 
     /// <summary>
+    /// 把多件同类家具真正合成一件：新家具取所有原件旋转后的整体外接矩形，
+    /// 高度 / 离地 / 配色等外观沿用第一件；这些家具各自的控制器合并成一台，
+    /// 真机绑定取并集，其余控制器从方案里移除。返回合成后保留的那件家具，
+    /// 不足两件或种类不一致时返回 null。
+    /// </summary>
+    public FurnitureDto? MergeFurniture(IReadOnlyList<FurnitureDto> sources)
+    {
+        var items = sources.Where(f => f is not null && Furniture.Contains(f)).ToList();
+        if (items.Count < 2) return null;
+        var kind = items[0].Kind;
+        if (items.Any(f => !string.Equals(f.Kind, kind, StringComparison.Ordinal))) return null;
+
+        var primary = items[0];
+        var origIndex = Furniture.IndexOf(primary);
+
+        // 外接矩形用和编辑器一致的旋转角算四角，斜着摆的家具也不会被切掉一角
+        var minX = double.MaxValue;
+        var minY = double.MaxValue;
+        var maxX = double.MinValue;
+        var maxY = double.MinValue;
+        foreach (var f in items)
+        {
+            var orient = FurnitureOrientation.Of(f.Kind, f.W, f.D, f.Flipped);
+            var a = (orient.Angle + f.Angle) * Math.PI / 180;
+            var cos = Math.Cos(a);
+            var sin = Math.Sin(a);
+            var cx = f.X + f.W / 2;
+            var cy = f.Y + f.D / 2;
+            var hw = Math.Abs(orient.Width) / 2;
+            var hd = Math.Abs(orient.Depth) / 2;
+            foreach (var (u, v) in new[] { (-hw, -hd), (hw, -hd), (-hw, hd), (hw, hd) })
+            {
+                var x = cx + u * cos - v * sin;
+                var y = cy + u * sin + v * cos;
+                minX = Math.Min(minX, x);
+                maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y);
+                maxY = Math.Max(maxY, y);
+            }
+        }
+
+        // 控制器：保留主件那台（主件没绑就用第一台），其余的绑定并进来后删掉
+        var attached = Devices.Where(d =>
+                items.Any(f => string.Equals(d.HostFurnitureId, f.Id, StringComparison.Ordinal))
+                || items.Any(f => !string.IsNullOrWhiteSpace(f.DeviceId)
+                                  && string.Equals(d.Id, f.DeviceId, StringComparison.Ordinal)))
+            .ToList();
+        var survivor = !string.IsNullOrWhiteSpace(primary.DeviceId)
+            ? attached.FirstOrDefault(d => string.Equals(d.Id, primary.DeviceId, StringComparison.Ordinal))
+            : null;
+        survivor ??= attached.FirstOrDefault();
+
+        var removedControllers = attached.Where(c => !ReferenceEquals(c, survivor)).ToList();
+        if (survivor is not null)
+        {
+            var dids = new List<string>();
+            var layers = new List<CurtainLayerDto>();
+            foreach (var c in attached)
+            {
+                foreach (var did in c.BoundDids ?? new List<string>())
+                    if (!string.IsNullOrWhiteSpace(did) && !dids.Contains(did, StringComparer.Ordinal))
+                        dids.Add(did);
+                foreach (var layer in c.CurtainLayers ?? new List<CurtainLayerDto>())
+                {
+                    var target = layers.FirstOrDefault(l => string.Equals(l.Role, layer.Role, StringComparison.Ordinal));
+                    if (target is null) { target = new CurtainLayerDto { Role = layer.Role }; layers.Add(target); }
+                    foreach (var m in layer.Motors)
+                        if (!target.Motors.Any(x => string.Equals(x.Did, m.Did, StringComparison.Ordinal) && x.Siid == m.Siid))
+                            target.Motors.Add(new CurtainMotorDto { Did = m.Did, Siid = m.Siid });
+                }
+            }
+            survivor.BoundDids = dids;
+            if (layers.Count > 0) survivor.CurtainLayers = layers;
+        }
+
+        foreach (var c in removedControllers)
+            Devices.Remove(c);
+
+        // 主件就地改字段：Id 不变，控制器挂靠与场景引用都不会断
+        primary.X = minX;
+        primary.Y = minY;
+        primary.W = Math.Max(0.02, maxX - minX);
+        primary.D = Math.Max(0.02, maxY - minY);
+        primary.Angle = 0;
+        primary.H = items.Max(f => f.H);
+        primary.DeviceId = survivor?.Id;
+
+        if (survivor is not null)
+        {
+            survivor.HostFurnitureId = primary.Id;
+            // 合并后的外框变大，把控制器挪到新外框旁边，别埋进家具里
+            var cx = primary.X + primary.W + 0.28;
+            if (Width > 0 && cx > MinX + Width - 0.1) cx = Math.Max(MinX + 0.15, primary.X - 0.28);
+            survivor.X = Math.Round(cx, 3);
+            survivor.Y = Math.Round(Math.Clamp(primary.Y + primary.D / 2, MinY + 0.12,
+                MinY + Math.Max(Depth - 0.12, 0.24)), 3);
+            // 被删控制器若还被别的家具引用，顺手清掉，别留悬空 id
+            foreach (var f in Furniture)
+                if (removedControllers.Any(c => string.Equals(f.DeviceId, c.Id, StringComparison.Ordinal)))
+                    f.DeviceId = null;
+        }
+
+        foreach (var f in items.Where(f => !ReferenceEquals(f, primary)))
+            Furniture.Remove(f);
+
+        // 合完的家具放回主件原来的下标，图层顺序不乱跳
+        Furniture.Remove(primary);
+        Furniture.Insert(Math.Clamp(origIndex, 0, Furniture.Count), primary);
+
+        return primary;
+    }
+
+    /// <summary>
     /// 读档 / 场景转换后的关系自愈：补齐家具 Id、清掉指向不存在对象的挂靠、
     /// 把灯具的主控制器反向挂到灯具上（老方案里两边的关联只写了一半）。
     /// </summary>

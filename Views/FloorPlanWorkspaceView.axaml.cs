@@ -38,6 +38,9 @@ public partial class FloorPlanWorkspaceView : UserControl
     private Func<string, bool?>? _devicePowerState;
     private Func<string, int, int?>? _curtainPositionProvider;
     private Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? _curtainMotorController;
+    private Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? _deviceControlProvider;
+    private Func<IReadOnlyList<string>, Task>? _deviceControlRefresher;
+    private Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? _deviceControlController;
 
     /// <summary>真实设备清单：编辑器的绑定选择窗用（比本地缓存更新，离线 / 房间状态也准）。</summary>
     public Func<IReadOnlyList<MijiaDevice>>? DeviceListProvider
@@ -91,6 +94,42 @@ public partial class FloorPlanWorkspaceView : UserControl
         {
             _curtainMotorController = value;
             if (_overview is not null) _overview.CurtainMotorController = value;
+        }
+    }
+
+    /// <summary>控制器快捷面板描述：按点位图标 + 绑定 did 拼出该品类能显示的控件。</summary>
+    public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? DeviceControlProvider
+    {
+        get => _deviceControlProvider;
+        set
+        {
+            _deviceControlProvider = value;
+            if (_overview is not null) _overview.DeviceControlProvider = value;
+            if (_editor is not null) _editor.DeviceControlProvider = value;
+        }
+    }
+
+    /// <summary>快捷面板打开时回读真机能力与状态。</summary>
+    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher
+    {
+        get => _deviceControlRefresher;
+        set
+        {
+            _deviceControlRefresher = value;
+            if (_overview is not null) _overview.DeviceControlRefresher = value;
+            if (_editor is not null) _editor.DeviceControlRefresher = value;
+        }
+    }
+
+    /// <summary>快捷面板一步控制：按 did 列表 + 动作名下发。</summary>
+    public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController
+    {
+        get => _deviceControlController;
+        set
+        {
+            _deviceControlController = value;
+            if (_overview is not null) _overview.DeviceControlController = value;
+            if (_editor is not null) _editor.DeviceControlController = value;
         }
     }
 
@@ -216,6 +255,9 @@ public partial class FloorPlanWorkspaceView : UserControl
         view.DevicePowerState = _devicePowerState;
         view.CurtainPositionProvider = _curtainPositionProvider;
         view.CurtainMotorController = _curtainMotorController;
+        view.DeviceControlProvider = _deviceControlProvider;
+        view.DeviceControlRefresher = _deviceControlRefresher;
+        view.DeviceControlController = _deviceControlController;
         view.BackRequested += (_, _) => GoBack();
         view.EditRequested += (_, _) => Go(FloorPlanPage.Editor);
         // 方案下拉里的「新建方案」：先切到编辑器页，再开一套空白户型（不改动就不落盘）
@@ -240,6 +282,9 @@ public partial class FloorPlanWorkspaceView : UserControl
         view.DevicePowerState = _devicePowerState;
         view.CurtainPositionProvider = _curtainPositionProvider;
         view.CurtainMotorController = _curtainMotorController;
+        view.DeviceControlProvider = _deviceControlProvider;
+        view.DeviceControlRefresher = _deviceControlRefresher;
+        view.DeviceControlController = _deviceControlController;
         view.BackRequested += (_, _) => GoBack();
         // 保存 / 切方案只做静默同步：总览这一页在前台才跟着换，不打断手上的编辑
         view.SceneCommitted = scene =>

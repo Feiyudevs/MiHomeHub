@@ -30,6 +30,13 @@ public partial class ReviewCalendar : UserControl
     public static readonly StyledProperty<DateTime?> MaxDateProperty =
         AvaloniaProperty.Register<ReviewCalendar, DateTime?>(nameof(MaxDate));
 
+    /// <summary>
+    /// SD 卡里有录像的日期集合。为 null 表示还没读到文件表（不标「无」，免得连不上卡时误判成没录像）；
+    /// 非 null 时，范围内的日期不在此集合里就标一枚淡「无」，一眼看出这天不用点进去看。
+    /// </summary>
+    public static readonly StyledProperty<IReadOnlySet<DateTime>?> RecordedDatesProperty =
+        AvaloniaProperty.Register<ReviewCalendar, IReadOnlySet<DateTime>?>(nameof(RecordedDates));
+
     /// <summary>点中某一天（范围外不触发）。</summary>
     public event Action<DateTime>? DateClicked;
 
@@ -45,12 +52,18 @@ public partial class ReviewCalendar : UserControl
     private DateTime? _max;
     private DateTime? _hoverDate;
     private DateTime? _pressedDate;
+    private IReadOnlySet<DateTime>? _recordedDates;
 
     static ReviewCalendar()
     {
         SelectedDateProperty.Changed.AddClassHandler<ReviewCalendar>((c, _) => c.SyncSelected());
         MinDateProperty.Changed.AddClassHandler<ReviewCalendar>((c, _) => { c._min = c.MinDate?.Date; c.ApplyAll(); });
         MaxDateProperty.Changed.AddClassHandler<ReviewCalendar>((c, _) => { c._max = c.MaxDate?.Date; c.ApplyAll(); });
+        RecordedDatesProperty.Changed.AddClassHandler<ReviewCalendar>((c, _) =>
+        {
+            c._recordedDates = c.RecordedDates;
+            c.ApplyAll();
+        });
     }
 
     public ReviewCalendar()
@@ -84,6 +97,12 @@ public partial class ReviewCalendar : UserControl
     {
         get => GetValue(MaxDateProperty);
         set { SetValue(MaxDateProperty, value); _max = value?.Date; }
+    }
+
+    public IReadOnlySet<DateTime>? RecordedDates
+    {
+        get => GetValue(RecordedDatesProperty);
+        set => SetValue(RecordedDatesProperty, value);
     }
 
     /// <summary>弹层打开时把可见月份定位到当前选中日。</summary>
@@ -183,6 +202,28 @@ public partial class ReviewCalendar : UserControl
             IsHitTestVisible = false,
         };
 
+        // 无录像时贴在日期下方的一枚淡「无」；没有读到文件表/有录像时不显示
+        var emptyMark = new TextBlock
+        {
+            Text = "无",
+            FontSize = 8,
+            Classes = { "CalEmptyMark" },
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            IsVisible = false,
+        };
+
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+        };
+        content.Children.Add(label);
+        content.Children.Add(emptyMark);
+
         var box = new Border
         {
             Width = CellWidth,
@@ -190,14 +231,14 @@ public partial class ReviewCalendar : UserControl
             CornerRadius = new CornerRadius(8),
             Classes = { "CalCell" },
             Cursor = new Cursor(StandardCursorType.Hand),
-            Child = label,
+            Child = content,
             Transitions = new Transitions
             {
                 new BrushTransition { Property = BackgroundProperty, Duration = TimeSpan.FromSeconds(0.14) },
             },
         };
 
-        var cell = new CalendarCell(date, box, label);
+        var cell = new CalendarCell(date, box, label, emptyMark);
 
         box.PointerEntered += (_, _) =>
         {
@@ -248,9 +289,15 @@ public partial class ReviewCalendar : UserControl
         cell.Box.Opacity = 1;
         cell.Label.Opacity = inMonth || today || selected ? 1 : 0.62;
 
+        // 只有"读到过文件表 + 在本月 + 在可选范围内 + 集合里没有"才标无；
+        // 范围外的格子不标（那些天本来就点不了，标无会误导成"有录像但没录"）。
+        var noRecord = _recordedDates is { } recorded && inMonth && !disabled && !recorded.Contains(date.Date);
+        cell.EmptyMark.IsVisible = noRecord;
+
         cell.Box.Classes.Set("is-disabled", disabled);
         cell.Box.Classes.Set("is-selected", selected);
         cell.Box.Classes.Set("is-today", today);
+        cell.Box.Classes.Set("is-empty", noRecord);
     }
 
     private bool InRange(DateTime date)
@@ -260,5 +307,5 @@ public partial class ReviewCalendar : UserControl
         return true;
     }
 
-    private sealed record CalendarCell(DateTime Date, Border Box, TextBlock Label);
+    private sealed record CalendarCell(DateTime Date, Border Box, TextBlock Label, TextBlock EmptyMark);
 }

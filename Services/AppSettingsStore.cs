@@ -603,6 +603,12 @@ public static class AppSettingsStore
     public static bool DataBoardAllHomes { get; private set; }
 
     /// <summary>
+    /// 「监控大屏显示所有家庭」：打开后大屏把其他家庭的摄像头也一起铺出来，
+    /// 每路标出所属家庭，方便一个账号下几个家同时看。默认关闭，只看当前家庭。
+    /// </summary>
+    public static bool CameraWallAllHomes { get; private set; }
+
+    /// <summary>
     /// 「数据看板」自己的重算间隔（分钟）：0 = 跟随设备轮询（约 40 秒一次），1 / 5 / 15 = 隔这么久才重算读数与曲线。
     /// 只影响这块看板，设备卡与首页统计照旧。
     /// </summary>
@@ -904,6 +910,8 @@ public static class AppSettingsStore
                 DataBoardHidden = dbh.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("dataBoardAllHomes", out var dbah))
                 DataBoardAllHomes = dbah.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("cameraWallAllHomes", out var cwah))
+                CameraWallAllHomes = cwah.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("dataBoardRefreshMinutes", out var dbrm) && dbrm.ValueKind == JsonValueKind.Number)
             {
                 var minutes = (int)Math.Round(dbrm.GetDouble());
@@ -1781,6 +1789,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>记住「监控大屏显示所有家庭」开关：下次启动仍按上次的选择加载。</summary>
+    public static void SetCameraWallAllHomes(bool all)
+    {
+        if (CameraWallAllHomes == all) return;
+        CameraWallAllHomes = all;
+        Save();
+    }
+
     /// <summary>记下「预览数据说明」已经自动提示过。</summary>
     public static void SetTrendPreviewNoticeSeen()
     {
@@ -2214,6 +2230,7 @@ public static class AppSettingsStore
             trendCardOrder = _trendCardOrder,
             dataBoardHidden = DataBoardHidden,
             dataBoardAllHomes = DataBoardAllHomes,
+            cameraWallAllHomes = CameraWallAllHomes,
             dataBoardRefreshMinutes = DataBoardRefreshMinutes,
             trendPreviewNoticeSeen = TrendPreviewNoticeSeen,
             pollIntervalSeconds = PollIntervalSeconds,

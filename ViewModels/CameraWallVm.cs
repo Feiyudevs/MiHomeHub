@@ -37,6 +37,7 @@ public partial class CameraWallVm : ObservableObject
         _main = main;
         Rebuild();
         _main.DevicesReloaded += OnDevicesReloaded;
+        _main.AllHomesSourcesChanged += OnAllHomesSourcesChanged;
         // 同一个摄像头的单路独立窗开 / 关：大屏这格让位 / 接回来，别解两路
         CameraPlayerHost.Changed += OnPlayerWindowChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
@@ -214,6 +215,7 @@ public partial class CameraWallVm : ObservableObject
         _disposed = true;
 
         _main.DevicesReloaded -= OnDevicesReloaded;
+        _main.AllHomesSourcesChanged -= OnAllHomesSourcesChanged;
         CameraPlayerHost.Changed -= OnPlayerWindowChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
         CameraFirewallAllow.Changed -= OnFirewallAllowChanged;
@@ -268,6 +270,21 @@ public partial class CameraWallVm : ObservableObject
     }
 
     /// <summary>
+    /// 其他家庭的设备池变动（开关切换 / 异步拉到）：和换家庭同一条重建路径，
+    /// 还留着的格子不重建、不重连，只把别的家新出现 / 撤掉的摄像头补上或收掉。
+    /// </summary>
+    private void OnAllHomesSourcesChanged()
+    {
+        if (_disposed) return;
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(Rebuild);
+            return;
+        }
+        Rebuild();
+    }
+
+    /// <summary>
     /// 设备表换代（切家庭 / 增删设备 / 轮询回填）或布局改了之后对齐宫格：
     /// 还在一律保留原实例，画面不重连、不闪；新出现的补一格，没了的连同解码一起收掉；
     /// 收起的几路不上屏，屏上次序按用户排的走。
@@ -303,6 +320,7 @@ public partial class CameraWallVm : ObservableObject
 
         // 已存在的格子按用户排的次序就位：收起 / 放回、设备上线下线都不会让格子跳位置
         SyncTileOrder(visible);
+        SyncHomeLabels(entries);
 
         HasTiles = Tiles.Count > 0;
         EmptyText = cameras.Count > 0
@@ -359,6 +377,22 @@ public partial class CameraWallVm : ObservableObject
         return -1;
     }
 
+    /// <summary>
+    /// 家庭标签跟着「显示所有家庭」这个开关走：开着才给每一路挂上归属家庭名（含本家庭，
+    /// 一眼能看出哪路是哪个家的），关掉就清空。格子是复用的，所以在这里同步而不只构造时设。
+    /// </summary>
+    private void SyncHomeLabels(List<(MijiaDevice Camera, bool Second, string Key)> entries)
+    {
+        var show = _main.CameraWallAllHomes;
+        foreach (var entry in entries)
+        {
+            var index = IndexOfTile(entry.Key);
+            if (index < 0) continue;
+            var label = show ? _main.HomeLabelOf(entry.Camera) : "";
+            Tiles[index].HomeLabel = label ?? "";
+        }
+    }
+
     /// <summary>标题栏「布局」：按当前次序把每一路（含收起的）列出来。</summary>
     [RelayCommand]
     private void OpenLayout()
@@ -412,6 +446,8 @@ public partial class CameraWallVm : ObservableObject
             var index = IndexOfLayoutItem(entry.Key);
             if (index >= 0)
             {
+                // 「显示所有家庭」开关变了，行的副标题也要跟着补 / 去家庭名
+                LayoutItems[index].Detail = LayoutDetail(entry.Camera);
                 if (index != i) LayoutItems.Move(index, i);
                 continue;
             }
@@ -435,10 +471,15 @@ public partial class CameraWallVm : ObservableObject
         return -1;
     }
 
-    /// <summary>行下面那行小字：房间，离线再补一句；都没有就留空。</summary>
-    private static string LayoutDetail(MijiaDevice camera)
+    /// <summary>行下面那行小字：开了「显示所有家庭」先写家庭，再房间，离线补一句；都没有就留空。</summary>
+    private string LayoutDetail(MijiaDevice camera)
     {
-        var parts = new List<string>(2);
+        var parts = new List<string>(3);
+        if (_main.CameraWallAllHomes)
+        {
+            var home = _main.HomeLabelOf(camera);
+            if (!string.IsNullOrWhiteSpace(home)) parts.Add(home);
+        }
         if (!string.IsNullOrWhiteSpace(camera.RoomName) && camera.RoomName != "未分配房间")
             parts.Add(camera.RoomName);
         if (!camera.IsOnline) parts.Add("离线");
@@ -495,7 +536,8 @@ public partial class CameraWallVm : ObservableObject
         // 预算按屏上顺序发：排在前面的先播，后面的先排队
         var autoStart = HasFreeSlot();
 
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait);
+        var home = _main.CameraWallAllHomes ? _main.HomeLabelOf(camera) : "";
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home);
         tile.HasFreeSlot = HasFreeSlot;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路
@@ -539,6 +581,13 @@ public partial class CameraWallVm : ObservableObject
         var offline = Tiles.Where(t => !t.SecondLens).Count(t => !t.IsOnline);
 
         var text = $"{total} 台摄像头";
+        if (_main.CameraWallAllHomes)
+        {
+            var homes = Tiles.Select(t => t.HomeLabel)
+                .Where(h => !string.IsNullOrWhiteSpace(h))
+                .Distinct(StringComparer.Ordinal).Count();
+            if (homes > 0) text += $" · {homes} 个家庭";
+        }
         if (playing > 0) text += $" · {playing} 路播放中";
         if (offline > 0) text += $" · {offline} 台离线";
         // 台数多过预算时说明一句，免得以为剩下的坏了

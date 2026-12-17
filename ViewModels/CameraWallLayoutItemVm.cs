@@ -18,7 +18,7 @@ public sealed partial class CameraWallLayoutItemVm : ObservableObject
     {
         Key = key;
         Name = name;
-        Detail = detail;
+        Detail = detail ?? "";
         _isVisible = visible;
     }
 
@@ -27,8 +27,10 @@ public sealed partial class CameraWallLayoutItemVm : ObservableObject
 
     public string Name { get; }
 
-    /// <summary>名字下面那行：房间、离线这类补充；没有就收起这一行。</summary>
-    public string Detail { get; }
+    /// <summary>名字下面那行：家庭、房间、离线这类补充；没有就收起这一行。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDetail))]
+    private string _detail = "";
 
     public bool HasDetail => Detail.Length > 0;
 

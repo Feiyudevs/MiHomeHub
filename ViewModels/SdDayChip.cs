@@ -15,4 +15,7 @@ public sealed partial class SdDayChip : ObservableObject
     public string Label => $"{Date.Month}/{Date.Day}";
 
     [ObservableProperty] private bool _isSelected;
+
+    /// <summary>已经读到 SD 卡文件表、且这天没有任何录像：横条上标一枚「无」，不用点进去看。</summary>
+    [ObservableProperty] private bool _isEmpty;
 }

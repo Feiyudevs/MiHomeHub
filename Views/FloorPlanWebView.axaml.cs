@@ -87,6 +87,15 @@ public partial class FloorPlanWebView : UserControl
     /// <summary>页面刚就绪时补一份逐层开合度，避免双帘一打开先全展开再被回读拉回。</summary>
     public Func<IReadOnlyDictionary<string, Dictionary<string, int>>>? CurtainStateProvider { get; set; }
 
+    /// <summary>控制器快捷面板描述：按点位图标 + 绑定 did 拼出该品类能显示的控件。</summary>
+    public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? ControlProvider { get; set; }
+
+    /// <summary>快捷面板打开时回读一次真机能力与状态（亮度 / 温度 / 模式…）。</summary>
+    public Func<string, Task>? ControlQueryRequested { get; set; }
+
+    /// <summary>快捷面板一步控制：动作名 + 数值 / 开关 / 文本，返回 false 表示下发失败。</summary>
+    public Func<string, string, double, bool, string?, Task<bool>>? ControlActionRequested { get; set; }
+
     /// <summary>网页遮罩顶上来了：顶部让位区先只铺网页底色，别叠暗角。</summary>
     public event EventHandler? ViewLoading;
 
@@ -452,6 +461,26 @@ public partial class FloorPlanWebView : UserControl
         PushDeviceStates();
         if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
             PushCurtainStates(curtains);
+        PushDeviceControls();
+    }
+
+    /// <summary>按当前这份户型把每个点位的快捷面板描述拼齐推给网页。</summary>
+    private void PushDeviceControls()
+    {
+        if (_document is null || ControlProvider is null) return;
+        var controls = new Dictionary<string, FloorPlanDeviceControl>(StringComparer.Ordinal);
+        foreach (var device in _document.Devices)
+        {
+            if (ControlProvider(device) is { } control) controls[device.Id] = control;
+        }
+        PushControls(controls);
+    }
+
+    /// <summary>宿主推来的快捷面板描述：控件由宿主按真机规格决定，网页照着铺。</summary>
+    public void PushControls(IReadOnlyDictionary<string, FloorPlanDeviceControl> controls)
+    {
+        if (controls.Count == 0 || !Host.IsAvailable) return;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "deviceControls", controls }));
     }
 
     private void PushDeviceStates()
@@ -535,6 +564,7 @@ public partial class FloorPlanWebView : UserControl
                     PushDeviceStates();
                     if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
                         PushCurtainStates(curtains);
+                    PushDeviceControls();
                     break;
                 case "device":
                     await ToggleDeviceAsync(root);
@@ -555,6 +585,20 @@ public partial class FloorPlanWebView : UserControl
                     break;
                 case "curtain":
                     await CurtainActionAsync(root);
+                    break;
+                case "controlQuery":
+                {
+                    // 快捷面板刚打开：按真机回读一次状态再推一份新的描述
+                    var queryId = root.TryGetProperty("id", out var queryIdElement) ? queryIdElement.GetString() : null;
+                    if (!string.IsNullOrWhiteSpace(queryId) && ControlQueryRequested is { } query)
+                    {
+                        await query(queryId);
+                        PushDeviceControls();
+                    }
+                    break;
+                }
+                case "control":
+                    await ControlActionAsync(root);
                     break;
                 case "viewToggle":
                     HandleViewToggle(root);
@@ -614,6 +658,13 @@ public partial class FloorPlanWebView : UserControl
 
         var device = _document.Devices.FirstOrDefault(d => d.Id == id);
         if (device is null) return;
+        await SetDevicePowerAsync(device, on);
+    }
+
+    /// <summary>把一个点位的总开关下发到真机（样板间只改本地演示态），结果同步推回网页。</summary>
+    private async Task SetDevicePowerAsync(FloorPlanDocument.DeviceDto device, bool on)
+    {
+        var id = device.Id;
 
         // 默认样板间：只回写本地演示状态，不碰任何真机。
         if (_previewOnly)
@@ -659,6 +710,57 @@ public partial class FloorPlanWebView : UserControl
         device.IsOn = on;
         var states = new Dictionary<string, bool> { [id] = on };
         Host.PostJson(JsonSerializer.Serialize(new { type = "deviceStates", states }));
+    }
+
+    /// <summary>
+    /// 控制器快捷面板的一步控制：power 复用总开关，其余按动作名交给宿主逐台下发。
+    /// 成功后把最新的面板描述推回去，失败则把圆点 / 面板值拉回真机读数。
+    /// </summary>
+    private async Task ControlActionAsync(JsonElement root)
+    {
+        if (_document is null) return;
+
+        var id = root.TryGetProperty("id", out var idElement) ? idElement.GetString() : null;
+        var action = root.TryGetProperty("action", out var actionElement) ? actionElement.GetString() : null;
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(action)) return;
+
+        var device = _document.Devices.FirstOrDefault(d => d.Id == id);
+        if (device is null) return;
+
+        // 样板间 / 网页里关掉了「控制真实设备」：只做本地演示，不下发任何真机。
+        if (!RealControlEnabled) return;
+
+        if (action == "power")
+        {
+            var on = root.TryGetProperty("on", out var onElement) && onElement.ValueKind == JsonValueKind.True;
+            await SetDevicePowerAsync(device, on);
+            return;
+        }
+
+        double number = 0;
+        bool flag = false;
+        string? text = null;
+        if (root.TryGetProperty("value", out var valueElement))
+        {
+            if (valueElement.ValueKind == JsonValueKind.Number) number = valueElement.GetDouble();
+            else if (valueElement.ValueKind == JsonValueKind.True) flag = true;
+            else if (valueElement.ValueKind == JsonValueKind.String) text = valueElement.GetString();
+        }
+        if (root.TryGetProperty("flag", out var flagElement) &&
+            (flagElement.ValueKind == JsonValueKind.True || flagElement.ValueKind == JsonValueKind.False))
+            flag = flagElement.GetBoolean();
+        if (root.TryGetProperty("text", out var textElement) && textElement.ValueKind == JsonValueKind.String)
+            text = textElement.GetString();
+
+        var dids = device.BoundDids?
+            .Where(did => !string.IsNullOrWhiteSpace(did))
+            .ToArray() ?? Array.Empty<string>();
+        if (dids.Length == 0 || ControlActionRequested is null) return;
+
+        await ControlActionRequested(id, action, number, flag, text);
+        // 下发后模型里的读数已经更新（失败也回拨过），推一份新的描述与状态让面板对齐
+        PushDeviceControls();
+        PushDeviceStates();
     }
 
     /// <summary>

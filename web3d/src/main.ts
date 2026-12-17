@@ -1,7 +1,9 @@
 import './styles.css';
-import type { PlanDevice, PlanDocument } from './types';
+import type { PlanDevice, PlanDeviceControl, PlanDocument } from './types';
 import { normalizePlan } from './types';
 import { DEMO_PLAN } from './demo';
+import { QuickPanel } from './quickPanel';
+import { deviceKindLabel, deviceLabel } from './labels';
 // 只引类型：three.js 和场景代码等加载遮罩画出来以后再动态加载，
 // 否则 600KB+ 的模块会抢在首帧前面，页面看着就是“卡一下才出转圈”。
 import type { FloorplanViewer, PlanLoadResult, RoomLabelInfo } from './scene';
@@ -244,28 +246,28 @@ let curtainTimer = 0;
 type CurtainRole = 'Blackout' | 'Sheer';
 type CurtainAction = 'open' | 'pause' | 'close';
 
-const ICON_LABELS: Record<string, string> = {
-  Light: '灯光',
-  Ac: '空调',
-  Curtain: '窗帘',
-  Camera: '摄像头',
-  BathHeater: '浴霸',
-  Fan: '风扇',
-  Switch: '开关',
-  Speaker: '音箱',
-  Sensor: '传感器',
-  Vacuum: '扫地机',
-  Appliance: '电器',
-  Projector: '投影仪',
-  Screen: '幕布',
-  Computer: '电脑',
-  Tv: '电视',
-  AirPurifier: '空气净化器',
-  Socket: '插座',
-};
+// 点设备控件弹出的快捷面板：按宿主推来的品类描述铺控件，未绑定时按设备图标走本地演示。
+const quickPanel = new QuickPanel({
+  send: (device, action, payload) => {
+    // 总开关先对齐 3D 里的圆点和房间暖光，真机结果回读回来再校正
+    if (action === 'power') viewer?.setDeviceStates({ [device.Id]: payload.on === true });
+    if (realControl && !previewOnly) postToHost({ type: 'control', id: device.Id, action, ...payload });
+  },
+  query: (device) => {
+    if (realControl && !previewOnly) postToHost({ type: 'controlQuery', id: device.Id });
+  },
+  toast: (text) => showToast(text),
+});
 
-function deviceLabel(device: PlanDevice): string {
-  return device.Name?.trim() || ICON_LABELS[device.Icon] || '设备';
+/** 点设备控件：带帘层的窗帘用分层控制卡，其余品类按各自的快捷面板 */
+function openDevicePanel(device: PlanDevice, x: number, y: number): void {
+  if (device.Icon === 'Curtain' && (device.CurtainLayers?.length ?? 0) > 0) {
+    quickPanel.close();
+    openCurtainPanel(device, x, y);
+    return;
+  }
+  closeCurtainPanel();
+  quickPanel.open(device, x, y);
 }
 
 function curtainRoleLabel(role: CurtainRole): string {
@@ -437,10 +439,10 @@ curtainPanel.addEventListener('click', (event) => {
 document.addEventListener(
   'pointerdown',
   (event) => {
-    if (!curtainPanel.classList.contains('show')) return;
     const target = event.target as Node | null;
-    if (target && curtainPanel.contains(target)) return;
-    closeCurtainPanel();
+    const inside = (node: HTMLElement | null): boolean => !!node && !!target && node.contains(target);
+    if (curtainPanel.classList.contains('show') && !inside(curtainPanel)) closeCurtainPanel();
+    if (quickPanel.isOpen && !inside(quickPanel.el)) quickPanel.close();
   },
   true,
 );
@@ -496,7 +498,7 @@ async function boot(): Promise<void> {
         showToast(`${deviceLabel(device)} ${device.IsOn ? '已开启' : '已关闭'}`);
         if (realControl && !previewOnly) postToHost({ type: 'device', id: device.Id, on: device.IsOn });
       },
-      onDeviceMenu: (device, x, y) => openCurtainPanel(device, x, y),
+      onDeviceMenu: (device, x, y) => openDevicePanel(device, x, y),
       onRoomFocus: (roomId, labelKey) => {
         focusedRoom = roomId;
         if (!suppressFocusCallback) syncSpaceSelection(labelKey ?? roomId);
@@ -681,7 +683,10 @@ function bindUi(): void {
     btnDevices.classList.toggle('on', devicesOn);
     postToHost({ type: 'viewToggle', key: 'devices', on: devicesOn });
     tip.classList.remove('show');
-    if (!devicesOn) closeCurtainPanel();
+    if (!devicesOn) {
+      closeCurtainPanel();
+      quickPanel.close();
+    }
     setSettingsOpen(false);
   });
 
@@ -751,6 +756,10 @@ function bindUi(): void {
         setDockOpen(false);
         return;
       }
+      if (quickPanel.isOpen) {
+        quickPanel.close();
+        return;
+      }
       if (curtainPanel.classList.contains('show')) {
         closeCurtainPanel();
         return;
@@ -775,6 +784,7 @@ function bindHostBridge(): void {
       value?: number;
       states?: Record<string, boolean>;
       curtains?: Record<string, Record<string, number>>;
+      controls?: Record<string, PlanDeviceControl>;
       json?: unknown;
       text?: string;
     };
@@ -824,6 +834,10 @@ function bindHostBridge(): void {
       case 'deviceStates':
         // 真实控制下接受真机回读：本地点击后的状态由宿主轮询回来的实际值校正。
         if (realControl && !previewOnly) viewer?.setDeviceStates(message.states ?? {});
+        break;
+      case 'deviceControls':
+        // 宿主按真机规格拼好的快捷面板描述：点开面板时照着它铺控件与量程
+        quickPanel.setControls(message.controls);
         break;
       case 'demoStates':
         // 样板间的一键灯控：宿主已经把演示灯态翻好，直接对齐圆点和房间暖光。
@@ -968,6 +982,7 @@ async function tryFetchPlan(url: string): Promise<PlanDocument | null> {
 function applyPlan(plan: PlanDocument, keepView = false): void {
   if (!viewer) return;
   closeCurtainPanel();
+  quickPanel.reset();
   let result: PlanLoadResult;
   try {
     result = viewer.load(plan, keepView);
@@ -1135,7 +1150,7 @@ function setNight(next: boolean): void {
 }
 
 function showRoomTip(label: RoomLabelInfo, x: number, y: number): void {
-  if (curtainDevice) return;
+  if (curtainDevice || quickPanel.isOpen) return;
   if (roomTipName.textContent !== label.name) roomTipName.textContent = label.name;
   const hint = label.focused ? '点击回到全屋' : '点击聚焦';
   if (roomTipHint.textContent !== hint) roomTipHint.textContent = hint;
@@ -1175,14 +1190,14 @@ function maybeShowRoomGuide(): void {
 }
 
 function showDeviceTip(device: PlanDevice, x: number, y: number): void {
-  if (curtainDevice) return;
+  if (curtainDevice || quickPanel.isOpen) return;
   hideRoomTip();
   tipName.textContent = deviceLabel(device);
   const layers = device.CurtainLayers?.length ?? 0;
   if (device.Icon === 'Curtain' && layers > 0) {
     tipText.textContent = layers > 1 ? '双层窗帘 · 点击控制' : '窗帘 · 点击控制';
   } else {
-    tipText.textContent = device.IsOn ? '已开启 · 点击关闭' : '已关闭 · 点击开启';
+    tipText.textContent = `${deviceKindLabel(device.Icon)} · 点击控制`;
   }
   tipDot.classList.toggle('on', device.IsOn);
   const left = Math.min(x, window.innerWidth - 200);

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -17,12 +16,26 @@ namespace MiHomeHub.ViewModels;
 /// 托盘菜单左侧「常用」卡：把几台天天要点的设备和几个常跑的场景钉在托盘菜单旁边，
 /// 点一下就开关 / 执行，不用先唤出主界面。清单只存标识（顺序即显示顺序），
 /// 实例按标识从主列表里认，切家庭 / 刷新后自动跟上；加内容复用桌面组件那套「添加设备」弹窗。
+/// 常用项可以归进自定义分组，卡片顶部是一排分组页签（第一枚固定「全部」）。
 /// </summary>
 public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
 {
     private readonly MainViewModel _main;
     private readonly List<string> _keys;
     private readonly List<string> _sceneIds;
+    private readonly List<TrayQuickGroup> _groups;
+    private readonly Dictionary<string, string> _deviceGroups;
+    private readonly Dictionary<string, string> _sceneGroups;
+
+    /// <summary>当前选中的分组 Id；空串 = 「全部」。</summary>
+    private string _activeGroupId = "";
+
+    /// <summary>正在编辑的分组 Id；null 且 IsEditingGroup 为 true 表示新建。</summary>
+    private string? _editingGroupId;
+
+    /// <summary>从右键菜单「新建分组并移入…」发起时，建完组要顺手移进去的那一项。</summary>
+    private string? _pendingDeviceKey;
+    private string? _pendingSceneId;
 
     public TrayQuickVm(MainViewModel main)
     {
@@ -30,10 +43,12 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         var saved = TrayQuickStore.Load();
         _keys = saved.Devices;
         _sceneIds = saved.Scenes;
-        Devices.CollectionChanged += OnContentChanged;
-        Monitors.CollectionChanged += OnContentChanged;
-        Items.CollectionChanged += OnContentChanged;
-        Scenes.CollectionChanged += OnContentChanged;
+        _groups = saved.Groups;
+        _deviceGroups = new Dictionary<string, string>(saved.DeviceGroups, StringComparer.Ordinal);
+        _sceneGroups = new Dictionary<string, string>(saved.SceneGroups, StringComparer.Ordinal);
+        NormalizeAssignments();
+        RebuildTabs();
+
         main.DevicesReloaded += Reload;
         Reload();
     }
@@ -50,27 +65,52 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     public ObservableCollection<TrayMonitorVm> Monitors { get; } = new();
 
     /// <summary>
-    /// 常用卡上的实际排布：摄像头是 <see cref="TrayMonitorVm"/>、其它是 <see cref="MijiaDevice"/>，
+    /// 常用卡上的实际排布（全量）：摄像头是 <see cref="TrayMonitorVm"/>、其它是 <see cref="MijiaDevice"/>，
     /// 顺序就是添加顺序——监控不单独成组、也不排到前面，和普通设备混在同一条列表里。
     /// 两种元素靠类型自动挑模板（见 TrayMenuWindow 的 DataTemplates）。
     /// </summary>
     public ObservableCollection<object> Items { get; } = new();
 
-    /// <summary>常用卡里的场景：只收手动场景（自动化没有「点一下就跑」的语义）。</summary>
+    /// <summary>常用卡里的场景（全量）：只收手动场景（自动化没有「点一下就跑」的语义）。</summary>
     public ObservableCollection<SceneCardItem> Scenes { get; } = new();
 
-    public bool IsEmpty => Devices.Count == 0 && Scenes.Count == 0;
+    /// <summary>当前分组页签下真正显示的设备 / 监控（「全部」时就是 <see cref="Items"/> 全量）。</summary>
+    public ObservableCollection<object> ShownItems { get; } = new();
+
+    /// <summary>当前分组页签下真正显示的场景（「全部」时就是 <see cref="Scenes"/> 全量）。</summary>
+    public ObservableCollection<SceneCardItem> ShownScenes { get; } = new();
+
+    /// <summary>顶部一排分组页签：第一枚固定「全部」，后面依次是用户建的分组。</summary>
+    public ObservableCollection<TrayGroupTabVm> Tabs { get; } = new();
+
+    /// <summary>自定义分组页签（不含「全部」）：右键菜单与分组管理按它列。</summary>
+    public IEnumerable<TrayGroupTabVm> GroupTabs => Tabs.Where(t => t.CanManage);
+
+    /// <summary>有没有自定义分组：一个都没有时顶部不露页签行，只剩一枚「全部」没有意义。</summary>
+    public bool HasGroups => _groups.Count > 0;
+
+    public bool IsEmpty => ShownItems.Count == 0 && ShownScenes.Count == 0;
+
+    public string EmptyText => _activeGroupId.Length == 0
+        ? "还没有常用设备或场景"
+        : "这个分组还没有设备或场景";
 
     /// <summary>两块列表各自决定显不显示：只有场景的卡不该看到一排空设备格。</summary>
-    public bool HasDevices => Items.Count > 0;
+    public bool HasDevices => ShownItems.Count > 0;
 
     /// <summary>常用里有没有摄像头：有就露一张监控卡。</summary>
     public bool HasCameras => Monitors.Count > 0;
 
-    public bool HasScenes => Scenes.Count > 0;
+    public bool HasScenes => ShownScenes.Count > 0;
 
     /// <summary>true = 双列小卡；false = 单列大卡（与主界面同一张卡）。</summary>
     [ObservableProperty] private bool _isTwoColumn = AppSettingsStore.TrayQuickTwoColumn;
+
+    /// <summary>正在顶部输入分组名（新建或重命名）：卡片里显示一行输入框。</summary>
+    [ObservableProperty] private bool _isEditingGroup;
+
+    /// <summary>输入框里的分组名。</summary>
+    [ObservableProperty] private string _groupEditName = "";
 
     /// <summary>标题栏那枚排版按钮的悬停提示：直接说清「现在是什么、点一下变成什么」。</summary>
     public string ColumnsTip => IsTwoColumn ? "当前双列 · 点一下换成单列大卡" : "当前单列 · 点一下换成双列小卡";
@@ -85,13 +125,283 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     [RelayCommand]
     private void ToggleColumns() => IsTwoColumn = !IsTwoColumn;
 
-    private void OnContentChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    // ===== 分组页签 =====
+
+    /// <summary>把没有对应分组、或对应项已不在常用里的归属清掉，避免页签显示空壳。</summary>
+    private void NormalizeAssignments()
     {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        _groups.RemoveAll(g => string.IsNullOrWhiteSpace(g.Id) || !seen.Add(g.Id));
+        foreach (var key in _deviceGroups.Keys
+                     .Where(k => !seen.Contains(_deviceGroups[k]) || !_keys.Contains(k)).ToList())
+            _deviceGroups.Remove(key);
+        foreach (var key in _sceneGroups.Keys
+                     .Where(k => !seen.Contains(_sceneGroups[k]) || !_sceneIds.Contains(k)).ToList())
+            _sceneGroups.Remove(key);
+    }
+
+    private bool GroupExists(string? id) =>
+        !string.IsNullOrEmpty(id) && _groups.Any(g => string.Equals(g.Id, id, StringComparison.Ordinal));
+
+    /// <summary>某台设备 / 摄像头现在的分组 Id；null = 未分组（只在「全部」里出现）。</summary>
+    public string? DeviceGroupId(string? cardKey)
+    {
+        if (string.IsNullOrEmpty(cardKey)) return null;
+        return _deviceGroups.TryGetValue(cardKey, out var id) && GroupExists(id) ? id : null;
+    }
+
+    /// <summary>某个场景现在的分组 Id；null = 未分组。</summary>
+    public string? SceneGroupId(string? sceneId)
+    {
+        if (string.IsNullOrEmpty(sceneId)) return null;
+        return _sceneGroups.TryGetValue(sceneId, out var id) && GroupExists(id) ? id : null;
+    }
+
+    private void RebuildTabs()
+    {
+        if (_activeGroupId.Length > 0 && !GroupExists(_activeGroupId))
+            _activeGroupId = "";
+
+        Tabs.Clear();
+        Tabs.Add(new TrayGroupTabVm(this, "", "全部") { IsActive = _activeGroupId.Length == 0 });
+        foreach (var group in _groups)
+        {
+            var name = string.IsNullOrWhiteSpace(group.Name) ? "分组" : group.Name;
+            Tabs.Add(new TrayGroupTabVm(this, group.Id, name)
+            {
+                IsActive = string.Equals(group.Id, _activeGroupId, StringComparison.Ordinal),
+            });
+        }
+        OnPropertyChanged(nameof(HasGroups));
+    }
+
+    /// <summary>点页签切到这组；切走时把正在托盘里播的监控停掉，别让看不见的画面继续占解码。</summary>
+    internal void SelectGroup(TrayGroupTabVm tab)
+    {
+        if (string.Equals(tab.Id, _activeGroupId, StringComparison.Ordinal)) return;
+        if (tab.Id.Length > 0 && !GroupExists(tab.Id)) return;
+        _activeGroupId = tab.Id;
+        foreach (var t in Tabs)
+            t.IsActive = string.Equals(t.Id, _activeGroupId, StringComparison.Ordinal);
+        StopAllMonitors();
+        RebuildShown();
+    }
+
+    /// <summary>顶部「＋」：新建分组，先弹输入行，确认后才落盘并切过去。</summary>
+    [RelayCommand]
+    private void AddGroup() => BeginAddGroup();
+
+    /// <summary>右键菜单「新建分组并移入…」：设备版。</summary>
+    public void BeginAddGroupAssigningDevice(string cardKey) => BeginAddGroup(cardKey, null);
+
+    /// <summary>右键菜单「新建分组并移入…」：场景版。</summary>
+    public void BeginAddGroupAssigningScene(string sceneId) => BeginAddGroup(null, sceneId);
+
+    private void BeginAddGroup(string? deviceKey = null, string? sceneId = null)
+    {
+        _pendingDeviceKey = deviceKey;
+        _pendingSceneId = sceneId;
+        _editingGroupId = null;
+        GroupEditName = NextGroupName();
+        IsEditingGroup = true;
+    }
+
+    private string NextGroupName()
+    {
+        for (var i = 1; ; i++)
+        {
+            var name = $"分组 {i}";
+            if (_groups.All(g => !string.Equals(g.Name, name, StringComparison.Ordinal)))
+                return name;
+        }
+    }
+
+    /// <summary>页签右键 / 双击：把输入行切成重命名当前分组。</summary>
+    internal void BeginRenameGroup(TrayGroupTabVm tab)
+    {
+        if (tab.IsAll) return;
+        foreach (var group in _groups)
+        {
+            if (!string.Equals(group.Id, tab.Id, StringComparison.Ordinal)) continue;
+            _pendingDeviceKey = null;
+            _pendingSceneId = null;
+            _editingGroupId = group.Id;
+            GroupEditName = group.Name;
+            IsEditingGroup = true;
+            return;
+        }
+    }
+
+    [RelayCommand]
+    private void CommitGroupEdit()
+    {
+        var name = (GroupEditName ?? "").Trim();
+        if (name.Length > 12) name = name[..12];
+
+        if (name.Length == 0)
+        {
+            // 空名等于取消：重命名保持原名，新建则不建
+            CancelGroupEdit();
+            return;
+        }
+
+        if (_editingGroupId is null)
+        {
+            var group = new TrayQuickGroup { Id = Guid.NewGuid().ToString("N")[..8], Name = name };
+            _groups.Add(group);
+            _activeGroupId = group.Id;
+
+            if (_pendingDeviceKey is { } deviceKey && _keys.Contains(deviceKey))
+                _deviceGroups[deviceKey] = group.Id;
+            if (_pendingSceneId is { } sceneId && _sceneIds.Contains(sceneId))
+                _sceneGroups[sceneId] = group.Id;
+        }
+        else
+        {
+            var group = _groups.FirstOrDefault(g => string.Equals(g.Id, _editingGroupId, StringComparison.Ordinal));
+            if (group is not null) group.Name = name;
+        }
+
+        _editingGroupId = null;
+        _pendingDeviceKey = null;
+        _pendingSceneId = null;
+        IsEditingGroup = false;
+        RebuildTabs();
+        RebuildShown();
+        Save();
+    }
+
+    [RelayCommand]
+    private void CancelGroupEdit()
+    {
+        IsEditingGroup = false;
+        _editingGroupId = null;
+        _pendingDeviceKey = null;
+        _pendingSceneId = null;
+    }
+
+    /// <summary>删除分组：组里的设备 / 场景不删，只回到「全部」；正在看这一组就退回「全部」。</summary>
+    internal void DeleteGroup(TrayGroupTabVm tab)
+    {
+        if (tab.IsAll) return;
+        var group = _groups.FirstOrDefault(g => string.Equals(g.Id, tab.Id, StringComparison.Ordinal));
+        if (group is null) return;
+
+        _groups.Remove(group);
+        foreach (var key in _deviceGroups
+                     .Where(kv => string.Equals(kv.Value, group.Id, StringComparison.Ordinal))
+                     .Select(kv => kv.Key).ToList())
+            _deviceGroups.Remove(key);
+        foreach (var key in _sceneGroups
+                     .Where(kv => string.Equals(kv.Value, group.Id, StringComparison.Ordinal))
+                     .Select(kv => kv.Key).ToList())
+            _sceneGroups.Remove(key);
+
+        if (string.Equals(_activeGroupId, group.Id, StringComparison.Ordinal))
+        {
+            _activeGroupId = "";
+            StopAllMonitors();
+        }
+        if (string.Equals(_editingGroupId, group.Id, StringComparison.Ordinal))
+        {
+            _editingGroupId = null;
+            IsEditingGroup = false;
+        }
+
+        RebuildTabs();
+        RebuildShown();
+        Save();
+    }
+
+    /// <summary>把一台设备 / 摄像头移到某个分组；groupId 为空 = 移出分组（只在「全部」里）。</summary>
+    public void AssignDevice(string cardKey, string? groupId)
+    {
+        if (string.IsNullOrEmpty(cardKey) || !_keys.Contains(cardKey)) return;
+        var target = GroupExists(groupId) ? groupId : null;
+        if (target is null)
+        {
+            if (!_deviceGroups.Remove(cardKey)) return;
+        }
+        else
+        {
+            if (_deviceGroups.TryGetValue(cardKey, out var old) &&
+                string.Equals(old, target, StringComparison.Ordinal)) return;
+            _deviceGroups[cardKey] = target;
+        }
+        RebuildShown();
+        Save();
+    }
+
+    /// <summary>把一个场景移到某个分组；groupId 为空 = 移出分组。</summary>
+    public void AssignScene(string sceneId, string? groupId)
+    {
+        if (string.IsNullOrEmpty(sceneId) || !_sceneIds.Contains(sceneId)) return;
+        var target = GroupExists(groupId) ? groupId : null;
+        if (target is null)
+        {
+            if (!_sceneGroups.Remove(sceneId)) return;
+        }
+        else
+        {
+            if (_sceneGroups.TryGetValue(sceneId, out var old) &&
+                string.Equals(old, target, StringComparison.Ordinal)) return;
+            _sceneGroups[sceneId] = target;
+        }
+        RebuildShown();
+        Save();
+    }
+
+    /// <summary>按当前页签重建可见列表：顺序沿用添加顺序，只筛归属。</summary>
+    private void RebuildShown()
+    {
+        var gid = _activeGroupId;
+
+        var shownItems = gid.Length == 0
+            ? Items.ToList()
+            : Items.Where(item => string.Equals(GroupOfItem(item), gid, StringComparison.Ordinal)).ToList();
+        if (!shownItems.SequenceEqual(ShownItems))
+        {
+            ShownItems.Clear();
+            foreach (var item in shownItems) ShownItems.Add(item);
+        }
+
+        var shownScenes = gid.Length == 0
+            ? Scenes.ToList()
+            : Scenes.Where(s => string.Equals(SceneGroupId(s.Scene.SceneId), gid, StringComparison.Ordinal)).ToList();
+        if (!shownScenes.SequenceEqual(ShownScenes))
+        {
+            ShownScenes.Clear();
+            foreach (var scene in shownScenes) ShownScenes.Add(scene);
+        }
+
+        StopHiddenMonitors();
+
         OnPropertyChanged(nameof(IsEmpty));
+        OnPropertyChanged(nameof(EmptyText));
         OnPropertyChanged(nameof(HasDevices));
         OnPropertyChanged(nameof(HasCameras));
         OnPropertyChanged(nameof(HasScenes));
     }
+
+    private string? GroupOfItem(object item) => item switch
+    {
+        TrayMonitorVm monitor => DeviceGroupId(monitor.Device.CardKey),
+        MijiaDevice device => DeviceGroupId(device.CardKey),
+        _ => null,
+    };
+
+    /// <summary>切到某组后不在可见列表里的监控（被移去别组等）立刻停掉，不留后台解码。</summary>
+    private void StopHiddenMonitors()
+    {
+        if (_activeGroupId.Length == 0) return;
+        foreach (var monitor in Monitors)
+        {
+            if (monitor.IsPlaying && DeviceGroupId(monitor.Device.CardKey) != _activeGroupId)
+                monitor.Stop();
+        }
+    }
+
+    // ===== 清单 =====
 
     /// <summary>
     /// 按存下来的标识顺序重建实例；主列表里已经找不到的（换了家庭 / 被并组藏起来）暂时不上屏。
@@ -121,13 +431,16 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
             .Select(s => s!)
             .ToList();
 
-        if (nextScenes.Count == Scenes.Count && nextScenes.SequenceEqual(Scenes)) return;
+        if (nextScenes.Count != Scenes.Count || !nextScenes.SequenceEqual(Scenes))
+        {
+            Scenes.Clear();
+            foreach (var s in nextScenes) Scenes.Add(s);
+        }
 
-        Scenes.Clear();
-        foreach (var s in nextScenes) Scenes.Add(s);
+        RebuildShown();
     }
 
-    private void Save() => TrayQuickStore.Save(_keys, _sceneIds);
+    private void Save() => TrayQuickStore.Save(_keys, _sceneIds, _groups, _deviceGroups, _sceneGroups);
 
     /// <summary>
     /// 按添加顺序重排常用列表：普通设备直接放进去，摄像头换成 <see cref="TrayMonitorVm"/>。
@@ -185,6 +498,8 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         if (device == null || string.IsNullOrEmpty(device.CardKey)) return;
         if (_keys.Contains(device.CardKey)) return;
         _keys.Add(device.CardKey);
+        // 正在看某一组时添加，新项直接归到这一组；在「全部」里添加就保持未分组
+        if (_activeGroupId.Length > 0) _deviceGroups[device.CardKey] = _activeGroupId;
         if (!Devices.Contains(device)) Devices.Add(device);
         Reload();
         Save();
@@ -194,6 +509,7 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     {
         if (device == null) return;
         _keys.Remove(device.CardKey);
+        _deviceGroups.Remove(device.CardKey);
         Devices.Remove(device);
         Reload();
         Save();
@@ -205,7 +521,9 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
         var id = scene.Scene.SceneId;
         if (_sceneIds.Contains(id)) return;
         _sceneIds.Add(id);
+        if (_activeGroupId.Length > 0) _sceneGroups[id] = _activeGroupId;
         if (!Scenes.Contains(scene)) Scenes.Add(scene);
+        RebuildShown();
         Save();
     }
 
@@ -213,7 +531,9 @@ public sealed partial class TrayQuickVm : ObservableObject, IPickerTarget
     {
         if (scene == null) return;
         _sceneIds.Remove(scene.Scene.SceneId);
+        _sceneGroups.Remove(scene.Scene.SceneId);
         Scenes.Remove(scene);
+        RebuildShown();
         Save();
     }
 

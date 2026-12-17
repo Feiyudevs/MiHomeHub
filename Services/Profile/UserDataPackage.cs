@@ -86,7 +86,7 @@ public static class UserDataPackage
         {
             "roomOrder", "roomDeviceOrder", "sceneOrder", "hiddenDids", "hideSwitches", "splitSwitchKeys",
             "switchSplit", "cardMetrics", "trendSources", "trendCards", "trendCardOrder", "dataBoardHidden",
-            "dataBoardAllHomes", "dataBoardRefreshMinutes", "trendPreviewNoticeSeen", "pollIntervalSeconds",
+            "dataBoardAllHomes", "cameraWallAllHomes", "dataBoardRefreshMinutes", "trendPreviewNoticeSeen", "pollIntervalSeconds",
             "backgroundPollIntervalSeconds", "closeToTray", "showTrayQuick", "trayQuickTwoColumn",
         },
         [UserDataCategory.Desktop] = new[]
@@ -156,6 +156,8 @@ public static class UserDataPackage
         AddFloorPlans(entries);
         AddFile(entries, "profile/energy-keys.json", Path.Combine(AppPaths.DataDir, "energy-keys.json"));
         AddFile(entries, "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"));
+        // 水电燃气：只带账户与手动账单（utilities.json）；登录态 utility-sessions.json 与快照缓存不进包
+        AddFile(entries, "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"));
 
         if (Directory.Exists(IconDir))
         {
@@ -288,6 +290,8 @@ public static class UserDataPackage
             "profile/iconstyle.json", Path.Combine(AppPaths.ConfigDir, "iconstyle.json"), Backup);
         files += ReplaceIfSelected(archive, selected, UserDataCategory.Timers,
             "profile/weather-city.json", Path.Combine(AppPaths.ConfigDir, "weather-city.json"), Backup);
+        files += ReplaceIfSelected(archive, selected, UserDataCategory.Utilities,
+            "profile/utilities.json", Path.Combine(AppPaths.DataDir, "utilities.json"), Backup);
 
         files += ImportFloorPlans(archive, selected, Backup);
 
@@ -436,6 +440,27 @@ public static class UserDataPackage
                 ? UserDataMerge.MergeOrdered(localArray, incomingArray)
                 : incomingArray.DeepClone();
         }
+
+        // 分组清单按 id 合并：包里的分组顺序与名字优先，本机独有的分组追加在后面
+        if (incoming.TryGetPropertyValue("groups", out var incomingGroups) && incomingGroups is JsonArray incomingGroupArray)
+        {
+            var localGroups = local["groups"] as JsonArray ?? new JsonArray();
+            local["groups"] = UserDataMerge.MergeById(localGroups, incomingGroupArray, "id");
+        }
+
+        // 归属表按项合并：同名项以包里的分组为准，本机独有的项保留
+        foreach (var key in new[] { "deviceGroups", "sceneGroups" })
+        {
+            if (!incoming.TryGetPropertyValue(key, out var value) || value is not JsonObject incomingMap) continue;
+            var localMap = local[key] as JsonObject ?? new JsonObject();
+            foreach (var (itemKey, groupId) in incomingMap)
+            {
+                if (groupId is null) continue;
+                localMap[itemKey] = groupId.DeepClone();
+            }
+            local[key] = localMap;
+        }
+
         return true;
     }
 

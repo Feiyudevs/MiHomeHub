@@ -30,14 +30,28 @@ public partial class MainViewModel
     /// <summary>「所有家庭的数据源」：打开后看板的来源下拉可以选到其他家庭的设备。</summary>
     [ObservableProperty] private bool _dataBoardAllHomes = AppSettingsStore.DataBoardAllHomes;
 
+    /// <summary>
+    /// 「监控大屏显示所有家庭」：打开后大屏把其他家庭的摄像头也铺出来，每路带家庭标签。
+    /// 和其他家庭数据源共用一份设备池：任一开关打开就补拉，两个都关掉才收起。
+    /// </summary>
+    [ObservableProperty] private bool _cameraWallAllHomes = AppSettingsStore.CameraWallAllHomes;
+
     /// <summary>正在拉其他家庭的设备：界面据此给一句加载提示。</summary>
     [ObservableProperty] private bool _isLoadingAllHomesSources;
 
-    /// <summary>看板取数用的设备：当前家庭，加上开关打开时加载进来的其他家庭设备。</summary>
+    /// <summary>其他家庭设备池变动（拉到 / 收起）：监控大屏据此重新对齐宫格。</summary>
+    public event Action? AllHomesSourcesChanged;
+
+    private void RaiseAllHomesSourcesChanged() => AllHomesSourcesChanged?.Invoke();
+
+    /// <summary>看板取数用的设备：当前家庭，加上「所有家庭的数据源」打开时加载进来的其他家庭设备。</summary>
     private IEnumerable<MijiaDevice> TrendDevices =>
-        _extraSourceDevices.Count == 0
+        !DataBoardAllHomes || _extraSourceDevices.Count == 0
             ? _allDevices
             : _allDevices.Concat(_extraSourceDevices);
+
+    /// <summary>两个开关任一打开就需要这份其他家庭设备池。</summary>
+    private bool NeedAllHomesSources => DataBoardAllHomes || CameraWallAllHomes;
 
     /// <summary>这台设备是不是当前家庭列表里的（用来区分额外加载的数据源，界面据此补家庭名）。</summary>
     private bool IsHomeDevice(MijiaDevice d) => _allDevices.Contains(d);
@@ -47,13 +61,37 @@ public partial class MainViewModel
         AppSettingsStore.SetDataBoardAllHomes(value);
         if (!value)
         {
-            // 只收起额外设备，卡片来源里指向它们的会在下一次同步时退回本家庭设备
-            _extraSourceDevices.Clear();
-            _extraSourcesHomeId = "";
+            // 看板不再用额外设备，但监控大屏还开着就照旧留着这份池子
+            if (!CameraWallAllHomes)
+            {
+                _extraSourceDevices.Clear();
+                _extraSourcesHomeId = "";
+                RaiseAllHomesSourcesChanged();
+            }
+            // 卡片来源里指向它们的会在下一次同步时退回本家庭设备
             RefreshTrendCards();
             return;
         }
 
+        _ = LoadAllHomesSourceDevicesAsync();
+    }
+
+    partial void OnCameraWallAllHomesChanged(bool value)
+    {
+        AppSettingsStore.SetCameraWallAllHomes(value);
+        if (!value)
+        {
+            // 大屏关掉但看板还用着：池子留着，只让大屏重铺回本家庭
+            if (!DataBoardAllHomes)
+            {
+                _extraSourceDevices.Clear();
+                _extraSourcesHomeId = "";
+            }
+            RaiseAllHomesSourcesChanged();
+            return;
+        }
+
+        RaiseAllHomesSourcesChanged();
         _ = LoadAllHomesSourceDevicesAsync();
     }
 
@@ -63,7 +101,7 @@ public partial class MainViewModel
     /// </summary>
     private void EnsureAllHomesSourcesLoaded()
     {
-        if (!DataBoardAllHomes || !IsLoggedIn || IsLoadingAllHomesSources) return;
+        if (!NeedAllHomesSources || !IsLoggedIn || IsLoadingAllHomesSources) return;
         var homeId = SelectedHome?.Id ?? "";
         if (_extraSourcesHomeId.Length > 0 && _extraSourcesHomeId == homeId) return;
         _ = LoadAllHomesSourceDevicesAsync();
@@ -75,6 +113,7 @@ public partial class MainViewModel
         if (_extraSourceDevices.Count == 0 || _extraSourcesHomeId == homeId) return;
         _extraSourceDevices.Clear();
         _extraSourcesHomeId = "";
+        RaiseAllHomesSourcesChanged();
     }
 
     private async Task LoadAllHomesSourceDevicesAsync()
@@ -117,12 +156,13 @@ public partial class MainViewModel
             foreach (var d in extras) d.ApplyLegacyDefaults();
             await ResolveSourceSpecsAsync(client, extras);
 
-            if (!DataBoardAllHomes || _client is null) return;
+            if (!NeedAllHomesSources || _client is null) return;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 _extraSourceDevices = extras;
                 _extraSourcesHomeId = homeId;
+                RaiseAllHomesSourcesChanged();
                 RefreshTrendCards();
                 Log(extras.Count == 0
                     ? "其他家庭没有可用的数据源设备"
@@ -216,8 +256,11 @@ public partial class MainViewModel
         return room.Length == 0 ? home : $"{home} · {room}";
     }
 
-    /// <summary>其他家庭设备的归属：共享设备清单里的统一写「共享设备」，认不出家庭时写「其他家庭」。</summary>
-    private string HomeLabelOf(MijiaDevice d)
+    /// <summary>
+    /// 设备的归属家庭名：共享设备写「共享设备」，认不出家庭时写「其他家庭」，
+    /// 认得出的写米家里的家庭名。监控大屏的家庭标签也用这一份。
+    /// </summary>
+    public string HomeLabelOf(MijiaDevice d)
     {
         if (string.Equals(d.HomeId, "shared", StringComparison.Ordinal)) return "共享设备";
         var name = _client?.FindHome(d.HomeId)?.Name?.Trim();

@@ -32,12 +32,18 @@ public partial class FloorPlanLivePreviewWindow : SurfaceWindow
         Func<IReadOnlyList<string>, bool, Task<bool>>? devicePowerController,
         Func<string, bool?>? devicePowerState,
         Func<string, int, int?>? curtainPositionProvider,
-        Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? curtainMotorController)
+        Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? curtainMotorController,
+        Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? deviceControlProvider,
+        Func<IReadOnlyList<string>, Task>? deviceControlRefresher,
+        Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? deviceControlController)
     {
         Overview.DevicePowerController = devicePowerController;
         Overview.DevicePowerState = devicePowerState;
         Overview.CurtainPositionProvider = curtainPositionProvider;
         Overview.CurtainMotorController = curtainMotorController;
+        Overview.DeviceControlProvider = deviceControlProvider;
+        Overview.DeviceControlRefresher = deviceControlRefresher;
+        Overview.DeviceControlController = deviceControlController;
         Overview.EnterLivePreview(planName, scene);
     }
 

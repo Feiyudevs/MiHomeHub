@@ -286,7 +286,12 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="False" />
-            <Setter Property="Background" Value="{DynamicResource SelBgFromBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
@@ -307,6 +312,145 @@
         </Style>
         <Style Selector="Button.QuickAdd:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <!-- 标题栏「分组」：图标加文字，点一下新建分组 -->
+        <Style Selector="Button.QuickGroup">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickGroup:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        </Style>
+        <Style Selector="Button.QuickGroup Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.QuickGroup:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <Style Selector="Button.QuickGroup TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.QuickGroup:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        </Style>
+        <!-- ======== 顶部「分组」页签 ======== -->
+        <!-- 与设置页 / 抽屉的分段控件同一套胶囊：静息只留悬停层（透明起点），选中实心主色翻白 -->
+        <Style Selector="Button.QuickTab">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2FromBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickTab TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.QuickTab:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.QuickTab:pointerover TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.QuickTab.on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+        </Style>
+        <Style Selector="Button.QuickTab.on:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+        </Style>
+        <Style Selector="Button.QuickTab.on TextBlock">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <!-- 分组名输入行：输入框 + 确定 / 取消两颗小胶囊 -->
+        <Style Selector="TextBox.GroupNameEdit">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.QuickEdit">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2FromBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.QuickEdit:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+        </Style>
+        <Style Selector="Button.QuickEdit.ok">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.QuickEdit.ok:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
         </Style>
         <!-- 「钉住」文字按钮：钉住后底色常亮、字翻白，一眼能看出现在是独立面板 -->
         <Style Selector="Button.Pin">
@@ -641,13 +785,25 @@
                 Background="{DynamicResource TrayPanelBrush}"
                 BorderBrush="{DynamicResource WindowLineBrush}" BorderThickness="1"
                 BoxShadow="{DynamicResource WindowMenuShadow}">
-            <Grid Margin="7,7,7,0" RowDefinitions="Auto,Auto,*">
-                <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto">
+            <Grid Margin="7,7,7,0" RowDefinitions="Auto,Auto,Auto,Auto,*">
+                <Grid Grid.Row="0" Height="26" Margin="10,4,6,0" ColumnDefinitions="*,Auto,Auto,Auto">
                     <TextBlock x:Name="QuickTitle" Text="常用设备 / 场景" FontSize="12.5" LetterSpacing="0.4"
                                Foreground="{DynamicResource TextBrush}"
                                VerticalAlignment="Center"
                                PointerPressed="OnHeaderDragPressed" />
-                    <Button Grid.Column="1" Classes="QuickAdd" Margin="0,0,2,0"
+                    <Button Grid.Column="1" Classes="QuickGroup" Margin="0,0,2,0"
+                            ToolTip.Tip="新建分组"
+                            Command="{Binding Quick.AddGroupCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                            <Viewbox Width="11" Height="11" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Data="{StaticResource GeoPlus}" />
+                                </Panel>
+                            </Viewbox>
+                            <TextBlock Text="分组" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="2" Classes="QuickAdd" Margin="0,0,2,0"
                             ToolTip.Tip="{Binding Quick.ColumnsTip}"
                             Command="{Binding Quick.ToggleColumnsCommand}">
                         <Viewbox Width="13" Height="13">
@@ -657,7 +813,7 @@
                             </Panel>
                         </Viewbox>
                     </Button>
-                    <Button Grid.Column="2" Classes="QuickAdd" ToolTip.Tip="添加常用设备 / 场景"
+                    <Button Grid.Column="3" Classes="QuickAdd" ToolTip.Tip="添加常用设备 / 场景"
                             Command="{Binding Quick.AddCommand}">
                         <Viewbox Width="13" Height="13">
                             <Panel Width="24" Height="24">
@@ -667,12 +823,62 @@
                     </Button>
                 </Grid>
 
-                <!-- 操作提示挂在标题下面，内容区独占剩余高度，才能一路滚到最底 -->
-                <TextBlock Grid.Row="1" Text="点卡片看详情或执行 · 右键更多" FontSize="10.5"
+                <!-- 分组页签：第一枚固定「全部」，后面是自定义分组；放不下横向滚动（滚轮也能推）。
+                     一个自定义分组都没有时整行不出现，不单独露一枚「全部」 -->
+                <ScrollViewer Grid.Row="1" x:Name="QuickTabScroll"
+                              Margin="2,5,2,1"
+                              IsVisible="{Binding Quick.HasGroups}"
+                              HorizontalScrollBarVisibility="Hidden"
+                              VerticalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding Quick.Tabs}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TrayGroupTabVm">
+                                <Button Classes="QuickTab" Classes.on="{Binding IsActive}"
+                                        Command="{Binding SelectCommand}"
+                                        ToolTip.Tip="{Binding Tip}"
+                                        DoubleTapped="OnQuickTabDoubleTapped">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                     IsVisible="{Binding CanManage}">
+                                            <MenuItem Theme="{StaticResource CardMenuItem}" Header="重命名分组"
+                                                      Command="{Binding RenameCommand}" />
+                                            <MenuItem Theme="{StaticResource CardMenuItem}" Classes="danger"
+                                                      Header="删除分组"
+                                                      Command="{Binding DeleteCommand}" />
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                    <TextBlock Text="{Binding Name}" MaxWidth="78"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <!-- 分组名输入行：新建 / 重命名都在这里就地输入，回车确定、Esc 取消 -->
+                <Grid Grid.Row="2" Margin="8,4,6,2" ColumnDefinitions="*,Auto,Auto"
+                      IsVisible="{Binding Quick.IsEditingGroup}">
+                    <TextBox x:Name="GroupNameBox" Classes="GroupNameEdit"
+                             Text="{Binding Quick.GroupEditName, Mode=TwoWay}"
+                             MaxLength="12" Watermark="分组名称"
+                             KeyDown="OnGroupNameKeyDown" />
+                    <Button Grid.Column="1" Classes="QuickEdit ok" Margin="4,0,0,0"
+                            Content="确定" Command="{Binding Quick.CommitGroupEditCommand}" />
+                    <Button Grid.Column="2" Classes="QuickEdit" Margin="4,0,0,0"
+                            Content="取消" Command="{Binding Quick.CancelGroupEditCommand}" />
+                </Grid>
+
+                <!-- 操作提示挂在页签下面，内容区独占剩余高度，才能一路滚到最底 -->
+                <TextBlock Grid.Row="3" Text="点卡片看详情或执行 · 右键更多" FontSize="10.5"
                            Margin="10,0,10,3"
                            Foreground="{DynamicResource Text3Brush}" />
 
-                <Panel Grid.Row="2">
+                <Panel Grid.Row="4">
                     <!-- 列表一路铺到卡片底边，底部不再留一截内边距：
                          圆角交给这层裁，最后一张卡滚到底就是完整的一张，不会被半途截在半空 -->
                     <Border CornerRadius="0,0,10,10" ClipToBounds="True">
@@ -684,7 +890,7 @@
                              （以前用 UniformGrid 会把剩下的高度平摊给每一行，卡片被撑得七零八落）。
                              监控不再单独包一张卡：它和别的设备一样按添加顺序排在这条列表里，
                              一台一张 16:9 的画面卡，点一下就地出画面 -->
-                        <ItemsControl ItemsSource="{Binding Quick.Items}" Margin="2,2,2,0"
+                        <ItemsControl ItemsSource="{Binding Quick.ShownItems}" Margin="2,2,2,0"
                                       IsVisible="{Binding !Quick.IsTwoColumn}">
                             <ItemsControl.DataTemplates>
                                 <DataTemplate DataType="vm:TrayMonitorVm" x:DataType="vm:TrayMonitorVm">
@@ -694,7 +900,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.PlayCameraCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCameraCommand}"
                                                           CommandParameter="{Binding}" />
@@ -805,7 +1012,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
                                         <ctl:DeviceCardButton.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
                                                           CommandParameter="{Binding}" />
@@ -888,7 +1096,7 @@
                         </ItemsControl>
 
                         <!-- 单列场景卡：与设备卡同一套壳（DevCard），点整卡直接执行 -->
-                        <ItemsControl ItemsSource="{Binding Quick.Scenes}" Margin="2,2,2,0"
+                        <ItemsControl ItemsSource="{Binding Quick.ShownScenes}" Margin="2,2,2,0"
                                       IsVisible="{Binding !Quick.IsTwoColumn}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="m:SceneCardItem">
@@ -897,7 +1105,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
                                             CommandParameter="{Binding}">
                                         <ctl:DeviceCardButton.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
                                                           CommandParameter="{Binding}" />
@@ -950,7 +1159,7 @@
                         <!-- 双列：同一批设备换成矮一档的小卡（图标 34 / 名称 12 / 电源键 26），
                              壳与四套状态规则和单列完全一致（见上面 Button.QuickCard 样式）；
                              AdaptiveGridPanel 按 MaxColumns 收住列数，行高跟着卡片走、不会把剩下的高度平摊掉 -->
-                        <ItemsControl ItemsSource="{Binding Quick.Items}" Margin="2,2,2,0"
+                        <ItemsControl ItemsSource="{Binding Quick.ShownItems}" Margin="2,2,2,0"
                                       IsVisible="{Binding Quick.IsTwoColumn}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -966,7 +1175,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.PlayCameraCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveCameraCommand}"
                                                           CommandParameter="{Binding}" />
@@ -1022,7 +1232,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.TapCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="打开控制面板"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.OpenPanelCommand}"
                                                           CommandParameter="{Binding}" />
@@ -1105,7 +1316,7 @@
                         </ItemsControl>
 
                         <!-- 双列场景小卡：与双列设备小卡同一套壳（Button.QuickCard），点整卡直接执行 -->
-                        <ItemsControl ItemsSource="{Binding Quick.Scenes}" Margin="2,2,2,0"
+                        <ItemsControl ItemsSource="{Binding Quick.ShownScenes}" Margin="2,2,2,0"
                                       IsVisible="{Binding Quick.IsTwoColumn}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -1119,7 +1330,8 @@
                                             Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RunSceneCommand}"
                                             CommandParameter="{Binding}">
                                         <Button.ContextMenu>
-                                            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                                            <ContextMenu Theme="{StaticResource CardContextMenu}"
+                                                         Opening="OnQuickItemMenuOpening">
                                                 <MenuItem Theme="{StaticResource CardMenuItem}" Header="从常用移除"
                                                           Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.RemoveSceneCardCommand}"
                                                           CommandParameter="{Binding}" />
@@ -1175,7 +1387,7 @@
                     <!-- 空态：整张卡只有这一句 + 一颗加号按钮 -->
                     <StackPanel IsVisible="{Binding Quick.IsEmpty}" Spacing="8"
                                 HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10">
-                        <TextBlock Text="还没有常用设备或场景" FontSize="12"
+                        <TextBlock Text="{Binding Quick.EmptyText}" FontSize="12"
                                    HorizontalAlignment="Center"
                                    Foreground="{DynamicResource Text2Brush}" />
                         <Button Classes="QuickAdd" Width="72" Height="30"

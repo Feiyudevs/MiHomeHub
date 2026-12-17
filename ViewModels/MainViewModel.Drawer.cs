@@ -3319,6 +3319,13 @@ public partial class MainViewModel : ObservableObject
     private async Task ToggleBathFunctionAsync(BathFunctionState? function)
     {
         if (function == null || _client == null || DrawerDevice is not { IsBathHeater: true } d) return;
+        await ToggleBathFunctionCoreAsync(d, function);
+    }
+
+    /// <summary>浴霸单个功能键的开关实现：抽屉与户型快捷面板共用，不依赖 DrawerDevice。</summary>
+    private async Task ToggleBathFunctionCoreAsync(MijiaDevice d, BathFunctionState function)
+    {
+        if (_client == null) return;
         if (function.IsBusy || d.IsBusy) return;
 
         if (function.IsLight)
@@ -4261,7 +4268,18 @@ public partial class MainViewModel : ObservableObject
     /// <summary>升降三键共用：取值按规格枚举换算（各型号 0/1/2 的顺序不同）。</summary>
     private async Task SendAirerMotorAsync(int direction, string label)
     {
-        if (_client == null || DrawerDevice is not { IsAirer: true } d || !d.IsOnline)
+        if (DrawerDevice is not { IsAirer: true } d)
+        {
+            Log("晾衣架离线或未选中，指令未下发");
+            return;
+        }
+        await SendAirerMotorCoreAsync(d, direction, label);
+    }
+
+    /// <summary>晾衣架升降实现：抽屉与户型快捷面板共用，不依赖 DrawerDevice。</summary>
+    private async Task SendAirerMotorCoreAsync(MijiaDevice d, int direction, string label)
+    {
+        if (_client == null || !d.IsAirer || !d.IsOnline)
         {
             Log("晾衣架离线或未选中，指令未下发");
             return;
