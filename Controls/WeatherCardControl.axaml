@@ -56,9 +56,38 @@
         </Style>
         <Style Selector="Border.WeatherCardRoot.compact Grid.WeatherMetrics">
             <Setter Property="Margin" Value="0,2,0,0" />
-            <!-- 看板上平时把小字收起来，鼠标移进卡片才展开（高度 / 透明度的过渡在代码里挂，
-                 免得从「自动高度」开始插值算不出来）；上面的曲线随高度收起、展开。 -->
+            <!-- 看板上平时把小字收起来，鼠标移进卡片才展开（展开上限 / 透明度的过渡在代码里挂，
+                 高度仍由内容自己量，不再先量一个固定高度，免得字体回退或高缩放下把最后一行截掉）；
+                 上面的曲线随高度收起、展开。 -->
             <Setter Property="ClipToBounds" Value="True" />
+        </Style>
+
+        <!-- 左侧今日实况的纵向留白：常规档；紧凑版收窄一档，让「大字温度 → 图标 / 阴晴 → 高低温 → 降水概率」
+             连同上下边距塞进 150 卡高给的那 99。自然高度哪怕多出几像素，星号行的行高会被它顶上去，
+             右边的指标区跟着整体下移，最后一行「降水 / 云量」就被卡底裁掉半行。 -->
+        <Style Selector="StackPanel.NowStack">
+            <Setter Property="Margin" Value="0,4,10,4" />
+        </Style>
+        <Style Selector="StackPanel.NowDescRow">
+            <Setter Property="Margin" Value="0,3,0,0" />
+        </Style>
+        <Style Selector="TextBlock.NowHiLo">
+            <Setter Property="Margin" Value="0,5,0,0" />
+        </Style>
+        <Style Selector="TextBlock.NowPop">
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact StackPanel.NowStack">
+            <Setter Property="Margin" Value="0,2,10,2" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact StackPanel.NowDescRow">
+            <Setter Property="Margin" Value="0,2,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact TextBlock.NowHiLo">
+            <Setter Property="Margin" Value="0,3,0,0" />
+        </Style>
+        <Style Selector="Border.WeatherCardRoot.compact TextBlock.NowPop">
+            <Setter Property="Margin" Value="0,1,0,0" />
         </Style>
 
         <!-- 逐时的刻度字（0时 / 6时 …）同理：看板上平时淡出，鼠标移入和指标一起出现 -->
@@ -201,14 +230,14 @@
             <!-- 左：今日实况；右：逐时（默认）或一周纵列（互斥可见） -->
             <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
                 <StackPanel Grid.Column="0"
-                            VerticalAlignment="Center"
-                            Margin="0,4,10,4">
+                            Classes="NowStack"
+                            VerticalAlignment="Center">
                     <TextBlock x:Name="TxtTemp"
                                Text="--°"
                                FontSize="30"
                                FontWeight="SemiBold"
                                Foreground="{DynamicResource DskTextBrush}" />
-                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,3,0,0">
+                    <StackPanel Classes="NowDescRow" Orientation="Horizontal" Spacing="6">
                         <TextBlock x:Name="TxtIcon"
                                    Text=""
                                    FontSize="14"
@@ -220,15 +249,15 @@
                                    VerticalAlignment="Center" />
                     </StackPanel>
                     <TextBlock x:Name="TxtHiLo"
+                               Classes="NowHiLo"
                                Text=""
                                FontSize="11"
-                               Foreground="{DynamicResource DskText2Brush}"
-                               Margin="0,5,0,0" />
+                               Foreground="{DynamicResource DskText2Brush}" />
                     <TextBlock x:Name="TxtPop"
+                               Classes="NowPop"
                                Text=""
                                FontSize="9.5"
-                               Foreground="{DynamicResource DskText3Brush}"
-                               Margin="0,2,0,0" />
+                               Foreground="{DynamicResource DskText3Brush}" />
                 </StackPanel>
 
                 <!-- 一周视图：7 天列 + 跨 7 列 Canvas（代码里建曲线）。
