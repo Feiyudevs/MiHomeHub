@@ -74,6 +74,31 @@
             <Setter Property="FontSize" Value="12" />
         </Style>
 
+        <!-- 底栏小字入口：无底色无描边，只当文字链接用，不和标题栏的图标挤在一排 -->
+        <Style Selector="Button.FootLink">
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="2,2" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      Margin="{TemplateBinding Padding}"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      TextBlock.Foreground="{TemplateBinding Foreground}"
+                                      TextBlock.FontSize="{TemplateBinding FontSize}" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.FootLink:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+
         <Style Selector="Button.AiPrimary">
             <Setter Property="Background" Value="{DynamicResource BrandBrush}" />
             <Setter Property="Foreground" Value="#FFFFFFFF" />
@@ -149,6 +174,56 @@
         </Style>
         <Style Selector="Button.AiChip:pressed /template/ Border#Hov">
             <Setter Property="Opacity" Value="1" />
+        </Style>
+
+        <!-- 能力清单的标题胶囊：比 AiChip 更小一号，选中（已展开说明）时描边与字色换成强调色 -->
+        <Style Selector="Button.CapChip">
+            <Setter Property="Background" Value="{DynamicResource SearchBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="11,5" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{DynamicResource AccentSoftBrush}" Opacity="0">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              TextBlock.Foreground="{TemplateBinding Foreground}"
+                                              TextBlock.FontSize="{TemplateBinding FontSize}" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.CapChip:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Button.CapChip:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.CapChip.is-on">
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.CapChip.is-on /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
         <!-- 消息行的快捷操作条（复制 / 编辑 / 重新开始）：平时整条不透明也不吃命中，
@@ -455,6 +530,42 @@
         <StreamGeometry x:Key="GeoHistTrash">M5,7 H19 M9.5,7 V5.4 A1.4,1.4 0 0 1 10.9,4 H13.1 A1.4,1.4 0 0 1 14.5,5.4 V7 M7.2,7 L8,19.2 A1.6,1.6 0 0 0 9.6,20.8 H14.4 A1.6,1.6 0 0 0 16,19.2 L16.8,7 M10.2,10.5 V17 M13.8,10.5 V17</StreamGeometry>
         <!-- 复制：两页错开的纸（消息悬停操作条用，其余沿用 Icons.axaml 的 GeoPencil / GeoRefresh） -->
         <StreamGeometry x:Key="GeoCopy">M11,9 H19 A2,2 0 0 1 21,11 V19 A2,2 0 0 1 19,21 H11 A2,2 0 0 1 9,19 V11 A2,2 0 0 1 11,9 Z M5,15 H4 A2,2 0 0 1 2,13 V4 A2,2 0 0 1 4,2 H13 A2,2 0 0 1 15,4 V5</StreamGeometry>
+
+        <!-- 能力清单每一节的正文：一排标题胶囊流式折行，点哪枚就在下方展开那枚的说明 -->
+        <DataTemplate x:Key="CapSectionBody" x:DataType="vm:AiCapabilitySectionVm">
+            <StackPanel Spacing="10">
+                <ItemsControl ItemsSource="{Binding Items}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:AiCapabilityItemVm">
+                            <Button Classes="CapChip" Classes.is-on="{Binding IsOpen}"
+                                    Command="{Binding ToggleCommand}" Margin="0,0,7,7">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding Tag}" IsVisible="{Binding HasTag}"
+                                               FontSize="9.5" Opacity="0.8" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Border IsVisible="{Binding HasSelection}"
+                        Background="{DynamicResource SearchBgBrush}"
+                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                        CornerRadius="9" Padding="11,9">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="{Binding SelectedTitle}" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="{Binding SelectedDetail}" FontSize="11.5" TextWrapping="Wrap"
+                                   LineHeight="18" Foreground="{DynamicResource Text2Brush}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </DataTemplate>
     </Window.Resources>
 
     <Grid>
@@ -536,7 +647,7 @@
                                 </Panel>
                             </Viewbox>
                         </Button>
-                    </StackPanel>
+                        </StackPanel>
 
                     <!-- 设置：两个工作区共用同一枚，按当前页分流到对话模型 / 绘图模型设置 -->
                     <Button Classes="HeaderAct" Command="{Binding OpenModelSettingsCommand}" ToolTip.Tip="模型设置">
@@ -647,6 +758,16 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+
+                                <!-- 能力清单入口：示例下面一行小字，点开看能做什么、做不到什么 -->
+                                <Button Classes="AiChip" Padding="12,6" HorizontalAlignment="Center"
+                                        Content="AI 能做什么 · 有哪些上限"
+                                        Command="{Binding ToggleCapabilityCommand}"
+                                        ToolTip.Tip="看完整的能做的事与使用边界" />
+                                <TextBlock Text="也可以发一张设备照片或铭牌，或在设备详情页点「问 AI」，让我认型号、查规格；直接说「看看门口摄像头」我就会抓当前画面来看"
+                                           FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           HorizontalAlignment="Center" TextAlignment="Center"
+                                           TextWrapping="Wrap" LineHeight="17" />
                             </StackPanel>
                         </Border>
                     </Panel>
@@ -700,9 +821,26 @@
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                                 CornerRadius="12,12,12,4" Padding="12,9">
                                             <StackPanel Spacing="8">
+                                                <ItemsControl ItemsSource="{Binding Images}"
+                                                              IsVisible="{Binding HasImages}">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <WrapPanel />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:AiAttachment">
+                                                            <Border Width="220" Height="124" CornerRadius="8"
+                                                                    ClipToBounds="True" Margin="0,0,6,6">
+                                                                <Image Source="{Binding Preview}"
+                                                                       Stretch="UniformToFill" />
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
                                                 <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
                                                                      FontSize="12.5"
-                                                                     Foreground="{DynamicResource Text2Brush}"
+                                                                     Foreground="{DynamicResource TextBrush}"
                                                                      LineHeight="19" />
                                                 <ItemsControl ItemsSource="{Binding Actions}"
                                                               IsVisible="{Binding HasActions}">
@@ -734,7 +872,7 @@
                                                        TextTrimming="CharacterEllipsis" MaxWidth="540"
                                                        VerticalAlignment="Center" />
                                         </StackPanel>
-                                        <!-- 写操作的确认卡：几项改动摊成几行，点「执行」才下发 -->
+                                        <!-- 写操作的确认卡：几项改动摊成几行，点主按钮（创建 / 保存 / 执行）才下发 -->
                                         <Border Grid.Row="0" IsVisible="{Binding IsConfirm}" HorizontalAlignment="Left"
                                                 MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
@@ -745,10 +883,48 @@
                                                            LineHeight="19" />
                                                 <StackPanel Orientation="Horizontal" Spacing="8"
                                                             IsVisible="{Binding ShowConfirmButtons}">
-                                                    <Button Classes="AiSend" Content="执行"
+                                                    <Button Classes="AiSend" Content="{Binding ConfirmLabel}"
                                                             Command="{Binding ConfirmCommand}" />
                                                     <Button Classes="AiChip" Content="取消"
                                                             Command="{Binding CancelCommand}" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                        <!-- 选择卡：把房间里的灯 / 一组设备列出来，用户勾选（可单选可多选）再继续创建或控制 -->
+                                        <Border Grid.Row="0" IsVisible="{Binding IsPick}" HorizontalAlignment="Left"
+                                                MaxWidth="500" Background="{DynamicResource SearchBgBrush}"
+                                                BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                                CornerRadius="12,12,12,4" Padding="12,10">
+                                            <StackPanel Spacing="9">
+                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap"
+                                                           FontSize="12.5" Foreground="{DynamicResource TextBrush}"
+                                                           LineHeight="19" />
+                                                <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto"
+                                                              IsVisible="{Binding HasPickOptions}">
+                                                    <ItemsControl ItemsSource="{Binding PickOptions}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:AiPickOption">
+                                                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="0,1">
+                                                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                                                        <TextBlock Text="{Binding Label}" FontSize="12.5"
+                                                                                   Foreground="{DynamicResource TextBrush}"
+                                                                                   VerticalAlignment="Center" />
+                                                                        <TextBlock Text="{Binding Detail}" FontSize="11"
+                                                                                   Foreground="{DynamicResource Text3Brush}"
+                                                                                   VerticalAlignment="Center" />
+                                                                    </StackPanel>
+                                                                </CheckBox>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <StackPanel Orientation="Horizontal" Spacing="8"
+                                                            IsVisible="{Binding ShowPickButtons}">
+                                                    <Button Classes="AiSend" Content="{Binding PickConfirmLabel}"
+                                                            IsEnabled="{Binding CanPickConfirm}"
+                                                            Command="{Binding ConfirmPickCommand}" />
+                                                    <Button Classes="AiChip" Content="取消"
+                                                            Command="{Binding CancelPickCommand}" />
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>
@@ -1189,6 +1365,119 @@
                     </Grid>
                 </Border>
 
+                <!-- 能力清单：整页说明 AI 能做什么、做不到什么，标题栏「能做什么」与欢迎卡都可进 -->
+                <Border IsVisible="{Binding IsCapabilityOpen}"
+                        Background="{DynamicResource DrawerBgBrush}"
+                        CornerRadius="0,0,23,23">
+                    <Grid RowDefinitions="Auto,Auto,*">
+                        <Grid Margin="22,14,22,0" ColumnDefinitions="*,Auto">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button Classes="HistBack" Command="{Binding CloseCapabilityCommand}"
+                                        ToolTip.Tip="返回对话">
+                                    <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  Data="{StaticResource GeoHistBack}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Button>
+                                <TextBlock Text="AI 能做什么" FontSize="15" FontWeight="Bold"
+                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="点标题看说明 · 能做的事与上限都写在这里" FontSize="11"
+                                           Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center"
+                                           Margin="2,1,0,0" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="1" Text="Esc 返回" FontSize="10.5"
+                                       Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Border Grid.Row="1" Height="1" Background="{DynamicResource LineBrush}"
+                                Margin="22,12,22,0" />
+
+                        <ScrollViewer Grid.Row="2" Margin="22,14,22,16"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel MaxWidth="620" Spacing="12">
+                                <!-- 关了「允许控制设备」：能力清单先把只读状态说清楚 -->
+                                <Border IsVisible="{Binding IsControlOff}"
+                                        Background="{DynamicResource AmberSoftBrush}" CornerRadius="10" Padding="12,8">
+                                    <TextBlock Text="当前已关闭「允许控制设备」：AI 只能读状态和做解释，不能控制设备、不能执行场景，也不能创建或修改场景。要恢复请到 设置 → AI 打开这一项。"
+                                               FontSize="11.5" TextWrapping="Wrap" LineHeight="18"
+                                               Foreground="{DynamicResource AmberTextBrush}" />
+                                </Border>
+
+                                <ItemsControl ItemsSource="{Binding CapabilityGroups}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Spacing="12" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:AiCapabilitySectionVm">
+                                            <Border Background="{DynamicResource CardBrush}"
+                                                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                                    CornerRadius="13" Padding="16,13">
+                                                <StackPanel Spacing="10">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{Binding Title}" FontSize="13"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextBrush}" />
+                                                        <TextBlock Text="{Binding Hint}" FontSize="10.5"
+                                                                   TextWrapping="Wrap"
+                                                                   Foreground="{DynamicResource Text3Brush}" />
+                                                    </StackPanel>
+                                                    <ContentControl Content="{Binding}"
+                                                                    ContentTemplate="{StaticResource CapSectionBody}" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- 上限：单独一张卡，语气更重，放最显眼的位置 -->
+                                <Border Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                        CornerRadius="13" Padding="16,13">
+                                    <StackPanel Spacing="10">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="{Binding CapabilityLimits.Title}" FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource DangerBrush}" />
+                                            <TextBlock Text="{Binding CapabilityLimits.Hint}"
+                                                       FontSize="10.5" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource Text3Brush}" />
+                                        </StackPanel>
+                                        <ContentControl Content="{Binding CapabilityLimits}"
+                                                        ContentTemplate="{StaticResource CapSectionBody}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 安全与隐私 -->
+                                <Border Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                                        CornerRadius="13" Padding="16,13">
+                                    <StackPanel Spacing="10">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="{Binding CapabilitySafety.Title}" FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextBrush}" />
+                                            <TextBlock Text="{Binding CapabilitySafety.Hint}" FontSize="10.5"
+                                                       Foreground="{DynamicResource Text3Brush}" />
+                                        </StackPanel>
+                                        <ContentControl Content="{Binding CapabilitySafety}"
+                                                        ContentTemplate="{StaticResource CapSectionBody}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="回答由所选模型生成，可能出错；任何改动的结果以确认卡内容与工具返回为准。换模型或服务商后识图等能力可能不同。"
+                                           FontSize="10.5" TextWrapping="Wrap" LineHeight="17"
+                                           Foreground="{DynamicResource Text3Brush}" Margin="2,0,2,4" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
                 <!-- 对话模型设置：和绘图设置同一层浮层、同一套表单，不再跳到主设置窗口 -->
                 <Border IsVisible="{Binding Config.IsConfigOpen}"
                         Background="{DynamicResource DrawerBgBrush}"
@@ -1604,6 +1893,15 @@
                                 </StackPanel>
                             </Panel>
                         </Border>
+
+                        <!-- 能力清单入口：对话有消息时放在输入框下面一行小字，不挤进标题栏图标堆 -->
+                        <StackPanel IsVisible="{Binding ShowChatComposer}">
+                            <Button Classes="FootLink" Content="AI 能做什么 · 有哪些上限"
+                                    HorizontalAlignment="Left"
+                                    IsVisible="{Binding HasMessages}"
+                                    Command="{Binding ToggleCapabilityCommand}"
+                                    ToolTip.Tip="看完整的能做的事与使用边界" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </ctl:DialogPopup.Footer>

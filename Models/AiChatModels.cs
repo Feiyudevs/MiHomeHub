@@ -11,8 +11,18 @@ public sealed record AiToolSpec(string Name, string Description, string Paramete
 /// <summary>模型发起的一次工具调用，参数是模型拼的 JSON 原文，执行前必须本地校验。</summary>
 public sealed record AiToolCall(string Id, string Name, string ArgumentsJson);
 
-/// <summary>工具执行结果；<see cref="Content"/> 原样作为下一轮上下文回给模型。</summary>
-public sealed record AiToolResult(string Id, string Name, bool Ok, string Content)
+/// <summary>
+/// 工具执行结果；<see cref="Content"/> 原样作为下一轮上下文回给模型。
+/// 摄像头抓帧这类工具会把抓到的图片存成临时文件，路径放到 <see cref="ImagePath"/>，
+/// 由对话循环读成图片附在下一轮消息里（两家协议的工具结果都只收文字）。
+/// </summary>
+public sealed record AiToolResult(
+    string Id,
+    string Name,
+    bool Ok,
+    string Content,
+    string? ImagePath = null,
+    string? ImageCaption = null)
 {
     public static AiToolResult Fail(AiToolCall call, string message) =>
         new(call.Id, call.Name, false, message);

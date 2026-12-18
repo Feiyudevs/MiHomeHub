@@ -451,6 +451,13 @@ public partial class AiChatWindow : Window
             return;
         }
 
+        // 能力清单同理：先退回对话，再关窗
+        if (_vm.IsCapabilityOpen)
+        {
+            _vm.CloseCapabilityCommand.Execute(null);
+            return;
+        }
+
         // 设置页同理：先退回当前工作区，再退对话，最后才关窗
         if (_vm.Config.IsConfigOpen)
         {

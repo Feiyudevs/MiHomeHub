@@ -66,6 +66,8 @@ public static partial class AiHomeTools
         new("create_scene",
             "新建一个手动场景：点了才执行，同名也能让小爱直接执行。"
             + "用户说「以后我说某某就怎样」时用这个建同名场景（米家用场景名做语音别名），不要硬造语音指令自动化。"
+            + "用户一句话里点名了几台设备（如「吸顶灯加追光灯」「A和B」），actions 里必须每台设备各有一条动作、一台都不能漏；"
+            + "用户只说「书房的灯」没点名哪几盏时，先调 ask_user_select 让用户选，再把选中的设备一台不落地写进 actions。"
             + "actions 每项用 kind 区分：prop 改设备属性 {device,property,value}（先用 get_device_controls 看能写什么；开关类设备带切换动作时 value 传 \"toggle\"，"
             + "就能开→关、关→开，一条场景同时管开和关）、"
             + "toggle 单列一条切换 {device,property}、"
@@ -94,6 +96,22 @@ public static partial class AiHomeTools
         // 不放 delete_scene：删除场景 / 自动化 / 设备属于危险操作，只允许用户自己在界面上做
     ];
 
+    /// <summary>
+    /// 交互类工具：不直接改东西，只在对话里弹一张选择卡等用户选。
+    /// 和写工具一样只在「允许控制设备」时下发。
+    /// </summary>
+    public static IReadOnlyList<AiToolSpec> InteractiveSpecs { get; } =
+    [
+        new("ask_user_select",
+            "把一个房间里的灯（或点名的一组设备）列成勾选卡，让用户单选 / 多选，选完才继续。"
+            + "用户只说「书房的灯」「客厅的灯」而没点名具体哪几盏时，必须先调它让用户选，不要自己猜、也不要只挑一盏；"
+            + "只传 room + type 由系统列出该房间全部符合条件的设备（不会漏），也可用 devices 明确列出。"
+            + "用户选好后会返回 selected（选中的设备名列表）和 cancelled（用户是否取消），再按选中结果继续建场景或控制。",
+            """
+            {"type":"object","properties":{"title":{"type":"string","description":"卡片标题，如「书房里要控制哪些灯？」"},"room":{"type":"string","description":"房间名：列出这个房间里的全部灯；「全屋」表示不限房间"},"type":{"type":"string","description":"设备类型，默认「灯」"},"devices":{"type":"array","items":{"type":"string"},"description":"明确要列出的设备名；给了它就不看 room/type"},"multi":{"type":"boolean","description":"true 多选（默认），false 单选"}}}
+            """),
+    ];
+
     public static bool IsWriteTool(string name) =>
         name is "set_power" or "set_light" or "set_ac" or "set_curtain" or "run_scene"
             or "run_device_action" or "create_scene" or "create_automation" or "update_scene";
@@ -118,7 +136,7 @@ public static partial class AiHomeTools
 
             if (call.Name == "run_scene") return PlanRunScene(call, args, ctx, client);
 
-            var matches = ResolveDevices(ctx.Snapshot.Devices, name);
+            var matches = ResolveDevices(ctx.Snapshot.Devices, name, ctx.UserText);
             if (matches.Count == 0)
                 return AiWritePlan.Fail(call, name,
                     $"没找到「{name}」，先用 list_devices 看一遍设备名，或问用户是哪一台");

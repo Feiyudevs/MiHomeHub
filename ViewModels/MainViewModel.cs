@@ -1428,6 +1428,7 @@ public partial class MainViewModel : ObservableObject
             await PollSensorEventsAsync();
             // 智能页/抽屉在前台时顺带对齐自动化启停态（最小间隔 30s，内部节流）
             if (IsSceneSurfaceActive) await SyncSceneEnableStatesAsync(force: false);
+            HomeWatchTick();
         }
         finally
         {

@@ -57,6 +57,13 @@ public static partial class AiHomeTools
         var (actions, actionTexts, actionError) = await BuildActionNodesAsync(args["actions"] as JsonArray, ctx, client);
         if (actionError is not null) return AiWritePlan.Fail(call, $"{kind}「{name}」", actionError);
 
+        // 用户这一句里点名了几台设备，actions 就必须每台都有动作：模型漏掉一台时拦下来让它补，别建半截场景
+        var dropped = FindDroppedMentionedDevices(args["actions"] as JsonArray, ctx);
+        if (dropped.Count > 0)
+            return AiWritePlan.Fail(call, $"{kind}「{name}」",
+                $"用户提到的「{string.Join("」「", dropped)}」没有出现在 actions 里。"
+                + "被点名的每台设备都必须各有一条动作，一台都不能漏；先用 get_device_controls 查清可写属性，补全后再调用。");
+
         JsonObject? triggerNode = null;
         var triggerText = automation ? "" : "手动触发";
         if (automation)
@@ -319,12 +326,68 @@ public static partial class AiHomeTools
     {
         if (deviceName.Length == 0) return (null, "动作缺少 device（设备名）");
 
-        var matches = ResolveDevices(ctx.Snapshot.Devices, deviceName);
+        var matches = ResolveDevices(ctx.Snapshot.Devices, deviceName, ctx.UserText);
         if (matches.Count == 0)
             return (null, $"没找到设备「{deviceName}」，先用 list_devices 看看设备名");
         if (matches.Count > 1)
             return (null, $"「{deviceName}」匹配到 {matches.Count} 台：{string.Join("、", matches.Select(DeviceLabel))}，名字要更具体");
         return (matches[0], null);
+    }
+
+    /// <summary>
+    /// 用户这句话里点名的设备，actions 里有没有漏掉。
+    /// 设备名（或「房间+设备名」）出现在用户原话里、却没有被任何一条动作覆盖时，返回这些设备。
+    /// 同义叫法（顶灯 ↔ 吸顶灯）也认。
+    /// </summary>
+    internal static List<string> FindDroppedMentionedDevices(JsonArray? actions, AiToolContext ctx)
+    {
+        var dropped = new List<string>();
+        var text = Clean(ctx.UserText);
+        if (text.Length == 0) return dropped;
+
+        var aliasText = CanonicalAlias(ctx.UserText);
+        var covered = new HashSet<MijiaDevice>();
+        if (actions is not null)
+        {
+            foreach (var item in actions.OfType<JsonObject>())
+            {
+                var deviceName = ReadString(item, "device");
+                if (deviceName.Length == 0) continue;
+                foreach (var match in ResolveDevices(ctx.Snapshot.Devices, deviceName, ctx.UserText)) covered.Add(match);
+            }
+        }
+
+        foreach (var device in ctx.Snapshot.Devices)
+        {
+            if (device.IsLockLike || device.IsGroup || device.IsSplitChild || device.IsChannelCard) continue;
+            var name = Clean(device.Name);
+            var room = Clean(device.RoomName);
+            var full = room + name;
+            // 设备名自带房间前缀时（如「书房吸顶灯」），再去掉前缀看裸灯名「吸顶灯」+
+            // 用户原话里得同时提到这个房间，避免「书房吸顶灯」和「客厅吸顶灯」互相误伤
+            var bare = room.Length > 0 && name.StartsWith(room, StringComparison.Ordinal) && name.Length > room.Length
+                ? name[room.Length..]
+                : name;
+            var roomCanonical = CanonicalAlias(room);
+            var roomMentioned = room.Length == 0
+                                || text.Contains(room, StringComparison.Ordinal)
+                                || (roomCanonical.Length > 0 && aliasText.Contains(roomCanonical, StringComparison.Ordinal));
+
+            var mentioned = (name.Length >= 2 && text.Contains(name, StringComparison.Ordinal))
+                            || (full.Length >= 2 && text.Contains(full, StringComparison.Ordinal))
+                            || (bare.Length >= 2 && roomMentioned && text.Contains(bare, StringComparison.Ordinal));
+            if (!mentioned)
+            {
+                var aliasBare = CanonicalAlias(bare);
+                mentioned = (aliasBare.Length >= 2 && aliasText.Contains(aliasBare, StringComparison.Ordinal) && roomMentioned)
+                            || (CanonicalAlias(name).Length >= 2 && aliasText.Contains(CanonicalAlias(name), StringComparison.Ordinal))
+                            || (CanonicalAlias(full).Length >= 2 && aliasText.Contains(CanonicalAlias(full), StringComparison.Ordinal));
+            }
+            if (!mentioned) continue;
+            if (!covered.Contains(device)) dropped.Add(DeviceLabel(device));
+        }
+
+        return dropped;
     }
 
     /// <summary>按名字找场景：完全同名 → 包含。</summary>
@@ -497,6 +560,14 @@ public static partial class AiHomeTools
 
             var (nodes, _, error) = await BuildActionNodesAsync(actionsArg, ctx, client, existing).ConfigureAwait(false);
             if (error is not null) return AiWritePlan.Fail(call, title, error);
+            if (!append)
+            {
+                var dropped = FindDroppedMentionedDevices(actionsArg, ctx);
+                if (dropped.Count > 0)
+                    return AiWritePlan.Fail(call, title,
+                        $"用户提到的「{string.Join("」「", dropped)}」没有出现在 actions 里。"
+                        + "被点名的每台设备都必须各有一条动作，一台都不能漏；补全后再调用。");
+            }
             newNodes = nodes;
             notes.Add(append ? $"追加 {nodes.Count} 个动作" : $"换成 {nodes.Count} 个动作");
         }
@@ -591,7 +662,7 @@ public static partial class AiHomeTools
                 var evt = ReadString(trigger, "event");
                 if (deviceName.Length == 0) return (null, null, "device 触发要给 device（哪台设备）");
 
-                var matches = ResolveDevices(ctx.Snapshot.Devices, deviceName);
+                var matches = ResolveDevices(ctx.Snapshot.Devices, deviceName, ctx.UserText);
                 if (matches.Count != 1)
                     return (null, null, matches.Count == 0
                         ? $"没找到设备「{deviceName}」"

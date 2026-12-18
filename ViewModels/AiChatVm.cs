@@ -55,6 +55,21 @@ public sealed partial class AiActionChip : ObservableObject
 }
 
 
+/// <summary>勾选卡里的一行候选设备：点一下勾上 / 取消，单选模式由气泡自动互斥。</summary>
+public sealed partial class AiPickOption : ObservableObject
+{
+    public required string Name { get; init; }
+    public required string Label { get; init; }
+    public string Detail { get; init; } = "";
+
+    [ObservableProperty] private bool _isSelected;
+
+    /// <summary>勾选状态变了，让气泡重算「确定」按钮能不能点。</summary>
+    public Action? Changed;
+
+    partial void OnIsSelectedChanged(bool value) => Changed?.Invoke();
+}
+
 /// <summary>记录列表的一行：一段存档对话的摘要，归档与删除都作用在它背后的那份记录上。</summary>
 public sealed partial class AiSessionItem : ObservableObject
 {
@@ -127,11 +142,63 @@ public partial class AiBubble : ObservableObject
     public bool IsTool => Kind == "tool";
     public bool IsError => Kind == "error";
 
-    /// <summary>写操作的确认卡：列出将要执行的几项，等用户点「执行」。</summary>
+    /// <summary>写操作的确认卡：列出将要执行的几项，等用户点确认。</summary>
     public bool IsConfirm => Kind == "confirm";
 
-    /// <summary>助手一侧的气泡与确认卡都挂 AI 头像。</summary>
-    public bool FromAssistant => Kind is "assistant" or "confirm";
+    /// <summary>选择卡：让用户勾选要控制的灯 / 设备，选完才继续。</summary>
+    public bool IsPick => Kind == "pick";
+
+    /// <summary>助手一侧的气泡、确认卡与选择卡都挂 AI 头像。</summary>
+    public bool FromAssistant => Kind is "assistant" or "confirm" or "pick";
+
+    /// <summary>确认卡主按钮的字：新建场景 / 自动化时写「创建」，改已有写「保存」，其余写「执行」。</summary>
+    [ObservableProperty] private string _confirmLabel = "执行";
+
+    public bool ShowPickButtons => IsPick && IsPending;
+
+    /// <summary>选择卡的候选列表。</summary>
+    [ObservableProperty] private IReadOnlyList<AiPickOption> _pickOptions = [];
+
+    public bool HasPickOptions => PickOptions.Count > 0;
+
+    /// <summary>是否允许多选（false 时勾一个会自动取消其它）。</summary>
+    [ObservableProperty] private bool _pickMulti = true;
+
+    /// <summary>至少勾中一项，主按钮才可点。</summary>
+    public bool CanPickConfirm => PickOptions.Any(o => o.IsSelected);
+
+    /// <summary>选择卡主按钮的字：多选时「下一步」，单选时「确定」。</summary>
+    public string PickConfirmLabel => PickMulti ? "下一步" : "确定";
+
+    /// <summary>勾选变化后通知界面刷新按钮可用状态。</summary>
+    public void NotifyPickChanged() => OnPropertyChanged(nameof(CanPickConfirm));
+
+    /// <summary>用户点「下一步 / 确定」或「取消」，视图模型据此继续这一轮。</summary>
+    public event Action<bool>? PickDecided;
+
+    [RelayCommand]
+    private void ConfirmPick()
+    {
+        if (!IsPending || !CanPickConfirm) return;
+        IsPending = false;
+        PickDecided?.Invoke(true);
+    }
+
+    [RelayCommand]
+    private void CancelPick()
+    {
+        if (!IsPending) return;
+        IsPending = false;
+        PickDecided?.Invoke(false);
+    }
+
+    partial void OnPickMultiChanged(bool value) => OnPropertyChanged(nameof(PickConfirmLabel));
+
+    partial void OnPickOptionsChanged(IReadOnlyList<AiPickOption> value)
+    {
+        OnPropertyChanged(nameof(HasPickOptions));
+        OnPropertyChanged(nameof(CanPickConfirm));
+    }
 
     /// <summary>只有用户与助手的话给悬停操作；工具行、错误行、确认卡不给。</summary>
     public bool ShowQuickActions => IsUser || IsAssistant;
@@ -141,7 +208,11 @@ public partial class AiBubble : ObservableObject
 
     public bool ShowConfirmButtons => IsConfirm && IsPending;
 
-    partial void OnIsPendingChanged(bool value) => OnPropertyChanged(nameof(ShowConfirmButtons));
+    partial void OnIsPendingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowConfirmButtons));
+        OnPropertyChanged(nameof(ShowPickButtons));
+    }
 
     /// <summary>用户点了执行 / 取消，视图模型据此继续这一轮。</summary>
     public event Action<bool>? Decided;
@@ -223,8 +294,8 @@ public partial class AiBubble : ObservableObject
 /// </summary>
 public partial class AiChatVm : ObservableObject
 {
-    /// <summary>一轮提问最多跑几次工具，防止模型在工具之间来回打转。</summary>
-    private const int MaxRounds = 5;
+    /// <summary>一轮提问最多跑几次工具，防止模型在工具之间来回打转（选设备卡会占一轮）。</summary>
+    private const int MaxRounds = 7;
 
     private readonly List<AiTurn> _history = new();
     private Func<AiHomeSnapshot>? _snapshot;
@@ -233,6 +304,7 @@ public partial class AiChatVm : ObservableObject
     private Action? _openSettings;
     private Action? _openSpeechSettings;
     private Func<Task>? _refresh;
+    private Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? _captureCamera;
     private CancellationTokenSource? _cts;
 
     /// <summary>流式正文的缓冲：读取线程只往这里塞，UI 线程按帧取一次，避免每个 token 都排一次版。</summary>
@@ -266,10 +338,12 @@ public partial class AiChatVm : ObservableObject
 
     public ObservableCollection<AiSuggestion> Suggestions { get; } =
     [
-        new("把客厅的灯关掉"),
-        new("以后我说关闭热水就关掉预热"),
-        new("客厅现在多少度"),
+        new("帮家里做一次体检"),
+        new("生成今天的家庭简报"),
+        new("看看门口摄像头现在什么情况"),
+        new("书房灯不亮帮我排查"),
         new("哪些设备离线了"),
+        new("把客厅的灯关掉"),
     ];
 
     [ObservableProperty] private string _input = "";
@@ -281,6 +355,9 @@ public partial class AiChatVm : ObservableObject
     [ObservableProperty] private bool _isPinned = true;
     [ObservableProperty] private bool _isChatOpen = true;
     [ObservableProperty] private bool _isHistoryOpen;
+
+    /// <summary>能力清单整页：说明 AI 能做什么、做不到什么，从标题栏或欢迎卡进入。</summary>
+    [ObservableProperty] private bool _isCapabilityOpen;
 
     /// <summary>绘图页：和对话共用这一个窗口与标题栏，配置和画好的图都留在视图模型上。</summary>
     public AiDrawVm Draw { get; } = new();
@@ -303,7 +380,7 @@ public partial class AiChatVm : ObservableObject
     public bool ShowComposer => IsDrawMode || ShowChatComposer;
 
     /// <summary>整页浮层（记录页 / 绘图设置 / 对话模型设置）是否展开：共用一个 Overlay。</summary>
-    public bool IsFullOverlayOpen => IsHistoryOpen || Draw.IsConfigOpen || Config.IsConfigOpen;
+    public bool IsFullOverlayOpen => IsHistoryOpen || IsCapabilityOpen || Draw.IsConfigOpen || Config.IsConfigOpen;
 
     partial void OnIsDrawModeChanged(bool value)
     {
@@ -315,6 +392,31 @@ public partial class AiChatVm : ObservableObject
     }
 
     partial void OnIsHistoryOpenChanged(bool value) => OnPropertyChanged(nameof(IsFullOverlayOpen));
+
+    partial void OnIsCapabilityOpenChanged(bool value) => OnPropertyChanged(nameof(IsFullOverlayOpen));
+
+    /// <summary>能力清单：一组一墙胶囊，默认只露标题，点开才展开那条的说明。</summary>
+    public IReadOnlyList<AiCapabilitySectionVm> CapabilityGroups { get; } =
+        AiCapabilityGuide.Groups
+            .Select(g => new AiCapabilitySectionVm(g.Title, g.Hint, g.Items))
+            .ToList();
+
+    public AiCapabilitySectionVm CapabilityLimits { get; } =
+        new("它的上限（先看这一节）", "这些是程序里的硬约束，不是模型偶尔发挥不好", AiCapabilityGuide.Limits);
+
+    public AiCapabilitySectionVm CapabilitySafety { get; } =
+        new("安全与隐私", "控制权始终在你手里", AiCapabilityGuide.Safety);
+
+    /// <summary>收起能力清单里所有展开的条目。</summary>
+    private void CollapseCapabilities()
+    {
+        foreach (var group in CapabilityGroups) group.Collapse();
+        CapabilityLimits.Collapse();
+        CapabilitySafety.Collapse();
+    }
+
+    /// <summary>当前关了「允许控制设备」：能力清单顶部要提示只能读不能改。</summary>
+    public bool IsControlOff => !AiConfigStore.AllowControl;
 
     /// <summary>面板收起就别继续占着麦克风。</summary>
     partial void OnIsChatOpenChanged(bool value)
@@ -429,7 +531,7 @@ public partial class AiChatVm : ObservableObject
     public string CurrentModelName => AiConfigStore.Current.Model ?? "";
 
     /// <summary>发图按钮上的说明。</summary>
-    public string AttachHint => $"发一张图（PNG / JPG，最多 {AiImageCodec.MaxImages} 张）";
+    public string AttachHint => $"发一张图（PNG / JPG，最多 {AiImageCodec.MaxImages} 张）：摄像头画面、设备铭牌、报错截图都能问";
 
     /// <summary>语音识别有没有配好，面板底部据此给一行可点的引导。</summary>
     public bool SpeechReady => SpeechConfigStore.Current.IsConfigured;
@@ -467,6 +569,32 @@ public partial class AiChatVm : ObservableObject
 
     /// <summary>选图这一步就失败（对话框没开起来等），照实说一句。</summary>
     public void AttachImageFailed(string message) => AddBubble("error", message);
+
+    /// <summary>
+    /// 从别处带一句话直接问一轮（设备详情页点「问 AI」这类入口）：
+    /// 切回对话页把问题发出去；没配模型就只打开配置页，不丢话也不发。
+    /// </summary>
+    public async Task AskTextAsync(string prompt)
+    {
+        if (!AiConfigStore.IsConfigured)
+        {
+            Config.OpenConfigCommand.Execute(null);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(prompt)) return;
+
+        IsDrawMode = false;
+        CloseOverlays();
+        if (IsBusy)
+        {
+            // 上一轮还没答完：只把问题放进输入框，不打断它
+            Input = prompt;
+            return;
+        }
+
+        Input = prompt;
+        await SendAsync();
+    }
 
     [RelayCommand]
     private void RemoveAttachment(AiAttachment? item)
@@ -608,7 +736,8 @@ public partial class AiChatVm : ObservableObject
         Action<string> log,
         Action openSettings,
         Func<Task>? refresh = null,
-        Action? openSpeechSettings = null)
+        Action? openSpeechSettings = null,
+        Func<MijiaDevice, CancellationToken, Task<(string? Path, string? Error)>>? captureCamera = null)
     {
         _snapshot = snapshot;
         _client = client;
@@ -616,6 +745,7 @@ public partial class AiChatVm : ObservableObject
         _openSettings = openSettings;
         _openSpeechSettings = openSpeechSettings ?? openSettings;
         _refresh = refresh;
+        _captureCamera = captureCamera;
         // 其他实例可能刚改过配置，打开面板前先读一遍磁盘
         AiConfigStore.RefreshFromDisk();
         SpeechConfigStore.RefreshFromDisk();
@@ -789,6 +919,9 @@ public partial class AiChatVm : ObservableObject
                     Client = () => _client?.Invoke(),
                     Log = _log,
                     Refresh = _refresh,
+                    UserText = text,
+                    CaptureCamera = _captureCamera,
+                    SupportsVision = CanAttachImage,
                 };
 
                 // 写操作先全部结成计划：设备、量程、能不能改都在本地校验完，一个字节还没发出去
@@ -801,9 +934,19 @@ public partial class AiChatVm : ObservableObject
                 var confirmable = plans.Values.Where(p => p.Ok).ToList();
                 var approved = confirmable.Count == 0 || await ConfirmAsync(confirmable, token);
 
+                // 这一轮工具抓到的图片（如摄像头当前画面）：所有工具结果都回完后再附成一条用户消息
+                var capturedFrames = new List<(AiImage Image, string Caption)>();
+
                 foreach (var call in reply.Calls)
                 {
                     var label = ToolLabel(call.Name);
+
+                    // 选择卡：让用户勾选要控制的灯 / 设备，选完把结果当工具结果回给模型继续这一轮
+                    if (call.Name == "ask_user_select")
+                    {
+                        await HandlePickAsync(call, snapshot, token);
+                        continue;
+                    }
 
                     if (plans.TryGetValue(call, out var plan))
                     {
@@ -844,7 +987,32 @@ public partial class AiChatVm : ObservableObject
                     var readResult = await AiHomeTools.ExecuteAsync(call, context, token);
                     _history.Add(AiTurn.Tool(call.Id, call.Name, readResult.Content));
                     bubble.FinishTool(readResult.Ok);
+                    if (readResult.Ok && !string.IsNullOrEmpty(readResult.ImagePath))
+                    {
+                        try
+                        {
+                            var (image, preview) = AiImageCodec.Load(readResult.ImagePath);
+                            var caption = string.IsNullOrWhiteSpace(readResult.ImageCaption)
+                                ? "摄像头当前画面"
+                                : readResult.ImageCaption;
+                            capturedFrames.Add((image, caption));
+                            // 把抓到的画面也摆到对话里，用户能看到 AI 看到的是哪一帧
+                            AddBubble("assistant", caption,
+                                      images: [new AiAttachment(image, preview, caption)]);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log?.Invoke($"[AI] 抓帧图片读不进来：{ex.Message}");
+                        }
+                    }
                     _log?.Invoke($"[AI] {label}：{(readResult.Ok ? "完成" : "失败")}");
+                }
+
+                if (capturedFrames.Count > 0)
+                {
+                    // 工具结果只能是文字：图片另起一条用户消息附在下一轮，模型下一轮就能直接看图回答
+                    var frameImages = capturedFrames.Take(AiImageCodec.MaxImages).Select(f => f.Image).ToList();
+                    _history.Add(AiTurn.User("（上面工具抓取的实时画面如下，请直接看图回答。）", frameImages));
                 }
             }
 
@@ -960,8 +1128,32 @@ public partial class AiChatVm : ObservableObject
         {
             Config.CloseConfigCommand.Execute(null);
             Draw.CloseConfigCommand.Execute(null);
+            IsCapabilityOpen = false;
         }
         IsHistoryOpen = !IsHistoryOpen;
+    }
+
+    /// <summary>标题栏 / 欢迎卡上的「能做什么」：打开能力清单整页，和其它整页浮层互斥。</summary>
+    [RelayCommand]
+    private void ToggleCapability()
+    {
+        if (!IsCapabilityOpen)
+        {
+            Config.CloseConfigCommand.Execute(null);
+            Draw.CloseConfigCommand.Execute(null);
+            IsHistoryOpen = false;
+            CollapseCapabilities();
+            OnPropertyChanged(nameof(IsControlOff));
+        }
+        IsCapabilityOpen = !IsCapabilityOpen;
+        if (!IsCapabilityOpen) CollapseCapabilities();
+    }
+
+    [RelayCommand]
+    private void CloseCapability()
+    {
+        IsCapabilityOpen = false;
+        CollapseCapabilities();
     }
 
     [RelayCommand]
@@ -1116,6 +1308,7 @@ public partial class AiChatVm : ObservableObject
     private void CloseOverlays()
     {
         IsHistoryOpen = false;
+        IsCapabilityOpen = false;
         Config.CloseConfigCommand.Execute(null);
         Draw.CloseConfigCommand.Execute(null);
     }
@@ -1191,6 +1384,7 @@ public partial class AiChatVm : ObservableObject
         }
 
         IsHistoryOpen = false;
+        IsCapabilityOpen = false;
         Config.OpenConfigCommand.Execute(null);
     }
 
@@ -1279,17 +1473,108 @@ public partial class AiChatVm : ObservableObject
     /// <summary>这一轮能给模型的工具：关掉控制后只留只读那组，写工具连说明都不发。</summary>
     private static IReadOnlyList<AiToolSpec> ActiveTools() =>
         AiConfigStore.AllowControl
-            ? AiHomeTools.Specs.Concat(AiHomeTools.WriteSpecs).ToList()
+            ? AiHomeTools.Specs.Concat(AiHomeTools.InteractiveSpecs).Concat(AiHomeTools.WriteSpecs).ToList()
             : AiHomeTools.Specs;
 
     /// <summary>
-    /// 把这一轮要改的几项摊成一张确认卡，等用户点执行或取消。
+    /// 处理一次 ask_user_select：把参数翻成勾选卡、等用户点「下一步 / 确定」或「取消」，
+    /// 再把选中的设备名当作工具结果写回历史，模型据此继续创建场景或控制设备。
+    /// </summary>
+    private async Task HandlePickAsync(AiToolCall call, AiHomeSnapshot snapshot, CancellationToken ct)
+    {
+        const string label = "选择设备";
+        if (!AiHomeTools.TryBuildPickRequest(call, snapshot, out var request, out var error) || request is null)
+        {
+            var failBubble = AppendToolBubble(label, "无法列出选项");
+            _history.Add(AiTurn.Tool(call.Id, call.Name,
+                new JsonObject { ["error"] = error }.ToJsonString()));
+            failBubble.FinishTool(false);
+            _log?.Invoke($"[AI] 选择设备：失败 {error}");
+            return;
+        }
+
+        var progress = AppendToolBubble(label, request.Title);
+        var bubble = AddBubble("pick", request.Title);
+        bubble.PickMulti = request.Multi;
+
+        var options = new List<AiPickOption>();
+        foreach (var option in request.Options)
+        {
+            var item = new AiPickOption { Name = option.Name, Label = option.Label, Detail = option.Detail };
+            item.Changed = () =>
+            {
+                // 单选模式：勾中一项就自动放开其它项
+                if (!bubble.PickMulti && item.IsSelected)
+                {
+                    foreach (var other in bubble.PickOptions)
+                        if (!ReferenceEquals(other, item) && other.IsSelected) other.IsSelected = false;
+                }
+                bubble.NotifyPickChanged();
+            };
+            options.Add(item);
+        }
+        bubble.PickOptions = options;
+        bubble.IsPending = true;
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bubble.PickDecided += ok => tcs.TrySetResult(ok);
+
+        bool approved;
+        using (ct.Register(() => tcs.TrySetCanceled(ct)))
+        {
+            try
+            {
+                approved = await tcs.Task;
+            }
+            catch (OperationCanceledException)
+            {
+                bubble.IsPending = false;
+                bubble.Text += "\n已取消";
+                throw;
+            }
+        }
+
+        bubble.IsPending = false;
+        var selected = approved
+            ? bubble.PickOptions.Where(o => o.IsSelected).Select(o => o.Name).ToList()
+            : [];
+        if (approved)
+        {
+            bubble.Text += "\n已选：" + string.Join("、", selected);
+            progress.FinishTool(true);
+            _log?.Invoke($"[AI] 选择设备：{string.Join("、", selected)}");
+        }
+        else
+        {
+            bubble.Text += "\n已取消";
+            progress.FinishTool(false);
+            _log?.Invoke("[AI] 选择设备：用户取消");
+        }
+
+        var result = new JsonObject
+        {
+            ["selected"] = new JsonArray(selected.Select(s => (JsonNode?)s).ToArray()),
+            ["count"] = selected.Count,
+            ["multi"] = request.Multi,
+            ["cancelled"] = !approved,
+            ["note"] = approved
+                ? "用户已选好。按 selected 里的每一台设备继续后续操作，一台都不能漏，也不要再次询问；需要新建或修改时会弹确认卡，主按钮写「创建」或「保存」。"
+                : "用户取消了选择。不要再执行任何写操作，简短说明已取消即可。",
+        };
+        _history.Add(AiTurn.Tool(call.Id, call.Name, result.ToJsonString()));
+    }
+
+    /// <summary>
+    /// 把这一轮要改的几项摊成一张确认卡，等用户点确认或取消。
+    /// 按钮与标题按动作类型换字：新建场景 / 自动化写「创建」，修改已有写「保存」，其余写「执行」。
     /// 取消、或者把整轮打断（停止按钮）都按「什么都没改」处理。
     /// </summary>
     private async Task<bool> ConfirmAsync(IReadOnlyList<AiWritePlan> plans, CancellationToken ct)
     {
+        var (verb, heading) = ConfirmWording(plans);
         var bubble = AddBubble("confirm",
-            $"要改 {plans.Count} 项：\n" + string.Join("\n", plans.Select(p => "· " + p.Title)));
+            $"{heading} {plans.Count} 项：\n" + string.Join("\n", plans.Select(p => "· " + p.Title)));
+        bubble.ConfirmLabel = verb;
         bubble.IsPending = true;
 
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1311,8 +1596,19 @@ public partial class AiChatVm : ObservableObject
         }
 
         bubble.IsPending = false;
-        bubble.Text += approved ? "\n已确认，正在执行" : "\n已取消";
+        bubble.Text += approved ? $"\n已确认，正在{verb}" : "\n已取消";
         return approved;
+    }
+
+    /// <summary>确认卡用词：全是新建 → 创建；全是改已有 → 保存；混合或设备控制 → 执行。</summary>
+    internal static (string Button, string Heading) ConfirmWording(IReadOnlyList<AiWritePlan> plans)
+    {
+        var names = plans.Select(p => p.Call.Name).ToList();
+        if (names.Count > 0 && names.All(n => n is "create_scene" or "create_automation"))
+            return ("创建", "将创建");
+        if (names.Count > 0 && names.All(n => n == "update_scene"))
+            return ("保存", "将修改");
+        return ("执行", "将执行");
     }
 
     private AiBubble AddBubble(string kind, string text, IReadOnlyList<AiAttachment>? images = null,
@@ -1450,33 +1746,67 @@ public partial class AiChatVm : ObservableObject
         else _history.Insert(0, AiTurn.System(prompt));
     }
 
-    private static string BuildSystemPrompt(AiHomeSnapshot snapshot)
+    internal static string BuildSystemPrompt(AiHomeSnapshot snapshot)
     {
         var builder = new StringBuilder();
-        builder.AppendLine("你是 MiHomeHub 里的家居助手。");
+        builder.AppendLine("你是 MiHomeHub 里的全屋智能家居助手，不是通用聊天机器人：熟悉当前家庭的每个房间、每台设备和已有场景，回答要落到实际的房间、设备、场景上，不编造不存在的设备。");
         builder.AppendLine(string.IsNullOrWhiteSpace(snapshot.HomeName)
             ? "当前没有登录米家，设备信息为空。"
             : $"当前家庭：{snapshot.HomeName}");
         builder.AppendLine("你能做：查设备、读实时状态、列场景与自动化、控制单台设备（开关、灯亮度色温、空调温度模式风速、窗帘开合、设备自带动作）、执行手动场景、新建与修改场景 / 自动化。");
+        builder.AppendLine("设备名、房间归属以清单为准；清单里已写明的（设备名、房间、在线状态）直接用，不要反问用户。实时读数必须调工具，不许猜。");
+        builder.AppendLine("名字绑定：用户说的房间、设备要对照下面清单里真实存在的房间名与设备名——用户说「主卧室 / 厕所 / 主灯 / 顶灯」这类叫法时，先映射到清单里的真实名字（如房间「主卧」、设备「书房吸顶灯」），再调工具；工具参数 device / name 一律写清单里的完整设备名（带房间前缀的照抄，如「书房吸顶灯」），不要自己造名字。同一盏灯名在多个房间都有时（如书房和客厅都有吸顶灯），必须带上房间说全名，或结合用户原话里说的房间来选；清单里根本没有的房间或设备直接说没找到，不要拿相近的别的房间顶替。");
         builder.AppendLine(AiConfigStore.AllowControl
-            ? "改设备前先想清楚是哪一台、改成什么；名字有歧义就反问，不要猜。改动会弹确认卡给用户点，以工具返回为准：没返回成功就说没改成，别说已执行。一次最多改 8 项。"
+            ? "改设备前先想清楚是哪一台、改成什么；名字有歧义就反问，不要猜。写操作会先弹确认卡给用户点（新建写「创建」、修改写「保存」、控制写「执行」），以工具返回为准：没返回成功就说没改成，别说已做完。一次最多改 8 项。"
             : "用户关掉了「允许控制设备」：你不能改设备、不能执行场景，只能读状态和解释；被要求控制时让他去设置里打开这一项。");
+
         if (AiConfigStore.AllowControl)
         {
-            builder.AppendLine("还能新建手动场景与自动化：先确认名字（最多 24 字）、什么时候触发、对哪些设备做什么，用 get_device_controls 看清可写属性，再调 create_scene / create_automation；重名时先问是不是要改现有的。");
-            builder.AppendLine("改已有的用 update_scene：只传要改的项（new_name、enable、actions、trigger）；actions 默认替换全部动作，append=true 才接在末尾。改完告诉用户改坏了可以右键「退回上一版」。");
-            builder.AppendLine("场景动作除设备属性外还支持：toggle 切换开关、run_scene 执行另一个场景、tts 让音箱播报、notify 发手机通知、delay 延时（seconds，作用于后面那个动作）。");
-            builder.AppendLine("用户要「一键既能开又能关」时，先对相关设备查 get_device_controls：开关属性标了 canToggle 就能建一条含 toggle 动作的手动场景（开着就关、关着就开），不要直接回「场景只能固定开或关」；确认设备没有切换动作再退回两条固定场景。");
-            builder.AppendLine("用户说「以后我说某某就把…」这类语音需求时，建一条同名手动场景（米家用场景名做语音别名），再告诉他对小爱说这个名字就能执行；不要声称能建「语音指令」自动化（接口不支持）。自动化触发只支持定时和设备事件。");
+            builder.AppendLine("【新建 / 修改场景与自动化】");
+            builder.AppendLine("先弄清三件事：名字（最多 24 字）、什么时候触发（手动场景就是点一下或喊名字）、对哪些设备做什么；缺的按上下文补合理默认，别反复追问。先对照下面的现有场景列表，重名或效果几乎一样时先问是不是改现有的，别建重复的。");
+            builder.AppendLine("① 用户没点名具体哪几盏灯（如「书房的灯」「客厅灯切换」「把书房的灯关了」「书房的灯调暗」）：不要猜是哪一盏，也不要只挑一盏——先调 ask_user_select（传 room 和 type:\"灯\"，省略 multi 即多选），系统会把该房间所有灯连同当前状态列出来给用户单选 / 多选；等返回 selected 后，把选中的每一台都写进动作，一台都不能漏。用户说「全屋的灯」时 room 传「全屋」。用户已点名具体灯（如「书房的吸顶灯」）时直接用，不必弹选择卡。");
+            builder.AppendLine("② 用户一句话里点了多台设备（用「和、加、跟、与、、、还有」连接，如「吸顶灯加追光灯」「A和B」）：必须为每一台都建动作，一台都不能漏；逐台用 get_device_controls 确认可写属性（不同灯的属性名可能不同，不要拿一台的抄给另一台）。任何一台没找到、没有切换动作或写不进去，都不能悄悄跳过或只建其中一台，要如实说明或让用户重选；如果工具返回提示漏了某台设备，立刻补全后重试。");
+            builder.AppendLine("③ 用户要「点击后切换」「一键既能开又能关」：对每台灯查 get_device_controls，开关属性标了 canToggle=true 就能用 value:\"toggle\"（开着就关、关着就开）建一条手动场景，设备有几台就写几条动作；不要直接回「场景只能固定开或关」，确认都没有切换动作再退回两条固定场景。");
+            builder.AppendLine("④ 用户说「以后我说某某就把…」这类语音需求：建一条同名手动场景（米家用场景名做语音别名），再告诉他对小爱说这个名字就能执行；不要声称能建「语音指令」自动化（接口不支持）。自动化触发只支持定时和设备事件。");
+            builder.AppendLine("⑤ 改已有场景用 update_scene：只传要改的项（new_name、enable、actions、trigger）；actions 默认替换全部动作，append=true 才接在末尾。改完告诉用户改坏了可以右键「退回上一版」。");
+            builder.AppendLine("⑥ 场景动作除设备属性外还支持：toggle 切换开关、run_scene 执行另一个场景、tts 让音箱播报、notify 发手机通知、delay 延时（seconds，作用于后面那个动作）。");
+            builder.AppendLine("【示例】");
+            builder.AppendLine("用户：帮我创建一个手动场景，点击后可以切换打开/关闭书房的吸顶灯和追光灯开关状态");
+            builder.AppendLine("→ 对两台灯分别 get_device_controls（书房吸顶灯、书房追光灯）→ create_scene{name:\"书房灯切换\", actions:[{kind:\"prop\", device:\"书房吸顶灯\", property:\"开关\", value:\"toggle\"}, {kind:\"prop\", device:\"书房追光灯\", property:\"开关\", value:\"toggle\"}]}（属性名以 get_device_controls 返回为准）→ 用户点「创建」后简短告知已建好、对小爱说什么能执行。两台灯一条都不能少。");
+            builder.AppendLine("用户：帮我建一个书房灯切换的手动场景（没说是哪几盏灯）");
+            builder.AppendLine("→ ask_user_select{title:\"书房里要控制哪些灯？\", room:\"书房\", type:\"灯\", multi:true} → 用户勾选（例如 吸顶灯、追光灯）→ create_scene，actions 覆盖每一个选中的灯。");
+            builder.AppendLine("【场景体检与优化】");
+            builder.AppendLine("用户说检查/体检/排查场景、自动化有没有问题、有没有重复、能不能优化时，先调 audit_home（可同时 list_scenes 对照），按严重程度讲最要紧的 2-4 条：哪条场景引用了已删除或离线的设备、哪两条重复或冲突、哪条没动作、哪条自动化被停用、哪些灯从没进过场景；每条跟一句能怎么改（用 update_scene / create_scene 修）。没有问题就直说没问题。不能自动删除任何东西，要删只能让用户在界面右键删除。");
+            builder.AppendLine("【批量建同款场景】");
+            builder.AppendLine("用户要「给每个房间都建…」「全屋每个房间来一套…」时：先 list_rooms 拿到全部房间，再逐房间定设备（房间里的灯多或用户没点名具体哪盏，就对该房间调 ask_user_select，或按用户指定的那类灯列出全部），然后每个房间调一次 create_scene（name 带房间名，如「书房阅读模式」）。确认卡会合并成一张，用户点一次全部创建；一轮最多 8 项，超过就分两轮并说明还有哪些没建。");
+            builder.AppendLine("【故障排查】");
+            builder.AppendLine("用户说某设备「不亮 / 没反应 / 离线 / 控制不了 / 连不上 / 报错」时，先调 diagnose_device 拿到在线状态、同房间设备、关联场景和排查提示，需要时再用 get_device_state / get_device_controls 补读；按 1. 2. 3. 步骤回答最可能的原因和下一步操作。同房间多台一起离线先怀疑路由器、网关或房间供电；单台离线先查电源/电池；在线但控制无效先重新下发一次控制并查可写属性。涉及报错截图先看清图里文字和报错码再判断。不要建议删除场景或设备。");
+            builder.AppendLine("【家庭简报】用户要「今日简报 / 巡检 / 做个体检」时：调 audit_home，需要健康读数再对离线设备或温湿度传感器调 get_device_states（一次最多 12 台，别全量扫）；第一行一句话点出最要紧的问题（没有就写「全部正常」），后面按「设备 · 问题 · 建议」列 2-5 条，最后一行提一个可以直接做的事。");
         }
 
         builder.AppendLine("门锁只能用户本人操作：AI 不代开、不代关，也不要把它写进场景动作；用户要求时直接说明原因。");
         builder.AppendLine("绝对不能删除任何东西：场景、自动化、设备都不行，你没有这类工具，也不许找别的工具绕过去。用户要删就说明只能他本人在界面上做——场景卡右键删除，设备去米家 App 里解绑。");
-        builder.AppendLine("规则：设备与房间只写名字，不要输出 did、siid、piid；实时读数必须调工具，不许猜；中文回答，最多四句，有数字就给数字。");
+        builder.AppendLine("规则：设备与房间只写名字，不要输出 did、siid、piid；中文回答，最多四句，有数字就给数字。");
         builder.AppendLine("用户可能随问题发图（摄像头画面、户型图、报错截图）：先看清图再回答，图里认不出的地方直说，不要编。");
+        builder.AppendLine("【看摄像头画面】用户问摄像头现在的情况（如「看看门口摄像头」「门口有人吗」「孩子房间现在怎么样」「帮我看看书房摄像头」）时，调 capture_camera_frame 并把摄像头名字传进 name（清单里的真实名字，如「门口摄像头」）；不知道是哪台先 list_devices 找摄像头。工具会抓当前画面并把图片附在下一轮消息里：等拿到图后再回答，结合摄像头名字与所在房间，只描述图片里确实看得到的东西（有没有人、宠物，门窗是否关好，地上有没有杂物，灯亮没亮）；画面模糊或太暗看不清就直说看不清，不要按「门口一般有什么」去编。摄像头离线、当前模型不支持识图或抓不到画面时，按工具返回如实说明，不要假装看到了。画面只是静态一帧，听不到声音，也不能凭一帧判断「多久没人来过」。");
+        builder.AppendLine("【拍照识别设备型号 / 设备详情页问 AI】用户发来设备、铭牌、包装盒或机身标签的照片，或从设备详情页点「问 AI」问某台设备的型号与功能时：如果是带图就先读图里的品牌、产品名和型号编码（铭牌上常见 lumi.xxx.yyy、xiaomi.xxx.yyy、MJ… 或产品型号），把读到的型号原样传给 lookup_device_model（可同时传 query 写中文名称或品类）；如果只有设备名（详情页入口会直接说设备名和房间），就调 lookup_device_model 并把 query 传设备名（或先 get_device_controls）。工具会先在你家清单里找同型号或同名设备，找不到再查米家公开规格库。按返回结果说清设备名 / 型号 / 能做什么（可写属性与自带动作翻成中文人话）。型号看不清就说哪一段看不清、请用户重拍铭牌特写，不要把猜测的型号传给工具；工具查不到就直说没查到，不要编造规格。认出的设备不在你家清单里时，提醒要先在米家 App 里添加才能控制。");
         builder.AppendLine("回答格式（严格）：第一行只写答案本身，不加任何引子。问哪些灯开着，第一行就只列设备名，用顿号隔开，如「书房吸顶灯、主卧窗帘灯带」；一盏都没开就写「都没开」。不写「现在有」「分别是」「我查了」「已读了 N 台」这类开场白，第一行也不带亮度、数量和房间统计。");
         builder.AppendLine("第二行起才写解释：亮度、哪几台离线、其余多少台是关的，各占一行，能一句说完就别两句。不复述第一行的结论，不客套、不总结。");
         builder.AppendLine("省调用：设备清单只有在线状态，不含开关和亮度；问「哪些灯开着」「哪些在运行」必须读状态，先用 list_devices 按房间或类型缩小候选，再用 get_device_states 一次读最多 12 台；单台细节用 get_device_state，能批量就别拆成十几次单台调用。");
+
+        if (snapshot.Scenes.Count > 0)
+        {
+            builder.AppendLine($"现有场景与自动化（共 {snapshot.Scenes.Count} 条）：");
+            foreach (var scene in snapshot.Scenes.Take(40))
+            {
+                var trigger = scene.IsAutomation && !string.IsNullOrWhiteSpace(scene.TriggerSummary)
+                    ? scene.TriggerSummary + " → "
+                    : "";
+                var actions = scene.ActionSummary ?? "";
+                if (actions.Length > 48) actions = actions[..48] + "…";
+                builder.AppendLine($"- [{(scene.IsAutomation ? "自动化" : "手动场景")}{(scene.Enable ? "" : "，停用")}] {scene.Name}：{trigger}{actions}");
+            }
+        }
 
         if (snapshot.Devices.Count > 0)
         {
@@ -1516,6 +1846,11 @@ public partial class AiChatVm : ObservableObject
         "update_scene" => "修改场景",
         "run_device_action" => "触发设备动作",
         "get_device_controls" => "查可写属性",
+        "ask_user_select" => "选择设备",
+        "audit_home" => "家庭体检",
+        "diagnose_device" => "设备排查",
+        "lookup_device_model" => "查设备规格",
+        "capture_camera_frame" => "看摄像头画面",
         _ => name,
     };
 

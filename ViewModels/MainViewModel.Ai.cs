@@ -3,6 +3,7 @@
 
 using System.Linq;
 using CommunityToolkit.Mvvm.Input;
+using MiHomeHub.Models;
 using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
@@ -20,8 +21,28 @@ public partial class MainViewModel
     private void OpenAiChat()
     {
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
-                      () => LoadScenesAsync(), () => OpenAiSpeechSettingsCommand.Execute(null));
+                      () => LoadScenesAsync(), () => OpenAiSpeechSettingsCommand.Execute(null),
+                      (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
         AiChatHost.Open(AiChat);
+    }
+
+    /// <summary>
+    /// 设备详情页的「问 AI」：打开 AI 面板并直接问这台设备的型号、规格与能做什么。
+    /// 也可以当作普通对话接着追问；设备清单与规格工具由 AI 自己调。
+    /// </summary>
+    public void AskAiAboutDevice(MijiaDevice device)
+    {
+        Log($"【AI】设备详情页问 AI：{device.Name}");
+        OpenAiChat();
+        var where = string.IsNullOrWhiteSpace(device.RoomName) ? "" : $"（{device.RoomName}）";
+        _ = AiChat.AskTextAsync($"帮我查一下「{device.Name}」{where}是什么型号、规格，以及能控制哪些功能");
+    }
+
+    /// <summary>设备详情抽屉里的「问 AI」按钮：拿当前抽屉设备直接问。</summary>
+    [RelayCommand]
+    private void AskAiAboutDrawerDevice()
+    {
+        if (DrawerDevice is { } device) AskAiAboutDevice(device);
     }
 
     /// <summary>面板里的「去配置」直接落到设置的 AI 分栏，不用再自己找。</summary>

@@ -20,6 +20,9 @@ public static class CameraWallHost
 
     public static bool IsOpen => _window != null;
 
+    /// <summary>当前打开的大屏视图模型（AI 抓帧时从格子里取正在播的画面用）。</summary>
+    internal static CameraWallVm? Current => _window?.DataContext as CameraWallVm;
+
     /// <summary>打开（或唤起）监控大屏。调用方负责保证当前家庭至少有一台摄像头。</summary>
     public static void Open(MainViewModel main)
     {

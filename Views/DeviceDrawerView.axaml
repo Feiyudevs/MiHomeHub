@@ -132,6 +132,23 @@
                                      「隐藏 / 恢复」把它从房间宫格收进列表末尾的「已隐藏」区 -->
                                 <StackPanel Orientation="Horizontal" Spacing="5"
                                             Margin="0,8,4,0" VerticalAlignment="Top" HorizontalAlignment="Right">
+                                    <!-- 问 AI：打开 AI 面板问这台设备的型号、规格与能控制什么 -->
+                                    <Button Classes="IconPill"
+                                            Command="{Binding AskAiAboutDrawerDeviceCommand}"
+                                            ToolTip.Tip="问 AI：查这台设备的型号、规格与能控制什么">
+                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                            <Viewbox Width="11" Height="11" Stretch="Uniform"
+                                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Panel Width="24" Height="24">
+                                                    <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                          Data="M12,2.2 L14.6,9.4 L21.8,12 L14.6,14.6 L12,21.8 L9.4,14.6 L2.2,12 L9.4,9.4 Z" />
+                                                </Panel>
+                                            </Viewbox>
+                                            <TextBlock Text="问 AI" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                        </StackPanel>
+                                    </Button>
                                     <Button Classes="IconPill"
                                             Command="{Binding OpenDrawerInfoPopupCommand}"
                                             ToolTip.Tip="改设备名称、房间和图标；只改本机显示，不影响米家">
