@@ -126,9 +126,10 @@
             </Setter>
         </Style>
 
-        <!-- 分类胶囊：单选，选中铺实心主色 -->
+        <!-- 分类胶囊：单选，选中铺实心主色；底部留 6 换行后行间有缝 -->
         <Style Selector="Button.RoomTab">
             <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="0,0,6,6" />
             <Setter Property="Padding" Value="13,0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="CornerRadius" Value="14" />
@@ -202,13 +203,14 @@
         <!-- 标题与正文之间常驻：分类筛选条 + 搜索框，正文滚动时都不动 -->
         <ctl:DialogPopup.SubHeader>
             <StackPanel>
-                <!-- ===== 分类筛选条 ===== -->
-                <ScrollViewer HorizontalScrollBarVisibility="Hidden"
-                              VerticalScrollBarVisibility="Disabled">
+                <!-- ===== 分类筛选条：房间多时自动换行，全部露出；极端多时最多占四行，其余上下滚 ===== -->
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto"
+                              MaxHeight="136">
                     <ItemsControl ItemsSource="{Binding Tabs}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <StackPanel Orientation="Horizontal" Spacing="6" />
+                                <WrapPanel Orientation="Horizontal" />
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
@@ -222,7 +224,7 @@
                 </ScrollViewer>
 
                 <!-- ===== 工具条：搜索框 + 全部移出（仅即时提交模式） ===== -->
-                <Grid ColumnDefinitions="*,Auto" Margin="0,14,0,0">
+                <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,0">
                     <Border Name="SearchBoxHost" Classes="SearchBox" Height="40" CornerRadius="12"
                             Background="{DynamicResource SearchBgBrush}"
                             BorderThickness="1" BorderBrush="{DynamicResource SearchLineBrush}">

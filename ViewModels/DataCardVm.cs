@@ -220,12 +220,31 @@ public partial class DataCardVm : DesktopZoneVm
     /// <summary>体重卡的成员下拉和首页一样显示成员备注；其余来源下拉只显示设备名。</summary>
     public bool SourceShowMeta => _def.Key == DataCardCatalog.Scale;
 
-    /// <summary>用电 / 用水 / 用气可以多台叠加：来源下拉是多选，勾哪几台就只叠哪几台。</summary>
-    public bool SourceMulti => _def.Key is DataCardCatalog.Power or DataCardCatalog.Water or DataCardCatalog.Gas;
+    /// <summary>每张卡是否多选：温湿度按设备叠加曲线，用电 / 用水 / 用气按设备叠加数值。</summary>
+    public bool SourceMulti => _def.Key is DataCardCatalog.Temp or DataCardCatalog.Hum
+        or DataCardCatalog.Power or DataCardCatalog.Water or DataCardCatalog.Gas;
 
     public string SourceAllLabel => "全部设备（叠加）";
 
     public string SourceSummary => "叠加 {0} 台";
+
+    /// <summary>温湿度卡的下拉支持「点行身单选当前值来源 + 右侧多选框叠加曲线」。</summary>
+    public bool SourceSinglePick => _def.Key is DataCardCatalog.Temp or DataCardCatalog.Hum;
+
+    public string SourcePrimary
+    {
+        get => _def.Key switch
+        {
+            DataCardCatalog.Temp => Main.SelectedTempPrimary,
+            DataCardCatalog.Hum => Main.SelectedHumPrimary,
+            _ => "",
+        };
+        set
+        {
+            if (_def.Key == DataCardCatalog.Temp) Main.SelectedTempPrimary = value ?? "";
+            else if (_def.Key == DataCardCatalog.Hum) Main.SelectedHumPrimary = value ?? "";
+        }
+    }
 
     public IReadOnlyList<OptionItem> SourceOptions => _def.Key switch
     {
@@ -256,11 +275,13 @@ public partial class DataCardVm : DesktopZoneVm
         };
         set
         {
-            // 用电 / 用水 / 用气的「全部设备（叠加）」就是空串，不能像其它来源那样把空值当成没选。
+            // 多选的「全部设备（叠加）」就是空串，不能像单选来源那样把空值当成没选。
             if (string.IsNullOrEmpty(value))
             {
                 switch (_def.Key)
                 {
+                    case DataCardCatalog.Temp: Main.SelectedTempSource = ""; Main.SelectedTempPrimary = ""; break;
+                    case DataCardCatalog.Hum: Main.SelectedHumSource = ""; Main.SelectedHumPrimary = ""; break;
                     case DataCardCatalog.Power: Main.SelectedPowerSource = ""; break;
                     case DataCardCatalog.Water: Main.SelectedWaterSource = ""; break;
                     case DataCardCatalog.Gas: Main.SelectedGasSource = ""; break;
@@ -285,7 +306,7 @@ public partial class DataCardVm : DesktopZoneVm
     }
 
     private IReadOnlyList<OptionItem>? _lastRangeOptions, _lastSourceOptions;
-    private string? _lastRangeValue, _lastSourceValue;
+    private string? _lastRangeValue, _lastSourceValue, _lastSourcePrimary;
     private bool? _lastCanPickRange, _lastCanPickSource;
 
     /// <summary>
@@ -300,6 +321,7 @@ public partial class DataCardVm : DesktopZoneVm
         Notify(ref _lastCanPickSource, CanPickSource, nameof(CanPickSource));
         Notify(ref _lastSourceOptions, SourceOptions, nameof(SourceOptions));
         Notify(ref _lastSourceValue, SourceValue, nameof(SourceValue));
+        Notify(ref _lastSourcePrimary, SourcePrimary, nameof(SourcePrimary));
     }
 
     private void Notify(ref IReadOnlyList<OptionItem>? last, IReadOnlyList<OptionItem>? now, string name)
@@ -412,6 +434,11 @@ public partial class DataCardVm : DesktopZoneVm
 
     [ObservableProperty] private string _unitText = "";
 
+    /// <summary>大数字旁的口径小字（多台叠加时像「4 台平均」），和悬停说明一起告诉用户这个数从哪来。</summary>
+    [ObservableProperty] private string _valueTag = "";
+
+    [ObservableProperty] private string _valueTip = "";
+
     [ObservableProperty] private string _deltaText = "";
 
     [ObservableProperty] private bool _hasDelta;
@@ -459,6 +486,9 @@ public partial class DataCardVm : DesktopZoneVm
     [ObservableProperty] private string _chartPlaceholderText = "";
 
     [ObservableProperty] private IReadOnlyList<double>? _series;
+
+    /// <summary>多设备叠加时的每条曲线（温湿度）；只有一条时图表仍走 <see cref="Series"/> 的单线样式。</summary>
+    [ObservableProperty] private IReadOnlyList<TrendSeries>? _lines;
 
     [ObservableProperty] private string _chartUnit = "";
 
@@ -604,6 +634,7 @@ public partial class DataCardVm : DesktopZoneVm
            || name.StartsWith("Show", StringComparison.Ordinal)
            || name.StartsWith("Has", StringComparison.Ordinal)
            || name is "IsTrendPreview" or "ShowEnvTrend" or "EnvTrendCaption"
+               or "SelectedTempPrimary" or "SelectedHumPrimary"
                or "IsTempPreview" or "IsHumPreview" or "IsPowerPreview" or "IsWaterPreview"
                or "IsGasPreview" or "IsQualityPreview" or "IsScalePreview";
 
@@ -637,6 +668,8 @@ public partial class DataCardVm : DesktopZoneVm
 
         var m = Main;
         NotifyPickers();
+        ValueTag = "";
+        ValueTip = "";
         // 这里不再先把各项清一遍再置回：刷新只写最终值。
         // 以前 ShowGrade / HasDelta / FootLeft / Series / ChartReady 都会先清后置，
         // 每个 tick 都制造一串 true→false→true，胶囊、曲线跟着隐藏再出现 —— 一排卡同时刷新就是一起闪。
@@ -665,6 +698,8 @@ public partial class DataCardVm : DesktopZoneVm
             case DataCardCatalog.Temp:
                 HasValue = true;
                 ValueText = m.TempTrendValue;
+                ValueTag = m.TempTrendSourceTag;
+                ValueTip = m.TempTrendSourceTip;
                 UnitText = "℃";
                 ChartUnit = "℃";
                 NoteText = m.TempTrendNote;
@@ -672,12 +707,14 @@ public partial class DataCardVm : DesktopZoneVm
                 HasDelta = m.HasTempDelta;
                 FootLeft = m.TempTrendRange;
                 FootRight = "";
-                SetChart(m.TempTrendSeries, m.ShowTempChart, m.TempTrendPlaceholder, isBars: false);
+                SetLines(m.TempTrendLines, m.ShowTempChart, m.TempTrendPlaceholder);
                 break;
 
             case DataCardCatalog.Hum:
                 HasValue = true;
                 ValueText = m.HumTrendValue;
+                ValueTag = m.HumTrendSourceTag;
+                ValueTip = m.HumTrendSourceTip;
                 UnitText = "%";
                 ChartUnit = "%";
                 NoteText = m.HumTrendNote;
@@ -685,7 +722,7 @@ public partial class DataCardVm : DesktopZoneVm
                 HasDelta = m.HasHumDelta;
                 FootLeft = m.HumTrendRange;
                 FootRight = "";
-                SetChart(m.HumTrendSeries, m.ShowHumChart, m.HumTrendPlaceholder, isBars: false);
+                SetLines(m.HumTrendLines, m.ShowHumChart, m.HumTrendPlaceholder);
                 break;
 
             case DataCardCatalog.Power:
@@ -817,8 +854,11 @@ public partial class DataCardVm : DesktopZoneVm
         EmptyText = text;
         ValueText = "—";
         UnitText = "";
+        ValueTag = "";
+        ValueTip = "";
         ChartReady = false;
         Series = null;
+        Lines = null;
         MarkedIndices = null;
         NoteText = "";
         DeltaText = "";
@@ -834,10 +874,46 @@ public partial class DataCardVm : DesktopZoneVm
         bool isDots = false, bool isDailyBars = false)
     {
         Series = series;
+        Lines = null;
         IsBars = isBars;
         IsDots = isDots;
         IsDailyBars = isDailyBars;
         ChartReady = show && series.Count > 0;
+        ChartPlaceholderText = show
+            ? ""
+            : string.IsNullOrWhiteSpace(placeholder) ? "正在积累曲线数据…" : placeholder;
+    }
+
+    /// <summary>温湿度多设备曲线：按桌面卡当前深浅底重上色，再交给图表决定单线 / 多线。</summary>
+    private void SetLines(IReadOnlyList<TrendSeries> lines, bool show, string placeholder)
+    {
+        if (lines.Count > 0)
+        {
+            var light = DesktopPalette.IsLight(DesktopHost.Look);
+            var colored = new TrendSeries[lines.Count];
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                colored[i] = line with
+                {
+                    Stroke = line.PaletteIndex < 0
+                        ? AccentBrush
+                        : TrendSeriesPalette.Brush(line.PaletteIndex, light)
+                };
+            }
+            Lines = colored;
+            Series = colored[0].Values;
+        }
+        else
+        {
+            Lines = null;
+            Series = Array.Empty<double>();
+        }
+
+        IsBars = false;
+        IsDots = false;
+        IsDailyBars = false;
+        ChartReady = show && lines.Count > 0;
         ChartPlaceholderText = show
             ? ""
             : string.IsNullOrWhiteSpace(placeholder) ? "正在积累曲线数据…" : placeholder;

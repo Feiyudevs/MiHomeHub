@@ -46,7 +46,7 @@ public enum CameraStreamFaultKind
     /// <summary>会话已经建到摄像机，它却没往里推流：电池机在休眠，或另一路客户端把会话占着。</summary>
     NoMedia,
 
-    /// <summary>老固件（TUTK / legacy）只会在同一个局域网里应答：第三方客户端没有它的外网授权。</summary>
+    /// <summary>这台设备的旧版通道只会在同一个局域网里应答。</summary>
     LocalOnly,
 
     /// <summary>米家开流请求返回通用的 RPC 错误，没有给出登录或权限错误码。</summary>
@@ -204,6 +204,16 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             return new(CameraStreamFailureKind.Unsupported,
                 "这台摄像机的画面格式还不在支持范围内。", raw);
 
+        // TUTK 远程通道的目录 / 打洞 / 中继失败：网络侧握手，再试或换线路有机会通。
+        if (lower.Contains("tutk: remote"))
+        {
+            if (lower.Contains("invalid uid"))
+                return new(CameraStreamFailureKind.Other, "这台摄像机的远程连接标识不受支持。", raw);
+            if (lower.Contains("denied") || lower.Contains("asleep") || lower.Contains("offline"))
+                return new(CameraStreamFailureKind.Other, "摄像机暂时拒绝了这次远程连接，请先在米家 App 确认能否观看。", raw);
+            return new(CameraStreamFailureKind.Transient, TransientText, raw);
+        }
+
         if (IsUnreachable(lower) || IsRelayHandshakeFailure(lower)
             || lower.Contains("cs2: closed by camera")
             || lower.Contains("pop buffer is full")
@@ -264,9 +274,18 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             return CameraStreamFaultKind.CloudBlocked;
 
         // 老固件（TUTK / legacy）只在局域网里应答：外网无论打洞还是中继都到不了它
-        if (lower.Contains("tutk:") || lower.Contains("xiaomi/legacy") ||
+        if (lower.Contains("tutk: lan only") || lower.Contains("xiaomi/legacy") ||
             lower.Contains("legacy: ") || lower.Contains("vendor=tutk"))
             return CameraStreamFaultKind.LocalOnly;
+
+        // TUTK 远程：目录、会合、打洞、中继各自失败原因不同，不能一律算成只支持局域网。
+        if (lower.Contains("tutk: remote"))
+        {
+            if (lower.Contains("punch timeout")) return CameraStreamFaultKind.PunchTimeout;
+            if (lower.Contains("directory timeout")) return CameraStreamFaultKind.CloudBlocked;
+            if (lower.Contains("offline") || lower.Contains("asleep")) return CameraStreamFaultKind.CloudOffline;
+            return CameraStreamFaultKind.Remote;
+        }
 
         // 会话已经建到摄像机，它却没往里推流：电池机在休眠，或另一路客户端占着会话。
         // 这几句都出现在「链路已经通了」之后，不能当成网络连不上。

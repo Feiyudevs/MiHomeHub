@@ -155,12 +155,16 @@
                         Classes.open="{Binding IsVoiceOpen}"
                         IsVisible="{Binding HasSpeaker}"
                         Command="{Binding ToggleVoiceCommand}" ToolTip.Tip="小爱语音指令">
-                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                        <!-- 图标常驻主色，文字按悬停/展开态才上色：入口保留一点识别度，又不整块铺紫 -->
-                        <ctl:VoiceBars Width="16" Height="14" VerticalAlignment="Center"
-                                       BarBrush="{DynamicResource Accent2Brush}" />
-                        <TextBlock Text="小爱同学" VerticalAlignment="Center" />
-                    </StackPanel>
+                    <!-- 左端柔光层固定底图、只过渡透明度；图标取本胶囊各自的强调色，文字与描边同色相 -->
+                    <Grid>
+                        <Border Classes="CapTint XiaoAi" />
+                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ctl:VoiceBars Width="16" Height="14" VerticalAlignment="Center"
+                                           BarBrush="{DynamicResource XiaoAiCapsuleAccentBrush}" />
+                            <TextBlock Text="小爱同学" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
                 </Button>
                 <!-- 音乐：未播放时只是一个入口；正在播放时把名称就地换成上一曲/暂停/下一曲，就地可操作 -->
                 <Button x:Name="MusicBtn" Classes="MusicCapsule"
@@ -168,10 +172,13 @@
                         Classes.playing="{Binding MediaIsPlaying}"
                         IsVisible="{Binding HasSpeaker}"
                         Command="{Binding ToggleMusicCommand}" ToolTip.Tip="音箱播放控制">
-                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                    <Grid>
+                        <Border Classes="CapTint Music" />
+                        <StackPanel Orientation="Horizontal" Spacing="4"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Viewbox Width="15" Height="15" VerticalAlignment="Center">
                             <Panel Width="24" Height="24">
-                                <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.8"
+                                <Path Stroke="{DynamicResource MusicCapsuleAccentBrush}" StrokeThickness="1.8"
                                       StrokeLineCap="Round" StrokeJoin="Round"
                                       Data="{StaticResource GeoMusic}" />
                             </Panel>
@@ -208,7 +215,8 @@
                                 </Viewbox>
                             </Button>
                         </StackPanel>
-                    </StackPanel>
+                        </StackPanel>
+                    </Grid>
                 </Button>
             </StackPanel>
             <!-- 搜索：圆形按钮本身就地展开成输入框，点击时宽度从 32 长到 252 -->
@@ -273,22 +281,20 @@
                      比纯图标钮更好认；主色只落在房子图标上，悬停再提亮文字 -->
                 <Button Classes="Home3DCapsule" Margin="0,0,6,0" Click="OnOpenFloorPlan"
                         ToolTip.Tip="3D 户型总览">
-                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                        <Viewbox Width="15" Height="15" VerticalAlignment="Center">
-                            <Panel Width="24" Height="24">
-                                <Path Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.8"
-                                      StrokeLineCap="Round" StrokeJoin="Round"
-                                      Data="{StaticResource GeoHome}" />
-                            </Panel>
-                        </Viewbox>
-                        <TextBlock Text="3D Home" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <Button Classes="ThemeBtn" Margin="0,0,6,0" Command="{Binding OpenLogCommand}" ToolTip.Tip="操作日志">
-                    <Path Width="15" Height="15" Stretch="Uniform"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round"
-                          Data="{StaticResource GeoLog}" />
+                    <Grid>
+                        <Border Classes="CapTint Home3D" />
+                        <StackPanel Orientation="Horizontal" Spacing="6"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path Stroke="{DynamicResource Home3DCapsuleAccentBrush}" StrokeThickness="1.8"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="{StaticResource GeoHome}" />
+                                </Panel>
+                            </Viewbox>
+                            <TextBlock Text="3D Home" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
                 </Button>
                 <Button Classes="ThemeBtn" Margin="0,0,6,0" Command="{Binding ToggleThemeCommand}"
                         ToolTip.Tip="切换浅色/深色 (T)">

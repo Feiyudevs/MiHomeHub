@@ -526,6 +526,14 @@ public static class SpecZh
         ["environment"] = "环境",
         ["physical-controls-locked"] = "童锁",
         ["indicator-light"] = "指示灯",
+        ["charging-protection"] = "充电保护",
+        ["charge-prt-ext"] = "充电保护",
+        ["cycle"] = "循环",
+        ["quick-countdown"] = "倒计时",
+        ["max-power-limit"] = "功率限制",
+        ["power-limit-ext"] = "功率限制",
+        ["over-use-ele-alert"] = "过载提醒",
+        ["on-off-count"] = "通断次数",
 
         // ---- 音箱 / 语音助手 ----
         ["speaker"] = "音箱",

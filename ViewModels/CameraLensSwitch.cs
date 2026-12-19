@@ -49,13 +49,13 @@ public partial class CameraLensSwitch : ObservableObject
 
     private string _did = "";
 
-    /// <summary>换设备（或重新打开）时调用：按这台的设置定开关，镜头选择照本机记的来。</summary>
-    public void Configure(MijiaDevice? device)
+    /// <summary>换设备（或重新打开）时调用：按这台的设置定开关；镜头选择默认照本机记的来，也可以由宿主指定（桌面监控卡各自选镜头）。</summary>
+    public void Configure(MijiaDevice? device, bool? lens = null)
     {
         _did = device?.Did ?? "";
         Enabled = device is { IsCamera: true } &&
                   (AppSettingsStore.GetCameraDualLensChoice(_did) ?? device.IsCameraDualLensDefault);
-        Second = AppSettingsStore.GetCameraLens(_did);
+        Second = lens ?? AppSettingsStore.GetCameraLens(_did);
     }
 
     /// <summary>

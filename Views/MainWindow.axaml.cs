@@ -83,6 +83,7 @@ public partial class MainWindow : SurfaceWindow
 
     /// <summary>图标选择窗同一时间只开一个，防止右键双击连开两层。</summary>
     private bool _iconPickerOpen;
+    private bool _deleteConfirmOpen;
 
     public MainWindow() : this(false) { }
 
@@ -146,6 +147,7 @@ public partial class MainWindow : SurfaceWindow
             {
                 _observedMainViewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
                 _observedMainViewModel.IconEditorRequested -= OnIconEditorRequested;
+                _observedMainViewModel.DeleteConfirmRequested -= OnDeleteConfirmRequested;
             }
             _observedMainViewModel = null;
         };
@@ -1327,13 +1329,14 @@ public partial class MainWindow : SurfaceWindow
             workspace.DevicePowerController = (dids, on) =>
                 Vm?.SetDevicesPowerAsync(dids, on) ?? Task.FromResult(false);
             workspace.DevicePowerState = did => Vm?.GetDevicePowerState(did);
+            workspace.LitRoomNames = () => Vm?.GetLitRoomNames() ?? Array.Empty<string>();
             workspace.CurtainPositionProvider = (did, siid) => Vm?.GetCurtainPosition(did, siid);
             workspace.CurtainMotorController = (motors, action) =>
                 Vm?.SetCurtainMotorsAsync(motors, action) ?? Task.FromResult(false);
             workspace.DeviceControlProvider = device =>
-                Vm?.BuildFloorPlanControl(device.Icon, device.BoundDids);
-            workspace.DeviceControlRefresher = dids =>
-                Vm?.RefreshFloorPlanControlAsync(dids) ?? Task.CompletedTask;
+                Vm?.BuildFloorPlanControl(device.Icon, device.BoundDids, device.PanelItems);
+            workspace.DeviceControlRefresher = device =>
+                Vm?.RefreshFloorPlanControlAsync(device) ?? Task.CompletedTask;
             workspace.DeviceControlController = (dids, action, number, flag, text) =>
                 Vm?.ApplyFloorPlanControlAsync(dids, action, number, flag, text) ?? Task.FromResult(false);
         }
@@ -1556,12 +1559,14 @@ public partial class MainWindow : SurfaceWindow
         {
             _observedMainViewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
             _observedMainViewModel.IconEditorRequested -= OnIconEditorRequested;
+            _observedMainViewModel.DeleteConfirmRequested -= OnDeleteConfirmRequested;
         }
         _observedMainViewModel = DataContext as MainViewModel;
         if (_observedMainViewModel is not null)
         {
             _observedMainViewModel.PropertyChanged += OnMainViewModelPropertyChanged;
             _observedMainViewModel.IconEditorRequested += OnIconEditorRequested;
+            _observedMainViewModel.DeleteConfirmRequested += OnDeleteConfirmRequested;
         }
         if (_mainContentRoot is not null) _mainContentRoot.DataContext = DataContext;
     }
@@ -1588,6 +1593,26 @@ public partial class MainWindow : SurfaceWindow
         finally
         {
             _iconPickerOpen = false;
+        }
+    }
+
+    /// <summary>场景 / 自动化卡右键删除：先弹强确认弹窗，勾选「我已知晓」并确认后才真正删除。</summary>
+    private async void OnDeleteConfirmRequested(object? sender, ConfirmDeleteRequest request)
+    {
+        if (_deleteConfirmOpen) return;
+        _deleteConfirmOpen = true;
+        try
+        {
+            if (await ConfirmDeleteWindow.AskAsync(this, request.Confirm))
+                await request.Execute();
+        }
+        catch (Exception ex)
+        {
+            Vm?.Log("[ConfirmDelete] 删除失败：" + ex.Message);
+        }
+        finally
+        {
+            _deleteConfirmOpen = false;
         }
     }
 

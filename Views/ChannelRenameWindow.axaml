@@ -21,7 +21,7 @@
                      CardWidth="380" CardMaxHeight="360"
                      CanDrag="True"
                      Title="按键设置"
-                     Subtitle="只存本机，不影响米家"
+                     Subtitle="名称与内置图标同步到米家，房间只存本机"
                      IsOpen="True">
         <ctl:DialogPopup.Resources>
             <SolidColorBrush x:Key="MaskBrush" Color="Transparent" />
@@ -79,7 +79,7 @@
                     </Border>
                     <Button x:Name="IconPickButton" Classes="BtnGhost" Height="34" Padding="12,0"
                             Content="选择图标…" Click="OnPickIconClick"
-                            ToolTip.Tip="为这一路选一个图标（只存本机）" />
+                            ToolTip.Tip="为这一路选一个图标（内置图标会同步到米家）" />
                     <Button x:Name="IconResetButton" Classes="BtnGhost" Height="34" Padding="12,0"
                             Content="恢复默认" Click="OnResetIconClick"
                             IsVisible="False"

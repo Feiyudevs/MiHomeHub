@@ -88,6 +88,30 @@ public partial class OptionPicker : UserControl
     public static readonly StyledProperty<bool> MultiProperty =
         AvaloniaProperty.Register<OptionPicker, bool>(nameof(Multi));
 
+    /// <summary>
+    /// 多选档里「点行身」单独选中的那一项（用于大数字的当前值来源），和右侧多选框勾的曲线叠加集合互不影响。
+    /// 只有把 <see cref="RowPicksSingle"/> 打开的下拉才用得到它。
+    /// </summary>
+    public static readonly StyledProperty<object?> SingleValueProperty =
+        AvaloniaProperty.Register<OptionPicker, object?>(nameof(SingleValue),
+            defaultBindingMode: BindingMode.TwoWay);
+
+    /// <summary>多选档里点行身是单选当前值来源（勾选行尾多选框才动多选）；默认关，点行身仍按单选提交整组。</summary>
+    public static readonly StyledProperty<bool> RowPicksSingleProperty =
+        AvaloniaProperty.Register<OptionPicker, bool>(nameof(RowPicksSingle));
+
+    public object? SingleValue
+    {
+        get => GetValue(SingleValueProperty);
+        set => SetValue(SingleValueProperty, value);
+    }
+
+    public bool RowPicksSingle
+    {
+        get => GetValue(RowPicksSingleProperty);
+        set => SetValue(RowPicksSingleProperty, value);
+    }
+
     /// <summary>多选时一个都没特别勾（= 全部默认项）触发器上显示的文字。</summary>
     public static readonly StyledProperty<string> AllLabelProperty =
         AvaloniaProperty.Register<OptionPicker, string>(nameof(AllLabel), defaultValue: "全部设备（叠加）");
@@ -196,6 +220,8 @@ public partial class OptionPicker : UserControl
         TopmostPopupProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncPopupTopmost());
         GlassProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncGlass());
         MultiProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        SingleValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
+        RowPicksSingleProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         AllLabelProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MultiSummaryProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
         MultiNoneValueProperty.Changed.AddClassHandler<OptionPicker>((x, _) => x.SyncSelection());
@@ -481,6 +507,7 @@ public partial class OptionPicker : UserControl
         // 多选档的类挂在浮层上：一开就是好几行同时勾着，选中底要收成淡色（见 axaml）。
         // 不能挂控件自身——以自身类型打头的选择器匹配不到自己（同 Compact / Pill）
         Panel.Classes.Set("multi", Multi);
+        HintRow.IsVisible = Multi && RowPicksSingle;
 
         if (Multi)
         {
@@ -497,6 +524,7 @@ public partial class OptionPicker : UserControl
             {
                 if (raw is not IPickOption option) continue;
                 option.ShowCheck = false;
+                option.IsPrimary = false;
                 option.IsSelected = Equals(option.Value, SelectedValue);
                 if (option.IsSelected)
                 {
@@ -527,6 +555,16 @@ public partial class OptionPicker : UserControl
         if (Options is IEnumerable items)
             foreach (var item in items)
                 if (item is IPickOption option) all.Add(option);
+
+        // 行身单选出来的「当前值来源」：只标这一项，按曲线勾选仍看右侧多选框
+        IPickOption? primaryOption = null;
+        if (RowPicksSingle)
+        {
+            var primaryKey = PickValueOf(SingleValue);
+            if (primaryKey.Length > 0)
+                primaryOption = all.FirstOrDefault(o => PickValueOf(o) == primaryKey);
+        }
+        foreach (var option in all) option.IsPrimary = ReferenceEquals(option, primaryOption);
 
         var total = all.Count;
         if (total > 0)
@@ -578,6 +616,13 @@ public partial class OptionPicker : UserControl
             return;
         }
 
+        // 点行身单独选了当前值来源：触发器显示这一项；曲线叠加的勾选仍由右侧多选框决定
+        if (primaryOption is not null)
+        {
+            ShowChosen(primaryOption);
+            return;
+        }
+
         // 只有一台设备时「全部叠加」就是它本身，直接报它的名字，不用一句笼统的全选
         if (!explicitPick && total == 1 && chosen.Count == 1)
         {
@@ -612,6 +657,9 @@ public partial class OptionPicker : UserControl
     private static string PickValueOf(IPickOption option) =>
         option.Value as string ?? option.Value?.ToString() ?? "";
 
+    private static string PickValueOf(object? raw) =>
+        raw as string ?? raw?.ToString() ?? "";
+
     private void OnItemClick(object? sender, RoutedEventArgs args)
     {
         // 「全选」行有自己的 Click，别让它落进单行提交 / 关闭浮层那条路
@@ -623,21 +671,44 @@ public partial class OptionPicker : UserControl
         {
             if (DataContext is SpecPropVm vm) vm.Arm();
             // 多选每点一下就是一个开关：写回新的逗号串，浮层留着继续勾。
+            // 点行尾多选框才算多选开关；点行身表示单选这一项，写回它的值后收起。
             // 按下时已经翻过一次（桌面浮层收不到 Click 的兜底），这里把同一行紧跟的 Click 吃掉，别翻回去
             if (Multi)
             {
-                if (ReferenceEquals(option, _multiPressed) &&
-                    (DateTime.UtcNow - _multiPressedAt).TotalMilliseconds < 500)
+                if (IsInCheck(args.Source as Visual))
                 {
-                    _multiPressed = null;
+                    if (ReferenceEquals(option, _multiPressed) &&
+                        (DateTime.UtcNow - _multiPressedAt).TotalMilliseconds < 500)
+                    {
+                        _multiPressed = null;
+                        return;
+                    }
+                    ToggleMulti(option);
                     return;
                 }
-                ToggleMulti(option);
+                if (RowPicksSingle)
+                    SetCurrentValue(SingleValueProperty, option.Value);
+                else
+                    CommitPick(option);
+                Pop.IsOpen = false;
                 return;
             }
             CommitPick(option);
         }
         Pop.IsOpen = false;
+    }
+
+    /// <summary>这一下是不是点在行尾多选框上（含它周围那圈透明热区）。</summary>
+    private static bool IsInCheck(Visual? source)
+    {
+        for (var visual = source; visual is not null; visual = visual.GetVisualParent())
+        {
+            if (visual is Border b && (b.Classes.Contains("Check") || b.Classes.Contains("CheckHit")))
+                return true;
+            if (visual is Button) return false;
+            if (visual is TopLevel) break;
+        }
+        return false;
     }
 
     /// <summary>
@@ -664,9 +735,21 @@ public partial class OptionPicker : UserControl
         if (DataContext is SpecPropVm vm) vm.Arm();
         if (Multi)
         {
-            _multiPressed = option;
-            _multiPressedAt = DateTime.UtcNow;
-            ToggleMulti(option);
+            if (IsInCheck(e.Source as Visual))
+            {
+                _multiPressed = option;
+                _multiPressedAt = DateTime.UtcNow;
+                ToggleMulti(option);
+            }
+            else
+            {
+                // 点行身：多选下拉里单独挑「当前值来源」，不动右侧勾选的曲线叠加集合
+                if (RowPicksSingle)
+                    SetCurrentValue(SingleValueProperty, option.Value);
+                else
+                    CommitPick(option);
+                Pop.IsOpen = false;
+            }
             e.Handled = true;
             return;
         }

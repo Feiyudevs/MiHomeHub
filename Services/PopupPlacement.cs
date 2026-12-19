@@ -293,6 +293,18 @@ internal static class PopupPlacement
     }
 
     /// <summary>
+    /// 点落在哪块屏就取哪块屏的工作区与缩放：窗已经被用户拖到另一块屏时，
+    /// 叠放边界（后面几扇往哪边排、排不排得下）要按它现在待的那块屏算，不能还按设置里选的那块。
+    /// </summary>
+    public static (PixelRect WorkArea, double Scale) WorkAreaAt(Window win, PixelPoint point)
+    {
+        var screens = ScreensOf(win);
+        var screen = screens?.ScreenFromPoint(point) ?? screens?.Primary;
+        var scale = screen is { Scaling: > 0 } ? screen.Scaling : win.RenderScaling;
+        return (screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080), scale > 0 ? scale : 1);
+    }
+
+    /// <summary>
     /// 把固定尺寸的弹窗夹进「当前屏幕」工作区（单位 DIP），返回收敛后的 (宽, 高)。
     /// 小屏、或 125%/150% 缩放把 1080p 折成几百 DIP 时，固定的 956×736 会顶出工作区，
     /// 卡片底部（以及滚动区最后几行）就被屏幕边缘切掉 —— 这种弹窗先过这一道再定位。

@@ -24,13 +24,25 @@
                     <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
                             Background="{TemplateBinding Background}"
                             Padding="{TemplateBinding Padding}">
-                        <ContentPresenter Content="{TemplateBinding Content}"
-                                          TextBlock.Foreground="{TemplateBinding Foreground}"
-                                          TextBlock.FontSize="{TemplateBinding FontSize}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <!-- 文字居中不随下面那横黄线上下跳：黄线叠在底部留白里，有没有灯亮页签都一样高 -->
+                        <Panel>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              TextBlock.Foreground="{TemplateBinding Foreground}"
+                                              TextBlock.FontSize="{TemplateBinding FontSize}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <!-- 这间房还开着灯：名字下面亮一横亮黄短线（与侧栏小灯泡同一支灯色画笔），纯状态标记不抢点击 -->
+                            <Border Name="LitBar" Height="3" Width="10" CornerRadius="1.5"
+                                    Margin="0,0,0,2"
+                                    HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource LampBulbBrush}"
+                                    IsVisible="False" IsHitTestVisible="False" />
+                        </Panel>
                     </Border>
                 </ControlTemplate>
             </Setter>
+        </Style>
+        <Style Selector="Button.RoomTab.lit /template/ Border#LitBar">
+            <Setter Property="IsVisible" Value="True" />
         </Style>
         <Style Selector="Button.RoomTab:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
@@ -111,6 +123,7 @@
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="m:StatRoomTab">
                         <Button Classes="RoomTab" Classes.on="{Binding IsSelected}"
+                                Classes.lit="{Binding HasLightOn}"
                                 Content="{Binding Name}"
                                 Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).PickStatRoomCommand}"
                                 CommandParameter="{Binding}" />

@@ -6,7 +6,7 @@
              x:Class="MiHomeHub.Views.ScaleDetailDialogView"
              x:DataType="vm:MainViewModel">
     <UserControl.Styles>
-        <!-- 记录筛选开关：默认只看带成分的称重，关掉才把「仅体重」也列出来 -->
+        <!-- 记录筛选开关：默认列出全部称重，打开只筛出带身体成分的那几次 -->
         <Style Selector="ToggleButton.ScaleFilter">
             <Setter Property="Height" Value="22" />
             <Setter Property="MinHeight" Value="0" />
@@ -206,7 +206,7 @@
                     <ToggleButton Grid.Column="1" Classes="ScaleFilter" Content="只看有成分"
                                   IsChecked="{Binding ScaleDetailOnlyComposed, Mode=TwoWay}"
                                   IsEnabled="{Binding HasScaleCompositionRecords}"
-                                  ToolTip.Tip="关掉后连只称了体重的记录一起列出" />
+                                  ToolTip.Tip="只看带身体成分的称重，关掉会列出仅体重的记录" />
                 </Grid>
                 <Grid ColumnDefinitions="Auto,*,Auto">
                     <Button x:Name="StripLeft" Classes="StripNav" Click="OnStripLeft" ToolTip.Tip="往前翻">
@@ -216,7 +216,7 @@
                     <ScrollViewer x:Name="ScaleRecordStrip" Grid.Column="1" Margin="8,0"
                                   HorizontalScrollBarVisibility="Hidden"
                                   VerticalScrollBarVisibility="Disabled">
-                        <ItemsControl ItemsSource="{Binding ScaleDetailRecords}">
+                        <ItemsControl x:Name="ScaleRecordItems" ItemsSource="{Binding ScaleDetailRecords}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <StackPanel Orientation="Horizontal" Spacing="8" />

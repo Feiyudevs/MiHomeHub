@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Layout;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using MiHomeHub.Services.Windows;
 using MiHomeHub.Views;
 
 namespace MiHomeHub.Services;
@@ -99,13 +100,22 @@ public static class HotkeyToast
     /// <paramref name="dismissSecondsOverride"/> 非空时覆盖全局消失方式（摄像头告警有自己的独立设置）：
     /// 0 = 常驻到点 ×，&gt;0 = 几秒后自动消失。</paramref>
     /// <paramref name="thumbnail"/> 可选缩略图（摄像头告警的事件截图）。</paramref>
+    /// <paramref name="bypassFullscreenPause"/> 摄像头告警有自己的「全屏时也提醒」开关，走自己的判断，不套普通的「全屏游戏时不提示」。</paramref>
     public static void Show(string head, string body, HotkeyToastKind kind = HotkeyToastKind.Done,
         HotkeyToastGlyph glyph = HotkeyToastGlyph.Bolt, Action? onClick = null, int? dismissSecondsOverride = null,
-        Bitmap? thumbnail = null)
+        Bitmap? thumbnail = null, bool bypassFullscreenPause = false)
     {
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail));
+            Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail, bypassFullscreenPause));
+            return;
+        }
+
+        // 前台在游戏 / 全屏视频里就先不打扰：普通消息提示按设置跳过，摄像头告警不套这一条
+        if (!bypassFullscreenPause && AppSettingsStore.ToastPauseFullscreen
+            && PlatformInfo.IsWindows && ForegroundFullScreen.IsActive())
+        {
+            DesktopLog.Write($"全屏中，提示先不弹：{head}");
             return;
         }
 
@@ -314,9 +324,6 @@ public static class HotkeyToast
         entry.Y = entry.Window.Position.Y;
         Layout(animate: true);
     }
-
-    /// <summary>屏幕上有提示在显示吗：托盘菜单据此决定「关闭全部提示」这一项是否置灰。</summary>
-    public static bool HasAny => Stack.Count > 0;
 
     /// <summary>
     /// 一键清空：屏幕上开着的提示一起退场，不用一条条点 ×。

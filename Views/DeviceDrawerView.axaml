@@ -183,7 +183,7 @@
                                     </Button>
                                     <Button Classes="IconPill"
                                             Command="{Binding OpenDrawerInfoPopupCommand}"
-                                            ToolTip.Tip="改设备名称、房间和图标；只改本机显示，不影响米家">
+                                            ToolTip.Tip="改设备名称、房间和图标；单键开关改名会同步到米家">
                                         <StackPanel Orientation="Horizontal" Spacing="4">
                                             <Viewbox Width="11" Height="11" Stretch="Uniform"
                                                      HorizontalAlignment="Center" VerticalAlignment="Center">

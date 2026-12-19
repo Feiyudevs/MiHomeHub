@@ -1577,14 +1577,61 @@
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}"/>
         </Style>
 
-        <!-- ======== 监控耗电提示：被看的摄像机靠电池，或跑程序的这台电脑自己在用电池。
-             琥珀底 + 琥珀字，抽屉、独立窗、桌面监控卡共用这一套类名 ======== -->
-        <Style Selector="Border.PowerWarn">
+        <!-- ======== 警告类提示胶囊：凡是「注意 / 限制 / 风险 / 暂时做不了」类提示文字，
+             统一用警告色（琥珀）配整枚胶囊底，宽度随文字走、不强行拉满。
+             两档：强档（默认，实心琥珀底）= 风险 / 阻断 / 正在出错；
+                   弱档（再加 weak，只描一圈淡琥珀边）= 提醒性说明。
+             正文与描边图标颜色由这里统一给，元素上不要再写本地 Foreground / Stroke ======== -->
+        <Style Selector="Border.WarnHint">
             <Setter Property="Background" Value="{DynamicResource PillWarnBgBrush}"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="Padding" Value="11,5"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+        </Style>
+        <Style Selector="Border.WarnHint.weak">
+            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="{DynamicResource AmberSoftBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
-            <Setter Property="Padding" Value="9,7"/>
+        </Style>
+        <Style Selector="Border.WarnHint TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+        </Style>
+        <Style Selector="Border.WarnHint Path">
+            <Setter Property="Stroke" Value="{DynamicResource AmberTextBrush}"/>
+        </Style>
+        <!-- 警告胶囊右端的关闭键：默认透明，悬停浮一层淡琥珀底 -->
+        <Style Selector="Button.WarnHintClose">
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="9" Background="{TemplateBinding Background}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WarnHintClose:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}"/>
+        </Style>
+
+        <!-- ======== 监控耗电提示：被看的摄像机靠电池，或跑程序的这台电脑自己在用电池。
+             与上面的 WarnHint 强档同一套警告胶囊（同样随文字宽），抽屉、独立窗、桌面监控卡共用这一套类名 ======== -->
+        <Style Selector="Border.PowerWarn">
+            <Setter Property="Background" Value="{DynamicResource PillWarnBgBrush}"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="Padding" Value="11,5"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
         </Style>
         <Style Selector="Border.PowerWarn TextBlock">
             <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}"/>

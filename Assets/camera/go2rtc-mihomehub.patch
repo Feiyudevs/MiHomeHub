@@ -490,7 +490,7 @@ index 0000000..a6048b1
 +	}
 +}
 diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
-index 1e57842..82b075f 100644
+index 1e57842..8b88b2b 100644
 --- a/internal/xiaomi/xiaomi.go
 +++ b/internal/xiaomi/xiaomi.go
 @@ -1,14 +1,17 @@
@@ -520,7 +520,7 @@ index 1e57842..82b075f 100644
  	"github.com/rs/zerolog"
  )
  
-@@ -42,12 +47,107 @@ func Init() {
+@@ -42,12 +47,163 @@ func Init() {
  			}
  		}
  
@@ -533,6 +533,7 @@ index 1e57842..82b075f 100644
  
  	api.HandleFunc("api/xiaomi", apiXiaomi)
 +	api.HandleFunc("api/xiaomi/motor", apiXiaomiMotor)
++	api.HandleFunc("api/xiaomi/motorcmd", apiXiaomiMotorCmd)
 +	api.HandleFunc("api/xiaomi/zoom", apiXiaomiZoom)
 +	api.HandleFunc("api/xiaomi/speaker", apiXiaomiSpeaker)
 +	api.HandleFunc("api/xiaomi/sd", apiXiaomiSD)
@@ -591,6 +592,61 @@ index 1e57842..82b075f 100644
 +	http.Error(w, "camera is not connected", http.StatusConflict)
 +}
 +
++// apiXiaomiMotorCmd: POST /api/xiaomi/motorcmd?src=<stream>&json=<payload>&timeout=<ms>
++// Sends a raw 0x112 motor command (operation 6 = current position, 1-4 = one step,
++// -1001 = stop) over the live session and returns the 0x113 JSON replies collected
++// within timeout. Some cameras ignore absolute positioning and stop, while operation 6
++// answers {"ret":0,"angle":..,"elevation":..} — that feedback is what lets MiHomeHub
++// aim the camera to a saved angle step by step.
++func apiXiaomiMotorCmd(w http.ResponseWriter, r *http.Request) {
++	if r.Method != "POST" {
++		http.Error(w, "POST only", http.StatusMethodNotAllowed)
++		return
++	}
++
++	query := r.URL.Query()
++	src := query.Get("src")
++	body := query.Get("json")
++	if src == "" || body == "" {
++		http.Error(w, "src and json required", http.StatusBadRequest)
++		return
++	}
++	timeoutMs := 1500
++	if v, e := strconv.Atoi(query.Get("timeout")); e == nil && v > 0 {
++		timeoutMs = v
++	}
++	if timeoutMs > 5000 {
++		timeoutMs = 5000
++	}
++
++	stream := streams.Get(src)
++	if stream == nil {
++		http.Error(w, "no stream", http.StatusNotFound)
++		return
++	}
++
++	for _, conn := range stream.Conns() {
++		if ex, ok := conn.(cmdExchanger); ok {
++			answers, err := ex.CommandExchange(0x112, []byte(body), time.Duration(timeoutMs)*time.Millisecond)
++			if err != nil {
++				http.Error(w, err.Error(), http.StatusInternalServerError)
++				return
++			}
++			replies := make([]string, 0, len(answers))
++			for _, a := range answers {
++				if a.Code != 0x113 {
++					continue
++				}
++				replies = append(replies, strings.TrimRight(string(a.Data), "\x00"))
++			}
++			api.ResponseJSON(w, map[string]any{"answers": replies})
++			return
++		}
++	}
++
++	http.Error(w, "camera is not connected", http.StatusConflict)
++}
++
 +// apiXiaomiZoom: POST /api/xiaomi/zoom?src=<stream>&value=<zoom×10>
 +// 10 = 1x, 30 = 3x. Only cameras with a zoom lens act on it; the rest ignore it.
 +// The command rides the session the stream already holds.
@@ -629,7 +685,7 @@ index 1e57842..82b075f 100644
  }
  
  var log zerolog.Logger
-@@ -90,6 +190,14 @@ func cloudUserRequest(user *url.Userinfo, apiURL, params string) ([]byte, error)
+@@ -90,6 +246,14 @@ func cloudUserRequest(user *url.Userinfo, apiURL, params string) ([]byte, error)
  	return cloudRequest(userID, region, apiURL, params)
  }
  
@@ -644,7 +700,7 @@ index 1e57842..82b075f 100644
  func getCameraURL(url *url.URL) (string, error) {
  	model := url.Query().Get("model")
  
-@@ -173,7 +281,8 @@ func getMissURL(url *url.URL) (string, error) {
+@@ -173,7 +337,8 @@ func getMissURL(url *url.URL) (string, error) {
  		Vendor struct {
  			ID     byte `json:"vendor"`
  			Params struct {
@@ -654,7 +710,7 @@ index 1e57842..82b075f 100644
  			} `json:"vendor_params"`
  		} `json:"vendor"`
  		PublicKey string `json:"public_key"`
-@@ -193,6 +302,19 @@ func getMissURL(url *url.URL) (string, error) {
+@@ -193,6 +358,19 @@ func getMissURL(url *url.URL) (string, error) {
  		query.Set("uid", v.Vendor.Params.UID)
  	}
  
@@ -674,7 +730,7 @@ index 1e57842..82b075f 100644
  	url.RawQuery = query.Encode()
  	return url.String(), nil
  }
-@@ -218,6 +340,531 @@ func wakeUpCamera(url *url.URL) error {
+@@ -218,6 +396,531 @@ func wakeUpCamera(url *url.URL) error {
  	return err
  }
  
@@ -1207,10 +1263,97 @@ index 1e57842..82b075f 100644
  	switch r.Method {
  	case "GET":
 diff --git a/pkg/tutk/conn.go b/pkg/tutk/conn.go
-index e061069..ed06e15 100644
+index e061069..72a35e5 100644
 --- a/pkg/tutk/conn.go
 +++ b/pkg/tutk/conn.go
-@@ -149,6 +149,10 @@ func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
+@@ -59,6 +59,9 @@ type Conn struct {
+ 	addr    *net.UDPAddr
+ 	session Session
+ 
++	remote bool
++	relay  *relayLink
++
+ 	ver    []byte
+ 	err    error
+ 	cmdMu  sync.Mutex
+@@ -73,6 +76,30 @@ func (c *Conn) Read(buf []byte) (n int, err error) {
+ 			return 0, err
+ 		}
+ 
++		if c.remote {
++			// Remote sockets are bound to one peer (or relay node). Ignore
++			// stray datagrams instead of letting them redirect the session.
++			if !sameUDPAddr(c.addr, addr) {
++				continue
++			}
++			msg := decodeRemoteDatagram(buf[:n])
++			if msg == nil || len(msg) > len(buf) {
++				continue
++			}
++			copy(buf, msg)
++			n = len(msg)
++			if c.relay != nil {
++				ok, rerr := c.acceptRelay(buf[:n])
++				if rerr != nil {
++					return 0, rerr
++				}
++				if !ok {
++					continue
++				}
++			}
++			return n, nil
++		}
++
+ 		if string(c.addr.IP) != string(addr.IP) || n < 16 {
+ 			continue // skip messages from another IP
+ 		}
+@@ -89,16 +116,45 @@ func (c *Conn) Read(buf []byte) (n int, err error) {
+ 
+ // Write overwrite net.Conn
+ func (c *Conn) Write(b []byte) (n int, err error) {
++	if c.relay != nil && len(b) >= 14 {
++		pkt := make([]byte, len(b))
++		copy(pkt, b)
++		copy(pkt[8:11], []byte{4, 5, 0x24})
++		pkt[12], pkt[13] = c.relay.id[0], c.relay.id[1]
++		return c.UDPConn.WriteToUDP(TransCodePartial(nil, pkt), c.addr)
++	}
+ 	//log.Printf("-> %x", b)
+ 	return c.UDPConn.WriteToUDP(TransCodePartial(nil, b), c.addr)
+ }
+ 
++// Close ends the session; a relay route is told to release its allocation.
++func (c *Conn) Close() error {
++	if c.relay != nil {
++		_ = c.relayControl(0x14)
++	}
++	return c.UDPConn.Close()
++}
++
++// Route reports how this session reached the camera.
++func (c *Conn) Route() string {
++	if c.relay != nil {
++		return "relay"
++	}
++	if c.remote {
++		return "punch"
++	}
++	return "lan"
++}
++
+ // RemoteAddr overwrite net.Conn
+ func (c *Conn) RemoteAddr() net.Addr {
+ 	return c.addr
+ }
+ 
+ func (c *Conn) Protocol() string {
++	if c.relay != nil {
++		return "tutk+relay"
++	}
+ 	return "tutk+udp"
+ }
+ 
+@@ -149,6 +205,10 @@ func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
  	return c.session.RecvFrameData()
  }
  
@@ -1221,7 +1364,7 @@ index e061069..ed06e15 100644
  func (c *Conn) WritePacket(hdr, payload []byte) error {
  	buf := c.session.SendFrameData(hdr, payload)
  	return c.session.SessionWrite(1, buf)
-@@ -163,6 +167,14 @@ func (c *Conn) Error() error {
+@@ -163,6 +223,14 @@ func (c *Conn) Error() error {
  
  func (c *Conn) worker() {
  	defer c.session.Close()
@@ -1236,6 +1379,912 @@ index e061069..ed06e15 100644
  
  	buf := make([]byte, 1200)
  
+diff --git a/pkg/tutk/remote.go b/pkg/tutk/remote.go
+new file mode 100644
+index 0000000..ed240c1
+--- /dev/null
++++ b/pkg/tutk/remote.go
+@@ -0,0 +1,706 @@
++package tutk
++
++import (
++	"bytes"
++	"context"
++	"crypto/rand"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"net"
++	"time"
++)
++
++// Remote (WAN) TUTK entry for the China region.
++//
++// The camera does not publish a reachable address on the LAN. The cloud
++// vendor reply only carries its P2P uid, so the client asks the regional
++// master directory for rendezvous nodes, asks a node where the camera is
++// currently mapped, punches that UDP endpoint, and falls back to the
++// directory node's extended UDP relay when the direct path stays silent.
++// Every reply is only treated as a transport hint; the MISS login signature
++// is still exchanged end to end afterwards.
++
++const (
++	remoteDirectoryHost = "cn-c-master-xiaomi.kalay.net.cn"
++	remoteDirectoryPort = 10240
++	remoteMaxNodes      = 3
++	remoteMaxUID        = 20
++	remoteDirectRetry   = 550 * time.Millisecond
++)
++
++var remoteDirectoryFallback = [...]string{
++	"114.67.75.42:10240",
++	"47.107.189.8:10240",
++}
++
++// DialRemote connects to a TUTK camera from outside its LAN.
++// forceRelay skips the direct punch attempt and only asks for a relay route.
++func DialRemote(uid string, forceRelay bool) (*Conn, error) {
++	if !validRemoteUID(uid) {
++		return nil, errors.New("tutk: remote invalid uid")
++	}
++
++	udpConn, err := net.ListenUDP("udp4", nil)
++	if err != nil {
++		return nil, fmt.Errorf("tutk: remote socket: %w", err)
++	}
++
++	attempt := &remoteAttempt{
++		sid: newRemoteSID(),
++	}
++	copy(attempt.uid[:], uid)
++
++	c := &Conn{UDPConn: udpConn, remote: true}
++
++	nodes := attempt.queryDirectory(udpConn, resolveRemoteNodes())
++	if len(nodes) == 0 {
++		_ = udpConn.Close()
++		return nil, errors.New("tutk: remote directory timeout")
++	}
++
++	peer, relayNode, rerr := attempt.queryRendezvous(udpConn, nodes)
++	if rerr != nil && isTerminalRemoteError(rerr) {
++		_ = udpConn.Close()
++		return nil, rerr
++	}
++
++	var (
++		version  byte
++		relay    *relayLink
++		peerAddr *net.UDPAddr
++	)
++	if !forceRelay && peer != nil && rerr == nil {
++		ver, replied, perr := attempt.punch(udpConn, peer)
++		if perr == nil {
++			version, peerAddr = ver, peer
++		} else if isTerminalRemoteError(perr) {
++			_ = udpConn.Close()
++			return nil, perr
++		} else if replied {
++			_ = udpConn.Close()
++			return nil, perr
++		}
++	}
++
++	if version == 0 {
++		link, rlerr := attempt.relay(udpConn, relayNode)
++		if rlerr != nil {
++			_ = udpConn.Close()
++			return nil, rlerr
++		}
++		relay, peerAddr, version = link, relayNode, 25
++	}
++
++	c.addr = peerAddr
++
++	if relay != nil {
++		c.relay = relay
++		if err = c.relayAck(); err != nil {
++			_ = udpConn.Close()
++			return nil, fmt.Errorf("tutk: remote relay ack: %w", err)
++		}
++	} else {
++		if _, err = udpConn.WriteToUDP(TransCodePartial(nil, attempt.punchConfirm()), peerAddr); err != nil {
++			_ = udpConn.Close()
++			return nil, fmt.Errorf("tutk: remote punch confirm: %w", err)
++		}
++	}
++
++	c.ver = []byte{version}
++	if version >= 25 {
++		c.session = NewSession25(c, attempt.sid[:])
++	} else {
++		c.session = NewSession16(c, attempt.sid[:])
++	}
++
++	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
++	if err = c.clientStart("Miss", "client"); err != nil {
++		_ = c.Close()
++		return nil, fmt.Errorf("tutk: remote handshake: %w", err)
++	}
++
++	// Bound the MISS login that follows; the producer replaces this deadline.
++	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
++	go c.worker()
++	return c, nil
++}
++
++func validRemoteUID(uid string) bool {
++	if len(uid) == 0 || len(uid) > remoteMaxUID {
++		return false
++	}
++	for i := 0; i < len(uid); i++ {
++		ch := uid[i]
++		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' {
++			continue
++		}
++		return false
++	}
++	return true
++}
++
++func newRemoteSID() (sid [8]byte) {
++	if _, err := rand.Read(sid[:]); err != nil {
++		copy(sid[:], GenSessionID())
++	}
++	return
++}
++
++func isPublicIPv4(ip net.IP) bool {
++	ip4 := ip.To4()
++	if ip4 == nil {
++		return false
++	}
++	a, b, c := ip4[0], ip4[1], ip4[2]
++	switch {
++	case a == 0 || a == 10 || a == 127 || a >= 224:
++		return false
++	case a == 172 && b >= 16 && b <= 31:
++		return false
++	case a == 192 && b == 168:
++		return false
++	case a == 169 && b == 254:
++		return false
++	case a == 100 && b >= 64 && b <= 127:
++		return false
++	case a == 192 && b == 0 && c == 0:
++		return false
++	case a == 192 && b == 88 && c == 99:
++		return false
++	case a == 198 && (b == 18 || b == 19):
++		return false
++	}
++	return true
++}
++
++func resolveRemoteNodes() []*net.UDPAddr {
++	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
++	defer cancel()
++
++	var nodes []*net.UDPAddr
++	seen := map[string]bool{}
++	if addrs, err := net.DefaultResolver.LookupIPAddr(ctx, remoteDirectoryHost+"."); err == nil {
++		for _, entry := range addrs {
++			ip4 := entry.IP.To4()
++			if ip4 == nil || !isPublicIPv4(ip4) {
++				continue
++			}
++			addr := &net.UDPAddr{IP: ip4, Port: remoteDirectoryPort}
++			if key := addr.String(); !seen[key] {
++				seen[key] = true
++				nodes = append(nodes, addr)
++				if len(nodes) == remoteMaxNodes {
++					break
++				}
++			}
++		}
++	}
++	if len(nodes) != 0 {
++		return nodes
++	}
++	for _, text := range remoteDirectoryFallback {
++		addr, err := net.ResolveUDPAddr("udp4", text)
++		if err == nil && isPublicIPv4(addr.IP) {
++			nodes = append(nodes, addr)
++		}
++	}
++	return nodes
++}
++
++func sameUDPAddr(a, b *net.UDPAddr) bool {
++	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
++}
++
++func hasUDPAddr(list []*net.UDPAddr, addr *net.UDPAddr) bool {
++	for _, item := range list {
++		if sameUDPAddr(item, addr) {
++			return true
++		}
++	}
++	return false
++}
++
++func decodeRemoteDatagram(raw []byte) []byte {
++	if len(raw) < 16 || len(raw) > 1500 {
++		return nil
++	}
++	msg := ReverseTransCodeBlob(raw)
++	if len(msg) < 16 || msg[0] != 4 || msg[1] != 2 {
++		return nil
++	}
++	end := 16 + int(binary.LittleEndian.Uint16(msg[4:6]))
++	if end < 16 || end > len(msg) {
++		return nil
++	}
++	if end < len(msg) {
++		// Unparsed tail is only valid on directory replies.
++		if len(msg) < 10 || msg[8] != 8 || msg[9] != 16 {
++			return nil
++		}
++		msg = msg[:end]
++	}
++	return msg
++}
++
++// relayCodeError turns a relay negotiation status into an error the caller can
++// show. Messages are kept free of protocol internals.
++func relayCodeError(code int32) error {
++	switch code {
++	case -5, -8, -4, -6:
++		return errors.New("unavailable")
++	default:
++		return errors.New("denied")
++	}
++}
++
++type remoteAttempt struct {
++	uid [remoteMaxUID]byte
++	sid [8]byte
++}
++
++func remoteTerminalError(msg, uid []byte) error {
++	if len(msg) < 40 || !bytes.Equal(msg[16:36], uid) || msg[9] != 2 {
++		return nil
++	}
++	switch msg[8] {
++	case 0x2e:
++		return errors.New("tutk: remote auth: session rejected by camera")
++	case 0x29:
++		return errors.New("tutk: remote camera asleep")
++	case 0x27:
++		return errors.New("tutk: remote camera offline")
++	}
++	return nil
++}
++
++func isTerminalRemoteError(err error) bool {
++	if err == nil {
++		return false
++	}
++	text := err.Error()
++	return bytes.Contains([]byte(text), []byte("auth:")) ||
++		bytes.Contains([]byte(text), []byte("asleep")) ||
++		bytes.Contains([]byte(text), []byte("offline"))
++}
++
++type remoteReply struct {
++	data    []byte
++	from    *net.UDPAddr
++	replied bool
++}
++
++func (a *remoteAttempt) exchange(udp *net.UDPConn, targets []*net.UDPAddr, payload []byte,
++	timeout time.Duration, accept func(msg []byte, from *net.UDPAddr) (bool, error)) (remoteReply, error) {
++	var out remoteReply
++	if len(targets) == 0 {
++		return out, nil
++	}
++	deadline := time.Now().Add(timeout)
++	buf := make([]byte, 1501)
++	var sends int
++	var lastSend time.Time
++
++	for time.Now().Before(deadline) {
++		now := time.Now()
++		if sends < 3 && (sends == 0 || now.Sub(lastSend) >= remoteDirectRetry) {
++			wire := TransCodePartial(nil, payload)
++			for _, dst := range targets {
++				_, _ = udp.WriteToUDP(wire, dst)
++			}
++			sends++
++			lastSend = now
++		}
++
++		wait := 80 * time.Millisecond
++		if remain := time.Until(deadline); remain < wait {
++			wait = remain
++		}
++		if sends < 3 {
++			if next := time.Until(lastSend.Add(remoteDirectRetry)); next > 0 && next < wait {
++				wait = next
++			}
++		}
++		if wait <= 0 {
++			break
++		}
++		_ = udp.SetReadDeadline(time.Now().Add(wait))
++
++		n, from, err := udp.ReadFromUDP(buf)
++		if err != nil {
++			if ne, ok := err.(net.Error); ok && ne.Timeout() {
++				continue
++			}
++			time.Sleep(10 * time.Millisecond)
++			continue
++		}
++		if !hasUDPAddr(targets, from) {
++			continue
++		}
++		msg := decodeRemoteDatagram(buf[:n])
++		if msg == nil {
++			// A garbled reply still proves this destination is alive; remember
++			// it so a punch failure with answers doesn't silently drop to relay.
++			out.replied = true
++			continue
++		}
++		out.replied = true
++		if err = remoteTerminalError(msg, a.uid[:]); err != nil {
++			return out, err
++		}
++		ok, err := accept(msg, from)
++		if err != nil {
++			return out, err
++		}
++		if ok {
++			out.data = msg
++			out.from = from
++			return out, nil
++		}
++	}
++	return out, nil
++}
++
++// ---- handshake packets ----
++
++func newRemotePacket(kind [3]byte, size int) []byte {
++	pkt := make([]byte, size)
++	pkt[0], pkt[1], pkt[2], pkt[3] = 4, 2, 25, 2
++	binary.LittleEndian.PutUint16(pkt[4:], uint16(size-16))
++	pkt[8], pkt[9], pkt[10] = kind[0], kind[1], kind[2]
++	return pkt
++}
++
++func (a *remoteAttempt) directoryPacket() []byte {
++	pkt := newRemotePacket([3]byte{7, 16, 0x18}, 54)
++	copy(pkt[16:36], a.uid[:])
++	pkt[52] = 6
++	return pkt
++}
++
++func (a *remoteAttempt) rendezvousPacket() []byte {
++	pkt := newRemotePacket([3]byte{3, 2, 0x34}, 112)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[100:108], a.sid[:])
++	pkt[108] = 2
++	return pkt
++}
++
++func (a *remoteAttempt) punchPacket() []byte {
++	pkt := newRemotePacket([3]byte{2, 4, 0x33}, 44)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[36:44], a.sid[:])
++	return pkt
++}
++
++func (a *remoteAttempt) punchConfirm() []byte {
++	pkt := newRemotePacket([3]byte{4, 4, 0x33}, 52)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[36:44], a.sid[:])
++	copy(pkt[48:], []byte{6, 0, 3, 3})
++	return pkt
++}
++
++func (a *remoteAttempt) relayRequestPacket() []byte {
++	pkt := newRemotePacket([3]byte{7, 2, 0x24}, 52)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[36:44], a.sid[:])
++	binary.LittleEndian.PutUint32(pkt[44:], 60)
++	binary.LittleEndian.PutUint32(pkt[48:], 5)
++	return pkt
++}
++
++func (a *remoteAttempt) relaySessionPacket() []byte {
++	pkt := newRemotePacket([3]byte{9, 2, 0x24}, 60)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[36:44], a.sid[:])
++	binary.LittleEndian.PutUint32(pkt[44:], 1)
++	binary.LittleEndian.PutUint32(pkt[48:], 0x03030007)
++	binary.LittleEndian.PutUint32(pkt[52:], 25)
++	return pkt
++}
++
++// ---- handshake replies ----
++
++func remoteCandidate(entry []byte) *net.UDPAddr {
++	if len(entry) < 8 {
++		return nil
++	}
++	port := int(binary.BigEndian.Uint16(entry[2:4]))
++	if port < 1024 {
++		return nil
++	}
++	ip := net.IPv4(entry[4], entry[5], entry[6], entry[7])
++	if !isPublicIPv4(ip) {
++		return nil
++	}
++	return &net.UDPAddr{IP: ip, Port: port}
++}
++
++func parseDirectoryReply(msg, uid []byte) []*net.UDPAddr {
++	if len(msg) < 72 || msg[8] != 8 || msg[9] != 16 || !bytes.Equal(msg[16:36], uid) {
++		return nil
++	}
++	count := int(binary.LittleEndian.Uint16(msg[70:72]))
++	if count < 1 || count > 32 {
++		return nil
++	}
++	rest := msg[72:]
++	seen := map[string]bool{}
++	var out []*net.UDPAddr
++	for i := 0; i < count; i++ {
++		if len(rest) < 4 {
++			return nil
++		}
++		recLen := int(binary.LittleEndian.Uint16(rest[2:4]))
++		if len(rest) < 4+recLen {
++			return nil
++		}
++		body := rest[4 : 4+recLen]
++		kind := rest[0]
++		rest = rest[4+recLen:]
++		if kind != 2 {
++			continue
++		}
++		if recLen == 0 || recLen%16 != 0 {
++			return nil
++		}
++		for off := 0; off < len(body); off += 16 {
++			addr := remoteCandidate(body[off : off+16])
++			if addr == nil {
++				continue
++			}
++			key := addr.String()
++			if !seen[key] && len(out) < remoteMaxNodes {
++				seen[key] = true
++				out = append(out, addr)
++			}
++		}
++	}
++	return out
++}
++
++func parseRendezvousReply(msg, uid, sid []byte) *net.UDPAddr {
++	if len(msg) < 44 || msg[8] != 1 || msg[9] != 3 || msg[10] != 0x43 || !bytes.Equal(msg[16:36], uid) {
++		return nil
++	}
++	if len(msg) > 116 && !bytes.Equal(msg[116:124], sid) {
++		return nil
++	}
++	return remoteCandidate(msg[36:])
++}
++
++func parsePunchReply(msg, uid, sid []byte) (byte, bool) {
++	if len(msg) < 44 || msg[8] != 4 || msg[9] != 4 || msg[10] != 0x33 ||
++		!bytes.Equal(msg[16:36], uid) || !bytes.Equal(msg[36:44], sid) {
++		return 0, false
++	}
++	return msg[2], true
++}
++
++func parseRelayDecision(msg, uid, sid []byte) (int32, bool) {
++	if len(msg) < 48 || msg[9] != 2 || (msg[8] != 6 && msg[8] != 8 && msg[8] != 11) ||
++		!bytes.Equal(msg[16:36], uid) || !bytes.Equal(msg[40:48], sid) {
++		return 0, false
++	}
++	return int32(binary.LittleEndian.Uint32(msg[36:40])), true
++}
++
++func parseRelayAllocation(msg, uid, sid []byte) (id [2]byte, ok, unsupported bool) {
++	if len(msg) < 96 || msg[2] != 25 || msg[8] != 3 || msg[9] != 3 || msg[10] != 0x43 ||
++		!bytes.Equal(msg[16:36], uid) || !bytes.Equal(msg[72:80], sid) {
++		return id, false, false
++	}
++	if binary.LittleEndian.Uint32(msg[88:92]) != 25 || binary.LittleEndian.Uint32(msg[92:96]) != 25 {
++		return id, false, true
++	}
++	if msg[36] == 0 && msg[37] == 0 {
++		return id, false, false
++	}
++	id[0], id[1] = msg[36], msg[37]
++	return id, true, false
++}
++
++// ---- handshake stages ----
++
++func (a *remoteAttempt) queryDirectory(udp *net.UDPConn, masters []*net.UDPAddr) []*net.UDPAddr {
++	var nodes []*net.UDPAddr
++	_, err := a.exchange(udp, masters, a.directoryPacket(), 1500*time.Millisecond,
++		func(msg []byte, _ *net.UDPAddr) (bool, error) {
++			list := parseDirectoryReply(msg, a.uid[:])
++			if len(list) == 0 {
++				return false, nil
++			}
++			nodes = list
++			return true, nil
++		})
++	if err != nil {
++		return nil
++	}
++	return nodes
++}
++
++func (a *remoteAttempt) queryRendezvous(udp *net.UDPConn, nodes []*net.UDPAddr) (*net.UDPAddr, *net.UDPAddr, error) {
++	relayNode := nodes[0]
++	var peer *net.UDPAddr
++	reply, err := a.exchange(udp, nodes, a.rendezvousPacket(), 1600*time.Millisecond,
++		func(msg []byte, from *net.UDPAddr) (bool, error) {
++			addr := parseRendezvousReply(msg, a.uid[:], a.sid[:])
++			if addr == nil {
++				return false, nil
++			}
++			peer = addr
++			relayNode = from
++			return true, nil
++		})
++	if err != nil {
++		return nil, relayNode, err
++	}
++	if peer == nil && reply.replied {
++		return nil, relayNode, errors.New("tutk: remote rendezvous invalid reply")
++	}
++	return peer, relayNode, nil
++}
++
++func (a *remoteAttempt) punch(udp *net.UDPConn, peer *net.UDPAddr) (byte, bool, error) {
++	var version byte
++	reply, err := a.exchange(udp, []*net.UDPAddr{peer}, a.punchPacket(), 1900*time.Millisecond,
++		func(msg []byte, _ *net.UDPAddr) (bool, error) {
++			ver, ok := parsePunchReply(msg, a.uid[:], a.sid[:])
++			if !ok {
++				return false, nil
++			}
++			version = ver
++			return true, nil
++		})
++	if err != nil {
++		return 0, reply.replied, err
++	}
++	if version == 0 {
++		if reply.replied {
++			return 0, true, errors.New("tutk: remote punch invalid reply")
++		}
++		return 0, false, errors.New("tutk: remote punch timeout")
++	}
++	return version, true, nil
++}
++
++func (a *remoteAttempt) relay(udp *net.UDPConn, node *net.UDPAddr) (*relayLink, error) {
++	targets := []*net.UDPAddr{node}
++	var granted bool
++	reply, err := a.exchange(udp, targets, a.relayRequestPacket(), 2*time.Second,
++		func(msg []byte, _ *net.UDPAddr) (bool, error) {
++			code, ok := parseRelayDecision(msg, a.uid[:], a.sid[:])
++			if !ok || code == -7 {
++				return false, nil
++			}
++			if code == 0 {
++				granted = true
++				return true, nil
++			}
++			return false, relayCodeError(code)
++		})
++	if err != nil {
++		return nil, fmt.Errorf("tutk: remote relay: %w", err)
++	}
++	if !granted {
++		if reply.replied {
++			return nil, errors.New("tutk: remote relay: pending")
++		}
++		return nil, errors.New("tutk: remote relay: timeout")
++	}
++
++	var link *relayLink
++	_, err = a.exchange(udp, targets, a.relaySessionPacket(), 1700*time.Millisecond,
++		func(msg []byte, _ *net.UDPAddr) (bool, error) {
++			if code, ok := parseRelayDecision(msg, a.uid[:], a.sid[:]); ok {
++				if code == 0 || code == -7 {
++					return false, nil
++				}
++				return false, relayCodeError(code)
++			}
++			id, ok, unsupported := parseRelayAllocation(msg, a.uid[:], a.sid[:])
++			if unsupported {
++				return false, errors.New("unsupported session version")
++			}
++			if !ok {
++				return false, nil
++			}
++			link = &relayLink{id: id}
++			copy(link.sid[:], a.sid[:])
++			copy(link.uid[:], a.uid[:])
++			return true, nil
++		})
++	if err != nil {
++		return nil, fmt.Errorf("tutk: remote relay: %w", err)
++	}
++	if link == nil {
++		return nil, errors.New("tutk: remote relay: no allocation")
++	}
++	return link, nil
++}
++
++// ---- relay transport ----
++
++type relayLink struct {
++	id  [2]byte
++	sid [8]byte
++	uid [remoteMaxUID]byte
++}
++
++func (c *Conn) relayAck() error {
++	if c.relay == nil {
++		return nil
++	}
++	pkt := make([]byte, 44)
++	pkt[0], pkt[1], pkt[2], pkt[3] = 4, 2, 25, 2
++	binary.LittleEndian.PutUint16(pkt[4:], 28)
++	copy(pkt[8:11], []byte{12, 3, 0x24})
++	copy(pkt[12:14], c.relay.id[:])
++	copy(pkt[16:36], c.relay.uid[:])
++	copy(pkt[36:44], c.relay.sid[:])
++	_, err := c.UDPConn.WriteToUDP(TransCodePartial(nil, pkt), c.addr)
++	return err
++}
++
++func (c *Conn) relayControl(kind byte) error {
++	if c.relay == nil {
++		return nil
++	}
++	pkt := make([]byte, 24)
++	pkt[0], pkt[1], pkt[2], pkt[3] = 4, 2, 25, 0x0a
++	binary.LittleEndian.PutUint16(pkt[4:], 8)
++	copy(pkt[8:11], []byte{kind, 5, 0x24})
++	copy(pkt[12:14], c.relay.id[:])
++	copy(pkt[16:24], c.relay.sid[:])
++	_, err := c.UDPConn.WriteToUDP(TransCodePartial(nil, pkt), c.addr)
++	return err
++}
++
++// acceptRelay validates one decoded datagram from the relay and turns the
++// relay envelope back into the regular session header before the caller sees it.
++func (c *Conn) acceptRelay(msg []byte) (bool, error) {
++	r := c.relay
++	if r == nil || len(msg) < 24 || msg[2] != 25 || msg[3]&0x0c != 8 ||
++		msg[9] != 5 || msg[10] != 0x42 || msg[12] != r.id[0] || msg[13] != r.id[1] {
++		return false, nil
++	}
++	switch msg[8] {
++	case 3:
++		if len(msg) > 28 && (msg[14] < 2 || (msg[14] == 5 && len(msg) == 48)) &&
++			msg[15]&3 == 0 && binary.LittleEndian.Uint32(msg[16:20]) == 12 &&
++			bytes.Equal(msg[20:28], r.sid[:]) {
++			copy(msg[8:11], []byte{8, 4, 0x12})
++			return true, nil
++		}
++	case 0x23:
++		if len(msg) >= 24 && bytes.Equal(msg[16:24], r.sid[:]) {
++			_ = c.relayControl(0x24)
++		}
++	case 0x13:
++		if len(msg) >= 24 && bytes.Equal(msg[16:24], r.sid[:]) {
++			return false, errors.New("tutk: relay session closed")
++		}
++	}
++	return false, nil
++}
+diff --git a/pkg/tutk/remote_test.go b/pkg/tutk/remote_test.go
+new file mode 100644
+index 0000000..032367d
+--- /dev/null
++++ b/pkg/tutk/remote_test.go
+@@ -0,0 +1,187 @@
++package tutk
++
++import (
++	"encoding/binary"
++	"net"
++	"testing"
++)
++
++func testUID() []byte {
++	uid := make([]byte, remoteMaxUID)
++	copy(uid, "FIXTURE-UID")
++	return uid
++}
++
++func testSID() []byte {
++	return []byte{1, 2, 3, 4, 5, 6, 7, 8}
++}
++
++func TestRemoteDatagramRoundTrip(t *testing.T) {
++	pkt := newRemotePacket([3]byte{7, 16, 0x18}, 54)
++	wire := TransCodePartial(nil, pkt)
++	msg := decodeRemoteDatagram(wire)
++	if msg == nil || len(msg) != len(pkt) {
++		t.Fatalf("round trip failed: %v", msg)
++	}
++
++	// Prefix-mode replies only encrypt the header and the next 48 bytes;
++	// the tail stays on the wire and decoding must keep it intact.
++	tail := make([]byte, 40)
++	for i := range tail {
++		tail[i] = byte(i + 1)
++	}
++	plain := make([]byte, 64+len(tail))
++	copy(plain, pkt)
++	plain[8], plain[9], plain[10] = 8, 16, 0x18
++	binary.LittleEndian.PutUint16(plain[4:], uint16(len(plain)-16))
++	plain[3] |= 1
++	copy(plain[64:], tail)
++	prefixWire := TransCodePartial(nil, plain[:64])
++	prefixWire = append(prefixWire, tail...)
++	msg = decodeRemoteDatagram(prefixWire)
++	if msg == nil || len(msg) != len(plain) {
++		t.Fatalf("prefix round trip failed: %v", msg)
++	}
++	for i, b := range tail {
++		if msg[64+i] != b {
++			t.Fatalf("tail byte %d changed: %x", i, msg[64+i])
++		}
++	}
++
++	// Directory replies may carry padding beyond the declared length.
++	padded := newRemotePacket([3]byte{8, 16, 0x00}, 72)
++	padded[10] = 0x43
++	padded = append(padded, make([]byte, 32)...)
++	msg = decodeRemoteDatagram(TransCodePartial(nil, padded))
++	if msg == nil || len(msg) != 72 {
++		t.Fatalf("padded directory reply not trimmed: %v", msg)
++	}
++}
++
++func TestDirectoryReplyParser(t *testing.T) {
++	uid := testUID()
++	msg := make([]byte, 72+4+32)
++	copy(msg[:4], []byte{4, 2, 25, 0x0a})
++	binary.LittleEndian.PutUint16(msg[4:], uint16(len(msg)-16))
++	msg[8], msg[9] = 8, 16
++	copy(msg[16:36], uid)
++	binary.LittleEndian.PutUint16(msg[70:], 1)
++	msg[72] = 2
++	binary.LittleEndian.PutUint16(msg[74:], 32)
++	// Entry 0: public address 113.12.34.56:20000
++	entry := msg[76:]
++	binary.BigEndian.PutUint16(entry[2:4], 20000)
++	copy(entry[4:8], []byte{113, 12, 34, 56})
++	// Entry 1: private address must be filtered out
++	entry = msg[76+16:]
++	binary.BigEndian.PutUint16(entry[2:4], 20001)
++	copy(entry[4:8], []byte{192, 168, 1, 5})
++
++	nodes := parseDirectoryReply(msg, uid)
++	if len(nodes) != 1 || nodes[0].String() != "113.12.34.56:20000" {
++		t.Fatalf("unexpected nodes: %v", nodes)
++	}
++}
++
++func TestRendezvousAndPunchReplyParsers(t *testing.T) {
++	uid, sid := testUID(), testSID()
++	msg := make([]byte, 96)
++	msg[2] = 25
++	msg[8], msg[9], msg[10] = 1, 3, 0x43
++	copy(msg[16:36], uid)
++	binary.BigEndian.PutUint16(msg[38:40], 30000)
++	copy(msg[40:44], []byte{114, 67, 75, 42})
++	addr := parseRendezvousReply(msg, uid, sid)
++	if addr == nil || addr.String() != "114.67.75.42:30000" {
++		t.Fatalf("unexpected rendezvous: %v", addr)
++	}
++
++	msg = make([]byte, 52)
++	msg[2] = 25
++	msg[8], msg[9], msg[10] = 4, 4, 0x33
++	copy(msg[16:36], uid)
++	copy(msg[36:44], sid)
++	ver, ok := parsePunchReply(msg, uid, sid)
++	if !ok || ver != 25 {
++		t.Fatalf("unexpected punch reply: %v %v", ver, ok)
++	}
++	copy(msg[36:44], []byte{9, 9, 9, 9, 9, 9, 9, 9})
++	if _, ok = parsePunchReply(msg, uid, sid); ok {
++		t.Fatal("punch reply with a foreign sid must be rejected")
++	}
++}
++
++func TestRelayDecisionAndAllocationParsers(t *testing.T) {
++	uid, sid := testUID(), testSID()
++	msg := make([]byte, 48)
++	msg[8], msg[9] = 6, 2
++	copy(msg[16:36], uid)
++	binary.LittleEndian.PutUint32(msg[36:40], 0xfffffff9) // -7 pending
++	copy(msg[40:48], sid)
++	code, ok := parseRelayDecision(msg, uid, sid)
++	if !ok || code != -7 {
++		t.Fatalf("unexpected decision: %v %v", code, ok)
++	}
++
++	alloc := make([]byte, 96)
++	alloc[2] = 25
++	alloc[8], alloc[9], alloc[10] = 3, 3, 0x43
++	copy(alloc[16:36], uid)
++	alloc[36], alloc[37] = 0x12, 0x34
++	copy(alloc[72:80], sid)
++	binary.LittleEndian.PutUint32(alloc[88:92], 25)
++	binary.LittleEndian.PutUint32(alloc[92:96], 25)
++	id, ok, unsupported := parseRelayAllocation(alloc, uid, sid)
++	if !ok || unsupported || id != [2]byte{0x12, 0x34} {
++		t.Fatalf("unexpected allocation: %x %v %v", id, ok, unsupported)
++	}
++	binary.LittleEndian.PutUint32(alloc[92:96], 16)
++	if _, _, unsupported = parseRelayAllocation(alloc, uid, sid); !unsupported {
++		t.Fatal("mismatched relay session version must be unsupported")
++	}
++}
++
++func TestRelayEnvelopeAcceptedAndRewritten(t *testing.T) {
++	uid, sid := testUID(), testSID()
++	c := &Conn{relay: &relayLink{id: [2]byte{0x12, 0x34}, sid: [8]byte(sid)}}
++	copy(c.relay.uid[:], uid)
++
++	// A relayed channel-0 session packet carries the 12 marker and full sid.
++	pkt := make([]byte, 48)
++	pkt[2] = 25
++	pkt[3] = 0x0a
++	pkt[8] = 3
++	pkt[9], pkt[10] = 5, 0x42
++	pkt[12], pkt[13] = 0x12, 0x34
++	pkt[14] = 0
++	binary.LittleEndian.PutUint32(pkt[16:20], 12)
++	copy(pkt[20:28], sid)
++	ok, err := c.acceptRelay(pkt)
++	if err != nil || !ok {
++		t.Fatalf("envelope rejected: %v %v", ok, err)
++	}
++	if pkt[8] != 8 || pkt[9] != 4 || pkt[10] != 0x12 {
++		t.Fatalf("header not rewritten: %x", pkt[8:11])
++	}
++
++	// A foreign allocation id must never reach the session layer.
++	foreign := append([]byte(nil), pkt...)
++	foreign[12], foreign[13] = 0x99, 0x99
++	if ok, _ = c.acceptRelay(foreign); ok {
++		t.Fatal("foreign relay id accepted")
++	}
++}
++
++func TestRemoteUIDValidation(t *testing.T) {
++	if !validRemoteUID("A1b2-C3d4") {
++		t.Fatal("valid uid rejected")
++	}
++	for _, bad := range []string{"", "has space", "123456789012345678901", "abc$"} {
++		if validRemoteUID(bad) {
++			t.Fatalf("bad uid accepted: %q", bad)
++		}
++	}
++	if !isPublicIPv4(net.ParseIP("113.12.34.56")) || isPublicIPv4(net.ParseIP("198.18.1.1")) {
++		t.Fatal("public address filtering is wrong")
++	}
++}
+\ No newline at end of file
 diff --git a/pkg/tutk/session16.go b/pkg/tutk/session16.go
 index 5344bdb..37fcf62 100644
 --- a/pkg/tutk/session16.go
@@ -1848,7 +2897,7 @@ index 0000000..70b5c2c
 +	}
 +}
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..ec232d9 100644
+index 3113632..c7db98e 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
 @@ -4,10 +4,17 @@ import (
@@ -1869,7 +2918,7 @@ index 3113632..ec232d9 100644
  	"time"
  
  	"github.com/AlexxIT/go2rtc/pkg/tutk"
-@@ -55,7 +62,49 @@ func NewClient(rawURL string) (*Client, error) {
+@@ -55,9 +62,57 @@ func NewClient(rawURL string) (*Client, error) {
  	var conn Conn
  	switch s := query.Get("vendor"); s {
  	case "cs2":
@@ -1918,9 +2967,18 @@ index 3113632..ec232d9 100644
 +			conn, err = cs2.Dial(u.Host, query.Get("transport"))
 +		}
  	case "tutk":
- 		conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
+-		conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
++		// Remote request: ask the CN directory where the camera is mapped,
++		// punch that endpoint, and fall back to the extended UDP relay.
++		if p := query.Get("p2p"); p == "cloud" || p == "relay" {
++			conn, err = tutk.DialRemote(query.Get("uid"), p == "relay")
++		} else {
++			conn, err = tutk.Dial(u.Host, query.Get("uid"), "Miss", "client")
++		}
  	default:
-@@ -72,13 +121,100 @@ func NewClient(rawURL string) (*Client, error) {
+ 		err = fmt.Errorf("miss: unsupported vendor %s", s)
+ 	}
+@@ -72,13 +127,106 @@ func NewClient(rawURL string) (*Client, error) {
  		return nil, err
  	}
  
@@ -1936,12 +2994,17 @@ index 3113632..ec232d9 100644
 +		}
 +		fmt.Printf("cs2: authenticated route=%s\n", route)
 +	}
++	if tc, ok := conn.(*tutk.Conn); ok && query.Get("p2p") != "" {
++		fmt.Printf("tutk: authenticated route=%s\n", tc.Route())
++	}
 +
 +	id := query.Get("did") // the recordings cache key: the camera (the app knows its did)
 +	if id == "" {
 +		id = query.Get("uid")
 +	}
-+	client := &Client{Conn: conn, key: key, model: model, uid: id}
++	// [MiHomeHub] subdid: battery cameras behind an indoor hub (mxiang.camera.mwc10 +
++	// mxc11) have no IP of their own; the hub selects the camera by this DID.
++	client := &Client{Conn: conn, key: key, model: model, uid: id, subdid: query.Get("subdid")}
 +	client.startCommandLoop()
 +	client.startRDTLoop()
 +	return client, nil
@@ -2011,9 +3074,12 @@ index 3113632..ec232d9 100644
  
  type Client struct {
  	Conn
- 	key   []byte
- 	model string
-+	uid   string // the camera's did (or P2P id): the recordings cache key
+-	key   []byte
+-	model string
++	key    []byte
++	model  string
++	uid    string // the camera's did (or P2P id): the recordings cache key
++	subdid string // [MiHomeHub] camera DID behind a hub (mxiang.camera.mwc10)
 +
 +	reqMu     sync.Mutex
 +	rdtMu     sync.Mutex  // one RDT request at a time
@@ -2022,7 +3088,7 @@ index 3113632..ec232d9 100644
  }
  
  const (
-@@ -101,6 +237,8 @@ const (
+@@ -101,6 +249,8 @@ const (
  	cmdDevInfoRes        = 0x111
  	cmdMotorReq          = 0x112
  	cmdMotorRes          = 0x113
@@ -2031,7 +3097,38 @@ index 3113632..ec232d9 100644
  	cmdEncoded           = 0x1001
  )
  
-@@ -193,6 +331,261 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+@@ -145,6 +295,19 @@ const (
+ )
+ 
+ func (c *Client) StartMedia(channel, quality, audio string) error {
++	if audio == "" {
++		audio = "1"
++	}
++
++	// [MiHomeHub] Battery cameras behind a hub: the hub accepts the MISS session
++	// under its own DID and selects the camera through `subdid` in VIDEO_START.
++	// Without it the hub replies "VIDEO_START command format illegal".
++	if c.subdid != "" {
++		data := binary.BigEndian.AppendUint32(nil, cmdVideoStart)
++		data = fmt.Appendf(data, `{"enableaudio":%s,"subdid":"%s"}`, audio, c.subdid)
++		return c.WriteCommand(data)
++	}
++
+ 	switch c.model {
+ 	case ModelDafang, ModelXiaofang:
+ 		var q, a byte
+@@ -179,10 +342,6 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+ 		quality = "0"
+ 	}
+ 
+-	if audio == "" {
+-		audio = "1"
+-	}
+-
+ 	data := binary.BigEndian.AppendUint32(nil, cmdVideoStart)
+ 	switch channel {
+ 	case "", "0":
+@@ -193,8 +352,266 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
  	return c.WriteCommand(data)
  }
  
@@ -2292,8 +3389,13 @@ index 3113632..ec232d9 100644
 +
  func (c *Client) StopMedia() error {
  	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
++	if c.subdid != "" {
++		data = fmt.Appendf(data, `{"videoquality":0,"enableaudio":0,"subdid":"%s"}`, c.subdid)
++	}
  	return c.WriteCommand(data)
-@@ -203,17 +596,42 @@ func (c *Client) StartAudio() error {
+ }
+ 
+@@ -203,17 +620,42 @@ func (c *Client) StartAudio() error {
  	return c.WriteCommand(data)
  }
  
@@ -4527,7 +5629,7 @@ index 0000000..e8299bf
 +	return out, true
 +}
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index dcea284..a617700 100644
+index dcea284..2bf2925 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
 @@ -26,7 +26,17 @@ func Dial(rawURL string) (core.Producer, error) {
@@ -4571,7 +5673,7 @@ index dcea284..a617700 100644
  func probe(client *Client, audio bool) ([]*core.Media, error) {
  	_ = client.SetDeadline(time.Now().Add(15 * time.Second))
  
-@@ -198,6 +223,16 @@ func (p *Producer) Stop() error {
+@@ -198,6 +223,22 @@ func (p *Producer) Stop() error {
  	return p.Connection.Stop()
  }
  
@@ -4583,6 +5685,12 @@ index dcea284..a617700 100644
 +// Zoom sets the lens zoom behind this producer over its live session (value = zoom ×10).
 +func (p *Producer) Zoom(value int) error {
 +	return p.client.Zoom(value)
++}
++
++// CommandExchange sends an arbitrary MISS command over this producer's live session and
++// collects its answers (used by the motor feedback endpoint: 0x112 in, 0x113 out).
++func (p *Producer) CommandExchange(code uint32, payload []byte, timeout time.Duration) ([]CommandAnswer, error) {
++	return p.client.CommandExchange(code, payload, timeout)
 +}
 +
  // TimeToRTP convert time in milliseconds to RTP time

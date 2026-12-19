@@ -127,4 +127,47 @@ public class AutomationGroupingTests
 
         Assert.Equal("次卧门口单键", AutomationGrouping.SortName(scene));
     }
+
+    private static SceneActionItem ActionTo(string did) => new()
+    {
+        Payload = new SceneActionPayload { Did = did }
+    };
+
+    private static System.Func<string?, MijiaDevice?> Lookup(params (string Did, string Room)[] devices)
+    {
+        var map = devices.ToDictionary(d => d.Did, d => d.Room);
+        return did => did != null && map.TryGetValue(did, out var room)
+            ? new MijiaDevice { Did = did, RoomName = room }
+            : null;
+    }
+
+    [Fact]
+    public void RoomOf_PrefersTriggerDeviceRoom()
+    {
+        var scene = Scene("客厅有人开阳台灯", DeviceTrigger("人体传感器", did: "2002"));
+        scene.Action = new SceneActionGroup { Actions = { ActionTo("3003") } };
+
+        var room = AutomationGrouping.RoomOf(scene, Lookup(("2002", "客厅"), ("3003", "阳台")));
+
+        Assert.Equal("客厅", room);
+    }
+
+    [Fact]
+    public void RoomOf_TimerFallsBackToActionDeviceRoom()
+    {
+        var scene = Scene("每天 08:00 开窗帘", Timer("0 0 8 * * *"));
+        scene.Action = new SceneActionGroup { Actions = { ActionTo("3003") } };
+
+        var room = AutomationGrouping.RoomOf(scene, Lookup(("3003", "主卧")));
+
+        Assert.Equal("主卧", room);
+    }
+
+    [Fact]
+    public void RoomOf_NoDeviceGoesToUnassigned()
+    {
+        var scene = Scene("语音播报", UserTrigger("语音"));
+
+        Assert.Equal(AutomationGrouping.NoRoom, AutomationGrouping.RoomOf(scene, Lookup()));
+    }
 }

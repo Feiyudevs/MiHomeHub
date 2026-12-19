@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { Bounds, PlanDevice, PlanDocument, PlanFurniture } from './types';
+import type { Bounds, PlanDevice, PlanDocument, PlanFurniture, PlanPoint } from './types';
 import { Materials } from './materials';
 import {
   buildBase,
@@ -17,6 +17,26 @@ import { DeviceLayer } from './devices';
 import { CurtainSystem, type CurtainCommand } from './curtains';
 import { worldSizeForPixels } from './screen';
 import { RoomLightMap } from './lightmap';
+import { rectContains, roomRectAround } from './roomBounds';
+
+interface LightSpace {
+  name: string;
+  x: number;
+  z: number;
+  contains: (x: number, z: number) => boolean;
+}
+
+function pointInPolygon(points: PlanPoint[], x: number, z: number): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const xi = points[i].X;
+    const zi = points[i].Y;
+    const xj = points[j].X;
+    const zj = points[j].Y;
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
 
 /** 房间名在屏幕上的目标高度（CSS 像素），不随视角远近缩放；压小一号，别抢设备的视觉重心。 */
 const ROOM_LABEL_PIXELS = 24;
@@ -39,7 +59,9 @@ export interface RoomLabelInfo {
 export interface ViewerCallbacks {
   onDeviceHover?: (device: PlanDevice | null, clientX: number, clientY: number) => void;
   onDeviceChange?: (device: PlanDevice) => void;
-  /** 点设备控件：场景不直接翻转，交给页面按品类弹对应的快捷面板。 */
+  /** 左键点设备控件：交给页面判断有没有直接开关（有就开关，没有就弹菜单）。 */
+  onDeviceClick?: (device: PlanDevice, clientX: number, clientY: number) => void;
+  /** 右键点设备控件：一律弹出快捷面板。 */
   onDeviceMenu?: (device: PlanDevice, clientX: number, clientY: number) => void;
   /** 悬停房间名：页面借这枚回调贴出「点击聚焦」的小提示；null 表示移开。 */
   onLabelHover?: (label: RoomLabelInfo | null, clientX: number, clientY: number) => void;
@@ -79,6 +101,8 @@ export class FloorplanViewer {
    * 缓存一份，每次 load 完重新落一遍——否则进 3D 时画面会停在户型文件里存的旧灯态。
    */
   private deviceStateCache: Record<string, boolean> = {};
+  /** 真机当前亮着灯的房间名：没绑点位 / 只绑了一部分灯的房间也靠它点亮。 */
+  private roomLightNames: string[] = [];
   private warmGroup: THREE.Group | null = null;
   private rooms: RoomVisual[] = [];
   private roomPickables: THREE.Object3D[] = [];
@@ -475,6 +499,12 @@ export class FloorplanViewer {
     this.curtains?.setStates(states);
     // 房间暖光跟着灯的真机状态走：灯灭只留环境光。
     this.refreshWarmPools();
+    this.refreshRoomLighting();
+  }
+
+  /** 宿主推来的真机亮灯房间名：3D 里没绑点位 / 只绑了部分灯的整间房也点亮。 */
+  setRoomLights(names: string[]): void {
+    this.roomLightNames = Array.isArray(names) ? names.filter((n) => typeof n === 'string') : [];
     this.refreshRoomLighting();
   }
 
@@ -1094,17 +1124,100 @@ export class FloorplanViewer {
   }
 
   /**
+   * 和页面左下角房间列表同一套分间规则：有独立命名的房间就按房间多边形，
+   * 只有房间名标签（整套房一个多边形）就按标签位置 + 最近墙体围出的矩形。
+   */
+  private collectLightSpaces(): LightSpace[] {
+    const plan = this.plan;
+    if (!plan) return [];
+    const labels = (plan.RoomLabels ?? []).filter((label) => (label.Text || '').trim());
+    const namedRooms = this.rooms.filter((room) => (room.spec.Name || '').trim());
+    if (labels.length >= 2 && namedRooms.length < 2) {
+      return labels.map((label) => {
+        const rect = roomRectAround(plan.Walls ?? [], label.X, label.Y);
+        return {
+          name: label.Text.trim(),
+          x: label.X,
+          z: label.Y,
+          contains: (x: number, z: number) => rectContains(rect, x, z, 0.35),
+        };
+      });
+    }
+    return namedRooms.map((room) => {
+      const polygon = room.spec.Polygon ?? [];
+      return {
+        name: room.spec.Name.trim(),
+        x: room.center.x,
+        z: room.center.z,
+        contains: (x: number, z: number) =>
+          polygon.length >= 3
+            ? pointInPolygon(polygon, x, z)
+            : x >= room.bbox.min.x - 0.35 &&
+              x <= room.bbox.max.x + 0.35 &&
+              z >= room.bbox.min.z - 0.35 &&
+              z <= room.bbox.max.z + 0.35,
+      };
+    });
+  }
+
+  /**
    * 开灯联动：房间亮起来交给真实的点光源 + 阴影（墙会把光挡住），
    * 这里只负责把多房间户型的整屋地面点亮、并把家具还原成夜间基色。
    */
   private refreshRoomLighting(): void {
-    const lamps: Array<{ x: number; z: number }> = [];
+    const litPoints: Array<{ x: number; z: number }> = [];
     for (const device of this.plan?.Devices ?? []) {
       if (device.Icon !== 'Light' || !device.IsOn) continue;
-      lamps.push({ x: device.X, z: device.Y });
+      litPoints.push({ x: device.X, z: device.Y });
+    }
+    const lamps: Array<{ x: number; z: number }> = [...litPoints];
+    const areaZones: Array<{
+      x: number;
+      z: number;
+      w: number;
+      h: number;
+      points?: Array<{ x: number; z: number }>;
+    }> = [];
+    // 真机房间的灯亮着，但这点位没绑灯 / 绑的灯没开：按房间名让它亮起来。
+    // 编辑器里划过区域的房间直接按区域铺亮（能区分开放式客餐厅 / 厨房）；
+    // 没划过区域的仍按房间名找空间、在中心补一盏虚拟灯，已经有点位亮着的房间不重复加。
+    if (this.roomLightNames.length > 0) {
+      const litRooms = new Set(this.roomLightNames.map((n) => n.trim()).filter(Boolean));
+      if (litRooms.size > 0) {
+        const areasByName = new Map<
+          string,
+          Array<{ x: number; y: number; w: number; h: number; points?: Array<{ x: number; z: number }> }>
+        >();
+        for (const area of this.plan?.RoomAreas ?? []) {
+          const key = area.Name.trim();
+          if (!key) continue;
+          const list = areasByName.get(key) ?? [];
+          const pts = area.Points ?? [];
+          list.push({
+            x: area.X,
+            y: area.Y,
+            w: area.W,
+            h: area.H,
+            points: pts.length >= 3 ? pts.map((p) => ({ x: p.X, z: p.Y })) : undefined,
+          });
+          areasByName.set(key, list);
+        }
+        const handledByArea = new Set<string>();
+        for (const name of litRooms) {
+          const list = areasByName.get(name);
+          if (!list || !list.length) continue;
+          handledByArea.add(name);
+          for (const a of list) areaZones.push({ x: a.x, z: a.y, w: a.w, h: a.h, points: a.points });
+        }
+        for (const space of this.collectLightSpaces()) {
+          if (!litRooms.has(space.name) || handledByArea.has(space.name)) continue;
+          if (litPoints.some((p) => space.contains(p.x, p.z))) continue;
+          lamps.push({ x: space.x, z: space.z });
+        }
+      }
     }
     // 地面暖光由光贴图按每盏灯的圆形范围和墙体阻挡来画，不再整间房一刀切点亮。
-    this.lightMap?.update(this.night ? lamps : []);
+    this.lightMap?.update(this.night ? lamps : [], this.night ? areaZones : []);
     for (const room of this.rooms) {
       room.warmMaterial.userData.target = 0;
     }
@@ -1539,6 +1652,8 @@ export class FloorplanViewer {
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
     this.canvas.addEventListener('pointerleave', this.onPointerLeave);
+    // 右键用来弹设备菜单 / 平移视角，不弹浏览器默认右键菜单
+    this.canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   }
 
   private onResize = (): void => this.resize();
@@ -1588,15 +1703,14 @@ export class FloorplanViewer {
 
   private onPointerUp = (event: PointerEvent): void => {
     this.canvas.classList.remove('dragging');
-    if (!this.down || this.down.button !== 0 || event.button !== 0) {
-      this.down = null;
-      return;
-    }
-    const dx = event.clientX - this.down.x;
-    const dy = event.clientY - this.down.y;
+    const down = this.down;
     this.down = null;
+    if (!down || down.button !== event.button) return;
+    const dx = event.clientX - down.x;
+    const dy = event.clientY - down.y;
     if (Math.hypot(dx, dy) > 5) return;
-    this.handleClick(event.clientX, event.clientY);
+    if (event.button === 0) this.handleClick(event.clientX, event.clientY);
+    else if (event.button === 2) this.handleContextMenu(event.clientX, event.clientY);
   };
 
   private onPointerLeave = (): void => {
@@ -1613,9 +1727,8 @@ export class FloorplanViewer {
   private handleClick(x: number, y: number): void {
     const hit = this.pick(x, y);
     if (hit.device) {
-      // 点任何控制器都弹它的快捷面板：不同品类面板不一样（灯光调亮度色温、空调调温度模式、
-      // 开关只给总开关、窗帘仍走分层控制卡），由页面按宿主推来的品类描述铺控件。
-      this.callbacks.onDeviceMenu?.(hit.device, x, y);
+      // 左键点控制器：有直接开关的当场开关，没有的直接开关的由页面弹快捷面板。
+      this.callbacks.onDeviceClick?.(hit.device, x, y);
       this.updateHover(x, y);
       return;
     }
@@ -1627,6 +1740,14 @@ export class FloorplanViewer {
     }
     // 房子外围的空白：单击回到默认全景，作为随时退出的入口。
     if (!this.hitHouse(x, y)) this.focusRoom(null);
+  }
+
+  private handleContextMenu(x: number, y: number): void {
+    const hit = this.pick(x, y);
+    if (!hit.device) return;
+    // 右键控制器一律弹快捷面板（灯调亮度、空调调温度等），不管它有没有直接开关。
+    this.callbacks.onDeviceMenu?.(hit.device, x, y);
+    this.updateHover(x, y);
   }
 
   private updateHover(x: number, y: number): void {
@@ -1813,7 +1934,7 @@ function buildWarmPools(plan: PlanDocument): THREE.Group {
   // 只挑最大的一张床当主卧焦点：参考图里整屋只有一间房是亮的，两间同时暖会散掉。
   const beds = plan.Furniture.filter((f) => f.Kind === 'Bed')
     .sort((a, b) => b.W * b.D - a.W * a.D)
-    .slice(0, 1);  const lampKinds = new Set(['PendantLamp', 'FloorLamp', 'TableLamp']);
+    .slice(0, 1);  const lampKinds = new Set(['PendantLamp', 'FloorLamp', 'TableLamp', 'CeilingLamp']);
   const lamps = plan.Furniture.filter((f) => lampKinds.has(f.Kind))
     .map((f) => {
       const x = f.X + f.W / 2;
@@ -1827,11 +1948,12 @@ function buildWarmPools(plan: PlanDocument): THREE.Group {
     .sort((a, b) => a.toBed - b.toBed)
     .slice(0, 2);
   for (const lamp of lamps) {
-    // 吊灯是整间的主光，落地灯 / 台灯只照自己脚下一圈
-    const tight = lamp.kind !== 'PendantLamp';
+    // 吊灯 / 吸顶灯是整间的主光，落地灯 / 台灯只照自己脚下一圈
+    const main = lamp.kind === 'PendantLamp' || lamp.kind === 'CeilingLamp';
+    const tight = !main;
     add(lamp.x, lamp.z, 'lamp', tight ? 1.9 : 3.4, {
       tight,
-      y: lamp.kind === 'TableLamp' ? 0.9 : 1.4,
+      y: lamp.kind === 'TableLamp' ? 0.9 : main ? 2.3 : 1.4,
     });
   }
 

@@ -50,6 +50,19 @@ internal static class ProbeLauncher
 
         // 单台设备 MIoT 规格探针（只读）：落盘设备级 getspec 原始 JSON，逐服务打印 siid 与属性，
         // 用来核对多电机窗帘（前后双排）到底有几个 curtain 服务、服务名怎么写的。
+        var ptzp = Array.FindIndex(args, a => a.Equals("--camera-ptz-probe", StringComparison.OrdinalIgnoreCase));
+        if (ptzp >= 0)
+        {
+            var rest = args.Skip(ptzp + 1).Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+            var did = rest.Length > 0 ? rest[0] : "";
+            var mode = rest.Length > 1 ? rest[1] : "scan";
+            var from = rest.Length > 2 && int.TryParse(rest[2], out var f) ? f : 1;
+            var to = rest.Length > 3 && int.TryParse(rest[3], out var t) ? t : 60;
+            var maxPiid = rest.Length > 4 && int.TryParse(rest[4], out var ptzMaxPiid) ? ptzMaxPiid : 24;
+            Services.CameraMedia.CameraPtzProbe.RunAsync(did, mode, from, to, maxPiid).GetAwaiter().GetResult();
+            return true;
+        }
+
         var csp = Array.FindIndex(args, a => a.Equals("--curtain-spec-probe", StringComparison.OrdinalIgnoreCase));
         if (csp >= 0)
         {

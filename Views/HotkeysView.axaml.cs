@@ -54,6 +54,25 @@ public partial class HotkeysView : UserControl
         await ShowEditor(vm, owner);
     }
 
+    /// <summary>删除快捷键：先弹强确认弹窗，勾选「我已知晓」并确认后才真正删除。</summary>
+    private async void OnDeleteHotkeyClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (sender is not Control { DataContext: HotkeyItemVm item }) return;
+        if (item.IsBuiltIn) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+
+        var target = string.IsNullOrWhiteSpace(item.TargetText) ? item.ComboText : item.TargetText;
+        var kind = string.IsNullOrWhiteSpace(item.ComboText) ? "未设置组合键" : item.ComboText;
+        var confirm = new ConfirmDeleteVm("删除快捷键", target, kind, new[]
+        {
+            "这组按键以后不再触发对应操作",
+            "删除后无法恢复，需要重新录制绑定"
+        });
+        if (await ConfirmDeleteWindow.AskAsync(owner, confirm))
+            vm.RemoveHotkey(item);
+    }
+
     private async Task ShowEditor(MainViewModel vm, Window owner)
     {
         try

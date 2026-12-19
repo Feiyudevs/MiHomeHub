@@ -89,4 +89,101 @@ public static class DeviceActionKeys
             ? propDesc
             : string.IsNullOrWhiteSpace(propDesc) ? key : $"{key} {propDesc}";
     }
+
+    /// <summary>一个可写属性在下拉里的展示：Name 已保证不重名，Qualified = Name 里已经带了服务前缀。</summary>
+    public readonly record struct WritablePropertyDisplay(SpecPropertyDef Prop, string Name, bool Qualified);
+
+    /// <summary>
+    /// 可写属性的展示名表（key = siid.piid）。
+    /// 第三方设备常把多个服务都译成「开关」「状态」（插座主开关、充电保护开关、指示灯开关……），
+    /// 只按属性描述列出来一排一模一样，根本选不出是哪一项；遇到重名就在前面补上所属服务名
+    /// （「电源 开关」「充电保护 开关」），仍然重名的再补序号，保证每一项都分得清。
+    /// </summary>
+    public static IReadOnlyList<WritablePropertyDisplay> WritablePropertyDisplays(
+        DeviceSpec spec, IReadOnlyDictionary<(int Siid, int Piid), string>? keyNames = null)
+    {
+        var props = spec.ActionWritableProperties();
+        var keys = keyNames ?? new Dictionary<(int, int), string>();
+        var bases = new Dictionary<SpecPropertyDef, string>();
+        foreach (var p in props)
+            bases[p] = Label(DisplayNameOf(keys, p.Siid, p.Piid), p.Desc);
+
+        var duplicate = bases.Values
+            .GroupBy(v => v, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var result = new List<WritablePropertyDisplay>(props.Count);
+        var used = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var p in props)
+        {
+            var name = bases[p];
+            var qualified = false;
+            if (duplicate.Contains(name))
+            {
+                var context = ServiceContextOf(p, name);
+                if (context.Length > 0)
+                {
+                    name = $"{context} {name}";
+                    qualified = true;
+                }
+            }
+
+            if (used.TryGetValue(name, out var count))
+            {
+                count++;
+                used[name] = count;
+                name = $"{name} {count + 1}";
+                qualified = true;
+            }
+            else
+            {
+                used[name] = 1;
+            }
+
+            result.Add(new WritablePropertyDisplay(p, name, qualified));
+        }
+
+        return result;
+    }
+
+    /// <summary>取属性所属服务的区分词：优先中文服务描述 / 服务中文名，最后才退回英文短名。</summary>
+    private static string ServiceContextOf(SpecPropertyDef p, string baseName)
+    {
+        // 主开关服务的「开关」和属性同名（服务也叫开关）：叫「电源 开关」比「开关 开关」或英文好读
+        if (string.Equals(p.ServiceName, "switch", StringComparison.OrdinalIgnoreCase) && baseName == "开关")
+            return "电源";
+
+        var desc = (p.ServiceDesc ?? "").Trim();
+        if (desc.Length > 0 && !string.Equals(desc, baseName, StringComparison.Ordinal) && SpecZh.HasCjk(desc))
+            return desc;
+
+        var translated = SpecZh.TranslateName(p.ServiceName);
+        if (!string.IsNullOrEmpty(translated) && !string.Equals(translated, baseName, StringComparison.Ordinal))
+            return translated;
+
+        if (desc.Length > 0 && !string.Equals(desc, baseName, StringComparison.Ordinal))
+            return desc;
+
+        var raw = (p.ServiceName ?? "").Trim();
+        if (raw.Length > 0 && !string.Equals(raw, baseName, StringComparison.Ordinal) && !raw.Equals("switch", StringComparison.OrdinalIgnoreCase))
+            return raw;
+
+        return "";
+    }
+
+    /// <summary>
+    /// 布尔属性去掉末尾「开关」后的叫法：通用开关量（开关 / 开 / 关 / 状态）返回空串，
+    /// 界面只写「打开 / 关闭」；「充电保护 开关」「夜灯开关」「勿扰模式」返回限定词，
+    /// 文案写成「充电保护 打开」，才分得清动的是哪一项。
+    /// </summary>
+    public static string BoolStem(string? propName)
+    {
+        var name = (propName ?? "").Trim();
+        if (name.EndsWith("开关", StringComparison.Ordinal)) name = name[..^2].Trim();
+        return name is "" or "开" or "关" or "开/关" or "开 / 关" or "状态" or "通断" or "通断状态"
+            ? ""
+            : name;
+    }
 }

@@ -437,6 +437,16 @@ public static class PlanIconRenderer
                 using (var s = Stroke(line, 2)) c.DrawLine(32, 38, 32, 52, s);
                 break;
 
+            case "CeilingLamp":
+                // 吸顶灯：贴顶薄盘，简约圆盘 + 内圈暖光边
+                using (var p = Fill(warm.WithAlpha(0xCC))) c.DrawCircle(32, 32, 15, p);
+                using (var s = Stroke(warm, 1.6f))
+                {
+                    c.DrawCircle(32, 32, 15, s);
+                    c.DrawCircle(32, 32, 7, s);
+                }
+                break;
+
             case "AirConditioner":
                 Round(c, 10, 26, 44, 12, 5, body, line);
                 using (var s = Stroke(line, 1.2f)) c.DrawLine(18, 32, 46, 32, s);

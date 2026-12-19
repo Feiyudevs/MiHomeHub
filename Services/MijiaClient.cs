@@ -1820,6 +1820,163 @@ public class MijiaClient : IDisposable
     }
 
 
+    // ===== 米家「灯光聚合 / 标为灯」与设备名称 / 图标写回 =====
+
+    private static bool IsCodeOk(JsonElement raw) =>
+        raw.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.Number && c.GetInt32() == 0;
+
+    /// <summary>把响应里所有带 did + model 的设备 did 收成集合（removable / alter / aggregation 通用）。</summary>
+    private static HashSet<string> CollectDeviceDids(JsonElement raw)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        void Walk(JsonElement el)
+        {
+            if (el.ValueKind == JsonValueKind.Object)
+            {
+                if (el.TryGetProperty("did", out var de) && de.ValueKind == JsonValueKind.String &&
+                    el.TryGetProperty("model", out _))
+                {
+                    var did = de.GetString();
+                    if (!string.IsNullOrEmpty(did)) set.Add(did);
+                }
+                foreach (var p in el.EnumerateObject()) Walk(p.Value);
+            }
+            else if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray()) Walk(item);
+            }
+        }
+        Walk(raw);
+        return set;
+    }
+
+    private async Task<HashSet<string>?> FetchLightModuleDevicesAsync(long homeId, long ownerId)
+    {
+        // removable = 当前已纳入灯光聚合的设备（灯 + 标为灯的开关/插座）；
+        // 服务端会把多键开关归并成父 did，具体标了哪几路要结合 alter 列表反推。
+        var rem = await RequestRawAsync("/smh/get_module_removable_devices", new
+        {
+            home_id = homeId,
+            owner_id = ownerId,
+            module = "light"
+        });
+        if (IsCodeOk(rem)) return CollectDeviceDids(rem);
+
+        var agg = await RequestRawAsync("/smh/get_home_data_aggregation", new
+        {
+            home_id = homeId,
+            owner_id = ownerId,
+            modules = new[] { "light" }
+        });
+        return IsCodeOk(agg) ? CollectDeviceDids(agg) : null;
+    }
+
+    private async Task<HashSet<string>?> FetchLightModuleAlterAsync(long homeId, long ownerId)
+    {
+        // alter = 还能加入灯光聚合的候选设备（含多键开关每一路的 .sN did）；
+        // 已标的 did 会从这里消失，所以「已标 = 候选全集 - alter」。
+        var alter = await RequestRawAsync("/smh/get_module_alter_devices", new
+        {
+            home_id = homeId,
+            owner_id = ownerId,
+            module = "light"
+        });
+        return IsCodeOk(alter) ? CollectDeviceDids(alter) : null;
+    }
+
+    /// <summary>
+    /// 读米家「灯光设备管理（标为灯）」的当前状态：<c>Removable</c> 是已纳入的设备，
+    /// <c>Alter</c> 是还没纳入的候选。任一接口失败返回 null（调用方保留本地标注，不覆盖）。
+    /// </summary>
+    public async Task<LightModuleState?> GetLightModuleStateAsync(MijiaHome home)
+    {
+        if (!long.TryParse(home.Id, out var homeId) || homeId <= 0) return null;
+        if (home.Uid <= 0) return null;
+        try
+        {
+            var removable = await FetchLightModuleDevicesAsync(homeId, home.Uid).ConfigureAwait(false);
+            if (removable is null) return null;
+            var alter = await FetchLightModuleAlterAsync(homeId, home.Uid).ConfigureAwait(false);
+            if (alter is null) return null;
+            return new LightModuleState(removable, alter);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 写回米家「标为灯」：<paramref name="addDids"/> 加入灯光聚合，<paramref name="delDids"/> 移出。
+    /// 多键开关单路用 <c>父did.sN</c>；整机（单键开关 / 插座 / 通断器）用设备 did。
+    /// </summary>
+    public async Task<bool> SetLightModuleDevicesAsync(MijiaHome home, IEnumerable<string> addDids,
+        IEnumerable<string> delDids)
+    {
+        if (!long.TryParse(home.Id, out var homeId) || homeId <= 0 || home.Uid <= 0) return false;
+        var add = addDids.Where(d => !string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.Ordinal).ToArray();
+        var del = delDids.Where(d => !string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.Ordinal).ToArray();
+        if (add.Length == 0 && del.Length == 0) return true;
+        try
+        {
+            var r = await RequestRawAsync("/smh/set_module_devices", new Dictionary<string, object>
+            {
+                ["home_id"] = homeId,
+                ["owner_id"] = home.Uid,
+                ["module_name"] = "light",
+                ["add_dids"] = add,
+                ["del_dids"] = del
+            }).ConfigureAwait(false);
+            return IsCodeOk(r);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>改米家设备 / 子键名（多键开关单路传 <c>父did.sN</c>）。</summary>
+    public async Task<bool> RenameDeviceAsync(string did, string newName)
+    {
+        if (string.IsNullOrWhiteSpace(did) || string.IsNullOrWhiteSpace(newName)) return false;
+        try
+        {
+            var r = await RequestRawAsync("/device/rename", new Dictionary<string, object>
+            {
+                ["app_version"] = 1,
+                ["newName"] = newName,
+                ["did"] = did,
+                ["isGroup"] = false
+            }).ConfigureAwait(false);
+            return IsCodeOk(r);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 改米家设备 / 子键的更换图标（class_id 即内置图标目录 id）；
+    /// <paramref name="builtinId"/> 传 null 或 0 表示恢复米家默认图标。
+    /// </summary>
+    public async Task<bool> SetDeviceIconAsync(string did, uint? builtinId)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return false;
+        try
+        {
+            Dictionary<string, object> body = builtinId is uint id && id > 0
+                ? new() { ["did"] = did, ["type"] = "update", ["class_id"] = id }
+                : new() { ["did"] = did, ["type"] = "delete" };
+            var r = await RequestRawAsync("/v2/device/set_sub_class", body).ConfigureAwait(false);
+            return IsCodeOk(r);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 释放底层 HttpClient 与其连接池。每次登录/重登都会新建一个 MijiaClient，
     /// 不复用也不释放就会把旧会话的 socket 与 handler 一直挂在进程里；退出登录、
@@ -1835,6 +1992,9 @@ public class MijiaClient : IDisposable
 /// 失败时 <c>Code</c>/<c>Message</c> 带上云端原始错误，便于区分「key 不对」和「接口不可用」。</summary>
 public sealed record StatSeries(bool Ok, IReadOnlyList<(DateTime Time, double Value)> Items,
     int Code = 0, string Message = "");
+
+/// <summary>米家灯光聚合（标为灯）的当前状态：Removable = 已纳入，Alter = 尚未纳入的候选 did。</summary>
+public sealed record LightModuleState(HashSet<string> Removable, HashSet<string> Alter);
 
 /// <summary>
 /// 云端按条目回负 code：设备/规格层面没收下这条动作。带上原始 code，

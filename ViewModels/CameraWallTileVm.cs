@@ -25,15 +25,20 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 {
     private bool _resumeAfterYield;
     private bool _disposed;
+    private readonly Action<CameraWallTileVm>? _toggleSplit;
 
     public CameraWallTileVm(MijiaDevice device, Action<string> log, bool startMuted, bool startStopped,
         bool secondLens = false, bool autoStart = true, Action<CancellationToken>? beforeRemoteOpen = null,
-        string homeLabel = "")
+        string homeLabel = "", Action<CameraWallTileVm>? toggleSplit = null)
         : base(device, log, muteOnOpen: startMuted, startMuted: startMuted)
     {
         HomeLabel = homeLabel ?? "";
-        SecondLens = secondLens;
         BeforeRemoteOpen = beforeRemoteOpen;
+        _toggleSplit = toggleSplit;
+        _isWallSplit = CameraGo2Rtc.WallSplit(device);
+        // 拆两格时主镜头那格固定播镜头 1：不跟设备的全局镜头选择，和第二颗镜头那格互不相干
+        SecondLens = secondLens;
+        PinnedFirstLens = !secondLens && _isWallSplit;
         IsUserStopped = startStopped;
         // 摄像头台数多于同时在播的预算时，排在后面的格子先不开播，等用户自己点（点哪路就挤掉一路）
         IsQueued = !startStopped && !autoStart;
@@ -54,16 +59,9 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
             {
                 var resume = IsCameraLive || IsCameraConnecting || (!IsUserStopped && Device.IsOnline);
                 if (IsCameraLive || IsCameraConnecting) StopCameraLive();
+                PinnedFirstLens = false;
                 CameraGo2Rtc.SetLens(Did, second);
                 if (resume && !IsYielded) await StartCameraLive();
-            };
-            Lens.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName == nameof(CameraLensSwitch.Visible))
-                {
-                    OnPropertyChanged(nameof(ShowLensSwitch));
-                    OnPropertyChanged(nameof(ShowLensToggle));
-                }
             };
         }
         // 开始等待远程握手前就占用这格，计入播放上限，也能立即响应全部停止。
@@ -78,8 +76,13 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         }
     }
 
-    /// <summary>这一格的设置键：双摄两路各记各的（静音、停着），流名天然唯一。</summary>
-    public string SettingsKey => StreamName;
+    /// <summary>
+    /// 这一格的设置键（静音、停着、收起）：主镜头固定记设备 did，拆两格时流名换成 -lens1 也不变；
+    /// 第二颗镜头按 -lens2 单独记。
+    /// </summary>
+    public string SettingsKey => SecondLens
+        ? CameraGo2Rtc.StreamName(Device.Did, true)
+        : CameraGo2Rtc.StreamName(Device.Did, false);
 
     /// <summary>
     /// 所属家庭名：只在监控大屏开了「显示所有家庭」时挂上去，单家庭留空不显示标签。
@@ -162,14 +165,47 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
 
     public bool ShowLiveBadges => HasVideo && !IsYielded;
 
-    /// <summary>镜头切换键：双摄才露；第二颗镜头那格不露（两路本来就都在屏上），让位给独立窗时也不露。</summary>
-    public bool ShowLensSwitch => Lens.Visible && !SecondLens && !IsYielded;
+    /// <summary>
+    /// 双摄图标：摄像头两路都给（点开是弹层，里面放镜头切换与拆两格），让位给独立窗时不露。
+    /// 开着「拆两格」时图标保持高亮。
+    /// </summary>
+    public bool ShowLensToggle => Device.IsCamera && !IsYielded;
 
     /// <summary>
-    /// 双镜头开关：切换键开着也留着这枚，再点一下把切换键收起来——型号认不全，用户自己决定；
-    /// 第二颗镜头那格与让位给独立窗时不露。
+    /// 大屏上这台现在是不是拆成了两格（第二颗镜头单独一格）。
+    /// 认不出型号的双摄可以在双摄图标弹层里就地拆开，拆开后同一处变成「合并回一格」。
     /// </summary>
-    public bool ShowLensToggle => Device.IsCamera && !SecondLens && !IsYielded;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowLensSwitchItem))]
+    [NotifyPropertyChangedFor(nameof(SplitMenuLabel))]
+    private bool _isWallSplit;
+
+    /// <summary>弹层里「切换镜头」那一项：第二颗镜头那格与已拆两格时不露。</summary>
+    public bool ShowLensSwitchItem => !SecondLens && !IsWallSplit;
+
+    public string SplitMenuLabel => IsWallSplit ? "合并回一格" : "拆成两格";
+
+    /// <summary>拆两格 / 合并：主镜头那格跟着切换固定播镜头 1 / 回到单路，正播着就按新流名重连。</summary>
+    partial void OnIsWallSplitChanged(bool value)
+    {
+        if (SecondLens || _disposed) return;
+        if (PinnedFirstLens == value) return;
+        if (IsCameraLive || IsCameraConnecting)
+        {
+            var resume = !IsYielded;
+            StopCameraLive();
+            PinnedFirstLens = value;
+            if (resume) _ = StartCameraLive();
+        }
+        else
+        {
+            PinnedFirstLens = value;
+        }
+    }
+
+    /// <summary>拆两格 / 合并，由大屏宿主落盘并重铺格子。</summary>
+    [RelayCommand]
+    private void ToggleSplit() => _toggleSplit?.Invoke(this);
 
     /// <summary>格子右上角的云台开关：真出画面、单摄主镜头才给；第二颗镜头不归云台管。</summary>
     public bool ShowPtzToggle => HasVideo && !SecondLens && !IsYielded;
@@ -370,7 +406,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
         OnPropertyChanged(nameof(ShowPlayPrompt));
         OnPropertyChanged(nameof(ShowFailure));
         OnPropertyChanged(nameof(ShowLiveBadges));
-        OnPropertyChanged(nameof(ShowLensSwitch));
+        OnPropertyChanged(nameof(ShowLensToggle));
         OnPropertyChanged(nameof(ShowPtzToggle));
         OnPropertyChanged(nameof(ShowPtzPad));
         OnPropertyChanged(nameof(StatusText));
@@ -411,7 +447,7 @@ public sealed partial class CameraWallTileVm : CameraPlayerVm
                 OnPropertyChanged(nameof(ShowPlayPrompt));
                 OnPropertyChanged(nameof(ShowFailure));
                 OnPropertyChanged(nameof(ShowLiveBadges));
-                OnPropertyChanged(nameof(ShowLensSwitch));
+                OnPropertyChanged(nameof(ShowLensToggle));
                 OnPropertyChanged(nameof(ShowPtzToggle));
                 OnPropertyChanged(nameof(ShowPtzPad));
                 OnPropertyChanged(nameof(StatusText));

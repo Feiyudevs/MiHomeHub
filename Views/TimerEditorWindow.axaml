@@ -12,10 +12,29 @@
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         RenderOptions.TextRenderingMode="Antialias">
-    <!-- 新建 / 编辑定时：方式 → 时间 → 设备动作，一张卡片里改完。
+    <!-- 新建 / 编辑定时：方式 → 时间 → 动作（设备 / 延时 / 执行场景），一张卡片里改完。
          状态都挂在 TimerEditorVm 上，「保存 / 取消 / 删除」走它自己的命令。 -->
     <Window.Styles>
         <StyleInclude Source="avares://MiHomeHub/Themes/MainWindowStyles.axaml" />
+        <!-- 添加动作面板标题行：整行可点收起 / 展开，不铺悬停底色 -->
+        <Style Selector="Button.ComposerHeader">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
         <!-- 移除前的弱确认：第一次点 × 整行泛红，再点一次才真删 -->
         <Style Selector="Border.ActionRow">
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
@@ -56,6 +75,18 @@
             <Setter Property="Stroke" Value="{DynamicResource AccentBrush}" />
         </Style>
 
+        <Style Selector="Button.IconTile">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
         <!-- ① 方式：三段式切换按钮，选中段直接铺主色，不再展开下拉 -->
         <Style Selector="Border.ModeTrack">
             <Setter Property="Background" Value="{DynamicResource Surface4Brush}" />
@@ -125,13 +156,9 @@
                                            Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                                Foreground="{DynamicResource DangerBrush}" />
                     <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-                        <Button Classes="BtnDanger" Content="{Binding DeleteButtonText}"
+                        <Button Classes="BtnDanger" Content="删除"
                                 IsVisible="{Binding IsEditingExisting}"
-                                Command="{Binding DeleteCommand}"
-                                ToolTip.Tip="再点一次确认删除" />
-                        <TextBlock Grid.Column="1" Text="只在本软件运行时执行"
-                                   FontSize="10.5" VerticalAlignment="Center" Margin="12,0,12,0"
-                                   Foreground="{DynamicResource Text3Brush}" />
+                                Click="OnDeleteClick" />
                         <Button Grid.Column="2" Classes="BtnGhost" Content="取消" Margin="0,0,8,0"
                                 Command="{Binding CancelCommand}" />
                         <Button Grid.Column="3" Classes="BtnPrimary" Content="保存"
@@ -160,11 +187,57 @@
                 </Border>
             </StackPanel>
 
-            <StackPanel Spacing="6">
-                <TextBlock Classes="SecLabel" Text="名称（可选）" />
-                <TextBox Text="{Binding Name, Mode=TwoWay}" Height="34"
-                         Watermark="留空就按时间自动起名" />
-            </StackPanel>
+            <!-- 名称 + 图标：点图标可换自定义图标，右键可恢复默认 -->
+            <Grid ColumnDefinitions="Auto,*">
+                <Button Classes="IconTile" Width="52" Height="52" VerticalAlignment="Center"
+                        Command="{Binding EditIconCommand}"
+                        ToolTip.Tip="{Binding TimerIconTip}">
+                    <Button.ContextMenu>
+                        <ContextMenu Theme="{StaticResource CardContextMenu}">
+                            <MenuItem Theme="{StaticResource CardMenuItem}"
+                                      Header="自定义图标…"
+                                      Command="{Binding $parent[Window].((vm:TimerEditorVm)DataContext).EditIconCommand}" />
+                            <MenuItem Theme="{StaticResource CardMenuItem}"
+                                      Header="恢复默认图标"
+                                      IsVisible="{Binding HasCustomIcon}"
+                                      Command="{Binding $parent[Window].((vm:TimerEditorVm)DataContext).ResetIconCommand}" />
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                    <Border Width="46" Height="46" CornerRadius="16"
+                            Background="{DynamicResource Surface4Brush}"
+                            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+                        <Panel Classes="IconEditHost" Background="Transparent">
+                            <Panel Width="18" Height="18"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="{DynamicResource Accent2Brush}"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Opacity="{Binding DefaultIconOpacity}"
+                                      Data="{StaticResource GeoClock}" />
+                            </Panel>
+                            <ctl:RoundedImage CornerRadius="14"
+                                              IsHitTestVisible="False"
+                                              IsVisible="{Binding HasCustomIcon}"
+                                              Source="{Binding CustomIcon.Image}" />
+                            <Border Classes="IconEditBadge" Width="14" Height="14" CornerRadius="7"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    Margin="0,0,3,3">
+                                <Path Width="7" Height="7" Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Stroke="White" StrokeThickness="1.5"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                            </Border>
+                        </Panel>
+                    </Border>
+                </Button>
+                <StackPanel Grid.Column="1" Margin="12,0,0,0" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Classes="SecLabel" Text="名称（可选）" />
+                    <TextBox Text="{Binding Name, Mode=TwoWay}" Height="34"
+                             Watermark="留空就按时间自动起名" />
+                </StackPanel>
+            </Grid>
 
             <!-- ② 定时：时刻 + 重复，左右等宽 -->
             <StackPanel Spacing="6" IsVisible="{Binding IsClockMode}">
@@ -213,10 +286,10 @@
                            Foreground="{DynamicResource Text2Brush}" />
             </Border>
 
-            <!-- ③ 设备动作 -->
+            <!-- ③ 动作 -->
             <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Classes="SecLabel" Text="③ 设备动作" />
+                    <TextBlock Classes="SecLabel" Text="③ 动作" />
                     <TextBlock Grid.Column="1" Text="{Binding ActionCountText}" FontSize="11"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource Text3Brush}" />
@@ -268,94 +341,147 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <!-- 添加动作：设备 → 属性 → 值 -->
+                <!-- 添加动作：标题行可收起 / 展开；按类型填设备 → 属性 → 值，或延时 / 执行场景 -->
                 <Border x:Name="ActionEditorCard" Classes="SecCard">
                     <StackPanel Spacing="10">
-                        <StackPanel Spacing="6">
-                            <TextBlock Classes="SecLabel" Text="设备" />
-                            <!-- 点一下弹「选择设备」窗，选完回填并联动加载属性 -->
-                            <Button Classes="DevPick" Click="OnPickDeviceClick"
-                                    ToolTip.Tip="从设备列表里选一台">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Text="{Binding SelectedDeviceLabel}" FontSize="13"
-                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
+                        <Button Classes="ComposerHeader"
+                                Command="{Binding ToggleComposerCommand}"
+                                ToolTip.Tip="点击收起 / 展开添加动作">
+                            <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                <!-- 折叠箭头：与执行顺序标题同一套补偿（GeoChevron 重心偏上，下移 2.5px） -->
+                                <Panel Width="12" Height="10" VerticalAlignment="Center">
+                                    <Path Width="10" Height="10" Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          RenderTransform="translate(0px, 2.5px)"
+                                          IsVisible="{Binding !IsComposerCollapsed}"
                                           StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                                          VerticalAlignment="Center" Margin="8,0,0,0"
+                                          Stroke="{DynamicResource Text3Brush}"
+                                          Data="{StaticResource GeoChevron}" />
+                                    <Path Width="10" Height="10" Stretch="Uniform"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          IsVisible="{Binding IsComposerCollapsed}"
+                                          StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
                                           Stroke="{DynamicResource Text3Brush}"
                                           Data="{StaticResource GeoArrow}" />
-                                </Grid>
-                            </Button>
-                        </StackPanel>
-
-                        <StackPanel Spacing="6" IsEnabled="{Binding HasCapabilities}">
-                            <TextBlock Classes="SecLabel" Text="属性" />
-                            <ctl:OptionPicker Classes="wide" MetaStrong="True"
-                                              Options="{Binding CapabilityOptions}"
-                                              SelectedValue="{Binding SelectedCapabilityKey, Mode=TwoWay}" />
-                        </StackPanel>
-
-                        <!-- 值：开关量已经在属性里拆成「开 / 关」，这里只服务数值 / 枚举 / 文本 -->
-                        <StackPanel Spacing="6" IsVisible="{Binding ShowDraftValueEditor}">
-                            <TextBlock Classes="SecLabel" Text="值" />
-                            <Panel>
-                                <ToggleButton Classes="Switch" HorizontalAlignment="Left"
-                                              IsVisible="{Binding DraftIsBool}"
-                                              IsChecked="{Binding DraftValue.BoolValue, Mode=TwoWay}" />
-                                <ctl:NumberStepper IsVisible="{Binding DraftIsNumber}"
-                                                   HorizontalAlignment="Left"
-                                                   Value="{Binding DraftValue.NumValue, Mode=TwoWay}"
-                                                   Minimum="{Binding DraftValue.Min}"
-                                                   Maximum="{Binding DraftValue.Max}"
-                                                   Step="{Binding DraftValue.Step}"
-                                                   Unit="{Binding DraftValue.Unit}" />
-                                <ctl:OptionPicker IsVisible="{Binding DraftIsOption}" Width="190"
-                                                  HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                  Options="{Binding DraftValue.OptionItems}"
-                                                  SelectedValue="{Binding DraftValue.OptionValue, Mode=TwoWay}" />
-                                <TextBox IsVisible="{Binding DraftIsText}" Height="32"
-                                         Text="{Binding DraftValue.TextValue, Mode=TwoWay}"
-                                         Watermark="要写入的文字" />
-                            </Panel>
-                        </StackPanel>
-
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Text="{Binding DraftHint}" FontSize="11" TextWrapping="Wrap"
-                                       VerticalAlignment="Center"
-                                       Foreground="{DynamicResource Text3Brush}" />
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
-                                        Margin="10,0,0,0" VerticalAlignment="Center">
-                                <Button Classes="AddChip" Content="取消编辑"
-                                        IsVisible="{Binding IsEditingAction}"
-                                        Command="{Binding CancelActionEditCommand}" />
-                                <Button Classes="BtnGhost" Content="{Binding ActionButtonText}"
-                                        Command="{Binding AddActionCommand}"
-                                        IsEnabled="{Binding HasDraftValue}" />
+                                </Panel>
+                                <TextBlock Classes="SecLabel" Text="{Binding ComposerTitle}" VerticalAlignment="Center" />
                             </StackPanel>
-                        </Grid>
+                        </Button>
 
-                        <TextBlock Text="同一台设备的同一个属性只保留最后一条"
-                                   FontSize="10.5"
-                                   IsVisible="{Binding !IsBusy}"
-                                   Foreground="{DynamicResource Text3Brush}" />
-                        <TextBlock Text="正在读取设备能力…" FontSize="11"
-                                   IsVisible="{Binding IsBusy}"
-                                   Foreground="{DynamicResource Text3Brush}" />
+                        <StackPanel Spacing="10" IsVisible="{Binding !IsComposerCollapsed}">
+                            <!-- 动作类型：设备 / 延时 / 执行场景 -->
+                            <StackPanel Spacing="6">
+                                <TextBlock Classes="SecLabel" Text="动作类型" />
+                                <ctl:OptionPicker Classes="wide"
+                                                  Options="{Binding ActionTypeOptions}"
+                                                  SelectedValue="{Binding SelectedActionTypeValue, Mode=TwoWay}" />
+                            </StackPanel>
+
+                            <!-- 类型 = 设备：设备 → 属性 → 值 -->
+                            <StackPanel Spacing="6" IsVisible="{Binding IsActionTypeDevice}">
+                                <TextBlock Classes="SecLabel" Text="设备" />
+                                <!-- 点一下弹「选择设备」窗，选完回填并联动加载属性 -->
+                                <Button Classes="DevPick" Click="OnPickDeviceClick"
+                                        ToolTip.Tip="从设备列表里选一台">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{Binding SelectedDeviceLabel}" FontSize="13"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <Path Grid.Column="1" Width="12" Height="12" Stretch="Uniform"
+                                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                              VerticalAlignment="Center" Margin="8,0,0,0"
+                                              Stroke="{DynamicResource Text3Brush}"
+                                              Data="{StaticResource GeoArrow}" />
+                                    </Grid>
+                                </Button>
+                            </StackPanel>
+
+                            <StackPanel Spacing="6" IsVisible="{Binding IsActionTypeDevice}"
+                                        IsEnabled="{Binding HasCapabilities}">
+                                <TextBlock Classes="SecLabel" Text="属性" />
+                                <ctl:OptionPicker Classes="wide" MetaStrong="True"
+                                                  Options="{Binding CapabilityOptions}"
+                                                  SelectedValue="{Binding SelectedCapabilityKey, Mode=TwoWay}" />
+                            </StackPanel>
+
+                            <!-- 值：开关量已经在属性里拆成「开 / 关」，这里只服务数值 / 枚举 / 文本 -->
+                            <StackPanel Spacing="6" IsVisible="{Binding ShowDraftValueEditor}">
+                                <TextBlock Classes="SecLabel" Text="值" />
+                                <Panel>
+                                    <ToggleButton Classes="Switch" HorizontalAlignment="Left"
+                                                  IsVisible="{Binding DraftIsBool}"
+                                                  IsChecked="{Binding DraftValue.BoolValue, Mode=TwoWay}" />
+                                    <ctl:NumberStepper IsVisible="{Binding DraftIsNumber}"
+                                                       HorizontalAlignment="Left"
+                                                       Value="{Binding DraftValue.NumValue, Mode=TwoWay}"
+                                                       Minimum="{Binding DraftValue.Min}"
+                                                       Maximum="{Binding DraftValue.Max}"
+                                                       Step="{Binding DraftValue.Step}"
+                                                       Unit="{Binding DraftValue.Unit}" />
+                                    <ctl:OptionPicker IsVisible="{Binding DraftIsOption}" Width="190"
+                                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                      Options="{Binding DraftValue.OptionItems}"
+                                                      SelectedValue="{Binding DraftValue.OptionValue, Mode=TwoWay}" />
+                                    <TextBox IsVisible="{Binding DraftIsText}" Height="32"
+                                             Text="{Binding DraftValue.TextValue, Mode=TwoWay}"
+                                             Watermark="要写入的文字" />
+                                </Panel>
+                            </StackPanel>
+
+                            <!-- 类型 = 延时：到点先等够秒数，再执行后面的动作 -->
+                            <StackPanel Spacing="6" IsVisible="{Binding IsActionTypeDelay}">
+                                <TextBlock Classes="SecLabel" Text="等待时长" />
+                                <ctl:NumberStepper HorizontalAlignment="Left"
+                                                   Value="{Binding DelaySeconds, Mode=TwoWay}"
+                                                   Minimum="1" Maximum="86400" Step="10" Unit="秒" />
+                            </StackPanel>
+
+                            <!-- 类型 = 执行场景：挑一条手动场景 -->
+                            <StackPanel Spacing="6" IsVisible="{Binding IsActionTypeScene}">
+                                <TextBlock Classes="SecLabel" Text="目标场景" />
+                                <ctl:OptionPicker Classes="wide"
+                                                  Options="{Binding SceneOptions}"
+                                                  SelectedValue="{Binding SelectedSceneId, Mode=TwoWay}" />
+                            </StackPanel>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding DraftHint}" FontSize="11" TextWrapping="Wrap"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                                            Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <Button Classes="AddChip" Content="取消编辑"
+                                            IsVisible="{Binding IsEditingAction}"
+                                            Command="{Binding CancelActionEditCommand}" />
+                                    <Button Classes="BtnGhost" Content="{Binding ActionButtonText}"
+                                            Command="{Binding AddActionCommand}"
+                                            IsEnabled="{Binding CanAddAction}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel Spacing="2" IsVisible="{Binding IsActionTypeDevice}">
+                                <Border Classes="WarnHint weak" Padding="9,3" HorizontalAlignment="Left"
+                                        IsVisible="{Binding !IsBusy}">
+                                    <TextBlock Text="同一台设备的同一个属性只保留最后一条" />
+                                </Border>
+                                <TextBlock Text="正在读取设备能力…" FontSize="11"
+                                           IsVisible="{Binding IsBusy}"
+                                           Foreground="{DynamicResource Text3Brush}" />
+                            </StackPanel>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>
 
-            <!-- 关键提醒：这条说明必须在用户建任务的地方出现一次 -->
-            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="11,9">
+            <!-- 关键提醒：这条说明必须在用户建任务的地方出现一次（定时运行限制属提醒性说明 → 弱档琥珀胶囊） -->
+            <Border Classes="WarnHint weak" Padding="12,8" HorizontalAlignment="Left"
+                    IsVisible="{Binding ShowRuntimeHint}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Path Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Top" Margin="0,1,0,0"
-                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.8"
-                          StrokeLineCap="Round" StrokeJoin="Round"
+                          StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"
                           Data="{StaticResource GeoClock}" />
                     <TextBlock Text="定时任务只在本软件运行时有效（收进托盘也算运行）：软件退出或电脑休眠后，到点不会执行"
-                               FontSize="11.5" TextWrapping="Wrap" MaxWidth="400"
-                               Foreground="{DynamicResource Text2Brush}" />
+                               TextWrapping="Wrap" MaxWidth="400" />
                 </StackPanel>
             </Border>
         </StackPanel>

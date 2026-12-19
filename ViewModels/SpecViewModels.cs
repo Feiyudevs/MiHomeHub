@@ -344,6 +344,8 @@ public sealed partial class SpecOptionVm : ObservableObject, IPickOption
     /// <summary>规格下拉从来不进多选模式，这枚多选框不会出现。</summary>
     public bool ShowCheck { get; set; }
 
+    public bool IsPrimary { get; set; }
+
     public string Label => Def.Label;
     public int Value => Def.Value;
     public string? Meta => null;

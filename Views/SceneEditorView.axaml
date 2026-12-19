@@ -205,7 +205,7 @@
                      Subtitle="{Binding SceneEditSubtitle}"
                      IsOpen="{Binding IsSceneEditorOpen}"
                      CloseCommand="{Binding CloseSceneEditorCommand}">
-        <!-- 底部常驻操作条：左侧删除 + 以此新建（二次确认），右侧取消 / 保存 -->
+        <!-- 底部常驻操作条：左侧删除（弹强确认弹窗）+ 以此新建，右侧取消 / 保存 -->
         <ctl:DialogPopup.Footer>
             <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
                     Padding="0,14,0,0" Margin="28,0,22,20">
@@ -215,11 +215,10 @@
                                IsVisible="{Binding HasSceneEditError}"
                                Foreground="{DynamicResource DangerBrush}" />
                     <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
-                        <Button Classes="BtnDanger" Content="{Binding DeleteButtonText}"
+                        <Button Classes="BtnDanger" Content="删除"
                                 IsVisible="{Binding IsSceneEditMode}"
-                                Command="{Binding DeleteSceneCommand}"
-                                IsEnabled="{Binding !SceneEditBusy}"
-                                ToolTip.Tip="再点一次确认删除" />
+                                Click="OnDeleteSceneClick"
+                                IsEnabled="{Binding !SceneEditBusy}" />
                         <Button Grid.Column="1" Classes="BtnGhost" Content="以此新建"
                                 Margin="8,0,0,0" FontWeight="Normal"
                                 IsVisible="{Binding IsSceneEditMode}"
@@ -369,6 +368,7 @@
                                                            TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource TextBrush}" />
                                                 <TextBlock Text="{Binding Subtitle}" FontSize="11"
+                                                           IsVisible="{Binding HasSubtitle}"
                                                            TextWrapping="Wrap" MaxLines="2"
                                                            TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource Text3Brush}" />
@@ -456,6 +456,7 @@
                                                            TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource TextBrush}" />
                                                 <TextBlock Text="{Binding Subtitle}" FontSize="11"
+                                                           IsVisible="{Binding HasSubtitle}"
                                                            TextWrapping="Wrap" MaxLines="2"
                                                            TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource Text3Brush}" />

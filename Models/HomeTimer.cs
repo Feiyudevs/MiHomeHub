@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Serialization;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Models;
 
@@ -23,11 +24,30 @@ public enum HomeTimerMode
 }
 
 /// <summary>
-/// 定时任务里的一条设备动作：到点把某台设备的某个属性写成某个值。
-/// 直接存最终值而不是引用米家场景——本机定时不需要联网建场景，改完立刻生效。
+/// 定时任务里的一条动作，与自动化「添加动作」同一套类型：
+/// 设备（到点把某台设备的某个属性写成某个值）、延时（等一段时间再执行后面的动作）、
+/// 执行场景（运行一条米家手动场景）。直接存最终值，本机定时不需要联网建场景。
 /// </summary>
 public sealed class HomeTimerAction
 {
+    public const string TypeDevice = "device";
+    public const string TypeDelay = "delay";
+    public const string TypeScene = "scene";
+
+    /// <summary>动作类型：device / delay / scene（老数据没有这个字段，按设备动作处理）。</summary>
+    [JsonPropertyName("type")] public string Type { get; set; } = TypeDevice;
+
+    [JsonIgnore] public bool IsDelay => string.Equals(Type, TypeDelay, StringComparison.Ordinal);
+    [JsonIgnore] public bool IsScene => string.Equals(Type, TypeScene, StringComparison.Ordinal);
+    [JsonIgnore] public bool IsDevice => !IsDelay && !IsScene;
+
+    /// <summary>延时时长（秒），仅延时动作使用。</summary>
+    [JsonPropertyName("delaySeconds")] public int DelaySeconds { get; set; } = 60;
+
+    /// <summary>要执行的手动场景：id 用于执行，名称只用于界面回显。</summary>
+    [JsonPropertyName("sceneId")] public string SceneId { get; set; } = "";
+    [JsonPropertyName("sceneName")] public string SceneName { get; set; } = "";
+
     [JsonPropertyName("did")] public string Did { get; set; } = "";
     [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
     [JsonPropertyName("siid")] public int Siid { get; set; }
@@ -65,16 +85,34 @@ public sealed class HomeTimerAction
             : (object)Math.Round(NumValue, 2)
     };
 
-    /// <summary>这条动作做什么（「关闭」「亮度 50%」「26℃」）。</summary>
+    /// <summary>动作行标题：设备名 / 延时 / 场景名。</summary>
+    public string DisplayTitle => IsDelay
+        ? "延时"
+        : IsScene
+            ? (string.IsNullOrWhiteSpace(SceneName) ? "执行场景" : SceneName)
+            : DeviceName;
+
+    /// <summary>这条动作做什么（「关闭」「亮度 50%」「等待 30 秒」「执行该场景」）。</summary>
     public string ActionText
     {
         get
         {
+            if (IsDelay) return $"等待 {HomeTimerSchedule.FormatAmount(Math.Max(1, DelaySeconds))}";
+            if (IsScene) return "执行该场景";
+
             switch (Kind)
             {
                 case "bool":
                     var word = BoolValue ? "打开" : "关闭";
-                    return string.IsNullOrEmpty(KeyName) ? word : $"{KeyName} {word}";
+                    if (!string.IsNullOrEmpty(KeyName)) return $"{KeyName} {word}";
+                    var stem = DeviceActionKeys.BoolStem(PropName);
+                    return stem.Length == 0 ? word : $"{stem} {word}";
+                case "toggle":
+                    // 到点按设备实时状态取反：当前开就关、当前关就开
+                    const string toggleWord = "自动切换";
+                    if (!string.IsNullOrEmpty(KeyName)) return $"{KeyName} {toggleWord}";
+                    var toggleStem = DeviceActionKeys.BoolStem(PropName);
+                    return toggleStem.Length == 0 ? toggleWord : $"{toggleStem} {toggleWord}";
                 case "option":
                     return string.IsNullOrWhiteSpace(OptionLabel) ? "切换模式" : OptionLabel;
                 case "text":
@@ -88,10 +126,20 @@ public sealed class HomeTimerAction
     }
 
     /// <summary>卡片上的动作摘要：设备名 + 做了什么；开关类设备名后面不再重复属性名。</summary>
-    public string SummaryText =>
-        Kind == "bool" && string.IsNullOrEmpty(KeyName)
-            ? $"{DeviceName}{ActionText}"
-            : $"{DeviceName} {ActionText}";
+    public string SummaryText => IsDelay
+        ? $"延时 {HomeTimerSchedule.FormatAmount(Math.Max(1, DelaySeconds))}"
+        : IsScene
+            ? $"执行「{(string.IsNullOrWhiteSpace(SceneName) ? "场景" : SceneName)}」"
+            : Kind == "bool" && string.IsNullOrEmpty(KeyName)
+                ? $"{DeviceName}{ActionText}"
+                : $"{DeviceName} {ActionText}";
+
+    /// <summary>落盘自检：这条动作是否还有效（设备动作要 did 与属性号，延时要有秒数，场景要有 id）。</summary>
+    public bool IsUsable() => IsDelay
+        ? DelaySeconds >= 1
+        : IsScene
+            ? !string.IsNullOrWhiteSpace(SceneId)
+            : !string.IsNullOrEmpty(Did) && Siid > 0 && Piid > 0;
 }
 
 /// <summary>
@@ -143,7 +191,7 @@ public sealed class HomeTimer
     {
         get
         {
-            if (Actions.Count == 0) return "没有设备动作";
+            if (Actions.Count == 0) return "没有动作";
             var head = string.Join("、", Actions.Take(3).Select(a => a.SummaryText));
             return Actions.Count > 3 ? $"{head} 等 {Actions.Count} 项" : head;
         }

@@ -205,7 +205,7 @@ public partial class CameraWallVm : ObservableObject
     {
         if (_disposed || tile == null || !tile.IsOnline) return;
         tile.YieldToPlayerWindow();
-        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens);
+        CameraPlayerHost.Open(_main, tile.Device, tile.StartMuted, tile.SecondLens, tile.PinnedFirstLens);
     }
 
     /// <summary>窗口关掉：每一格自己的解码、声音、录像一起收掉（录到一半的先落盘）。</summary>
@@ -320,6 +320,8 @@ public partial class CameraWallVm : ObservableObject
 
         // 已存在的格子按用户排的次序就位：收起 / 放回、设备上线下线都不会让格子跳位置
         SyncTileOrder(visible);
+        // 拆两格 / 合并之后，还留着的格子同步最新的拆分状态（底栏键文案跟着变）
+        foreach (var tile in Tiles) tile.IsWallSplit = CameraGo2Rtc.WallSplit(tile.Device);
         SyncHomeLabels(entries);
 
         HasTiles = Tiles.Count > 0;
@@ -343,9 +345,8 @@ public partial class CameraWallVm : ObservableObject
         foreach (var camera in _main.CamerasForWall)
         {
             entries.Add((camera, false, CameraGo2Rtc.StreamName(camera.Did, false)));
-            // 只有机型 / 名称本身就是双摄的才在大屏上拆成两格：手动打开「双镜头」只控制切换键，
-            // 实际只有一颗镜头的机型不会凭空多出一格一直连不上的「镜头 2」
-            if (camera.IsCameraDualLensDefault)
+            // 型号 / 名称认出来的双摄默认拆两格；认不出来的可以在「布局」里手动给这台打开「拆成两格」
+            if (CameraGo2Rtc.WallSplit(camera))
                 entries.Add((camera, true, CameraGo2Rtc.StreamName(camera.Did, true)));
         }
 
@@ -354,7 +355,20 @@ public partial class CameraWallVm : ObservableObject
 
         var rank = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < order.Count; i++) rank.TryAdd(order[i], i);
-        return entries.OrderBy(e => rank.TryGetValue(e.Key, out var index) ? index : int.MaxValue).ToList();
+        var ordered = entries.OrderBy(e => rank.TryGetValue(e.Key, out var index) ? index : int.MaxValue).ToList();
+        // 刚拆出来的第二颗镜头还没排过：贴着它那台主镜头放，不甩到屏的最后
+        for (var i = ordered.Count - 1; i >= 0; i--)
+        {
+            if (!ordered[i].Second || rank.ContainsKey(ordered[i].Key)) continue;
+            var mainKey = CameraGo2Rtc.StreamName(ordered[i].Camera.Did, false);
+            var mainIndex = ordered.FindIndex(e => e.Key == mainKey);
+            if (mainIndex < 0 || mainIndex == i - 1) continue;
+            var entry = ordered[i];
+            ordered.RemoveAt(i);
+            mainIndex = ordered.FindIndex(e => e.Key == mainKey);
+            ordered.Insert(mainIndex + 1, entry);
+        }
+        return ordered;
     }
 
     /// <summary>把屏上的格子按这份次序摆好；移动而不是重建，画面不重连。</summary>
@@ -443,11 +457,14 @@ public partial class CameraWallVm : ObservableObject
         for (var i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
+            var detail = entry.Second
+                ? (LayoutDetail(entry.Camera) is { Length: > 0 } baseDetail ? baseDetail + " · 第二颗镜头" : "第二颗镜头")
+                : LayoutDetail(entry.Camera);
             var index = IndexOfLayoutItem(entry.Key);
             if (index >= 0)
             {
                 // 「显示所有家庭」开关变了，行的副标题也要跟着补 / 去家庭名
-                LayoutItems[index].Detail = LayoutDetail(entry.Camera);
+                LayoutItems[index].Detail = detail;
                 if (index != i) LayoutItems.Move(index, i);
                 continue;
             }
@@ -455,7 +472,7 @@ public partial class CameraWallVm : ObservableObject
             var item = new CameraWallLayoutItemVm(
                 entry.Key,
                 entry.Second ? $"{entry.Camera.Name} · 镜头 2" : entry.Camera.Name,
-                LayoutDetail(entry.Camera),
+                detail,
                 !AppSettingsStore.IsCameraWallHidden(entry.Key));
             item.PropertyChanged += OnLayoutItemChanged;
             LayoutItems.Insert(Math.Min(i, LayoutItems.Count), item);
@@ -492,6 +509,18 @@ public partial class CameraWallVm : ObservableObject
         if (e.PropertyName != nameof(CameraWallLayoutItemVm.IsVisible)) return;
         if (sender is not CameraWallLayoutItemVm item) return;
         AppSettingsStore.SetCameraWallHidden(item.Key, !item.IsVisible);
+        Rebuild();
+    }
+
+    /// <summary>格子底栏「拆两格 / 合并」：改这一台的选择并重铺大屏，两颗镜头各占一格或并回一格。</summary>
+    private void ToggleWallSplit(CameraWallTileVm tile)
+    {
+        if (_disposed) return;
+        var camera = tile.Device;
+        if (!camera.IsCamera) return;
+        var next = !CameraGo2Rtc.WallSplit(camera);
+        AppSettingsStore.SetCameraWallSplitChoice(camera.Did, next);
+        _main.Log($"监控大屏：{camera.Name} {(next ? "拆成两格" : "合并回一格")}");
         Rebuild();
     }
 
@@ -537,7 +566,7 @@ public partial class CameraWallVm : ObservableObject
         var autoStart = HasFreeSlot();
 
         var home = _main.CameraWallAllHomes ? _main.HomeLabelOf(camera) : "";
-        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home);
+        var tile = new CameraWallTileVm(camera, _main.Log, muted, stopped, second, autoStart, _remoteStarts.Wait, home, ToggleWallSplit);
         tile.HasFreeSlot = HasFreeSlot;
         tile.PropertyChanged += OnTileChanged;
         // 新铺出来的这一路，可能正好有人在独立窗里看着：先让位，别解第二路

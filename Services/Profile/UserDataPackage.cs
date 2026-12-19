@@ -84,7 +84,7 @@ public static class UserDataPackage
         },
         [UserDataCategory.Ordering] = new[]
         {
-            "roomOrder", "roomDeviceOrder", "sceneOrder", "hiddenDids", "hideSwitches", "splitSwitchKeys",
+            "roomOrder", "automationGroupByRoom", "roomDeviceOrder", "sceneOrder", "hiddenDids", "hideSwitches", "splitSwitchKeys",
             "switchSplit", "cardMetrics", "trendSources", "trendCards", "trendCardOrder", "dataBoardHidden",
             "dataBoardAllHomes", "cameraWallAllHomes", "dataBoardRefreshMinutes", "trendPreviewNoticeSeen", "pollIntervalSeconds",
             "backgroundPollIntervalSeconds", "closeToTray", "showTrayQuick", "trayQuickTwoColumn",
@@ -95,8 +95,8 @@ public static class UserDataPackage
         },
         [UserDataCategory.Calibration] = new[]
         {
-            "lightRanges", "curtainTravel", "cameraPtz", "cameraLens", "cameraWallMuted", "cameraWallStopped",
-            "cameraDualLens", "valveWaterWhenOff", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
+            "lightRanges", "curtainTravel", "cameraPtz", "cameraViewpoints", "cameraLens", "cameraWallMuted", "cameraWallStopped",
+            "cameraDualLens", "cameraWallSplit", "valveWaterWhenOff", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
             "cameraAlertSound",
             "toastAutoDismiss", "cameraAlertDismiss", "cameraAlertDids", "cameraAlertEventTypes", "cameraAlertPollSeconds",
             "cameraAlertPauseFullscreen", "voiceReplyMode",
@@ -108,8 +108,8 @@ public static class UserDataPackage
     {
         "deviceNames", "roomOverrides", "channelNames", "channelRooms", "channelBinds", "lightMarks",
         "switchSplit", "cardMetrics", "trendSources", "trendCards",
-        "lightRanges", "curtainTravel", "cameraPtz", "cameraLens", "cameraWallMuted", "cameraWallStopped",
-        "cameraDualLens", "valveWaterWhenOff",
+        "lightRanges", "curtainTravel", "cameraPtz", "cameraViewpoints", "cameraLens", "cameraWallMuted", "cameraWallStopped",
+        "cameraDualLens", "cameraWallSplit", "valveWaterWhenOff",
     };
 
     /// <summary>对象里每个值是数组的字段：按房间分别做有序合并。</summary>
@@ -172,6 +172,25 @@ public static class UserDataPackage
                 catch
                 {
                     // 单个图标读不出来就不带它，不影响其余数据
+                }
+            }
+        }
+
+        // 保存的云台视角带一张压缩示例图，文件名记在 app.json 的 cameraViewpoints 里，图跟着一起搬
+        var vpThumbDir = Path.Combine(AppPaths.DataDir, "camera-viewpoints");
+        if (Directory.Exists(vpThumbDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(vpThumbDir))
+            {
+                var name = Path.GetFileName(file);
+                if (name.Length == 0) continue;
+                try
+                {
+                    entries["camera-viewpoints/" + name] = File.ReadAllBytes(file);
+                }
+                catch
+                {
+                    // 单张示例图读不出来就不带它，视角角度还在
                 }
             }
         }
@@ -310,6 +329,7 @@ public static class UserDataPackage
             }, Backup);
         files += MergeIfSelected(archive, selected, UserDataCategory.Calibration,
             "profile/energy-scale.json", Path.Combine(AppPaths.DataDir, "energy-scale.json"), MergeEnergyScale, Backup);
+        files += ImportCameraViewpointThumbs(archive, selected, Backup);
 
         if (selected.Contains(UserDataCategory.Icons))
             icons = ImportIcons(archive, Backup, ref files);
@@ -581,6 +601,39 @@ public static class UserDataPackage
         if (name.Length == 0 || name.Contains('/') || name.Contains('\\')) return null;
         if (!name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return null;
         return Path.Combine(FloorPlanDocument.PlansDir, name);
+    }
+
+    /// <summary>保存的视角示例图：按文件名写到本机 camera-viewpoints 目录，同名覆盖。</summary>
+    private static int ImportCameraViewpointThumbs(ZipArchive archive, HashSet<UserDataCategory> selected, Action<string> backup)
+    {
+        if (!selected.Contains(UserDataCategory.Calibration)) return 0;
+
+        const string prefix = "camera-viewpoints/";
+        var dir = Path.Combine(AppPaths.DataDir, "camera-viewpoints");
+        var written = 0;
+        foreach (var entry in archive.Entries)
+        {
+            if (!entry.FullName.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var name = entry.FullName[prefix.Length..];
+            if (name.Length == 0 || name.Contains('/') || name.Contains('\\')) continue;
+            if (entry.Length <= 0 || entry.Length > MaxEntryBytes) continue;
+
+            var target = Path.Combine(dir, name);
+            try
+            {
+                backup(target);
+                Directory.CreateDirectory(dir);
+                var tmp = target + ".tmp";
+                entry.ExtractToFile(tmp, overwrite: true);
+                File.Move(tmp, target, true);
+                written++;
+            }
+            catch
+            {
+                // 单张示例图写不进去就跳过，不影响角度数据导入
+            }
+        }
+        return written;
     }
 
     /// <summary>自定义图标：manifest 按「作用域:key」合并，图片按文件名复制（同名即同内容）。</summary>

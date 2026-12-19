@@ -104,7 +104,8 @@ public partial class MainViewModel
             HotkeyToastGlyph.Camera,
             () => OpenCloudReviewFromAlert(device, ev),
             AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(device.IsBatteryCamera),
-            thumb);
+            thumb,
+            bypassFullscreenPause: true);
     }
 
     /// <summary>
@@ -160,7 +161,8 @@ public partial class MainViewModel
             HotkeyToastKind.Alert,
             HotkeyToastGlyph.Camera,
             cam is { } target ? () => OpenCloudReviewFromAlert(target, null) : null,
-            AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(cam?.IsBatteryCamera == true));
+            AppSettingsStore.EffectiveCameraAlertDismissSecondsFor(cam?.IsBatteryCamera == true),
+            bypassFullscreenPause: true);
         Log("已弹出摄像头告警示例提示");
     }
 

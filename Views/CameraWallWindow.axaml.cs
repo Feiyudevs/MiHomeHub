@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using MiHomeHub.Controls;
 using MiHomeHub.Services;
@@ -26,6 +27,7 @@ public partial class CameraWallWindow : SurfaceWindow
 
     private CameraWallVm? _vm;
     private ReorderListDrag<CameraWallLayoutItemVm>? _layoutDrag;
+    private Flyout? _tileMenuFlyout;
 
     // 铺满工作区前的普通态落点 / 尺寸：最大化与还原都按这一份写回
     private PixelPoint _normalPosition;
@@ -113,6 +115,21 @@ public partial class CameraWallWindow : SurfaceWindow
         if (IsWithinButton(e.Source)) return;
         vm.OpenTile(tile);
     }
+
+    /// <summary>格子上的双摄图标弹层开了：记住当前这枚，菜单项点完统一收起。</summary>
+    private void OnTileMenuOpened(object? sender, EventArgs e)
+    {
+        if (sender is Button { Flyout: Flyout flyout }) _tileMenuFlyout = flyout;
+    }
+
+    private void OnTileMenuClosed(object? sender, EventArgs e)
+    {
+        if (sender is Button { Flyout: Flyout flyout } && ReferenceEquals(_tileMenuFlyout, flyout))
+            _tileMenuFlyout = null;
+    }
+
+    private void OnTileMenuItemClick(object? sender, RoutedEventArgs e)
+        => Dispatcher.UIThread.Post(() => _tileMenuFlyout?.Hide());
 
     /// <summary>格子右下角的放大图标：单击直接放大。</summary>
     private void OnTileExpandClick(object? sender, RoutedEventArgs e)

@@ -87,7 +87,7 @@
     </Window.Styles>
 
     <!-- 图标选择：贴 SVG 代码 / 导入 .svg 文件 / 选 PNG 位图，三选一，预览跟手 -->
-    <ctl:DialogPopup CardWidth="660" CardMaxHeight="630"
+    <ctl:DialogPopup CardWidth="660" CardMaxHeight="680"
                      CanDrag="True"
                      Title="{Binding Title}"
                      Subtitle="{Binding Description}"
@@ -139,9 +139,9 @@
                     </Panel>
                 </Border>
                 <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="7">
-                    <TextBlock Text="图标只保存在本机，随时可以改回来"
-                               FontSize="11.5" TextWrapping="Wrap"
-                               Foreground="{DynamicResource Text3Brush}" />
+                    <Border Classes="WarnHint weak" Padding="9,4" HorizontalAlignment="Left">
+                        <TextBlock Text="图标只保存在本机，随时可以改回来" TextWrapping="Wrap" />
+                    </Border>
                     <TextBlock Text="{Binding PngFileName}" FontSize="11.5"
                                Foreground="{DynamicResource Accent2Brush}"
                                TextTrimming="CharacterEllipsis"
@@ -286,15 +286,49 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- PNG：只选一张图，尺寸按卡片位置等比缩放 -->
+            <!-- PNG：选一张图后在正方形框里拖动定位、滚轮 / 滑杆缩放，框内就是最终裁出的正方形 -->
             <StackPanel Spacing="10" IsVisible="{Binding IsPngMode}">
-                <Button Classes="BtnGhost" Height="34" Padding="14,0"
-                        HorizontalAlignment="Left"
-                        Content="选择 PNG 图片…"
-                        Click="OnPickPngClick" />
-                <TextBlock Text="PNG / JPG / WebP · 建议正方形、透明底，尺寸至少 128×128"
-                           FontSize="11" TextWrapping="Wrap"
-                           Foreground="{DynamicResource Text3Brush}" />
+                <Grid ColumnDefinitions="Auto,*">
+                    <Button Classes="BtnGhost" Height="34" Padding="14,0"
+                            HorizontalAlignment="Left"
+                            Content="{Binding PngPickButtonText}"
+                            Click="OnPickPngClick" />
+                    <TextBlock Grid.Column="1" Margin="12,0,0,0"
+                               VerticalAlignment="Center"
+                               FontSize="11" TextWrapping="Wrap"
+                               Foreground="{DynamicResource Text3Brush}"
+                               Text="PNG / JPG / WebP · 拖动移动，框内就是裁出的正方形" />
+                </Grid>
+
+                <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="14"
+                      HorizontalAlignment="Center"
+                      IsVisible="{Binding HasCropImage}">
+                    <ctl:SquareCropView x:Name="CropView"
+                                        Width="252" Height="252"
+                                        Source="{Binding CropImage}"
+                                        FrameBrush="{DynamicResource LineStrongBrush}"
+                                        BackdropBrush="{DynamicResource Surface4Brush}"
+                                        CropChanged="OnCropChanged" />
+
+                    <!-- 竖向缩放滑杆：底部 1×、顶部 8×，向上拖放大 -->
+                    <StackPanel Grid.Column="1" Spacing="8"
+                                VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <TextBlock Text="{Binding #CropView.ZoomLabel}"
+                                   FontSize="11.5" HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource Accent2Brush}" />
+                        <ctl:VerticalSlider x:Name="ZoomSlider"
+                                            Width="30" Height="200"
+                                            Minimum="1" Maximum="8" Value="1"
+                                            TrackBrush="{DynamicResource TrackBrush}"
+                                            FillBrush="{DynamicResource PrimaryBtnBrush}"
+                                            ThumbBrush="{DynamicResource SliderThumbBackground}"
+                                            ThumbBorderBrush="{DynamicResource LineBrush}"
+                                            ThumbBorderThickness="1"
+                                            ValueChanged="OnZoomSliderChanged" />
+                        <TextBlock Text="缩放" FontSize="11.5" HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                    </StackPanel>
+                </Grid>
             </StackPanel>
 
             <TextBlock Text="{Binding Status}"

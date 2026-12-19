@@ -17,6 +17,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.FloorPlan;
 using MiHomeHub.Services;
+using MiHomeHub.ViewModels;
 using Path = Avalonia.Controls.Shapes.Path;
 
 namespace MiHomeHub.Views;
@@ -35,8 +36,6 @@ public partial class FloorPlanOverviewView : UserControl
     // 当前方案：null 表示「默认户型」（%APPDATA%\Feiyu\MiHomeHub\floorplan.json），
     // 否则是方案目录里那个 json 的文件名。选中记进 app.json，下次启动、点「编辑」都还是这套。
     private string? _planName;
-    private string? _planDeleteArmed;    // 已经点过一次叉、等着二次确认删除的方案
-    private DispatcherTimer? _planDeleteTimer;
 
     private FloorPlanWebView? _web;
     private bool _webOpened;
@@ -60,6 +59,7 @@ public partial class FloorPlanOverviewView : UserControl
     private string _deviceSignature = "";
     private string _curtainSignature = "";
     private string _controlSignature = "";
+    private string _roomLightsSignature = "";
 
     private readonly DispatcherTimer _syncTimer = new() { Interval = TimeSpan.FromMilliseconds(900) };
     private readonly DispatcherTimer _bleedTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
@@ -100,6 +100,9 @@ public partial class FloorPlanOverviewView : UserControl
     /// <summary>回读真机当前开关态：打开 / 切回预览时把圆点对齐到设备实际状态。</summary>
     public Func<string, bool?>? DevicePowerState { get; set; }
 
+    /// <summary>真机当前亮着灯的房间名：3D 里没绑点位的房间也靠它点亮。</summary>
+    public Func<IReadOnlyList<string>>? LitRoomNames { get; set; }
+
     /// <summary>回读某一路窗帘电机的开合度 0–100；did + siid。</summary>
     public Func<string, int, int?>? CurtainPositionProvider { get; set; }
 
@@ -110,7 +113,7 @@ public partial class FloorPlanOverviewView : UserControl
     public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? DeviceControlProvider { get; set; }
 
     /// <summary>快捷面板打开时回读真机能力与状态（亮度 / 温度 / 模式…）。</summary>
-    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher { get; set; }
+    public Func<FloorPlanDocument.DeviceDto, Task>? DeviceControlRefresher { get; set; }
 
     /// <summary>快捷面板一步控制：按 did 列表 + 动作名下发到真机。</summary>
     public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController { get; set; }
@@ -249,6 +252,7 @@ public partial class FloorPlanOverviewView : UserControl
         view.LivePreviewMode = _livePreview;
         view.DevicePowerController = DevicePowerController;
         view.DevicePowerState = DevicePowerState;
+        view.LitRoomNamesProvider = LitRoomNames;
         view.CurtainMotorController = CurtainMotorController;
         view.CurtainActionRequested = OnWebCurtainActionRequested;
         view.CurtainStateProvider = BuildCurtainStates;
@@ -325,6 +329,7 @@ public partial class FloorPlanOverviewView : UserControl
         _deviceSignature = "";
         _controlSignature = "";
         _curtainSignature = "";
+        _roomLightsSignature = "";
         SyncStates(force: true);
         // 实时预览窗首屏期间编辑器又改过：页面就绪后把最新那份补推过去
         if (_livePreview && _livePending is not null)
@@ -528,8 +533,7 @@ public partial class FloorPlanOverviewView : UserControl
     /// <summary>这盏灯现在是不是亮着：真实控制按真机回读，样板间按演示状态。</summary>
     private bool LightIsOn(FloorPlanDocument.DeviceDto light)
     {
-        var did = light.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
-        if (!IsDemoOnly && !string.IsNullOrWhiteSpace(did) && DevicePowerState?.Invoke(did) is { } actual)
+        if (!IsDemoOnly && FloorPlanPointState.Power(light.BoundDids, DevicePowerState) is { } actual)
             return actual;
         return light.IsOn;
     }
@@ -769,14 +773,13 @@ public partial class FloorPlanOverviewView : UserControl
         }
         else
         {
-            var armed = string.Equals(planName, _planDeleteArmed, StringComparison.Ordinal);
             var xIcon = new Path
             {
-                Data = Geometry.Parse("M5,5 L19,19 M19,5 L5,19"),
+                Data = Geometry.Parse("M6.5,6.5 L17.5,17.5 M17.5,6.5 L6.5,17.5"),
                 Width = 24,
                 Height = 24,
                 Stretch = Stretch.None,
-                StrokeThickness = 2.4,
+                StrokeThickness = 2,
                 StrokeLineCap = PenLineCap.Round
             };
             var deleteHit = new Border
@@ -790,25 +793,48 @@ public partial class FloorPlanOverviewView : UserControl
                 }
             };
             deleteHit.Classes.Add("PlanDel");
-            if (armed) deleteHit.Classes.Add("armed");
-            ToolTip.SetTip(deleteHit, armed ? "再点一次确认删除" : "删除方案");
-            // 第一次点只把这一行切成「确认删除」，3 秒内再点才真的删文件
-            deleteHit.PointerPressed += (_, ev) =>
+            ToolTip.SetTip(deleteHit, "删除方案");
+            // 点叉先弹强确认弹窗，勾选确认后才真的删文件
+            deleteHit.PointerPressed += async (_, ev) =>
             {
                 ev.Handled = true;
-                if (!string.Equals(planName, _planDeleteArmed, StringComparison.Ordinal))
-                {
-                    _planDeleteArmed = planName;
-                    ArmPlanDeleteCooldown();
-                    BuildPlanMenu();
-                    return;
-                }
-                DeletePlan(planName);
+                PlanPopup.IsOpen = false;
+                await ConfirmAndDeletePlanAsync(planName);
             };
 
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var copyIcon = new Path
+            {
+                Data = Geometry.Parse("M9,9 H19 V19 H9 Z M5,15 V5 H15"),
+                Width = 24,
+                Height = 24,
+                Stretch = Stretch.None,
+                StrokeThickness = 2,
+                StrokeLineCap = PenLineCap.Round,
+                StrokeJoin = PenLineJoin.Round
+            };
+            var copyHit = new Border
+            {
+                Child = new Viewbox
+                {
+                    Width = 15,
+                    Height = 15,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { copyIcon } }
+                }
+            };
+            copyHit.Classes.Add("PlanDup");
+            ToolTip.SetTip(copyHit, "复制副本");
+            copyHit.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                DuplicatePlan(planName);
+            };
+
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
             grid.Children.Add(text);
-            Grid.SetColumn(deleteHit, 1);
+            Grid.SetColumn(copyHit, 1);
+            grid.Children.Add(copyHit);
+            Grid.SetColumn(deleteHit, 2);
             grid.Children.Add(deleteHit);
             row.Child = grid;
         }
@@ -822,29 +848,40 @@ public partial class FloorPlanOverviewView : UserControl
         return row;
     }
 
-    /// <summary>确认态只亮 3 秒：没接着点就当没事发生，避免误删。</summary>
-    private void ArmPlanDeleteCooldown()
+    /// <summary>删除方案前先弹强确认弹窗：写明是哪一个方案、删掉会怎样，勾选确认后才删文件。</summary>
+    private async Task ConfirmAndDeletePlanAsync(string planName)
     {
-        if (_planDeleteTimer is null)
+        if (HostWindow is not { } owner) return;
+
+        var confirm = new ConfirmDeleteVm("删除户型方案", planName, "本机保存的户型方案", new[]
         {
-            _planDeleteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            _planDeleteTimer.Tick += (_, _) =>
-            {
-                _planDeleteTimer?.Stop();
-                if (_planDeleteArmed is null) return;
-                _planDeleteArmed = null;
-                BuildPlanMenu();
-            };
+            "方案里的房间、家具、设备点位和绑定会一并删除",
+            "正在使用这套方案时会切回默认户型；删除后无法恢复"
+        });
+        if (await ConfirmDeleteWindow.AskAsync(owner, confirm))
+            DeletePlan(planName);
+    }
+
+    /// <summary>给某个方案直接生成一份副本（原名 副本），并切过去看副本。</summary>
+    private void DuplicatePlan(string planName)
+    {
+        try
+        {
+            var doc = FloorPlanDocument.Load(FloorPlanDocument.PlanPath(planName));
+            var copyName = FloorPlanDocument.UniqueCopyPlanName(planName);
+            doc.SaveAsPlan(copyName);
+            SwitchPlan(copyName);
+            BuildPlanMenu();
         }
-        _planDeleteTimer.Stop();
-        _planDeleteTimer.Start();
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"复制方案失败：{ex.Message}");
+            BuildPlanMenu();
+        }
     }
 
     private void DeletePlan(string planName)
     {
-        _planDeleteArmed = null;
-        _planDeleteTimer?.Stop();
-
         try
         {
             // 删的是当前这套：先切回默认户型，画面别继续指着已经删掉的方案
@@ -878,6 +915,7 @@ public partial class FloorPlanOverviewView : UserControl
             _deviceSignature = "";
         _controlSignature = "";
             _curtainSignature = "";
+            _roomLightsSignature = "";
 
             _document = doc;
             _scene = doc.ToScene();
@@ -1030,9 +1068,7 @@ public partial class FloorPlanOverviewView : UserControl
         var states = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var device in _document.Devices)
         {
-            var did = device.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
-            if (string.IsNullOrWhiteSpace(did)) continue;
-            if (DevicePowerState?.Invoke(did) is not { } on) continue;
+            if (FloorPlanPointState.Power(device.BoundDids, DevicePowerState) is not { } on) continue;
             device.IsOn = on;
             states[device.Id] = on;
         }
@@ -1044,6 +1080,19 @@ public partial class FloorPlanOverviewView : UserControl
         {
             _deviceSignature = deviceSignature;
             _web.PushStates(states);
+        }
+
+        // 真机房间的灯：没绑点位 / 只绑了部分灯的房间也跟着亮，按房间名推给网页
+        var litRooms = LitRoomNames?.Invoke() ?? Array.Empty<string>();
+        var roomSignature = string.Join(
+            "|", litRooms.Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(n => n, StringComparer.Ordinal));
+        if (force || roomSignature != _roomLightsSignature)
+        {
+            _roomLightsSignature = roomSignature;
+            _web.PushRoomLights(litRooms);
         }
 
         var curtains = BuildCurtainStates();
@@ -1087,8 +1136,8 @@ public partial class FloorPlanOverviewView : UserControl
         if (IsDefaultPlan) return;
         var device = _document.Devices.FirstOrDefault(d => d.Id == deviceId);
         var dids = BoundDidsOf(device);
-        if (dids.Length == 0 || DeviceControlRefresher is null) return;
-        await DeviceControlRefresher(dids);
+        if (device is null || dids.Length == 0 || DeviceControlRefresher is null) return;
+        await DeviceControlRefresher(device);
     }
 
     /// <summary>网页快捷面板下发一步控制：交给主视图模型逐台执行，失败让网页把值退回去。</summary>
@@ -1199,6 +1248,7 @@ public partial class FloorPlanOverviewView : UserControl
         _deviceSignature = "";
         _controlSignature = "";
         _curtainSignature = "";
+        _roomLightsSignature = "";
         if (_web is null || !_webLoaded)
         {
             _livePending = _document;
@@ -1243,6 +1293,7 @@ public partial class FloorPlanOverviewView : UserControl
         _deviceSignature = "";
         _controlSignature = "";
         _curtainSignature = "";
+        _roomLightsSignature = "";
     }
 
     // ===================== 窗口按钮（工作区盖住了主界面标题栏，这三颗在这里补回来） =====================

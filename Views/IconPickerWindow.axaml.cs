@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
+using MiHomeHub.Controls;
 using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 
@@ -22,6 +23,7 @@ namespace MiHomeHub.Views;
 public partial class IconPickerWindow : Window
 {
     private readonly IconPickerVm _vm;
+    private bool _syncingZoomSlider;
 
     public IconPickerWindow(CustomIconTarget target)
     {
@@ -29,7 +31,27 @@ public partial class IconPickerWindow : Window
         _vm = new IconPickerVm(target);
         DataContext = _vm;
         _vm.CloseRequested = Close;
+        Closed += (_, _) => _vm.Dispose();
         Opened += (_, _) => SvgBox.Focus();
+    }
+
+    /// <summary>裁切框拖动 / 缩放后，把新的原图选区交给视图模型裁预览。</summary>
+    private void OnCropChanged(object? sender, EventArgs e)
+    {
+        if (sender is not SquareCropView view) return;
+        _vm.UpdateCrop(view.GetCropRect());
+
+        // 滚轮在框里缩放时，滑杆跟着回到同一档
+        _syncingZoomSlider = true;
+        ZoomSlider.Value = view.ZoomMultiplier;
+        _syncingZoomSlider = false;
+    }
+
+    /// <summary>拖右侧竖向滑杆缩放裁切框；滑杆由裁切框回传的值同步时不再反向写回去。</summary>
+    private void OnZoomSliderChanged(object? sender, EventArgs e)
+    {
+        if (_syncingZoomSlider || CropView is null) return;
+        CropView.ZoomMultiplier = ZoomSlider.Value;
     }
 
     /// <summary>Esc 等同于取消，和右上角关闭、遮罩点击走同一个出口。</summary>

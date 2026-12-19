@@ -438,10 +438,8 @@ public partial class App : Application
     private void SetupTray(MainWindow main, IClassicDesktopStyleApplicationLifetime desktop, bool silent)
     {
         _trayMenu = new TrayMenuWindow((MainViewModel)main.DataContext!);
-        _trayMenu.ShowMainRequested += () => ShowMainWindow(main);
         _trayMenu.OpenCameraWallRequested += () => OpenCameraWall(main);
         _trayMenu.ToggleDesktopWidgetsRequested += Services.DesktopHost.ToggleFromTray;
-        _trayMenu.ToggleThemeRequested += () => ToggleTheme(main);
         _trayMenu.OpenSettingsRequested += () => OpenSettings(main);
         _trayMenu.LockRequested += Services.PrivacyLock.Lock;
         _trayMenu.RestartRequested += () => RestartApplication(main);
@@ -798,20 +796,6 @@ public partial class App : Application
         {
             // 老版本 Avalonia 没有这个事件，记 AppDomain 的那份就够了
         }
-    }
-
-    private static void ToggleTheme(MainWindow main)
-    {
-        if (main.DataContext is MainViewModel vm)
-        {
-            // 必须走 ThemeMode：只有 OnThemeModeChanged 才会写 ThemeStore 并换 RequestedThemeVariant。
-            // 早先这里翻的是 vm.IsDark，而 OnIsDarkChanged 只重算桌面分区底色，主题本身纹丝不动——
-            // 表现就是托盘菜单里点「切换主题」毫无反应。
-            vm.ToggleThemeCommand.Execute(null);
-            return;
-        }
-        ThemeStore.Set(ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light);
-        Application.Current!.RequestedThemeVariant = ThemeStore.CurrentVariant;
     }
 
     // 重新拉起一个实例后再退出当前进程。

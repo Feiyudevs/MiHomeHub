@@ -124,6 +124,9 @@ public sealed partial class StatRoomTab : ObservableObject
     public string Name { get; }
 
     [ObservableProperty] private bool _isSelected;
+
+    /// <summary>这个房间里还有灯开着：页签文字下方亮一横亮黄短线，一眼看出哪间房忘了关灯；「全部」永不点亮。</summary>
+    [ObservableProperty] private bool _hasLightOn;
 }
 
 /// <summary>一次「换图标」请求：房间按名称、场景按 scene_id、设备按 did，Label 用作弹窗标题。</summary>
@@ -190,6 +193,9 @@ public interface IPickOption
     /// <summary>多选模式下这一行右侧要不要摆多选框：选项多于一项时才出现（只有一台设备没有「选哪几台」可言）。</summary>
     bool ShowCheck { get; set; }
 
+    /// <summary>多选下拉里被点行身选作「当前值来源」的那一项（单选），只做标示、不改多选勾选。</summary>
+    bool IsPrimary { get; set; }
+
     /// <summary>多选下拉里的「空串＝默认项」口径用；不参与这项语义的实现默认全选。</summary>
     bool IsDefaultOn => true;
 
@@ -226,6 +232,9 @@ public sealed partial class OptionItem : ObservableObject, IPickOption
 
     /// <summary>多选时行尾是否摆多选框，由 OptionPicker 按选项数量统一开关。</summary>
     [ObservableProperty] private bool _showCheck;
+
+    /// <summary>被点行身选中作为大数字当前值来源的那一项。</summary>
+    [ObservableProperty] private bool _isPrimary;
 }
 
 /// <summary>首页按房间分组的设备区块。</summary>

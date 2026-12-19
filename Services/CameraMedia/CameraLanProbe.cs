@@ -27,7 +27,8 @@ public sealed class CameraLanProbe
     }
 
     /// <summary>解码循环里每帧调一下：第一次立刻查，之后最多 10 秒查一次，上一次没回来就跳过。</summary>
-    public void Tick(string did, string? localIp, bool secondLens = false)
+    public void Tick(string did, string? localIp, bool secondLens = false, bool pinnedFirst = false,
+        bool pinnedSecond = false)
     {
         if (DateTime.UtcNow < _next) return;
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) return;
@@ -36,7 +37,7 @@ public sealed class CameraLanProbe
         _ = Task.Run(() =>
         {
             var lan = false;
-            try { lan = CameraGo2Rtc.IsLanAsync(did, localIp, secondLens).GetAwaiter().GetResult(); }
+            try { lan = CameraGo2Rtc.IsLanAsync(did, localIp, secondLens, pinnedFirst: pinnedFirst, pinnedSecond: pinnedSecond).GetAwaiter().GetResult(); }
             catch { lan = false; }
             finally { Interlocked.Exchange(ref _busy, 0); }
 

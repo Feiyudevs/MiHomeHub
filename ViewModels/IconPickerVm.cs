@@ -20,13 +20,20 @@ namespace MiHomeHub.ViewModels;
 /// 图标选择弹窗的状态：内置图库、贴 SVG 代码 / 导入 .svg 文件、选 PNG 等位图三种来源。
 /// 预览与校验都在这里做，窗口只负责开文件选择器和关窗。
 /// </summary>
-public partial class IconPickerVm : ObservableObject
+public partial class IconPickerVm : ObservableObject, IDisposable
 {
+    private const int CropPreviewSize = 256;
+    private const int CropFinalSize = 512;
+    private const int CropIntervalMs = 70;
+
     private readonly CustomIconTarget _target;
     private readonly DispatcherTimer _svgDebounce;
 
-    private byte[]? _pngBytes;
     private string _pngName = "";
+    private IconImageCrop? _cropSource;
+    private DispatcherTimer? _cropTimer;
+    private Rect _cropRect;
+    private long _lastCropTick;
     private readonly string? _existingBuiltinId;
     private BuiltinIcon? _selectedBuiltin;
     private byte[]? _builtinBytes;
@@ -40,7 +47,9 @@ public partial class IconPickerVm : ObservableObject
             ? "房间图标会同时用在侧栏、房间页和首页分组标题上，保存后立即生效"
             : target.IsDevice
                 ? "设备图标会同时用在设备卡、房间列表和桌面组件上，保存后立即生效"
-                : "场景图标会同时用在智能页卡片、首页快捷场景和桌面分区上，保存后立即生效");
+                : target.Scope == CustomIconStore.TimerScope
+                    ? "定时图标会用在定时卡片上，保存后立即生效"
+                    : "场景图标会同时用在智能页卡片、首页快捷场景和桌面分区上，保存后立即生效");
 
         var existing = CustomIconStore.Get(target.Scope, target.Key);
         HasExisting = existing is not null;
@@ -56,9 +65,19 @@ public partial class IconPickerVm : ObservableObject
         {
             _pngName = Path.GetFileName(existing.FilePath);
             _pngFileName = _pngName;
-            try { _pngBytes = File.ReadAllBytes(existing.FilePath); }
-            catch { _pngBytes = null; }
             _preview = existing.Image;
+            try
+            {
+                var bytes = File.ReadAllBytes(existing.FilePath);
+                _cropSource = IconImageCrop.TryCreate(bytes, out _);
+                if (_cropSource is not null)
+                    _cropRect = CenteredSquare(_cropSource.Width, _cropSource.Height);
+                _cropImage = existing.Image;
+            }
+            catch
+            {
+                _cropSource = null;
+            }
             // 来自内置图标的位图回到「内置图标」页并高亮，用户自选的 PNG 仍落在 PNG 页
             _modeIndex = string.IsNullOrEmpty(existing.BuiltinId) ? 2 : 0;
         }
@@ -219,6 +238,19 @@ public partial class IconPickerVm : ObservableObject
         OnPropertyChanged(nameof(ShowPngFileName));
     }
 
+    [ObservableProperty] private IImage? _cropImage;
+
+    /// <summary>选了图之后裁切框才有内容；PNG 页的裁切框、滚轮与滑杆都跟着它显隐。</summary>
+    public bool HasCropImage => CropImage is not null;
+
+    public string PngPickButtonText => HasCropImage ? "换一张图片…" : "选择 PNG 图片…";
+
+    partial void OnCropImageChanged(IImage? value)
+    {
+        OnPropertyChanged(nameof(HasCropImage));
+        OnPropertyChanged(nameof(PngPickButtonText));
+    }
+
     [ObservableProperty] private IImage? _preview;
 
     public bool HasPreview => Preview is not null;
@@ -263,7 +295,7 @@ public partial class IconPickerVm : ObservableObject
 
     public Action? CloseRequested { get; set; }
 
-    /// <summary>窗口选完 PNG 后回填：解析成功才切到 PNG 分段并更新预览。</summary>
+    /// <summary>窗口选完 PNG 后回填：解码原图、切到 PNG 分段，裁切框先居中铺满整个短边。</summary>
     public void SetPngFile(string fileName, byte[] bytes)
     {
         var image = CustomIconStore.PreviewBitmap(bytes, out var error);
@@ -273,14 +305,84 @@ public partial class IconPickerVm : ObservableObject
             return;
         }
 
-        _pngBytes = bytes;
-        _pngName = fileName;
+        var crop = IconImageCrop.TryCreate(bytes, out error);
+        if (crop is null)
+        {
+            Status = error ?? "图片读不出来，换一张 PNG 试试";
+            return;
+        }
+
+        _cropSource?.Dispose();
+        _cropSource = crop;
+        _pngName = Path.GetFileNameWithoutExtension(fileName) + ".png";
+        if (_pngName == ".png") _pngName = "icon.png";
         PngFileName = fileName;
+        _cropTimer?.Stop();
+        _cropRect = CenteredSquare(crop.Width, crop.Height);
         ClearBuiltinSelection();
-        Preview = image;
+        CropImage = image;
         Status = "";
         ModeIndex = 2;
         UpdateCanApply();
+    }
+
+    /// <summary>
+    /// 裁切框里拖动 / 缩放后回传的原图选区（单位是原图像素，正方形）。
+    /// 连续拖动时把预览裁切压到约 15 次/秒，避免每一帧都做一次缩放编码。
+    /// </summary>
+    public void UpdateCrop(Rect rect)
+    {
+        if (_cropSource is null || rect.Width <= 0 || rect.Height <= 0) return;
+        _cropRect = new Rect(rect.X, rect.Y, rect.Width, rect.Width);
+
+        var wait = CropIntervalMs - (Environment.TickCount64 - _lastCropTick);
+        if (wait <= 0)
+        {
+            RefreshCropPreview();
+            return;
+        }
+
+        _cropTimer ??= CreateCropTimer();
+        _cropTimer.Stop();
+        _cropTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(10, wait));
+        _cropTimer.Start();
+    }
+
+    private DispatcherTimer CreateCropTimer()
+    {
+        var timer = new DispatcherTimer();
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            RefreshCropPreview();
+        };
+        return timer;
+    }
+
+    /// <summary>按当前选区裁一张小图刷新左上角预览。</summary>
+    private void RefreshCropPreview()
+    {
+        if (_cropSource is null) return;
+        _lastCropTick = Environment.TickCount64;
+        var bytes = _cropSource.CropSquarePng(_cropRect.X, _cropRect.Y, _cropRect.Width,
+            CropPreviewSize, out _);
+        if (bytes is null) return;
+        var preview = CustomIconStore.PreviewBitmap(bytes, out _);
+        if (preview is not null) Preview = preview;
+    }
+
+    private static Rect CenteredSquare(int width, int height)
+    {
+        var side = Math.Max(1, Math.Min(width, height));
+        return new Rect((width - side) / 2d, (height - side) / 2d, side, side);
+    }
+
+    public void Dispose()
+    {
+        _cropTimer?.Stop();
+        _cropTimer = null;
+        _cropSource?.Dispose();
+        _cropSource = null;
     }
 
     /// <summary>窗口选完 .svg 文件后回填：直接验证并预览，不等防抖。</summary>
@@ -338,13 +440,22 @@ public partial class IconPickerVm : ObservableObject
         }
         else
         {
-            if (_pngBytes is null)
+            if (_cropSource is null)
             {
                 Status = "先选一张 PNG 图片";
                 return;
             }
 
-            if (!CustomIconStore.SetPng(_target.Scope, _target.Key, _pngName, _pngBytes, out var error))
+            _cropTimer?.Stop();
+            var cropped = _cropSource.CropSquarePng(_cropRect.X, _cropRect.Y, _cropRect.Width,
+                CropFinalSize, out var cropError);
+            if (cropped is null)
+            {
+                Status = cropError ?? "裁切图片失败";
+                return;
+            }
+
+            if (!CustomIconStore.SetPng(_target.Scope, _target.Key, _pngName, cropped, out var error))
             {
                 Status = error ?? "图片保存失败";
                 return;
@@ -476,7 +587,7 @@ public partial class IconPickerVm : ObservableObject
         {
             0 => _selectedBuiltin is not null && _builtinBytes is { Length: > 0 },
             1 => !string.IsNullOrWhiteSpace(SvgText) && CustomIconStore.NormalizeColor(SvgColor) is not null,
-            _ => _pngBytes is not null,
+            _ => _cropSource is not null,
         };
     }
 }

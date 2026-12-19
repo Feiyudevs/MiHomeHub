@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using MiHomeHub.Models;
 using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
@@ -108,6 +109,9 @@ public static class AppSettingsStore
     /// <summary>侧栏房间的自定义顺序（不含「全部」）；空表示仍按设备数量自动排。</summary>
     public static string[] RoomOrder { get; private set; } = Array.Empty<string>();
 
+    /// <summary>智能页自动化分段按房间分类（默认按触发方式）。</summary>
+    public static bool AutomationGroupByRoom { get; private set; }
+
     /// <summary>
     /// 当前选中的户型方案名（空 = 内置「默认户型」）。
     /// 3D 总览与户型编辑器共用这一份：预览看的是哪套，下次启动、点「编辑户型」进去也都还是那套。
@@ -202,6 +206,9 @@ public static class AppSettingsStore
     /// <summary>用户已关掉路由器安全防护并选择信任：之后局域网直连失败不再反复提示检查路由器安全。</summary>
     public static bool CameraRouterTrusted { get; private set; }
 
+    /// <summary>「定时任务只在本软件运行时执行」提醒被用户点掉：之后智能页和定时编辑器都不再出现。</summary>
+    public static bool TimerRuntimeHintDismissed { get; private set; }
+
     // 沿用 app.json 和备份包的旧数字字段。保留「仅局域网」，「仅云端」与「局域网 + 云端」合并为自动。
     internal static class CameraPrivacy
     {
@@ -238,6 +245,8 @@ public static class AppSettingsStore
         ToastDismissSeconds == DismissCustom ? ToastDismissCustomSeconds : Math.Max(0, ToastDismissSeconds);
     /// <summary>右下角提示最多同时叠几张，默认 5；超过上限先挤掉最上面那张。</summary>
     public static int ToastStackLimit { get; private set; } = 5;
+    /// <summary>前台有别的程序全屏（游戏、全屏视频）时不弹普通消息提示；默认开，回来再提醒。</summary>
+    public static bool ToastPauseFullscreen { get; private set; } = true;
     /// <summary>启动加载完设备后，有掉线设备就弹一条提示；默认开，点提示直接看离线清单。</summary>
     public static bool OfflineReminderOnStart { get; private set; } = true;
     /// <summary>
@@ -350,6 +359,44 @@ public static class AppSettingsStore
         => string.IsNullOrEmpty(did) ? null : (_cameraPtz.TryGetValue(did, out var v) ? v : null);
 
     /// <summary>
+    /// 用户保存的云台视角：key = 摄像头 did，value = 按保存顺序排的角度（angle / elevation，原始云台坐标）。
+    /// 独立播放窗里点「四角」把这一排在底部弹出来，点一个就转回去。
+    /// </summary>
+    private static Dictionary<string, List<CameraViewpoint>> _cameraViewpoints = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头保存过的视角（拷贝一份，调用方改了不影响存盘）。</summary>
+    public static IReadOnlyList<CameraViewpoint> GetCameraViewpoints(string did)
+    {
+        if (string.IsNullOrEmpty(did) || !_cameraViewpoints.TryGetValue(did, out var list)) return Array.Empty<CameraViewpoint>();
+        return list.Select(v => new CameraViewpoint { Angle = v.Angle, Elevation = v.Elevation, Thumb = v.Thumb }).ToList();
+    }
+
+    /// <summary>整体覆盖这台摄像头保存的视角；最多留 6 个。</summary>
+    public static void SetCameraViewpoints(string did, IEnumerable<CameraViewpoint> items)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        var list = items
+            .Where(v => double.IsFinite(v.Angle) && double.IsFinite(v.Elevation))
+            .Take(6)
+            .Select(v => new CameraViewpoint
+            {
+                Angle = Math.Round(v.Angle, 2),
+                Elevation = Math.Round(v.Elevation, 2),
+                Thumb = Path.GetFileName(v.Thumb ?? ""),
+            })
+            .ToList();
+        if (list.Count == 0)
+        {
+            if (!_cameraViewpoints.Remove(did)) return;
+        }
+        else
+        {
+            _cameraViewpoints[did] = list;
+        }
+        Save();
+    }
+
+    /// <summary>
     /// 监控大屏每一路留下的状态：key = 摄像头 did。
     /// 静音与停止分开记，下次打开大屏按上次的样子还原——不会一开窗又自己出声、自己取流。
     /// 缺键 = 还没在这块大屏上动过，按全局「打开时静音」与自动播放兜底。
@@ -445,12 +492,13 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>「恢复默认」：清掉拖出来的顺序与收起记录，两件事一次写盘。</summary>
+    /// <summary>「恢复默认」：清掉拖出来的顺序、收起记录与手动拆两格的选择，一次写盘。</summary>
     public static void ClearCameraWallLayout()
     {
-        if (_cameraWallOrder.Count == 0 && _cameraWallHidden.Count == 0) return;
+        if (_cameraWallOrder.Count == 0 && _cameraWallHidden.Count == 0 && _cameraWallSplit.Count == 0) return;
         _cameraWallOrder.Clear();
         _cameraWallHidden.Clear();
+        _cameraWallSplit.Clear();
         Save();
     }
 
@@ -523,6 +571,33 @@ public static class AppSettingsStore
     }
 
     /// <summary>
+    /// 监控大屏上这台要不要拆成两格（双摄第二颗镜头单独占一格）：key = 摄像头 did。
+    /// 缺键 = 用户没选过，按型号 / 名称认（IsCameraDualLensDefault）；型号认不全，用户想拆哪台就拆哪台。
+    /// 和「双镜头」开关分开记：那个只控制画面上的镜头切换键，这里直接在大屏上铺两路。
+    /// </summary>
+    private static Dictionary<string, bool> _cameraWallSplit = new(StringComparer.Ordinal);
+
+    /// <summary>这台摄像头在大屏上要不要拆成两格；null = 用户没选过，按型号 / 名称默认。</summary>
+    public static bool? GetCameraWallSplitChoice(string did)
+        => string.IsNullOrEmpty(did) ? null : (_cameraWallSplit.TryGetValue(did, out var v) ? v : null);
+
+    /// <summary>记下大屏拆两格的选择；传 null = 忘掉选择，回到型号 / 名称默认。</summary>
+    public static void SetCameraWallSplitChoice(string did, bool? enabled)
+    {
+        if (string.IsNullOrEmpty(did)) return;
+        if (enabled == null)
+        {
+            if (!_cameraWallSplit.Remove(did)) return;
+        }
+        else
+        {
+            if (_cameraWallSplit.TryGetValue(did, out var old) && old == enabled.Value) return;
+            _cameraWallSplit[did] = enabled.Value;
+        }
+        Save();
+    }
+
+    /// <summary>
     /// 双镜头摄像头上次看的镜头：key = did，value = true 表示第二路镜头。
     /// 缺键 = 镜头 1；下次打开画面（详情 / 独立窗 / 大屏）照上次的来。
     /// </summary>
@@ -579,6 +654,9 @@ public static class AppSettingsStore
 
     /// <summary>趋势卡选中的数据来源：key = temp / hum / power / water / tds，value = 设备 did；空串（缺键）= 全屋口径。</summary>
     private static Dictionary<string, string> _trendSources = new(StringComparer.Ordinal);
+
+    /// <summary>温湿度卡放开多设备叠加后的迁移标记：老配置里的单个 did 清一次，回到「全部设备（叠加）」。</summary>
+    private static bool _envTrendsOverlayMigrated;
 
     /// <summary>首页趋势卡的显示开关：key = temp / hum / power / water / gas / tds；
     /// 缺键表示还没选过，默认全部铺出来（没有设备的卡展示预览数据）。</summary>
@@ -654,6 +732,19 @@ public static class AppSettingsStore
     private static Dictionary<string, int[]> _lightMarks = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// 本地「标为灯」是否已和米家灯光聚合对齐过一次：首次同步会把本机已有标注并进米家，
+    /// 之后以米家为准双向同步。
+    /// </summary>
+    public static bool LightMarksSyncedWithMijia { get; private set; }
+
+    public static void SetLightMarksSyncedWithMijia(bool synced)
+    {
+        if (LightMarksSyncedWithMijia == synced) return;
+        LightMarksSyncedWithMijia = synced;
+        Save();
+    }
+
+    /// <summary>
     /// 每台窗帘满程开合的动画时长（秒）：key = 设备 did，value 2–20，步进 0.5。
     /// 轨道长度差别大，统一 6 秒经常对不上；没设过的按 6 秒。
     /// </summary>
@@ -666,7 +757,11 @@ public static class AppSettingsStore
     {
         try
         {
-            if (!File.Exists(FilePath)) return;
+            if (!File.Exists(FilePath))
+            {
+                _envTrendsOverlayMigrated = true;
+                return;
+            }
             using var doc = JsonDocument.Parse(File.ReadAllText(FilePath));
             var root = doc.RootElement;
             if (root.TryGetProperty("autoStart", out var a))
@@ -715,6 +810,8 @@ public static class AppSettingsStore
             CameraLanOnly = CameraPrivacy.ReadLanOnly(root);
             if (root.TryGetProperty("cameraRouterTrusted", out var routerTrusted))
                 CameraRouterTrusted = routerTrusted.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("timerRuntimeHintDismissed", out var timerHintDismissed))
+                TimerRuntimeHintDismissed = timerHintDismissed.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("cameraEventAlerts", out var alertEvents))
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("cameraAlertSound", out var alertSound))
@@ -728,6 +825,8 @@ public static class AppSettingsStore
                 ToastDismissCustomSeconds = Math.Clamp(toastCustomSeconds.GetInt32(), 1, 3600);
             if (root.TryGetProperty("toastStackLimit", out var toastStack) && toastStack.ValueKind == JsonValueKind.Number)
                 ToastStackLimit = Math.Clamp(toastStack.GetInt32(), 1, 10);
+            if (root.TryGetProperty("toastPauseFullscreen", out var toastFullscreen))
+                ToastPauseFullscreen = toastFullscreen.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("offlineReminderOnStart", out var offlineReminder))
                 OfflineReminderOnStart = offlineReminder.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("offlineNotifiedDids", out var onDids) && onDids.ValueKind == JsonValueKind.Array)
@@ -790,6 +889,33 @@ public static class AppSettingsStore
                     if (item.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
                         _cameraPtz[item.Name] = item.Value.ValueKind == JsonValueKind.True;
             }
+            if (root.TryGetProperty("cameraViewpoints", out var cvp) && cvp.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var item in cvp.EnumerateObject())
+                {
+                    if (item.Value.ValueKind != JsonValueKind.Array) continue;
+                    var list = new List<CameraViewpoint>();
+                    foreach (var v in item.Value.EnumerateArray())
+                    {
+                        if (v.ValueKind != JsonValueKind.Object) continue;
+                        // 兼容旧版存下来的 PascalCase（Angle / Elevation）与新版小写
+                        if (!(v.TryGetProperty("angle", out var vpAngleEl) || v.TryGetProperty("Angle", out vpAngleEl))
+                            || vpAngleEl.ValueKind != JsonValueKind.Number) continue;
+                        if (!(v.TryGetProperty("elevation", out var vpElevEl) || v.TryGetProperty("Elevation", out vpElevEl))
+                            || vpElevEl.ValueKind != JsonValueKind.Number) continue;
+                        var vpAngle = vpAngleEl.GetDouble();
+                        var vpElev = vpElevEl.GetDouble();
+                        if (!double.IsFinite(vpAngle) || !double.IsFinite(vpElev)) continue;
+                        var vpThumb = "";
+                        if ((v.TryGetProperty("thumb", out var vpThumbEl) || v.TryGetProperty("Thumb", out vpThumbEl))
+                            && vpThumbEl.ValueKind == JsonValueKind.String)
+                            vpThumb = Path.GetFileName(vpThumbEl.GetString() ?? "");
+                        list.Add(new CameraViewpoint { Angle = vpAngle, Elevation = vpElev, Thumb = vpThumb });
+                        if (list.Count >= 6) break;
+                    }
+                    if (list.Count > 0) _cameraViewpoints[item.Name] = list;
+                }
+            }
             if (root.TryGetProperty("cameraZoom", out var czoom) && czoom.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(czoom, _cameraZoom);
             if (root.TryGetProperty("cameraZoom", out var cz) && cz.ValueKind == JsonValueKind.Object)
@@ -814,6 +940,8 @@ public static class AppSettingsStore
                 ReadBoolMap(cwh, _cameraWallHidden);
             if (root.TryGetProperty("cameraDualLens", out var cdl) && cdl.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cdl, _cameraDualLens);
+            if (root.TryGetProperty("cameraWallSplit", out var cwsplit) && cwsplit.ValueKind == JsonValueKind.Object)
+                ReadBoolMap(cwsplit, _cameraWallSplit);
             if (root.TryGetProperty("cameraLens", out var cl) && cl.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cl, _cameraLens);
             if (root.TryGetProperty("valveWaterWhenOff", out var vwo) && vwo.ValueKind == JsonValueKind.Object)
@@ -892,6 +1020,15 @@ public static class AppSettingsStore
                         item.Value.GetString() is { Length: > 0 } did)
                         _trendSources[item.Name] = did;
             }
+            if (root.TryGetProperty("envTrendsOverlayMigrated", out var etom))
+                _envTrendsOverlayMigrated = etom.ValueKind == JsonValueKind.True;
+            if (!_envTrendsOverlayMigrated)
+            {
+                // 老版本温湿度单选时自动落下的单个 did：升级后放开多设备叠加，清掉一次让它回到默认全选
+                _trendSources.Remove("temp");
+                _trendSources.Remove("hum");
+                _envTrendsOverlayMigrated = true;
+            }
             if (root.TryGetProperty("trendCards", out var tc) && tc.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in tc.EnumerateObject())
@@ -945,6 +1082,8 @@ public static class AppSettingsStore
                         order.Add(name);
                 RoomOrder = order.ToArray();
             }
+            if (root.TryGetProperty("automationGroupByRoom", out var agbr))
+                AutomationGroupByRoom = agbr.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("floorPlanPlan", out var fpp) && fpp.ValueKind == JsonValueKind.String)
                 FloorPlanPlan = (fpp.GetString() ?? "").Trim();
             if (root.TryGetProperty("floorPlanShowDevices", out var fpsd))
@@ -1032,6 +1171,8 @@ public static class AppSettingsStore
                     if (siids.Length > 0) _lightMarks[item.Name] = siids;
                 }
             }
+            if (root.TryGetProperty("lightMarksSyncedWithMijia", out var lms) && lms.ValueKind == JsonValueKind.True)
+                LightMarksSyncedWithMijia = true;
             if (root.TryGetProperty("curtainTravel", out var ctv) && ctv.ValueKind == JsonValueKind.Object)
             {
                 foreach (var item in ctv.EnumerateObject())
@@ -1151,6 +1292,14 @@ public static class AppSettingsStore
         Save();
     }
 
+    /// <summary>记住用户点掉了定时运行限制提醒：只往后不再显示，不再提供「重新打开」入口。</summary>
+    public static void SetTimerRuntimeHintDismissed(bool on)
+    {
+        if (TimerRuntimeHintDismissed == on) return;
+        TimerRuntimeHintDismissed = on;
+        Save();
+    }
+
     public static void SetCameraAlertSound(bool on)
     {
         if (CameraAlertSound == on) return;
@@ -1208,6 +1357,14 @@ public static class AppSettingsStore
         var value = Math.Clamp(limit, 1, 10);
         if (ToastStackLimit == value) return;
         ToastStackLimit = value;
+        Save();
+    }
+
+    /// <summary>改「全屏游戏时不提示」：前台在游戏 / 全屏视频里时普通消息提示只记日志不弹。</summary>
+    public static void SetToastPauseFullscreen(bool on)
+    {
+        if (ToastPauseFullscreen == on) return;
+        ToastPauseFullscreen = on;
         Save();
     }
 
@@ -1579,6 +1736,14 @@ public static class AppSettingsStore
     }
 
     /// <summary>侧栏房间拖拽后的新顺序；只存房间名，不存「全部」。</summary>
+    /// <summary>记住智能页自动化的分类方式（按触发方式 / 按房间）。</summary>
+    public static void SetAutomationGroupByRoom(bool byRoom)
+    {
+        if (AutomationGroupByRoom == byRoom) return;
+        AutomationGroupByRoom = byRoom;
+        Save();
+    }
+
     public static void SetRoomOrder(IEnumerable<string> names)
     {
         RoomOrder = names.ToArray();
@@ -2033,6 +2198,7 @@ public static class AppSettingsStore
                || _cameraWallStopped.ContainsKey(did)
                || _desktopCameraSoundOn.ContainsKey(did)
                || _cameraDualLens.ContainsKey(did)
+               || _cameraWallSplit.ContainsKey(did)
                || _cameraLens.ContainsKey(did)
                || _valveWaterWhenOff.ContainsKey(did)
                || _switchSplit.ContainsKey(did)
@@ -2064,6 +2230,7 @@ public static class AppSettingsStore
         foreach (var key in _cameraWallStopped.Keys) set.Add(key);
         foreach (var key in _desktopCameraSoundOn.Keys) set.Add(key);
         foreach (var key in _cameraDualLens.Keys) set.Add(key);
+        foreach (var key in _cameraWallSplit.Keys) set.Add(key);
         foreach (var key in _cameraLens.Keys) set.Add(key);
         foreach (var key in _valveWaterWhenOff.Keys) set.Add(key);
         foreach (var key in _switchSplit.Keys) set.Add(key);
@@ -2101,6 +2268,7 @@ public static class AppSettingsStore
         RenameKey(_cameraWallStopped, oldDid, newDid);
         RenameKey(_desktopCameraSoundOn, oldDid, newDid);
         RenameKey(_cameraDualLens, oldDid, newDid);
+        RenameKey(_cameraWallSplit, oldDid, newDid);
         RenameKey(_cameraLens, oldDid, newDid);
         RenameKey(_valveWaterWhenOff, oldDid, newDid);
         RenameKey(_hubIps, oldDid, newDid);
@@ -2176,6 +2344,7 @@ public static class AppSettingsStore
             homeId = HomeId,
             hiddenDids = HiddenDids,
             roomOrder = RoomOrder,
+            automationGroupByRoom = AutomationGroupByRoom,
             floorPlanPlan = FloorPlanPlan,
             floorPlanShowDevices = FloorPlanShowDevices,
             floorPlanShowLabels = FloorPlanShowLabels,
@@ -2193,11 +2362,13 @@ public static class AppSettingsStore
             cameraMuteOnOpen = CameraMuteOnOpen,
             cameraViewScope = CameraPrivacy.ToStoredValue(CameraLanOnly),
             cameraRouterTrusted = CameraRouterTrusted,
+            timerRuntimeHintDismissed = TimerRuntimeHintDismissed,
             cameraEventAlerts = CameraEventAlerts,
             cameraAlertSound = CameraAlertSound,
             toastDismissSeconds = ToastDismissSeconds,
             toastDismissCustomSeconds = ToastDismissCustomSeconds,
             toastStackLimit = ToastStackLimit,
+            toastPauseFullscreen = ToastPauseFullscreen,
             offlineReminderOnStart = OfflineReminderOnStart,
             offlineNotifiedDids = OfflineNotifiedDids,
             cameraAlertDismiss = CameraAlertDismiss,
@@ -2215,6 +2386,7 @@ public static class AppSettingsStore
             cameraAlertPosY = CameraAlertPosY,
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
+            cameraViewpoints = _cameraViewpoints,
             cameraZoom = _cameraZoom,
             cameraWallMuted = _cameraWallMuted,
             cameraWallStopped = _cameraWallStopped,
@@ -2222,10 +2394,12 @@ public static class AppSettingsStore
             cameraWallOrder = _cameraWallOrder,
             cameraWallHidden = _cameraWallHidden,
             cameraDualLens = _cameraDualLens,
+            cameraWallSplit = _cameraWallSplit,
             cameraLens = _cameraLens,
             valveWaterWhenOff = _valveWaterWhenOff,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
+            envTrendsOverlayMigrated = _envTrendsOverlayMigrated,
             trendCards = _trendCards,
             trendCardOrder = _trendCardOrder,
             dataBoardHidden = DataBoardHidden,
@@ -2240,6 +2414,7 @@ public static class AppSettingsStore
             roomOverrides = _roomOverrides,
             deviceNames = _deviceNames,
             lightMarks = _lightMarks,
+            lightMarksSyncedWithMijia = LightMarksSyncedWithMijia,
             curtainTravel = _curtainTravel
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
@@ -2257,3 +2432,4 @@ public static class AppSettingsStore
         });
     }
 }
+

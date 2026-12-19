@@ -15,13 +15,22 @@ internal enum CameraLiveRoute
 
 internal static class CameraLiveRouting
 {
-    /// <summary>直播、读卡和 SD 回看共用。仅局域网限制优先于回退记录和自检请求。</summary>
+    /// <summary>直播、读卡和 SD 回看共用。仅局域网限制优先于回退记录、历史择优和自检请求。</summary>
     internal static CameraLiveRoute? Select(bool lanOnly, bool sameLan,
         bool cloudFallback = false, bool relayFallback = false, bool relayAvailable = true,
-        CameraLiveRoute? probe = null)
+        CameraLiveRoute? probe = null, CameraLiveRoute? preferred = null)
     {
         if (lanOnly) return sameLan && probe == null ? CameraLiveRoute.Lan : null;
         if (probe.HasValue) return probe;
+
+        // 历史记下的实际出画线路：下次同一网络优先它，失败时调用方仍会照常换路。
+        if (preferred is CameraLiveRoute.Punch or CameraLiveRoute.Relay && (!sameLan || cloudFallback))
+        {
+            var wantRelay = relayFallback || preferred == CameraLiveRoute.Relay;
+            if (wantRelay && relayAvailable) return CameraLiveRoute.Relay;
+            return CameraLiveRoute.Punch;
+        }
+
         if (sameLan && !cloudFallback) return CameraLiveRoute.QuickLan;
         if (!relayAvailable) return CameraLiveRoute.Punch;
         return relayFallback ? CameraLiveRoute.Relay : CameraLiveRoute.Race;

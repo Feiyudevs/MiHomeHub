@@ -480,10 +480,10 @@
                         <TextBlock Text="这一天没有 SD 卡录像" FontSize="12.5"
                                    Foreground="{DynamicResource Text2Brush}"
                                    HorizontalAlignment="Center" />
-                        <TextBlock Text="确认已插卡并开启录制；回看和手机 App 不能同时占用"
-                                   FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
-                                   LineHeight="16" HorizontalAlignment="Center"
-                                   TextWrapping="Wrap" MaxWidth="200" TextAlignment="Center" />
+                        <Border Classes="WarnHint weak" Padding="10,5" HorizontalAlignment="Center">
+                            <TextBlock Text="确认已插卡并开启录制；回看和手机 App 不能同时占用"
+                                       LineHeight="16" TextWrapping="Wrap" MaxWidth="200" TextAlignment="Center" />
+                        </Border>
                     </StackPanel>
                 </Panel>
             </Grid>

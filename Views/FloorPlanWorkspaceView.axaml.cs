@@ -36,10 +36,11 @@ public partial class FloorPlanWorkspaceView : UserControl
     private Func<IReadOnlyList<MijiaDevice>>? _deviceListProvider;
     private Func<IReadOnlyList<string>, bool, Task<bool>>? _devicePowerController;
     private Func<string, bool?>? _devicePowerState;
+    private Func<IReadOnlyList<string>>? _litRoomNames;
     private Func<string, int, int?>? _curtainPositionProvider;
     private Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? _curtainMotorController;
     private Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? _deviceControlProvider;
-    private Func<IReadOnlyList<string>, Task>? _deviceControlRefresher;
+    private Func<FloorPlanDocument.DeviceDto, Task>? _deviceControlRefresher;
     private Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? _deviceControlController;
 
     /// <summary>真实设备清单：编辑器的绑定选择窗用（比本地缓存更新，离线 / 房间状态也准）。</summary>
@@ -72,6 +73,17 @@ public partial class FloorPlanWorkspaceView : UserControl
         {
             _devicePowerState = value;
             if (_overview is not null) _overview.DevicePowerState = value;
+        }
+    }
+
+    /// <summary>真机当前亮着灯的房间名：3D 里没绑点位 / 只绑了一部分灯的房间也点亮。</summary>
+    public Func<IReadOnlyList<string>>? LitRoomNames
+    {
+        get => _litRoomNames;
+        set
+        {
+            _litRoomNames = value;
+            if (_overview is not null) _overview.LitRoomNames = value;
         }
     }
 
@@ -110,7 +122,7 @@ public partial class FloorPlanWorkspaceView : UserControl
     }
 
     /// <summary>快捷面板打开时回读真机能力与状态。</summary>
-    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher
+    public Func<FloorPlanDocument.DeviceDto, Task>? DeviceControlRefresher
     {
         get => _deviceControlRefresher;
         set
@@ -253,6 +265,7 @@ public partial class FloorPlanWorkspaceView : UserControl
         var view = new FloorPlanOverviewView { IsVisible = false };
         view.DevicePowerController = _devicePowerController;
         view.DevicePowerState = _devicePowerState;
+        view.LitRoomNames = _litRoomNames;
         view.CurtainPositionProvider = _curtainPositionProvider;
         view.CurtainMotorController = _curtainMotorController;
         view.DeviceControlProvider = _deviceControlProvider;

@@ -247,6 +247,15 @@ export class QuickPanel {
     this.refreshHead();
   }
 
+  /**
+   * 这个点位有没有可以直接点一下的总开关：宿主描述有 Power 就是有；
+   * 窗帘（分层控制卡）、浴霸、晾衣架、只读设备这类没有总开关的走菜单。
+   */
+  hasDirectSwitch(device: PlanDevice): boolean {
+    if (device.Icon === 'Curtain') return false;
+    return typeof this.resolve(device).Power === 'boolean';
+  }
+
   /** 宿主描述优先；未绑定或没有描述时按品类合成演示面板。 */
   private resolve(device: PlanDevice): PlanDeviceControl {
     const host = this.controls.get(device.Id);

@@ -68,4 +68,148 @@
     <Style Selector="Ellipse.PtzDotOn">
         <Setter Property="Fill" Value="{DynamicResource AccentFillBrush}" />
     </Style>
+
+    <!-- 保存的视角：四角按钮和底部一行角度胶囊。都盖在视频画面上，固定深色半透明 + 白字 -->
+    <Style Selector="Button.CamVpCorner">
+        <Setter Property="Width" Value="86" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="Foreground" Value="#E8EAF0" />
+        <Setter Property="Background" Value="#7A0E1014" />
+        <Setter Property="BorderBrush" Value="#33FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.CamVpCorner:pointerover /template/ Border#Bd">
+        <Setter Property="Background" Value="#8A14171C" />
+    </Style>
+    <Style Selector="Button.CamVpCorner:pressed /template/ Border#Bd">
+        <Setter Property="Background" Value="#99191D23" />
+    </Style>
+    <Style Selector="Button.CamVpCorner.On">
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="BorderBrush" Value="#B3FFFFFF" />
+        <Setter Property="Background" Value="#9920242B" />
+    </Style>
+
+    <Style Selector="Border.CamVpBar">
+        <Setter Property="Background" Value="#8A0E1014" />
+        <Setter Property="BorderBrush" Value="#33FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Padding" Value="6,5" />
+        <Setter Property="MaxWidth" Value="640" />
+    </Style>
+
+    <!-- 视角缩略图：整张可点，点一下转到这个视角 -->
+    <Style Selector="Button.CamVpChipGo">
+        <Setter Property="Width" Value="88" />
+        <Setter Property="Height" Value="50" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                        Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.CamVpChipGo:pointerover /template/ Border#Bd">
+        <Setter Property="Background" Value="#16FFFFFF" />
+    </Style>
+    <Style Selector="Button.CamVpChipGo:pressed /template/ Border#Bd">
+        <Setter Property="Background" Value="#1CFFFFFF" />
+    </Style>
+    <Style Selector="Button.CamVpChipGo:disabled">
+        <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <!-- 缩略图右上角的小叉：平时藏起来，鼠标移进缩略图才显示，免得盖住画面 -->
+    <Style Selector="Grid.CamVpChip Button.CamVpChipDel">
+        <Setter Property="Opacity" Value="0" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style Selector="Grid.CamVpChip:pointerover Button.CamVpChipDel">
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="IsHitTestVisible" Value="True" />
+    </Style>
+    <Style Selector="Button.CamVpChipDel">
+        <Setter Property="Width" Value="18" />
+        <Setter Property="Height" Value="18" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="Foreground" Value="#F0F2F7" />
+        <Setter Property="Background" Value="#99000000" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="9" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                        Background="{TemplateBinding Background}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.CamVpChipDel:pointerover /template/ Border#Bd">
+        <Setter Property="Background" Value="#CC000000" />
+    </Style>
+    <Style Selector="Button.CamVpChipDel:pointerover">
+        <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- 保存当前角度 -->
+    <Style Selector="Button.CamVpSave">
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="Background" Value="#1FFFFFFF" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="9" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                        Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Button.CamVpSave:pointerover /template/ Border#Bd">
+        <Setter Property="Background" Value="#24FFFFFF" />
+    </Style>
+    <Style Selector="Button.CamVpSave:disabled">
+        <Setter Property="Opacity" Value="0.45" />
+    </Style>
 </Styles>

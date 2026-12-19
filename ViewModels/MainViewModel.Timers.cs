@@ -44,9 +44,24 @@ public partial class MainViewModel
 
     public string TimerCountText => TimerItems.Count == 0 ? "" : $"{TimerItems.Count} 个定时";
 
+    /// <summary>「定时只在本软件运行时执行」提醒：点掉一次后永久隐藏（落盘记在设置里）。</summary>
+    public bool ShowTimerRuntimeHint => !AppSettingsStore.TimerRuntimeHintDismissed;
+
+    [RelayCommand]
+    private void DismissTimerRuntimeHint()
+    {
+        if (AppSettingsStore.TimerRuntimeHintDismissed) return;
+        AppSettingsStore.SetTimerRuntimeHintDismissed(true);
+        OnPropertyChanged(nameof(ShowTimerRuntimeHint));
+    }
+
     /// <summary>「选择设备」弹窗的数据源：所有有 did 的设备。</summary>
     public IReadOnlyList<MijiaDevice> TimerDeviceCandidates =>
         _allDevices.Where(d => !string.IsNullOrEmpty(d.Did)).ToList();
+
+    /// <summary>定时里「执行场景」可选的手动场景（自动化不能作为动作执行）。</summary>
+    public IReadOnlyList<MijiaScene> TimerSceneCandidates =>
+        _scenes.Where(s => !s.IsAutomation && !string.IsNullOrEmpty(s.SceneId)).ToList();
 
     /// <summary>编辑时按设备拉可写属性（与场景动作同源）。</summary>
     public async Task<DeviceSpec?> GetTimerDeviceSpecAsync(MijiaDevice device) =>
@@ -114,7 +129,7 @@ public partial class MainViewModel
         }
 
         Log(result.Fail == 0
-            ? $"定时「{name}」已执行：{result.Ok} 项设备动作"
+            ? $"定时「{name}」已执行：{result.Ok} 项动作"
             : $"定时「{name}」执行完成：{result.Ok} 项成功、{result.Fail} 项失败");
 
         // 到点执行完给一条桌面提示，样式与快捷键执行结果一致
@@ -125,15 +140,48 @@ public partial class MainViewModel
             ? result.Timer.ActionSummary
             : result.Ok > 0
                 ? $"{result.Ok} 项成功、{result.Fail} 项失败"
-                : $"{result.Fail} 项设备动作都没有下发成功";
+                : $"{result.Fail} 项动作都没有执行成功";
         HotkeyToast.Show($"定时 · {name}", toastBody, toastKind, HotkeyToastGlyph.Clock);
     }
 
-    /// <summary>把一条动作写到设备：按 did 找当前设备，虚拟子设备改走父设备 did。</summary>
+    /// <summary>执行一条动作：设备直接写属性，执行场景走米家手动场景下发。</summary>
     private async Task ExecuteTimerActionAsync(HomeTimerAction action)
     {
+        if (action.IsScene)
+        {
+            var scene = _scenes.FirstOrDefault(s => string.Equals(s.SceneId, action.SceneId, StringComparison.Ordinal));
+            if (scene == null) throw new InvalidOperationException($"场景「{action.SceneName}」已不在列表里");
+            await _client!.RunSceneAsync(scene);
+            return;
+        }
+
         var device = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, action.Did));
         var did = device is { } d && !string.IsNullOrEmpty(d.TargetDid) ? d.TargetDid : action.Did;
+        if (action.Kind == "toggle")
+        {
+            // 自动切换：先读设备真实开关状态再下发取反，不能拿本地旧快照猜
+            var cur = await _client!.GetPropAsync(did, action.Siid, action.Piid);
+            var value = cur.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                        cur.TryGetProperty("value", out var inner) ? inner : cur;
+            bool current;
+            switch (value.ValueKind)
+            {
+                case System.Text.Json.JsonValueKind.True: current = true; break;
+                case System.Text.Json.JsonValueKind.False: current = false; break;
+                case System.Text.Json.JsonValueKind.Number:
+                    if (!value.TryGetDouble(out var num)) throw new InvalidOperationException("读不到设备当前开关状态");
+                    current = num != 0;
+                    break;
+                case System.Text.Json.JsonValueKind.String:
+                    var text = value.GetString() ?? "";
+                    current = text == "1" || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase);
+                    break;
+                default:
+                    throw new InvalidOperationException("读不到设备当前开关状态");
+            }
+            await _client.SetPropAsync(did, action.Siid, action.Piid, !current);
+            return;
+        }
         await _client!.SetPropAsync(did, action.Siid, action.Piid, action.ToValue());
     }
 
@@ -147,7 +195,7 @@ public partial class MainViewModel
         var now = DateTimeOffset.Now;
         foreach (var timer in EnsureTimerRunner().Timers)
         {
-            var card = new TimerCardItem { Timer = timer };
+            var card = TimerCardItem.Wrap(timer);
             card.Refresh(now);
             TimerItems.Add(card);
         }
@@ -156,13 +204,20 @@ public partial class MainViewModel
         RaiseTimerCounters();
     }
 
-    /// <summary>设备改名后，动作列表里的设备名跟着当前设备走。</summary>
+    /// <summary>设备或场景改名后，动作列表里的名字跟着当前数据走。</summary>
     private void RefreshTimerActionNames()
     {
         foreach (var timer in EnsureTimerRunner().Timers)
         {
             foreach (var action in timer.Actions)
             {
+                if (action.IsScene)
+                {
+                    var scene = _scenes.FirstOrDefault(s => string.Equals(s.SceneId, action.SceneId, StringComparison.Ordinal));
+                    if (scene != null && !string.IsNullOrEmpty(scene.Name)) action.SceneName = scene.Name;
+                    continue;
+                }
+                if (!action.IsDevice) continue;
                 var device = _allDevices.FirstOrDefault(d => MijiaScene.SameDid(d.Did, action.Did));
                 if (device != null && !string.IsNullOrEmpty(device.Name)) action.DeviceName = device.Name;
             }
@@ -202,6 +257,95 @@ public partial class MainViewModel
         if (card != null) OpenTimerEditor(card.Timer);
     }
 
+    /// <summary>定时卡右键：换自定义图标。</summary>
+    [RelayCommand]
+    private void EditTimerIcon(TimerCardItem? card)
+    {
+        if (card == null || string.IsNullOrEmpty(card.Timer.Id)) return;
+        IconEditorRequested?.Invoke(this, new CustomIconTarget(
+            CustomIconStore.TimerScope, card.Timer.Id, $"定时图标 · {card.Name}"));
+    }
+
+    /// <summary>定时卡右键：回到默认时钟图标。</summary>
+    [RelayCommand]
+    private void ResetTimerIcon(TimerCardItem? card)
+    {
+        if (card == null || !card.HasCustomIcon) return;
+        if (CustomIconStore.Clear(CustomIconStore.TimerScope, card.Timer.Id))
+            Log($"「{card.Name}」已恢复默认图标");
+    }
+
+    /// <summary>定时卡右键「以此新建」：直接以当前这条为模板建一份暂停态副本，不打开编辑弹窗。</summary>
+    [RelayCommand]
+    private void DuplicateTimerFromCard(TimerCardItem? card)
+    {
+        if (card == null) return;
+
+        var source = card.Timer;
+        var copy = new HomeTimer
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Name = $"{source.DisplayName} 副本",
+            Mode = source.Mode,
+            TimeOfDay = source.TimeOfDay,
+            Repeat = source.Repeat,
+            Weekdays = new List<int>(source.Weekdays),
+            CountdownSeconds = source.CountdownSeconds,
+            IntervalSeconds = source.IntervalSeconds,
+            // 与场景副本一致：默认暂停，免得刚复制完就多跑一份
+            Enabled = false,
+            Actions = source.Actions.Select(CloneTimerAction).ToList()
+        };
+
+        var runner = EnsureTimerRunner();
+        runner.Upsert(copy);
+        runner.Save();
+        // 副本沿用原定时的自定义图标
+        CustomIconStore.Copy(CustomIconStore.TimerScope, source.Id, CustomIconStore.TimerScope, copy.Id);
+        RebuildTimerCards();
+        Log($"已新建定时副本「{copy.DisplayName}」（默认暂停）");
+    }
+
+    private static HomeTimerAction CloneTimerAction(HomeTimerAction a) => new()
+    {
+        Type = a.Type,
+        DelaySeconds = a.DelaySeconds,
+        SceneId = a.SceneId,
+        SceneName = a.SceneName,
+        Did = a.Did,
+        DeviceName = a.DeviceName,
+        Siid = a.Siid,
+        Piid = a.Piid,
+        PropName = a.PropName,
+        Unit = a.Unit,
+        KeyName = a.KeyName,
+        Kind = a.Kind,
+        BoolValue = a.BoolValue,
+        NumValue = a.NumValue,
+        TextValue = a.TextValue,
+        OptionValue = a.OptionValue,
+        OptionLabel = a.OptionLabel
+    };
+
+    /// <summary>定时卡右键「删除」：先交给主窗口弹强确认弹窗，确认后才真的删。</summary>
+    [RelayCommand]
+    private void DeleteTimerFromCard(TimerCardItem? card)
+    {
+        if (card == null) return;
+
+        var timer = card.Timer;
+        var confirm = new ConfirmDeleteVm("删除定时", card.Name, "本机定时任务", new[]
+        {
+            "删除后这个定时不会再执行",
+            "删除后无法恢复，需要重新创建"
+        });
+        DeleteConfirmRequested?.Invoke(this, new ConfirmDeleteRequest(confirm, () =>
+        {
+            DeleteTimerFromEditor(timer);
+            return System.Threading.Tasks.Task.CompletedTask;
+        }));
+    }
+
     [RelayCommand]
     private void ToggleTimer(TimerCardItem? card)
     {
@@ -235,6 +379,7 @@ public partial class MainViewModel
         var runner = EnsureTimerRunner();
         runner.Remove(timer);
         runner.Save();
+        CustomIconStore.Clear(CustomIconStore.TimerScope, timer.Id);
         RebuildTimerCards();
         Log($"已删除定时「{timer.DisplayName}」");
     }

@@ -128,9 +128,9 @@
                     <!-- 深色底整体是「中性深灰」而不是近黑：壁纸/桌面上压出来才是灰的，不是一块黑。
                          面板、抽屉底、卡片按 +4~6 级的台阶往上排，别单改一处，否则卡片的层次会塌 -->
                     <SolidColorBrush x:Key="PanelBrush" Color="#131519"/>
-                    <!-- 户型编辑器底板：与画布地面同一支颜色，工具栏 / 侧栏直接铺在画布底色上，
-                         中间不再夹一层浅灰面板色 -->
-                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#10142A"/>
+                    <!-- 户型编辑器底板：在深靛蓝底上收一点蓝，保留淡蓝灰底色 -->
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#151824"/>
+                    <SolidColorBrush x:Key="FpTitleBarBgBrush" Color="#1A1E2B"/>
                     <!-- 内容面板上沿的渐隐带：与 PanelBrush 同色、由实到透。
                          不用 OpacityMask —— 那会让整块滚动内容每帧离屏重绘，拖动时帧时间翻倍 -->
                     <Color x:Key="PanelTopFadeColor">#FF131519</Color>
@@ -167,6 +167,10 @@
                     <!-- 浮层专用：Popup / 独立置顶窗口背后的东西是屏幕上的其它内容（甚至桌面壁纸），
                          卡片那种半透会直接透出它们，所以这里给一支不透明的合成色（= 卡片叠在面板上的结果） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#20222A"/>
+                    <!-- 户型编辑器面板与输入框底色：深色下贴画布的蓝紫板，浅色下保持纯白 / 浅灰，不和全局灰卡混在一起 -->
+                    <SolidColorBrush x:Key="FpPanelBgBrush" Color="#141728"/>
+                    <SolidColorBrush x:Key="FpFieldBgBrush" Color="#0E1122"/>
+                    <SolidColorBrush x:Key="FpFieldHoverBrush" Color="#1A1D33"/>
                     <!-- 托盘浮层卡底：与所有弹窗同一个底色（PopupBgBrush），不跟主界面走。
                          里面还要再放一层设备卡（TrayTileBrush），卡片比面板亮一档，
                          两者差 20 级左右，层次还在、整块不发死。浅色那档单独给一支（见 Light 段） -->
@@ -236,6 +240,35 @@
                     <!-- 次级强调：主色提亮一档（深色底上更轻），用于提示文字、图标与拖拽落点 -->
                     <SolidColorBrush x:Key="Accent2Brush" Color="#9B8CFF"/>
                     <Color x:Key="Accent2Color">#9B8CFF</Color>
+                    <!-- 标题栏三枚入口胶囊（小爱 / 音乐 / 3D Home）：底、描边、投影走主题 tokens（深色玻璃底无投影，
+                         浅色白底无描边、靠柔阴影立轮廓），左端各晕一团本胶囊色相的柔光、向右自然淡到透明，
+                         底下的中性底不参与变色（悬停只过渡这层光的透明度与中性底），
+                         文字、图标、描边跟着本胶囊色相走，深浅色各一档 -->
+                    <SolidColorBrush x:Key="CapsuleBgBrush" Color="#8021232C"/>
+                    <SolidColorBrush x:Key="CapsuleHoverBgBrush" Color="#2C2E3A"/>
+                    <SolidColorBrush x:Key="CapsuleLineBrush" Color="#12FFFFFF"/>
+                    <BoxShadows x:Key="CapsuleShadow">0 0 0 0 #00000000</BoxShadows>
+                    <LinearGradientBrush x:Key="XiaoAiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#8C7C5CFC" Offset="0"/>
+                        <GradientStop Color="#427C5CFC" Offset="0.42"/>
+                        <GradientStop Color="#007C5CFC" Offset="0.82"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="XiaoAiCapsuleTextBrush" Color="#DAD5FF"/>
+                    <SolidColorBrush x:Key="XiaoAiCapsuleAccentBrush" Color="#B3A8FF"/>
+                    <LinearGradientBrush x:Key="MusicCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#8CFF7EAF" Offset="0"/>
+                        <GradientStop Color="#42FF7EAF" Offset="0.42"/>
+                        <GradientStop Color="#00FF7EAF" Offset="0.82"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MusicCapsuleTextBrush" Color="#FFD6E8"/>
+                    <SolidColorBrush x:Key="MusicCapsuleAccentBrush" Color="#FF9DC7"/>
+                    <LinearGradientBrush x:Key="Home3DCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#8C38C6FF" Offset="0"/>
+                        <GradientStop Color="#4238C6FF" Offset="0.42"/>
+                        <GradientStop Color="#0038C6FF" Offset="0.82"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="Home3DCapsuleTextBrush" Color="#CDEBFF"/>
+                    <SolidColorBrush x:Key="Home3DCapsuleAccentBrush" Color="#7AD4FF"/>
                     <!-- 实心填充档 + 填充上的字：深色主题沿用品牌紫，与浅色主题一一对应 -->
                     <SolidColorBrush x:Key="AccentFillBrush" Color="#8B7CFF"/>
                     <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#9B8CFF"/>
@@ -672,8 +705,9 @@
                     <SolidColorBrush x:Key="CamLoadGlassLineBrush" Color="#1F0B1220"/>
                     <SolidColorBrush x:Key="CamLoadGlassTextBrush" Color="#4E566A"/>
                     <SolidColorBrush x:Key="PanelBrush" Color="#F7F9FC"/>
-                    <!-- 户型编辑器底板：与浅色画布地面同色，工具栏 / 侧栏不再另铺一层 -->
-                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#EEEFF7"/>
+                    <!-- 户型编辑器底板：淡蓝灰底，工具栏 / 侧栏不再另铺一层 -->
+                    <SolidColorBrush x:Key="FpCanvasBgBrush" Color="#EFF0F6"/>
+                    <SolidColorBrush x:Key="FpTitleBarBgBrush" Color="#F4F5FA"/>
                     <Color x:Key="PanelTopFadeColor">#FFF7F9FC</Color>
                     <Color x:Key="PanelTopFadeClearColor">#00F7F9FC</Color>
                     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
@@ -705,6 +739,10 @@
                     <SolidColorBrush x:Key="SubCardBrush" Color="#F5F7FB"/>
                     <!-- 浮层专用：与 CardBrush 同色（浅色主题卡片本来就是实白） -->
                     <SolidColorBrush x:Key="CardSolidBrush" Color="#FFFFFF"/>
+                    <!-- 户型编辑器面板与输入框底色：浅色下白面板 + 浅灰输入框，深色下仍用上面的深蓝紫板 -->
+                    <SolidColorBrush x:Key="FpPanelBgBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="FpFieldBgBrush" Color="#F2F5FA"/>
+                    <SolidColorBrush x:Key="FpFieldHoverBrush" Color="#E8EDF6"/>
                     <!-- 托盘浮层卡底：浅色下必须比里面的设备卡（CardBrush 纯白）深一档，
                          否则设备卡和卡底同色、整张卡糊成一片白。取页面底 BgBrush 同档，
                          卡片是白、面板是浅灰蓝，和主界面一个观感 -->
@@ -736,8 +774,8 @@
                     <SolidColorBrush x:Key="TextBrush" Color="#0F172A"/>
                     <SolidColorBrush x:Key="Text2Brush" Color="#5A6478"/>
                     <SolidColorBrush x:Key="Text3Brush" Color="#8A93A6"/>
-                    <!-- 标题栏六枚图标：浅底上再压深一档到中性墨色，1.2px 细线不再发灰发虚 -->
-                    <SolidColorBrush x:Key="TitleIconBrush" Color="#3F4A5C"/>
+                    <!-- 标题栏六枚图标：浅底上压到接近正文墨色，1.2px 细线在浅灰标题栏里也够黑够实 -->
+                    <SolidColorBrush x:Key="TitleIconBrush" Color="#222B3A"/>
                     <!-- 浅底上胶囊键同理：压到务实的中性墨色，不再发灰发淡 -->
                     <SolidColorBrush x:Key="PlayerIcFgBrush" Color="#3D4759"/>
                     <!-- 浅底上的「局域网传输」标签：沉一点的绿，不发灰也不刺眼 -->
@@ -758,6 +796,34 @@
                     <SolidColorBrush x:Key="AccentBrush" Color="#8E83F0"/>
                     <SolidColorBrush x:Key="Accent2Brush" Color="#7E76E0"/>
                     <Color x:Key="Accent2Color">#7E76E0</Color>
+                    <!-- 标题栏三枚入口胶囊：浅色下纯白底、不描边，靠一层散的柔阴影立住轮廓；
+                         左端彩色柔光压淡压短，白底上是一抹轻轻的颜色而不是整块彩纸；
+                         文字改用同色相深一档的实色，不发虚 -->
+                    <SolidColorBrush x:Key="CapsuleBgBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="CapsuleHoverBgBrush" Color="#F3F6FD"/>
+                    <SolidColorBrush x:Key="CapsuleLineBrush" Color="#00000000"/>
+                    <BoxShadows x:Key="CapsuleShadow">0 6 18 0 #100F172A</BoxShadows>
+                    <LinearGradientBrush x:Key="XiaoAiCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#4D7C5CFC" Offset="0"/>
+                        <GradientStop Color="#267C5CFC" Offset="0.30"/>
+                        <GradientStop Color="#007C5CFC" Offset="0.62"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="XiaoAiCapsuleTextBrush" Color="#5A4BD1"/>
+                    <SolidColorBrush x:Key="XiaoAiCapsuleAccentBrush" Color="#7C5CFC"/>
+                    <LinearGradientBrush x:Key="MusicCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#4DF472B6" Offset="0"/>
+                        <GradientStop Color="#26F472B6" Offset="0.30"/>
+                        <GradientStop Color="#00F472B6" Offset="0.62"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="MusicCapsuleTextBrush" Color="#C22E7C"/>
+                    <SolidColorBrush x:Key="MusicCapsuleAccentBrush" Color="#E8559B"/>
+                    <LinearGradientBrush x:Key="Home3DCapsuleTintBrush" StartPoint="0%,50%" EndPoint="100%,50%">
+                        <GradientStop Color="#4D2BA8F0" Offset="0"/>
+                        <GradientStop Color="#262BA8F0" Offset="0.30"/>
+                        <GradientStop Color="#002BA8F0" Offset="0.62"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="Home3DCapsuleTextBrush" Color="#1472B5"/>
+                    <SolidColorBrush x:Key="Home3DCapsuleAccentBrush" Color="#1F9BE0"/>
                     <!-- 实心填充档 + 填充上的字：品牌紫实心 + 白字 -->
                     <SolidColorBrush x:Key="AccentFillBrush" Color="#7C5CFC"/>
                     <SolidColorBrush x:Key="AccentFillHoverBrush" Color="#8B7CFF"/>

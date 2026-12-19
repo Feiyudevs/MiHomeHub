@@ -390,9 +390,9 @@
                                         <TextBlock Text="同时删除我的布局、登录与设置"
                                                    FontSize="13.5"
                                                    Foreground="{DynamicResource TextBrush}" />
-                                        <TextBlock Text="勾选后不可恢复；默认保留"
-                                                   FontSize="11.5"
-                                                   Foreground="{DynamicResource Text3Brush}" />
+                                        <Border Classes="WarnHint" Padding="8,3" HorizontalAlignment="Left">
+                                            <TextBlock Text="勾选后不可恢复；默认保留" />
+                                        </Border>
                                     </StackPanel>
                                     <ToggleButton Name="SwitchRemoveData"
                                                   Grid.Column="1"

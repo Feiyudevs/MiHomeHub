@@ -68,6 +68,32 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// </summary>
     private bool _wantLive;
 
+    /// <summary>这块卡自己选的镜头：没单独选过就跟随设备的全局选择。</summary>
+    private bool CardLensSecond(MijiaDevice? device)
+    {
+        if (device is not { IsCamera: true }) return false;
+        // 没开双镜头就只播镜头 1（全局关了双镜头，卡上记过的镜头 2 也不生效）
+        if (!(AppSettingsStore.GetCameraDualLensChoice(device.Did) ?? device.IsCameraDualLensDefault)) return false;
+        if (Model.CameraLens == "2") return true;
+        if (Model.CameraLens == "1") return false;
+        return AppSettingsStore.GetCameraLens(device.Did);
+    }
+
+    /// <summary>按本卡镜头重配切换键（只同步显示与开关，不清掉本卡自己的选择）。</summary>
+    private void SyncLens() => Lens.Configure(_camera, CardLensSecond(_camera));
+
+    /// <summary>这块卡当前播的流名：每张卡固定在自己选的镜头上，同一台摄像头的多张卡各走各的流。</summary>
+    private string CardStreamName
+    {
+        get
+        {
+            var did = _camera?.Did ?? "";
+            if (did.Length == 0) return "";
+            var second = Lens.Second;
+            return CameraGo2Rtc.StreamName(did, false, pinnedFirst: !second, pinnedSecond: second);
+        }
+    }
+
     // ===== 云台方向键（和详情抽屉、详情页放大窗共用 CameraPtzPad）=====
     public CameraPtzPad Ptz { get; } = new();
 
@@ -135,7 +161,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
         : base(main, model)
     {
         Ptz.Log = main.Log;
-        // 切镜头＝停掉这一路 → 换源地址 → 按新镜头重连；没在播就只记选择，下次开播生效
+        // 切镜头＝停掉这一路 → 换成本卡自己选的镜头 → 重连；只改这张卡，别的卡和全局选择都不受影响
         Lens.Log = main.Log;
         Lens.Restart = async second =>
         {
@@ -144,7 +170,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             if (string.IsNullOrEmpty(did) || IsTheater) return;
             var resume = IsLive || IsConnecting || (_wantLive && _attached);
             if (IsLive || IsConnecting) StopLiveCore("正在切换镜头…");
-            CameraGo2Rtc.SetLens(did, second);
+            Model.CameraLens = second ? "2" : "1";
+            DesktopHost.Save();
             if (resume) await StartLiveAsync();
         };
         Lens.PropertyChanged += (_, e) =>
@@ -574,7 +601,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private void SyncWithPlayerWindow()
     {
         // 窗开 / 关都可能伴随「双镜头」开关的改动（那扇窗里也能开），回来顺手按最新设置重配一次
-        Lens.Configure(_camera);
+        SyncLens();
         var open = CameraPlayerHost.IsOpenFor(_camera?.Did);
         if (open == IsTheater) return;
         IsTheater = open;
@@ -626,8 +653,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
     private async Task StartLiveAsync()
     {
-        // 开播前按本机最新记录重配：在别处开关过双镜头，这边不必等下次换设备才跟上
-        Lens.Configure(_camera);
+        // 开播前按本机最新记录重配：在别处开关过双镜头，这边不必等下次换设备才跟上；镜头仍按这张卡自己选的来
+        SyncLens();
         var gen = ++_generation;
         // 开播前先落一次声音预置：用户没点过就按「打开时静音」，点过就按他的选择
         SoundOn = _soundWanted ?? !Main.CameraMuteOnOpen;
@@ -660,7 +687,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
             var cts = new CancellationTokenSource();
             _cts = cts;
             var token = cts.Token;
-            var ensure = await CameraGo2Rtc.EnsureAsync(cam, token, onWaking: SetWaking).ConfigureAwait(true);
+            var streamName = CardStreamName;
+            var second = Lens.Second;
+            var ensure = await CameraGo2Rtc.EnsureAsync(cam, token, onWaking: SetWaking,
+                pinnedFirst: !second, pinnedSecond: second).ConfigureAwait(true);
             if (gen != _generation) return;
 
             if (!ensure.ok)
@@ -674,7 +704,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
 
             // 开始解码后再监听电源变化，离线或连接失败的卡片无需常驻定时器。
             StartHostPowerWatch();
-            _playback = new CameraReconnect(cam, ensure.baseUrl, token)
+            _playback = new CameraReconnect(cam, ensure.baseUrl, token, secondLens: false,
+                pinnedFirst: !second, pinnedSecond: second)
             {
                 FrameReady = QueueFrame,
                 LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
@@ -684,7 +715,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
                     IsLanKnown = true;
                 }),
                 StartAudio = cam.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(cam)
-                    ? null : active => StartCameraSound(cam.Did, active),
+                    ? null : active => StartCameraSound(streamName, active),
                 OpenFailed = (error, diagnosis) => PostDesktopFailed(token, error, diagnosis),
                 Broken = failure => PostDesktopBroken(token, failure),
                 Reconnecting = attempt => ShowDesktopReconnecting(token, attempt),
@@ -926,10 +957,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
     /// 和详情页大画面走完全同一套（自己当 RTSP 客户端、NAudio 直接出声，不装任何东西）。
     /// 起不来就静默降级，画面照常。
     /// </summary>
-    private void StartCameraSound(string did, CancellationToken token)
+    private void StartCameraSound(string streamName, CancellationToken token)
     {
         var rtsp = CameraGo2Rtc.RtspUrl;
-        if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(did)) return;
+        if (string.IsNullOrEmpty(rtsp) || string.IsNullOrEmpty(streamName)) return;
 
         var player = new CameraAudioPlayer { Muted = true };
         if (!player.Available)
@@ -962,7 +993,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             {
                 if (ReferenceEquals(_audioSource, candidate)) SoundOn = false;
             });
-            if (candidate.Start(rtsp, did, out error, token))
+            if (candidate.Start(rtsp, streamName, out error, token))
             {
                 source = candidate;
                 break;
@@ -1020,10 +1051,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
         if (SoundOn && _audioPlayer != null && _audioSource is { IsRunning: false })
         {
             var token = _playback?.ActiveToken ?? new CancellationToken(canceled: true);
-            var did = _camera?.Did;
+            var streamName = CardStreamName;
             StopLiveAudio();
-            if (!string.IsNullOrEmpty(did) && IsStreaming && !token.IsCancellationRequested)
-                _ = Task.Run(() => StartCameraSound(did, token), token);
+            if (!string.IsNullOrEmpty(streamName) && IsStreaming && !token.IsCancellationRequested)
+                _ = Task.Run(() => StartCameraSound(streamName, token), token);
             return;
         }
 
@@ -1049,13 +1080,13 @@ public partial class DesktopCameraVm : DesktopZoneVm
             TalkHint = "画面还没接上，稍等一下再说话";
             return;
         }
-        if (_camera is not { } device || string.IsNullOrEmpty(CameraGo2Rtc.BaseUrl))
+        if (_camera is not { IsCamera: true } || string.IsNullOrEmpty(CameraGo2Rtc.BaseUrl) || CardStreamName.Length == 0)
         {
             TalkHint = "画面源还没起来";
             return;
         }
 
-        var session = new CameraTalkSession(device.Did, CameraGo2Rtc.BaseUrl,
+        var session = new CameraTalkSession(CardStreamName, CameraGo2Rtc.BaseUrl,
             msg => Dispatcher.UIThread.Post(() => Main.AppendLog(msg)));
         session.Preempted += () => Dispatcher.UIThread.Post(() =>
         {
@@ -1456,8 +1487,16 @@ public partial class DesktopCameraVm : DesktopZoneVm
             return;
         }
 
+        var previousDid = _camera?.Did ?? "";
         var changedDevice = !ReferenceEquals(next, _camera);
         _camera = next;
+        // 换到另一台摄像头：这张卡记的镜头选择跟着作废，按新设备重新来
+        if (changedDevice && previousDid.Length > 0 &&
+            !string.Equals(previousDid, next?.Did ?? "", StringComparison.Ordinal) && Model.CameraLens.Length > 0)
+        {
+            Model.CameraLens = "";
+            DesktopHost.Save();
+        }
         if (changedDevice)
         {
             StopTalkCore("");
@@ -1467,8 +1506,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
             RestoreSoundForCamera();
         }
         Ptz.Configure(next);
-        // 镜头开关与当前镜头按这台记的设置还原：换设备 / 设备表换代都跟着走
-        Lens.Configure(next);
+        // 镜头开关与当前镜头按这张卡自己记的来（没选过才跟随这台设备的全局选择）
+        SyncLens();
         if (!ReferenceEquals(_subscribed, next))
         {
             if (_subscribed != null) _subscribed.PropertyChanged -= OnCameraChanged;
@@ -1521,7 +1560,7 @@ public partial class DesktopCameraVm : DesktopZoneVm
             case nameof(MijiaDevice.RoomName):
                 OnPropertyChanged(nameof(CameraName));
                 // 名称里写着「双镜头 / 双摄」的靠它认，改了名顺手重判一次
-                Lens.Configure(_camera);
+                SyncLens();
                 OnPropertyChanged(nameof(CameraRoom));
                 break;
             case nameof(MijiaDevice.IsBatteryCamera):

@@ -74,6 +74,9 @@ public partial class FloorPlanWebView : UserControl
     /// <summary>回读真机开关态：打开页面时把圆点对齐到真机当前状态。</summary>
     public Func<string, bool?>? DevicePowerState { get; set; }
 
+    /// <summary>真机当前亮着灯的房间名：没绑点位 / 只绑了一部分灯的房间也按它点亮。</summary>
+    public Func<IReadOnlyList<string>>? LitRoomNamesProvider { get; set; }
+
     /// <summary>按帘层下发窗帘电机：BLACKOUT / 纱帘各自的开、关、停走这里。</summary>
     public Func<IReadOnlyList<CurtainMotorRef>, CurtainMotorAction, Task<bool>>? CurtainMotorController { get; set; }
 
@@ -459,6 +462,7 @@ public partial class FloorPlanWebView : UserControl
         PostHint();
         Host.PostJson(JsonSerializer.Serialize(new { type = "wallHeight", value = _ceiling }));
         PushDeviceStates();
+        if (LitRoomNamesProvider is not null) PushRoomLights(LitRoomNamesProvider());
         if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
             PushCurtainStates(curtains);
         PushDeviceControls();
@@ -490,10 +494,8 @@ public partial class FloorPlanWebView : UserControl
         var states = new Dictionary<string, bool>();
         foreach (var device in _document.Devices)
         {
-            var did = device.BoundDids?.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
-            if (string.IsNullOrWhiteSpace(did)) continue;
-            var actual = DevicePowerState?.Invoke(did);
-            if (actual is bool on) states[device.Id] = on;
+            if (FloorPlanPointState.Power(device.BoundDids, DevicePowerState) is not { } on) continue;
+            states[device.Id] = on;
         }
 
         PushStates(states);
@@ -507,6 +509,16 @@ public partial class FloorPlanWebView : UserControl
     {
         if (_previewOnly || states.Count == 0 || !Host.IsAvailable) return;
         Host.PostJson(JsonSerializer.Serialize(new { type = "deviceStates", states }));
+    }
+
+    /// <summary>
+    /// 真机当前亮着灯的房间名：网页据此把没绑点位 / 只绑了部分灯的整间房也点亮。
+    /// 空数组也会推（拿来清掉上一套方案留下的房间暖光）。
+    /// </summary>
+    public void PushRoomLights(IReadOnlyList<string> rooms)
+    {
+        if (_previewOnly || !Host.IsAvailable) return;
+        Host.PostJson(JsonSerializer.Serialize(new { type = "roomLights", rooms }));
     }
 
     /// <summary>
@@ -562,6 +574,7 @@ public partial class FloorPlanWebView : UserControl
                     // 状态常常早于户型加载、落在空场景上就丢了，这里按本页这份文档再补一次，
                     // 圆点、窗帘和房间灯光立刻回到真机状态，不用等下一次真实变化。
                     PushDeviceStates();
+                    if (LitRoomNamesProvider is not null) PushRoomLights(LitRoomNamesProvider());
                     if (CurtainStateProvider?.Invoke() is { Count: > 0 } curtains)
                         PushCurtainStates(curtains);
                     PushDeviceControls();

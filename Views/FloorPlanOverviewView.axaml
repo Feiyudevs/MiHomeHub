@@ -103,7 +103,7 @@
         </Style>
 
         <!-- 方案下拉：行只做轻微提亮，底色用过渡动画慢慢淡入；
-             右端叉平时收起，鼠标进到行里才淡出显示，点了先变红再点一次才删 -->
+             右端叉平时收起，鼠标进到行里才淡出显示，点了弹强确认弹窗，确认后才删 -->
         <Style Selector="Border.PlanItem">
             <Setter Property="Padding" Value="10,7,8,7" />
             <Setter Property="CornerRadius" Value="8" />
@@ -157,18 +157,40 @@
         <Style Selector="Border.PlanDel:pointerover">
             <Setter Property="Background" Value="#26FFFFFF" />
         </Style>
-        <Style Selector="Border.PlanDel.armed">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="Background" Value="#26FF5A5A" />
-        </Style>
         <Style Selector="Border.PlanDel Path">
             <Setter Property="Stroke" Value="#99FFFFFF" />
         </Style>
         <Style Selector="Border.PlanDel:pointerover Path">
             <Setter Property="Stroke" Value="#FFFFFFFF" />
         </Style>
-        <Style Selector="Border.PlanDel.armed Path">
-            <Setter Property="Stroke" Value="#FFFF7B7B" />
+        <Style Selector="Border.PlanDup">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanItem:pointerover Border.PlanDup">
+            <Setter Property="Opacity" Value="1" />
+            <Setter Property="IsHitTestVisible" Value="True" />
+        </Style>
+        <Style Selector="Border.PlanDup:pointerover">
+            <Setter Property="Background" Value="#26FFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanDup Path">
+            <Setter Property="Stroke" Value="#99FFFFFF" />
+        </Style>
+        <Style Selector="Border.PlanDup:pointerover Path">
+            <Setter Property="Stroke" Value="#FFFFFFFF" />
         </Style>
     </UserControl.Styles>
 

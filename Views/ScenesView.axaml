@@ -154,6 +154,18 @@
                         <TextBlock Text="新建自动化" FontSize="12" FontWeight="Normal" />
                     </StackPanel>
                 </Button>
+                <!-- 自动化分类方式：按触发方式 / 按房间，胶囊分段放在新建按钮右侧 -->
+                <Border Classes="SegTrack PillSeg" IsVisible="{Binding IsSceneTabAutomation}"
+                        VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button Classes="SegBtn PillSeg" Content="按类型"
+                                Classes.is-on="{Binding IsAutomationGroupByKind}"
+                                Command="{Binding SelectAutomationGroupingCommand}" CommandParameter="kind" />
+                        <Button Classes="SegBtn PillSeg" Content="按房间"
+                                Classes.is-on="{Binding IsAutomationGroupByRoom}"
+                                Command="{Binding SelectAutomationGroupingCommand}" CommandParameter="room" />
+                    </StackPanel>
+                </Border>
                 <Button Classes="BtnGhost" Height="32" Padding="12,0"
                         IsVisible="{Binding IsSceneTabTimers}"
                         Command="{Binding NewTimerCommand}"
@@ -189,7 +201,7 @@
                               Description="换个关键词试试，清空标题栏搜索即恢复全部" />
         </Panel>
 
-        <!-- 分段二：自动化（如果…就…）。按触发方式分组：组头可收起，组内启用在前、按时间组走时间轴 -->
+        <!-- 分段二：自动化（如果…就…）。默认按触发方式分组，也可切到按房间分组：组头可收起，组内启用在前、定时走时间轴 -->
         <Panel IsVisible="{Binding IsSceneTabAutomation}">
             <ItemsControl ItemsSource="{Binding AutomationGroups}">
                 <ItemsControl.ItemTemplate>
@@ -251,18 +263,26 @@
         <!-- 分段三：本机定时（时刻 / 倒计时 / 循环） -->
         <Panel IsVisible="{Binding IsSceneTabTimers}">
             <Grid RowDefinitions="Auto,*">
-                <!-- 本机执行的硬约束放在列表最前：建任务前就能看到 -->
-                <Border Grid.Row="0" Background="{DynamicResource Surface4Brush}" CornerRadius="12"
-                        Padding="12,10" Margin="0,0,0,12">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
+                <!-- 本机执行的硬约束放在列表最前：建任务前就能看到（警告类提示 → 弱档琥珀胶囊，点 × 关闭后永久不再出现） -->
+                <Border Grid.Row="0" Classes="WarnHint weak" HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,12"
+                        IsVisible="{Binding ShowTimerRuntimeHint}">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                         <Path Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center"
                               StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                              Stroke="{DynamicResource Accent2Brush}"
                               Data="{StaticResource GeoClock}" />
-                        <TextBlock Text="定时任务只在本软件运行时执行（收进托盘也算）；软件退出后，到点不会触发"
-                                   FontSize="11.5" VerticalAlignment="Center"
-                                   Foreground="{DynamicResource Text2Brush}" />
-                    </StackPanel>
+                        <TextBlock Grid.Column="1" Text="定时任务只在本软件运行时执行（收进托盘也算）；软件退出后，到点不会触发"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="2" Classes="WarnHintClose"
+                                Command="{Binding DismissTimerRuntimeHintCommand}"
+                                ToolTip.Tip="关闭后不再提示">
+                            <Viewbox Width="9" Height="9">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="2.4" StrokeLineCap="Round"
+                                          Data="{StaticResource GeoClose}" />
+                                </Panel>
+                            </Viewbox>
+                        </Button>
+                    </Grid>
                 </Border>
 
                 <Panel Grid.Row="1">

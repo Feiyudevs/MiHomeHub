@@ -49,8 +49,16 @@ public static class TimerStore
                 if (item == null) continue;
                 if (string.IsNullOrWhiteSpace(item.Id)) item.Id = Guid.NewGuid().ToString("N");
                 item.Actions ??= new List<HomeTimerAction>();
-                // 没有动作的定时到点也没东西可做，直接丢弃脏数据
-                item.Actions.RemoveAll(a => a == null || string.IsNullOrEmpty(a.Did) || a.Siid <= 0 || a.Piid <= 0);
+                foreach (var action in item.Actions)
+                {
+                    if (action == null) continue;
+                    action.Type = action.IsDelay ? HomeTimerAction.TypeDelay
+                        : action.IsScene ? HomeTimerAction.TypeScene
+                        : HomeTimerAction.TypeDevice;
+                    action.DelaySeconds = Math.Clamp(action.DelaySeconds, 1, 24 * 3600);
+                }
+                // 没有有效动作的定时到点也没东西可做，直接丢弃脏数据
+                item.Actions.RemoveAll(a => a == null || !a.IsUsable());
                 item.CountdownSeconds = Math.Clamp(item.CountdownSeconds, 1, 30 * 24 * 3600);
                 item.IntervalSeconds = Math.Clamp(item.IntervalSeconds, 1, 30 * 24 * 3600);
                 list.Add(item);

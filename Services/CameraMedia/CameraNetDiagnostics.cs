@@ -411,12 +411,12 @@ internal static class CameraNetDiagnostics
 
         switch (fault)
         {
-            // 老固件只支持局域网直连。
+            // 旧版通道只支持局域网直连。
             case CameraStreamFaultKind.LocalOnly:
                 if (!same)
                     return new CameraDiagnosis(
                         "这台机型只支持局域网画面",
-                        "它用的是老固件的画面通道（TUTK / legacy）：第三方客户端拿不到它的外网授权，只会在同一个局域网里应答。",
+                        "它走的旧版画面通道只会在同一个局域网里应答，外网无法直达。",
                         "", log, false,
                         Note: "米家 App 走的是系统级 P2P 通道，不受这条限制。",
                         Action: "回到家里、连上和摄像机同一个 Wi-Fi 就能看；在外面只能先用米家 App。");

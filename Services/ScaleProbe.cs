@@ -301,7 +301,11 @@ internal static class ScaleProbe
         if (!File.Exists(path)) return null;
         try
         {
-            var arr = JsonNode.Parse(File.ReadAllText(path)) as JsonArray;
+            var root = JsonNode.Parse(File.ReadAllText(path));
+            JsonArray? arr = root as JsonArray;
+            // 新缓存格式是 { Version, Devices }，老格式是设备数组，两种都认
+            if (arr is null && root is JsonObject envelope)
+                arr = (envelope["Devices"] ?? envelope["devices"]) as JsonArray;
             if (arr is null) return null;
             var items = arr.OfType<JsonObject>().ToList();
 

@@ -433,10 +433,41 @@
                     </Panel>
                 </ctl:DeviceCardButton>
             </DataTemplate>
-            <!-- 场景卡右键菜单：换自定义图标 / 回到默认画法；与房间行同一套弹窗。
+            <!-- 场景 / 自动化卡右键菜单：编辑、以此新建、换自定义图标 / 回到默认画法、删除；与房间行同一套弹窗。
                  必须定义在用到它的迷你卡/大卡之前：StaticResource 是文档顺序查找。 -->
             <DataTemplate x:Key="SceneIconMenuTemplate" x:DataType="m:SceneCardItem">
                 <ContextMenu Theme="{StaticResource CardContextMenu}">
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Header="编辑"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).OpenSceneEditorCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Header="以此新建"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).DuplicateSceneFromCardCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M4,4 H15.5 V8.5 M8.5,8.5 H20 V20 H8.5 Z M4,4 V15.5 H8.5" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
+                    <Separator Theme="{StaticResource CardMenuSeparator}" />
                     <MenuItem Theme="{StaticResource CardMenuItem}"
                               Header="自定义图标…"
                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditSceneIconCommand}"
@@ -468,6 +499,23 @@
                             </Viewbox>
                         </MenuItem.Icon>
                     </MenuItem>
+                    <Separator Theme="{StaticResource CardMenuSeparator}" />
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Classes="danger"
+                              Header="删除"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).DeleteSceneFromCardCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M4,7 H20 M9.5,7 V4.5 H14.5 V7 M6.5,7 L7.6,20 H16.4 L17.5,7 M10.2,11 V16 M13.8,11 V16" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
                 </ContextMenu>
             </DataTemplate>
 
@@ -480,7 +528,7 @@
                         ctl:CardEnter.Enabled="True"
                         Background="{DynamicResource CardBrush}"
                         ctl:LazyContextMenu.MenuTemplate="{StaticResource SceneIconMenuTemplate}"
-                        ToolTip.Tip="点右侧播放钮执行，右键可换图标"
+                        ToolTip.Tip="点右侧播放钮执行，右键可编辑、以此新建或删除"
                         BoxShadow="{DynamicResource CardShadow}">
                     <Panel>
                         <Border CornerRadius="16" Background="{Binding GlowBrush}" IsHitTestVisible="False"/>
@@ -599,9 +647,96 @@
             </ctl:DeviceCardButton>
         </DataTemplate>
 
+        <!-- 本机定时卡右键菜单：编辑、以此新建、删除；副本默认暂停，删除先弹强确认弹窗。
+             必须定义在 TimerCardTemplate 之前：StaticResource 是文档顺序查找。 -->
+        <DataTemplate x:Key="TimerCardMenuTemplate" x:DataType="vm:TimerCardItem">
+            <ContextMenu Theme="{StaticResource CardContextMenu}">
+                <MenuItem Theme="{StaticResource CardMenuItem}"
+                          Header="编辑"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditTimerCommand}"
+                          CommandParameter="{Binding}">
+                    <MenuItem.Icon>
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding $parent[MenuItem].Foreground}"
+                                      Data="M4,19 L5.5,15.5 L16.5,4.5 L19.5,7.5 L8.5,18.5 Z" />
+                            </Panel>
+                        </Viewbox>
+                    </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Theme="{StaticResource CardMenuItem}"
+                          Header="以此新建"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).DuplicateTimerFromCardCommand}"
+                          CommandParameter="{Binding}">
+                    <MenuItem.Icon>
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding $parent[MenuItem].Foreground}"
+                                      Data="M4,4 H15.5 V8.5 M8.5,8.5 H20 V20 H8.5 Z M4,4 V15.5 H8.5" />
+                            </Panel>
+                        </Viewbox>
+                    </MenuItem.Icon>
+                </MenuItem>
+                <Separator Theme="{StaticResource CardMenuSeparator}" />
+                <MenuItem Theme="{StaticResource CardMenuItem}"
+                          Header="自定义图标…"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditTimerIconCommand}"
+                          CommandParameter="{Binding}">
+                    <MenuItem.Icon>
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding $parent[MenuItem].Foreground}"
+                                      Data="M3,4.5 H21 V19.5 H3 Z M3,16 L8.5,10.5 L13,15 L16.5,11.5 L21,15.5 M15.5,7.8 A1.2,1.2 0 1 1 15.49,7.8" />
+                            </Panel>
+                        </Viewbox>
+                    </MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Theme="{StaticResource CardMenuItem}"
+                          Header="恢复默认图标"
+                          IsVisible="{Binding HasCustomIcon}"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).ResetTimerIconCommand}"
+                          CommandParameter="{Binding}">
+                    <MenuItem.Icon>
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding $parent[MenuItem].Foreground}"
+                                      Data="M3.5,11.5 A8.5,8.5 0 1 1 6.2,17.8 M3.5,11.5 L1.8,7.9 M3.5,11.5 L7.1,13.3" />
+                            </Panel>
+                        </Viewbox>
+                    </MenuItem.Icon>
+                </MenuItem>
+                <Separator Theme="{StaticResource CardMenuSeparator}" />
+                <MenuItem Theme="{StaticResource CardMenuItem}"
+                          Classes="danger"
+                          Header="删除"
+                          Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).DeleteTimerFromCardCommand}"
+                          CommandParameter="{Binding}">
+                    <MenuItem.Icon>
+                        <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{Binding $parent[MenuItem].Foreground}"
+                                      Data="M4,7 H20 M9.5,7 V4.5 H14.5 V7 M6.5,7 L7.6,20 H16.4 L17.5,7 M10.2,11 V16 M13.8,11 V16" />
+                            </Panel>
+                        </Viewbox>
+                    </MenuItem.Icon>
+                </MenuItem>
+            </ContextMenu>
+        </DataTemplate>
+
         <!-- 本机定时卡：与场景卡同一副壳（设备卡手势 + 投影），左＝时钟图标，中＝名称 + 排期/动作，右＝下次执行 + 启停 -->
         <DataTemplate x:Key="TimerCardTemplate" x:DataType="vm:TimerCardItem">
             <ctl:DeviceCardButton Classes="DevCard"
+                                  ctl:LazyContextMenu.MenuTemplate="{StaticResource TimerCardMenuTemplate}"
                                   ToolTip.Tip="{Binding DetailTip}"
                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditTimerCommand}"
                                   CommandParameter="{Binding}">
@@ -609,11 +744,23 @@
                     <Border Width="46" Height="46" CornerRadius="16"
                             Background="{DynamicResource AccentSoftBrush}"
                             VerticalAlignment="Center">
-                        <Path Width="18" Height="18" Stretch="Uniform"
-                              HorizontalAlignment="Center" VerticalAlignment="Center"
-                              StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
-                              Stroke="{DynamicResource Accent2Brush}"
-                              Data="{StaticResource GeoClock}" />
+                        <Panel>
+                            <!-- 默认时钟线稿：换过自定义图标时隐到 0 -->
+                            <Panel Width="18" Height="18"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Path Stretch="Uniform"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      StrokeThickness="1.7" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Accent2Brush}"
+                                      Opacity="{Binding DefaultIconOpacity}"
+                                      Data="{StaticResource GeoClock}" />
+                            </Panel>
+                            <!-- 自定义图铺满 46 圆角底 -->
+                            <ctl:RoundedImage CornerRadius="16"
+                                              IsHitTestVisible="False"
+                                              IsVisible="{Binding HasCustomIcon}"
+                                              Source="{Binding CustomIcon.Image}" />
+                        </Panel>
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,10,0" Spacing="6">
                         <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Normal"
@@ -641,7 +788,7 @@
         <!-- 场景紧凑行：设备详情「智能场景」用；整行可点，走已有场景详情弹窗（OpenSceneEditorCommand） -->
         <DataTemplate x:Key="SceneDeviceRowTemplate" x:DataType="m:SceneCardItem">
             <Button Classes="SmartSceneRow" Margin="0,0,0,6"
-                    ToolTip.Tip="打开场景详情，右键可换图标"
+                    ToolTip.Tip="打开场景详情，右键可编辑、以此新建或删除"
                     ctl:LazyContextMenu.MenuTemplate="{StaticResource SceneIconMenuTemplate}"
                     Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).OpenSceneEditorCommand}"
                     CommandParameter="{Binding}">

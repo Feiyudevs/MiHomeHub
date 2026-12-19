@@ -310,6 +310,8 @@ function isWallMounted(f: PlanFurniture): boolean {
     // 风管机、灯带是贴顶的：层高一改就跟着上下走，不会被留在半空
     case 'CeilingAc':
     case 'LightStrip':
+    // 吸顶灯贴顶安装，跟着层高走
+    case 'CeilingLamp':
       return true;
     case 'Tv':
       // 带底座的电视是落地摆件，只有 Z 抬起来的才是壁挂
@@ -320,7 +322,7 @@ function isWallMounted(f: PlanFurniture): boolean {
 }
 
 /** 能在编辑器里绑设备点位的灯具：3D 里按绑定设备的开关态亮灭。 */
-const LAMP_KINDS = new Set(['LightStrip', 'PendantLamp', 'FloorLamp', 'TableLamp']);
+const LAMP_KINDS = new Set(['LightStrip', 'PendantLamp', 'FloorLamp', 'TableLamp', 'CeilingLamp']);
 
 /**
  * 到顶柜：存档高度按「贴存档层高」记（剖切样张里就是 1.05m），3D 把墙拉到设定层高时
@@ -330,7 +332,7 @@ export const FULL_HEIGHT_KINDS = new Set(['Wardrobe', 'Bookshelf', 'Sideboard', 
 
 /** 贴着墙顶装的件：存的高度到过户型墙顶就当它本来就是要贴顶的。 */
 function isFlushCeiling(kind: string): boolean {
-  return kind === 'LightStrip' || kind === 'CeilingAc';
+  return kind === 'LightStrip' || kind === 'CeilingAc' || kind === 'CeilingLamp';
 }
 
 export function buildFurniture(
@@ -1401,6 +1403,22 @@ export function buildFurniture(
       cyl(group, 0.04, 0.09, 0.03, dark, 0, shadeH + cordH, 0, 16);
       cyl(group, Math.min(W, D) * 0.3, Math.min(W, D) * 0.52, shadeH, shadeMat, 0, shadeH / 2, 0, 24);
       put(group, new THREE.SphereGeometry(0.05, 12, 10), bulbMat, 0, shadeH * 0.35, 0);
+      break;
+    }
+
+    case 'CeilingLamp': {
+      // 吸顶灯：贴顶薄盘，简约不挂吊线；圆形出圆盘、方形出圆角方盘，下沿一整圈发光面
+      const bodyH = Math.max(0.05, H);
+      const square = Boolean(f.SquareLamp);
+      if (square) {
+        rbox(group, W, bodyH, D, white, 0, bodyH / 2, 0, 0.02);
+        // 下沿发光面：比壳体略小一圈，压在壳体底面
+        rbox(group, W * 0.88, 0.012, D * 0.88, bulbMat, 0, -0.004, 0, 0.015);
+      } else {
+        const r = Math.min(W, D) * 0.5;
+        cyl(group, r, r, bodyH, white, 0, bodyH / 2, 0, 32);
+        cyl(group, r * 0.82, r * 0.82, 0.012, bulbMat, 0, -0.004, 0, 32);
+      }
       break;
     }
 

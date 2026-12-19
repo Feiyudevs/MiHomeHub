@@ -74,6 +74,8 @@ export interface PlanFurniture {
   EdgeLight?: boolean;
   /** 洞洞板板面颜色：false / 缺省 = 白色，true = 黑色。 */
   DarkBoard?: boolean;
+  /** 吸顶灯造型：false / 缺省 = 圆形，true = 方形。只对吸顶灯有效。 */
+  SquareLamp?: boolean;
   /** 家具配色：Brown / Black / White / Gray（缺省 = Gray）。 */
   Tone?: string;
 }
@@ -170,6 +172,28 @@ export interface PlanDocument {
   Furniture: PlanFurniture[];
   Devices: PlanDevice[];
   RoomLabels?: PlanRoomLabel[];
+  /** 户型编辑器划出的房间区域（多边形，米）：同一房间可有多块。 */
+  RoomAreas?: PlanRoomArea[];
+  /** 每个房间的展示样式：3D 房间文字（DisplayName）与配色，按真实房间名对应。 */
+  RoomStyles?: PlanRoomStyle[];
+}
+
+/** 一块房间区域：Points 是整体轮廓多边形（有它时优先用）；X / Y 是包围盒左上角，W / H 是宽高（米）。 */
+export interface PlanRoomArea {
+  Id: string;
+  Name: string;
+  X: number;
+  Y: number;
+  W: number;
+  H: number;
+  Points?: Array<{ X: number; Y: number }>;
+}
+
+/** 房间样式：DisplayName 空 = 用真实房间名。 */
+export interface PlanRoomStyle {
+  Name: string;
+  DisplayName?: string;
+  Color?: string;
 }
 
 /** 窗型：普通窗（窗台抬高一截）/ 落地窗（窗台到地）/ 飘窗（窗台往墙外挑出一段）。 */
@@ -277,6 +301,7 @@ export function normalizePlan(raw: unknown): PlanDocument {
         StoveAt: num(f.StoveAt, -1),
         EdgeLight: Boolean(f.EdgeLight),
         DarkBoard: Boolean(f.DarkBoard),
+        SquareLamp: Boolean(f.SquareLamp),
         Tone: f.Tone === 'Brown' || f.Tone === 'Black' || f.Tone === 'White' || f.Tone === 'Gray'
           ? f.Tone
           : 'Gray',
@@ -314,6 +339,30 @@ export function normalizePlan(raw: unknown): PlanDocument {
           X: num(l.X),
           Y: num(l.Y),
         }))
+      : [],
+    RoomAreas: Array.isArray(src.RoomAreas)
+      ? src.RoomAreas.map((a) => ({
+          Id: String(a.Id ?? ''),
+          Name: String(a.Name ?? ''),
+          X: num(a.X),
+          Y: num(a.Y),
+          W: Math.max(0, num(a.W)),
+          H: Math.max(0, num(a.H)),
+          Points: Array.isArray(a.Points)
+            ? a.Points.map((p: { X?: unknown; Y?: unknown }) => ({ X: num(p.X), Y: num(p.Y) }))
+            : [],
+        })).filter((a) => {
+          if (a.Name.trim() === '') return false;
+          if (a.Points.length >= 3) return true;
+          return a.W > 0.01 && a.H > 0.01;
+        })
+      : [],
+    RoomStyles: Array.isArray(src.RoomStyles)
+      ? src.RoomStyles.map((s) => ({
+          Name: String(s.Name ?? '').trim(),
+          DisplayName: String(s.DisplayName ?? '').trim(),
+          Color: String(s.Color ?? '').trim(),
+        })).filter((s) => s.Name !== '')
       : [],
   };
 }

@@ -58,8 +58,10 @@ public partial class CameraPlayerVm : ObservableObject
         CameraSoundOn = !StartMuted;
         CameraWindowTitle = $"{device.Name} · 实时画面";
         // 云台转向只认正在播的那条会话；方向盘按这台自己的选择决定露不露
+        Viewpoints = new CameraViewpointsVm(Ptz, log, CaptureViewpointFrame);
         Ptz.Log = log;
         Ptz.Configure(device);
+        Viewpoints.Configure(device);
         Zoom.Log = log;
         Zoom.Configure(device);
         // 镜头切换：换镜头要停旧流再按新源重连；本来停着就只记选择，下次开播生效
@@ -69,6 +71,8 @@ public partial class CameraPlayerVm : ObservableObject
         {
             var resume = IsCameraLive || IsCameraConnecting;
             if (resume) StopCore("");
+            // 用户主动切镜头就按新选择走，不再钉在第一颗镜头
+            PinnedFirstLens = false;
             CameraGo2Rtc.SetLens(Did, second);
             if (resume) await StartCameraLive();
         };
@@ -309,6 +313,9 @@ public partial class CameraPlayerVm : ObservableObject
 
     public CameraPtzPad Ptz { get; } = new();
 
+    /// <summary>保存的视角：四角按钮展开底部一行，点一个把云台转回对应角度；跟着云台方向键一起出现。</summary>
+    public CameraViewpointsVm Viewpoints { get; }
+
     /// <summary>物理变焦键：只有画面在播才发得出去，没有变焦镜头的摄像头按用户自己的选择露出。</summary>
     public CameraZoomPad Zoom { get; } = new();
 
@@ -338,8 +345,26 @@ public partial class CameraPlayerVm : ObservableObject
 
     private bool _secondLens;
 
-    /// <summary>画面源里这一路的流名（第二颗镜头带后缀）。</summary>
-    public string StreamName => CameraGo2Rtc.StreamName(_device.Did, SecondLens);
+    /// <summary>
+    /// 这一路固定播第一颗镜头（监控大屏拆两格时的主格）：流名单独带 -lens1 后缀，
+    /// 不跟设备的全局镜头选择，别处切镜头也改不到它。拆回一格时清掉。
+    /// </summary>
+    public bool PinnedFirstLens
+    {
+        get => _pinnedFirstLens;
+        set
+        {
+            if (_pinnedFirstLens == value) return;
+            _pinnedFirstLens = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(StreamName));
+        }
+    }
+
+    private bool _pinnedFirstLens;
+
+    /// <summary>画面源里这一路的流名（第二颗镜头带 -lens2 后缀，拆两格的主镜头带 -lens1）。</summary>
+    public string StreamName => CameraGo2Rtc.StreamName(_device.Did, SecondLens, PinnedFirstLens);
 
     partial void OnIsCameraLiveChanged(bool value)
     {
@@ -502,14 +527,17 @@ public partial class CameraPlayerVm : ObservableObject
         {
             var device = _device;
             var secondLens = SecondLens;
+            var pinnedFirst = PinnedFirstLens && !secondLens;
             _cts?.Dispose();
             var cts = new CancellationTokenSource();
             _cts = cts;
             var token = cts.Token;
             var ensure = refresh
-                ? await CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, onWaking: SetCameraWaking)
+                ? await CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens,
+                        onWaking: SetCameraWaking, pinnedFirst: pinnedFirst)
                     .ConfigureAwait(true)
-                : await CameraGo2Rtc.EnsureAsync(device, token, secondLens, SetCameraWaking).ConfigureAwait(true);
+                : await CameraGo2Rtc.EnsureAsync(device, token, secondLens, SetCameraWaking, pinnedFirst)
+                    .ConfigureAwait(true);
             // 等画面源的这段时间里用户停了画面 / 切了镜头：这一轮作废，别再挂一条没人要的流
             if (generation != _startGeneration) return;
             if (!ensure.ok)
@@ -519,7 +547,7 @@ public partial class CameraPlayerVm : ObservableObject
             }
 
             _streamVideoOnly = device.IsCameraVideoOnly || !CameraGo2Rtc.AudioAvailableFor(device) || secondLens;
-            _playback = new CameraReconnect(device, ensure.baseUrl, token, secondLens)
+            _playback = new CameraReconnect(device, ensure.baseUrl, token, secondLens, pinnedFirst)
             {
                 FrameReady = QueueFrame,
                 LinkChanged = (value, active) => Dispatcher.UIThread.Post(() =>
@@ -592,6 +620,7 @@ public partial class CameraPlayerVm : ObservableObject
     {
         // 作废还在路上的那一轮开播（EnsureAsync 晚回来也不能再挂流）
         _startGeneration++;
+        Viewpoints.CancelAim();
         Ptz.Stop();
         StopTalking("");
         StopHostPowerWatch();
@@ -964,8 +993,10 @@ public partial class CameraPlayerVm : ObservableObject
         StopCore("已切换摄像头");
         _device = device;
         SecondLens = false;
+        PinnedFirstLens = false;
         CameraWindowTitle = $"{device.Name} · 实时画面";
         Ptz.Configure(device);
+        Viewpoints.Configure(device);
         Lens.Configure(device);
 
         OnPropertyChanged(nameof(Device));
@@ -1040,6 +1071,14 @@ public partial class CameraPlayerVm : ObservableObject
     }
 
     // ===== 截图 =====
+
+    /// <summary>保存视角时取当前帧压示例缩略图；没在播或画面还没出来返回 null。</summary>
+    private WriteableBitmap? CaptureViewpointFrame()
+    {
+        if (!IsCameraLive) return null;
+        if (_bitmap == null || _bitmapWidth <= 0 || _bitmapHeight <= 0) return null;
+        return _bitmap;
+    }
 
     [RelayCommand]
     private void TakeCameraSnapshot()

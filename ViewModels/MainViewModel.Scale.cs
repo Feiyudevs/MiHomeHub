@@ -98,11 +98,11 @@ public partial class MainViewModel
     [ObservableProperty] private string _scaleDetailHint = ScaleDetailDefaultHint;
     private const string ScaleDetailDefaultHint = "成分只在光脚上秤、测到阻抗的那次才有；穿袜或只称重只有体重和 BMI。";
 
-    /// <summary>详情浮层左侧的记录清单：默认只列带身体成分的那几次，可切回全部。</summary>
+    /// <summary>详情浮层顶部的记录条：默认列出全部称重（由旧到新），可切到只看带身体成分的那几次。</summary>
     [ObservableProperty] private IReadOnlyList<ScaleDetailRecordItem> _scaleDetailRecords = Array.Empty<ScaleDetailRecordItem>();
 
-    [ObservableProperty] private bool _scaleDetailOnlyComposed = true;
-    [ObservableProperty] private string _scaleDetailListTitle = "有成分的称重";
+    [ObservableProperty] private bool _scaleDetailOnlyComposed;
+    [ObservableProperty] private string _scaleDetailListTitle = "最近称重";
 
     /// <summary>这批记录里至少有一次带成分；一条都没有时把「只看有成分」置灰。</summary>
     [ObservableProperty] private bool _hasScaleCompositionRecords;
@@ -485,22 +485,22 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// 打开「称重详情」：默认只列出带身体成分的那几次称重，左侧点哪天右侧就换成哪天。
-    /// 想连只有体重的记录一起翻，把清单顶上的「只看有成分」关掉。
+    /// 打开「称重详情」：日期胶囊从左到右按时间由旧到新排，最新的在最右边并默认选中。
+    /// 清单默认列出全部称重（含只有体重的那几次），点「只看有成分」才筛到带身体成分的。
     /// </summary>
     [RelayCommand]
     private void OpenScaleDetail()
     {
         var all = _scaleHistory.Records
             .Where(r => r.AccountId == SelectedScaleMember)
-            .OrderByDescending(r => r.Time)
-            .Take(60)
+            .OrderBy(r => r.Time)
+            .TakeLast(60)
             .Select(r => ScaleDetailRecordItem.From(r, DateTime.Now))
             .ToList();
         if (all.Count == 0) return;
 
         _scaleDetailAll = new List<ScaleDetailRecordItem>();
-        ScaleDetailOnlyComposed = true;
+        ScaleDetailOnlyComposed = false;
         _scaleDetailAll = all;
         ScaleDetailHint = ScaleDetailDefaultHint;
         HasScaleCompositionRecords = all.Any(r => r.HasComposition);
@@ -514,7 +514,10 @@ public partial class MainViewModel
         RebuildDetailList(ScaleDetailRecords.FirstOrDefault(r => r.IsSelected));
     }
 
-    /// <summary>按当前筛选重建左侧清单；<paramref name="keep"/> 还在清单里就继续选中它。</summary>
+    /// <summary>
+    /// 按当前筛选重建左侧清单（由旧到新）；<paramref name="keep"/> 还在清单里就继续选中它，
+    /// 否则落到最新的那条上。
+    /// </summary>
     private void RebuildDetailList(ScaleDetailRecordItem? keep)
     {
         // 一条成分记录都没有时，「只看有成分」没有意义：按全部列出，标题也照实写
@@ -528,7 +531,7 @@ public partial class MainViewModel
             ? $"有成分的称重 · {filtered.Count} 次"
             : $"最近称重 · {filtered.Count} 次";
 
-        var target = keep is not null && filtered.Contains(keep) ? keep : filtered[0];
+        var target = keep is not null && filtered.Contains(keep) ? keep : filtered[^1];
         SelectDetail(target);
     }
 

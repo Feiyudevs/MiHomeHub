@@ -292,7 +292,7 @@
                 </StackPanel>
                 <!-- 耗电提示单独一行：跟在状态徽标后面会被挤到操作区底下裁掉半截 -->
                 <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
-                        Padding="7,3" CornerRadius="7" VerticalAlignment="Center"
+                        Padding="7,3" CornerRadius="999" VerticalAlignment="Center"
                         HorizontalAlignment="Left" Margin="0,3,0,0">
                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5">
                         <Viewbox Width="11" Height="11" VerticalAlignment="Center">
@@ -602,6 +602,73 @@
                                           StrokeLineCap="Round"
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 保存的视角：跟着云台方向键出现，样式和下方云台键对齐，点开在底部弹出一行保存过的视角 -->
+                        <Button Name="ViewpointCorner" Classes="CamVpCorner"
+                                Classes.On="{Binding Viewpoints.Open}"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,14,106"
+                                IsVisible="{Binding Ptz.Visible}"
+                                Click="OnViewpointToggleClick" ToolTip.Tip="保存的视角">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                        HorizontalAlignment="Center">
+                                <Path Data="M0,4 V0 H4 M7,0 H11 V4 M11,7 V11 H7 M4,11 H0 V7"
+                                      Width="11" Height="11" Stretch="None"
+                                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.35"
+                                      StrokeLineCap="Round" StrokeJoin="Round"
+                                      VerticalAlignment="Center" />
+                                <TextBlock Text="视角" FontSize="11.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Border Name="ViewpointBar" Classes="CamVpBar" IsVisible="{Binding Viewpoints.ShowBar}"
+                                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="14,0,112,14">
+                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                    <ItemsControl ItemsSource="{Binding Viewpoints.Items}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" Spacing="5" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:CameraViewpointItem">
+                                                <Grid Classes="CamVpChip" Width="88" Height="50">
+                                                    <Button Classes="CamVpChipGo" Click="OnViewpointGoClick">
+                                                        <Border Width="88" Height="50" CornerRadius="7" ClipToBounds="True"
+                                                                Background="#33000000">
+                                                            <Panel>
+                                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                                                                <TextBlock Text="视角" FontSize="11" Foreground="#B8BCC8"
+                                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                           IsVisible="{Binding Thumbnail, Converter={x:Static ObjectConverters.IsNull}}" />
+                                                            </Panel>
+                                                        </Border>
+                                                    </Button>
+                                                    <Button Classes="CamVpChipDel" Click="OnViewpointDeleteClick"
+                                                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3"
+                                                            ToolTip.Tip="删除这个视角">
+                                                        <Path Data="M0,0 L6,6 M6,0 L0,6" Width="6" Height="6"
+                                                              Stretch="None"
+                                                              Stroke="{Binding $parent[Button].Foreground}"
+                                                              StrokeThickness="1.2" StrokeLineCap="Round"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    </Button>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Button Classes="CamVpSave" Click="OnViewpointSaveClick"
+                                            VerticalAlignment="Center"
+                                            IsEnabled="{Binding Viewpoints.CanSave}" ToolTip.Tip="保存当前视角">
+                                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                            <Path Data="M5,0 V10 M0,5 H10" Width="10" Height="10" Stretch="None"
+                                                  Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5"
+                                                  StrokeLineCap="Round"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <TextBlock Text="视角" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
                             </StackPanel>
                         </Border>
                         </Panel>

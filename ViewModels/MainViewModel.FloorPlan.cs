@@ -174,6 +174,27 @@ public partial class MainViewModel
 
     // ===================== 户型控制器快捷面板 =====================
 
+    /// <summary>自定义面板里直接写设备属性的控件动作前缀：prop:{siid}:{piid}。</summary>
+    private const string FloorPlanPropActionPrefix = "prop:";
+
+    /// <summary>自定义属性控件最近一次读回/写入的值（did:siid:piid → 数值；bool 记 1/0）。</summary>
+    private readonly Dictionary<string, double> _floorPlanPropValues = new(StringComparer.Ordinal);
+
+    private static string FloorPlanPropValueKey(string did, int siid, int piid) => $"{did}:{siid}:{piid}";
+
+    private static double FloorPlanRawToNumber(object? raw) => raw switch
+    {
+        bool b => b ? 1 : 0,
+        double d => d,
+        float f => f,
+        int i => i,
+        long l => l,
+        short s => s,
+        string text when double.TryParse(text, System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out var parsed) => parsed,
+        _ => 0
+    };
+
     /// <summary>点位图标 → 快捷面板形态；真机规格缺能力时仍按图标给对应的空面板，而不是退成纯开关。</summary>
     private static string FloorPlanControlKind(string icon) => icon switch
     {
@@ -188,6 +209,23 @@ public partial class MainViewModel
         "Camera" or "Sensor" or "Lock" => "status",
         _ => "power",
     };
+
+    /// <summary>
+    /// 真机当前亮着灯的房间名（在线、有灯亮着的米家房间）：3D 里房间没绑点位 / 只绑了一部分时，
+    /// 靠这份名单把整间房也点亮。和侧栏房间灯泡同一口径，状态还没回读出来时返回空。
+    /// </summary>
+    public IReadOnlyList<string> GetLitRoomNames()
+    {
+        if (!_lightStateKnown) return Array.Empty<string>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var d in _allDevices)
+        {
+            if (!d.IsOnline || string.IsNullOrEmpty(d.RoomName)) continue;
+            if (d.LitLightUnits <= 0) continue;
+            names.Add(d.RoomName);
+        }
+        return names.Count == 0 ? Array.Empty<string>() : names.ToArray();
+    }
 
     private List<MijiaDevice> ResolvePlanDevices(IReadOnlyList<string>? dids)
     {
@@ -206,7 +244,10 @@ public partial class MainViewModel
     /// 按点位图标 + 绑定真机拼出快捷面板描述：该品类有什么能力就铺什么控件，
     /// 没绑真机时只回 Kind 与 Bound=false，网页据此走本地演示并提示未绑定。
     /// </summary>
-    public FloorPlanDeviceControl BuildFloorPlanControl(string icon, IReadOnlyList<string>? dids)
+    public FloorPlanDeviceControl BuildFloorPlanControl(
+        string icon,
+        IReadOnlyList<string>? dids,
+        IReadOnlyList<FloorPlanDocument.DevicePanelItem>? panelItems = null)
     {
         var kind = FloorPlanControlKind(icon);
         var devices = ResolvePlanDevices(dids);
@@ -222,7 +263,10 @@ public partial class MainViewModel
             return control;
         }
 
-        var d = devices.FirstOrDefault(x => x.IsOnline) ?? devices[0];
+        // 多台真机绑在同一点位时，控件取值优先用开着的那台（亮度 / 色温 / 温度都是它，
+        // 面板标题的开关态随后再按整组聚合一次）
+        var d = devices.FirstOrDefault(x => x.IsOnline && x.IsOn)
+                ?? devices.FirstOrDefault(x => x.IsOnline) ?? devices[0];
         switch (kind)
         {
             case "light":
@@ -253,8 +297,189 @@ public partial class MainViewModel
                 break;
         }
 
+        // 和 3D 圆点同一口径：绑定多台时任一台开着就算开着
+        if (control.Power is bool) control.Power = devices.Any(x => x.IsOn);
         if (d.IsOnline == false) control.StatusText = "设备离线";
+
+        // 控制器自定义了快捷面板：只留清单里的控件，按清单顺序重排；一项都匹配不上时退回默认面板
+        if (panelItems is { Count: > 0 } && kind != "status"
+            && FilterFloorPlanControl(control, panelItems, devices) is { } custom)
+            return custom;
+
         return control;
+    }
+
+    /// <summary>
+    /// 按控制器的快捷面板清单筛出要显示的控件：能力键从默认描述里挑，prop 项直接按设备规格的属性生成。
+    /// 匹配不到任何控件时返回 null，让调用方退回默认面板，避免弹出空面板。
+    /// </summary>
+    private FloorPlanDeviceControl? FilterFloorPlanControl(
+        FloorPlanDeviceControl full,
+        IReadOnlyList<FloorPlanDocument.DevicePanelItem> items,
+        List<MijiaDevice> devices)
+    {
+        var result = new FloorPlanDeviceControl
+        {
+            Kind = full.Kind,
+            Bound = full.Bound,
+            Online = full.Online,
+            StatusText = full.StatusText,
+        };
+
+        foreach (var item in items)
+        {
+            var label = string.IsNullOrWhiteSpace(item.Label) ? null : item.Label!.Trim();
+            if (string.Equals(item.Source, "prop", StringComparison.Ordinal))
+            {
+                AppendFloorPlanPropControl(result, item, label, devices);
+                continue;
+            }
+
+            var key = item.Key ?? "";
+            if (key == "power")
+            {
+                if (full.Power is bool) result.Power = full.Power;
+                continue;
+            }
+            if (key.StartsWith("slider:", StringComparison.Ordinal))
+            {
+                var src = full.Sliders?.FirstOrDefault(x => "slider:" + x.Key == key);
+                if (src is null) continue;
+                (result.Sliders ??= new()).Add(new FloorPlanControlSlider
+                {
+                    Key = src.Key, Label = label ?? src.Label, Value = src.Value,
+                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit
+                });
+                continue;
+            }
+            if (key.StartsWith("stepper:", StringComparison.Ordinal))
+            {
+                var src = full.Steppers?.FirstOrDefault(x => "stepper:" + x.Key == key);
+                if (src is null) continue;
+                (result.Steppers ??= new()).Add(new FloorPlanControlSlider
+                {
+                    Key = src.Key, Label = label ?? src.Label, Value = src.Value,
+                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit
+                });
+                continue;
+            }
+            if (key.StartsWith("chips:", StringComparison.Ordinal))
+            {
+                var src = full.Chips?.FirstOrDefault(x => "chips:" + x.Key == key);
+                if (src is null) continue;
+                (result.Chips ??= new()).Add(new FloorPlanControlChips
+                {
+                    Key = src.Key, Label = label ?? src.Label, Value = src.Value,
+                    Options = src.Options.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList()
+                });
+                continue;
+            }
+            if (key.StartsWith("function:", StringComparison.Ordinal))
+            {
+                var src = full.Functions?.FirstOrDefault(x => "function:" + x.Key == key);
+                if (src is null) continue;
+                (result.Functions ??= new()).Add(new FloorPlanControlFunction
+                {
+                    Key = src.Key, Label = label ?? src.Label, On = src.On
+                });
+                continue;
+            }
+            if (key.StartsWith("action:", StringComparison.Ordinal))
+            {
+                var src = full.Actions?.FirstOrDefault(x => "action:" + x.Key == key);
+                if (src is null) continue;
+                (result.Actions ??= new()).Add(new FloorPlanControlAction
+                {
+                    Key = src.Key, Label = label ?? src.Label
+                });
+            }
+        }
+
+        var any = result.Power is bool
+            || result.Sliders is { Count: > 0 }
+            || result.Steppers is { Count: > 0 }
+            || result.Chips is { Count: > 0 }
+            || result.Functions is { Count: > 0 }
+            || result.Actions is { Count: > 0 };
+        return any ? result : null;
+    }
+
+    /// <summary>按规格属性生成一项自定义控件：bool / 枚举 → 选项，数值 → 滑杆或步进。</summary>
+    private void AppendFloorPlanPropControl(
+        FloorPlanDeviceControl result,
+        FloorPlanDocument.DevicePanelItem item,
+        string? labelOverride,
+        List<MijiaDevice> devices)
+    {
+        if (item.Siid <= 0 || item.Piid <= 0) return;
+        SpecPropertyDef? prop = null;
+        foreach (var d in devices)
+        {
+            prop = d.Spec?.FindProp(item.Siid, item.Piid);
+            if (prop is not null) break;
+        }
+        if (prop is null || !prop.Writable) return;
+
+        var label = labelOverride ?? prop.Desc;
+        var key = $"prop:{item.Siid}:{item.Piid}";
+        double? cached = null;
+        foreach (var d in devices)
+        {
+            if (_floorPlanPropValues.TryGetValue(FloorPlanPropValueKey(d.TargetDid, item.Siid, item.Piid), out var v))
+            {
+                cached = v;
+                break;
+            }
+        }
+
+        if (prop.IsBool)
+        {
+            var on = (cached ?? 0) > 0.5;
+            (result.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = key,
+                Label = label,
+                Value = on ? 1 : 0,
+                Options = new List<FloorPlanControlOption>
+                {
+                    new() { Value = 0, Label = "关" },
+                    new() { Value = 1, Label = "开" },
+                }
+            });
+            return;
+        }
+        if (prop.Kind == SpecControlKind.Choice)
+        {
+            if (prop.Options.Count == 0) return;
+            var current = cached ?? prop.Options[0].Value;
+            (result.Chips ??= new()).Add(new FloorPlanControlChips
+            {
+                Key = key,
+                Label = label,
+                Value = (int)Math.Round(current),
+                Options = prop.Options.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList()
+            });
+            return;
+        }
+        if (prop.Kind == SpecControlKind.Slider && prop.HasRange)
+        {
+            var step = prop.Step > 0 ? prop.Step : 1;
+            var current = Math.Clamp(cached ?? prop.Min, prop.Min, prop.Max);
+            var slider = new FloorPlanControlSlider
+            {
+                Key = key,
+                Label = label,
+                Value = current,
+                Min = prop.Min,
+                Max = prop.Max,
+                Step = step,
+                Unit = prop.Unit
+            };
+            var wideRange = (prop.Max - prop.Min) / step >= 1000
+                && !prop.Name.Contains("temperature", StringComparison.OrdinalIgnoreCase);
+            if (wideRange) (result.Steppers ??= new()).Add(slider);
+            else (result.Sliders ??= new()).Add(slider);
+        }
     }
 
     private static void FillLightControl(FloorPlanDeviceControl c, MijiaDevice d)
@@ -456,6 +681,58 @@ public partial class MainViewModel
         items.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList();
 
     /// <summary>
+    /// 快捷面板打开时按真机回读一次（能力控件 + 控制器自定义属性控件）。
+    /// </summary>
+    public async Task RefreshFloorPlanControlAsync(FloorPlanDocument.DeviceDto panelDevice)
+    {
+        if (panelDevice is null) return;
+        await RefreshFloorPlanControlAsync(panelDevice.BoundDids);
+        await RefreshFloorPlanCustomPropsAsync(panelDevice);
+    }
+
+    /// <summary>读回自定义面板里 prop 控件的当前值，供 BuildFloorPlanControl 回填滑杆位置和开关态。</summary>
+    private async Task RefreshFloorPlanCustomPropsAsync(FloorPlanDocument.DeviceDto panelDevice)
+    {
+        if (_client is not { } client) return;
+        var items = panelDevice.PanelItems?
+            .Where(i => string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Siid > 0 && i.Piid > 0)
+            .ToList();
+        if (items is not { Count: > 0 }) return;
+
+        var query = new List<(string Did, int Siid, int Piid)>();
+        foreach (var d in ResolvePlanDevices(panelDevice.BoundDids))
+        {
+            if (!d.IsOnline) continue;
+            foreach (var item in items)
+            {
+                if (d.Spec is { } spec && spec.FindProp(item.Siid, item.Piid) is not { Writable: true }) continue;
+                query.Add((d.TargetDid, item.Siid, item.Piid));
+            }
+        }
+        query = query.Distinct().ToList();
+        if (query.Count == 0) return;
+
+        try
+        {
+            var map = await client.ReadPropsAsync(query);
+            if (map.Count == 0) return;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                foreach (var kv in map)
+                {
+                    if (kv.Value is null) continue;
+                    _floorPlanPropValues[FloorPlanPropValueKey(kv.Key.Did, kv.Key.Siid, kv.Key.Piid)] =
+                        FloorPlanRawToNumber(kv.Value);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Log($"读取自定义面板属性失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 快捷面板打开时按真机回读一次：亮度 / 色温 / 空调温度模式风速 / 风扇档位 / 浴霸 / 晾衣架 / 热水器。
     /// 这些读数平时并非每拍都轮询，点开面板现读一次，面板显示的就是真机当前值。
     /// </summary>
@@ -627,6 +904,9 @@ public partial class MainViewModel
     private async Task<bool> ApplyDeviceControlAsync(MijiaDevice d, string action, double number, string? text)
     {
         if (_client is not { } client) return false;
+
+        if (action.StartsWith(FloorPlanPropActionPrefix, StringComparison.Ordinal))
+            return await ApplyFloorPlanPropAsync(client, d, action, number);
 
         switch (action)
         {
@@ -872,6 +1152,37 @@ public partial class MainViewModel
                 return false;
         }
     }
+
+    /// <summary>自定义面板里直接写设备属性：action = prop:{siid}:{piid}，number 为要写入的值。</summary>
+    private async Task<bool> ApplyFloorPlanPropAsync(MijiaClient client, MijiaDevice d, string action, double number)
+    {
+        var parts = action.Split(':');
+        if (parts.Length < 3 || !int.TryParse(parts[1], out var siid) || !int.TryParse(parts[2], out var piid))
+            return false;
+
+        var prop = d.Spec?.FindProp(siid, piid);
+        // 多台真机绑一起时，其中一台没有这项属性就跳过，不算失败
+        if (d.Spec is not null && prop is null) return true;
+        if (prop is { Writable: false }) return false;
+
+        object value;
+        if (prop?.IsBool == true)
+            value = number > 0.5;
+        else if (prop?.IsText == true)
+            value = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else if (prop?.IsNumeric == true && !IsIntegerPropFormat(prop.Format))
+            value = number;
+        else
+            value = (int)Math.Round(number);
+
+        await client.SetPropAsync(d.TargetDid, siid, piid, value);
+        _floorPlanPropValues[FloorPlanPropValueKey(d.TargetDid, siid, piid)] = number;
+        Log($"{d.Name} {prop?.Desc ?? $"{siid}.{piid}"} → {number:0.##}");
+        return true;
+    }
+
+    private static bool IsIntegerPropFormat(string format) =>
+        format is "int" or "uint8" or "uint16" or "uint32" or "int8" or "int16" or "int32" or "int64" or "uint64";
 
     private static string ControlOptionLabel(IEnumerable<AcOptionItem> options, int value, string fallback)
     {

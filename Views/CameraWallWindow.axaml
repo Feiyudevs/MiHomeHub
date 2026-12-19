@@ -124,6 +124,42 @@
             <Setter Property="BorderBrush" Value="#40FFFFFF" />
         </Style>
 
+        <!-- 双摄图标弹层里的菜单项：和播放窗「更多」同一套行样式，圆角高亮，不铺整块灰色 -->
+        <Style Selector="Button.WallMoreItem">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.WallMoreItem:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource Surface5Brush}" />
+        </Style>
+        <Style Selector="Button.WallMoreItem:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+
         <!-- 画面中央的大播放键（已停止那一格） -->
         <Style Selector="Button.WallPlay">
             <Setter Property="Width" Value="46" />
@@ -284,18 +320,15 @@
             </StackPanel>
         </Grid>
 
-        <!-- 防火墙真拦着取流组件：一屏都会卡在「正在连接」，顶上给一条提示带一键放行 -->
-        <Border Grid.Row="1" IsVisible="{Binding ShowFirewallNotice}" Margin="20,0,20,10"
-                CornerRadius="12" Padding="14,10" BorderThickness="1"
-                Background="{DynamicResource StatTileAmberBgBrush}"
-                BorderBrush="{DynamicResource StatTileAmberLineBrush}">
+        <!-- 防火墙真拦着取流组件：一屏都会卡在「正在连接」，顶上给一条警告胶囊带一键放行 -->
+        <Border Grid.Row="1" Classes="WarnHint" IsVisible="{Binding ShowFirewallNotice}" Margin="20,0,20,10"
+                Padding="16,8">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                 <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="2,0,0,0"
-                         Fill="{DynamicResource DangerBrush}" />
+                         Fill="{DynamicResource AmberBrush}" />
                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                    <TextBlock Text="防火墙还没放行实时画面" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock FontSize="11" Foreground="{DynamicResource Text3Brush}" TextWrapping="Wrap"
+                    <TextBlock Text="防火墙还没放行实时画面" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock TextWrapping="Wrap" LineHeight="16"
                                Text="{Binding FirewallHint}" />
                 </StackPanel>
                 <!-- 提示条自带放行入口：不用等某一格真的掉到失败态才点得到 -->
@@ -419,7 +452,7 @@
                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         </Button>
                                         <Border Classes="PowerWarn" IsVisible="{Binding ShowPowerWarn}"
-                                                Padding="7,3" CornerRadius="7" VerticalAlignment="Top"
+                                                Padding="7,3" CornerRadius="999" VerticalAlignment="Top"
                                                 ToolTip.Tip="{Binding PowerWarnText}">
                                             <TextBlock Text="电池供电" FontSize="10" LineHeight="13" />
                                         </Border>
@@ -486,60 +519,89 @@
                                             </LinearGradientBrush>
                                         </Border.Background>
                                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <StackPanel Spacing="2" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <StackPanel Spacing="2" VerticalAlignment="Center" MinWidth="0" ClipToBounds="True">
+                                                <!-- 名字用星列吃剩余宽度，太窄就省略号截断，不往右边按钮上压；房间标签跟到下面状态行前面 -->
+                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
                                                     <Ellipse Width="6" Height="6" VerticalAlignment="Center"
                                                              Classes="WallDot"
                                                              Classes.live="{Binding IsCameraLive}"
                                                              Classes.bad="{Binding ShowFailure}" />
-                                                    <TextBlock Text="{Binding Name}" FontSize="12.5"
+                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12.5"
                                                                FontWeight="SemiBold" Foreground="#F2F4F8"
                                                                TextTrimming="CharacterEllipsis"
                                                                VerticalAlignment="Center" />
-                                                    <Border IsVisible="{Binding RoomName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                                            CornerRadius="5" Padding="5,1" Background="#33FFFFFF"
-                                                            VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding RoomName}" FontSize="9.5"
-                                                                   Foreground="#D8DCE6" />
-                                                    </Border>
                                                     <!-- 开了「显示所有家庭」才挂这一枚：一眼看出这路是哪个家的 -->
-                                                    <Border IsVisible="{Binding HasHomeLabel}"
+                                                    <Border Grid.Column="2" IsVisible="{Binding HasHomeLabel}"
                                                             CornerRadius="5" Padding="5,1" Background="#664A90FF"
                                                             VerticalAlignment="Center"
                                                             ToolTip.Tip="这一路摄像头所属的家庭">
                                                         <TextBlock Text="{Binding HomeLabel}" FontSize="9.5"
                                                                    Foreground="#E4EDFF" />
                                                     </Border>
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding StatusText}" FontSize="10.5"
-                                                           Foreground="#AEB3C2"
-                                                           TextTrimming="CharacterEllipsis" />
+                                                </Grid>
+                                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                                                    <Border IsVisible="{Binding RoomName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                            CornerRadius="5" Padding="5,1" Background="#33FFFFFF"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding RoomName}" FontSize="9.5"
+                                                                   Foreground="#D8DCE6" />
+                                                    </Border>
+                                                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" FontSize="10.5"
+                                                               Foreground="#AEB3C2"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center" />
+                                                </Grid>
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
-                                                <!-- 双镜头开关：型号认不全，先给这枚入口；开了这里才出现「镜头 1 / 2」切换键 -->
+                                                <!-- 双摄图标：点开弹层放「切换镜头」与「拆成两格」；拆成两格后图标亮主色 -->
                                                 <Button Classes="WallIc" IsVisible="{Binding ShowLensToggle}"
-                                                        Classes.On="{Binding Lens.Enabled}"
-                                                        Command="{Binding Lens.ToggleCommand}"
-                                                        ToolTip.Tip="双镜头：显示 / 隐藏镜头切换键">
+                                                        Classes.On="{Binding IsWallSplit}"
+                                                        ToolTip.Tip="双摄：切换镜头 / 拆成两格">
                                                     <Path Data="M1,3 H3.6 C4,1.6 5.2,0.6 6.6,0.6 C8,0.6 9.2,1.6 9.6,3 H10 M1,3 V9 H10 V3 M4.2,6 A2.4,2.4 0 1 1 8.8,6 A2.4,2.4 0 1 1 4.2,6"
                                                           Width="13" Height="13" Stretch="Uniform"
-                                                          Stroke="#E8EAF0" StrokeThickness="1.1"
+                                                          Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.1"
                                                           StrokeLineCap="Round" StrokeJoin="Round"
                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                </Button>
-                                                <!-- 双镜头：一格里的这颗在播，就地点一下换另一颗；核对完状态才知道有没有这一路 -->
-                                                <Button Classes="WallPill" IsVisible="{Binding ShowLensSwitch}"
-                                                        Command="{Binding Lens.SwitchCommand}"
-                                                        ToolTip.Tip="{Binding Lens.SwitchTip}">
-                                                    <StackPanel Orientation="Horizontal" Spacing="5">
-                                                        <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4"
-                                                              Width="9" Height="6" Stretch="None"
-                                                              Stroke="#E8EAF0" StrokeThickness="1.1"
-                                                              StrokeLineCap="Round" StrokeJoin="Round"
-                                                              VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding Lens.Label}" VerticalAlignment="Center" />
-                                                    </StackPanel>
+                                                    <Button.Flyout>
+                                                        <Flyout Placement="TopEdgeAlignedRight"
+                                                                Opened="OnTileMenuOpened" Closed="OnTileMenuClosed">
+                                                            <Border Background="{DynamicResource MenuBgBrush}"
+                                                                    BorderBrush="{DynamicResource MenuLineBrush}" BorderThickness="1"
+                                                                    CornerRadius="14" Padding="5" MinWidth="170"
+                                                                    BoxShadow="{DynamicResource CardShadowHover}">
+                                                                <StackPanel Spacing="1">
+                                                                    <Button Classes="WallMoreItem"
+                                                                            IsVisible="{Binding ShowLensSwitchItem}"
+                                                                            Command="{Binding Lens.SwitchCommand}"
+                                                                            Click="OnTileMenuItemClick">
+                                                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                                                            <Path Data="M0,3 H9 M6.6,0.6 L9,3 L6.6,5.4"
+                                                                                  Width="11" Height="7" Stretch="None"
+                                                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.1"
+                                                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                            <TextBlock Grid.Column="1" Text="{Binding Lens.SwitchTip}" VerticalAlignment="Center" />
+                                                                            <TextBlock Grid.Column="2" Text="{Binding Lens.Label}" FontSize="11"
+                                                                                       Foreground="{DynamicResource Text3Brush}" VerticalAlignment="Center" />
+                                                                        </Grid>
+                                                                    </Button>
+                                                                    <Button Classes="WallMoreItem"
+                                                                            Command="{Binding ToggleSplitCommand}"
+                                                                            Click="OnTileMenuItemClick">
+                                                                        <Grid ColumnDefinitions="16,*,Auto" ColumnSpacing="9">
+                                                                            <Path Data="M0.5,0.5 H4 V5.5 H0.5 Z M6.5,0.5 H10 V5.5 H6.5 Z"
+                                                                                  Width="11" Height="6" Stretch="None"
+                                                                                  Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.1"
+                                                                                  StrokeLineCap="Round" StrokeJoin="Round"
+                                                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                            <TextBlock Grid.Column="1" Text="{Binding SplitMenuLabel}" VerticalAlignment="Center" />
+                                                                        </Grid>
+                                                                    </Button>
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </Flyout>
+                                                    </Button.Flyout>
                                                 </Button>
                                                 <Button Classes="WallIc" Command="{Binding AddToDesktopCommand}"
                                                         ToolTip.Tip="添加到桌面监控卡">
@@ -628,7 +690,7 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                         <Button Classes="BtnGhost" Height="34" Content="恢复默认"
                                 Command="{Binding ResetLayoutCommand}"
-                                ToolTip.Tip="清掉排法与收起记录，全部摄像头按默认次序铺回来" />
+                                ToolTip.Tip="清掉排法、收起与拆分记录，全部摄像头按默认次序铺回来" />
                         <Button Classes="BtnPrimary" Height="34" Content="完成"
                                 Command="{Binding CloseLayoutCommand}" />
                     </StackPanel>

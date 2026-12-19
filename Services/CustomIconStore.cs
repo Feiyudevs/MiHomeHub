@@ -25,6 +25,9 @@ public static class CustomIconStore
     public const string RoomScope = "room";
     public const string SceneScope = "scene";
 
+    /// <summary>本机定时按定时 id 记：改名、改排期都不会丢图。</summary>
+    public const string TimerScope = "timer";
+
     /// <summary>设备按 did 记：改名、换房间都不会丢图。</summary>
     public const string DeviceScope = "device";
 

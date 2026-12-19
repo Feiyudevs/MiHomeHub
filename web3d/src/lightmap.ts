@@ -217,18 +217,55 @@ export class RoomLightMap {
     return 0;
   }
 
-  /** 按当前开着的灯重算光贴图；没有灯就整块隐藏。 */
-  update(lamps: Array<{ x: number; z: number }>): void {
+  /** 按当前开着的灯重算光贴图；没有灯就整块隐藏。zones 是明确划给亮灯房间的区域（矩形或带 points 的多边形）。 */
+  update(
+    lamps: Array<{ x: number; z: number }>,
+    zones: Array<{ x: number; z: number; w: number; h: number; points?: Array<{ x: number; z: number }> }> = [],
+  ): void {
     this.values.fill(0);
     this.reaches.length = 0;
     const ctx = this.canvas.getContext('2d')!;
-    if (!lamps.length) {
+    if (!lamps.length && !zones.length) {
       this.plane.visible = false;
       ctx.clearRect(0, 0, this.cols, this.rows);
       this.texture.needsUpdate = true;
       return;
     }
     const touched = new Set<number>();
+    let zoneLit = false;
+    const inPolygon = (points: Array<{ x: number; z: number }>, px: number, pz: number) => {
+      let inside = false;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const a = points[i];
+        const b = points[j];
+        if ((a.z > pz) !== (b.z > pz) && px < ((b.x - a.x) * (pz - a.z)) / (b.z - a.z) + a.x) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+    for (const zone of zones) {
+      if (zone.w <= 0.01 || zone.h <= 0.01) continue;
+      const poly = zone.points && zone.points.length >= 3 ? zone.points : null;
+      const c0 = Math.max(0, Math.floor((zone.x - this.minX) / CELL));
+      const c1 = Math.min(this.cols - 1, Math.ceil((zone.x + zone.w - this.minX) / CELL));
+      const r0 = Math.max(0, Math.floor((zone.z - this.minZ) / CELL));
+      const r1 = Math.min(this.rows - 1, Math.ceil((zone.z + zone.h - this.minZ) / CELL));
+      for (let r = r0; r <= r1; r++) {
+        const cz = this.minZ + (r + 0.5) * CELL;
+        if (cz < zone.z || cz > zone.z + zone.h) continue;
+        for (let c = c0; c <= c1; c++) {
+          const cx = this.minX + (c + 0.5) * CELL;
+          if (cx < zone.x || cx > zone.x + zone.w) continue;
+          if (poly && !inPolygon(poly, cx, cz)) continue;
+          const i = r * this.cols + c;
+          // 只铺在户型里面：墙体和轮廓外不点亮
+          if (!this.ids[i]) continue;
+          this.values[i] = Math.max(this.values[i], 0.88);
+          zoneLit = true;
+        }
+      }
+    }
     for (const lamp of lamps) {
       const room = this.roomOf(lamp.x, lamp.z);
       const all = this.rooms.get(room);
@@ -316,7 +353,7 @@ export class RoomLightMap {
     this.texture.needsUpdate = true;
     // 光贴图直接铺回地面：每个开着的灯只画自己那圈圆形光池，
     // 格子在墙体处被封死，光不会翻墙漏到隔壁房间。
-    this.plane.visible = touched.size > 0;
+    this.plane.visible = touched.size > 0 || zoneLit;
   }
 
   /** 某个点被照亮到什么程度（0–1），家具染色用它。 */

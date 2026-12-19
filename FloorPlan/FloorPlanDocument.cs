@@ -63,6 +63,15 @@ public sealed class FloorPlanDocument
     /// <summary>纯文字房间名（自由摆放，不参与任何分房间 / 区域归属）。</summary>
     public List<RoomLabelDto> RoomLabels { get; set; } = new();
 
+    /// <summary>
+    /// 房间区域：用矩形划出哪块地面属于哪个账号房间（可多块拼不规则形状）。
+    /// 开放式客餐厅 / 厨房没有墙分隔时，3D 靠它判断哪里是哪个房间。
+    /// </summary>
+    public List<RoomAreaDto> RoomAreas { get; set; } = new();
+
+    /// <summary>每个房间一条：3D 模型上显示的名称与平面图配色，按真实房间名对应。</summary>
+    public List<RoomStyleDto> RoomStyles { get; set; } = new();
+
     public sealed class PointDto
     {
         public double X { get; set; }
@@ -221,6 +230,9 @@ public sealed class FloorPlanDocument
         /// <summary>洞洞板板面颜色：false = 白色，true = 黑色。其他家具不看这一项。</summary>
         public bool DarkBoard { get; set; }
 
+        /// <summary>吸顶灯造型：false = 圆形，true = 方形。只对吸顶灯有效。</summary>
+        public bool SquareLamp { get; set; }
+
         /// <summary>家具配色：Brown / Black / White / Gray（缺省 = Gray）。</summary>
         public string Tone { get; set; } = "Gray";
     }
@@ -232,6 +244,220 @@ public sealed class FloorPlanDocument
         public string Text { get; set; } = "";
         public double X { get; set; }
         public double Y { get; set; }
+    }
+
+    /// <summary>
+    /// 一块房间区域：Points 是整体轮廓多边形（米），同一房间可有多块、相邻块会自动并成一个多边形。
+    /// X / Y / W / H 是包围盒（兼容旧版 3D 与旧数据，读写时自动与 Points 同步）。
+    /// </summary>
+    public sealed class RoomAreaDto
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double W { get; set; }
+        public double H { get; set; }
+        public List<PointDto> Points { get; set; } = new();
+
+        [JsonIgnore]
+        public bool HasPolygon => Points is { Count: >= 3 };
+
+        /// <summary>取区域轮廓：老数据只有矩形时按 X / Y / W / H 还原成四点。</summary>
+        public List<PointDto> Outline()
+        {
+            if (Points is { Count: >= 3 }) return Points;
+            if (W <= 0.001 || H <= 0.001) return new List<PointDto>();
+            return new List<PointDto>
+            {
+                new(X, Y), new(X + W, Y), new(X + W, Y + H), new(X, Y + H)
+            };
+        }
+
+        /// <summary>把旧矩形补齐成多边形，并按轮廓刷新包围盒。</summary>
+        public void Normalize()
+        {
+            Points ??= new List<PointDto>();
+            if (Points.Count < 3 && W > 0.001 && H > 0.001)
+            {
+                Points = new List<PointDto>
+                {
+                    new(X, Y), new(X + W, Y), new(X + W, Y + H), new(X, Y + H)
+                };
+            }
+            if (Points.Count >= 3)
+            {
+                var x0 = Points.Min(p => p.X);
+                var y0 = Points.Min(p => p.Y);
+                var x1 = Points.Max(p => p.X);
+                var y1 = Points.Max(p => p.Y);
+                // 旧版本识别 / 拖拽可能留下带斜边的多边形：统一收回四四方方的包围矩形，保证 90° 直角
+                var oblique = false;
+                for (var i = 0; i < Points.Count; i++)
+                {
+                    var a = Points[i];
+                    var b = Points[(i + 1) % Points.Count];
+                    if (Math.Abs(a.X - b.X) > 0.012 && Math.Abs(a.Y - b.Y) > 0.012)
+                    {
+                        oblique = true;
+                        break;
+                    }
+                }
+                if (oblique)
+                {
+                    Points = new List<PointDto>
+                    {
+                        new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1)
+                    };
+                }
+                X = Math.Round(x0, 3);
+                Y = Math.Round(y0, 3);
+                W = Math.Round(x1 - x0, 3);
+                H = Math.Round(y1 - y0, 3);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 房间样式。Name 是账号里的真实房间名，DisplayName 只是 3D 模型上显示的文字
+    /// （留空 = 用真实房间名），Color 是平面图 / 列表里的那一种颜色。
+    /// </summary>
+    public sealed class RoomStyleDto
+    {
+        public string Name { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public string Color { get; set; } = "";
+    }
+
+    /// <summary>平面图房间配色：一组冷暖和明度都拉开的颜色，深色浅色主题都看得清。</summary>
+    public static readonly string[] RoomColorPalette =
+    {
+        "#6E8BFF", "#E88BB1", "#5FC6A6", "#F0B44C", "#B48CF2", "#5BB6D6",
+        "#E98A6C", "#93C35C", "#DB9BE0", "#7FA6C8", "#C9A227", "#8C9EFF"
+    };
+
+    /// <summary>按房间名找样式；没有就返回 null（渲染时不要顺手创建，避免只读路径改文档）。</summary>
+    public RoomStyleDto? FindRoomStyle(string? name)
+    {
+        var key = (name ?? "").Trim();
+        if (key.Length == 0) return null;
+        return RoomStyles.FirstOrDefault(s => string.Equals((s.Name ?? "").Trim(), key, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 给房间补一条样式：显示名称默认用真实房间名，颜色从调色板里挑一个还没被别的房间用过的。
+    /// 已有样式只补齐空字段，不改用户设过的内容。
+    /// </summary>
+    public RoomStyleDto EnsureRoomStyle(string? name)
+    {
+        var key = (name ?? "").Trim();
+        var existing = FindRoomStyle(key);
+        if (existing is not null)
+        {
+            if (string.IsNullOrWhiteSpace(existing.Name)) existing.Name = key;
+            if (string.IsNullOrWhiteSpace(existing.DisplayName)) existing.DisplayName = key;
+            if (string.IsNullOrWhiteSpace(existing.Color)) existing.Color = NextRoomColor();
+            return existing;
+        }
+
+        var style = new RoomStyleDto { Name = key, DisplayName = key, Color = NextRoomColor() };
+        RoomStyles.Add(style);
+        return style;
+    }
+
+    /// <summary>老方案补房间样式：所有划了区域的房间都拿到稳定的颜色 / 默认显示名。</summary>
+    public void EnsureRoomStyles()
+    {
+        RoomStyles ??= new();
+        RoomAreas ??= new();
+        foreach (var area in RoomAreas)
+        {
+            area.Normalize();
+            var key = (area.Name ?? "").Trim();
+            if (key.Length > 0) EnsureRoomStyle(key);
+        }
+    }
+
+    /// <summary>把一条房间样式挪到新房间名：重命名房间时颜色和显示名称不丢。</summary>
+    public void MoveRoomStyle(string? fromName, string? toName)
+    {
+        var from = (fromName ?? "").Trim();
+        var to = (toName ?? "").Trim();
+        if (from.Length == 0 || to.Length == 0 || string.Equals(from, to, StringComparison.Ordinal)) return;
+        var style = FindRoomStyle(from);
+        if (style is null)
+        {
+            EnsureRoomStyle(to);
+            return;
+        }
+
+        // 显示名称原来就是默认的房间名：改名后跟着改；用户自己写过的则保留
+        var wasDefault = string.IsNullOrWhiteSpace(style.DisplayName)
+                         || string.Equals((style.DisplayName ?? "").Trim(), from, StringComparison.Ordinal);
+        var target = FindRoomStyle(to);
+        if (target is null)
+        {
+            style.Name = to;
+            if (wasDefault) style.DisplayName = to;
+            return;
+        }
+
+        // 新名字已经有一条：保留颜色 / 显示名，挪过去后删掉旧条目
+        target.Color = string.IsNullOrWhiteSpace(style.Color) ? target.Color : style.Color;
+        if (wasDefault)
+        {
+            // 旧显示名只是默认值：跟着新名字走；新条目自己写过显示名就不动它
+            if (string.IsNullOrWhiteSpace(target.DisplayName)
+                || string.Equals((target.DisplayName ?? "").Trim(), to, StringComparison.Ordinal))
+                target.DisplayName = to;
+        }
+        else
+        {
+            target.DisplayName = style.DisplayName;
+        }
+        RoomStyles.Remove(style);
+    }
+
+    /// <summary>挑一个还没用过的颜色；调色板用完后按黄金角继续生，保证每个房间颜色都不同。</summary>
+    private string NextRoomColor()
+    {
+        var used = new HashSet<string>(
+            (RoomStyles ?? new List<RoomStyleDto>())
+                .Select(s => (s.Color ?? "").Trim())
+                .Where(c => c.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var color in RoomColorPalette)
+        {
+            if (!used.Contains(color)) return color;
+        }
+
+        for (var i = 0; i < 360; i++)
+        {
+            var hue = (RoomStyles.Count * 137.508 + i * 7.3) % 360;
+            var hex = HslToHex(hue, 0.58, 0.62);
+            if (!used.Contains(hex)) return hex;
+        }
+        return RoomColorPalette[Math.Abs(RoomStyles.Count) % RoomColorPalette.Length];
+    }
+
+    private static string HslToHex(double hue, double saturation, double lightness)
+    {
+        var h = ((hue % 360) + 360) % 360 / 360.0;
+        var q = lightness < 0.5 ? lightness * (1 + saturation) : lightness + saturation - lightness * saturation;
+        var p = 2 * lightness - q;
+        double Channel(double t)
+        {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1.0 / 6) return p + (q - p) * 6 * t;
+            if (t < 0.5) return q;
+            if (t < 2.0 / 3) return p + (q - p) * (2.0 / 3 - t) * 6;
+            return p;
+        }
+        var r = (int)Math.Round(Channel(h + 1.0 / 3) * 255);
+        var g = (int)Math.Round(Channel(h) * 255);
+        var b = (int)Math.Round(Channel(h - 1.0 / 3) * 255);
+        return $"#{r:X2}{g:X2}{b:X2}";
     }
 
     public sealed class DeviceDto
@@ -268,6 +494,34 @@ public sealed class FloorPlanDocument
         /// 非窗帘点位为空；老点位没这个字段时，<see cref="ToScene"/> 会补一层布帘。
         /// </summary>
         public List<CurtainLayerDto>? CurtainLayers { get; set; }
+
+        /// <summary>
+        /// 快捷面板自定义控件：null / 空 = 按绑定的真机品类自动铺默认面板。
+        /// 配置了以后 3D 里弹出这张控制器的面板只显示这里列的控件，顺序也按这里来。
+        /// </summary>
+        public List<DevicePanelItem>? PanelItems { get; set; }
+    }
+
+    /// <summary>快捷面板上的一项自定义控件：复用设备能力，或者直接读写设备的一项属性。</summary>
+    public sealed class DevicePanelItem
+    {
+        /// <summary>cap = 复用设备能力（Key 为能力键）；prop = 直接读写属性（Siid / Piid）。</summary>
+        public string Source { get; set; } = "cap";
+
+        /// <summary>cap 能力键：power / slider:xxx / stepper:xxx / chips:xxx / function:xxx / action:xxx；prop 时为 prop:siid:piid。</summary>
+        public string Key { get; set; } = "";
+
+        /// <summary>prop 控件的属性编号（siid / piid）。</summary>
+        public int Siid { get; set; }
+        public int Piid { get; set; }
+
+        /// <summary>自定义显示名；空 = 用设备能力或规格属性的默认名字。</summary>
+        public string? Label { get; set; }
+
+        public DevicePanelItem Clone() => new()
+        {
+            Source = Source, Key = Key, Siid = Siid, Piid = Piid, Label = Label
+        };
     }
 
     /// <summary>一个帘层的绑定：布帘 / 纱帘，各自一台或多台电机。</summary>
@@ -336,7 +590,9 @@ public sealed class FloorPlanDocument
                 {
                     From = o.From, To = o.To, Sill = o.Sill, Top = o.Top,
                     Kind = o.Kind.ToString(),
-                    WindowStyle = o.WindowStyle
+                    WindowStyle = o.WindowStyle,
+                    HasCurtain = o.HasCurtain,
+                    CurtainFullWall = o.CurtainFullWall
                 };
                 opening.Category = o.IsMainDoor ? OpeningDto.CategoryMainDoor : opening.ResolveCategory();
                 dto.Openings.Add(opening);
@@ -361,6 +617,7 @@ public sealed class FloorPlanDocument
                 DeviceId = f.DeviceId,
                 EdgeLight = f.EdgeLight,
                 DarkBoard = f.DarkBoard,
+                SquareLamp = f.SquareLamp,
                 Glow = Math.Clamp(f.Glow, 0.3, 3.0),
                 Tone = NormalizeTone(f.Tone)
             });
@@ -378,7 +635,10 @@ public sealed class FloorPlanDocument
                 {
                     Role = l.Role.ToString(),
                     Motors = l.Motors.Select(m => new CurtainMotorDto { Did = m.Did, Siid = m.Siid }).ToList()
-                }).ToList()
+                }).ToList(),
+                PanelItems = d.PanelItems is { Count: > 0 }
+                    ? d.PanelItems.Select(x => x.Clone()).ToList()
+                    : null
             });
         }
 
@@ -388,8 +648,24 @@ public sealed class FloorPlanDocument
                 Id = label.Id, Text = label.Text, X = label.X, Y = label.Y
             });
 
+        foreach (var area in scene.RoomAreas)
+            doc.RoomAreas.Add(new RoomAreaDto
+            {
+                Id = area.Id, Name = area.Name, X = area.X, Y = area.Y, W = area.W, H = area.H,
+                Points = area.Points is { Length: >= 3 }
+                    ? area.Points.Select(p => new PointDto(p.X, p.Y)).ToList()
+                    : new List<PointDto>()
+            });
+
+        foreach (var style in scene.RoomStyles)
+            doc.RoomStyles.Add(new RoomStyleDto
+            {
+                Name = style.Name, DisplayName = style.DisplayName, Color = style.Color
+            });
+
         SeedLabelsFromRoomNames(doc);
         doc.MigrateLegacyFurnitureOrientation();
+        doc.EnsureRoomStyles();
         doc.EnsureRelations();
         return doc;
     }
@@ -727,7 +1003,9 @@ public sealed class FloorPlanDocument
                 openings[i] = new OpeningSpec(
                     o.From, o.To, o.Sill, o.Top, ParseEnum(o.Kind, OpeningKind.Door),
                     o.ResolveCategory() == OpeningDto.CategoryMainDoor,
-                    o.ResolveWindowStyle());
+                    o.ResolveWindowStyle(),
+                    o.HasCurtain,
+                    o.CurtainFullWall);
             }
             scene.Walls.Add(new WallSpec(
                 wall.AlongX, wall.At, wall.From, wall.To,
@@ -763,6 +1041,7 @@ public sealed class FloorPlanDocument
                 DeviceId = f.DeviceId,
                 EdgeLight = f.EdgeLight,
                 DarkBoard = f.DarkBoard,
+                SquareLamp = f.SquareLamp,
                 Tone = NormalizeTone(f.Tone)
             };
             PushFurnitureOutOfWalls(placed);
@@ -786,6 +1065,7 @@ public sealed class FloorPlanDocument
                 DeviceId = placed.DeviceId ?? "",
                 EdgeLight = placed.EdgeLight,
                 DarkBoard = placed.DarkBoard,
+                SquareLamp = placed.SquareLamp,
                 Tone = NormalizeTone(placed.Tone)
             });
         }
@@ -858,7 +1138,8 @@ public sealed class FloorPlanDocument
                 X = d.X, Y = d.Y, Z = d.Z, RoomId = d.RoomId, IsOn = d.IsOn,
                 HostFurnitureId = d.HostFurnitureId ?? "",
                 BoundDids = bound,
-                CurtainLayers = layers
+                CurtainLayers = layers,
+                PanelItems = d.PanelItems ?? new List<DevicePanelItem>()
             });
         }
 
@@ -866,6 +1147,25 @@ public sealed class FloorPlanDocument
         {
             if (string.IsNullOrWhiteSpace(label.Text)) continue;
             scene.Labels.Add(new RoomLabelSpec(label.Id, label.Text, label.X, label.Y));
+        }
+
+        foreach (var area in RoomAreas ?? new List<RoomAreaDto>())
+        {
+            area.Normalize();
+            var outline = area.Outline();
+            if (string.IsNullOrWhiteSpace(area.Name) || outline.Count < 3) continue;
+            scene.RoomAreas.Add(new RoomAreaSpec(
+                area.Id, area.Name, area.X, area.Y, area.W, area.H,
+                outline.Select(p => new Point2(p.X, p.Y)).ToArray()));
+        }
+
+        foreach (var style in RoomStyles ?? new List<RoomStyleDto>())
+        {
+            if (string.IsNullOrWhiteSpace(style.Name)) continue;
+            scene.RoomStyles.Add(new RoomStyleSpec(
+                style.Name.Trim(),
+                string.IsNullOrWhiteSpace(style.DisplayName) ? style.Name.Trim() : style.DisplayName.Trim(),
+                style.Color ?? ""));
         }
 
         // 只画了围墙、还没建房间：把墙围出来的封闭区域铺成地板（贴着墙线内侧，不会跑到墙外）
@@ -986,11 +1286,14 @@ public sealed class FloorPlanDocument
                   ?? throw new InvalidDataException("户型文件内容无效");
         // 旧文件没有这个字段，显式写成 null 的也兜一下
         doc.RoomLabels ??= new();
+        doc.RoomAreas ??= new();
+        doc.RoomStyles ??= new();
         SeedLabelsFromRoomNames(doc);
         doc.MigrateLegacyFurnitureOrientation();
         doc.MigrateCounterTop();
         doc.MigratePegboardDefaultHeight();
         doc.MigratePendantDefaultHeight();
+        doc.EnsureRoomStyles();
         doc.EnsureRelations();
         return doc;
     }
@@ -1424,6 +1727,16 @@ public sealed class FloorPlanDocument
         catch { }
         list.Sort((a, b) => string.CompareOrdinal(a.Item1, b.Item1));
         return list;
+    }
+
+    /// <summary>复制方案时的副本名：原名 副本、原名 副本 2 … 避开已有文件。</summary>
+    public static string UniqueCopyPlanName(string name)
+    {
+        var baseName = string.IsNullOrWhiteSpace(name) ? "户型" : name.Trim();
+        var candidate = $"{baseName} 副本";
+        for (var i = 2; File.Exists(PlanPath(candidate)); i++)
+            candidate = $"{baseName} 副本 {i}";
+        return candidate;
     }
 
     /// <summary>把文档写入方案目录，返回落盘路径。</summary>

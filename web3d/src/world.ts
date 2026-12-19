@@ -1203,20 +1203,91 @@ export function buildRoomLabels(
     entries.push({ roomId, key, name: text, x, z, mesh: made.mesh, texture: made.texture, scale, hover: 0 });
   };
 
+  // 房间样式：真实房间名 → 3D 上显示的文字（默认就是房间名本身）。
+  const styleText = new Map<string, string>();
+  for (const style of plan.RoomStyles ?? []) {
+    const key = (style.Name || '').trim();
+    if (!key) continue;
+    styleText.set(key, (style.DisplayName || '').trim() || key);
+  }
+  const labelTextOf = (name: string) => styleText.get(name.trim()) ?? name;
+
+  const roomNames = new Set(rooms.map((room) => (room.name || '').trim()).filter(Boolean));
+
+  // 划了区域的房间：按「最大的一块」定标签落点；有同名的自由房间名就用那个位置。
+  const areaGroups = new Map<string, { bestArea: number; x: number; z: number }>();
+  for (const area of plan.RoomAreas ?? []) {
+    const key = (area.Name || '').trim();
+    if (!key) continue;
+    let size = Math.max(0, area.W) * Math.max(0, area.H);
+    let cx = area.X + area.W / 2;
+    let cz = area.Y + area.H / 2;
+    const pts = area.Points ?? [];
+    if (pts.length >= 3) {
+      let twice = 0;
+      let sx = 0;
+      let sy = 0;
+      for (let i = 0; i < pts.length; i += 1) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const cross = a.X * b.Y - b.X * a.Y;
+        twice += cross;
+        sx += (a.X + b.X) * cross;
+        sy += (a.Y + b.Y) * cross;
+      }
+      if (Math.abs(twice) > 1e-6) {
+        size = Math.abs(twice) / 2;
+        cx = sx / (3 * twice);
+        cz = sy / (3 * twice);
+      }
+    }
+    const prev = areaGroups.get(key);
+    if (!prev || size > prev.bestArea) {
+      areaGroups.set(key, { bestArea: size, x: cx, z: cz });
+    }
+  }
+
+  const consumedLabels = new Set<number>();
+  for (const [name, box] of areaGroups) {
+    if (roomNames.has(name)) continue; // 已命名房间会自己出一枚标签，别重复
+    const labelIndex = (plan.RoomLabels ?? []).findIndex(
+      (label, index) => !consumedLabels.has(index) && (label.Text || '').trim() === name,
+    );
+    const spot = labelIndex >= 0 ? (plan.RoomLabels ?? [])[labelIndex] : null;
+    if (labelIndex >= 0) consumedLabels.add(labelIndex);
+    add(
+      labelTextOf(name),
+      spot ? spot.X : box.x,
+      spot ? spot.Y : box.z,
+      '',
+      `area:${name}`,
+      box.bestArea > 14 ? 1.08 : 0.98,
+    );
+  }
+
   rooms.forEach((room) => {
     if (room.spec.ShowLabel === false) return;
     const hasOwn =
       typeof room.spec.LabelX === 'number' && typeof room.spec.LabelY === 'number';
     const x = hasOwn ? (room.spec.LabelX as number) : room.center.x;
     const z = hasOwn ? (room.spec.LabelY as number) : room.center.z;
-    add(room.name, x, z, room.spec.Id, room.spec.Id, room.area > 24 ? 1.15 : 1);
+    add(
+      labelTextOf(room.name),
+      x,
+      z,
+      room.spec.Id,
+      room.spec.Id,
+      room.area > 24 ? 1.15 : 1,
+    );
   });
 
-  let labelIndex = 0;
-  for (const label of plan.RoomLabels || []) {
+  const freeLabels = plan.RoomLabels || [];
+  for (let index = 0; index < freeLabels.length; index += 1) {
+    const label = freeLabels[index];
     if (!label.Text.trim()) continue;
-    add(label.Text, label.X, label.Y, '', `label:${labelIndex}`, 0.95);
-    labelIndex += 1;
+    if (consumedLabels.has(index)) continue;
+    if (areaGroups.has(label.Text.trim())) continue; // 区域已有同名标签，不再叠一枚
+    add(label.Text, label.X, label.Y, '', `label:${index}`, 0.95);
   }
 
   return { group, entries };

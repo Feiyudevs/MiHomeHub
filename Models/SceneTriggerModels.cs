@@ -152,11 +152,13 @@ public sealed class SceneTriggerRow
 {
     public int Index { get; init; }
 
-    /// <summary>主行：设备名 + 条件名。</summary>
+    /// <summary>主行：设备名 + 条件名，如「书房吸顶灯 · 开关打开」。</summary>
     public required string Title { get; init; }
 
-    /// <summary>次行：筛选摘要，或「定时 / 手动」这类不可编辑说明。</summary>
+    /// <summary>次行：取值细节（如「开关 = 开」），或「定时 / 手动」这类不可编辑说明；为空时不占位。</summary>
     public required string Subtitle { get; init; }
+
+    public bool HasSubtitle => !string.IsNullOrEmpty(Subtitle);
 
     /// <summary>是否可以在本应用里改（定时、手动触发只读）。</summary>
     public required bool Editable { get; init; }

@@ -13,6 +13,7 @@ using System.Text.Json.Serialization;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Services;
+using MiHomeHub.Services.CameraMedia;
 
 namespace MiHomeHub.Models;
 
@@ -2041,6 +2042,21 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     };
 
     /// <summary>
+    /// 「小米室外摄像机电池版」套装：室内机（mxiang.camera.mwc10…）是转发基站，本身没有镜头；
+    /// 摄像机（mxiang.camera.mwc11…）挂在它后面，自己没有局域网地址，取流要借室内机的 IP / did 并带 subdid。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsBatteryCameraHub =>
+        !string.IsNullOrEmpty(Model) &&
+        Model.Trim().StartsWith(CameraHubRelay.ReceiverModelPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>挂在室内机后面的电池摄像机（mxiang.camera.mwc11…），见 <see cref="IsBatteryCameraHub"/>。</summary>
+    [JsonIgnore]
+    public bool IsHubRelayedCamera =>
+        !string.IsNullOrEmpty(Model) &&
+        Model.Trim().StartsWith(CameraHubRelay.CameraModelPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 是否摄像头 / 可视门铃 / 门锁猫眼：抽屉里给「监控画面」入口。
     /// 米家云端接口不提供画面（画面要本地 P2P 拉流），入口接的是内置 go2rtc，见 CameraGo2Rtc。
     /// </summary>
@@ -2049,6 +2065,8 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     {
         get
         {
+            // 室外摄像机电池版的室内机没有镜头，画面在它下挂的电池摄像机上，不能当摄像头展示
+            if (IsBatteryCameraHub) return false;
             if (Category.Contains("camera", StringComparison.Ordinal)) return true;
             var m = Model.ToLowerInvariant();
             // 摄像机与猫眼/可视门铃按型号段认；纯响铃门铃型号段是 doorbell（如 linp.doorbell.g04），机身没有镜头，不能算摄像头
@@ -3932,6 +3950,13 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
             GroupMembers.AddRange(other.GroupMembers);
         }
 
+        // 米家给这台设备（或 .sN 子键）选的更换图标：老实例复用时要跟着云端刷新，
+// 否则缓存里没图标的实例会一直盖住新值，米家图标同步不过来
+        if (!string.Equals(SubclassId, other.SubclassId, StringComparison.Ordinal))
+            SubclassId = other.SubclassId;
+        if (!string.Equals(CustomIconUrl, other.CustomIconUrl, StringComparison.Ordinal))
+            CustomIconUrl = other.CustomIconUrl;
+
         if (!string.Equals(RoomName, other.RoomName, StringComparison.Ordinal))
         {
             // 卡片副标题 = 房间 + 读数，房间变了要一起通知，否则卡片文字不刷新
@@ -4309,18 +4334,28 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         foreach (var o in schema.Modes) o.IsSelected = o.Value == CookingMode;
     }
 
-    /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：中控屏、电视、显示面板、投影。</summary>
+    /// <summary>规格里带 speaker 服务、但本体不是音箱的型号关键字：电视、显示面板、投影。</summary>
     private static readonly string[] SpeakerExcludeTokens =
-        { ".controller.", "control-panel", ".tv.", "television", "display", "projector" };
+        { ".tv.", "television", "display", "projector" };
 
     /// <summary>
-    /// 真正算音箱的设备大类：只有语音类。中控屏是 control-panel、电视是 television、
-    /// 投影是 projector，各自在别的大类里，不会因为规格里带 speaker 服务就混进来。
+    /// 真正算音箱的设备大类：语音类。电视是 television、投影是 projector，各自在别的大类里，
+    /// 不会因为规格里带 speaker 服务就混进来；中控屏另见 <see cref="IsVoiceControlPanel"/>。
     /// </summary>
     private static bool IsSpeakerCategory(string category) =>
         category.Equals("speaker", StringComparison.OrdinalIgnoreCase) ||
         category.Equals("voice-assistant", StringComparison.OrdinalIgnoreCase) ||
         category.EndsWith("speaker", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 带小爱语控的中控屏 / 智能家庭面板（小米智能中控屏这类 control-panel）：
+    /// 规格里有 speaker 扬声器服务 + execute-text-directive 文本指令，能像小爱音箱一样接语音指令、调音量，
+    /// 算作音箱；不带文本指令、不能喊小爱的中控屏不算。
+    /// </summary>
+    private static bool IsVoiceControlPanel(string model, string category, DeviceSpec spec, SpecActionDef? text) =>
+        (category.Equals("control-panel", StringComparison.OrdinalIgnoreCase) ||
+         model.Contains(".controller.", StringComparison.OrdinalIgnoreCase)) &&
+        spec.HasService("speaker") && text != null;
 
     /// <summary>大类没下发（规格还没到）时按型号认音箱：小爱全系都在 wifispeaker / speaker 型号里。</summary>
     private static bool LooksLikeSpeakerModel(string model) =>
@@ -4345,12 +4380,14 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         var next = spec.FindAction("next");
         var playingState = spec.PlayingState;
 
-        // 只认真音箱，判据以设备大类为准：中控屏、电视、投影的规格里同样带 speaker 服务 + 文本指令，
-        // 光看「有服务 + 有指令」会把它们一起算成音箱。大类没下发时才退到型号认小爱系列。
+        // 只认真音箱，判据以设备大类为准：电视、投影、显示屏的规格里同样带 speaker 服务，
+        // 不能光看「有服务」就认。大类没下发时才退到型号认小爱系列。
+        // 中控屏（control-panel）单独放行带小爱文本指令的，小米智能中控屏也能当语音落点。
         var looksLikeDisplay = SpeakerExcludeTokens.Any(t => Model.Contains(t, StringComparison.OrdinalIgnoreCase));
         IsSpeaker = !looksLikeDisplay &&
                     (IsSpeakerCategory(category) ||
-                     (category.Length == 0 && LooksLikeSpeakerModel(Model)));
+                     (category.Length == 0 && LooksLikeSpeakerModel(Model)) ||
+                     IsVoiceControlPanel(Model, category, spec, text));
 
         SpeakerVolumeSiid = volume?.Siid ?? 0;
         SpeakerVolumePiid = volume?.Piid ?? 0;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
@@ -33,6 +34,10 @@ public partial class ScaleDetailDialogView : UserControl
     /// <summary>上一次算出来的渐隐状态，避免每次滚动都重建画刷。</summary>
     private (bool Left, bool Right, int Viewport) _fadeState;
 
+    /// <summary>清单重建后（打开或切筛选）要把选中的那块滚进可视区，等布局给出宽高再算。</summary>
+    private MainViewModel? _vm;
+    private bool _pendingReveal;
+
     public ScaleDetailDialogView()
     {
         InitializeComponent();
@@ -46,10 +51,92 @@ public partial class ScaleDetailDialogView : UserControl
             if (e.Property == ScrollViewer.ExtentProperty
                 || e.Property == ScrollViewer.ViewportProperty
                 || e.Property == ScrollViewer.OffsetProperty)
+            {
                 UpdateStripChrome();
+                if (e.Property != ScrollViewer.OffsetProperty) TryRevealSelected();
+            }
         };
 
-        Loaded += (_, _) => UpdateStripChrome();
+        Loaded += (_, _) =>
+        {
+            UpdateStripChrome();
+            TryRevealSelected();
+        };
+    }
+
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        if (_vm is not null) _vm.PropertyChanged -= OnVmPropertyChanged;
+        _vm = DataContext as MainViewModel;
+        if (_vm is not null) _vm.PropertyChanged += OnVmPropertyChanged;
+        ScheduleRevealSelected();
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.IsScaleDetailOpen))
+        {
+            if (_vm?.IsScaleDetailOpen == true) ScheduleRevealSelected();
+            else _pendingReveal = false;
+        }
+        else if (e.PropertyName == nameof(MainViewModel.ScaleDetailRecords))
+        {
+            if (_vm?.IsScaleDetailOpen == true) ScheduleRevealSelected();
+        }
+    }
+
+    private void ScheduleRevealSelected()
+    {
+        _pendingReveal = true;
+        Dispatcher.UIThread.Post(TryRevealSelected, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 清单由旧到新排，默认选中的是最新那条（最右边）：打开或切筛选后把它滚进视野，
+    /// 一上来看到的就是最近一次称重，而不是停在最旧那一头。
+    /// </summary>
+    private void TryRevealSelected()
+    {
+        if (!_pendingReveal) return;
+        if (_vm is not { IsScaleDetailOpen: true }) { _pendingReveal = false; return; }
+
+        var viewport = ScaleRecordStrip.Viewport.Width;
+        var extent = ScaleRecordStrip.Extent.Width;
+        if (viewport <= 0 || extent <= 0) return;
+
+        var records = _vm.ScaleDetailRecords;
+        var index = -1;
+        for (var i = records.Count - 1; i >= 0; i--)
+        {
+            if (records[i].IsSelected) { index = i; break; }
+        }
+        if (index < 0) { _pendingReveal = false; return; }
+
+        if (ScaleRecordItems.ContainerFromIndex(index) is not Control container || container.Bounds.Width <= 0)
+            return;
+
+        var pos = container.TranslatePoint(new Point(0, 0), ScaleRecordStrip);
+        if (pos is null) return;
+
+        var max = Math.Max(0, extent - viewport);
+        var current = ScaleRecordStrip.Offset.X;
+        var target = current;
+        if (pos.Value.X < 0)
+            target = current + pos.Value.X;
+        else if (pos.Value.X + container.Bounds.Width > viewport)
+            target = current + pos.Value.X + container.Bounds.Width - viewport;
+        target = Math.Clamp(target, 0, max);
+
+        _pendingReveal = false;
+        if (Math.Abs(target - current) < 0.5)
+        {
+            UpdateStripChrome();
+            return;
+        }
+        StopStripAnimation();
+        ScaleRecordStrip.Offset = new Vector(target, ScaleRecordStrip.Offset.Y);
+        UpdateStripChrome();
     }
 
     private void UpdateStripChrome()

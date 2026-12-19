@@ -21,6 +21,7 @@ public static class CameraLiveProbe
     public static async Task RunAsync(string? did, int frames)
     {
         var devices = DeviceCacheStore.Load() ?? new List<MijiaDevice>();
+        CameraHubRelay.Register(devices);
         var device = did != null
             ? devices.FirstOrDefault(d => d.Did == did)
             : devices.FirstOrDefault(d => d.IsCamera);
@@ -110,6 +111,7 @@ public static class CameraLiveProbe
     public static async Task RunMultiAsync(int seconds)
     {
         var devices = DeviceCacheStore.Load() ?? new List<MijiaDevice>();
+        CameraHubRelay.Register(devices);
         var cams = devices.Where(d => d.IsCamera && !string.IsNullOrEmpty(d.Did)
             && (!AppSettingsStore.CameraLanOnly || CameraGo2Rtc.OnSameLan(d.LocalIp))).ToList();
         if (cams.Count == 0)
@@ -207,6 +209,7 @@ public static class CameraLiveProbe
     public static async Task RunAudioAsync(string? did, int seconds, bool play = false)
     {
         var devices = DeviceCacheStore.Load() ?? new List<MijiaDevice>();
+        CameraHubRelay.Register(devices);
         var device = did != null
             ? devices.FirstOrDefault(d => d.Did == did)
             : devices.FirstOrDefault(d => d.IsCamera);

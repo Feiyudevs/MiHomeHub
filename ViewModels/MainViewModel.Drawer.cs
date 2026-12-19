@@ -645,6 +645,9 @@ public partial class MainViewModel : ObservableObject
             foreach (var d in _allDevices)
                 if (SameDeviceKey(d, key)) d.SetDisplayName(name);
             renamed = true;
+            // 单键开关 / 接通灯的单路设备：名字同步写回米家
+            if (!device.IsGroup && !device.IsLight && device.IconKey != "light" && device.CanMarkAsLight && device.Channels.Count <= 1)
+                QueueDeviceRenameToMijia(device, name, key);
         }
 
         var currentRoom = string.IsNullOrWhiteSpace(device.RoomName) ? "未分配房间" : device.RoomName;
@@ -664,6 +667,8 @@ public partial class MainViewModel : ObservableObject
             RebuildHomeGroups();
             UpdateStats();
             SyncSceneGroups();
+            RebuildAutomationMeta();
+            RebuildAutomationGroups();
             _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
             Log(renamed && roomChanged
                 ? $"「{oldName}」已改名为「{name}」，房间改为「{room}」"
@@ -714,6 +719,8 @@ public partial class MainViewModel : ObservableObject
             RebuildHomeGroups();
             UpdateStats();
             SyncSceneGroups();
+            RebuildAutomationMeta();
+            RebuildAutomationGroups();
             _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
             Log($"「{fallbackKeyName}」已恢复默认按键名");
             return;
@@ -736,6 +743,8 @@ public partial class MainViewModel : ObservableObject
         RebuildHomeGroups();
         UpdateStats();
         SyncSceneGroups();
+        RebuildAutomationMeta();
+        RebuildAutomationGroups();
         _ = Task.Run(() => DeviceCacheStore.Save(_allDevices.ToList()));
         Log($"「{fallback}」已恢复米家原名");
     }
@@ -913,17 +922,21 @@ public partial class MainViewModel : ObservableObject
                     ? device.Channels.Any(c => c.IsMarkedLight)
                     : device.IsMarkedLight;
                 if (channel.IsMarkedLight != marked) channel.IsMarkedLight = marked;
+                var beforeMarks = AppSettingsStore.GetLightMarks(parent.Did);
                 AppSettingsStore.SetLightMarks(parent.Did, parent.CurrentLightMarks());
                 parent.NotifyLightMarkChanged();
                 device.NotifyLightMarkChanged();
                 UpdateStats();
+                QueueLightMarksPush(parent, beforeMarks);
                 return;
             }
         }
 
+        var previous = AppSettingsStore.GetLightMarks(device.Did);
         AppSettingsStore.SetLightMarks(device.Did, device.CurrentLightMarks());
         device.NotifyLightMarkChanged();
         UpdateStats();
+        QueueLightMarksPush(device, previous);
     }
 
     /// <summary>
@@ -1146,11 +1159,15 @@ public partial class MainViewModel : ObservableObject
         RebuildHomeGroups();
         UpdateStats();
         SyncSceneGroups();
+        RebuildAutomationMeta();
+        RebuildAutomationGroups();
 
         var newName = channel.DisplayName;
         var newRoom = GetChannelRoomName(channel);
         var renamed = !string.Equals(oldName, newName, StringComparison.Ordinal);
         var moved = !string.Equals(oldRoom, newRoom, StringComparison.Ordinal);
+        if (renamed && trimmed.Length > 0)
+            QueueChannelRenameToMijia(did, channel.Siid, device.Name, trimmed);
         if (renamed && moved)
             Log($"{device.Name} · 按键已改名为「{newName}」，房间改为「{newRoom}」");
         else if (renamed)
@@ -1217,6 +1234,9 @@ public partial class MainViewModel : ObservableObject
                 ReferenceEquals(d.ChannelCardParent, parent) &&
                 d.ChannelCardChannel?.Siid == channel.Siid)
                 d.SetRoomName(effective);
+
+        RebuildAutomationMeta();
+        RebuildAutomationGroups();
     }
 
     /// <summary>刷新房间候选：当前家庭的房间全列出来（哪怕还没设备），再加未分配房间。
@@ -1349,6 +1369,8 @@ public partial class MainViewModel : ObservableObject
         RefreshDrawerGroupMembers();
         // 米家里的按键名可能刚改过：每次打开都按最新清单对一次，不用等下一轮设备刷新
         RefreshChannelNamesFromCloud(device);
+        // 顺手和米家「标为灯」对一次（有节流），米家 App 里刚改的标注能直接跟上
+        QueueLightSyncFromCloud();
     }
 
     /// <summary>灯组详情底部的组内设备：组卡只反映整组，拆开列出每台灯才能单独点进去。</summary>
@@ -4709,3 +4731,4 @@ public partial class MainViewModel : ObservableObject
         finally { _curtainTargetSyncing = false; }
     }
 }
+

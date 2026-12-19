@@ -163,6 +163,26 @@ public partial class SceneEditorView : UserControl
         }
     }
 
+    /// <summary>删除场景 / 自动化：先弹强确认弹窗，勾选「我已知晓」并确认后才真正删除。</summary>
+    private async void OnDeleteSceneClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (vm.SceneEditBusy || !vm.IsSceneEditMode) return;
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+
+        try
+        {
+            var request = vm.BuildDeleteSceneConfirm();
+            if (await ConfirmDeleteWindow.AskAsync(owner, request))
+                await vm.DeleteEditingSceneConfirmedAsync();
+        }
+        catch (Exception ex)
+        {
+            vm.Log($"[SceneEditor] 删除场景失败：{ex.GetType().Name} {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"[SceneEditor] 删除场景失败：{ex}");
+        }
+    }
+
     // ===== 触发条件行：可编辑的行点一下载入编辑器 =====
 
     private void OnTriggerRowPressed(object? sender, PointerPressedEventArgs e)

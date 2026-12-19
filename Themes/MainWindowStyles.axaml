@@ -339,6 +339,19 @@
         <Style Selector="Button.SegBtn.is-on:pressed /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
         </Style>
+        <!-- 胶囊分段：整条轨道与每一段都是全圆头，高度对齐旁边的 32 高页头按钮 -->
+        <Style Selector="Border.SegTrack.PillSeg">
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="CornerRadius" Value="16" />
+        </Style>
+        <Style Selector="Button.SegBtn.PillSeg">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Padding" Value="13,0" />
+        </Style>
+        <Style Selector="Button.SegBtn.PillSeg /template/ Border#Bd">
+            <Setter Property="CornerRadius" Value="14" />
+        </Style>
         <!-- 温度步进钮：Path 画 +/−，几何中心即按钮中心，不受字体基线影响 -->
         <Style Selector="Button.SegMini">
             <Setter Property="Width" Value="28" />
@@ -1118,50 +1131,117 @@
             <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
-        <!-- 小爱语音 / 音乐 / 3D Home：标题栏三个胶囊入口，共用一套中性玻璃胶囊（底同搜索圆钮，描边走 Line → LineStrong → 主色三档）；
-             主色只留给图标与「悬停 / 展开」态，不再整块铺紫，与家庭胶囊同高 32。
-             左右内边距统一收在这一条：三个胶囊同一数值，内容不再各自留 Margin -->
+        <!-- 小爱语音 / 音乐 / 3D Home：标题栏三个胶囊入口，共用同一套规格（与家庭胶囊同高 32），
+             底仍是中性玻璃底（悬停换通用悬停灰，都是实色、可平滑过渡），
+             左端的彩色柔光由胶囊内容里那层固定渐变 Border.CapTint 负责，悬停/展开只过渡它的透明度，
+             不在两种渐变之间硬切，也不会把整颗胶囊染成一块彩色贴纸；与家庭胶囊同高 32。
+             左右内边距统一收在这一条：三个胶囊同一数值，内容不再各自留 Margin；内容撑满内圈好让柔光层贴边 -->
+        <!-- 自绘胶囊外壳：不套 Fluent 默认模板，圆角边里直接挂 BoxShadow（浅色下白底靠柔阴影立轮廓，深色下阴影为 0），
+             悬停/按下只换底与描边，颜色都走实色可平滑过渡 -->
         <Style Selector="Button.XiaoAiCapsule, Button.MusicCapsule, Button.Home3DCapsule">
             <Setter Property="Height" Value="32" />
             <Setter Property="CornerRadius" Value="16" />
             <Setter Property="Padding" Value="12,0" />
-            <Setter Property="Background" Value="{DynamicResource SearchBgBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="Background" Value="{DynamicResource CapsuleBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CapsuleLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <!-- Fluent 的 Button 主题默认会把内容裁到圆角矩形内，阴影外扩部分会被裁成方块；这里放开裁剪，让柔阴影自然散出去 -->
+            <Setter Property="ClipToBounds" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            BoxShadow="{DynamicResource CapsuleShadow}"
+                            ClipToBounds="False"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          HorizontalContentAlignment="Stretch"
+                                          VerticalContentAlignment="Stretch" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
         </Style>
-        <!-- 接管模板内层：补 0.16s 变色过渡，同时吃掉 Fluent 自带的硬切灰底 -->
-        <Style Selector="Button.XiaoAiCapsule /template/ ContentPresenter#PART_ContentPresenter, Button.MusicCapsule /template/ ContentPresenter#PART_ContentPresenter, Button.Home3DCapsule /template/ ContentPresenter#PART_ContentPresenter">
+        <!-- 三支各自的静止文字色（图标由 XAML 取 Accent） -->
+        <Style Selector="Button.XiaoAiCapsule">
+            <Setter Property="Foreground" Value="{DynamicResource XiaoAiCapsuleTextBrush}" />
+        </Style>
+        <Style Selector="Button.MusicCapsule">
+            <Setter Property="Foreground" Value="{DynamicResource MusicCapsuleTextBrush}" />
+        </Style>
+        <Style Selector="Button.Home3DCapsule">
+            <Setter Property="Foreground" Value="{DynamicResource Home3DCapsuleTextBrush}" />
+        </Style>
+        <!-- 左端彩色柔光层：固定底图 + 只过渡 Opacity（0.78 → 悬停/展开 1），横向铺满内圈、竖向与内圈齐平 -->
+        <Style Selector="Border.CapTint">
+            <Setter Property="CornerRadius" Value="15" />
+            <Setter Property="Margin" Value="-12,0" />
+            <Setter Property="Opacity" Value="0.78" />
+            <Setter Property="IsHitTestVisible" Value="False" />
             <Setter Property="Transitions">
                 <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 正在播放：文字走主色 + 描边提亮一档，比「展开」的主色环轻一档（放在悬停/展开之前，让位给它们） -->
+        <Style Selector="Border.CapTint.XiaoAi">
+            <Setter Property="Background" Value="{DynamicResource XiaoAiCapsuleTintBrush}" />
+        </Style>
+        <Style Selector="Border.CapTint.Music">
+            <Setter Property="Background" Value="{DynamicResource MusicCapsuleTintBrush}" />
+        </Style>
+        <Style Selector="Border.CapTint.Home3D">
+            <Setter Property="Background" Value="{DynamicResource Home3DCapsuleTintBrush}" />
+        </Style>
+        <Style Selector="Button.XiaoAiCapsule:pointerover Border.CapTint, Button.MusicCapsule:pointerover Border.CapTint, Button.Home3DCapsule:pointerover Border.CapTint, Button.XiaoAiCapsule.open Border.CapTint, Button.MusicCapsule.open Border.CapTint">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <!-- 模板外壳补 0.16s 变色过渡（底与描边都是实色，可平滑过渡） -->
+        <Style Selector="Button.XiaoAiCapsule /template/ Border#Bd, Button.MusicCapsule /template/ Border#Bd, Button.Home3DCapsule /template/ Border#Bd">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.16" />
+                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <!-- 正在播放：文字与描边走音乐胶囊自己的玫粉色，比「展开」轻一档（放在悬停/展开之前，让位给它们） -->
         <Style Selector="Button.MusicCapsule.playing">
-            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource MusicCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MusicCapsuleAccentBrush}" />
         </Style>
-        <!-- 悬停：文字并同图标走主色、描边再亮一档，底色只换成通用悬停灰，不加深紫色 -->
-        <Style Selector="Button.XiaoAiCapsule:pointerover, Button.MusicCapsule:pointerover, Button.Home3DCapsule:pointerover">
-            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        <!-- 悬停：文字提亮到本胶囊的强调色、描边同色，底换胶囊悬停底 -->
+        <Style Selector="Button.XiaoAiCapsule:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource XiaoAiCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource XiaoAiCapsuleAccentBrush}" />
         </Style>
-        <Style Selector="Button.XiaoAiCapsule:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.MusicCapsule:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.Home3DCapsule:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        <Style Selector="Button.MusicCapsule:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource MusicCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MusicCapsuleAccentBrush}" />
         </Style>
-        <Style Selector="Button.XiaoAiCapsule:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.MusicCapsule:pressed /template/ ContentPresenter#PART_ContentPresenter, Button.Home3DCapsule:pressed /template/ ContentPresenter#PART_ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        <Style Selector="Button.Home3DCapsule:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource Home3DCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Home3DCapsuleAccentBrush}" />
         </Style>
-        <!-- 展开：只加一道主色细环表示「浮层归我」，底色仍是中性 -->
-        <Style Selector="Button.XiaoAiCapsule.open, Button.MusicCapsule.open">
-            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        <Style Selector="Button.XiaoAiCapsule:pointerover /template/ Border#Bd, Button.XiaoAiCapsule:pressed /template/ Border#Bd, Button.MusicCapsule:pointerover /template/ Border#Bd, Button.MusicCapsule:pressed /template/ Border#Bd, Button.Home3DCapsule:pointerover /template/ Border#Bd, Button.Home3DCapsule:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource CapsuleHoverBgBrush}" />
+        </Style>
+        <!-- 展开：加一道本胶囊强调色细环表示「浮层归我」 -->
+        <Style Selector="Button.XiaoAiCapsule.open">
+            <Setter Property="Foreground" Value="{DynamicResource XiaoAiCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource XiaoAiCapsuleAccentBrush}" />
+        </Style>
+        <Style Selector="Button.MusicCapsule.open">
+            <Setter Property="Foreground" Value="{DynamicResource MusicCapsuleAccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MusicCapsuleAccentBrush}" />
         </Style>
         <!-- 发送中：纸飞机图标呼吸闪烁，只在 IsVoiceSending 时挂动画 -->
         <Style Selector="Path.SendIcon">
@@ -1181,9 +1261,6 @@
                     </KeyFrame>
                 </Animation>
             </Style.Animations>
-        </Style>
-        <Style Selector="Button.XiaoAiCapsule.open">
-            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
         </Style>
         <Style Selector="Border.VoicePanel">
             <Setter Property="Background" Value="{DynamicResource CardSolidBrush}" />
@@ -1241,6 +1318,14 @@
         </Style>
         <Style Selector="TextBlock.VoiceHint.is-warn">
             <Setter Property="Foreground" Value="{DynamicResource AmberTextBrush}" />
+        </Style>
+        <!-- 浮层底部的锁与关闭图标：主界面浮层用三级文字灰；
+             桌面语音弹窗压在磨砂墨色玻璃上，由窗口里更靠后的同名选择器换成桌面白 -->
+        <Style Selector="Path.VoiceLockIc">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Path.VoiceCloseIc">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
         </Style>
         <!-- 音乐：胶囊规格与状态全部复用上面的共用样式；正在播放时名称就地换成三个控制钮 -->
         <!-- 胶囊内联控制钮：内层按钮自己吃掉按下事件，不会顺带开合浮层；
@@ -1537,12 +1622,4 @@
                 </Transitions>
             </Setter>
         </Style>
-        <!-- 标题栏胶囊（小爱 / 音乐 / 3D Home）的悬停会换描边色，描边在控件自己身上，不能只靠模板内那条过渡 -->
-        <Style Selector="Button.XiaoAiCapsule, Button.MusicCapsule, Button.Home3DCapsule">
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="BorderBrush" Duration="0:0:0.16" />
-                </Transitions>
-            </Setter>
-        </Style>
-</Styles>
+        </Styles>

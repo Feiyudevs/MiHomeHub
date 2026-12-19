@@ -4,6 +4,7 @@
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Models;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
 
@@ -11,6 +12,30 @@ namespace MiHomeHub.ViewModels;
 public sealed partial class TimerCardItem : ObservableObject
 {
     public required HomeTimer Timer { get; init; }
+
+    /// <summary>用户给这条定时设的自定义图标；null = 用默认时钟图标。</summary>
+    [ObservableProperty] private CustomIcon? _customIcon;
+
+    public bool HasCustomIcon => CustomIcon is not null;
+
+    /// <summary>默认时钟图标的不透明度：有自定义图标时隐到 0。</summary>
+    public double DefaultIconOpacity => HasCustomIcon ? 0 : 1;
+
+    partial void OnCustomIconChanged(CustomIcon? value)
+    {
+        OnPropertyChanged(nameof(HasCustomIcon));
+        OnPropertyChanged(nameof(DefaultIconOpacity));
+    }
+
+    /// <summary>自定义图标变更后从存储重取。</summary>
+    public void ReloadCustomIcon() =>
+        CustomIcon = CustomIconStore.Get(CustomIconStore.TimerScope, Timer.Id);
+
+    public static TimerCardItem Wrap(HomeTimer timer) => new()
+    {
+        Timer = timer,
+        CustomIcon = CustomIconStore.Get(CustomIconStore.TimerScope, timer.Id)
+    };
 
     public string Name => Timer.DisplayName;
 

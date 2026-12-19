@@ -26,6 +26,7 @@ using VA = Avalonia.Layout.VerticalAlignment;
 using APath = Avalonia.Controls.Shapes.Path;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.ViewModels;
 using SkiaSharp;
 
 namespace MiHomeHub.Views;
@@ -61,8 +62,13 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>控制器快捷面板描述 / 回读 / 下发：编辑器的独立实时预览窗用。</summary>
     public Func<FloorPlanDocument.DeviceDto, FloorPlanDeviceControl?>? DeviceControlProvider { get; set; }
-    public Func<IReadOnlyList<string>, Task>? DeviceControlRefresher { get; set; }
+    public Func<FloorPlanDocument.DeviceDto, Task>? DeviceControlRefresher { get; set; }
     public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController { get; set; }
+
+    /// <summary>右侧绑定卡里正在展开「快捷面板」自定义区的控制器 Id，以及属性下拉当前选中的项。</summary>
+    private string? _panelEditorDeviceId;
+    private string? _panelPropPickedFor;
+    private int _panelPropPickedIndex = -1;
 
     /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
     public event EventHandler? BackRequested;
@@ -103,7 +109,7 @@ public partial class FloorPlanEditorView : UserControl
     private bool _fitted;
 
     // ---------- 拖拽状态 ----------
-    private enum DragMode { None, Pan, DrawRoom, MoveItem, ResizeItem, RotateItem, MoveBase, DrawDoor, MoveWallVertex, MoveWall, SplitRoom, MoveOpening, ResizeOpening, BandSelect, MoveItems, RotateGroup, BindController }
+    private enum DragMode { None, Pan, DrawRoom, DrawRoomArea, MoveRoomArea, ResizeRoomArea, MoveItem, ResizeItem, RotateItem, MoveBase, DrawDoor, MoveWallVertex, MoveWall, SplitRoom, MoveOpening, ResizeOpening, BandSelect, MoveItems, RotateGroup, BindController }
     private DragMode _drag = DragMode.None;
     private Point _lastPixel;
     private Point? _pointerMeters;   // 放置类工具的鼠标位置（画幽灵预览）
@@ -238,6 +244,7 @@ public partial class FloorPlanEditorView : UserControl
         ("落地灯", FurnitureKind.FloorLamp),
         ("台灯", FurnitureKind.TableLamp),
         ("吊灯", FurnitureKind.PendantLamp),
+        ("吸顶灯", FurnitureKind.CeilingLamp),
         ("挂式空调", FurnitureKind.AirConditioner),
         ("立式空调", FurnitureKind.AirConditionerFloor),
         ("岛台", FurnitureKind.KitchenIsland),
@@ -298,6 +305,7 @@ public partial class FloorPlanEditorView : UserControl
         ("书桌", 0.85, 0.55, 0.74), ("电脑桌", 1.5, 0.7, 0.75), ("电脑主机", 0.45, 0.32, 0.50), ("显示器", 0.5, 0.05, 0.38), ("书架", 0.32, 1.1, 2.1),
         ("洞洞板", 0.9, 0.04, 0.9),
         ("落地灯", 0.3, 0.3, 1.55), ("台灯", 0.16, 0.16, 0.3), ("吊灯", 0.36, 0.36, 0.18),
+        ("吸顶灯", 0.4, 0.4, 0.07),
         ("挂式空调", 0.8, 0.18, 0.28), ("立式空调", 0.42, 0.38, 1.78),
         ("岛台", 2.2, 0.8, 0.9), ("浴室柜", 0.9, 0.5, 0.85),
         ("燃气热水器", 0.36, 0.16, 0.58), ("电热水器", 0.7, 0.3, 0.32),
@@ -335,7 +343,8 @@ public partial class FloorPlanEditorView : UserControl
         ("空气与温度", [FurnitureKind.AirPurifier, FurnitureKind.CeilingAc, FurnitureKind.AirConditioner,
                         FurnitureKind.AirConditionerFloor]),
         ("热水", [FurnitureKind.GasWaterHeater, FurnitureKind.ElectricWaterHeater]),
-        ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp, FurnitureKind.LightStrip])
+        ("灯具", [FurnitureKind.FloorLamp, FurnitureKind.TableLamp, FurnitureKind.PendantLamp,
+                  FurnitureKind.CeilingLamp, FurnitureKind.LightStrip])
     };
 
     private static readonly string[] FloorColors =
@@ -378,6 +387,7 @@ public partial class FloorPlanEditorView : UserControl
             _doc = FloorPlanDocument.LoadDefault();
             _autoSavePath = FloorPlanDocument.DefaultPath;
         }
+        TrimRoomAreasToInterior();
         _lastSavedJson = _doc.ToJson();
         // 旧版从设备库摆出来的点位会顺手带上代表设备的名字；现在没绑定真机就先留空，
         // 绑定时再自动用真实设备的名称。只清自动名，手动改过的保留。
@@ -648,6 +658,24 @@ public partial class FloorPlanEditorView : UserControl
     // ================= 左侧常驻房间清单 =================
 
     private string? _roomDragName;
+    /// <summary>当前在房间步骤里点中的房间名：在图上拖框划出的区域都归它。</summary>
+    private string? _roomAreaName;
+    /// <summary>非房间页点中房间名胶囊后要显示 / 可拖拽的那一间；null = 全部收起。</summary>
+    private string? _areaRevealName;
+    /// <summary>拖动房间名经过画布时实时识别出的预览区域（虚线 + 浅色底）。</summary>
+    private List<List<FloorPlanDocument.PointDto>>? _roomDragPreviewAreas;
+    private string? _roomDragPreviewName;
+    private Point _roomPreviewAt;
+    /// <summary>这一帧画出来的房间名胶囊命中框（米），点击时直接用，和画面严格一致。</summary>
+    private readonly List<(string Name, double CX, double CY, double W, double H)> _roomChipHits = new();
+    // 正在拖动 / 调整的房间区域
+    private int _areaDragIndex = -1;
+    /// <summary>0 = 整体移动，1 = 拖边，2 = 拖角。</summary>
+    private int _areaHandleKind;
+    private int _areaHandleIndex;
+    private List<FloorPlanDocument.PointDto> _areaOrigPoints = new();
+    private Point _areaDragStart;
+    private bool _areaDragPushed;
     private bool _roomDragging;
     private Point _roomDragStart;
     private Border? _roomDragSource;
@@ -696,7 +724,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             RoomListStack.Children.Add(new TextBlock
             {
-                Text = "还没有读到房间：登录米家后这里会列出账号里的所有房间，拖到平面图任意位置就是一段文字标注。",
+                Text = "还没有读到房间：登录米家后这里会列出账号里的所有房间；点一个房间再在平面图上拖框，就能划出它对应的区域。",
                 FontSize = 11,
                 LineHeight = 17,
                 TextWrapping = TextWrapping.Wrap,
@@ -714,7 +742,7 @@ public partial class FloorPlanEditorView : UserControl
         var row = new Border();
         row.Classes.Add("RoomRow");
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto") };
         grid.Children.Add(CreateRoomIcon(name));
 
         var text = new TextBlock
@@ -728,6 +756,31 @@ public partial class FloorPlanEditorView : UserControl
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
 
+        // 已经分配了区域的房间：行尾一枚和平面图 / 胶囊同色的小圆点
+        var style = _doc.FindRoomStyle(name);
+        var assigned = style is not null && _doc.RoomAreas.Any(a =>
+            string.Equals((a.Name ?? "").Trim(), name, StringComparison.Ordinal));
+        var dotColor = RoomColorOf(name);
+        var dot = new Border
+        {
+            Width = 9,
+            Height = 9,
+            CornerRadius = new CornerRadius(4.5),
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VA.Center,
+            IsVisible = assigned,
+            Background = new SolidColorBrush(Color.FromRgb(dotColor.Red, dotColor.Green, dotColor.Blue)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1)
+        };
+        Grid.SetColumn(dot, 2);
+        grid.Children.Add(dot);
+        if (style is not null && !string.IsNullOrWhiteSpace(style.DisplayName)
+            && !string.Equals(style.DisplayName.Trim(), name, StringComparison.Ordinal))
+        {
+            ToolTip.SetTip(dot, $"3D 显示：{style.DisplayName.Trim()}");
+        }
+
         var grip = new TextBlock
         {
             Text = "⋮⋮",
@@ -736,11 +789,13 @@ public partial class FloorPlanEditorView : UserControl
             Foreground = BrushOf("Text3Brush", "#99A1B3"),
             Margin = new Thickness(6, 0, 0, 0)
         };
-        Grid.SetColumn(grip, 2);
+        Grid.SetColumn(grip, 3);
         grid.Children.Add(grip);
 
         row.Child = grid;
-        ToolTip.SetTip(row, $"拖到平面图上放置「{name}」");
+        row.Tag = name;
+        if (string.Equals(_roomAreaName, name, StringComparison.Ordinal)) row.Classes.Add("on");
+        ToolTip.SetTip(row, $"点一下划「{name}」的区域；按住拖到图上自动识别，可多次拖入补齐角落");
         row.PointerPressed += (_, e) => BeginRoomDrag(row, name, e);
         row.PointerMoved += UpdateRoomDrag;
         row.PointerReleased += EndRoomDrag;
@@ -884,6 +939,43 @@ public partial class FloorPlanEditorView : UserControl
             Canvas.SetLeft(ghost, p.X + 14);
             Canvas.SetTop(ghost, p.Y - 16);
         }
+
+        UpdateRoomDragPreview(e, _roomDragName);
+    }
+
+    /// <summary>
+    /// 拖动房间行经过画布时，实时把「大概会识别成哪块区域」画出来：
+    /// 虚线边框 + 轻色彩底，松手前就能看出范围合不合理。
+    /// </summary>
+    private void UpdateRoomDragPreview(PointerEventArgs e, string name)
+    {
+        var p = e.GetPosition(CanvasHost);
+        var bounds = CanvasHost.Bounds;
+        if (p.X < 0 || p.Y < 0 || p.X > bounds.Width || p.Y > bounds.Height)
+        {
+            if (_roomDragPreviewAreas is not null)
+            {
+                _roomDragPreviewAreas = null;
+                _roomDragPreviewName = null;
+                RenderCanvas();
+            }
+            return;
+        }
+
+        var m = PixelToMeters(p);
+        // 每挪一小步才重算一次：识别要跑网格漫水，不能跟着每个像素白跑
+        if (_roomDragPreviewAreas is not null
+            && string.Equals(_roomDragPreviewName, name, StringComparison.Ordinal)
+            && Math.Abs(m.X - _roomPreviewAt.X) < 0.12
+            && Math.Abs(m.Y - _roomPreviewAt.Y) < 0.12)
+        {
+            return;
+        }
+
+        _roomDragPreviewName = name;
+        _roomPreviewAt = m;
+        _roomDragPreviewAreas = ComputeRoomRegionPolygons(name, m);
+        RenderCanvas();
     }
 
     private void EndRoomDrag(object? sender, PointerReleasedEventArgs e)
@@ -899,7 +991,9 @@ public partial class FloorPlanEditorView : UserControl
         CleanupRoomDrag();
         if (!wasDragging)
         {
-            UpdateStatus($"按住「{name}」拖到平面图上，松手就放下这个房间名");
+            SetRoomAreaName(name);
+            SelectTool("roomarea");
+            UpdateStatus($"在图上拖框划出「{name}」的区域；拖边可调整，连续拖多块可拼不规则形状");
             return;
         }
 
@@ -910,7 +1004,8 @@ public partial class FloorPlanEditorView : UserControl
             return;
         }
 
-        PlaceRoomName(name, PixelToMeters(p));
+        // 拖到平面图上：按墙体和相邻房间自动划出一块区域，之后可拖边 / 拖角微调
+        PlaceRoomAreaAuto(name, PixelToMeters(p));
     }
 
     private void CleanupRoomDrag()
@@ -925,6 +1020,121 @@ public partial class FloorPlanEditorView : UserControl
         _roomDragSource = null;
         _roomDragName = null;
         _roomDragging = false;
+        if (_roomDragPreviewAreas is not null)
+        {
+            _roomDragPreviewAreas = null;
+            _roomDragPreviewName = null;
+            RenderCanvas();
+        }
+    }
+
+    /// <summary>「房间」步骤页（左侧房间清单常驻的那一页）：只有这一页铺满全部房间底色、藏起家具和控制器。</summary>
+    private bool IsRoomPage => RoomRail is { IsVisible: true };
+
+    /// <summary>画布上实际要不要画家具：房间页临时收起，不改用户自己的显示开关。</summary>
+    private bool ShowFurnitureOnCanvas => _showFurnitureLayer && !IsRoomPage;
+
+    /// <summary>画布上实际要不要画控制器：房间页临时收起，切回其他页自动恢复。</summary>
+    private bool ShowDevicesOnCanvas => _showDeviceLayer && !IsRoomPage;
+
+    /// <summary>房间配色：已分配就用存的颜色，还没落位时按下一个未使用色预览，落位后颜色不变。</summary>
+    private SKColor RoomColorOf(string name)
+    {
+        var style = _doc.FindRoomStyle(name);
+        if (style is not null && !string.IsNullOrWhiteSpace(style.Color)
+            && SKColor.TryParse(style.Color, out var stored))
+        {
+            return stored;
+        }
+
+        var used = new HashSet<string>(
+            _doc.RoomStyles.Select(s => (s.Color ?? "").Trim()).Where(c => c.Length > 0),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var hex in FloorPlanDocument.RoomColorPalette)
+        {
+            if (used.Contains(hex)) continue;
+            if (SKColor.TryParse(hex, out var color)) return color;
+        }
+        return SKColor.Parse("#6E8BFF");
+    }
+
+    /// <summary>房间名胶囊的落点：有同名文字标签就沿用它的位置，否则放在最大一块区域的中心。</summary>
+    private (double X, double Y) RoomChipAnchor(string name, int mainIndex)
+    {
+        var label = _doc.RoomLabels.FirstOrDefault(l =>
+            string.Equals((l.Text ?? "").Trim(), name, StringComparison.Ordinal));
+        if (label is not null) return (label.X, label.Y);
+        return AreaCenter(_doc.RoomAreas[mainIndex]);
+    }
+
+    /// <summary>同一房间的所有区域（按第一次出现的顺序）：主块取面积最大的那一块，用来放房间名胶囊。</summary>
+    private List<(string Name, List<int> Indices, int Main)> RoomAreaGroups()
+    {
+        var groups = new List<(string Name, List<int> Indices, int Main)>();
+        for (var i = 0; i < _doc.RoomAreas.Count; i++)
+        {
+            var area = _doc.RoomAreas[i];
+            var name = (area.Name ?? "").Trim();
+            if (name.Length == 0 || AreaPolygon(area).Count < 3) continue;
+            var found = groups.FindIndex(g => string.Equals(g.Name, name, StringComparison.Ordinal));
+            if (found < 0)
+            {
+                groups.Add((name, new List<int> { i }, i));
+                continue;
+            }
+
+            var group = groups[found];
+            group.Indices.Add(i);
+            var main = _doc.RoomAreas[group.Main];
+            if (AreaAbs(area) > AreaAbs(main)) group = (group.Name, group.Indices, i);
+            groups[found] = group;
+        }
+        return groups;
+    }
+
+    private static List<FloorPlanDocument.PointDto> ClonePoints(IReadOnlyList<FloorPlanDocument.PointDto> pts) =>
+        pts.Select(p => new FloorPlanDocument.PointDto(p.X, p.Y)).ToList();
+
+    private static List<FloorPlanDocument.PointDto> RectPolygon(double x, double y, double w, double h) => new()
+    {
+        new(x, y), new(x + w, y), new(x + w, y + h), new(x, y + h)
+    };
+
+    private static List<FloorPlanDocument.PointDto> AreaPolygon(FloorPlanDocument.RoomAreaDto area)
+    {
+        var pts = area.Outline();
+        return pts;
+    }
+
+    private static double AreaAbs(FloorPlanDocument.RoomAreaDto area) => PolygonAreaAbs(area.Outline());
+
+    private static void SetAreaPolygon(FloorPlanDocument.RoomAreaDto area, List<FloorPlanDocument.PointDto> pts)
+    {
+        area.Points = pts;
+        area.Normalize();
+    }
+
+    private (double X, double Y) AreaCenter(FloorPlanDocument.RoomAreaDto area)
+    {
+        var pts = area.Outline();
+        if (pts.Count < 3) return (area.X + area.W / 2, area.Y + area.H / 2);
+        double twice = 0, sx = 0, sy = 0;
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % pts.Count];
+            var cross = a.X * b.Y - b.X * a.Y;
+            twice += cross;
+            sx += (a.X + b.X) * cross;
+            sy += (a.Y + b.Y) * cross;
+        }
+        if (Math.Abs(twice) > 1e-6)
+        {
+            var cx = sx / (3 * twice);
+            var cy = sy / (3 * twice);
+            if (PointInPolygon(new Point(cx, cy), pts)) return (cx, cy);
+        }
+        return (area.X + area.W / 2, area.Y + area.H / 2);
     }
 
     /// <summary>把账号里的房间名当成一段文字落到平面图上：不绑定区域，同一块地面可以放多个。</summary>
@@ -947,6 +1157,1380 @@ public partial class FloorPlanEditorView : UserControl
         BuildProps();
         RenderCanvas();
         UpdateStatus($"已把「{name}」放到平面图上 · 可继续拖、可重复放");
+    }
+
+    /// <summary>点中房间行：记住当前要划区域的房间，并把选中态亮出来。</summary>
+    private void SetRoomAreaName(string name)
+    {
+        if (!string.Equals(_roomAreaName, name, StringComparison.Ordinal)) ClearSelection();
+        _roomAreaName = name;
+        if (RoomListStack is null) return;
+        foreach (var child in RoomListStack.Children.OfType<Border>())
+        {
+            if (child.Tag is not string rowName) continue;
+            if (string.Equals(rowName, name, StringComparison.Ordinal))
+                child.Classes.Add("on");
+            else
+                child.Classes.Remove("on");
+        }
+    }
+
+    /// <summary>按户型坐标找最上层（最后画的）房间区域。</summary>
+    private int HitRoomArea(Point m)
+    {
+        for (var i = _doc.RoomAreas.Count - 1; i >= 0; i--)
+        {
+            var pts = AreaPolygon(_doc.RoomAreas[i]);
+            if (pts.Count >= 3 && PointInPolygon(m, pts)) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>点开的那间房：只判它各块的边 / 角手柄，内部让给家具和控制器。</summary>
+    private bool HitRevealedRoomAreaHandle(Point m, string name, out int index, out int kind, out int handleIndex)
+    {
+        index = -1;
+        kind = 0;
+        handleIndex = 0;
+        for (var i = _doc.RoomAreas.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals((_doc.RoomAreas[i].Name ?? "").Trim(), name, StringComparison.Ordinal)) continue;
+            if (!HitRoomAreaHandle(m, i, out var k, out var h)) continue;
+            index = i;
+            kind = k;
+            handleIndex = h;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>把画出来的矩形记为当前房间的一块区域；同一房间可多次划，拼出不规则形状。超出围墙的部分自动裁掉。</summary>
+    private void AddRoomArea(double x0, double y0, double x1, double y1)
+    {
+        if (string.IsNullOrWhiteSpace(_roomAreaName)) return;
+        var rect = RectPolygon(x0, y0, x1 - x0, y1 - y0);
+        var parts = ClipPolygonToInterior(rect);
+        if (parts.Count == 0)
+        {
+            UpdateStatus("围墙之外不能选择，请在围墙内的空间划区域");
+            return;
+        }
+
+        PushHistory();
+        _doc.EnsureRoomStyle(_roomAreaName);
+        var firstIndex = _doc.RoomAreas.Count;
+        foreach (var poly in parts)
+        {
+            var area = new FloorPlanDocument.RoomAreaDto
+            {
+                Id = $"rarea_{DateTime.Now:HHmmssfff}_{_doc.RoomAreas.Count + 1}",
+                Name = _roomAreaName,
+                Points = ClonePoints(poly)
+            };
+            area.Normalize();
+            _doc.RoomAreas.Add(area);
+        }
+
+        var focus = MergeSameRoomAreas(firstIndex, out var mergedAny);
+        _selection = ("area", focus);
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        BuildRoomList();
+        BuildProps();
+        RenderCanvas();
+        var roomName = _roomAreaName;
+        UpdateStatus(mergedAny
+            ? $"已划出「{roomName}」的围墙内区域并和原有区域自动合并"
+            : parts.Count > 1
+                ? $"已划出「{roomName}」的围墙内区域（{parts.Count} 块），拖边或拖角可调整"
+                : $"已划出「{roomName}」的一块区域 · 拖边或拖角可调整，可继续划下一块");
+    }
+
+    /// <summary>
+    /// 把房间行拖到平面图上：按落点所在墙体围出的范围自动划一块区域；
+    /// 开放式连通空间没有围墙时，用相邻房间名 / 已划区域取中点，先粗略分到各自房间，再交给手动拖边微调。
+    /// </summary>
+    private void PlaceRoomAreaAuto(string name, Point drop)
+    {
+        var hit = HitRoomArea(drop);
+        if (hit >= 0)
+        {
+            var existing = _doc.RoomAreas[hit];
+            if (string.Equals(existing.Name.Trim(), name.Trim(), StringComparison.Ordinal))
+            {
+                _selection = ("area", hit);
+                _selOpeningWall = null;
+                _selOpening = null;
+                _moving = null;
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus($"这里已经是「{name}」的区域 · 拖边或拖角可调整");
+            }
+            else
+            {
+                UpdateStatus($"这块已经是「{existing.Name}」的区域，换个位置再拖入");
+            }
+            return;
+        }
+
+        var polys = ComputeRoomRegionPolygons(name, drop);
+        if (polys.Count == 0)
+        {
+            var interiors = InteriorRegions();
+            UpdateStatus(interiors.Count > 0 && FindInteriorRegion(drop, interiors) is null
+                ? "围墙之外不能选择，请拖到围墙内的空间"
+                : "这里没识别出可用区域，换个墙内的位置再拖入");
+            return;
+        }
+
+        PushHistory();
+        _doc.EnsureRoomStyle(name);
+        var firstIndex = _doc.RoomAreas.Count;
+        foreach (var poly in polys)
+        {
+            var area = new FloorPlanDocument.RoomAreaDto
+            {
+                Id = $"rarea_{DateTime.Now:HHmmssfff}_{_doc.RoomAreas.Count + 1}",
+                Name = name,
+                Points = ClonePoints(poly)
+            };
+            area.Normalize();
+            _doc.RoomAreas.Add(area);
+        }
+
+        var focus = MergeSameRoomAreas(firstIndex, out var mergedAny);
+        _roomAreaName = name;
+        _selection = ("area", focus);
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        BuildRoomList();
+        BuildProps();
+        RenderCanvas();
+        var blocks = Math.Max(1, polys.Count);
+        UpdateStatus(mergedAny
+            ? $"已划出「{name}」区域，和原有区域自动连成一体"
+            : blocks > 1
+                ? $"已划出「{name}」区域（{blocks} 块），拖边 / 角可微调"
+                : $"已划出「{name}」区域，拖边 / 角可调整，可再次拖入补齐角落");
+    }
+
+    /// <summary>户型里所有墙、房间、标签、区域的外框范围；用于开放空间找不到边墙时兜底。</summary>
+    private (double X0, double Y0, double X1, double Y1) PlanExtents(Point drop)
+    {
+        var x0 = double.MaxValue;
+        var y0 = double.MaxValue;
+        var x1 = double.MinValue;
+        var y1 = double.MinValue;
+        void Add(double x, double y)
+        {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+
+        foreach (var w in _doc.Walls)
+        {
+            if (w.AlongX) { Add(w.From, w.At); Add(w.To, w.At); }
+            else { Add(w.At, w.From); Add(w.At, w.To); }
+        }
+        foreach (var room in _doc.Rooms)
+            foreach (var p in room.Polygon) Add(p.X, p.Y);
+        foreach (var label in _doc.RoomLabels) Add(label.X, label.Y);
+        foreach (var area in _doc.RoomAreas) { Add(area.X, area.Y); Add(area.X + area.W, area.Y + area.H); }
+
+        if (x0 == double.MaxValue) return (drop.X - 3, drop.Y - 3, drop.X + 3, drop.Y + 3);
+        if (drop.X < x0 || drop.X > x1) { x0 = Math.Min(x0, drop.X - 1); x1 = Math.Max(x1, drop.X + 1); }
+        if (drop.Y < y0 || drop.Y > y1) { y0 = Math.Min(y0, drop.Y - 1); y1 = Math.Max(y1, drop.Y + 1); }
+        return (x0, y0, x1, y1);
+    }
+
+    private double NearestWallX(double px, double py, bool right, double fallback)
+    {
+        var best = fallback;
+        foreach (var w in _doc.Walls)
+        {
+            if (w.AlongX) continue;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (py < lo - 0.03 || py > hi + 0.03) continue;
+            if (right) { if (w.At > px + 0.03 && w.At < best) best = w.At; }
+            else { if (w.At < px - 0.03 && w.At > best) best = w.At; }
+        }
+        return best;
+    }
+
+    private double NearestWallY(double px, double py, bool down, double fallback)
+    {
+        var best = fallback;
+        foreach (var w in _doc.Walls)
+        {
+            if (!w.AlongX) continue;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (px < lo - 0.03 || px > hi + 0.03) continue;
+            if (down) { if (w.At > py + 0.03 && w.At < best) best = w.At; }
+            else { if (w.At < py - 0.03 && w.At > best) best = w.At; }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 旧数据里可能已有划到围墙外的房间区域：加载时把墙外部分裁掉，整块都在墙外的直接移除。
+    /// </summary>
+    private void TrimRoomAreasToInterior()
+    {
+        if (_doc.RoomAreas.Count == 0) return;
+        if (InteriorRegions().Count == 0) return;
+        var changed = false;
+        var next = new List<FloorPlanDocument.RoomAreaDto>();
+        foreach (var area in _doc.RoomAreas)
+        {
+            var poly = AreaPolygon(area);
+            if (poly.Count < 3) continue;
+            if (IsPolygonInsideInterior(poly))
+            {
+                next.Add(area);
+                continue;
+            }
+            var parts = ClipPolygonToInterior(poly);
+            changed = true;
+            for (var p = 0; p < parts.Count; p++)
+            {
+                var clone = new FloorPlanDocument.RoomAreaDto
+                {
+                    Id = p == 0 ? area.Id : $"rarea_{DateTime.Now:HHmmssfff}_{next.Count + 1}",
+                    Name = area.Name,
+                    Points = ClonePoints(parts[p])
+                };
+                clone.Normalize();
+                next.Add(clone);
+            }
+        }
+        if (!changed) return;
+        _doc.RoomAreas.Clear();
+        _doc.RoomAreas.AddRange(next);
+        foreach (var area in _doc.RoomAreas) _doc.EnsureRoomStyle(area.Name);
+    }
+
+    /// <summary>
+    /// 围墙围出来的全部室内区域；还没画封闭围墙时退回房间多边形。用于把房间范围限制在墙内。
+    /// </summary>
+    private List<FloorPlanDocument.PointDto[]> InteriorRegions()
+    {
+        var wallRegions = FloorPlanDocument.WallEnclosedRegions(_doc.Walls, 0.5);
+        if (wallRegions.Count > 0) return wallRegions;
+        var roomRegions = new List<FloorPlanDocument.PointDto[]>();
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon is { Count: >= 3 })
+                roomRegions.Add(room.Polygon.ToArray());
+        }
+        return roomRegions;
+    }
+
+    private static FloorPlanDocument.PointDto[]? FindInteriorRegion(
+        Point p,
+        IReadOnlyList<FloorPlanDocument.PointDto[]> regions)
+    {
+        FloorPlanDocument.PointDto[]? best = null;
+        var bestArea = double.MaxValue;
+        foreach (var region in regions)
+        {
+            if (region.Length < 3 || !PointInPolygon(p, region)) continue;
+            var area = PolygonAreaAbs(region);
+            if (area >= bestArea) continue;
+            bestArea = area;
+            best = region;
+        }
+        return best;
+    }
+
+    private static bool MaskHasAny(RoomMask mask)
+    {
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+            if (mask.Bits[i, j]) return true;
+        return false;
+    }
+
+    /// <summary>只保留落在指定围墙区域内的栅格，墙外空间直接剔掉。</summary>
+    private static void ClipMaskToRegion(RoomMask mask, IReadOnlyList<FloorPlanDocument.PointDto> region)
+    {
+        if (region.Count < 3) return;
+        var rx0 = region.Min(p => p.X);
+        var y0 = region.Min(p => p.Y);
+        var rx1 = region.Max(p => p.X);
+        var ry1 = region.Max(p => p.Y);
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+        {
+            if (!mask.Bits[i, j]) continue;
+            var x = mask.X0 + (i + 0.5) * mask.Cell;
+            var y = mask.Y0 + (j + 0.5) * mask.Cell;
+            if (x < rx0 || x > rx1 || y < y0 || y > ry1 || !PointInPolygon(new Point(x, y), region))
+                mask.Bits[i, j] = false;
+        }
+    }
+
+    private static bool MaskInsideRegion(RoomMask mask, IReadOnlyList<FloorPlanDocument.PointDto> region)
+    {
+        if (region.Count < 3) return false;
+        var rx0 = region.Min(p => p.X);
+        var y0 = region.Min(p => p.Y);
+        var rx1 = region.Max(p => p.X);
+        var ry1 = region.Max(p => p.Y);
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+        {
+            if (!mask.Bits[i, j]) continue;
+            var x = mask.X0 + (i + 0.5) * mask.Cell;
+            var y = mask.Y0 + (j + 0.5) * mask.Cell;
+            if (x < rx0 || x > rx1 || y < y0 || y > ry1 || !PointInPolygon(new Point(x, y), region))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool BoundsOverlap(
+        IReadOnlyList<FloorPlanDocument.PointDto> a,
+        IReadOnlyList<FloorPlanDocument.PointDto> b)
+    {
+        var ax0 = a.Min(p => p.X);
+        var ay0 = a.Min(p => p.Y);
+        var ax1 = a.Max(p => p.X);
+        var ay1 = a.Max(p => p.Y);
+        var bx0 = b.Min(p => p.X);
+        var by0 = b.Min(p => p.Y);
+        var bx1 = b.Max(p => p.X);
+        var by1 = b.Max(p => p.Y);
+        return ax0 <= bx1 && ax1 >= bx0 && ay0 <= by1 && ay1 >= by0;
+    }
+
+    private static List<List<FloorPlanDocument.PointDto>> ClipPolygonToRegion(
+        List<FloorPlanDocument.PointDto> poly,
+        IReadOnlyList<FloorPlanDocument.PointDto> region)
+    {
+        var mask = RasterizeRoomPolygon(poly);
+        ClipMaskToRegion(mask, region);
+        if (!MaskHasAny(mask)) return new List<List<FloorPlanDocument.PointDto>>();
+        var reference = poly.Concat(region).ToList();
+        return ExtractRoomMaskPolygons(mask, reference);
+    }
+
+    /// <summary>按室内围墙裁一个多边形；跨到围墙外的部分直接裁掉。</summary>
+    private List<List<FloorPlanDocument.PointDto>> ClipPolygonToInterior(List<FloorPlanDocument.PointDto> poly)
+    {
+        var regions = InteriorRegions();
+        if (regions.Count == 0) return new List<List<FloorPlanDocument.PointDto>> { poly };
+        var result = new List<List<FloorPlanDocument.PointDto>>();
+        foreach (var region in regions)
+        {
+            if (!BoundsOverlap(poly, region)) continue;
+            result.AddRange(ClipPolygonToRegion(poly, region));
+        }
+        return result;
+    }
+
+    /// <summary>这块范围是否完整落在某一个围墙封闭区域内，不能越过围墙。</summary>
+    private bool IsPolygonInsideInterior(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        var regions = InteriorRegions();
+        if (regions.Count == 0) return true;
+        var px1 = poly.Max(p => p.X);
+        var py1 = poly.Max(p => p.Y);
+        foreach (var region in regions)
+        {
+            if (region.Length < 3) continue;
+            if (region.Min(p => p.X) > px1 + 0.03 || region.Max(p => p.X) < poly.Min(p => p.X) - 0.03) continue;
+            if (region.Min(p => p.Y) > py1 + 0.03 || region.Max(p => p.Y) < poly.Min(p => p.Y) - 0.03) continue;
+            var mask = RasterizeRoomPolygon(poly);
+            if (MaskInsideRegion(mask, region)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 把落点所在的房间识别成整体轮廓多边形：墙围出的封闭区域（门洞不连通）优先，
+    /// 有同名房间多边形就直接用多边形；L 型、转角都是一个完整多边形，不再切成碎条。
+    /// 落点在围墙之外时直接返回空，不会选出墙外空间。
+    /// </summary>
+    private List<List<FloorPlanDocument.PointDto>> ComputeRoomRegionPolygons(string name, Point drop)
+    {
+        var key = (name ?? "").Trim();
+        if (key.Length == 0) return new List<List<FloorPlanDocument.PointDto>>();
+
+        var interiors = InteriorRegions();
+        var allowedRegion = interiors.Count == 0 ? null : FindInteriorRegion(drop, interiors);
+        if (interiors.Count > 0 && allowedRegion is null)
+            return new List<List<FloorPlanDocument.PointDto>>();
+
+        // 1) 户型里本来就有同名房间多边形：这是最准的边界
+        var named = _doc.Rooms
+            .Where(r => r.Polygon.Count >= 3 && string.Equals((r.Name ?? "").Trim(), key, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var hitNamed = named.FirstOrDefault(r => PointInPolygon(drop, r.Polygon));
+        if (hitNamed is not null)
+        {
+            var mask = RasterizeRoomPolygon(hitNamed.Polygon);
+            SubtractOtherRoomAreas(mask, key);
+            if (allowedRegion is not null) ClipMaskToRegion(mask, allowedRegion);
+            var reference = allowedRegion is null
+                ? hitNamed.Polygon
+                : hitNamed.Polygon.Concat(allowedRegion).ToList();
+            var polys = ExtractRoomMaskPolygons(mask, reference);
+            if (polys.Count > 0) return polys;
+        }
+
+        // 2) 墙体围出来的封闭区域：按落点找到那一间，门洞算墙、不跨房间
+        var regions = FloorPlanDocument.WallEnclosedRegions(_doc.Walls, 0.5);
+        var boundary = regions
+            .Where(p => p.Length >= 3 && PointInPolygon(drop, p))
+            .OrderBy(PolygonAreaAbs)
+            .FirstOrDefault();
+        if (boundary is not null)
+        {
+            var mask = RasterizeRoomPolygon(boundary);
+            SubtractOtherRoomAreas(mask, key);
+            PartitionOpenRegion(mask, key, drop, boundary);
+            var polys = ExtractRoomMaskPolygons(mask, boundary);
+            if (polys.Count > 0) return polys;
+        }
+
+        // 3) 落点在一块已有房间多边形里（常见是整层地面）：按多边形裁，再按相邻房间名分开
+        var containing = _doc.Rooms
+            .Where(r => r.Polygon.Count >= 3 && PointInPolygon(drop, r.Polygon))
+            .OrderBy(r => PolygonAreaAbs(r.Polygon))
+            .FirstOrDefault();
+        if (containing is not null)
+        {
+            var mask = RasterizeRoomPolygon(containing.Polygon);
+            SubtractOtherRoomAreas(mask, key);
+            if (allowedRegion is not null) ClipMaskToRegion(mask, allowedRegion);
+            PartitionOpenRegion(mask, key, drop, allowedRegion is null ? containing.Polygon : allowedRegion.ToList());
+            var reference = allowedRegion is null
+                ? containing.Polygon
+                : containing.Polygon.Concat(allowedRegion).ToList();
+            var polys = ExtractRoomMaskPolygons(mask, reference);
+            if (polys.Count > 0) return polys;
+        }
+
+        // 4) 兜底：还是按最近四面墙给一个起始矩形，之后可以手动拖；同样不能超出围墙
+        var rect = ComputeAutoRoomArea(key, drop);
+        var rectPoly = RectPolygon(rect.X, rect.Y, rect.W, rect.H);
+        if (allowedRegion is null) return new List<List<FloorPlanDocument.PointDto>> { rectPoly };
+        return ClipPolygonToRegion(rectPoly, allowedRegion);
+    }
+
+    /// <summary>房型栅格：0.05 m 一格，够贴墙又不至于算得太慢。</summary>
+    private sealed class RoomMask
+    {
+        public double X0;
+        public double Y0;
+        public double Cell;
+        public int NX;
+        public int NY;
+        public bool[,] Bits = new bool[0, 0];
+    }
+
+    private static RoomMask RasterizeRoomPolygon(IReadOnlyList<FloorPlanDocument.PointDto> polygon)
+    {
+        var x0 = polygon.Min(p => p.X);
+        var y0 = polygon.Min(p => p.Y);
+        var x1 = polygon.Max(p => p.X);
+        var y1 = polygon.Max(p => p.Y);
+        // 超大方案自动放粗格子，避免一次识别就分配出几百万格的数组
+        var cell = Math.Max(0.05, Math.Max(x1 - x0, y1 - y0) / 1600.0);
+        var nx = Math.Max(1, (int)Math.Ceiling((x1 - x0) / cell));
+        var ny = Math.Max(1, (int)Math.Ceiling((y1 - y0) / cell));
+        var mask = new RoomMask
+        {
+            X0 = x0, Y0 = y0, Cell = cell, NX = nx, NY = ny,
+            Bits = new bool[nx, ny]
+        };
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            var p = new Point(x0 + (i + 0.5) * cell, y0 + (j + 0.5) * cell);
+            mask.Bits[i, j] = PointInPolygon(p, polygon);
+        }
+        return mask;
+    }
+
+    /// <summary>别的房间已经分走的区域先抠掉：同房间的旧区域保留，方便继续拼。</summary>
+    private void SubtractOtherRoomAreas(RoomMask mask, string key)
+    {
+        var others = new List<(FloorPlanDocument.RoomAreaDto Area, List<FloorPlanDocument.PointDto> Points)>();
+        foreach (var area in _doc.RoomAreas)
+        {
+            if (string.Equals((area.Name ?? "").Trim(), key, StringComparison.Ordinal)) continue;
+            var pts = AreaPolygon(area);
+            if (pts.Count < 3) continue;
+            others.Add((area, pts));
+        }
+        if (others.Count == 0) return;
+
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+        {
+            if (!mask.Bits[i, j]) continue;
+            var x = mask.X0 + (i + 0.5) * mask.Cell;
+            var y = mask.Y0 + (j + 0.5) * mask.Cell;
+            foreach (var (area, pts) in others)
+            {
+                if (x < area.X - 0.02 || x > area.X + area.W + 0.02) continue;
+                if (y < area.Y - 0.02 || y > area.Y + area.H + 0.02) continue;
+                if (PointInPolygon(new Point(x, y), pts))
+                {
+                    mask.Bits[i, j] = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 开放式空间（一整个大区域没有内墙）按落点与相邻房间参考点的横竖中线切开，只切出横平竖直的矩形范围，
+    /// 不会出现斜边或斜角；独立一间关着门的房间不会被切。
+    /// </summary>
+    private void PartitionOpenRegion(RoomMask mask, string key, Point drop, IReadOnlyList<FloorPlanDocument.PointDto> boundary)
+    {
+        var others = new Dictionary<string, List<Point>>(StringComparer.Ordinal);
+
+        void AddOther(string name, double x, double y)
+        {
+            var room = (name ?? "").Trim();
+            if (room.Length == 0 || string.Equals(room, key, StringComparison.Ordinal)) return;
+            if (!PointInPolygon(new Point(x, y), boundary)) return;
+            if (!others.TryGetValue(room, out var list))
+            {
+                list = new List<Point>();
+                others[room] = list;
+            }
+            if (list.All(p => Math.Abs(p.X - x) > 0.04 || Math.Abs(p.Y - y) > 0.04))
+                list.Add(new Point(x, y));
+        }
+
+        foreach (var area in _doc.RoomAreas)
+        {
+            var name = (area.Name ?? "").Trim();
+            if (string.Equals(name, key, StringComparison.Ordinal)) continue;
+            var center = AreaCenter(area);
+            AddOther(name, center.X, center.Y);
+        }
+
+        foreach (var label in _doc.RoomLabels)
+        {
+            var text = (label.Text ?? "").Trim();
+            if (string.Equals(text, key, StringComparison.Ordinal)) continue;
+            AddOther(text, label.X, label.Y);
+        }
+
+        foreach (var room in _doc.Rooms)
+        {
+            if (room.Polygon.Count < 3) continue;
+            var name = (room.Name ?? "").Trim();
+            if (name.Length == 0 || string.Equals(name, key, StringComparison.Ordinal)) continue;
+            var cx = room.Polygon.Average(p => p.X);
+            var cy = room.Polygon.Average(p => p.Y);
+            AddOther(name, cx, cy);
+        }
+
+        if (others.Count == 0) return;
+
+        // 每个其他房间参考点在 x / y 方向各压一条横竖中线：交点范围始终是横平竖直的矩形
+        var x0 = mask.X0;
+        var x1 = mask.X0 + mask.NX * mask.Cell;
+        var y0 = mask.Y0;
+        var y1 = mask.Y0 + mask.NY * mask.Cell;
+        foreach (var anchors in others.Values)
+        {
+            foreach (var q in anchors)
+            {
+                if (q.X < drop.X - 0.05) x0 = Math.Max(x0, (q.X + drop.X) / 2);
+                else if (q.X > drop.X + 0.05) x1 = Math.Min(x1, (q.X + drop.X) / 2);
+                if (q.Y < drop.Y - 0.05) y0 = Math.Max(y0, (q.Y + drop.Y) / 2);
+                else if (q.Y > drop.Y + 0.05) y1 = Math.Min(y1, (q.Y + drop.Y) / 2);
+            }
+        }
+        if (x1 - x0 < 0.1 || y1 - y0 < 0.1) return;
+
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+        {
+            if (!mask.Bits[i, j]) continue;
+            var x = mask.X0 + (i + 0.5) * mask.Cell;
+            var y = mask.Y0 + (j + 0.5) * mask.Cell;
+            if (x < x0 || x > x1 || y < y0 || y > y1) mask.Bits[i, j] = false;
+        }
+    }
+
+    /// <summary>
+    /// 从栅格掩码里沿着边界走出一整圈轮廓多边形（不再按行切碎条）：
+    /// 有多块互不相连的只留各自的外轮廓；只做共线合并与横竖边吸附，不做会把台阶收成斜边的简化，
+    /// 保证每个角都是 90° 直角。
+    /// </summary>
+    private static List<List<FloorPlanDocument.PointDto>> ExtractRoomMaskPolygons(
+        RoomMask mask,
+        IReadOnlyList<FloorPlanDocument.PointDto>? reference = null)
+    {
+        var result = new List<List<FloorPlanDocument.PointDto>>();
+        if (mask.NX <= 0 || mask.NY <= 0) return result;
+
+        var starts = new Dictionary<(int X, int Y), List<(int X, int Y)>>();
+        void Edge((int X, int Y) from, (int X, int Y) to)
+        {
+            if (!starts.TryGetValue(from, out var list))
+            {
+                list = new List<(int X, int Y)>();
+                starts[from] = list;
+            }
+            list.Add(to);
+        }
+
+        for (var i = 0; i < mask.NX; i++)
+        for (var j = 0; j < mask.NY; j++)
+        {
+            if (!mask.Bits[i, j]) continue;
+            if (j == 0 || !mask.Bits[i, j - 1]) Edge((i, j), (i + 1, j));
+            if (i == mask.NX - 1 || !mask.Bits[i + 1, j]) Edge((i + 1, j), (i + 1, j + 1));
+            if (j == mask.NY - 1 || !mask.Bits[i, j + 1]) Edge((i + 1, j + 1), (i, j + 1));
+            if (i == 0 || !mask.Bits[i - 1, j]) Edge((i, j + 1), (i, j));
+        }
+
+        static int TurnPriority((int Dx, int Dy) inDir, (int Dx, int Dy) outDir)
+        {
+            // 屏幕坐标 y 向下：右转 = (-dy, dx)；贴着填充块右侧走，分叉口也不会串到另一块
+            if (outDir == (-inDir.Dy, inDir.Dx)) return 0;
+            if (outDir == inDir) return 1;
+            if (outDir == (inDir.Dy, -inDir.Dx)) return 2;
+            return 3;
+        }
+
+        var used = new HashSet<((int X, int Y) From, (int X, int Y) To)>();
+        foreach (var kv in starts.OrderBy(k => k.Key.X).ThenBy(k => k.Key.Y))
+        {
+            foreach (var firstTo in kv.Value.ToList())
+            {
+                var start = kv.Key;
+                if (used.Contains((start, firstTo))) continue;
+                var loop = new List<(int X, int Y)>();
+                var current = start;
+                var next = firstTo;
+                while (true)
+                {
+                    if (!used.Add((current, next))) break;
+                    loop.Add(current);
+                    var dir = (next.X - current.X, next.Y - current.Y);
+                    current = next;
+                    if (current == start) break;
+                    if (!starts.TryGetValue(current, out var outs)) break;
+                    (int X, int Y)? chosen = null;
+                    var best = int.MaxValue;
+                    foreach (var candidate in outs)
+                    {
+                        if (used.Contains((current, candidate))) continue;
+                        var outDir = (candidate.X - current.X, candidate.Y - current.Y);
+                        var priority = TurnPriority(dir, outDir);
+                        if (priority >= best) continue;
+                        best = priority;
+                        chosen = candidate;
+                    }
+                    if (chosen is null) break;
+                    next = chosen.Value;
+                }
+                if (loop.Count < 4) continue;
+
+                var pts = new List<FloorPlanDocument.PointDto>(loop.Count);
+                foreach (var (ix, iy) in loop)
+                {
+                    pts.Add(new FloorPlanDocument.PointDto(
+                        Math.Round(mask.X0 + ix * mask.Cell, 3),
+                        Math.Round(mask.Y0 + iy * mask.Cell, 3)));
+                }
+                pts = CleanCollinear(pts);
+                if (pts.Count < 3) continue;
+                // 只留外轮廓（逆时针为洞，先跳过；房间分区几乎不会出现洞）
+                if (PolygonAreaAbs(pts) < 0.05) continue;
+                if (PolygonSignedArea(pts) < 0) continue;
+
+                pts = CleanCollinear(pts);
+                if (reference is not null)
+                {
+                    var snapped = SnapPolygonToReference(pts, reference, 0.09);
+                    if (IsValidAreaPolygon(snapped)) pts = snapped;
+                    else pts = CleanCollinear(pts);
+                }
+                if (!IsValidAreaPolygon(pts)) continue;
+                result.Add(pts);
+            }
+        }
+        return result;
+    }
+
+    private static double PolygonSignedArea(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        double sum = 0;
+        for (var i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+        return sum / 2;
+    }
+
+    /// <summary>去掉连续重复点和同向共线的中间点（矩形只留四个角）。</summary>
+    private static List<FloorPlanDocument.PointDto> CleanCollinear(IReadOnlyList<FloorPlanDocument.PointDto> poly)
+    {
+        var res = new List<FloorPlanDocument.PointDto>();
+        foreach (var p in poly)
+        {
+            if (res.Count > 0 && Math.Abs(res[^1].X - p.X) < 1e-4 && Math.Abs(res[^1].Y - p.Y) < 1e-4) continue;
+            res.Add(new FloorPlanDocument.PointDto(p.X, p.Y));
+        }
+        if (res.Count > 1 && Math.Abs(res[0].X - res[^1].X) < 1e-4 && Math.Abs(res[0].Y - res[^1].Y) < 1e-4)
+            res.RemoveAt(res.Count - 1);
+
+        var changed = true;
+        while (changed && res.Count >= 3)
+        {
+            changed = false;
+            var n = res.Count;
+            for (var i = 0; i < n; i++)
+            {
+                var prev = res[(i - 1 + n) % n];
+                var cur = res[i];
+                var next = res[(i + 1) % n];
+                var ax = cur.X - prev.X;
+                var ay = cur.Y - prev.Y;
+                var bx = next.X - cur.X;
+                var by = next.Y - cur.Y;
+                var cross = ax * by - ay * bx;
+                var dot = ax * bx + ay * by;
+                if (Math.Abs(cross) < 1e-6 && dot >= 0)
+                {
+                    res.RemoveAt(i);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return res;
+    }
+
+    /// <summary>
+    /// 把横平竖直轮廓的每条水平边 / 竖边整体吸到参考多边形的墙线坐标上；
+    /// 移动的是整条边而不是单个顶点，吸附后仍然保持 90° 直角。
+    /// </summary>
+    private static List<FloorPlanDocument.PointDto> SnapPolygonToReference(
+        List<FloorPlanDocument.PointDto> poly,
+        IReadOnlyList<FloorPlanDocument.PointDto> reference,
+        double tol)
+    {
+        var xs = reference.Select(p => p.X).ToArray();
+        var ys = reference.Select(p => p.Y).ToArray();
+        var pts = poly.Select(p => new FloorPlanDocument.PointDto(p.X, p.Y)).ToList();
+        var n = pts.Count;
+        for (var i = 0; i < n; i++)
+        {
+            var j = (i + 1) % n;
+            var a = pts[i];
+            var b = pts[j];
+            if (Math.Abs(a.Y - b.Y) < 0.012)
+            {
+                var y = a.Y;
+                var best = tol;
+                foreach (var ry in ys)
+                {
+                    var d = Math.Abs(ry - y);
+                    if (d >= best) continue;
+                    best = d;
+                    y = ry;
+                }
+                if (best < tol - 1e-9)
+                {
+                    pts[i].Y = Math.Round(y, 3);
+                    pts[j].Y = Math.Round(y, 3);
+                }
+            }
+            else if (Math.Abs(a.X - b.X) < 0.012)
+            {
+                var x = a.X;
+                var best = tol;
+                foreach (var rx in xs)
+                {
+                    var d = Math.Abs(rx - x);
+                    if (d >= best) continue;
+                    best = d;
+                    x = rx;
+                }
+                if (best < tol - 1e-9)
+                {
+                    pts[i].X = Math.Round(x, 3);
+                    pts[j].X = Math.Round(x, 3);
+                }
+            }
+        }
+        return CleanCollinear(pts);
+    }
+
+    private static double PolygonAreaAbs(IReadOnlyList<FloorPlanDocument.PointDto> polygon)
+    {
+        double sum = 0;
+        for (var i = 0; i < polygon.Count; i++)
+        {
+            var a = polygon[i];
+            var b = polygon[(i + 1) % polygon.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+        return Math.Abs(sum) / 2;
+    }
+
+    /// <summary>按墙体 + 相邻房间粗略分出一块初始区域。</summary>
+    private (double X, double Y, double W, double H) ComputeAutoRoomArea(string name, Point drop)
+    {
+        var (ex0, ey0, ex1, ey1) = PlanExtents(drop);
+        var wallX0 = NearestWallX(drop.X, drop.Y, false, ex0);
+        var wallX1 = NearestWallX(drop.X, drop.Y, true, ex1);
+        var wallY0 = NearestWallY(drop.X, drop.Y, false, ey0);
+        var wallY1 = NearestWallY(drop.X, drop.Y, true, ey1);
+        if (wallX0 >= wallX1) { wallX0 = ex0; wallX1 = ex1; }
+        if (wallY0 >= wallY1) { wallY0 = ey0; wallY1 = ey1; }
+
+        var x0 = wallX0;
+        var x1 = wallX1;
+        var y0 = wallY0;
+        var y1 = wallY1;
+        var nameKey = name.Trim();
+
+        // 开放连通空间：落点所在大框内，收集其他房间的参考点，按两两中点先分出大致范围。
+        var refs = new List<Point>();
+        void AddRef(double x, double y)
+        {
+            if (x < wallX0 - 0.3 || x > wallX1 + 0.3 || y < wallY0 - 0.3 || y > wallY1 + 0.3) return;
+            refs.Add(new Point(x, y));
+        }
+
+        foreach (var label in _doc.RoomLabels)
+        {
+            var text = (label.Text ?? "").Trim();
+            if (text.Length == 0 || string.Equals(text, nameKey, StringComparison.Ordinal)) continue;
+            AddRef(label.X, label.Y);
+        }
+        foreach (var room in _doc.Rooms)
+        {
+            var roomName = (room.Name ?? "").Trim();
+            if (roomName.Length == 0 || string.Equals(roomName, nameKey, StringComparison.Ordinal) || room.Polygon.Count < 2) continue;
+            var rx0 = room.Polygon.Min(p => p.X);
+            var rx1 = room.Polygon.Max(p => p.X);
+            var ry0 = room.Polygon.Min(p => p.Y);
+            var ry1 = room.Polygon.Max(p => p.Y);
+            AddRef((rx0 + rx1) / 2, (ry0 + ry1) / 2);
+        }
+        foreach (var area in _doc.RoomAreas)
+        {
+            if (string.Equals((area.Name ?? "").Trim(), nameKey, StringComparison.Ordinal)) continue;
+            AddRef(area.X + area.W / 2, area.Y + area.H / 2);
+        }
+
+        foreach (var q in refs)
+        {
+            if (q.X < drop.X - 0.05) x0 = Math.Max(x0, (q.X + drop.X) / 2);
+            if (q.X > drop.X + 0.05) x1 = Math.Min(x1, (q.X + drop.X) / 2);
+            if (q.Y < drop.Y - 0.05) y0 = Math.Max(y0, (q.Y + drop.Y) / 2);
+            if (q.Y > drop.Y + 0.05) y1 = Math.Min(y1, (q.Y + drop.Y) / 2);
+        }
+
+        // 不和已经划好的其他房间区域重叠：压到边就收边
+        foreach (var area in _doc.RoomAreas)
+        {
+            if (string.Equals((area.Name ?? "").Trim(), nameKey, StringComparison.Ordinal)) continue;
+            var ax1 = area.X + area.W;
+            var ay1 = area.Y + area.H;
+            if (ay1 > y0 + 0.02 && area.Y < y1 - 0.02)
+            {
+                if (ax1 <= drop.X + 0.05) x0 = Math.Max(x0, ax1);
+                else if (area.X >= drop.X - 0.05) x1 = Math.Min(x1, area.X);
+            }
+            if (ax1 > x0 + 0.02 && area.X < x1 - 0.02)
+            {
+                if (ay1 <= drop.Y + 0.05) y0 = Math.Max(y0, ay1);
+                else if (area.Y >= drop.Y - 0.05) y1 = Math.Min(y1, area.Y);
+            }
+        }
+
+        x0 = Math.Clamp(x0, wallX0, wallX1);
+        x1 = Math.Clamp(x1, wallX0, wallX1);
+        y0 = Math.Clamp(y0, wallY0, wallY1);
+        y1 = Math.Clamp(y1, wallY0, wallY1);
+
+        // 别缩成一小条：给一个能继续拖动的起始大小
+        const double minSide = 0.7;
+        if (x1 - x0 < minSide)
+        {
+            x0 = Math.Clamp(drop.X - minSide / 2, wallX0, wallX1);
+            x1 = Math.Min(wallX1, x0 + minSide);
+            x0 = Math.Max(wallX0, x1 - minSide);
+        }
+        if (y1 - y0 < minSide)
+        {
+            y0 = Math.Clamp(drop.Y - minSide / 2, wallY0, wallY1);
+            y1 = Math.Min(wallY1, y0 + minSide);
+            y0 = Math.Max(wallY0, y1 - minSide);
+        }
+        if (x1 - x0 < 0.2) { x0 = drop.X - 0.4; x1 = drop.X + 0.4; }
+        if (y1 - y0 < 0.2) { y0 = drop.Y - 0.4; y1 = drop.Y + 0.4; }
+
+        return (Math.Round(x0, 2), Math.Round(y0, 2), Math.Round(x1 - x0, 2), Math.Round(y1 - y0, 2));
+    }
+
+    /// <summary>拖某一条竖边时，找最近的墙线 / 区域边作为吸附目标（返回需要偏移的距离）。</summary>
+    private double? SnapDeltaX(double edgeX, double y0, double y1, double tol, int ignoreArea)
+    {
+        double? best = null;
+        void Consider(double line)
+        {
+            var d = line - edgeX;
+            if (Math.Abs(d) > tol) return;
+            if (best is null || Math.Abs(d) < Math.Abs(best.Value)) best = d;
+        }
+
+        foreach (var w in _doc.Walls)
+        {
+            if (w.AlongX) continue;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (hi < y0 - 0.05 || lo > y1 + 0.05) continue;
+            Consider(w.At);
+        }
+        for (var i = 0; i < _doc.RoomAreas.Count; i++)
+        {
+            if (i == ignoreArea) continue;
+            var a = _doc.RoomAreas[i];
+            if (a.Y + a.H < y0 - 0.6 || a.Y > y1 + 0.6) continue;
+            Consider(a.X);
+            Consider(a.X + a.W);
+        }
+        return best;
+    }
+
+    /// <summary>拖某一条横边时，找最近的墙线 / 区域边作为吸附目标。</summary>
+    private double? SnapDeltaY(double edgeY, double x0, double x1, double tol, int ignoreArea)
+    {
+        double? best = null;
+        void Consider(double line)
+        {
+            var d = line - edgeY;
+            if (Math.Abs(d) > tol) return;
+            if (best is null || Math.Abs(d) < Math.Abs(best.Value)) best = d;
+        }
+
+        foreach (var w in _doc.Walls)
+        {
+            if (!w.AlongX) continue;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            if (hi < x0 - 0.05 || lo > x1 + 0.05) continue;
+            Consider(w.At);
+        }
+        for (var i = 0; i < _doc.RoomAreas.Count; i++)
+        {
+            if (i == ignoreArea) continue;
+            var a = _doc.RoomAreas[i];
+            if (a.X + a.W < x0 - 0.6 || a.X > x1 + 0.6) continue;
+            Consider(a.Y);
+            Consider(a.Y + a.H);
+        }
+        return best;
+    }
+
+    private static double PointToSegmentDistance(Point p, FloorPlanDocument.PointDto a, FloorPlanDocument.PointDto b)
+    {
+        var dx = b.X - a.X;
+        var dy = b.Y - a.Y;
+        var len2 = dx * dx + dy * dy;
+        if (len2 < 1e-9) return Math.Sqrt((p.X - a.X) * (p.X - a.X) + (p.Y - a.Y) * (p.Y - a.Y));
+        var t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / len2, 0, 1);
+        var qx = a.X + dx * t;
+        var qy = a.Y + dy * t;
+        return Math.Sqrt((p.X - qx) * (p.X - qx) + (p.Y - qy) * (p.Y - qy));
+    }
+
+    /// <summary>选中区域上，指针压在哪个角点 / 哪条边上（kind：0 无，1 边，2 角；handleIndex 是点或边序号）。</summary>
+    private bool HitRoomAreaHandle(Point m, int idx, out int kind, out int handleIndex)
+    {
+        kind = 0;
+        handleIndex = 0;
+        if (idx < 0 || idx >= _doc.RoomAreas.Count) return false;
+        var pts = AreaPolygon(_doc.RoomAreas[idx]);
+        var n = pts.Count;
+        if (n < 3) return false;
+
+        var vertexTol = Math.Clamp(10 / _scale, 0.09, 0.26);
+        var bestVertex = -1;
+        var bestDist = vertexTol;
+        for (var i = 0; i < n; i++)
+        {
+            var d = Math.Sqrt((m.X - pts[i].X) * (m.X - pts[i].X) + (m.Y - pts[i].Y) * (m.Y - pts[i].Y));
+            if (d > bestDist) continue;
+            bestDist = d;
+            bestVertex = i;
+        }
+        if (bestVertex >= 0)
+        {
+            kind = 2;
+            handleIndex = bestVertex;
+            return true;
+        }
+
+        var edgeTol = Math.Clamp(8 / _scale, 0.07, 0.22);
+        var bestEdge = -1;
+        var bestEdgeDist = edgeTol;
+        for (var i = 0; i < n; i++)
+        {
+            var d = PointToSegmentDistance(m, pts[i], pts[(i + 1) % n]);
+            if (d > bestEdgeDist) continue;
+            bestEdgeDist = d;
+            bestEdge = i;
+        }
+        if (bestEdge >= 0)
+        {
+            kind = 1;
+            handleIndex = bestEdge;
+            return true;
+        }
+        return false;
+    }
+
+    private void BeginRoomAreaDrag(int idx, Point m, int kind, int handleIndex)
+    {
+        if (idx < 0 || idx >= _doc.RoomAreas.Count) return;
+        _selection = ("area", idx);
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        _areaDragIndex = idx;
+        _areaHandleKind = kind;
+        _areaHandleIndex = handleIndex;
+        var a = _doc.RoomAreas[idx];
+        _areaOrigPoints = ClonePoints(AreaPolygon(a));
+        _areaDragStart = m;
+        _areaDragPushed = false;
+        _drag = kind == 0 ? DragMode.MoveRoomArea : DragMode.ResizeRoomArea;
+        _roomAreaName = (a.Name ?? "").Trim();
+        HighlightRoomRow(_roomAreaName);
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(kind == 0
+            ? "拖动这块区域，靠近墙会自动吸附"
+            : kind == 2
+                ? "拖动角点调整区域，靠近墙会自动吸附"
+                : "拖动边调整区域，靠近墙会自动吸附");
+    }
+
+    private static bool SegmentsIntersect(Point a, Point b, Point c, Point d)
+    {
+        static double Cross(Point p, Point q, Point r) =>
+            (q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X);
+        static bool OnSegment(Point p, Point q, Point r) =>
+            r.X >= Math.Min(p.X, q.X) - 1e-9 && r.X <= Math.Max(p.X, q.X) + 1e-9 &&
+            r.Y >= Math.Min(p.Y, q.Y) - 1e-9 && r.Y <= Math.Max(p.Y, q.Y) + 1e-9;
+        var d1 = Cross(a, b, c);
+        var d2 = Cross(a, b, d);
+        var d3 = Cross(c, d, a);
+        var d4 = Cross(c, d, b);
+        if (((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9))
+            && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9))) return true;
+        if (Math.Abs(d1) < 1e-9 && OnSegment(a, b, c)) return true;
+        if (Math.Abs(d2) < 1e-9 && OnSegment(a, b, d)) return true;
+        if (Math.Abs(d3) < 1e-9 && OnSegment(c, d, a)) return true;
+        if (Math.Abs(d4) < 1e-9 && OnSegment(c, d, b)) return true;
+        return false;
+    }
+
+    /// <summary>区域多边形是否横平竖直：每条边只能是水平或竖直，不允许斜边。</summary>
+    private static bool IsOrthogonalPolygon(IReadOnlyList<FloorPlanDocument.PointDto> pts)
+    {
+        var n = pts.Count;
+        if (n < 3) return false;
+        for (var i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % n];
+            if (Math.Abs(a.X - b.X) > 0.012 && Math.Abs(a.Y - b.Y) > 0.012) return false;
+        }
+        return true;
+    }
+
+    /// <summary>区域多边形是否仍然合法：面积够大、横平竖直、边不交叉、不塌成一条线。</summary>
+    private static bool IsValidAreaPolygon(IReadOnlyList<FloorPlanDocument.PointDto> pts)
+    {
+        var n = pts.Count;
+        if (n < 3 || PolygonAreaAbs(pts) < 0.05) return false;
+        if (!IsOrthogonalPolygon(pts)) return false;
+        for (var i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % n];
+            if (Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y) < 0.02) return false;
+        }
+        for (var i = 0; i < n; i++)
+        {
+            var a = new Point(pts[i].X, pts[i].Y);
+            var b = new Point(pts[(i + 1) % n].X, pts[(i + 1) % n].Y);
+            for (var j = i + 2; j < n; j++)
+            {
+                if (i == 0 && j == n - 1) continue;
+                var c = new Point(pts[j].X, pts[j].Y);
+                var d = new Point(pts[(j + 1) % n].X, pts[(j + 1) % n].Y);
+                if (SegmentsIntersect(a, b, c, d)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>拖动横平竖直区域的边 / 角后算出新的区域多边形；拖坏了（自交、面积太小）就返回 null 不更新。</summary>
+    private List<FloorPlanDocument.PointDto>? ComputeResizedAreaPolygon(Point m, double tol)
+    {
+        var orig = _areaOrigPoints;
+        var n = orig.Count;
+        if (n < 3) return null;
+        var pts = ClonePoints(orig);
+        var dx = m.X - _areaDragStart.X;
+        var dy = m.Y - _areaDragStart.Y;
+
+        if (_areaHandleKind == 2)
+        {
+            var cur = ((_areaHandleIndex % n) + n) % n;
+            var prev = (cur - 1 + n) % n;
+            var next = (cur + 1) % n;
+            var curP = orig[cur];
+            var prevP = orig[prev];
+            var nextP = orig[next];
+            var prevH = Math.Abs(prevP.Y - curP.Y) < 0.02;
+            var prevV = Math.Abs(prevP.X - curP.X) < 0.02;
+            var nextH = Math.Abs(nextP.Y - curP.Y) < 0.02;
+            var nextV = Math.Abs(nextP.X - curP.X) < 0.02;
+
+            var nx = curP.X + dx;
+            var ny = curP.Y + dy;
+            var yLo = Math.Min(Math.Min(prevP.Y, nextP.Y), ny) - 0.01;
+            var yHi = Math.Max(Math.Max(prevP.Y, nextP.Y), ny) + 0.01;
+            if ((prevV || nextV) && SnapDeltaX(nx, yLo, yHi, tol, _areaDragIndex) is double sdx) nx += sdx;
+            var xLo = Math.Min(Math.Min(prevP.X, nextP.X), nx) - 0.01;
+            var xHi = Math.Max(Math.Max(prevP.X, nextP.X), nx) + 0.01;
+            if ((prevH || nextH) && SnapDeltaY(ny, xLo, xHi, tol, _areaDragIndex) is double sdy) ny += sdy;
+
+            pts[cur].X = Math.Round(nx, 3);
+            pts[cur].Y = Math.Round(ny, 3);
+            if (prevV) pts[prev].X = Math.Round(nx, 3);
+            else if (prevH) pts[prev].Y = Math.Round(ny, 3);
+            if (nextV) pts[next].X = Math.Round(nx, 3);
+            else if (nextH) pts[next].Y = Math.Round(ny, 3);
+        }
+        else if (_areaHandleKind == 1)
+        {
+            var e = ((_areaHandleIndex % n) + n) % n;
+            var i1 = (e + 1) % n;
+            var a = orig[e];
+            var b = orig[i1];
+            if (Math.Abs(a.Y - b.Y) < 0.02)
+            {
+                var y = a.Y + dy;
+                if (SnapDeltaY(y, Math.Min(a.X, b.X), Math.Max(a.X, b.X), tol, _areaDragIndex) is double sd) y += sd;
+                pts[e].Y = Math.Round(y, 3);
+                pts[i1].Y = Math.Round(y, 3);
+            }
+            else if (Math.Abs(a.X - b.X) < 0.02)
+            {
+                var x = a.X + dx;
+                if (SnapDeltaX(x, Math.Min(a.Y, b.Y), Math.Max(a.Y, b.Y), tol, _areaDragIndex) is double sd) x += sd;
+                pts[e].X = Math.Round(x, 3);
+                pts[i1].X = Math.Round(x, 3);
+            }
+            else
+            {
+                // 区域只允许横平竖直，斜边不再参与拖拽
+                return null;
+            }
+        }
+
+        pts = CleanCollinear(pts);
+        return IsValidAreaPolygon(pts) ? pts : null;
+    }
+
+    /// <summary>同房间的区域挨在一起（重叠或贴边）就自动并成一个整体轮廓多边形。</summary>
+    private int MergeSameRoomAreas(int focus, out bool mergedAny)
+    {
+        mergedAny = false;
+        var names = _doc.RoomAreas
+            .Select(a => (a.Name ?? "").Trim())
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        foreach (var name in names)
+        {
+            var indices = new List<int>();
+            for (var i = 0; i < _doc.RoomAreas.Count; i++)
+            {
+                if (string.Equals((_doc.RoomAreas[i].Name ?? "").Trim(), name, StringComparison.Ordinal))
+                    indices.Add(i);
+            }
+            if (indices.Count < 2) continue;
+            var polys = new List<List<FloorPlanDocument.PointDto>>();
+            foreach (var i in indices)
+            {
+                var p = AreaPolygon(_doc.RoomAreas[i]);
+                if (p.Count >= 3) polys.Add(ClonePoints(p));
+            }
+            if (polys.Count < 2) continue;
+            var union = UnionPolygons(polys);
+            if (union.Count == 0 || union.Count >= indices.Count) continue;
+
+            var sorted = indices.OrderBy(x => x).ToList();
+            var keepIndex = sorted[0];
+            var keepId = _doc.RoomAreas[keepIndex].Id;
+            int MapIndex(int value)
+            {
+                if (sorted.Contains(value)) return keepIndex;
+                var shift = sorted.Count(r => r < value);
+                return value - shift;
+            }
+
+            var newFocus = MapIndex(focus);
+            (string Type, int Index)? newSel = null;
+            if (_selection is { } sel)
+            {
+                newSel = sel.Type == "area" ? (sel.Type, MapIndex(sel.Index)) : sel;
+            }
+
+            for (var k = sorted.Count - 1; k >= 0; k--) _doc.RoomAreas.RemoveAt(sorted[k]);
+            for (var k = 0; k < union.Count; k++)
+            {
+                var dto = new FloorPlanDocument.RoomAreaDto
+                {
+                    Id = k == 0 ? keepId : $"rarea_{DateTime.Now:HHmmssfff}_{_doc.RoomAreas.Count + 1 + k}",
+                    Name = name,
+                    Points = union[k]
+                };
+                dto.Normalize();
+                _doc.RoomAreas.Insert(keepIndex + k, dto);
+            }
+
+            focus = Math.Clamp(newFocus, 0, Math.Max(0, _doc.RoomAreas.Count - 1));
+            if (newSel is { } ns) _selection = (ns.Type, ns.Index);
+            mergedAny = true;
+        }
+        return focus;
+    }
+
+    /// <summary>
+    /// 同房间多块多边形的并集：按所有顶点坐标压网格，格心落在任一块里就算被占，
+    /// 再沿占用格子边界走圈，得到整体轮廓（L 型 / 并排 / 重叠都合成一个多边形）。
+    /// </summary>
+    private static List<List<FloorPlanDocument.PointDto>> UnionPolygons(List<List<FloorPlanDocument.PointDto>> polys)
+    {
+        var xs = polys.SelectMany(p => p.Select(q => Math.Round(q.X, 3))).Distinct().OrderBy(x => x).ToList();
+        var ys = polys.SelectMany(p => p.Select(q => Math.Round(q.Y, 3))).Distinct().OrderBy(y => y).ToList();
+        if (xs.Count < 2 || ys.Count < 2) return new List<List<FloorPlanDocument.PointDto>>();
+        var nx = xs.Count - 1;
+        var ny = ys.Count - 1;
+        var bits = new bool[nx, ny];
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            var pt = new Point((xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2);
+            foreach (var poly in polys)
+            {
+                if (!PointInPolygon(pt, poly)) continue;
+                bits[i, j] = true;
+                break;
+            }
+        }
+
+        var loops = TraceFilledLoops(bits, nx, ny);
+        var result = new List<List<FloorPlanDocument.PointDto>>();
+        foreach (var loop in loops)
+        {
+            var pts = loop.Select(p => new FloorPlanDocument.PointDto(xs[p.X], ys[p.Y])).ToList();
+            pts = CleanCollinear(pts);
+            if (pts.Count < 3 || PolygonSignedArea(pts) <= 0) continue;
+            result.Add(pts);
+        }
+        return result;
+    }
+
+    /// <summary>沿布尔栅格（填充块在右侧）走出一圈圈边界顶点，格子索引坐标。</summary>
+    private static List<List<(int X, int Y)>> TraceFilledLoops(bool[,] bits, int nx, int ny)
+    {
+        var loops = new List<List<(int X, int Y)>>();
+        var starts = new Dictionary<(int X, int Y), List<(int X, int Y)>>();
+        void Edge((int X, int Y) from, (int X, int Y) to)
+        {
+            if (!starts.TryGetValue(from, out var list))
+            {
+                list = new List<(int X, int Y)>();
+                starts[from] = list;
+            }
+            list.Add(to);
+        }
+
+        for (var i = 0; i < nx; i++)
+        for (var j = 0; j < ny; j++)
+        {
+            if (!bits[i, j]) continue;
+            if (j == 0 || !bits[i, j - 1]) Edge((i, j), (i + 1, j));
+            if (i == nx - 1 || !bits[i + 1, j]) Edge((i + 1, j), (i + 1, j + 1));
+            if (j == ny - 1 || !bits[i, j + 1]) Edge((i + 1, j + 1), (i, j + 1));
+            if (i == 0 || !bits[i - 1, j]) Edge((i, j + 1), (i, j));
+        }
+
+        static int TurnPriority((int Dx, int Dy) inDir, (int Dx, int Dy) outDir)
+        {
+            if (outDir == (-inDir.Dy, inDir.Dx)) return 0;
+            if (outDir == inDir) return 1;
+            if (outDir == (inDir.Dy, -inDir.Dx)) return 2;
+            return 3;
+        }
+
+        var used = new HashSet<((int X, int Y) From, (int X, int Y) To)>();
+        foreach (var kv in starts.OrderBy(k => k.Key.X).ThenBy(k => k.Key.Y))
+        {
+            foreach (var firstTo in kv.Value.ToList())
+            {
+                var start = kv.Key;
+                if (used.Contains((start, firstTo))) continue;
+                var loop = new List<(int X, int Y)>();
+                var current = start;
+                var next = firstTo;
+                while (true)
+                {
+                    if (!used.Add((current, next))) break;
+                    loop.Add(current);
+                    var dir = (next.X - current.X, next.Y - current.Y);
+                    current = next;
+                    if (current == start) break;
+                    if (!starts.TryGetValue(current, out var outs)) break;
+                    (int X, int Y)? chosen = null;
+                    var best = int.MaxValue;
+                    foreach (var candidate in outs)
+                    {
+                        if (used.Contains((current, candidate))) continue;
+                        var priority = TurnPriority(dir, (candidate.X - current.X, candidate.Y - current.Y));
+                        if (priority >= best) continue;
+                        best = priority;
+                        chosen = candidate;
+                    }
+                    if (chosen is null) break;
+                    next = chosen.Value;
+                }
+                if (loop.Count >= 4) loops.Add(loop);
+            }
+        }
+        return loops;
     }
 
     private static double DeviceZOf(DeviceIconKind kind) => kind switch
@@ -1204,9 +2788,9 @@ public partial class FloorPlanEditorView : UserControl
 
     private void OnToolDevice(object? s, PointerPressedEventArgs e)
     {
-        SelectTool("device");
+        // 只是翻看控制器列表：不立刻切进放置模式，选好具体控制器、鼠标移到画布上再出现放置预览
         EnsureLayerVisible("device");
-        TogglePalette(DevicePalette);
+        ShowPalette(DevicePalette);
     }
 
     // ---------- 工具栏「隐藏」下拉菜单：勾选即把对应一类从画布上藏起来 ----------
@@ -1578,9 +3162,6 @@ public partial class FloorPlanEditorView : UserControl
     {
         _planPopupClosedAt = DateTime.UtcNow;
         SetToolOn(PlanBtn, false);
-        // 收起下拉就退出删除确认态：下次打开要重新点两次
-        _planDeleteArmed = null;
-        _planDeleteTimer?.Stop();
     }
 
     private void OnPaletteClose(object? s, PointerPressedEventArgs e)
@@ -1608,16 +3189,41 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>只切换「哪一页显示」，永远保持有一页可见；步骤胶囊严格单选，只亮当前这一步。</summary>
     private void ShowPalette(Control palette)
     {
+        var wasRoom = IsRoomPage;
         foreach (var p in Palettes) p.IsVisible = ReferenceEquals(p, palette);
 
-        // 底图 / 房间 是「看资料」的一步：画布回到选择态，免得上一步的放置模式还挂着
-        if (palette == BaseImagePalette || palette == RoomRail)
+        // 底图 / 房间 / 控制器 是「看资料」的一步：画布回到选择态，免得上一步的放置模式还挂着
+        if (palette == BaseImagePalette || palette == RoomRail || palette == DevicePalette)
         {
             if (_tool != "select") SelectTool("select");
         }
 
         _step = StepOf(palette);
         UpdateStepVisuals();
+
+        // 房间页铺满全部房间底色、藏起家具和控制器；切走时这些临时状态一并收起
+        var isRoom = IsRoomPage;
+        if (isRoom != wasRoom)
+        {
+            _areaRevealName = null;
+            if (isRoom)
+            {
+                // 家具 / 控制器已经收起，别留一圈看不见对象的选中框
+                if (_selection is { Type: "furniture" or "device" }) _selection = null;
+                _selected.Clear();
+            }
+            if (!isRoom)
+            {
+                if (_selection is { Type: "area" }) _selection = null;
+                _roomDragPreviewAreas = null;
+                _roomDragPreviewName = null;
+            }
+            BuildProps();
+            RenderCanvas();
+            UpdateStatus(isRoom
+                ? "房间分配：家具和控制器已临时收起 · 把左侧房间拖到平面图上，点房间名胶囊可再调范围"
+                : "已恢复家具与控制器显示");
+        }
     }
 
     private string StepOf(Control palette)
@@ -1918,6 +3524,8 @@ public partial class FloorPlanEditorView : UserControl
     private void SelectTool(string tool)
     {
         if (tool != "wall") EndWallChain();
+        // 换工具时清掉旧鼠标位置：放置类工具的幽灵预览只在鼠标真正移到画布上之后才出现
+        if (tool != _tool) _pointerMeters = null;
         _tool = tool;
         // 步骤跟着工具走：放置类工具对应各自的步骤，选择 / 校准等回到「无线头」状态
         _step = tool switch
@@ -1935,7 +3543,7 @@ public partial class FloorPlanEditorView : UserControl
         WallHintBar.IsVisible = tool == "wall";
         CalibHintBar.IsVisible = tool == "calibrate";
         if (tool == "calibrate") CalibHintText.Text = "在底图上点起点，再点终点";
-        CanvasHost.Cursor = tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split"
+        CanvasHost.Cursor = tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split" or "roomarea"
             ? new Cursor(StandardCursorType.Cross)
             : Cursor.Default;
         if (tool != "calibrate") _calibA = null;
@@ -2081,14 +3689,11 @@ public partial class FloorPlanEditorView : UserControl
         tcs?.TrySetResult(result);
     }
 
-    /// <summary>我的方案列表：点一行就切换过去，右端「删除」需点两次确认。</summary>
+    /// <summary>我的方案列表：点一行就切换过去，右端的叉弹强确认弹窗，确认后才删。</summary>
     private void RefreshPlans()
     {
         PlanList.Children.Clear();
         var plans = FloorPlanDocument.ListPlans();
-        if (_planDeleteArmed is not null &&
-            !plans.Any(p => string.Equals(p.Path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase)))
-            _planDeleteArmed = null;
 
         if (plans.Count == 0)
         {
@@ -2106,7 +3711,6 @@ public partial class FloorPlanEditorView : UserControl
         foreach (var (name, path) in plans)
         {
             var isCurrent = string.Equals(path, _filePath, StringComparison.OrdinalIgnoreCase);
-            var armed = string.Equals(path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase);
             var label = new TextBlock
             {
                 Text = name,
@@ -2117,45 +3721,69 @@ public partial class FloorPlanEditorView : UserControl
             // 删除入口只露一枚叉：鼠标进到这一行才显示，平时不抢方案名的位置
             var xIcon = new APath
             {
-                Data = Geometry.Parse("M5,5 L19,19 M19,5 L5,19"),
+                Data = Geometry.Parse("M6.5,6.5 L17.5,17.5 M17.5,6.5 L6.5,17.5"),
                 Width = 24,
                 Height = 24,
                 Stretch = Stretch.None,
-                StrokeThickness = 2.4,
+                StrokeThickness = 2,
                 StrokeLineCap = PenLineCap.Round
             };
             var deleteHit = new Border
             {
                 Child = new Viewbox
                 {
-                    Width = 16,
-                    Height = 16,
+                    Width = 15,
+                    Height = 15,
                     Stretch = Stretch.Uniform,
                     Child = new Panel { Width = 24, Height = 24, Children = { xIcon } }
                 },
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
             };
             deleteHit.Classes.Add("PlanDelete");
-            if (armed) deleteHit.Classes.Add("armed");
-            ToolTip.SetTip(deleteHit, armed ? "再点一次确认删除" : "删除方案");
-            // 第一次点只把这一行切成「确认删除」，3 秒内再点才真的删文件
-            deleteHit.PointerPressed += (_, e) =>
+            ToolTip.SetTip(deleteHit, "删除方案");
+            // 点叉先弹强确认弹窗，勾选确认后才真的删文件
+            deleteHit.PointerPressed += async (_, e) =>
             {
                 e.Handled = true;
-                if (!string.Equals(path, _planDeleteArmed, StringComparison.OrdinalIgnoreCase))
-                {
-                    _planDeleteArmed = path;
-                    ArmPlanDeleteCooldown();
-                    RefreshPlans();
-                    UpdateStatus($"再点一次叉即可删除方案「{name}」");
-                    return;
-                }
-                DeletePlan(path, name);
+                PlanPopup.IsOpen = false;
+                await ConfirmAndDeletePlanAsync(path, name);
             };
 
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            // 复制副本入口：和删除叉一起只在鼠标进到行里才露出来
+            var copyIcon = new APath
+            {
+                Data = Geometry.Parse("M9,9 H19 V19 H9 Z M5,15 V5 H15"),
+                Width = 24,
+                Height = 24,
+                Stretch = Stretch.None,
+                StrokeThickness = 2,
+                StrokeLineCap = PenLineCap.Round,
+                StrokeJoin = PenLineJoin.Round
+            };
+            var copyHit = new Border
+            {
+                Child = new Viewbox
+                {
+                    Width = 15,
+                    Height = 15,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { copyIcon } }
+                },
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            };
+            copyHit.Classes.Add("PlanDup");
+            ToolTip.SetTip(copyHit, "复制副本");
+            copyHit.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                DuplicatePlan(path, name);
+            };
+
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
             grid.Children.Add(label);
-            Grid.SetColumn(deleteHit, 1);
+            Grid.SetColumn(copyHit, 1);
+            grid.Children.Add(copyHit);
+            Grid.SetColumn(deleteHit, 2);
             grid.Children.Add(deleteHit);
 
             var row = new Border { Child = grid };
@@ -2187,37 +3815,46 @@ public partial class FloorPlanEditorView : UserControl
             if (ft.Width > widest) widest = ft.Width;
         }
 
-        // 行内留白 10+3、行描边 2、右侧删除位 26、卡片左右内边距 16，另留 4 给当前方案加粗
-        var desired = widest + 10 + 3 + 2 + 26 + 16 + 4;
+        // 行内留白 10+3、行描边 2、右侧复制位 26 + 删除位 26、卡片左右内边距 16，另留 4 给当前方案加粗
+        var desired = widest + 10 + 3 + 2 + 52 + 16 + 4;
         PlanPopupCard.Width = Math.Clamp(desired, PlanPopupCard.MinWidth, PlanPopupCard.MaxWidth);
     }
 
-    private string? _planDeleteArmed;      // 已经点过一次「删除」、等着二次确认的方案
-    private DispatcherTimer? _planDeleteTimer;
-
-    /// <summary>确认态只亮 3 秒：没接着点就当没事发生，避免误删。</summary>
-    private void ArmPlanDeleteCooldown()
+    /// <summary>删除方案前先弹强确认弹窗：写明是哪一个方案、删掉会怎样，勾选确认后才删文件。</summary>
+    private async Task ConfirmAndDeletePlanAsync(string path, string name)
     {
-        if (_planDeleteTimer is null)
+        if (HostWindow is not { } owner) return;
+
+        var confirm = new ConfirmDeleteVm("删除户型方案", name, "本机保存的户型方案", new[]
         {
-            _planDeleteTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            _planDeleteTimer.Tick += (_, _) =>
-            {
-                _planDeleteTimer?.Stop();
-                if (_planDeleteArmed is null) return;
-                _planDeleteArmed = null;
-                RefreshPlans();
-            };
+            "方案里的房间、家具、设备点位和绑定会一并删除",
+            "正在编辑这套方案时会切回默认户型；删除后无法恢复"
+        });
+        if (await ConfirmDeleteWindow.AskAsync(owner, confirm))
+            DeletePlan(path, name);
+    }
+
+    /// <summary>直接给某个方案生成一份副本（原名 副本），并切到副本上继续编辑。</summary>
+    private void DuplicatePlan(string path, string name)
+    {
+        try
+        {
+            FlushAutoSave();     // 复制前先把当前方案的待写改动落盘，副本跟着是最新的
+            var copyName = FloorPlanDocument.UniqueCopyPlanName(name);
+            var doc = FloorPlanDocument.Load(path);
+            var copyPath = doc.SaveAsPlan(copyName);
+            LoadPlan(copyPath);
+            UpdateStatus($"已复制方案：{copyName}");
         }
-        _planDeleteTimer.Stop();
-        _planDeleteTimer.Start();
+        catch (Exception ex)
+        {
+            UpdateStatus($"复制方案失败：{ex.Message}");
+            RefreshPlans();
+        }
     }
 
     private void DeletePlan(string path, string name)
     {
-        _planDeleteArmed = null;
-        _planDeleteTimer?.Stop();
-
         try
         {
             // 删的是当前这套：先切回默认户型（顺带把待写内容落盘），再把文件删掉，
@@ -2256,6 +3893,7 @@ public partial class FloorPlanEditorView : UserControl
             _doc = FloorPlanDocument.Load(path);
             _filePath = path;
             _autoSavePath = path;
+            TrimRoomAreasToInterior();
             NormalizeWallHeights();
             NormalizeOpeningSizes();
             SyncViewChecks();
@@ -2288,6 +3926,7 @@ public partial class FloorPlanEditorView : UserControl
             _doc = FloorPlanDocument.LoadDefault();
             _filePath = null;
             _autoSavePath = FloorPlanDocument.DefaultPath;
+            TrimRoomAreasToInterior();
             NormalizeWallHeights();
             NormalizeOpeningSizes();
             SyncViewChecks();
@@ -2680,7 +4319,7 @@ public partial class FloorPlanEditorView : UserControl
         if (AutoSaveHint is null) return;
         AutoSaveHint.Text = text;
         AutoSaveHint.Foreground = failed
-            ? new SolidColorBrush(Color.Parse("#FF8A8A"))
+            ? BrushOf("DangerBrush", "#FF5A5A")
             : BrushOf("Text3Brush", "#99A1B3");
     }
 
@@ -3110,6 +4749,7 @@ public partial class FloorPlanEditorView : UserControl
         SyncViewChecks();
         HealPlanFileName();   // 撤销 / 重做可能把名字退回去：文件名跟着回到同一个名字
         ClearSelection();
+        BuildRoomList();
         LoadBaseBitmap();
         var chainBack = StepBackWallChainAfterUndo();
         RenderCanvas();
@@ -3148,6 +4788,7 @@ public partial class FloorPlanEditorView : UserControl
         SyncViewChecks();
         HealPlanFileName();   // 重做把名字改回去时，文件名也跟着对齐
         ClearSelection();
+        BuildRoomList();
         LoadBaseBitmap();
         RenderCanvas();
         UpdateHistoryButtons();
@@ -3179,7 +4820,7 @@ public partial class FloorPlanEditorView : UserControl
                 return;
             }
         }
-        if (e.Key == Key.Escape && _tool is "furniture" or "device" or "door")
+        if (e.Key == Key.Escape && _tool is "furniture" or "device" or "door" or "roomarea")
         {
             // 选好家具/设备还没放：Esc 直接退出放置状态，画布不再跟着鼠标飘预览
             _pointerMeters = null;
@@ -4106,7 +5747,7 @@ public partial class FloorPlanEditorView : UserControl
         SKColor Divider);
 
     private static readonly CanvasPalette DarkPalette = new(
-        new SKColor(0x10, 0x14, 0x2A),      // 画布地面：蓝紫极光的深靛底
+        new SKColor(0x15, 0x18, 0x24),      // 画布地面：收蓝后的淡蓝灰底
         new SKColor(0x8F, 0x9B, 0xFF, 0x10),
         new SKColor(0x8F, 0x9B, 0xFF, 0x1C),
         new SKColor(0x8F, 0x9B, 0xFF, 0x38),
@@ -4132,7 +5773,7 @@ public partial class FloorPlanEditorView : UserControl
         new SKColor(0x6E, 0x78, 0xC8, 0xC8)); // 房间虚线分界：比墙淡一档的蓝紫
 
     private static readonly CanvasPalette LightPalette = new(
-        new SKColor(0xEE, 0xEF, 0xF7),      // 画布地面：极淡蓝紫灰
+        new SKColor(0xEF, 0xF0, 0xF6),      // 画布地面：淡蓝灰
         new SKColor(0x3F, 0x46, 0x80, 0x0E),
         new SKColor(0x3F, 0x46, 0x80, 0x16),
         new SKColor(0x3F, 0x46, 0x80, 0x2E),
@@ -4403,8 +6044,52 @@ public partial class FloorPlanEditorView : UserControl
         foreach (var wall in _doc.Walls)
             DrawWall(canvas, wall, pal, wpx, wpy, wsl);
 
+        // ---------- 房间区域：房间页铺满每个房间的颜色；其他页只画点开的那一间 ----------
+        if (_doc.RoomAreas.Count > 0)
+        {
+            var rsA = (float)_renderScale;
+            var roomPage = IsRoomPage;
+            var reveal = roomPage ? null : _areaRevealName;
+
+            foreach (var area in _doc.RoomAreas)
+            {
+                var pts = AreaPolygon(area);
+                if (pts.Count < 3) continue;
+                var areaName = (area.Name ?? "").Trim();
+                var selectedArea = _selection is { Type: "area" } sa && sa.Index is var ai
+                                   && ai >= 0 && ai < _doc.RoomAreas.Count
+                                   && ReferenceEquals(_doc.RoomAreas[ai], area);
+                var sameRoom = reveal is not null && string.Equals(areaName, reveal, StringComparison.Ordinal);
+                if (!roomPage && !selectedArea && !sameRoom) continue;
+
+                using var areaPath = new SKPath();
+                areaPath.MoveTo(PX((float)pts[0].X), PY((float)pts[0].Y));
+                for (var pi = 1; pi < pts.Count; pi++)
+                    areaPath.LineTo(PX((float)pts[pi].X), PY((float)pts[pi].Y));
+                areaPath.Close();
+
+                var color = RoomColorOf(areaName);
+                var active = selectedArea || sameRoom;
+                using var fill = new SKPaint
+                {
+                    Color = color.WithAlpha((byte)(active ? (roomPage ? 0x64 : 0x46) : (IsLightTheme ? 0x2E : 0x3A))),
+                    IsAntialias = true
+                };
+                using var border = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = (active ? 2.2f : 1.4f) * rsA,
+                    Color = color.WithAlpha((byte)(active ? 0xE6 : 0xA6)),
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash([5 * rsA, 4 * rsA], 0)
+                };
+                canvas.DrawPath(areaPath, fill);
+                canvas.DrawPath(areaPath, border);
+            }
+        }
+
         // ---------- 家具 ----------
-        if (_showFurnitureLayer)
+        if (ShowFurnitureOnCanvas)
         // 先画柜子再画别的：嵌入式电器落在柜子里，压在柜体和柜门上，
         // 不用再给柜子单独算「这一截不出门」。
         foreach (var f in _doc.Furniture
@@ -4434,7 +6119,7 @@ public partial class FloorPlanEditorView : UserControl
         }
 
         // ---------- 控制器 ----------
-        if (_showDeviceLayer)
+        if (ShowDevicesOnCanvas)
         {
             // 家具与挂靠在它旁边的控制器之间画一条虚线，先画线再画圆点，关系一眼可见
             foreach (var dv in _doc.Devices)
@@ -4454,7 +6139,7 @@ public partial class FloorPlanEditorView : UserControl
                     PX((float)dv.X), PY((float)dv.Y), linkPaint);
             }
         }
-        if (_showDeviceLayer)
+        if (ShowDevicesOnCanvas)
         foreach (var dv in _doc.Devices)
         {
             var cx = PX((float)dv.X);
@@ -4485,6 +6170,133 @@ public partial class FloorPlanEditorView : UserControl
                     Color = pal.DeviceOn.WithAlpha(0x8C)
                 };
                 canvas.DrawCircle(cx, cy, r + 4.5f * rs, link);
+            }
+        }
+
+        // ---------- 选中房间区域的拖拽手柄：压在家具和控制器上方，每个角和每条边中点都能拖 ----------
+        if (_selection is { Type: "area", Index: var areaSel } && areaSel >= 0 && areaSel < _doc.RoomAreas.Count
+            && (IsRoomPage || string.Equals((_doc.RoomAreas[areaSel].Name ?? "").Trim(), _areaRevealName, StringComparison.Ordinal)))
+        {
+            var sa = _doc.RoomAreas[areaSel];
+            var saPts = AreaPolygon(sa);
+            if (saPts.Count >= 3)
+            {
+                var hs = 4.2f * (float)_renderScale;
+                var areaColor = RoomColorOf(sa.Name);
+                using var hFill = new SKPaint { Color = areaColor.WithAlpha(0xF5), IsAntialias = true };
+                using var hEdge = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.2f * (float)_renderScale,
+                    Color = new SKColor(0x12, 0x16, 0x1E, 0xD0),
+                    IsAntialias = true
+                };
+                void DrawHandle(float hx, float hy)
+                {
+                    var hr = new SKRect(hx - hs, hy - hs, hx + hs, hy + hs);
+                    canvas.DrawRect(hr, hFill);
+                    canvas.DrawRect(hr, hEdge);
+                }
+                var screenPts = new List<(float X, float Y)>(saPts.Count);
+                foreach (var p in saPts)
+                    screenPts.Add((PX((float)p.X), PY((float)p.Y)));
+                for (var i = 0; i < screenPts.Count; i++)
+                {
+                    DrawHandle(screenPts[i].X, screenPts[i].Y);
+                    var a = screenPts[i];
+                    var b = screenPts[(i + 1) % screenPts.Count];
+                    if (MathF.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y)) >= 26 * (float)_renderScale)
+                        DrawHandle((a.X + b.X) / 2, (a.Y + b.Y) / 2);
+                }
+            }
+        }
+
+        // ---------- 拖房间经过画布：实时画出大概识别到的范围 ----------
+        if (_roomDragPreviewAreas is { Count: > 0 } dragPreview && _roomDragPreviewName is { } dragPreviewName)
+        {
+            var rsP = (float)_renderScale;
+            var previewColor = RoomColorOf(dragPreviewName);
+            foreach (var pts in dragPreview)
+            {
+                if (pts.Count < 3) continue;
+                using var path = new SKPath();
+                path.MoveTo(PX((float)pts[0].X), PY((float)pts[0].Y));
+                for (var pi = 1; pi < pts.Count; pi++)
+                    path.LineTo(PX((float)pts[pi].X), PY((float)pts[pi].Y));
+                path.Close();
+                using var fill = new SKPaint
+                {
+                    Color = previewColor.WithAlpha(0x2E),
+                    IsAntialias = true
+                };
+                using var border = new SKPaint
+                {
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2f * rsP,
+                    Color = previewColor.WithAlpha(0xD8),
+                    IsAntialias = true,
+                    PathEffect = SKPathEffect.CreateDash([6 * rsP, 4 * rsP], 0)
+                };
+                canvas.DrawPath(path, fill);
+                canvas.DrawPath(path, border);
+            }
+        }
+
+        // ---------- 房间名胶囊：压在最上层，名称在家具上也点得中 ----------
+        _roomChipHits.Clear();
+        if (_showLabelLayer)
+        {
+            var rsC = (float)_renderScale;
+            var metersPerPixel = Math.Max(1e-6, _scale * _renderScale);
+            foreach (var group in RoomAreaGroups())
+            {
+                var anchor = RoomChipAnchor(group.Name, group.Main);
+                var cx = PX((float)anchor.X);
+                var cy = PY((float)anchor.Y);
+                var text = group.Name;
+                var chipFont = LabelFont(11.5f * rsC);
+                var textWidth = chipFont.MeasureText(text);
+                var w = textWidth + 18 * rsC;
+                var h = 22 * rsC;
+                var chip = new SKRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+                var color = RoomColorOf(text);
+                var selected = _selection is { Type: "area", Index: var chipSel }
+                               && chipSel >= 0 && chipSel < _doc.RoomAreas.Count
+                               && string.Equals((_doc.RoomAreas[chipSel].Name ?? "").Trim(), text, StringComparison.Ordinal);
+
+                using (var shadow = new SKPaint
+                       {
+                           Color = new SKColor(0, 0, 0, IsLightTheme ? (byte)0x22 : (byte)0x4A),
+                           IsAntialias = true
+                       })
+                {
+                    var shadowRect = new SKRect(chip.Left, chip.Top + 2 * rsC, chip.Right, chip.Bottom + 2 * rsC);
+                    canvas.DrawRoundRect(shadowRect, h / 2, h / 2, shadow);
+                }
+
+                using (var bg = new SKPaint { Color = color.WithAlpha(0xF0), IsAntialias = true })
+                    canvas.DrawRoundRect(chip, h / 2, h / 2, bg);
+
+                if (selected)
+                {
+                    using var ring = new SKPaint
+                    {
+                        Style = SKPaintStyle.Stroke,
+                        StrokeWidth = 2f * rsC,
+                        Color = new SKColor(0xFF, 0xFF, 0xFF, 0xE6),
+                        IsAntialias = true
+                    };
+                    canvas.DrawRoundRect(chip, h / 2, h / 2, ring);
+                }
+
+                var luma = (0.2126 * color.Red + 0.7152 * color.Green + 0.0722 * color.Blue) / 255.0;
+                var textColor = luma > 0.62
+                    ? new SKColor(0x10, 0x14, 0x1C)
+                    : new SKColor(0xFF, 0xFF, 0xFF);
+                DrawLabel(canvas, text, cx, cy, 11.5f * rsC, textColor, bold: true);
+
+                _roomChipHits.Add((text, anchor.X, anchor.Y,
+                    w / metersPerPixel, h / metersPerPixel));
             }
         }
 
@@ -4939,20 +6751,56 @@ public partial class FloorPlanEditorView : UserControl
         }
 
         // ---------- 绘制预览 ----------
-        if (_drag == DragMode.DrawRoom)
+        if (_drag == DragMode.DrawRoom || _drag == DragMode.DrawRoomArea)
         {
+            SKPath? roomAreaClip = null;
+            if (_drag == DragMode.DrawRoomArea)
+            {
+                var interiors = InteriorRegions();
+                if (interiors.Count > 0)
+                {
+                    roomAreaClip = new SKPath();
+                    foreach (var region in interiors)
+                    {
+                        if (region.Length < 3) continue;
+                        roomAreaClip.MoveTo(PX((float)region[0].X), PY((float)region[0].Y));
+                        for (var i = 1; i < region.Length; i++)
+                            roomAreaClip.LineTo(PX((float)region[i].X), PY((float)region[i].Y));
+                        roomAreaClip.Close();
+                    }
+                    // 预览也只画围墙内的部分，墙外拖不出去
+                    canvas.Save();
+                    canvas.ClipPath(roomAreaClip, SKClipOperation.Intersect, true);
+                }
+            }
+
             var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
             var (tx, ty) = (_drawTo.X, _drawTo.Y);
+            using var previewFill = new SKPaint
+            {
+                Style = SKPaintStyle.Fill,
+                Color = new SKColor(0xF5, 0xB2, 0x4A, 0x3A),
+                IsAntialias = true
+            };
+            canvas.DrawRect(
+                PX((float)Math.Min(fx, tx)), PY((float)Math.Min(fy, ty)),
+                SL((float)Math.Abs(tx - fx)), SL((float)Math.Abs(ty - fy)), previewFill);
             using var preview = new SKPaint
             {
                 Style = SKPaintStyle.Stroke,
                 StrokeWidth = 1.6f,
-                Color = pal.Preview,
+                Color = _drag == DragMode.DrawRoomArea ? new SKColor(0xF5, 0xB2, 0x4A) : pal.Preview,
                 PathEffect = SKPathEffect.CreateDash([7, 5], 0)
             };
             canvas.DrawRect(
                 PX((float)Math.Min(fx, tx)), PY((float)Math.Min(fy, ty)),
                 SL((float)Math.Abs(tx - fx)), SL((float)Math.Abs(ty - fy)), preview);
+
+            if (roomAreaClip is not null)
+            {
+                canvas.Restore();
+                roomAreaClip.Dispose();
+            }
         }
 
         // ---------- 分割房间预览：拉出来的那条线本身就是将来的虚线分界 ----------
@@ -5087,32 +6935,40 @@ public partial class FloorPlanEditorView : UserControl
 
         // ---------- 房间名文字：纯标签，放到最后，压在墙和家具上面都看得清 ----------
         if (_showLabelLayer)
-        for (var li = 0; li < _doc.RoomLabels.Count; li++)
         {
-            var label = _doc.RoomLabels[li];
-            if (string.IsNullOrWhiteSpace(label.Text)) continue;
-            var lx = PX((float)label.X);
-            var ly = PY((float)label.Y);
-            var picked = _selection is { Type: "label", Index: var labelIndex } && labelIndex == li;
-            var size = picked ? 14f : 13f;
-
-            if (picked)
+            // 已经划成房间区域的名字改由彩色胶囊显示，旧文字标签先收起，避免同一名字叠两层
+            var assignedNames = new HashSet<string>(
+                _doc.RoomAreas.Where(a => a.W > 0.01 && a.H > 0.01)
+                    .Select(a => (a.Name ?? "").Trim()).Where(n => n.Length > 0),
+                StringComparer.Ordinal);
+            for (var li = 0; li < _doc.RoomLabels.Count; li++)
             {
-                var font = LabelFont(size);
-                var textWidth = font.MeasureText(label.Text);
-                using var box = new SKPaint
-                {
-                    Color = pal.Selection.WithAlpha(0x2E),
-                    IsAntialias = true,
-                    Style = SKPaintStyle.Fill
-                };
-                canvas.DrawRoundRect(lx - textWidth / 2 - 7 * (float)_renderScale, ly - size * 0.95f,
-                    textWidth + 14 * (float)_renderScale, size * 1.9f, 7 * (float)_renderScale, 7 * (float)_renderScale, box);
-            }
+                var label = _doc.RoomLabels[li];
+                if (string.IsNullOrWhiteSpace(label.Text)) continue;
+                if (assignedNames.Contains(label.Text.Trim())) continue;
+                var lx = PX((float)label.X);
+                var ly = PY((float)label.Y);
+                var picked = _selection is { Type: "label", Index: var labelIndex } && labelIndex == li;
+                var size = picked ? 14f : 13f;
 
-            var textColor = picked ? pal.Selection : pal.RoomLabel;
-            DrawLabel(canvas, label.Text, lx + 1, ly + 1, size, new SKColor(0x10, 0x12, 0x18, 0xB0)); // 轻微投影，浅地面也清楚
-            DrawLabel(canvas, label.Text, lx, ly, size, textColor);
+                if (picked)
+                {
+                    var font = LabelFont(size);
+                    var textWidth = font.MeasureText(label.Text);
+                    using var box = new SKPaint
+                    {
+                        Color = pal.Selection.WithAlpha(0x2E),
+                        IsAntialias = true,
+                        Style = SKPaintStyle.Fill
+                    };
+                    canvas.DrawRoundRect(lx - textWidth / 2 - 7 * (float)_renderScale, ly - size * 0.95f,
+                        textWidth + 14 * (float)_renderScale, size * 1.9f, 7 * (float)_renderScale, 7 * (float)_renderScale, box);
+                }
+
+                var textColor = picked ? pal.Selection : pal.RoomLabel;
+                DrawLabel(canvas, label.Text, lx + 1, ly + 1, size, new SKColor(0x10, 0x12, 0x18, 0xB0)); // 轻微投影，浅地面也清楚
+                DrawLabel(canvas, label.Text, lx, ly, size, textColor);
+            }
         }
 
         PresentFrame(surface, pw, ph, bounds.Size);
@@ -5254,6 +7110,7 @@ public partial class FloorPlanEditorView : UserControl
         "Bookshelf" => "架", "Plant" => "植", "FloorLamp" => "灯", "TableLamp" => "灯",
         "PendantLamp" => "灯", "AirConditioner" => "空调", "AirConditionerFloor" => "空调", "Shelf" => "架",
         "WallArt" => "画", "Curtain" => "帘",
+        "CeilingLamp" => "灯",
         "KitchenIsland" => "岛", "BathroomVanity" => "浴", "GasWaterHeater" => "热",
         "ElectricWaterHeater" => "热", "RangeHood" => "烟", "AirPurifier" => "净",
         "WallCabinet" => "吊",
@@ -6158,6 +8015,19 @@ public partial class FloorPlanEditorView : UserControl
                 CI(x + w / 2, y + h / 2, m / 2);
                 canvas.DrawCircle(x + w / 2, y + h / 2, m * 0.2f, stroke);
                 break;
+            case "CeilingLamp":
+                // 吸顶灯：贴顶薄盘，圆形画圆盘、方形画圆角方盘，盘面内圈一道发光边
+                if (dto is { SquareLamp: true })
+                {
+                    RR(x + w * 0.08f, y + h * 0.08f, w * 0.84f, h * 0.84f, m * 0.12f);
+                    RR(x + w * 0.22f, y + h * 0.22f, w * 0.56f, h * 0.56f, m * 0.08f);
+                }
+                else
+                {
+                    CI(x + w / 2, y + h / 2, m * 0.42f);
+                    canvas.DrawCircle(x + w / 2, y + h / 2, m * 0.22f, stroke);
+                }
+                break;
             case "Plant":
                 CI(x + w / 2, y + h / 2, m / 2);
                 canvas.DrawCircle(x + w / 2, y + h / 2, m * 0.26f, stroke);
@@ -6910,7 +8780,7 @@ public partial class FloorPlanEditorView : UserControl
                 EndWallChain();
                 return;
             }
-            if (props.IsRightButtonPressed && _tool is "furniture" or "device" or "door")
+            if (props.IsRightButtonPressed && _tool is "furniture" or "device" or "door" or "roomarea")
             {
                 // 右键 = 取消这次放置，回到选择模式（不弹门窗面板，也不会开始平移）
                 _pointerMeters = null;
@@ -6928,10 +8798,80 @@ public partial class FloorPlanEditorView : UserControl
         var m = PixelToMeters(p);
         var sm = new Point(Snap(m.X), Snap(m.Y));
 
+        // 点房间名胶囊 = 亮出这一间的范围：压在家具 / 控制器上也优先响应，不会被下面的对象抢走
+        if (_tool is "select" or "roomarea")
+        {
+            var chipHit = HitRoomChip(m);
+            if (chipHit is not null)
+            {
+                e.Pointer.Capture(null);
+                RevealRoomArea(chipHit);
+                return;
+            }
+        }
+
         switch (_tool)
         {
+            case "roomarea":
+            {
+                if (string.IsNullOrWhiteSpace(_roomAreaName))
+                {
+                    SelectTool("select");
+                    break;
+                }
+                // 已有区域：按住边 / 角调整大小，按住内部移动；都不命中才继续拖新区域
+                var insideHit = HitRoomArea(m);
+                var editIdx = insideHit;
+                if (editIdx < 0 && _selection is { Type: "area", Index: var selArea }) editIdx = selArea;
+                if (editIdx >= 0 && editIdx < _doc.RoomAreas.Count)
+                {
+                    var onHandle = HitRoomAreaHandle(m, editIdx, out var hk, out var hi);
+                    if (onHandle || insideHit >= 0)
+                    {
+                        BeginRoomAreaDrag(editIdx, m, onHandle ? hk : 0, onHandle ? hi : 0);
+                        break;
+                    }
+                }
+                _drawFrom = sm;
+                _drawTo = sm;
+                _drag = DragMode.DrawRoomArea;
+                _moving = null;
+                break;
+            }
             case "select":
             {
+                // 已经点开某一间房的范围：压到边 / 角手柄才拖区域；手柄压在家具或控制器上时让给家具 / 控制器
+                if (_areaRevealName is { } revealName
+                    && HitTest(m) is not { Type: "furniture" or "device" }
+                    && HitRevealedRoomAreaHandle(m, revealName, out var revealArea, out var revealKind, out var revealHandle))
+                {
+                    BeginRoomAreaDrag(revealArea, m, revealKind, revealHandle);
+                    break;
+                }
+
+                // 房间分配页：家具和控制器都收起了，画布上直接编辑区域（拖边 / 角改范围，拖内部挪整块）
+                if (IsRoomPage)
+                {
+                    var areaEdited = false;
+                    for (var i = _doc.RoomAreas.Count - 1; i >= 0; i--)
+                    {
+                        if (!HitRoomAreaHandle(m, i, out var roomKind, out var roomHandle)) continue;
+                        BeginRoomAreaDrag(i, m, roomKind, roomHandle);
+                        areaEdited = true;
+                        break;
+                    }
+                    if (!areaEdited)
+                    {
+                        var roomHit = HitRoomArea(m);
+                        if (roomHit >= 0)
+                        {
+                            BeginRoomAreaDrag(roomHit, m, 0, 0);
+                            areaEdited = true;
+                        }
+                    }
+                    if (areaEdited) break;
+                }
+
                 // 选中控制器上方的绑定圆点：按住拖到家具上松手即可绑定
                 if (HitControllerBindDot(p) && _selection is { Type: "device", Index: var bindDevice }
                     && bindDevice >= 0 && bindDevice < _doc.Devices.Count)
@@ -7064,7 +9004,11 @@ public partial class FloorPlanEditorView : UserControl
                 // 空白处按住拖一块 = 框选家具 / 控制器；Shift 或 Ctrl 加选
                 if (hit is null)
                 {
-                    if (!additive) _selection = null;
+                    if (!additive)
+                    {
+                        _selection = null;
+                        _areaRevealName = null;
+                    }
                     _selOpeningWall = null;
                     _selOpening = null;
                     _moving = null;
@@ -7077,6 +9021,7 @@ public partial class FloorPlanEditorView : UserControl
                     break;
                 }
 
+                _areaRevealName = null;
                 _selection = hit;
                 BuildProps();
 
@@ -7238,7 +9183,7 @@ public partial class FloorPlanEditorView : UserControl
             return;
         }
 
-        if (_tool is "wall" or "room" or "split" or "furniture" or "device" or "door" or "calibrate" || _wallChain)
+        if (_tool is "wall" or "room" or "roomarea" or "split" or "furniture" or "device" or "door" or "calibrate" || _wallChain)
         {
             _pointerMeters = PixelToMeters(p);
             RequestRender();
@@ -7260,6 +9205,78 @@ public partial class FloorPlanEditorView : UserControl
             {
                 var mp = PixelToMeters(p);
                 _drawTo = new Point(Snap(mp.X), Snap(mp.Y));
+                RequestRender();
+                break;
+            }
+            case DragMode.DrawRoomArea:
+            {
+                var mp = PixelToMeters(p);
+                _drawTo = new Point(Snap(mp.X), Snap(mp.Y));
+                RequestRender();
+                break;
+            }
+            case DragMode.MoveRoomArea when _areaDragIndex >= 0 && _areaDragIndex < _doc.RoomAreas.Count:
+            {
+                var orig = _areaOrigPoints;
+                if (orig.Count < 3) break;
+                var m = PixelToMeters(p);
+                var dx = m.X - _areaDragStart.X;
+                var dy = m.Y - _areaDragStart.Y;
+                if (Math.Abs(dx) < 0.02 && Math.Abs(dy) < 0.02) break;
+                var tol = Math.Clamp(12 / _scale, 0.06, 0.28);
+                var x0 = orig.Min(q => q.X);
+                var x1 = orig.Max(q => q.X);
+                var y0 = orig.Min(q => q.Y);
+                var y1 = orig.Max(q => q.Y);
+                var x = x0 + dx;
+                var y = y0 + dy;
+
+                double? bestDx = null;
+                var dLeft = SnapDeltaX(x, y, y1 - y0 + y, tol, _areaDragIndex);
+                var dRight = SnapDeltaX(x + (x1 - x0), y, y1 - y0 + y, tol, _areaDragIndex);
+                if (dLeft is not null) bestDx = dLeft;
+                if (dRight is not null && (bestDx is null || Math.Abs(dRight.Value) < Math.Abs(bestDx.Value))) bestDx = dRight;
+                var ox = dx + (bestDx ?? 0);
+
+                double? bestDy = null;
+                var dTop = SnapDeltaY(y, x, x1 - x0 + x, tol, _areaDragIndex);
+                var dBottom = SnapDeltaY(y + (y1 - y0), x, x1 - x0 + x, tol, _areaDragIndex);
+                if (dTop is not null) bestDy = dTop;
+                if (dBottom is not null && (bestDy is null || Math.Abs(dBottom.Value) < Math.Abs(bestDy.Value))) bestDy = dBottom;
+                var oy = dy + (bestDy ?? 0);
+
+                var moved = orig.Select(q => new FloorPlanDocument.PointDto(
+                    Math.Round(q.X + ox, 3), Math.Round(q.Y + oy, 3))).ToList();
+                if (!IsPolygonInsideInterior(moved)) break;
+                if (!_areaDragPushed)
+                {
+                    PushHistory();
+                    _areaDragPushed = true;
+                }
+                var a = _doc.RoomAreas[_areaDragIndex];
+                a.Points = moved;
+                a.Normalize();
+                RequestRender();
+                break;
+            }
+            case DragMode.ResizeRoomArea when _areaDragIndex >= 0 && _areaDragIndex < _doc.RoomAreas.Count:
+            {
+                var m = PixelToMeters(p);
+                var dx = m.X - _areaDragStart.X;
+                var dy = m.Y - _areaDragStart.Y;
+                if (Math.Abs(dx) < 0.02 && Math.Abs(dy) < 0.02) break;
+                var tol = Math.Clamp(12 / _scale, 0.06, 0.28);
+                var resized = ComputeResizedAreaPolygon(m, tol);
+                if (resized is null) break;
+                if (!IsPolygonInsideInterior(resized)) break;
+                if (!_areaDragPushed)
+                {
+                    PushHistory();
+                    _areaDragPushed = true;
+                }
+                var a = _doc.RoomAreas[_areaDragIndex];
+                a.Points = resized;
+                a.Normalize();
                 RequestRender();
                 break;
             }
@@ -7553,6 +9570,57 @@ public partial class FloorPlanEditorView : UserControl
                 RenderCanvas();
                 break;
             }
+            case DragMode.DrawRoomArea:
+            {
+                var (fx, fy) = (_drawFrom.X, _drawFrom.Y);
+                var (tx, ty) = (_drawTo.X, _drawTo.Y);
+                var x0 = Math.Min(fx, tx);
+                var y0 = Math.Min(fy, ty);
+                var x1 = Math.Max(fx, tx);
+                var y1 = Math.Max(fy, ty);
+                _drag = DragMode.None;
+                if (x1 - x0 >= 0.3 && y1 - y0 >= 0.3)
+                {
+                    AddRoomArea(x0, y0, x1, y1);
+                }
+                else
+                {
+                    // 没拖出面积：当作点选已有区域，方便删除 / 查看
+                    var areaHit = HitRoomArea(new Point(x0, y0));
+                    if (areaHit >= 0)
+                    {
+                        _selection = ("area", areaHit);
+                        BuildProps();
+                    }
+                    else
+                    {
+                        ClearSelection();
+                    }
+                    RenderCanvas();
+                }
+                break;
+            }
+            case DragMode.MoveRoomArea:
+            case DragMode.ResizeRoomArea:
+            {
+                var idx = _areaDragIndex;
+                var pushed = _areaDragPushed;
+                _drag = DragMode.None;
+                _areaDragIndex = -1;
+                _areaHandleKind = 0;
+                _areaHandleIndex = 0;
+                _areaOrigPoints.Clear();
+                _areaDragPushed = false;
+                if (pushed && idx >= 0 && idx < _doc.RoomAreas.Count)
+                {
+                    var focus = MergeSameRoomAreas(idx, out var mergedAny);
+                    _selection = ("area", focus);
+                    BuildProps();
+                    UpdateStatus(mergedAny ? "已调整区域，相邻的同房间区域已自动合并" : "已调整区域");
+                }
+                RenderCanvas();
+                break;
+            }
             case DragMode.SplitRoom:
                 CommitRoomSplit(_drawFrom, _drawTo);
                 _drag = DragMode.None;
@@ -7744,7 +9812,7 @@ public partial class FloorPlanEditorView : UserControl
                 break;
         }
         // 松手后把光标还原成当前工具该有的样子
-        CanvasHost.Cursor = _tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split"
+        CanvasHost.Cursor = _tool is "furniture" or "device" or "door" or "calibrate" or "movebase" or "split" or "roomarea"
             ? CursorCross
             : Cursor.Default;
         // 拖动期间的改动攒到松手一次性落盘
@@ -7796,13 +9864,25 @@ public partial class FloorPlanEditorView : UserControl
         foreach (var w in _doc.Walls)
         {
             var normal = w.AlongX ? m.Y : m.X;
-            if (Math.Abs(normal - w.At) > 0.12) continue;
             var along = w.AlongX ? m.X : m.Y;
             foreach (var op in w.Openings)
             {
                 var f = Math.Min(op.From, op.To);
                 var t = Math.Max(op.From, op.To);
-                if (along >= f - tol && along <= t + tol) return (w, op);
+                if (along < f - tol || along > t + tol) continue;
+                var onWall = Math.Abs(normal - w.At) <= 0.12;
+                if (!onWall)
+                {
+                    // 飘窗：挑出墙外的那块矩形（含三面玻璃及外围容差）同样算这扇窗，点哪儿都能选中
+                    var isBay = string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase)
+                                && op.ResolveWindowStyle() == FloorPlanDocument.OpeningDto.WindowStyleBay;
+                    if (!isBay) continue;
+                    var outer = w.At + BayOutwardSign(w, (f + t) / 2) * FloorPlanDocument.OpeningDto.BayDepth;
+                    var lo = Math.Min(w.At, outer) - 0.12;
+                    var hi = Math.Max(w.At, outer) + 0.12;
+                    if (normal < lo || normal > hi) continue;
+                }
+                return (w, op);
             }
         }
         return null;
@@ -7828,15 +9908,20 @@ public partial class FloorPlanEditorView : UserControl
 
     private (string Type, int Index)? HitTest(Point m)
     {
-        // 命中优先级：设备 > 家具 > 墙 > 房间；关掉的层不参与命中，点在藏起来的东西上会落到下层的墙 / 地面
-        if (_showDeviceLayer)
+        // 命中优先级：房间名文字 > 设备 > 家具 > 墙 > 房间；
+        // 房间名画在最上层（常常压在家具上），所以先判它，不然永远点不中。
+        // 关掉的层不参与命中，点在藏起来的东西上会落到下层的墙 / 地面。
+        var labelIdx = _showLabelLayer ? HitRoomLabel(m) : -1;
+        if (labelIdx >= 0) return ("label", labelIdx);
+
+        if (ShowDevicesOnCanvas)
         for (var i = _doc.Devices.Count - 1; i >= 0; i--)
         {
             var d = _doc.Devices[i];
             if (Math.Abs(m.X - d.X) <= 0.3 && Math.Abs(m.Y - d.Y) <= 0.3)
                 return ("device", i);
         }
-        if (_showFurnitureLayer)
+        if (ShowFurnitureOnCanvas)
         {
             // 抓取余量：窗帘、镜面、挂画这类贴墙家具只有几厘米厚，按屏幕算不到 4px，
             // 一丝余量都不给就基本点不中（老方案里已经下架的类型也就跟着无法编辑 / 删除）
@@ -7873,9 +9958,56 @@ public partial class FloorPlanEditorView : UserControl
                     return ("wall", i);
             }
         }
-        // 房间名文字：只是一段可拖动的标签，点中就能挪 / 改 / 删
-        var labelIdx = _showLabelLayer ? HitRoomLabel(m) : -1;
-        return labelIdx >= 0 ? ("label", labelIdx) : null;
+
+        // 点开某间房的范围时，区域本身也算一层命中：方便继续点别的块 / 空白处收起
+        return null;
+    }
+
+    /// <summary>命中房间名胶囊：直接用这一帧画出来的位置，名称压在家具上也点得中。</summary>
+    private string? HitRoomChip(Point m)
+    {
+        for (var i = _roomChipHits.Count - 1; i >= 0; i--)
+        {
+            var chip = _roomChipHits[i];
+            if (Math.Abs(m.X - chip.CX) <= chip.W / 2 && Math.Abs(m.Y - chip.CY) <= chip.H / 2)
+                return chip.Name;
+        }
+        return null;
+    }
+
+    /// <summary>左侧房间清单只高亮当前这间，其他取消；不改选中对象。</summary>
+    private void HighlightRoomRow(string? name)
+    {
+        if (RoomListStack is null) return;
+        foreach (var child in RoomListStack.Children.OfType<Border>())
+        {
+            if (child.Tag is not string rowName) continue;
+            child.Classes.Set("on", string.Equals(rowName, (name ?? "").Trim(), StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// 点房间名胶囊：把这个房间的范围亮出来（虚线 + 浅色底），并选中主块，
+    /// 在其他页面也能直接拖四边 / 四角改范围；点空白处收起。
+    /// </summary>
+    private void RevealRoomArea(string name)
+    {
+        _areaRevealName = name;
+        _roomAreaName = name;
+        var groups = RoomAreaGroups();
+        var found = groups.FindIndex(g => string.Equals(g.Name, name, StringComparison.Ordinal));
+        if (found >= 0)
+        {
+            _selection = ("area", groups[found].Main);
+        }
+        _selOpeningWall = null;
+        _selOpening = null;
+        _moving = null;
+        HighlightRoomRow(name);
+
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已显示「{name}」的范围 · 拖边 / 拖角可调整，点空白处收起");
     }
 
     /// <summary>命中房间名文字：按文字实际宽度算可点范围，比逐字点要宽松一点。</summary>
@@ -7883,6 +10015,11 @@ public partial class FloorPlanEditorView : UserControl
     {
         var size = 13f;
         var font = LabelFont(size);
+        // 已经划成区域的房间名由胶囊响应，旧文字标签即使还在数据里也不再抢点击
+        var assignedNames = new HashSet<string>(
+            _doc.RoomAreas.Where(a => a.W > 0.01 && a.H > 0.01)
+                .Select(a => (a.Name ?? "").Trim()).Where(n => n.Length > 0),
+            StringComparer.Ordinal);
         // 画布坐标 → 设备像素，和绘制标签时用的是同一套换算
         var dx = (_pan.X + m.X * _scale) * _renderScale;
         var dy = (_pan.Y + m.Y * _scale) * _renderScale;
@@ -7890,6 +10027,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             var label = _doc.RoomLabels[i];
             if (string.IsNullOrWhiteSpace(label.Text)) continue;
+            if (assignedNames.Contains(label.Text.Trim())) continue;
             var cx = (_pan.X + label.X * _scale) * _renderScale;
             var cy = (_pan.Y + label.Y * _scale) * _renderScale;
             var halfW = font.MeasureText(label.Text) / 2 + 6 * (float)_renderScale;
@@ -7960,6 +10098,7 @@ public partial class FloorPlanEditorView : UserControl
                     SourceId = s.SourceId,
                     // 绑定的真机与帘层一起带走：复制出来的点位也能直接控制
                     BoundDids = new List<string>(s.BoundDids),
+                    PanelItems = s.PanelItems?.Select(p => p.Clone()).ToList(),
                     CurtainLayers = s.CurtainLayers?.Select(c => new FloorPlanDocument.CurtainLayerDto
                     {
                         Role = c.Role,
@@ -8067,6 +10206,10 @@ public partial class FloorPlanEditorView : UserControl
                 break;
             }
             case "label" when sel.Index < _doc.RoomLabels.Count: _doc.RoomLabels.RemoveAt(sel.Index); break;
+            case "area" when sel.Index < _doc.RoomAreas.Count:
+                _doc.RoomAreas.RemoveAt(sel.Index);
+                BuildRoomList();
+                break;
             case "opening":
                 if (_selOpeningWall is { } ow && _selOpening is { } op) ow.Openings.Remove(op);
                 break;
@@ -8510,6 +10653,9 @@ public partial class FloorPlanEditorView : UserControl
             case FurnitureKind.CeilingAc:
                 // 风管机半嵌在吊顶里，底面比层高低一档
                 return Math.Round(Math.Max(1.9, _wallHeight - Math.Max(0.22, h + 0.02)), 2);
+            case FurnitureKind.CeilingLamp:
+                // 吸顶灯贴顶：底面比层高低一档，和灯带一样不贴死吊顶
+                return Math.Round(Math.Max(0.2, _wallHeight - Math.Max(0.07, h + 0.02)), 2);
             case FurnitureKind.LightStrip:
                 // 灯带默认贴顶；想贴在柜底直接拖高度或用 Z 输入框调。
                 // 高度下限只用来兜矮墙，别把 Z 顶到墙顶外面去
@@ -8795,6 +10941,7 @@ public partial class FloorPlanEditorView : UserControl
         "furniture" => sel.Index >= 0 && sel.Index < _doc.Furniture.Count,
         "device" => sel.Index >= 0 && sel.Index < _doc.Devices.Count,
         "label" => sel.Index >= 0 && sel.Index < _doc.RoomLabels.Count,
+        "area" => sel.Index >= 0 && sel.Index < _doc.RoomAreas.Count,
         "opening" => _selOpeningWall is not null && _selOpening is not null,
         _ => false
     };
@@ -8827,6 +10974,8 @@ public partial class FloorPlanEditorView : UserControl
             Rect((float)(_doc.Devices[sel.Index].X - 0.3), (float)(_doc.Devices[sel.Index].Y - 0.3), 0.6f, 0.6f),
         "label" when sel.Index >= 0 && sel.Index < _doc.RoomLabels.Count =>
             Rect((float)(_doc.RoomLabels[sel.Index].X - 0.5), (float)(_doc.RoomLabels[sel.Index].Y - 0.2), 1f, 0.4f),
+        "area" when sel.Index >= 0 && sel.Index < _doc.RoomAreas.Count =>
+            RectOf(AreaPolygon(_doc.RoomAreas[sel.Index])),
         _ => (0, 0, 0, 0)
     };
 
@@ -8853,6 +11002,7 @@ public partial class FloorPlanEditorView : UserControl
         _selOpeningWall = null;
         _selOpening = null;
         _moving = null;
+        _areaRevealName = null;
         BuildProps();
     }
 
@@ -9105,7 +11255,7 @@ public partial class FloorPlanEditorView : UserControl
     private int DeleteSelectedItems()
     {
         var count = 0;
-        foreach (var type in new[] { "furniture", "device", "label", "room", "wall" })
+        foreach (var type in new[] { "furniture", "device", "label", "area", "room", "wall" })
         {
             foreach (var index in _selected.Where(s => s.Type == type).Select(s => s.Index)
                          .Distinct().OrderByDescending(i => i))
@@ -9396,7 +11546,7 @@ public partial class FloorPlanEditorView : UserControl
         "KitchenCounter" => "橱柜", "Fridge" => "冰箱", "Toilet" => "马桶", "Vanity" => "洗手台",
         "Mirror" => "镜面", "Shower" => "淋浴盘", "WashingMachine" => "洗衣机", "Desk" => "书桌",
         "Monitor" => "显示器", "Bookshelf" => "书架", "FloorLamp" => "落地灯", "TableLamp" => "台灯",
-        "PendantLamp" => "吊灯", "AirConditioner" => "挂式空调", "AirConditionerFloor" => "立式空调",
+        "PendantLamp" => "吊灯", "CeilingLamp" => "吸顶灯", "AirConditioner" => "挂式空调", "AirConditionerFloor" => "立式空调",
         "Shelf" => "置物架",
         "WallArt" => "挂画", "Curtain" => "窗帘",
         "KitchenIsland" => "岛台", "BathroomVanity" => "浴室柜",
@@ -9508,7 +11658,7 @@ public partial class FloorPlanEditorView : UserControl
 
     /// <summary>能在属性面板里绑控制器的灯具：3D 里按那个控制器的开关态亮灭。</summary>
     private static bool IsBindableLamp(string? kind) =>
-        kind is "LightStrip" or "PendantLamp" or "FloorLamp" or "TableLamp";
+        kind is "LightStrip" or "PendantLamp" or "FloorLamp" or "TableLamp" or "CeilingLamp";
 
     private string NextControllerId(DeviceIconKind kind)
     {
@@ -9589,6 +11739,7 @@ public partial class FloorPlanEditorView : UserControl
             SourceId = src.SourceId,
             HostFurnitureId = hostFurnitureId,
             BoundDids = new List<string>(src.BoundDids ?? new List<string>()),
+            PanelItems = src.PanelItems?.Select(p => p.Clone()).ToList(),
             CurtainLayers = src.CurtainLayers?.Select(c => new FloorPlanDocument.CurtainLayerDto
             {
                 Role = c.Role,
@@ -9625,7 +11776,7 @@ public partial class FloorPlanEditorView : UserControl
     /// <summary>按家具类型推断默认控制器种类：灯 → 灯光，空调 → 空调，家电 → 电器，其余 → 开关。</summary>
     private static DeviceIconKind InferControllerKindForFurniture(FloorPlanDocument.FurnitureDto f) => f.Kind switch
     {
-        "FloorLamp" or "TableLamp" or "PendantLamp" or "LightStrip" or "Pegboard" or "PcCase" => DeviceIconKind.Light,
+        "FloorLamp" or "TableLamp" or "PendantLamp" or "CeilingLamp" or "LightStrip" or "Pegboard" or "PcCase" => DeviceIconKind.Light,
         "AirConditioner" or "AirConditionerFloor" or "CeilingAc" => DeviceIconKind.Ac,
         "Curtain" => DeviceIconKind.Curtain,
         "Tv" or "Monitor" or "Projector" or "Screen" => DeviceIconKind.Tv,
@@ -10166,6 +12317,43 @@ public partial class FloorPlanEditorView : UserControl
         return wrap;
     }
 
+    /// <summary>吸顶灯造型：圆形 / 方形，点一下立刻在 2D 和 3D 里换造型。</summary>
+    private Control BuildLampShapePicker(FloorPlanDocument.FurnitureDto f)
+    {
+        var wrap = new StackPanel { Spacing = 4 };
+        var row = new Avalonia.Controls.Primitives.UniformGrid { Columns = 2 };
+        foreach (var (label, square) in new[] { ("圆形", false), ("方形", true) })
+        {
+            var chip = new Border
+            {
+                Height = 26,
+                CornerRadius = new CornerRadius(13),
+                Margin = new Thickness(0, 0, 4, 0),
+                Child = new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11,
+                    HorizontalAlignment = HA.Center,
+                    VerticalAlignment = VA.Center
+                }
+            };
+            chip.Classes.Add("OptionChip");
+            if (f.SquareLamp == square) chip.Classes.Add("on");
+            chip.PointerPressed += (_, _) =>
+            {
+                if (f.SquareLamp == square) return;
+                MarkPropsDirty();
+                f.SquareLamp = square;
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(square ? "吸顶灯已改为方形（3D 生效）" : "吸顶灯已改为圆形（3D 生效）");
+            };
+            row.Children.Add(chip);
+        }
+        wrap.Children.Add(Field("造型", row));
+        return wrap;
+    }
+
     /// <summary>岛台 / 餐桌的凳子开关：只影响 3D 里要不要多出那几把凳子。</summary>
     private Control BuildSeatPicker(FloorPlanDocument.FurnitureDto f)
     {
@@ -10264,51 +12452,6 @@ public partial class FloorPlanEditorView : UserControl
         Grid.SetColumn(title, 1);
         grid.Children.Add(title);
         return grid;
-    }
-
-    /// <summary>开关做成一条整块可点的卡：标题下方带一句说明，和下面的绑定卡形成两个分区。</summary>
-    private Control BuildDeviceSwitchCard(FloorPlanDocument.DeviceDto dv)
-    {
-        var switchText = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center };
-        switchText.Children.Add(new TextBlock
-        {
-            Text = "控制器开启",
-            FontSize = 11,
-            Foreground = BrushOf("TextBrush", "#EEF1F6")
-        });
-        switchText.Children.Add(new TextBlock
-        {
-            Text = "只影响预览画面，不会开关真机",
-            FontSize = 9,
-            Foreground = BrushOf("Text2Brush", "#99A1B3")
-        });
-
-        var check = new CheckBox
-        {
-            IsChecked = dv.IsOn,
-            Content = switchText,
-            HorizontalAlignment = HA.Stretch,
-            HorizontalContentAlignment = HA.Stretch,
-            VerticalContentAlignment = VA.Center,
-            Padding = new Thickness(9, 0),
-            FontSize = 11
-        };
-        check.IsCheckedChanged += (_, _) =>
-        {
-            MarkPropsDirty();
-            dv.IsOn = check.IsChecked == true;
-        };
-
-        return new Border
-        {
-            Height = 38,
-            CornerRadius = new CornerRadius(9),
-            Background = BrushOf("FpSelFillBrush", "#227C5CFC"),
-            BorderBrush = BrushOf("FpSelLineBrush", "#3D8C7CFC"),
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 2, 0, 0),
-            Child = check
-        };
     }
 
     /// <summary>
@@ -11187,6 +13330,8 @@ public partial class FloorPlanEditorView : UserControl
             Foreground = BrushOf("Text2Brush", "#99A1B3")
         });
 
+        if (hasBound) stack.Children.Add(BuildPanelCustomizer(dv));
+
         return new Border
         {
             CornerRadius = new CornerRadius(12),
@@ -11197,6 +13342,414 @@ public partial class FloorPlanEditorView : UserControl
             Margin = new Thickness(0, 5, 0, 0),
             Child = stack
         };
+    }
+
+    // ---------- 控制器快捷面板自定义 ----------
+
+    /// <summary>
+    /// 绑定卡里的「快捷面板」区：给 3D 里点控制器弹出的面板挑控件（按钮 / 滑块 / 选项），
+    /// 还能直接添加设备规格里的可写属性控件，实际读写真机。
+    /// </summary>
+    private Control BuildPanelCustomizer(FloorPlanDocument.DeviceDto dv)
+    {
+        var root = new StackPanel { Spacing = 8 };
+        root.Children.Add(new Border
+        {
+            Height = 1,
+            Background = BrushOf("LineBrush", "#12141728"),
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+
+        var items = dv.PanelItems;
+        var custom = items is { Count: > 0 };
+        var open = string.Equals(_panelEditorDeviceId, dv.Id, StringComparison.Ordinal);
+
+        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var labelRow = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VA.Center
+        };
+        labelRow.Children.Add(new TextBlock
+        {
+            Text = "快捷面板",
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = BrushOf("TextBrush", "#EEF1F6"),
+            VerticalAlignment = VA.Center
+        });
+        labelRow.Children.Add(new Border
+        {
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 0, 7, 0),
+            VerticalAlignment = VA.Center,
+            Background = custom ? new SolidColorBrush(Color.Parse("#247C5CFC")) : BrushOf("FieldBgBrush", "#0C7C5CFC"),
+            BorderBrush = custom ? new SolidColorBrush(Color.Parse("#3D8C7CFC")) : BrushOf("LineBrush", "#147C5CFC"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = custom ? $"{items!.Count} 项" : "默认",
+                FontSize = 9.5,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(custom ? "Accent2Brush" : "Text2Brush", custom ? "#B9B0FF" : "#99A1B3")
+            }
+        });
+        head.Children.Add(labelRow);
+
+        var editBtn = SoftButton(open ? "完成" : "自定义", true);
+        editBtn.Padding = new Thickness(10, 0, 10, 0);
+        editBtn.VerticalAlignment = VA.Center;
+        editBtn.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            _panelEditorDeviceId = open ? null : dv.Id;
+            _panelPropPickedIndex = -1;
+            BuildProps();
+        };
+        Grid.SetColumn(editBtn, 1);
+        head.Children.Add(editBtn);
+        root.Children.Add(head);
+
+        if (!open)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = "预览里点控制器弹出的面板：默认按设备能力自动铺控件，也可以自己挑按钮和滑块。",
+                FontSize = 9.5,
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                LineHeight = 14,
+                Foreground = BrushOf("Text2Brush", "#99A1B3")
+            });
+            return root;
+        }
+
+        // 完整能力目录：拿一份不套自定义面板的探测描述
+        var probe = new FloorPlanDocument.DeviceDto
+        {
+            Icon = dv.Icon,
+            BoundDids = new List<string>(dv.BoundDids ?? new List<string>())
+        };
+        var caps = PanelCapabilityCatalog(DeviceControlProvider?.Invoke(probe));
+
+        if (caps.Count > 0)
+        {
+            root.Children.Add(PanelCaption("设备控件（点一下加进 / 移出面板）"));
+            var wrap = new WrapPanel { Orientation = Avalonia.Layout.Orientation.Horizontal };
+            var selected = new HashSet<string>(
+                (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
+                    .Where(i => !string.Equals(i.Source, "prop", StringComparison.Ordinal))
+                    .Select(i => i.Key ?? ""),
+                StringComparer.Ordinal);
+            foreach (var cap in caps)
+            {
+                var on = !custom || selected.Contains(cap.Key);
+                var chip = BuildPanelToggleChip($"{cap.Label} · {cap.KindLabel}", on);
+                var key = cap.Key;
+                chip.PointerPressed += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    TogglePanelCapability(dv, caps, key);
+                };
+                wrap.Children.Add(chip);
+            }
+            root.Children.Add(wrap);
+        }
+        else
+        {
+            root.Children.Add(PanelCaption("这台设备没有可选的常用控件，可以在下面直接添加属性控件。"));
+        }
+
+        // 已添加的属性控件
+        var propItems = (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
+            .Where(i => string.Equals(i.Source, "prop", StringComparison.Ordinal))
+            .ToList();
+        if (propItems.Count > 0)
+        {
+            root.Children.Add(PanelCaption("已添加的属性控件"));
+            foreach (var pi in propItems)
+            {
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                var rowText = new StackPanel { Spacing = 1, VerticalAlignment = VA.Center };
+                rowText.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(pi.Label) ? $"属性 {pi.Siid}.{pi.Piid}" : pi.Label!,
+                    FontSize = 10.5,
+                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                    TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
+                });
+                rowText.Children.Add(new TextBlock
+                {
+                    Text = $"siid {pi.Siid} · piid {pi.Piid}",
+                    FontSize = 9,
+                    Foreground = BrushOf("Text2Brush", "#99A1B3")
+                });
+                row.Children.Add(rowText);
+                var remove = SoftButton("移除", true);
+                remove.Padding = new Thickness(9, 0, 9, 0);
+                remove.VerticalAlignment = VA.Center;
+                remove.PointerPressed += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    if (dv.PanelItems is null) return;
+                    PushHistory();
+                    dv.PanelItems.Remove(pi);
+                    if (dv.PanelItems.Count == 0) dv.PanelItems = null;
+                    MarkPropsDirty();
+                    BuildProps();
+                    RenderCanvas();
+                    UpdateStatus("已从快捷面板移除这项属性控件");
+                };
+                Grid.SetColumn(remove, 1);
+                row.Children.Add(remove);
+                root.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Background = BrushOf("FieldBgBrush", "#07141728"),
+                    Padding = new Thickness(8, 5, 6, 5),
+                    Child = row
+                });
+            }
+        }
+
+        // 添加属性控件：列出绑定设备规格里能写的属性
+        var propDefs = PanelWritableProps(dv);
+        if (propDefs.Count > 0)
+        {
+            root.Children.Add(PanelCaption("添加属性控件（按钮 / 滑块，直接读写设备属性）"));
+            if (!string.Equals(_panelPropPickedFor, dv.Id, StringComparison.Ordinal))
+            {
+                _panelPropPickedFor = dv.Id;
+                _panelPropPickedIndex = -1;
+            }
+            var names = propDefs.Select(PanelPropDisplayName).ToArray();
+            var combo = new ComboBox
+            {
+                ItemsSource = names,
+                PlaceholderText = "选择设备属性…",
+                HorizontalAlignment = HA.Stretch,
+                Height = 28,
+                FontSize = 10.5,
+                SelectedIndex = _panelPropPickedIndex >= 0 && _panelPropPickedIndex < propDefs.Count
+                    ? _panelPropPickedIndex : -1
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedIndex >= 0) _panelPropPickedIndex = combo.SelectedIndex;
+            };
+            root.Children.Add(combo);
+
+            var addBtn = SoftButton("添加属性控件", true);
+            addBtn.HorizontalAlignment = HA.Stretch;
+            addBtn.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                if (_panelPropPickedIndex < 0 || _panelPropPickedIndex >= propDefs.Count)
+                {
+                    UpdateStatus("先选一项设备属性再点添加");
+                    return;
+                }
+                AddPanelPropItem(dv, caps, propDefs[_panelPropPickedIndex]);
+                _panelPropPickedIndex = -1;
+            };
+            root.Children.Add(addBtn);
+        }
+        else
+        {
+            root.Children.Add(PanelCaption("绑定设备的规格还没就绪，暂时列不出可添加的属性控件。"));
+        }
+
+        if (custom)
+        {
+            var reset = SoftButton("恢复默认面板", true);
+            reset.HorizontalAlignment = HA.Stretch;
+            reset.PointerPressed += (_, ev) =>
+            {
+                ev.Handled = true;
+                PushHistory();
+                dv.PanelItems = null;
+                _panelPropPickedIndex = -1;
+                MarkPropsDirty();
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus("快捷面板已恢复默认");
+            };
+            root.Children.Add(reset);
+        }
+
+        return root;
+    }
+
+    private TextBlock PanelCaption(string text) => new()
+    {
+        Text = text,
+        FontSize = 9.5,
+        TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+        LineHeight = 14,
+        Foreground = BrushOf("Text2Brush", "#99A1B3")
+    };
+
+    private Border BuildPanelToggleChip(string text, bool on)
+    {
+        return new Border
+        {
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(9, 0, 9, 0),
+            Margin = new Thickness(0, 0, 5, 5),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Background = on ? new SolidColorBrush(Color.Parse("#2B7C5CFC")) : BrushOf("FieldBgBrush", "#0A141728"),
+            BorderBrush = on ? new SolidColorBrush(Color.Parse("#5E8C7CFC")) : BrushOf("LineBrush", "#22141728"),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 9.5,
+                FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal,
+                VerticalAlignment = VA.Center,
+                Foreground = BrushOf(on ? "Accent2Brush" : "Text2Brush", on ? "#D5CEFF" : "#99A1B3")
+            }
+        };
+    }
+
+    /// <summary>把默认面板描述转成可选控件目录：能力键 + 显示名 + 控件形态。</summary>
+    private static List<(string Key, string Label, string KindLabel)> PanelCapabilityCatalog(FloorPlanDeviceControl? control)
+    {
+        var list = new List<(string Key, string Label, string KindLabel)>();
+        if (control is null) return list;
+        if (control.Power is bool)
+            list.Add(("power", "电源开关", "开关"));
+        foreach (var f in control.Functions ?? new List<FloorPlanControlFunction>())
+            list.Add(($"function:{f.Key}", f.Label, "按钮"));
+        foreach (var s in control.Sliders ?? new List<FloorPlanControlSlider>())
+            list.Add(($"slider:{s.Key}", s.Label, "滑块"));
+        foreach (var s in control.Steppers ?? new List<FloorPlanControlSlider>())
+            list.Add(($"stepper:{s.Key}", s.Label, "步进"));
+        foreach (var c in control.Chips ?? new List<FloorPlanControlChips>())
+            list.Add(($"chips:{c.Key}", c.Label, "选项"));
+        foreach (var a in control.Actions ?? new List<FloorPlanControlAction>())
+            list.Add(($"action:{a.Key}", a.Label, "按钮"));
+        return list;
+    }
+
+    /// <summary>切换某项能力控件是否出现在自定义面板里；默认面板下首次点选会先转成显式清单。</summary>
+    private void TogglePanelCapability(
+        FloorPlanDocument.DeviceDto dv,
+        List<(string Key, string Label, string KindLabel)> caps,
+        string key)
+    {
+        PushHistory();
+        var items = dv.PanelItems;
+        if (items is not { Count: > 0 })
+        {
+            items = caps.Select(c => new FloorPlanDocument.DevicePanelItem
+            {
+                Source = "cap",
+                Key = c.Key
+            }).ToList();
+            dv.PanelItems = items;
+        }
+
+        var existing = items.FirstOrDefault(i =>
+            !string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Key == key);
+        string status;
+        if (existing is not null)
+        {
+            items.Remove(existing);
+            status = "已从快捷面板移出 1 项控件";
+        }
+        else
+        {
+            items.Add(new FloorPlanDocument.DevicePanelItem { Source = "cap", Key = key });
+            status = "已把 1 项控件加进快捷面板";
+        }
+
+        if (items.Count == 0)
+        {
+            // 面板至少要留一项，全删等于恢复默认面板
+            dv.PanelItems = null;
+            status = "面板至少保留一项控件，已恢复默认面板";
+        }
+
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus(status);
+    }
+
+    /// <summary>把一项设备规格里的可写属性加进自定义面板。</summary>
+    private void AddPanelPropItem(
+        FloorPlanDocument.DeviceDto dv,
+        List<(string Key, string Label, string KindLabel)> caps,
+        SpecPropertyDef prop)
+    {
+        if ((dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>()).Any(i =>
+                string.Equals(i.Source, "prop", StringComparison.Ordinal)
+                && i.Siid == prop.Siid && i.Piid == prop.Piid))
+        {
+            UpdateStatus("这项属性已经在快捷面板里了");
+            return;
+        }
+
+        PushHistory();
+        var items = dv.PanelItems;
+        if (items is not { Count: > 0 })
+        {
+            items = caps.Select(c => new FloorPlanDocument.DevicePanelItem
+            {
+                Source = "cap",
+                Key = c.Key
+            }).ToList();
+            dv.PanelItems = items;
+        }
+        items.Add(new FloorPlanDocument.DevicePanelItem
+        {
+            Source = "prop",
+            Key = $"prop:{prop.Siid}:{prop.Piid}",
+            Siid = prop.Siid,
+            Piid = prop.Piid,
+            Label = prop.Desc
+        });
+
+        MarkPropsDirty();
+        BuildProps();
+        RenderCanvas();
+        UpdateStatus($"已把「{prop.Desc}」加进快捷面板");
+    }
+
+    /// <summary>绑定设备规格里能画成控件（开关 / 选项 / 滑杆）的所有可写属性。</summary>
+    private List<SpecPropertyDef> PanelWritableProps(FloorPlanDocument.DeviceDto dv)
+    {
+        var result = new List<SpecPropertyDef>();
+        var bound = dv.BoundDids ?? new List<string>();
+        if (bound.Count == 0) return result;
+        var catalog = BindableDevices();
+        foreach (var did in bound)
+        {
+            var real = catalog.FirstOrDefault(d => string.Equals(d.Did, did, StringComparison.Ordinal));
+            if (real?.Spec is not { } spec) continue;
+            foreach (var p in spec.Properties)
+            {
+                if (!p.Writable) continue;
+                var renderable = p.IsBool || p.Kind == SpecControlKind.Choice
+                    || (p.Kind == SpecControlKind.Slider && p.HasRange);
+                if (!renderable) continue;
+                if (result.Any(x => x.Siid == p.Siid && x.Piid == p.Piid)) continue;
+                result.Add(p);
+            }
+        }
+        return result;
+    }
+
+    private static string PanelPropDisplayName(SpecPropertyDef p)
+    {
+        var kind = p.IsBool ? "开关" : p.Kind == SpecControlKind.Choice ? "选项" : "滑块";
+        var desc = string.IsNullOrWhiteSpace(p.ServiceDesc) || p.ServiceDesc == p.Desc
+            ? p.Desc
+            : $"{p.Desc} · {p.ServiceDesc}";
+        return $"{desc}（{kind} {p.Siid}.{p.Piid}）";
     }
 
     /// <summary>绑定卡里的一行：真实设备头像 + 名称 / 房间 + 解绑小钮。</summary>
@@ -11252,7 +13805,7 @@ public partial class FloorPlanEditorView : UserControl
             HorizontalAlignment = HA.Right,
             VerticalAlignment = VA.Bottom,
             BorderThickness = new Thickness(1.5),
-            BorderBrush = new SolidColorBrush(Color.Parse("#171A22")),
+            BorderBrush = BrushOf("FpFieldBgBrush", "#0E1122"),
             Background = new SolidColorBrush(real is null
                 ? Color.Parse("#E08989")
                 : real.IsOnline ? Color.Parse("#7CD9A6") : Color.Parse("#77808F"))
@@ -11631,6 +14184,92 @@ public partial class FloorPlanEditorView : UserControl
                     UpdateStatus("已删除房间名");
                 };
                 PropsStack.Children.Add(del);
+                break;
+            }
+            case "area" when sel.Index < _doc.RoomAreas.Count:
+            {
+                var area = _doc.RoomAreas[sel.Index];
+                var style = string.IsNullOrWhiteSpace(area.Name) ? null : _doc.EnsureRoomStyle(area.Name);
+                var originalName = (area.Name ?? "").Trim();
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = "房间区域",
+                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                    FontSize = 12.5,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                var areaName = new TextBox { Text = area.Name, Watermark = "例如：客厅" };
+                areaName.TextChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    area.Name = areaName.Text ?? "";
+                    RenderCanvas();
+                };
+                areaName.LostFocus += (_, _) =>
+                {
+                    var newName = (area.Name ?? "").Trim();
+                    if (!string.Equals(originalName, newName, StringComparison.Ordinal))
+                    {
+                        var stillUsed = _doc.RoomAreas.Any(a => !ReferenceEquals(a, area)
+                            && string.Equals((a.Name ?? "").Trim(), originalName, StringComparison.Ordinal));
+                        if (!stillUsed) _doc.MoveRoomStyle(originalName, newName);
+                        else if (newName.Length > 0) _doc.EnsureRoomStyle(newName);
+                        originalName = newName;
+                        if (newName.Length > 0) _roomAreaName = newName;
+                        BuildRoomList();
+                    }
+
+                    var renamedIdx = _doc.RoomAreas.IndexOf(area);
+                    if (renamedIdx < 0) return;
+                    var focus = MergeSameRoomAreas(renamedIdx, out var mergedAny);
+                    if (!mergedAny)
+                    {
+                        BuildProps();
+                        return;
+                    }
+                    _selection = ("area", focus);
+                    BuildProps();
+                    RenderCanvas();
+                    UpdateStatus("已自动合并同房间相邻的区域");
+                };
+                PropsStack.Children.Add(Field("所属房间", areaName));
+
+                var displayName = new TextBox
+                {
+                    Text = style is null || string.Equals((style.DisplayName ?? "").Trim(), (area.Name ?? "").Trim(), StringComparison.Ordinal)
+                        ? ""
+                        : style.DisplayName,
+                    Watermark = $"默认：{area.Name}"
+                };
+                displayName.TextChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    var text = (displayName.Text ?? "").Trim();
+                    var target = _doc.FindRoomStyle(area.Name) ?? _doc.EnsureRoomStyle(area.Name);
+                    target.DisplayName = text.Length == 0 ? (area.Name ?? "").Trim() : text;
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("3D 显示名称", displayName));
+
+                PropsStack.Children.Add(new TextBlock
+                {
+                    Text = $"{AreaAbs(area):0.0} ㎡ · 拖边 / 角可调整范围，3D 显示名称只影响模型文字",
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 11,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap
+                });
+
+                var delArea = DelButton("删除区域");
+                delArea.PointerPressed += (_, _) =>
+                {
+                    PushHistory();
+                    DeleteItem(sel);
+                    ClearSelection();
+                    RenderCanvas();
+                    UpdateStatus("已删除房间区域");
+                };
+                PropsStack.Children.Add(delArea);
                 break;
             }
             case "room" when sel.Index < _doc.Rooms.Count:
@@ -12208,6 +14847,11 @@ public partial class FloorPlanEditorView : UserControl
                     PropsStack.Children.Add(BuildSeatPicker(f));
                 }
 
+                if (f.Kind == nameof(FurnitureKind.CeilingLamp))
+                {
+                    PropsStack.Children.Add(BuildLampShapePicker(f));
+                }
+
                 var del = DelButton("删除家具");
                 del.PointerPressed += (_, _) =>
                 {
@@ -12250,9 +14894,6 @@ public partial class FloorPlanEditorView : UserControl
                     RenderCanvas();
                 };
                 PropsStack.Children.Add(Field("类型", icon));
-
-                if (dv.Icon != nameof(DeviceIconKind.Curtain))
-                    PropsStack.Children.Add(BuildDeviceSwitchCard(dv));
 
                 // ---- 独立操作面板：挂靠家具 / 设备绑定和删除单独落在下面那张面板 ----
                 ActionStack.Children.Add(new TextBlock

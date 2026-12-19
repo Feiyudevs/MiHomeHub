@@ -46,6 +46,9 @@ public partial class CameraPtzPad : ObservableObject
 
     public Action<string>? Log { get; set; }
 
+    /// <summary>用户手动按了方向键：宿主可借此取消正在自动转视角的动作。</summary>
+    public Action? ManualMove { get; set; }
+
     private string _did = "";
     private DispatcherTimer? _timer;
     private int _operation;
@@ -75,6 +78,7 @@ public partial class CameraPtzPad : ObservableObject
         };
         if (op == 0) return;
 
+        ManualMove?.Invoke();
         _operation = op;
         Active = direction;
         _lastError = "";

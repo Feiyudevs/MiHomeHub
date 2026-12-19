@@ -136,6 +136,9 @@ public static class AutomationGrouping
         return -1;
     }
 
+    /// <summary>按房间分类时，找不到任何设备归属的自动化都收进这一组。</summary>
+    public const string NoRoom = "未分配房间";
+
     /// <summary>组内排序用的「设备名」：优先第一个设备触发源的名字，其次定时 / 手动触发名，最后场景名。</summary>
     public static string SortName(MijiaScene scene)
     {
@@ -149,6 +152,58 @@ public static class AutomationGrouping
 
         var other = scene.Triggers.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Name));
         return other?.Name ?? scene.Name;
+    }
+
+    /// <summary>
+    /// 自动化归属的房间：优先触发设备（谁触发就归谁那间房），没有设备触发就看执行条件，
+    /// 再退到第一条动作作用的设备（定时自动化通常靠它归位）；都认不出就归「未分配房间」。
+    /// </summary>
+    /// <param name="findDevice">按 did 找本机设备（房间名来自设备）；没有设备清单时传 null。</param>
+    public static string RoomOf(MijiaScene scene, Func<string?, MijiaDevice?>? findDevice = null)
+    {
+        if (findDevice != null)
+        {
+            foreach (var t in scene.Triggers)
+            {
+                if (!Is(t.Src, "device")) continue;
+                var room = RoomOfDid(findDevice, t.DeviceDid);
+                if (!string.IsNullOrWhiteSpace(room)) return room!;
+            }
+
+            if (scene.Condition?.Conditions is { } conditions)
+            {
+                foreach (var c in conditions)
+                {
+                    var room = RoomOfDid(findDevice, c.DeviceDid);
+                    if (!string.IsNullOrWhiteSpace(room)) return room!;
+                }
+            }
+
+            foreach (var action in scene.Actions)
+            {
+                var room = RoomOfDid(findDevice, action.TargetDid);
+                if (!string.IsNullOrWhiteSpace(room)) return room!;
+                foreach (var write in action.Writes)
+                {
+                    room = RoomOfDid(findDevice, write.Did);
+                    if (!string.IsNullOrWhiteSpace(room)) return room!;
+                }
+                foreach (var did in action.FilterDids)
+                {
+                    room = RoomOfDid(findDevice, did);
+                    if (!string.IsNullOrWhiteSpace(room)) return room!;
+                }
+            }
+        }
+
+        return NoRoom;
+    }
+
+    private static string? RoomOfDid(Func<string?, MijiaDevice?> findDevice, string? did)
+    {
+        if (string.IsNullOrWhiteSpace(did)) return null;
+        var room = findDevice(did)?.RoomName;
+        return string.IsNullOrWhiteSpace(room) ? null : room;
     }
 
     private static bool Is(string? a, string b) => string.Equals(a, b, StringComparison.Ordinal);

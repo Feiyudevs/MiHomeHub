@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Diagnostics;
+using System.IO;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.ViewModels;
 
@@ -201,6 +204,61 @@ public partial class SettingsDialogView : UserControl
             return;
         }
         vm.ExportUserData(path);
+    }
+
+    /// <summary>快捷目录的 Tag 对应的实际路径。</summary>
+    private static string ResolveAppDir(string key) => key switch
+    {
+        "data" => AppPaths.DataDir,
+        "config" => AppPaths.ConfigDir,
+        "logs" => AppPaths.LogsDir,
+        "diagnostics" => AppPaths.DiagnosticsDir,
+        _ => AppPaths.Dir,
+    };
+
+    /// <summary>关于页快捷目录：按 Tag 打开对应的应用目录，还没生成过的先建出来再打开。</summary>
+    private void OnOpenAppDir(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string key }) return;
+        var dir = ResolveAppDir(key);
+
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (PlatformInfo.IsWindows)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+            }
+            else if (PlatformInfo.IsMacOS)
+            {
+                var start = new ProcessStartInfo("open") { UseShellExecute = false };
+                start.ArgumentList.Add(dir);
+                Process.Start(start);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (DataContext is MainViewModel vm) vm.Log($"打开目录失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>关于页快捷目录：一键复制完整路径，按钮短闪一下「已复制」。</summary>
+    private async void OnCopyAppDir(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string key } button) return;
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+
+        try
+        {
+            await clipboard.SetTextAsync(ResolveAppDir(key));
+            button.Content = "已复制";
+            DispatcherTimer.RunOnce(() => button.Content = "复制", TimeSpan.FromSeconds(1.4));
+        }
+        catch (Exception ex)
+        {
+            if (DataContext is MainViewModel vm) vm.Log($"复制路径失败：{ex.Message}");
+        }
     }
 
     /// <summary>导入用户数据：选好备份文件后先列出类别让用户确认，确认页再真正写盘。</summary>

@@ -429,7 +429,7 @@ public static class DeviceSpecService
             {
                 foreach (var a in acts.EnumerateArray())
                 {
-                    var action = ParseAction(a, siid, serviceDesc);
+                    var action = ParseAction(a, siid, serviceName, serviceDesc);
                     if (action != null) spec.Actions.Add(action);
                 }
             }
@@ -645,7 +645,7 @@ public static class DeviceSpecService
         return list;
     }
 
-    private static SpecActionDef? ParseAction(JsonElement a, int siid, string serviceDesc)
+    private static SpecActionDef? ParseAction(JsonElement a, int siid, string serviceName, string serviceDesc)
     {
         if (a.ValueKind != JsonValueKind.Object) return null;
         if (!a.TryGetProperty("type", out var t)) return null;
@@ -673,6 +673,7 @@ public static class DeviceSpecService
             Siid = siid,
             Aiid = aiid,
             Name = parts[3],
+            ServiceName = serviceName,
             Desc = SpecZh.Localize(SpecZh.RawEnglish ? null : ReadText(a, "comment"))
                 ?? MiotStdLib.Action(t.GetString())
                 ?? SpecZh.TranslateName(parts[3])

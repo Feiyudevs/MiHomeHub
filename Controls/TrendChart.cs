@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -15,6 +16,7 @@ using Avalonia.Rendering;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using MiHomeHub.Models;
 
 namespace MiHomeHub.Controls;
 
@@ -61,6 +63,17 @@ public class TrendChart : Control, ICustomHitTest
 
     public static readonly StyledProperty<IReadOnlyList<double>?> ValuesProperty =
         AvaloniaProperty.Register<TrendChart, IReadOnlyList<double>?>(nameof(Values));
+
+    /// <summary>
+    /// 多条曲线叠加（温湿度看多台设备）：两条及以上走多线模式，共用一个值域、各自配色，
+    /// 底部自动排一行图例；只有一条时仍走 <see cref="Values"/> 的单线样式（渐隐填充 + 主色）。
+    /// </summary>
+    public static readonly StyledProperty<IReadOnlyList<TrendSeries>?> SeriesProperty =
+        AvaloniaProperty.Register<TrendChart, IReadOnlyList<TrendSeries>?>(nameof(Series));
+
+    /// <summary>多线图例文字色；为空退回悬停气泡字色。</summary>
+    public static readonly StyledProperty<IBrush?> LegendForegroundProperty =
+        AvaloniaProperty.Register<TrendChart, IBrush?>(nameof(LegendForeground));
 
     /// <summary>
     /// 变动/入场要不要做动画。桌面卡关掉：桌面组件是常驻背景，刷新时只该把数字和曲线换掉，
@@ -174,13 +187,19 @@ public class TrendChart : Control, ICustomHitTest
             IsBarsProperty, HighlightIndexProperty, ShowEndDotProperty, ThicknessProperty,
             UnitTextProperty, TimeStepMinutesProperty, XLabelsProperty, TipBackgroundProperty, TipForegroundProperty,
             IsDailyBarsProperty, IsDotsProperty, ShowBandProperty, ShowMeanLineProperty, BaselineProperty,
-            LowsProperty, HighsProperty, MarkedIndicesProperty);
+            LowsProperty, HighsProperty, MarkedIndicesProperty, SeriesProperty, LegendForegroundProperty);
     }
 
     /// <summary>序列换新时开一段过渡；卡片里后长出来的图也淡入，不整块突然亮起。</summary>
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
+
+        if (change.Property == SeriesProperty)
+        {
+            InvalidateVisual();
+            return;
+        }
 
         if (change.Property == ValuesProperty)
         {
@@ -222,6 +241,18 @@ public class TrendChart : Control, ICustomHitTest
     {
         get => GetValue(ValuesProperty);
         set => SetValue(ValuesProperty, value);
+    }
+
+    public IReadOnlyList<TrendSeries>? Series
+    {
+        get => GetValue(SeriesProperty);
+        set => SetValue(SeriesProperty, value);
+    }
+
+    public IBrush? LegendForeground
+    {
+        get => GetValue(LegendForegroundProperty);
+        set => SetValue(LegendForegroundProperty, value);
     }
 
     public IBrush? Stroke
@@ -348,8 +379,17 @@ public class TrendChart : Control, ICustomHitTest
     {
         var width = Bounds.Width;
         var height = Bounds.Height;
+        if (width < 8 || height < 8) return;
+
+        // 多台设备的温湿度曲线叠加：共用值域 + 各自配色 + 底部图例
+        if (!IsBars && !IsDots && Series is { Count: >= 2 } multi)
+        {
+            RenderMulti(context, multi, width, height);
+            return;
+        }
+
         var values = _renderValues ?? Values;
-        if (values is null || values.Count < 2 || width < 8 || height < 8) return;
+        if (values is null || values.Count < 2) return;
         if (Stroke is not { } stroke) return;
 
         DrawGrid(context, width, height, IsBars ? 1 : 2);
@@ -362,6 +402,18 @@ public class TrendChart : Control, ICustomHitTest
         if (_hoverIndex >= 0) DrawHover(context, values, stroke, width, height);
     }
 
+    /// <summary>当前该按几格算悬停：多线取最长的序列，单线取 Values。</summary>
+    private int ActiveCount()
+    {
+        if (!IsBars && !IsDots && Series is { Count: >= 2 } multi)
+        {
+            var max = 0;
+            foreach (var s in multi) max = Math.Max(max, s.Values.Count);
+            return max;
+        }
+        return Values?.Count ?? 0;
+    }
+
     /// <summary>
     /// 整块画布都算命中区：没有柱子的那几天、曲线两头的空处也都要能悬停出读数。
     /// 默认命中只认画出来的内容，空白格常常落不到这个控件上，0 度的日子就老是点不出来。
@@ -371,8 +423,8 @@ public class TrendChart : Control, ICustomHitTest
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        var values = Values;
-        if (values is null || values.Count < 2) return;
+        var count = ActiveCount();
+        if (count < 2) return;
         var plotW = Bounds.Width - PadL - PadR;
         if (plotW <= 0) return;
 
@@ -382,15 +434,15 @@ public class TrendChart : Control, ICustomHitTest
         {
             // 柱子从左边第一像素起铺满整宽、每根等宽带固定间隙：按槽位找最近的一根，
             // 不能拿曲线那套等分点算，否则鼠标压着柱心算出来的是隔壁格
-            var (barW, gap) = BarLayout(Bounds.Width, values.Count);
+            var (barW, gap) = BarLayout(Bounds.Width, count);
             if (barW <= 0) return;
             idx = (int)Math.Round((p.X - barW / 2) / (barW + gap));
         }
         else
         {
-            idx = (int)Math.Round((p.X - PadL) / plotW * (values.Count - 1));
+            idx = (int)Math.Round((p.X - PadL) / plotW * (count - 1));
         }
-        idx = Math.Clamp(idx, 0, values.Count - 1);
+        idx = Math.Clamp(idx, 0, count - 1);
         if (idx != _hoverIndex)
         {
             _hoverIndex = idx;
@@ -964,6 +1016,383 @@ public class TrendChart : Control, ICustomHitTest
         return Math.Sqrt(dx * dx + dy * dy);
     }
 
+    /// <summary>多线叠加：共用值域画几条曲线，底部给图例留一条带子。</summary>
+    private void RenderMulti(DrawingContext context, IReadOnlyList<TrendSeries> series, double width, double height)
+    {
+        var count = 0;
+        foreach (var s in series) count = Math.Max(count, s.Values.Count);
+        if (count < 2) return;
+
+        var legend = LayoutLegend(series, width);
+        // 图例最多占四成高度：设备特别多时宁可先只画曲线，别把图挤没
+        var legendH = legend.Rows.Count > 0 && legend.Height <= height * 0.4 ? legend.Height : 0;
+        var areaH = height - legendH;
+        if (areaH < 12)
+        {
+            areaH = height;
+            legendH = 0;
+        }
+
+        DrawGrid(context, width, areaH, 2);
+        DrawMultiCurves(context, series, count, width, areaH);
+        // 图例先画，悬停气泡压在最上层，别让图例文字穿过气泡
+        if (legendH > 0) DrawLegend(context, legend, width, areaH);
+        if (_hoverIndex >= 0) DrawHoverMulti(context, series, count, width, areaH, height);
+    }
+
+    private static (double Min, double Max) MultiRange(IReadOnlyList<TrendSeries> series)
+    {
+        var min = double.MaxValue;
+        var max = double.MinValue;
+        foreach (var s in series)
+        {
+            foreach (var v in s.Values)
+            {
+                if (double.IsNaN(v)) continue;
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        }
+        return min == double.MaxValue ? (double.NaN, double.NaN) : (min, max);
+    }
+
+    private void DrawMultiCurves(DrawingContext context, IReadOnlyList<TrendSeries> series, int count,
+        double width, double areaH)
+    {
+        var (min, max) = MultiRange(series);
+        if (double.IsNaN(min)) return;
+        Pad(ref min, ref max);
+
+        var plotW = width - PadL - PadR;
+        var plotH = areaH - PadT - PadB;
+        if (plotW <= 0 || plotH <= 0) return;
+
+        double X(int i) => PadL + plotW * i / (count - 1);
+        double Y(double v) => PadT + plotH * (1 - (v - min) / (max - min));
+        var stepPx = plotW / Math.Max(1, count - 1);
+
+        foreach (var line in series)
+        {
+            if (line.Stroke is not { } stroke) continue;
+            var values = line.Values;
+            if (values.Count < 2) continue;
+
+            var runs = new List<List<Point>>();
+            var run = new List<Point>();
+            for (var i = 0; i < values.Count && i < count; i++)
+            {
+                var v = values[i];
+                if (double.IsNaN(v))
+                {
+                    if (run.Count > 0)
+                    {
+                        runs.Add(run);
+                        run = new List<Point>();
+                    }
+                    continue;
+                }
+                run.Add(new Point(X(i), Y(v)));
+            }
+            if (run.Count > 0) runs.Add(run);
+            if (runs.Count == 0) continue;
+
+            var shape = new List<Point>(values.Count);
+            foreach (var r in runs) shape.AddRange(Soften(r, stepPx));
+            if (shape.Count == 0) continue;
+
+            var pen = new Pen(stroke, Thickness, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(shape[0], false);
+                AppendSmooth(ctx, shape);
+                ctx.EndFigure(false);
+            }
+            context.DrawGeometry(null, pen, geo);
+
+            if (!ShowEndDot) continue;
+            var end = shape[^1];
+            if (TryColor(stroke) is { } color)
+            {
+                context.DrawEllipse(new SolidColorBrush(Color.FromArgb(32, color.R, color.G, color.B)),
+                    null, end, 4.8, 4.8);
+            }
+            context.DrawEllipse(stroke, null, end, 2.5, 2.5);
+        }
+    }
+
+    private const double LegendFontSize = 10.5;
+    private const double LegendRowHeight = 16;
+    private const double LegendDot = 6;
+    private const double LegendDotGap = 4.5;
+    private const double LegendItemGap = 12;
+    private const double LegendTopPad = 3;
+
+    private sealed record LegendItem(string Name, IBrush Brush, FormattedText Text, double Width);
+
+    private sealed record LegendRow(IReadOnlyList<LegendItem> Items, double Width);
+
+    private sealed record LegendLayout(IReadOnlyList<LegendRow> Rows, double Height, IBrush Foreground);
+
+    private LegendLayout LayoutLegend(IReadOnlyList<TrendSeries> series, double width)
+    {
+        var fg = LegendForeground ?? TipForeground ?? Brushes.Gray;
+        var typeface = new Typeface(FontFamily.Default);
+        var maxW = Math.Max(40, width - 8);
+        var dotW = LegendDot + LegendDotGap;
+
+        var entries = new List<(string Name, IBrush Brush, double FullW, double MinW)>();
+        foreach (var s in series)
+        {
+            if (string.IsNullOrWhiteSpace(s.Name)) continue;
+            var full = MeasureLegendText(s.Name, fg, typeface);
+            var minW = MeasureLegendText(MinLegendLabel(s.Name), fg, typeface).Width;
+            entries.Add((s.Name, s.Stroke ?? fg, full.Width, Math.Min(full.Width, minW)));
+        }
+
+        var rows = new List<LegendRow>();
+        if (entries.Count > 0)
+        {
+            var gap = LegendItemGap;
+            var minTotal = entries.Count * dotW + (entries.Count - 1) * gap + entries.Sum(e => e.MinW);
+            if (minTotal <= maxW)
+            {
+                // 一排排得下（或缩掉部分字后能排下）：按需均摊可用文字宽度，长名字压成省略号，
+                // 每项至少保留两个字，不会把某一项整段吞掉或挤出画面
+                var textBudget = maxW - entries.Count * dotW - (entries.Count - 1) * gap;
+                var alloc = AllocateLegendText(
+                    entries.Select(e => e.FullW).ToArray(),
+                    entries.Select(e => e.MinW).ToArray(),
+                    Math.Max(0, textBudget));
+                var items = new List<LegendItem>(entries.Count);
+                var rowW = 0.0;
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    var text = FitLegendText(entries[i].Name, alloc[i], fg, typeface);
+                    var itemW = dotW + text.Width;
+                    items.Add(new LegendItem(entries[i].Name, entries[i].Brush, text, itemW));
+                    rowW += itemW + (i > 0 ? gap : 0);
+                }
+                rows.Add(new LegendRow(items, rowW));
+            }
+            else
+            {
+                // 设备太多：分成多排，每一项仍按行宽截断，至少保留一两个字
+                var row = new List<LegendItem>();
+                var rowW = 0.0;
+                foreach (var e in entries)
+                {
+                    var text = FitLegendText(e.Name, Math.Max(0, maxW - dotW), fg, typeface);
+                    var itemW = dotW + text.Width;
+                    var addW = row.Count == 0 ? itemW : LegendItemGap + itemW;
+                    if (row.Count > 0 && rowW + addW > maxW)
+                    {
+                        rows.Add(new LegendRow(row, rowW));
+                        row = new List<LegendItem>();
+                        rowW = 0;
+                        addW = itemW;
+                    }
+                    row.Add(new LegendItem(e.Name, e.Brush, text, itemW));
+                    rowW += addW;
+                }
+                if (row.Count > 0) rows.Add(new LegendRow(row, rowW));
+            }
+        }
+
+        var height = rows.Count == 0 ? 0 : LegendTopPad + rows.Count * LegendRowHeight;
+        return new LegendLayout(rows, height, fg);
+    }
+
+    /// <summary>悬停辅助竖虚线：比网格线明显一档，深浅主题都看得清。</summary>
+    private Pen HoverGuidePen(IBrush? fallback)
+    {
+        var c = TryColor(LegendForeground)
+            ?? TryColor(TipForeground)
+            ?? TryColor(fallback)
+            ?? Colors.Gray;
+        return new Pen(new SolidColorBrush(Color.FromArgb(110, c.R, c.G, c.B)), 1,
+            dashStyle: new DashStyle(new double[] { 3, 3 }, 0));
+    }
+
+    /// <summary>气泡放在指针旁边：偏左就放右边、偏右就放左边，放不下再翻到另一侧。</summary>
+    private static double TooltipLeft(double anchorX, double tw, double width)
+    {
+        const double offset = 12;
+        var preferRight = anchorX < width / 2;
+        var left = preferRight ? anchorX + offset : anchorX - offset - tw;
+        if (left < 0 || left + tw > width)
+            left = preferRight ? anchorX - offset - tw : anchorX + offset;
+        return Math.Clamp(left, 0, Math.Max(0, width - tw));
+    }
+
+    private static FormattedText MeasureLegendText(string text, IBrush fg, Typeface typeface) =>
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, LegendFontSize, fg);
+
+    /// <summary>图例最少留的字：最多两个字再加省略号；短名字本来就不长就直接全留。</summary>
+    private static string MinLegendLabel(string name) =>
+        name.Length <= 2 ? name : name[..2] + "…";
+
+    /// <summary>把一条图例文字压进 maxWidth：放不下时截断并补省略号，但至少保留两个字。</summary>
+    private static FormattedText FitLegendText(string name, double maxWidth, IBrush fg, Typeface typeface)
+    {
+        var full = MeasureLegendText(name, fg, typeface);
+        if (full.Width <= maxWidth + 0.01 || name.Length <= 2) return full;
+
+        var keep = 2;
+        for (var k = name.Length - 1; k > 2; k--)
+        {
+            if (MeasureLegendText(name[..k] + "…", fg, typeface).Width <= maxWidth)
+            {
+                keep = k;
+                break;
+            }
+        }
+        return MeasureLegendText(name[..keep] + "…", fg, typeface);
+    }
+
+    /// <summary>把可用文字宽度均摊给各条图例：短名字按原宽拿走，剩下的再均给长名字。</summary>
+    private static double[] AllocateLegendText(double[] fullW, double[] minW, double budget)
+    {
+        var n = fullW.Length;
+        var alloc = new double[n];
+        var remaining = budget;
+        var open = new List<int>(n);
+        for (var i = 0; i < n; i++) open.Add(i);
+
+        while (open.Count > 0)
+        {
+            var share = remaining / open.Count;
+            var satisfied = new List<int>();
+            foreach (var i in open)
+                if (fullW[i] <= share) satisfied.Add(i);
+
+            if (satisfied.Count == 0)
+            {
+                foreach (var i in open) alloc[i] = Math.Max(minW[i], share);
+                break;
+            }
+
+            foreach (var i in satisfied)
+            {
+                alloc[i] = fullW[i];
+                remaining -= fullW[i];
+            }
+            open.RemoveAll(i => satisfied.Contains(i));
+        }
+
+        for (var i = 0; i < n; i++) alloc[i] = Math.Max(alloc[i], minW[i]);
+        return alloc;
+    }
+
+    private static void DrawLegend(DrawingContext context, LegendLayout legend, double width, double top)
+    {
+        for (var r = 0; r < legend.Rows.Count; r++)
+        {
+            var row = legend.Rows[r];
+            var x = Math.Max(0, (width - row.Width) / 2);
+            var rowTop = top + LegendTopPad + r * LegendRowHeight;
+            var cy = rowTop + LegendRowHeight / 2;
+            foreach (var item in row.Items)
+            {
+                context.DrawEllipse(item.Brush, null, new Point(x + LegendDot / 2, cy), LegendDot / 2, LegendDot / 2);
+                context.DrawText(item.Text, new Point(x + LegendDot + LegendDotGap, cy - item.Text.Height / 2));
+                x += item.Width + LegendItemGap;
+            }
+        }
+    }
+
+    private void DrawHoverMulti(DrawingContext context, IReadOnlyList<TrendSeries> series, int count,
+        double width, double areaH, double totalH)
+    {
+        var idx = _hoverIndex;
+        if (idx < 0 || idx >= count) return;
+        var plotW = width - PadL - PadR;
+        var plotH = areaH - PadT - PadB;
+        if (plotW <= 0 || plotH <= 0) return;
+
+        var (min, max) = MultiRange(series);
+        if (double.IsNaN(min)) return;
+        Pad(ref min, ref max);
+
+        var x = PadL + plotW * idx / (count - 1);
+        var guidePen = HoverGuidePen(series[0].Stroke);
+
+        var entries = new List<(string Name, double Value, IBrush Brush)>();
+        var points = new List<(double Y, IBrush Brush)>();
+        foreach (var s in series)
+        {
+            var v = idx < s.Values.Count ? s.Values[idx] : double.NaN;
+            if (double.IsNaN(v)) continue;
+            var y = PadT + plotH * (1 - (v - min) / (max - min));
+            var brush = s.Stroke ?? Brushes.Gray;
+            // 每条线从自己的落点往左右拉一条同色辅助虚线，方便横向对刻度看数值
+            if (TryColor(brush) is { } c)
+            {
+                var hpen = new Pen(new SolidColorBrush(Color.FromArgb(74, c.R, c.G, c.B)),
+                    1, dashStyle: new DashStyle(new double[] { 3, 3 }, 0));
+                context.DrawLine(hpen, new Point(PadL, y), new Point(width - PadR, y));
+            }
+            points.Add((y, brush));
+            entries.Add((s.Name, v, brush));
+        }
+        context.DrawLine(guidePen, new Point(x, PadT), new Point(x, PadT + plotH));
+        foreach (var (y, brush) in points)
+        {
+            if (TryColor(brush) is { } c)
+            {
+                context.DrawEllipse(new SolidColorBrush(Color.FromArgb(45, c.R, c.G, c.B)),
+                    null, new Point(x, y), 5.5, 5.5);
+            }
+            context.DrawEllipse(brush, null, new Point(x, y), 2.6, 2.6);
+        }
+        entries.Sort((a, b) => b.Value.CompareTo(a.Value));
+
+        var fg = TipForeground ?? Brushes.White;
+        var typeface = new Typeface(FontFamily.Default);
+        var timeFt = new FormattedText($"{TimeLabel(idx, count)}" + (entries.Count == 0 ? "  无采样" : ""),
+            CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, 10.5, fg);
+        var lineH = Math.Max(13.0, timeFt.Height + 1);
+        var rows = new List<(FormattedText Text, IBrush Brush)>();
+        var contentW = timeFt.Width;
+        foreach (var e in entries)
+        {
+            var ft = new FormattedText($"{e.Name}  {ValueLabel(e.Value)}", CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight, typeface, 10.5, fg);
+            rows.Add((ft, e.Brush));
+            contentW = Math.Max(contentW, ft.Width + 9);
+        }
+
+        const double padX = 8, padY = 5;
+        var tw = contentW + padX * 2;
+        var th = padY * 2 + timeFt.Height + (rows.Count > 0 ? rows.Count * lineH + 2 : 0);
+        // 气泡放到指针旁边而不是正压住落点，竖向辅助虚线才不会被挡掉
+        var left = TooltipLeft(x, tw, width);
+
+        // 气泡挨着最高的那个落点放，压到地方就翻到另一侧
+        var anchorY = PadT + plotH / 2;
+        foreach (var s in series)
+        {
+            var v = idx < s.Values.Count ? s.Values[idx] : double.NaN;
+            if (double.IsNaN(v)) continue;
+            anchorY = Math.Min(anchorY, PadT + plotH * (1 - (v - min) / (max - min)));
+        }
+        var top = anchorY - th - 8;
+        if (top < 0) top = anchorY + 8;
+        top = Math.Clamp(top, 0, Math.Max(0, totalH - th));
+
+        DrawTooltipBox(context, new Rect(left, top, tw, th), 8);
+        var textY = top + padY;
+        context.DrawText(timeFt, new Point(left + padX, textY));
+        textY += timeFt.Height + 2;
+        foreach (var (text, brush) in rows)
+        {
+            const double dotR = 2.6;
+            context.DrawEllipse(brush, null, new Point(left + padX + dotR, textY + text.Height / 2), dotR, dotR);
+            context.DrawText(text, new Point(left + padX + 9, textY));
+            textY += lineH;
+        }
+    }
+
     /// <summary>悬停读数：竖向虚线 + 落点光点 + 一枚跟着位置走的小气泡（时间 + 数值）。</summary>
     private void DrawHover(DrawingContext context, IReadOnlyList<double> values, IBrush stroke,
         double width, double height)
@@ -1006,12 +1435,17 @@ public class TrendChart : Control, ICustomHitTest
             }
         }
 
-        var guide = GridBrush ?? stroke;
-        var pen = new Pen(guide, 1, dashStyle: new DashStyle(new double[] { 3, 3 }, 0));
-        context.DrawLine(pen, new Point(x, PadT), new Point(x, PadT + plotH));
+        var guidePen = HoverGuidePen(stroke);
+        context.DrawLine(guidePen, new Point(x, PadT), new Point(x, PadT + plotH));
 
         if (!double.IsNaN(y))
         {
+            if (TryColor(stroke) is { } hc)
+            {
+                var hpen = new Pen(new SolidColorBrush(Color.FromArgb(74, hc.R, hc.G, hc.B)),
+                    1, dashStyle: new DashStyle(new double[] { 3, 3 }, 0));
+                context.DrawLine(hpen, new Point(PadL, y), new Point(width - PadR, y));
+            }
             if (TryColor(stroke) is { } c)
                 context.DrawEllipse(new SolidColorBrush(Color.FromArgb(45, c.R, c.G, c.B)),
                     null, new Point(x, y), 5.5, 5.5);
@@ -1028,13 +1462,13 @@ public class TrendChart : Control, ICustomHitTest
 
         var tw = ft.Width + 14;
         var th = ft.Height + 8;
-        var left = Math.Clamp(x - tw / 2, 0, Math.Max(0, width - tw));
+        var left = TooltipLeft(x, tw, width);
         var top = double.IsNaN(y) ? PadT : y - th - 8;
         if (top < 0) top = (double.IsNaN(y) ? PadT : y + 8);
         top = Math.Clamp(top, 0, Math.Max(0, height - th));
 
         var rect = new Rect(left, top, tw, th);
-        FillRoundRect(context, TipBackground ?? DefaultTipBg, rect, 6);
+        DrawTooltipBox(context, rect, 8);
         context.DrawText(ft, new Point(left + 7, top + 4));
     }
 
@@ -1067,6 +1501,12 @@ public class TrendChart : Control, ICustomHitTest
 
     private static void FillRoundRect(DrawingContext ctx, IBrush brush, Rect rect, double r)
     {
+        ctx.DrawGeometry(brush, null, RoundRectGeometry(rect, r));
+    }
+
+    private static StreamGeometry RoundRectGeometry(Rect rect, double r)
+    {
+        r = Math.Min(r, Math.Min(rect.Width, rect.Height) / 2);
         var geo = new StreamGeometry();
         using (var g = geo.Open())
         {
@@ -1081,7 +1521,38 @@ public class TrendChart : Control, ICustomHitTest
             g.QuadraticBezierTo(new Point(rect.X, rect.Y), new Point(rect.X + r, rect.Y));
             g.EndFigure(true);
         }
-        ctx.DrawGeometry(brush, null, geo);
+        return geo;
+    }
+
+    /// <summary>
+    /// 悬停气泡：卡面半透明底压成不透明，再补一圈细描边和一点落影，
+    /// 叠在曲线上或浅色卡上都能看清边界；四角固定圆角，不会出现直角方块。
+    /// </summary>
+    private void DrawTooltipBox(DrawingContext ctx, Rect rect, double radius)
+    {
+        var bg = OpaqueBrush(TipBackground ?? DefaultTipBg);
+        var fg = TryColor(TipForeground);
+        var borderColor = fg is { } c
+            ? Color.FromArgb(38, c.R, c.G, c.B)
+            : Color.FromArgb(38, 255, 255, 255);
+
+        // 两档淡落影，贴着底边往下压一点，浅色白底上也能看出气泡轮廓
+        ctx.DrawGeometry(new SolidColorBrush(Color.FromArgb(22, 0, 0, 0)), null,
+            RoundRectGeometry(new Rect(rect.X, rect.Y + 2.5, rect.Width, rect.Height), radius));
+        ctx.DrawGeometry(new SolidColorBrush(Color.FromArgb(16, 0, 0, 0)), null,
+            RoundRectGeometry(new Rect(rect.X, rect.Y + 1, rect.Width, rect.Height), radius));
+
+        ctx.DrawGeometry(bg, new Pen(new SolidColorBrush(borderColor), 1), RoundRectGeometry(rect, radius));
+    }
+
+    private static IBrush OpaqueBrush(IBrush source)
+    {
+        if (source is ISolidColorBrush s)
+        {
+            var c = s.Color;
+            return new SolidColorBrush(Color.FromArgb(255, c.R, c.G, c.B));
+        }
+        return new SolidColorBrush(Color.FromRgb(22, 26, 36));
     }
 
     private static readonly IBrush DefaultTipBg = new SolidColorBrush(Color.FromArgb(235, 22, 26, 36));

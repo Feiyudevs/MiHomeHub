@@ -45,7 +45,4 @@ public sealed partial class HotkeyItemVm : ObservableObject
 
     /// <summary>缺失标记的文案：全部找不到「不可用」，只缺一部分「部分不可用」。</summary>
     [ObservableProperty] private string _missingText = "不可用";
-
-    /// <summary>删除二次确认态：第一次点只切到这个状态，3 秒内再点才真删。</summary>
-    [ObservableProperty] private bool _isConfirmingDelete;
 }

@@ -38,6 +38,25 @@ public class CameraLiveRouteTests
     }
 
     [Fact]
+    public void LearnedRouteWinsOnTheSameNetwork()
+    {
+        Assert.Equal(CameraLiveRoute.Relay,
+            CameraLiveRouting.Select(false, sameLan: false, preferred: CameraLiveRoute.Relay));
+        Assert.Equal(CameraLiveRoute.Punch,
+            CameraLiveRouting.Select(false, sameLan: false, preferred: CameraLiveRoute.Punch));
+        Assert.Equal(CameraLiveRoute.Punch,
+            CameraLiveRouting.Select(false, sameLan: false, relayAvailable: false, preferred: CameraLiveRoute.Relay));
+        // 同网段仍先直连；已知直连没出画（cloudFallback/skipLan）时才按历史线路走云端。
+        Assert.Equal(CameraLiveRoute.QuickLan,
+            CameraLiveRouting.Select(false, sameLan: true, preferred: CameraLiveRoute.Relay));
+        Assert.Equal(CameraLiveRoute.Relay,
+            CameraLiveRouting.Select(false, sameLan: true, cloudFallback: true, preferred: CameraLiveRoute.Relay));
+        // 自检的强制线路仍优先于历史偏好。
+        Assert.Equal(CameraLiveRoute.Punch,
+            CameraLiveRouting.Select(false, sameLan: false, probe: CameraLiveRoute.Punch, preferred: CameraLiveRoute.Relay));
+    }
+
+    [Fact]
     public void RelayFallbackOnlyAppliesWhenRemoteMediaIsAllowed()
     {
         Assert.Equal(CameraLiveRoute.Relay, CameraLiveRouting.Select(false, true, true, true));

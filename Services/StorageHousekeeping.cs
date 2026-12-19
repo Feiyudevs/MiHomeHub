@@ -129,6 +129,8 @@ internal static class StorageHousekeeping
         {
             try
             {
+                // 刚建出来的空目录（例如探针正在写它）先别动，等过期了再清
+                if (Directory.GetLastWriteTimeUtc(sub) >= cutoff) continue;
                 if (!Directory.EnumerateFileSystemEntries(sub).Any()) Directory.Delete(sub);
             }
             catch

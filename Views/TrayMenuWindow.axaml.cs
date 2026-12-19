@@ -84,10 +84,8 @@ public partial class TrayMenuWindow : Window
     /// </summary>
     private bool _preferPinned;
 
-    public event Action? ShowMainRequested;
     public event Action? OpenCameraWallRequested;
     public event Action? ToggleDesktopWidgetsRequested;
-    public event Action? ToggleThemeRequested;
     public event Action? OpenSettingsRequested;
 
     /// <summary>隐私锁定：收起菜单并立刻锁定（只在设过密码时才有这一项）。</summary>
@@ -352,9 +350,7 @@ public partial class TrayMenuWindow : Window
         _pinned = false;
         UpdatePinVisual();
         // 先刷文案（「显示/隐藏桌面组件」这类字宽不同），再按内容定高度，最后才贴边
-        RefreshThemeEntry();
         RefreshDesktopEntry();
-        RefreshToastEntry();
         ApplyQuickLayout();
         FitToContent();
         DesktopLog.Write($"[traymenu] height={Height} media={_vm.TrayMediaSlot}");
@@ -371,14 +367,6 @@ public partial class TrayMenuWindow : Window
         Dispatcher.UIThread.Post(PlayAppear, DispatcherPriority.Render);
     }
 
-    private void RefreshThemeEntry()
-    {
-        var light = ThemeStore.IsLight;
-        ThemeText.Text = light ? "切换深色主题" : "切换浅色主题";
-        SunIcon.IsVisible = !light;
-        MoonIcon.IsVisible = light;
-    }
-
     /// <summary>菜单项按此刻桌面上的真实状态显示：看得见就是「隐藏」，看不见就是「显示」。</summary>
     private void RefreshDesktopEntry()
     {
@@ -386,9 +374,6 @@ public partial class TrayMenuWindow : Window
         var visible = DesktopHost.WidgetsVisible;
         DesktopText.Text = visible ? "隐藏桌面组件" : "显示桌面组件";
     }
-
-    /// <summary>「关闭全部提示」：屏幕上一张提示都没有时置灰，免得点了没反应像点坏了。</summary>
-    private void RefreshToastEntry() => ClearToastsItem.IsEnabled = HotkeyToast.HasAny;
 
     /// <summary>
     /// 把卡片拨回收起态（透明度 0、缩放 0.94、下沉 8）。这一步要关掉过渡再写值，
@@ -608,12 +593,6 @@ public partial class TrayMenuWindow : Window
         Dismiss();
     }
 
-    private void OnShowMainClick(object? sender, RoutedEventArgs e)
-    {
-        Dismiss();
-        ShowMainRequested?.Invoke();
-    }
-
     private void OnOpenCameraWallClick(object? sender, RoutedEventArgs e)
     {
         Dismiss();
@@ -651,24 +630,6 @@ public partial class TrayMenuWindow : Window
         FitToContent();
         if (_pinned) ClampPinned();
         else if (_screen is not null) PlaceNear(_screen, _anchor);
-    }
-
-    /// <summary>
-    /// 「切换主题」：菜单不收起，当场换色。
-    /// 主题一换整个窗口的 DynamicResource 都会跟着重算，菜单留在原地才能看见这一下的效果；
-    /// 收起的话用户只看到菜单消失、以为没点上。收起后下次右键也是新主题。
-    /// </summary>
-    private void OnToggleThemeClick(object? sender, RoutedEventArgs e)
-    {
-        ToggleThemeRequested?.Invoke();
-        RefreshThemeEntry();
-    }
-
-    /// <summary>右键托盘里的「关闭全部提示」：先收起菜单，再把桌上那叠提示一起收掉。</summary>
-    private void OnClearToastsClick(object? sender, RoutedEventArgs e)
-    {
-        Dismiss();
-        HotkeyToast.CloseAll();
     }
 
     private void OnRestartClick(object? sender, RoutedEventArgs e)
@@ -758,9 +719,7 @@ public partial class TrayMenuWindow : Window
         _screen = screen;
         UpdatePinVisual();
         // 与弹层同一个顺序：先刷文案，再按内容定高，最后才落位，避免第一帧尺寸不对
-        RefreshThemeEntry();
         RefreshDesktopEntry();
-        RefreshToastEntry();
         ApplyQuickLayout();
         FitToContent();
 
@@ -804,10 +763,9 @@ public partial class TrayMenuWindow : Window
         DesktopLog.Write("[quickcenter] popup → pinned in place");
     }
 
-    /// <summary>钉住按钮的副标题与光标：钉住后才把标题行变成拖动把手。</summary>
+    /// <summary>钉住按钮的提示与光标：钉住后才把标题行变成拖动把手。</summary>
     private void UpdatePinVisual()
     {
-        PinText.Text = _pinned ? "已钉住" : "钉住";
         ToolTip.SetTip(PinBtn, _pinned ? "取消钉住，收回托盘菜单" : "钉住为独立面板，切走也不收起");
         PinBtn.Classes.Set("on", _pinned);
         MenuTitle.Cursor = _pinned ? MoveCursor : null;

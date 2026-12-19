@@ -93,6 +93,50 @@ public class DeviceActionKeyTests
     }
     """;
 
+    /// <summary>第三方插座：主开关、充电保护、指示灯、循环几个服务的可写布尔属性都译成「开关」。</summary>
+    private const string PlugMultiSwitchSpec = """
+    {
+      "services": [
+        {
+          "iid": 2,
+          "type": "urn:miot-spec-v2:service:switch:0000780D:test:1",
+          "comment": "Switch",
+          "properties": [
+            { "iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:test:1",
+              "comment": "开关", "format": "bool", "access": ["read", "write"] }
+          ]
+        },
+        {
+          "iid": 4,
+          "type": "urn:miot-spec-v2:service:charging-protection:0000780D:test:1",
+          "comment": "Charging Protection",
+          "properties": [
+            { "iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:test:1",
+              "comment": "开关", "format": "bool", "access": ["read", "write"] }
+          ]
+        },
+        {
+          "iid": 13,
+          "type": "urn:miot-spec-v2:service:indicator-light:0000780D:test:1",
+          "comment": "Indicator Light",
+          "properties": [
+            { "iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:test:1",
+              "comment": "开关", "format": "bool", "access": ["read", "write"] }
+          ]
+        },
+        {
+          "iid": 5,
+          "type": "urn:miot-spec-v2:service:cycle:0000780D:test:1",
+          "comment": "Cycle",
+          "properties": [
+            { "iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:test:1",
+              "comment": "开关", "format": "bool", "access": ["read", "write"] }
+          ]
+        }
+      ]
+    }
+    """;
+
     private static DeviceSpec Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -202,6 +246,68 @@ public class DeviceActionKeyTests
 
         Assert.Equal("左键 打开", item.ActionText);
         Assert.Equal("左键 开关", item.Title);
+    }
+
+    [Fact]
+    public void Duplicate_switch_properties_are_prefixed_with_service_name()
+    {
+        var spec = Parse(PlugMultiSwitchSpec);
+
+        var displays = DeviceActionKeys.WritablePropertyDisplays(spec);
+
+        Assert.Equal("电源 开关", displays.Single(d => d.Prop.Siid == 2).Name);
+        Assert.Equal("充电保护 开关", displays.Single(d => d.Prop.Siid == 4).Name);
+        Assert.Equal("指示灯 开关", displays.Single(d => d.Prop.Siid == 13).Name);
+        Assert.Equal("循环 开关", displays.Single(d => d.Prop.Siid == 5).Name);
+        Assert.All(displays, d => Assert.True(d.Qualified));
+        Assert.Equal(displays.Count, displays.Select(d => d.Name).Distinct().Count());
+    }
+
+    [Fact]
+    public void Unique_property_names_are_left_alone()
+    {
+        var spec = Parse(SingleKeySpec);
+
+        var displays = DeviceActionKeys.WritablePropertyDisplays(spec);
+
+        var only = Assert.Single(displays);
+        Assert.Equal("开关", only.Name);
+        Assert.False(only.Qualified);
+    }
+
+    [Fact]
+    public void Qualified_bool_property_keeps_its_context_in_action_text()
+    {
+        var prop = new SpecPropertyDef
+        {
+            Siid = 4,
+            Piid = 1,
+            Name = "on",
+            Desc = "开关",
+            ServiceName = "charging-protection",
+            ServiceDesc = "充电保护",
+            Format = "bool",
+            Readable = true,
+            Writable = true
+        };
+        var node = new JsonObject { ["siid"] = 4, ["piid"] = 1, ["value"] = true };
+
+        var item = SceneActionEditItem.Create(node, "暖脚插座", prop, propDisplayName: "充电保护 开关");
+
+        Assert.Equal("充电保护 打开", item.ActionText);
+        Assert.Equal("充电保护 开关", item.Title);
+
+        var timer = new HomeTimerAction
+        {
+            Did = "1000107",
+            DeviceName = "暖脚插座",
+            Siid = 4,
+            Piid = 1,
+            PropName = "充电保护 开关",
+            Kind = "bool",
+            BoolValue = false
+        };
+        Assert.Equal("充电保护 关闭", timer.ActionText);
     }
 
     [Fact]

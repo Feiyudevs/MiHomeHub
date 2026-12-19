@@ -33,6 +33,10 @@ public sealed class FloorPlanScene
 
     /// <summary>纯文字房间名：只用于显示，不参与分区 / 地面 / 归属计算。</summary>
     public List<RoomLabelSpec> Labels { get; } = new();
+    /// <summary>户型编辑器划出的房间区域（矩形，米），同一房间可有多块。</summary>
+    public List<RoomAreaSpec> RoomAreas { get; } = new();
+    /// <summary>房间样式：显示名称（3D 房间文字）与配色，按真实房间名对应。</summary>
+    public List<RoomStyleSpec> RoomStyles { get; } = new();
     public List<WallSpec> Walls { get; } = new();
     public List<FurnitureSpec> Furniture { get; } = new();
     public List<DeviceSpec> Devices { get; } = new();
@@ -48,6 +52,10 @@ public enum FloorPattern
 }
 
 public sealed record RoomLabelSpec(string Id, string Text, double X, double Y);
+/// <summary>编辑器划出的房间区域：Points 是整体轮廓多边形（有它时优先用）；X/Y/W/H 是包围盒，兼容旧数据。</summary>
+public sealed record RoomAreaSpec(string Id, string Name, double X, double Y, double W, double H, Point2[]? Points = null);
+/// <summary>房间的展示样式：DisplayName 是 3D 模型上显示的文字（空 = 用真实房间名），Color 是分配到的颜色。</summary>
+public sealed record RoomStyleSpec(string Name, string DisplayName, string Color);
 
 public sealed record RoomSpec(
     string Id,
@@ -79,7 +87,9 @@ public sealed record OpeningSpec(
     double Top,
     OpeningKind Kind,
     bool IsMainDoor = false,
-    string? WindowStyle = null);
+    string? WindowStyle = null,
+    bool? HasCurtain = null,
+    bool? CurtainFullWall = null);
 
 public sealed record WallSpec(
     bool AlongX,
@@ -170,6 +180,8 @@ public enum FurnitureKind
     Sideboard,
     /// <summary>鞋柜：玄关靠墙的薄柜，柜体底下悬空一段放常穿鞋。</summary>
     ShoeCabinet,
+    /// <summary>吸顶灯：贴顶安装的简约吸顶灯，圆形 / 方形两种造型，面板里切换。</summary>
+    CeilingLamp,
     /// <summary>洞洞板：挂墙的穿孔薄板，孔里插挂钩；可选边框一圈灯带。</summary>
     Pegboard,
     /// <summary>扫地机基站：靠墙的底座 + 立柱，扫地机停在上面。</summary>
@@ -217,6 +229,9 @@ public sealed record FurnitureSpec(
 
     /// <summary>洞洞板板面颜色：false = 白色，true = 黑色。</summary>
     public bool DarkBoard { get; init; }
+
+    /// <summary>吸顶灯造型：false = 圆形，true = 方形。只对吸顶灯有效。</summary>
+    public bool SquareLamp { get; init; }
 
     /// <summary>家具配色：Brown / Black / White / Gray（缺省 = Gray）。</summary>
     public string Tone { get; init; } = "Gray";
@@ -357,6 +372,9 @@ public sealed class DeviceSpec
 
     /// <summary>控制器挂靠的家具 Id（家具旁边的设备控制按钮）；空 = 独立控制器。</summary>
     public string HostFurnitureId { get; init; } = "";
+
+    /// <summary>快捷面板自定义控件；空 = 按绑定设备的品类自动铺默认面板。</summary>
+    public List<FloorPlanDocument.DevicePanelItem> PanelItems { get; init; } = new();
 }
 
 /// <summary>

@@ -18,7 +18,6 @@
         RenderOptions.TextRenderingMode="Antialias">
 
     <Window.Resources>
-        <PathGeometry x:Key="GeoEye">M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z</PathGeometry>
         <PathGeometry x:Key="GeoPower">M18.36 6.64a9 9 0 1 1-12.73 0 M12 2v10</PathGeometry>
         <PathGeometry x:Key="GeoRestart">M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5</PathGeometry>
         <!-- 排版按钮：一整块 = 单列，两块 = 双列（画的是「现在是什么」，提示里说清点一下会变成什么） -->
@@ -59,7 +58,7 @@
             <Setter Property="FontSize" Value="13.5" />
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <!-- 禁用项（目前只有「关闭全部提示」在没提示可关时）：整行压暗，别让用户以为点了没反应 -->
+        <!-- 禁用项：整行压暗，别让用户以为点了没反应 -->
         <Style Selector="Button.TrayItem:disabled">
             <Setter Property="Opacity" Value="0.45" />
         </Style>
@@ -286,23 +285,32 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="False" />
-            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.16" />
-                </Transitions>
-            </Setter>
+            <!-- 静息用中性轻底（与主窗口抬升按钮同一档），深色下是比面板亮一丝的灰，
+                 不再叠一整块半透紫白（合成后偏灰紫，像禁用态）。
+                 悬停走固定色覆盖层、只过渡透明度，避免从中性底直接插值到紫色时中途发灰 -->
+            <Setter Property="Background" Value="{DynamicResource RaisedBtnBrush}" />
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border Name="Bd" CornerRadius="8" Background="{TemplateBinding Background}">
-                        <ContentPresenter Content="{TemplateBinding Content}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="8" IsHitTestVisible="False"
+                                    Background="{DynamicResource SelBgHoverBrush}" Opacity="0">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
                     </Border>
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Button.QuickAdd:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        <Style Selector="Button.QuickAdd:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Button.QuickAdd Path">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
@@ -320,27 +328,34 @@
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="Background" Value="{DynamicResource AccentSoft2Brush}" />
+            <!-- 与 QuickAdd 同一套：静息中性轻底，悬停固定色覆盖层只过渡透明度 -->
+            <Setter Property="Background" Value="{DynamicResource RaisedBtnBrush}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Focusable" Value="False" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.16" />
-                </Transitions>
-            </Setter>
             <Setter Property="Template">
                 <ControlTemplate>
                     <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
-                            Background="{TemplateBinding Background}"
-                            Padding="{TemplateBinding Padding}">
-                        <ContentPresenter Content="{TemplateBinding Content}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            Background="{TemplateBinding Background}">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="{TemplateBinding CornerRadius}"
+                                    IsHitTestVisible="False"
+                                    Background="{DynamicResource SelBgHoverBrush}" Opacity="0">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.16" />
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
                     </Border>
                 </ControlTemplate>
             </Setter>
         </Style>
-        <Style Selector="Button.QuickGroup:pointerover /template/ Border#Bd">
-            <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
+        <Style Selector="Button.QuickGroup:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="1" />
         </Style>
         <Style Selector="Button.QuickGroup Path">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
@@ -452,18 +467,27 @@
         <Style Selector="Button.QuickEdit.ok:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource PrimaryBtnBrush}" />
         </Style>
-        <!-- 「钉住」文字按钮：钉住后底色常亮、字翻白，一眼能看出现在是独立面板 -->
+        <!-- 「钉住」图钉按钮：钉住后底色常亮、图标翻白，一眼能看出现在是独立面板 -->
         <Style Selector="Button.Pin">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
             <Setter Property="Padding" Value="0" />
         </Style>
-        <Style Selector="Button.Pin:pointerover TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        <!-- 图钉是描边图形，不写 Stroke 就什么都不出：静息给次级灰，悬停 / 钉住后翻白 -->
+        <Style Selector="Button.Pin Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+        </Style>
+        <Style Selector="Button.Pin:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
         </Style>
         <Style Selector="Button.Pin.on /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource SelBgHoverBrush}" />
         </Style>
-        <Style Selector="Button.Pin.on TextBlock">
-            <Setter Property="Foreground" Value="{DynamicResource SelTextBrush}" />
+        <Style Selector="Button.Pin.on Path">
+            <Setter Property="Stroke" Value="{DynamicResource SelTextBrush}" />
         </Style>
         <!-- 设备卡直接套主界面那张（ctl|DeviceCardButton.DevCard）：图标 | 名称·房间 | 电源键，
              悬停只抬起 + 底部光晕，文字颜色不动（自己那套格子是悬停翻白底、字没跟着翻，才看不见字）。
@@ -1417,11 +1441,15 @@
                                VerticalAlignment="Center"
                                PointerPressed="OnHeaderDragPressed" />
                     <Button x:Name="PinBtn" Classes="QuickAdd Pin"
-                            Width="40" Height="22" HorizontalAlignment="Right" VerticalAlignment="Center"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
                             ToolTip.Tip="钉住为独立面板，切走也不收起"
                             Click="OnPinClick">
-                        <TextBlock x:Name="PinText" Text="钉住" FontSize="10.5"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Viewbox Width="13" Height="13" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Panel Width="24" Height="24">
+                                <Path Data="{StaticResource GeoPin}" />
+                            </Panel>
+                        </Viewbox>
                     </Button>
                 </Panel>
 
@@ -1562,21 +1590,6 @@
                         </Border.RenderTransform>
                     </Border>
                     <StackPanel Spacing="1">
-                        <Button Classes="TrayItem" Click="OnShowMainClick">
-                            <Grid ColumnDefinitions="20,*">
-                                <Border Width="20" Height="40" Grid.Column="0">
-                                    <!-- eye 几何包围盒是 20x14 的扁盒，Uniform 拉伸后渲染中心比文字中心高 ~1.5px，用位移补偿 -->
-                                    <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Data="{StaticResource GeoEye}">
-                                        <Path.RenderTransform>
-                                            <TranslateTransform Y="1.5" />
-                                        </Path.RenderTransform>
-                                    </Path>
-                                </Border>
-                                <TextBlock Grid.Column="1" Text="显示主界面" Margin="6,0,0,0" />
-                            </Grid>
-                        </Button>
-
                         <Button Classes="TrayItem" Click="OnOpenCameraWallClick">
                             <Grid ColumnDefinitions="20,*">
                                 <Border Width="20" Height="40" Grid.Column="0">
@@ -1626,31 +1639,6 @@
                                           Data="{StaticResource GeoTray}" />
                                 </Border>
                                 <TextBlock Grid.Column="1" x:Name="QuickText" Text="隐藏托盘组件中心" Margin="6,0,0,0" />
-                            </Grid>
-                        </Button>
-
-                        <Button Classes="TrayItem" Click="OnToggleThemeClick">
-                            <Grid ColumnDefinitions="20,*">
-                                <Border Width="20" Height="40" Grid.Column="0">
-                                    <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Path x:Name="SunIcon" Width="14" Height="14" Stretch="Uniform"
-                                              Data="{StaticResource GeoSun}" />
-                                        <Path x:Name="MoonIcon" Width="12" Height="12" Stretch="Uniform"
-                                              Data="{StaticResource GeoMoon}" />
-                                    </Panel>
-                                </Border>
-                                <TextBlock Grid.Column="1" x:Name="ThemeText" Text="切换浅色主题" Margin="6,0,0,0" />
-                            </Grid>
-                        </Button>
-
-                        <!-- 提示清空：右键托盘就能一把收掉所有桌面提示，没提示在场时置灰 -->
-                        <Button x:Name="ClearToastsItem" Classes="TrayItem" Click="OnClearToastsClick">
-                            <Grid ColumnDefinitions="20,*">
-                                <Border Width="20" Height="40" Grid.Column="0">
-                                    <Path Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                          Data="{StaticResource GeoClose}" />
-                                </Border>
-                                <TextBlock Grid.Column="1" Text="关闭全部提示" Margin="6,0,0,0" />
                             </Grid>
                         </Button>
 

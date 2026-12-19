@@ -13,7 +13,7 @@ namespace MiHomeHub.Services.CameraMedia;
 /// 解码和事件回调在后台执行，界面只接收新帧和状态变化。
 /// </summary>
 internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl, CancellationToken token,
-    bool secondLens = false)
+    bool secondLens = false, bool pinnedFirst = false, bool pinnedSecond = false)
 {
     private readonly CameraRetryBudget _budget = new();
     private CameraOpenHistory _missedFrames;
@@ -44,7 +44,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
 
     private void Run()
     {
-        var name = CameraGo2Rtc.StreamName(device.Did, secondLens);
+        var name = CameraGo2Rtc.StreamName(device.Did, secondLens, pinnedFirst, pinnedSecond);
         CameraQualitySession? quality = null;
         try
         {
@@ -54,8 +54,8 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
                 // 第一轮已经由界面登记。断流后不能直接请求旧地址，画面源可能连端口都换了。
                 if (_budget.NeedsRegistration)
                 {
-                    var ensure = CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, _missedFrames, WakingChanged)
-                        .GetAwaiter().GetResult();
+                    var ensure = CameraGo2Rtc.EnsureLiveReconnectAsync(device, token, secondLens, _missedFrames, WakingChanged,
+                        pinnedFirst, pinnedSecond).GetAwaiter().GetResult();
                     if (token.IsCancellationRequested) return;
                     if (!ensure.ok)
                     {
@@ -126,6 +126,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
         };
         // 先挂中断再开流，用户关窗时无需等完 HTTP 超时。
         using var abort = token.Register(decoder.Abort);
+        var openStarted = Environment.TickCount64;
         if (!decoder.Open(out var error))
             return (false, decoder.LastFailure, error, decoder.Diagnosis);
 
@@ -134,7 +135,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
         _decoder = decoder;
         try
         {
-            DecodeFrames(decoder, playing.Token);
+            DecodeFrames(decoder, playing.Token, openStarted);
             if (decoder.LastFailure.Kind == CameraStreamFailureKind.FirstFrame)
                 _missedFrames.Include(decoder.OpenHistory);
             else
@@ -157,7 +158,7 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
         _audio = null;
     }
 
-    private void DecodeFrames(CameraVideoDecoder decoder, CancellationToken active)
+    private void DecodeFrames(CameraVideoDecoder decoder, CancellationToken active, long openStarted)
     {
         var lan = new CameraLanProbe(value => LinkChanged(value, active));
         var bgra = new byte[Math.Max(1, decoder.Width * decoder.Height * 4)];
@@ -182,10 +183,11 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
                 frames = 0;
                 window = now;
                 BadgeChanged?.Invoke($"{w}×{h}", active);
+                RememberRoute(now - openStarted);
                 // 视频已经出帧，不能在解码线程上等 RTSP 音轨握手和数轮重试。
                 if (StartAudio is { } audio) _ = Task.Run(() => audio(audioToken), audioToken);
             }
-            lan.Tick(device.Did, device.LocalIp, secondLens);
+            lan.Tick(device.Did, device.LocalIp, secondLens, pinnedFirst, pinnedSecond);
 
             frames++;
             var elapsed = now - window;
@@ -194,6 +196,30 @@ internal sealed class CameraReconnect(MijiaDevice device, string initialBaseUrl,
             window = now;
             frames = 0;
         }
+    }
+
+    /// <summary>
+    /// 第一帧出来后在后台问画面源这一路实际走的是哪条线路（局域网 / 打洞 / 中继），
+    /// 按设备记住；只影响下次开播的选路，查不到或失败都不影响当前播放。
+    /// </summary>
+    private void RememberRoute(long elapsedMs)
+    {
+        var did = device.Did;
+        var ip = device.LocalIp;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var route = CameraGo2Rtc.ObservedRouteAsync(did, ip, secondLens, cts.Token, pinnedFirst, pinnedSecond)
+                    .GetAwaiter().GetResult();
+                if (route is { } actual) CameraRouteMemory.Remember(did, ip, actual, elapsedMs);
+            }
+            catch
+            {
+                // 记线路只是为了让下次更快，失败不影响当前播放
+            }
+        });
     }
 
     private bool WaitForRetry()

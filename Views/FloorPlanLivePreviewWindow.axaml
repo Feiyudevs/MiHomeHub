@@ -9,7 +9,7 @@
         SurfaceCornerRadius="20"
         ShadowMargin="34"
         UseShadowHost="True"
-        Background="#080D14"
+        Background="Transparent"
         WindowStartupLocation="CenterOwner">
     <!-- 户型编辑器的独立实时预览窗：就是另开一页 3D 总览（同一套顶栏 + 圆角画布），
          编辑器每改一下就推一版最新户型过来，网页原地重建且保持当前镜头不动。 -->

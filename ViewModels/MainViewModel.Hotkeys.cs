@@ -642,24 +642,11 @@ public partial class MainViewModel : ObservableObject
         ReportHotkeyRegistrationError();
     }
 
-    /// <summary>删除要二次确认：第一次只把这张卡片切成「确认删除」，3 秒内再点才真删。</summary>
-    [RelayCommand]
-    private async Task RemoveHotkey(HotkeyItemVm? item)
+    /// <summary>用户已在强确认弹窗里确认：真正删除这条快捷键（内置卡片常驻列表，不提供删除）。</summary>
+    public void RemoveHotkey(HotkeyItemVm item)
     {
-        if (item == null) return;
-
-        if (!item.IsConfirmingDelete)
-        {
-            foreach (var other in HotkeyItems) other.IsConfirmingDelete = false;
-            item.IsConfirmingDelete = true;
-            await Task.Delay(3000);
-            item.IsConfirmingDelete = false;
-            return;
-        }
-
-        var b = item.Binding;
-        // 内置卡片常驻列表，不提供删除
         if (item.IsBuiltIn) return;
+        var b = item.Binding;
         _hotkeyBindings.RemoveAll(x => x.Id == b.Id);
         PersistHotkeys();
         RebuildHotkeyItems();

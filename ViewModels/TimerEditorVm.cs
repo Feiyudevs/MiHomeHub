@@ -15,12 +15,12 @@ using MiHomeHub.Services;
 
 namespace MiHomeHub.ViewModels;
 
-/// <summary>编辑弹窗里的一条已添加动作：设备名 + 这一步做什么。</summary>
+/// <summary>编辑弹窗里的一条已添加动作：设备 / 延时 / 执行场景，标题 + 这一步做什么。</summary>
 public sealed partial class TimerActionRow : ObservableObject
 {
     public required HomeTimerAction Model { get; init; }
 
-    public string Title => Model.DeviceName;
+    public string Title => Model.DisplayTitle;
 
     public string Caption => Model.ActionText;
 
@@ -29,7 +29,7 @@ public sealed partial class TimerActionRow : ObservableObject
 }
 
 /// <summary>
-/// 「新建 / 编辑定时」弹窗的视图模型。只负责草稿与设备动作的组装，
+/// 「新建 / 编辑定时」弹窗的视图模型。只负责草稿与动作（设备 / 延时 / 执行场景）的组装，
 /// 保存后由主视图模型接管排期、持久化与执行。
 /// </summary>
 public sealed partial class TimerEditorVm : ObservableObject
@@ -42,6 +42,9 @@ public sealed partial class TimerEditorVm : ObservableObject
     /// <summary>请求宿主关窗（保存 / 取消 / 删除完成后）。</summary>
     public event Action? CloseRequested;
 
+    /// <summary>运行限制提醒是否显示：用户在智能页点掉过就一并隐藏。</summary>
+    public bool ShowRuntimeHint => !AppSettingsStore.TimerRuntimeHintDismissed;
+
     /// <summary>点动作行回填后，请求视图把下方编辑区滚进视野。</summary>
     public event Action? ActionEditRequested;
 
@@ -52,6 +55,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         _existing = existing;
         _onSave = onSave;
         _onDelete = onDelete;
+        TimerId = existing is { Id: { Length: > 0 } } ? existing.Id : Guid.NewGuid().ToString("N");
 
         ModeOptions.Add(new OptionItem { Label = "定时", Value = "clock" });
         ModeOptions.Add(new OptionItem { Label = "倒计时", Value = "countdown" });
@@ -61,7 +65,13 @@ public sealed partial class TimerEditorVm : ObservableObject
         UnitOptions.Add(new OptionItem { Label = "分钟", Value = "min" });
         UnitOptions.Add(new OptionItem { Label = "小时", Value = "hour" });
 
+        ActionTypeOptions.Add(new OptionItem { Label = "设备", Value = HomeTimerAction.TypeDevice });
+        ActionTypeOptions.Add(new OptionItem { Label = "延时", Value = HomeTimerAction.TypeDelay });
+        ActionTypeOptions.Add(new OptionItem { Label = "执行场景", Value = HomeTimerAction.TypeScene });
+        RefreshSceneOptions();
+
         _filling = true;
+        SelectedActionTypeValue = HomeTimerAction.TypeDevice;
         SelectedModeValue = "clock";
         Time = new TimeSpan(22, 0, 0);
         RepeatCode = HomeTimerSchedule.RepeatDaily;
@@ -93,9 +103,53 @@ public sealed partial class TimerEditorVm : ObservableObject
         }
         _filling = false;
 
+        CustomIcon = CustomIconStore.Get(CustomIconStore.TimerScope, TimerId);
         Actions.CollectionChanged += OnActionsChanged;
         RaiseModeFlags();
         UpdatePreview();
+    }
+
+    // ===== 图标 =====
+
+    /// <summary>定时的稳定 id：新建时在这里先生成，编辑弹窗里换的图标按它落盘。</summary>
+    public string TimerId { get; }
+
+    /// <summary>弹窗里发起的换图标请求（由 TimerEditorWindow 自己弹选择窗）。</summary>
+    public event Action<CustomIconTarget>? IconEditorRequested;
+
+    [ObservableProperty] private CustomIcon? _customIcon;
+
+    public bool HasCustomIcon => CustomIcon is not null;
+
+    /// <summary>默认时钟图标的不透明度：有自定义图标时隐到 0。</summary>
+    public double DefaultIconOpacity => HasCustomIcon ? 0 : 1;
+
+    public string TimerIconTip => HasCustomIcon ? "点一下更换图标，右键可恢复默认" : "点一下自定义图标";
+
+    partial void OnCustomIconChanged(CustomIcon? value)
+    {
+        OnPropertyChanged(nameof(HasCustomIcon));
+        OnPropertyChanged(nameof(DefaultIconOpacity));
+        OnPropertyChanged(nameof(TimerIconTip));
+    }
+
+    public void ReloadCustomIcon() =>
+        CustomIcon = CustomIconStore.Get(CustomIconStore.TimerScope, TimerId);
+
+    [RelayCommand]
+    private void EditIcon()
+    {
+        var name = (Name ?? "").Trim();
+        if (name.Length == 0) name = _existing?.DisplayName ?? "新建定时";
+        IconEditorRequested?.Invoke(new CustomIconTarget(
+            CustomIconStore.TimerScope, TimerId, $"定时图标 · {name}", FromEditor: true));
+    }
+
+    [RelayCommand]
+    private void ResetIcon()
+    {
+        if (!HasCustomIcon) return;
+        CustomIconStore.Clear(CustomIconStore.TimerScope, TimerId);
     }
 
     // ===== 基础信息 =====
@@ -104,7 +158,7 @@ public sealed partial class TimerEditorVm : ObservableObject
 
     public string HeaderTitle => IsNew ? "新建定时" : "编辑定时";
 
-    public string HeaderSubtitle => "到点由本软件直接下发设备状态";
+    public string HeaderSubtitle => "到点由本软件直接执行";
 
     [ObservableProperty] private string _name = "";
 
@@ -228,13 +282,13 @@ public sealed partial class TimerEditorVm : ObservableObject
         return (seconds, "sec");
     }
 
-    // ===== 设备动作 =====
+    // ===== 动作列表 =====
 
     public ObservableCollection<TimerActionRow> Actions { get; } = new();
 
     public bool HasActions => Actions.Count > 0;
 
-    public string ActionCountText => Actions.Count == 0 ? "还没有设备动作" : $"{Actions.Count} 项设备动作";
+    public string ActionCountText => Actions.Count == 0 ? "还没有动作" : $"{Actions.Count} 项动作";
 
     private void OnActionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
@@ -250,7 +304,101 @@ public sealed partial class TimerEditorVm : ObservableObject
 
     public string ActionButtonText => IsEditingAction ? "保存修改" : "加入动作";
 
-    partial void OnIsEditingActionChanged(bool value) => OnPropertyChanged(nameof(ActionButtonText));
+    public string ComposerTitle => IsEditingAction ? "编辑动作" : "添加动作";
+
+    partial void OnIsEditingActionChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ActionButtonText));
+        OnPropertyChanged(nameof(ComposerTitle));
+    }
+
+    // ===== 添加动作面板：可折叠 =====
+
+    [ObservableProperty] private bool _isComposerCollapsed;
+
+    [RelayCommand]
+    private void ToggleComposer() => IsComposerCollapsed = !IsComposerCollapsed;
+
+    // ===== 动作类型：设备 / 延时 / 执行场景 =====
+
+    public ObservableCollection<OptionItem> ActionTypeOptions { get; } = new();
+
+    [ObservableProperty] private object? _selectedActionTypeValue = HomeTimerAction.TypeDevice;
+
+    private string ActionTypeValue => SelectedActionTypeValue?.ToString() ?? HomeTimerAction.TypeDevice;
+
+    public bool IsActionTypeDevice => ActionTypeValue == HomeTimerAction.TypeDevice;
+    public bool IsActionTypeDelay => ActionTypeValue == HomeTimerAction.TypeDelay;
+    public bool IsActionTypeScene => ActionTypeValue == HomeTimerAction.TypeScene;
+
+    partial void OnSelectedActionTypeValueChanged(object? value)
+    {
+        RaiseActionTypeFlags();
+        if (!_filling) UpdateTypeHint();
+        OnPropertyChanged(nameof(CanAddAction));
+    }
+
+    private void RaiseActionTypeFlags()
+    {
+        OnPropertyChanged(nameof(IsActionTypeDevice));
+        OnPropertyChanged(nameof(IsActionTypeDelay));
+        OnPropertyChanged(nameof(IsActionTypeScene));
+        OnPropertyChanged(nameof(ShowDraftValueEditor));
+        OnPropertyChanged(nameof(CanAddAction));
+    }
+
+    // ===== 延时 =====
+
+    [ObservableProperty] private double _delaySeconds = 60;
+
+    partial void OnDelaySecondsChanged(double value)
+    {
+        OnPropertyChanged(nameof(CanAddAction));
+        if (!_filling && IsActionTypeDelay) UpdateTypeHint();
+    }
+
+    // ===== 执行场景 =====
+
+    public ObservableCollection<OptionItem> SceneOptions { get; } = new();
+
+    [ObservableProperty] private object? _selectedSceneId;
+
+    partial void OnSelectedSceneIdChanged(object? value)
+    {
+        OnPropertyChanged(nameof(CanAddAction));
+        if (!_filling && IsActionTypeScene) UpdateTypeHint();
+    }
+
+    private void RefreshSceneOptions()
+    {
+        var keep = SelectedSceneId?.ToString() ?? "";
+        SceneOptions.Clear();
+        foreach (var s in _host.TimerSceneCandidates)
+            SceneOptions.Add(new OptionItem { Label = s.Name, Value = s.SceneId });
+        if (keep.Length > 0 && SceneOptions.Any(o => string.Equals(o.Value?.ToString(), keep, StringComparison.Ordinal)))
+            SelectedSceneId = keep;
+    }
+
+    private void UpdateTypeHint()
+    {
+        if (IsActionTypeDelay)
+        {
+            DraftHint = "等待一段时间后，再执行后面的动作";
+            return;
+        }
+        if (IsActionTypeScene)
+        {
+            DraftHint = SceneOptions.Count == 0
+                ? "还没有可执行的手动场景，先在米家或本应用里建一个"
+                : "选一条手动场景，到点后直接执行它";
+            return;
+        }
+        DraftHint = _device == null ? "先选设备，再选要改的属性"
+            : HasDraftValue ? "选好要做的动作，点「加入动作」"
+            : "选好要改的属性";
+    }
+
+    // ===== 设备动作草稿 =====
 
     /// <summary>已选设备行上显示的名字。</summary>
     [ObservableProperty] private string _selectedDeviceLabel = "选择设备";
@@ -276,9 +424,21 @@ public sealed partial class TimerEditorVm : ObservableObject
     /// <summary>选中的是开关量拆出来的「开 / 关」固定动作：值已在属性那一步定好，不再摆值控件。</summary>
     [ObservableProperty] private bool _draftFixedSwitch;
 
-    public bool ShowDraftValueEditor => HasDraftValue && !DraftFixedSwitch;
+    public bool ShowDraftValueEditor => IsActionTypeDevice && HasDraftValue && !DraftFixedSwitch;
 
-    partial void OnDraftFixedSwitchChanged(bool value) => OnPropertyChanged(nameof(ShowDraftValueEditor));
+    /// <summary>「加入动作 / 保存修改」能不能点：按当前动作类型各自判一份。</summary>
+    public bool CanAddAction => ActionTypeValue switch
+    {
+        HomeTimerAction.TypeDelay => DelaySeconds >= 1,
+        HomeTimerAction.TypeScene => !string.IsNullOrEmpty(SelectedSceneId?.ToString()),
+        _ => HasDraftValue
+    };
+
+    partial void OnDraftFixedSwitchChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowDraftValueEditor));
+        OnPropertyChanged(nameof(CanAddAction));
+    }
 
     [ObservableProperty] private bool _isBusy;
 
@@ -287,6 +447,8 @@ public sealed partial class TimerEditorVm : ObservableObject
     private MijiaDevice? _device;
     private DeviceSpec? _spec;
     private SpecPropertyDef? _prop;
+    /// <summary>当前草稿是「自动切换」：到点按设备实时状态取反，不需要选值。</summary>
+    private bool _draftIsToggle;
     private bool _filling;
 
     /// <summary>设备能力的装载序号：连点两台设备时，只认最后一次的结果。</summary>
@@ -302,6 +464,7 @@ public sealed partial class TimerEditorVm : ObservableObject
     {
         OnPropertyChanged(nameof(HasDraftValue));
         OnPropertyChanged(nameof(ShowDraftValueEditor));
+        OnPropertyChanged(nameof(CanAddAction));
         OnPropertyChanged(nameof(DraftIsBool));
         OnPropertyChanged(nameof(DraftIsNumber));
         OnPropertyChanged(nameof(DraftIsOption));
@@ -321,6 +484,7 @@ public sealed partial class TimerEditorVm : ObservableObject
     {
         _prop = null;
         _spec = null;
+        _draftIsToggle = false;
         CapabilityOptions.Clear();
         DraftValue = null;
         DraftFixedSwitch = false;
@@ -361,10 +525,14 @@ public sealed partial class TimerEditorVm : ObservableObject
         // 多开开关每一路的键名：几路都叫「开关」，不带键名时属性下拉一模一样
         var keyNames = DeviceActionKeys.ChannelNames(_device, _spec);
 
-        foreach (var p in _spec.ActionWritableProperties())
+        foreach (var display in DeviceActionKeys.WritablePropertyDisplays(_spec, keyNames))
         {
+            var p = display.Prop;
+            var meta = display.Qualified ? null : p.ServiceDesc;
             // 多开开关：每一路单列「左键 开 / 左键 关」，和自动化「添加动作」同一套口径
-            var keyName = DeviceActionKeys.DisplayNameOf(keyNames, p.Siid, p.Piid);
+            var keyName = display.Qualified
+                ? ""
+                : DeviceActionKeys.DisplayNameOf(keyNames, p.Siid, p.Piid);
             if (p.IsBool && p.IsOn && keyName.Length > 0)
             {
                 foreach (var on in new[] { true, false })
@@ -379,22 +547,23 @@ public sealed partial class TimerEditorVm : ObservableObject
                 continue;
             }
 
-            // 开关量：属性本身保留「开关」，另加「开 / 关」两条固定动作，和自动化「添加动作」同一套口径
+            // 开关量：选属性本身＝到点自动切换（当前开就关、当前关就开），
+            // 另列「开 / 关」两条固定动作；自动切换不需要再选值
             if (p.IsBool)
             {
                 CapabilityOptions.Add(new OptionItem
                 {
-                    Label = p.Desc,
-                    Value = $"{p.Siid}.{p.Piid}",
-                    Meta = p.ServiceDesc
+                    Label = display.Name,
+                    Value = $"{p.Siid}.{p.Piid}#t",
+                    Meta = meta
                 });
                 foreach (var on in new[] { true, false })
                 {
                     CapabilityOptions.Add(new OptionItem
                     {
-                        Label = SwitchActionLabel(p.Desc, on),
+                        Label = SwitchActionLabel(display.Name, on),
                         Value = $"{p.Siid}.{p.Piid}#{(on ? 1 : 0)}",
-                        Meta = p.ServiceDesc
+                        Meta = meta
                     });
                 }
                 continue;
@@ -402,9 +571,9 @@ public sealed partial class TimerEditorVm : ObservableObject
 
             CapabilityOptions.Add(new OptionItem
             {
-                Label = string.IsNullOrEmpty(p.Unit) ? p.Desc : $"{p.Desc}（{p.Unit}）",
+                Label = string.IsNullOrEmpty(p.Unit) ? display.Name : $"{display.Name}（{p.Unit}）",
                 Value = $"{p.Siid}.{p.Piid}",
-                Meta = p.ServiceDesc
+                Meta = meta
             });
         }
 
@@ -415,14 +584,23 @@ public sealed partial class TimerEditorVm : ObservableObject
             return;
         }
 
-        // 编辑已有动作时优先回填它自己的属性；开关量按开 / 关对上拆出去的那一条
-        var preferred = restore is { } a
-            ? (a.Kind == "bool" ? $"{a.Siid}.{a.Piid}#{(a.BoolValue ? 1 : 0)}" : $"{a.Siid}.{a.Piid}")
-            : null;
-        var picked = preferred == null
-            ? CapabilityOptions.FirstOrDefault()
-            : CapabilityOptions.FirstOrDefault(o =>
+        // 编辑已有动作时按原语义回填：自动切换回到属性本身，固定开关回到对应的开 / 关那条
+        OptionItem? picked = null;
+        if (restore is { } a)
+        {
+            var baseKey = $"{a.Siid}.{a.Piid}";
+            var preferred = a.Kind == "toggle" ? $"{baseKey}#t"
+                : a.Kind == "bool" ? $"{baseKey}#{(a.BoolValue ? 1 : 0)}"
+                : baseKey;
+            picked = CapabilityOptions.FirstOrDefault(o =>
                 string.Equals(o.Value?.ToString(), preferred, StringComparison.Ordinal));
+            if (picked == null)
+            {
+                picked = CapabilityOptions.FirstOrDefault(o =>
+                    string.Equals(o.Value?.ToString(), baseKey, StringComparison.Ordinal));
+            }
+        }
+        picked ??= CapabilityOptions.FirstOrDefault();
 
         _filling = true;
         SelectedCapabilityKey = picked?.Value;
@@ -450,16 +628,19 @@ public sealed partial class TimerEditorVm : ObservableObject
         DraftValue = null;
         _prop = null;
         DraftFixedSwitch = false;
+        _draftIsToggle = false;
 
         var key = SelectedCapabilityKey?.ToString() ?? "";
         if (_spec == null || _device == null || key.Length == 0) return;
 
-        // 开关量的候选带「#1 / #0」后缀：同一个属性拆成开、关两条固定动作
+        // 开关量的候选带后缀：「#t」＝自动切换，「#1 / #0」＝固定开 / 固定关
         bool? fixedOn = null;
         var hash = key.IndexOf('#');
         if (hash >= 0)
         {
-            fixedOn = key[(hash + 1)..] == "1";
+            var suffix = key[(hash + 1)..];
+            if (suffix == "t") _draftIsToggle = true;
+            else fixedOn = suffix == "1";
             key = key[..hash];
         }
 
@@ -485,9 +666,13 @@ public sealed partial class TimerEditorVm : ObservableObject
             ["value"] = value
         };
 
-        DraftFixedSwitch = fixedOn.HasValue;
-        var keyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(_device, _spec), siid, piid);
-        DraftValue = SceneActionEditItem.Create(write, _device.Name, prop, keyName);
+        DraftFixedSwitch = fixedOn.HasValue || _draftIsToggle;
+        var keyNames = DeviceActionKeys.ChannelNames(_device, _spec);
+        var keyName = DeviceActionKeys.DisplayNameOf(keyNames, siid, piid);
+        var display = DeviceActionKeys.WritablePropertyDisplays(_spec, keyNames)
+            .FirstOrDefault(x => x.Prop.Siid == siid && x.Prop.Piid == piid);
+        DraftValue = SceneActionEditItem.Create(
+            write, _device.Name, prop, keyName, display.Qualified ? display.Name : "");
     }
 
     /// <summary>开关量在属性下拉里的写法：「开关」只留开 / 关，「夜灯开关」写成「夜灯 开 / 夜灯 关」。</summary>
@@ -511,7 +696,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         else draft.TextValue = action.TextValue;
     }
 
-    /// <summary>点已加入的动作行：把设备 / 属性 / 值回填到编辑区，保存时原位替换。</summary>
+    /// <summary>点已加入的动作行：按类型回填到编辑区，保存时原位替换。</summary>
     [RelayCommand]
     private void EditAction(TimerActionRow? row)
     {
@@ -519,6 +704,43 @@ public sealed partial class TimerEditorVm : ObservableObject
         ErrorText = "";
 
         var action = row.Model;
+
+        if (action.IsDelay)
+        {
+            _editingRow = row;
+            IsEditingAction = true;
+            row.PendingRemove = false;
+            IsComposerCollapsed = false;
+            ResetDeviceDraft();
+            _filling = true;
+            SelectedActionTypeValue = HomeTimerAction.TypeDelay;
+            DelaySeconds = Math.Clamp(action.DelaySeconds, 1, 86_400);
+            _filling = false;
+            DraftHint = "改完点「保存修改」，原位替换这一条";
+            ActionEditRequested?.Invoke();
+            return;
+        }
+
+        if (action.IsScene)
+        {
+            _editingRow = row;
+            IsEditingAction = true;
+            row.PendingRemove = false;
+            IsComposerCollapsed = false;
+            ResetDeviceDraft();
+            _filling = true;
+            SelectedActionTypeValue = HomeTimerAction.TypeScene;
+            var picked = SceneOptions.FirstOrDefault(o =>
+                string.Equals(o.Value?.ToString(), action.SceneId, StringComparison.Ordinal));
+            SelectedSceneId = picked?.Value;
+            _filling = false;
+            DraftHint = picked != null
+                ? "改完点「保存修改」，原位替换这一条"
+                : "原来的场景已不在列表里，重新选一个";
+            ActionEditRequested?.Invoke();
+            return;
+        }
+
         var device = _host.TimerDeviceCandidates
             .FirstOrDefault(d => MijiaScene.SameDid(d.Did, action.Did));
         if (device == null)
@@ -530,9 +752,15 @@ public sealed partial class TimerEditorVm : ObservableObject
         _editingRow = row;
         IsEditingAction = true;
         row.PendingRemove = false;
+        IsComposerCollapsed = false;
         ErrorText = "";
         _device = device;
         SelectedDeviceLabel = device.Name;
+
+        _filling = true;
+        SelectedActionTypeValue = HomeTimerAction.TypeDevice;
+        _filling = false;
+        RaiseActionTypeFlags();
 
         var token = ++_specLoadToken;
         _ = LoadCapabilitiesAsync(device, token, action);
@@ -546,6 +774,11 @@ public sealed partial class TimerEditorVm : ObservableObject
         _editingRow = null;
         IsEditingAction = false;
         ErrorText = "";
+        _filling = true;
+        SelectedActionTypeValue = HomeTimerAction.TypeDevice;
+        _filling = false;
+        RaiseActionTypeFlags();
+
         if (_device != null)
         {
             var token = ++_specLoadToken;
@@ -553,47 +786,99 @@ public sealed partial class TimerEditorVm : ObservableObject
         }
         else
         {
+            ResetDeviceDraft();
             DraftHint = "先选设备，再选要改的属性";
         }
     }
 
-    /// <summary>把 ③ 里选好的值加入动作列表；同一台设备的同一个属性只保留最后一条。</summary>
+    /// <summary>清掉设备草稿（切到延时 / 场景类型或取消编辑时用）。</summary>
+    private void ResetDeviceDraft()
+    {
+        _specLoadToken++;
+        _device = null;
+        _spec = null;
+        _prop = null;
+        _draftIsToggle = false;
+        CapabilityOptions.Clear();
+        DraftValue = null;
+        DraftFixedSwitch = false;
+        SelectedDeviceLabel = "选择设备";
+        OnPropertyChanged(nameof(HasCapabilities));
+    }
+
+    /// <summary>把当前类型下填好的动作加入列表；设备动作同一台设备的同一个属性只保留最后一条。</summary>
     [RelayCommand]
     private void AddAction()
     {
         ErrorText = "";
-        if (DraftValue is not { } draft || _device is not { } device || _prop is not { } prop)
-        {
-            ErrorText = "先选设备、属性并设置值";
-            return;
-        }
 
-        var action = new HomeTimerAction
+        HomeTimerAction action;
+        if (IsActionTypeDelay)
         {
-            Did = device.Did,
-            DeviceName = device.Name,
-            Siid = prop.Siid,
-            Piid = prop.Piid,
-            PropName = prop.Desc,
-            KeyName = DeviceActionKeys.DisplayNameOf(DeviceActionKeys.ChannelNames(device, _spec), prop.Siid, prop.Piid),
-            Unit = prop.Unit,
-            Kind = draft.IsBool ? "bool" : draft.IsOption ? "option" : draft.IsNumber ? "number" : "text",
-            BoolValue = draft.BoolValue,
-            NumValue = draft.NumValue,
-            TextValue = draft.TextValue,
-            OptionValue = draft.OptionValue ?? 0,
-            OptionLabel = draft.IsOption ? draft.Summary : ""
-        };
+            action = new HomeTimerAction
+            {
+                Type = HomeTimerAction.TypeDelay,
+                DelaySeconds = (int)Math.Clamp(Math.Round(DelaySeconds), 1, 86_400)
+            };
+        }
+        else if (IsActionTypeScene)
+        {
+            var sid = SelectedSceneId?.ToString() ?? "";
+            var scene = SceneOptions.FirstOrDefault(o =>
+                string.Equals(o.Value?.ToString(), sid, StringComparison.Ordinal));
+            if (scene == null)
+            {
+                ErrorText = "先选一条要执行的场景";
+                return;
+            }
+            action = new HomeTimerAction
+            {
+                Type = HomeTimerAction.TypeScene,
+                SceneId = sid,
+                SceneName = scene.Label ?? ""
+            };
+        }
+        else
+        {
+            if (DraftValue is not { } draft || _device is not { } device || _prop is not { } prop)
+            {
+                ErrorText = "先选设备、属性并设置值";
+                return;
+            }
+
+            var keyNames = DeviceActionKeys.ChannelNames(device, _spec);
+            var display = DeviceActionKeys.WritablePropertyDisplays(_spec, keyNames)
+                .FirstOrDefault(x => x.Prop.Siid == prop.Siid && x.Prop.Piid == prop.Piid);
+
+            action = new HomeTimerAction
+            {
+                Type = HomeTimerAction.TypeDevice,
+                Did = device.Did,
+                DeviceName = device.Name,
+                Siid = prop.Siid,
+                Piid = prop.Piid,
+                PropName = display.Qualified ? display.Name : prop.Desc,
+                KeyName = display.Qualified ? "" : DeviceActionKeys.DisplayNameOf(keyNames, prop.Siid, prop.Piid),
+                Unit = prop.Unit,
+                Kind = _draftIsToggle ? "toggle" : draft.IsBool ? "bool" : draft.IsOption ? "option" : draft.IsNumber ? "number" : "text",
+                BoolValue = draft.BoolValue,
+                NumValue = draft.NumValue,
+                TextValue = draft.TextValue,
+                OptionValue = draft.OptionValue ?? 0,
+                OptionLabel = draft.IsOption ? draft.Summary : ""
+            };
+        }
 
         var row = new TimerActionRow { Model = action };
         if (_editingRow is { } editing)
         {
-            // 编辑已有行：原位替换；改成和另一条重复时，先移除另一条
-            var duplicate = Actions.FirstOrDefault(r =>
-                !ReferenceEquals(r, editing) &&
-                string.Equals(r.Model.Did, action.Did, StringComparison.Ordinal) &&
-                r.Model.Siid == action.Siid && r.Model.Piid == action.Piid);
-            if (duplicate != null) Actions.Remove(duplicate);
+            // 编辑已有行：原位替换；设备动作改成和另一条重复时，先移除另一条
+            if (action.IsDevice)
+            {
+                var duplicate = Actions.FirstOrDefault(r =>
+                    !ReferenceEquals(r, editing) && r.Model.IsDevice && SameDeviceProp(r.Model, action));
+                if (duplicate != null) Actions.Remove(duplicate);
+            }
 
             var index = Actions.IndexOf(editing);
             if (index >= 0) Actions[index] = row;
@@ -603,11 +888,9 @@ public sealed partial class TimerEditorVm : ObservableObject
             IsEditingAction = false;
             DraftHint = "已保存修改";
         }
-        else
+        else if (action.IsDevice)
         {
-            var same = Actions.FirstOrDefault(r =>
-                string.Equals(r.Model.Did, action.Did, StringComparison.Ordinal) &&
-                r.Model.Siid == action.Siid && r.Model.Piid == action.Piid);
+            var same = Actions.FirstOrDefault(r => r.Model.IsDevice && SameDeviceProp(r.Model, action));
             if (same != null)
             {
                 Actions[Actions.IndexOf(same)] = row;
@@ -619,10 +902,25 @@ public sealed partial class TimerEditorVm : ObservableObject
                 DraftHint = "已加入，可继续给别的设备或属性添加";
             }
         }
+        else
+        {
+            Actions.Add(row);
+            DraftHint = action.IsDelay ? "已加入延时，可继续添加动作" : "已加入场景动作，可继续添加";
+        }
 
         // 值回到默认，方便接着加同设备的下一个属性
-        BuildDraft();
+        if (action.IsDevice) BuildDraft();
+        else if (action.IsDelay)
+        {
+            _filling = true;
+            DelaySeconds = 60;
+            _filling = false;
+        }
     }
+
+    private static bool SameDeviceProp(HomeTimerAction a, HomeTimerAction b) =>
+        string.Equals(a.Did, b.Did, StringComparison.Ordinal) &&
+        a.Siid == b.Siid && a.Piid == b.Piid;
 
     [RelayCommand]
     private void RemoveAction(TimerActionRow? row)
@@ -651,7 +949,7 @@ public sealed partial class TimerEditorVm : ObservableObject
 
     private void UpdatePreview()
     {
-        var actions = Actions.Count == 0 ? "还没有设备动作" : $"共 {Actions.Count} 项设备动作";
+        var actions = Actions.Count == 0 ? "还没有动作" : $"共 {Actions.Count} 项动作";
 
         if (IsCountdownMode)
         {
@@ -704,11 +1002,16 @@ public sealed partial class TimerEditorVm : ObservableObject
 
     public bool IsEditingExisting => _existing != null;
 
-    public string DeleteButtonText => DeleteArmed ? "确认删除" : "删除";
-
-    [ObservableProperty] private bool _deleteArmed;
-
-    partial void OnDeleteArmedChanged(bool value) => OnPropertyChanged(nameof(DeleteButtonText));
+    /// <summary>已有定时的显示名称：删除强确认弹窗里展示。</summary>
+    public string DeleteTargetName
+    {
+        get
+        {
+            var name = (Name ?? "").Trim();
+            if (name.Length > 0) return name;
+            return _existing?.DisplayName ?? "这个定时";
+        }
+    }
 
     [RelayCommand]
     private void Save()
@@ -717,7 +1020,7 @@ public sealed partial class TimerEditorVm : ObservableObject
 
         if (Actions.Count == 0)
         {
-            ErrorText = "至少添加一条设备动作，否则到点没有东西可执行";
+            ErrorText = "至少添加一条动作，否则到点没有东西可执行";
             return;
         }
 
@@ -734,7 +1037,7 @@ public sealed partial class TimerEditorVm : ObservableObject
 
         var timer = new HomeTimer
         {
-            Id = _existing?.Id ?? Guid.NewGuid().ToString("N"),
+            Id = TimerId,
             Name = (Name ?? "").Trim(),
             Mode = mode,
             TimeOfDay = (Time ?? new TimeSpan(22, 0, 0)).ToString(@"hh\:mm"),
@@ -762,18 +1065,17 @@ public sealed partial class TimerEditorVm : ObservableObject
     }
 
     [RelayCommand]
-    private void Cancel() => CloseRequested?.Invoke();
+    private void Cancel()
+    {
+        // 新建时在弹窗里试换的图标还没保存：取消就一起清掉，别在图标库里留垃圾
+        if (IsNew) CustomIconStore.Clear(CustomIconStore.TimerScope, TimerId);
+        CloseRequested?.Invoke();
+    }
 
-    /// <summary>删除同样是二次确认：第一次点只换文案，再点才真的删。</summary>
-    [RelayCommand]
-    private void Delete()
+    /// <summary>用户已在强确认弹窗里确认：真正删除这条定时并请求关窗。</summary>
+    public void DeleteConfirmed()
     {
         if (_existing == null) return;
-        if (!DeleteArmed)
-        {
-            DeleteArmed = true;
-            return;
-        }
         _onDelete(_existing);
         CloseRequested?.Invoke();
     }

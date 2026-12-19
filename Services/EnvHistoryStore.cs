@@ -145,6 +145,43 @@ public sealed class EnvHistoryStore
     }
 
     /// <summary>
+    /// 多台设备叠加时的覆盖率：这段时间里任意一台被选中的设备有读数就算一格，
+    /// 用来决定横轴铺多宽、以及曲线什么时候算攒够了。
+    /// </summary>
+    public (int Count, TimeSpan Span) CoverageDevices(Func<EnvReading, double?> pick,
+        IReadOnlyCollection<string> dids, DateTime now, TimeSpan lookback)
+    {
+        if (dids.Count == 0) return (0, TimeSpan.Zero);
+
+        DateTime? first = null;
+        DateTime? last = null;
+        var count = 0;
+        var from = now - lookback;
+
+        foreach (var p in _points)
+        {
+            if (p.Time < from || p.Time > now) continue;
+            if (p.ByDevice is not { } by) continue;
+            var has = false;
+            foreach (var did in dids)
+            {
+                if (by.TryGetValue(did, out var reading) && pick(reading) is not null)
+                {
+                    has = true;
+                    break;
+                }
+            }
+            if (!has) continue;
+            count++;
+            first ??= p.Time;
+            last = p.Time;
+        }
+
+        var span = first is { } f && last is { } l ? l - f : TimeSpan.Zero;
+        return (count, span);
+    }
+
+    /// <summary>
     /// 把最近 <paramref name="window"/> 的场景按 <paramref name="step"/> 回放成定长序列。
     /// 该格附近没有采样就填 NaN——曲线控件会把前后两个有值的点照样连起来，不会断开。
     /// </summary>

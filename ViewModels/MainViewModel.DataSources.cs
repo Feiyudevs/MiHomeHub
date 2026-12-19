@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Models;
 using MiHomeHub.Services;
+using MiHomeHub.Services.CameraMedia;
 
 namespace MiHomeHub.ViewModels;
 
@@ -162,6 +163,7 @@ public partial class MainViewModel
             {
                 _extraSourceDevices = extras;
                 _extraSourcesHomeId = homeId;
+                CameraHubRelay.Register(_allDevices.Concat(_extraSourceDevices));
                 RaiseAllHomesSourcesChanged();
                 RefreshTrendCards();
                 Log(extras.Count == 0

@@ -78,6 +78,24 @@
             <Setter Property="Background" Value="#21FFFFFF" />
             <Setter Property="BorderBrush" Value="#36FFFFFF" />
         </Style>
+
+        <!-- 磨砂墨色玻璃上主界面那档蓝灰（Text2/Text3）发暗看不清，换成桌面组件统一的中性白分级：
+             副标题（下发指令的音箱）用次级白，底部说明与锁图标用三级白，关闭图标用次级白，反馈文字用次级白 -->
+        <Style Selector="TextBlock.Hint.Sub">
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+        </Style>
+        <Style Selector="TextBlock.Hint">
+            <Setter Property="Foreground" Value="{DynamicResource DskText3Brush}" />
+        </Style>
+        <Style Selector="TextBlock.VoiceHint">
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+        </Style>
+        <Style Selector="Path.VoiceLockIc">
+            <Setter Property="Stroke" Value="{DynamicResource DskText3Brush}" />
+        </Style>
+        <Style Selector="Path.VoiceCloseIc">
+            <Setter Property="Stroke" Value="{DynamicResource DskText2Brush}" />
+        </Style>
     </Window.Styles>
 
     <!-- 窗口四周留 12 的透明（菜单档，Themes/WindowTokens.axaml）：投影画在这圈里，贴边会被窗口裁成硬边 -->

@@ -3,6 +3,7 @@
              xmlns:m="clr-namespace:MiHomeHub.Models"
              xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             xmlns:svc="clr-namespace:MiHomeHub.Services"
              x:Class="MiHomeHub.Views.SettingsDialogView"
              x:DataType="vm:MainViewModel">
     <UserControl.Resources>
@@ -318,8 +319,10 @@
                                     </Grid>
                                 </StackPanel>
 
-                                <TextBlock Text="只查询本人或已授权户号；登录凭据/令牌经加密后只保存在本机，不随备份迁移、不上传；官方接口改版或风控时可能失效，失效后重新登录即可，历史数据会保留。"
-                                           Classes="Hint Sub" TextWrapping="Wrap" />
+                                <Border Classes="WarnHint weak" Padding="10,6">
+                                    <TextBlock Text="只查询本人或已授权户号；登录凭据/令牌经加密后只保存在本机，不随备份迁移、不上传；官方接口改版或风控时可能失效，失效后重新登录即可，历史数据会保留。"
+                                               TextWrapping="Wrap" />
+                                </Border>
                             </StackPanel>
                         </Border>
 
@@ -893,6 +896,25 @@
                                               Options="{Binding ToastStackOptions}"
                                               SelectedValue="{Binding ToastStackLimit}" />
                         </Grid>
+                        <!-- 全屏游戏时不弹普通消息提示：参考摄像头告警那个开关，默认开 -->
+                        <Grid ColumnDefinitions="Auto,*,Auto"
+                              ToolTip.Tip="打开后玩游戏、看全屏视频时先不弹提示；关掉就在全屏里也弹">
+                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <Panel Width="24" Height="24">
+                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoMax}" />
+                                    </Panel>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
+                                <TextBlock Text="全屏游戏时不提示" FontSize="13.5" FontWeight="Normal"
+                                           Foreground="{DynamicResource TextBrush}" />
+                                <TextBlock Text="玩游戏、看全屏视频时先不弹"
+                                           Classes="Hint Sub" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <ToggleButton Classes="Switch" Grid.Column="2" VerticalAlignment="Center"
+                                          IsChecked="{Binding ToastPauseFullscreen, Mode=TwoWay}" />
+                        </Grid>
                         <!-- 启动时提醒掉线设备：加载完发现有离线就弹一条，点开离线清单 -->
                         <Grid ColumnDefinitions="Auto,*,Auto">
                             <Border Classes="SetIc" Background="{DynamicResource AmberSoftBrush}">
@@ -1324,10 +1346,14 @@
                             <!-- 赞赏支持：点开只弹收款码，不影响任何功能 -->
                             <Button Classes="BtnGhost" Height="34" Content="赞赏支持"
                                     Command="{Binding OpenSupportCommand}" />
+                            <!-- 操作日志：从标题栏挪进关于，和赞赏支持同级弹出 -->
+                            <Button Classes="BtnGhost" Height="34" Content="操作日志"
+                                    Command="{Binding OpenLogCommand}" />
                         </StackPanel>
 
-                        <!-- 非官方声明：与小米无隶属关系、接口可能随时调整，字压淡一档，不抢关于页视线 -->
-                        <TextBlock Classes="Hint Sub" TextWrapping="Wrap" Opacity="0.7" Margin="0,-8,0,0"
+                        <!-- 非官方声明：一行低调的淡色小字，不用告警胶囊，别抢上方内容的注意力 -->
+                        <TextBlock TextWrapping="Wrap" FontSize="12"
+                                   Foreground="{DynamicResource TextBrush}" Opacity="0.25"
                                    Text="非官方客户端，与小米科技无隶属关系；控制经米家云端完成，接口可能随时调整，账号与设备使用风险请自行评估。" />
                     </StackPanel>
                 </Border>
@@ -1378,10 +1404,11 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="{Binding UpdateStatusText}" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
-                                <!-- 只有测试通道实例才显示这一行，普通用户看不到 -->
-                                <TextBlock Text="{Binding UpdateChannelHint}" FontSize="12"
-                                           Foreground="{DynamicResource AmberTextBrush}" TextWrapping="Wrap"
-                                           IsVisible="{Binding UpdateChannelHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <!-- 只有测试通道实例才显示这一行，普通用户看不到（警告类提示 → 琥珀胶囊） -->
+                                <Border Classes="WarnHint" Padding="8,3" HorizontalAlignment="Left"
+                                        IsVisible="{Binding UpdateChannelHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                    <TextBlock Text="{Binding UpdateChannelHint}" TextWrapping="Wrap" />
+                                </Border>
                             </StackPanel>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
                                         VerticalAlignment="Center">
@@ -1431,6 +1458,112 @@
                                 <Button Classes="BtnGhost" Height="34" Content="导入备份"
                                         Click="OnPickUserDataImport" />
                             </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 快捷目录：一键在资源管理器 / 访达里打开数据、配置、日志与诊断目录 -->
+                <Border Classes="Card">
+                    <StackPanel Spacing="16">
+                        <TextBlock Text="快捷目录" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <Grid ColumnDefinitions="*,12,*" RowDefinitions="Auto,12,Auto">
+                            <Border Classes="CompTile" Grid.Row="0" Grid.Column="0">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource AccentSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource Accent2Brush}" Data="{StaticResource GeoFolder}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock Text="数据目录" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{x:Static svc:AppPaths.DataDir}" Classes="Hint Sub" Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{x:Static svc:AppPaths.DataDir}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="复制" Tag="data" Click="OnCopyAppDir" />
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="打开" Tag="data" Click="OnOpenAppDir" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Classes="CompTile" Grid.Row="0" Grid.Column="2">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoSliders}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock Text="配置目录" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{x:Static svc:AppPaths.ConfigDir}" Classes="Hint Sub" Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{x:Static svc:AppPaths.ConfigDir}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="复制" Tag="config" Click="OnCopyAppDir" />
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="打开" Tag="config" Click="OnOpenAppDir" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Classes="CompTile" Grid.Row="2" Grid.Column="0">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource BlueSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource BlueBrush}" Data="{StaticResource GeoLog}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock Text="日志目录" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{x:Static svc:AppPaths.LogsDir}" Classes="Hint Sub" Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{x:Static svc:AppPaths.LogsDir}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="复制" Tag="logs" Click="OnCopyAppDir" />
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="打开" Tag="logs" Click="OnOpenAppDir" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                            <Border Classes="CompTile" Grid.Row="2" Grid.Column="2">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}">
+                                        <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Panel Width="24" Height="24">
+                                                <Path Stroke="{DynamicResource GreenBrush}" Data="{StaticResource GeoGear}" />
+                                            </Panel>
+                                        </Viewbox>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center">
+                                        <TextBlock Text="诊断目录" FontSize="13.5" FontWeight="Normal"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="{x:Static svc:AppPaths.DiagnosticsDir}" Classes="Hint Sub" Margin="0,2,0,0"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTip.Tip="{x:Static svc:AppPaths.DiagnosticsDir}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="复制" Tag="diagnostics" Click="OnCopyAppDir" />
+                                        <Button Classes="BtnGhost" Height="28" Padding="10,0" FontSize="12"
+                                                Content="打开" Tag="diagnostics" Click="OnOpenAppDir" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
                         </Grid>
                     </StackPanel>
                 </Border>

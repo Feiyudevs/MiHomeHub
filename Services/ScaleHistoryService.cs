@@ -184,7 +184,11 @@ public static class ScaleHistoryService
         return list;
     }
 
-    /// <summary>某个成员最近若干天的称重记录（最多 20 条一页，自动往前翻）。</summary>
+    /// <summary>
+    /// 某个成员最近若干天的称重记录（最多 20 条一页，自动往缺的那头翻）。
+    /// 接口正常情况下按新→旧给一页（beginTime 是较新一端、endTime 是较旧一端）；
+    /// 万一某页是按旧→新给的，就往更新的那头挪 endTime，别只往更旧里翻把最近的记录漏掉。
+    /// </summary>
     public static async Task<List<ScaleRecord>> FetchRecordsAsync(MijiaClient client, string did, string model,
         string uid, string accountId, int days = 365)
     {
@@ -192,8 +196,8 @@ public static class ScaleHistoryService
         if (string.IsNullOrEmpty(accountId)) return list;
 
         var now = DateTimeOffset.Now;
-        var begin = now;
-        var end = now.AddDays(-Math.Clamp(days, 1, 365));
+        var newer = now;
+        var older = now.AddDays(-Math.Clamp(days, 1, 365));
 
         for (var page = 0; page < MaxPages; page++)
         {
@@ -212,8 +216,8 @@ public static class ScaleHistoryService
                         filterTime = 0,
                         filterMode = 1,
                         pageSize = PageSize,
-                        beginTime = begin.ToUnixTimeMilliseconds(),
-                        endTime = end.ToUnixTimeMilliseconds()
+                        beginTime = newer.ToUnixTimeMilliseconds(),
+                        endTime = older.ToUnixTimeMilliseconds()
                     }
                 }).ConfigureAwait(false);
             }
@@ -226,27 +230,46 @@ public static class ScaleHistoryService
 
             var count = 0;
             DateTime oldest = default;
+            DateTime newest = default;
+            DateTime? firstTime = null;
+            DateTime? lastTime = null;
             foreach (var item in arr.EnumerateArray())
             {
                 count++;
-                var record = ParseRecord(item);
+                var record = ParseRecord(item, accountId);
                 if (record is null) continue;
                 list.Add(record);
                 if (oldest == default || record.Time < oldest) oldest = record.Time;
+                if (newest == default || record.Time > newest) newest = record.Time;
+                firstTime ??= record.Time;
+                lastTime = record.Time;
             }
 
             if (count < PageSize || oldest == default) break;
-            begin = oldest.AddSeconds(-1);
-            if (begin < end) break;
+
+            var ascending = firstTime is { } first && lastTime is { } last && first < last;
+            if (ascending)
+            {
+                var nextOlder = new DateTimeOffset(newest).AddMilliseconds(1);
+                if (nextOlder <= older) break;
+                older = nextOlder;
+            }
+            else
+            {
+                var nextNewer = new DateTimeOffset(oldest).AddSeconds(-1);
+                if (nextNewer < older) break;
+                newer = nextNewer;
+            }
         }
 
         list.Sort((a, b) => a.Time.CompareTo(b.Time));
         return list;
     }
 
-    private static ScaleRecord? ParseRecord(JsonElement item)
+    private static ScaleRecord? ParseRecord(JsonElement item, string fallbackAccountId)
     {
         var accountId = Text(item, "accountId");
+        if (string.IsNullOrEmpty(accountId)) accountId = fallbackAccountId;
 
         var time = Time(item);
         if (time == default) return null;
@@ -257,24 +280,33 @@ public static class ScaleHistoryService
 
         try
         {
-            using var doc = JsonDocument.Parse(dataJson);
+            using var doc = JsonDocument.Parse(UnwrapJson(dataJson));
             var data = doc.RootElement;
+            if (data.ValueKind != JsonValueKind.Object) return null;
 
-            // 成分字段新旧两种摆法：老记录平铺在 data 里，新记录塞进 bodyResData 字符串。
+            // 成分字段新旧两种摆法：老记录平铺在 data 里，新记录塞进 bodyResData（字符串或对象）。
             // 统一按「先顶层、取不到再进嵌套」读，两代记录都能拿到同一套值。
             JsonDocument? nestedDoc = null;
             JsonElement? nested = null;
-            if (data.TryGetProperty("bodyResData", out var nestedEl) && nestedEl.ValueKind == JsonValueKind.String)
+            if (data.TryGetProperty("bodyResData", out var nestedEl))
             {
-                var text = nestedEl.GetString();
-                if (!string.IsNullOrWhiteSpace(text))
+                if (nestedEl.ValueKind == JsonValueKind.String)
                 {
-                    try
+                    var text = nestedEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(text))
                     {
-                        nestedDoc = JsonDocument.Parse(text);
-                        nested = nestedDoc.RootElement;
+                        try
+                        {
+                            nestedDoc = JsonDocument.Parse(UnwrapJson(text));
+                            if (nestedDoc.RootElement.ValueKind == JsonValueKind.Object)
+                                nested = nestedDoc.RootElement;
+                        }
+                        catch { }
                     }
-                    catch { }
+                }
+                else if (nestedEl.ValueKind == JsonValueKind.Object)
+                {
+                    nested = nestedEl;
                 }
             }
 
@@ -328,11 +360,60 @@ public static class ScaleHistoryService
 
     private static DateTime Time(JsonElement item)
     {
-        if (item.TryGetProperty("createTime", out var c) && c.ValueKind == JsonValueKind.Number &&
-            c.TryGetInt64(out var ms) && ms > 0)
-            return DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+        if (!item.TryGetProperty("createTime", out var c)) return default;
 
-        return default;
+        long value;
+        if (c.ValueKind == JsonValueKind.Number)
+        {
+            if (c.TryGetInt64(out var l)) value = l;
+            else if (c.TryGetDouble(out var d)) value = (long)d;
+            else return default;
+        }
+        else if (c.ValueKind == JsonValueKind.String &&
+                 long.TryParse(c.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            value = parsed;
+        }
+        else
+        {
+            return default;
+        }
+
+        if (value <= 0) return default;
+        // 个别机型按秒给时间戳：量级远小于毫秒时间戳时补成毫秒，别把新记录甩到 1970 年
+        if (value < 100_000_000_000L) value *= 1000;
+        try
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds(value).LocalDateTime;
+        }
+        catch
+        {
+            // 时间戳超出范围当无效记录，别把整页都带崩
+            return default;
+        }
+    }
+
+    /// <summary>data / bodyResData 偶尔是转义了多层的 JSON 字符串，剥到真正的 JSON 对象为止。</summary>
+    private static string UnwrapJson(string text)
+    {
+        var current = text.Trim();
+        for (var i = 0; i < 2 && current.StartsWith('"'); i++)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(current);
+                if (doc.RootElement.ValueKind != JsonValueKind.String) break;
+                var inner = doc.RootElement.GetString();
+                if (string.IsNullOrWhiteSpace(inner)) break;
+                current = inner.Trim();
+            }
+            catch
+            {
+                // 不是合法 JSON 就当已经剥完，交给后面的解析判断
+                break;
+            }
+        }
+        return current;
     }
 
     private static bool TryResultArray(JsonElement raw, out JsonElement result)

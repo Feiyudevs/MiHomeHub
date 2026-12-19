@@ -40,8 +40,9 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="仅本次生效" FontSize="12.5"
                                Foreground="{DynamicResource TextBrush}" />
-                    <TextBlock Text="不保存登录数据，关闭应用后需重新扫码" Classes="Hint Sub"
-                               Margin="0,2,0,0" TextWrapping="Wrap" />
+                    <Border Classes="WarnHint weak" Padding="9,4" HorizontalAlignment="Left" Margin="0,4,0,0">
+                        <TextBlock Text="不保存登录数据，关闭应用后需重新扫码" TextWrapping="Wrap" />
+                    </Border>
                 </StackPanel>
                 <ToggleButton Grid.Column="1" Classes="Switch" VerticalAlignment="Center"
                               IsChecked="{Binding TempLogin}" />

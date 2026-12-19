@@ -60,6 +60,34 @@ public static class BuiltinIconCatalog
         }
     }
 
+    /// <summary>
+    /// 按米家图标 id 单独取一枚内置图标（同步米家给设备 / 按键选的图标时用），
+    /// 只读清单里这一项、命中缓存就直接用，不铺满整个图标库。
+    /// </summary>
+    public static async Task<BuiltinIcon?> GetByIdAsync(uint id)
+    {
+        if (id == 0) return null;
+        try
+        {
+            List<ManifestItem> manifest;
+            using (var stream = AssetLoader.Open(new Uri(ManifestAsset)))
+                manifest = JsonSerializer.Deserialize<List<ManifestItem>>(stream) ?? new List<ManifestItem>();
+            var item = manifest.FirstOrDefault(m => m.Id == id);
+            if (item is null) return null;
+            try { Directory.CreateDirectory(CacheDir); }
+            catch
+            {
+                // 缓存目录建不出来仍可下载，只是下次还得重下
+            }
+            var loaded = await LoadOneAsync(item).ConfigureAwait(false);
+            return loaded?.Icon;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static async Task<BuiltinIconLoadResult> LoadCoreAsync()
     {
         List<ManifestItem> manifest;

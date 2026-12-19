@@ -70,6 +70,12 @@ public partial class CameraPlayerWindow : SurfaceWindow
     private bool _alertPressMoved;
     private const double AlertDragThresholdDip = 6;
 
+    /// <summary>这扇窗真的按迷你态摆着（不是被告警态覆盖的常开大窗）：告警那一叠只排这种。</summary>
+    private bool _alertMiniStage;
+
+    /// <summary>是不是一扇按迷你态摆着的告警窗：<see cref="CameraPlayerHost"/> 按它决定这一叠里排哪几扇。</summary>
+    public bool IsAlertMiniStage => _alertMiniStage && DataContext is CameraPlayerVm { IsAlertMini: true };
+
     // 铺满工作区前的普通态落点 / 尺寸：最大化与还原都按这一份写回
     private PixelPoint _normalPosition;
     private Size _normalSize;
@@ -331,7 +337,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
 
     /// <summary>
     /// 告警直接弹出的迷你窗：只留画面、一行事件信息和「查看详情」，比平时那扇小一大圈，
-    /// 落点按设置里的屏 / 角 / 边距。已经开着（用户可能自己拉大过）就不再改尺寸，只叫到前面。
+    /// 落点按设置里的屏 / 角 / 边距，同时来的几扇按弹出顺序往外叠（见 <see cref="CameraPlayerHost.LayoutAlerts"/>）。
+    /// 已经开着（用户可能自己拉大过）就不再改尺寸，只叫到前面。
     /// </summary>
     public void ShowAlert(CameraAlertNotice notice)
     {
@@ -354,13 +361,9 @@ public partial class CameraPlayerWindow : SurfaceWindow
             Height = 214 + inset;
             // 迷你态只留外壳这一层框：画面铺满整张卡，文字压在画面上
             ApplyAlertStage(true);
-            // 以前被用户拖到过别的位置就回那里；落点已经不在任何屏上（换过显示器）才按设置的角 / 边距摆
-            if (!PopupPlacement.PlaceSavedPosition(this, Width, Height))
-            {
-                PopupPlacement.PlaceAtCorner(this, Width, Height,
-                    AppSettingsStore.CameraAlertScreen, AppSettingsStore.CameraAlertCorner,
-                    AppSettingsStore.CameraAlertOffsetX, AppSettingsStore.CameraAlertOffsetY);
-            }
+            // 进告警这一叠：最新的贴角，已经开着的按序往外让一位；落点由宿主统一算，多扇不会叠在同一处
+            _alertMiniStage = true;
+            CameraPlayerHost.PushAlert(this);
             // 告警是打断式的提示：关掉「全屏时不提醒」后要压在别人的全屏画面（视频、游戏）之上，
             // 不置顶的话 Show 出来就被前台全屏窗盖住，等于没弹
             Show();
@@ -579,6 +582,7 @@ public partial class CameraPlayerWindow : SurfaceWindow
     /// <summary>
     /// 拖完记住告警小窗的落点：底角按底边存、顶角按顶边存（下次高度不一样时底边 / 顶边不动，
     /// 新卡片仍从这条基准往上叠）。只记迷你态，常开窗的拖动不占用告警落点。
+    /// 拖过的这一扇同时成为告警那一叠的锚点，其余小窗按序重排。
     /// </summary>
     private void SaveAlertPosition()
     {
@@ -590,6 +594,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
         var bottomCorner = AppSettingsStore.CameraAlertCorner is 2 or 3;
         var referenceY = bottomCorner ? Position.Y + heightPx : Position.Y;
         AppSettingsStore.SetCameraAlertPosition(Position.X, referenceY);
+        // 还按着鼠标时也会回调（中途停手）：照样重排，松手前后落点始终以这一扇为准
+        CameraPlayerHost.NotifyAlertMoved(this);
     }
 
     /// <summary>
@@ -612,6 +618,9 @@ public partial class CameraPlayerWindow : SurfaceWindow
         if (DataContext is not CameraPlayerVm vm || !vm.IsAlertMini) return false;
 
         vm.IsAlertMini = false;
+        _alertMiniStage = false;
+        // 放大 / 走进回看之后就不算一条提示了：从告警那一叠里摘掉，其余小窗补位
+        CameraPlayerHost.NotifyAlertEnded(this);
         // 提示态结束就回到普通窗的层级：常开的画面窗不该一直压在别的程序上面
         Topmost = false;
         StopTopmostGuard();
@@ -621,18 +630,6 @@ public partial class CameraPlayerWindow : SurfaceWindow
         Height = 660;
         ApplyAlertStage(false);
         return true;
-    }
-
-    /// <summary>
-    /// 设置里改了屏幕 / 角落 / 边距：迷你窗当场挪到新落点。
-    /// 正常大小的播放窗、已经点进回看的窗都不动 —— 这组设置只管「提示小窗」。
-    /// </summary>
-    public void ApplyAlertPlacement()
-    {
-        if (DataContext is not CameraPlayerVm vm || !vm.IsAlertMini) return;
-        PopupPlacement.PlaceAtCorner(this, Width, Height,
-            AppSettingsStore.CameraAlertScreen, AppSettingsStore.CameraAlertCorner,
-            AppSettingsStore.CameraAlertOffsetX, AppSettingsStore.CameraAlertOffsetY);
     }
 
     /// <summary>已经开着这扇窗：只叫到前面，不动尺寸和位置（重复告警不重开）。</summary>
@@ -770,6 +767,39 @@ public partial class CameraPlayerWindow : SurfaceWindow
 
     private ViewModels.CameraPtzPad? GetPtz()
         => (DataContext as ViewModels.CameraPlayerVm)?.Ptz;
+
+    // ===== 保存的视角：四角按钮展开底部一行，点角度胶囊闭环转回去 =====
+
+    private void OnViewpointToggleClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is CameraPlayerVm vm) vm.Viewpoints.Toggle();
+    }
+
+    private async void OnViewpointSaveClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is CameraPlayerVm vm) await vm.Viewpoints.SaveAsync();
+    }
+
+    private async void OnViewpointGoClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: CameraViewpointItem item } && DataContext is CameraPlayerVm vm)
+            await vm.Viewpoints.GotoAsync(item);
+    }
+
+    /// <summary>删除保存的视角：先弹强确认弹窗，勾选确认后才删角度和示例图。</summary>
+    private async void OnViewpointDeleteClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: CameraViewpointItem item }) return;
+        if (DataContext is not CameraPlayerVm vm) return;
+
+        var confirm = new ConfirmDeleteVm("删除保存的视角", item.Label, "云台视角 · 含画面缩略图", new[]
+        {
+            "保存的转动角度和画面缩略图会一并删除",
+            "删除后无法恢复，需要重新保存"
+        });
+        if (await ConfirmDeleteWindow.AskAsync(this, confirm))
+            vm.Viewpoints.Delete(item);
+    }
 
     // ===== 物理变焦键：和云台键同一套「按住连发、松开即停」的指针处理 =====
 

@@ -259,6 +259,17 @@ const quickPanel = new QuickPanel({
   toast: (text) => showToast(text),
 });
 
+/** 左键点控制器：有直接开关就当场开关，没有直接开关的弹出菜单（右键一律弹菜单）。 */
+function handleDevicePrimaryClick(device: PlanDevice, x: number, y: number): void {
+  if (!quickPanel.hasDirectSwitch(device)) {
+    openDevicePanel(device, x, y);
+    return;
+  }
+  closeCurtainPanel();
+  quickPanel.close();
+  viewer?.toggleDevice(device.Id);
+}
+
 /** 点设备控件：带帘层的窗帘用分层控制卡，其余品类按各自的快捷面板 */
 function openDevicePanel(device: PlanDevice, x: number, y: number): void {
   if (device.Icon === 'Curtain' && (device.CurtainLayers?.length ?? 0) > 0) {
@@ -498,6 +509,7 @@ async function boot(): Promise<void> {
         showToast(`${deviceLabel(device)} ${device.IsOn ? '已开启' : '已关闭'}`);
         if (realControl && !previewOnly) postToHost({ type: 'device', id: device.Id, on: device.IsOn });
       },
+      onDeviceClick: (device, x, y) => handleDevicePrimaryClick(device, x, y),
       onDeviceMenu: (device, x, y) => openDevicePanel(device, x, y),
       onRoomFocus: (roomId, labelKey) => {
         focusedRoom = roomId;
@@ -578,6 +590,7 @@ function setPreviewOnly(on: boolean): void {
   if (on) {
     realControlBeforePreview = realControl;
     realControl = false;
+    viewer?.setRoomLights([]);
     previewGateShown = false;
     showPreviewGate();
   } else {
@@ -783,6 +796,7 @@ function bindHostBridge(): void {
       mode?: string;
       value?: number;
       states?: Record<string, boolean>;
+      rooms?: string[];
       curtains?: Record<string, Record<string, number>>;
       controls?: Record<string, PlanDeviceControl>;
       json?: unknown;
@@ -834,6 +848,12 @@ function bindHostBridge(): void {
       case 'deviceStates':
         // 真实控制下接受真机回读：本地点击后的状态由宿主轮询回来的实际值校正。
         if (realControl && !previewOnly) viewer?.setDeviceStates(message.states ?? {});
+        break;
+      case 'roomLights':
+        // 真机房间有没有亮灯：没绑点位 / 只绑了部分灯的房间也按房间名亮起来。
+        if (realControl && !previewOnly) {
+          viewer?.setRoomLights(Array.isArray(message.rooms) ? message.rooms : []);
+        }
         break;
       case 'deviceControls':
         // 宿主按真机规格拼好的快捷面板描述：点开面板时照着它铺控件与量程
@@ -1196,6 +1216,8 @@ function showDeviceTip(device: PlanDevice, x: number, y: number): void {
   const layers = device.CurtainLayers?.length ?? 0;
   if (device.Icon === 'Curtain' && layers > 0) {
     tipText.textContent = layers > 1 ? '双层窗帘 · 点击控制' : '窗帘 · 点击控制';
+  } else if (quickPanel.hasDirectSwitch(device)) {
+    tipText.textContent = `${deviceKindLabel(device.Icon)} · 点击开关 · 右键菜单`;
   } else {
     tipText.textContent = `${deviceKindLabel(device.Icon)} · 点击控制`;
   }

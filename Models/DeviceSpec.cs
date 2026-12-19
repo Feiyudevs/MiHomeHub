@@ -178,6 +178,10 @@ public sealed class SpecActionDef
     public int Siid { get; init; }
     public int Aiid { get; init; }
     public required string Name { get; init; }
+
+    /// <summary>所属服务的短名（video-doorbell / p2p-stream 等）。</summary>
+    public string ServiceName { get; init; } = "";
+
     public required string Desc { get; init; }
     public required string ServiceDesc { get; init; }
     public int InputCount { get; init; }

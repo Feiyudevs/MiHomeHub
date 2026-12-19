@@ -194,11 +194,11 @@
             </Border>
             <TextBlock Text="正在加载其他家庭的设备…" Classes="Hint Sub" Margin="2,-4,0,0"
                        IsVisible="{Binding IsLoadingAllHomesSources}" />
-            <!-- 首页整块隐藏时，桌面开关照常可用；「首页」先停用并在这里说清楚，避免点了没反应 -->
-            <Border Background="{DynamicResource AmberSoftBrush}" CornerRadius="10" Padding="12,10"
+            <!-- 首页整块隐藏时，桌面开关照常可用；「首页」先停用并在这里说清楚，避免点了没反应（警告类提示 → 琥珀胶囊） -->
+            <Border Classes="WarnHint" Padding="12,8"
                     IsVisible="{Binding IsDataBoardHidden}">
                 <TextBlock Text="首页「数据看板」当前整体隐藏：下面的「首页」开关先停用，它只决定重新打开后显示哪些卡；「桌面」照常可用。"
-                           FontSize="12.5" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                           FontSize="12.5" TextWrapping="Wrap" />
             </Border>
             <!-- 左右两列：左列大卡、右列空气小卡。首页上它们本来就在两处，拖动排序也各管各的。
                  右列比左列窄得有限：每行右侧要摆「首页」「桌面」两枚开关，右列太窄时说明会被挤成两行
@@ -247,9 +247,9 @@
             </Border>
         </ctl:DialogPopup.Footer>
         <StackPanel Spacing="10">
-            <Border Background="{DynamicResource AmberSoftBrush}" CornerRadius="10" Padding="12,10">
+            <Border Classes="WarnHint" Padding="12,8">
                 <TextBlock Text="所有卡片都关掉了，首页的「数据看板」会整块消失——标题、编辑入口和卡片都不会留下。"
-                           FontSize="13" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" />
+                           FontSize="12.5" TextWrapping="Wrap" />
             </Border>
             <TextBlock Text="之后可以在「设置 → 通用 → 首页」把「数据看板」重新打开，届时会把卡片恢复显示。"
                        Classes="Hint Sub" TextWrapping="Wrap" />

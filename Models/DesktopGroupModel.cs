@@ -79,6 +79,12 @@ public sealed class DesktopGroupModel
     /// </summary>
     public string CameraDid { get; set; } = "";
 
+    /// <summary>
+    /// 这块监控卡自己选的镜头："" 跟随设备全局选择，"1" 固定镜头 1，"2" 固定镜头 2。
+    /// 同一台摄像头的多张监控卡各记各的，互不覆盖。
+    /// </summary>
+    public string CameraLens { get; set; } = "";
+
     /// <summary>分区里的设备 did，顺序即显示顺序。</summary>
     public List<string> Dids { get; set; } = new();
 

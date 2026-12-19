@@ -69,16 +69,8 @@
         </LinearGradientBrush>
         <SolidColorBrush x:Key="FpSelLineBrush" Color="#337C5CFC"/>
 
-        <!-- 本页浮层卡片底色：深色下贴画布的蓝紫板，浅色下保持纯白，不和全局灰卡混在一起 -->
-        <SolidColorBrush x:Key="FpPanelBgBrush" Color="#141728"/>
-        <SolidColorBrush x:Key="FpFieldBgBrush" Color="#0E1122"/>
-        <SolidColorBrush x:Key="FpFieldHoverBrush" Color="#1A1D33"/>
-
-        <!-- 顶栏氛围光：主色在左上角晕开，两套主题都吃得住 -->
-        <RadialGradientBrush x:Key="FpGlow" Center="26%,0%" GradientOrigin="26%,0%" RadiusX="50%" RadiusY="90%">
-            <GradientStop Color="#247C5CFC" Offset="0"/>
-            <GradientStop Color="#007C5CFC" Offset="1"/>
-        </RadialGradientBrush>
+        
+        <!-- 顶栏不再垫氛围光渐变，标题栏用独立的灰色底板 -->
 
         <!-- ======== 「隐藏」下拉菜单里的一行勾选项：方形勾选框 + 图标 + 名称 ======== -->
         <ControlTheme x:Key="FpHideRow" TargetType="CheckBox">
@@ -547,7 +539,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
         </Style>
         <Style Selector="Border.MenuBtn.on Path.Ic">
-            <Setter Property="Stroke" Value="#C9BFFF" />
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
         <!-- ================= 步骤胶囊（底图 → 墙体 → 门窗 → 家具 → 房间 → 控制器） =================
@@ -647,7 +639,7 @@
              整个编辑器只剩一种面板材质 -->
         <Style Selector="Border.Palette">
             <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="Background" Value="{StaticResource FpPanelBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpPanelBgBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BoxShadow" Value="0 16 36 0 #4002040A" />
@@ -696,7 +688,7 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
         <Style Selector="Border.PaletteEye:pointerover">
-            <Setter Property="Background" Value="#1FFFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
         </Style>
         <Style Selector="Border.PaletteEye Path.Ic">
@@ -840,6 +832,13 @@
             <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
         </Style>
+        <Style Selector="Border.RoomRow.on">
+            <Setter Property="Background" Value="{StaticResource FpSelFillBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpSelLineBrush}" />
+        </Style>
+        <Style Selector="Border.RoomRow.on TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
 
         <!-- 属性面板 / 方案下拉里的小选项按钮：选中同样走淡紫渐变 + 亮紫描边 -->
         <Style Selector="Border.OptionChip">
@@ -911,7 +910,7 @@
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <!-- 方案行右端的删除：一个叉，平时收起，鼠标进到行里才露出来；
-             第一次点只切成红色「确认」态，3 秒内再点才真删 -->
+             点了弹强确认弹窗，确认后才真删 -->
         <Style Selector="Border.PlanDelete">
             <Setter Property="Width" Value="26" />
             <Setter Property="Height" Value="26" />
@@ -933,18 +932,39 @@
         <Style Selector="Border.PlanDelete:pointerover">
             <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
         </Style>
-        <Style Selector="Border.PlanDelete.armed">
-            <Setter Property="Opacity" Value="1" />
-            <Setter Property="Background" Value="#26FF5A5A" />
-        </Style>
         <Style Selector="Border.PlanDelete Path">
             <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
         </Style>
         <Style Selector="Border.PlanDelete:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
         </Style>
-        <Style Selector="Border.PlanDelete.armed Path">
-            <Setter Property="Stroke" Value="{DynamicResource DangerBrush}" />
+        <!-- 同行的复制副本：和删除一样平时收起，鼠标进到行里才露出来 -->
+        <Style Selector="Border.PlanDup">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanRow:pointerover Border.PlanDup">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.PlanDup:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+        </Style>
+        <Style Selector="Border.PlanDup Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.PlanDup:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
         </Style>
         <!-- 分组小标题：比面板标题轻，只做分隔，不抢眼 -->
         <Style Selector="TextBlock.TileGroup">
@@ -1002,7 +1022,7 @@
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="Border.ToolBtn.on Path.Ic">
-            <Setter Property="Stroke" Value="#C9BFFF" />
+            <Setter Property="Stroke" Value="{DynamicResource Accent2Brush}" />
         </Style>
 
         <Style Selector="Border.ActBtn">
@@ -1091,28 +1111,49 @@
         </Style>
 
         <!-- ================= 表单控件 ================= -->
-        <!-- 下拉框：与输入框同一套半透明凹槽底 + 极淡描边，悬停/聚焦换成淡紫描边；
+        <!-- 下拉框 / 输入框：固定深色底 + 极淡描边，悬停/聚焦直接换色，不做 BrushTransition 插值
+             （实心深底插值到半透明画笔会中途冲白，就是 hover 那一闪）；模板内层 Border 一并钉死，
+             避免全局 / Fluent 主题的悬停规则把半透明浅色画笔叠进来。
              弹出列表单独走深紫灰面板，悬停淡紫、选中品牌紫实心，统一到品牌科技风 -->
         <Style Selector="ComboBox">
-            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="CornerRadius" Value="9" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.14" />
-                    <BrushTransition Property="BorderBrush" Duration="0:0:0.14" />
-                </Transitions>
-            </Setter>
         </Style>
         <Style Selector="ComboBox:pointerover">
-            <Setter Property="Background" Value="{StaticResource FpFieldHoverBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
         <Style Selector="ComboBox:focus-within">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="ComboBox /template/ Border#Background">
+            <Setter Property="Background" Value="{DynamicResource FpFieldBgBrush}" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Transitions">
+                <Transitions />
+            </Setter>
+        </Style>
+        <Style Selector="ComboBox:pointerover /template/ Border#Background">
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
+        </Style>
+        <Style Selector="ComboBox /template/ Border#BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="Transitions">
+                <Transitions />
+            </Setter>
+        </Style>
+        <Style Selector="ComboBox:pointerover /template/ Border#BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="ComboBox:focus /template/ Border#BorderElement">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="ComboBox:focus-within /template/ Border#BorderElement">
             <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
         </Style>
         <!-- 弹出浮层配色走主题资源 ComboBoxDropDownBackground / BorderBrush，
@@ -1122,11 +1163,6 @@
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="CornerRadius" Value="8" />
             <Setter Property="Padding" Value="10,8" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <BrushTransition Property="Background" Duration="0:0:0.12" />
-                </Transitions>
-            </Setter>
         </Style>
         <Style Selector="ComboBoxItem:pointerover">
             <Setter Property="Background" Value="#267C5CFC" />
@@ -1140,7 +1176,7 @@
             <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
         <Style Selector="TextBox">
-            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1149,10 +1185,37 @@
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="Padding" Value="10,0" />
         </Style>
+        <Style Selector="TextBox:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+        </Style>
+        <Style Selector="TextBox:focus">
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+        </Style>
+        <Style Selector="TextBox /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource FpFieldBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Transitions">
+                <Transitions />
+            </Setter>
+        </Style>
+        <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
         <!-- 数值输入：胶囊外壳 + 内嵌两枚小圆步进钮；悬停直接换底色 / 描边，不做画笔插值，
              避免移走时两层半透明底色叠出一闪 -->
         <Style Selector="NumericUpDown">
-            <Setter Property="Background" Value="{StaticResource FpFieldBgBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpFieldBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
@@ -1164,7 +1227,7 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="NumericUpDown:pointerover">
-            <Setter Property="Background" Value="{StaticResource FpFieldHoverBrush}" />
+            <Setter Property="Background" Value="{DynamicResource FpFieldHoverBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource LineStrongBrush}" />
         </Style>
         <Style Selector="NumericUpDown:focus-within">
@@ -1248,13 +1311,8 @@
     <Border x:Name="SurfaceClip" Background="{DynamicResource FpCanvasBgBrush}" ClipToBounds="True">
         <Grid RowDefinitions="60,66,*,38">
 
-                    <!-- 顶栏氛围光：铺在标题栏与工具栏背后，只做层次、不吃点击 -->
-                    <Border Grid.RowSpan="2"
-                            IsHitTestVisible="False"
-                            Background="{StaticResource FpGlow}" />
-
                     <!-- ============ 顶栏：返回主界面 + 品牌 / 户型名 ============ -->
-                    <Border Grid.Row="0" Background="Transparent"
+                    <Border Grid.Row="0" Background="{DynamicResource FpTitleBarBgBrush}"
                             BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1">
                         <Grid ColumnDefinitions="Auto,*,Auto" Margin="14,0,12,0">
                             <!-- 拖拽压板：铺在最底层并顶到顶栏两端，空白处按住就能拖窗口、双击最大化；
@@ -1288,7 +1346,7 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <!-- 中间：当前正在编辑的户型名。视图 / 方案入口都在下面工具栏右端 -->
+                            <!-- 中间：当前正在编辑的户型名。方案 / 实时预览入口在顶栏右侧 -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                         HorizontalAlignment="Center" VerticalAlignment="Center">
                                 <Border Classes="DocPill" VerticalAlignment="Center">
@@ -1313,10 +1371,35 @@
                                 </Border>
                             </StackPanel>
 
-                            <!-- 右侧：三颗窗口按钮
+                            <!-- 右侧：方案 / 实时预览 + 分隔线 + 三颗窗口按钮
                                  （工作区整屏盖住了主界面标题栏，最小化 / 最大化 / 关闭得在这里给回来） -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
                                         VerticalAlignment="Center">
+                                <Border x:Name="PlanBtn" Classes="MenuBtn"
+                                        PointerPressed="OnTogglePlanPanel"
+                                        ToolTip.Tip="切换已保存的户型方案">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpLayers}" />
+                                        </Viewbox>
+                                        <TextBlock Text="方案" />
+                                        <Viewbox Classes="Ic13" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpChevronDown}" />
+                                        </Viewbox>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border x:Name="LivePreviewBtn" Classes="MenuBtn"
+                                        PointerPressed="OnToggleLivePreview"
+                                        ToolTip.Tip="另开一个窗口实时看 3D 效果，改哪看哪">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
+                                            <Path Classes="Ic" Data="{StaticResource FpEye}" />
+                                        </Viewbox>
+                                        <TextBlock Text="实时预览" />
+                                    </StackPanel>
+                                </Border>
+
                                 <Border Width="1" Height="18" Margin="4,0"
                                         Background="{DynamicResource LineBrush}"
                                         VerticalAlignment="Center" />
@@ -1365,7 +1448,7 @@
                            IsLightDismissEnabled="True" Closed="OnPlanPopupClosed">
                         <Border x:Name="PlanPopupCard" MinWidth="170" MaxWidth="300"
                                 CornerRadius="16" Padding="8,7,8,8"
-                                Background="{StaticResource FpPanelBgBrush}"
+                                Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 18 40 0 #6602040A">
                             <StackPanel Spacing="6">
@@ -1508,35 +1591,10 @@
                                 </StackPanel>
                             </ScrollViewer>
 
-                            <!-- 右段：「方案」「隐藏」两颗胶囊。方案点开是已保存的户型清单，
-                                 隐藏点开是画布显示勾选；两颗同高同圆角，排在工具栏最右端 -->
+                            <!-- 右段：「隐藏」一颗胶囊（方案 / 实时预览已移到顶栏右侧）。
+                                 点开是画布显示勾选 -->
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
                                         Margin="8,0,0,0" VerticalAlignment="Center">
-                                <Border x:Name="LivePreviewBtn" Classes="MenuBtn"
-                                        PointerPressed="OnToggleLivePreview"
-                                        ToolTip.Tip="另开一个窗口实时看 3D 效果，改哪看哪">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
-                                            <Path Classes="Ic" Data="{StaticResource FpEye}" />
-                                        </Viewbox>
-                                        <TextBlock Text="实时预览" />
-                                    </StackPanel>
-                                </Border>
-
-                                <Border x:Name="PlanBtn" Classes="MenuBtn"
-                                        PointerPressed="OnTogglePlanPanel"
-                                        ToolTip.Tip="切换已保存的户型方案">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Viewbox Classes="Ic17" VerticalAlignment="Center">
-                                            <Path Classes="Ic" Data="{StaticResource FpLayers}" />
-                                        </Viewbox>
-                                        <TextBlock Text="方案" />
-                                        <Viewbox Classes="Ic13" VerticalAlignment="Center">
-                                            <Path Classes="Ic" Data="{StaticResource FpChevronDown}" />
-                                        </Viewbox>
-                                    </StackPanel>
-                                </Border>
-
                                 <Panel VerticalAlignment="Center">
                                     <Border x:Name="HideBtn" Classes="MenuBtn"
                                             PointerPressed="OnToggleHideMenu"
@@ -1556,7 +1614,7 @@
                                            Placement="BottomEdgeAlignedRight" VerticalOffset="8"
                                            IsLightDismissEnabled="True" Closed="OnHidePopupClosed">
                                         <Border Width="220" CornerRadius="14" Padding="6,8,6,10"
-                                                Background="{StaticResource FpPanelBgBrush}"
+                                                Background="{DynamicResource FpPanelBgBrush}"
                                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                                 BoxShadow="0 18 40 0 #6602040A">
                                             <StackPanel Spacing="2">
@@ -1635,54 +1693,48 @@
                                    IsHitTestVisible="False" />
                         </Border>
 
-                        <!-- 画墙模式顶部提示 -->
+                        <!-- 画墙模式顶部提示（警告类提示 → 琥珀胶囊） -->
                         <Border x:Name="WallHintBar" Grid.Column="1" IsVisible="False" IsHitTestVisible="False"
+                                Classes="WarnHint"
                                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
-                                CornerRadius="12" Padding="14,11"
-                                Background="{DynamicResource CardSolidBrush}"
-                                BorderBrush="#E79A2C" BorderThickness="1"
+                                Padding="18,10"
                                 BoxShadow="0 10 26 0 #4A02040A">
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
-                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="8"
-                                        Background="#33E79A2C" BorderBrush="#66E79A2C" BorderThickness="1"
+                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="999"
+                                        Background="{DynamicResource AmberSoftBrush}"
                                         VerticalAlignment="Top">
                                     <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Path Classes="Ic" Data="{StaticResource FpAlert}"
-                                              Stroke="{DynamicResource AmberTextBrush}" />
+                                        <Path Classes="Ic" Data="{StaticResource FpAlert}" />
                                     </Viewbox>
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="3">
                                     <TextBlock Text="请使用线条的方式将户型图墙体全部画出来"
-                                               FontSize="13" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource AmberTextBrush}" />
+                                               FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     <TextBlock Text="单击起点开始 · 连续单击转角自动连线 · 靠近端点 / 交叉点吸附 · 回到起点单击闭合 · 右键或 Esc 结束后自动铺地面"
-                                               FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
+                                               FontSize="11.5" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Grid>
                         </Border>
 
-                        <!-- 尺寸比例校准顶部提示 -->
+                        <!-- 尺寸比例校准顶部提示（警告类提示 → 琥珀胶囊） -->
                         <Border x:Name="CalibHintBar" Grid.Column="1" IsVisible="False" IsHitTestVisible="False"
+                                Classes="WarnHint"
                                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16,0,0"
-                                CornerRadius="12" Padding="14,11"
-                                Background="{DynamicResource CardSolidBrush}"
-                                BorderBrush="#E79A2C" BorderThickness="1"
+                                Padding="18,10"
                                 BoxShadow="0 10 26 0 #4A02040A">
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="11">
-                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="8"
-                                        Background="#33E79A2C" BorderBrush="#66E79A2C" BorderThickness="1"
+                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="999"
+                                        Background="{DynamicResource AmberSoftBrush}"
                                         VerticalAlignment="Top">
                                     <Viewbox Classes="Ic17" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                        <Path Classes="Ic" Data="{StaticResource FpAlert}"
-                                              Stroke="{DynamicResource AmberTextBrush}" />
+                                        <Path Classes="Ic" Data="{StaticResource FpAlert}" />
                                     </Viewbox>
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="3">
                                     <TextBlock Text="尺寸比例校准"
-                                               FontSize="13" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource AmberTextBrush}" />
+                                               FontSize="13" FontWeight="SemiBold" />
                                     <TextBlock x:Name="CalibHintText" Text="在底图上点起点，再点终点"
-                                               FontSize="11.5" Foreground="{DynamicResource Text2Brush}" />
+                                               FontSize="11.5" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -1691,7 +1743,7 @@
                         <Border Grid.Column="1" x:Name="ZoomBar"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="0,0,16,16" CornerRadius="19" Padding="3"
-                                Background="{StaticResource FpPanelBgBrush}"
+                                Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 8 22 0 #3302040A">
                             <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
@@ -1736,7 +1788,7 @@
                                             </Border>
                                             <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
                                                 <TextBlock Classes="PaletteTitle" Text="房间" />
-                                                <TextBlock Classes="PaletteHint" Text="拖到平面图上作文字标注" />
+                                                <TextBlock Classes="PaletteHint" Text="拖到图上识别，可多次拖入补齐角落" />
                                             </StackPanel>
                                         </Grid>
                                         <ScrollViewer Grid.Row="1" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
@@ -1999,7 +2051,7 @@
                         <Border x:Name="ObjectListPanel" Grid.Column="1"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Margin="0,0,16,66" Width="159" MinWidth="159" MaxWidth="236" CornerRadius="16"
-                                Background="{StaticResource FpPanelBgBrush}"
+                                Background="{DynamicResource FpPanelBgBrush}"
                                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                 BoxShadow="0 10 26 0 #3802040A" Padding="9,7">
                             <StackPanel Spacing="5">
@@ -2038,7 +2090,7 @@
                               Margin="14,12,14,12" IsVisible="False">
                             <Border x:Name="PropsPanel" Grid.Row="0" Width="232" HorizontalAlignment="Right"
                                     VerticalAlignment="Top" CornerRadius="14"
-                                    Background="{StaticResource FpPanelBgBrush}"
+                                    Background="{DynamicResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                     BoxShadow="0 16 36 0 #5902040A" Padding="10">
                                 <ScrollViewer MaxHeight="420" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"
@@ -2048,7 +2100,7 @@
                             </Border>
                             <Border x:Name="PropsActionPanel" Grid.Row="1" Width="232" HorizontalAlignment="Right"
                                     VerticalAlignment="Top" CornerRadius="14"
-                                    Background="{StaticResource FpPanelBgBrush}"
+                                    Background="{DynamicResource FpPanelBgBrush}"
                                     BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                                     BoxShadow="0 16 36 0 #5902040A" Padding="10" IsVisible="False">
                                 <ScrollViewer x:Name="ActionScroller" Classes="PanelList" HorizontalScrollBarVisibility="Disabled"

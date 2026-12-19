@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using MiHomeHub.Models;
@@ -44,6 +45,9 @@ public sealed class HomeTimerRunner : IDisposable
 
     private DispatcherTimer? _scheduler;
     private bool _executing;
+
+    /// <summary>退出时取消未走完的延时等待。</summary>
+    private readonly CancellationTokenSource _disposeCts = new();
 
     public HomeTimerRunner(Func<HomeTimerAction, Task> execute, Func<bool> canExecute, Action<string> log,
         Action<IReadOnlyList<HomeTimer>>? save = null)
@@ -232,8 +236,26 @@ public sealed class HomeTimerRunner : IDisposable
 
                 var ok = 0;
                 var fail = 0;
+                var cancelled = false;
                 foreach (var action in timer.Actions)
                 {
+                    // 延时：等够秒数再执行后面的动作；退出软件时取消等待
+                    if (action.IsDelay)
+                    {
+                        var seconds = Math.Clamp(action.DelaySeconds, 1, 86_400);
+                        try
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(seconds), _disposeCts.Token);
+                            ok++;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            cancelled = true;
+                            break;
+                        }
+                        continue;
+                    }
+
                     try
                     {
                         await _execute(action);
@@ -242,12 +264,14 @@ public sealed class HomeTimerRunner : IDisposable
                     catch (Exception ex)
                     {
                         fail++;
-                        _log($"定时「{timer.DisplayName}」：{action.DeviceName} {action.ActionText} 下发失败：{ex.Message}");
+                        _log($"定时「{timer.DisplayName}」：{action.SummaryText} 执行失败：{ex.Message}");
                     }
 
                     // 多设备逐条下发，留一点间隔避免云端限流
                     await Task.Delay(80);
                 }
+
+                if (cancelled) break;
 
                 if (!repeating) timer.CompletedUnix = nowUnix;
                 Ran?.Invoke(new TimerRunResult(timer, ok, fail, TimerSkipReason.None, (int)late));
@@ -262,5 +286,10 @@ public sealed class HomeTimerRunner : IDisposable
         }
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _disposeCts.Cancel();
+        _disposeCts.Dispose();
+    }
 }

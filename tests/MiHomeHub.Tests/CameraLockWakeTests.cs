@@ -118,6 +118,81 @@ public class CameraLockWakeTests
     }
 
     [Fact]
+    public void M40ProVideoDoorbellWakeComesBeforeP2pStream()
+    {
+        using var spec = JsonDocument.Parse("""
+            {"services":[
+              {"iid":6,"type":"video-doorbell","actions":[
+                {"iid":1,"type":"remote-call"},{"iid":2,"type":"light-up-screen"},{"iid":3,"type":"wake-up","in":[]}]},
+              {"iid":8,"type":"p2p-stream","actions":[
+                {"iid":1,"type":"start-p2p-stream"},{"iid":2,"type":"stop-stream"}]},
+              {"iid":10,"type":"customized-for-wifi","properties":[
+                {"iid":8,"type":"live-video-streaming","format":"bool"}]}
+            ]}
+            """);
+        Assert.Equal((6, 3), CameraWake.FindStartAction(spec.RootElement));
+        Assert.Equal(new[] { (6, 3), (8, 1) }, CameraWake.FindStartActions(spec.RootElement));
+    }
+
+    [Fact]
+    public void LoadedSpecResolvesM40ProVideoDoorbellWake()
+    {
+        var spec = new DeviceSpec();
+        spec.Services.Add("video-doorbell");
+        spec.Services.Add("p2p-stream");
+        spec.Actions.Add(new SpecActionDef
+        {
+            Siid = 6, Aiid = 3, Name = "wake-up", ServiceName = "video-doorbell", Desc = "", ServiceDesc = ""
+        });
+        spec.Actions.Add(new SpecActionDef
+        {
+            Siid = 8, Aiid = 1, Name = "start-p2p-stream", ServiceName = "p2p-stream", Desc = "", ServiceDesc = ""
+        });
+        var device = new MijiaDevice { Model = "xiaomi.lock.m30max", Name = "小米智能门锁 M40 Pro", Spec = spec };
+        Assert.True(device.IsCamera);
+        Assert.True(device.IsDoorLockCamera);
+        Assert.Equal((6, 3), CameraWake.DoorCameraAction(device));
+        Assert.Equal(new[] { (6, 3), (8, 1) }, CameraWake.DoorCameraActions(device));
+    }
+
+    [Fact]
+    public void VideoDoorbellWakeWithInputsFallsBackToP2pStream()
+    {
+        using var raw = JsonDocument.Parse("""
+            {"services":[
+              {"iid":6,"type":"video-doorbell","actions":[{"iid":3,"type":"wake-up","in":[1]}]},
+              {"iid":8,"type":"p2p-stream","actions":[{"iid":1,"type":"start-p2p-stream"}]}
+            ]}
+            """);
+        Assert.Equal((8, 1), CameraWake.FindStartAction(raw.RootElement));
+
+        var spec = new DeviceSpec();
+        spec.Services.Add("video-doorbell");
+        spec.Services.Add("p2p-stream");
+        spec.Actions.Add(new SpecActionDef
+        {
+            Siid = 6, Aiid = 3, Name = "wake-up", ServiceName = "video-doorbell", InputCount = 1, Inputs = { 1 },
+            Desc = "", ServiceDesc = ""
+        });
+        spec.Actions.Add(new SpecActionDef
+        {
+            Siid = 8, Aiid = 1, Name = "start-p2p-stream", ServiceName = "p2p-stream", Desc = "", ServiceDesc = ""
+        });
+        var device = new MijiaDevice { Model = "xiaomi.lock.m30max", Spec = spec };
+        Assert.Equal((8, 1), CameraWake.DoorCameraAction(device));
+    }
+
+    [Fact]
+    public void PreferredWakeActionMovesToFrontInSpecOrder()
+    {
+        var actions = new[] { (6, 3), (8, 1) };
+        Assert.Equal(new[] { (8, 1), (6, 3) }, CameraWake.PreferFirst(actions, (8, 1)));
+        Assert.Equal(actions, CameraWake.PreferFirst(actions, (6, 3)));
+        Assert.Equal(actions, CameraWake.PreferFirst(actions, (9, 9)));
+        Assert.Equal(actions, CameraWake.PreferFirst(actions, null));
+    }
+
+    [Fact]
     public void RawSpecRejectsOtherServicesInputsAndMalformedActions()
     {
         using var spec = JsonDocument.Parse("""

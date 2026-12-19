@@ -3,9 +3,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using MiHomeHub.Models;
@@ -19,6 +21,11 @@ public static class CameraWake
 {
     private static readonly object Gate = new();
     private static readonly Dictionary<(string User, string Did, string Model), CameraWakeGroup> Groups = new();
+
+    private readonly record struct WakePreference(int Siid, int Aiid, string Model);
+    private static readonly object PrefGate = new();
+    private static Dictionary<string, WakePreference>? _preferred;
+    private static string PreferenceFile => Path.Combine(Path.Combine(AppPaths.Dir, "camera"), "wake.json");
 
     internal static bool ShouldWakeBeforeOpen(MijiaDevice device, CameraLiveRoute route, bool lanOnly) =>
         !lanOnly && (device.IsDoorLockCamera || (!route.IsLocal() && device.IsBatteryCamera));
@@ -75,43 +82,45 @@ public static class CameraWake
             await WakeRpcAsync(device, auth, wakeMethod, ct).ConfigureAwait(false))
             return true;
 
-        var action = await ResolveAsync(device, auth, group, ct).ConfigureAwait(false);
+        var actions = await ResolveActionsAsync(device, auth, group, ct).ConfigureAwait(false);
         if (ct.IsCancellationRequested || AppSettingsStore.CameraLanOnly) return false;
-        if (action is not { } hit)
-        {
-            // 旧锁未公开猫眼动作时仍保留原有的家庭 RPC。
-            return device.IsDoorLockCamera && await WakeRpcAsync(device, auth, "wakeup", ct).ConfigureAwait(false);
-        }
-
-        try
+        actions = ApplyPreference(device, actions);
+        if (actions.Length > 0)
         {
             using var client = new MijiaClient(auth);
-            CameraOpenLog.Write($"请求开流唤醒 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid}");
-            await client.RunActionAsync(device.Did, hit.Siid, hit.Aiid).WaitAsync(ct).ConfigureAwait(false);
-            CameraOpenLog.Write($"开流唤醒已受理 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid}");
-            // 云端受理与视频主机上线有时间差，双摄的两个格子都要等这一段。
-            await Task.Delay(device.IsDoorLockCamera ? 1_800 : 900, ct).ConfigureAwait(false);
-            return true;
+            foreach (var hit in actions)
+            {
+                try
+                {
+                    CameraOpenLog.Write($"请求开流唤醒 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid}");
+                    await client.RunActionAsync(device.Did, hit.Siid, hit.Aiid).WaitAsync(ct).ConfigureAwait(false);
+                    CameraOpenLog.Write($"开流唤醒已受理 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid}");
+                    RememberAction(device, hit);
+                    // 云端受理与视频主机上线有时间差，双摄的两个格子都要等这一段。
+                    await Task.Delay(device.IsDoorLockCamera ? 1_800 : 900, ct).ConfigureAwait(false);
+                    return true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (DeviceActionRejectedException ex)
+                {
+                    CameraOpenLog.Write($"唤醒被拒 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} code={ex.Code}");
+                }
+                catch (MijiaApiException ex)
+                {
+                    CameraOpenLog.Write($"云端唤醒失败 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} code={ex.Code}");
+                }
+                catch (Exception ex)
+                {
+                    CameraOpenLog.Write($"唤醒失败 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} {ex.GetType().Name}");
+                }
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (DeviceActionRejectedException ex)
-        {
-            CameraOpenLog.Write($"唤醒被拒 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} code={ex.Code}");
-            return false;
-        }
-        catch (MijiaApiException ex)
-        {
-            CameraOpenLog.Write($"云端唤醒失败 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} code={ex.Code}");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            CameraOpenLog.Write($"唤醒失败 型号={device.Model} siid={hit.Siid} aiid={hit.Aiid} {ex.GetType().Name}");
-            return false;
-        }
+
+        // 旧锁未公开猫眼动作，或规格里的动作都被设备拒绝时，仍按猫眼同款 wakeup 叫一次。
+        return device.IsDoorLockCamera && await WakeRpcAsync(device, auth, "wakeup", ct).ConfigureAwait(false);
     }
 
     /// <summary>电池门铃 / 猫眼的唤醒方法；其他电池设备返回 null，继续走 MIoT。</summary>
@@ -169,15 +178,38 @@ public static class CameraWake
     // 已加载的设备规格优先。动作号必须属于猫眼所在的服务，不能按动作名在整把锁上查找。
     internal static (int Siid, int Aiid)? DoorCameraAction(MijiaDevice device)
     {
+        var actions = DoorCameraActions(device);
+        return actions.Length > 0 ? actions[0] : null;
+    }
+
+    /// <summary>
+    /// 按优先级列出可用的唤醒动作：
+    /// 门锁猫眼自己的 wake-up（door-lock-camera）、可视门铃服务的 wake-up（video-doorbell，
+    /// 小米智能门锁 M40 Pro 这类新锁用这个）、通用的 p2p-stream start-p2p-stream。
+    /// </summary>
+    internal static (int Siid, int Aiid)[] DoorCameraActions(MijiaDevice device)
+    {
         var spec = device.Spec;
+        var actions = new List<(int Siid, int Aiid)>();
         var camera = spec?.Properties.FirstOrDefault(p => p.ServiceName == "door-lock-camera"
             && p.Name == "live-video-streaming" && p.Siid > 0);
         if (camera != null)
         {
             var wake = spec!.Actions.FirstOrDefault(a => a.Siid == camera.Siid && a.Name == "wake-up");
-            if (wake != null)
-                return wake.Aiid > 0 && wake.InputCount == 0 && wake.Inputs.Count == 0 ? (wake.Siid, wake.Aiid) : null;
+            if (wake != null) AddWakeIfNoArgs(actions, wake);
         }
+        if (spec?.HasService("video-doorbell") == true)
+        {
+            var wake = spec.Actions.FirstOrDefault(a => a.ServiceName == "video-doorbell" && a.Name == "wake-up");
+            if (wake != null) AddWakeIfNoArgs(actions, wake);
+        }
+        if (spec != null)
+        {
+            var start = spec.Actions.FirstOrDefault(a => a.ServiceName == "p2p-stream"
+                && a.Name == "start-p2p-stream");
+            if (start != null) AddWakeIfNoArgs(actions, start);
+        }
+        if (actions.Count > 0) return actions.Distinct().ToArray();
 
         // xiaomi.lock.s2 的 v1、v2 均为 17/3。规格尚未到达时，首个告警窗口也能唤醒。
         // 已加载的服务或动作与这组编号冲突时，继续查真实规格，不能猜用其它动作。
@@ -187,16 +219,120 @@ public static class CameraWake
             && (camera == null || camera.Siid == 17)
             && spec?.Actions.Any(a => a.Siid == 17 && a.Aiid == 3) != true
             && spec?.Properties.Any(p => p.Siid == 17 && p.ServiceName != "door-lock-camera") != true)
-            return (17, 3);
-        return null;
+            return [(17, 3)];
+        return [];
     }
 
-    private static async Task<(int Siid, int Aiid)?> ResolveAsync(MijiaDevice device, MijiaAuth auth,
+    private static void AddWakeIfNoArgs(List<(int Siid, int Aiid)> actions, SpecActionDef action)
+    {
+        if (action.Aiid > 0 && action.InputCount == 0 && action.Inputs.Count == 0)
+            actions.Add((action.Siid, action.Aiid));
+    }
+
+    /// <summary>把上次在这台设备上真正受理的动作排到最前，其它候选仍保留作回退。</summary>
+    internal static (int Siid, int Aiid)[] PreferFirst((int Siid, int Aiid)[] actions,
+        (int Siid, int Aiid)? preferred)
+    {
+        if (actions.Length <= 1 || preferred is not { } p) return actions;
+        var index = Array.IndexOf(actions, p);
+        if (index <= 0) return actions;
+        var ordered = new (int Siid, int Aiid)[actions.Length];
+        ordered[0] = actions[index];
+        var n = 1;
+        for (var i = 0; i < actions.Length; i++)
+            if (i != index) ordered[n++] = actions[i];
+        return ordered;
+    }
+
+    private static (int Siid, int Aiid)[] ApplyPreference(MijiaDevice device, (int Siid, int Aiid)[] actions)
+    {
+        if (actions.Length <= 1 || string.IsNullOrEmpty(device.Did)) return actions;
+        lock (PrefGate)
+        {
+            _preferred ??= LoadPreferred();
+            if (_preferred.TryGetValue(device.Did, out var pref)
+                && (string.IsNullOrEmpty(pref.Model) || string.Equals(pref.Model, device.Model, StringComparison.OrdinalIgnoreCase)))
+                return PreferFirst(actions, (pref.Siid, pref.Aiid));
+        }
+        return actions;
+    }
+
+    private static void RememberAction(MijiaDevice device, (int Siid, int Aiid) hit)
+    {
+        if (string.IsNullOrEmpty(device.Did)) return;
+        lock (PrefGate)
+        {
+            _preferred ??= LoadPreferred();
+            var model = device.Model ?? "";
+            if (_preferred.TryGetValue(device.Did, out var old)
+                && old.Siid == hit.Siid && old.Aiid == hit.Aiid && old.Model == model) return;
+            _preferred[device.Did] = new WakePreference(hit.Siid, hit.Aiid, model);
+            SavePreferred();
+        }
+    }
+
+    private static Dictionary<string, WakePreference> LoadPreferred()
+    {
+        var map = new Dictionary<string, WakePreference>(StringComparer.Ordinal);
+        try
+        {
+            if (!File.Exists(PreferenceFile)) return map;
+            using var doc = JsonDocument.Parse(File.ReadAllText(PreferenceFile));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return map;
+            foreach (var item in doc.RootElement.EnumerateObject())
+            {
+                var value = item.Value;
+                if (value.ValueKind != JsonValueKind.Object) continue;
+                var siid = ReadInt(value, "siid");
+                var aiid = ReadInt(value, "aiid");
+                if (siid <= 0 || aiid <= 0) continue;
+                var model = value.TryGetProperty("model", out var m) && m.ValueKind == JsonValueKind.String
+                    ? m.GetString() ?? ""
+                    : "";
+                map[item.Name] = new WakePreference(siid, aiid, model);
+            }
+        }
+        catch
+        {
+            // 记录损坏时重新学一次，不影响唤醒。
+        }
+        return map;
+    }
+
+    private static void SavePreferred()
+    {
+        try
+        {
+            var dir = Path.Combine(AppPaths.Dir, "camera");
+            Directory.CreateDirectory(dir);
+            var root = new JsonObject();
+            if (_preferred != null)
+            {
+                foreach (var (did, pref) in _preferred)
+                {
+                    root[did] = new JsonObject
+                    {
+                        ["siid"] = pref.Siid,
+                        ["aiid"] = pref.Aiid,
+                        ["model"] = pref.Model
+                    };
+                }
+            }
+            File.WriteAllText(PreferenceFile, root.ToJsonString());
+        }
+        catch
+        {
+            // 记不下来只是下次按规格顺序再试一遍，不阻塞开播。
+        }
+    }
+
+    private static async Task<(int Siid, int Aiid)[]> ResolveActionsAsync(MijiaDevice device, MijiaAuth auth,
         CameraWakeGroup group, CancellationToken ct)
     {
-        if (DoorCameraAction(device) is { } known) return known;
+        var known = DoorCameraActions(device);
+        if (known.Length > 0) return known;
         lock (Gate)
-            if (group.SpecResolved) return group.Action;
+            if (group.SpecResolved) return group.Actions;
 
         // 查规格最多等 4 秒：这一步只是「顺手叫一声」，不能把开播本身拖住
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -210,20 +346,20 @@ public static class CameraWake
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             // 规格查太久：本次不唤醒，也不记住结论，下次还能再试
-            return null;
+            return [];
         }
 
         // 规格没拿到（超时 / 网络不通）不算「这台没有唤醒动作」：下次还能再问。
         if (spec is not { } json || !json.TryGetProperty("services", out var services)
-            || services.ValueKind != JsonValueKind.Array || services.GetArrayLength() == 0) return null;
-        var hit = FindStartAction(json);
+            || services.ValueKind != JsonValueKind.Array || services.GetArrayLength() == 0) return [];
+        var hits = FindStartActions(json);
 
         lock (Gate)
         {
-            group.Action = hit;
+            group.Actions = hits;
             group.SpecResolved = true;
         }
-        return hit;
+        return hits;
     }
 
     /// <summary>
@@ -280,15 +416,23 @@ public static class CameraWake
     /// <summary>有专用的猫眼唤醒动作时优先使用，通用开流动作只在 p2p-stream 服务内查找。</summary>
     internal static (int Siid, int Aiid)? FindStartAction(JsonElement spec)
     {
+        var actions = FindStartActions(spec);
+        return actions.Length > 0 ? actions[0] : null;
+    }
+
+    internal static (int Siid, int Aiid)[] FindStartActions(JsonElement spec)
+    {
         if (spec.ValueKind != JsonValueKind.Object || !spec.TryGetProperty("services", out var services)
             || services.ValueKind != JsonValueKind.Array)
-            return null;
+            return [];
 
+        (int Siid, int Aiid)? doorCamera = null;
+        (int Siid, int Aiid)? doorbell = null;
         (int Siid, int Aiid)? start = null;
         foreach (var service in services.EnumerateArray())
         {
             var type = ReadType(service, "service");
-            if (type is not ("door-lock-camera" or "p2p-stream")) continue;
+            if (type is not ("door-lock-camera" or "video-doorbell" or "p2p-stream")) continue;
             var siid = ReadInt(service, "iid");
             if (siid <= 0) continue;
             if (!service.TryGetProperty("actions", out var actions) || actions.ValueKind != JsonValueKind.Array)
@@ -299,16 +443,21 @@ public static class CameraWake
                 var aiid = ReadInt(action, "iid");
                 if (aiid <= 0) continue;
                 var name = ReadType(action, "action");
-                if (type == "door-lock-camera" && name == "wake-up")
+                if (type is "door-lock-camera" or "video-doorbell" && name == "wake-up")
                 {
                     if (action.TryGetProperty("in", out var args)
                         && (args.ValueKind != JsonValueKind.Array || args.GetArrayLength() != 0)) continue;
-                    return (siid, aiid);
+                    if (type == "door-lock-camera") doorCamera ??= (siid, aiid);
+                    else doorbell ??= (siid, aiid);
                 }
                 if (type == "p2p-stream" && name == "start-p2p-stream") start ??= (siid, aiid);
             }
         }
-        return start;
+        var result = new List<(int Siid, int Aiid)>(3);
+        if (doorCamera is { } a) result.Add(a);
+        if (doorbell is { } b) result.Add(b);
+        if (start is { } c) result.Add(c);
+        return result.ToArray();
     }
 
     private static string ReadType(JsonElement element, string kind)
@@ -339,7 +488,7 @@ internal sealed class CameraWakeGroup
     private bool _closed;
 
     internal bool SpecResolved;
-    internal (int Siid, int Aiid)? Action;
+    internal (int Siid, int Aiid)[] Actions = [];
 
     internal async Task<bool> RunAsync(Func<CancellationToken, Task<bool>> wake, CancellationToken ct)
     {

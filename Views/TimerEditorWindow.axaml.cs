@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using MiHomeHub.Models;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -27,6 +28,9 @@ public partial class TimerEditorWindow : Window
     /// <summary>设备选择窗是否已经开着（防双击连开两个）。</summary>
     private bool _devicePickerOpen;
 
+    /// <summary>图标选择窗是否已经开着。</summary>
+    private bool _iconPickerOpen;
+
     public TimerEditorWindow(TimerEditorVm vm)
     {
         InitializeComponent();
@@ -34,7 +38,28 @@ public partial class TimerEditorWindow : Window
         DataContext = vm;
         vm.CloseRequested += OnCloseRequested;
         vm.ActionEditRequested += OnActionEditRequested;
+        vm.IconEditorRequested += OnIconEditorRequested;
         Closed += OnClosed;
+    }
+
+    /// <summary>弹窗里点图标：挂在本窗上弹选择窗，不和主窗口抢宿主。</summary>
+    private async void OnIconEditorRequested(CustomIconTarget target)
+    {
+        if (_iconPickerOpen) return;
+        _iconPickerOpen = true;
+        try
+        {
+            var window = new IconPickerWindow(target);
+            await window.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[TimerEditor] 打开图标选择窗失败：{ex.Message}");
+        }
+        finally
+        {
+            _iconPickerOpen = false;
+        }
     }
 
     /// <summary>铺满父窗口客户区并让卡片居中，遮罩范围与其它弹窗一致。</summary>
@@ -66,6 +91,20 @@ public partial class TimerEditorWindow : Window
     private void OnOwnerMoved(object? sender, PixelPointEventArgs e) => ApplyBounds();
 
     private void OnOwnerResized(object? sender, SizeChangedEventArgs e) => ApplyBounds();
+
+    /// <summary>删除定时：先弹强确认弹窗，勾选「我已知晓」并确认后才真正删除。</summary>
+    private async void OnDeleteClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm.IsNew) return;
+
+        var confirm = new ConfirmDeleteVm("删除定时", _vm.DeleteTargetName, "本机定时任务", new[]
+        {
+            "删除后这个定时不会再执行",
+            "删除后无法恢复，需要重新创建"
+        });
+        if (!await ConfirmDeleteWindow.AskAsync(this, confirm)) return;
+        _vm.DeleteConfirmed();
+    }
 
     /// <summary>设备行：弹出与触发条件 / 添加动作同一套的选择窗，回来交给视图模型拉属性。</summary>
     private async void OnPickDeviceClick(object? sender, RoutedEventArgs e)
@@ -115,6 +154,7 @@ public partial class TimerEditorWindow : Window
     {
         _vm.CloseRequested -= OnCloseRequested;
         _vm.ActionEditRequested -= OnActionEditRequested;
+        _vm.IconEditorRequested -= OnIconEditorRequested;
 
         if (_owner != null)
         {

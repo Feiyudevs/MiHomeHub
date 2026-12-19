@@ -955,6 +955,15 @@ public partial class MainViewModel
 
     [ObservableProperty] private IReadOnlyList<double> _tempTrendSeries = Array.Empty<double>();
     [ObservableProperty] private IReadOnlyList<double> _humTrendSeries = Array.Empty<double>();
+    /// <summary>温湿度卡的多设备曲线：两条及以上叠加显示，一条时退回单线主色样式。</summary>
+    [ObservableProperty] private IReadOnlyList<TrendSeries> _tempTrendLines = Array.Empty<TrendSeries>();
+    [ObservableProperty] private IReadOnlyList<TrendSeries> _humTrendLines = Array.Empty<TrendSeries>();
+    /// <summary>大数字旁边的口径标签：多台设备叠加时为「N 台平均」，单台为空。</summary>
+    [ObservableProperty] private string _tempTrendSourceTag = "";
+    [ObservableProperty] private string _humTrendSourceTag = "";
+    /// <summary>大数字的悬停说明：逐台列出参与平均的设备当前读数。</summary>
+    [ObservableProperty] private string _tempTrendSourceTip = "";
+    [ObservableProperty] private string _humTrendSourceTip = "";
     [ObservableProperty] private IReadOnlyList<double> _powerTrendSeries = Array.Empty<double>();
 
     [ObservableProperty] private string _tempTrendValue = "—";
@@ -1164,6 +1173,115 @@ public partial class MainViewModel
     /// <summary>标题右侧的口径说明：攒满一天写「近 24 小时」，早期写实际跨度。</summary>
     [ObservableProperty] private string _envTrendCaption = "每 5 分钟采样";
 
+    /// <summary>按勾选的设备各拉一条自己的历史曲线：颜色按设备在候选列表里的序号固定取色，
+    /// 只有一条时交回卡片主色样式（PaletteIndex = -1）。没有任何有效点的设备先不占图例。
+    /// </summary>
+    private IReadOnlyList<TrendSeries> BuildEnvLines(
+        List<MijiaDevice> candidates,
+        List<MijiaDevice> selected,
+        Func<EnvReading, double?> field,
+        DateTime now, TimeSpan window, TimeSpan step)
+    {
+        if (selected.Count == 0) return Array.Empty<TrendSeries>();
+
+        var roomCounts = RoomCountsOf(selected);
+
+        var lines = new List<TrendSeries>(selected.Count);
+        foreach (var d in selected)
+        {
+            var did = d.TargetDid;
+            var series = _envHistory.Resample(
+                p => p.ByDevice is { } by && by.TryGetValue(did, out var reading) ? field(reading) : null,
+                now, window, step);
+            if (!HasAnyValue(series)) continue;
+
+            var index = candidates.IndexOf(d);
+            if (index < 0) index = 0;
+            lines.Add(new TrendSeries(DeviceSeriesLabel(d, roomCounts), series,
+                TrendSeriesPalette.Brush(index, !IsDark), index));
+        }
+
+        if (lines.Count == 1) lines[0] = lines[0] with { PaletteIndex = -1 };
+        return lines;
+    }
+
+    /// <summary>同房间里的设备数：图例和提示里房间名唯一时才用房间名，否则退回设备名。</summary>
+    private static Dictionary<string, int> RoomCountsOf(IEnumerable<MijiaDevice> devices)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var d in devices)
+        {
+            if (string.IsNullOrWhiteSpace(d.RoomName)) continue;
+            counts[d.RoomName] = counts.TryGetValue(d.RoomName, out var n) ? n + 1 : 1;
+        }
+        return counts;
+    }
+
+    private static string DeviceSeriesLabel(MijiaDevice d, IReadOnlyDictionary<string, int> roomCounts) =>
+        !string.IsNullOrWhiteSpace(d.RoomName) && roomCounts.TryGetValue(d.RoomName, out var n) && n == 1
+            ? d.RoomName
+            : d.Name;
+
+    /// <summary>
+    /// 大数字的口径汇总：点行身单选了某台设备且它当前有读数，就用它自己的值并标出它的图例名；
+    /// 否则取这批设备当前有读数的几台求平均，多台时标「N 台平均」。悬停说明逐台列出读数，
+    /// 和底部图例用同一套命名，一眼对得上。
+    /// </summary>
+    private static (double? Value, string Tag, string Tip) NowSummary(
+        IReadOnlyList<MijiaDevice> selected, Func<MijiaDevice, double?> read, Func<double, string> display,
+        MijiaDevice? primary = null)
+    {
+        var rooms = RoomCountsOf(selected);
+        if (primary is not null && read(primary) is { } pv)
+        {
+            var label = DeviceSeriesLabel(primary, rooms);
+            var full = string.IsNullOrWhiteSpace(primary.RoomName)
+                ? primary.Name
+                : $"{primary.RoomName} · {primary.Name}";
+            return (pv, label, $"当前值来自 {full}：{display(pv)}");
+        }
+
+        var sum = 0.0;
+        var n = 0;
+        var parts = new List<string>();
+        foreach (var d in selected)
+        {
+            if (read(d) is not { } v) continue;
+            sum += v;
+            n++;
+            parts.Add($"{DeviceSeriesLabel(d, rooms)} {display(v)}");
+        }
+
+        if (n == 0) return (null, "", "暂无读数");
+        var avg = sum / n;
+        return n > 1
+            ? (avg, $"{n} 台平均", $"{n} 台平均 · {string.Join(" · ", parts)}")
+            : (avg, "", parts[0]);
+    }
+
+    private static bool HasAnyValue(IReadOnlyList<double> values)
+    {
+        foreach (var v in values)
+            if (!double.IsNaN(v)) return true;
+        return false;
+    }
+
+    /// <summary>所有曲线在同一格上的平均值；那一格都没采样时返回 null。</summary>
+    private static double? ColumnAverage(IReadOnlyList<TrendSeries> lines, int index)
+    {
+        var sum = 0.0;
+        var n = 0;
+        foreach (var line in lines)
+        {
+            if (index < 0 || index >= line.Values.Count) continue;
+            var v = line.Values[index];
+            if (double.IsNaN(v)) continue;
+            sum += v;
+            n++;
+        }
+        return n == 0 ? null : sum / n;
+    }
+
     // —— 卡片右上角的数据来源下拉：走程序内自绘的 OptionPicker，选一台设备看它自己的那条曲线 ——
 
     [ObservableProperty] private IReadOnlyList<OptionItem> _tempSources = Array.Empty<OptionItem>();
@@ -1175,6 +1293,11 @@ public partial class MainViewModel
     /// <summary>每张卡各自选中的数据来源 did；空串 = 全屋口径（温湿度跟随环境概览、用电/用水取叠加）。</summary>
     [ObservableProperty] private string _selectedTempSource = AppSettingsStore.GetTrendSource("temp");
     [ObservableProperty] private string _selectedHumSource = AppSettingsStore.GetTrendSource("hum");
+
+    /// <summary>温湿度卡「单选」出来的当前值来源 did：点下拉里某一行选它，只决定上面大数字用哪台的值；
+    /// 右侧多选框勾哪几台仍各自决定曲线叠加。空串 = 没单选，大数字按叠加曲线取平均。</summary>
+    [ObservableProperty] private string _selectedTempPrimary = AppSettingsStore.GetTrendSource("tempPrimary");
+    [ObservableProperty] private string _selectedHumPrimary = AppSettingsStore.GetTrendSource("humPrimary");
     [ObservableProperty] private string _selectedPowerSource = AppSettingsStore.GetTrendSource("power");
     [ObservableProperty] private string _selectedWaterSource = AppSettingsStore.GetTrendSource("water");
     [ObservableProperty] private string _selectedWaterQualitySource = AppSettingsStore.GetTrendSource("tds");
@@ -1364,19 +1487,36 @@ public partial class MainViewModel
         // 体脂秤记录走云端 eco 接口，半小时补拉一次；拉到后由 ApplyScaleData 回填卡片
         if (!IsScalePreview) _ = EnsureScaleHistoryAsync();
 
-        // 选了某台设备就只读它自己的那份；没选就还是全屋口径（温湿度跟随环境概览、用电取叠加）。
-        // 刚切到某台设备、它自己被采到的格子还不够时，切换之前那一段沿用全屋曲线，
-        // 免得一切换整条线就空掉——旧数据不剔除，新的房间从切换那一刻接着画。
-        var tempPick = PickFor(p => p.Temp, r => r.Temp, SelectedTempSource,
-            _envHistory.FirstAt(SelectedTempSource, r => r.Temp));
-        var humPick = PickFor(p => p.Humidity, r => r.Humidity, SelectedHumSource,
-            _envHistory.FirstAt(SelectedHumSource, r => r.Humidity));
+        // 温湿度按多选口径叠加：每台勾选的设备各画自己那条历史曲线，共用一个值域。
+        // 一个都没勾就是本家庭全部带该项读数的设备；空串 / 显式勾选都走同一份逻辑。
+        var tempPick = SourcePick.Parse(SelectedTempSource);
+        var humPick = SourcePick.Parse(SelectedHumSource);
+        var tempCandidates = SortedSourceDevices(d =>
+            !d.IsWaterDevice && (DeviceHasTemp(d) || ExplicitInPick(tempPick, d)));
+        var humCandidates = SortedSourceDevices(d =>
+            !d.IsWaterDevice && (DeviceHasHum(d) || ExplicitInPick(humPick, d)));
+        var tempSelected = tempCandidates.Where(d => InPick(tempPick, d)).ToList();
+        var humSelected = humCandidates.Where(d => InPick(humPick, d)).ToList();
 
-        double? tempNow = SourceNowValue(SelectedTempSource, d => d.TemperatureC, _liveTemp);
-        double? humNow = SourceNowValue(SelectedHumSource, d => d.Humidity, _liveHumidity);
+        // 大数字：点行身单选了某台设备就用它自己的当前读数；没单选时取图上这批设备当前读数的平均。
+        // 多台叠加时旁边标出设备/口径，悬停列出逐台读数
+        var tempPrimary = SelectedTempPrimary.Length == 0
+            ? null
+            : tempSelected.FirstOrDefault(d => string.Equals(d.TargetDid, SelectedTempPrimary, StringComparison.Ordinal));
+        var humPrimary = SelectedHumPrimary.Length == 0
+            ? null
+            : humSelected.FirstOrDefault(d => string.Equals(d.TargetDid, SelectedHumPrimary, StringComparison.Ordinal));
+        var tempSummary = NowSummary(tempSelected, d => d.IsWaterDevice ? null : d.TemperatureC,
+            v => $"{v:0.#}℃", tempPrimary);
+        var humSummary = NowSummary(humSelected, d => d.IsWaterDevice ? null : d.Humidity,
+            v => $"{v:0}%", humPrimary);
+        double? tempNow = tempSummary.Value;
+        double? humNow = humSummary.Value;
 
-        var tempCoverage = _envHistory.Coverage(tempPick, now, TrendWindow);
-        var humCoverage = _envHistory.Coverage(humPick, now, TrendWindow);
+        var tempCoverage = _envHistory.CoverageDevices(r => r.Temp,
+            tempSelected.Select(d => d.TargetDid).ToList(), now, TrendWindow);
+        var humCoverage = _envHistory.CoverageDevices(r => r.Humidity,
+            humSelected.Select(d => d.TargetDid).ToList(), now, TrendWindow);
         var tempWindow = PickWindow(tempCoverage);
         var humWindow = PickWindow(humCoverage);
 
@@ -1387,22 +1527,27 @@ public partial class MainViewModel
         }
         else
         {
-            var tempPlaceholder = PlaceholderFor(tempNow, tempCoverage, "未发现温度传感器", "正在采样 · 攒到半小时后出曲线");
+            var tempPlaceholder = EnvPlaceholder(tempPick, tempNow, tempCoverage,
+                "所选设备暂无温度读数", "正在采样 · 攒到半小时后出曲线");
             ShowTempChart = tempPlaceholder.Length == 0;
             TempTrendPlaceholder = tempPlaceholder;
 
-            var temps = ShowTempChart
-                ? _envHistory.Resample(tempPick, now, tempWindow.Window, TimeSpan.FromMinutes(TrendStepMinutes))
-                : Array.Empty<double>();
-            TempTrendSeries = temps;
+            var tempLines = ShowTempChart
+                ? BuildEnvLines(tempCandidates, tempSelected, r => r.Temp, now, tempWindow.Window,
+                    TimeSpan.FromMinutes(TrendStepMinutes))
+                : Array.Empty<TrendSeries>();
+            TempTrendLines = tempLines;
+            TempTrendSeries = tempLines.Count > 0 ? tempLines[0].Values : Array.Empty<double>();
+            TempTrendSourceTag = tempSummary.Tag;
+            TempTrendSourceTip = tempSummary.Tip;
             TempTrendValue = tempNow is { } tn ? $"{tn:0.#}" : "—";
             TempTrendNote = TempComfortOf(tempNow);
-            TempTrendLow = MinText(temps, "℃");
-            TempTrendHigh = MaxText(temps, "℃");
+            TempTrendLow = MinText(tempLines, "℃");
+            TempTrendHigh = MaxText(tempLines, "℃");
 
             // 「较昨日」只在真攒满一天时才有意义；早期窗口里第一格不是昨天同一时刻
-            double? tempDelta = tempWindow.Full && tempNow is { } t && temps.Length > 0 && !double.IsNaN(temps[0])
-                ? t - temps[0]
+            double? tempDelta = tempWindow.Full && tempNow is { } t && ColumnAverage(tempLines, 0) is { } t0
+                ? t - t0
                 : null;
             TempTrendDelta = tempDelta is { } dt ? $"较昨日 {dt:+0.0;-0.0;0.0}℃" : "";
             HasTempDelta = tempDelta.HasValue;
@@ -1415,21 +1560,26 @@ public partial class MainViewModel
         }
         else
         {
-            var humPlaceholder = PlaceholderFor(humNow, humCoverage, "未发现湿度传感器", "正在采样 · 攒到半小时后出曲线");
+            var humPlaceholder = EnvPlaceholder(humPick, humNow, humCoverage,
+                "所选设备暂无湿度读数", "正在采样 · 攒到半小时后出曲线");
             ShowHumChart = humPlaceholder.Length == 0;
             HumTrendPlaceholder = humPlaceholder;
 
-            var hums = ShowHumChart
-                ? _envHistory.Resample(humPick, now, humWindow.Window, TimeSpan.FromMinutes(TrendStepMinutes))
-                : Array.Empty<double>();
-            HumTrendSeries = hums;
+            var humLines = ShowHumChart
+                ? BuildEnvLines(humCandidates, humSelected, r => r.Humidity, now, humWindow.Window,
+                    TimeSpan.FromMinutes(TrendStepMinutes))
+                : Array.Empty<TrendSeries>();
+            HumTrendLines = humLines;
+            HumTrendSeries = humLines.Count > 0 ? humLines[0].Values : Array.Empty<double>();
+            HumTrendSourceTag = humSummary.Tag;
+            HumTrendSourceTip = humSummary.Tip;
             HumTrendValue = humNow is { } hn ? $"{hn:0}" : "—";
             HumTrendNote = HumComfortOf(humNow);
-            HumTrendLow = MinText(hums, "%");
-            HumTrendHigh = MaxText(hums, "%");
+            HumTrendLow = MinText(humLines, "%");
+            HumTrendHigh = MaxText(humLines, "%");
 
-            double? humDelta = humWindow.Full && humNow is { } h && hums.Length > 0 && !double.IsNaN(hums[0])
-                ? h - hums[0]
+            double? humDelta = humWindow.Full && humNow is { } h && ColumnAverage(humLines, 0) is { } h0
+                ? h - h0
                 : null;
             HumTrendDelta = humDelta is { } dh ? $"较昨日 {dh:+0;-0;0}%" : "";
             HasHumDelta = humDelta.HasValue;
@@ -1474,6 +1624,16 @@ public partial class MainViewModel
         return (TimeSpan.FromMinutes(minutes), false);
     }
 
+    /// <summary>温湿度曲线区的空态：没勾设备 / 没读数 / 还在攒，分别说实话。</summary>
+    private static string EnvPlaceholder(SourcePick pick, double? live, (int Count, TimeSpan Span) coverage,
+        string missingText, string warmingText)
+    {
+        if (pick.Empty) return "没勾设备 · 展开下拉勾一台";
+        if (live is null && coverage.Count == 0) return missingText;
+        if (coverage.Count < WarmingPoints) return warmingText;
+        return "";
+    }
+
     /// <summary>曲线区该画图还是该说一句话：没传感器说明没传感器，格子不够就说明还在攒。</summary>
     private static string PlaceholderFor(double? live, (int Count, TimeSpan Span) coverage,
         string missingText, string warmingText)
@@ -1501,14 +1661,16 @@ public partial class MainViewModel
         // 候选里除了「这一拍有读数的设备」，还要留住用户已经勾选的设备：
         // 各台设备的读数是一拍一拍陆续回来的，先到货的几台会立刻把列表填满，
         // 这时用户勾的那台若还没回包，就会被当成「已经被撤掉」而从列表里消失。
+        var tempPick = SourcePick.Parse(SelectedTempSource);
+        var humPick = SourcePick.Parse(SelectedHumSource);
         var powerPick = SourcePick.Parse(SelectedPowerSource);
         var waterPick = SourcePick.Parse(SelectedWaterSource);
         var gasPick = SourcePick.Parse(SelectedGasSource);
 
         var tempDevices = SortedSourceDevices(d =>
-            !d.IsWaterDevice && (d.TemperatureC.HasValue || d.TargetDid == SelectedTempSource));
+            !d.IsWaterDevice && (DeviceHasTemp(d) || ExplicitInPick(tempPick, d)));
         var humDevices = SortedSourceDevices(d =>
-            !d.IsWaterDevice && (d.Humidity.HasValue || d.TargetDid == SelectedHumSource));
+            !d.IsWaterDevice && (DeviceHasHum(d) || ExplicitInPick(humPick, d)));
         var powerDevices = SortedSourceDevices(d =>
             EnergyStatsService.CanShowEnergy(d) || ExplicitInPick(powerPick, d));
         var waterDevices = SortedSourceDevices(d => d.HasWaterUsage || ExplicitInPick(waterPick, d));
@@ -1526,10 +1688,8 @@ public partial class MainViewModel
         if (signature == _sourceSignature) return;
         _sourceSignature = signature;
 
-        // 选中的设备被撤掉或换了家庭，直接落到当前正在供数的那台（温湿度都不再保留「全屋」项）；
-        // 这一段只写配置，不触发整卡重算。
-        // 注意：候选列表为空（刚启动、设备列表先上屏但状态轮询还没回来）时一律不动用户的选择，
-        // 见 ValidOrDefault / PrunePick。
+        // 温湿度也走多选叠加：空串 = 本家庭所有带该项读数的设备各自一条曲线，勾哪几台就只叠哪几台；
+        // 老配置里的单个 did 仍是只显示那一台，只有设备真的从家庭里撤掉后才回落成全部叠加
         _resettingSources = true;
         try
         {
@@ -1538,8 +1698,12 @@ public partial class MainViewModel
             var sourcesIncomplete = DataBoardAllHomes && _extraSourceDevices.Count == 0;
             if (!sourcesIncomplete)
             {
-                SelectedTempSource = ValidOrDefault(SelectedTempSource, tempDevices);
-                SelectedHumSource = ValidOrDefault(SelectedHumSource, humDevices);
+                SelectedTempSource = PrunePick(SelectedTempSource, tempDevices);
+                SelectedHumSource = PrunePick(SelectedHumSource, humDevices);
+                if (!PrimaryAvailable(SelectedTempSource, SelectedTempPrimary, tempDevices))
+                    SelectedTempPrimary = "";
+                if (!PrimaryAvailable(SelectedHumSource, SelectedHumPrimary, humDevices))
+                    SelectedHumPrimary = "";
                 // 叠加类来源：多选里被撤掉的设备从勾选里剔掉，一台不剩就回到「全部叠加」
                 SelectedPowerSource = PrunePick(SelectedPowerSource, powerDevices);
                 SelectedWaterSource = PrunePick(SelectedWaterSource, waterDevices);
@@ -1558,8 +1722,8 @@ public partial class MainViewModel
             _resettingSources = false;
         }
 
-        TempSources = BuildSources(tempDevices);
-        HumSources = BuildSources(humDevices);
+        TempSources = BuildStackSources(tempDevices);
+        HumSources = BuildStackSources(humDevices);
         // 用电 / 用水 / 用气可以多台叠加：下拉逐台勾选，勾上哪几台就只叠哪几台；
         // 一个都不勾（全部默认）就是本家庭全部叠加，和其他家庭的设备无关
         PowerSources = BuildStackSources(powerDevices);
@@ -1605,6 +1769,16 @@ public partial class MainViewModel
             .OrderBy(d => d.RoomName, StringComparer.CurrentCulture)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture)
             .ToList();
+
+    /// <summary>能出现在温度曲线里的设备：不是水类设备（水温不算室温），当前有读数或历史里采到过。</summary>
+    private bool DeviceHasTemp(MijiaDevice d) =>
+        !d.IsWaterDevice && (d.TemperatureC.HasValue
+            || _envHistory.FirstAt(d.TargetDid, r => r.Temp) is not null);
+
+    /// <summary>能出现在湿度曲线里的设备，口径同 <see cref="DeviceHasTemp"/>。</summary>
+    private bool DeviceHasHum(MijiaDevice d) =>
+        !d.IsWaterDevice && (d.Humidity.HasValue
+            || _envHistory.FirstAt(d.TargetDid, r => r.Humidity) is not null);
 
     private static string SignatureOf(MijiaDevice d) => $"{d.TargetDid}:{d.HomeId}:{d.RoomName}:{d.Name}";
 
@@ -1722,6 +1896,27 @@ public partial class MainViewModel
 
     partial void OnSelectedTempSourceChanged(string value) => OnSourceChanged("temp", value);
     partial void OnSelectedHumSourceChanged(string value) => OnSourceChanged("hum", value);
+    partial void OnSelectedTempPrimaryChanged(string value) => OnPrimaryChanged("temp", value);
+    partial void OnSelectedHumPrimaryChanged(string value) => OnPrimaryChanged("hum", value);
+
+    /// <summary>下拉里点行身单选了当前值来源：记下来并重画大数字与概览。</summary>
+    private void OnPrimaryChanged(string key, string did)
+    {
+        AppSettingsStore.SetTrendSource(key == "temp" ? "tempPrimary" : "humPrimary", did);
+        if (_resettingSources) return;
+        if (key is "temp" or "hum") RecomputeEnvironment();
+        RefreshTrendCards();
+    }
+
+    /// <summary>当前值来源是否仍在这张卡的候选与勾选里；设备被取消勾选或撤掉就清掉，回到叠加平均口径。</summary>
+    private static bool PrimaryAvailable(string source, string primary, IReadOnlyList<MijiaDevice> devices)
+    {
+        if (primary.Length == 0) return true;
+        if (!devices.Any(d => string.Equals(d.TargetDid, primary, StringComparison.Ordinal))) return false;
+        var pick = SourcePick.Parse(source);
+        if (pick.AllHome) return true;
+        return !pick.Empty && pick.Dids.Contains(primary, StringComparer.Ordinal);
+    }
     partial void OnSelectedPowerSourceChanged(string value) => OnSourceChanged("power", value);
     partial void OnSelectedWaterSourceChanged(string value) => OnSourceChanged("water", value);
     partial void OnSelectedGasSourceChanged(string value) => OnSourceChanged("gas", value);
@@ -1732,10 +1927,21 @@ public partial class MainViewModel
     {
         AppSettingsStore.SetTrendSource(key, did);
         if (_resettingSources) return;
+        // 单选出来的当前值来源被取消勾选 / 清空时一并清掉，大数字回到叠加平均
+        if (key == "temp" && !PrimaryAvailable(did, SelectedTempPrimary, SourceDevicesForTemp()))
+            SelectedTempPrimary = "";
+        else if (key == "hum" && !PrimaryAvailable(did, SelectedHumPrimary, SourceDevicesForHum()))
+            SelectedHumPrimary = "";
         // 温湿度换设备时，顶部概览胶囊跟着换
         if (key is "temp" or "hum") RecomputeEnvironment();
         RefreshTrendCards();
     }
+
+    private List<MijiaDevice> SourceDevicesForTemp() =>
+        SortedSourceDevices(d => !d.IsWaterDevice && DeviceHasTemp(d));
+
+    private List<MijiaDevice> SourceDevicesForHum() =>
+        SortedSourceDevices(d => !d.IsWaterDevice && DeviceHasHum(d));
 
     /// <summary>
     /// 取数函数：没选设备时读全屋那一项；选了就读这台设备自己的那一项，
@@ -1798,9 +2004,12 @@ public partial class MainViewModel
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
         var temps = DemoCurve(now, count, 21.4, 3.2, 15, 0.45);
         TempTrendSeries = temps;
+        TempTrendLines = new[] { new TrendSeries("室内", temps, TrendSeriesPalette.Brush(0, !IsDark)) };
         TempTrendPlaceholder = "";
         ShowTempChart = true;
 
+        TempTrendSourceTag = "";
+        TempTrendSourceTip = "示例数据";
         var tNow = temps[^1];
         TempTrendValue = $"{tNow:0.#}";
         TempTrendNote = TempComfortOf(tNow);
@@ -1816,9 +2025,12 @@ public partial class MainViewModel
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
         var hums = DemoCurve(now, count, 52, 8, 3, 2.6);
         HumTrendSeries = hums;
+        HumTrendLines = new[] { new TrendSeries("室内", hums, TrendSeriesPalette.Brush(0, !IsDark)) };
         HumTrendPlaceholder = "";
         ShowHumChart = true;
 
+        HumTrendSourceTag = "";
+        HumTrendSourceTip = "示例数据";
         var hNow = hums[^1];
         HumTrendValue = $"{hNow:0}";
         HumTrendNote = HumComfortOf(hNow);
@@ -3964,6 +4176,26 @@ public partial class MainViewModel
         var max = double.MinValue;
         foreach (var v in series)
             if (!double.IsNaN(v) && v > max) max = v;
+        return max == double.MinValue ? "—" : $"{max:0.#}{unit}";
+    }
+
+    /// <summary>多台设备叠加时的最低值：跨所有曲线一起取，和共用值域口径一致。</summary>
+    private static string MinText(IReadOnlyList<TrendSeries> lines, string unit)
+    {
+        var min = double.MaxValue;
+        foreach (var line in lines)
+            foreach (var v in line.Values)
+                if (!double.IsNaN(v) && v < min) min = v;
+        return min == double.MaxValue ? "—" : $"{min:0.#}{unit}";
+    }
+
+    /// <summary>多台设备叠加时的最高值。</summary>
+    private static string MaxText(IReadOnlyList<TrendSeries> lines, string unit)
+    {
+        var max = double.MinValue;
+        foreach (var line in lines)
+            foreach (var v in line.Values)
+                if (!double.IsNaN(v) && v > max) max = v;
         return max == double.MinValue ? "—" : $"{max:0.#}{unit}";
     }
 

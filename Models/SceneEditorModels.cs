@@ -146,7 +146,9 @@ public sealed partial class SceneActionEditItem : ObservableObject
             if (IsBool)
             {
                 var word = BoolValue ? "打开" : "关闭";
-                return string.IsNullOrEmpty(KeyName) ? word : $"{KeyName} {word}";
+                if (!string.IsNullOrEmpty(KeyName)) return $"{KeyName} {word}";
+                var stem = Services.DeviceActionKeys.BoolStem(PropName);
+                return stem.Length == 0 ? word : $"{stem} {word}";
             }
             if (IsOption) return Summary;
             if (IsNumber)
@@ -164,7 +166,7 @@ public sealed partial class SceneActionEditItem : ObservableObject
     /// <paramref name="keyName"/> 是多开开关这一路的键名，其它属性留空。
     /// </summary>
     public static SceneActionEditItem Create(JsonObject node, string deviceName, SpecPropertyDef? def,
-        string keyName = "")
+        string keyName = "", string propDisplayName = "")
     {
         var value = node["value"];
         var kind = value?.GetValueKind() ?? JsonValueKind.Null;
@@ -180,7 +182,9 @@ public sealed partial class SceneActionEditItem : ObservableObject
         {
             Node = node,
             DeviceName = deviceName,
-            PropName = def?.Desc ?? $"属性 {node["siid"]}.{node["piid"]}",
+            PropName = string.IsNullOrWhiteSpace(propDisplayName)
+                ? def?.Desc ?? $"属性 {node["siid"]}.{node["piid"]}"
+                : propDisplayName,
             Unit = def?.Unit ?? "",
             KeyName = keyName,
             IsBool = isBool,
