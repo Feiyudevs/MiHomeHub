@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Services;
 using MiHomeHub.Services.Windows;
+using MiHomeHub.Widgets;
 
 namespace MiHomeHub.Controls;
 
@@ -62,6 +63,21 @@ public class CustomWindow : Window
     /// <summary>主窗正在入场：影子窗这次上屏先保持全透明，等卡片开始淡入时再一起亮起来。</summary>
     private bool _shadowEntrancePending;
 
+    // ---- 主窗毛玻璃（基础版）----
+    // 可选的背景磨砂宿主（Zonex.Glass.dll 实时采样 + 20px 圆角裁剪），独立顶层窗、贴在主窗正下方；
+    // 影子窗顺着它再往下排：主窗 → 玻璃宿主 → 影子窗。默认不开，派生窗设 UseGlassBackdrop = true 才挂。
+    private GlassBackdropHost? _glassHost;
+    private bool _glassAttachTried;
+    private bool _glassActive;
+    private const float GlassHostBlurDip = 32f;
+
+    // 开合过渡动画期间卡片的视觉缩放（1 = 正常铺满窗口）与缩放锚点。
+    // 玻璃宿主是独立顶层窗，卡片用 RenderTransform 缩放时窗口矩形并不变 ——
+    // 宿主不跟着缩就会比缩小的卡片大一圈；动画全程按同一锚点 / 比例贴齐。
+    private double _glassAnimScale = 1d;
+    private double _glassAnimAnchorX = 0.5d;
+    private double _glassAnimAnchorY = 0.5d;
+
     /// <summary>诊断开关：置位后只做首帧压框，不再自愈（见 <see cref="RepairDisabled"/>）。</summary>
     private static bool? _repairDisabled;
 
@@ -86,6 +102,12 @@ public class CustomWindow : Window
     /// 默认关闭，只有主窗开启。
     /// </summary>
     public bool UseShadowHost { get; set; }
+
+    /// <summary>
+    /// 主窗是否挂一层原生毛玻璃背景（Windows 11 22000+ 且系统开启透明效果时才生效）。
+    /// 开启后由派生窗在 <see cref="OnGlassBackdropChanged"/> 里决定外壳底色怎么配合。
+    /// </summary>
+    public bool UseGlassBackdrop { get; set; }
 
     /// <summary>
     /// 主窗内容真正要让出的边距：影子窗模式下为 0（客户区 == 卡片）。
@@ -224,6 +246,8 @@ public class CustomWindow : Window
             RequestRepair();
         }
         // 拖动期间只让 FollowShadow 跟几何；松手补一次位置 / 显隐 / Z 序对账。
+        SyncGlassHost();
+        try { _glassHost?.ReassertHostBackdropBrush(); } catch { /* 重采失败最多磨砂晚一拍 */ }
         SyncShadowAfterMove();
         OnResizeInteractionChanged(false);
     }
@@ -237,10 +261,41 @@ public class CustomWindow : Window
     /// </summary>
     protected virtual void OnResizeInteractionChanged(bool resizing) { }
 
+    /// <summary>
+    /// 拖边框缩放时命中的边。数值与 Win32 WM_SIZING 的 wParam（WMSZ_* 1~8）一致，
+    /// macOS 自绘缩放也按同一套值传进来，派生窗只需要写一套约束逻辑。
+    /// </summary>
+    protected enum SurfaceResizeEdge
+    {
+        None = 0,
+        Left = 1,
+        Right = 2,
+        Top = 3,
+        TopLeft = 4,
+        TopRight = 5,
+        Bottom = 6,
+        BottomLeft = 7,
+        BottomRight = 8,
+    }
+
+    /// <summary>
+    /// Windows 系统缩放每帧通知：<paramref name="outer"/> 是即将落下的外层窗口矩形（物理像素）。
+    /// 派生窗按需改写成约束后的矩形并返回 true（如锁比例 / 限大小）。
+    /// </summary>
+    protected virtual bool OnSurfaceSizing(nint hwnd, ref PixelRect outer, SurfaceResizeEdge edge) => false;
+
+    /// <summary>
+    /// macOS 自绘缩放的约束钩子：<paramref name="width"/> / <paramref name="height"/> 是客户区尺寸（DIP），
+    /// <paramref name="x"/> / <paramref name="y"/> 是窗口原点。改写后返回 true。
+    /// </summary>
+    protected virtual bool OnMacSurfaceSizing(ref double width, ref double height, ref double x, ref double y,
+        SurfaceResizeEdge edge) => false;
+
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
         AttachChrome();
+        AttachGlassHost();
         AttachShadowHost();
         if (UseShadowHost && OperatingSystem.IsWindows() && _shadowWindow is null)
             DispatcherTimer.RunOnce(() =>
@@ -357,6 +412,22 @@ public class CustomWindow : Window
         width = Services.WindowSizeLimits.ClampWidth(width, minWidth);
         height = Services.WindowSizeLimits.ClampHeight(height, minHeight);
 
+        // 派生窗约束（如迷你窗锁 16:9、夹上下限）：返回的可能是把宽度改写成比例后的结果，
+        // 原点也一起改好让对边保持不动。
+        var macEdge = _macEdge switch
+        {
+            MacResizeEdge.Left => SurfaceResizeEdge.Left,
+            MacResizeEdge.Right => SurfaceResizeEdge.Right,
+            MacResizeEdge.Top => SurfaceResizeEdge.Top,
+            MacResizeEdge.Bottom => SurfaceResizeEdge.Bottom,
+            MacResizeEdge.TopLeft => SurfaceResizeEdge.TopLeft,
+            MacResizeEdge.TopRight => SurfaceResizeEdge.TopRight,
+            MacResizeEdge.BottomLeft => SurfaceResizeEdge.BottomLeft,
+            MacResizeEdge.BottomRight => SurfaceResizeEdge.BottomRight,
+            _ => SurfaceResizeEdge.None,
+        };
+        OnMacSurfaceSizing(ref width, ref height, ref x, ref y, macEdge);
+
         Width = width;
         Height = height;
         var appliedX = (int)Math.Round(x);
@@ -465,10 +536,24 @@ public class CustomWindow : Window
 
         if (change.Property == IsVisibleProperty || change.Property == WindowStateProperty)
             UpdateShadowVisibility();
+
+        // 主窗毛玻璃宿主是独立顶层窗，显隐必须自己跟着主窗走，否则主窗收起/最小化后
+        // 桌面上会留下一块空白磨砂。显隐切换后补一次几何/采样同步。
+        if (change.Property == IsVisibleProperty)
+        {
+            if (IsVisible) Dispatcher.UIThread.Post(SyncGlassHost, DispatcherPriority.Background);
+            else HideGlassHost();
+        }
+        else if (change.Property == WindowStateProperty)
+        {
+            if (WindowState == WindowState.Minimized) HideGlassHost();
+            else Dispatcher.UIThread.Post(SyncGlassHost, DispatcherPriority.Background);
+        }
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        DisposeGlassHost();
         DetachShadowHost();
         DetachChrome();
         base.OnClosed(e);
@@ -549,6 +634,9 @@ public class CustomWindow : Window
         if (!IsVisible || WindowState == WindowState.Minimized) return;
         RepairNow();
         SyncShadowAfterMove();
+        // 毛玻璃宿主每拍对账：owner 组 / Z 序 / 几何被系统改过时 500ms 内自愈
+        //（启动阶段主窗的任务栏属性切换会把宿主留在旧的 owned 组里，只靠事件可能等不到下一次同步）。
+        if (UseGlassBackdrop && _glassHost is not null) SyncGlassHost();
     }
 
     /// <summary>
@@ -609,7 +697,12 @@ public class CustomWindow : Window
 
         _repairing = true;
         RuntimeDiagnostics.Phase("chrome.repair");
-        try { WindowChrome.EnsureClean(_hwnd, CanResize); }
+        try
+        {
+            WindowChrome.EnsureClean(_hwnd, CanResize);
+            // 外框清理会带 FRAMECHANGED，DWM 可能顺手停掉宿主背景采样，补重申一次。
+            if (_glassHost is not null) _glassHost.ReassertHostBackdropBrush();
+        }
         finally
         {
             _repairing = false;
@@ -760,6 +853,22 @@ public class CustomWindow : Window
                 return new nint(hit);
         }
 
+        // 系统拖边框缩放：派生窗可按需改写这一帧的外层矩形（锁比例、夹上下限），
+        // 必须在交给 Avalonia / DefWindowProc 之前写完，否则窗口会先按原矩形缩一下再被拉回。
+        if (uMsg == DesktopNative.WM_SIZING && lParam != nint.Zero)
+        {
+            var sizing = Marshal.PtrToStructure<DesktopNative.RECT>(lParam);
+            var bounds = new PixelRect(sizing.Left, sizing.Top, sizing.Right - sizing.Left, sizing.Bottom - sizing.Top);
+            if (OnSurfaceSizing(hWnd, ref bounds, (SurfaceResizeEdge)(int)wParam))
+            {
+                sizing.Left = bounds.X;
+                sizing.Top = bounds.Y;
+                sizing.Right = bounds.X + bounds.Width;
+                sizing.Bottom = bounds.Y + bounds.Height;
+                Marshal.StructureToPtr(sizing, lParam, false);
+            }
+        }
+
         // Avalonia 11.3.9 的 WindowImpl.AppWndProc 把 WM_GETICON 的 wParam 直接当 Icons 枚举，
         // 0/1/2 之外的值会落进 LoadIcon 里的 `_ => throw new NotImplementedException()`。
         // 这条消息是别的进程同步 SendMessage 过来的（任务栏 / 托盘 / Alt+Tab / 外壳美化工具），
@@ -780,7 +889,10 @@ public class CustomWindow : Window
         // 影子窗按最终 WINDOWPOS（含上面钉框 / 纠缩放边的结果）同帧搬过去。
         // 必须在 CallWindowProc 之前：放行主窗后再搬，DWM 已经按旧位置合成过一帧。
         if (uMsg == DesktopNative.WM_WINDOWPOSCHANGING && lParam != nint.Zero)
+        {
+            _glassHost?.FollowOwnerMove(lParam);
             FollowShadow(lParam);
+        }
 
         var result = _oldWndProc != nint.Zero
             ? DesktopNative.CallWindowProcW(_oldWndProc, hWnd, uMsg, wParam, lParam)
@@ -791,7 +903,8 @@ public class CustomWindow : Window
         // SetWindowPos(FRAMECHANGED) 只修样式，修完下轮检查全绿，不会递归。
         if (uMsg == DesktopNative.WM_SIZE || uMsg == DesktopNative.WM_WINDOWPOSCHANGED)
         {
-            // 主窗几何已经落定：影子窗对账一次（位置 / 显隐 / Z 序）。
+            // 主窗几何已经落定：先让玻璃宿主对齐，再让影子窗对账（影子窗挂在玻璃宿主下面）。
+            SyncGlassHost();
             SyncShadowAfterMove();
             // 这两个消息在拖拽 / 缩放时每帧都来，而且它们本身就是 DWM 合成流程发出来的。
             // 样式位是纯 user32 的几微秒操作，就地压掉 —— Avalonia 刚在 WM_SIZE 里把 CAPTION/BORDER
@@ -816,6 +929,8 @@ public class CustomWindow : Window
             if (!_repairing && WindowChrome.NeedsStyleRepair(hWnd, CanResize))
                 WindowChrome.EnsureStyles(hWnd, CanResize);
             RequestRepair();
+            SyncGlassHost();
+            try { _glassHost?.ReassertHostBackdropBrush(); } catch { /* 重采失败最多磨砂晚一拍 */ }
             SyncShadowAfterMove();
             // 松手一律通知一次：缩放要解冻内容，纯移动也要让派生窗补记最终落位。
             OnResizeInteractionChanged(false);
@@ -823,8 +938,16 @@ public class CustomWindow : Window
 
         if (uMsg == DesktopNative.WM_SHOWWINDOW)
         {
-            if (wParam == nint.Zero) HideShadow();
-            else SyncShadowAfterMove();
+            if (wParam == nint.Zero)
+            {
+                HideGlassHost();
+                HideShadow();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(SyncGlassHost, DispatcherPriority.Background);
+                SyncShadowAfterMove();
+            }
         }
 
         // 主窗被激活后，别的顶层窗可能被提到它下面/上面；合帧校验一次 Z 序。
@@ -834,6 +957,11 @@ public class CustomWindow : Window
             // 熔断只针对某一段连续失败；重新激活说明 Z 序环境变了，给它一次新的机会。
             ResetShadowRepinGuard();
             RequestShadowRepin();
+            // 激活/失活后系统可能停掉宿主背景采样，重写一次 DWM 属性把它接回来。
+            try { _glassHost?.ReassertHostBackdropBrush(); } catch { /* 重采失败最多磨砂晚一拍 */ }
+            // 被别的软件压住后再点回主窗：系统只把主窗提到最上，无 owner 链的玻璃宿主可能仍在对方之下，
+            // 透明主窗重叠区就会透出上面的软件；激活时立刻把宿主重新钉回主窗正下方。
+            try { _glassHost?.RepinAfterOwnerActivate(); } catch { /* 重钉失败由后续同步兜底 */ }
         }
 
         if (uMsg == DesktopNative.WM_DPICHANGED || uMsg == DesktopNative.WM_DISPLAYCHANGE)
@@ -870,6 +998,202 @@ public class CustomWindow : Window
         Dispatcher.UIThread.Post(() => SetSurfaceBounds(rect), DispatcherPriority.Background);
         // 晚一档再钉一次：Avalonia 可能在自己的状态恢复流程里又改一次尺寸。
         _delayedRepairs.Add(DispatcherTimer.RunOnce(() => SetSurfaceBounds(rect), TimeSpan.FromMilliseconds(160)));
+    }
+
+    // ---------------------------------------------------------------------
+    // 主窗毛玻璃宿主（基础版：只挂一层原生磨砂，背景色由派生窗配合）
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// 玻璃主题是否生效（派生窗据此套 / 摘玻璃画刷）：只在「毛玻璃不可用 / 合成层建不起来 /
+    /// 用户关掉毛玻璃」时变回 false。最小化、收进托盘、开合动画这些临时收起宿主的状态**不会**
+    /// 切回实色 —— 否则窗口在动画里会先闪成一块实底、等动画结束才变回毛玻璃。
+    /// </summary>
+    protected virtual void OnGlassBackdropChanged(bool active) { }
+
+    /// <summary>派生窗临时不想让玻璃上屏时返回 true（如 GPU 回收那一下透明 Show/Hide）。</summary>
+    protected virtual bool GlassBackdropBlocked => false;
+
+    /// <summary>主窗几何 / 圆角变化后补一次玻璃宿主对账（对外只读状态，不创建宿主）。</summary>
+    protected void RefreshGlassBackdrop() => SyncGlassHost();
+
+    /// <summary>玻璃主题当前是否生效（派生窗据此决定要不要套 / 重刷玻璃画刷）。</summary>
+    protected bool IsGlassBackdropActive => _glassActive;
+
+    /// <summary>
+    /// 开合过渡动画期间同步卡片的视觉缩放：卡片用 RenderTransform 缩放时窗口矩形不变，
+    /// 玻璃宿主作为独立顶层窗按同一锚点 / 比例贴齐，缩小的卡片外面就不会露出一圈原尺寸的磨砂。
+    /// 动画结束后传 scale = 1 即回到整窗矩形。
+    /// </summary>
+    protected void SetGlassBackdropScale(double scale, double anchorX, double anchorY, bool force = false)
+    {
+        scale = Math.Clamp(scale, 0.1d, 1.5d);
+        anchorX = Math.Clamp(anchorX, 0d, 1d);
+        anchorY = Math.Clamp(anchorY, 0d, 1d);
+        var unchanged = Math.Abs(scale - _glassAnimScale) < 0.00005
+                        && Math.Abs(anchorX - _glassAnimAnchorX) < 0.00005
+                        && Math.Abs(anchorY - _glassAnimAnchorY) < 0.00005;
+        _glassAnimScale = scale;
+        _glassAnimAnchorX = anchorX;
+        _glassAnimAnchorY = anchorY;
+        if (_glassHost is null || (unchanged && !force)) return;
+        SyncGlassHost();
+    }
+
+    /// <summary>
+    /// 入场 / 收起动画落定后补两拍对账：系统随后还会补几拍样式 / 激活消息（任务栏属性、Avalonia 的
+    /// Show 收尾），DWM 可能在这些拍里把刚建立的宿主采样停掉或把 owner 组改掉；
+    /// 补两次对账 + 重申采样兜住「启动后能看穿但不模糊」。
+    /// </summary>
+    protected void WarmUpGlassBackdrop()
+    {
+        if (_glassHost is null || !UseGlassBackdrop) return;
+        foreach (var delay in new[] { 120, 400 })
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (_glassHost is null || !UseGlassBackdrop) return;
+                if (!IsVisible || WindowState == WindowState.Minimized) return;
+                SyncGlassHost();
+                try { _glassHost?.ReassertHostBackdropBrush(); } catch { /* 重采失败最多磨砂晚一拍 */ }
+            }, TimeSpan.FromMilliseconds(delay));
+    }
+
+    /// <summary>运行时开关毛玻璃：关闭释放宿主并回到实色，开启则重新建宿主贴上主窗。</summary>
+    public void SetGlassBackdrop(bool enabled)
+    {
+        if (!enabled)
+        {
+            UseGlassBackdrop = false;
+            DisposeGlassHost();
+            _glassAttachTried = false;
+            SetGlassActive(false);
+            return;
+        }
+
+        UseGlassBackdrop = true;
+        if (_glassHost is not null)
+        {
+            SyncGlassHost();
+            return;
+        }
+        _glassAttachTried = false;
+        AttachGlassHost();
+    }
+
+    private void AttachGlassHost()
+    {
+        if (!UseGlassBackdrop || _glassAttachTried || !OperatingSystem.IsWindows()) return;
+        if (_hwnd == nint.Zero) return;
+        _glassAttachTried = true;
+
+        if (!GlassBackdropHost.Available || !DesktopEmbed.HostBackdropSupported || !DesktopEmbed.SystemEffectsEnabled)
+        {
+            DesktopLog.Write("[glass] 主窗磨砂不可用（DLL / Win11 22000+ / 系统透明效果未开），保持实色背景");
+            return;
+        }
+
+        try
+        {
+            // 外扩 0：宿主与主窗等大，圆角由合成层裁；投影交给现有的影子窗，宿主不再画投影。
+            _glassHost = new GlassBackdropHost(0, GlassHostBlurDip, hookOwner: false)
+            {
+                ApplyGlobalAppearance = false,
+            };
+            _glassHost.SetShadow(0f, 0f, 0f);
+            SyncGlassHost();
+        }
+        catch (Exception ex)
+        {
+            try { _glassHost?.Dispose(); } catch { /* 构造半途失败的宿主直接丢掉 */ }
+            _glassHost = null;
+            DesktopLog.Write($"[glass] 主窗玻璃宿主创建失败：{ex.Message}");
+        }
+    }
+
+    private void DisposeGlassHost()
+    {
+        SetGlassActive(false);
+        try { _glassHost?.Dispose(); } catch { /* 关窗阶段宿主可能已随进程回收 */ }
+        _glassHost = null;
+        // 宿主销毁后影子窗重新直接挂回主窗下面
+        if (_hwnd != nint.Zero) RequestShadowRepin();
+    }
+
+    private void HideGlassHost()
+    {
+        // 只收宿主窗口、不摘玻璃画刷：最小化 / 收进托盘 / 开合动画里宿主都会临时收起，
+        // 画刷跟着切回实色就会在动画里看到「背景先变实底、恢复后才变回毛玻璃」。
+        try { _glassHost?.Hide(); } catch { /* 宿主已销毁时无可隐藏 */ }
+    }
+
+    private void SetGlassActive(bool active)
+    {
+        if (_glassActive == active) return;
+        _glassActive = active;
+        try { OnGlassBackdropChanged(active); } catch { /* 派生窗换底色失败不影响窗口 */ }
+    }
+
+    /// <summary>让玻璃宿主贴着主窗当前矩形（含显隐 / 最小化 / 披风判断）。</summary>
+    private void SyncGlassHost()
+    {
+        if (_glassHost is null || _hwnd == nint.Zero) return;
+
+        if (GlassBackdropBlocked || !IsVisible || WindowState == WindowState.Minimized
+            || DesktopNative.IsIconic(_hwnd) || !DesktopNative.IsWindowVisible(_hwnd))
+        {
+            HideGlassHost();
+            return;
+        }
+        // 披风（虚拟桌面切换 / 显示桌面）时主窗实际不可见，宿主也得收起来。
+        if (DesktopNative.DwmGetWindowAttribute(_hwnd, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0
+            && cloaked != 0)
+        {
+            HideGlassHost();
+            return;
+        }
+        if (!DesktopNative.GetWindowRect(_hwnd, out var r) || r.Right <= r.Left || r.Bottom <= r.Top) return;
+
+        // 开合过渡动画期间卡片做了缩放：宿主按同一锚点 / 比例缩小，圆角同步按比例缩，
+        // 否则宿主停在原尺寸，卡片周围会露出一圈固定大小的磨砂。
+        int hx = r.Left, hy = r.Top, hw = r.Right - r.Left, hh = r.Bottom - r.Top;
+        var radiusDip = EffectiveCornerRadius;
+        if (Math.Abs(_glassAnimScale - 1d) > 0.0005)
+        {
+            var s = _glassAnimScale;
+            hx = r.Left + (int)Math.Round((r.Right - r.Left) * _glassAnimAnchorX * (1d - s));
+            hy = r.Top + (int)Math.Round((r.Bottom - r.Top) * _glassAnimAnchorY * (1d - s));
+            hw = (int)Math.Round((r.Right - r.Left) * s);
+            hh = (int)Math.Round((r.Bottom - r.Top) * s);
+            radiusDip *= s;
+        }
+        if (hw < 2 || hh < 2) { HideGlassHost(); return; }
+
+        bool ok;
+        try
+        {
+            ok = _glassHost.Sync(_hwnd, hx, hy, hw, hh,
+                DpiScale(_hwnd), (int)Math.Round(radiusDip), 0u);
+        }
+        catch
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            HideGlassHost();
+            // 合成层建不起来（DLL / 驱动异常）：玻璃画刷退回实色，免得窗口能看穿却不模糊
+            SetGlassActive(false);
+            return;
+        }
+        SetGlassActive(true);
+        // 宿主必须紧贴主窗正下方：被系统或别的窗口翻到上面时（只剩一块模糊盖住内容）立刻重钉。
+        if (!_glassHost.IsDirectlyBelowOwner)
+        {
+            _glassHost.RepinAfterOwnerActivate();
+            _glassHost.ReassertHostBackdropBrush();
+        }
+        // 玻璃宿主刚插到主窗下面，影子窗的位置跟着往下挪一格。
+        RequestShadowRepin();
     }
 
     // ---------------------------------------------------------------------
@@ -1152,6 +1476,10 @@ public class CustomWindow : Window
             | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOSENDCHANGING);
     }
 
+    /// <summary>把影子窗插到锚点正下方：有玻璃宿主时挂在它下面，否则直接挂主窗下面。</summary>
+    private nint ShadowAnchor =>
+        _glassHost is { IsShown: true } glass && glass.WindowHandle != nint.Zero ? glass.WindowHandle : _hwnd;
+
     /// <summary>把影子窗插到主窗正下方；不要用 owned 窗口（系统强制 owned 在 owner 上方）。</summary>
     private void RepinShadowNow()
     {
@@ -1159,7 +1487,7 @@ public class CustomWindow : Window
         _shadowRepinning = true;
         try
         {
-            DesktopNative.SetWindowPos(_shadowHwnd, _hwnd, 0, 0, 0, 0,
+            DesktopNative.SetWindowPos(_shadowHwnd, ShadowAnchor, 0, 0, 0, 0,
                 DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOSIZE
                 | DesktopNative.SWP_NOACTIVATE | DesktopNative.SWP_NOOWNERZORDER
                 | DesktopNative.SWP_NOSENDCHANGING);
@@ -1173,7 +1501,7 @@ public class CustomWindow : Window
     private bool IsShadowDirectlyBelow()
     {
         if (_hwnd == nint.Zero || _shadowHwnd == nint.Zero) return false;
-        return DesktopNative.GetWindow(_hwnd, DesktopNative.GW_HWNDNEXT) == _shadowHwnd;
+        return DesktopNative.GetWindow(ShadowAnchor, DesktopNative.GW_HWNDNEXT) == _shadowHwnd;
     }
 
     /// <summary>Z 序校验合帧到下一轮 Dispatcher，连续 3 次没落到正下方就熔断，避免每帧空转。</summary>

@@ -11,6 +11,8 @@ using Avalonia.Threading;
 using System;
 using System.ComponentModel;
 using System.Threading.Tasks;
+using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -28,6 +30,69 @@ public partial class DeviceDrawerView : UserControl
         InitializeComponent();
     }
 
+    // 毛玻璃主题：抽屉露面之前先抓一块它背后的屏幕画面，排版后切出抽屉那一块糊成底
+    private ScreenFrost.Shot? _drawerFrostShot;
+
+    private void GrabDrawerFrost()
+    {
+        _drawerFrostShot = null;
+        if (!ThemeStore.Glass || !ScreenFrost.Available) return;
+        if (TopLevel.GetTopLevel(this) is not { } top || top is not Visual topVisual) return;
+        var scale = top.RenderScaling;
+        var origin = topVisual.PointToScreen(new Point(0, 0));
+        var size = top.ClientSize;
+        _drawerFrostShot = ScreenFrost.Grab(new PixelRect(
+            origin.X, origin.Y,
+            (int)Math.Ceiling(Math.Max(1, size.Width) * scale),
+            (int)Math.Ceiling(Math.Max(1, size.Height) * scale)));
+    }
+
+    private void QueueDrawerFrost(Border drawer, int tries = 0)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ThemeStore.Glass || !drawer.IsVisible) return;
+            if (drawer.Bounds.Width < 2 || drawer.Bounds.Height < 2)
+            {
+                if (tries < 4) QueueDrawerFrost(drawer, tries + 1);
+                return;
+            }
+            if (_drawerFrostShot is null)
+            {
+                // 抓不到屏时退回不透明深底，别留一层透出正文的透明板
+                drawer.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+                return;
+            }
+            PixelPoint? origin = null;
+            if (drawer.Parent is Visual parent)
+                origin = parent.PointToScreen(new Point(drawer.Bounds.X, drawer.Bounds.Y));
+            var brush = ScreenFrost.Slice(_drawerFrostShot, drawer, dim: 0.5,
+                tint: Color.FromRgb(0x0E, 0x12, 0x1D), detail: 1, screenOrigin: origin);
+            IBrush chosen = (IBrush?)brush ?? new SolidColorBrush(ScreenFrost.SolidFallback);
+            drawer.Background = chosen;
+        }, DispatcherPriority.Render);
+    }
+
+    private void OnThemeStoreChanged()
+    {
+        if (ThemeStore.Glass || DeviceDrawer is null) return;
+        _drawerFrostShot = null;
+        DeviceDrawer.ClearValue(Border.BackgroundProperty);
+    }
+
+    protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
+        ThemeStore.Changed += OnThemeStoreChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
+    }
+
     public void Animate(bool open)
     {
         var drawer = DeviceDrawer;
@@ -35,8 +100,11 @@ public partial class DeviceDrawerView : UserControl
 
         var duration = TimeSpan.FromMilliseconds(open ? 300 : 230);
 
+        // 抽屉从关到开：先抓屏再露面，等排版后把磨砂铺到抽屉上
+        if (open && !drawer.IsVisible) GrabDrawerFrost();
         drawer.IsVisible = true;
         tx.X = open ? Slide : 0;
+        if (open && ThemeStore.Glass) QueueDrawerFrost(drawer);
 
         var slideAnim = new Animation
         {
@@ -54,7 +122,13 @@ public partial class DeviceDrawerView : UserControl
             Dispatcher.UIThread.Post(() =>
             {
                 tx.X = 0;
-                if (!open) drawer.IsVisible = false;
+                if (!open)
+                {
+                    drawer.IsVisible = false;
+                    // 收起后交还主题画刷，下次打开重新抓屏
+                    _drawerFrostShot = null;
+                    drawer.ClearValue(Border.BackgroundProperty);
+                }
             }));
     }
 

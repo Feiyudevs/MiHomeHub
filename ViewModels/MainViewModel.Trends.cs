@@ -1198,7 +1198,7 @@ public partial class MainViewModel
             var index = candidates.IndexOf(d);
             if (index < 0) index = 0;
             lines.Add(new TrendSeries(DeviceSeriesLabel(d, roomCounts), series,
-                TrendSeriesPalette.Brush(index, !IsDark), index));
+                TrendSeriesPalette.Brush(index, ThemeStore.IsLight), index));
         }
 
         if (lines.Count == 1) lines[0] = lines[0] with { PaletteIndex = -1 };
@@ -2004,7 +2004,7 @@ public partial class MainViewModel
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
         var temps = DemoCurve(now, count, 21.4, 3.2, 15, 0.45);
         TempTrendSeries = temps;
-        TempTrendLines = new[] { new TrendSeries("室内", temps, TrendSeriesPalette.Brush(0, !IsDark)) };
+        TempTrendLines = new[] { new TrendSeries("室内", temps, TrendSeriesPalette.Brush(0, ThemeStore.IsLight)) };
         TempTrendPlaceholder = "";
         ShowTempChart = true;
 
@@ -2025,7 +2025,7 @@ public partial class MainViewModel
         var count = (int)(TrendWindow.TotalMinutes / TrendStepMinutes) + 1;
         var hums = DemoCurve(now, count, 52, 8, 3, 2.6);
         HumTrendSeries = hums;
-        HumTrendLines = new[] { new TrendSeries("室内", hums, TrendSeriesPalette.Brush(0, !IsDark)) };
+        HumTrendLines = new[] { new TrendSeries("室内", hums, TrendSeriesPalette.Brush(0, ThemeStore.IsLight)) };
         HumTrendPlaceholder = "";
         ShowHumChart = true;
 

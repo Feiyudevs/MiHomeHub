@@ -310,10 +310,11 @@
         <Style Selector="Button.IconBtn">
             <Setter Property="Width" Value="34"/>
             <Setter Property="Height" Value="34"/>
+            <Setter Property="CornerRadius" Value="10"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="10" Background="{DynamicResource CardBrush}">
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}" Background="{DynamicResource CardBrush}">
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
@@ -397,16 +398,17 @@
         <Style Selector="Button.MacLight:pointerover /template/ Path#Glyph">
             <Setter Property="IsVisible" Value="True"/>
         </Style>
-        <!-- 标题栏主题钮 36×36（抽屉关闭钮可覆写 Width/Height/Padding） -->
+        <!-- 标题栏主题钮 36×36（抽屉关闭钮可覆写 Width/Height/Padding/CornerRadius） -->
         <Style Selector="Button.ThemeBtn">
             <Setter Property="Width" Value="36"/>
             <Setter Property="Height" Value="36"/>
             <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Foreground" Value="{DynamicResource TitleIconBrush}"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <ControlTemplate>
-                    <Border Name="Bd" CornerRadius="8" Background="Transparent"
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}" Background="Transparent"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter Content="{TemplateBinding Content}"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -419,6 +421,10 @@
         </Style>
         <Style Selector="Button.ThemeBtn:pointerover">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+        </Style>
+        <!-- 弹窗右上角关闭钮：底改成正圆（36×36 取半高；其他尺寸的钮在各自 Width/Height 旁覆写 CornerRadius） -->
+        <Style Selector="Button.DlgClose">
+            <Setter Property="CornerRadius" Value="18"/>
         </Style>
         <!-- 圆形图标钮：静止态走抬升底（浅色白底 + 细边 + 投影，深色是半透白一档），
              悬停改用同色覆盖层淡入 —— 不能直接对 Background 做颜色过渡：
@@ -1922,6 +1928,27 @@
             <Setter Property="BorderBrush" Value="{DynamicResource FieldLineFocusBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
+        <!-- 音量胶囊里的就地输入框：直接嵌在胶囊里，不要自己的底和边框，聚焦时也不描边 -->
+        <Style Selector="TextBox.VolInline">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="MinWidth" Value="34"/>
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Height" Value="17"/>
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="TextBox.VolInline /template/ Border#PART_BorderElement,
+                         TextBox.VolInline:pointerover /template/ Border#PART_BorderElement,
+                         TextBox.VolInline:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
         <!-- 占位文字：本项目锁定 Avalonia 11.3.9，Fluent 模板里的占位 TextBlock 叫 PART_Watermark
              （不带浮动水印时只有这一个），直接给它上色即可。
              注意 11 没有 TextBox.PlaceholderForeground 这个属性，也不能写 PART_Placeholder / PART_FloatingPlaceholder
@@ -2168,7 +2195,7 @@
                                                 HorizontalAlignment="Right" VerticalAlignment="Top">
                                         <ContentControl Content="{TemplateBinding HeaderActions}"
                                                         IsTabStop="False" VerticalAlignment="Top"/>
-                                        <Button Classes="ThemeBtn" Cursor="Hand"
+                                        <Button Classes="ThemeBtn DlgClose" Cursor="Hand"
                                                 Command="{TemplateBinding CloseCommand}" ToolTip.Tip="关闭">
                                             <Path Width="11" Height="11" Stretch="Uniform" StrokeThickness="0.8"
                                                   StrokeLineCap="Round"
@@ -2201,6 +2228,18 @@
                     </Grid>
                 </ControlTemplate>
             </Setter>
+        </Style>
+
+        <!-- 毛玻璃主题下浮成独立小窗的弹窗：外壳就是卡片，遮罩 / 卡片底 / 描边 / 投影都交给窗口外壳，
+             避免和窗口自带的大圆角玻璃底叠出第二张卡片 -->
+        <Style Selector="ctl|DialogPopup.floating /template/ Border.Mask">
+            <Setter Property="IsVisible" Value="False"/>
+        </Style>
+        <Style Selector="ctl|DialogPopup.floating /template/ Border#DialogCard">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="0"/>
+            <Setter Property="BoxShadow" Value="0 0 0 0 Transparent"/>
         </Style>
 
         <!-- 弹窗标题栏动作钮：与右上角关闭钮同宽同悬停底，宽度随文字走 -->

@@ -2005,6 +2005,22 @@ public partial class MainViewModel : ObservableObject
                     RefreshRemoteKeys();
                 }
             }
+            // 门锁猫眼 / 可视门铃的摄像头能力写在规格里：抽屉已打开时规格才到，入口和画面设置要当场补出来
+            if (e.PropertyName is nameof(MijiaDevice.IsCamera))
+            {
+                OnPropertyChanged(nameof(ShowCameraPanel));
+                OnPropertyChanged(nameof(CameraTalkSupported));
+                OnPropertyChanged(nameof(ShowCameraFirewallAllow));
+                OnPropertyChanged(nameof(ShowCameraLensSwitch));
+                OnPropertyChanged(nameof(ShowPowerWarn));
+                OnPropertyChanged(nameof(PowerWarnText));
+                RefreshCameraTalkState();
+                if (ReferenceEquals(DrawerDevice, device))
+                {
+                    ConfigureCameraLens();
+                    if (device.IsCamera) RefreshCameraFirewallAllow();
+                }
+            }
             // 规格到手、电量回填：监控上的耗电提示得跟着换，这段不受下面「正在回填」的拦截
             if (e.PropertyName is nameof(MijiaDevice.IsBatteryCamera) or nameof(MijiaDevice.BatteryCameraTip))
             {

@@ -12,6 +12,9 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using MiHomeHub.Services;
+using MiHomeHub.Services.Windows;
+using MiHomeHub.Views;
 
 namespace MiHomeHub.Controls;
 
@@ -93,12 +96,20 @@ public class DialogPopup : ContentControl
 
     /// <summary>
     /// 标题栏按住可拖动，默认开启，不用每个弹窗再单独写一次。
-    /// 独立弹窗窗体（整窗就是这张卡片）拖的是窗口；嵌在主窗口里的弹窗拖的是卡片本身，
-    /// 主窗口不动。铺满父窗口、尺寸跟着宿主对齐的遮罩型窗体（触发条件 / 添加动作这类）
-    /// 仍要显式关掉，拖了会和遮罩错位。
+    /// 独立弹窗窗体（整窗就是这张卡片，以及毛玻璃下浮出的玻璃小窗）拖的是窗口；
+    /// 留在主窗口里的弹窗固定居中、不响应拖动。铺满父窗口、尺寸跟着宿主对齐的遮罩型窗体
+    /// （触发条件 / 添加动作这类）仍要显式关掉，拖了会和遮罩错位。
     /// </summary>
     public static readonly StyledProperty<bool> CanDragProperty =
         AvaloniaProperty.Register<DialogPopup, bool>(nameof(CanDrag), true);
+
+    /// <summary>
+    /// 毛玻璃主题下是否允许按标题栏把弹窗浮成独立玻璃小窗，默认开启。
+    /// 设备清单弹窗（全屋灯光 / 窗帘等）要从弹窗里点开主窗口的设备详情抽屉：
+    /// 浮成独立小窗后会以模态盖在主窗之上，抽屉既被遮住又点不动，这类清单必须留在主窗内。
+    /// </summary>
+    public static readonly StyledProperty<bool> CanFloatProperty =
+        AvaloniaProperty.Register<DialogPopup, bool>(nameof(CanFloat), true);
 
     public bool IsOpen
     {
@@ -190,6 +201,12 @@ public class DialogPopup : ContentControl
         set => SetValue(CanDragProperty, value);
     }
 
+    public bool CanFloat
+    {
+        get => GetValue(CanFloatProperty);
+        set => SetValue(CanFloatProperty, value);
+    }
+
     static DialogPopup()
     {
         // 运行中改了 CanDrag 就顺手把标题栏的手型光标换过来
@@ -205,18 +222,481 @@ public class DialogPopup : ContentControl
     /// <summary>模板里的正文滚动区：每次打开都回到顶部，不留上次的滚动位置。</summary>
     private ScrollViewer? _scroll;
 
+    // ---------- 毛玻璃主题：弹窗卡片用抓屏磨砂底（同桌面组件下拉菜单 / OptionPicker 的 Glass 做法） ----------
+    private ScreenFrost.Shot? _frostShot;
+    private bool _frostPending;
+    private bool _frostShown;
+    private Window? _glassHostWindow;
+
+    // ---------- 毛玻璃主题：可拖动弹窗浮成独立玻璃小窗（原生磨砂实时跟手，主窗模态禁用） ----------
+    private GlassDialogWindow? _floatWindow;
+    private Control? _floatHolder;
+    private Panel? _floatParent;
+    private ContentControl? _floatContentOwner;
+    private int _floatIndex;
+    private bool _floatMode;
+    private bool _floatTransition;
+    private bool _floatFailed;
+    private double _floatMaxHeight = 640;
+
+    /// <summary>
+    /// 弹窗露面之前抓一块它将要盖住的屏幕画面（此刻主窗还在屏幕上，弹窗尚未渲染出来）。
+    /// 必须在打开瞬间同步抓，等弹窗画出来再抓就照到自己了。
+    /// </summary>
+    private void GrabFrostBackdrop()
+    {
+        _frostShot = null;
+        _frostPending = false;
+        // 独立玻璃小窗自带原生磨砂宿主，不再抓屏（移动时由系统实时采样背后画面）
+        if (_floatMode) return;
+        if (!ThemeStore.Glass || !ScreenFrost.Available) return;
+        // 嵌在主窗里的户型编辑页等非主界面页面保持暗色实底，不套抓屏磨砂
+        if (TopLevel.GetTopLevel(this) is MainWindow && !GlassBrushScope.IsMainGlassHost(this)) return;
+        if (!this.IsAttachedToVisualTree())
+        {
+            _frostPending = true;
+            return;
+        }
+        var top = TopLevel.GetTopLevel(this);
+        if (top is not Visual topVisual)
+        {
+            _frostPending = true;
+            return;
+        }
+
+        var scale = top.RenderScaling;
+        var origin = topVisual.PointToScreen(new Point(0, 0));
+        var size = top.ClientSize;
+        var area = new PixelRect(
+            origin.X, origin.Y,
+            (int)Math.Ceiling(Math.Max(1, size.Width) * scale),
+            (int)Math.Ceiling(Math.Max(1, size.Height) * scale));
+        _frostShot = ScreenFrost.Grab(area);
+    }
+
+    /// <summary>
+    /// 普通弹窗窗口（定时 / 快捷键 / 添加动作等直接继承 Window 的模态层）不走 SurfaceWindow，
+    /// 不会自动挂玻璃画刷；这里在窗口自己的 Resources 上套一份同款玻璃调色板，
+    /// 否则内部卡片 / 输入框仍是应用级深色实底，只有外层卡片透出抓屏磨砂。
+    /// </summary>
+    private void SyncDialogHostGlass()
+    {
+        var win = TopLevel.GetTopLevel(this) as Window;
+        var supports = win is not null && win is not MainWindow && win is not SurfaceWindow;
+        if (_glassHostWindow is not null && (!supports || !ReferenceEquals(_glassHostWindow, win) || !ThemeStore.Glass))
+        {
+            GlassBrushScope.Apply(_glassHostWindow, false);
+            _glassHostWindow = null;
+        }
+        if (ThemeStore.Glass && supports && win is not null)
+        {
+            _glassHostWindow = win;
+            GlassBrushScope.Apply(win, true);
+        }
+    }
+
+    /// <summary>等卡片排版量出真实位置，再切出那块像素做模糊铺成卡片底。</summary>
+    private void QueueFrostApply(int tries = 0)
+    {
+        if (_floatMode) return;
+        if (TopLevel.GetTopLevel(this) is MainWindow && !GlassBrushScope.IsMainGlassHost(this)) return;
+        // 磨砂底铺好之前先把卡片藏起来：第一帧就画默认深色底会看到一次闪黑
+        if (_card is not null && ThemeStore.Glass && !_frostShown)
+            _card.Opacity = 0;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsOpen || _card is null || _floatMode) return;
+            if (ThemeStore.Glass && _frostShot is not null && _card.Bounds.Width >= 2 && _card.Bounds.Height >= 2)
+            {
+                // 弹窗面积大，磨砂压深比下拉菜单略重一点，保证正文白字能读清；
+                // 独立普通窗里的弹窗（场景编辑等）背后直接是桌面，压得更深，避免亮色壁纸把整张卡染成紫色
+                var dim = TopLevel.GetTopLevel(this) is MainWindow ? 0.52 : 0.74;
+                var brush = ScreenFrost.Slice(_frostShot, _card, dim: dim,
+                    tint: Color.FromRgb(0x0E, 0x12, 0x1D), detail: 1);
+                if (brush is not null) _card.Background = brush;
+                else _card.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+                _card.Opacity = 1;
+                _frostShown = true;
+                return;
+            }
+
+            if (ThemeStore.Glass && _frostShot is null && !_frostPending && _card.Bounds.Width >= 2 && _card.Bounds.Height >= 2)
+            {
+                // 抓不到屏（远程桌面 / 截屏不可用）：退回不透明深底，别留一块透出正文的透明板
+                _card.Background = new SolidColorBrush(ScreenFrost.SolidFallback);
+                _card.Opacity = 1;
+                _frostShown = true;
+                return;
+            }
+
+            if (_frostPending)
+            {
+                if (tries < 4)
+                {
+                    GrabFrostBackdrop();
+                    QueueFrostApply(tries + 1);
+                }
+                else
+                {
+                    _card.Opacity = 1;
+                    _frostShown = true;
+                }
+                return;
+            }
+
+            if (_card.Bounds.Width < 2 || _card.Bounds.Height < 2)
+            {
+                if (tries < 4) QueueFrostApply(tries + 1);
+                else
+                {
+                    _card.Opacity = 1;
+                    _frostShown = true;
+                }
+                return;
+            }
+        }, DispatcherPriority.Render);
+    }
+
+    /// <summary>交还样式里的主题底（PopupBgBrush），擦掉抓屏磨砂的本地画刷。</summary>
+    private void ClearFrost()
+    {
+        _frostShot = null;
+        _frostPending = false;
+        _frostShown = false;
+        if (_card is null) return;
+        _card.ClearValue(Border.BackgroundProperty);
+        _card.Opacity = 1;
+    }
+
+    private void OnThemeStoreChanged()
+    {
+        SyncDialogHostGlass();
+        _floatFailed = false;
+        if (!ThemeStore.Glass)
+        {
+            // 切回深色 / 浅色：独立小窗立刻卸掉磨砂回实色，下一拍把弹窗视图搬回主窗继续显示
+            if (_floatWindow is { } win)
+            {
+                try { win.SetGlassBackdrop(false); } catch { /* 窗口正在关闭时忽略 */ }
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ThemeStore.Glass) CleanupFloat();
+                }, DispatcherPriority.Render);
+            }
+            ClearFrost();
+            return;
+        }
+
+        // 嵌在主窗里的弹窗遇到切到毛玻璃：下一拍浮成独立玻璃小窗，避免在主题资源更新中途搬动可视树
+        if (IsOpen && !_floatMode && CanFloat)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ThemeStore.Glass && IsOpen && !_floatMode)
+                {
+                    if (CanDrag && TryStartFloat()) return;
+                    if (!_floatMode)
+                    {
+                        if (_frostShot is null) GrabFrostBackdrop();
+                        QueueFrostApply();
+                    }
+                }
+            }, DispatcherPriority.Normal);
+        }
+    }
+
+    /// <summary>
+    /// 毛玻璃下把可拖动的主窗弹窗搬进一扇独立玻璃小窗：只搬弹窗自身这一实例，
+    /// 移动时背后是真实桌面磨砂；卡片由外壳充当，看起来仍是一张圆角弹窗。
+    /// </summary>
+    private bool TryStartFloat()
+    {
+        if (_floatTransition || _floatWindow is not null || _floatMode || _floatFailed) return false;
+        if (!IsOpen || !CanDrag || !CanFloat || !ThemeStore.Glass || !GlassBrushScope.IsSupported) return false;
+        if (!this.IsAttachedToVisualTree()) return false;
+        if (TopLevel.GetTopLevel(this) is not MainWindow main) return false;
+        if (!GlassBrushScope.IsMainGlassHost(this)) return false;
+        if (DataContext is not { } vm) return false;
+
+        // 优先搬走包着它的整棵懒加载宿主（DeferredView，里面就是这张弹窗对应的完整视图）：
+        // 只搬 DialogPopup 会脱离外层 UserControl，样式里的 .RoomTab / .StatPill、$parent[UserControl] 绑定和资源一起丢掉。
+        Control holder = this;
+        var visualParent = this.GetVisualParent();
+        Panel? panel = null;
+        ContentControl? contentOwner = null;
+        var index = -1;
+        if (this.GetVisualAncestors().OfType<DeferredView>().FirstOrDefault() is { } deferred
+            && deferred.GetVisualParent() is Panel deferredParent)
+        {
+            holder = deferred;
+            panel = deferredParent;
+            index = deferredParent.Children.IndexOf(deferred);
+            if (index < 0) return false;
+        }
+        else if (visualParent is Panel p)
+        {
+            panel = p;
+            index = p.Children.IndexOf(this);
+            if (index < 0) return false;
+        }
+        else if (visualParent is ContentPresenter cp
+                 && cp.TemplatedParent is ContentControl owner
+                 && ReferenceEquals(owner.Content, this))
+        {
+            contentOwner = owner;
+        }
+        else return false;
+
+        _floatTransition = true;
+        try
+        {
+            var maxHeight = CardMaxHeight;
+            try
+            {
+                if (main.Screens.ScreenFromWindow(main) is { } screen && main.RenderScaling > 0)
+                    maxHeight = Math.Min(maxHeight, screen.WorkingArea.Height / main.RenderScaling - 56);
+            }
+            catch
+            {
+                /* 取不到屏幕信息时沿用 CardMaxHeight */
+            }
+            _floatMaxHeight = Math.Max(240, maxHeight);
+
+            ClearFrost();
+            _floatHolder = holder;
+            _floatParent = panel;
+            _floatContentOwner = contentOwner;
+            _floatIndex = index;
+            _floatMode = true;
+
+            // 搬出主窗后会丢掉继承来的 DataContext：必须在摘除之前显式留一份，
+            // 否则摘除的瞬间继承值变空，IsOpen 绑定被写成 false，会当场触发 CleanupFloat 与再次搬入的递归
+            holder.DataContext = vm;
+            if (panel is not null) panel.Children.RemoveAt(index);
+            else if (contentOwner is not null) contentOwner.Content = null;
+            Classes.Set("floating", true);
+            Opacity = 1;
+            ApplyCardSize();
+            UpdateHeaderCursor();
+
+            var win = new GlassDialogWindow { DataContext = vm };
+            win.SurfaceContent = holder;
+            win.Closed += (_, _) => OnFloatWindowClosed(win);
+            win.KeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape || !IsOpen) return;
+                if (CloseCommand is { } command && command.CanExecute(null))
+                {
+                    command.Execute(null);
+                    e.Handled = true;
+                }
+            };
+            _floatWindow = win;
+            GlassDialogWindow.Register(win);
+
+            var owner = GlassDialogWindow.PickOwner(main);
+            try
+            {
+                var showing = win.ShowDialog(owner);
+                // ShowDialog 同步跑完首轮布局，返回时窗口尺寸已定稿：这里塌了说明内容没量出尺寸
+                //（跨窗搬树后模板 / 绑定没跟上）。不能把模态锁在空壳上：立刻退回主窗内显示，并关掉空窗。
+                if (IsFloatWindowCollapsed(win))
+                {
+                    RuntimeDiagnostics.Note($"glass-float collapsed size={win.ClientSize} card={_card?.Bounds.Size}");
+                    AbortFloatWindow(win);
+                    return false;
+                }
+                // 首帧之后再核对一次：个别绑定晚一拍才出尺寸，真塌了同样退回主窗
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_floatWindow, win) && win.IsVisible && IsFloatWindowCollapsed(win))
+                    {
+                        RuntimeDiagnostics.Note($"glass-float collapsed late size={win.ClientSize}");
+                        AbortFloatWindow(win);
+                    }
+                }, DispatcherPriority.Background);
+                showing.ContinueWith(
+                    t => RuntimeDiagnostics.Note($"glass-float show-dialog faulted: {t.Exception?.GetBaseException().Message}"),
+                    System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // 宿主关系建立失败（主窗关闭等）：原样搬回主窗、关掉没露面的小窗解除模态，退回抓屏磨砂
+                RuntimeDiagnostics.Note($"glass-float failed: {ex.GetType().Name}: {ex.Message}");
+                AbortFloatWindow(win);
+                return false;
+            }
+        }
+        finally
+        {
+            _floatTransition = false;
+        }
+    }
+
+    /// <summary>浮窗尺寸塌到窗口最小尺寸附近（内容没量出尺寸）：判定为没浮起来，要退回主窗。</summary>
+    private static bool IsFloatWindowCollapsed(GlassDialogWindow win) =>
+        win.SurfaceContent is null || win.ClientSize.Width < 120 || win.ClientSize.Height < 80;
+
+    /// <summary>
+    /// 撤回浮窗：把弹窗视图放回主窗原来的位置、收起浮窗状态，并关掉那扇小窗 ——
+    /// 以模态打开的小窗只有关掉才会解除对主窗的禁用，绝不留「主窗点不动 + 空壳小窗关不掉」的死局。
+    /// 异常回滚与尺寸塌缩都走这里，之后按主窗内抓屏磨砂继续显示。
+    /// </summary>
+    private void AbortFloatWindow(GlassDialogWindow win)
+    {
+        // 这一次浮窗没成功（异常 / 尺寸塌了）：本次打开期间不再反复尝试，老实留在主窗里走抓屏磨砂
+        _floatFailed = true;
+        GlassDialogWindow.Unregister(win);
+        if (ReferenceEquals(_floatWindow, win)) _floatWindow = null;
+        RestoreHolderFromFloat(win);
+        Classes.Remove("floating");
+        _floatMode = false;
+        _floatHolder = null;
+        _floatParent = null;
+        _floatContentOwner = null;
+        ApplyCardSize();
+        UpdateHeaderCursor();
+        try
+        {
+            // 关窗会走 HandleClosed 解绑 Owner 并把主窗重新启用
+            if (win.IsVisible) win.Close();
+        }
+        catch
+        {
+            /* 窗口还没上屏或已随宿主关闭，模态随之释放 */
+        }
+        if (IsOpen && !_floatTransition)
+        {
+            GrabFrostBackdrop();
+            QueueFrostApply();
+        }
+    }
+
+    /// <summary>把搬进独立小窗的弹窗放回主窗原来的位置。</summary>
+    private void RestoreHolderFromFloat(GlassDialogWindow? win)
+    {
+        var holder = _floatHolder;
+        var parent = _floatParent;
+        var contentOwner = _floatContentOwner;
+        if (holder is null) return;
+        try { if (win is not null) win.SurfaceContent = null; }
+        catch { /* 小窗已先关闭 */ }
+        try
+        {
+            if (parent is not null && !parent.Children.Contains(holder))
+            {
+                var at = Math.Clamp(_floatIndex, 0, parent.Children.Count);
+                parent.Children.Insert(at, holder);
+            }
+            else if (contentOwner is not null && !ReferenceEquals(contentOwner.Content, holder))
+            {
+                contentOwner.Content = holder;
+            }
+            holder.ClearValue(DataContextProperty);
+        }
+        catch
+        {
+            /* 主窗内容树已重建时旧容器不可用，视图随窗口回收即可 */
+        }
+    }
+
+    /// <summary>用户关闭 / 切回实色主题：搬回主窗并关掉独立小窗。</summary>
+    private void CleanupFloat()
+    {
+        if (_floatTransition) return;
+        var win = _floatWindow;
+        if (win is null && !_floatMode) return;
+        _floatWindow = null;
+        if (win is not null) GlassDialogWindow.Unregister(win);
+        RestoreHolderFromFloat(win);
+        Classes.Remove("floating");
+        _floatMode = false;
+        _floatHolder = null;
+        _floatParent = null;
+        _floatContentOwner = null;
+        try
+        {
+            if (win is not null && win.IsVisible) win.Close();
+        }
+        catch
+        {
+            /* 窗口已随宿主关闭 */
+        }
+        ApplyCardSize();
+        UpdateHeaderCursor();
+    }
+
+    /// <summary>独立小窗被外部关掉（Alt+F4、随主窗关闭）：搬回视图并同步把弹窗状态关掉。</summary>
+    private void OnFloatWindowClosed(GlassDialogWindow win)
+    {
+        GlassDialogWindow.Unregister(win);
+        if (!ReferenceEquals(_floatWindow, win)) return;
+        _floatWindow = null;
+        // 先同步走关闭命令把开关放下：IsOpen 变 false 会走 OnPropertyChanged(false) → CleanupFloat 完成搬回，
+        // 不会在搬回主窗挂载的瞬间又因为 IsOpen 仍为 true 被再次浮成新窗
+        if (IsOpen) CloseCommand?.Execute(null);
+        if (!_floatMode) return;
+        // 宿主没提供关闭命令 / 命令没同步收掉状态：照旧搬回并清掉浮窗状态
+        RestoreHolderFromFloat(win);
+        Classes.Remove("floating");
+        _floatMode = false;
+        _floatHolder = null;
+        _floatParent = null;
+        _floatContentOwner = null;
+        ApplyCardSize();
+        UpdateHeaderCursor();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
+        ThemeStore.Changed += OnThemeStoreChanged;
+        SyncDialogHostGlass();
+        if (IsOpen)
+        {
+            // 会浮成独立玻璃小窗的弹窗先藏住自己：Post 在挂载循环结束后、本帧渲染前执行，
+            // 避免先在主窗里闪一帧实色卡片再搬进玻璃小窗
+            if (ThemeStore.Glass && CanDrag && CanFloat && !_floatMode
+                && TopLevel.GetTopLevel(this) is MainWindow
+                && GlassBrushScope.IsMainGlassHost(this))
+                Opacity = 0;
+
+            // 不能在自己 OnAttachedToVisualTree 里当场搬走：父级挂载循环还没走完子级，
+            // 会把模板子树错标回主窗体，之后指针坐标换算出错（点击全部失效）
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!IsOpen || _floatMode) return;
+                Opacity = 1;
+                if (ThemeStore.Glass && CanDrag && CanFloat && TryStartFloat()) return;
+                if (IsOpen && _floatWindow is null && !_floatMode && ThemeStore.Glass)
+                {
+                    if (_frostShot is null) GrabFrostBackdrop();
+                    QueueFrostApply();
+                }
+            }, DispatcherPriority.Normal);
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
+        if (_glassHostWindow is { } win)
+        {
+            GlassBrushScope.Apply(win, false);
+            _glassHostWindow = null;
+        }
+    }
+
     /// <summary>滚动区里装正文的那层：底部留白挂在它身上，留白算进滚动范围，跟着内容一起滚。</summary>
     private ContentPresenter? _body;
 
-    /// <summary>拖卡片时记下按下位置和当时的位移，移动量按差值算，不会越拖越飘。</summary>
-    private Point _pressPoint;
-    private Vector _pressOffset;
-    private bool _draggingCard;
-
     /// <summary>
-    /// 宿主是不是主窗口：主窗口里的弹窗（设置、数据看板编辑、场景编辑…）只拖卡片自己，
-    /// 卡片跟着遮罩一起居中摆着，拖它不该把整个软件挪走；
-    /// 其余都是独立弹窗窗体（整窗就是这张卡片），拖标题栏等于拖窗口。
+    /// 宿主是不是主窗口：主窗口里的弹窗（设置、数据看板编辑、设备清单…）固定居中、不可拖动，
+    /// 拖它也不该把整个软件挪走；其余都是独立弹窗窗体（含毛玻璃浮出的 GlassDialogWindow，
+    /// 整窗就是这张卡片），拖标题栏等于拖窗口。
     /// </summary>
     private static bool IsMainWindowHost(Window win) =>
         Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
@@ -225,6 +705,7 @@ public class DialogPopup : ContentControl
     protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
     {
         base.OnApplyTemplate(e);
+        SyncDialogHostGlass();
 
         if (e.NameScope.Find<Border>("DialogCard") is { } card)
             _card = card;
@@ -245,22 +726,22 @@ public class DialogPopup : ContentControl
 
         ApplyContentMargin();
 
-        // 模板里的标题栏（Panel 名为 DialogHeader）负责拖动
+        // 模板里的标题栏（Panel 名为 DialogHeader）负责拖动独立窗体窗口
         if (e.NameScope.Find<Control>("DialogHeader") is { } header)
         {
             _header = header;
             header.PointerPressed -= OnHeaderPressed;
             header.PointerPressed += OnHeaderPressed;
-            header.PointerMoved -= OnHeaderMoved;
-            header.PointerMoved += OnHeaderMoved;
-            header.PointerReleased -= OnHeaderReleased;
-            header.PointerReleased += OnHeaderReleased;
-            header.PointerCaptureLost -= OnHeaderCaptureLost;
-            header.PointerCaptureLost += OnHeaderCaptureLost;
             UpdateHeaderCursor();
         }
 
         ApplyCardSize();
+
+        if (IsOpen && ThemeStore.Glass && !_floatMode)
+        {
+            if (_frostShot is null && !_frostPending) GrabFrostBackdrop();
+            QueueFrostApply();
+        }
     }
 
     /// <summary>
@@ -289,6 +770,20 @@ public class DialogPopup : ContentControl
     private void ApplyCardSize()
     {
         var ratio = CardWidthRatio;
+
+        // 独立玻璃小窗：卡片就是整扇窗，用固定 CardWidth，高度按内容撑开（有固定高度才锁死）
+        if (_floatMode)
+        {
+            var floatWidth = CardWidth;
+            if (Math.Abs(CardWidthApplied - floatWidth) > 0.5)
+                CardWidthApplied = floatWidth;
+            if (_card is null) return;
+
+            var floatMax = Math.Max(240, _floatMaxHeight);
+            _card.MaxHeight = floatMax;
+            _card.Height = double.IsNaN(CardHeight) ? double.NaN : Math.Min(CardHeight, floatMax);
+            return;
+        }
 
         // 宽度：宿主宽 × 比例，夹在 [CardWidth, CardWidth × 1.5]
         var width = CardWidth;
@@ -329,7 +824,9 @@ public class DialogPopup : ContentControl
     private void UpdateHeaderCursor()
     {
         if (_header is null) return;
-        _header.Cursor = CanDrag ? new Cursor(StandardCursorType.SizeAll) : Cursor.Default;
+        // 留在主窗里的弹窗固定居中、不响应拖动，不给移动光标；独立窗体窗口才显示
+        var draggable = CanDrag && TopLevel.GetTopLevel(this) is not MainWindow;
+        _header.Cursor = draggable ? new Cursor(StandardCursorType.SizeAll) : Cursor.Default;
     }
 
     private void OnHeaderPressed(object? sender, PointerPressedEventArgs e)
@@ -337,68 +834,15 @@ public class DialogPopup : ContentControl
         if (!CanDrag) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (TopLevel.GetTopLevel(this) is not Window win) return;
+        // 留在主窗内的弹窗不可拖动
+        if (IsMainWindowHost(win)) return;
 
         // 标题栏上压着按钮（关闭 / 动作钮）时让按钮自己吃这次点击，不要变成拖动
         if (e.Source is Visual source &&
             (source is Button || source.GetVisualAncestors().OfType<Button>().Any())) return;
 
-        if (IsMainWindowHost(win))
-        {
-            if (_card is null) return;
-            _draggingCard = true;
-            _pressPoint = e.GetPosition(this);
-            _pressOffset = CurrentCardOffset();
-            e.Pointer.Capture(_header);
-        }
-        else
-        {
-            win.BeginMoveDrag(e);
-        }
-
+        win.BeginMoveDrag(e);
         e.Handled = true;
-    }
-
-    private void OnHeaderMoved(object? sender, PointerEventArgs e)
-    {
-        if (!_draggingCard || _card is null) return;
-
-        var offset = ClampCardOffset(_pressOffset + (e.GetPosition(this) - _pressPoint));
-        _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
-        e.Handled = true;
-    }
-
-    private void OnHeaderReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (!_draggingCard) return;
-        _draggingCard = false;
-        e.Pointer.Capture(null);
-        e.Handled = true;
-    }
-
-    private void OnHeaderCaptureLost(object? sender, PointerCaptureLostEventArgs e) => _draggingCard = false;
-
-    private Vector CurrentCardOffset() =>
-        _card?.RenderTransform is TranslateTransform t ? new Vector(t.X, t.Y) : default;
-
-    /// <summary>卡片拖出去也不能离开弹窗外壳：左沿不出左边、右沿不出右边，上下同理。</summary>
-    private Vector ClampCardOffset(Vector offset)
-    {
-        if (_card is null) return offset;
-
-        var card = _card.Bounds;
-        var area = Bounds;
-
-        var x = offset.X;
-        var y = offset.Y;
-        if (card.Width <= area.Width) x = Math.Clamp(x, -card.X, area.Width - card.Right);
-        if (card.Height <= area.Height) y = Math.Clamp(y, -card.Y, area.Height - card.Bottom);
-        return new Vector(x, y);
-    }
-
-    private void ResetCardOffset()
-    {
-        _draggingCard = false;
-        if (_card is not null) _card.RenderTransform = null;
     }
 
     /// <summary>正文滚回顶部：布局还没跑完时先记下，等这一轮排完再补一次。</summary>
@@ -493,25 +937,58 @@ public class DialogPopup : ContentControl
         {
             if (change.GetNewValue<bool>())
             {
+                SyncDialogHostGlass();
+
+                // 毛玻璃下可拖动弹窗直接浮成独立玻璃小窗（原生实时磨砂）；
+                // 此刻控件早已挂在主窗上，立即搬走是安全的，能避免先画一帧嵌在主窗里的实色卡片
+                if (ThemeStore.Glass && CanDrag && CanFloat && !_floatMode && this.IsAttachedToVisualTree()
+                    && TopLevel.GetTopLevel(this) is MainWindow
+                    && GlassBrushScope.IsMainGlassHost(this))
+                {
+                    ClearFrost();
+                    bool floated;
+                    try { floated = TryStartFloat(); }
+                    catch { floated = false; /* 搬窗失败走主窗内抓屏磨砂兜底 */ }
+                    if (!floated)
+                    {
+                        // 搬窗失败再退回主窗内抓屏磨砂：先藏住弹窗，等磨砂底铺好再露出
+                        Opacity = 0;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!IsOpen || _floatMode) return;
+                            Opacity = 1;
+                            if (ThemeStore.Glass && CanDrag && CanFloat && TryStartFloat()) return;
+                            if (IsOpen && _floatWindow is null && !_floatMode && ThemeStore.Glass)
+                            {
+                                if (_frostShot is null) GrabFrostBackdrop();
+                                QueueFrostApply();
+                            }
+                        }, DispatcherPriority.Normal);
+                    }
+                }
+                else if (_floatWindow is null && !_floatMode)
+                {
+                    // 抓屏磨砂要赶在弹窗渲染出来之前抓（此刻屏幕上还是弹窗后面的画面）
+                    GrabFrostBackdrop();
+                    QueueFrostApply();
+                }
                 // 弹窗一直挂在树上，滚动区会把上次关闭时的位置留着，
                 // 再打开就从半截开始（首行被切）。每次打开都回到顶部。
                 ResetScroll();
             }
             else
             {
-                // 关掉就把位移清掉，下次打开仍是居中的位置
-                ResetCardOffset();
+                // 关掉就把毛玻璃底交还给主题，下次打开仍是居中的位置
+                _floatFailed = false;
+                CleanupFloat();
+                ClearFrost();
+                Opacity = 1;
             }
         }
         else if (change.Property == BoundsProperty && _card is not null)
         {
-            // 宿主尺寸变了：卡片的宽度上限跟着收放，挪过的卡片也收回弹窗范围内
+            // 宿主尺寸变了：卡片的宽度上限跟着收放
             ApplyCardSize();
-            if (CurrentCardOffset() != default)
-            {
-                var offset = ClampCardOffset(CurrentCardOffset());
-                _card.RenderTransform = new TranslateTransform(offset.X, offset.Y);
-            }
         }
         else if (change.Property == CardMaxHeightProperty
                  || change.Property == CardHeightProperty

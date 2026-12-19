@@ -218,10 +218,19 @@
                                 <TextBlock Text="音量" FontSize="10.5" VerticalAlignment="Center"
                                            Foreground="{DynamicResource Text3Brush}" />
                                 <Border Grid.Column="1" Background="{DynamicResource AccentSoftBrush}"
-                                        CornerRadius="6" Padding="7,1" VerticalAlignment="Center">
-                                    <TextBlock FontSize="11" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Accent2Brush}"
-                                               Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
+                                        CornerRadius="6" Padding="7,1" VerticalAlignment="Center"
+                                        ToolTip.Tip="双击输入音量"
+                                        PointerPressed="OnVolPillPressed">
+                                    <Panel>
+                                        <TextBlock x:Name="VolReadText" FontSize="11" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Accent2Brush}"
+                                                   Text="{Binding MediaSpeaker.SpeakerVolume, StringFormat='{}{0}%'}" />
+                                        <TextBox x:Name="VolInputBox" Classes="VolInline" IsVisible="False"
+                                                 Foreground="{DynamicResource Accent2Brush}"
+                                                 CaretBrush="{DynamicResource Accent2Brush}"
+                                                 SelectionBrush="#40FFFFFF"
+                                                 KeyDown="OnVolInputKeyDown" LostFocus="OnVolInputLostFocus" />
+                                    </Panel>
                                 </Border>
                             </Grid>
                             <Slider x:Name="VolSlider" Classes="DrSlider"

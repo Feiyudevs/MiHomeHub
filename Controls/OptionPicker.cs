@@ -303,6 +303,10 @@ public partial class OptionPicker : UserControl
         SyncGlass();
         SyncMetaStrong();
 
+        // 毛玻璃主题下普通下拉也切成抓屏磨砂玻璃档（仅主界面内的下拉；桌面组件显式 Glass=True 常开，其他页面保持实底）
+        _glassExplicit = Glass;
+        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+
         // 出现 / 消失纵向滚动条时，再决定要不要给右侧房间胶囊让出 14px
         Scroller.PropertyChanged += (_, e) =>
         {
@@ -401,6 +405,26 @@ public partial class OptionPicker : UserControl
     {
         Trigger.Classes.Set("glass", Glass);
         Panel.Classes.Set("glass", Glass);
+    }
+
+    /// <summary>XAML / 调用方显式指定的 Glass=True（桌面组件用）；主题切到毛玻璃时普通下拉临时也走玻璃档。</summary>
+    private bool _glassExplicit;
+
+    private void OnThemeStoreChanged() =>
+        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
+        ThemeStore.Changed += OnThemeStoreChanged;
+        Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        ThemeStore.Changed -= OnThemeStoreChanged;
     }
 
     /// <summary>

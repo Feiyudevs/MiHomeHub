@@ -459,15 +459,9 @@
                                 </StackPanel>
                             </Grid>
 
-                            <StackPanel Spacing="2" IsVisible="{Binding IsActionTypeDevice}">
-                                <Border Classes="WarnHint weak" Padding="9,3" HorizontalAlignment="Left"
-                                        IsVisible="{Binding !IsBusy}">
-                                    <TextBlock Text="同一台设备的同一个属性只保留最后一条" />
-                                </Border>
-                                <TextBlock Text="正在读取设备能力…" FontSize="11"
-                                           IsVisible="{Binding IsBusy}"
-                                           Foreground="{DynamicResource Text3Brush}" />
-                            </StackPanel>
+                            <TextBlock Text="正在读取设备能力…" FontSize="11"
+                                       IsVisible="{Binding IsBusy}"
+                                       Foreground="{DynamicResource Text3Brush}" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

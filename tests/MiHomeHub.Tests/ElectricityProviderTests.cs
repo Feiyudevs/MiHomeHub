@@ -350,11 +350,21 @@ public class ElectricityProviderTests
             UserInfoJson = "{\"userId\":\"U001\",\"loginAccount\":\"13800000000\"}",
         };
 
-        string Encrypt(string json) => StateGridCrypto.Sm4CbcEncryptBase64(keyCode, json);
-
         var handler = new StubHandler();
-        handler.Responder = (request, _) =>
+        // 新版网关每个请求用一次性本地密钥：skey 里 SM2 加密的是「本地密钥的十六进制文本」，
+        // 这里用测试私钥解出该密钥，再用同一把密钥给响应加密。
+        string RequestKey(string body)
         {
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            return Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+        }
+
+        handler.Responder = (request, body) =>
+        {
+            var requestKey = RequestKey(body);
+            string Encrypt(string json) => StateGridCrypto.Sm4CbcEncryptBase64(requestKey, json);
             var path = request.RequestUri?.AbsolutePath ?? "";
             if (path.EndsWith(StateGridProtocol.AccountsApi, StringComparison.Ordinal))
                 return Json(JsonSerializer.Serialize(new Dictionary<string, object>
@@ -454,6 +464,155 @@ public class ElectricityProviderTests
         var provider = new StateGridUtilityProvider(new HttpClient(new StubHandler()));
         await Assert.ThrowsAsync<UtilityAuthException>(() =>
             provider.ConnectAsync("acc", new AuthInput(UtilityAuthMode.Password, new Dictionary<string, string>())));
+    }
+
+    [Fact]
+    public async Task StateGrid_LoginFlow_UsesNewGatewayProtocolAndPkce()
+    {
+        const string keyCode = "KEYCODE-123";
+        const string token = "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt";
+        const string accessToken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string authorizeCode = "0123456789abcdef0123456789abcdef";
+        var keyPair = GenerateStateGridKeyPair();
+
+        string DecryptSkey(string body)
+        {
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            return Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+        }
+
+        string DecryptData(string body, string key)
+        {
+            using var envelope = JsonDocument.Parse(body);
+            var data = envelope.RootElement.GetProperty("data").GetString()!;
+            return StateGridCrypto.Sm4CbcDecryptToText(key, data[..^64]);
+        }
+
+        var handler = new StubHandler();
+        string? challenge = null;
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                var localKey = DecryptSkey(body);
+                Assert.Equal(32, localKey.Length);
+                var plain = DecryptData(body, localKey);
+                Assert.Contains("\"client_id\":\"0329843199564c55809c77959792b558\"", plain);
+                Assert.DoesNotContain("client_secret", plain);
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["bizrt"] = new Dictionary<string, object>
+                                {
+                                    ["keyCode"] = keyCode,
+                                    ["publicKey"] = keyPair.PublicHex,
+                                },
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/osg-web0004/open/c44/f06", StringComparison.Ordinal))
+            {
+                Assert.Equal(keyCode, request.Headers.GetValues("keyCode").First());
+                var requestKey = DecryptSkey(body);
+                var inner = DecryptData(body, requestKey);
+                Assert.Contains("\"_data\"", inner);
+                Assert.Contains("\"timestamp\"", inner);
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(requestKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["token"] = token,
+                                ["userInfo"] = new[]
+                                {
+                                    new Dictionary<string, object>
+                                    {
+                                        ["userId"] = "U001",
+                                        ["loginAccount"] = "13800000000",
+                                    },
+                                },
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/oauth2-95598/oauth/authorize", StringComparison.Ordinal))
+            {
+                Assert.Equal(keyCode, request.Headers.GetValues("keyCode").First());
+                var form = body.Split('&').Select(p => p.Split('=')).ToDictionary(
+                    p => Uri.UnescapeDataString(p[0]),
+                    p => Uri.UnescapeDataString(p.Length > 1 ? p[1] : ""));
+                Assert.Equal("sm3", form["code_challenge_method"]);
+                Assert.Equal(token, form["rsi"]);
+                challenge = form["code_challenge"];
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["data"] = StateGridCrypto.Sm4CbcEncryptBase64(token,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["redirect_url"] = "/test?code=" + authorizeCode,
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/oauth2-95598/outer/getWebToken", StringComparison.Ordinal))
+            {
+                Assert.Equal(keyCode, request.Headers.GetValues("keyCode").First());
+                var requestKey = DecryptSkey(body);
+                var payload = DecryptData(body, requestKey);
+                using var doc = JsonDocument.Parse(payload);
+                var root = doc.RootElement;
+                Assert.Equal(authorizeCode, root.GetProperty("code").GetString());
+                Assert.Equal(keyCode, root.GetProperty("key_code").GetString());
+                Assert.False(root.TryGetProperty("client_secret", out _));
+                var verifier = root.GetProperty("code_verifier").GetString()!;
+                var hash = Convert.FromHexString(StateGridCrypto.Sm3Hex(verifier));
+                var expectedChallenge = Convert.ToBase64String(hash).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+                Assert.Equal(challenge, expectedChallenge);
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(requestKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["access_token"] = accessToken,
+                                ["expiresIn"] = 1800,
+                            },
+                        })),
+                }));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var session = await channel.LoginAsync("13800000000", "pass1234");
+
+        Assert.Equal(keyCode, session.KeyCode);
+        Assert.Equal(token, session.Token);
+        Assert.Equal(accessToken, session.AccessToken);
+        Assert.Equal(keyPair.PublicHex, session.PublicKey);
+        Assert.Equal("U001", session.UserId);
+        Assert.Equal(4, handler.Calls.Count);
     }
 
     // ---------- 注册表 ----------

@@ -25,6 +25,7 @@ public partial class MusicPanelView : UserControl
     private bool _volumeKeyInput;
     private bool _volumeWheelInput;
     private bool _seekPointerInput;
+    private bool _volEditing;
 
     public MusicPanelView()
     {
@@ -56,6 +57,9 @@ public partial class MusicPanelView : UserControl
         DetachedFromVisualTree += (_, _) =>
         {
             _volumePointerInput = _volumeKeyInput = _volumeWheelInput = false;
+            _volEditing = false;
+            VolInputBox.IsVisible = false;
+            VolReadText.IsVisible = true;
             VolPopup.IsOpen = false;
             if (_seekPointerInput)
             {
@@ -117,6 +121,59 @@ public partial class MusicPanelView : UserControl
     private void OnVolumeClick(object? sender, RoutedEventArgs e)
         => VolPopup.IsOpen = !VolPopup.IsOpen;
 
+    /// <summary>双击音量读数：就地换成输入框，回车 / 失焦提交到节流下发。</summary>
+    private void OnVolPillPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_volEditing || e.ClickCount != 2) return;
+        if (sender is not Visual v || !e.GetCurrentPoint(v).Properties.IsLeftButtonPressed) return;
+        if (Vm?.MediaSpeaker is not { IsOnline: true } d || !Vm.MediaHasVolume) return;
+        _volEditing = true;
+        VolInputBox.Text = d.SpeakerVolume.ToString();
+        VolReadText.IsVisible = false;
+        VolInputBox.IsVisible = true;
+        VolInputBox.Focus();
+        VolInputBox.CaretIndex = VolInputBox.Text.Length;
+        e.Handled = true;
+    }
+
+    private void OnVolInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitVolEdit();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelVolEdit();
+            e.Handled = true;
+        }
+    }
+
+    private void OnVolInputLostFocus(object? sender, RoutedEventArgs e) => CommitVolEdit();
+
+    private void CommitVolEdit()
+    {
+        if (!_volEditing) return;
+        _volEditing = false;
+        var text = VolInputBox.Text?.Trim().TrimEnd('%');
+        VolInputBox.IsVisible = false;
+        VolReadText.IsVisible = true;
+        if (!int.TryParse(text, out var value)) return;
+        value = Math.Clamp(value, 0, 100);
+        if (Vm?.MediaSpeaker is not { } d || d.SpeakerVolume == value) return;
+        d.SpeakerVolume = value;
+        Vm.ScheduleSpeakerVolumeCommit(d);
+    }
+
+    private void CancelVolEdit()
+    {
+        if (!_volEditing) return;
+        _volEditing = false;
+        VolInputBox.IsVisible = false;
+        VolReadText.IsVisible = true;
+    }
+
     /// <summary>面板里按到胶囊/浮层以外的地方（含点播放键）时收起音量卡。</summary>
     private void OnPanelPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -167,7 +224,12 @@ public partial class MusicPanelView : UserControl
         base.OnDetachedFromVisualTree(e);
     }
 
-    private void OnHostDeactivated(object? sender, EventArgs e) => VolPopup.IsOpen = false;
+    private void OnHostDeactivated(object? sender, EventArgs e)
+    {
+        // 浮层里的输入框拿到键盘焦点时，主窗可能被记一次失活，正在输入就不要收掉
+        if (_volEditing) return;
+        VolPopup.IsOpen = false;
+    }
 
     /// <summary>右下角列表图标：弹独立队列小窗（与桌面同一类抓屏磨砂，卡内 Popup 做不到真模糊）。</summary>
     private void OnQueueClick(object? sender, RoutedEventArgs e)

@@ -2139,6 +2139,8 @@
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="中键/右键平移" />
                                 <TextBlock Classes="KeyHint" Text="·" />
+                                <TextBlock Classes="KeyHint" Text="方向键微调 5 cm" />
+                                <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="Alt 拖动 = 复制" />
                                 <TextBlock Classes="KeyHint" Text="·" />
                                 <TextBlock Classes="KeyHint" Text="Delete 删除" />

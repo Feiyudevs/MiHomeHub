@@ -287,12 +287,12 @@ internal static class StateGridFields
 public sealed class StateGridWebChannel
 {
     private const string BaseApi = "https://www.95598.cn/api";
-    private const string KeyApi = "/oauth2/outer/c02/f02";
-    private const string AuthorizeApi = "/oauth2/oauth/authorize";
-    private const string WebTokenApi = "/oauth2/outer/getWebToken";
+    private const string KeyApi = "/oauth2-95598/outer/c02/f03";
+    private const string AuthorizeApi = "/oauth2-95598/oauth/authorize";
+    private const string WebTokenApi = "/oauth2-95598/outer/getWebToken";
     private const string LoginApi = "/osg-web0004/open/c44/f06";
+    private const string StateValue = "464606a4-184c-4beb-b442-2ab7761d0796";
     private const string AppKey = "0329843199564c55809c77959792b558";
-    private const string AppSecret = "4c1974786ee54d3bb4fb82c1ec5cd1a8";
     public const string DefaultServerPublicKey =
         "04461932EDC916BFEF2EA324056296214E8281FDF9F962C82E28D59C7B98BB5ED" +
         "479801B8AB8F86E933B73A136A431D40E0FF769A7209E63E67C8B9326F277A058";
@@ -315,12 +315,15 @@ public sealed class StateGridWebChannel
 
     private readonly HttpClient _http;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly string _serverPublicKey;
 
-    public StateGridWebChannel(HttpClient? http = null, Func<DateTimeOffset>? clock = null, string? baseApi = null)
+    public StateGridWebChannel(HttpClient? http = null, Func<DateTimeOffset>? clock = null, string? baseApi = null,
+        string? serverPublicKey = null)
     {
         _http = http ?? SharedHttp;
         _clock = clock ?? (() => DateTimeOffset.Now);
         BaseUrl = (baseApi ?? BaseApi).TrimEnd('/');
+        _serverPublicKey = string.IsNullOrWhiteSpace(serverPublicKey) ? DefaultServerPublicKey : serverPublicKey;
     }
 
     private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(25) };
@@ -343,10 +346,9 @@ public sealed class StateGridWebChannel
         await HandshakeAsync(session, localKey, ct).ConfigureAwait(false);
 
         var digest = Md5HexUpper(password);
-        var ts = NowMs();
 
         var plain = await PostEnvelopeAsync(LoginApi, BuildLoginBody(session.Account, digest, withAnswer: false),
-            session, ts, wrap: true, ct).ConfigureAwait(false);
+            session, wrap: true, ct).ConfigureAwait(false);
         var code = StateGridFields.Text(plain, "code");
         var biz = StateGridFields.Payload(plain);
         if (string.IsNullOrWhiteSpace(StateGridFields.Text(biz, "token")))
@@ -355,7 +357,7 @@ public sealed class StateGridWebChannel
             if (code is "RK1003" or "RK007" or "RK008")
             {
                 plain = await PostEnvelopeAsync(LoginApi, BuildLoginBody(session.Account, digest, withAnswer: true),
-                    session, ts + 1, wrap: true, ct).ConfigureAwait(false);
+                    session, wrap: true, ct).ConfigureAwait(false);
                 code = StateGridFields.Text(plain, "code");
                 biz = StateGridFields.Payload(plain);
             }
@@ -400,14 +402,16 @@ public sealed class StateGridWebChannel
     private async Task HandshakeAsync(StateGridSession session, string localKey, CancellationToken ct)
     {
         var ts = NowMs();
+        var tsText = ts.ToString(CultureInfo.InvariantCulture);
         var cipher = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
-            Compact(new Dictionary<string, object?> { ["client_id"] = AppKey, ["client_secret"] = AppSecret }));
+            Compact(new Dictionary<string, object?> { ["client_id"] = AppKey }));
         var body = new Dictionary<string, object?>
         {
-            ["data"] = cipher + StateGridCrypto.Sm3Hex(cipher + ts.ToString(CultureInfo.InvariantCulture)),
-            ["skey"] = StateGridCrypto.Sm2WrapHex(localKey, DefaultServerPublicKey),
+            ["data"] = cipher + StateGridCrypto.Sm3Hex(cipher + tsText),
+            // 新版网关要求 skey 加密的是本地密钥的十六进制文本（即 hexadecimal ASCII）
+            ["skey"] = StateGridCrypto.Sm2WrapHex(HexOfAscii(localKey), _serverPublicKey),
             ["client_id"] = AppKey,
-            ["timestamp"] = ts.ToString(CultureInfo.InvariantCulture),
+            ["timestamp"] = tsText,
         };
         var headers = new Dictionary<string, string>
         {
@@ -415,7 +419,7 @@ public sealed class StateGridWebChannel
             ["Content-Type"] = JsonType,
             ["version"] = "1.0",
             ["source"] = "0901",
-            ["timestamp"] = ts.ToString(CultureInfo.InvariantCulture),
+            ["timestamp"] = tsText,
             ["wsgwType"] = "web",
             ["appKey"] = AppKey,
         };
@@ -477,6 +481,10 @@ public sealed class StateGridWebChannel
         if (string.IsNullOrWhiteSpace(session.Token))
             throw new UtilityAuthException("国家电网登录已过期，请重新登录");
 
+        // PKCE：authorize 带 SM3(code_verifier) 的 challenge，换访问令牌时回传原文
+        var codeVerifier = GenerateCodeVerifier();
+        var codeChallenge = GenerateCodeChallenge(codeVerifier);
+
         var ts = NowMs();
         var tsText = ts.ToString(CultureInfo.InvariantCulture);
         var form = new Dictionary<string, string>
@@ -486,11 +494,13 @@ public sealed class StateGridWebChannel
             ["redirect_url"] = "/test",
             ["timestamp"] = tsText,
             ["rsi"] = session.Token,
+            ["code_challenge"] = codeChallenge,
+            ["code_challenge_method"] = "sm3",
         };
         var formText = string.Join("&", form.Select(kv =>
             Uri.EscapeDataString(kv.Key) + "=" + Uri.EscapeDataString(kv.Value)));
-        var headers = BuildHeaders(tsText, keyCode: null, session: null);
-        headers["Content-Type"] = "application/x-www-form-urlencoded";
+        var headers = BuildHeaders(tsText, keyCode: session.KeyCode, session: null);
+        headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8";
 
         var authRaw = await PostRawAsync(BaseUrl + AuthorizeApi, formText, headers, ct).ConfigureAwait(false);
         var authPlain = DecryptResponse(authRaw, session.Token);
@@ -509,14 +519,14 @@ public sealed class StateGridWebChannel
         {
             ["grant_type"] = "authorization_code",
             ["sign"] = StateGridCrypto.Sm3Hex(AppKey + tsText),
-            ["client_secret"] = AppSecret,
-            ["state"] = "464606a4-184c-4beb-b442-2ab7761d0796",
+            ["state"] = StateValue,
             ["key_code"] = session.KeyCode,
             ["client_id"] = AppKey,
             ["timestamp"] = ts,
             ["code"] = code32,
+            ["code_verifier"] = codeVerifier,
         };
-        var tokenPlain = await PostEnvelopeAsync(WebTokenApi, tokenPayload, session, ts, wrap: false, ct)
+        var tokenPlain = await PostEnvelopeAsync(WebTokenApi, tokenPayload, session, wrap: false, ts: ts, ct: ct)
             .ConfigureAwait(false);
         var tokenBiz = StateGridFields.Payload(tokenPlain);
         var accessToken = StateGridFields.Text(tokenBiz, "access_token");
@@ -533,7 +543,7 @@ public sealed class StateGridWebChannel
         CancellationToken ct = default)
     {
         await EnsureBearerAsync(session, ct).ConfigureAwait(false);
-        var plain = await PostEnvelopeAsync(api, payload, session, NowMs(), wrap: true, ct).ConfigureAwait(false);
+        var plain = await PostEnvelopeAsync(api, payload, session, wrap: true, ct).ConfigureAwait(false);
         var code = StateGridFields.Text(plain, "code");
         if (code is "-200" or "-201")
             throw new UtilityAuthException($"国家电网登录已失效（code={code}），请重新登录");
@@ -545,17 +555,25 @@ public sealed class StateGridWebChannel
         return plain;
     }
 
+    private Task<JsonElement> PostEnvelopeAsync(string api, object payload, StateGridSession session,
+        bool wrap, CancellationToken ct) => PostEnvelopeAsync(api, payload, session, wrap, NowMs(), ct);
+
     private async Task<JsonElement> PostEnvelopeAsync(string api, object payload, StateGridSession session,
-        long ts, bool wrap, CancellationToken ct)
+        bool wrap, long ts, CancellationToken ct)
     {
-        var envelope = BuildEnvelope(payload, session, ts, wrap);
+        // 新版网关：每个请求用一次性的本地密钥（32 位 hex 文本）做 SM4 对称加密，
+        // skey 用服务端公钥 SM2 加密该密钥的十六进制文本，回包也用同一把密钥解密。
+        var requestKey = RandomHex(32);
+        var envelope = BuildEnvelope(payload, session, ts, wrap, requestKey);
         var tsText = ts.ToString(CultureInfo.InvariantCulture);
-        var headers = BuildHeaders(tsText, keyCode: session.KeyCode, session: api is not null && AuthApis.Contains(api) ? session : null);
+        var headers = BuildHeaders(tsText, keyCode: session.KeyCode,
+            session: api is not null && AuthApis.Contains(api) ? session : null);
         var raw = await PostRawAsync(BaseUrl + api, Compact(envelope), headers, ct).ConfigureAwait(false);
-        return DecryptResponse(raw, session.KeyCode);
+        return DecryptResponse(raw, requestKey);
     }
 
-    private Dictionary<string, object?> BuildEnvelope(object payload, StateGridSession session, long ts, bool wrap)
+    private static Dictionary<string, object?> BuildEnvelope(object payload, StateGridSession session, long ts,
+        bool wrap, string requestKey)
     {
         var inner = !wrap
             ? payload
@@ -564,17 +582,40 @@ public sealed class StateGridWebChannel
                 ["_access_token"] = HalfTail(session.AccessToken),
                 ["_t"] = HalfTail(session.Token),
                 ["_data"] = payload,
-                ["_s"] = ts,
+                ["timestamp"] = ts,
             };
-        var cipher = StateGridCrypto.Sm4CbcEncryptBase64(session.KeyCode, Compact(inner));
+        var cipher = StateGridCrypto.Sm4CbcEncryptBase64(requestKey, Compact(inner));
         var tsText = ts.ToString(CultureInfo.InvariantCulture);
         return new Dictionary<string, object?>
         {
             ["data"] = cipher + StateGridCrypto.Sm3Hex(cipher + tsText),
-            ["skey"] = StateGridCrypto.Sm2WrapHex(session.KeyCode, session.PublicKey),
+            ["skey"] = StateGridCrypto.Sm2WrapHex(HexOfAscii(requestKey), session.PublicKey),
             ["timestamp"] = tsText,
         };
     }
+
+    /// <summary>把字符串的 ASCII 字节再转成十六进制文本（网关 SM2 明文的约定）。</summary>
+    private static string HexOfAscii(string text) =>
+        Convert.ToHexString(Encoding.ASCII.GetBytes(text)).ToLowerInvariant();
+
+    /// <summary>PKCE：32 字节随机数映射到 64 字符 URL-safe 字母表，再做 base64url 编码。</summary>
+    private static string GenerateCodeVerifier()
+    {
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+        var random = RandomNumberGenerator.GetBytes(32);
+        var chars = new byte[random.Length];
+        for (var i = 0; i < random.Length; i++) chars[i] = (byte)alphabet[random[i] % alphabet.Length];
+        return Base64UrlEncode(chars);
+    }
+
+    private static string GenerateCodeChallenge(string verifier)
+    {
+        var hash = Convert.FromHexString(StateGridCrypto.Sm3Hex(verifier));
+        return Base64UrlEncode(hash);
+    }
+
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
     private static string HalfTail(string text) => text.Length == 0 ? "" : text[(text.Length / 2)..];
 

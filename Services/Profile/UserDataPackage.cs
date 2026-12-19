@@ -99,7 +99,7 @@ public static class UserDataPackage
             "cameraDualLens", "cameraWallSplit", "valveWaterWhenOff", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
             "cameraAlertSound",
             "toastAutoDismiss", "cameraAlertDismiss", "cameraAlertDids", "cameraAlertEventTypes", "cameraAlertPollSeconds",
-            "cameraAlertPauseFullscreen", "voiceReplyMode",
+            "cameraAlertPauseFullscreen", "cameraAlertCardWidth", "voiceReplyMode",
         },
     };
 

@@ -65,6 +65,16 @@ public class DeferredView : ContentControl
         if (_built) return;
         if (DataContext is not { } context) return;
         _built = true;
+
+        // 把模板直接实例化成控件并作为控制树常驻：它会被可拖动弹窗整棵搬进独立玻璃窗，
+        // 若仍由 ContentPresenter 按模板生成，换窗时会重新实例化一份视图，搬窗的那份状态和绑定就全断了。
+        if (ContentTemplate is { } template && template.Build(context) is { } view)
+        {
+            ContentTemplate = null;
+            Content = view;
+            return;
+        }
+
         Content = context;
     }
 }

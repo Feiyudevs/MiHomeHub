@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -9,6 +10,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
+using MiHomeHub.Services;
 
 namespace MiHomeHub.Controls;
 
@@ -76,7 +79,12 @@ public class SurfaceWindow : CustomWindow
         base.Content = _shell;
 
         ApplyShellBrushes();
-        ActualThemeVariantChanged += (_, _) => ApplyShellBrushes();
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            // 深浅主题切换时玻璃覆盖层也要按新主题重算一遍色值，再重取外壳底色
+            if (UseGlassBackdrop && IsGlassBackdropActive) GlassBrushScope.Apply(this, true);
+            ApplyShellBrushes();
+        };
     }
 
     // ---------------------------------------------------------------------
@@ -128,6 +136,18 @@ public class SurfaceWindow : CustomWindow
             _shellBorderBrush = value;
             ApplyShellBrushes();
         }
+    }
+
+    /// <summary>
+    /// 毛玻璃宿主真的上屏时，给窗口资源挂上一层整套玻璃画刷（外壳、面板、卡片、输入、浮层一起变半透明）；
+    /// 宿主收起 / 关闭时摘掉覆盖层，所有 DynamicResource 自动回到应用级实色画刷。
+    /// </summary>
+    protected override void OnGlassBackdropChanged(bool active)
+    {
+        base.OnGlassBackdropChanged(active);
+        // 关闭毛玻璃时 UseGlassBackdrop 可能已经先置回 false，这里必须照样摘掉覆盖层，否则会残留玻璃画刷
+        GlassBrushScope.Apply(this, active && UseGlassBackdrop);
+        ApplyShellBrushes();
     }
 
     /// <summary>正文宿主（圆角裁剪之内的那个 ContentPresenter）。</summary>
@@ -218,6 +238,18 @@ public class SurfaceWindow : CustomWindow
 
     private ScaleTransform? _entranceScale;
 
+    // ---- 开合动画：卡片缩放和玻璃宿主由同一帧驱动、写同一个值 ----
+    // 玻璃宿主是独立顶层窗，卡片缩放不再交给 Avalonia 过渡（过渡在自己时钟里跑，宿主没法跟同一帧
+    // 拿到同一个值，一快一慢就成了「磨砂和内容分家」）。这里每帧自己算缩放值，同时写给卡片和宿主，
+    // 两者在同一帧提交给 DWM，始终贴合；落定后宿主回到整窗矩形，不会残留偏移。
+    private double _entranceAnchorX = 0.5d;
+    private double _entranceAnchorY = 0.5d;
+    private bool _scaleAnimating;
+    private double _scaleAnimFrom;
+    private double _scaleAnimTo;
+    private long _scaleAnimStartTicks;
+    private double _scaleAnimDurationMs;
+
     /// <summary>
     /// 把卡片摆回「入场前」：全透明、缩小一圈。必须在 Show 之前调用 ——
     /// 先 Show 再归零的话，第一帧会按展开态整块亮一遍，紧接着又收回去重放。
@@ -244,21 +276,96 @@ public class SurfaceWindow : CustomWindow
     {
         var scale = EnsureEntranceScale();
         // 每次开合都按当前屏幕重算锚点：显示器 / 任务栏位置变了也照样往任务栏方向收
-        _surface.RenderTransformOrigin = TaskbarAnchorFor(this);
-        var cardTransitions = _surface.Transitions;
-        var scaleTransitions = scale.Transitions;
+        var anchor = TaskbarAnchorFor(this);
+        _surface.RenderTransformOrigin = anchor;
+        if (anchor.Unit == RelativeUnit.Relative)
+        {
+            _entranceAnchorX = anchor.Point.X;
+            _entranceAnchorY = anchor.Point.Y;
+        }
+
+        StopSurfaceScaleAnimation();
+
         if (!animate)
         {
+            // 先摘掉透明度过渡再写：否则「归零 / 复位」这一下本身会被补间成一次看得见的动画
+            var cardTransitions = _surface.Transitions;
             _surface.Transitions = null;
-            scale.Transitions = null;
-        }
-        _surface.Opacity = opacity;
-        scale.ScaleX = scale.ScaleY = scaleValue;
-        if (!animate)
-        {
+            _surface.Opacity = opacity;
+            scale.ScaleX = scale.ScaleY = scaleValue;
             _surface.Transitions = cardTransitions;
-            scale.Transitions = scaleTransitions;
+            // 直接落到终态：玻璃宿主同拍对齐到同一缩放
+            SetGlassBackdropScale(scaleValue, _entranceAnchorX, _entranceAnchorY, force: true);
+            return;
         }
+
+        // 透明度仍交给 Avalonia 过渡补间（只影响卡片自身，不牵涉宿主几何）
+        _surface.Opacity = opacity;
+
+        var from = scale.ScaleX;
+        if (Math.Abs(from - scaleValue) < 0.0005)
+        {
+            scale.ScaleX = scale.ScaleY = scaleValue;
+            SetGlassBackdropScale(scaleValue, _entranceAnchorX, _entranceAnchorY, force: true);
+            if (Math.Abs(scaleValue - 1d) < 0.01) WarmUpGlassBackdrop();
+            return;
+        }
+
+        _scaleAnimating = true;
+        _scaleAnimFrom = from;
+        _scaleAnimTo = scaleValue;
+        _scaleAnimStartTicks = Stopwatch.GetTimestamp();
+        _scaleAnimDurationMs = EntranceDuration.TotalMilliseconds;
+        ApplySurfaceScaleFrame(from);
+        RequestAnimationFrame(OnSurfaceScaleFrame);
+        // 兜底：万一期间渲染帧没来（窗口被遮挡等），到点也要落到终值，不能卡在半途
+        DispatcherTimer.RunOnce(() =>
+        {
+            if (_scaleAnimating) FinishSurfaceScaleAnimation();
+        }, EntranceDuration + TimeSpan.FromMilliseconds(120));
+    }
+
+    private void OnSurfaceScaleFrame(TimeSpan _)
+    {
+        if (!_scaleAnimating) return;
+        var elapsed = Stopwatch.GetElapsedTime(_scaleAnimStartTicks).TotalMilliseconds;
+        var p = Math.Clamp(elapsed / _scaleAnimDurationMs, 0d, 1d);
+        if (p >= 1d)
+        {
+            FinishSurfaceScaleAnimation();
+            return;
+        }
+        // 和原来的 Avalonia CubicEaseOut 过渡一致的曲线
+        var eased = 1d - Math.Pow(1d - p, 3d);
+        ApplySurfaceScaleFrame(_scaleAnimFrom + (_scaleAnimTo - _scaleAnimFrom) * eased);
+        RequestAnimationFrame(OnSurfaceScaleFrame);
+    }
+
+    private void FinishSurfaceScaleAnimation()
+    {
+        if (!_scaleAnimating) return;
+        _scaleAnimating = false;
+        ApplySurfaceScaleFrame(_scaleAnimTo);
+        if (Math.Abs(_scaleAnimTo - 1d) < 0.01)
+        {
+            // 入场落定：宿主精确回到整窗矩形（消掉浮点尾差），并补两拍对账 / 重申采样
+            ApplySurfaceScaleFrame(1d);
+            WarmUpGlassBackdrop();
+        }
+    }
+
+    private void StopSurfaceScaleAnimation() => _scaleAnimating = false;
+
+    /// <summary>
+    /// 同一个缩放值同时写给卡片和玻璃宿主，两者在同一帧里一起动。
+    /// 宿主还没挂上 / 还没上屏时缩放值也照常记下（基类只在宿主存在时才同步），
+    /// 这样宿主晚一拍建好也直接按当前帧的缩放贴齐；动画结束后一定会再被写回 1，不会残留缩放。
+    /// </summary>
+    private void ApplySurfaceScaleFrame(double scaleValue)
+    {
+        if (_entranceScale is { } scale)
+            scale.ScaleX = scale.ScaleY = scaleValue;
+        SetGlassBackdropScale(scaleValue, _entranceAnchorX, _entranceAnchorY, force: true);
     }
 
     /// <summary>
@@ -288,7 +395,7 @@ public class SurfaceWindow : CustomWindow
         return new RelativePoint(x, y, RelativeUnit.Relative);
     }
 
-    /// <summary>过渡只在第一次入场时挂一次，之后每次靠「改值 → 过渡自动补间」。</summary>
+    /// <summary>缩放过渡只在第一次入场时准备一次；缩放值由 <see cref="WriteSurfaceEntrance"/> 自己按帧驱动。</summary>
     private ScaleTransform EnsureEntranceScale()
     {
         if (_entranceScale is { } ready) return ready;
@@ -302,11 +409,6 @@ public class SurfaceWindow : CustomWindow
         _surface.Transitions = new Transitions
         {
             new DoubleTransition { Property = Visual.OpacityProperty, Duration = EntranceDuration, Easing = ease },
-        };
-        scale.Transitions = new Transitions
-        {
-            new DoubleTransition { Property = ScaleTransform.ScaleXProperty, Duration = EntranceDuration, Easing = ease },
-            new DoubleTransition { Property = ScaleTransform.ScaleYProperty, Duration = EntranceDuration, Easing = ease },
         };
         return scale;
     }

@@ -1381,10 +1381,10 @@ index e061069..72a35e5 100644
  
 diff --git a/pkg/tutk/remote.go b/pkg/tutk/remote.go
 new file mode 100644
-index 0000000..ed240c1
+index 0000000..1670a33
 --- /dev/null
 +++ b/pkg/tutk/remote.go
-@@ -0,0 +1,706 @@
+@@ -0,0 +1,769 @@
 +package tutk
 +
 +import (
@@ -1395,6 +1395,7 @@ index 0000000..ed240c1
 +	"errors"
 +	"fmt"
 +	"net"
++	"strings"
 +	"time"
 +)
 +
@@ -1672,9 +1673,37 @@ index 0000000..ed240c1
 +}
 +
 +type remoteReply struct {
-+	data    []byte
-+	from    *net.UDPAddr
-+	replied bool
++	data     []byte
++	from     *net.UDPAddr
++	replied  bool
++	received int
++	decoded  int
++	samples  []string
++}
++
++func (r *remoteReply) note(msg []byte, rawLen int) {
++	r.received++
++	if msg == nil {
++		if len(r.samples) < 6 {
++			r.samples = append(r.samples, fmt.Sprintf("raw/%d", rawLen))
++		}
++		return
++	}
++	r.decoded++
++	if len(r.samples) < 6 {
++		if len(msg) >= 11 {
++			r.samples = append(r.samples, fmt.Sprintf("%d.%d.%02x/%d", msg[8], msg[9], msg[10], len(msg)))
++		} else {
++			r.samples = append(r.samples, fmt.Sprintf("short/%d", len(msg)))
++		}
++	}
++}
++
++func (r remoteReply) detail() string {
++	if r.received == 0 {
++		return "recv=0"
++	}
++	return fmt.Sprintf("recv=%d dec=%d kinds=%s", r.received, r.decoded, strings.Join(r.samples, ","))
 +}
 +
 +func (a *remoteAttempt) exchange(udp *net.UDPConn, targets []*net.UDPAddr, payload []byte,
@@ -1729,8 +1758,10 @@ index 0000000..ed240c1
 +			// A garbled reply still proves this destination is alive; remember
 +			// it so a punch failure with answers doesn't silently drop to relay.
 +			out.replied = true
++			out.note(nil, n)
 +			continue
 +		}
++		out.note(msg, n)
 +		out.replied = true
 +		if err = remoteTerminalError(msg, a.uid[:]); err != nil {
 +			return out, err
@@ -1804,6 +1835,18 @@ index 0000000..ed240c1
 +	binary.LittleEndian.PutUint32(pkt[44:], 1)
 +	binary.LittleEndian.PutUint32(pkt[48:], 0x03030007)
 +	binary.LittleEndian.PutUint32(pkt[52:], 25)
++	return pkt
++}
++
++// relaySessionLegacyPacket is the older client SDK dialect of the same
++// session-info request; some regional nodes only answer this form.
++func (a *remoteAttempt) relaySessionLegacyPacket() []byte {
++	pkt := newRemotePacket([3]byte{9, 2, 0x24}, 60)
++	copy(pkt[16:36], a.uid[:])
++	copy(pkt[36:44], a.sid[:])
++	binary.LittleEndian.PutUint32(pkt[44:], 1)
++	binary.LittleEndian.PutUint32(pkt[48:], 0x04030603)
++	binary.LittleEndian.PutUint32(pkt[52:], 0x1d)
 +	return pkt
 +}
 +
@@ -1894,12 +1937,20 @@ index 0000000..ed240c1
 +}
 +
 +func parseRelayAllocation(msg, uid, sid []byte) (id [2]byte, ok, unsupported bool) {
-+	if len(msg) < 96 || msg[2] != 25 || msg[8] != 3 || msg[9] != 3 || msg[10] != 0x43 ||
-+		!bytes.Equal(msg[16:36], uid) || !bytes.Equal(msg[72:80], sid) {
++	if len(msg) < 72 || (msg[2] != 25 && msg[2] != 29) ||
++		msg[8] != 3 || msg[9] != 3 || msg[10] != 0x43 || !bytes.Equal(msg[16:36], uid) {
 +		return id, false, false
 +	}
-+	if binary.LittleEndian.Uint32(msg[88:92]) != 25 || binary.LittleEndian.Uint32(msg[92:96]) != 25 {
-+		return id, false, true
++	// Newer replies carry the session binding and protocol generation.
++	if len(msg) >= 96 && !bytes.Equal(msg[72:80], sid) {
++		return id, false, false
++	}
++	if len(msg) >= 104 {
++		p1 := binary.LittleEndian.Uint32(msg[88:92])
++		p2 := binary.LittleEndian.Uint32(msg[92:96])
++		if (p1 != 25 && p1 != 29) || (p2 != 25 && p2 != 29) {
++			return id, false, true
++		}
 +	}
 +	if msg[36] == 0 && msg[37] == 0 {
 +		return id, false, false
@@ -1992,39 +2043,51 @@ index 0000000..ed240c1
 +	}
 +	if !granted {
 +		if reply.replied {
-+			return nil, errors.New("tutk: remote relay: pending")
++			return nil, fmt.Errorf("tutk: remote relay: pending (%s)", reply.detail())
 +		}
-+		return nil, errors.New("tutk: remote relay: timeout")
++		return nil, fmt.Errorf("tutk: remote relay: timeout (%s)", reply.detail())
 +	}
 +
-+	var link *relayLink
-+	_, err = a.exchange(udp, targets, a.relaySessionPacket(), 1700*time.Millisecond,
-+		func(msg []byte, _ *net.UDPAddr) (bool, error) {
-+			if code, ok := parseRelayDecision(msg, a.uid[:], a.sid[:]); ok {
-+				if code == 0 || code == -7 {
++	trySession := func(payload []byte, timeout time.Duration) (*relayLink, remoteReply, error) {
++		var link *relayLink
++		r, err := a.exchange(udp, targets, payload, timeout,
++			func(msg []byte, _ *net.UDPAddr) (bool, error) {
++				if code, ok := parseRelayDecision(msg, a.uid[:], a.sid[:]); ok {
++					if code == 0 || code == -7 {
++						return false, nil
++					}
++					return false, relayCodeError(code)
++				}
++				id, ok, unsupported := parseRelayAllocation(msg, a.uid[:], a.sid[:])
++				if unsupported {
++					return false, errors.New("unsupported session version")
++				}
++				if !ok {
 +					return false, nil
 +				}
-+				return false, relayCodeError(code)
-+			}
-+			id, ok, unsupported := parseRelayAllocation(msg, a.uid[:], a.sid[:])
-+			if unsupported {
-+				return false, errors.New("unsupported session version")
-+			}
-+			if !ok {
-+				return false, nil
-+			}
-+			link = &relayLink{id: id}
-+			copy(link.sid[:], a.sid[:])
-+			copy(link.uid[:], a.uid[:])
-+			return true, nil
-+		})
++				link = &relayLink{id: id}
++				copy(link.sid[:], a.sid[:])
++				copy(link.uid[:], a.uid[:])
++				return true, nil
++			})
++		return link, r, err
++	}
++
++	link, repA, err := trySession(a.relaySessionPacket(), 1400*time.Millisecond)
 +	if err != nil {
-+		return nil, fmt.Errorf("tutk: remote relay: %w", err)
++		return nil, fmt.Errorf("tutk: remote relay: %w (%s)", err, repA.detail())
 +	}
-+	if link == nil {
-+		return nil, errors.New("tutk: remote relay: no allocation")
++	if link != nil {
++		return link, nil
 +	}
-+	return link, nil
++	link, repB, err := trySession(a.relaySessionLegacyPacket(), 1600*time.Millisecond)
++	if err != nil {
++		return nil, fmt.Errorf("tutk: remote relay: %w (%s)", err, repB.detail())
++	}
++	if link != nil {
++		return link, nil
++	}
++	return nil, fmt.Errorf("tutk: remote relay: no allocation (a: %s; b: %s)", repA.detail(), repB.detail())
 +}
 +
 +// ---- relay transport ----
@@ -2093,10 +2156,10 @@ index 0000000..ed240c1
 +}
 diff --git a/pkg/tutk/remote_test.go b/pkg/tutk/remote_test.go
 new file mode 100644
-index 0000000..032367d
+index 0000000..e564bfc
 --- /dev/null
 +++ b/pkg/tutk/remote_test.go
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,196 @@
 +package tutk
 +
 +import (
@@ -2222,7 +2285,7 @@ index 0000000..032367d
 +		t.Fatalf("unexpected decision: %v %v", code, ok)
 +	}
 +
-+	alloc := make([]byte, 96)
++	alloc := make([]byte, 104)
 +	alloc[2] = 25
 +	alloc[8], alloc[9], alloc[10] = 3, 3, 0x43
 +	copy(alloc[16:36], uid)
@@ -2237,6 +2300,15 @@ index 0000000..032367d
 +	binary.LittleEndian.PutUint32(alloc[92:96], 16)
 +	if _, _, unsupported = parseRelayAllocation(alloc, uid, sid); !unsupported {
 +		t.Fatal("mismatched relay session version must be unsupported")
++	}
++	// Older nodes only fill the short allocation form.
++	short := make([]byte, 80)
++	short[2] = 25
++	short[8], short[9], short[10] = 3, 3, 0x43
++	copy(short[16:36], uid)
++	short[36], short[37] = 0x56, 0x78
++	if id, ok, _ = parseRelayAllocation(short, uid, sid); !ok || id != [2]byte{0x56, 0x78} {
++		t.Fatalf("short allocation rejected: %x %v", id, ok)
 +	}
 +}
 +

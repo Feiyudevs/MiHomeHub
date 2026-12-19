@@ -106,7 +106,10 @@
 
     <!-- 高度写死：切房间页签、开关灯让卡片在两段之间移动时弹窗不再一截一截地变高变矮；
          窗口比这个高度还小时由 DialogPopup 按可用高度收，卡片不会顶到窗口外。 -->
+    <!-- CanFloat=False：毛玻璃下不要浮成独立玻璃小窗。清单里点卡片会打开主窗口右侧的设备详情抽屉，
+         浮成独立小窗会以模态盖在主窗上，详情抽屉既被遮住又点不动；留在主窗内时抽屉在清单之上。 -->
     <ctl:DialogPopup CardWidth="620" CardHeight="600" CardMaxHeight="600" ContentMargin="28,12,6,26"
+                     CanFloat="False"
                      Title="{Binding StatListTitle}" Subtitle="{Binding StatListSubtitle}"
                      IsOpen="{Binding IsStatListOpen}"
                      CloseCommand="{Binding CloseStatListCommand}">

@@ -353,12 +353,14 @@ public partial class CameraPlayerWindow : SurfaceWindow
         if (!IsVisible)
         {
             // 先放开最小尺寸再收窗口，不然会被 XAML 里的 760×500 顶住
-            // 卡片按画面本身的 16:9 收：380 宽就是画面铺满整张卡
+            // 卡片按画面本身的 16:9 收：宽度用上次拖边框记住的那一档，没拖过就是 380×214
             var inset = ContentInset * 2;
-            MinWidth = 320 + inset;
-            MinHeight = 180 + inset;
-            Width = 380 + inset;
-            Height = 214 + inset;
+            var cardWidth = AppSettingsStore.CameraAlertCardWidth;
+            var cardHeight = cardWidth / AppSettingsStore.CameraAlertCardAspect;
+            MinWidth = AppSettingsStore.CameraAlertCardMinWidth + inset;
+            MinHeight = AppSettingsStore.CameraAlertCardMinWidth / AppSettingsStore.CameraAlertCardAspect + inset;
+            Width = cardWidth + inset;
+            Height = cardHeight + inset;
             // 迷你态只留外壳这一层框：画面铺满整张卡，文字压在画面上
             ApplyAlertStage(true);
             // 进告警这一叠：最新的贴角，已经开着的按序往外让一位；落点由宿主统一算，多扇不会叠在同一处
@@ -596,6 +598,140 @@ public partial class CameraPlayerWindow : SurfaceWindow
         AppSettingsStore.SetCameraAlertPosition(Position.X, referenceY);
         // 还按着鼠标时也会回调（中途停手）：照样重排，松手前后落点始终以这一扇为准
         CameraPlayerHost.NotifyAlertMoved(this);
+    }
+
+    /// <summary>
+    /// 拖边框改迷你窗大小：锁 16:9 同比缩放，卡片宽度夹在 320～640 DIP 之间（不撑大、不缩没），
+    /// 拖动的那条边跟手、对边 / 中心保持不动。
+    /// </summary>
+    protected override bool OnSurfaceSizing(nint hwnd, ref PixelRect outer, SurfaceResizeEdge edge)
+    {
+        if (!IsAlertMiniStage || edge == SurfaceResizeEdge.None) return false;
+        if (!DesktopNative.GetWindowRect(hwnd, out var cur) || !DesktopNative.GetClientRect(hwnd, out var cli))
+            return false;
+
+        var scale = RenderScaling > 0 ? RenderScaling : 1;
+        var insetPx = ContentInset * 2 * scale;
+        var curLeft = cur.Left;
+        var curTop = cur.Top;
+        var curOuterW = cur.Right - cur.Left;
+        var curOuterH = cur.Bottom - cur.Top;
+        if (curOuterW <= 0 || curOuterH <= 0) return false;
+
+        // 外层比客户区多出来的那一圈是系统缩放边（窗口样式清过，但 WS_THICKFRAME 的边还在）
+        var frameX = curOuterW - cli.Right;
+        var frameY = curOuterH - cli.Bottom;
+        var curCardW = Math.Max(1d, (curOuterW - frameX - insetPx) / scale);
+        var curCardH = Math.Max(1d, (curOuterH - frameY - insetPx) / scale);
+        var propCardW = (outer.Width - frameX - insetPx) / scale;
+        var propCardH = (outer.Height - frameY - insetPx) / scale;
+
+        var left = edge is SurfaceResizeEdge.Left or SurfaceResizeEdge.TopLeft or SurfaceResizeEdge.BottomLeft;
+        var right = edge is SurfaceResizeEdge.Right or SurfaceResizeEdge.TopRight or SurfaceResizeEdge.BottomRight;
+        var top = edge is SurfaceResizeEdge.Top or SurfaceResizeEdge.TopLeft or SurfaceResizeEdge.TopRight;
+        var bottom = edge is SurfaceResizeEdge.Bottom or SurfaceResizeEdge.BottomLeft or SurfaceResizeEdge.BottomRight;
+
+        // 拖角时按鼠标动得更多的那一向定尺寸，横向拖得多就跟宽度、竖向拖得多就跟高度
+        var horizontal = left || right;
+        var vertical = top || bottom;
+        var widthDriven = horizontal && !vertical ||
+                          horizontal && vertical &&
+                          Math.Abs(propCardW - curCardW) / curCardW >= Math.Abs(propCardH - curCardH) / curCardH;
+
+        var newCardW = widthDriven
+            ? AppSettingsStore.ResolveCameraAlertCardWidth(propCardW)
+            : AppSettingsStore.ResolveCameraAlertCardWidth(propCardH * AppSettingsStore.CameraAlertCardAspect);
+        var newCardH = newCardW / AppSettingsStore.CameraAlertCardAspect;
+
+        var newOuterW = (int)Math.Round(newCardW * scale + insetPx + frameX);
+        var newOuterH = (int)Math.Round(newCardH * scale + insetPx + frameY);
+        if (newOuterW < 1 || newOuterH < 1) return false;
+
+        int x, y;
+        if (left) x = cur.Right - newOuterW;
+        else if (right) x = curLeft;
+        else x = curLeft + (curOuterW - newOuterW) / 2;
+
+        if (top) y = cur.Bottom - newOuterH;
+        else if (bottom) y = curTop;
+        else y = curTop + (curOuterH - newOuterH) / 2;
+
+        if (outer.X == x && outer.Y == y && outer.Width == newOuterW && outer.Height == newOuterH)
+            return false;
+        outer = new PixelRect(x, y, newOuterW, newOuterH);
+        return true;
+    }
+
+    /// <summary>macOS 自绘缩放的同一套约束：客户区尺寸 / 原点（DIP），锁 16:9、夹宽度上下限、对边不动。</summary>
+    protected override bool OnMacSurfaceSizing(ref double width, ref double height, ref double x, ref double y,
+        SurfaceResizeEdge edge)
+    {
+        if (!IsAlertMiniStage || edge == SurfaceResizeEdge.None) return false;
+
+        var inset = ContentInset * 2;
+        var curW = Width > 1 ? Width : width;
+        var curH = Height > 1 ? Height : height;
+        var curX = (double)Position.X;
+        var curY = (double)Position.Y;
+        var curCardW = Math.Max(1d, curW - inset);
+        var curCardH = Math.Max(1d, curH - inset);
+        var propCardW = Math.Max(1d, width - inset);
+        var propCardH = Math.Max(1d, height - inset);
+
+        var left = edge is SurfaceResizeEdge.Left or SurfaceResizeEdge.TopLeft or SurfaceResizeEdge.BottomLeft;
+        var right = edge is SurfaceResizeEdge.Right or SurfaceResizeEdge.TopRight or SurfaceResizeEdge.BottomRight;
+        var top = edge is SurfaceResizeEdge.Top or SurfaceResizeEdge.TopLeft or SurfaceResizeEdge.TopRight;
+        var bottom = edge is SurfaceResizeEdge.Bottom or SurfaceResizeEdge.BottomLeft or SurfaceResizeEdge.BottomRight;
+
+        var widthDriven = (left || right) && !(top || bottom) ||
+                          (left || right) && (top || bottom) &&
+                          Math.Abs(propCardW - curCardW) / curCardW >= Math.Abs(propCardH - curCardH) / curCardH;
+
+        var newCardW = widthDriven
+            ? AppSettingsStore.ResolveCameraAlertCardWidth(propCardW)
+            : AppSettingsStore.ResolveCameraAlertCardWidth(propCardH * AppSettingsStore.CameraAlertCardAspect);
+        var newW = newCardW + inset;
+        var newH = newCardW / AppSettingsStore.CameraAlertCardAspect + inset;
+
+        if (left) x = curX + curW - newW;
+        else if (right) x = curX;
+        else x = curX + (curW - newW) / 2;
+
+        if (top) y = curY + curH - newH;
+        else if (bottom) y = curY;
+        else y = curY + (curH - newH) / 2;
+
+        if (Math.Abs(width - newW) < 0.01 && Math.Abs(height - newH) < 0.01 &&
+            Math.Abs(x - curX) < 0.01 && Math.Abs(y - curY) < 0.01)
+            return false;
+        width = newW;
+        height = newH;
+        return true;
+    }
+
+    /// <summary>
+    /// 迷你窗拖边框缩放开始 / 结束：开始就把自动关闭倒计时停掉（用户动手了），
+    /// 松手把这次改过的卡片宽度记下来，顺带更新落点和其余小窗的叠放位置。
+    /// </summary>
+    protected override void OnResizeInteractionChanged(bool resizing)
+    {
+        base.OnResizeInteractionChanged(resizing);
+        if (DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
+
+        if (resizing)
+        {
+            StopAlertAutoClose();
+            return;
+        }
+
+        var inset = ContentInset * 2;
+        var widthDip = ClientSize.Width > 1 ? ClientSize.Width : Width;
+        var cardWidth = AppSettingsStore.ResolveCameraAlertCardWidth(widthDip - inset);
+        AppSettingsStore.SetCameraAlertCardWidth(cardWidth);
+        // 夹完 / 取整后把窗口尺寸对齐到精确的 16:9，下次按这个尺寸弹出
+        Width = cardWidth + inset;
+        Height = cardWidth / AppSettingsStore.CameraAlertCardAspect + inset;
+        SaveAlertPosition();
     }
 
     /// <summary>

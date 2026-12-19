@@ -245,7 +245,7 @@
                             </StackPanel>
                         </Grid>
                     </StackPanel>
-                    <Button Classes="ThemeBtn" Width="32" Height="32" Padding="8"
+                    <Button Classes="ThemeBtn DlgClose" Width="32" Height="32" Padding="8" CornerRadius="16"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
                             Command="{Binding CloseOverlaysCommand}" ToolTip.Tip="关闭">
                         <Path Width="10" Height="10" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"

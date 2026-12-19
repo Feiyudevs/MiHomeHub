@@ -77,7 +77,7 @@
     <Grid RowDefinitions="60,*">
         <!-- ================= 标题栏 60（§8.1） ================= -->
         <Grid Grid.Row="0" x:Name="TitleBar" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto"
-              Background="{DynamicResource BgBrush}" Margin="16,0,12,0"
+              Background="Transparent" Margin="16,0,12,0"
               PointerPressed="OnTitleBarPressed">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                 <!-- macOS 红绿灯：原生 mac 应用把关闭/最小化/缩放放在窗口左上角，
@@ -296,15 +296,18 @@
                         </StackPanel>
                     </Grid>
                 </Button>
-                <Button Classes="ThemeBtn" Margin="0,0,6,0" Command="{Binding ToggleThemeCommand}"
-                        ToolTip.Tip="切换浅色/深色 (T)">
+                <Button Classes="ThemeBtn" Margin="6,0,6,0" Command="{Binding ToggleThemeCommand}"
+                        ToolTip.Tip="切换主题：深色 / 浅色 / 毛玻璃 (T)">
                     <Panel>
                         <Path Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"
                               StrokeLineCap="Round" StrokeJoin="Round" Data="{StaticResource GeoMoon}"
-                              IsVisible="{Binding IsDark}" />
+                              IsVisible="{Binding IsDarkTheme}" />
                         <Path Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"
                               StrokeLineCap="Round" StrokeJoin="Round" Data="{StaticResource GeoSun}"
-                              IsVisible="{Binding !IsDark}" />
+                              IsVisible="{Binding IsLightTheme}" />
+                        <Path Width="15" Height="15" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2"
+                              StrokeLineCap="Round" StrokeJoin="Round" Data="{StaticResource GeoGlassMode}"
+                              IsVisible="{Binding IsGlassTheme}" />
                     </Panel>
                 </Button>
                 <Button Classes="ThemeBtn" Margin="0,0,6,0" Click="OnGotoSettings" ToolTip.Tip="设置">

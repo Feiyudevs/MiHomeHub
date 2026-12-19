@@ -176,7 +176,7 @@ public partial class App : Application
                 // 「关于」页更新要用：安装器替换目录前必须先真正退出本进程
                 mainVm.RequestExit = window.ExitApplication;
             }
-            Services.Telemetry.TelemetryService.Init();
+                        Services.Telemetry.TelemetryService.Init();
             // 界面线程看门狗：卡死时把「卡了多久、哪台系统」写进 crash.log，方便回来定位
             Services.RuntimeDiagnostics.AttachUiThread();
             Services.RuntimeDiagnostics.StartHangWatch();

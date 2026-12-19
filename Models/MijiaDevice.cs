@@ -2037,6 +2037,7 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         XiaomiLockS2,         // 小米智能门锁 4 Pro 双摄版
         "loock.lock.t1pro",   // 小米全自动智能门锁 Pro（172° 猫眼 + 可视对讲）
         "loock.lock.t3pul",   // 实际播放记录确认有猫眼视频流，设备规格缺少视频服务时也保留入口。
+        "loock.lock.t3pmax",  // 小米智能门锁 2 人脸识别版（猫眼视频流在规格的 p2p-stream 里）
         "loock.lock.fvl109",  // 鹿客猫眼智能锁 S50M（指静脉 + 猫眼）
         "loock.lock.fcl112",  // 鹿客智能锁 S50M Pro（1536P 猫眼 + 门内屏）
     };
@@ -4694,6 +4695,8 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         OnPropertyChanged(nameof(ShowPowerCard));
         OnPropertyChanged(nameof(IsControllable));
         OnPropertyChanged(nameof(ShowCardSwitch));
+        OnPropertyChanged(nameof(HasNoCardPower));
+        OnPropertyChanged(nameof(CanStandInForLight));
         OnPropertyChanged(nameof(ShowCardPower));
         OnPropertyChanged(nameof(ShowChannelBadge));
         OnPropertyChanged(nameof(HasChannels));

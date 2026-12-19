@@ -125,7 +125,7 @@ public sealed partial class StatRoomTab : ObservableObject
 
     [ObservableProperty] private bool _isSelected;
 
-    /// <summary>这个房间里还有灯开着：页签文字下方亮一横亮黄短线，一眼看出哪间房忘了关灯；「全部」永不点亮。</summary>
+    /// <summary>这个房间里还有灯开着：页签文字下方亮一横亮黄短线，一眼看出哪间房忘了关灯；「全部」在任意房间亮灯时也点亮。</summary>
     [ObservableProperty] private bool _hasLightOn;
 }
 

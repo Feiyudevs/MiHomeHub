@@ -223,8 +223,15 @@ public static class CameraPlayerHost
 
         // 叠放边界按第一扇实际待的那块屏算：用户把它拖到另一块屏后，后面几扇也跟着过去排
         var (wa, scale) = PopupPlacement.WorkAreaAt(first, first.Position);
-        var topCorner = AppSettingsStore.CameraAlertCorner is 0 or 1;
         var gap = (int)Math.Round(AlertGapDip * scale);
+
+        // 叠放方向看第一扇卡片上下的空白：上面更空就往上叠，下面更空就往下叠（不再固定按角落）
+        var insetPx = (int)Math.Round(Math.Max(0, first.ContentInset) * scale);
+        var firstTopPx = first.Position.Y;
+        var firstBottomPx = firstTopPx + WindowHeightPx(first, scale);
+        var spaceAbove = firstTopPx + insetPx - wa.Y;
+        var spaceBelow = wa.Bottom - (firstBottomPx - insetPx);
+        var upward = spaceAbove > spaceBelow;
 
         var x = first.Position.X;
         var y = first.Position.Y;
@@ -235,10 +242,10 @@ public static class CameraPlayerHost
         {
             var window = AlertStack[i];
             var heightPx = WindowHeightPx(window, scale);
-            y = topCorner ? y + previousCardHeight + gap : y - previousCardHeight - gap;
+            y = upward ? y - previousCardHeight - gap : y + previousCardHeight + gap;
 
             // 再往外就出屏了：这扇和它后面更老的都收掉，屏幕上只留放得下的那几扇
-            if (topCorner ? y + heightPx > wa.Bottom : y < wa.Y)
+            if (upward ? y < wa.Y : y + heightPx > wa.Bottom)
             {
                 CloseAlertOverflow(i);
                 break;
@@ -251,6 +258,15 @@ public static class CameraPlayerHost
 
     private static (double Width, double Height) SizeDip(CameraPlayerWindow window)
     {
+        // 还没 Show 的窗：句柄是构造时按系统默认尺寸建的，ClientSize 还不是刚给迷你窗设的宽高，
+        // 按它算落点会把保存位置反推歪（贴底保存的顶边被算到屏幕中间）。未显示一律以显式宽高为准。
+        if (!window.IsVisible)
+        {
+            var dw = window.Width > 1 ? window.Width : window.ClientSize.Width;
+            var dh = window.Height > 1 ? window.Height : window.ClientSize.Height;
+            return (Math.Max(1, dw), Math.Max(1, dh));
+        }
+
         var width = window.ClientSize.Width > 1 ? window.ClientSize.Width : window.Width;
         var height = window.ClientSize.Height > 1 ? window.ClientSize.Height : window.Height;
         return (Math.Max(1, width), Math.Max(1, height));

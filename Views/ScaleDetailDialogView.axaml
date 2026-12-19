@@ -69,11 +69,6 @@
         <Style Selector="Button.StripNav:disabled">
             <Setter Property="Opacity" Value="0.3" />
         </Style>
-        <Style Selector="Button.StripNav Path">
-            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
-            <Setter Property="StrokeThickness" Value="1.8" />
-        </Style>
-
         <!-- 记录条：一块小胶囊，上面短日期、下面体重；选中铺主色淡底 -->
         <Style Selector="Button.ScaleDateChip">
             <Setter Property="MinWidth" Value="82" />
@@ -210,7 +205,8 @@
                 </Grid>
                 <Grid ColumnDefinitions="Auto,*,Auto">
                     <Button x:Name="StripLeft" Classes="StripNav" Click="OnStripLeft" ToolTip.Tip="往前翻">
-                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round"
+                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.8"
                               Data="{StaticResource GeoArrow}" RenderTransform="rotate(180deg)" />
                     </Button>
                     <ScrollViewer x:Name="ScaleRecordStrip" Grid.Column="1" Margin="8,0"
@@ -247,7 +243,8 @@
                         </ItemsControl>
                     </ScrollViewer>
                     <Button x:Name="StripRight" Grid.Column="2" Classes="StripNav" Click="OnStripRight" ToolTip.Tip="往后翻">
-                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round"
+                        <Path Width="8" Height="8" Stretch="Uniform" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.8"
                               Data="{StaticResource GeoArrow}" />
                     </Button>
                 </Grid>

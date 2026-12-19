@@ -90,7 +90,10 @@ public partial class MainWindow : SurfaceWindow
     internal MainWindow(bool deferInitialContent)
     {
         _deferInitialContent = deferInitialContent;
+        // 毛玻璃主题：只在偏好开着时挂原生磨砂宿主，再套整套玻璃画刷
+        UseGlassBackdrop = ThemeStore.Glass;
         InitializeComponent();
+        GlassBrushScope.ApplySolidDark(FloorPlanHost, ThemeStore.Glass);
 
         // 先挑缩放档：小屏 / 系统放大显示时整窗按档位缩，最小尺寸与默认尺寸都跟这个因子走。
         // 此刻窗口还没显示，屏幕取「记忆落点所在的屏」，取不到就按 1.0 起步，显示后再校。
@@ -814,7 +817,21 @@ public partial class MainWindow : SurfaceWindow
     protected override void OnSurfaceGeometryChanged()
     {
         base.OnSurfaceGeometryChanged();
+        RefreshGlassBackdrop();
         Dispatcher.UIThread.Post(SyncScaleCanvas, DispatcherPriority.Background);
+    }
+
+    /// <summary>GPU 回收那一下 0 透明度 Show/Hide 不是给用户看的，别把玻璃宿主也带出来闪一帧。</summary>
+    protected override bool GlassBackdropBlocked => _presentingHiddenFrame;
+
+    /// <summary>设置里切换毛玻璃主题后由 VM 调用：按已保存的偏好开关原生磨砂宿主。</summary>
+    public void ApplyGlassMode() => SetGlassBackdrop(ThemeStore.Glass);
+
+    /// <summary>毛玻璃开关变化时，户型工作区（3D 总览 / 户型编辑）挂上深色实底，整页不走玻璃。</summary>
+    protected override void OnGlassBackdropChanged(bool active)
+    {
+        base.OnGlassBackdropChanged(active);
+        if (FloorPlanHost is { } host) GlassBrushScope.ApplySolidDark(host, active && ThemeStore.Glass);
     }
 
     private IBrush? _resizePageMask;
@@ -861,6 +878,8 @@ public partial class MainWindow : SurfaceWindow
     {
         SnapSurfaceToEnter();
         PrepareShadowEntrance();
+        // 玻璃宿主不收起：收起会让窗口先以实色缩小 / 淡入，落定后再突然变回毛玻璃；
+        // PlaySurfaceEntrance 会让宿主跟着卡片同一缩放一起放大（见 SurfaceWindow）。
         Dispatcher.UIThread.Post(() =>
         {
             PlaySurfaceEntrance();
@@ -896,6 +915,7 @@ public partial class MainWindow : SurfaceWindow
         }
 
         _windowShrinking = true;
+        // 收起动画期间玻璃宿主跟着卡片一起缩小（见 SurfaceWindow），不切回实色
         // 先把「动画播完再收」排上，动画本身出任何岔子都不会让窗口滞留
         _windowShrinkTimer = DispatcherTimer.RunOnce(() =>
         {
@@ -1321,6 +1341,8 @@ public partial class MainWindow : SurfaceWindow
     {
         if (FloorPlanWorkspace is { } workspace)
         {
+            // 内容树重建后重新挂上「户型页保持深色实底」的覆盖（毛玻璃主题下也走实色）
+            if (FloorPlanHost is { } host) GlassBrushScope.ApplySolidDark(host, ThemeStore.Glass);
             workspace.CloseRequested -= OnFloorPlanCloseRequested;
             workspace.CloseRequested += OnFloorPlanCloseRequested;
 

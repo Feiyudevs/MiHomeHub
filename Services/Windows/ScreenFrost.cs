@@ -164,14 +164,17 @@ internal static class ScreenFrost
     /// 浮层有一部分落到抓取区之外（贴屏幕边、翻到上方）时只切交叠的那部分再拉伸铺满 ——
     /// 糊过之后没人看得出偏移；交叠不到三成、或根本切不出像素才返回 null，调用方保留原来的实心底。
     /// </summary>
-    internal static IImageBrush? Slice(Shot? shot, Visual target, double dim = 0.45, Color tint = default, int detail = 0)
+    internal static IImageBrush? Slice(Shot? shot, Visual target, double dim = 0.45, Color tint = default, int detail = 0,
+        PixelPoint? screenOrigin = null)
     {
         if (shot is null) return null;
         if (!target.IsAttachedToVisualTree()) return null;
 
         var top = TopLevel.GetTopLevel(target);
         var scale = top?.RenderScaling ?? 1.0;
-        var origin = target.PointToScreen(new Point(0, 0));
+        // 调用方可以显式给出未受 RenderTransform 影响的屏幕坐标：例如抽屉还在滑入位移中，
+        // 这时 target.PointToScreen 会把 430px 位移算进去，切出来的位置整体偏出窗口。
+        var origin = screenOrigin ?? target.PointToScreen(new Point(0, 0));
         var w = (int)Math.Round(target.Bounds.Width * scale);
         var h = (int)Math.Round(target.Bounds.Height * scale);
         if (w < 4 || h < 4) return null;

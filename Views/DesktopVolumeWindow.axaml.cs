@@ -5,6 +5,8 @@ using System;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MiHomeHub.Models;
@@ -28,6 +30,9 @@ public partial class DesktopVolumeWindow : Window
 
     /// <summary>滑杆初值回填（绑定生效那一帧）不能算用户改动，所以事件在布局完成之后才挂。</summary>
     private bool _armed;
+
+    /// <summary>双击读数胶囊后的就地输入态。</summary>
+    private bool _volEditing;
 
     /// <summary>这枚浮层是为哪个分区开的，宿主关闭时据此配对收掉。</summary>
     public DesktopMediaVm? Target { get; private set; }
@@ -86,12 +91,66 @@ public partial class DesktopVolumeWindow : Window
         if (_device != null && _main != null) _main.ScheduleSpeakerVolumeCommit(_device);
     }
 
+    /// <summary>双击音量读数：就地换成输入框，回车 / 失焦提交到节流下发。</summary>
+    private void OnVolPillPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_volEditing || e.ClickCount != 2) return;
+        if (sender is not Visual v || !e.GetCurrentPoint(v).Properties.IsLeftButtonPressed) return;
+        if (_device is not { IsOnline: true } d || d.SpeakerVolumeSiid <= 0) return;
+        _volEditing = true;
+        VolInputBox.Text = d.SpeakerVolume.ToString();
+        VolReadText.IsVisible = false;
+        VolInputBox.IsVisible = true;
+        VolInputBox.Focus();
+        VolInputBox.CaretIndex = VolInputBox.Text.Length;
+        e.Handled = true;
+    }
+
+    private void OnVolInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            CommitVolEdit();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelVolEdit();
+            e.Handled = true;
+        }
+    }
+
+    private void OnVolInputLostFocus(object? sender, RoutedEventArgs e) => CommitVolEdit();
+
+    private void CommitVolEdit()
+    {
+        if (!_volEditing) return;
+        _volEditing = false;
+        var text = VolInputBox.Text?.Trim().TrimEnd('%');
+        VolInputBox.IsVisible = false;
+        VolReadText.IsVisible = true;
+        if (!int.TryParse(text, out var value)) return;
+        value = Math.Clamp(value, 0, 100);
+        if (_device == null || _main == null || _device.SpeakerVolume == value) return;
+        _device.SpeakerVolume = value;
+        _main.ScheduleSpeakerVolumeCommit(_device);
+    }
+
+    private void CancelVolEdit()
+    {
+        if (!_volEditing) return;
+        _volEditing = false;
+        VolInputBox.IsVisible = false;
+        VolReadText.IsVisible = true;
+    }
+
     /// <summary>
     /// 宿主分区窗是 NOACTIVATE，Show 之后系统可能立刻补一条 WA_INACTIVE ——
     /// 开场 300ms 内的失活一律忽略，否则浮层刚出来就被吞掉。
     /// </summary>
     private void OnDeactivated(object? sender, EventArgs e)
     {
+        if (_volEditing) CommitVolEdit();
         if ((DateTime.UtcNow - _openedAt).TotalMilliseconds < 300) return;
         Close();
     }

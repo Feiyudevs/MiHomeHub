@@ -332,6 +332,20 @@ public static class AppSettingsStore
     /// </summary>
     public static int CameraAlertPosX { get; private set; } = -1;
     public static int CameraAlertPosY { get; private set; } = -1;
+
+    /// <summary>告警迷你窗卡片宽度（DIP，高按 16:9 同比算），默认 380；拖动边框改过就记住。</summary>
+    public static double CameraAlertCardWidth { get; private set; } = CameraAlertCardDefaultWidth;
+    public const double CameraAlertCardDefaultWidth = 380d;
+    public const double CameraAlertCardMinWidth = 320d;
+    public const double CameraAlertCardMaxWidth = 640d;
+    /// <summary>迷你窗卡片宽高比：画面本身是 16:9，缩放时同比跟着变。</summary>
+    public const double CameraAlertCardAspect = 16d / 9d;
+
+    /// <summary>把任意宽度夹到迷你窗允许的范围里；非法值回默认宽度。</summary>
+    public static double ResolveCameraAlertCardWidth(double widthDip) =>
+        double.IsFinite(widthDip)
+            ? Math.Clamp(widthDip, CameraAlertCardMinWidth, CameraAlertCardMaxWidth)
+            : CameraAlertCardDefaultWidth;
     /// <summary>摄像头画面用的本地 go2rtc 地址（空 = 默认 http://127.0.0.1:1984）。</summary>
     public static string Go2rtcBase { get; private set; } = "";
 
@@ -872,6 +886,8 @@ public static class AppSettingsStore
                 CameraAlertPosX = camAlertPosX.GetInt32();
             if (root.TryGetProperty("cameraAlertPosY", out var camAlertPosY) && camAlertPosY.ValueKind == JsonValueKind.Number)
                 CameraAlertPosY = camAlertPosY.GetInt32();
+            if (root.TryGetProperty("cameraAlertCardWidth", out var camAlertCardW) && camAlertCardW.ValueKind == JsonValueKind.Number)
+                CameraAlertCardWidth = ResolveCameraAlertCardWidth(camAlertCardW.GetDouble());
             if (root.TryGetProperty("go2rtcBase", out var gb) && gb.ValueKind == JsonValueKind.String)
                 Go2rtcBase = gb.GetString() ?? "";
             if (root.TryGetProperty("cameraCaptureDir", out var ccd) && ccd.ValueKind == JsonValueKind.String)
@@ -1505,6 +1521,15 @@ public static class AppSettingsStore
         if (CameraAlertPosX == x && CameraAlertPosY == y) return;
         CameraAlertPosX = x;
         CameraAlertPosY = y;
+        Save();
+    }
+
+    /// <summary>记住告警小窗被拖边框改过的卡片宽度（DIP）：夹在 320～640 之间，16:9 由窗口自己按它换算。</summary>
+    public static void SetCameraAlertCardWidth(double widthDip)
+    {
+        var value = ResolveCameraAlertCardWidth(widthDip);
+        if (Math.Abs(CameraAlertCardWidth - value) < 0.05d) return;
+        CameraAlertCardWidth = value;
         Save();
     }
 
@@ -2384,6 +2409,7 @@ public static class AppSettingsStore
             cameraAlertOffsetY = CameraAlertOffsetY,
             cameraAlertPosX = CameraAlertPosX,
             cameraAlertPosY = CameraAlertPosY,
+            cameraAlertCardWidth = Math.Round(CameraAlertCardWidth, 2),
             hubIps = _hubIps,
             cameraPtz = _cameraPtz,
             cameraViewpoints = _cameraViewpoints,

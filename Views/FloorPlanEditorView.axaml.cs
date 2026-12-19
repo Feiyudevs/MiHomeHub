@@ -179,6 +179,10 @@ public partial class FloorPlanEditorView : UserControl
     // ---------- 历史 ----------
     private readonly List<string> _undoStack = new();
     private readonly List<string> _redoStack = new();
+    private string? _nudgeSessionKey;     // 连续方向键微调合并成一步撤销
+    private DateTime _nudgeLastAt;
+    private IDisposable? _nudgePropsRefresh;
+    private readonly List<(string Type, string Id, int Index)> _objectClipboard = new();
     private string? _propsBaseline;
     private bool _propsDirty;
     private bool _propSync;              // 面板里两个尺寸框互锁时的防回环
@@ -2985,7 +2989,7 @@ public partial class FloorPlanEditorView : UserControl
         if (!_doc.BaseImageVisible) SetBaseVisible(true);
         SelectTool("movebase");
         ClosePalettes();
-        UpdateStatus("拖动底图：在画布上按住左键移动底图，右键仍是平移视图");
+        UpdateStatus("拖动底图：在画布上按住左键或按方向键移动底图，右键仍是平移视图");
     }
 
     /// <summary>底图缩放变化时，保持第一个校准点不动。</summary>
@@ -3559,14 +3563,16 @@ public partial class FloorPlanEditorView : UserControl
     // ================= 文件操作 =================
 
     /// <summary>保存：已有方案就地覆盖；没命名过就先起名字存成方案。保存后立刻推给 3D 并刷新方案列表。</summary>
-    private async void OnSave(object? s, PointerPressedEventArgs e)
+    private void OnSave(object? s, PointerPressedEventArgs e) => SaveCurrent();
+
+    private void SaveCurrent()
     {
         if (_filePath is null)
         {
-            await SaveAsNewPlanAsync();
+            _ = SaveAsNewPlanAsync();
             return;
         }
-        await SaveToAsync(_filePath);
+        _ = SaveToAsync(_filePath);
     }
 
     private async void OnSaveAs(object? s, PointerPressedEventArgs e)
@@ -4728,9 +4734,9 @@ public partial class FloorPlanEditorView : UserControl
         RedoBtn.IsEnabled = _redoStack.Count > 0;
     }
 
-    private void PushHistory()
+    private void PushHistory(string? snapshot = null)
     {
-        _undoStack.Add(_doc.ToJson());
+        _undoStack.Add(snapshot ?? _doc.ToJson());
         if (_undoStack.Count > 60) _undoStack.RemoveAt(0);
         _redoStack.Clear();
         if (_drag != DragMode.None) _dragTouched = true;
@@ -4741,6 +4747,7 @@ public partial class FloorPlanEditorView : UserControl
     private void Undo()
     {
         if (_undoStack.Count == 0) return;
+        _nudgeSessionKey = null;
         _redoStack.Add(_doc.ToJson());
         _doc = FloorPlanDocument.FromJson(_undoStack[^1]);
         _undoStack.RemoveAt(_undoStack.Count - 1);
@@ -4780,6 +4787,7 @@ public partial class FloorPlanEditorView : UserControl
     private void Redo()
     {
         if (_redoStack.Count == 0) return;
+        _nudgeSessionKey = null;
         _undoStack.Add(_doc.ToJson());
         _doc = FloorPlanDocument.FromJson(_redoStack[^1]);
         _redoStack.RemoveAt(_redoStack.Count - 1);
@@ -4798,24 +4806,85 @@ public partial class FloorPlanEditorView : UserControl
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
+        var typing = focused is TextBox or NumericUpDown or ComboBox;
+
+        if (!typing)
         {
-            // Ctrl+Shift+Z 与 Ctrl+Y 都算重做
-            if (e.Key == Key.Z && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            // 方向键微调：选中什么挪什么（家具 / 控制器 / 房间名 / 房间 / 区域 / 墙 / 门窗，底图拖动模式下挪底图）
+            if (IsArrowKey(e.Key) && TryNudgeSelection(e.Key, e.KeyModifiers))
             {
-                Redo();
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Z)
+
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
-                Undo();
+                // Ctrl+Shift+Z 与 Ctrl+Y 都算重做
+                if (e.Key == Key.Z && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+                {
+                    Redo();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.Z)
+                {
+                    Undo();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.Y)
+                {
+                    Redo();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.C)
+                {
+                    CopySelection();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.V)
+                {
+                    PasteClipboard();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.D)
+                {
+                    DuplicateSelection();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.A)
+                {
+                    SelectAllItems();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.S)
+                {
+                    SaveCurrent();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key is Key.D0 or Key.NumPad0)
+                {
+                    ResetViewToFit();
+                    e.Handled = true;
+                    return;
+                }
+            }
+            if (e.Key is Key.OemPlus or Key.Add)
+            {
+                ZoomBy(1.25);
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Y)
+            if (e.Key is Key.OemMinus or Key.Subtract)
             {
-                Redo();
+                ZoomBy(1 / 1.25);
                 e.Handled = true;
                 return;
             }
@@ -4843,39 +4912,35 @@ public partial class FloorPlanEditorView : UserControl
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.R && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (e.Key == Key.R && !e.KeyModifiers.HasFlag(KeyModifiers.Control) && !typing)
         {
             // 输入框里按 R 是打字，不抢
-            var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement();
-            if (focused is not (TextBox or NumericUpDown or ComboBox))
+            if (_tool == "furniture" && _furnitureChosen)
             {
-                if (_tool == "furniture" && _furnitureChosen)
-                {
-                    _placeFlipped = !_placeFlipped;
-                    RenderCanvas();
-                    UpdateStatus(_placeFlipped
-                        ? "放置朝向：反面（宽深不变，再按 R 翻回正面）"
-                        : "放置朝向：正面（宽深不变）");
-                    e.Handled = true;
-                    return;
-                }
-                if (_selection is { Type: "furniture", Index: var rotIndex }
-                    && rotIndex >= 0 && rotIndex < _doc.Furniture.Count)
-                {
-                    var target = _doc.Furniture[rotIndex];
-                    MarkPropsDirty();
-                    target.Flipped = !target.Flipped;
-                    BuildProps();
-                    RenderCanvas();
-                    UpdateStatus(target.Flipped
-                        ? "家具已翻到反面；宽深没有变化"
-                        : "家具已翻回正面；宽深没有变化");
-                    e.Handled = true;
-                    return;
-                }
+                _placeFlipped = !_placeFlipped;
+                RenderCanvas();
+                UpdateStatus(_placeFlipped
+                    ? "放置朝向：反面（宽深不变，再按 R 翻回正面）"
+                    : "放置朝向：正面（宽深不变）");
+                e.Handled = true;
+                return;
+            }
+            if (_selection is { Type: "furniture", Index: var rotIndex }
+                && rotIndex >= 0 && rotIndex < _doc.Furniture.Count)
+            {
+                var target = _doc.Furniture[rotIndex];
+                MarkPropsDirty();
+                target.Flipped = !target.Flipped;
+                BuildProps();
+                RenderCanvas();
+                UpdateStatus(target.Flipped
+                    ? "家具已翻到反面；宽深没有变化"
+                    : "家具已翻回正面；宽深没有变化");
+                e.Handled = true;
+                return;
             }
         }
-        if (e.Key == Key.Delete && _selected.Count > 0)
+        if (e.Key == Key.Delete && _selected.Count > 0 && !typing)
         {
             var count = _selected.Count;
             PushHistory();
@@ -4888,6 +4953,324 @@ public partial class FloorPlanEditorView : UserControl
             return;
         }
         base.OnKeyDown(e);
+    }
+
+    private static bool IsArrowKey(Key key) =>
+        key is Key.Left or Key.Right or Key.Up or Key.Down;
+
+    private static string NudgeStatusText(double step) =>
+        $"已微调 {step * 100:0.##} cm（Shift 1 cm · Ctrl 50 cm）";
+
+    /// <summary>
+    /// 方向键微调选中项：家具 / 控制器 / 房间名 / 房间多边形 / 房间区域 / 墙体 / 门窗，
+    /// 没选中时在「拖动底图」工具下挪底图。方向键 5 cm、Shift 1 cm、Ctrl 50 cm；
+    /// 连续按同一组对象并进同一步撤销。
+    /// </summary>
+    private bool TryNudgeSelection(Key key, KeyModifiers mods)
+    {
+        if (_drag != DragMode.None) return false;
+        var step = mods.HasFlag(KeyModifiers.Shift) ? 0.01
+            : mods.HasFlag(KeyModifiers.Control) ? 0.5 : 0.05;
+        var (dx, dy) = key switch
+        {
+            Key.Left => (-step, 0.0),
+            Key.Right => (step, 0.0),
+            Key.Up => (0.0, -step),
+            Key.Down => (0.0, step),
+            _ => (0.0, 0.0)
+        };
+        if (dx == 0 && dy == 0) return false;
+
+        // 没选中东西：底图拖动工具下，方向键挪底图
+        if (_selected.Count == 0)
+        {
+            if (_tool != "movebase") return false;
+            const string baseSig = "base|movebase";
+            var nowBase = DateTime.UtcNow;
+            var continuingBase = string.Equals(_nudgeSessionKey, baseSig, StringComparison.Ordinal)
+                                 && (nowBase - _nudgeLastAt).TotalMilliseconds < 900;
+            if (!continuingBase)
+            {
+                PushHistory();
+                _nudgeSessionKey = baseSig;
+            }
+            _nudgeLastAt = nowBase;
+            _doc.BaseImageOffsetX = Math.Round(_doc.BaseImageOffsetX + dx, 3);
+            _doc.BaseImageOffsetY = Math.Round(_doc.BaseImageOffsetY + dy, 3);
+            RenderCanvas();
+            ScheduleAutoSave();
+            UpdateStatus(NudgeStatusText(step));
+            return true;
+        }
+
+        PruneSelection();
+        var items = _selected.ToList();
+        if (items.Count == 0) return false;
+
+        var sig = _tool + "|" + string.Join(",", items.Select(s => $"{s.Type}{s.Index}"));
+        var now = DateTime.UtcNow;
+        var continuing = string.Equals(_nudgeSessionKey, sig, StringComparison.Ordinal)
+                         && (now - _nudgeLastAt).TotalMilliseconds < 900;
+        var snapshot = continuing ? null : _doc.ToJson();
+        var pushed = false;
+        var changed = false;
+        var hint = "";
+
+        void Commit()
+        {
+            if (pushed) return;
+            pushed = true;
+            _nudgeSessionKey = sig;
+            if (!continuing) PushHistory(snapshot);
+        }
+
+        foreach (var item in items)
+        {
+            if (!SelectionAlive(item)) continue;
+            switch (item.Type)
+            {
+                case "furniture" or "device" or "label" or "room":
+                {
+                    var orig = SnapshotItem(item);
+                    if (orig.Length < 2) break;
+                    Commit();
+                    ApplyItemDelta(item.Type, item.Index, orig, dx, dy);
+                    changed = true;
+                    break;
+                }
+                case "area" when item.Index >= 0 && item.Index < _doc.RoomAreas.Count:
+                {
+                    var area = _doc.RoomAreas[item.Index];
+                    var orig = ClonePoints(AreaPolygon(area));
+                    if (orig.Count < 3) break;
+                    var moved = orig.Select(q => new FloorPlanDocument.PointDto(
+                        Math.Round(q.X + dx, 3), Math.Round(q.Y + dy, 3))).ToList();
+                    if (!IsPolygonInsideInterior(moved))
+                    {
+                        hint = "房间区域已经贴到围墙边，再挪就出界了";
+                        break;
+                    }
+                    Commit();
+                    SetAreaPolygon(area, moved);
+                    changed = true;
+                    break;
+                }
+                case "wall" when item.Index >= 0 && item.Index < _doc.Walls.Count:
+                {
+                    var wall = _doc.Walls[item.Index];
+                    var offset = wall.AlongX ? dy : dx;
+                    if (Math.Abs(offset) < 1e-9)
+                    {
+                        hint = "墙体只沿垂直于墙面的方向微调";
+                        break;
+                    }
+                    var drag = BuildWallDrag(item.Index);
+                    if (!ApplyWallMove(drag, offset))
+                    {
+                        hint = "墙再挪就会把相连的墙挤塌，已停在原地";
+                        break;
+                    }
+                    Commit();
+                    changed = true;
+                    break;
+                }
+                case "opening" when _selOpeningWall is { } ow && _selOpening is { } op:
+                {
+                    var delta = ow.AlongX ? dx : dy;
+                    if (Math.Abs(delta) < 1e-9)
+                    {
+                        hint = "门窗只沿墙面方向微调";
+                        break;
+                    }
+                    var lo = Math.Min(op.From, op.To);
+                    var width = Math.Abs(op.To - op.From);
+                    var from = ClampOpeningSpan(ow, op, lo + delta, width);
+                    if (Math.Abs(from - lo) < 5e-4)
+                    {
+                        hint = "门窗已经顶到墙头或旁边的门窗，挪不动了";
+                        break;
+                    }
+                    Commit();
+                    var keepOrder = op.From <= op.To;
+                    op.From = Math.Round(keepOrder ? from : from + width, 3);
+                    op.To = Math.Round(keepOrder ? from + width : from, 3);
+                    AfterOpeningEdited(op, widthChanged: false);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (changed)
+        {
+            _nudgeLastAt = now;
+            RenderCanvas();
+            ScheduleNudgePropsRefresh();
+            ScheduleAutoSave();
+            UpdateStatus(NudgeStatusText(step));
+            return true;
+        }
+        if (hint.Length > 0)
+        {
+            UpdateStatus(hint);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>微调停手后再重建属性面板：连续按键期间不反复拆装控件。</summary>
+    private void ScheduleNudgePropsRefresh()
+    {
+        _nudgePropsRefresh?.Dispose();
+        _nudgePropsRefresh = DispatcherTimer.RunOnce(() =>
+        {
+            _nudgePropsRefresh = null;
+            if (_drag == DragMode.None) BuildProps();
+        }, TimeSpan.FromMilliseconds(160));
+    }
+
+    // ================= 常用快捷键：复制 / 粘贴 / 全选 =================
+
+    private string ItemIdOf((string Type, int Index) item) => item.Type switch
+    {
+        "furniture" when item.Index >= 0 && item.Index < _doc.Furniture.Count => _doc.Furniture[item.Index].Id,
+        "device" when item.Index >= 0 && item.Index < _doc.Devices.Count => _doc.Devices[item.Index].Id,
+        "label" when item.Index >= 0 && item.Index < _doc.RoomLabels.Count => _doc.RoomLabels[item.Index].Id,
+        _ => ""
+    };
+
+    private void CopySelection()
+    {
+        PruneSelection();
+        _objectClipboard.Clear();
+        foreach (var item in _selected)
+        {
+            if (item.Type is not ("furniture" or "device" or "label")) continue;
+            var id = ItemIdOf(item);
+            if (string.IsNullOrEmpty(id)) continue;
+            _objectClipboard.Add((item.Type, id, item.Index));
+        }
+        UpdateStatus(_objectClipboard.Count > 0
+            ? $"已复制 {_objectClipboard.Count} 项（Ctrl+V 粘贴）"
+            : "当前没有可复制的项（家具 / 控制器 / 房间名）");
+    }
+
+    private void PasteClipboard()
+    {
+        if (_objectClipboard.Count == 0)
+        {
+            UpdateStatus("剪贴板是空的：先选中再按 Ctrl+C");
+            return;
+        }
+        var sources = new List<(string Type, int Index)>();
+        foreach (var (type, id, fallbackIndex) in _objectClipboard)
+        {
+            var idx = type switch
+            {
+                "furniture" => _doc.Furniture.FindIndex(f => string.Equals(f.Id, id, StringComparison.Ordinal)),
+                "device" => _doc.Devices.FindIndex(d => string.Equals(d.Id, id, StringComparison.Ordinal)),
+                "label" => _doc.RoomLabels.FindIndex(l => string.Equals(l.Id, id, StringComparison.Ordinal)),
+                _ => -1
+            };
+            if (idx < 0) idx = fallbackIndex;   // 没 Id 的老对象按原下标兜底
+            var alive = type switch
+            {
+                "furniture" => idx >= 0 && idx < _doc.Furniture.Count
+                               && (string.IsNullOrEmpty(id) || _doc.Furniture[idx].Id == id),
+                "device" => idx >= 0 && idx < _doc.Devices.Count
+                            && (string.IsNullOrEmpty(id) || _doc.Devices[idx].Id == id),
+                "label" => idx >= 0 && idx < _doc.RoomLabels.Count
+                           && (string.IsNullOrEmpty(id) || _doc.RoomLabels[idx].Id == id),
+                _ => false
+            };
+            if (alive) sources.Add((type, idx));
+        }
+        if (sources.Count == 0)
+        {
+            UpdateStatus("复制的对象已经不在方案里了");
+            return;
+        }
+        DuplicateSources(sources, 0.2, "已粘贴");
+    }
+
+    private void DuplicateSelection()
+    {
+        PruneSelection();
+        var sources = _selected.Where(s => s.Type is "furniture" or "device" or "label").ToList();
+        if (sources.Count == 0)
+        {
+            UpdateStatus("当前选中的对象不能复制（支持家具 / 控制器 / 房间名）");
+            return;
+        }
+        DuplicateSources(sources, 0.2, "已复制");
+    }
+
+    /// <summary>复制若干项并往右下错开一点，复制品立刻成为新的选中项。</summary>
+    private void DuplicateSources(List<(string Type, int Index)> sources, double offset, string verb)
+    {
+        // 控制器挂在被选中的家具上时，家具复制会把它一起带走，不用再单独复制一遍
+        var furnIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in sources)
+            if (s.Type == "furniture" && s.Index >= 0 && s.Index < _doc.Furniture.Count
+                && !string.IsNullOrEmpty(_doc.Furniture[s.Index].Id))
+                furnIds.Add(_doc.Furniture[s.Index].Id);
+        if (furnIds.Count > 0)
+        {
+            sources = sources.Where(s => !(s.Type == "device"
+                                           && s.Index >= 0 && s.Index < _doc.Devices.Count
+                                           && _doc.Devices[s.Index].HostFurnitureId is { Length: > 0 } hid
+                                           && furnIds.Contains(hid))).ToList();
+        }
+
+        var created = new List<(string Type, int Index)>();
+        string? snapshot = null;
+        foreach (var s in sources)
+        {
+            if (!SelectionAlive(s)) continue;
+            snapshot ??= _doc.ToJson();
+            var dup = DuplicateItemCore(s);
+            if (dup == s) continue;
+            if (offset != 0)
+            {
+                var orig = SnapshotItem(dup);
+                if (orig.Length >= 2) ApplyItemDelta(dup.Type, dup.Index, orig, offset, offset);
+            }
+            created.Add(dup);
+        }
+        if (created.Count == 0)
+        {
+            UpdateStatus("当前选中的对象不能复制");
+            return;
+        }
+        PushHistory(snapshot);
+        _selected.Clear();
+        _selected.AddRange(created);
+        _selPrimary = _selected.Count == 1 ? _selected[0] : null;
+        _nudgeSessionKey = null;
+        BuildProps();
+        RefreshObjectList();
+        RenderCanvas();
+        ScheduleAutoSave();
+        UpdateStatus($"{verb} {created.Count} 项（偏移 20 cm）");
+    }
+
+    private void SelectAllItems()
+    {
+        _selection = null;
+        _selOpeningWall = null;
+        _selOpening = null;
+        _nudgeSessionKey = null;
+        if (_showFurnitureLayer)
+            for (var i = 0; i < _doc.Furniture.Count; i++) _selected.Add(("furniture", i));
+        if (_showDeviceLayer)
+            for (var i = 0; i < _doc.Devices.Count; i++) _selected.Add(("device", i));
+        if (_showLabelLayer)
+            for (var i = 0; i < _doc.RoomLabels.Count; i++) _selected.Add(("label", i));
+        _selPrimary = _selected.Count == 1 ? _selected[0] : null;
+        BuildProps();
+        RefreshObjectList();
+        RenderCanvas();
+        UpdateStatus(_selected.Count > 0 ? $"已全选 {_selected.Count} 项" : "画布上没有可选对象");
     }
 
     // ================= 视图与坐标 =================
@@ -5649,7 +6032,9 @@ public partial class FloorPlanEditorView : UserControl
     private void OnZoomOut(object? s, PointerPressedEventArgs e) => ZoomBy(1 / 1.25);
 
     /// <summary>一键恢复默认：缩放和平移都回到「适应窗口」的初始视图。</summary>
-    private void OnZoomReset(object? s, PointerPressedEventArgs e)
+    private void OnZoomReset(object? s, PointerPressedEventArgs e) => ResetViewToFit();
+
+    private void ResetViewToFit()
     {
         _fitted = false;
         FitIfNeeded(force: true);
@@ -8610,12 +8995,11 @@ public partial class FloorPlanEditorView : UserControl
         }
     }
 
-    private void BeginWallDrag(int index, Point m)
+    private WallDrag BuildWallDrag(int index)
     {
         var wall = _doc.Walls[index];
         var drag = new WallDrag
         {
-            Origin = m,
             Wall = wall,
             AlongX = wall.AlongX,
             At0 = wall.At,
@@ -8640,6 +9024,13 @@ public partial class FloorPlanEditorView : UserControl
             if (!room.Polygon.Any(p => PointOnWallLine(p, drag.AlongX, drag.At0, drag.Lo, drag.Hi, FloorStick))) continue;
             drag.Floors.Add((room, room.Polygon.Select(p => new FloorPlanDocument.PointDto(p.X, p.Y)).ToList()));
         }
+        return drag;
+    }
+
+    private void BeginWallDrag(int index, Point m)
+    {
+        var drag = BuildWallDrag(index);
+        drag.Origin = m;
 
         _wallDrag = drag;
         _wallPushed = false;
@@ -10058,6 +10449,11 @@ public partial class FloorPlanEditorView : UserControl
     private (string Type, int Index) DuplicateItemForDrag((string Type, int Index) sel)
     {
         PushHistory();
+        return DuplicateItemCore(sel);
+    }
+
+    private (string Type, int Index) DuplicateItemCore((string Type, int Index) sel)
+    {
         switch (sel.Type)
         {
             case "furniture" when sel.Index < _doc.Furniture.Count:
@@ -10072,6 +10468,7 @@ public partial class FloorPlanEditorView : UserControl
                     Glow = s.Glow, WithSeats = s.WithSeats, Angle = s.Angle,
                     SinkAt = s.SinkAt, StoveAt = s.StoveAt,
                     DeviceId = null, EdgeLight = s.EdgeLight, DarkBoard = s.DarkBoard,
+                    SquareLamp = s.SquareLamp,
                     Tone = s.Tone
                 };
                 _doc.Furniture.Add(copy);
@@ -10108,6 +10505,18 @@ public partial class FloorPlanEditorView : UserControl
                     }).ToList()
                 });
                 return ("device", _doc.Devices.Count - 1);
+            }
+            case "label" when sel.Index < _doc.RoomLabels.Count:
+            {
+                var s = _doc.RoomLabels[sel.Index];
+                _doc.RoomLabels.Add(new FloorPlanDocument.RoomLabelDto
+                {
+                    Id = $"rlabel_{DateTime.Now:HHmmssfff}_{_doc.RoomLabels.Count + 1}",
+                    Text = s.Text,
+                    X = s.X,
+                    Y = s.Y
+                });
+                return ("label", _doc.RoomLabels.Count - 1);
             }
             default:
                 return sel;
@@ -11003,6 +11412,7 @@ public partial class FloorPlanEditorView : UserControl
         _selOpening = null;
         _moving = null;
         _areaRevealName = null;
+        _nudgeSessionKey = null;
         BuildProps();
     }
 
@@ -13962,7 +14372,7 @@ public partial class FloorPlanEditorView : UserControl
     }
 
     /// <summary>
-    /// 属性面板里的「同类同步」：一个开关 + 一个一键按钮。
+    /// 操作面板里的「同类同步」：一个开关 + 一个一键按钮。
     /// 大门、室内门、窗户各算一类，互不串台。
     /// </summary>
     private void AddOpeningSyncSection(FloorPlanDocument.OpeningDto op)
@@ -13973,13 +14383,13 @@ public partial class FloorPlanEditorView : UserControl
             .SelectMany(w => w.Openings)
             .Count(o => !ReferenceEquals(o, op) && o.ResolveCategory() == category);
 
-        PropsStack.Children.Add(new TextBlock
+        ActionStack.Children.Add(new TextBlock
         {
             Text = "同类同步",
             Foreground = BrushOf("TextBrush", "#EEF1F6"),
             FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(0, 4, 0, 0)
+            Margin = new Thickness(0, 0, 0, 0)
         });
 
         var link = new CheckBox
@@ -13995,7 +14405,7 @@ public partial class FloorPlanEditorView : UserControl
             MarkPropsDirty();
             _doc.LinkOpeningWidth = want;
         };
-        PropsStack.Children.Add(link);
+        ActionStack.Children.Add(link);
 
         var canSync = others > 0;
         var sync = SoftButton(canSync ? $"一键同步到其他 {others} 个{label}" : $"平面里还没有其他{label}", canSync);
@@ -14010,7 +14420,7 @@ public partial class FloorPlanEditorView : UserControl
             };
         }
 
-        PropsStack.Children.Add(sync);
+        ActionStack.Children.Add(sync);
     }
 
     /// <summary>
@@ -14386,6 +14796,29 @@ public partial class FloorPlanEditorView : UserControl
                 };
                 PropsStack.Children.Add(Field(wall.AlongX ? "所在 Y 线（毫米）" : "所在 X 线（毫米）", atNum));
 
+                var material = new ComboBox
+                {
+                    ItemsSource = new[] { "玻璃", "实体" },
+                    SelectedIndex = string.Equals(wall.Material, "Solid", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
+                    HorizontalAlignment = HA.Stretch
+                };
+                material.SelectionChanged += (_, _) =>
+                {
+                    MarkPropsDirty();
+                    wall.Material = material.SelectedIndex == 1 ? "Solid" : "Glass";
+                    RenderCanvas();
+                };
+                PropsStack.Children.Add(Field("材质", material));
+
+                // ---- 独立操作面板：整理合并和删除按钮不和坐标数值挤在同一张卡里 ----
+                ActionStack.Children.Add(new TextBlock
+                {
+                    Text = "墙体操作",
+                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                    FontSize = 12.5,
+                    FontWeight = FontWeight.SemiBold
+                });
+
                 var mergeBtn = new Border
                 {
                     Height = 26,
@@ -14411,21 +14844,7 @@ public partial class FloorPlanEditorView : UserControl
                     RenderCanvas();
                     UpdateStatus(n > 0 ? $"已在交叉处切分 / 合并 {n} 段墙体" : "没有可合并或需要切分的墙体");
                 };
-                PropsStack.Children.Add(mergeBtn);
-
-                var material = new ComboBox
-                {
-                    ItemsSource = new[] { "玻璃", "实体" },
-                    SelectedIndex = string.Equals(wall.Material, "Solid", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
-                    HorizontalAlignment = HA.Stretch
-                };
-                material.SelectionChanged += (_, _) =>
-                {
-                    MarkPropsDirty();
-                    wall.Material = material.SelectedIndex == 1 ? "Solid" : "Glass";
-                    RenderCanvas();
-                };
-                PropsStack.Children.Add(Field("材质", material));
+                ActionStack.Children.Add(mergeBtn);
 
                 var del = DelButton("删除墙体");
                 del.PointerPressed += (_, _) =>
@@ -14436,7 +14855,8 @@ public partial class FloorPlanEditorView : UserControl
                     RenderCanvas();
                     UpdateStatus("已删除墙体");
                 };
-                PropsStack.Children.Add(del);
+                ActionStack.Children.Add(del);
+                PropsActionPanel.IsVisible = true;
                 break;
             }
             case "opening" when _selOpeningWall is { } ow && _selOpening is { } op:
@@ -14577,6 +14997,14 @@ public partial class FloorPlanEditorView : UserControl
                     });
                 }
 
+                // ---- 独立操作面板：同类同步和删除按钮不和尺寸、样式挤在同一张卡里 ----
+                ActionStack.Children.Add(new TextBlock
+                {
+                    Text = "门窗操作",
+                    Foreground = BrushOf("TextBrush", "#EEF1F6"),
+                    FontSize = 12.5,
+                    FontWeight = FontWeight.SemiBold
+                });
                 AddOpeningSyncSection(op);
 
                 var del = DelButton(isWindow ? "删除窗户" : "删除门");
@@ -14588,7 +15016,8 @@ public partial class FloorPlanEditorView : UserControl
                     RenderCanvas();
                     UpdateStatus(isWindow ? "已删除窗户" : "已删除门");
                 };
-                PropsStack.Children.Add(del);
+                ActionStack.Children.Add(del);
+                PropsActionPanel.IsVisible = true;
                 break;
             }
             case "furniture" when sel.Index < _doc.Furniture.Count:

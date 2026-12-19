@@ -30,6 +30,11 @@ public sealed record TimerRunResult(HomeTimer Timer, int Ok, int Fail, TimerSkip
 /// 抽出来的原因：这块原本长在 MainViewModel 里，但它只有「排期 + 到点判定」这一件事，
 /// 界面文案、卡片集合、设备下发都属于调用方。分开之后排期可以用固定时间做单元测试，
 /// 不用起窗口。
+///
+/// 多个实例（安装版 + 各 worktree 的构建）会共用同一份 timers.json：
+/// 这里每秒盯一次文件变化同步暂停 / 编辑，到点执行前再在跨进程锁内按条「认领」本次触发
+/// （确认仍启用且 nextRun 仍是到点那次，并立刻把下一次排期写盘），
+/// 所以只有一个实例会真正执行，用户在任何窗口里暂停后其他实例也不会再触发、更不会把状态写回去。
 /// </summary>
 public sealed class HomeTimerRunner : IDisposable
 {
@@ -40,11 +45,15 @@ public sealed class HomeTimerRunner : IDisposable
     private readonly Func<HomeTimerAction, Task> _execute;
     private readonly Func<bool> _canExecute;
     private readonly Action<string> _log;
-    /// <summary>落盘方式可替换：测试里给空实现，避免写真实的 timers.json。</summary>
-    private readonly Action<IReadOnlyList<HomeTimer>> _save;
+    /// <summary>测试用整表落盘回调；为 null 时走 <see cref="TimerStore"/> 的跨进程读改写。</summary>
+    private readonly Action<IReadOnlyList<HomeTimer>>? _save;
+    private readonly bool _sharedStore;
 
     private DispatcherTimer? _scheduler;
     private bool _executing;
+    private bool _disposed;
+    /// <summary>上次同步过的 timers.json 写入时刻，用来发现别的实例改了文件。</summary>
+    private DateTime _lastSeenWriteUtc;
 
     /// <summary>退出时取消未走完的延时等待。</summary>
     private readonly CancellationTokenSource _disposeCts = new();
@@ -55,7 +64,8 @@ public sealed class HomeTimerRunner : IDisposable
         _execute = execute;
         _canExecute = canExecute;
         _log = log;
-        _save = save ?? (timers => TimerStore.Save(timers));
+        _save = save;
+        _sharedStore = save is null;
     }
 
     /// <summary>排期或列表变了，调用方需要重建卡片。</summary>
@@ -69,19 +79,37 @@ public sealed class HomeTimerRunner : IDisposable
     /// <summary>读盘并自检排期；返回加载条数。</summary>
     public int Load()
     {
-        var loaded = TimerStore.Load();
         var now = DateTimeOffset.Now;
-        foreach (var timer in loaded)
+        if (!_sharedStore)
         {
-            HomeTimerSchedule.Normalize(timer, now);
-            _timers.Add(timer);
+            var loaded = TimerStore.Load();
+            foreach (var timer in loaded)
+            {
+                HomeTimerSchedule.Normalize(timer, now);
+                _timers.Add(timer);
+            }
+            return loaded.Count;
         }
-        return loaded.Count;
+
+        List<HomeTimer> synced = new();
+        synced = TimerStore.Mutate(items =>
+        {
+            var changed = false;
+            foreach (var timer in items)
+            {
+                var before = ScheduleState(timer);
+                HomeTimerSchedule.Normalize(timer, now);
+                if (!before.Equals(ScheduleState(timer))) changed = true;
+            }
+            return changed;
+        });
+        ReplaceAll(synced);
+        return _timers.Count;
     }
 
     public void Start()
     {
-        if (_scheduler != null) return;
+        if (_disposed || _scheduler != null) return;
         _scheduler = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _scheduler.Tick += (_, _) => OnTick();
         _scheduler.Start();
@@ -94,8 +122,6 @@ public sealed class HomeTimerRunner : IDisposable
         _scheduler = null;
     }
 
-    public void Save() => _save(_timers);
-
     /// <summary>
     /// 「替换设备」：把定时任务里指向旧设备的动作换到新设备上，属性编号按映射走。
     /// 上层已经确认每条动作都能映射（映射不了的不让替换），这里只做改写。
@@ -104,7 +130,27 @@ public sealed class HomeTimerRunner : IDisposable
     public int ReplaceDevice(DeviceReplaceMapping map, IReadOnlyCollection<string>? onlyIds = null)
     {
         var changed = 0;
-        foreach (var timer in _timers)
+        if (_sharedStore)
+        {
+            var updated = TimerStore.Mutate(items =>
+            {
+                changed = ApplyReplaceDevice(items, map, onlyIds);
+                return changed > 0;
+            });
+            ReplaceAll(updated);
+            return changed;
+        }
+
+        changed = ApplyReplaceDevice(_timers, map, onlyIds);
+        if (changed > 0) SaveLocal();
+        return changed;
+    }
+
+    private static int ApplyReplaceDevice(IEnumerable<HomeTimer> timers, DeviceReplaceMapping map,
+        IReadOnlyCollection<string>? onlyIds)
+    {
+        var changed = 0;
+        foreach (var timer in timers)
         {
             if (onlyIds != null && !onlyIds.Contains(timer.Id)) continue;
 
@@ -122,28 +168,93 @@ public sealed class HomeTimerRunner : IDisposable
             }
             if (touched) changed++;
         }
-
-        if (changed > 0) Save();
         return changed;
     }
 
     /// <summary>新增或更新一条（按 id 覆盖）。</summary>
     public void Upsert(HomeTimer timer)
     {
-        var index = _timers.FindIndex(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
-        if (index >= 0) _timers[index] = timer;
-        else _timers.Insert(0, timer);
+        if (!_sharedStore)
+        {
+            var index = _timers.FindIndex(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+            if (index >= 0) _timers[index] = timer;
+            else _timers.Insert(0, timer);
+            return;
+        }
+
+        var updated = TimerStore.Mutate(items =>
+        {
+            var index = items.FindIndex(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+            if (index >= 0) items[index] = timer;
+            else items.Insert(0, timer);
+            return true;
+        });
+        ReplaceAll(updated);
     }
 
     public void Remove(HomeTimer timer)
     {
-        _timers.RemoveAll(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+        if (!_sharedStore)
+        {
+            _timers.RemoveAll(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+            return;
+        }
+
+        var updated = TimerStore.Mutate(items =>
+            items.RemoveAll(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal)) > 0);
+        ReplaceAll(updated);
     }
 
     /// <summary>
     /// 启用 / 暂停。返回 false 表示「想启用但排期算不出来」，调用方据此提示并保持暂停。
     /// </summary>
     public bool Toggle(HomeTimer timer, DateTimeOffset now)
+    {
+        if (!_sharedStore) return ToggleLocal(timer, now);
+
+        var success = false;
+        var message = "";
+        var updated = TimerStore.Mutate(items =>
+        {
+            var fresh = items.FirstOrDefault(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+            if (fresh == null)
+            {
+                success = false;
+                message = $"定时「{timer.DisplayName}」已不存在";
+                return false;
+            }
+
+            if (fresh.Enabled)
+            {
+                fresh.Enabled = false;
+                fresh.NextRunUnix = 0;
+                success = true;
+                message = $"已暂停定时「{fresh.DisplayName}」";
+                return true;
+            }
+
+            fresh.Enabled = true;
+            fresh.Missed = false;
+            fresh.CompletedUnix = 0;
+            fresh.NextRunUnix = HomeTimerSchedule.ComputeFromNow(fresh, now);
+            if (fresh.NextRunUnix <= 0)
+            {
+                fresh.Enabled = false;
+                success = false;
+                message = $"定时「{fresh.DisplayName}」排期算不出来，先保持暂停";
+                return false;
+            }
+
+            success = true;
+            message = $"已启用定时「{fresh.DisplayName}」：{HomeTimerSchedule.DescribeStatus(fresh, now)}";
+            return true;
+        });
+        ReplaceAll(updated);
+        if (message.Length > 0) _log(message);
+        return success;
+    }
+
+    private bool ToggleLocal(HomeTimer timer, DateTimeOffset now)
     {
         if (timer.Enabled)
         {
@@ -170,6 +281,11 @@ public sealed class HomeTimerRunner : IDisposable
 
     private void OnTick()
     {
+        if (_disposed) return;
+
+        // 别的实例刚暂停 / 新增 / 改了排期：立刻同步成盘上的最新状态，旧排期作废
+        if (_sharedStore) RefreshFromDiskIfChanged();
+
         if (_timers.Count == 0 || _executing) return;
 
         var now = DateTimeOffset.Now;
@@ -186,6 +302,34 @@ public sealed class HomeTimerRunner : IDisposable
         _ = RunDueAsync(due, now);
     }
 
+    /// <summary>发现 timers.json 被别的实例改过就重新装载；返回是否发生了同步。</summary>
+    internal bool RefreshFromDiskIfChanged()
+    {
+        var stamp = TimerStore.GetLastWriteTimeUtc();
+        if (stamp == _lastSeenWriteUtc) return false;
+
+        var fresh = TimerStore.Load();
+        _lastSeenWriteUtc = stamp;
+        _timers.Clear();
+        _timers.AddRange(fresh);
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>用锁内读出的最新列表替换内存列表，并记下这次写入时刻避免把自己写的当外部变化。</summary>
+    private void ReplaceAll(IReadOnlyList<HomeTimer> items)
+    {
+        _timers.Clear();
+        _timers.AddRange(items);
+        if (_sharedStore) _lastSeenWriteUtc = TimerStore.GetLastWriteTimeUtc();
+    }
+
+    private static (bool Enabled, long NextRun, long Completed, bool Missed, int Repeat, string Weekdays) ScheduleState(HomeTimer t) =>
+        (t.Enabled, t.NextRunUnix, t.CompletedUnix, t.Missed, t.Repeat, string.Join(",", t.Weekdays));
+
+    /// <summary>测试模式（自定义 save）：把整表交给测试回调；共享模式不走这里。</summary>
+    private void SaveLocal() => _save?.Invoke(_timers);
+
     /// <summary>
     /// 顺序执行到点的任务：先把下一次排好再下发，网络慢 / 失败也不会在同一秒反复触发。
     /// internal 是为了用固定时间做测试，正常运行只由 <see cref="OnTick"/> 调。
@@ -197,40 +341,71 @@ public sealed class HomeTimerRunner : IDisposable
         {
             var nowUnix = now.ToUnixTimeSeconds();
 
-            foreach (var timer in due)
+            foreach (var candidate in due)
             {
-                var fireUnix = timer.NextRunUnix;
-                var late = nowUnix - fireUnix;
-                var repeating = timer.IsRepeating;
+                HomeTimer timer;
+                bool repeating;
+                int late;
+                bool lateSkip;
+                bool notLoggedIn;
 
-                if (repeating)
+                if (_sharedStore)
                 {
-                    timer.NextRunUnix = HomeTimerSchedule.NextAfterRun(timer, now);
-                    if (timer.NextRunUnix <= nowUnix) timer.Enabled = false;
+                    // 认领本次触发：锁内核对盘上仍是启用且到点，并立刻推进下一次排期。
+                    // 别的实例已处理过或用户刚暂停时这里拿不到，直接跳过。
+                    var claim = TryClaimDue(candidate, now);
+                    if (claim == null) continue;
+                    timer = claim.Timer;
+                    repeating = claim.Repeating;
+                    late = claim.Late;
+                    lateSkip = claim.Late > LateGraceSeconds;
+                    notLoggedIn = !lateSkip && !claim.CanExecute;
                 }
                 else
                 {
-                    timer.Enabled = false;
-                    timer.NextRunUnix = 0;
+                    timer = candidate;
+                    var fireUnix = timer.NextRunUnix;
+                    late = (int)(nowUnix - fireUnix);
+                    repeating = timer.IsRepeating;
+
+                    if (repeating)
+                    {
+                        timer.NextRunUnix = HomeTimerSchedule.NextAfterRun(timer, now);
+                        if (timer.NextRunUnix <= nowUnix) timer.Enabled = false;
+                    }
+                    else
+                    {
+                        timer.Enabled = false;
+                        timer.NextRunUnix = 0;
+                    }
+
+                    lateSkip = late > LateGraceSeconds;
+                    if (lateSkip)
+                    {
+                        if (!repeating)
+                        {
+                            timer.Missed = true;
+                            timer.CompletedUnix = 0;
+                        }
+                    }
+                    else
+                    {
+                        timer.LastRunUnix = nowUnix;
+                    }
+
+                    notLoggedIn = !lateSkip && !_canExecute();
+                    if (notLoggedIn && !repeating) timer.Missed = true;
                 }
 
-                if (late > LateGraceSeconds)
+                if (lateSkip)
                 {
-                    if (!repeating)
-                    {
-                        timer.Missed = true;
-                        timer.CompletedUnix = 0;
-                    }
-                    Ran?.Invoke(new TimerRunResult(timer, 0, 0, TimerSkipReason.Late, (int)late));
+                    Ran?.Invoke(new TimerRunResult(timer, 0, 0, TimerSkipReason.Late, late));
                     continue;
                 }
 
-                timer.LastRunUnix = nowUnix;
-
-                if (!_canExecute())
+                if (notLoggedIn)
                 {
-                    if (!repeating) timer.Missed = true;
-                    Ran?.Invoke(new TimerRunResult(timer, 0, 0, TimerSkipReason.NotLoggedIn, (int)late));
+                    Ran?.Invoke(new TimerRunResult(timer, 0, 0, TimerSkipReason.NotLoggedIn, late));
                     continue;
                 }
 
@@ -273,11 +448,11 @@ public sealed class HomeTimerRunner : IDisposable
 
                 if (cancelled) break;
 
-                if (!repeating) timer.CompletedUnix = nowUnix;
-                Ran?.Invoke(new TimerRunResult(timer, ok, fail, TimerSkipReason.None, (int)late));
+                if (!repeating) MarkCompleted(timer, nowUnix);
+                Ran?.Invoke(new TimerRunResult(timer, ok, fail, TimerSkipReason.None, late));
             }
 
-            Save();
+            if (!_sharedStore) SaveLocal();
             Changed?.Invoke();
         }
         finally
@@ -286,8 +461,82 @@ public sealed class HomeTimerRunner : IDisposable
         }
     }
 
+    private sealed record DueClaim(HomeTimer Timer, bool Repeating, int Late, bool CanExecute);
+
+    /// <summary>
+    /// 跨进程锁内认领一条到点的定时：核对盘上仍启用、仍是这次到点，并把下一次排期写回。
+    /// 两个实例同时到点也只有一个能认领成功（后到的看到 nextRun 已被推后）。
+    /// </summary>
+    private DueClaim? TryClaimDue(HomeTimer candidate, DateTimeOffset now)
+    {
+        var nowUnix = now.ToUnixTimeSeconds();
+        DueClaim? claim = null;
+        var updated = TimerStore.Mutate(items =>
+        {
+            var fresh = items.FirstOrDefault(t => string.Equals(t.Id, candidate.Id, StringComparison.Ordinal));
+            if (fresh == null || !fresh.Enabled || fresh.NextRunUnix <= 0 || fresh.NextRunUnix > nowUnix)
+                return false;
+
+            var fireUnix = fresh.NextRunUnix;
+            var late = (int)(nowUnix - fireUnix);
+            var repeating = fresh.IsRepeating;
+
+            if (repeating)
+            {
+                fresh.NextRunUnix = HomeTimerSchedule.NextAfterRun(fresh, now);
+                if (fresh.NextRunUnix <= nowUnix) fresh.Enabled = false;
+            }
+            else
+            {
+                fresh.Enabled = false;
+                fresh.NextRunUnix = 0;
+            }
+
+            if (late > LateGraceSeconds)
+            {
+                if (!repeating)
+                {
+                    fresh.Missed = true;
+                    fresh.CompletedUnix = 0;
+                }
+                claim = new DueClaim(fresh, repeating, late, CanExecute: false);
+                return true;
+            }
+
+            fresh.LastRunUnix = nowUnix;
+            var canExecute = _canExecute();
+            if (!canExecute && !repeating) fresh.Missed = true;
+            claim = new DueClaim(fresh, repeating, late, canExecute);
+            return true;
+        });
+
+        if (claim != null) ReplaceAll(updated);
+        return claim;
+    }
+
+    /// <summary>一次性任务执行成功后记完成时刻；只改这一条，不覆盖别的实例刚做的改动。</summary>
+    private void MarkCompleted(HomeTimer timer, long completedUnix)
+    {
+        if (!_sharedStore)
+        {
+            timer.CompletedUnix = completedUnix;
+            return;
+        }
+
+        var updated = TimerStore.Mutate(items =>
+        {
+            var fresh = items.FirstOrDefault(t => string.Equals(t.Id, timer.Id, StringComparison.Ordinal));
+            if (fresh == null || fresh.CompletedUnix == completedUnix) return false;
+            fresh.CompletedUnix = completedUnix;
+            return true;
+        });
+        ReplaceAll(updated);
+        timer.CompletedUnix = completedUnix;
+    }
+
     public void Dispose()
     {
+        _disposed = true;
         Stop();
         _disposeCts.Cancel();
         _disposeCts.Dispose();

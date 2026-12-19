@@ -848,7 +848,7 @@
                             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="主题" FontSize="13.5" FontWeight="Normal"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="界面明暗配色" Classes="Hint Sub" Margin="0,2,0,0" />
+                                <TextBlock Text="界面配色主题" Classes="Hint Sub" Margin="0,2,0,0" />
                             </StackPanel>
                             <ctl:OptionPicker Grid.Column="2" VerticalAlignment="Center"
                                               Options="{Binding ThemeOptions}"

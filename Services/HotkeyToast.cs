@@ -402,33 +402,47 @@ public static class HotkeyToast
         var first = Stack[0].Window;
 
         var (wa, scale) = PopupPlacement.CornerWorkArea(first, AppSettingsStore.CameraAlertScreen);
-        var topCorner = AppSettingsStore.CameraAlertCorner is 0 or 1;
 
         var w0 = Stack[0].WidthDip > 1 ? Stack[0].WidthDip : 356;
         var h0dip = Stack[0].HeightDip > 1 ? Stack[0].HeightDip : 96;
-        var h0 = Math.Max(1, h0dip * scale);
 
+        // 第一张锚点：用户拖过（或视频小窗拖过）就回到那份自定义落点（不夹回屏内）；否则按设置的角落 / 边距摆。
+        var saved = PopupPlacement.PlaceSavedPosition(first, w0, h0dip);
+        if (saved)
+        {
+            // 拖到别的屏后缩放按它现在所在的那块屏算
+            (wa, scale) = PopupPlacement.WorkAreaAt(first, first.Position);
+        }
+
+        var h0 = Math.Max(1, h0dip * scale);
         var gap = CardGapDip * scale;
         var inset = (CardTopInsetDip + CardBottomInsetDip) * scale;
         var marginY = (int)Math.Round(Math.Max(0, AppSettingsStore.CameraAlertOffsetY) * scale);
         var topInset = (int)Math.Round(CardTopInsetDip * scale);
         var bottomInset = (int)Math.Round(CardBottomInsetDip * scale);
 
-        // 第一张锚点：用户拖过（或视频小窗拖过）就回到那份自定义落点；否则按设置的角落 / 边距摆。
-        // 底角把第一张的底边当基准往上叠，顶角把第一张的顶边当基准往下叠。
-        double cursor;
-        if (PopupPlacement.PlaceSavedPosition(first, w0, h0dip))
+        double firstTop;
+        if (saved)
         {
             _anchorX = first.Position.X;
-            cursor = topCorner ? first.Position.Y : first.Position.Y + h0;
+            firstTop = first.Position.Y;
         }
         else
         {
+            var topCorner = AppSettingsStore.CameraAlertCorner is 0 or 1;
             _anchorX = PlaceX(wa, scale, w0);
-            cursor = topCorner
-                ? (double)(wa.Y + marginY - topInset)
-                : wa.Bottom - marginY + bottomInset;
+            firstTop = topCorner
+                ? wa.Y + marginY - topInset
+                : wa.Bottom - marginY + bottomInset - h0;
         }
+
+        // 叠放方向看第一张卡片上下的空白：上面更空就往上叠，下面更空就往下叠（不再固定按角落）
+        var cardTop = firstTop + topInset;
+        var cardBottom = firstTop + h0 - bottomInset;
+        var upward = cardTop - wa.Y > wa.Bottom - cardBottom;
+
+        // 往下叠时 cursor 记上一张的窗口顶边，往上叠时记上一张的窗口底边
+        double cursor = upward ? firstTop + h0 : firstTop;
 
         // 往后逐张排：窗口顶边 = 上一张卡片让开一条缝后的位置
         foreach (var e in Stack)
@@ -439,8 +453,8 @@ public static class HotkeyToast
 
             // 高度是 DIP、落点是物理像素：不乘缩放，150% 屏上一张卡会多压半个卡身高
             var h = Math.Max(1, e.HeightDip * scale);
-            e.TargetY = topCorner ? cursor : cursor - h;
-            cursor = topCorner ? e.TargetY + h - inset + gap : e.TargetY + inset - gap;
+            e.TargetY = upward ? cursor - h : cursor;
+            cursor = upward ? e.TargetY + inset - gap : e.TargetY + h - inset + gap;
 
             if (!animate || ReferenceEquals(e, snap))
             {

@@ -119,6 +119,8 @@ internal static class DesktopNative
     /// <summary>用户按住标题栏 / 边框进入系统的模态移动-缩放循环（松手时对应 WM_EXITSIZEMOVE）。</summary>
     public const uint WM_ENTERSIZEMOVE = 0x0231;
     public const uint WM_EXITSIZEMOVE = 0x0232;
+    /// <summary>系统拖边框缩放时每帧发来，lParam 指向可改写的外层 RECT，wParam 是拖哪条边（WMSZ_* 1~8）。</summary>
+    public const uint WM_SIZING = 0x0214;
     public const int MA_NOACTIVATE = 3;
     public const int SC_MASK = 0xFFF0;
     public const int SC_MINIMIZE = 0xF020;

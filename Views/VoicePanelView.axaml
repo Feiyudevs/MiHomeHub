@@ -79,8 +79,8 @@
         </StackPanel>
 
             <!-- 绝对定位到卡片右上角；负边距把它再往角上推一点 -->
-            <Button x:Name="PopupCloseButton" Classes="IconBtn"
-                    Width="24" Height="24"
+            <Button x:Name="PopupCloseButton" Classes="IconBtn DlgClose"
+                    Width="24" Height="24" CornerRadius="12"
                     HorizontalAlignment="Right" VerticalAlignment="Top"
                     Margin="0,-10,-10,0" IsVisible="False"
                     Click="OnPopupCloseClick" ToolTip.Tip="关闭">

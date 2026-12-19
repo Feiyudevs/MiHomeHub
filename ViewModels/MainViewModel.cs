@@ -33,6 +33,7 @@ using MiHomeHub.Services.Telemetry;
 using MiHomeHub.Services.Update;
 using QRCoder;
 using MiHomeHub.Services.Windows;
+using MiHomeHub.Views;
 
 namespace MiHomeHub.ViewModels;
 
@@ -274,11 +275,17 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _logText = "";
     [ObservableProperty] private bool _isLoading;
 
-    /// <summary>此刻实际是不是深色：跟随系统时由系统配色决定，只驱动图标，不落盘。</summary>
-    [ObservableProperty] private bool _isDark = !ThemeStore.IsLight;
-
-    /// <summary>明暗偏好：深色 / 浅色 / 跟随系统，落盘由 ThemeStore 负责。</summary>
+    /// <summary>界面主题：深色 / 浅色 / 毛玻璃（深色玻璃质感），落盘由 ThemeStore 负责。</summary>
     [ObservableProperty] private ThemeMode _themeMode = ThemeStore.Mode;
+
+    /// <summary>当前系统是否支持毛玻璃（Windows 11 22000+ 且原生玻璃组件就绪）；不支持时主题下拉只有深 / 浅两档。</summary>
+    public bool IsGlassSupported => GlassBrushScope.IsSupported;
+
+    /// <summary>标题栏主题图标三态：深色月亮 / 浅色太阳 / 毛玻璃玻璃板。</summary>
+    public bool IsDarkTheme => ThemeMode == ThemeMode.Dark;
+    public bool IsLightTheme => ThemeMode == ThemeMode.Light;
+    public bool IsGlassTheme => ThemeMode == ThemeMode.Glass;
+
     [ObservableProperty] private bool _iconGlass = IconStyleStore.Glass;
     [ObservableProperty] private bool _autoStart = StartupRegistration.IsEnabled();
 
@@ -1421,13 +1428,20 @@ public partial class MainViewModel : ObservableObject
     /// <summary>搜索框里有内容：标题栏右端显示一键清空钮。</summary>
     public bool HasSearchText => !string.IsNullOrEmpty(SearchText);
 
-    /// <summary>设置里的主题下拉：深色 / 浅色 / 跟随系统，默认深色。</summary>
-    public IReadOnlyList<OptionItem> ThemeOptions { get; } =
-    [
-        new() { Label = "深色主题", Value = ThemeMode.Dark },
-        new() { Label = "浅色主题", Value = ThemeMode.Light },
-        new() { Label = "跟随系统", Value = ThemeMode.System }
-    ];
+    /// <summary>设置里的主题下拉：深色 / 浅色 / 毛玻璃（不支持毛玻璃的系统只给前两档），默认深色。</summary>
+    public IReadOnlyList<OptionItem> ThemeOptions { get; } = BuildThemeOptions();
+
+    private static IReadOnlyList<OptionItem> BuildThemeOptions()
+    {
+        var list = new List<OptionItem>
+        {
+            new() { Label = "深色主题", Value = ThemeMode.Dark },
+            new() { Label = "浅色主题", Value = ThemeMode.Light },
+        };
+        if (GlassBrushScope.IsSupported)
+            list.Add(new OptionItem { Label = "毛玻璃主题", Value = ThemeMode.Glass });
+        return list;
+    }
 
     public IReadOnlyList<OptionItem> IconOptions { get; } =
     [
@@ -1497,14 +1511,6 @@ public partial class MainViewModel : ObservableObject
         Accent.Log = Log;
         Ptz.Log = Log;
         Zoom.Log = Log;
-        // 跟随系统时，系统明暗一变会换 ActualThemeVariant：标题栏的太阳/月亮跟着翻，桌面分区也重算
-        if (Application.Current is { } app)
-        {
-            app.ActualThemeVariantChanged += (_, _) =>
-            {
-                if (ThemeStore.IsSystem) IsDark = !ThemeStore.IsLight;
-            };
-        }
         // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
         foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
         _auth = MijiaAuth.LoadOrEmpty();
@@ -1759,14 +1765,6 @@ public partial class MainViewModel : ObservableObject
         else _ = RefreshOnDemandAsync(includeMetrics: false);
     }
 
-    partial void OnIsDarkChanged(bool value)
-    {
-        // 桌面分区底色跟着主题卡片色走，切主题要重算一次
-        DesktopHost.OnThemeChanged();
-        // 多设备曲线的配色盘分深浅两套，换主题后重算一遍让线色跟上卡面
-        if (ShowEnvTrend) RefreshTrendCards();
-    }
-
     partial void OnThemeModeChanged(ThemeMode value)
     {
         ThemeStore.Set(value);
@@ -1775,8 +1773,24 @@ public partial class MainViewModel : ObservableObject
             var variant = ThemeStore.CurrentVariant;
             if (app.RequestedThemeVariant != variant) app.RequestedThemeVariant = variant;
         }
-        // 跟随系统时立刻取一次系统明暗，标题栏图标不用等下次启动
-        IsDark = !ThemeStore.IsLight;
+        // 毛玻璃走深色底：桌面分区底色、多设备曲线配色跟着明暗重算一次
+        OnPropertyChanged(nameof(IsDarkTheme));
+        OnPropertyChanged(nameof(IsLightTheme));
+        OnPropertyChanged(nameof(IsGlassTheme));
+        DesktopHost.OnThemeChanged();
+        if (ShowEnvTrend) RefreshTrendCards();
+
+        var glass = value == ThemeMode.Glass;
+        if (glass)
+        {
+            // 系统「透明效果」开关可能刚被改过：重探一次，关着时挂不上磨砂就别把界面变透明
+            DesktopEmbed.RefreshSystemEffects();
+            if (!DesktopEmbed.SystemEffectsEnabled)
+                Log("系统透明效果已关闭，毛玻璃暂时不会生效");
+        }
+        if ((Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow is MainWindow main)
+            main.ApplyGlassMode();
+        Log(glass ? "已切换到毛玻璃主题" : value == ThemeMode.Light ? "已切换到浅色主题" : "已切换到深色主题");
     }
 
     partial void OnIconGlassChanged(bool value) => IconStyleStore.Set(value);
@@ -2447,13 +2461,17 @@ public partial class MainViewModel : ObservableObject
         // 不用等下一轮设备刷新才拆开。逐台分开设了，所以按「有没有哪台该拆」判断；
         // 跨房间的开关即使没开「按键独立」也按房间拆，同样要在这里补一次重绑
         var anySplitNow = _allDevices.Any(IsSplitOnScreen);
-        if (anySplitNow && ok > 0)
+        if (ok > 0)
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                RebuildVisibleDevices();
-                ApplyFilter();
-                RebuildHomeGroups();
+                if (anySplitNow)
+                {
+                    RebuildVisibleDevices();
+                    ApplyFilter();
+                    RebuildHomeGroups();
+                }
+                // 猫眼门锁 / 可视门铃是不是摄像头也取决于规格：统计卡与已经打开的监控大屏要跟着更新
                 UpdateStats();
             });
         }
@@ -4782,13 +4800,17 @@ public partial class MainViewModel : ObservableObject
         HasStatRoomTabs = StatRoomTabs.Count > 1;
     }
 
-    /// <summary>全屋灯光弹窗的房间页签灯标：只有灯光清单里表达「这间房还开着灯」，其余清单一律不标。</summary>
+    /// <summary>
+    /// 全屋灯光弹窗的房间页签灯标：只有灯光清单里表达「这间房还开着灯」，其余清单一律不标。
+    /// 「全部」页签代表整屋：只要任意房间有灯亮着就一起点亮。
+    /// </summary>
     private void SyncStatRoomTabLights()
     {
         var lights = _statListKind == StatListKind.Lights && _lightStateKnown;
         foreach (var tab in StatRoomTabs)
-            tab.HasLightOn = lights && !string.Equals(tab.Name, "全部", StringComparison.Ordinal)
-                             && _litRooms.Contains(tab.Name);
+            tab.HasLightOn = lights && (string.Equals(tab.Name, "全部", StringComparison.Ordinal)
+                                        ? _litRooms.Count > 0
+                                        : _litRooms.Contains(tab.Name));
     }
 
     /// <summary>
@@ -5851,8 +5873,13 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    /// <summary>标题栏快捷键只翻深色 / 浅色：跟随系统时按当前实际明暗翻到相反那档，三档完整选择留给设置页。</summary>
-    private void ToggleTheme() => ThemeMode = ThemeStore.IsLight ? ThemeMode.Dark : ThemeMode.Light;
+    /// <summary>标题栏主题钮 / T 键：深色 → 浅色 → 毛玻璃 三档循环；不支持毛玻璃的系统只在深浅之间翻。</summary>
+    private void ToggleTheme() => ThemeMode = ThemeMode switch
+    {
+        ThemeMode.Dark => ThemeMode.Light,
+        ThemeMode.Light when GlassBrushScope.IsSupported => ThemeMode.Glass,
+        _ => ThemeMode.Dark,
+    };
 
     [RelayCommand]
     private async Task RunSceneAsync(SceneCardItem? item)

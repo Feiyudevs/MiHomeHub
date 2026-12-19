@@ -142,7 +142,16 @@ public partial class MainViewModel
     /// </summary>
     public void ShowDemoCameraAlert()
     {
-        var cam = _allDevices.FirstOrDefault(x => x.IsCamera);
+        // 按「告警摄像头」勾选口径挑一台：只勾了某几台时测试提醒就弹勾中的那台，
+        // 不能拿设备表里排在最前面的摄像头（比如带镜头的家庭屏）凑数
+        var cameras = _allDevices.Where(d => d.IsCamera).ToList();
+        var cam = cameras.FirstOrDefault(IsCameraAlertAllowed);
+        if (cam is null && cameras.Count > 0)
+        {
+            // 勾了「都不提醒」，或勾中的摄像头已经不在设备表里：测试提醒和真实告警同一口径，不弹
+            Log("已没有勾选弹告警的摄像头，测试提醒未弹出");
+            return;
+        }
 
         // 测试提醒和真实告警走同一套：开着提示音就一并响一声
         if (CameraAlertSound) AlertSound.Play();

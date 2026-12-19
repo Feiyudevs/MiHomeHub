@@ -81,8 +81,6 @@ public partial class MainViewModel
 
         if (loaded == 0) return;
 
-        // 自检可能改过排期（跳过错过的、把循环推到未来），落一份回去
-        runner.Save();
         var missed = runner.Timers.Count(t => t.Missed);
         Log($"定时任务：已加载 {loaded} 条{(missed > 0 ? $"，{missed} 条已错过" : "")}；只在本软件运行时生效");
     }
@@ -299,7 +297,6 @@ public partial class MainViewModel
 
         var runner = EnsureTimerRunner();
         runner.Upsert(copy);
-        runner.Save();
         // 副本沿用原定时的自定义图标
         CustomIconStore.Copy(CustomIconStore.TimerScope, source.Id, CustomIconStore.TimerScope, copy.Id);
         RebuildTimerCards();
@@ -355,7 +352,6 @@ public partial class MainViewModel
         var timer = card.Timer;
         if (!runner.Toggle(timer, DateTimeOffset.Now)) return;
 
-        runner.Save();
         RebuildTimerCards();
     }
 
@@ -369,7 +365,6 @@ public partial class MainViewModel
     {
         var runner = EnsureTimerRunner();
         runner.Upsert(timer);
-        runner.Save();
         RebuildTimerCards();
         Log($"已保存定时「{timer.DisplayName}」：{HomeTimerSchedule.DescribeSchedule(timer)}，{HomeTimerSchedule.DescribeStatus(timer, DateTimeOffset.Now)}");
     }
@@ -378,7 +373,6 @@ public partial class MainViewModel
     {
         var runner = EnsureTimerRunner();
         runner.Remove(timer);
-        runner.Save();
         CustomIconStore.Clear(CustomIconStore.TimerScope, timer.Id);
         RebuildTimerCards();
         Log($"已删除定时「{timer.DisplayName}」");

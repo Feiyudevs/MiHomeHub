@@ -806,7 +806,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         OnPropertyChanged(nameof(HasCapabilities));
     }
 
-    /// <summary>把当前类型下填好的动作加入列表；设备动作同一台设备的同一个属性只保留最后一条。</summary>
+    /// <summary>把当前类型下填好的动作加入列表；同一台设备的同一个属性可以加多条（如开 → 关 → 开），按顺序执行。</summary>
     [RelayCommand]
     private void AddAction()
     {
@@ -872,14 +872,7 @@ public sealed partial class TimerEditorVm : ObservableObject
         var row = new TimerActionRow { Model = action };
         if (_editingRow is { } editing)
         {
-            // 编辑已有行：原位替换；设备动作改成和另一条重复时，先移除另一条
-            if (action.IsDevice)
-            {
-                var duplicate = Actions.FirstOrDefault(r =>
-                    !ReferenceEquals(r, editing) && r.Model.IsDevice && SameDeviceProp(r.Model, action));
-                if (duplicate != null) Actions.Remove(duplicate);
-            }
-
+            // 编辑已有行：原位替换，不影响其它行（同设备同属性也允许并存）
             var index = Actions.IndexOf(editing);
             if (index >= 0) Actions[index] = row;
             else Actions.Add(row);
@@ -888,24 +881,12 @@ public sealed partial class TimerEditorVm : ObservableObject
             IsEditingAction = false;
             DraftHint = "已保存修改";
         }
-        else if (action.IsDevice)
-        {
-            var same = Actions.FirstOrDefault(r => r.Model.IsDevice && SameDeviceProp(r.Model, action));
-            if (same != null)
-            {
-                Actions[Actions.IndexOf(same)] = row;
-                DraftHint = "同一台设备的同一个属性只保留最后一条，已替换";
-            }
-            else
-            {
-                Actions.Add(row);
-                DraftHint = "已加入，可继续给别的设备或属性添加";
-            }
-        }
         else
         {
             Actions.Add(row);
-            DraftHint = action.IsDelay ? "已加入延时，可继续添加动作" : "已加入场景动作，可继续添加";
+            DraftHint = action.IsDelay ? "已加入延时，可继续添加动作"
+                : action.IsScene ? "已加入场景动作，可继续添加"
+                : "已加入，可继续添加动作";
         }
 
         // 值回到默认，方便接着加同设备的下一个属性
@@ -917,10 +898,6 @@ public sealed partial class TimerEditorVm : ObservableObject
             _filling = false;
         }
     }
-
-    private static bool SameDeviceProp(HomeTimerAction a, HomeTimerAction b) =>
-        string.Equals(a.Did, b.Did, StringComparison.Ordinal) &&
-        a.Siid == b.Siid && a.Piid == b.Piid;
 
     [RelayCommand]
     private void RemoveAction(TimerActionRow? row)

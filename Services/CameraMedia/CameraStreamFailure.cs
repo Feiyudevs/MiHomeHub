@@ -273,11 +273,6 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             || lower.Contains("account.xiaomi.com") || lower.Contains("/device/devicepass"))
             return CameraStreamFaultKind.CloudBlocked;
 
-        // 老固件（TUTK / legacy）只在局域网里应答：外网无论打洞还是中继都到不了它
-        if (lower.Contains("tutk: lan only") || lower.Contains("xiaomi/legacy") ||
-            lower.Contains("legacy: ") || lower.Contains("vendor=tutk"))
-            return CameraStreamFaultKind.LocalOnly;
-
         // TUTK 远程：目录、会合、打洞、中继各自失败原因不同，不能一律算成只支持局域网。
         if (lower.Contains("tutk: remote"))
         {
@@ -286,6 +281,12 @@ public readonly record struct CameraStreamFailure(CameraStreamFailureKind Kind, 
             if (lower.Contains("offline") || lower.Contains("asleep")) return CameraStreamFaultKind.CloudOffline;
             return CameraStreamFaultKind.Remote;
         }
+
+        // 老固件（TUTK / legacy）只在局域网里应答：外网无论打洞还是中继都到不了它；
+        // TUTK 远程已在上方单独分流，其余 tutk: 报错仍按局域网通道处理，不触发换路。
+        if (lower.Contains("tutk:") || lower.Contains("xiaomi/legacy") ||
+            lower.Contains("legacy: ") || lower.Contains("vendor=tutk"))
+            return CameraStreamFaultKind.LocalOnly;
 
         // 会话已经建到摄像机，它却没往里推流：电池机在休眠，或另一路客户端占着会话。
         // 这几句都出现在「链路已经通了」之后，不能当成网络连不上。

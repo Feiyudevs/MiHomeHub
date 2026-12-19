@@ -276,6 +276,17 @@ internal sealed class GlassBackdropHost : IDisposable
         // 弹窗无 owner 时宿主保持独立顶层窗，靠 owner 的 WndProc + 看门狗同步显隐与 Z 序。
         EnsureWindow(groupOwner);
         if (_hwnd == nint.Zero) return false;
+        // ⚠️ 每次同步都核对宿主和 owner 是否还在同一个 owned 组：owner 的 GWL_HWNDPARENT 可能在
+        // 建宿主之后才定稿 —— Avalonia 为了任务栏按钮会先把主窗临时挂到一个隐藏 owner
+        // （ShowInTaskbar=false），150ms 后才解绑回无主。宿主若正好在这段临时态里创建，就永久
+        // 留在隐藏 owner 组里：主窗激活 / 系统重排 Z 序时两扇窗各在各组，宿主会翻到主窗上面
+        // （只剩一块模糊）或采样被重排清掉（能看穿但不模糊）。不一致就重绑并立刻压回主窗下面。
+        var ownerRebound = false;
+        if (!_desktopLayer)
+        {
+            var hostOwner = Win32.GetWindowLongPtrW(_hwnd, Win32.GWL_HWNDPARENT);
+            if (hostOwner != groupOwner) ownerRebound = RebindGroupOwner(groupOwner);
+        }
 
         var margin = (int)Math.Round(_marginDip * scale);
         _marginPx = margin;
@@ -312,8 +323,10 @@ internal sealed class GlassBackdropHost : IDisposable
             && curRect.Left == wantX && curRect.Top == wantY
             && curRect.Right - curRect.Left == wantW
             && curRect.Bottom - curRect.Top == wantH;
+        // 几何没变但 Z 序被翻到 owner 上面（宿主盖住内容）也要重钉；桌面分区仍走自己的落位逻辑。
+        var zFix = !_desktopLayer && Win32.GetWindow(owner, Win32.GW_HWNDNEXT) != _hwnd;
 
-        if (wasHidden || !geomSame)
+        if (wasHidden || !geomSame || ownerRebound || zFix)
         {
             // 弹窗宿主：owner 正下方，跟它一起进退。
             // 桌面分区宿主：全部卡片之下的锚点正下方（见 InsertAfterOf）——宿主背后只允许是壁纸。
@@ -399,6 +412,7 @@ internal sealed class GlassBackdropHost : IDisposable
         // 放在最后：此时合成层已按新尺寸/参数挂好，重采才是对最终矩形采的
         if (ShadowOnly) return true;
         if (wasHidden) RefreshBackdropSampling("resync");
+        else if (ownerRebound || zFix) ReassertHostBackdropBrush();
         LogMaterialMode();
         return true;
     }
@@ -1270,6 +1284,16 @@ internal sealed class GlassBackdropHost : IDisposable
     /// owner 的 Z 序被外部改过（分区每 50ms 一次的压底、拖拽抬升）之后必须调一次，
     /// 否则宿主会翻到面板上面 —— 那块投影就画到卡片自己身上了。
     /// </summary>
+    /// <summary>
+    /// owner 被别的窗口盖住后再点回来时调：系统只把 owner 提到最上，无 owner 链的宿主可能留在
+    /// 对方下面，透明主窗叠在别人窗口上的那块就会透出别人的画面。这里重开一次熔断并强制重钉。
+    /// </summary>
+    internal void RepinAfterOwnerActivate()
+    {
+        ResetRepinGuard();
+        RepinBehindOwner();
+    }
+
     internal void RepinBehindOwner()
     {
         if (_unified) { DesktopGlassLayer.Instance.EnsureZOrder(); return; }

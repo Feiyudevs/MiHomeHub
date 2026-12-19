@@ -334,8 +334,8 @@ public static class CameraGo2Rtc
 
     /// <summary>内置版本号，改资源时同步改这里，旧 exe 会被替换。</summary>
     private static readonly string Version = OperatingSystem.IsMacOS()
-        ? "1.9.15-x6a-audio2-talk3-cloud11-zoom1-v6lan1-ptzaim1-hub1"
-        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud14-zoom1-v6lan1-ptzaim1-hub1";
+        ? "1.9.15-x6a-audio2-talk3-cloud12-zoom1-v6lan1-ptzaim1-hub1"
+        : "1.9.15-x6a-audio1-ptz1-talk3-sd4-cloud15-zoom1-v6lan1-ptzaim1-hub1";
 
     private static string VersionStamp => Version;
 

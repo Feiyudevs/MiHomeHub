@@ -5,6 +5,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform;
 using MiHomeHub.Services.Windows;
 
 namespace MiHomeHub.Services;
@@ -234,9 +235,8 @@ internal static class PopupPlacement
     /// <summary>
     /// 把窗摆回用户上次拖到的自定义落点（物理像素）。落点按所选角落对齐：底角存的是底边，
     /// 顶角存的是顶边——下次卡片高度不一样时，贴边那一侧不动，新卡片仍从这条基准往上叠。
-    /// 落点已经不在任何一块屏上（显示器拔了 / 换过位置、缩放大变）就返回 false，
-    /// 让调用方回落到角落摆放；仍在屏内时夹进那块屏的工作区，不会半个窗挂到屏外面。
-    /// </summary>
+    /// 不限制位置：拖到哪就放回哪，哪怕压到屏幕边、跨到副屏或半截在屏外也照原样还原；
+    /// 只有整扇窗已经完全不在任何一块屏里（显示器拔了 / 分辨率大变）才返回 false 回落角落摆放。</summary>
     public static bool PlaceSavedPosition(Window win, double widthDip, double heightDip)
     {
         if (AppSettingsStore.CameraAlertPosX < 0 || AppSettingsStore.CameraAlertPosY < 0) return false;
@@ -256,10 +256,7 @@ internal static class PopupPlacement
         // 底边基准：存的是底边，还原成顶边；顶角基准直接就是顶边
         var originY = bottom ? savedY - h : savedY;
 
-        var screen = screens.ScreenFromPoint(new PixelPoint(savedX, originY))
-                     ?? screens.ScreenFromPoint(new PixelPoint(savedX, savedY))
-                     ?? screens.ScreenFromWindow(win)
-                     ?? screens.Primary;
+        var screen = NearestScreen(screens, new PixelPoint(savedX, originY)) ?? screens.Primary;
         if (screen == null) return false;
 
         scale = screen.Scaling > 0 ? screen.Scaling : scale;
@@ -267,15 +264,48 @@ internal static class PopupPlacement
         // 缩放可能和拖动时不一样：宽高按屏缩放重算一次
         w = (int)Math.Ceiling(Math.Max(1, widthDip) * scale);
         h = (int)Math.Ceiling(Math.Max(1, heightDip) * scale);
-        var wa = screen.WorkingArea;
+        originY = bottom ? savedY - h : savedY;
 
-        var x = Math.Clamp(savedX, wa.X, Math.Max(wa.X, wa.Right - w));
-        var y = Math.Clamp(originY, wa.Y, Math.Max(wa.Y, wa.Bottom - h));
+        // 还和任意一块屏有交集就原样放回（贴边 / 半截在屏外 / 跨屏都不挪；屏列表为空时也不判失效）
+        var visible = screens.All.Count == 0;
+        foreach (var s in screens.All)
+        {
+            var b = s.Bounds;
+            if (savedX + w > b.X && savedX < b.Right && originY + h > b.Y && originY < b.Bottom)
+            {
+                visible = true;
+                break;
+            }
+        }
+        if (!visible) return false;
 
-        win.Position = new PixelPoint(x, y);
+        win.Position = new PixelPoint(savedX, originY);
         DesktopLog.Write($"[popup] {win.GetType().Name} saved ref=({savedX},{savedY}) bottom={bottom} " +
-                         $"size={w}x{h} scale={scale:F2} wa={wa} → ({x},{y})");
+                         $"size={w}x{h} scale={scale:F2} wa={screen.WorkingArea} → ({savedX},{originY})");
         return true;
+    }
+
+    /// <summary>离点最近的一块屏：点在所有屏外（半截拖出屏幕 / 负坐标）时也不会直接判成「没屏」。</summary>
+    private static Screen? NearestScreen(Screens screens, PixelPoint point)
+    {
+        var hit = screens.ScreenFromPoint(point);
+        if (hit != null) return hit;
+
+        Screen? best = null;
+        long bestDist = long.MaxValue;
+        foreach (var s in screens.All)
+        {
+            var b = s.Bounds;
+            long dx = point.X < b.X ? b.X - point.X : point.X >= b.Right ? point.X - b.Right + 1 : 0;
+            long dy = point.Y < b.Y ? b.Y - point.Y : point.Y >= b.Bottom ? point.Y - b.Bottom + 1 : 0;
+            var d = dx * dx + dy * dy;
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = s;
+            }
+        }
+        return best ?? screens.Primary;
     }
 
     /// <summary>
@@ -299,7 +329,8 @@ internal static class PopupPlacement
     public static (PixelRect WorkArea, double Scale) WorkAreaAt(Window win, PixelPoint point)
     {
         var screens = ScreensOf(win);
-        var screen = screens?.ScreenFromPoint(point) ?? screens?.Primary;
+        // 自定义落点不再夹回屏内：窗可能半截在屏外，位置点落在所有屏外时取最近的那块屏
+        var screen = screens is null ? null : NearestScreen(screens, point);
         var scale = screen is { Scaling: > 0 } ? screen.Scaling : win.RenderScaling;
         return (screen?.WorkingArea ?? new PixelRect(0, 0, 1920, 1080), scale > 0 ? scale : 1);
     }
