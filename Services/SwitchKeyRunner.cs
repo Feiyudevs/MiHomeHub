@@ -124,8 +124,8 @@ public static class SwitchKeyRunner
         if (scene.Raw?["scene_condition"] is not JsonObject group) return true;
         if (group["conditions"] is not JsonArray conditions || conditions.Count == 0) return true;
 
-        // express：0/1 = 全部满足（且），2 = 任一满足（或）
-        var or = (int?)group["express"] == 2;
+        // express：0 = 全部满足（且），1 = 任一满足（或）；2 是本应用旧写法，按「或」兼容
+        var or = (int?)group["express"] is 1 or 2;
 
         var pending = new List<(object? Expected, (string Did, int Siid, int Piid) Target)>();
 

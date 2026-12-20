@@ -1567,7 +1567,7 @@ public static class CameraGo2Rtc
             root["devices"] = devices;
             root["models"] = models;
 
-            File.WriteAllText(QualityFile, root.ToJsonString(), new UTF8Encoding(false));
+            JsonFile.WriteAllText(QualityFile, root.ToJsonString());
         }
         catch
         {

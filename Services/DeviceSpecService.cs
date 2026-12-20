@@ -66,6 +66,38 @@ public static class DeviceSpecService
         return task;
     }
 
+    /// <summary>
+    /// 按公开规格类型直接取一份规格（没有绑定具体设备）：拍照识别出型号后反查规格用。
+    /// 同样进缓存，和真实设备共用 LRU；只是多一个 "miot|" 前缀，避免和按设备的缓存键撞上。
+    /// </summary>
+    public static Task<DeviceSpec?> GetByPublicTypeAsync(string specType)
+    {
+        var type = (specType ?? "").Trim();
+        if (type.Length == 0) return Task.FromResult<DeviceSpec?>(null);
+        var key = "miot|" + type;
+        var task = Cache.GetOrAdd(key, _ => new Lazy<Task<DeviceSpec?>>(() => FetchPublicTypeAsync(type))).Value;
+        TouchSpecLru(key);
+        return task;
+    }
+
+    private static async Task<DeviceSpec?> FetchPublicTypeAsync(string type)
+    {
+        try
+        {
+            var url = "https://miot-spec.org/miot-spec-v2/instance?type=" + Uri.EscapeDataString(type);
+            var json = await Http.GetStringAsync(url).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var spec = ParseRoot(doc.RootElement);
+            if (spec.Valid) return spec;
+        }
+        catch
+        {
+            // 404 / 网络失败按查不到处理
+        }
+        Cache.TryRemove("miot|" + type, out _);
+        return null;
+    }
+
     /// <summary>清空全部规格缓存；退出登录时调用，避免跨会话残留 DeviceSpec 对象。</summary>
     public static void Clear()
     {

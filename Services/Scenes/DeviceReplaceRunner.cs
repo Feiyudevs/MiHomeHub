@@ -319,7 +319,7 @@ public sealed class DeviceReplaceRunner
     }
 
     private static void WriteBackupFile(string path, DeviceReplaceBackup backup)
-        => File.WriteAllText(path, JsonSerializer.Serialize(backup, BackupJson));
+        => JsonFile.WriteAllText(path, JsonSerializer.Serialize(backup, BackupJson));
 
     private static DeviceReplaceBackup? ReadBackup(string path)
     {

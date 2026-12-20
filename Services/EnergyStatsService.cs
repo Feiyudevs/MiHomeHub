@@ -331,7 +331,7 @@ public static class EnergyStatsService
         KeyByModel[model] = key;
         try
         {
-            File.WriteAllText(KeyFile, JsonSerializer.Serialize(KeyByModel));
+            JsonFile.WriteAllText(KeyFile, JsonSerializer.Serialize(KeyByModel));
         }
         catch
         {

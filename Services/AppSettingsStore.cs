@@ -101,10 +101,10 @@ public static class AppSettingsStore
     public static bool DeveloperMode { get; private set; }
 
     /// <summary>
-    /// 开发模式入口总开关：暂时关闭，第三方与 3D Home 照常显示、版本号连点不生效；
-    /// 以后再打开时把它改回 true 即可。
+    /// 开发模式入口总开关：第三方、3D Home 与 AI 小爱管家等入口默认隐藏，
+    /// 关于页版本号连点 5 次开启开发模式后才显示。
     /// </summary>
-    public const bool DeveloperModeEntryEnabled = false;
+    public const bool DeveloperModeEntryEnabled = true;
 
     /// <summary>
     /// 「一键智能排序」优先排在哪块屏：存那块屏的签名（设备名 + 边界）。
@@ -2461,18 +2461,7 @@ public static class AppSettingsStore
             curtainTravel = _curtainTravel
         });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写入失败不影响本次运行
-            }
-        });
+        _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }
 }
 

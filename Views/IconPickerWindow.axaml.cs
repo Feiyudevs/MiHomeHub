@@ -93,6 +93,13 @@ public partial class IconPickerWindow : Window
             _vm.SelectBuiltin(option);
     }
 
+    /// <summary>「已下载」页的格子：交给视图模型更新预览与高亮。</summary>
+    private void OnDownloadedClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: DownloadedIconOption option })
+            _vm.SelectDownloaded(option);
+    }
+
     /// <summary>SVG 素材站链接：用系统默认浏览器打开，失败就写进弹窗状态行。</summary>
     private void OnSvgSiteClick(object? sender, PointerPressedEventArgs e)
     {

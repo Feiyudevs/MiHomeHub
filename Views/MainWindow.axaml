@@ -300,6 +300,19 @@
                 </StackPanel>
             </Border>
             <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+<!-- AI 入口：品牌紫胶囊，排在 3D Home 左侧；点开独立面板，Ctrl+K 同效 -->
+                <Button Classes="AiEntry" Margin="0,0,8,0"
+                        IsVisible="{Binding DeveloperEntriesVisible}"
+                        Command="{Binding OpenAiChatCommand}" ToolTip.Tip="AI 小爱管家 · Ctrl+K">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Path Width="13" Height="13" Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              VerticalAlignment="Center"
+                              Data="M12 1.6 C12.9 7.7 16.3 11.1 22.4 12 C16.3 12.9 12.9 16.3 12 22.4 C11.1 16.3 7.7 12.9 1.6 12 C7.7 11.1 11.1 7.7 12 1.6 Z" />
+                        <TextBlock Text="AI 小爱管家" />
+                        <TextBlock Text="开发模式" FontSize="9.5" Opacity="0.62" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <!-- 3D 户型入口：图标 + 「3D Home」文字胶囊，与音箱胶囊同族，
                      比纯图标钮更好认；主色只落在房子图标上，悬停再提亮文字 -->
                 <Button Classes="Home3DCapsule" Margin="0,0,6,0" Click="OnOpenFloorPlan"

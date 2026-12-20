@@ -1232,8 +1232,7 @@ public sealed class MinaClient : IDisposable
             var json = JsonSerializer.Serialize(token, new JsonSerializerOptions { WriteIndented = true });
             var protectedText = DpapiStore.Protect(json);
             if (string.IsNullOrEmpty(protectedText)) return;
-            Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(TokenPath, protectedText);
+            JsonFile.WriteAllText(TokenPath, protectedText);
         }
         catch
         {

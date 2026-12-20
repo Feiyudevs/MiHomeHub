@@ -46,6 +46,12 @@ public static class CameraPlayerHost
 
     public static bool IsOpenFor(string? did) => did is { Length: > 0 } && Windows.ContainsKey(did);
 
+    /// <summary>这台摄像头已经开着的独立窗对应的播放视图模型；没开或挂着回看时返回 null。</summary>
+    public static CameraPlayerVm? FindPlayer(string? did) =>
+        did is { Length: > 0 } && Windows.TryGetValue(did, out var window)
+            ? window.DataContext as CameraPlayerVm
+            : null;
+
     public static int Count => Windows.Count;
 
     /// <summary>

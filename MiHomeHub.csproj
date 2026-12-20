@@ -153,6 +153,8 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <!-- AI 数据（对话 / 绘图 / 语音配置、会话存档与会话图片）统一落 data\ai.db；自带原生 SQLite，免装服务 -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- 摄像头声音：G.711 解码后的 PCM 直接推给 Windows 音频输出，不依赖系统外置播放器 -->
     <PackageReference Include="NAudio" Version="2.2.1" />
     <!-- 新款摄像机（米家智能摄像机 3）的音轨是 Opus：用纯 C# 的 Concentus 解，不带任何原生库，不用 ffmpeg -->

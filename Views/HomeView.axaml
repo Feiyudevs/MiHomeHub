@@ -1387,11 +1387,11 @@
                     </StackPanel>
                     <Button Grid.Column="1" Classes="BtnGhost" Content="更多"
                         Height="28" Padding="12,0" FontSize="12" VerticalAlignment="Center"
-                        IsVisible="{Binding HasScenes}" ToolTip.Tip="查看全部场景"
+                        IsVisible="{Binding HasHomeScenes}" ToolTip.Tip="查看全部场景"
                         Click="OnGotoScenes" />
                 </Grid>
-                <ItemsControl ItemsSource="{Binding SceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}"
-                          IsVisible="{Binding HasScenes}">
+                <ItemsControl ItemsSource="{Binding HomeSceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}"
+                          IsVisible="{Binding HasHomeScenes}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <ctl:AdaptiveGridPanel MinItemWidth="220" Spacing="0" MaxRows="2" />
@@ -1423,12 +1423,12 @@
                 </StackPanel>
                 <Button Grid.Column="1" Classes="BtnGhost" Content="更多"
                     Height="28" Padding="12,0" FontSize="12" VerticalAlignment="Center"
-                    IsVisible="{Binding HasScenes}" ToolTip.Tip="查看全部场景"
+                    IsVisible="{Binding HasHomeScenes}" ToolTip.Tip="查看全部场景"
                     Click="OnGotoScenes" />
             </Grid>
             <!-- 默认只显示一行，其余场景进场景页查看 -->
-            <ItemsControl ItemsSource="{Binding SceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}"
-                      IsVisible="{Binding HasScenes}">
+            <ItemsControl ItemsSource="{Binding HomeSceneItems}" ItemTemplate="{StaticResource SceneMiniTemplate}"
+                      IsVisible="{Binding HasHomeScenes}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <ctl:AdaptiveGridPanel MinItemWidth="220" Spacing="0" MaxRows="1" />

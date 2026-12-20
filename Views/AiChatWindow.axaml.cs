@@ -1,0 +1,935 @@
+// Copyright (C) 2026 Feiyu
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using MiHomeHub.Controls;
+using MiHomeHub.Services;
+using MiHomeHub.ViewModels;
+
+namespace MiHomeHub.Views;
+
+/// <summary>
+/// AI 面板的窗口壳：内容全部由 <see cref="AiChatVm"/> 驱动，
+/// 这里只负责摆放、拖拽、把新消息滚到底、回车发送与 Esc 收起。
+/// </summary>
+public partial class AiChatWindow : Window
+{
+    private const string MaxData = "M0,0 L10,0 L10,10 L0,10 Z";
+    private const string RestoreData = "M0,3 L7,3 L7,10 L0,10 Z M3,3 L3,0 L10,0 L10,7 L7,7";
+
+    /// <summary>上次拖到哪儿；存盘，跨重启也接着用。</summary>
+    private static PixelPoint? _lastPosition;
+
+    /// <summary>上次的窗口尺寸，留到首次显示前再套（那时候屏幕信息才一定拿得到）。</summary>
+    private Size? _savedSize;
+
+    private readonly AiChatVm _vm;
+    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+
+    /// <summary>模板里的标题栏：双击它等于最大化 / 还原。</summary>
+    private Panel? _titleBar;
+
+    public AiChatWindow(AiChatVm vm)
+    {
+        InitializeComponent();
+        _vm = vm;
+        DataContext = vm;
+
+        // 看大图的缩放 + 平移：用一个显式矩阵，避免 TransformGroup 的位移被一起缩放导致轴心漂移
+        LightboxImage.RenderTransform = _lightboxTransform;
+
+        // 要在首次 Show 前套上图标：任务栏按钮建好后再换会留下空白
+        WindowIconHelper.Apply(this);
+        vm.Messages.CollectionChanged += OnMessagesChanged;
+        vm.Streamed += ScrollToEnd;
+        vm.CloseRequested += Close;
+        vm.SpeechHintNudge += OnSpeechHintNudge;
+        vm.VisionHintNudge += OnVisionHintNudge;
+        vm.FocusInputRequested += OnFocusInputRequested;
+        vm.Draw.SaveAsRequested += OnDrawSaveAs;
+        vm.ImagePreviewRequested += OnIconImagePreview;
+        vm.IconSaveAsRequested += OnIconSaveAs;
+        vm.PropertyChanged += OnVmPropertyChanged;
+        // 右键「粘贴」和 Ctrl+V 都会先抛这个事件：剪贴板里是图就拦下来挂成待发图
+        InputBox.PastingFromClipboard += OnInputPasting;
+        // 绘图提示词框同理：粘进来的是图就挂成参考图，纯文本照旧交给输入框
+        DrawPromptBox.PastingFromClipboard += OnDrawInputPasting;
+        // 麦克风：轻点切换录制 / 停止；按住说话，松开结束
+        _ = new MicPressGesture(
+            MicButton,
+            () => _vm.IsDictating,
+            () => _vm.StartDictationCommand.Execute(null),
+            () => _vm.StopDictationCommand.Execute(null));
+        Opened += (_, _) =>
+        {
+            HookTitleBar();
+            UpdateMaxGlyph();
+            InputBox.Focus();
+        };
+        _saveTimer.Tick += (_, _) =>
+        {
+            _saveTimer.Stop();
+            SavePanelState();
+        };
+        PositionChanged += (_, e) =>
+        {
+            if (WindowState != WindowState.Normal) return;
+            _lastPosition = e.Point;
+            RestartSaveTimer();
+        };
+        SizeChanged += (_, _) =>
+        {
+            if (WindowState == WindowState.Normal) RestartSaveTimer();
+        };
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(AiChatVm.IsPinned)) return;
+            RestartSaveTimer();
+        };
+        Closed += (_, _) =>
+        {
+            vm.Messages.CollectionChanged -= OnMessagesChanged;
+            vm.Streamed -= ScrollToEnd;
+            vm.CloseRequested -= Close;
+            vm.SpeechHintNudge -= OnSpeechHintNudge;
+            vm.VisionHintNudge -= OnVisionHintNudge;
+            vm.FocusInputRequested -= OnFocusInputRequested;
+            vm.Draw.SaveAsRequested -= OnDrawSaveAs;
+            vm.ImagePreviewRequested -= OnIconImagePreview;
+            vm.IconSaveAsRequested -= OnIconSaveAs;
+            vm.PropertyChanged -= OnVmPropertyChanged;
+
+            if (_titleBar is not null) _titleBar.DoubleTapped -= OnTitleBarDoubleTapped;
+
+            // 收起面板时退出记录页：下次打开回到对话，而不是停在记录列表
+            if (vm.IsHistoryOpen) vm.IsHistoryOpen = false;
+
+            CloseLightbox();
+            vm.PersistNow();
+            SavePanelState();
+        };
+
+        // 最大化 / 还原时换字形，窗口状态从系统改（Win+↑、任务栏菜单）也要跟上
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == WindowStateProperty) UpdateMaxGlyph();
+        };
+
+        // 独立窗口不继承主窗口的主题，自己跟一份；主界面切浅色/深色时同步
+        if (Application.Current is { } app)
+        {
+            RequestedThemeVariant = app.ActualThemeVariant;
+            app.ActualThemeVariantChanged += (_, _) => RequestedThemeVariant = app.ActualThemeVariant;
+        }
+
+        var state = LoadPanelState();
+        _lastPosition ??= state.Pos;
+        _savedSize = state.Size;
+        if (state.Pin is { } pin) vm.IsPinned = pin;
+    }
+
+    private void RestartSaveTimer()
+    {
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    /// <summary>
+    /// 拖到哪儿开哪儿；第一次打开放在屏幕右下角的工作区里，不跟主窗口绑死。
+    /// 独立顶层窗：不挂 Owner，单独最小化 / 最大化，任务栏有自己的一格。
+    /// </summary>
+    public void ShowPanel()
+    {
+        if (Application.Current is { } app) RequestedThemeVariant = app.ActualThemeVariant;
+
+        // 从任务栏或主界面入口再次唤出：先还原，再拿到前台
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+        if (!IsVisible)
+        {
+            if (_savedSize is { } size)
+            {
+                ApplySavedSize(size);
+                _savedSize = null;
+            }
+
+            Position = ResolveStartPosition();
+            Show();
+        }
+
+        Activate();
+        InputBox.Focus();
+    }
+
+    /// <summary>存档的窗口尺寸按当前屏幕可用区夹一次，换了小屏也不会整窗落在屏幕外。</summary>
+    private void ApplySavedSize(Size size)
+    {
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var scale = screen is { Scaling: > 0 } ? screen.Scaling : 1;
+        var maxW = screen is null ? 1280 : screen.WorkingArea.Width / scale - 24;
+        var maxH = screen is null ? 900 : screen.WorkingArea.Height / scale - 24;
+
+        Width = Math.Clamp(size.Width, MinWidth, Math.Max(MinWidth, maxW));
+        Height = Math.Clamp(size.Height, MinHeight, Math.Max(MinHeight, maxH));
+    }
+
+    private PixelPoint ResolveStartPosition()
+    {
+        if (_lastPosition is { } saved && Screens.ScreenFromPoint(saved) is { } savedScreen)
+        {
+            var area = savedScreen.WorkingArea;
+            return new PixelPoint(
+                Math.Clamp(saved.X, area.X, area.X + Math.Max(0, area.Width - (int)Width)),
+                Math.Clamp(saved.Y, area.Y, area.Y + Math.Max(0, area.Height - (int)Height)));
+        }
+
+        var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
+        var work = screen?.WorkingArea ?? new PixelRect(0, 0, 1280, 800);
+        return new PixelPoint(
+            Math.Max(work.X, work.Right - (int)Width - 48),
+            Math.Max(work.Y, work.Bottom - (int)Height - 72));
+    }
+
+    private const string PanelStateMetaKey = "ai.panel_state";
+
+    private void SavePanelState()
+    {
+        // 最大化 / 最小化时的几何不是用户想要的常态，不覆盖上次的常态位置和尺寸
+        if (WindowState != WindowState.Normal) return;
+        if (_lastPosition is not { } p) return;
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+
+        var pin = _vm.IsPinned ? "true" : "false";
+        var w = (int)Math.Round(ClientSize.Width);
+        var h = (int)Math.Round(ClientSize.Height);
+        // 位置存不下不是大事，下次回默认位
+        AiDatabase.TrySetMeta(PanelStateMetaKey, $"{{\"x\":{p.X},\"y\":{p.Y},\"w\":{w},\"h\":{h},\"pin\":{pin}}}");
+    }
+
+    private static (PixelPoint? Pos, Size? Size, bool? Pin) LoadPanelState()
+    {
+        try
+        {
+            var text = AiDatabase.TryGetMeta(PanelStateMetaKey);
+            if (string.IsNullOrEmpty(text)) return (null, null, null);
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (null, null, null);
+
+            PixelPoint? pos = null;
+            if (doc.RootElement.TryGetProperty("x", out var x) && doc.RootElement.TryGetProperty("y", out var y))
+                pos = new PixelPoint(x.GetInt32(), y.GetInt32());
+
+            Size? size = null;
+            if (doc.RootElement.TryGetProperty("w", out var w) && doc.RootElement.TryGetProperty("h", out var h))
+            {
+                var sw = w.GetInt32();
+                var sh = h.GetInt32();
+                if (sw > 0 && sh > 0) size = new Size(sw, sh);
+            }
+
+            bool? pin = doc.RootElement.TryGetProperty("pin", out var p)
+                        && p.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? p.GetBoolean()
+                : null;
+
+            return (pos, size, pin);
+        }
+        catch
+        {
+            // 文件坏了就当没存过
+        }
+
+        return (null, null, null);
+    }
+
+    private void HookTitleBar()
+    {
+        if (_titleBar is not null) return;
+        _titleBar = Shell.GetVisualDescendants().OfType<Panel>().FirstOrDefault(p => p.Name == "DialogHeader");
+        if (_titleBar is null) return;
+
+        _titleBar.DoubleTapped += OnTitleBarDoubleTapped;
+    }
+
+    private void OnTitleBarDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        // 标题栏上压着按钮 / 下拉时不抢双击
+        if (e.Source is Visual source &&
+            (source is Button || source.GetVisualAncestors().OfType<Button>().Any())) return;
+
+        ToggleMaximize();
+    }
+
+    private void UpdateMaxGlyph()
+    {
+        if (MaxGlyph is null) return;
+        MaxGlyph.Data = Geometry.Parse(WindowState == WindowState.Maximized ? RestoreData : MaxData);
+    }
+
+    private void ToggleMaximize()
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        UpdateMaxGlyph();
+    }
+
+    private void OnMinimizeClick(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void OnToggleMaximizeClick(object? sender, RoutedEventArgs e) => ToggleMaximize();
+
+    private void OnMessagesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => Shell.ScrollBodyToEnd();
+
+    /// <summary>记录整行点击：在当前对话框里打开这段历史；右侧归档 / 删除钮自己吃点击，不重复触发。</summary>
+    private void OnHistoryRowTapped(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: AiSessionItem item }) return;
+        if (e.Source is Visual source && source.GetVisualAncestors().OfType<Button>().Any()) return;
+        _vm.OpenSessionCommand.Execute(item);
+    }
+
+    /// <summary>点历史侧栏左边的暗底就收起侧栏。</summary>
+    private void OnHistoryScrimTapped(object? sender, TappedEventArgs e)
+    {
+        e.Handled = true;
+        if (_vm.IsHistoryOpen) _vm.ToggleHistoryCommand.Execute(null);
+    }
+
+    /// <summary>
+    /// 记录页开着时输入框被整页盖住：把焦点挪到返回钮，别让用户对着看不见的输入框继续打字；
+    /// 收起来再还回输入框。
+    /// </summary>
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AiChatVm.ShowArchived))
+        {
+            // 换分栏回到列表顶部，别把上一栏的滚动位置带过去
+            Dispatcher.UIThread.Post(() => HistScroll.Offset = default, DispatcherPriority.Loaded);
+            return;
+        }
+
+        if (e.PropertyName == nameof(AiChatVm.IsDrawMode))
+        {
+            // 切页把焦点带到对应的输入框：对话是聊天框，绘图是提示词
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    if (_vm.IsDrawMode) DrawPromptBox.Focus();
+                    else InputBox.Focus();
+                },
+                DispatcherPriority.Loaded);
+            return;
+        }
+
+        if (e.PropertyName != nameof(AiChatVm.IsHistoryOpen)) return;
+
+        Dispatcher.UIThread.Post(
+            () =>
+            {
+                if (_vm.IsHistoryOpen)
+                {
+                    HistScroll.Offset = default;
+                    HistPage.Focus();
+                }
+                else
+                {
+                    InputBox.Focus();
+                }
+            },
+            DispatcherPriority.Loaded);
+    }
+
+    private void OnSpeechHintNudge() => ShakeHint(SpeechHintBar);
+
+    /// <summary>气泡的「编辑」把话塞进输入框之后，光标跟过去。</summary>
+    private void OnFocusInputRequested()
+        => Dispatcher.UIThread.Post(() => InputBox.Focus(), DispatcherPriority.Loaded);
+
+    private void OnVisionHintNudge() => ShakeHint(VisionHintBar);
+
+    /// <summary>左右抖一下：提醒看底部那行，不再往对话里刷一条重复的红字。</summary>
+    private static void ShakeHint(Visual target)
+    {
+        var tx = new TranslateTransform();
+        target.RenderTransform = tx;
+        var steps = new[] { -6.0, 6, -5, 4, -2, 0 };
+        var i = 0;
+        DispatcherTimer.Run(() =>
+        {
+            tx.X = steps[i++];
+            return i < steps.Length;
+        }, TimeSpan.FromMilliseconds(45));
+    }
+
+    private void ScrollToEnd() => Shell.ScrollBodyToEnd();
+
+    /// <summary>回车发送；Shift+Enter 留给输入框自己换行。</summary>
+    private void OnInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) return;
+        e.Handled = true;
+        _vm.SendCommand.Execute(null);
+    }
+
+    /// <summary>放行一次文本粘贴：确认剪贴板里没图后，把这次粘贴原样还给输入框用。</summary>
+    private bool _pastingPlainText;
+
+    // ==================== 看大图 ====================
+
+    /// <summary>看大图时由这里解码出来的位图；关掉时要释放。绘图结果那张归结果自己管，不在这里释放。</summary>
+    private Bitmap? _lightboxOwned;
+
+    private const double LightboxMinScale = 0.2;
+    private const double LightboxMaxScale = 8.0;
+    private double _lightboxScaleValue = 1;
+    private Point _lightboxOffset;
+    private bool _lightboxDragging;
+    private Point _lightboxDragStart;
+    private Point _lightboxOffsetStart;
+    private static readonly Cursor LightboxHandCursor = new(StandardCursorType.Hand);
+    private static readonly Cursor LightboxMoveCursor = new(StandardCursorType.SizeAll);
+    private readonly MatrixTransform _lightboxTransform = new();
+
+    /// <summary>点已显示的图（待发缩略图、对话里的图、绘图结果）放大查看。</summary>
+    private void OnImageTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not Control { DataContext: { } item }) return;
+
+        Bitmap? full = item switch
+        {
+            AiAttachment attachment => DecodeAttachment(attachment),
+            DrawResultItem result => result.Image,
+            _ => null,
+        };
+        if (full is null) return;
+
+        e.Handled = true;
+        ShowLightbox(full, owns: item is AiAttachment);
+    }
+
+    /// <summary>搜图换图标：单击候选格子只选中，不替换。</summary>
+    private void OnIconCandidateTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not Control { DataContext: AiImageOption option }) return;
+        option.SelectRequested?.Invoke();
+    }
+
+    /// <summary>搜图换图标：双击候选格子放大看大图。</summary>
+    private void OnIconCandidateDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not Control { DataContext: AiImageOption option }) return;
+        e.Handled = true;
+        option.PreviewRequested?.Invoke();
+    }
+
+    /// <summary>放大看候选图：复用看大图浮层，图归气泡持有，浮层不负责释放。</summary>
+    private void OnIconImagePreview(IImage image)
+    {
+        if (image is Bitmap bitmap) ShowLightbox(bitmap, owns: false);
+    }
+
+    /// <summary>候选图「另存为…」：弹系统保存框，把下载到的图片字节写到用户选的位置。</summary>
+    private async Task<IconSaveAsResult> OnIconSaveAs(byte[] data, string ext, string suggestedName)
+    {
+        try
+        {
+            ext = ext.Length > 0 ? ext : "png";
+            var typeName = ext switch
+            {
+                "svg" => "SVG 矢量图",
+                "gif" => "GIF 图片",
+                "webp" => "WebP 图片",
+                "jpg" or "jpeg" => "JPEG 图片",
+                _ => "PNG 图片",
+            };
+            var file = await StorageProvider.SaveFilePickerAsync(new Avalonia.Platform.Storage.FilePickerSaveOptions
+            {
+                Title = "另存图片",
+                SuggestedFileName = suggestedName,
+                DefaultExtension = ext,
+                FileTypeChoices =
+                [
+                    new Avalonia.Platform.Storage.FilePickerFileType(typeName)
+                    {
+                        Patterns = [$"*.{ext}"],
+                    },
+                ],
+            });
+
+            var path = file?.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path)) return IconSaveAsResult.Canceled;
+
+            await File.WriteAllBytesAsync(path, data);
+            return IconSaveAsResult.Success(path);
+        }
+        catch (Exception ex)
+        {
+            return IconSaveAsResult.Fail(ex.Message);
+        }
+    }
+
+    /// <summary>缩略图只有 160 像素，放大看用原图那一份 base64 现解一张。</summary>
+    private static Bitmap? DecodeAttachment(AiAttachment attachment)
+    {
+        try
+        {
+            var bytes = Convert.FromBase64String(attachment.Image.Base64);
+            using var stream = new MemoryStream(bytes);
+            return new Bitmap(stream);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void ShowLightbox(Bitmap image, bool owns)
+    {
+        CloseLightbox();
+        _lightboxOwned = owns ? image : null;
+        _lightboxScaleValue = 1;
+        _lightboxOffset = default;
+        _lightboxDragging = false;
+        LightboxImage.Cursor = LightboxHandCursor;
+        ApplyLightboxTransform();
+        LightboxImage.Source = image;
+        Lightbox.IsVisible = true;
+    }
+
+    private void CloseLightbox()
+    {
+        if (!Lightbox.IsVisible) return;
+        _lightboxDragging = false;
+        Lightbox.IsVisible = false;
+        LightboxImage.Source = null;
+        LightboxImage.Cursor = LightboxHandCursor;
+        ApplyLightboxTransform();
+        _lightboxOwned?.Dispose();
+        _lightboxOwned = null;
+    }
+
+    private void ApplyLightboxTransform()
+    {
+        // RenderTransformOrigin 必须写成 50%,50%（Avalonia 里 0.5,0.5 会被当成 0.5 像素的左上角原点）：
+        // 绕图片中心做矩阵变换，再叠加位移：display = center + scale * (local - center) + offset
+        // display = center + scale * (local - center) + offset，所以矩阵里只放缩放与位移
+        var s = _lightboxScaleValue;
+        _lightboxTransform.Matrix = new Matrix(
+            s, 0, 0, s,
+            _lightboxOffset.X,
+            _lightboxOffset.Y);
+        LightboxImage.Cursor = s > 1.001 ? LightboxMoveCursor : LightboxHandCursor;
+    }
+
+    /// <summary>滚轮以指针位置为中心缩放：指针下的那一点缩放前后不动。</summary>
+    private void OnLightboxWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (!Lightbox.IsVisible) return;
+        e.Handled = true;
+        if (Math.Abs(e.Delta.Y) < 1e-6) return;
+
+        var next = Math.Clamp(_lightboxScaleValue * Math.Pow(1.15, e.Delta.Y), LightboxMinScale, LightboxMaxScale);
+        if (Math.Abs(next - _lightboxScaleValue) < 1e-6) return;
+
+        // 图片铺满 Lightbox 减去留白后的区域，转轴取它的布局中心（Lightbox 坐标系）
+        var bounds = LightboxImage.Bounds;
+        var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+        var p = e.GetPosition(Lightbox) - center;
+        var ratio = next / _lightboxScaleValue;
+        // 缩放前后指针下的同一点保持不动：t' = p - ratio * (p - t)
+        _lightboxOffset = p - (p - _lightboxOffset) * ratio;
+        _lightboxScaleValue = next;
+        ApplyLightboxTransform();
+    }
+
+    /// <summary>按住图片拖动平移；左键按下才接管，滚轮缩放后的位置跟着指针走。</summary>
+    private void OnLightboxImagePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!Lightbox.IsVisible) return;
+        if (!e.GetCurrentPoint(Lightbox).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        _lightboxDragging = true;
+        _lightboxDragStart = e.GetPosition(Lightbox);
+        _lightboxOffsetStart = _lightboxOffset;
+        e.Pointer.Capture(LightboxImage);
+        LightboxImage.Cursor = LightboxMoveCursor;
+    }
+
+    private void OnLightboxImageMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_lightboxDragging) return;
+        if (!e.GetCurrentPoint(Lightbox).Properties.IsLeftButtonPressed)
+        {
+            EndLightboxDrag(e);
+            return;
+        }
+
+        var pos = e.GetPosition(Lightbox);
+        _lightboxOffset = _lightboxOffsetStart + (pos - _lightboxDragStart);
+        ApplyLightboxTransform();
+        e.Handled = true;
+    }
+
+    private void OnLightboxImageReleased(object? sender, PointerReleasedEventArgs e) => EndLightboxDrag(e);
+
+    private void OnLightboxImageCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _lightboxDragging = false;
+        ApplyLightboxTransform();
+    }
+
+    private void EndLightboxDrag(PointerEventArgs e)
+    {
+        if (!_lightboxDragging) return;
+        _lightboxDragging = false;
+        e.Pointer.Capture(null);
+        ApplyLightboxTransform();
+        e.Handled = true;
+    }
+
+    private void OnLightboxBackdropPressed(object? sender, PointerPressedEventArgs e) => CloseLightbox();
+
+    private void OnLightboxClose(object? sender, RoutedEventArgs e) => CloseLightbox();
+
+    /// <summary>
+    /// 输入框的粘贴统一先过这里：剪贴板里是图片（截图、复制的位图或复制的图片文件）就挂成待发图；
+    /// 纯文本照旧交给输入框自己贴。右键菜单「粘贴」和 Ctrl+V 都会触发这个事件。
+    /// </summary>
+    private async void OnInputPasting(object? sender, RoutedEventArgs e)
+    {
+        if (_pastingPlainText) return;
+        e.Handled = true;
+
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+
+        try
+        {
+            if (await TryAttachClipboardImageAsync(clipboard)) return;
+
+            _pastingPlainText = true;
+            try { InputBox.Paste(); }
+            finally { _pastingPlainText = false; }
+        }
+        catch (TimeoutException)
+        {
+            // 剪贴板被别的程序占着，等同没粘
+        }
+        catch (Exception ex)
+        {
+            _vm.AttachImageFailed($"粘贴失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>剪贴板里有图就挂进待发列表并返回 true；纯文本返回 false。</summary>
+    private async Task<bool> TryAttachClipboardImageAsync(IClipboard clipboard)
+    {
+        // 截图、网页或聊天窗口里复制的位图
+        var bitmap = await clipboard.TryGetBitmapAsync();
+        if (bitmap is not null)
+        {
+            using (bitmap)
+            {
+                if (!_vm.CanAddImage)
+                {
+                    _vm.AttachImageFailed($"一次最多发 {AiImageCodec.MaxImages} 张图");
+                    return true;
+                }
+
+                using var png = new MemoryStream();
+                bitmap.Save(png);
+                _vm.AttachImageBytes(png.ToArray());
+            }
+            return true;
+        }
+
+        // 资源管理器里复制的图片文件
+        var files = await clipboard.TryGetFilesAsync();
+        if (files is null) return false;
+
+        var attached = false;
+        foreach (var file in files)
+        {
+            var path = file.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path) || !AiImageCodec.IsSupportedExtension(path)) continue;
+            attached = true;
+            if (!_vm.CanAddImage)
+            {
+                _vm.AttachImageFailed($"一次最多发 {AiImageCodec.MaxImages} 张图");
+                break;
+            }
+            _vm.AttachImage(path);
+        }
+        return attached;
+    }
+
+    /// <summary>绘图提示词同理：回车出图，Shift+Enter 换行。</summary>
+    private void OnDrawPromptKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) return;
+        e.Handled = true;
+        _vm.Draw.GenerateCommand.Execute(null);
+    }
+
+    /// <summary>放行一次绘图提示词框的纯文本粘贴：确认剪贴板里没图后原样还给输入框。</summary>
+    private bool _drawPastingPlainText;
+
+    /// <summary>
+    /// 绘图提示词框的粘贴统一先过这里：剪贴板里是图就挂成参考图；纯文本照旧交给输入框自己贴。
+    /// Ctrl+V 与右键菜单「粘贴」都会触发这个事件。
+    /// </summary>
+    private async void OnDrawInputPasting(object? sender, RoutedEventArgs e)
+    {
+        if (_drawPastingPlainText) return;
+        e.Handled = true;
+
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+
+        try
+        {
+            if (await TryAttachDrawClipboardImageAsync(clipboard)) return;
+
+            _drawPastingPlainText = true;
+            try { DrawPromptBox.Paste(); }
+            finally { _drawPastingPlainText = false; }
+        }
+        catch (TimeoutException)
+        {
+            // 剪贴板被别的程序占着，等同没粘
+        }
+        catch (Exception ex)
+        {
+            _vm.Draw.AttachImageFailed($"粘贴失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>剪贴板里有图就挂成绘图参考图并返回 true；纯文本返回 false。</summary>
+    private async Task<bool> TryAttachDrawClipboardImageAsync(IClipboard clipboard)
+    {
+        var bitmap = await clipboard.TryGetBitmapAsync();
+        if (bitmap is not null)
+        {
+            using (bitmap)
+            {
+                if (!_vm.Draw.CanAddImage)
+                {
+                    _vm.Draw.AttachImageFailed($"一次最多传 {AiImageCodec.MaxImages} 张参考图");
+                    return true;
+                }
+
+                using var png = new MemoryStream();
+                bitmap.Save(png);
+                _vm.Draw.AttachImageBytes(png.ToArray());
+            }
+            return true;
+        }
+
+        var files = await clipboard.TryGetFilesAsync();
+        if (files is null) return false;
+
+        var attached = false;
+        foreach (var file in files)
+        {
+            var path = file.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path) || !AiImageCodec.IsSupportedExtension(path)) continue;
+            attached = true;
+            if (!_vm.Draw.CanAddImage)
+            {
+                _vm.Draw.AttachImageFailed($"一次最多传 {AiImageCodec.MaxImages} 张参考图");
+                break;
+            }
+            _vm.Draw.AttachImage(path);
+        }
+        return attached;
+    }
+
+    /// <summary>绘图页选参考图：只挑图片，一次可多选，交给视图模型解码与限量。</summary>
+    private async void OnDrawAttachImage(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "选参考图",
+                AllowMultiple = true,
+                FileTypeFilter =
+                [
+                    new Avalonia.Platform.Storage.FilePickerFileType("图片")
+                    {
+                        Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"],
+                    },
+                ],
+            });
+
+            foreach (var file in files)
+            {
+                var path = file.TryGetLocalPath();
+                if (string.IsNullOrEmpty(path)) continue;
+                _vm.Draw.AttachImage(path);
+                if (!_vm.Draw.CanAddImage) break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.Draw.AttachImageFailed($"选图失败：{ex.Message}");
+        }
+
+        DrawPromptBox.Focus();
+    }
+
+    /// <summary>另存为：弹系统保存框，写完把路径记到结果上。</summary>
+    private async Task OnDrawSaveAs(DrawResultItem item)
+    {
+        try
+        {
+            // 按原图格式落扩展名：SVG 存矢量原文，PNG / GIF / WebP 各自原样存
+            var ext = item.Extension.Length > 0 ? item.Extension : "png";
+            var typeName = ext switch
+            {
+                "svg" => "SVG 矢量图",
+                "gif" => "GIF 图片",
+                "webp" => "WebP 图片",
+                "jpg" or "jpeg" => "JPEG 图片",
+                _ => "PNG 图片",
+            };
+            var file = await StorageProvider.SaveFilePickerAsync(new Avalonia.Platform.Storage.FilePickerSaveOptions
+            {
+                Title = "保存图片",
+                SuggestedFileName = $"绘图-{DateTime.Now:yyyyMMdd-HHmmss}.{ext}",
+                DefaultExtension = ext,
+                FileTypeChoices =
+                [
+                    new Avalonia.Platform.Storage.FilePickerFileType(typeName)
+                    {
+                        Patterns = [$"*.{ext}"],
+                    },
+                ],
+            });
+
+            var path = file?.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path)) return;
+
+            await File.WriteAllBytesAsync(path, item.Data);
+            item.SavedPath = path;
+        }
+        catch (Exception ex)
+        {
+            _vm.Draw.ReportError($"保存失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>选图：只挑图片，一次可以选多张，交给视图模型去解码与限量。</summary>
+    private async void OnAttachImage(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "选一张图",
+                AllowMultiple = true,
+                FileTypeFilter =
+                [
+                    new Avalonia.Platform.Storage.FilePickerFileType("图片")
+                    {
+                        Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"],
+                    },
+                ],
+            });
+
+            foreach (var file in files)
+            {
+                var path = file.TryGetLocalPath();
+                if (string.IsNullOrEmpty(path)) continue;
+                _vm.AttachImage(path);
+                if (!_vm.CanAddImage) break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _vm.AttachImageFailed($"选图失败：{ex.Message}");
+        }
+
+        InputBox.Focus();
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        e.Handled = true;
+
+        // 正在看大图：Esc 只关大图
+        if (Lightbox.IsVisible)
+        {
+            CloseLightbox();
+            return;
+        }
+
+        // 记录页先退一层；它收起来之后再按 Esc 才关整个面板
+        if (_vm.IsHistoryOpen)
+        {
+            _vm.IsHistoryOpen = false;
+            return;
+        }
+
+        // 能力清单同理：先退回对话，再关窗
+        if (_vm.IsCapabilityOpen)
+        {
+            _vm.CloseCapabilityCommand.Execute(null);
+            return;
+        }
+
+        // 设置页同理：先退回当前工作区，再退对话，最后才关窗
+        if (_vm.Config.IsConfigOpen)
+        {
+            _vm.Config.CloseConfigCommand.Execute(null);
+            return;
+        }
+
+        // 绘图设置页同理：先退回绘图，再退对话，最后才关窗
+        if (_vm.Draw.IsConfigOpen)
+        {
+            _vm.Draw.CloseConfigCommand.Execute(null);
+            return;
+        }
+
+        // 语音设置页同理
+        if (_vm.Speech.IsConfigOpen)
+        {
+            _vm.Speech.CloseConfigCommand.Execute(null);
+            return;
+        }
+
+        // 功能开关页同理
+        if (_vm.Features.IsConfigOpen)
+        {
+            _vm.Features.CloseConfigCommand.Execute(null);
+            return;
+        }
+
+        if (_vm.IsDrawMode)
+        {
+            _vm.ShowChatCommand.Execute(null);
+            return;
+        }
+
+        Close();
+    }
+}

@@ -1567,6 +1567,14 @@ public partial class MainWindow : SurfaceWindow
             Vm?.CloseOverlaysCommand.Execute(null);
             return;
         }
+        // Ctrl+K 打开 AI 助手：带修饰键，放在「纯按键」判断之前；开发模式入口未开启时不响应
+        if (e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control)
+        {
+            if (Vm?.DeveloperEntriesVisible != true) return;
+            e.Handled = true;
+            Vm.OpenAiChatCommand.Execute(null);
+            return;
+        }
         if (typing || e.KeyModifiers != KeyModifiers.None) return;
 
         switch (e.Key)

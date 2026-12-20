@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using MiHomeHub.Controls;
 using MiHomeHub.ViewModels;
 
 namespace MiHomeHub.Views;
@@ -27,6 +28,12 @@ public partial class VoicePanelView : UserControl
     public VoicePanelView()
     {
         InitializeComponent();
+        // 麦克风：轻点切换录制 / 停止；按住说话，松开结束
+        _ = new MicPressGesture(
+            MicButton,
+            () => Vm?.IsVoiceListening == true,
+            () => Vm?.StartVoiceDictationCommand.Execute(null),
+            () => Vm?.StopVoiceDictationCommand.Execute(null));
     }
 
     /// <summary>

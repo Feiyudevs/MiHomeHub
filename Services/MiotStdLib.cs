@@ -245,9 +245,7 @@ public static class MiotStdLib
             if (map.Count == 0) return map;
 
             var target = Path.Combine(CacheDir, fileName);
-            var tmp = target + ".tmp";
-            await File.WriteAllTextAsync(tmp, json);
-            File.Move(tmp, target, overwrite: true);
+            JsonFile.WriteAllText(target, json);
             return map;
         }
         catch (Exception ex)

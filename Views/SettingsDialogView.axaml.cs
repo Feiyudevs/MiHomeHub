@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
@@ -32,10 +33,24 @@ public partial class SettingsDialogView : UserControl
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
             && DataContext is MainViewModel vm)
         {
-            if (idx != 6) _versionTapCount = 0;
+            if (idx != 7) _versionTapCount = 0;
             vm.SettingsTab = idx;
             // 页签固定在顶部后随时能切：新一页从顶部开始看，不沿用上一页滚到一半的位置
             SettingsPopup.ScrollToTop();
+            // 切到 AI 分栏时跟随管家当前在用的服务商与模型
+            if (idx == 5) vm.Ai.SyncFromActive();
+        }
+    }
+
+    /// <summary>AI 分栏里的二级切换：Tag 即二级页序号（0 对话 / 1 绘画 / 2 语音），切进去先重读对应配置。</summary>
+    private void OnAiSubTabClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
+            && DataContext is MainViewModel vm)
+        {
+            vm.AiSettingsSection = idx;
+            if (idx == 1) vm.AiChat.Draw.ReloadConfig();
+            if (idx == 2) vm.Speech.Reload();
         }
     }
 
@@ -237,6 +252,32 @@ public partial class SettingsDialogView : UserControl
             vm.RefreshPrivacyLock();
             vm.Log(message);
         }
+    }
+
+    /// <summary>模型标签：点一下切到这个模型，已保存的服务商即时生效。</summary>
+    private void OnModelTagPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: AiModelTag tag })
+            vm.Ai.SelectModel(tag);
+    }
+
+    /// <summary>右上角圆形关闭：点一下直接移除。</summary>
+    private void OnModelRemovePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        // 别让点击继续冒泡到标签本体，否则会顺手切模型
+        e.Handled = true;
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: AiModelTag tag })
+            vm.Ai.RemoveModel(tag);
+    }
+
+    /// <summary>模型输入框回车直接添加。</summary>
+    private void OnModelInputKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || DataContext is not MainViewModel vm) return;
+        vm.Ai.AddModelCommand.Execute(null);
+        e.Handled = true;
     }
 
     /// <summary>导出用户数据：挑好保存位置后交给 VM 打包，导出完在资源管理器里选中文件。</summary>

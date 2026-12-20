@@ -41,17 +41,6 @@ public static class IconStyleStore
         Glass = glass;
         Changed?.Invoke(null, EventArgs.Empty);
         var payload = JsonSerializer.Serialize(new { style = glass ? "glass" : "line" });
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写入失败不影响本次运行
-            }
-        });
+        _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }
 }

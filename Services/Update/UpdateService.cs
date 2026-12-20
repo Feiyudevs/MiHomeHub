@@ -236,8 +236,7 @@ internal static class UpdateService
         if (normalized is null) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(SkipFile)!);
-            File.WriteAllText(SkipFile, normalized, new UTF8Encoding(false));
+            JsonFile.WriteAllText(SkipFile, normalized);
         }
         catch { /* 写不进去也只是下次还会提示 */ }
     }
@@ -938,7 +937,7 @@ internal static class UpdateService
                 Arch = PlatformInfo.Arch,
                 Manifest = manifest,
             };
-            File.WriteAllText(StateFile, JsonSerializer.Serialize(state, JsonOptions), new UTF8Encoding(false));
+            JsonFile.WriteAllText(StateFile, JsonSerializer.Serialize(state, JsonOptions));
         }
         catch
         {

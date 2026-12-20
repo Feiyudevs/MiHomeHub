@@ -1106,6 +1106,27 @@ public partial class CameraPlayerVm : ObservableObject
         }
     }
 
+    /// <summary>当前有一帧可保存的实时画面（独立窗、监控大屏格、AI 临时抓帧共用）。</summary>
+    public bool HasLiveFrame => IsCameraLive && _bitmap is not null && _bitmapWidth > 0 && _bitmapHeight > 0;
+
+    /// <summary>
+    /// 把当前这一帧存成 PNG，给 AI 抓帧这类场景用（在界面线程调用）。
+    /// 不写进用户的截图目录；只负责落盘，不管路径与清理。
+    /// </summary>
+    public bool TrySaveCurrentFrame(string path)
+    {
+        if (_bitmap is null || _bitmapWidth <= 0 || _bitmapHeight <= 0) return false;
+        try
+        {
+            _bitmap.Save(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     // ===== 录像 =====
 
     [RelayCommand]

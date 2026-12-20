@@ -97,8 +97,7 @@ public static class WindowPlacementStore
         if (!WindowSizeLimits.IsSane(width, height)) return;
         try
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(new Placement
+            JsonFile.WriteAllText(FilePath, JsonSerializer.Serialize(new Placement
             {
                 X = x,
                 Y = y,

@@ -227,6 +227,11 @@ public partial class MainViewModel : IDeviceCardHost
             DesktopAppearance.Reload();
             DesktopDataCards.Reload();
         }
+        else
+        {
+            // 设置里可能刚填了 Key 或语音凭证：关掉时重读一遍，AI 面板的引导行跟着消失
+            AiChat.RefreshStatusFromDisk();
+        }
     }
 
     /// <summary>点分区里的设备卡片：复用抽屉那套设备详情（规格面板 + 属性回填），只是换到弹窗里展示。</summary>

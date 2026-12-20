@@ -477,6 +477,23 @@
                             </Viewbox>
                         </MenuItem.Icon>
                     </MenuItem>
+<!-- 退回上一版：每次改之前本地留了旧报文，只有有历史时才露出来 -->
+                    <MenuItem Theme="{StaticResource CardMenuItem}"
+                              Header="退回上一版"
+                              IsVisible="{Binding CanUndo}"
+                              Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RestoreSceneVersionCommand}"
+                              CommandParameter="{Binding}">
+                        <MenuItem.Icon>
+                            <Viewbox Width="14" Height="14" Stretch="Uniform"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Panel Width="24" Height="24">
+                                    <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                          Stroke="{Binding $parent[MenuItem].Foreground}"
+                                          Data="M9,5.5 L4,10.5 L9,15.5 M4,10.5 H14.5 A5.5,5.5 0 0 1 14.5,21.5 H11" />
+                                </Panel>
+                            </Viewbox>
+                        </MenuItem.Icon>
+                    </MenuItem>
                     <Separator Theme="{StaticResource CardMenuSeparator}" />
                     <MenuItem Theme="{StaticResource CardMenuItem}"
                               Classes="danger"
@@ -873,4 +890,97 @@
                 </Grid>
             </Button>
         </DataTemplate>
+
+            <!-- 全局复选框（透明背景 / 自动保存 / 确认卡多选 / 导入勾选共用）：
+                 Fluent 自带主题的选中底色走 SystemAccentColor（跟着系统那个紫走），不随应用主色调变；
+                 这里整支换成应用自己的强调色 AccentBrush（AccentStore 换主色时会一起改写）。
+                 勾选框 16 见方、圆角 4，和旁边 Height=32 的下拉排在同一行时垂直居中、边距一致；
+                 悬停只叠一层固定白覆盖层过渡 Opacity，不做深浅底色插值，避免闪白。 -->
+            <ControlTheme x:Key="{x:Type CheckBox}" TargetType="CheckBox">
+                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                <Setter Property="Background" Value="{DynamicResource FieldBgBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource FieldLineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="7,0,0,0" />
+                <Setter Property="FontSize" Value="11.5" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Grid ColumnDefinitions="Auto,*" Background="Transparent">
+                            <Border Name="Box" Width="16" Height="16" CornerRadius="4"
+                                    VerticalAlignment="Center" ClipToBounds="True"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}">
+                                <Panel>
+                                    <!-- 悬停提亮：固定白覆盖层，只动 Opacity -->
+                                    <Border Name="Hover" Background="#0CFFFFFF" Opacity="0" />
+                                    <Path Name="CheckGlyph" Width="10" Height="10" Stretch="Uniform"
+                                          IsVisible="False"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{DynamicResource AccentInkBrush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M1,5.2 L4,8.2 L9,2.4" />
+                                    <Path Name="DashGlyph" Width="9" Height="9" Stretch="Uniform"
+                                          IsVisible="False"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          Stroke="{DynamicResource AccentInkBrush}" StrokeThickness="2.2"
+                                          StrokeLineCap="Round"
+                                          Data="M1.5,5 L8.5,5" />
+                                </Panel>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Name="PART_ContentPresenter"
+                                              Margin="{TemplateBinding Padding}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter>
+
+                <Style Selector="^:pointerover /template/ Border#Box">
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                </Style>
+                <Style Selector="^:pointerover /template/ Border#Hover">
+                    <Setter Property="Opacity" Value="1" />
+                </Style>
+                <Style Selector="^:pressed /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+                </Style>
+
+                <!-- 选中：主色调实心 + 白勾 -->
+                <Style Selector="^:checked /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                </Style>
+                <Style Selector="^:checked /template/ Path#CheckGlyph">
+                    <Setter Property="IsVisible" Value="True" />
+                </Style>
+                <Style Selector="^:checked:pointerover /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource Accent2Brush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+                </Style>
+                <Style Selector="^:checked:pressed /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource AccentFillPressBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentFillPressBrush}" />
+                </Style>
+                <Style Selector="^:checked /template/ Border#Hover">
+                    <Setter Property="Background" Value="#14FFFFFF" />
+                </Style>
+
+                <!-- 半选：主色底 + 短横 -->
+                <Style Selector="^:indeterminate /template/ Border#Box">
+                    <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                </Style>
+                <Style Selector="^:indeterminate /template/ Path#DashGlyph">
+                    <Setter Property="IsVisible" Value="True" />
+                </Style>
+
+                <Style Selector="^:disabled">
+                    <Setter Property="Opacity" Value="0.4" />
+                    <Setter Property="Cursor" Value="Arrow" />
+                </Style>
+            </ControlTheme>
 </ResourceDictionary>

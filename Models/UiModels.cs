@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media;
@@ -330,6 +331,9 @@ public sealed partial class SceneCardItem : ObservableObject
 
     public bool IsAutomation => Scene.IsAutomation;
 
+    /// <summary>有没有可退回的上一版：本地版本历史里有记录才把右键菜单那一项露出来。</summary>
+    public bool CanUndo => SceneVersionStore.Has(Scene.HomeId, Scene.SceneId);
+
     /// <summary>卡片主说明：自动化优先展示触发条件，手动场景展示动作摘要。</summary>
     public string Summary => IsAutomation
         ? (string.IsNullOrWhiteSpace(Scene.TriggerSummary) ? Scene.ActionSummary : Scene.TriggerSummary)
@@ -351,21 +355,24 @@ public sealed partial class SceneCardItem : ObservableObject
 
     public required Geometry Icon { get; init; }
 
-    /// <summary>米家手动场景的模板图标（icon_url，204px PNG）；取到前 / 取不到时继续画本地线性图标。</summary>
-    [ObservableProperty] private Bitmap? _miIcon;
-
-    public bool HasMiIcon => MiIcon is not null;
-
-    partial void OnMiIconChanged(Bitmap? value)
-    {
-        OnPropertyChanged(nameof(HasMiIcon));
-        OnPropertyChanged(nameof(DefaultIconOpacity));
-    }
-
-    /// <summary>用户给这条场景设的自定义图标；null = 用按名称匹配的默认线性图标。</summary>
+/// <summary>用户给这条场景设的自定义图标；null = 用米家图标或按名称匹配的默认线性图标。</summary>
     [ObservableProperty] private CustomIcon? _customIcon;
 
+    /// <summary>米家云端图标（icon_url）解码后的位图；本地自定义图标优先于它。</summary>
+    [ObservableProperty] private Bitmap? _miIcon;
+
+    /// <summary>本地语音别名（写进云端 voice_alias）：场景页搜索也会匹配这些词。</summary>
+    public IReadOnlyList<string> Aliases { get; init; } = Array.Empty<string>();
+
+    /// <summary>米家设置里显式关掉「显示在全屋页」：首页快捷场景不再列出（场景页仍能看到）。</summary>
+    public bool HiddenFromHomeQuick { get; init; }
+
     public bool HasCustomIcon => CustomIcon is not null;
+
+public bool HasMiIcon => MiIcon is not null;
+
+    /// <summary>有没有可显示的米家预设图标（本地自定义图标会盖住它）。</summary>
+    public bool ShowMiIcon => MiIcon is not null && CustomIcon is null;
 
     /// <summary>默认线性图标的不透明度：有自定义图标或米家模板图时隐到 0。</summary>
     public double DefaultIconOpacity => HasCustomIcon || HasMiIcon ? 0 : 1;
@@ -373,10 +380,11 @@ public sealed partial class SceneCardItem : ObservableObject
     partial void OnCustomIconChanged(CustomIcon? value)
     {
         OnPropertyChanged(nameof(HasCustomIcon));
+        OnPropertyChanged(nameof(ShowMiIcon));
         OnPropertyChanged(nameof(DefaultIconOpacity));
     }
 
-    /// <summary>自动化卡片下方的图标链：左边触发设备，箭头右边动作设备（米家 App 同款表达）。</summary>
+/// <summary>自动化卡片下方的图标链：左边触发设备，箭头右边动作设备（米家 App 同款表达）。</summary>
     public ObservableCollection<SceneIconTag> TriggerTags { get; } = new();
     public ObservableCollection<SceneIconTag> ActionTags { get; } = new();
 
@@ -518,6 +526,13 @@ public sealed partial class SceneCardItem : ObservableObject
         });
     }
 
+    partial void OnMiIconChanged(Bitmap? value)
+    {
+        OnPropertyChanged(nameof(HasMiIcon));
+        OnPropertyChanged(nameof(ShowMiIcon));
+        OnPropertyChanged(nameof(DefaultIconOpacity));
+    }
+
     /// <summary>自定义图标变更后从存储重取；各列表持有的是同一批实例，一次刷新全局生效。</summary>
     public void ReloadCustomIcon() =>
         CustomIcon = CustomIconStore.Get(CustomIconStore.SceneScope, Scene.SceneId);
@@ -571,17 +586,23 @@ public sealed partial class SceneCardItem : ObservableObject
                 new GradientStop(Color.FromArgb(0, 0, 0, 0), 1)
             }
         };
+var settings = scene.Raw is { } raw ? SceneDraftFactory.ReadManualSettings(raw) : null;
+        var hiddenFromHome = scene.Raw?["common_use"] is JsonValue whole
+                             && whole.TryGetValue<bool>(out var wholeEnabled)
+                             && !wholeEnabled;
         var card = new SceneCardItem
         {
             Scene = scene,
             IsEnabled = scene.Enable,
             Icon = SceneIconFor(scene.Name),
             CustomIcon = CustomIconStore.Get(CustomIconStore.SceneScope, scene.SceneId),
+            Aliases = settings?.Aliases ?? Array.Empty<string>(),
+            HiddenFromHomeQuick = hiddenFromHome,
             GlowBrush = glow,
             IconBgBrush = new SolidColorBrush(Alpha(color, 0x26)),
             IconFgBrush = new SolidColorBrush(color)
         };
-        card.LoadMiIcon();
+card.LoadMiIcon();
         return card;
     }
 

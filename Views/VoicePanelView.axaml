@@ -5,6 +5,26 @@
              xmlns:ctl="clr-namespace:MiHomeHub.Controls"
              x:Class="MiHomeHub.Views.VoicePanelView"
              x:DataType="vm:MainViewModel">
+    <UserControl.Styles>
+        <!-- 麦克风按钮：录音中展开成绿色短胶囊，内部放流式声波 + 停止方块 -->
+        <Style Selector="Button.MicBtn">
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Width" Duration="0:0:0.2" Easing="CubicEaseOut" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Button.MicBtn.listening">
+            <Setter Property="Width" Value="96" />
+        </Style>
+        <Style Selector="Button.MicBtn.listening /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}" />
+        </Style>
+        <Style Selector="Button.MicBtn.listening:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="{DynamicResource GreenSoftBrush}" />
+        </Style>
+    </UserControl.Styles>
     <Border x:Name="VoicePanel" Classes="VoicePanel" Width="344"
             HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12,2,0,0"
             Opacity="0" IsVisible="False">
@@ -35,11 +55,42 @@
                 <!-- 弹窗里给绝对定位的关闭按钮让出右上角，避免盖住下拉箭头 -->
                 <Border x:Name="PopupCloseSpacer" Grid.Column="3" Width="32" IsVisible="False" />
             </Grid>
-            <!-- 输入 + 发送同行，发送收成图标按钮，把宽度让给输入框 -->
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2,0,0">
-                <TextBox x:Name="VoiceInputBox" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
+            <!-- 输入 + 发送同行；麦克风与发送收成一对靠右并排，和 AI 管家输入框一致 -->
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" Margin="0,2,0,0">
+                <TextBox x:Name="VoiceInputBox" Grid.Column="0" Classes="VoiceInput" Watermark="说点什么，例如「打开客厅灯」"
                          Text="{Binding VoiceText, Mode=TwoWay}" KeyDown="OnVoiceKeyDown" />
-                <Button Grid.Column="1" Classes="BtnPrimary" Width="38" Height="38"
+                <!-- 语音输入：轻点开始/再点停止；按住说话松手结束。录音中向左展开成绿色胶囊并显示流式声波 -->
+                <Button x:Name="MicButton" Grid.Column="1" Classes="IconBtn MicBtn"
+                        Classes.listening="{Binding IsVoiceListening}"
+                        Height="38" Padding="0" VerticalAlignment="Center" Focusable="False"
+                        ToolTip.Tip="语音输入：点一下开始，再点一下停止；按住说话，松开结束">
+                    <Panel>
+                        <!-- 待机态麦克风：与 AI 管家输入框同一套 15×15 Viewbox 包裹 24 画布，大小和位置一致 -->
+                        <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 IsVisible="{Binding !IsVoiceListening}">
+                            <Panel Width="24" Height="24">
+                                <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Stroke="{DynamicResource Text2Brush}"
+                                      Data="{StaticResource GeoMic}" />
+                            </Panel>
+                        </Viewbox>
+                        <!-- 录音中：流式声波 + 轻呼吸的停止方块 -->
+                        <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="9" Margin="10,0,10,0"
+                              VerticalAlignment="Center"
+                              IsVisible="{Binding IsVoiceListening}">
+                            <ctl:VoiceWaveform Grid.Column="0" Width="44" Height="18" VerticalAlignment="Center"
+                                               Active="{Binding IsVoiceListening}"
+                                               Level="{Binding VoiceLevel}"
+                                               BarBrush="{DynamicResource GreenBrush}" />
+                            <Border Grid.Column="1" Classes="MicStop" Classes.on="{Binding IsVoiceListening}"
+                                    Width="9" Height="9" CornerRadius="2.5"
+                                    Background="{DynamicResource GreenBrush}"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                    </Panel>
+                </Button>
+                <Button Grid.Column="2" Classes="BtnPrimary" Width="38" Height="38"
                         VerticalAlignment="Center"
                         Padding="0" MinWidth="0" ToolTip.Tip="发送指令"
                         Command="{Binding SendVoiceCommand}"
@@ -67,9 +118,9 @@
                                Text="{Binding VoiceHint}" TextWrapping="Wrap" />
                 </Grid>
             </Border>
-            <!-- 底部说明：仅在无反馈时显示，避免堆叠 -->
+            <!-- 底部说明：仅在无反馈且没在听时显示，避免堆叠 -->
             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center"
-                        IsVisible="{Binding !HasVoiceHint}">
+IsVisible="{Binding ShowVoiceIdleHint}">
                 <Path Classes="VoiceLockIc" Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
                       StrokeThickness="1.4"
                       StrokeLineCap="Round" Data="{StaticResource GeoLock}" />

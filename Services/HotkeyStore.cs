@@ -71,8 +71,7 @@ public static class HotkeyStore
                 {
                     // 排队期间又改过一次：本次结果已过期，直接放弃，让后一次落盘
                     if (version != Volatile.Read(ref _pendingVersion)) return;
-                    Directory.CreateDirectory(AppPaths.ConfigDir);
-                    File.WriteAllText(FilePath, payload);
+                    JsonFile.WriteAllText(FilePath, payload);
                 }
             }
             catch

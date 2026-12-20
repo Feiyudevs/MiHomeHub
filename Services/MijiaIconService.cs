@@ -444,8 +444,7 @@ public static class MijiaIconService
         {
             try
             {
-                Directory.CreateDirectory(CacheDir);
-                File.WriteAllText(IndexPath, JsonSerializer.Serialize(_index ?? new IndexRoot()));
+                JsonFile.WriteAllText(IndexPath, JsonSerializer.Serialize(_index ?? new IndexRoot()));
             }
             catch
             {
