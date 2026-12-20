@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Feiyu
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -31,4 +33,14 @@ public interface IUtilityProvider
 public interface IUtilitySmsLogin
 {
     Task SendLoginCodeAsync(string phone, CancellationToken ct = default);
+}
+
+/// <summary>
+/// 支持按月补拉逐日用电历史的适配器实现这个接口：
+/// 月历翻到本地还没缓存的月份时按需补拉，不用每次刷新把所有月份都请求一遍。
+/// </summary>
+public interface IUtilityDailyHistoryProvider
+{
+    Task<IReadOnlyList<UtilityDailyUsage>> FetchDailyMonthAsync(UtilityAccount account, ProviderSession session,
+        DateOnly month, CancellationToken ct = default);
 }

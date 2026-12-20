@@ -298,7 +298,15 @@ public partial class MainViewModel
         }
 
         // 和 3D 圆点同一口径：绑定多台时任一台开着就算开着
-        if (control.Power is bool) control.Power = devices.Any(x => x.IsOn);
+        if (control.Power is bool)
+        {
+            control.Power = devices.Any(x => x.IsOn);
+            if (control.PowerSiid <= 0 && d.HasPower)
+            {
+                control.PowerSiid = d.PowerSiid;
+                control.PowerPiid = d.PowerPiid;
+            }
+        }
         if (d.IsOnline == false) control.StatusText = "设备离线";
 
         // 控制器自定义了快捷面板：只留清单里的控件，按清单顺序重排；一项都匹配不上时退回默认面板
@@ -339,6 +347,8 @@ public partial class MainViewModel
             if (key == "power")
             {
                 if (full.Power is bool) result.Power = full.Power;
+                result.PowerSiid = full.PowerSiid;
+                result.PowerPiid = full.PowerPiid;
                 continue;
             }
             if (key.StartsWith("slider:", StringComparison.Ordinal))
@@ -348,7 +358,8 @@ public partial class MainViewModel
                 (result.Sliders ??= new()).Add(new FloorPlanControlSlider
                 {
                     Key = src.Key, Label = label ?? src.Label, Value = src.Value,
-                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit
+                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit,
+                    Siid = src.Siid, Piid = src.Piid
                 });
                 continue;
             }
@@ -359,7 +370,8 @@ public partial class MainViewModel
                 (result.Steppers ??= new()).Add(new FloorPlanControlSlider
                 {
                     Key = src.Key, Label = label ?? src.Label, Value = src.Value,
-                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit
+                    Min = src.Min, Max = src.Max, Step = src.Step, Unit = src.Unit,
+                    Siid = src.Siid, Piid = src.Piid
                 });
                 continue;
             }
@@ -370,7 +382,8 @@ public partial class MainViewModel
                 (result.Chips ??= new()).Add(new FloorPlanControlChips
                 {
                     Key = src.Key, Label = label ?? src.Label, Value = src.Value,
-                    Options = src.Options.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList()
+                    Options = src.Options.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList(),
+                    Siid = src.Siid, Piid = src.Piid
                 });
                 continue;
             }
@@ -380,7 +393,8 @@ public partial class MainViewModel
                 if (src is null) continue;
                 (result.Functions ??= new()).Add(new FloorPlanControlFunction
                 {
-                    Key = src.Key, Label = label ?? src.Label, On = src.On
+                    Key = src.Key, Label = label ?? src.Label, On = src.On,
+                    Siid = src.Siid, Piid = src.Piid
                 });
                 continue;
             }
@@ -440,6 +454,8 @@ public partial class MainViewModel
                 Key = key,
                 Label = label,
                 Value = on ? 1 : 0,
+                Siid = item.Siid,
+                Piid = item.Piid,
                 Options = new List<FloorPlanControlOption>
                 {
                     new() { Value = 0, Label = "关" },
@@ -457,6 +473,8 @@ public partial class MainViewModel
                 Key = key,
                 Label = label,
                 Value = (int)Math.Round(current),
+                Siid = item.Siid,
+                Piid = item.Piid,
                 Options = prop.Options.Select(o => new FloorPlanControlOption { Value = o.Value, Label = o.Label }).ToList()
             });
             return;
@@ -473,7 +491,9 @@ public partial class MainViewModel
                 Min = prop.Min,
                 Max = prop.Max,
                 Step = step,
-                Unit = prop.Unit
+                Unit = prop.Unit,
+                Siid = item.Siid,
+                Piid = item.Piid
             };
             var wideRange = (prop.Max - prop.Min) / step >= 1000
                 && !prop.Name.Contains("temperature", StringComparison.OrdinalIgnoreCase);
@@ -485,6 +505,11 @@ public partial class MainViewModel
     private static void FillLightControl(FloorPlanDeviceControl c, MijiaDevice d)
     {
         c.Power = d.IsOn;
+        if (d.HasPower)
+        {
+            c.PowerSiid = d.PowerSiid;
+            c.PowerPiid = d.PowerPiid;
+        }
         var schema = d.LightSchema;
         if (schema is null || schema.HasBrightness)
         {
@@ -497,6 +522,8 @@ public partial class MainViewModel
                 Max = d.BrightnessMax,
                 Step = schema?.BrightStep > 0 ? schema.BrightStep : 1,
                 Unit = "%",
+                Siid = schema?.BrightSiid ?? 2,
+                Piid = schema?.BrightPiid ?? 2,
             });
         }
         if (d.HasColorTemp)
@@ -510,6 +537,8 @@ public partial class MainViewModel
                 Max = d.ColorTempMax,
                 Step = d.ColorTempStep > 0 ? d.ColorTempStep : 1,
                 Unit = "K",
+                Siid = schema?.CtSiid ?? 2,
+                Piid = schema?.CtPiid ?? 3,
             });
         }
     }
@@ -517,6 +546,11 @@ public partial class MainViewModel
     private static void FillAcControl(FloorPlanDeviceControl c, MijiaDevice d)
     {
         c.Power = d.IsOn;
+        if (d.HasPower)
+        {
+            c.PowerSiid = d.PowerSiid;
+            c.PowerPiid = d.PowerPiid;
+        }
         if (d.AcSchema is not { Valid: true } s) return;
 
         (c.Steppers ??= new()).Add(new FloorPlanControlSlider
@@ -528,6 +562,8 @@ public partial class MainViewModel
             Max = s.TempMax,
             Step = s.TempStep > 0 ? s.TempStep : 1,
             Unit = "℃",
+            Siid = s.TempSiid,
+            Piid = s.TempPiid,
         });
         if (s.Modes.Count > 0)
         {
@@ -536,6 +572,8 @@ public partial class MainViewModel
                 Key = "mode",
                 Label = "模式",
                 Value = d.AcMode,
+                Siid = s.ModeSiid,
+                Piid = s.ModePiid,
                 Options = ToControlOptions(s.Modes),
             });
         }
@@ -546,6 +584,8 @@ public partial class MainViewModel
                 Key = "fan",
                 Label = "风速",
                 Value = d.AcFanLevel,
+                Siid = s.FanSiid,
+                Piid = s.FanPiid,
                 Options = ToControlOptions(s.Fans),
             });
         }
@@ -555,6 +595,16 @@ public partial class MainViewModel
     {
         var s = d.FanSchema;
         c.Power = s is { HasOn: true } ? d.FanOn : d.HasPower ? d.IsOn : null;
+        if (s is { HasOn: true })
+        {
+            c.PowerSiid = s.OnSiid;
+            c.PowerPiid = s.OnPiid;
+        }
+        else if (d.HasPower)
+        {
+            c.PowerSiid = d.PowerSiid;
+            c.PowerPiid = d.PowerPiid;
+        }
         if (s is not { Valid: true }) return;
 
         if (s.HasLevels)
@@ -564,6 +614,8 @@ public partial class MainViewModel
                 Key = "level",
                 Label = "档位",
                 Value = d.FanLevel,
+                Siid = s.LevelSiid,
+                Piid = s.LevelPiid,
                 Options = ToControlOptions(s.Levels),
             });
         }
@@ -577,6 +629,8 @@ public partial class MainViewModel
                 Min = s.LevelMin,
                 Max = s.LevelMax,
                 Step = s.LevelStep > 0 ? s.LevelStep : 1,
+                Siid = s.LevelSiid,
+                Piid = s.LevelPiid,
             });
         }
         if (s.HasSpeed)
@@ -590,6 +644,8 @@ public partial class MainViewModel
                 Max = s.SpeedMax,
                 Step = s.SpeedStep > 0 ? s.SpeedStep : 1,
                 Unit = "%",
+                Siid = s.SpeedSiid,
+                Piid = s.SpeedPiid,
             });
         }
         if (s.HasModes)
@@ -599,6 +655,8 @@ public partial class MainViewModel
                 Key = "mode",
                 Label = "模式",
                 Value = d.FanMode,
+                Siid = s.ModeSiid,
+                Piid = s.ModePiid,
                 Options = ToControlOptions(s.Modes),
             });
         }
@@ -614,6 +672,8 @@ public partial class MainViewModel
                 Key = $"{f.Kind}:{f.Label}",
                 Label = f.Label,
                 On = f.IsOn,
+                Siid = f.Siid,
+                Piid = f.Piid,
             })
             .ToList();
         if (functions.Count > 0) c.Functions = functions;
@@ -628,13 +688,20 @@ public partial class MainViewModel
                 Max = s.TargetTempMax,
                 Step = s.TargetTempStep > 0 ? s.TargetTempStep : 1,
                 Unit = "℃",
+                Siid = s.TargetTempSiid,
+                Piid = s.TargetTempPiid,
             });
         }
     }
 
     private static void FillWaterHeaterControl(FloorPlanDeviceControl c, MijiaDevice d)
     {
-        if (d.HasPower) c.Power = d.IsOn;
+        if (d.HasPower)
+        {
+            c.Power = d.IsOn;
+            c.PowerSiid = d.PowerSiid;
+            c.PowerPiid = d.PowerPiid;
+        }
         if (d.WaterHeaterSchema is not { } s) return;
 
         if (s.HasTargetTemp)
@@ -648,6 +715,8 @@ public partial class MainViewModel
                 Max = s.TempMax,
                 Step = s.TempStep > 0 ? s.TempStep : 1,
                 Unit = "℃",
+                Siid = s.TempSiid,
+                Piid = s.TempPiid,
             });
         }
         if (s.HasModes)
@@ -657,6 +726,8 @@ public partial class MainViewModel
                 Key = "mode",
                 Label = "模式",
                 Value = d.WaterHeaterMode,
+                Siid = s.ModeSiid,
+                Piid = s.ModePiid,
                 Options = ToControlOptions(s.Modes),
             });
         }

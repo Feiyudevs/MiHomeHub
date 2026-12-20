@@ -114,6 +114,9 @@ public partial class MainViewModel : IDeviceCardHost
     /// <summary>设备列表换代（缓存上屏 / 切家庭 / 刷新合并）后通知桌面分区重绑。</summary>
     public event Action? DevicesReloaded;
 
+    /// <summary>灯具归类变了（手动标为灯 / 米家同步标为灯）后通知桌面灯光分区重绑清单。</summary>
+    public event Action? LightMarksChanged;
+
     /// <summary>桌面分区弹窗是否开着（关掉时宿主窗口自行收起）。</summary>
     [ObservableProperty] private bool _isDevicePanelOpen;
 
@@ -185,6 +188,23 @@ public partial class MainViewModel : IDeviceCardHost
         }
     }
 
+    /// <summary>
+    /// 桌面全屋灯光分区开关：与总开关彼此独立，默认显示。
+    /// 关掉 = 收起这块分区并记住「不再自动放回」；打开 = 重新放一块回桌面。
+    /// </summary>
+    public bool DesktopLightsZone
+    {
+        get => !DesktopHost.Layout.LightsHidden;
+        set
+        {
+            if (DesktopHost.Layout.LightsHidden == !value) return;
+            if (value) DesktopHost.ShowLights();
+            else DesktopHost.HideLights();
+            OnPropertyChanged(nameof(DesktopLightsZone));
+            Log(value ? "桌面全屋灯光分区已显示" : "桌面全屋灯光分区已关闭");
+        }
+    }
+
     /// <summary>分区外观编辑器（背景色 / 浓度 / 毛玻璃），设置页内联复用同一份 VM。</summary>
     public DesktopAppearanceVm DesktopAppearance { get; } = new();
 
@@ -203,6 +223,7 @@ public partial class MainViewModel : IDeviceCardHost
             OnPropertyChanged(nameof(DesktopMediaZone));
             OnPropertyChanged(nameof(DesktopAcZone));
             OnPropertyChanged(nameof(DesktopCameraZone));
+            OnPropertyChanged(nameof(DesktopLightsZone));
             DesktopAppearance.Reload();
             DesktopDataCards.Reload();
         }

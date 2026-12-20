@@ -369,6 +369,8 @@ public partial class CameraPlayerWindow : SurfaceWindow
             // 告警是打断式的提示：关掉「全屏时不提醒」后要压在别人的全屏画面（视频、游戏）之上，
             // 不置顶的话 Show 出来就被前台全屏窗盖住，等于没弹
             Show();
+            // 迷你窗外框（含缩放边与透明投影留白）探进任务栏时会吃掉任务栏点击，上屏后按真实外框夹回任务栏上方
+            PopupPlacement.EnsureOffTaskbar(this);
             Topmost = true;
             RaiseAfterInput();
             StartAlertAutoClose();
@@ -590,6 +592,9 @@ public partial class CameraPlayerWindow : SurfaceWindow
     {
         if (DataContext is not CameraPlayerVm { IsAlertMini: true }) return;
 
+        // 拖到任务栏上的先按真实外框挪回工作区上方，再记落点，否则下次弹出还会压在任务栏上
+        PopupPlacement.EnsureOffTaskbar(this);
+
         var scale = RenderScaling > 0 ? RenderScaling : 1;
         var heightDip = ClientSize.Height > 1 ? ClientSize.Height : Height;
         var heightPx = (int)Math.Ceiling(Math.Max(1, heightDip) * scale);
@@ -732,6 +737,13 @@ public partial class CameraPlayerWindow : SurfaceWindow
         Width = cardWidth + inset;
         Height = cardWidth / AppSettingsStore.CameraAlertCardAspect + inset;
         SaveAlertPosition();
+        // 拖大后窗口底边可能探进任务栏：等这一帧尺寸真正落定后按真实外框再夹一次
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsVisible && DataContext is CameraPlayerVm { IsAlertMini: true }
+                && PopupPlacement.EnsureOffTaskbar(this))
+                SaveAlertPosition();
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>

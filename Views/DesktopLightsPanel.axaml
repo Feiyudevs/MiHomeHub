@@ -1,0 +1,136 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:m="clr-namespace:MiHomeHub.Models"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:ctl="clr-namespace:MiHomeHub.Controls"
+             x:Class="MiHomeHub.Views.DesktopLightsPanel"
+             x:DataType="vm:DesktopLightsVm"
+             ClipToBounds="False">
+
+    <UserControl.Styles>
+        <!-- 分区里的灯光卡与设备卡同源：开/关同一种半透明底、不投影、悬停不位移（见 DesktopDevicesPanel） -->
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#Card">
+            <Setter Property="Background" Value="{DynamicResource DskCardBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
+            <Setter Property="Margin" Value="4" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#Card">
+            <Setter Property="Background" Value="{DynamicResource DskCardBrush}" />
+            <Setter Property="BoxShadow" Value="0 0 0 0 #00000000" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard.on /template/ Border#OnFill">
+            <Setter Property="Opacity" Value="0" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard:pointerover">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard:pressed">
+            <Setter Property="RenderTransform" Value="translate(0px,0px)" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard TextBlock.DevName">
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+        <Style Selector="ctl|DeviceCardButton.DevCard TextBlock.DevMeta">
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power /template/ Border#Disc">
+            <Setter Property="Background" Value="{DynamicResource DskSwitchBrush}" />
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power:checked /template/ Border#Disc">
+            <Setter Property="Background" Value="{DynamicResource PowerOnBrush}" />
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power">
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+        </Style>
+        <Style Selector="ctl|DevicePowerButton.Power:checked">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+
+        <!-- 顶部房间页签：暗色玻璃上的胶囊片，选中一档浅白底、悬停只提亮 4% 白；
+             这间房还开着灯时名字下面亮一横亮黄短线（与全屋灯光弹窗 / 侧栏小灯泡同一支灯色画笔） -->
+        <Style Selector="Button.LightsTab">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Margin" Value="0,0,4,6" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <Panel>
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              TextBlock.Foreground="{TemplateBinding Foreground}"
+                                              TextBlock.FontSize="{TemplateBinding FontSize}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border Name="LitBar" Height="3" Width="10" CornerRadius="1.5"
+                                    Margin="0,0,0,2"
+                                    HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource LampBulbBrush}"
+                                    IsVisible="False" IsHitTestVisible="False" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.LightsTab.lit /template/ Border#LitBar">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="Button.LightsTab:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#0AFFFFFF" />
+        </Style>
+        <Style Selector="Button.LightsTab.on /template/ Border#Bd">
+            <Setter Property="Background" Value="#26FFFFFF" />
+        </Style>
+        <Style Selector="Button.LightsTab.on">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+    </UserControl.Styles>
+
+    <StackPanel ClipToBounds="False">
+        <!-- 房间页签：WrapPanel 排不下自动换行，房间再多也不出横向滚动条 -->
+        <ItemsControl ItemsSource="{Binding Rooms}" IsVisible="{Binding HasRooms}"
+                      Margin="0,0,0,2">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="m:StatRoomTab">
+                    <Button Classes="LightsTab" Classes.on="{Binding IsSelected}"
+                            Classes.lit="{Binding HasLightOn}"
+                            Content="{Binding Name}"
+                            Command="{Binding $parent[Window].((vm:DesktopLightsVm)DataContext).SelectRoomCommand}"
+                            CommandParameter="{Binding}" />
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- 灯光卡片：直接复用主窗口那张设备卡（图标 | 名称·房间 | 开关），点卡片弹控制窗、拨开关直接下发 -->
+        <ItemsControl ItemsSource="{Binding Devices}"
+                      ItemTemplate="{StaticResource DeviceCardTemplate}"
+                      IsVisible="{Binding HasDevices}">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ctl:AdaptiveGridPanel MinItemWidth="200" Spacing="0" />
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ItemsControl>
+
+        <TextBlock Text="{Binding EmptyHint}" FontSize="11.5"
+                   TextAlignment="Center" TextWrapping="Wrap"
+                   Margin="2,8,2,16"
+                   HorizontalAlignment="Center"
+                   Foreground="{DynamicResource DskText3Brush}"
+                   IsVisible="{Binding IsEmpty}" />
+    </StackPanel>
+</UserControl>

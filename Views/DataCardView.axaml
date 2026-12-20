@@ -70,7 +70,7 @@
          避免卡片从「—」或示例数据起步、读数一到再整体换一遍。 -->
     <Panel IsVisible="{Binding !ShowWeatherCard}">
     <Panel IsVisible="{Binding !IsLoading}">
-    <!-- 大卡：400×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
+    <!-- 大卡：440×200 的设计态。版式完全照首页 TrendCard：标题行（色点 / 标题 / 较昨日 / 时间与来源下拉）、
          数值行（大数字 + 单位，右侧两行小字）、曲线吃掉剩余高度。 -->
     <Grid RowDefinitions="Auto,Auto,*" Margin="14,12,14,0" IsVisible="{Binding IsFull}">
         <!-- 标题行：右侧下拉与按钮统一贴右；放不下时先收窄设备来源下拉，
@@ -211,7 +211,7 @@
                             UnitText="{Binding ChartUnit}"
                             TimeStepMinutes="{Binding ChartTimeStep}"
                             ShowEndDot="{Binding !IsBars}"
-                            TipBackground="{DynamicResource CardBrush}"
+                            TipBackground="{DynamicResource PopupBgBrush}"
                             TipForeground="{DynamicResource DskTextBrush}"
                             IsVisible="{Binding ShowChart}" />
             <TextBlock Text="{Binding ChartPlaceholderText}" FontSize="11"
@@ -221,7 +221,7 @@
         </Panel>
     </Grid>
 
-    <!-- 小卡：194×100（也用于空气卡）。宽度比大卡对折再少 6，两张并排正好 400；
+    <!-- 小卡：214×100（也用于空气卡）。两张并排正好 440；
          内距从 12 收到 10，文字区宽度与原来持平。标题 / 主数值 / 一行脚注，没有曲线。 -->
     <Grid RowDefinitions="Auto,Auto,Auto" Margin="10,10,10,9" IsVisible="{Binding !IsFull}">
         <!-- 标题行：小卡同样右侧控件贴右，窄了先收设备来源下拉，标题文字截断不重叠。 -->

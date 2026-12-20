@@ -1852,7 +1852,6 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
     {
         NotifyLightStateChanged();
         OnPropertyChanged(nameof(ValveStateText));
-        OnPropertyChanged(nameof(ValveWaterOn));
         // 浴霸的整机开关就是照明：顶部「照明」按钮跟着同步，避免两处各说各话
         if (BathSchema is { } bath)
         {
@@ -2279,14 +2278,13 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         (IsChannelCard || IsSplitChild ||
          (IsControllable && Channels.Count <= 1 && (!IsKeyPanel || (Channels.Count == 1 && Spec != null))));
 
-    /// <summary>卡片右侧的开关：离线设备不画——连指令都发不出去，摆一枚按不动的开关只会误导；
-    /// 阀门也不画，那枚键的亮灭是继电器的开 / 关，跟水路通断方向不一定一致，卡片上只写水路状态。</summary>
-    [JsonIgnore] public bool ShowCardPower => ShowCardSwitch && IsOnline && !IsValveDevice;
+    /// <summary>卡片右侧的开关：离线设备不画——连指令都发不出去，摆一枚按不动的开关只会误导。</summary>
+    [JsonIgnore] public bool ShowCardPower => ShowCardSwitch && IsOnline;
 
     /// <summary>多路开关卡片只显示「N 路」角标，具体每一路进抽屉操作。</summary>
     [JsonIgnore] public bool ShowChannelBadge => Channels.Count > 1;
 
-    /// <summary>抽屉是否显示通道列表（单路开关也要能单独操作；阀门改用开 / 关状态卡，不铺键帽）。</summary>
+    /// <summary>抽屉是否显示通道列表（单路开关也要能单独操作；阀门改用阀门卡，不铺键帽）。</summary>
     [JsonIgnore] public bool HasChannels => Channels.Count > 0 && !IsValveDevice;
 
     /// <summary>
@@ -2308,81 +2306,8 @@ public partial class MijiaDevice : ObservableObject, ICurtainMotorState
         }
     }
 
-    /// <summary>
-    /// 这台阀门的通断方向：true = 设备关闭时阀通（常开阀，通电才断），false = 设备打开时阀通。
-    /// 继电器通断和阀门的通断方向不一定一致，按实际接线记在本机，缺省「关＝通」。
-    /// </summary>
-    [JsonIgnore]
-    public bool ValveWaterWhenOff
-    {
-        get => AppSettingsStore.GetValveWaterWhenOff(Did);
-        set
-        {
-            if (value == AppSettingsStore.GetValveWaterWhenOff(Did)) return;
-            AppSettingsStore.SetValveWaterWhenOff(Did, value);
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(ValveWaterOn));
-            OnPropertyChanged(nameof(ValveStateText));
-            OnPropertyChanged(nameof(ValveWiringText));
-        }
-    }
-
-    /// <summary>
-    /// 阀门走的是什么介质：名字 / 型号里写「水」「暖」的按水路，写「气」的按燃气，
-    /// 都认不出就用中性说法（开启 / 关闭）。阀门不一定走水，天然气阀、蒸汽阀都很常见。
-    /// </summary>
-    private string ValveMedium
-    {
-        get
-        {
-            var text = Name + " " + CloudName + " " + Model;
-            if (text.Contains('水') || text.Contains('暖')) return "水";
-            if (text.Contains('气')) return "气";
-            return "";
-        }
-    }
-
-    /// <summary>打开阀门那一侧的动作词：水阀说通水、燃气阀说通气，认不出介质就用「开启」。</summary>
-    [JsonIgnore] public string ValveOpenLabel => ValveMedium switch
-    {
-        "水" => "通水",
-        "气" => "通气",
-        _ => "开启",
-    };
-
-    /// <summary>断开阀门那一侧的动作词。</summary>
-    [JsonIgnore] public string ValveCloseLabel => ValveMedium switch
-    {
-        "水" => "断水",
-        "气" => "断气",
-        _ => "关闭",
-    };
-
-    /// <summary>接线方向那句话里的「通」字：水 / 气说全，认不出介质就只说通。</summary>
-    private string ValveFlowWord => ValveMedium switch
-    {
-        "水" => "通水",
-        "气" => "通气",
-        _ => "通",
-    };
-
-    /// <summary>接线方向的一句话说明，给阀门卡上照着读。</summary>
-    [JsonIgnore] public string ValveWiringText =>
-        ValveWaterWhenOff ? $"关闭＝{ValveFlowWord}" : $"打开＝{ValveFlowWord}";
-
-    /// <summary>卡片上的阀门提示：按这台阀门的实际介质说话。</summary>
-    [JsonIgnore] public string ValveCardTip => $"点开卡片可{ValveOpenLabel} / {ValveCloseLabel}";
-
-    /// <summary>水路 / 气路是否畅通：按接线方向换算，设备开 / 关本身不代表通断。</summary>
-    [JsonIgnore] public bool ValveWaterOn => ValveWaterWhenOff ? !IsOn : IsOn;
-
-    /// <summary>阀门状态文案说的是通断，不是设备的开 / 关：水阀通水中 / 已断水，燃气阀通气中 / 已断气。</summary>
-    [JsonIgnore] public string ValveStateText => !IsOnline ? "离线" : ValveMedium switch
-    {
-        "水" => ValveWaterOn ? "通水中" : "已断水",
-        "气" => ValveWaterOn ? "通气中" : "已断气",
-        _ => ValveWaterOn ? "已开启" : "已关闭",
-    };
+    /// <summary>阀门状态文案直接跟着设备自身的开关状态走：已打开 / 已关闭。</summary>
+    [JsonIgnore] public string ValveStateText => !IsOnline ? "离线" : IsOn ? "已打开" : "已关闭";
 
     /// <summary>详情底部「全部按键独立」：多键开关、屏下带实体按键的家庭面板都值得拆；阀门没有按键，不给这个入口。</summary>
     [JsonIgnore] public bool ShowSplitSwitchAction =>

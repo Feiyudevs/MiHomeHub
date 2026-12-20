@@ -22,7 +22,7 @@ public sealed record DataCardDef(
     string AccentHex,
     bool Compact)
 {
-    /// <summary>默认设计宽度（DIP）：大卡 400、空气小卡 194（两张并排正好与大卡同宽）。</summary>
+    /// <summary>默认设计宽度（DIP）：大卡 440、空气小卡 214（两张并排正好与大卡同宽）。</summary>
     public double DefaultWidth => Compact ? DesktopCardSize.SmallWidth : DesktopCardSize.BigWidth;
 
     /// <summary>默认设计高度（DIP）：大卡 200、空气小卡 100。</summary>
@@ -50,9 +50,9 @@ public static class DataCardCatalog
         new DataCardDef(Gas, "用气", "燃气热水器的用气量", "m³", "#FFB066", false),
         new DataCardDef(Tds, "水质", "净水器出水 TDS", "ppm", "#7BE3C4", false),
         new DataCardDef(Scale, "体重", "体重、体脂率与体重曲线", "kg", "#8FE3A8", false),
-        // 天气卡：1:1 还原 Zonex 桌面天气组件（今日实况 + 一周 / 逐时曲线），默认 400×200
+        // 天气卡：1:1 还原 Zonex 桌面天气组件（今日实况 + 一周 / 逐时曲线），默认 440×200
         new DataCardDef(Weather, "天气", "一周天气与逐时温度", "℃", "#FFC07A", false),
-        // 空气小卡：只报当前读数，不画曲线，默认 194×100
+        // 空气小卡：只报当前读数，不画曲线，默认 214×100
         new DataCardDef("pm25", "PM2.5", "PM2.5 细颗粒物浓度", "µg/m³", "#8FD9FF", true),
         new DataCardDef("pm10", "PM10", "PM10 可吸入颗粒物浓度", "µg/m³", "#B3A6FF", true),
         new DataCardDef("hcho", "甲醛", "室内甲醛浓度", "mg/m³", "#FFB066", true),

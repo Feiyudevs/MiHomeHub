@@ -72,7 +72,19 @@ public sealed class UtilityAccountStore
                 ? MakeId(account.ProviderId, account.AccountNo)
                 : account.Id;
             var existing = _state.Accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
-            if (existing is not null) return existing;
+            if (existing is not null)
+            {
+                // 旧数据没记所属登录账号，补上这次登录的账号便于按账号分组展示
+                if (string.IsNullOrWhiteSpace(existing.LoginAccount) && !string.IsNullOrWhiteSpace(account.LoginAccount))
+                {
+                    var updated = existing with { LoginAccount = account.LoginAccount };
+                    var index = _state.Accounts.IndexOf(existing);
+                    if (index >= 0) _state.Accounts[index] = updated;
+                    SaveLocked();
+                    return updated;
+                }
+                return existing;
+            }
 
             var saved = account with { Id = id };
             _state.Accounts.Add(saved);

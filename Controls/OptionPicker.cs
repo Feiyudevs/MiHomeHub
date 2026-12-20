@@ -410,8 +410,16 @@ public partial class OptionPicker : UserControl
     /// <summary>XAML / 调用方显式指定的 Glass=True（桌面组件用）；主题切到毛玻璃时普通下拉临时也走玻璃档。</summary>
     private bool _glassExplicit;
 
-    private void OnThemeStoreChanged() =>
+    private void OnThemeStoreChanged()
+    {
         Glass = _glassExplicit || (ThemeStore.Glass && GlassBrushScope.IsMainGlassHost(this));
+        // 浮层还开着时切回深 / 浅色：本地磨砂底交还样式里的实色底，别留着上一档的玻璃
+        if (!Glass && Pop.IsOpen)
+        {
+            Panel.ClearValue(Border.BackgroundProperty);
+            _frostShot = null;
+        }
+    }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {

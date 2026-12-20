@@ -65,10 +65,12 @@ public partial class FloorPlanEditorView : UserControl
     public Func<FloorPlanDocument.DeviceDto, Task>? DeviceControlRefresher { get; set; }
     public Func<IReadOnlyList<string>, string, double, bool, string?, Task<bool>>? DeviceControlController { get; set; }
 
-    /// <summary>右侧绑定卡里正在展开「快捷面板」自定义区的控制器 Id，以及属性下拉当前选中的项。</summary>
+    /// <summary>右侧绑定卡里正在展开「快捷面板」自定义区的控制器 Id，以及属性弹窗当前对应的控制器与候选。</summary>
     private string? _panelEditorDeviceId;
-    private string? _panelPropPickedFor;
-    private int _panelPropPickedIndex = -1;
+    private FloorPlanDocument.DeviceDto? _panelPropDialogDevice;
+    private List<(string Key, string Label, string KindLabel, int Siid, int Piid)> _panelPropDialogCaps = new();
+    private List<SpecPropertyDef> _panelPropDialogProps = new();
+    private readonly HashSet<(int Siid, int Piid)> _panelPropDialogSelected = new();
 
     /// <summary>点左上角「返回」：由外层决定退回哪一页。</summary>
     public event EventHandler? BackRequested;
@@ -406,6 +408,7 @@ public partial class FloorPlanEditorView : UserControl
 
         // 输入框弹窗的遮罩 / 右上角关闭都从这里走同一个出口
         InputDialog.CloseCommand = new RelayCommand(() => FinishInput(null));
+        PanelPropDialog.CloseCommand = new RelayCommand(ClosePanelPropDialog);
 
         // 画布显示开关：沿用上次的选择，打开编辑器就是上次那一屏的样子
         _showGrid = AppSettingsStore.FloorPlanEditorShowGrid;
@@ -3695,26 +3698,24 @@ public partial class FloorPlanEditorView : UserControl
         tcs?.TrySetResult(result);
     }
 
-    /// <summary>我的方案列表：点一行就切换过去，右端的叉弹强确认弹窗，确认后才删。</summary>
+    /// <summary>我的方案列表：默认户型排最前，点一行就切换过去，右端的叉弹强确认弹窗，确认后才删。</summary>
     private void RefreshPlans()
     {
         PlanList.Children.Clear();
         var plans = FloorPlanDocument.ListPlans();
+        PlanList.Children.Add(DefaultPlanRow(IsDefaultPlanActive));
 
         if (plans.Count == 0)
         {
             PlanList.Children.Add(new TextBlock
             {
-                Text = "还没有保存过方案",
+                Text = "还没有另存过方案",
                 FontSize = 11.5,
                 Foreground = BrushOf("Text3Brush", "#646C7E"),
-                Margin = new Thickness(2, 2, 0, 2)
+                Margin = new Thickness(10, 2, 0, 2)
             });
-            FitPlanPopupWidth(plans.Select(p => p.Name));
-            return;
         }
-
-        foreach (var (name, path) in plans)
+        else foreach (var (name, path) in plans)
         {
             var isCurrent = string.Equals(path, _filePath, StringComparison.OrdinalIgnoreCase);
             var label = new TextBlock
@@ -3804,7 +3805,144 @@ public partial class FloorPlanEditorView : UserControl
             PlanList.Children.Add(row);
         }
 
-        FitPlanPopupWidth(plans.Select(p => p.Name));
+        // 新建方案垫在清单末尾，和已有方案隔一条细线，点一下直接开一套空白户型
+        PlanList.Children.Add(new Border
+        {
+            Height = 1,
+            Margin = new Thickness(4, 4),
+            Background = new SolidColorBrush(Color.Parse("#1FFFFFFF"))
+        });
+        PlanList.Children.Add(NewPlanRow());
+
+        FitPlanPopupWidth(plans.Select(p => p.Name).Prepend("默认户型"));
+    }
+
+    /// <summary>当前编辑的是不是「默认户型」（floorplan.json）；新建的未命名空白方案不算。</summary>
+    private bool IsDefaultPlanActive =>
+        _filePath is null &&
+        _autoSavePath is not null &&
+        string.Equals(Path.GetFullPath(_autoSavePath), Path.GetFullPath(FloorPlanDocument.DefaultPath),
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>默认户型行：点一行切回默认户型，右端的还原图标一键恢复出厂样板间。</summary>
+    private Control DefaultPlanRow(bool isCurrent)
+    {
+        var label = new TextBlock
+        {
+            Text = "默认户型",
+            FontSize = 12.5,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        var resetIcon = new APath
+        {
+            Data = Geometry.Parse("M4.8,12 A7.2,7.2 0 1 0 12,4.8 A7.8,7.8 0 0 0 6.6,7 L4,9.4 M4,4.4 V9.4 H9"),
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.None,
+            StrokeThickness = 2,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round
+        };
+        var resetHit = new Border
+        {
+            Child = new Viewbox
+            {
+                Width = 15,
+                Height = 15,
+                Stretch = Stretch.Uniform,
+                Child = new Panel { Width = 24, Height = 24, Children = { resetIcon } }
+            },
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        resetHit.Classes.Add("PlanReset");
+        ToolTip.SetTip(resetHit, "恢复出厂默认户型");
+        resetHit.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            PlanPopup.IsOpen = false;
+            RestoreDefaultPlan();
+        };
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        grid.Children.Add(label);
+        Grid.SetColumn(resetHit, 1);
+        grid.Children.Add(resetHit);
+
+        var row = new Border { Child = grid };
+        row.Classes.Add("PlanRow");
+        if (isCurrent) row.Classes.Add("on");
+        row.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            PlanPopup.IsOpen = false;
+            LoadDefaultPlan();
+        };
+        return row;
+    }
+
+    /// <summary>把默认户型恢复成最初出厂的样板间，并切到默认户型；另存的方案不受影响。</summary>
+    private void RestoreDefaultPlan()
+    {
+        try
+        {
+            FlushAutoSave();     // 当前是别的方案就先写完；是默认户型也没关系，下面会被出厂内容覆盖
+            CancelAutoSave();    // 别让排队中的自动保存把旧内容又写回去
+            FloorPlanDocument.ResetDefault();
+            LoadDefaultPlan();
+            UpdateStatus("已恢复默认户型为出厂状态");
+        }
+        catch (Exception ex)
+        {
+            UpdateStatus($"恢复默认户型失败：{ex.Message}");
+            RefreshPlans();
+        }
+    }
+
+    /// <summary>方案下拉里的「新建方案」：加号 + 文字一行，和普通方案行同一档字色，点完直接开一套空白户型（不改动就不落盘）。</summary>
+    private Control NewPlanRow()
+    {
+        var plus = new APath
+        {
+            Data = Geometry.Parse("M12,5 L12,19 M5,12 L19,12"),
+            Width = 24,
+            Height = 24,
+            Stretch = Stretch.None,
+            StrokeThickness = 2.2,
+            StrokeLineCap = PenLineCap.Round,
+            Stroke = BrushOf("Text2Brush", "#99A1B3")
+        };
+        var row = new Border();
+        row.Classes.Add("PlanRow");
+        row.Child = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 7,
+            Children =
+            {
+                new Viewbox
+                {
+                    Width = 15,
+                    Height = 15,
+                    Stretch = Stretch.Uniform,
+                    Child = new Panel { Width = 24, Height = 24, Children = { plus } }
+                },
+                new TextBlock
+                {
+                    Text = "新建方案",
+                    FontSize = 12.5,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+                }
+            }
+        };
+        row.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            PlanPopup.IsOpen = false;
+            StartNewBlankPlan();
+        };
+        return row;
     }
 
     /// <summary>方案下拉按最长名字收放：名字短就窄一点，最长封顶 300，超出交给文字省略。</summary>
@@ -4368,15 +4506,15 @@ public partial class FloorPlanEditorView : UserControl
         RenderCanvas();
     }
 
-    private void OnNewBlank(object? s, PointerPressedEventArgs e) => StartNewBlankPlan(fromOverview: false);
+    private void OnNewBlank(object? s, PointerPressedEventArgs e) => StartNewBlankPlan();
 
     /// <summary>
     /// 预览的方案下拉里点「新建方案」：本地先开一套空白户型，不立刻落盘；
     /// 真有改动时再自动保存成方案，什么都没改就退出不会多出一个空方案。
     /// </summary>
-    public void NewBlankPlan() => StartNewBlankPlan(fromOverview: true);
+    public void NewBlankPlan() => StartNewBlankPlan();
 
-    private void StartNewBlankPlan(bool fromOverview)
+    private void StartNewBlankPlan()
     {
         FlushAutoSave();         // 新建前把当前这份写完，不丢刚才的改动
         PushHistory();
@@ -4403,8 +4541,8 @@ public partial class FloorPlanEditorView : UserControl
         // 不再弹文件选择框；想换图再点「导入底图…」。
         ShowPalette(BaseImagePalette);
         UpdateStatus(_baseBitmap is not null
-            ? (fromOverview ? "已新建方案：改动后自动保存，已带上一次的底图，可以直接描墙" : "已新建空白户型：改动后自动保存，已带上一次的底图，可以直接描墙")
-            : (fromOverview ? "已新建方案：改动后自动保存，先导入一张底图，再开始描墙" : "已新建空白户型：改动后自动保存，先导入一张底图，再开始描墙"));
+            ? "已新建方案：改动后自动保存，已带上一次的底图，可以直接描墙"
+            : "已新建方案：改动后自动保存，先导入一张底图，再开始描墙");
     }
 
     /// <summary>新建后还没落盘、也没改过任何东西：返回预览时不要把它当成一套新方案。</summary>
@@ -13816,7 +13954,7 @@ public partial class FloorPlanEditorView : UserControl
         {
             ev.Handled = true;
             _panelEditorDeviceId = open ? null : dv.Id;
-            _panelPropPickedIndex = -1;
+            ClosePanelPropDialog();
             BuildProps();
         };
         Grid.SetColumn(editBtn, 1);
@@ -13842,17 +13980,31 @@ public partial class FloorPlanEditorView : UserControl
             Icon = dv.Icon,
             BoundDids = new List<string>(dv.BoundDids ?? new List<string>())
         };
-        var caps = PanelCapabilityCatalog(DeviceControlProvider?.Invoke(probe));
+        var panelControl = DeviceControlProvider?.Invoke(probe);
+        var caps = PanelCapabilityCatalog(panelControl);
+
+        var selected = new HashSet<string>(
+            (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
+                .Where(i => !string.Equals(i.Source, "prop", StringComparison.Ordinal))
+                .Select(i => i.Key ?? ""),
+            StringComparer.Ordinal);
+        var propItems = (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
+            .Where(i => string.Equals(i.Source, "prop", StringComparison.Ordinal))
+            .ToList();
+
+        // 面板里已经存在的属性：当前生效的设备控件对应的属性 + 已添加的属性控件
+        var usedProps = new HashSet<(int Siid, int Piid)>();
+        foreach (var cap in caps)
+        {
+            if (cap.Siid > 0 && cap.Piid > 0 && (!custom || selected.Contains(cap.Key)))
+                usedProps.Add((cap.Siid, cap.Piid));
+        }
+        foreach (var pi in propItems) usedProps.Add((pi.Siid, pi.Piid));
 
         if (caps.Count > 0)
         {
             root.Children.Add(PanelCaption("设备控件（点一下加进 / 移出面板）"));
             var wrap = new WrapPanel { Orientation = Avalonia.Layout.Orientation.Horizontal };
-            var selected = new HashSet<string>(
-                (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
-                    .Where(i => !string.Equals(i.Source, "prop", StringComparison.Ordinal))
-                    .Select(i => i.Key ?? ""),
-                StringComparer.Ordinal);
             foreach (var cap in caps)
             {
                 var on = !custom || selected.Contains(cap.Key);
@@ -13873,9 +14025,6 @@ public partial class FloorPlanEditorView : UserControl
         }
 
         // 已添加的属性控件
-        var propItems = (dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>())
-            .Where(i => string.Equals(i.Source, "prop", StringComparison.Ordinal))
-            .ToList();
         if (propItems.Count > 0)
         {
             root.Children.Add(PanelCaption("已添加的属性控件"));
@@ -13924,47 +14073,25 @@ public partial class FloorPlanEditorView : UserControl
             }
         }
 
-        // 添加属性控件：列出绑定设备规格里能写的属性
-        var propDefs = PanelWritableProps(dv);
+        // 添加属性控件：弹出搜索 + TAG 瀑布流挑一项绑定设备规格里的可写属性，面板里已经有的不再列出
+        var writableProps = PanelWritableProps(dv);
+        var propDefs = writableProps
+            .Where(p => !usedProps.Contains((p.Siid, p.Piid)))
+            .ToList();
         if (propDefs.Count > 0)
         {
-            root.Children.Add(PanelCaption("添加属性控件（按钮 / 滑块，直接读写设备属性）"));
-            if (!string.Equals(_panelPropPickedFor, dv.Id, StringComparison.Ordinal))
-            {
-                _panelPropPickedFor = dv.Id;
-                _panelPropPickedIndex = -1;
-            }
-            var names = propDefs.Select(PanelPropDisplayName).ToArray();
-            var combo = new ComboBox
-            {
-                ItemsSource = names,
-                PlaceholderText = "选择设备属性…",
-                HorizontalAlignment = HA.Stretch,
-                Height = 28,
-                FontSize = 10.5,
-                SelectedIndex = _panelPropPickedIndex >= 0 && _panelPropPickedIndex < propDefs.Count
-                    ? _panelPropPickedIndex : -1
-            };
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (combo.SelectedIndex >= 0) _panelPropPickedIndex = combo.SelectedIndex;
-            };
-            root.Children.Add(combo);
-
             var addBtn = SoftButton("添加属性控件", true);
             addBtn.HorizontalAlignment = HA.Stretch;
             addBtn.PointerPressed += (_, ev) =>
             {
                 ev.Handled = true;
-                if (_panelPropPickedIndex < 0 || _panelPropPickedIndex >= propDefs.Count)
-                {
-                    UpdateStatus("先选一项设备属性再点添加");
-                    return;
-                }
-                AddPanelPropItem(dv, caps, propDefs[_panelPropPickedIndex]);
-                _panelPropPickedIndex = -1;
+                OpenPanelPropDialog(dv, caps, propDefs);
             };
             root.Children.Add(addBtn);
+        }
+        else if (writableProps.Count > 0)
+        {
+            root.Children.Add(PanelCaption("可写的设备属性都已在面板里"));
         }
         else
         {
@@ -13980,7 +14107,6 @@ public partial class FloorPlanEditorView : UserControl
                 ev.Handled = true;
                 PushHistory();
                 dv.PanelItems = null;
-                _panelPropPickedIndex = -1;
                 MarkPropsDirty();
                 BuildProps();
                 RenderCanvas();
@@ -14024,34 +14150,49 @@ public partial class FloorPlanEditorView : UserControl
         };
     }
 
-    /// <summary>把默认面板描述转成可选控件目录：能力键 + 显示名 + 控件形态。</summary>
-    private static List<(string Key, string Label, string KindLabel)> PanelCapabilityCatalog(FloorPlanDeviceControl? control)
+    /// <summary>把默认面板描述转成可选控件目录：能力键 + 显示名 + 控件形态 + 对应的属性坐标。</summary>
+    private static List<(string Key, string Label, string KindLabel, int Siid, int Piid)> PanelCapabilityCatalog(FloorPlanDeviceControl? control)
     {
-        var list = new List<(string Key, string Label, string KindLabel)>();
+        var list = new List<(string Key, string Label, string KindLabel, int Siid, int Piid)>();
         if (control is null) return list;
         if (control.Power is bool)
-            list.Add(("power", "电源开关", "开关"));
+            list.Add(("power", "电源开关", "开关", control.PowerSiid, control.PowerPiid));
         foreach (var f in control.Functions ?? new List<FloorPlanControlFunction>())
-            list.Add(($"function:{f.Key}", f.Label, "按钮"));
+            list.Add(($"function:{f.Key}", f.Label, "按钮", f.Siid, f.Piid));
         foreach (var s in control.Sliders ?? new List<FloorPlanControlSlider>())
-            list.Add(($"slider:{s.Key}", s.Label, "滑块"));
+            list.Add(($"slider:{s.Key}", s.Label, "滑块", s.Siid, s.Piid));
         foreach (var s in control.Steppers ?? new List<FloorPlanControlSlider>())
-            list.Add(($"stepper:{s.Key}", s.Label, "步进"));
+            list.Add(($"stepper:{s.Key}", s.Label, "步进", s.Siid, s.Piid));
         foreach (var c in control.Chips ?? new List<FloorPlanControlChips>())
-            list.Add(($"chips:{c.Key}", c.Label, "选项"));
+            list.Add(($"chips:{c.Key}", c.Label, "选项", c.Siid, c.Piid));
         foreach (var a in control.Actions ?? new List<FloorPlanControlAction>())
-            list.Add(($"action:{a.Key}", a.Label, "按钮"));
+            list.Add(($"action:{a.Key}", a.Label, "按钮", 0, 0));
         return list;
     }
 
     /// <summary>切换某项能力控件是否出现在自定义面板里；默认面板下首次点选会先转成显式清单。</summary>
     private void TogglePanelCapability(
         FloorPlanDocument.DeviceDto dv,
-        List<(string Key, string Label, string KindLabel)> caps,
+        List<(string Key, string Label, string KindLabel, int Siid, int Piid)> caps,
         string key)
     {
-        PushHistory();
         var items = dv.PanelItems;
+        var existing = items?.FirstOrDefault(i =>
+            !string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Key == key);
+        if (existing is null && items is not null)
+        {
+            // 同一个属性已经用「属性控件」加过了，设备控件这边不再重复加
+            var cap = caps.FirstOrDefault(c => c.Key == key);
+            if (cap.Siid > 0 && items.Any(i =>
+                    string.Equals(i.Source, "prop", StringComparison.Ordinal)
+                    && i.Siid == cap.Siid && i.Piid == cap.Piid))
+            {
+                UpdateStatus("这项属性已经在快捷面板里了");
+                return;
+            }
+        }
+
+        PushHistory();
         if (items is not { Count: > 0 })
         {
             items = caps.Select(c => new FloorPlanDocument.DevicePanelItem
@@ -14060,10 +14201,10 @@ public partial class FloorPlanEditorView : UserControl
                 Key = c.Key
             }).ToList();
             dv.PanelItems = items;
+            existing = items.FirstOrDefault(i =>
+                !string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Key == key);
         }
 
-        var existing = items.FirstOrDefault(i =>
-            !string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Key == key);
         string status;
         if (existing is not null)
         {
@@ -14089,22 +14230,26 @@ public partial class FloorPlanEditorView : UserControl
         UpdateStatus(status);
     }
 
-    /// <summary>把一项设备规格里的可写属性加进自定义面板。</summary>
-    private void AddPanelPropItem(
+    /// <summary>把一项设备规格里的可写属性加进自定义面板；已经在面板里时返回 false。</summary>
+    private bool AddPanelPropItem(
         FloorPlanDocument.DeviceDto dv,
-        List<(string Key, string Label, string KindLabel)> caps,
+        List<(string Key, string Label, string KindLabel, int Siid, int Piid)> caps,
         SpecPropertyDef prop)
     {
-        if ((dv.PanelItems ?? new List<FloorPlanDocument.DevicePanelItem>()).Any(i =>
+        var items = dv.PanelItems;
+        var isDefaultPanel = items is not { Count: > 0 };
+        if ((items ?? new List<FloorPlanDocument.DevicePanelItem>()).Any(i =>
                 string.Equals(i.Source, "prop", StringComparison.Ordinal)
-                && i.Siid == prop.Siid && i.Piid == prop.Piid))
+                && i.Siid == prop.Siid && i.Piid == prop.Piid)
+            || caps.Any(c => c.Siid == prop.Siid && c.Piid == prop.Piid
+                && (isDefaultPanel || items!.Any(i =>
+                    !string.Equals(i.Source, "prop", StringComparison.Ordinal) && i.Key == c.Key))))
         {
             UpdateStatus("这项属性已经在快捷面板里了");
-            return;
+            return false;
         }
 
         PushHistory();
-        var items = dv.PanelItems;
         if (items is not { Count: > 0 })
         {
             items = caps.Select(c => new FloorPlanDocument.DevicePanelItem
@@ -14126,7 +14271,8 @@ public partial class FloorPlanEditorView : UserControl
         MarkPropsDirty();
         BuildProps();
         RenderCanvas();
-        UpdateStatus($"已把「{prop.Desc}」加进快捷面板");
+        UpdateStatus($"已把「{PanelPropTagName(prop)}」加进快捷面板");
+        return true;
     }
 
     /// <summary>绑定设备规格里能画成控件（开关 / 选项 / 滑杆）的所有可写属性。</summary>
@@ -14153,13 +14299,125 @@ public partial class FloorPlanEditorView : UserControl
         return result;
     }
 
-    private static string PanelPropDisplayName(SpecPropertyDef p)
-    {
-        var kind = p.IsBool ? "开关" : p.Kind == SpecControlKind.Choice ? "选项" : "滑块";
-        var desc = string.IsNullOrWhiteSpace(p.ServiceDesc) || p.ServiceDesc == p.Desc
+    /// <summary>属性 TAG 的显示名：属性名 + 服务名，不带类型与坐标括号。</summary>
+    private static string PanelPropTagName(SpecPropertyDef p) =>
+        string.IsNullOrWhiteSpace(p.ServiceDesc) || p.ServiceDesc == p.Desc
             ? p.Desc
             : $"{p.Desc} · {p.ServiceDesc}";
-        return $"{desc}（{kind} {p.Siid}.{p.Piid}）";
+
+    /// <summary>打开「添加属性控件」弹窗：搜索框 + TAG 瀑布流，点 TAG 多选后点「添加」一起加进面板。</summary>
+    private void OpenPanelPropDialog(
+        FloorPlanDocument.DeviceDto dv,
+        List<(string Key, string Label, string KindLabel, int Siid, int Piid)> caps,
+        List<SpecPropertyDef> props)
+    {
+        _panelPropDialogDevice = dv;
+        _panelPropDialogCaps = caps;
+        _panelPropDialogProps = props;
+        _panelPropDialogSelected.Clear();
+        PanelPropSearchBox.Text = "";
+        RefreshPanelPropTags();
+        PanelPropDialog.IsOpen = true;
+        Dispatcher.UIThread.Post(() => PanelPropSearchBox.Focus(), DispatcherPriority.Input);
+    }
+
+    private void ClosePanelPropDialog()
+    {
+        if (PanelPropDialog is not null) PanelPropDialog.IsOpen = false;
+        _panelPropDialogDevice = null;
+        _panelPropDialogCaps = new();
+        _panelPropDialogProps = new();
+        _panelPropDialogSelected.Clear();
+    }
+
+    private void OnPanelPropDialogKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        ClosePanelPropDialog();
+        e.Handled = true;
+    }
+
+    private void OnPanelPropSearchChanged(object? sender, TextChangedEventArgs e) => RefreshPanelPropTags();
+
+    private void OnPanelPropCancel(object? sender, RoutedEventArgs e) => ClosePanelPropDialog();
+
+    private void OnPanelPropConfirm(object? sender, RoutedEventArgs e)
+    {
+        if (_panelPropDialogDevice is not { } dv) return;
+        if (_panelPropDialogSelected.Count == 0)
+        {
+            UpdateStatus("先选一项属性再点添加");
+            return;
+        }
+        foreach (var prop in _panelPropDialogProps)
+        {
+            if (!_panelPropDialogSelected.Contains((prop.Siid, prop.Piid))) continue;
+            AddPanelPropItem(dv, _panelPropDialogCaps, prop);
+        }
+        ClosePanelPropDialog();
+    }
+
+    private void RefreshPanelPropTags()
+    {
+        if (PanelPropTags is null) return;
+        PanelPropTags.Children.Clear();
+        var query = (PanelPropSearchBox?.Text ?? "").Trim();
+        var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var shown = 0;
+        foreach (var prop in _panelPropDialogProps)
+        {
+            var name = PanelPropTagName(prop);
+            if (terms.Length > 0)
+            {
+                var kind = prop.IsBool ? "开关" : prop.Kind == SpecControlKind.Choice ? "选项" : "滑块";
+                var hay = $"{name} {prop.Name} {prop.Desc} {prop.ServiceDesc} {kind} {prop.Siid}.{prop.Piid}";
+                if (!terms.All(t => hay.Contains(t, StringComparison.OrdinalIgnoreCase))) continue;
+            }
+            PanelPropTags.Children.Add(BuildPanelPropTag(prop, name));
+            shown++;
+        }
+        if (PanelPropEmpty is not null) PanelPropEmpty.IsVisible = shown == 0;
+    }
+
+    /// <summary>属性 TAG：默认普通色，点一下切到主题色（选中），支持多选。</summary>
+    private Border BuildPanelPropTag(SpecPropertyDef prop, string name)
+    {
+        var text = new TextBlock
+        {
+            Text = name,
+            FontSize = 10.5,
+            VerticalAlignment = VA.Center
+        };
+        var tag = new Border
+        {
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Padding = new Thickness(10, 0, 10, 0),
+            Margin = new Thickness(0, 0, 6, 6),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            BorderThickness = new Thickness(1),
+            Child = text
+        };
+        var key = (prop.Siid, prop.Piid);
+        void Apply(bool on)
+        {
+            tag.Background = on
+                ? new SolidColorBrush(Color.Parse("#2B7C5CFC"))
+                : BrushOf("FieldBgBrush", "#0A141728");
+            tag.BorderBrush = on
+                ? new SolidColorBrush(Color.Parse("#5E8C7CFC"))
+                : BrushOf("LineBrush", "#22141728");
+            text.FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal;
+            text.Foreground = BrushOf(on ? "Accent2Brush" : "Text2Brush", on ? "#D5CEFF" : "#99A1B3");
+        }
+        Apply(_panelPropDialogSelected.Contains(key));
+        tag.PointerPressed += (_, ev) =>
+        {
+            ev.Handled = true;
+            if (!_panelPropDialogSelected.Add(key)) _panelPropDialogSelected.Remove(key);
+            Apply(_panelPropDialogSelected.Contains(key));
+        };
+        return tag;
     }
 
     /// <summary>绑定卡里的一行：真实设备头像 + 名称 / 房间 + 解绑小钮。</summary>
@@ -15314,8 +15572,16 @@ public partial class FloorPlanEditorView : UserControl
                 icon.SelectionChanged += (_, _) =>
                 {
                     if (icon.SelectedIndex < 0 || icon.SelectedIndex >= iconItems.Length) return;
+                    var oldKind = Enum.TryParse<DeviceIconKind>(dv.Icon, true, out var oldParsed)
+                        ? oldParsed
+                        : DeviceIconKind.Light;
+                    var oldDefaultZ = DeviceZOf(oldKind);
+                    // 没手动改过高度时跟着新类型的默认高度走；自定义过就保留原值
+                    var followsDefault = Math.Abs(dv.Z - oldDefaultZ) < 0.0005;
+                    var newKind = iconItems[icon.SelectedIndex].Kind;
                     MarkPropsDirty();
-                    dv.Icon = iconItems[icon.SelectedIndex].Kind.ToString();
+                    dv.Icon = newKind.ToString();
+                    if (followsDefault) dv.Z = DeviceZOf(newKind);
                     if (dv.Icon == nameof(DeviceIconKind.Curtain) &&
                         (dv.CurtainLayers is null || dv.CurtainLayers.Count == 0))
                         dv.CurtainLayers = NewCurtainLayers(false);
@@ -15323,6 +15589,65 @@ public partial class FloorPlanEditorView : UserControl
                     RenderCanvas();
                 };
                 PropsStack.Children.Add(Field("类型", icon));
+
+                // ---- 显示高度：默认按控制器类型给一个安装高度，也可以手动自定义 ----
+                var heightKind = Enum.TryParse<DeviceIconKind>(dv.Icon, true, out var parsedHeightKind)
+                    ? parsedHeightKind
+                    : DeviceIconKind.Light;
+                var defaultZ = DeviceZOf(heightKind);
+                var defaultMm = defaultZ * 1000;
+                var heightNum = Num(dv.Z * 1000, 0, 4000, 50, "0");
+                var heightHint = new TextBlock
+                {
+                    Foreground = BrushOf("Text2Brush", "#99A1B3"),
+                    FontSize = 9.5,
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                    VerticalAlignment = VA.Center
+                };
+                var resetHeight = SoftButton("恢复默认", true);
+                resetHeight.Padding = new Thickness(8, 0, 8, 0);
+                resetHeight.Margin = new Thickness(6, 0, 0, 0);
+                void RefreshHeightHint()
+                {
+                    var isDefault = Math.Abs(dv.Z - defaultZ) < 0.0005;
+                    heightHint.Text = isDefault
+                        ? $"默认高度 {defaultMm:0} 毫米"
+                        : $"默认 {defaultMm:0} 毫米 · 当前已自定义";
+                    resetHeight.IsVisible = !isDefault;
+                }
+                heightNum.ValueChanged += (_, _) =>
+                {
+                    var mm = (double)(heightNum.Value ?? (decimal)(dv.Z * 1000));
+                    var next = Math.Round(mm / 1000.0, 3);
+                    if (Math.Abs(next - dv.Z) < 0.0005)
+                    {
+                        RefreshHeightHint();
+                        return;
+                    }
+                    MarkPropsDirty();
+                    dv.Z = next;
+                    RefreshHeightHint();
+                    ScheduleLivePreview();
+                };
+                resetHeight.PointerPressed += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    if (Math.Abs(dv.Z - defaultZ) < 0.0005) return;
+                    MarkPropsDirty();
+                    dv.Z = defaultZ;
+                    heightNum.Value = (decimal)defaultMm;
+                    RefreshHeightHint();
+                    ScheduleLivePreview();
+                    UpdateStatus($"已恢复默认显示高度 {defaultMm:0} 毫米");
+                };
+                RefreshHeightHint();
+                var heightRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                Grid.SetColumn(heightNum, 0);
+                Grid.SetColumn(resetHeight, 1);
+                heightRow.Children.Add(heightNum);
+                heightRow.Children.Add(resetHeight);
+                PropsStack.Children.Add(Field("显示高度（毫米）", heightRow));
+                PropsStack.Children.Add(heightHint);
 
                 // ---- 独立操作面板：挂靠家具 / 设备绑定和删除单独落在下面那张面板 ----
                 ActionStack.Children.Add(new TextBlock

@@ -46,6 +46,14 @@ internal sealed class MacOsTrayIcon : ITrayIconBackend
     /// <summary>macOS 上右键和左键走同一个动作，不再单独暴露。</summary>
     public event Action? RightClicked { add { } remove { } }
 
+    /// <summary>macOS 没有托盘 hover 回调，事件留空实现。</summary>
+    public event Action? Hovered { add { } remove { } }
+
+    /// <summary>macOS 状态栏图标暂不画红点（红点以标题栏铃铛为准）。</summary>
+    public void SetAlertDot(bool on)
+    {
+    }
+
     /// <summary>macOS 通知被点击：由 NSUserNotificationCenter 的 delegate 回调。</summary>
     public event Action? BalloonClicked;
 

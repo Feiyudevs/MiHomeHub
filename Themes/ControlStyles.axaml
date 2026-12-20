@@ -848,13 +848,18 @@
                                           Data="M5.8,6.6 C5.8,9.4 6.5,10.6 6.6,12.2 C6.7,13.8 5.8,15 5.8,19 H9.4 C9.4,15 8.5,13.8 8.6,12.2 C8.7,10.6 9.4,9.4 9.4,6.6 Z M18.2,6.6 C18.2,9.4 17.5,10.6 17.4,12.2 C17.3,13.8 18.2,15 18.2,19 H14.6 C14.6,15 15.5,13.8 15.4,12.2 C15.3,10.6 14.6,9.4 14.6,6.6 Z"/>
                                 </Panel>
                             </Viewbox>
-                            <!-- 无线 / 凌动按键：没有开合状态，画一枚键帽表示「按一下」 -->
-                            <Viewbox Name="KeyIcons" Width="16" Height="16" Stretch="Uniform"
+                            <!-- 无线 / 凌动按键：没有开合状态，画一枚「点按波纹」表示按一下（中心触点 + 两侧扩散的弧线） -->
+                            <Viewbox Name="KeyIcons" Width="20" Height="20" Stretch="Uniform"
                                      HorizontalAlignment="Center" VerticalAlignment="Center"
                                      IsVisible="False">
-                                <Path Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
-                                      StrokeLineCap="Round" StrokeJoin="Round"
-                                      Data="M5.2,6 H18.8 A2.6,2.6 0 0 1 21.4,8.6 V15.4 A2.6,2.6 0 0 1 18.8,18 H5.2 A2.6,2.6 0 0 1 2.6,15.4 V8.6 A2.6,2.6 0 0 1 5.2,6 Z M8.6,12 H15.4" />
+                                <Panel Width="24" Height="24">
+                                    <Ellipse Width="6.4" Height="6.4"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                                             Fill="{TemplateBinding Foreground}" />
+                                    <Path Stroke="{TemplateBinding Foreground}" StrokeThickness="1.9"
+                                          StrokeLineCap="Round" StrokeJoin="Round"
+                                          Data="M6.77,6.77 A7.4,7.4 0 0 0 6.77,17.23 M17.23,6.77 A7.4,7.4 0 0 1 17.23,17.23" />
+                                </Panel>
                             </Viewbox>
                         </Panel>
                     </Border>
@@ -1256,7 +1261,8 @@
                              长名称折成第二行（角标跟着最后一行排）时才按内容往下长一点，
                              不再把名字截成省略号。因为角标优先贴着名称第二行行尾排，
                              多数长名字仍能停在 80，只有读数标签也一起挤的时候才多长几像素 -->
-                        <Border Name="Card" MinHeight="80" CornerRadius="16" Padding="15,13"
+                        <Border Name="Card" MinHeight="{TemplateBinding CardMinHeight}" CornerRadius="16"
+                                Padding="{TemplateBinding CardPadding}"
                                 ClipToBounds="True">
                             <Panel>
                                 <!-- 开启态的淡主色底：从左上角铺一点主色、往右下淡掉。
@@ -2185,8 +2191,15 @@
                             <Grid RowDefinitions="Auto,Auto,*,Auto" ClipToBounds="True">
                                 <Panel Name="DialogHeader" Background="Transparent" Margin="28,20,22,0">
                                     <StackPanel>
-                                        <TextBlock Text="{TemplateBinding Title}" FontSize="19" FontWeight="Bold"
-                                                   Foreground="{DynamicResource TextBrush}"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="18">
+                                            <TextBlock Text="{TemplateBinding Title}" FontSize="19" FontWeight="Bold"
+                                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                            <!-- 标题右侧的附加内容（设置页顶部分栏）：与标题同一行、垂直居中，不跟正文滚 -->
+                                            <ContentControl Content="{TemplateBinding TitleAccessory}" IsTabStop="False"
+                                                            VerticalAlignment="Center"
+                                                            IsVisible="{Binding TitleAccessory, RelativeSource={RelativeSource TemplatedParent},
+                                                                        Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                                        </StackPanel>
                                         <TextBlock Classes="Hint" Margin="0,5,0,0" Text="{TemplateBinding Subtitle}"
                                                    IsVisible="{Binding Subtitle, RelativeSource={RelativeSource TemplatedParent}, Converter={x:Static ObjectConverters.IsNotNull}}"/>
                                     </StackPanel>
@@ -2414,7 +2427,17 @@
 
         <!-- ======== 智能页：场景 / 自动化卡 ======== -->
         <!-- 智能页的场景卡直接套设备卡的壳（ctl|DeviceCardButton.DevCard），
-             外观 / 悬停 / 按下全部共用（页头提示已改为纯文字，原来的 HintChip 胶囊样式删除）。 -->
+             外观 / 悬停 / 按下全部共用（页头提示已改为纯文字，原来的 HintChip 胶囊样式删除）。
+             这类卡只有一行名称，比设备卡矮一档：压掉上下内距并降低卡面最小高度。 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard.SceneCard">
+            <Setter Property="CardMinHeight" Value="64"/>
+            <Setter Property="CardPadding" Value="15,9"/>
+        </Style>
+        <!-- 自动化卡名称下面多一排设备图标链，卡面再高一点、图标也放大一档 -->
+        <Style Selector="ctl|DeviceCardButton.DevCard.SceneCard.auto">
+            <Setter Property="CardMinHeight" Value="78"/>
+            <Setter Property="CardPadding" Value="15,11"/>
+        </Style>
 
         <!-- ======== 顶部 Tab 导航：设置页纯文字，智能页可放图标与计数 ========
              轨道本身也按「白底 + 淡边 + 淡投影」处理，和页面里其他可点的块一致；圆角取半高成胶囊 -->

@@ -704,7 +704,7 @@ public partial class FloorPlanOverviewView : UserControl
         PlanPopupStack.Children.Add(NewPlanRow());
     }
 
-    /// <summary>方案下拉里的「新建方案」：暖色加号一行，点完交给外层进编辑器。</summary>
+    /// <summary>方案下拉里的「新建方案」：加号 + 文字一行，和普通方案行同一档字色，点完交给外层进编辑器。</summary>
     private Control NewPlanRow()
     {
         var plus = new Path
@@ -715,7 +715,7 @@ public partial class FloorPlanOverviewView : UserControl
             Stretch = Stretch.None,
             StrokeThickness = 2.2,
             StrokeLineCap = PenLineCap.Round,
-            Stroke = new SolidColorBrush(Color.Parse("#FFC46B"))
+            Stroke = new SolidColorBrush(Color.Parse("#D2FFFFFF"))
         };
         var row = new Border();
         row.Classes.Add("PlanItem");
@@ -736,11 +736,12 @@ public partial class FloorPlanOverviewView : UserControl
                 {
                     Text = "新建方案",
                     FontSize = 12.5,
-                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-                    Foreground = new SolidColorBrush(Color.Parse("#FFC46B"))
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
                 }
             }
         };
+        var newPlanLabel = (TextBlock)((StackPanel)row.Child).Children[1];
+        newPlanLabel.Classes.Add("PlanLabel");
         row.PointerPressed += (_, ev) =>
         {
             ev.Handled = true;

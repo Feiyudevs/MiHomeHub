@@ -286,6 +286,7 @@ public partial class App : Application
 
     private TrayIconHost? _trayIcon;
     private TrayMenuWindow? _trayMenu;
+    private AlertHoverWindow? _alertHover;
 
     /// <summary>
     /// 托盘图标没建起来（macOS 上状态栏图标创建失败）。这时「关闭时收进托盘」会把应用
@@ -469,6 +470,17 @@ public partial class App : Application
             }
             else
             {
+                // 告警消息有未读时点亮托盘红点；标题栏铃铛与托盘列表都看同一份未读状态
+                Services.AlertInbox.Changed += SyncTrayAlertDot;
+                Services.AlertInbox.Jumped += () => _alertHover?.HideHover();
+                _trayIcon.SetAlertDot(Services.AlertInbox.HasUnread);
+                _trayIcon.Hovered += () =>
+                {
+                    if (Services.PrivacyLock.IsLocked) return;
+                    if (_trayMenu?.IsVisible == true) return;
+                    ShowAlertHover(main);
+                };
+
                 if (OperatingSystem.IsMacOS())
                 {
                     // macOS：菜单栏图标点一下直接弹组件中心。弹层语义（点别处收起），
@@ -494,6 +506,7 @@ public partial class App : Application
                             Services.PrivacyLock.ShowPrompt();
                             return;
                         }
+                        _alertHover?.HideHover();
                         ShowMainWindow(main);
                     };
                     _trayIcon.RightClicked += () =>
@@ -503,6 +516,7 @@ public partial class App : Application
                             Services.PrivacyLock.ShowPrompt();
                             return;
                         }
+                        _alertHover?.HideHover();
                         OpenTrayMenu(main);
                     };
                 }
@@ -572,14 +586,40 @@ public partial class App : Application
             // 密码窗会拦关闭，退出前先放行
             Services.PrivacyLock.Shutdown();
             _trayIcon?.Dispose();
+            _alertHover?.Close();
+            _alertHover = null;
             VoicePopupHost.CloseForShutdown();
             // 退出前把剩余活跃时长和队列发出去（最多等 3 秒，不拖慢关闭）
             Services.Telemetry.TelemetryService.Shutdown();
         };
     }
 
+    private void SyncTrayAlertDot()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(SyncTrayAlertDot);
+            return;
+        }
+        _trayIcon?.SetAlertDot(Services.AlertInbox.HasUnread);
+    }
+
+    /// <summary>鼠标移入托盘图标：在图标旁边弹出所有告警消息，鼠标移开后自动收起。</summary>
+    private void ShowAlertHover(MainWindow main)
+    {
+        if (Services.PrivacyLock.IsLocked) return;
+        if (_trayMenu?.IsVisible == true) return;
+        if (main.DataContext is not MainViewModel vm) return;
+        _alertHover ??= new AlertHoverWindow();
+        var anchor = TrayMenuWindow.CursorPosition();
+        var screen = main.Screens.ScreenFromPoint(anchor) ?? main.Screens.Primary;
+        var iconRect = _trayIcon?.IconRect();
+        _alertHover.ShowHover(vm, screen, anchor, iconRect);
+    }
+
     private void OpenTrayMenu(MainWindow main)
     {
+        _alertHover?.HideHover();
         // 锁定期间托盘只弹密码窗：菜单里有设备名与场景，等于把内容漏出来
         if (Services.PrivacyLock.IsLocked)
         {
@@ -612,6 +652,7 @@ public partial class App : Application
     /// </summary>
     private void OpenTrayMenuFromHotkey(MainWindow main)
     {
+        _alertHover?.HideHover();
         if (Services.PrivacyLock.IsLocked)
         {
             Services.PrivacyLock.ShowPrompt();

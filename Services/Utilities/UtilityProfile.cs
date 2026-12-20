@@ -334,6 +334,7 @@ public sealed class ProfileUtilityProvider : IUtilityProvider
         double? balance = null, arrears = null, currentBillAmount = null, lastPaymentAmount = null;
         DateOnly? dueDate = null, lastPaymentDate = null;
         string? note = null;
+        string? currentBillPeriod = null;
 
         if (balanceRoot is { } root)
         {
@@ -406,12 +407,14 @@ public sealed class ProfileUtilityProvider : IUtilityProvider
             {
                 currentBillAmount ??= latestBill.Amount;
                 dueDate ??= latestBill.DueDate;
+                currentBillPeriod ??= latestBill.Period;
             }
         }
 
         return new ProviderSnapshot(
             account.Id, _profile.Id, _clock(),
             balance, arrears, currentBillAmount, dueDate, lastPaymentDate, lastPaymentAmount,
-            Array.Empty<MeterReading>(), bills, payments, note);
+            Array.Empty<MeterReading>(), bills, payments, note,
+            CurrentBillPeriod: currentBillPeriod);
     }
 }

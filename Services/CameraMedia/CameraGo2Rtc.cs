@@ -582,7 +582,7 @@ public static class CameraGo2Rtc
         bool pinnedSecond = false)
     {
         ct.ThrowIfCancellationRequested();
-        var host = MijiaAuth.LoadOrEmpty();
+        var host = MijiaAuth.LoadCurrent();
         var uid = host.Auth.UserId;
         var token = host.Auth.PassToken;
         // 室内机后挂的电池摄像机（mwc11）没有自己的 IP：地址用室内机（mwc10）的
@@ -604,7 +604,12 @@ public static class CameraGo2Rtc
         }
 
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token))
-            return (false, "", "还没有米家登录态：先在设置里扫码登录一次，画面源要用它去局域网握手。");
+        {
+            CameraOpenLog.Write($"缺少米家登录凭证 did={device.Did} 有uid={!string.IsNullOrEmpty(uid)} 有passToken={!string.IsNullOrEmpty(token)}");
+            return (false, "", string.IsNullOrEmpty(uid)
+                ? "米家未登录：先在设置里扫码登录一次，画面源要用它去局域网握手。"
+                : "登录凭证缺少局域网握手信息：请在设置里重新扫码登录一次。");
+        }
         if (AppSettingsStore.CameraLanOnly && (!OnSameLan(ip) || ProbeRoute != null))
             return (false, "", LocalNetworkRequired);
         // 外网设备不一定上报本地地址。占位地址只用于拼接 URL，实际地址由云端提供。
@@ -707,7 +712,7 @@ public static class CameraGo2Rtc
     /// </summary>
     public static async Task<bool> ResetIfIdleAsync(string exceptDid, CancellationToken ct = default)
     {
-        var host = MijiaAuth.LoadOrEmpty();
+        var host = MijiaAuth.LoadCurrent();
         var uid = host.Auth.UserId;
         var token = host.Auth.PassToken;
         if (string.IsNullOrEmpty(uid) || string.IsNullOrEmpty(token)) return false;
@@ -1232,7 +1237,7 @@ public static class CameraGo2Rtc
     {
         try
         {
-            var auth = MijiaAuth.LoadOrEmpty();
+            var auth = MijiaAuth.LoadCurrent();
             if (auth.Auth.UserId != uid || ct.IsCancellationRequested) return null;
             using var client = new MijiaClient(auth);
             var devices = client.GetAllDevicesAsync().WaitAsync(TimeSpan.FromSeconds(5), ct).GetAwaiter().GetResult();

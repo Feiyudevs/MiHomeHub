@@ -112,12 +112,14 @@ public class ElectricityProviderTests
             return Json("{\"sta\":\"00\",\"message\":\"成功\",\"data\":[{\"meteringPointId\":\"MP01\",\"meteringPointNumber\":\"MPN01\"}]}");
         if (path.EndsWith("/charge/queryDayElectricByMPointYesterday", StringComparison.Ordinal))
             return Json("{\"sta\":\"00\",\"message\":\"成功\",\"data\":{\"power\":\"9.87\"}}");
-        if (path.EndsWith("/charge/queryDayElectricChargeByMPoint", StringComparison.Ordinal))
+        if (path.EndsWith("/charge/queryDayElectricByMPoint", StringComparison.Ordinal))
             return Json("""
             {"sta":"00","message":"成功","data":{
               "totalPower":"56.78",
-              "result":[{"date":"2026-12-15","power":"3.2","charge":"2.1"},{"date":"2026-12-16","power":"4.5","charge":"3.0"}],
-              "ladderEle":"1","ladderEleSurplus":"1200","ladderEleTariff":"0.5583"
+              "result":[
+                {"date":"2026-12-15","power":"3.2","averageTemperature":"12.5"},
+                {"date":"2026-12-16","power":"4.5","averageTemperature":"13.0"}
+              ]
             }}
             """);
         if (path.EndsWith("/charge/getAnalyzeFeeDetails", StringComparison.Ordinal))
@@ -173,8 +175,11 @@ public class ElectricityProviderTests
         Assert.Equal(5, snapshot.Readings.Count);
         Assert.Contains(snapshot.Readings, r => r.Value == 9.87 && r.Unit == "kWh");
         Assert.Contains(snapshot.Readings, r => r.Value == 4.5 && r.Unit == "kWh");
+        Assert.Equal(2, snapshot.DailyUsages!.Count);
+        Assert.Contains(snapshot.DailyUsages!, u => u.Date == new DateOnly(2026, 12, 15) && u.Kwh == 3.2 && u.AvgTemperature == 12.5);
         Assert.Contains("南网在线", snapshot.Note);
-        Assert.Contains("阶梯 1", snapshot.Note);
+        Assert.Equal(0.7196, snapshot.Tariff?.AveragePrice);
+        Assert.Contains("综合电价", snapshot.Note);
 
         var surplusCall = handler.Calls.Last(c => c.Path.EndsWith("/queryUserAccountNumberSurplus", StringComparison.Ordinal));
         Assert.Equal("csg-token-123", surplusCall.Headers["x-auth-token"]);
@@ -613,6 +618,65 @@ public class ElectricityProviderTests
         Assert.Equal(keyPair.PublicHex, session.PublicKey);
         Assert.Equal("U001", session.UserId);
         Assert.Equal(4, handler.Calls.Count);
+    }
+
+    [Fact]
+    public async Task StateGrid_LoginGatewayTimeout_RetriesOnceThenThrowsTransient()
+    {
+        const string keyCode = "KEYCODE-123";
+        var keyPair = GenerateStateGridKeyPair();
+        var loginCalls = 0;
+        var handler = new StubHandler();
+        handler.Responder = (request, body) =>
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            using var envelope = JsonDocument.Parse(body);
+            var skey = envelope.RootElement.GetProperty("skey").GetString()!;
+            var plain = StateGridCrypto.Sm2Decrypt(keyPair.Private, Convert.FromHexString(skey));
+            var localKey = Encoding.ASCII.GetString(Convert.FromHexString(Encoding.ASCII.GetString(plain)));
+
+            if (path.EndsWith("/oauth2-95598/outer/c02/f03", StringComparison.Ordinal))
+            {
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "1",
+                            ["data"] = new Dictionary<string, object>
+                            {
+                                ["bizrt"] = new Dictionary<string, object>
+                                {
+                                    ["keyCode"] = keyCode,
+                                    ["publicKey"] = keyPair.PublicHex,
+                                },
+                            },
+                        })),
+                }));
+            }
+
+            if (path.EndsWith("/osg-web0004/open/c44/f06", StringComparison.Ordinal))
+            {
+                loginCalls++;
+                return Json(JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["encryptData"] = StateGridCrypto.Sm4CbcEncryptBase64(localKey,
+                        JsonSerializer.Serialize(new Dictionary<string, object>
+                        {
+                            ["code"] = "11401",
+                            ["message"] = "网络连接超时 (RK001) ，请重试!",
+                        })),
+                }));
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        };
+
+        var channel = new StateGridWebChannel(new HttpClient(handler), serverPublicKey: keyPair.PublicHex);
+        var ex = await Assert.ThrowsAsync<UtilityTransientException>(() =>
+            channel.LoginAsync("13800000000", "pass1234"));
+        Assert.Equal("国家电网登录服务响应超时，请稍后重试", ex.Message);
+        Assert.Equal(2, loginCalls);
     }
 
     // ---------- 注册表 ----------

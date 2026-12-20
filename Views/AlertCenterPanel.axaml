@@ -1,0 +1,156 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+             xmlns:svc="clr-namespace:MiHomeHub.Services"
+             x:Class="MiHomeHub.Views.AlertCenterPanel"
+             x:DataType="vm:MainViewModel"
+             Width="356">
+    <UserControl.Styles>
+        <!-- 整行可点跳转：无底色，悬停只压一层固定色，不做明暗插值 -->
+        <Style Selector="Button.AlertJump">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusAdorner" Value="{x:Null}" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10"
+                            Padding="8,7">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.AlertJump:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#10FFFFFF" />
+        </Style>
+        <Style Selector="Button.AlertJump:disabled">
+            <Setter Property="Cursor" Value="Arrow" />
+        </Style>
+        <Style Selector="Button.AlertJump:disabled /template/ Border#Bd">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <Style Selector="Button.AlertMini">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusAdorner" Value="{x:Null}" />
+        </Style>
+        <Style Selector="Button.AlertMini:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#18FFFFFF" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.AlertMini:disabled">
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
+    </UserControl.Styles>
+
+    <Border Background="{DynamicResource CardSolidBrush}"
+            CornerRadius="18" Padding="10"
+            BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+            BoxShadow="0 12 28 0 #2A0F172A">
+        <Grid RowDefinitions="Auto,*">
+            <!-- 头部：标题 + 未读数 + 一键全部已读 -->
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="6,4,2,6">
+                <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                    <Panel Width="24" Height="24">
+                        <Path Stroke="{DynamicResource AmberBrush}" StrokeThickness="1.7"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="M12,3 A5,5 0 0 0 7,8 V13 L5,16 H19 L17,13 V8 A5,5 0 0 0 12,3 Z M10,19 A2,2 0 0 0 14,19" />
+                    </Panel>
+                </Viewbox>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,0"
+                            VerticalAlignment="Center">
+                    <TextBlock Text="消息" FontSize="13.5" FontWeight="Normal"
+                               Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
+                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="6,1"
+                            IsVisible="{Binding HasUnreadAlerts}" VerticalAlignment="Center">
+                        <TextBlock Text="未读" FontSize="10.5" Foreground="{DynamicResource Accent2Brush}" />
+                    </Border>
+                </StackPanel>
+                <Button Grid.Column="2" Classes="AlertMini" Content="全部已读"
+                        Command="{Binding MarkAllAlertsReadCommand}"
+                        IsEnabled="{Binding HasUnreadAlerts}" />
+            </Grid>
+
+            <!-- 消息列表 -->
+            <ScrollViewer Grid.Row="1" MaxHeight="420"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          IsVisible="{Binding !IsAlertInboxEmpty}">
+                <ItemsControl ItemsSource="{Binding AlertMessages}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="svc:AlertMessage">
+                            <Border CornerRadius="12" Padding="0,1">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <!-- 未读点 -->
+                                    <Ellipse Grid.Column="0" Width="6" Height="6" Margin="4,0,2,0"
+                                             VerticalAlignment="Center" Fill="#EF4444"
+                                             IsVisible="{Binding Unread}" />
+
+                                    <!-- 内容：有跳转动作才可点 -->
+                                    <Button Grid.Column="1" Classes="AlertJump"
+                                            Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).JumpAlertCommand}"
+                                            CommandParameter="{Binding}"
+                                            IsEnabled="{Binding HasJump}">
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="{Binding Head}" FontSize="13" FontWeight="Medium"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                            <TextBlock Text="{Binding Body}" FontSize="12"
+                                                       Foreground="{DynamicResource Text2Brush}"
+                                                       TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="{Binding TimeText}" FontSize="11"
+                                                           Foreground="{DynamicResource Text3Brush}" />
+                                                <TextBlock Text="点击查看" FontSize="11"
+                                                           Foreground="{DynamicResource Accent2Brush}"
+                                                           IsVisible="{Binding HasJump}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Button>
+
+                                    <!-- 已读 / 关闭 -->
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
+                                                VerticalAlignment="Center" Margin="2,0,0,0">
+                                        <Button Classes="AlertMini" Content="已读"
+                                                IsVisible="{Binding Unread}"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).MarkAlertReadCommand}"
+                                                CommandParameter="{Binding}" />
+                                        <Button Classes="AlertMini" Content="✕" FontSize="12"
+                                                ToolTip.Tip="关闭这条消息"
+                                                Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).CloseAlertCommand}"
+                                                CommandParameter="{Binding}" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- 空态 -->
+            <StackPanel Grid.Row="1" Spacing="6" Margin="0,22,0,26" HorizontalAlignment="Center"
+                        VerticalAlignment="Center" IsVisible="{Binding IsAlertInboxEmpty}">
+                <Viewbox Width="22" Height="22" HorizontalAlignment="Center">
+                    <Panel Width="24" Height="24">
+                        <Path Stroke="{DynamicResource Text3Brush}" StrokeThickness="1.5"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="M12,3 A5,5 0 0 0 7,8 V13 L5,16 H19 L17,13 V8 A5,5 0 0 0 12,3 Z M10,19 A2,2 0 0 0 14,19" />
+                    </Panel>
+                </Viewbox>
+                <TextBlock Text="暂无消息" FontSize="12"
+                           Foreground="{DynamicResource Text3Brush}" HorizontalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

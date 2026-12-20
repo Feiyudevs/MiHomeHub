@@ -83,6 +83,7 @@ public sealed class ManualUtilityProvider : IUtilityProvider
             lastPayment?.Amount,
             Array.Empty<MeterReading>(),
             bills,
-            payments));
+            payments,
+            CurrentBillPeriod: current?.Period));
     }
 }

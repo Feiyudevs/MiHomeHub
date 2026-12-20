@@ -48,7 +48,7 @@ public static class AccountStore
             catch (Exception ex)
             {
                 // 列表读不回来就当只有一个正在用的账号，不影响本次运行
-                DesktopLog.Write($"[accounts] 读取账号列表失败: {ex.GetType().Name}: {ex.Message}");
+                RuntimeDiagnostics.Note($"[accounts] 读取账号列表失败: {ex.GetType().Name}: {ex.Message}");
                 return new List<AccountRecord>();
             }
         }
@@ -70,7 +70,7 @@ public static class AccountStore
                 var protectedText = SecretStore.Protect(json);
                 if (protectedText is null)
                 {
-                    DesktopLog.Write("[accounts] 加密存储不可用，本次不保存账号列表（避免明文保存凭证）");
+                    RuntimeDiagnostics.Note("[accounts] 加密存储不可用，本次不保存账号列表（避免明文保存凭证）");
                     return;
                 }
 
@@ -84,7 +84,7 @@ public static class AccountStore
             }
             catch (Exception ex)
             {
-                DesktopLog.Write($"[accounts] 保存账号列表失败: {ex.GetType().Name}: {ex.Message}");
+                RuntimeDiagnostics.Note($"[accounts] 保存账号列表失败: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }

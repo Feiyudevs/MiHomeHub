@@ -76,6 +76,12 @@ public static class DeviceStateReader
                 if (sensorSpec.FindIllumination() is { } luxProp) Add((did, luxProp.Siid, luxProp.Piid));
             }
 
+            // 水浸 / 烟雾 / 燃气：报警状态每拍都读，不跟卡片外显配置走（卡片上把读数关掉也要能报警提醒）
+            if (d.Spec is { } safetySpec)
+                foreach (var safetyName in CardMetricsCatalog.SafetyStateMetrics)
+                    if (CardMetricsCatalog.FindSelectedMetric(safetySpec, safetyName) is { } safetyProp)
+                        Add((did, safetyProp.Siid, safetyProp.Piid));
+
             // 门窗传感器：接触状态与光照每拍读一次（默认外显在卡片上，抽屉状态卡也要跟手）
             if (d.IsContactSensor && d.Spec is { } contactSpec)
             {

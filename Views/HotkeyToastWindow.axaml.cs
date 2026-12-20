@@ -31,6 +31,7 @@ public partial class HotkeyToastWindow : Window
     private readonly Geometry? _boltIcon;
     private readonly Geometry? _cameraIcon;
     private readonly Geometry? _deviceIcon;
+    private readonly Geometry? _sensorIcon;
 
     private Action? _onClicked;
     private Action? _dismiss;
@@ -60,6 +61,9 @@ public partial class HotkeyToastWindow : Window
         // 离线设备用的信号图标：和 GeoWifi 同形，两段弧 + 底部圆点
         _deviceIcon = Geometry.Parse(
             "M5,11.5 A7,7 0 0 1 19,11.5 M8.5,14.5 A3.5,3.5 0 0 1 15.5,14.5 M12,17.5 m-1.2,0 a1.2,1.2 0 1 0 2.4,0 a1.2,1.2 0 1 0 -2.4,0");
+        // 传感器告警用的铃铛：与 GeoBell 同形
+        _sensorIcon = Geometry.Parse(
+            "M12,3 A5,5 0 0 0 7,8 V13 L5,16 H19 L17,13 V8 A5,5 0 0 0 12,3 Z M10,19 A2,2 0 0 0 14,19");
         // 卡片点击只对「可点」的提示有意义：× 和「全部关闭」自己冒上来时先挡掉，别带出回看窗
         Card.PointerPressed += OnCardPointerPressed;
         Card.PointerMoved += OnCardPointerMoved;
@@ -178,6 +182,7 @@ public partial class HotkeyToastWindow : Window
             HotkeyToastGlyph.Clock => ClockIcon,
             HotkeyToastGlyph.Camera => _cameraIcon,
             HotkeyToastGlyph.Device => _deviceIcon,
+            HotkeyToastGlyph.Sensor => _sensorIcon,
             _ => _boltIcon
         };
         StateText.Text = kind switch

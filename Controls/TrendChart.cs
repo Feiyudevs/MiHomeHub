@@ -1525,8 +1525,8 @@ public class TrendChart : Control, ICustomHitTest
     }
 
     /// <summary>
-    /// 悬停气泡：卡面半透明底压成不透明，再补一圈细描边和一点落影，
-    /// 叠在曲线上或浅色卡上都能看清边界；四角固定圆角，不会出现直角方块。
+    /// 悬停气泡：弹层底色压成不透明（玻璃主题的卡面色只有 7% 白，直接抽掉透明度会变成纯白底），
+    /// 再补一圈细描边和一点落影，叠在曲线上或浅色卡上都能看清边界；四角固定圆角，不会出现直角方块。
     /// </summary>
     private void DrawTooltipBox(DrawingContext ctx, Rect rect, double radius)
     {

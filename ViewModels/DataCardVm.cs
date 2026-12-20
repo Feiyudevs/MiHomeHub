@@ -356,7 +356,7 @@ public partial class DataCardVm : DesktopZoneVm
 
     /// <summary>这张卡的设计尺寸（DIP），重建窗、重置大小都用它。</summary>
     public Size DesignSize => new(_def.DefaultWidth, _def.DefaultHeight);
-    /// <summary>默认宽度 = 指标档位宽度（大卡 400、空气小卡 194）。</summary>
+    /// <summary>默认宽度 = 指标档位宽度（大卡 440、空气小卡 214）。</summary>
     public override double DefaultWidthDip => DesignSize.Width;
 
     /// <summary>默认高度 = 指标档位高度（大卡 200、空气小卡 100）。</summary>
@@ -366,7 +366,7 @@ public partial class DataCardVm : DesktopZoneVm
     public override bool AcceptsCustomHeight => !IsWeatherCard;
 
     /// <summary>
-    /// 尺寸偏离指标档位（<c>400×200</c> / <c>194×100</c>）：右键菜单「恢复默认大小」的启用条件。
+    /// 尺寸偏离指标档位（<c>440×200</c> / <c>214×100</c>）：右键菜单「恢复默认大小」的启用条件。
     /// 只有拖动右下角把手或点「切换大小」才会偏离，平时是禁用态。
     /// </summary>
     public override bool HasCustomSize
@@ -374,9 +374,9 @@ public partial class DataCardVm : DesktopZoneVm
            && (Math.Abs(Width - DesignSize.Width) > 0.5 || Math.Abs(Height - DesignSize.Height) > 0.5);
 
     /// <summary>
-    /// 四周拖拽的尺寸上下限（DIP）：非紧凑数据卡既能是大卡（默认 400×200），也能切成
-    /// 「切换小卡」那一档（SmallWidth×SmallHeight，宽屏 194×100），所以下限跟着小卡走，
-    /// 不能再把 194×100 当成越界尺寸；上限 800×600。空气小卡按自己那一档 150×90 ~ 400×240。
+    /// 四周拖拽的尺寸上下限（DIP）：非紧凑数据卡既能是大卡（默认 440×200），也能切成
+    /// 「切换小卡」那一档（SmallWidth×SmallHeight，214×100），所以下限跟着小卡走，
+    /// 不能再把 214×100 当成越界尺寸；上限 800×600。空气小卡按自己那一档 150×90 ~ 400×240。
     /// 窗口里的缩放会话与这里共用同一份数字（见 <see cref="DesktopCardSize"/>），
     /// 拖到头就停住，不会出现「拖到 1200 宽、重开又缩回来」。
     /// </summary>
@@ -443,11 +443,8 @@ public partial class DataCardVm : DesktopZoneVm
 
     [ObservableProperty] private bool _hasDelta;
 
-    /// <summary>
-    /// 标题行的「较上次 +0.9kg」胶囊是否出现。窄档（小屏 336 宽）标题区只剩九十来像素，
-    /// 再塞一枚胶囊会把标题挤成省略号，所以窄档默认收起；宽屏照旧。
-    /// </summary>
-    public bool ShowDeltaChip => HasDelta && !DesktopCardSize.IsNarrow;
+    /// <summary>标题行的「较上次 +0.9kg」胶囊是否出现（默认宽度统一 440 后标题区够用，不再按屏幕档隐藏）。</summary>
+    public bool ShowDeltaChip => HasDelta;
 
     partial void OnHasDeltaChanged(bool value) => OnPropertyChanged(nameof(ShowDeltaChip));
 

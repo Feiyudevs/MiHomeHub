@@ -682,6 +682,26 @@ public sealed class FloorPlanDocument
         var regions = new List<PointDto[]>();
         if (walls is null || walls.Count < 4) return regions;
 
+        // 飘窗：窗台往墙外挑出一段，挑出去的那块同样算地面。
+        // 先把窗洞两端和挑出深度那两条线也加进网格，等漫水知道哪一侧是屋外后，
+        // 再把墙洞打通、给飘窗围上三面，挑出去的地面就和屋里连成同一块。
+        var bays = new List<(WallDto Wall, double From, double To)>();
+        foreach (var w in walls)
+        {
+            if (w.Openings is not { Count: > 0 }) continue;
+            var lo = Math.Min(w.From, w.To);
+            var hi = Math.Max(w.From, w.To);
+            foreach (var op in w.Openings)
+            {
+                if (!string.Equals(op.Kind, "Window", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.Equals(op.ResolveWindowStyle(), OpeningDto.WindowStyleBay, StringComparison.Ordinal)) continue;
+                var a = Math.Clamp(Math.Min(op.From, op.To), lo, hi);
+                var b = Math.Clamp(Math.Max(op.From, op.To), lo, hi);
+                if (b - a < 0.05) continue;
+                bays.Add((w, a, b));
+            }
+        }
+
         // 网格线：把所有墙的坐标取成竖线 / 横线（同一条线合并），再各自向外留一格当“外面”
         var xRaw = new List<double>();
         var yRaw = new List<double>();
@@ -698,6 +718,24 @@ public sealed class FloorPlanDocument
                 yRaw.Add(Math.Min(w.From, w.To));
                 yRaw.Add(Math.Max(w.From, w.To));
                 xRaw.Add(w.At);
+            }
+        }
+
+        foreach (var (wall, from, to) in bays)
+        {
+            if (wall.AlongX)
+            {
+                xRaw.Add(from);
+                xRaw.Add(to);
+                yRaw.Add(wall.At - OpeningDto.BayDepth);
+                yRaw.Add(wall.At + OpeningDto.BayDepth);
+            }
+            else
+            {
+                yRaw.Add(from);
+                yRaw.Add(to);
+                xRaw.Add(wall.At - OpeningDto.BayDepth);
+                xRaw.Add(wall.At + OpeningDto.BayDepth);
             }
         }
 
@@ -722,96 +760,177 @@ public sealed class FloorPlanDocument
         var blockV = new bool[nx, ny + 1];
         var blockH = new bool[nx + 1, ny];
 
+        // 墙段端点已经并到最近的网格线上：只挡住端点之间那几格。
+        // 不能按 ±容差往外多吃一格，否则墙头会在隔壁格多锁一道边：
+        // 阳台两侧会凭空围出两块「屋外地板」，转角处也会被切成孤立小条。
+        void BlockRange(bool onVerticalLine, int line, int from, int to)
+        {
+            if (line < 0 || from < 0 || to < 0) return;
+            if (to < from) (from, to) = (to, from);
+            if (onVerticalLine)
+            {
+                for (var j = Math.Max(0, from); j < Math.Min(ny, to); j++) blockH[line, j] = true;
+            }
+            else
+            {
+                for (var i = Math.Max(0, from); i < Math.Min(nx, to); i++) blockV[i, line] = true;
+            }
+        }
+
         foreach (var w in walls)
         {
+            var a = Math.Min(w.From, w.To);
+            var b = Math.Max(w.From, w.To);
             if (w.AlongX)
             {
                 var j = NearestLine(yLines, w.At, snap);
-                if (j < 0) continue;
-                var a = Math.Min(w.From, w.To) - snap;
-                var b = Math.Max(w.From, w.To) + snap;
-                for (var i = 0; i < nx; i++)
-                {
-                    if (Math.Min(b, xLines[i + 1]) - Math.Max(a, xLines[i]) > 1e-4) blockV[i, j] = true;
-                }
+                BlockRange(false, j, NearestLine(xLines, a, snap), NearestLine(xLines, b, snap));
             }
             else
             {
                 var i = NearestLine(xLines, w.At, snap);
-                if (i < 0) continue;
-                var a = Math.Min(w.From, w.To) - snap;
-                var b = Math.Max(w.From, w.To) + snap;
-                for (var j = 0; j < ny; j++)
-                {
-                    if (Math.Min(b, yLines[j + 1]) - Math.Max(a, yLines[j]) > 1e-4) blockH[i, j] = true;
-                }
+                BlockRange(true, i, NearestLine(yLines, a, snap), NearestLine(yLines, b, snap));
             }
         }
 
-        // 从边界往里漫水：漫到的都是屋外（墙有缺口时会漏进去，那时就不铺地板）
-        var outside = new bool[nx, ny];
-        var queue = new Queue<(int I, int J)>();
-        void Push(int i, int j)
-        {
-            if (i < 0 || j < 0 || i >= nx || j >= ny || outside[i, j]) return;
-            outside[i, j] = true;
-            queue.Enqueue((i, j));
-        }
-
-        for (var i = 0; i < nx; i++)
-        {
-            Push(i, 0);
-            Push(i, ny - 1);
-        }
-
-        for (var j = 0; j < ny; j++)
-        {
-            Push(0, j);
-            Push(nx - 1, j);
-        }
-
-        while (queue.Count > 0)
-        {
-            var (i, j) = queue.Dequeue();
-            if (!blockH[i + 1, j]) Push(i + 1, j);
-            if (!blockH[i, j]) Push(i - 1, j);
-            if (!blockV[i, j + 1]) Push(i, j + 1);
-            if (!blockV[i, j]) Push(i, j - 1);
-        }
-
+        // 从边界往里漫水：漫到的都是屋外（墙有缺口时会漏进去，那时就不铺地板）；
         // 屋里的格子再按连通性分堆：内墙隔开的两间屋各算一个区域，不会被并成一间
-        var comp = new int[nx, ny];
-        for (var i = 0; i < nx; i++)
-        for (var j = 0; j < ny; j++)
-            comp[i, j] = outside[i, j] ? -1 : -2;
-
-        var comps = 0;
-        for (var i = 0; i < nx; i++)
-        for (var j = 0; j < ny; j++)
+        (int[,] Comp, int Count) Label()
         {
-            if (comp[i, j] != -2) continue;
-            var id = comps++;
-            var stack = new Stack<(int I, int J)>();
-            comp[i, j] = id;
-            stack.Push((i, j));
-            while (stack.Count > 0)
+            var outside = new bool[nx, ny];
+            var queue = new Queue<(int I, int J)>();
+            void Push(int i, int j)
             {
-                var (ci, cj) = stack.Pop();
-                void Step(int ni, int nj)
-                {
-                    if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return;
-                    if (comp[ni, nj] != -2) return;
-                    comp[ni, nj] = id;
-                    stack.Push((ni, nj));
-                }
+                if (i < 0 || j < 0 || i >= nx || j >= ny || outside[i, j]) return;
+                outside[i, j] = true;
+                queue.Enqueue((i, j));
+            }
 
-                if (!blockH[ci + 1, cj]) Step(ci + 1, cj);
-                if (!blockH[ci, cj]) Step(ci - 1, cj);
-                if (!blockV[ci, cj + 1]) Step(ci, cj + 1);
-                if (!blockV[ci, cj]) Step(ci, cj - 1);
+            for (var i = 0; i < nx; i++)
+            {
+                Push(i, 0);
+                Push(i, ny - 1);
+            }
+
+            for (var j = 0; j < ny; j++)
+            {
+                Push(0, j);
+                Push(nx - 1, j);
+            }
+
+            while (queue.Count > 0)
+            {
+                var (i, j) = queue.Dequeue();
+                if (!blockH[i + 1, j]) Push(i + 1, j);
+                if (!blockH[i, j]) Push(i - 1, j);
+                if (!blockV[i, j + 1]) Push(i, j + 1);
+                if (!blockV[i, j]) Push(i, j - 1);
+            }
+
+            var map = new int[nx, ny];
+            for (var i = 0; i < nx; i++)
+            for (var j = 0; j < ny; j++)
+                map[i, j] = outside[i, j] ? -1 : -2;
+
+            var count = 0;
+            for (var i = 0; i < nx; i++)
+            for (var j = 0; j < ny; j++)
+            {
+                if (map[i, j] != -2) continue;
+                var id = count++;
+                var stack = new Stack<(int I, int J)>();
+                map[i, j] = id;
+                stack.Push((i, j));
+                while (stack.Count > 0)
+                {
+                    var (ci, cj) = stack.Pop();
+                    void Step(int ni, int nj)
+                    {
+                        if (ni < 0 || nj < 0 || ni >= nx || nj >= ny) return;
+                        if (map[ni, nj] != -2) return;
+                        map[ni, nj] = id;
+                        stack.Push((ni, nj));
+                    }
+
+                    if (!blockH[ci + 1, cj]) Step(ci + 1, cj);
+                    if (!blockH[ci, cj]) Step(ci - 1, cj);
+                    if (!blockV[ci, cj + 1]) Step(ci, cj + 1);
+                    if (!blockV[ci, cj]) Step(ci, cj - 1);
+                }
+            }
+
+            return (map, count);
+        }
+
+        var (comp, comps) = Label();
+
+        // 飘窗：挑出墙外的那块也算地面。看墙洞两侧哪边是屋外，把墙洞打通、给飘窗围上三面，
+        // 再重新分一次堆，飘窗地面就并进所在房间；两侧都是屋里的内墙不硬打通，免得把两间房并成一间。
+        foreach (var (wall, from, to) in bays)
+        {
+            var mid = (from + to) / 2;
+            int line;
+            int cell;
+            bool positiveOutside;
+            bool negativeOutside;
+            if (wall.AlongX)
+            {
+                line = NearestLine(yLines, wall.At, snap);
+                cell = SegmentIndex(xLines, mid);
+                if (line < 0 || cell < 0) continue;
+                positiveOutside = line < ny && comp[cell, line] == -1;
+                negativeOutside = line - 1 >= 0 && comp[cell, line - 1] == -1;
+            }
+            else
+            {
+                line = NearestLine(xLines, wall.At, snap);
+                cell = SegmentIndex(yLines, mid);
+                if (line < 0 || cell < 0) continue;
+                positiveOutside = line < nx && comp[line, cell] == -1;
+                negativeOutside = line - 1 >= 0 && comp[line - 1, cell] == -1;
+            }
+
+            if (positiveOutside == negativeOutside) continue;
+            var sign = positiveOutside ? 1 : -1;
+            if (wall.AlongX)
+            {
+                var outer = NearestLine(yLines, wall.At + sign * OpeningDto.BayDepth, snap);
+                var i0 = NearestLine(xLines, from, snap);
+                var i1 = NearestLine(xLines, to, snap);
+                if (outer < 0 || i0 < 0 || i1 < 0) continue;
+                if (i1 < i0) (i0, i1) = (i1, i0);
+                for (var i = Math.Max(0, i0); i < Math.Min(nx, i1); i++)
+                {
+                    blockV[i, line] = false;    // 打通墙洞
+                    blockV[i, outer] = true;    // 飘窗外沿
+                }
+                for (var j = Math.Max(0, Math.Min(line, outer)); j < Math.Min(ny, Math.Max(line, outer)); j++)
+                {
+                    if (i0 <= nx) blockH[i0, j] = true;
+                    if (i1 <= nx) blockH[i1, j] = true;
+                }
+            }
+            else
+            {
+                var outer = NearestLine(xLines, wall.At + sign * OpeningDto.BayDepth, snap);
+                var j0 = NearestLine(yLines, from, snap);
+                var j1 = NearestLine(yLines, to, snap);
+                if (outer < 0 || j0 < 0 || j1 < 0) continue;
+                if (j1 < j0) (j0, j1) = (j1, j0);
+                for (var j = Math.Max(0, j0); j < Math.Min(ny, j1); j++)
+                {
+                    blockH[line, j] = false;    // 打通墙洞
+                    blockH[outer, j] = true;    // 飘窗外沿
+                }
+                for (var i = Math.Max(0, Math.Min(line, outer)); i < Math.Min(nx, Math.Max(line, outer)); i++)
+                {
+                    if (j0 <= ny) blockV[i, j0] = true;
+                    if (j1 <= ny) blockV[i, j1] = true;
+                }
             }
         }
 
+        if (bays.Count > 0) (comp, comps) = Label();
         if (comps == 0) return regions;
 
         // 沿着每一堆屋格的边界走一圈：每个屋格贡献「外侧那几条边」，首尾相接就是轮廓
@@ -909,6 +1028,17 @@ public sealed class FloorPlanDocument
         }
 
         return bestDist <= snap ? best : -1;
+    }
+
+    /// <summary>某个坐标落在哪两格网格线之间（返回左边 / 上边那条线的下标）。</summary>
+    private static int SegmentIndex(List<double> lines, double value)
+    {
+        for (var i = 0; i < lines.Count - 1; i++)
+        {
+            if (value >= lines[i] && value < lines[i + 1]) return i;
+        }
+
+        return -1;
     }
 
     /// <summary>轮廓转成米制坐标，并把同一条直线上的中间点去掉。</summary>
@@ -1755,6 +1885,17 @@ public sealed class FloorPlanDocument
     }
 
     public static FloorPlanDocument Load(string path) => FromJson(File.ReadAllText(path));
+
+    /// <summary>
+    /// 把默认户型恢复成最初出厂的「云汀样板间」：直接用内置样板间覆盖默认户型文件。
+    /// 只动默认户型，方案目录里另存的方案不受影响。
+    /// </summary>
+    public static FloorPlanDocument ResetDefault()
+    {
+        var doc = FromScene(FloorPlanSamples.CreateShowroom());
+        try { doc.Save(DefaultPath); } catch { /* 写不进去就先用内存里这份 */ }
+        return doc;
+    }
 
     /// <summary>
     /// 读取默认户型文件；不存在时从内置「云汀样板间」生成一份。

@@ -14,7 +14,11 @@ internal interface ITrayIconBackend : IDisposable
     event Action? LeftClicked;
     event Action? RightClicked;
     event Action? BalloonClicked;
+    /// <summary>鼠标移入托盘图标（仅 Windows 能收到）。</summary>
+    event Action? Hovered;
     void Notify(string title, string text);
+    /// <summary>托盘红点：有未读告警消息时把红点点在图标右上角。</summary>
+    void SetAlertDot(bool on);
     PixelRect? IconRect();
 }
 
@@ -52,6 +56,9 @@ public sealed class TrayIconHost : IDisposable
     /// <summary>用户点了气泡本体（仅 Windows）。</summary>
     public event Action? BalloonClicked;
 
+    /// <summary>鼠标移入托盘图标（仅 Windows）：用来弹出告警消息列表。</summary>
+    public event Action? Hovered;
+
     /// <summary>
     /// 创建托盘图标。构造函数里先分派平台再干活：
     /// Windows 走 Shell_NotifyIcon，macOS 走 NSStatusItem + 点击 action。
@@ -85,6 +92,7 @@ public sealed class TrayIconHost : IDisposable
         backend.LeftClicked += () => LeftClicked?.Invoke();
         backend.RightClicked += () => RightClicked?.Invoke();
         backend.BalloonClicked += () => BalloonClicked?.Invoke();
+        backend.Hovered += () => Hovered?.Invoke();
     }
 
     /// <summary>
@@ -102,6 +110,9 @@ public sealed class TrayIconHost : IDisposable
     /// Windows 走系统通知中心；macOS 没有等价物，退化成通知中心的横幅。
     /// </summary>
     public void Notify(string title, string text) => _backend?.Notify(title, text);
+
+    /// <summary>托盘红点：有未读告警消息时点亮，全部已读 / 关闭后熄灭。</summary>
+    public void SetAlertDot(bool on) => _backend?.SetAlertDot(on);
 
     /// <summary>托盘图标在屏幕上的实际位置；取不到返回 null。</summary>
     public PixelRect? IconRect() => _backend?.IconRect();

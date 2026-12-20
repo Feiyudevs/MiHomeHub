@@ -928,6 +928,7 @@ public partial class MainViewModel : ObservableObject
                 device.NotifyLightMarkChanged();
                 UpdateStats();
                 QueueLightMarksPush(parent, beforeMarks);
+                LightMarksChanged?.Invoke();
                 return;
             }
         }
@@ -937,6 +938,7 @@ public partial class MainViewModel : ObservableObject
         device.NotifyLightMarkChanged();
         UpdateStats();
         QueueLightMarksPush(device, previous);
+        LightMarksChanged?.Invoke();
     }
 
     /// <summary>
@@ -4445,54 +4447,15 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    // ===== 窗帘：点击驱动的固定时长开合动画 =====
-    /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响（逻辑见 CurtainAnimator）。</summary>
-    private readonly CurtainAnimator _curtainAnimator = new();
+    /// <summary>阀门：直接按设备自身的开关状态控制，文案只说打开 / 关闭。</summary>
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task ValveOpenAsync() => SetValveAsync(true);
 
     [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainOpenAsync() => SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开");
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainPauseAsync() => SendCurtainMotorAsync(MijiaClient.CurtainPause, "暂停");
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainCloseAsync() => SendCurtainMotorAsync(MijiaClient.CurtainClose, "关闭");
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainChannelOpenAsync(CurtainChannel? channel) =>
-        SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开", channel);
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainChannelPauseAsync(CurtainChannel? channel) =>
-        SendCurtainMotorAsync(MijiaClient.CurtainPause, "暂停", channel);
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task CurtainChannelCloseAsync(CurtainChannel? channel) =>
-        SendCurtainMotorAsync(MijiaClient.CurtainClose, "关闭", channel);
-
-    /// <summary>阀门：按通断说话——水阀通水 / 断水、燃气阀通气 / 断气，别让人对着「打开 / 关闭」猜。</summary>
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task ValveWaterOnAsync() =>
-        SetValveAsync(DrawerDevice is { } d && !d.ValveWaterWhenOff);
-
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private Task ValveWaterOffAsync() =>
-        SetValveAsync(DrawerDevice is { } d && d.ValveWaterWhenOff);
-
-    /// <summary>
-    /// 把这台阀门的接线方向换个头（关闭＝通 ↔ 打开＝通），按设备记住，不下发任何指令。
-    /// 只有一个入口：方向是「照着接线读」的说明，不是两个能按的选项——摆两枚按钮很容易被当成开关点错，
-    /// 一点错整张卡的通 / 断就全反过来。
-    /// </summary>
-    [RelayCommand]
-    private void SwitchValveDirection()
-    {
-        if (DrawerDevice is { IsValveDevice: true } d) d.ValveWaterWhenOff = !d.ValveWaterWhenOff;
-    }
+    private Task ValveCloseAsync() => SetValveAsync(false);
 
     /// <summary>
     /// 按目标状态开关阀门：单路走通道（和单路开关同一套下发），没有通道时回落到整机电源。
-    /// 参数是设备自己的开 / 关，通断方向由 <see cref="MijiaDevice.ValveWaterWhenOff"/> 换算；
     /// 已经是目标状态就直接返回，按钮高亮着，不重复发一遍指令。
     /// </summary>
     private async Task SetValveAsync(bool open)
@@ -4533,6 +4496,31 @@ public partial class MainViewModel : ObservableObject
             UpdateStats();
         }
     }
+
+    // ===== 窗帘：点击驱动的固定时长开合动画 =====
+    /// <summary>每台窗帘各自跑的动画：同一台换指令就取消旧的，不同窗帘之间互不影响（逻辑见 CurtainAnimator）。</summary>
+    private readonly CurtainAnimator _curtainAnimator = new();
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainOpenAsync() => SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开");
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainPauseAsync() => SendCurtainMotorAsync(MijiaClient.CurtainPause, "暂停");
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainCloseAsync() => SendCurtainMotorAsync(MijiaClient.CurtainClose, "关闭");
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainChannelOpenAsync(CurtainChannel? channel) =>
+        SendCurtainMotorAsync(MijiaClient.CurtainOpen, "打开", channel);
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainChannelPauseAsync(CurtainChannel? channel) =>
+        SendCurtainMotorAsync(MijiaClient.CurtainPause, "暂停", channel);
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task CurtainChannelCloseAsync(CurtainChannel? channel) =>
+        SendCurtainMotorAsync(MijiaClient.CurtainClose, "关闭", channel);
 
     /// <summary>
     /// 窗帘 / 开窗器电机三键共用：0 停 / 1 开 / 2 关，同一设备由 IsBusy 拦连点。

@@ -15,6 +15,26 @@ namespace MiHomeHub.Controls;
 // still comes from Button / ToggleButton; the existing card styles supply the appearance.
 public sealed class DeviceCardButton : Button
 {
+    /// <summary>卡面最小高度（模板里的 Border#Card 绑定它）。默认 80，场景 / 自动化这类单行卡可以调矮。</summary>
+    public static readonly StyledProperty<double> CardMinHeightProperty =
+        AvaloniaProperty.Register<DeviceCardButton, double>(nameof(CardMinHeight), 80.0);
+
+    public double CardMinHeight
+    {
+        get => GetValue(CardMinHeightProperty);
+        set => SetValue(CardMinHeightProperty, value);
+    }
+
+    /// <summary>卡面内距（模板里的 Border#Card 绑定它），默认 15,13。</summary>
+    public static readonly StyledProperty<Thickness> CardPaddingProperty =
+        AvaloniaProperty.Register<DeviceCardButton, Thickness>(nameof(CardPadding), new Thickness(15, 13));
+
+    public Thickness CardPadding
+    {
+        get => GetValue(CardPaddingProperty);
+        set => SetValue(CardPaddingProperty, value);
+    }
+
     protected override Type StyleKeyOverride => typeof(DeviceCardButton);
 
     private bool _textRemeasurePending;

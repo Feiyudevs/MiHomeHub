@@ -140,9 +140,17 @@ public partial class DesktopMenuWindow : Window
                 Close();
                 DesktopHost.CreateCameraZone(vm);
                 break;
+            case "topmost":
+                Close();
+                vm.ToggleTopmostCommand.Execute(null);
+                break;
             case "appearance":
                 Close();
                 vm.OpenAppearanceCommand.Execute(null);
+                break;
+            case "togglelock":
+                Close();
+                vm.ToggleLockCommand.Execute(null);
                 break;
             case "bulklock":
                 Close();
@@ -161,6 +169,23 @@ public partial class DesktopMenuWindow : Window
                 // 第一次点只是进入确认态（文案变成「确认重排布局？」），菜单留着让用户再点一次；
                 // 真正重排后才关掉。
                 if (!vm.IsAwaitingSmartSortConfirm) Close();
+                break;
+            case "camopen":
+                Close();
+                if (vm is DesktopCameraVm { Camera: { } camera })
+                    CameraPlayerHost.Open(vm.Main, camera);
+                break;
+            case "camtalk":
+                Close();
+                if (vm is DesktopCameraVm camTalk) camTalk.ToggleTalkCommand.Execute(null);
+                break;
+            case "camptz":
+                Close();
+                if (vm is DesktopCameraVm camPtz) camPtz.Ptz.ToggleCommand.Execute(null);
+                break;
+            case "camlens":
+                Close();
+                if (vm is DesktopCameraVm camLens) camLens.Lens.ToggleCommand.Execute(null);
                 break;
             case "dissolve":
                 vm.DissolveCommand.Execute(null);

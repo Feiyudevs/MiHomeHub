@@ -6,11 +6,7 @@
     xmlns:ctl="clr-namespace:MiHomeHub.Controls"
     xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
     xmlns:m="clr-namespace:MiHomeHub.Models">
-        <!-- 刷新图标跟随 BtnGhost 悬停加深，与旁侧文字按钮状态一致 -->
-        <Style Selector="Button.BtnGhost:pointerover Path.RefreshIc">
-            <Setter Property="Stroke" Value="{DynamicResource TextBrush}"/>
-        </Style>
-        <!-- 标题栏副标签：淡琥珀底 + 低饱和暖字，不抢主标题 -->
+                <!-- 标题栏副标签：淡琥珀底 + 低饱和暖字，不抢主标题 -->
         <Style Selector="Border.TbTag">
             <Setter Property="Background" Value="{DynamicResource AmberSoftBrush}" />
             <Setter Property="CornerRadius" Value="6" />
@@ -158,6 +154,37 @@
         </Style>
         <Style Selector="Button.SearchClear:pointerover /template/ Border#Bd">
             <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
+        </Style>
+        <!-- 标题栏刷新：与搜索圆钮同族（32px 正圆、同底同边），只换图标；
+             悬停只提亮图标，不铺整块底色。加载中成禁用态，图标由视图换成旋转半环 -->
+        <Style Selector="Button.TitleRefresh">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="16" />
+            <Setter Property="Background" Value="{DynamicResource SearchBgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SearchLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.TitleRefresh Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
+        <Style Selector="Button.TitleRefresh:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextBrush}" />
         </Style>
         <!-- 下拉菜单项：静息底用「悬停色 + 零透明」，悬停只淡入这一层色，不会先闪一层灰；
              行间距靠 Margin，背景直接铺满整行（模板不再二次算 Margin），点击与高亮同宽 -->

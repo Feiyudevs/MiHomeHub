@@ -137,13 +137,14 @@ public static class DesktopHost
         else
             DesktopLog.Write("[desktop-owner] 桌面正由另一个 MiHomeHub 实例显示，本实例不叠加卡窗");
 
-        // 先按当前屏选宽度档（小屏 336 / 宽屏 400），再把旧配置的宽度归到这一档，
-        // 之后建窗、落位、宫格列数全部按同一套尺寸走。
+        // 记一下当前屏逻辑宽度并统一宽度档（默认 440，足够设备分区并排两张卡），
+        // 再把旧配置的宽度归到这一档，之后建窗、落位、宫格列数全部按同一套尺寸走。
         ApplyCardSizeForScreen();
         NormalizeLayoutOnce();
         NormalizeCardWidths();
         WatchSystemEffects();
         main.DevicesReloaded += SyncDevices;
+        main.LightMarksChanged += SyncDevices;
         DisplayWatcher.Changed += OnDisplayChanged;
 
         // 双击桌面空白处切换所有分区显隐（设置里可关；钩子常驻，回调里读开关）。
@@ -262,7 +263,8 @@ public static class DesktopHost
         foreach (var m in monitors) sb.Append(m.Signature).Append('|');
         sb.Append(_layout.MediaHidden ? '1' : '0')
           .Append(_layout.AcHidden ? '1' : '0')
-          .Append(_layout.CameraHidden ? '1' : '0');
+          .Append(_layout.CameraHidden ? '1' : '0')
+          .Append(_layout.LightsHidden ? '1' : '0');
 
         foreach (var g in _layout.Groups)
         {
@@ -310,6 +312,7 @@ public static class DesktopHost
         : model.IsMedia ? new DesktopMediaVm(main, model)
         : model.IsAc ? new DesktopAcVm(main, model)
         : model.IsCamera ? new DesktopCameraVm(main, model)
+        : model.IsLights ? new DesktopLightsVm(main, model)
         : new DesktopGroupVm(main, model);
 
     /// <summary>
@@ -392,9 +395,9 @@ public static class DesktopHost
         var model = _layout.Groups.FirstOrDefault(g => g.Id == groupId);
         if (model == null) return null;
 
-        // 媒体 / 空调 / 监控 / 数据卡都是专用卡面（音响播放 / 空调控制 / 实时画面 / 指标卡），
+        // 媒体 / 空调 / 监控 / 灯光 / 数据卡都是专用卡面（音响播放 / 空调控制 / 实时画面 / 全屋灯光 / 指标卡），
         // 压根没有设备清单：既不能往里塞设备，也不能按 id 给它们套一层设备分区视图模型
-        if (model.IsMedia || model.IsAc || model.IsData || model.IsCamera) return null;
+        if (model.IsMedia || model.IsAc || model.IsData || model.IsCamera || model.IsLights) return null;
 
         // 分区窗可能还没建（总开关关着、或刚启动），补一个，保证用户点完立刻能看到结果
         var vm = Groups.OfType<DesktopGroupVm>().FirstOrDefault(g => g.Model.Id == groupId);
@@ -521,6 +524,7 @@ public static class DesktopHost
         if (g.IsMedia) return !_layout.MediaHidden;
         if (g.IsAc) return !_layout.AcHidden;
         if (g.IsCamera) return !_layout.CameraHidden;
+        if (g.IsLights) return !_layout.LightsHidden;
         return true;
     }
 
@@ -726,6 +730,8 @@ public static class DesktopHost
         }
         EnsureMediaGroup();
         EnsureAcGroup();
+        EnsureLightsGroup();
+        EnsureDefaultDataCards();
 
         // 数据卡先上桌：它们只是一张卡面，建窗最轻，开屏时还能先用骨架占位；
         // 设备分区建窗慢，排在后面慢慢补，不会把上次就在的数据卡拖到启动末尾才出现。
@@ -736,6 +742,7 @@ public static class DesktopHost
             if (model.IsAc && _layout.AcHidden) continue;
             // 监控分区默认关着，只有用户在设置里打开过才上桌面
             if (model.IsCamera && _layout.CameraHidden) continue;
+            if (model.IsLights && _layout.LightsHidden) continue;
             // 启动时绝不按「当下看到的屏」改写监控卡的存档坐标：开机自启时副屏常常晚几秒才枚举到，
             // 那块屏暂时不在只是借屏显示（见 DesktopGroupWindow.ApplyModelPosition），
             // 屏回来会按 ScreenSig 落回原位。以前在这里做「摆回可见范围」的硬修复，
@@ -828,6 +835,7 @@ public static class DesktopHost
             if (vm is DesktopAcVm ac) ac.Detach();
             if (vm is DesktopCameraVm camera) camera.Detach();
             if (vm is DesktopGroupVm group) group.Detach();
+            if (vm is DesktopLightsVm lights) lights.Detach();
             if (vm is DataCardVm card) card.Detach();
             CloseGroupDialogs(vm);
         }
@@ -1030,6 +1038,7 @@ public static class DesktopHost
         if (vm is DesktopAcVm ac) ac.Detach();
         if (vm is DesktopCameraVm camera) camera.Detach();
         if (vm is DesktopGroupVm group) group.Detach();
+        if (vm is DesktopLightsVm lights) lights.Detach();
         if (vm is DataCardVm card) card.Detach();
         // 这个分区开着的弹窗一起收掉，避免对着已解散的分区操作
         CloseGroupDialogs(vm);
@@ -1060,6 +1069,55 @@ public static class DesktopHost
         if (_main == null || _layout.AcHidden) return;
         if (_layout.Groups.Any(g => g.IsAc)) return;
         _layout.Groups.Add(RestoredAcModel());
+        Save();
+    }
+
+    /// <summary>首次进桌面组件时默认投放的数据卡（常用大卡；空气小卡按需手动添加）。</summary>
+    private static readonly string[] DefaultDataCardKeys =
+    {
+        DataCardCatalog.Temp,
+        DataCardCatalog.Hum,
+        DataCardCatalog.Power,
+        DataCardCatalog.Water,
+        DataCardCatalog.Gas,
+        DataCardCatalog.Tds,
+        DataCardCatalog.Scale,
+        DataCardCatalog.Weather,
+    };
+
+    /// <summary>
+    /// 数据卡默认投放：只在从没出现过任何数据卡配置时种一次，
+    /// 按与手动添加相同的落位规则把常用大卡摆上桌；之后用户关掉、移除都不再自动补回。
+    /// </summary>
+    private static void EnsureDefaultDataCards()
+    {
+        if (_main == null || _layout.DataCardsSeeded) return;
+        _layout.DataCardsSeeded = true;
+
+        // 已有数据卡配置（哪怕全是收起的）就尊重用户当前的选择，不再替他加卡
+        if (_layout.Groups.Any(g => g.IsData))
+        {
+            Save();
+            return;
+        }
+
+        foreach (var key in DefaultDataCardKeys)
+        {
+            var def = DataCardCatalog.Find(key);
+            if (def is null) continue;
+            var (x, y) = NextCardSpot(def);
+            _layout.Groups.Add(new DesktopGroupModel
+            {
+                Kind = DesktopGroupModel.ZoneData,
+                Name = def.Title,
+                Metric = key,
+                Width = def.DefaultWidth,
+                Height = def.DefaultHeight,
+                X = Math.Round(x),
+                Y = Math.Round(y),
+            });
+        }
+
         Save();
     }
 
@@ -1117,23 +1175,23 @@ public static class DesktopHost
     }
 
     /// <summary>
-    /// 按主屏工作区选桌面卡宽度档：1440 逻辑宽这类小屏切 336（4 列），宽屏保持 400（3 列但更舒展）。
-    /// 启动时算一次即可 —— 桌面卡窗口不随屏幕热插拔重建，运行中改档会让已摆好的卡片坐标全乱。
+    /// 记录当前屏工作区的逻辑宽度，便于排查缩放 / 多屏下的落位问题；
+    /// 桌面组件统一使用 <see cref="DesktopCardSize.BigWidth"/> = 440，不再按屏幕大小分档。
+    /// 启动时算一次即可 —— 桌面卡窗口不随屏幕热插拔重建。
     /// </summary>
     private static void ApplyCardSizeForScreen()
     {
         var monitor = MonitorLayout.Fallback();
         if (monitor is null)
         {
-            DesktopCardSize.ApplyForWorkArea(0);
+            DesktopLog.Write($"[desk-size] work=unknown width={DesktopCardSize.BigWidth:F0}");
             return;
         }
 
         var scaling = monitor.Value.Scaling;
         if (scaling <= 0) scaling = 1;
         var workDip = monitor.Value.WorkArea.Width / scaling;
-        DesktopCardSize.ApplyForWorkArea(workDip);
-        DesktopLog.Write($"[desk-size] work={workDip:F0}DIP narrow={DesktopCardSize.IsNarrow} width={DesktopCardSize.BigWidth:F0}");
+        DesktopLog.Write($"[desk-size] work={workDip:F0}DIP width={DesktopCardSize.BigWidth:F0}");
     }
 
     /// <summary>宽度低于它就认为这张数据卡被「切成小卡」了（旧档 194 / 新档 162，都远低于大卡 336/400）。</summary>
@@ -1171,41 +1229,201 @@ public static class DesktopHost
         if (changed) Save();
     }
 
+    /// <summary>当前布局迁移版本。尺寸 / 排布规则变档时 +1（见 <see cref="NormalizeLayoutOnce"/>）。</summary>
+    private const int CurrentLayoutVersion = 3;
+
+    // 迁移用的旧宽度档：统一档 400 / 小屏 336，空气小卡 194 / 162。
+    private const double LegacyWideBigWidth = 400;
+    private const double LegacyNarrowBigWidth = 336;
+    private const double LegacyWideSmallWidth = 194;
+    private const double LegacyNarrowSmallWidth = 162;
+
     /// <summary>
     /// 首次升级到统一宽度时把老摆法归一（只跑一次，靠 <see cref="DesktopLayout.LayoutVersion"/> 记住）：
-    /// 1) 老配置里 300 / 320 / 336 这类宽度收到统一档（大卡 400、空气小卡 194×100）；
-    /// 2) 两张空气小卡原本同列一上一下紧挨的，改成并排一行（194 + 12 + 194 = 400），右边被占就整对另找空位。
-    /// 只认「严丝合缝」的自动排法，用户自己拖开的其它摆法不动。
+    /// v1 → v2 把老配置里 300 / 320 / 336 这类宽度收到 400 档、空气小卡 194×100，
+    /// 两张空气小卡原本同列一上一下紧挨的改并排（194 + 12 + 194 = 400）；
+    /// v2 → v3 把仍停在旧默认档（400 / 336、小卡 194 / 162）的组件统一放宽到 440 / 214，
+    /// 让设备分区默认宽度就放得下两张卡；用户自己拖出来的其它尺寸原样保留。
     /// </summary>
     private static void NormalizeLayoutOnce()
     {
-        if (_layout.LayoutVersion >= 2) return;
-        _layout.LayoutVersion = 2;
+        if (_layout.LayoutVersion >= CurrentLayoutVersion) return;
 
-        foreach (var g in _layout.Groups)
+        if (_layout.LayoutVersion < 2)
         {
-            if (g.IsData)
+            foreach (var g in _layout.Groups)
             {
-                var def = DataCardCatalog.Find(g.Metric);
-                if (def is { Compact: true } || (g.Width > 0 && g.Width < CompactWidthCeiling))
+                if (g.IsData)
                 {
-                    // 空气小卡、以及被人手动切成小卡的大卡：跟随当前档的小卡宽度
-                    g.Width = DesktopCardSize.SmallWidth;
-                    g.Height = DesktopCardSize.SmallHeight;
+                    var def = DataCardCatalog.Find(g.Metric);
+                    if (def is { Compact: true } || (g.Width > 0 && g.Width < CompactWidthCeiling))
+                    {
+                        // 空气小卡、以及被人手动切成小卡的大卡：跟随那一档的小卡宽度（先落到旧档，下一步统一放宽）
+                        g.Width = LegacyWideSmallWidth;
+                        g.Height = DesktopCardSize.SmallHeight;
+                    }
+                    else
+                    {
+                        g.Width = LegacyWideBigWidth;
+                    }
                 }
                 else
                 {
-                    g.Width = DesktopCardSize.BigWidth;
+                    g.Width = LegacyWideBigWidth;
                 }
+            }
+
+            NormalizeAirPairOnce();
+            _layout.LayoutVersion = 2;
+        }
+
+        if (_layout.LayoutVersion < 3)
+        {
+            WidenLegacyDefaultsOnce();
+            _layout.LayoutVersion = 3;
+        }
+
+        Save();
+    }
+
+    private static bool Approx(double a, double b) => Math.Abs(a - b) < 0.5;
+
+    /// <summary>
+    /// v2 → v3：旧默认宽度统一放宽到 440（大卡 / 分区）与 214（空气小卡）。
+    /// 宽度变宽后按排列方向把同排组件顺次让开，保住原来的列间隙与相对位置，不叠在一起；
+    /// 用户拉过的非默认宽度不参与这次迁移。
+    /// </summary>
+    private static void WidenLegacyDefaultsOnce()
+    {
+        var leftToRight = AppSettingsStore.ArrangeLeftToRight;
+        var changed = false;
+
+        foreach (var g in _layout.Groups)
+        {
+            var compact = g.IsData
+                          && (DataCardCatalog.Find(g.Metric) is { Compact: true }
+                              || (g.Height > 0 && g.Height < DesktopCardSize.CardMinHeight));
+            var oldWidth = g.Width;
+            double newWidth = 0;
+
+            if (compact)
+            {
+                if (Approx(oldWidth, LegacyWideSmallWidth) || Approx(oldWidth, LegacyNarrowSmallWidth))
+                    newWidth = DesktopCardSize.SmallWidth;
+            }
+            else if (Approx(oldWidth, LegacyWideBigWidth) || Approx(oldWidth, LegacyNarrowBigWidth))
+            {
+                newWidth = DesktopCardSize.BigWidth;
+            }
+
+            if (newWidth <= 0 || Approx(oldWidth, newWidth)) continue;
+
+            var scale = GroupScaleForMigration(g);
+            var deltaPx = (newWidth - oldWidth) * scale;
+            g.Width = newWidth;
+
+            // 从右到左排的布局贴右缘：保持右边缘不动、向左加宽；从左到右保持左边缘不动。
+            if (!leftToRight) g.X -= deltaPx;
+            changed = true;
+        }
+
+        if (changed) ReflowAfterWiden(leftToRight);
+        WidenLegacySpot(_layout.MediaSpot);
+        WidenLegacySpot(_layout.AcSpot);
+        WidenLegacySpot(_layout.CameraSpot);
+    }
+
+    private static void WidenLegacySpot(ZoneSpot? spot)
+    {
+        if (spot is null) return;
+        if (Approx(spot.Width, LegacyWideBigWidth) || Approx(spot.Width, LegacyNarrowBigWidth))
+            spot.Width = DesktopCardSize.BigWidth;
+    }
+
+    /// <summary>迁移时按组件当前落点找所在屏的缩放；还没建窗时用坐标估算，拿不到屏回主屏。</summary>
+    private static double GroupScaleForMigration(DesktopGroupModel g)
+    {
+        var (wDip, hDip) = EstimateSizeDip(g);
+        var saved = new PixelPoint((int)Math.Round(g.X), (int)Math.Round(g.Y));
+        var monitor = MonitorLayout.Holding(saved, wDip, hDip) ?? MonitorLayout.Fallback();
+        var scale = monitor is { Scaling: > 0 } m ? m.Scaling : 1;
+        return scale > 0 ? scale : 1;
+    }
+
+    /// <summary>
+    /// 宽度统一放宽后把互相叠到的组件按排列方向顺次推开（只影响这次被放宽的列，其余组件作为障碍跟着让位）：
+    /// 从右到左从最右一列往左处理、碰到右边已摆好的组件就往左推，从左到右反过来。
+    /// 上下不相交的组件不互相影响，仍留在各自那一列。
+    /// </summary>
+    private static void ReflowAfterWiden(bool leftToRight)
+    {
+        var items = new List<ReflowItem>(_layout.Groups.Count);
+        foreach (var g in _layout.Groups)
+        {
+            var (wDip, hDip) = EstimateSizeDip(g);
+            var scale = GroupScaleForMigration(g);
+            items.Add(new ReflowItem(g, g.X, wDip * scale, hDip * scale, scale));
+        }
+
+        var ordered = leftToRight
+            ? items.OrderBy(i => i.X).ThenBy(i => i.Y)
+            : items.OrderByDescending(i => i.X + i.Width).ThenBy(i => i.Y);
+        var placed = new List<ReflowItem>(items.Count);
+
+        foreach (var item in ordered)
+        {
+            var gap = GroupGapDip * item.Scale;
+            if (leftToRight)
+            {
+                var x = item.X;
+                foreach (var p in placed)
+                {
+                    if (!VerticalOverlap(item, p)) continue;
+                    var min = p.X + p.Width + gap;
+                    if (x < min) x = min;
+                }
+                item.X = x;
             }
             else
             {
-                g.Width = DesktopCardSize.BigWidth;
+                var x = item.X;
+                foreach (var p in placed)
+                {
+                    if (!VerticalOverlap(item, p)) continue;
+                    var max = p.X - gap - item.Width;
+                    if (x > max) x = max;
+                }
+                item.X = x;
             }
+
+            placed.Add(item);
         }
 
-        NormalizeAirPairOnce();
-        Save();
+        foreach (var item in items)
+            item.Group.X = Math.Round(item.X);
+    }
+
+    private static bool VerticalOverlap(ReflowItem a, ReflowItem b)
+        => a.Y < b.Y + b.Height - 0.5 && b.Y < a.Y + a.Height - 0.5;
+
+    private sealed class ReflowItem
+    {
+        public ReflowItem(DesktopGroupModel group, double x, double width, double height, double scale)
+        {
+            Group = group;
+            X = x;
+            Y = group.Y;
+            Width = width;
+            Height = height;
+            Scale = scale;
+        }
+
+        public DesktopGroupModel Group { get; }
+        public double X { get; set; }
+        public double Y { get; }
+        public double Width { get; }
+        public double Height { get; }
+        public double Scale { get; }
     }
 
     /// <summary>
@@ -1226,8 +1444,8 @@ public static class DesktopHost
                 && Math.Abs(below.Y - (o.Y + o.Height + DesktopCardSize.Gap)) < 1);
             if (above == null) continue;
 
-            var x = above.X + DesktopCardSize.SmallWidth + DesktopCardSize.Gap;
-            if (IsRectFreeExcept(x, above.Y, DesktopCardSize.SmallWidth, DesktopCardSize.SmallHeight, above, below)
+            var x = above.X + LegacyWideSmallWidth + DesktopCardSize.Gap;
+            if (IsRectFreeExcept(x, above.Y, LegacyWideSmallWidth, DesktopCardSize.SmallHeight, above, below)
                 && x + DesktopCardSize.SmallWidth <= (MonitorLayout.Fallback() is { } fm
                         ? (fm.WorkArea.X + fm.WorkArea.Width) / Math.Max(fm.Scaling, 0.1)
                         : 2552) - 8)
@@ -1243,7 +1461,7 @@ public static class DesktopHost
 
             above.X = px;
             above.Y = py;
-            below.X = px + DesktopCardSize.SmallWidth + DesktopCardSize.Gap;
+            below.X = px + LegacyWideSmallWidth + DesktopCardSize.Gap;
             below.Y = py;
         }
     }
@@ -1260,7 +1478,7 @@ public static class DesktopHost
         var top = area.Y / scale + margin;
         var right = (area.X + area.Width) / scale - margin;
         var bottom = (area.Y + area.Height) / scale - margin;
-        var w = DesktopCardSize.BigWidth;
+        var w = LegacyWideBigWidth;
         var h = DesktopCardSize.SmallHeight;
 
         var found = false;
@@ -1305,7 +1523,7 @@ public static class DesktopHost
     /// <summary>空调分区默认落在媒体分区下方；被占了就往下/左挪。</summary>
     private static DesktopGroupModel NewAcModel()
     {
-        // 宽度与其它大卡统一 400；高度按内容（约 335）估一个占位值，实际仍由内容撑高
+        // 宽度与其它大卡统一 440；高度按内容（约 335）估一个占位值，实际仍由内容撑高
         var width = DesktopCardSize.BigWidth;
         var height = DesktopCardSize.AcSpotHeight;
         const double margin = 24;
@@ -1394,7 +1612,7 @@ public static class DesktopHost
     /// <summary>媒体分区默认落主屏右上角，被占了就往左挪一列。</summary>
     private static DesktopGroupModel NewMediaModel()
     {
-        // 与其它大卡统一 400 宽；高度由内容（约 250）自己撑
+        // 与其它大卡统一 440 宽；高度由内容（约 250）自己撑
         var width = DesktopCardSize.BigWidth;
         const double margin = 24;
         var (vx, vy, vw, _) = DesktopEmbed.VirtualScreen();
@@ -1449,6 +1667,119 @@ public static class DesktopHost
         _layout.MediaHidden = false;
         Save();
         var vm = CreateVm(_main, model);
+        Groups.Add(vm);
+        OpenWindow(vm);
+        return vm;
+    }
+
+    // ================= 全屋灯光分区 =================
+
+    /// <summary>
+    /// 开启桌面组件时确保桌面上有一块全屋灯光分区：只种一次（默认显示）。
+    /// 用户手动「关闭灯光分区」后 <see cref="DesktopLayout.LightsHidden"/> 置位，不再自动放回，
+    /// 想再要只能去设置页重新打开。
+    /// </summary>
+    private static void EnsureLightsGroup()
+    {
+        if (_main == null || _layout.LightsHidden) return;
+        if (_layout.Groups.Any(g => g.IsLights)) return;
+        _layout.Groups.Add(RestoredLightsModel());
+        Save();
+    }
+
+    /// <summary>灯光分区重新出现时的模型：上次在哪儿就在哪儿，没摆过就挑默认落点。</summary>
+    private static DesktopGroupModel RestoredLightsModel()
+    {
+        var spot = _layout.LightsSpot;
+        if (spot == null) return NewLightsModel();
+        return new DesktopGroupModel
+        {
+            Kind = DesktopGroupModel.ZoneLights,
+            Name = "全屋灯光",
+            X = FitZoneX(spot.X, SpotWidth(spot.Width)),
+            Y = spot.Y,
+            Width = SpotWidth(spot.Width),
+            Height = SpotHeight(spot.Height),
+            ScreenSig = spot.ScreenSig ?? "",
+        };
+    }
+
+    /// <summary>灯光分区首次出现：接在空调 / 媒体分区这一列下方，被占了就往下挪。</summary>
+    private static DesktopGroupModel NewLightsModel()
+    {
+        var width = DesktopCardSize.BigWidth;
+        // 房间页签一行 + 两列灯光卡，典型高度估一个占位值；实际高度仍由内容撑开
+        const double height = 320;
+        const double margin = 24;
+        var anchor = _layout.Groups.FirstOrDefault(g => g.IsAc)
+                     ?? _layout.Groups.FirstOrDefault(g => g.IsMedia)
+                     ?? _layout.Groups.FirstOrDefault(g => g.IsCamera);
+        double x, y;
+        if (anchor != null)
+        {
+            var anchorH = anchor.Height > 1 ? anchor.Height
+                : anchor.IsAc ? DesktopCardSize.AcSpotHeight
+                : anchor.IsCamera ? CameraSpotHeightDip
+                : BlankZoneGuessH;
+            x = anchor.X;
+            y = anchor.Y + anchorH + margin;
+        }
+        else
+        {
+            var spot = PrimaryTopRightSpot(width, height);
+            x = spot.X;
+            y = spot.Y;
+        }
+        for (var i = 0; i < 8; i++)
+        {
+            var taken = _layout.Groups.Any(g =>
+                Math.Abs(g.Y - y) < height && Math.Abs(g.X - x) < width);
+            if (!taken) break;
+            y += height + 12;
+        }
+        return new DesktopGroupModel
+        {
+            Kind = DesktopGroupModel.ZoneLights,
+            Name = "全屋灯光",
+            Width = width,
+            Height = DesktopCardSize.LightsDefaultHeight,
+            X = Math.Round(x),
+            Y = Math.Round(y),
+        };
+    }
+
+    /// <summary>桌面菜单 / 分区菜单里的「关闭灯光分区」：收掉窗口并记住不再自动放回。</summary>
+    public static void HideLights()
+    {
+        // 模型随关闭被移出清单，眼下在哪儿得先单独记一份：重新打开时回原位
+        CaptureZoneSpots();
+        _layout.LightsHidden = true;
+        var vm = Groups.FirstOrDefault(g => g.IsLights);
+        if (vm != null) RemoveGroup(vm);
+        else
+        {
+            // 总开关关着时 VM 已被清空，但模型还留在配置里：一并删掉，
+            // 否则下次启动 ShowAll 会把这块分区复活，设置开关却显示「关」
+            _layout.Groups.RemoveAll(g => g.IsLights);
+            Save();
+        }
+    }
+
+    /// <summary>设置页重新打开全屋灯光分区。</summary>
+    public static DesktopLightsVm? ShowLights()
+    {
+        if (_main == null) return null;
+        var existing = Groups.OfType<DesktopLightsVm>().FirstOrDefault();
+        if (existing != null)
+        {
+            OpenWindow(existing);
+            return existing;
+        }
+        var model = _layout.Groups.FirstOrDefault(g => g.IsLights) ?? RestoredLightsModel();
+        if (!_layout.Groups.Contains(model)) _layout.Groups.Add(model);
+        _layout.LightsHidden = false;
+        Save();
+        var vm = new DesktopLightsVm(_main, model);
         Groups.Add(vm);
         OpenWindow(vm);
         return vm;
@@ -1863,7 +2194,7 @@ public static class DesktopHost
     /// <summary>桌面上是否还有组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。</summary>
     public static bool AnyCustomSize => Groups.Any(g => g.HasCustomSize);
 
-    /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 400×200，空气小卡 194×100）。</summary>
+    /// <summary>卡窗右键菜单里的「重置大小」：回到该指标的默认档（大卡 440×200，空气小卡 214×100）。</summary>
     public static void ResetDataCardSize(DataCardVm vm)
     {
         if (vm.IsLocked)
@@ -1935,6 +2266,21 @@ public static class DesktopHost
     }
 
     /// <summary>
+    /// 单卡锁定 / 解锁：只动这一块组件，不影响桌面上其它分区与数据卡。
+    /// 落盘由 <see cref="DesktopZoneVm.OnIsLockedChanged"/> 触发，这里只管状态与本机日志。
+    /// </summary>
+    public static void ToggleLock(DesktopZoneVm vm)
+    {
+        if (_main == null) return;
+
+        vm.IsLocked = !vm.IsLocked;
+        var title = vm is DataCardVm card ? card.Definition.Title : vm.Name;
+        _main.AppendLog(vm.IsLocked
+            ? $"已锁定「{title}」的位置"
+            : $"已解除「{title}」的锁定");
+    }
+
+    /// <summary>
     /// 一键全部锁定 / 全部解锁：分区、媒体 / 空调 / 监控、数据卡一起处理。
     /// 批量期间用 <see cref="_bulkLock"/> 压住逐块落盘，最后只写一次。
     /// </summary>
@@ -1965,7 +2311,7 @@ public static class DesktopHost
             : $"已解除全部 {targets.Count} 块组件的锁定");
     }
 
-    /// <summary>右键菜单直接把卡片切到大 / 小档；宽度也是统一档（大卡 400、小卡 194），尺寸变化由卡窗自己同步到窗口。</summary>
+    /// <summary>右键菜单直接把卡片切到大 / 小档；宽度也是统一档（大卡 440、小卡 214），尺寸变化由卡窗自己同步到窗口。</summary>
     public static void SetDataCardSize(DataCardVm vm, bool compact)
     {
         if (vm.IsLocked)
@@ -2004,7 +2350,7 @@ public static class DesktopHost
     /// 从右到左，先贴右沿那一列自上而下找第一个放得下的空位，整列都放不下才往左另起一列；
     /// 落屏优先钉住的优先屏，没设就跟组件最多的那块屏。
     ///
-    /// 空气小卡按 400 宽的一列来摆，先左半格、再右半格（194 + 12 + 194 = 400），
+    /// 空气小卡按 440 宽的一列来摆，先左半格、再右半格（214 + 12 + 214 = 440），
     /// 与上下的大卡左右边缘对齐。
     ///
     /// 返回的坐标是**落位坐标**（Windows 上是物理像素，macOS 上是逻辑点），
@@ -2106,6 +2452,7 @@ public static class DesktopHost
         {
             if (g.IsMedia) _layout.MediaSpot = ZoneSpot.From(g);
             else if (g.IsAc) _layout.AcSpot = ZoneSpot.From(g);
+            else if (g.IsLights) _layout.LightsSpot = ZoneSpot.From(g);
             // 附加监控卡各钉一台，位置各自记在模型里；这里只记主卡（留空 did）的落位
             else if (g.IsCamera && string.IsNullOrEmpty(g.CameraDid)) _layout.CameraSpot = ZoneSpot.From(g);
         }
@@ -2145,8 +2492,10 @@ public static class DesktopHost
     /// 桌面组件停在 Z 序最底，于是整块被桌面盖住，看起来就像全部消失了。
     /// 这里每 150ms 扫一次 Z 序，被盖住就抬回桌面之上；
     /// 顺带把被系统最小化的卡片（没有最小化语义）按原位置还原。
-    /// 只往回抬、不往下沉：往下沉要重钉整条桌面带的 Z 序，每块卡的磨砂都会重新采样，
-    /// 平时开关窗口 / 点最小化就会让屏上所有组件一起闪一下。
+    /// 反方向也要管：全屏应用 Alt+Tab 切出 / 显示桌面还原时，桌面壳会先被系统抬上去再落回底部，
+    /// 卡片跟着抬上去后可能被留在普通窗口带最上面，一直压在别的软件上面 ——
+    /// 发现卡片下面还压着普通应用窗口就整组沉回桌面正上方。
+    /// 两个方向都只在位置真的不对时才动窗口：本来就贴着桌面带的卡片零操作，不会闪。
     /// </para>
     /// </summary>
     private static void WatchDesktopLayer()
@@ -2211,6 +2560,10 @@ public static class DesktopHost
         var action = DesktopEmbed.SettleDesktopBand(handles);
         if (action == DesktopBandAction.Lifted)
             DesktopLog.Write("[desktop] 显示桌面把组件盖住了，已抬回桌面之上");
+        else if (action == DesktopBandAction.Sunk)
+            DesktopLog.Write("[desktop] 组件浮到普通窗口之上，已沉回桌面层");
+        else if (action == DesktopBandAction.Reattached)
+            DesktopLog.Write("[desktop] 桌面宿主已切换，组件已改挂到新的桌面宿主");
     }
 
     /// <summary>
@@ -2577,7 +2930,7 @@ public static class DesktopHost
         return ordered;
     }
 
-    /// <summary>面积相同时的类型次序：设备、数据卡、监控、媒体、空调（只影响并列时的先后）。</summary>
+    /// <summary>面积相同时的类型次序：设备、数据卡、监控、媒体、空调、灯光（只影响并列时的先后）。</summary>
     private static int SortKindRank(string kind) => kind switch
     {
         DesktopGroupModel.ZoneDevice => 0,
@@ -2585,7 +2938,8 @@ public static class DesktopHost
         DesktopGroupModel.ZoneCamera => 2,
         DesktopGroupModel.ZoneMedia => 3,
         DesktopGroupModel.ZoneAc => 4,
-        _ => 5,
+        DesktopGroupModel.ZoneLights => 5,
+        _ => 6,
     };
 
     /// <summary>参与排序的实测尺寸（DIP）：优先量已经上屏的窗口，量不到再按模型 / 内容估。</summary>
@@ -2633,7 +2987,7 @@ public static class DesktopHost
         return MonitorLayout.Holding(saved, widthDip, heightDip) ?? MonitorLayout.Fallback();
     }
 
-    /// <summary>排布单位：普通组件自己一块；相邻两张空气小卡合成一块（194 + 12 + 194 = 400，与大卡同宽）。</summary>
+    /// <summary>排布单位：普通组件自己一块；相邻两张空气小卡合成一块（214 + 12 + 214 = 440，与大卡同宽）。</summary>
     private sealed class SortBlock
     {
         public SortBlock(IReadOnlyList<SortItem> items, double widthDip, double heightDip, double[] offsetsDip)
@@ -2654,7 +3008,7 @@ public static class DesktopHost
         public double[] OffsetsDip { get; }
     }
 
-    /// <summary>两张空气小卡并成 400 宽的一行，其余组件各占一块；小卡为单数时最后一张自己占一块。</summary>
+    /// <summary>两张空气小卡并成 440 宽的一行，其余组件各占一块；小卡为单数时最后一张自己占一块。</summary>
     private static List<SortBlock> SortBlocks(IReadOnlyList<SortItem> ordered)
     {
         var blocks = new List<SortBlock>(ordered.Count);
@@ -2835,7 +3189,7 @@ public static class DesktopHost
     /// <summary>
     /// 按一键智能排序的列装箱规则找落点，新加的分区和组件统一走这一条：
     /// ① 列按 <paramref name="slotWidthDip"/> 的宽度从起排边一列列铺（每列里还能按
-    ///    <paramref name="offsetsDip"/> 摆一张或并排两张，空气小卡就靠这个和 400 宽的大卡对齐）；
+    ///    <paramref name="offsetsDip"/> 摆一张或并排两张，空气小卡就靠这个和 440 宽的大卡对齐）；
     /// ② **顶部优先**：同一列里从上沿开始往下试，候选点取这一列所有卡的下沿 + 间距，
     ///    能贴着上一张卡摆就贴着，不会因为固定步长跳过刚好放得下的缝；
     /// ③ **同一列优先**：整列从顶到底都试过（间距逐档收紧）才按方向另起一列；
@@ -2892,7 +3246,7 @@ public static class DesktopHost
         var h = heightDip * scale;
         var slot = slotWidthDip * scale;
 
-        // 列宽按槽位算（不是按卡自己）：一张卡、或并排两张小卡，占的都是同一档 400 宽的一列
+        // 列宽按槽位算（不是按卡自己）：一张卡、或并排两张小卡，占的都是同一档 440 宽的一列
         if (slot + 2 * margin > area.Width || h + 2 * margin > area.Height) return null;
 
         var baseStep = slot + GroupGapDip * scale;
@@ -2958,7 +3312,7 @@ public static class DesktopHost
     private const double ArrangeMarginDip = 24;
 
     /// <summary>
-    /// 监控卡的实际高度（DIP）：16:9 画面加顶上一行身份栏，400 宽时量出来约 277。
+    /// 监控卡的实际高度（DIP）：16:9 画面加顶上一行身份栏，440 宽时量出来约 299。
     /// 找位要按这个近似，别按偏大的占位值算，否则差几像素的空隙会被白白判成放不下。
     /// </summary>
     private static double CameraSpotHeightDip => DesktopCardSize.BigWidth * 9 / 16 + 52;

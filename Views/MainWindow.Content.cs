@@ -62,6 +62,8 @@ public partial class MainWindow
     private Button XiaoAiBtn => FindMainControl<Button>("XiaoAiBtn")!;
     private Button MusicBtn => FindMainControl<Button>("MusicBtn")!;
     private Button HomeChipBtn => FindMainControl<Button>("HomeChipBtn")!;
+    private Button AlertInboxBtn => FindMainControl<Button>("AlertInboxBtn")!;
+    private AlertCenterPanel? AlertCenterPanelView => FindMainControl<AlertCenterPanel>("AlertCenterPanelView");
     private Border? DeviceMask => FindMainControl<Border>("DeviceMask");
     private Border? DeviceMaskLight => FindMainControl<Border>("DeviceMaskLight");
     private DeviceDrawerView? DeviceDrawerView => FindMainControl<DeviceDrawerView>("DeviceDrawerView");
@@ -115,6 +117,25 @@ public partial class MainWindow
             StopContentRelease();
             EnsureMainContent();
         }
+    }
+
+    /// <summary>
+    /// 从最小化恢复前，把已经被回收的主界面内容先建回来。
+    ///
+    /// 最小化超过 <see cref="ContentKeepAlive"/> 后内容树会被拆掉并做一轮内存回收，
+    /// 等到 WindowState 变回 Normal 才重建的话，窗口已经先回到屏幕上：用户会先看到
+    /// 一块空背景，隔 200~300ms 内容才出来（「恢复时卡一下」）。这里趁系统还没把窗口
+    /// 摆回屏幕先把内容建好，窗口回来时第一帧就是完整界面。
+    /// </summary>
+    protected override void OnRestoringFromMinimized()
+    {
+        if (_mainContentRoot is not null) return;
+        // 静默启动 / 正在退出这类不建界面的状态不碰
+        if (_deferInitialContent || _memoryTrimmersClosed) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        EnsureMainContent();
+        if (sw.ElapsedMilliseconds >= 80)
+            RuntimeDiagnostics.Note($"restore.prebuild content {sw.ElapsedMilliseconds}ms");
     }
 
     /// <summary>收起后先留着内容，过 <see cref="ContentKeepAlive"/> 再拆；期间唤回不走重建。</summary>
@@ -350,6 +371,12 @@ public partial class MainWindow
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!IsMainContentLoaded) return;
+        // 入口被隐藏时顺带退出 3D 户型工作区，避免停在已隐藏入口打开的页面里
+        if (e.PropertyName == nameof(MainViewModel.DeveloperMode) && Vm?.DeveloperEntriesVisible != true)
+        {
+            CloseFloorPlan();
+            return;
+        }
         // 切页（含键盘 1/2/3）：滑块滑过去，同时让新页里的列表卡片逐张移入
         if (e.PropertyName == nameof(MainViewModel.SelectedNavIndex))
         {

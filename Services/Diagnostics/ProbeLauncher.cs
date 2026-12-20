@@ -18,6 +18,13 @@ internal static class ProbeLauncher
     /// <summary>命中任一探针就执行完返回 true（调用方直接结束进程）；没命中返回 false。</summary>
     public static bool RunIfRequested(string[] args)
     {
+        // 水电燃气逐日用电探针（只读）：按月回查南网逐日接口，确认最多能查到哪几个月。
+        if (args.Any(a => string.Equals(a, "--utility-daily-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.Utilities.UtilityDailyProbe.RunAsync(args).GetAwaiter().GetResult();
+            return true;
+        }
+
         // 灯控探针：打印规格里的亮度/色温/mode 与当前读数；带目标色温才试写一次，原样打出拒绝原因。
         if (args.Any(a => string.Equals(a, "--light-probe", StringComparison.OrdinalIgnoreCase)))
         {

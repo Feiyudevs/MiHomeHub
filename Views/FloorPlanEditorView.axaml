@@ -966,6 +966,34 @@
         <Style Selector="Border.PlanDup:pointerover Path">
             <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
         </Style>
+        <!-- 默认户型行的恢复出厂：同样是行内悬停才露出的圆形箭头 -->
+        <Style Selector="Border.PlanReset">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="CornerRadius" Value="13" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                    <BrushTransition Property="Background" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="Border.PlanRow:pointerover Border.PlanReset">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.PlanReset:pointerover">
+            <Setter Property="Background" Value="{DynamicResource FieldBgHoverBrush}" />
+        </Style>
+        <Style Selector="Border.PlanReset Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text3Brush}" />
+        </Style>
+        <Style Selector="Border.PlanReset:pointerover Path">
+            <Setter Property="Stroke" Value="{DynamicResource Text2Brush}" />
+        </Style>
         <!-- 分组小标题：比面板标题轻，只做分隔，不抢眼 -->
         <Style Selector="TextBlock.TileGroup">
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
@@ -1495,7 +1523,7 @@
                                             <Border Classes="RailSep" />
 
                                             <!-- 文件 -->
-                                            <Border Classes="IconBtn" ToolTip.Tip="新建空白户型" PointerPressed="OnNewBlank">
+                                            <Border Classes="IconBtn" ToolTip.Tip="新建方案" PointerPressed="OnNewBlank">
                                                 <Viewbox Classes="Ic19">
                                                     <Path Classes="Ic" Data="{StaticResource FpNew}" />
                                                 </Viewbox>
@@ -2180,6 +2208,35 @@
                                             Click="OnInputCancel" />
                                     <Button Classes="BtnPrimary" Height="34" Content="确定"
                                             Click="OnInputConfirm" />
+                                </StackPanel>
+                            </Border>
+                        </ctl:DialogPopup.Footer>
+                    </ctl:DialogPopup>
+
+                    <!-- ============ 添加属性控件弹窗 ============
+                         快捷面板自定义里挑可写属性：顶部搜索，下面 TAG 瀑布流，点一枚 TAG 直接加进面板并关闭。 -->
+                    <ctl:DialogPopup x:Name="PanelPropDialog" Grid.RowSpan="4" ZIndex="1000"
+                                     CardWidth="460" CardMaxHeight="520" CanDrag="True"
+                                     Title="添加属性控件" IsOpen="False" KeyDown="OnPanelPropDialogKeyDown">
+                        <StackPanel Spacing="10">
+                            <TextBox x:Name="PanelPropSearchBox" Height="36" FontSize="12.5" Padding="10,0"
+                                     Background="{DynamicResource SearchBgBrush}"
+                                     BorderBrush="{DynamicResource SearchLineBrush}"
+                                     CornerRadius="10" Watermark="搜索属性…"
+                                     TextChanged="OnPanelPropSearchChanged" />
+                            <WrapPanel x:Name="PanelPropTags" Orientation="Horizontal" />
+                            <TextBlock x:Name="PanelPropEmpty" FontSize="11.5"
+                                       Foreground="{DynamicResource Text2Brush}"
+                                       IsVisible="False" Text="没有匹配的属性" />
+                        </StackPanel>
+                        <ctl:DialogPopup.Footer>
+                            <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0"
+                                    Padding="0,14,0,0" Margin="28,0,22,20">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                    <Button Classes="BtnGhost" Height="34" Content="取消"
+                                            Click="OnPanelPropCancel" />
+                                    <Button Classes="BtnPrimary" Height="34" Content="添加"
+                                            Click="OnPanelPropConfirm" />
                                 </StackPanel>
                             </Border>
                         </ctl:DialogPopup.Footer>

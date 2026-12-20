@@ -1082,8 +1082,7 @@
                                                            TextTrimming="CharacterEllipsis"
                                                            IsVisible="{Binding ShowCardRoom}" />
                                             </StackPanel>
-                                            <!-- 右列：有开关的画电源键（TwoWay 先翻状态，命令再下发）；
-                                                 阀门这类不画键，只写通断状态 -->
+                                            <!-- 右列：有开关的画电源键（TwoWay 先翻状态，命令再下发） -->
                                             <Grid Grid.Column="2" MinWidth="32">
                                                 <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                                               Classes.key="{Binding CardPowerIsKey}"
@@ -1093,25 +1092,6 @@
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />
-                                                <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                        IsVisible="{Binding IsValveDevice}"
-                                                        ToolTip.Tip="{Binding ValveCardTip}">
-                                                    <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
-                                                               Classes.valve-on="{Binding ValveWaterOn}"
-                                                               Classes.valve-offline="{Binding !IsOnline}">
-                                                        <TextBlock.Styles>
-                                                            <Style Selector="TextBlock">
-                                                                <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
-                                                            </Style>
-                                                            <Style Selector="TextBlock.valve-on">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-                                                            </Style>
-                                                            <Style Selector="TextBlock.valve-offline">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
-                                                            </Style>
-                                                        </TextBlock.Styles>
-                                                    </TextBlock>
-                                                </Border>
                                             </Grid>
                                         </Grid>
                                     </ctl:DeviceCardButton>
@@ -1313,25 +1293,6 @@
                                                               ToolTip.Tip="{Binding CardPowerTip}"
                                                               Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).Quick.ToggleCommand}"
                                                               CommandParameter="{Binding}" />
-                                                <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                        IsVisible="{Binding IsValveDevice}"
-                                                        ToolTip.Tip="{Binding ValveCardTip}">
-                                                    <TextBlock Text="{Binding ValveStateText}" FontSize="10" FontWeight="SemiBold"
-                                                               Classes.valve-on="{Binding ValveWaterOn}"
-                                                               Classes.valve-offline="{Binding !IsOnline}">
-                                                        <TextBlock.Styles>
-                                                            <Style Selector="TextBlock">
-                                                                <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
-                                                            </Style>
-                                                            <Style Selector="TextBlock.valve-on">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-                                                            </Style>
-                                                            <Style Selector="TextBlock.valve-offline">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
-                                                            </Style>
-                                                        </TextBlock.Styles>
-                                                    </TextBlock>
-                                                </Border>
                                             </Grid>
                                         </Grid>
                                     </Button>

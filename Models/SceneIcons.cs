@@ -174,63 +174,104 @@ internal static class SceneIcons
         "M 11.4,3.199 Q 12.4,10.6 19.8,11.6 Q 12.4,12.6 11.4,20.0 Q 10.4,12.6 3.0,11.6 Q 10.4,10.6 11.4,3.199" +
         "M 18.4,15.799 Q 18.7,18.0 21.0,18.3 Q 18.7,18.599 18.4,20.8 Q 18.1,18.599 15.8,18.3 Q 18.1,18.0 18.4,15.799";
 
+    /// <summary>定时触发用的时钟（与全局 GeoClock 同形）。</summary>
+    private const string Timer =
+        "M12,12 m-9,0 a9,9 0 1 0 18,0 a9,9 0 1 0 -18,0 M12,7 L12,12 L15,14";
+
     // 先把会被「场景名里的模式词」抢走的设备词提到最前：离家 / 回家 这类词常出现在
     // 「有人离家-客厅空调关」这种名字里，设备优先才不会把空调场景画成门。
     // 灯族内部再按 灯带 → 关灯 → 开灯 → 泛指灯 细分。
-    private static readonly (Func<string, bool> Match, string Data)[] Rules =
+    private static readonly (Func<string, bool> Match, string Data, Color Accent)[] Rules =
     {
-        (n => ContainsAny(n, "漏水", "水浸", "渗水", "溢水", "水位"), Leak),
-        (n => ContainsAny(n, "燃气", "煤气", "天然气", "一氧化碳"), Gas),
-        (n => ContainsAny(n, "热水器", "热水", "洗澡", "沐浴"), Heater),
-        (n => ContainsAny(n, "空调", "冷气", "制冷", "制热", "暖风", "降温", "升温"), Ac),
-        (n => ContainsAny(n, "空气", "净化", "新风", "除醛", "除尘", "pm2.5", "换气", "通风", "风扇"), Air),
-        (n => ContainsAny(n, "布防", "安防", "防盗", "警戒", "门锁", "上锁", "撤防"), Shield),
-        (n => ContainsAny(n, "电器", "电源", "插排", "插座", "总闸"), Power),
-        (n => ContainsAny(n, "灯带", "灯条", "灯串", "灯管", "线条灯", "氛围灯", "窗帘灯"), Strip),
-        (n => IsLightOff(n), LightOff),
-        (n => IsLightOn(n), LightOn),
-        (n => ContainsAny(n, "灯", "照明", "灯光", "射灯", "筒灯", "吊灯", "台灯", "吸顶灯", "追光"), Light),
-        (n => ContainsAny(n, "窗帘", "纱帘", "布帘", "卷帘", "百叶", "开合帘"), Curtain),
-        (n => ContainsAny(n, "电脑", "开机", "关机", "主机", "台式机"), Pc),
-        (n => ContainsAny(n, "提醒", "通知", "报警", "告警", "低电量", "电量低"), Bell),
-        (n => ContainsAny(n, "中控", "按键", "无线开关", "单击", "双击", "遥控", "旋钮"), Remote),
-        (n => ContainsAny(n, "清洁", "清扫", "扫地", "吸尘", "打扫", "拖地"), CleanIcon),
-        (n => ContainsAny(n, "观影", "影院", "电影", "看片", "追剧"), Movie),
-        (n => ContainsAny(n, "电竞", "游戏", "开黑"), Game),
-        (n => ContainsAny(n, "晚安", "睡眠", "睡觉", "入睡", "助眠", "休息"), Night),
-        (n => ContainsAny(n, "起床", "早安", "早晨", "早起", "天亮"), Sun),
-        (n => ContainsAny(n, "回家", "到家", "返家"), Home),
-        (n => ContainsAny(n, "离家", "外出", "出门", "上班", "下班", "通勤"), Away),
-        (n => ContainsAny(n, "工作", "办公", "会议", "工作室", "加班"), Work),
-        (n => ContainsAny(n, "温馨", "浪漫", "烛光"), Warm),
-        (n => ContainsAny(n, "欢迎", "来客", "客到", "派对", "聚会", "生日", "庆祝"), Celebrate),
-        (n => ContainsAny(n, "播报", "语音", "音箱", "小爱", "音乐", "听歌", "音响"), Voice),
+        (n => ContainsAny(n, "漏水", "水浸", "渗水", "溢水", "水位"), Leak, ColorLeak),
+        (n => ContainsAny(n, "燃气", "煤气", "天然气", "一氧化碳"), Gas, ColorGas),
+        (n => ContainsAny(n, "热水器", "热水", "洗澡", "沐浴"), Heater, ColorHeater),
+        (n => ContainsAny(n, "空调", "冷气", "制冷", "制热", "暖风", "降温", "升温"), Ac, ColorAc),
+        (n => ContainsAny(n, "空气", "净化", "新风", "除醛", "除尘", "pm2.5", "换气", "通风", "风扇"), Air, ColorAir),
+        (n => ContainsAny(n, "布防", "安防", "防盗", "警戒", "门锁", "上锁", "撤防"), Shield, ColorShield),
+        (n => ContainsAny(n, "电器", "电源", "插排", "插座", "总闸"), Power, ColorPower),
+        (n => ContainsAny(n, "灯带", "灯条", "灯串", "灯管", "线条灯", "氛围灯", "窗帘灯"), Strip, ColorStrip),
+        (n => IsLightOff(n), LightOff, ColorLightOff),
+        (n => IsLightOn(n), LightOn, ColorLight),
+        (n => ContainsAny(n, "灯", "照明", "灯光", "射灯", "筒灯", "吊灯", "台灯", "吸顶灯", "追光"), Light, ColorLight),
+        (n => ContainsAny(n, "窗帘", "纱帘", "布帘", "卷帘", "百叶", "开合帘"), Curtain, ColorCurtain),
+        (n => ContainsAny(n, "电脑", "开机", "关机", "主机", "台式机"), Pc, ColorPc),
+        (n => ContainsAny(n, "提醒", "通知", "报警", "告警", "低电量", "电量低"), Bell, ColorBell),
+        (n => ContainsAny(n, "中控", "按键", "无线开关", "单击", "双击", "遥控", "旋钮"), Remote, ColorRemote),
+        (n => ContainsAny(n, "清洁", "清扫", "扫地", "吸尘", "打扫", "拖地"), CleanIcon, ColorClean),
+        (n => ContainsAny(n, "观影", "影院", "电影", "看片", "追剧"), Movie, ColorMovie),
+        (n => ContainsAny(n, "电竞", "游戏", "开黑"), Game, ColorGame),
+        (n => ContainsAny(n, "晚安", "睡眠", "睡觉", "入睡", "助眠", "休息"), Night, ColorNight),
+        (n => ContainsAny(n, "起床", "早安", "早晨", "早起", "天亮"), Sun, ColorSun),
+        (n => ContainsAny(n, "回家", "到家", "返家"), Home, ColorHome),
+        (n => ContainsAny(n, "离家", "外出", "出门", "上班", "下班", "通勤"), Away, ColorAway),
+        (n => ContainsAny(n, "工作", "办公", "会议", "工作室", "加班"), Work, ColorWork),
+        (n => ContainsAny(n, "温馨", "浪漫", "烛光"), Warm, ColorWarm),
+        (n => ContainsAny(n, "欢迎", "来客", "客到", "派对", "聚会", "生日", "庆祝"), Celebrate, ColorCelebrate),
+        (n => ContainsAny(n, "播报", "语音", "音箱", "小爱", "音乐", "听歌", "音响"), Voice, ColorVoice),
     };
 
     private static readonly Geometry Fallback = Geometry.Parse(Sparkle);
 
-    /// <summary>同一份名称在一次会话里会被反复取（列表、首页、桌面各画一次），解析结果按名字缓存。</summary>
-    private static readonly Dictionary<string, Geometry> Cache = new(StringComparer.Ordinal);
+    /// <summary>一枚场景图标的完整规格：线稿几何 + 配套颜色（自动化图标链的彩色底块用）。</summary>
+    public readonly record struct SceneIconSpec(Geometry Glyph, Color Accent);
 
-    public static Geometry For(string name)
+    /// <summary>自动化卡片图标链里定时触发的时钟图标（米家同款青绿色）。</summary>
+    public static readonly Geometry TimerGlyph = Geometry.Parse(Timer);
+    public static readonly SceneIconSpec TimerSpec = new(Geometry.Parse(Timer), Color.Parse("#2DB7A3"));
+
+    private static readonly SceneIconSpec FallbackSpec = new(Fallback, Color.Parse("#8B5CF6"));
+
+    private static readonly Color ColorLeak = Color.Parse("#38BDF8");
+    private static readonly Color ColorGas = Color.Parse("#F97316");
+    private static readonly Color ColorHeater = Color.Parse("#FB923C");
+    private static readonly Color ColorAc = Color.Parse("#22B8E6");
+    private static readonly Color ColorAir = Color.Parse("#2DD4BF");
+    private static readonly Color ColorShield = Color.Parse("#34D399");
+    private static readonly Color ColorPower = Color.Parse("#F59E0B");
+    private static readonly Color ColorStrip = Color.Parse("#FBBF24");
+    private static readonly Color ColorLight = Color.Parse("#F5A623");
+    private static readonly Color ColorLightOff = Color.Parse("#94A3B8");
+    private static readonly Color ColorCurtain = Color.Parse("#60A5FA");
+    private static readonly Color ColorPc = Color.Parse("#6366F1");
+    private static readonly Color ColorBell = Color.Parse("#F06060");
+    private static readonly Color ColorRemote = Color.Parse("#8B93A7");
+    private static readonly Color ColorClean = Color.Parse("#2DD4BF");
+    private static readonly Color ColorMovie = Color.Parse("#A78BFA");
+    private static readonly Color ColorGame = Color.Parse("#C084FC");
+    private static readonly Color ColorNight = Color.Parse("#818CF8");
+    private static readonly Color ColorSun = Color.Parse("#F5B93A");
+    private static readonly Color ColorHome = Color.Parse("#34D399");
+    private static readonly Color ColorAway = Color.Parse("#60A5FA");
+    private static readonly Color ColorWork = Color.Parse("#818CF8");
+    private static readonly Color ColorWarm = Color.Parse("#FB7185");
+    private static readonly Color ColorCelebrate = Color.Parse("#F472B6");
+    private static readonly Color ColorVoice = Color.Parse("#A78BFA");
+
+    /// <summary>同一份名称在一次会话里会被反复取（列表、首页、桌面各画一次），解析结果按名字缓存。</summary>
+    private static readonly Dictionary<string, SceneIconSpec> Cache = new(StringComparer.Ordinal);
+
+    public static Geometry For(string name) => SpecFor(name).Glyph;
+
+    public static SceneIconSpec SpecFor(string name)
     {
-        if (string.IsNullOrWhiteSpace(name)) return Fallback;
+        if (string.IsNullOrWhiteSpace(name)) return FallbackSpec;
 
         lock (Cache)
         {
             if (Cache.TryGetValue(name, out var cached)) return cached;
         }
 
-        Geometry geometry = Fallback;
-        foreach (var (match, data) in Rules)
+        var spec = FallbackSpec;
+        foreach (var (match, data, accent) in Rules)
         {
             if (!match(name)) continue;
-            geometry = Geometry.Parse(data);
+            spec = new SceneIconSpec(Geometry.Parse(data), accent);
             break;
         }
 
-        lock (Cache) Cache[name] = geometry;
-        return geometry;
+        lock (Cache) Cache[name] = spec;
+        return spec;
     }
 
     /// <summary>「开关工作室开灯」里的「开关」是按钮、「玄关筒灯」里的「关」是地名，先摘掉再判开 / 关。</summary>

@@ -19,15 +19,21 @@ internal enum DesktopBandAction
 
     /// <summary>桌面被抬到普通窗口之上，把被盖住的卡片抬回了桌面之上。</summary>
     Lifted,
+
+    /// <summary>卡片被系统留在了普通应用窗口之上（全屏切出 / 显示桌面还原），已沉回桌面正上方。</summary>
+    Sunk,
+
+    /// <summary>桌面宿主换了（Progman ↔ WorkerW），已把卡片改挂到新宿主名下。</summary>
+    Reattached,
 }
 
 /// <summary>
 /// 桌面层级贴合（对齐 NoFences / Zonex 的做法）：
 /// 1. WS_EX_TOOLWINDOW：不进 Alt+Tab / 任务栏
 /// 2. WS_EX_NOACTIVATE：分区是桌面层，点击绝不激活 —— 否则激活会把整个 Progman 窗口集抬到普通应用之上
-/// 3. GWL_HWNDPARENT → Progman：贴住桌面，Win+D / 显示桌面时一起让开
+/// 3. GWL_HWNDPARENT → 当前真正的桌面宿主（承载 SHELLDLL_DefView 的 Progman 或 WorkerW，见 <see cref="FindDesktopHost"/>）：贴住桌面，Win+D / 显示桌面时一起让开
 /// 4. HWND_BOTTOM：永远压在普通窗口之下，桌面图标之上
-/// 5. 圆角靠 SetWindowRgn（DWM/合成层裁不到，RGN 是唯一稳的路径）
+/// 5. 圆角：Win11 走原生合成层 / DWM，Win10 交给 Avalonia 逐像素抗锯齿（<see cref="AccentFallbackSupported"/>）
 /// </summary>
 internal static class DesktopEmbed
 {
@@ -75,6 +81,21 @@ internal static class DesktopEmbed
         OperatingSystem.IsWindows()
         && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
         && Environment.GetEnvironmentVariable("MIHOMEHUB_GLASS_FALLBACK") is not ("1" or "true" or "on");
+
+    /// <summary>
+    /// 「窗口级 ACCENT 模糊 + RGN 圆角」这套老回退链路是否还可用：只留给 Win11 上原生玻璃宿主
+    /// 挂不上时的兜底（以及 <c>MIHOMEHUB_GLASS_FALLBACK=1</c> 的诊断通道）。
+    /// <para>
+    /// Win10（build &lt; 22000）不走这条路，它在这代系统上有三处硬伤：
+    /// ACCENT 模糊铺满整窗矩形、不吃 <c>SetWindowRgn</c> —— 卡片四角会露出方形模糊底；
+    /// RGN 是 1bit 硬裁，圆角边缘全是锯齿；
+    /// 为了让 RGN 生效还得剥掉 <c>NOREDIRECTIONBITMAP</c>，窗口退回重定向表面后，
+    /// 内容每次重绘（读数刷新）都可能先闪一帧只剩模糊底。
+    /// 这一代系统改为不挂窗口级模糊、不设区域，圆角交给 Avalonia 逐像素抗锯齿绘制。
+    /// </para>
+    /// </summary>
+    public static bool AccentFallbackSupported =>
+        OperatingSystem.IsWindows() && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
     /// <summary>
     /// 系统「透明效果」是否开着（设置 → 个性化 → 颜色 → 透明效果；Win10 是「使开始菜单、任务栏…透明」）。
@@ -157,9 +178,9 @@ internal static class DesktopEmbed
                     | DesktopNative.WS_BORDER | DesktopNative.WS_DLGFRAME);
             DesktopNative.SetWindowLongPtr(hwnd, DesktopNative.GWL_STYLE, (nint)st);
 
-            var progman = DesktopNative.FindWindowW("Progman", null);
-            if (progman != nint.Zero)
-                DesktopNative.SetWindowLongPtr(hwnd, DesktopNative.GWL_HWNDPARENT, progman);
+            var host = FindDesktopHost();
+            if (host != nint.Zero)
+                DesktopNative.SetWindowLongPtr(hwnd, DesktopNative.GWL_HWNDPARENT, host);
 
             using (AllowZOrderChange())
                 DesktopNative.SetWindowPos(hwnd, DesktopNative.HWND_BOTTOM, 0, 0, 0, 0,
@@ -167,9 +188,9 @@ internal static class DesktopEmbed
                     | DesktopNative.SWP_SHOWWINDOW | DesktopNative.SWP_NOSENDCHANGING
                     | DesktopNative.SWP_NOOWNERZORDER);
 
-            // 圆角由 RGN 承担：先把 Avalonia 合成会反复加回的 NOREDIRECTIONBITMAP 清掉
-            StripNoRedirection(hwnd);
-            return progman != nint.Zero;
+            // 不再动 NOREDIRECTIONBITMAP：Avalonia 透明窗本来靠它走合成层逐像素上屏，
+            // 剥掉只会让窗口退回重定向表面，内容重绘时闪出底下一帧（Win10 已不用 RGN，留着原样）
+            return host != nint.Zero;
         }
         catch (Exception ex)
         {
@@ -182,10 +203,11 @@ internal static class DesktopEmbed
     /// 「显示桌面」（Win+D / 任务栏右下角按钮）之后的兜底：Win10 会把桌面窗整体抬到普通窗口最上面，
     /// 贴桌面的卡片会被这块抬起来的桌面完整盖住 —— 用户看到的就是「组件全没了」。
     /// <para>
-    /// 从 Z 序最上面往下扫一遍：只要卡片排在桌面壳之下（＝被盖住），就按原顺序重新插到外壳正上方，
-    /// 让它们继续露在桌面上。只做「往回抬」，不做「往下沉」：往下沉要动整条桌面带的 Z 序，
-    /// 每块卡的磨砂玻璃都会被迫重新采一次样，屏上所有组件会一起闪一下 ——
-    /// 平时开关窗口、点最小化时都会命中，代价远大于收益。
+    /// 从 Z 序最上面往下扫一遍，两个方向都核对：
+    /// 卡片排在桌面壳之下（被抬起后的桌面盖住）→ 按原顺序插回外壳正上方；
+    /// 卡片下面还压着普通应用窗口（全屏 Alt+Tab 切出 / 显示桌面还原后桌面带被留在普通窗口带最上面）
+    /// → 整组沉回外壳正上方。
+    /// 位置本来就贴着桌面带的卡片不会命中任何分支，平时开关窗口、点最小化零操作、不闪。
     /// </para>
     /// </summary>
     public static DesktopBandAction SettleDesktopBand(IReadOnlyList<nint> cards)
@@ -206,12 +228,35 @@ internal static class DesktopEmbed
         if (pending.Count == 0) return DesktopBandAction.None;
 
         // 桌面壳只认真的在屏上的那一扇（后面判断 owner 是不是桌面层也要用它）
-        var shell = FindTopShellWindow();
+        var shell = FindDesktopHost();
         if (shell == nint.Zero) return DesktopBandAction.None;
+
+        // 桌面宿主换了（Win10 任务视图 / 幻灯片壁纸 / 动态壁纸软件会把 SHELLDLL_DefView
+        // 从 Progman 挪到顶层 WorkerW）：卡片还挂在旧宿主名下就先改挂到新宿主，
+        // 否则对 owner 组的任何 Z 序调整都会把只剩纯色底的 Progman 抬到 WorkerW 之上，盖掉壁纸和图标。
+        var reattached = false;
+        foreach (var h in pending)
+        {
+            var owner = DesktopNative.GetWindowLongPtr(h, DesktopNative.GWL_HWNDPARENT);
+            if (owner == shell) continue;
+            DesktopNative.SetWindowLongPtr(h, DesktopNative.GWL_HWNDPARENT, shell);
+            using (AllowZOrderChange())
+                DesktopNative.SetWindowPos(h, DesktopNative.HWND_BOTTOM, 0, 0, 0, 0,
+                    DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+                    | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
+            reattached = true;
+        }
+
+        // 宿主已不是 Progman 时，若空的 Progman 被抬到了宿主之上，把它压回宿主正下方，恢复壁纸与图标
+        SinkStaleProgman(shell);
 
         var above = new List<nint>();   // 卡片，位于外壳之上（上 → 下）
         var below = new List<nint>();   // 卡片，位于外壳之下（被桌面盖住）
         var shellSeen = false;
+        // 卡片上面出现过普通应用窗口，而它下面（仍在外壳之上）又压着别的普通应用窗口：
+        // 说明整条桌面带被留在了普通窗口带最上面（全屏 Alt+Tab 切出 / 显示桌面还原时
+        // 桌面壳短暂抬上去又落回底部，卡片没跟着回去），要沉回桌面正上方。
+        var floating = false;
 
         for (var w = DesktopNative.GetTopWindow(nint.Zero); w != nint.Zero;
              w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDNEXT))
@@ -224,20 +269,61 @@ internal static class DesktopEmbed
 
             // 别的桌面壳窗（图标 / 壁纸 WorkerW）：不是锚点，也不参与判断
             if (IsShellDesktopWindow(w)) continue;
-            if (!pending.Contains(w)) continue;
 
-            if (shellSeen) below.Add(w);
-            else above.Add(w);
+            if (!shellSeen)
+            {
+                if (pending.Contains(w))
+                {
+                    above.Add(w);
+                    continue;
+                }
+                // 桌面组件自己人（玻璃宿主 / 阴影 / 同属桌面层的窗口）夹在中间不算隔着应用窗口
+                if (IsDesktopLayerWindow(w, shell)) continue;
+                if (above.Count > 0 && IsForeignAppWindow(w, shell)) floating = true;
+                continue;
+            }
+
+            if (pending.Contains(w)) below.Add(w);
         }
 
-        if (below.Count == 0) return DesktopBandAction.None;
-
         // 被抬起来的桌面盖住了：整组抬回桌面正上方，卡片之间的叠放顺序保持不变
-        var band = new List<nint>(above.Count + below.Count);
-        band.AddRange(above);
-        band.AddRange(below);
-        InsertAboveShell(band, shell);
-        return DesktopBandAction.Lifted;
+        if (below.Count > 0)
+        {
+            var band = new List<nint>(above.Count + below.Count);
+            band.AddRange(above);
+            band.AddRange(below);
+            InsertAboveShell(band, shell);
+            return reattached ? DesktopBandAction.Reattached : DesktopBandAction.Lifted;
+        }
+
+        // 浮在了普通应用之上：整组沉回桌面正上方（位置本来就对的卡片不会命中，零操作不闪）
+        if (floating)
+        {
+            InsertAboveShell(above, shell);
+            return reattached ? DesktopBandAction.Reattached : DesktopBandAction.Sunk;
+        }
+
+        return reattached ? DesktopBandAction.Reattached : DesktopBandAction.None;
+    }
+
+    /// <summary>
+    /// 挡在桌面层之上的普通应用窗口：可见、有面积、没最小化、没被 DWM 隐藏、不在置顶带，
+    /// 也不是桌面壳或桌面组件自己人。用来判断卡片是不是被留在了普通窗口带最上面。
+    /// </summary>
+    private static bool IsForeignAppWindow(nint w, nint shell)
+    {
+        if (IsShellDesktopWindow(w) || IsDesktopLayerWindow(w, shell)) return false;
+
+        var ex = (uint)DesktopNative.GetWindowLongPtr(w, DesktopNative.GWL_EXSTYLE);
+        // 置顶带永远压在普通窗口带上面，不算「卡片浮在它上面」
+        if ((ex & DesktopNative.WS_EX_TOPMOST) != 0) return false;
+        if (!DesktopNative.IsWindowVisible(w)) return false;
+        // 最小化窗口不占屏幕，卡片在它上面不算压在应用之上
+        if (DesktopNative.IsIconic(w)) return false;
+        // UWP 后台应用 / 被系统藏起来的窗口仍是 WS_VISIBLE，但 DWM 不合成，不能算压着它
+        if (DesktopNative.DwmGetWindowAttribute(w, 14 /* DWMWA_CLOAKED */, out var cloaked, sizeof(int)) == 0
+            && cloaked != 0) return false;
+        return HasArea(w);
     }
 
     /// <summary>
@@ -292,6 +378,75 @@ internal static class DesktopEmbed
     }
 
     /// <summary>
+    /// 当前真正承载桌面图标（<c>SHELLDLL_DefView</c>）的顶层窗口，找不到返回 0。
+    /// <para>
+    /// 通常是 <c>Progman</c>；但 Win10 在任务视图（Win+Tab）、幻灯片 / 聚焦壁纸、动态壁纸软件接管桌面时，
+    /// Explorer 会把 <c>SHELLDLL_DefView</c> 迁到顶层 <c>WorkerW</c> 下，此时 Progman 只是一层空壳，
+    /// 屏幕上只剩它的纯色底。桌面组件必须挂在真正的宿主名下：owned 窗始终被系统要求压在 owner 之上，
+    /// 挂在空壳 Progman 名下再一调 SetWindowPos，整组会把 Progman 抬到 WorkerW 之上，
+    /// 壁纸和桌面图标被纯色底整体盖住 —— 用户反馈的「Win10 壁纸被改变、刷新桌面才恢复」。
+    /// </para>
+    /// </summary>
+    public static nint FindDesktopHost()
+    {
+        if (OperatingSystem.IsMacOS()) return nint.Zero;
+
+        for (var w = DesktopNative.GetTopWindow(nint.Zero); w != nint.Zero;
+             w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDNEXT))
+        {
+            if (!IsShellDesktopWindow(w) || !DesktopNative.IsWindowVisible(w) || !HasArea(w)) continue;
+            if (HostsDesktopView(w)) return w;
+        }
+
+        // 枚举不到（explorer 正重启 / 结构不认识）：退回 Progman，再不行用最上面的可见壳窗
+        var progman = DesktopNative.FindWindowW("Progman", null);
+        return progman != nint.Zero ? progman : FindTopShellWindow();
+    }
+
+    /// <summary>这扇顶层壳窗下面有没有可见的 SHELLDLL_DefView（含挂在子 WorkerW 下的结构）。</summary>
+    private static bool HostsDesktopView(nint w)
+    {
+        if (HasVisibleDefView(w)) return true;
+
+        for (var c = DesktopNative.FindWindowExW(w, nint.Zero, "WorkerW", null); c != nint.Zero;
+             c = DesktopNative.FindWindowExW(w, c, "WorkerW", null))
+        {
+            if (HasVisibleDefView(c)) return true;
+        }
+        return false;
+
+        static bool HasVisibleDefView(nint parent)
+        {
+            var v = DesktopNative.FindWindowExW(parent, nint.Zero, "SHELLDLL_DefView", null);
+            return v != nint.Zero && DesktopNative.IsWindowVisible(v);
+        }
+    }
+
+    /// <summary>某个句柄是不是桌面壳窗口（Progman / WorkerW / SHELLDLL_DefView 及其子窗）。</summary>
+    public static bool IsDesktopShellHandle(nint w) => w != nint.Zero && IsShellDesktopWindow(w);
+
+    /// <summary>
+    /// 宿主已经换成 WorkerW 时，空的 Progman 只剩一层纯色底：一旦它排在宿主之上，
+    /// 整块壁纸和桌面图标都会被盖住。把它压回宿主正下方（已在下方则不动）。
+    /// </summary>
+    private static void SinkStaleProgman(nint host)
+    {
+        var progman = DesktopNative.FindWindowW("Progman", null);
+        if (progman == nint.Zero || progman == host) return;
+        if (!DesktopNative.IsWindowVisible(progman)) return;
+
+        for (var w = DesktopNative.GetWindow(host, DesktopNative.GW_HWNDPREV); w != nint.Zero;
+             w = DesktopNative.GetWindow(w, DesktopNative.GW_HWNDPREV))
+        {
+            if (w == progman) return;   // 已经压在宿主下面
+        }
+
+        DesktopNative.SetWindowPos(progman, host, 0, 0, 0, 0,
+            DesktopNative.SWP_NOSIZE | DesktopNative.SWP_NOMOVE | DesktopNative.SWP_NOACTIVATE
+            | DesktopNative.SWP_NOOWNERZORDER | DesktopNative.SWP_NOSENDCHANGING);
+    }
+
+    /// <summary>
     /// 最上面那扇**真的在屏上**的桌面壳窗（Progman / 图标 WorkerW / 壁纸 WorkerW）。找不到返回 0。
     /// <para>
     /// 只认可见且非空的壳窗：不少程序（截图 / 录屏 / 输入法 / 远控工具）会随手建一批隐藏的
@@ -321,9 +476,16 @@ internal static class DesktopEmbed
     {
         if (band.Count == 0) return;
 
-        // 插到「桌面正上方那个窗口」的下面 = 紧贴桌面之上；它是置顶窗时不能用，
-        // 否则卡片会被带进置顶带（之后会一直浮在所有普通窗口之上），改从非置顶层最上方开始插。
+        // 锚点 = 桌面壳正上方那个「不是桌面层自己人」的窗口：中间夹着的玻璃宿主 / 阴影 / 已在带里的卡片
+        // 都跳过去，否则会把这批卡片插进桌面层的中间（宿主就又跑到卡片上方去了）。
+        // 找不到这样的窗口 = 桌面已经占着普通窗口带最上面（显示桌面），此时 0 即 HWND_TOP，插在最上头；
+        // 锚点落在置顶带上时也改从非置顶层最上方插，否则卡片会被带进置顶带（之后一直浮在所有窗口之上）。
+        var members = new HashSet<nint>(band);
         var anchor = DesktopNative.GetWindow(shell, DesktopNative.GW_HWNDPREV);
+        while (anchor != nint.Zero
+               && (members.Contains(anchor) || IsDesktopLayerWindow(anchor, shell)
+                   || IsShellDesktopWindow(anchor)))
+            anchor = DesktopNative.GetWindow(anchor, DesktopNative.GW_HWNDPREV);
         if (anchor != nint.Zero
             && ((uint)DesktopNative.GetWindowLongPtr(anchor, DesktopNative.GWL_EXSTYLE)
                 & DesktopNative.WS_EX_TOPMOST) != 0)
@@ -512,13 +674,15 @@ internal static class DesktopEmbed
         if (OperatingSystem.IsMacOS()) return;
 
         if (hwnd == nint.Zero || !DesktopNative.IsWindow(hwnd)) return;
-        StripNoRedirection(hwnd);
 
         if (radiusDip <= 0)
         {
             DesktopNative.SetWindowRgn(hwnd, nint.Zero, false);
             return;
         }
+
+        // 只有真要设区域时才需要把 NOREDIRECTIONBITMAP 清掉（Avalonia 合成层不吃 RGN）
+        StripNoRedirection(hwnd);
 
         if (!DesktopNative.GetWindowRect(hwnd, out var r)) return;
         var w = r.Right - r.Left;
@@ -625,7 +789,7 @@ internal static class DesktopEmbed
         // macOS 没有 ACCENT blur-behind：磨砂改用 Avalonia 的 TransparencyLevelHint = AcrylicBlur
         // （macOS 后端映射成 NSVisualEffectView 的 Blur 模式），色调仍由 XAML 里的 Background 决定。
         // 这里返回 false，表示「这一层没做」，调用方不要再指望它出效果。
-        if (OperatingSystem.IsMacOS()) return false;
+        if (OperatingSystem.IsMacOS() || !AccentFallbackSupported) return false;
 
         if (hwnd == nint.Zero) return false;
         try

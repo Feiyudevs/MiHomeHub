@@ -83,6 +83,15 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
     private const double MaxExpandedHeight = 1000;
 
     /// <summary>
+    /// 分区的默认定高：全屋灯光分区没存过高度时用 <see cref="DesktopCardSize.LightsDefaultHeight"/>
+    /// （约四行两列灯光卡，灯多就在面板里滚）；其余分区返回 0，表示按内容自适应。
+    /// </summary>
+    private double DefaultExpandedHeight => _vm.Model.IsLights ? DesktopCardSize.LightsDefaultHeight : 0;
+
+    /// <summary>当前生效的定高：用户拉过的存档高度优先，否则取分区默认定高；0 = 按内容自适应。</summary>
+    private double EffectiveFixedHeight => _vm.Model.Height > 1 ? _vm.Model.Height : DefaultExpandedHeight;
+
+    /// <summary>
     /// 展开态的高度下限（DIP）：监控卡要留得下画面 + 身份行 + 控制行，
     /// 别的分区留得下一行设备卡就够。只约束手势，不碰自然高度。
     /// </summary>
@@ -125,12 +134,13 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 建窗时就打一次，之后外观变更走 ApplyChrome / ApplyChromeMac 重打
         ApplyTextPalette();
         Width = vm.Width;
-        // 用户四角拉过这块分区：高度按存档值定死，不再由内容撑（没拉过就仍随内容长高）。
+        // 用户四角拉过这块分区：高度按存档值定死，不再由内容撑；
+        // 全屋灯光分区没拉过也有自己的默认定高（约四行卡，灯多直接面板内滚动）。
         // 折叠态不套用：收起时只该剩一条标题栏，等展开动画落定后 Height 自会接管。
-        if (SupportsCustomHeight && _vm.Model.Height > 1 && !_vm.Collapsed)
+        if (SupportsCustomHeight && EffectiveFixedHeight > 1 && !_vm.Collapsed)
         {
             SizeToContent = SizeToContent.Manual;
-            Height = Math.Max(MinExpandedHeight, _vm.Model.Height);
+            Height = Math.Max(MinExpandedHeight, EffectiveFixedHeight);
         }
         // 空调分区按内容高自适应（与媒体分区一致），不参与「加一列就加宽」那套推算
         Root.Host = this;
@@ -1031,10 +1041,10 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         StartHeightTween(target);
     }
 
-    /// <summary>展开后该到多高：手拉过就是存档高度，没拉过按内容自然高。</summary>
+    /// <summary>展开后该到多高：手拉过就是存档高度，没拉过按内容自然高（灯光分区用默认四行高）。</summary>
     private double ExpandTargetHeight()
-        => SupportsCustomHeight && _vm.Model.Height > 1
-            ? Math.Max(MinExpandedHeight, _vm.Model.Height)
+        => SupportsCustomHeight && EffectiveFixedHeight > 1
+            ? Math.Max(MinExpandedHeight, EffectiveFixedHeight)
             : MeasureNaturalHeight();
 
     /// <summary>
@@ -1093,10 +1103,10 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
         // 手拉过高度的分区继续锁在存档高度，不再交回自动高度。
         if (!_vm.Collapsed)
         {
-            if (SupportsCustomHeight && _vm.Model.Height > 1)
+            if (SupportsCustomHeight && EffectiveFixedHeight > 1)
             {
                 SizeToContent = SizeToContent.Manual;
-                Height = Math.Max(MinExpandedHeight, _vm.Model.Height);
+                Height = Math.Max(MinExpandedHeight, EffectiveFixedHeight);
             }
             else
             {
@@ -1504,9 +1514,18 @@ public partial class DesktopGroupWindow : Window, IDesktopWindow
 
         if (SupportsCustomHeight && !_vm.Collapsed)
         {
-            // 与 FinishHeightAnimation 同一套：先交回 SizeToContent，Height 置 NaN 表示由内容量出
-            SizeToContent = SizeToContent.Height;
-            Height = double.NaN;
+            if (DefaultExpandedHeight > 1)
+            {
+                // 有默认定高的分区（全屋灯光）：回到默认四行高，而不是交给内容定高
+                SizeToContent = SizeToContent.Manual;
+                Height = DefaultExpandedHeight;
+            }
+            else
+            {
+                // 与 FinishHeightAnimation 同一套：先交回 SizeToContent，Height 置 NaN 表示由内容量出
+                SizeToContent = SizeToContent.Height;
+                Height = double.NaN;
+            }
         }
 
         // 尺寸真的变了才会有 OnSizeChanged → ScheduleChrome；这里再补一次，

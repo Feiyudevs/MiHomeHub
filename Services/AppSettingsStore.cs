@@ -95,6 +95,18 @@ public static class AppSettingsStore
     public static bool HoverExpandEnabled { get; private set; } = true;
 
     /// <summary>
+    /// 开发模式：关于页版本号连点 5 次开启，开启后才显示第三方、3D Home 等入口。
+    /// 默认关闭，只记在本机。
+    /// </summary>
+    public static bool DeveloperMode { get; private set; }
+
+    /// <summary>
+    /// 开发模式入口总开关：暂时关闭，第三方与 3D Home 照常显示、版本号连点不生效；
+    /// 以后再打开时把它改回 true 即可。
+    /// </summary>
+    public const bool DeveloperModeEntryEnabled = false;
+
+    /// <summary>
     /// 「一键智能排序」优先排在哪块屏：存那块屏的签名（设备名 + 边界）。
     /// 空 = 自动，仍按「当前操作的那块屏」起排。
     /// </summary>
@@ -228,6 +240,10 @@ public static class AppSettingsStore
     public static bool CameraEventAlerts { get; private set; } = true;
     /// <summary>摄像头云端告警来了播一声提示音；默认开，用户可自己关。</summary>
     public static bool CameraAlertSound { get; private set; } = true;
+    /// <summary>水浸 / 烟雾 / 燃气传感器报警时弹提示；默认开，用户可自己关。</summary>
+    public static bool SensorAlerts { get; private set; } = true;
+    /// <summary>传感器报警时播一声提示音；默认开，用户可自己关。</summary>
+    public static bool SensorAlertSound { get; private set; } = true;
     /// <summary>
     /// 右下角提示几秒后自动消失：0 = 常驻到手动点 × 关闭，&gt;0 = 秒数，
     /// <see cref="DismissCustom"/> = 用 <see cref="ToastDismissCustomSeconds"/>；默认 5 秒。
@@ -637,29 +653,6 @@ public static class AppSettingsStore
         Save();
     }
 
-    /// <summary>
-    /// 阀门的通断方向：key = 阀门 did，value = true 表示「设备关闭＝阀通」（常开阀，通电才断），
-    /// false 表示「设备打开＝阀通」。米家里报成单路 switch 的水阀、燃气阀多是靠继电器带一只阀，
-    /// 通断和阀门方向不一定对应，只能按实际接线记；缺键按「关＝通」。
-    /// </summary>
-    private static Dictionary<string, bool> _valveWaterWhenOff = new(StringComparer.Ordinal);
-
-    /// <summary>这台阀门是不是「关闭＝通」；没记过时按通在关闭侧（常开阀）兜底。</summary>
-    public static bool GetValveWaterWhenOff(string did)
-    {
-        if (string.IsNullOrEmpty(did)) return true;
-        return _valveWaterWhenOff.TryGetValue(did, out var v) ? v : true;
-    }
-
-    /// <summary>记下这台阀门的通断方向。</summary>
-    public static void SetValveWaterWhenOff(string did, bool waterWhenOff)
-    {
-        if (string.IsNullOrEmpty(did)) return;
-        if (_valveWaterWhenOff.TryGetValue(did, out var old) && old == waterWhenOff) return;
-        _valveWaterWhenOff[did] = waterWhenOff;
-        Save();
-    }
-
     /// <summary>卡片外显参数：key = 设备类型，value = 卡片副标题上要显示的规格属性短名。
     /// 空表示该类型还没调过，按 <see cref="CardMetricsCatalog.Defaults(string)"/> 兜底。</summary>
     public static IReadOnlyDictionary<string, string[]> CardMetrics => _cardMetrics;
@@ -815,6 +808,8 @@ public static class AppSettingsStore
             }
             if (root.TryGetProperty("hoverExpand", out var he))
                 HoverExpandEnabled = he.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("developerMode", out var dev))
+                DeveloperMode = dev.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("arrangeScreenSig", out var asg) && asg.ValueKind == JsonValueKind.String)
                 ArrangeScreenSig = asg.GetString() ?? "";
             if (root.TryGetProperty("arrangeLeftToRight", out var alr))
@@ -830,6 +825,10 @@ public static class AppSettingsStore
                 CameraEventAlerts = alertEvents.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("cameraAlertSound", out var alertSound))
                 CameraAlertSound = alertSound.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("sensorAlerts", out var sensorAlerts))
+                SensorAlerts = sensorAlerts.ValueKind != JsonValueKind.False;
+            if (root.TryGetProperty("sensorAlertSound", out var sensorAlertSound))
+                SensorAlertSound = sensorAlertSound.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("toastDismissSeconds", out var toastDismiss) && toastDismiss.ValueKind == JsonValueKind.Number)
                 ToastDismissSeconds = NormalizeDismissSeconds(toastDismiss.GetInt32());
             else if (root.TryGetProperty("toastAutoDismiss", out var oldToastDismiss))
@@ -960,8 +959,6 @@ public static class AppSettingsStore
                 ReadBoolMap(cwsplit, _cameraWallSplit);
             if (root.TryGetProperty("cameraLens", out var cl) && cl.ValueKind == JsonValueKind.Object)
                 ReadBoolMap(cl, _cameraLens);
-            if (root.TryGetProperty("valveWaterWhenOff", out var vwo) && vwo.ValueKind == JsonValueKind.Object)
-                ReadBoolMap(vwo, _valveWaterWhenOff);
             if (root.TryGetProperty("hideSwitches", out var hs))
                 HideSwitches = hs.ValueKind == JsonValueKind.True;
             if (root.TryGetProperty("splitSwitchKeys", out var ssk))
@@ -1323,6 +1320,20 @@ public static class AppSettingsStore
         Save();
     }
 
+    public static void SetSensorAlerts(bool on)
+    {
+        if (SensorAlerts == on) return;
+        SensorAlerts = on;
+        Save();
+    }
+
+    public static void SetSensorAlertSound(bool on)
+    {
+        if (SensorAlertSound == on) return;
+        SensorAlertSound = on;
+        Save();
+    }
+
     /// <summary>改「提示几秒后消失」：0 常驻 / &gt;0 秒数 / <see cref="DismissCustom"/> 自定义档。</summary>
     public static void SetToastDismissSeconds(int seconds)
     {
@@ -1584,6 +1595,13 @@ public static class AppSettingsStore
     public static void SetHoverExpandEnabled(bool on)
     {
         HoverExpandEnabled = on;
+        Save();
+    }
+
+    public static void SetDeveloperMode(bool on)
+    {
+        if (DeveloperMode == on) return;
+        DeveloperMode = on;
         Save();
     }
 
@@ -2225,7 +2243,6 @@ public static class AppSettingsStore
                || _cameraDualLens.ContainsKey(did)
                || _cameraWallSplit.ContainsKey(did)
                || _cameraLens.ContainsKey(did)
-               || _valveWaterWhenOff.ContainsKey(did)
                || _switchSplit.ContainsKey(did)
                || _channelNames.ContainsKey(did)
                || _channelRooms.ContainsKey(did)
@@ -2257,7 +2274,6 @@ public static class AppSettingsStore
         foreach (var key in _cameraDualLens.Keys) set.Add(key);
         foreach (var key in _cameraWallSplit.Keys) set.Add(key);
         foreach (var key in _cameraLens.Keys) set.Add(key);
-        foreach (var key in _valveWaterWhenOff.Keys) set.Add(key);
         foreach (var key in _switchSplit.Keys) set.Add(key);
         foreach (var key in _channelNames.Keys) set.Add(key);
         foreach (var key in _channelRooms.Keys) set.Add(key);
@@ -2295,7 +2311,6 @@ public static class AppSettingsStore
         RenameKey(_cameraDualLens, oldDid, newDid);
         RenameKey(_cameraWallSplit, oldDid, newDid);
         RenameKey(_cameraLens, oldDid, newDid);
-        RenameKey(_valveWaterWhenOff, oldDid, newDid);
         RenameKey(_hubIps, oldDid, newDid);
 
         if (includeSubChannelPrefs)
@@ -2358,6 +2373,7 @@ public static class AppSettingsStore
             doubleClickDesktopToggles = DoubleClickDesktopToggles,
             desktopToggleHotkey = DesktopToggleHotkey,
             hoverExpand = HoverExpandEnabled,
+            developerMode = DeveloperMode,
             arrangeScreenSig = ArrangeScreenSig,
             arrangeLeftToRight = ArrangeLeftToRight,
             hideSwitches = HideSwitches,
@@ -2390,6 +2406,8 @@ public static class AppSettingsStore
             timerRuntimeHintDismissed = TimerRuntimeHintDismissed,
             cameraEventAlerts = CameraEventAlerts,
             cameraAlertSound = CameraAlertSound,
+            sensorAlerts = SensorAlerts,
+            sensorAlertSound = SensorAlertSound,
             toastDismissSeconds = ToastDismissSeconds,
             toastDismissCustomSeconds = ToastDismissCustomSeconds,
             toastStackLimit = ToastStackLimit,
@@ -2422,7 +2440,6 @@ public static class AppSettingsStore
             cameraDualLens = _cameraDualLens,
             cameraWallSplit = _cameraWallSplit,
             cameraLens = _cameraLens,
-            valveWaterWhenOff = _valveWaterWhenOff,
             cardMetrics = _cardMetrics,
             trendSources = _trendSources,
             envTrendsOverlayMigrated = _envTrendsOverlayMigrated,

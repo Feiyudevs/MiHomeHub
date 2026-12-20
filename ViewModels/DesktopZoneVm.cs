@@ -115,7 +115,8 @@ public abstract partial class DesktopZoneVm : ObservableObject
     public virtual bool HasCustomSize
         => !IsLocked
            && (Math.Abs(Width - DefaultWidthDip) > 0.5
-               || (AcceptsCustomHeight && Model.Height > 1));
+               || (AcceptsCustomHeight && Model.Height > 1
+                   && (!IsLights || Math.Abs(Model.Height - DesktopCardSize.LightsDefaultHeight) > 0.5)));
 
     /// <summary>
     /// 桌面上是否还有（任何一块）组件不是默认尺寸：右键菜单「重置所有卡片大小」的启用条件。
@@ -138,6 +139,26 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     /// <summary>这块分区是不是监控画面（摄像头实时画面卡，没有标题栏）。</summary>
     public bool IsCamera => Model.IsCamera;
+
+    /// <summary>单卡锁定菜单项文案：按当前状态在「锁定 / 解锁此卡片」间切换。</summary>
+    public string LockLabel => IsLocked ? "解锁此卡片" : "锁定此卡片";
+
+    /// <summary>分区菜单里的置顶项文案：置顶后点它放回桌面层。</summary>
+    public string TopmostLabel => IsTopmost ? "取消置顶" : "置顶窗口";
+
+    // ===== 监控卡专属菜单项（只有 DesktopCameraVm 覆盖；其它分区的菜单不显示这些项） =====
+
+    /// <summary>对讲菜单项文案；空串 = 这台不支持对讲，不显示。</summary>
+    public virtual string CameraTalkActionText => "";
+
+    /// <summary>对讲菜单项是否可点（画面在播、对讲通路就绪才可点）。</summary>
+    public virtual bool CameraTalkEnabled => false;
+
+    /// <summary>云台方向键菜单项文案；非摄像头为空串。</summary>
+    public virtual string CameraPtzActionText => "";
+
+    /// <summary>双镜头切换键菜单项文案；非摄像头为空串。</summary>
+    public virtual string CameraLensActionText => "";
 
     /// <summary>改名浮层覆盖的这块标题区（名称文字 + 设备数徽标）透明度：浮层盖上来时置 0（保留占位不回流），半透明浮层就不会透出双重名称。</summary>
     public double TitleOpacity => IsRenaming ? 0 : 1;
@@ -201,11 +222,29 @@ public abstract partial class DesktopZoneVm : ObservableObject
 
     public abstract bool IsEmpty { get; }
 
-    /// <summary>是否空调分区（决定标题栏隐藏、内容面板类型与默认宽高）。</summary>
+    /// <summary>这块分区是不是空调分区（决定标题栏隐藏、内容面板类型与默认宽高）。</summary>
     public virtual bool IsAc => false;
 
+    /// <summary>这块分区是不是全屋灯光分区（有标题栏，但没有「＋ 添加设备」按钮）。</summary>
+    public bool IsLights => Model.IsLights;
+
     /// <summary>是否设备分区（标题栏「＋」按钮只在这里出现）。</summary>
-    public bool IsDevice => !IsData && !IsMedia && !IsAc && !IsCamera;
+    public bool IsDevice => !IsData && !IsMedia && !IsAc && !IsCamera && !IsLights;
+
+    /// <summary>标题栏是否带折叠按钮：设备分区与全屋灯光分区都有标题栏可以折叠。</summary>
+    public bool ShowCollapse => IsDevice || IsLights;
+
+    /// <summary>是否允许重命名：只有设备分区可以；全屋灯光 / 媒体 / 空调 / 监控都是固定用途的分区，不能改名。</summary>
+    public bool CanRename => IsDevice;
+
+    /// <summary>标题栏「全开 / 全关」按钮是否可用（目前只有全屋灯光分区有）。</summary>
+    public virtual bool CanTurnAllOn => false;
+
+    public virtual bool CanTurnAllOff => false;
+
+    public virtual string TurnAllOnTip => "";
+
+    public virtual string TurnAllOffTip => "";
 
     partial void OnCollapsedChanged(bool value)
     {
@@ -263,12 +302,14 @@ public abstract partial class DesktopZoneVm : ObservableObject
     partial void OnIsTopmostChanged(bool value)
     {
         Model.Topmost = value;
+        OnPropertyChanged(nameof(TopmostLabel));
         DesktopHost.Save();
     }
 
     partial void OnIsLockedChanged(bool value)
     {
         Model.Locked = value;
+        OnPropertyChanged(nameof(LockLabel));
         OnPropertyChanged(nameof(HasCustomSize));
         OnPropertyChanged(nameof(ShowHeightGrips));
         OnPropertyChanged(nameof(CanResize));
@@ -339,6 +380,14 @@ public abstract partial class DesktopZoneVm : ObservableObject
     /// </summary>
     [RelayCommand]
     private void BulkLock() => DesktopHost.SetAllLocked(!ShouldUnlockAll);
+
+    /// <summary>菜单里的单卡锁定：只锁 / 解锁这一块组件，不动桌面上其它组件。</summary>
+    [RelayCommand]
+    private void ToggleLock() => DesktopHost.ToggleLock(this);
+
+    /// <summary>菜单里的置顶：浮到所有窗口之上 / 放回桌面层。</summary>
+    [RelayCommand]
+    private void ToggleTopmost() => IsTopmost = !IsTopmost;
 
     /// <summary>危险操作：首次点击只进入确认态（3 秒后自动撤回），再点才真正移除。</summary>
     [RelayCommand]

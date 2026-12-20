@@ -3,6 +3,7 @@
 
 using System;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using Avalonia;
 using Avalonia.Animation;
@@ -25,7 +26,7 @@ using MiHomeHub.Services.Windows;
 namespace MiHomeHub.Views;
 
 /// <summary>
-/// 分区卡片内容：标题栏（拖动 / 单击折叠 / 双击重命名）、动作区（置顶 · 折叠 · 添加设备 · 菜单）、设备宫格。
+/// 分区卡片内容：标题栏（拖动 / 单击折叠 / 双击重命名）、动作区（折叠 · 菜单）、设备宫格。
 /// 贴桌面窗永远不激活，所以这里所有交互都必须能只靠鼠标完成；重命名需要的键盘输入
 /// 交给独立浮层（<see cref="DesktopRenameWindow"/>），不动分区窗自身的激活状态。
 /// 折叠与重命名的行为对齐参考项目 Zonex：单击标题切换折叠（名称区延迟一个双击时间，给双击改名让路），
@@ -40,10 +41,11 @@ public partial class DesktopGroupView : UserControl
     /// 分区宫格单卡最小宽度（DIP）：与大卡的最小宽度同档（<see cref="DesktopCardSize.CardMinWidth"/>）。
     /// 空分区时宫格还没参与布局，宿主窗口按这个值推算「加一列要加多宽」；
     /// 实际宫格面板的 MinItemWidth 写在 DesktopDevicesPanel 的模板里，与这里同一个数。
-    /// 不能取 <see cref="DesktopCardSize.BigWidth"/>（400）：分区宽度上限只有 800，
-    /// 减掉左右内距后一个格子都放不下 400×2，宫格就永远只剩一列、拖多宽都不出第二列。
+    /// 分区默认宽度 440，减去左右边框与内距后正好放得下两张最小宽 200 的卡，宫格按 200 算列数。
     /// </summary>
     public static double CardMinWidth => DesktopCardSize.CardMinWidth;
+
+    private bool _headerCompact;
 
     private bool _pressed;
     private bool _moved;
@@ -96,10 +98,16 @@ public partial class DesktopGroupView : UserControl
     {
         InitializeComponent();
         // Loaded 在整棵内容树挂上可视树之后才发，这时按名字找热区才找得到
-        Loaded += (_, _) => EnsureNativeResizeCursors();
+        Loaded += (_, _) =>
+        {
+            EnsureNativeResizeCursors();
+            UpdateHeaderExtras();
+        };
+        SizeChanged += (_, _) => UpdateHeaderExtras();
         DataContextChanged += (_, _) =>
         {
             if (_contentAttached) BindZone(DataContext as DesktopZoneVm);
+            UpdateHeaderExtras();
         };
     }
 
@@ -177,12 +185,56 @@ public partial class DesktopGroupView : UserControl
             if (_zone is not null) _zone.PropertyChanged += OnZonePropertyChanged;
         }
         UpdateZoneContent();
+        UpdateHeaderExtras();
     }
 
     private void OnZonePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is null or "" or nameof(DesktopZoneVm.ContentVisible) or nameof(DesktopZoneVm.Collapsed))
             UpdateZoneContent();
+        else
+            UpdateHeaderExtras();
+    }
+
+    /// <summary>
+    /// 标题栏够宽时保留置顶图钉、置顶胶囊和加号；实测放不下才把它们收进分区菜单
+    /// （菜单里一直有「置顶窗口 / 取消置顶」与「添加设备」），宽度拉回来自动恢复。
+    /// </summary>
+    private void UpdateHeaderExtras()
+    {
+        if (DataContext is not DesktopZoneVm vm) return;
+
+        var width = Bounds.Width > 1 ? Bounds.Width : vm.Width;
+        if (width <= 1) return;
+        var inner = Math.Max(0, width - 28); // 标题栏 Grid 左右边距 16 + 12
+
+        // 左侧：色条 5 + 间距 7 + 名称（最长 150）+ 计数徽标
+        var nameW = Math.Min(150, MeasureHeaderText(vm.Name));
+        var left = 5 + 7 + nameW + (vm.ShowCount && vm.CountText.Length > 0 ? 7 + 32 : 0);
+
+        // 右侧常驻：锁标（可选）+ 折叠（可选）+ 菜单；额外：灯光全开全关（全屋灯光分区）+ 置顶胶囊（置顶时）+ 图钉 + 加号（仅设备分区）
+        var baseRight = (vm.IsLocked ? 18 : 0) + (vm.ShowCollapse ? 26 : 0) + 24;
+        var extraRight = (vm.IsTopmost ? 36 : 0) + 26 + (vm.IsDevice ? 26 : 0) + (vm.IsLights ? 92 : 0);
+
+        var compact = inner < left + baseRight + extraRight + 8;
+
+        // 先把显隐写一遍再走变化判断：LightsAllBar 默认是关的，灯光分区第一次量到「不挤」时
+        // 如果和初始的 _headerCompact=false 相等直接 return，全开 / 全关就再也露不出来
+        TopmostGroup.IsVisible = !compact;
+        AddBtn.IsVisible = !compact && vm.IsDevice;
+        LightsAllBar.IsVisible = !compact && vm.IsLights;
+
+        if (_headerCompact == compact) return;
+        _headerCompact = compact;
+    }
+
+    private double MeasureHeaderText(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var typeface = new Typeface(TitleText.FontFamily, TitleText.FontStyle, TitleText.FontWeight);
+        var formatted = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            typeface, TitleText.FontSize, Brushes.White);
+        return formatted.Width;
     }
 
     private void UpdateZoneContent()
@@ -195,6 +247,7 @@ public partial class DesktopGroupView : UserControl
             // 不用重建（重建设备卡就是展开那一下卡顿的主因）。媒体 / 空调 / 监控折叠后仍卸载，
             // 否则播放器与摄像头画面会在收起状态下继续跑。
             if (_zone is DesktopGroupVm && ZoneContentHost.Child is not null) return;
+            if (_zone is DesktopLightsVm && ZoneContentHost.Child is not null) return;
             UnloadZoneContent();
             return;
         }
@@ -211,6 +264,7 @@ public partial class DesktopGroupView : UserControl
         Control? content = activeZone switch
         {
             DesktopGroupVm => Scrollable(new DesktopDevicesPanel()),
+            DesktopLightsVm => Scrollable(new DesktopLightsPanel()),
             DesktopMediaVm => new DesktopMediaPanel(),
             DesktopAcVm => new DesktopAcPanel(),
             // 监控分区：画面走内置解码（macOS 用 VideoToolbox），两端同一套面板
@@ -274,7 +328,7 @@ public partial class DesktopGroupView : UserControl
         // 重命名浮层开着：这一下只用来让浮层失焦提交，不要再折叠 / 拖动
         if (DesktopHost.IsRenaming(vm)) return;
 
-        // 标题栏上的按钮（折叠 / ＋ / ⋯）各自处理，不进拖动
+        // 标题栏上的按钮（折叠 / ⋯）各自处理，不进拖动
         if (IsOnHeaderButton(e.Source)) return;
 
         // 双击名称：进入内联重命名（先撤掉等待中的单击折叠，否则改名时窗口会先收起来）
@@ -723,6 +777,20 @@ public partial class DesktopGroupView : UserControl
         return hit;
     }
 
+    // ================= 全屋灯光分区：全开 / 全关 =================
+
+private void OnLightsAllOnClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is DesktopLightsVm vm)
+            vm.TurnAllOnCommand.Execute(null);
+    }
+
+    private void OnLightsAllOffClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is DesktopLightsVm vm)
+            vm.TurnAllOffCommand.Execute(null);
+    }
+
     // ================= 重命名 =================
 
     /// <summary>
@@ -732,7 +800,7 @@ public partial class DesktopGroupView : UserControl
     /// </summary>
     public void BeginRename()
     {
-        if (DataContext is not DesktopZoneVm vm || vm.IsMedia || vm.IsAc || vm.IsCamera) return;
+        if (DataContext is not DesktopZoneVm vm || !vm.CanRename) return;
         CancelPendingClick();
         if (TitleAnchor() is { } anchor) DesktopHost.OpenRename(vm, anchor);
     }

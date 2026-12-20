@@ -12,8 +12,9 @@ using MiHomeHub.Services.Windows;
 namespace MiHomeHub.Widgets;
 
 /// <summary>
-/// 贴桌面卡片的统一窗体外观：20px 大圆角 + 原生磨砂 + 投影（<see cref="GlassBackdropHost"/>），
-/// 原生玻璃不可用时自动退回 8px DWM 圆角 + 窗口级亚克力。
+/// 贴桌面卡片的统一窗体外观：20px 圆角 + 原生磨砂 + 投影（<see cref="GlassBackdropHost"/>）。
+/// 原生玻璃不可用时（Win11 上挂不上）退回窗口级亚克力 + RGN 圆角；
+/// Win10 没有 HostBackdropBrush，不走窗口级模糊也不设 RGN，圆角交给 Avalonia 自绘抗锯齿。
 ///
 /// 数据卡与设备分区共用这一份，窗口本身只负责落位、拖动和 Z 序守卫，
 /// 圆角半径 / 模糊参数 / 投影浓度 / 回退策略都不要再在各窗口里另写一套。
@@ -129,7 +130,7 @@ internal sealed class DesktopGlassFrame : IDisposable
         if (!DesktopEmbed.HostBackdropSupported)
         {
             _failed = true;
-            DesktopLog.Write($"[{_tag}] 无 HostBackdropBrush（Win11 22000+ 才有，当前 build={Environment.OSVersion.Version.Build}）→ 改用窗口级磨砂");
+            DesktopLog.Write($"[{_tag}] 无 HostBackdropBrush（Win11 22000+ 才有，当前 build={Environment.OSVersion.Version.Build}）→ 不用窗口级磨砂");
             return false;
         }
 
@@ -177,7 +178,6 @@ internal sealed class DesktopGlassFrame : IDisposable
         // 外观一变 VM 立刻换画刷，卡面不用等这一次材质重打（那一步有去抖）。
 
         DesktopEmbed.EnsureNoActivate(h);
-        DesktopEmbed.StripNoRedirection(h);
         DesktopEmbed.KillSystemFrame(h);
         DesktopEmbed.SuppressSystemShadow(h);
 
@@ -197,18 +197,26 @@ internal sealed class DesktopGlassFrame : IDisposable
 
             _card.CornerRadius = new CornerRadius(RadiusDip);
             DesktopEmbed.ClearAcrylic(h);
-            DesktopEmbed.RoundCorners(h, 0);
+            if (_shapeClipped) { DesktopEmbed.RoundCorners(h, 0); _shapeClipped = false; }
+        }
+        else if (!DesktopEmbed.AccentFallbackSupported)
+        {
+            // Win10：不走窗口级 ACCENT 模糊，也不设 RGN 区域。
+            // ACCENT 模糊铺满整窗矩形不吃 RGN（四角会露方形模糊底），RGN 本身又是 1bit 硬裁带锯齿，
+            // 为了 RGN 剥掉 NOREDIRECTIONBITMAP 还会让内容重绘时闪出一帧裸模糊。
+            // 圆角交给 Avalonia 逐像素抗锯齿画，窗口保持透明合成层原样。
+            _card.CornerRadius = new CornerRadius(RadiusDip);
+            DesktopEmbed.ClearAcrylic(h);
+            if (_shapeClipped) { DesktopEmbed.RoundCorners(h, 0); _shapeClipped = false; }
         }
         else
         {
-            // 宿主不可用（Win10 / DLL 缺失 / 系统关掉透明效果）：底色与圆角全部自己来。
-            // 圆角走 RGN 保 20px 外观 —— 这一档没有合成层磨砂要裁，RGN 的硬边看不出来；
-            // 而 DWM 圆角最多 8px，卡片形状会突然变方，系统切换一次透明效果就像换了一套组件。
-            // 窗口级模糊只在真能磨砂时上（GlassOn），系统关掉透明效果时它只会退化成实心/发黑。
+            // Win11 上原生玻璃挂不上时的兜底：窗口级亚克力 + RGN 收圆角
             _card.CornerRadius = new CornerRadius(RadiusDip);
             // 先收 RGN 再上模糊：区域是窗口的最终形状，DWM 按它裁整扇窗（含背后那层模糊），
             // 四角才不会露出一块方的磨砂。反过来先上模糊再改区域，有些驱动会留一帧方角。
             DesktopEmbed.RoundCorners(h, RadiusDip);
+            _shapeClipped = true;
             if (DesktopPalette.GlassOn(look))
             {
                 DesktopEmbed.ApplyAcrylic(h, DesktopPalette.TintColor(look), DesktopPalette.TintOpacity(look));
@@ -221,6 +229,9 @@ internal sealed class DesktopGlassFrame : IDisposable
 
         Sync();
     }
+
+    /// <summary>当前窗口是否设过 RGN 圆角区域（只在走 RGN 路径时 true，撤销时避免无谓的 SetWindowRgn）。</summary>
+    private bool _shapeClipped;
 
     /// <summary>把卡片矩形同步给玻璃宿主：宿主自己会做几何去重，拖动里每帧调用也不会重采背景。</summary>
     internal bool Sync()
@@ -323,10 +334,14 @@ internal sealed class DesktopGlassFrame : IDisposable
     internal void SyncShape()
     {
         // Win11 的圆角由 DWM 按窗口矩形实时裁，天然跟手；只有降载窗口的 RGN 路径缺这一下
-        if (_closed || !_dragLite || UsesNativeGlass) return;
+        if (_closed || !_dragLite || UsesNativeGlass || !DesktopEmbed.AccentFallbackSupported) return;
         var h = _handle();
         if (h == nint.Zero) return;
-        try { DesktopEmbed.RoundCorners(h, RadiusDip); } catch { /* 拖拽降载路径：丢一次圆角最多方一帧，不打断跟手 */ }
+        try
+        {
+            DesktopEmbed.RoundCorners(h, RadiusDip);
+            _shapeClipped = true;
+        } catch { /* 拖拽降载路径：丢一次圆角最多方一帧，不打断跟手 */ }
     }
 
     /// <summary>上一次补挂窗口级模糊的时间戳（节流用，见 <see cref="ReapplyAcrylic"/>）。</summary>
@@ -343,7 +358,7 @@ internal sealed class DesktopGlassFrame : IDisposable
     /// </summary>
     internal void ReapplyAcrylic(bool force = false)
     {
-        if (_closed || _dragLite || UsesNativeGlass) return;
+        if (_closed || _dragLite || UsesNativeGlass || !DesktopEmbed.AccentFallbackSupported) return;
         var now = Environment.TickCount64;
         if (!force && now - _lastAcrylicAtMs < 500) return;
         var h = _handle();

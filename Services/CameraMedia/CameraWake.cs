@@ -50,7 +50,7 @@ public static class CameraWake
     {
         if ((!device.IsBatteryCamera && WakeMethod(device.Model) is null) || string.IsNullOrEmpty(device.Did)
             || AppSettingsStore.CameraLanOnly || ct.IsCancellationRequested) return false;
-        auth ??= MijiaAuth.LoadOrEmpty();
+        auth ??= MijiaAuth.LoadCurrent();
         if (string.IsNullOrEmpty(auth.Auth.ServiceToken)) return false;
         var key = (auth.Auth.UserId, device.Did, device.Model);
         CameraWakeGroup group;

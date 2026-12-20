@@ -118,10 +118,40 @@ public partial class DesktopCameraVm : DesktopZoneVm
     private CameraTalkSession? _talkPending;
     private DispatcherTimer? _talkFirstFrameTimer;
 
-    [ObservableProperty] private bool _canTalk;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CameraTalkEnabled))]
+    private bool _canTalk;
+
+    /// <summary>
+    /// 身份行空间不够：把对讲 / 云台开关 / 双镜头开关收进分区菜单，
+    /// 卡片拉宽放得下时再放回身份行（由 DesktopCameraPanel 按实测宽度设置）。
+    /// </summary>
+    [ObservableProperty] private bool _compactRow;
+
+    partial void OnCompactRowChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowTalkInline));
+        OnPropertyChanged(nameof(ShowPtzInline));
+        OnPropertyChanged(nameof(ShowLensInline));
+    }
+
+    /// <summary>身份行上的对讲键是否露出：放得下才常驻，挤了收进菜单。</summary>
+    public bool ShowTalkInline => !CompactRow && TalkSupported;
+
+    /// <summary>身份行上的云台开关是否露出：放得下才常驻，挤了收进菜单。</summary>
+    public bool ShowPtzInline => !CompactRow && CanTogglePtz;
+
+    /// <summary>身份行上的双镜头开关是否露出：放得下才常驻，挤了收进菜单。</summary>
+    public bool ShowLensInline => !CompactRow && ShowLensToggle;
+
+    public override string CameraTalkActionText => TalkSupported ? TalkLabel : "";
+    public override bool CameraTalkEnabled => CanTalk;
+    public override string CameraPtzActionText => CanTogglePtz ? (Ptz.Enabled ? "云台方向键 · 开" : "云台方向键 · 关") : "";
+    public override string CameraLensActionText => ShowLensToggle ? (Lens.Enabled ? "双镜头切换键 · 开" : "双镜头切换键 · 关") : "";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(TalkLabel))]
+    [NotifyPropertyChangedFor(nameof(CameraTalkActionText))]
     private bool _isTalking;
 
     [ObservableProperty] private string _talkHint = "";
@@ -180,7 +210,15 @@ public partial class DesktopCameraVm : DesktopZoneVm
             {
                 OnPropertyChanged(nameof(ShowLensSwitch));
                 OnPropertyChanged(nameof(ShowLensToggle));
+                OnPropertyChanged(nameof(ShowLensInline));
             }
+            if (e.PropertyName is nameof(CameraLensSwitch.Visible) or nameof(CameraLensSwitch.Enabled))
+                OnPropertyChanged(nameof(CameraLensActionText));
+        };
+        Ptz.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(CameraPtzPad.Enabled))
+                OnPropertyChanged(nameof(CameraPtzActionText));
         };
         main.PropertyChanged += OnMainChanged;
         // 同一个摄像头的独立窗开 / 关都要回到这张卡：开了就让位，关了接着播
@@ -1501,6 +1539,8 @@ public partial class DesktopCameraVm : DesktopZoneVm
         {
             StopTalkCore("");
             OnPropertyChanged(nameof(TalkSupported));
+            OnPropertyChanged(nameof(ShowTalkInline));
+            OnPropertyChanged(nameof(CameraTalkActionText));
             RefreshTalkState();
             // 换了一台：声音偏好跟着这台已存的选择还原，不再沿用旧卡上的临时意愿
             RestoreSoundForCamera();
@@ -1582,7 +1622,10 @@ public partial class DesktopCameraVm : DesktopZoneVm
                      nameof(ShowCornerMenu), nameof(CameraName), nameof(CameraRoom), nameof(CameraMeta),
                      nameof(IsOnline), nameof(IsBatteryCamera), nameof(ShowPowerWarn), nameof(PowerWarnText),
                      nameof(CanToggleSound), nameof(CanTogglePtz), nameof(SoundLabel), nameof(SoundTip),
-                     nameof(ShowLensSwitch), nameof(CanToggleLens), nameof(ShowLensToggle)
+                     nameof(ShowLensSwitch), nameof(CanToggleLens), nameof(ShowLensToggle),
+                     nameof(ShowTalkInline), nameof(ShowPtzInline), nameof(ShowLensInline),
+                     nameof(CameraTalkActionText), nameof(CameraTalkEnabled),
+                     nameof(CameraPtzActionText), nameof(CameraLensActionText)
                  })
         {
             OnPropertyChanged(name);

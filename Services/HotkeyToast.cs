@@ -31,13 +31,14 @@ public enum HotkeyToastKind
     Alert
 }
 
-/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟，摄像头事件用相机，离线设备用网络。</summary>
+/// <summary>toast 左侧图标：快捷键用闪电，定时任务用时钟，摄像头事件用相机，离线设备用网络，传感器告警用铃铛。</summary>
 public enum HotkeyToastGlyph
 {
     Bolt,
     Clock,
     Camera,
-    Device
+    Device,
+    Sensor
 }
 
 /// <summary>
@@ -110,6 +111,10 @@ public static class HotkeyToast
             Dispatcher.UIThread.Post(() => Show(head, body, kind, glyph, onClick, dismissSecondsOverride, thumbnail, bypassFullscreenPause));
             return;
         }
+
+        // 告警类消息同时留一份到消息中心：提示卡自动消失 / 被关掉后，仍能在标题栏铃铛和托盘列表里回看与跳转
+        if (kind == HotkeyToastKind.Alert)
+            AlertInbox.Add(head, body, glyph, onClick);
 
         // 前台在游戏 / 全屏视频里就先不打扰：普通消息提示按设置跳过，摄像头告警不套这一条
         if (!bypassFullscreenPause && AppSettingsStore.ToastPauseFullscreen
@@ -313,6 +318,8 @@ public static class HotkeyToast
     {
         if (entry.Closing) return;
 
+        // 拖到任务栏上的先挪回工作区上方，再记落点：否则下次弹出还会压在任务栏上
+        PopupPlacement.EnsureOffTaskbar(entry.Window);
 
         var scale = entry.Window.RenderScaling > 0 ? entry.Window.RenderScaling : 1;
         var heightPx = (int)Math.Ceiling(Math.Max(1, entry.HeightDip) * scale);
@@ -410,6 +417,8 @@ public static class HotkeyToast
         var saved = PopupPlacement.PlaceSavedPosition(first, w0, h0dip);
         if (saved)
         {
+            // 以前拖到任务栏上的落点先挪开，否则下次弹出还是压着任务栏、点不到任务栏按钮
+            PopupPlacement.EnsureOffTaskbar(first);
             // 拖到别的屏后缩放按它现在所在的那块屏算
             (wa, scale) = PopupPlacement.WorkAreaAt(first, first.Position);
         }
@@ -434,6 +443,13 @@ public static class HotkeyToast
             firstTop = topCorner
                 ? wa.Y + marginY - topInset
                 : wa.Bottom - marginY + bottomInset - h0;
+            // 边距调小后窗口（含透明投影留白）会探进任务栏：往里收回到工作区以内，别挡任务栏点击
+            var origin = PopupPlacement.ClearOfTaskbar(first,
+                new PixelPoint(_anchorX, (int)Math.Round(firstTop)),
+                (int)Math.Ceiling(Math.Max(1, w0) * scale),
+                (int)Math.Ceiling(Math.Max(1, h0dip) * scale));
+            _anchorX = origin.X;
+            firstTop = origin.Y;
         }
 
         // 叠放方向看第一张卡片上下的空白：上面更空就往上叠，下面更空就往下叠（不再固定按角落）
@@ -454,6 +470,10 @@ public static class HotkeyToast
             // 高度是 DIP、落点是物理像素：不乘缩放，150% 屏上一张卡会多压半个卡身高
             var h = Math.Max(1, e.HeightDip * scale);
             e.TargetY = upward ? cursor - h : cursor;
+            // 往下叠到屏幕底部时别压住任务栏（压上去会吃掉任务栏的点击）
+            var wPx = (int)Math.Ceiling(Math.Max(1, e.WidthDip > 1 ? e.WidthDip : w0) * scale);
+            e.TargetY = PopupPlacement.ClearOfTaskbar(e.Window,
+                new PixelPoint(_anchorX, (int)Math.Round(e.TargetY)), wPx, (int)Math.Ceiling(h)).Y;
             cursor = upward ? e.TargetY + inset - gap : e.TargetY + h - inset + gap;
 
             if (!animate || ReferenceEquals(e, snap))

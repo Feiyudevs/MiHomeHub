@@ -23,12 +23,16 @@
                 </ControlTemplate>
             </Setter>
         </Style>
+        <!-- 抽屉底色走样式而不是元素属性：毛玻璃态会把本地 Background 临时换成抓屏磨砂，
+             切回深 / 浅色主题时 ClearValue 才能回落到这条样式，抽屉不会变成透明 -->
+        <Style Selector="Border#DeviceDrawer">
+            <Setter Property="Background" Value="{DynamicResource DrawerBgBrush}" />
+        </Style>
     </UserControl.Styles>
         <!-- 边距对齐主内容面板（设备列表卡片）外沿：父级主体网格左右下各留 10、上留 0，
              抽屉右/上/下三边因此贴着面板边框铺开，不再四周悬空 5px、右下探出面板。 -->
         <Border x:Name="DeviceDrawer" Width="380" HorizontalAlignment="Right"
                 VerticalAlignment="Stretch"
-                Background="{DynamicResource DrawerBgBrush}"
                 CornerRadius="20" Margin="0,0,10,10"
                 BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
                 ClipToBounds="True"

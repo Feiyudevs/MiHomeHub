@@ -742,8 +742,45 @@ public class CustomWindow : Window
         _wndProcPtr = nint.Zero;
     }
 
+    /// <summary>
+    /// 系统 / 任务栏 / 快捷键要把最小化的窗口还原之前调用，此时窗口还在最小化态、尚未回到屏幕。
+    /// 派生窗可以借这一拍把「最小化后已回收的界面内容」先准备好 —— 等到 WindowState 变回
+    /// Normal 才做就晚了：窗口已经回到屏幕上，用户会先看到一块空背景，隔一会儿内容才出来。
+    /// </summary>
+    protected virtual void OnRestoringFromMinimized() { }
+
+    /// <summary>
+    /// 这一条消息是不是「从最小化恢复」的开始。判据是窗口此刻仍处于最小化态：
+    /// 任务栏 / 系统菜单走 WM_SYSCOMMAND(SC_RESTORE)，ShowWindow 还原时先来 WM_SHOWWINDOW、
+    /// WM_WINDOWPOSCHANGING，最后才 WM_SIZE(SIZE_RESTORED)。
+    /// </summary>
+    private bool IsRestoreFromMinimizedMessage(uint uMsg, nint wParam)
+    {
+        if (_hwnd == nint.Zero || !DesktopNative.IsIconic(_hwnd)) return false;
+        return uMsg switch
+        {
+            DesktopNative.WM_SYSCOMMAND => ((int)wParam & DesktopNative.SC_MASK) == DesktopNative.SC_RESTORE,
+            DesktopNative.WM_WINDOWPOSCHANGING => true,
+            DesktopNative.WM_SHOWWINDOW => wParam != nint.Zero,
+            // SIZE_MINIMIZED = 1 是正在最小化；其余才是还原
+            DesktopNative.WM_SIZE => (int)wParam != 1,
+            _ => false,
+        };
+    }
+
     private nint OnNativeMessage(nint hWnd, uint uMsg, nint wParam, nint lParam)
     {
+        // 从最小化恢复：在交给系统真正还原之前先通知派生窗准备（主窗在这里把最小化后回收的
+        // 界面内容重建回来），窗口回到屏幕的第一帧就带着完整界面，不会先出一块空背景再卡一下。
+        if (IsRestoreFromMinimizedMessage(uMsg, wParam))
+        {
+            try { OnRestoringFromMinimized(); }
+            catch
+            {
+                // 准备失败也必须放行系统恢复，绝不能让窗口卡在最小化状态
+            }
+        }
+
         // 系统模态移动 / 缩放循环的起点：记下进入时的外层矩形，用来区分「纯移动」与「改尺寸」。
         if (uMsg == DesktopNative.WM_ENTERSIZEMOVE)
         {

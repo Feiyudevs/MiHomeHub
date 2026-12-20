@@ -285,6 +285,68 @@ internal static class PopupPlacement
         return true;
     }
 
+    /// <summary>
+    /// 把窗口位置挪离任务栏：任务栏不在工作区里，置顶的提示卡 / 告警小窗压上去会吃掉任务栏的点击。
+    /// 只夹任务栏所占的那几条边（工作区相对整块屏缩进去的一侧），其余方向保持原样，
+    /// 仍然允许贴屏边、跨屏或半截在屏外。
+    /// </summary>
+    public static PixelPoint ClearOfTaskbar(Window win, PixelPoint position, int widthPx, int heightPx)
+    {
+        var screens = ScreensOf(win);
+        if (screens == null) return position;
+
+        var w = Math.Max(1, widthPx);
+        var h = Math.Max(1, heightPx);
+        // 按窗口中心挑屏；中心落在所有屏外时取离它最近的屏
+        var center = new PixelPoint(position.X + w / 2, position.Y + h / 2);
+        var screen = screens.ScreenFromPoint(center) ?? NearestScreen(screens, center) ?? screens.Primary;
+        return ClearOfTaskbar(screen, position, w, h);
+    }
+
+    private static PixelPoint ClearOfTaskbar(Screen? screen, PixelPoint position, int widthPx, int heightPx)
+    {
+        if (screen == null) return position;
+        var b = screen.Bounds;
+        var wa = screen.WorkingArea;
+
+        var x = position.X;
+        var y = position.Y;
+        // 工作区比整屏缩进去的那条边 = 任务栏所在边；只夹这一侧，别把用户故意拖出屏的半截拽回来
+        if (wa.X > b.X && x < wa.X) x = wa.X;
+        if (wa.Right < b.Right && x + widthPx > wa.Right) x = wa.Right - widthPx;
+        if (wa.Y > b.Y && y < wa.Y) y = wa.Y;
+        if (wa.Bottom < b.Bottom && y + heightPx > wa.Bottom) y = wa.Bottom - heightPx;
+        return new PixelPoint(x, y);
+    }
+
+    /// <summary>
+    /// 已经上屏的窗口按真实外框（含缩放边 / 透明投影留白）挪离任务栏，返回是否挪过。
+    /// Windows 上自绘窗体仍保留 WS_THICKFRAME，外框会比客户区大一圈（每边约 7px），
+    /// 只按客户区尺寸算落点仍会压到任务栏；所以这里直接读系统窗口矩形。
+    /// </summary>
+    public static bool EnsureOffTaskbar(Window win)
+    {
+        if (!PlatformInfo.IsWindows) return false;
+        var hwnd = win.TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (hwnd == nint.Zero || !DesktopNative.GetWindowRect(hwnd, out var r)) return false;
+
+        var w = r.Right - r.Left;
+        var h = r.Bottom - r.Top;
+        if (w <= 0 || h <= 0) return false;
+
+        var pos = new PixelPoint(r.Left, r.Top);
+        var screens = ScreensOf(win);
+        if (screens == null) return false;
+        var center = new PixelPoint(pos.X + w / 2, pos.Y + h / 2);
+        var screen = screens.ScreenFromPoint(center) ?? NearestScreen(screens, center) ?? screens.Primary;
+        var next = ClearOfTaskbar(screen, pos, w, h);
+        if (next == pos) return false;
+
+        win.Position = next;
+        DesktopLog.Write($"[popup] {win.GetType().Name} 挪离任务栏 {pos} → {next} size={w}x{h}");
+        return true;
+    }
+
     /// <summary>离点最近的一块屏：点在所有屏外（半截拖出屏幕 / 负坐标）时也不会直接判成「没屏」。</summary>
     private static Screen? NearestScreen(Screens screens, PixelPoint point)
     {

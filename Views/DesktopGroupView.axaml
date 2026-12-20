@@ -32,6 +32,43 @@
              DeskBox 也开了文字阴影，但它的背景是 60~145 的暗底，黑影落在上面本来就看不见；
              它读得清靠的是背景暗，不是阴影。本程序的对比度由 CardBrush 的浓度负责，
              不在文字上加任何第二层。 -->
+    <!-- 全屋灯光分区标题栏的全开 / 全关：同一枚胶囊里的两段文字按钮，
+             悬停只提亮 4% 白（不给浅深底之间做过渡），没得开 / 没得关时压暗置灰 -->
+        <Style Selector="Button.DskBatch">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource DskText2Brush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="{TemplateBinding CornerRadius}"
+                            Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"
+                                          TextBlock.FontSize="{TemplateBinding FontSize}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DskBatch:pointerover /template/ Border#Bd">
+            <Setter Property="Background" Value="#0AFFFFFF" />
+        </Style>
+        <Style Selector="Button.DskBatch:pointerover">
+            <Setter Property="Foreground" Value="{DynamicResource DskTextBrush}" />
+        </Style>
+        <Style Selector="Button.DskBatch:pressed /template/ Border#Bd">
+            <Setter Property="Background" Value="#14FFFFFF" />
+        </Style>
+        <Style Selector="Button.DskBatch:disabled">
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
     </UserControl.Styles>
 
     <Panel>
@@ -81,8 +118,23 @@
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
                                     VerticalAlignment="Center" HorizontalAlignment="Right">
-                            <!-- 锁定标记：只在锁住后出现，不占常驻按钮位。
-                                 和「置顶」胶囊同一档大小，锁上后一眼能看出这块为什么拖不动 -->
+                            <!-- 全屋灯光分区的全开 / 全关：管当前筛选范围（全部 = 全屋，某间房 = 只剩这间）；
+                                 固定在标题栏，没得开 / 没得关只置灰；窄到挤不下时与置顶图钉一起收进菜单 -->
+                            <Border Name="LightsAllBar" IsVisible="False"
+                                    CornerRadius="999" Height="22" Margin="0,0,4,0"
+                                    Background="{DynamicResource DskSwitchBrush}" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Classes="DskBatch" Content="全开" Click="OnLightsAllOnClick"
+                                            IsEnabled="{Binding CanTurnAllOn}"
+                                            ToolTip.Tip="{Binding TurnAllOnTip}" />
+                                    <Border Width="1" Height="10" Background="#24FFFFFF" VerticalAlignment="Center" />
+                                    <Button Classes="DskBatch" Content="全关" Click="OnLightsAllOffClick"
+                                            IsEnabled="{Binding CanTurnAllOff}"
+                                            ToolTip.Tip="{Binding TurnAllOffTip}" />
+                                </StackPanel>
+                            </Border>
+                            <!-- 锁定标记：只在锁住后出现，不占常驻按钮位；
+                                 锁上后一眼能看出这块为什么拖不动 -->
                             <Border CornerRadius="999" Width="16" Height="16"
                                     VerticalAlignment="Center"
                                     Background="#2EFFFFFF" IsVisible="{Binding IsLocked}"
@@ -99,31 +151,36 @@
                             <!-- 置顶图钉：摘掉 Progman 从属、浮到所有窗口之上；再点一次放回桌面层。
                                  选中态除了换图标颜色，再挂一个「置顶」标记：
                                  macOS 上层级变化肉眼看不出来（没别的窗口叠着时），
-                                 用户反馈「点了没有任何作用和反应」 -->
-                            <Border CornerRadius="999" Height="16" Padding="6,0" VerticalAlignment="Center"
-                                    Background="{DynamicResource NavSelBgBrush}" IsVisible="{Binding IsTopmost}"
-                                    Opacity="{Binding TitleOpacity}">
-                                <TextBlock Text="置顶" FontSize="10" FontWeight="SemiBold"
-                                           VerticalAlignment="Center"
-                                           Foreground="{DynamicResource DskText2Brush}" />
-                            </Border>
-                            <Button Classes="DskIcon" Classes.pin="{Binding IsTopmost}"
-                                    Click="OnPinClick" ToolTip.Tip="置顶 / 放回桌面">
-                                <Viewbox Width="15" Height="15" Stretch="Uniform"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
-                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                              Data="{StaticResource GeoPin}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Button>
+                                 用户反馈「点了没有任何作用和反应」。
+                                 与加号一起放进 TopmostGroup/AddBtn，标题栏够宽时常驻，
+                                 挤不下时收进分区菜单（菜单里一直有置顶窗口 / 添加设备） -->
+                            <StackPanel Name="TopmostGroup" Orientation="Horizontal" Spacing="2"
+                                        VerticalAlignment="Center">
+                                <Border CornerRadius="999" Height="16" Padding="6,0" VerticalAlignment="Center"
+                                        Background="{DynamicResource NavSelBgBrush}" IsVisible="{Binding IsTopmost}"
+                                        Opacity="{Binding TitleOpacity}">
+                                    <TextBlock Text="置顶" FontSize="10" FontWeight="SemiBold"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource DskText2Brush}" />
+                                </Border>
+                                <Button Classes="DskIcon" Classes.pin="{Binding IsTopmost}"
+                                        Click="OnPinClick" ToolTip.Tip="置顶 / 放回桌面">
+                                    <Viewbox Width="15" Height="15" Stretch="Uniform"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Panel Width="24" Height="24">
+                                            <Path StrokeThickness="1.92" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  Data="{StaticResource GeoPin}" />
+                                        </Panel>
+                                    </Viewbox>
+                                </Button>
+                            </StackPanel>
                             <!-- 折叠 / 展开：chevron 旋转 90ms，与内容淡出同步。
                                  图标一律走「Viewbox 缩放的 24 网格 Panel」——Path 单独用 Stretch 时是按几何包围盒
                                  对齐的，非正方几何（chevron 是 12×6）在框里会偏；套一层 24 网格才真正居中。
                                  StrokeThickness 用 1.92（24 网格坐标）= 15px 下 1.2px，与主窗口图标同线宽 -->
                             <Button Name="CollapseBtn" Classes="DskIcon" Click="OnCollapseClick"
-                                    IsVisible="{Binding IsDevice}"
+                                    IsVisible="{Binding ShowCollapse}"
                                     ToolTip.Tip="折叠 / 展开">
                                 <Viewbox Width="15" Height="15" Stretch="Uniform"
                                          HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -145,8 +202,9 @@
                                 </Viewbox>
                             </Button>
                             <!-- 添加设备只在设备分区出现；媒体分区换音箱是点卡里那一行音箱 -->
-                            <!-- 加号同时管设备和场景，具体加什么在弹窗顶部分组条里切 -->
-                            <Button Classes="DskIcon" Click="OnAddDeviceClick" IsVisible="{Binding IsDevice}"
+                            <!-- 加号同时管设备和场景，具体加什么在弹窗顶部分组条里切；
+                                 标题栏挤不下时由 DesktopGroupView 收进分区菜单（菜单里一直有「添加设备」项） -->
+                            <Button Name="AddBtn" Classes="DskIcon" Click="OnAddDeviceClick"
                                     ToolTip.Tip="添加设备 / 场景">
                                 <Viewbox Width="15" Height="15" Stretch="Uniform"
                                          HorizontalAlignment="Center" VerticalAlignment="Center">

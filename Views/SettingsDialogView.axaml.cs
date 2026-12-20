@@ -32,8 +32,65 @@ public partial class SettingsDialogView : UserControl
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
             && DataContext is MainViewModel vm)
         {
+            if (idx != 6) _versionTapCount = 0;
             vm.SettingsTab = idx;
+            // 页签固定在顶部后随时能切：新一页从顶部开始看，不沿用上一页滚到一半的位置
+            SettingsPopup.ScrollToTop();
         }
+    }
+
+    // 关于页版本号连点 5 次切换开发模式；两下之间隔太久就重新计数
+    private const int VersionTapTarget = 5;
+    private const long VersionTapMaxGapMs = 2000;
+    private int _versionTapCount;
+    private long _lastVersionTapMs;
+
+    private void OnVersionTap(object? sender, RoutedEventArgs e)
+    {
+        if (!AppSettingsStore.DeveloperModeEntryEnabled) return;
+        if (DataContext is not MainViewModel vm) return;
+        var now = Environment.TickCount64;
+        if (now - _lastVersionTapMs > VersionTapMaxGapMs) _versionTapCount = 0;
+        _lastVersionTapMs = now;
+        _versionTapCount++;
+        if (_versionTapCount < VersionTapTarget) return;
+        _versionTapCount = 0;
+        vm.DeveloperMode = !vm.DeveloperMode;
+    }
+
+    /// <summary>水电燃气内的板块切换：账单总览 / 国家电网 / 南方电网 / 手动记账。</summary>
+    private void OnUtilityPanelClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
+            && DataContext is MainViewModel vm)
+        {
+            vm.SelectUtilityPanel(idx);
+        }
+    }
+
+    /// <summary>点「查看明细」或平台页户号选择条：切到对应平台页并显示该户号明细。</summary>
+    private void OnSelectUtilityAccountClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string id } && DataContext is MainViewModel vm)
+            vm.SelectUtilityAccount(id);
+    }
+
+    /// <summary>账单明细内的板块切换：基本信息 / 逐日用电 / 月度账单 / 缴费记录。</summary>
+    private void OnUtilityDetailClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
+            && DataContext is MainViewModel vm)
+        {
+            vm.UtilityDetailTab = idx;
+        }
+    }
+
+    /// <summary>逐日用电月历翻月：Tag 是 +1 / -1。</summary>
+    private void OnUtilityCalendarMonthClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string tag } && int.TryParse(tag, out var delta)
+            && DataContext is MainViewModel vm)
+            vm.ShiftUtilityCalendarMonth(delta);
     }
 
     /// <summary>水电燃气列表里点「移除」：Tag 是账户 id。</summary>
@@ -138,6 +195,11 @@ public partial class SettingsDialogView : UserControl
 
     /// <summary>试听告警提示音：不受开关影响，点了就播一声。</summary>
     private void OnPreviewCameraAlertSound(object? sender, RoutedEventArgs e) => AlertSound.Play();
+
+    private void OnTestSensorAlert(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm) vm.ShowDemoSensorAlert();
+    }
 
     // ===== 隐私锁定 =====
 

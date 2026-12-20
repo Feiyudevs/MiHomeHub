@@ -1310,6 +1310,8 @@ public partial class MainWindow : SurfaceWindow
     /// <summary>进入户型工作区的指定页；同时把手上的浮层收掉，免得盖在画布上。</summary>
     internal void OpenFloorPlan(FloorPlanPage page)
     {
+        // 3D Home 是开发模式入口：入口隐藏时即便有别的路径触发也不进
+        if (Vm?.DeveloperEntriesVisible != true) return;
         if (FloorPlanHost is not { } host || FloorPlanWorkspace is not { } workspace) return;
         Vm?.CloseOverlaysCommand.Execute(null);
         host.IsVisible = true;
@@ -1390,13 +1392,17 @@ public partial class MainWindow : SurfaceWindow
     private void OnOverlayOutsidePressed(object? sender, PointerPressedEventArgs e)
     {
         if (Vm is not { } vm) return;
-        if (!vm.IsVoiceOpen && !vm.IsMusicOpen && !vm.IsHomeOpen) return;
+        if (!vm.IsVoiceOpen && !vm.IsMusicOpen && !vm.IsHomeOpen && !vm.IsAlertCenterOpen) return;
         if (e.Source is not Visual src) return;
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (TopLevel.GetTopLevel(src) != this) return;
+        if (IsPopupLayerPress(src)) return;
+        if (vm.IsAlertCenterOpen && !IsWithin(src, AlertInboxBtn) && !IsWithin(src, AlertCenterPanelView))
+            vm.IsAlertCenterOpen = false;
         if (IsWithin(src, HomeChipBtn) || IsWithin(src, HomePanelView)) return;
         if (IsWithin(src, XiaoAiBtn) || IsWithin(src, VoicePanelView)) return;
         if (IsWithin(src, MusicBtn) || IsWithin(src, MusicPanelView)) return;
+        if (IsWithin(src, AlertInboxBtn) || IsWithin(src, AlertCenterPanelView)) return;
         // 面板里的下拉浮层展开时，点空白收起它的那一下会落在窗口自己的 LightDismissOverlayLayer 上；
         // 这一击只收浮层，不能顺带把整块面板收掉
         if (IsPopupLayerPress(src)) return;

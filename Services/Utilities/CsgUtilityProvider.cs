@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -52,6 +53,21 @@ public static class CsgCrypto
         aes.IV = Encoding.UTF8.GetBytes(ParamIv);
         using var encryptor = aes.CreateEncryptor();
         return Convert.ToBase64String(encryptor.TransformFinalBlock(padded, 0, padded.Length));
+    }
+
+    /// <summary>新版接口响应里的 data 同样是 Base64 的 AES-CBC 密文，解出来去掉尾部零填充。</summary>
+    public static string DecryptParams(string base64)
+    {
+        var raw = Convert.FromBase64String(base64);
+        using var aes = Aes.Create();
+        aes.KeySize = 128;
+        aes.Mode = CipherMode.CBC;
+        aes.Padding = PaddingMode.None;
+        aes.Key = Encoding.UTF8.GetBytes(ParamKey);
+        aes.IV = Encoding.UTF8.GetBytes(ParamIv);
+        using var decryptor = aes.CreateDecryptor();
+        var plain = decryptor.TransformFinalBlock(raw, 0, raw.Length);
+        return Encoding.UTF8.GetString(plain).TrimEnd('\0');
     }
 
     /// <summary>密码字段：RSA 公钥 PKCS#1 v1.5 填充加密后 Base64。</summary>
@@ -101,15 +117,14 @@ public sealed class CsgApiClient
     /// <summary>短信验证码登录，返回 x-auth-token。</summary>
     public async Task<string> LoginWithSmsAsync(string phone, string smsCode, CancellationToken ct = default)
     {
-        var plain = Serialize(new Dictionary<string, object?>
+        var body = new Dictionary<string, object?>
         {
             ["areaCode"] = AreaCodeFallback,
             ["acctId"] = phone,
             ["logonChan"] = "4",
             ["credType"] = "11",
             ["code"] = smsCode,
-        });
-        var body = new Dictionary<string, object?> { ["param"] = CsgCrypto.EncryptParams(plain) };
+        };
 
         var (root, headers) = await SendAsync("center/login", body, null, null, needCrypto: true, ct)
             .ConfigureAwait(false);
@@ -199,18 +214,42 @@ public sealed class CsgApiClient
         return DataOf(root).Clone();
     }
 
-    /// <summary>某月逐日用电量与电费（含阶梯信息），请求较慢（约数十秒）。</summary>
-    public async Task<JsonElement> QueryMonthDailyAsync(string authToken, string custNumber,
+    /// <summary>某月逐日用电量（含气温），走新版加密接口。</summary>
+    public Task<JsonElement> QueryMonthDailyAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, string yearMonth, string meteringPointId,
+        CancellationToken ct = default)
+        => QueryMonthDailyRawAsync("charge/queryDayElectricByMPoint", authToken, custNumber,
+            areaCode, eleCustId, yearMonth, meteringPointId, ct);
+
+    /// <summary>逐日用电接口原始调用：探针用来对比不同路径 / 参数组合，业务只走上面的固定路径。</summary>
+    public async Task<JsonElement> QueryMonthDailyRawAsync(string path, string authToken, string custNumber,
         string areaCode, string eleCustId, string yearMonth, string meteringPointId,
         CancellationToken ct = default)
     {
-        var root = await PostAsync("charge/queryDayElectricChargeByMPoint", new Dictionary<string, object?>
+        var root = await PostAsync(path, new Dictionary<string, object?>
         {
             ["areaCode"] = areaCode,
             ["eleCustId"] = eleCustId,
             ["yearMonth"] = yearMonth,
             ["meteringPointId"] = meteringPointId,
-        }, authToken, custNumber, needCrypto: false, ct).ConfigureAwait(false);
+        }, authToken, custNumber, needCrypto: true, ct).ConfigureAwait(false);
+        return DataOf(root).Clone();
+    }
+
+    /// <summary>某账单年度的缴费流水，走新版加密接口。</summary>
+    public async Task<JsonElement> QueryPayRecordsAsync(string authToken, string custNumber,
+        string areaCode, string eleCustId, string meteringPointId, int payYear,
+        int pageNum = 1, int pageSize = 50, CancellationToken ct = default)
+    {
+        var root = await PostAsync("charge/queryPayRecord", new Dictionary<string, object?>
+        {
+            ["areaCode"] = areaCode,
+            ["eleCustId"] = eleCustId,
+            ["meteringPointId"] = meteringPointId,
+            ["payYear"] = payYear.ToString(CultureInfo.InvariantCulture),
+            ["pageNum"] = pageNum,
+            ["pageSize"] = pageSize,
+        }, authToken, custNumber, needCrypto: true, ct).ConfigureAwait(false);
         return DataOf(root).Clone();
     }
 
@@ -243,15 +282,13 @@ public sealed class CsgApiClient
         CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl + path);
-        if (body is not null)
+        var json = body is null ? "{}" : Serialize(body);
+        if (needCrypto)
         {
-            var json = Serialize(body);
-            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            // 新版接口把原始入参整体加密成 { param: AES(JSON) }，响应里的 data 也要用同一把钥匙解开。
+            json = Serialize(new Dictionary<string, object?> { ["param"] = CsgCrypto.EncryptParams(json) });
         }
-        else
-        {
-            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
-        }
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
         request.Headers.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
         request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,cn;q=0.9");
@@ -306,12 +343,36 @@ public sealed class CsgApiClient
             try
             {
                 using var document = JsonDocument.Parse(text[start..(end + 1)]);
-                return (document.RootElement.Clone(), response.Headers);
+                var root = document.RootElement.Clone();
+                if (needCrypto) root = UnwrapCryptoData(root);
+                return (root, response.Headers);
             }
             catch (JsonException ex)
             {
                 throw new UtilitySchemaException("南网接口返回的 JSON 解析失败", ex);
             }
+        }
+    }
+
+    private static JsonElement UnwrapCryptoData(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.String)
+            return root;
+
+        var cipher = data.GetString();
+        if (string.IsNullOrWhiteSpace(cipher)) return root;
+        try
+        {
+            var plain = CsgCrypto.DecryptParams(cipher);
+            if (JsonNode.Parse(root.GetRawText()) is not JsonObject obj) return root;
+            obj["data"] = JsonNode.Parse(plain);
+            return JsonSerializer.SerializeToElement(obj);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or JsonException or ArgumentException)
+        {
+            return root;
         }
     }
 
@@ -374,7 +435,7 @@ public sealed class CsgApiClient
 /// 南方电网适配器：登录（短信验证码 / 导入会话）→ 绑定缴费号 → 余额欠费、昨日与当月逐日用量、年度逐月账单。
 /// 只读取官方接口返回的字段：没有缴费流水的地方保持 null，不推算。
 /// </summary>
-public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
+public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin, IUtilityDailyHistoryProvider
 {
     public const string ProviderId = "csg-south";
     public const string ProtocolFamily = "csg-app";
@@ -390,7 +451,8 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
         new[] { UtilityKind.Electricity },
         new[] { "44", "45", "46", "52", "53", "广东", "广西", "海南", "贵州", "云南" },
         new[] { UtilityAuthMode.SessionImport, UtilityAuthMode.SmsCode },
-        ProviderCapability.Balance | ProviderCapability.Arrears | ProviderCapability.Bills | ProviderCapability.DailyUsage,
+        ProviderCapability.Balance | ProviderCapability.Arrears | ProviderCapability.Bills
+            | ProviderCapability.PaymentHistory | ProviderCapability.DailyUsage,
         ProviderTier.BuiltIn,
         "1.0");
 
@@ -450,15 +512,56 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
         return await _client.QueryBoundAccountsAsync(token, cust, ct).ConfigureAwait(false);
     }
 
+    /// <summary>月历翻到本地没有的月份时按需补拉该月逐日用电（官方接口可回查到 2025-04）。</summary>
+    public async Task<IReadOnlyList<UtilityDailyUsage>> FetchDailyMonthAsync(UtilityAccount account,
+        ProviderSession session, DateOnly month, CancellationToken ct = default)
+    {
+        var (token, cust) = RequireCredentials(session);
+        var bound = await _client.QueryBoundAccountsAsync(token, cust, ct).ConfigureAwait(false);
+        var binding = FindBinding(account, bound);
+        if (binding is null) return Array.Empty<UtilityDailyUsage>();
+
+        var metering = await _client.QueryMeteringPointAsync(token, cust, binding.AreaCode, binding.CustomerId, ct)
+            .ConfigureAwait(false);
+        var point = FirstRow(metering);
+        var meteringPointId = point is { } p ? JsonAccess.Text(JsonAccess.Get(p, "meteringPointId")) ?? "" : "";
+        if (meteringPointId.Length == 0) return Array.Empty<UtilityDailyUsage>();
+
+        var daily = await _client.QueryMonthDailyAsync(token, cust, binding.AreaCode, binding.CustomerId,
+            month.ToString("yyyyMM", CultureInfo.InvariantCulture), meteringPointId, ct).ConfigureAwait(false);
+        return ParseDailyRows(daily);
+    }
+
+    private static CsgBoundAccount? FindBinding(UtilityAccount account, IReadOnlyList<CsgBoundAccount> bound)
+    {
+        return bound.FirstOrDefault(b =>
+            string.Equals(b.AccountNumber, account.AccountNo, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(b.CustomerId, account.AccountNo, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<UtilityDailyUsage> ParseDailyRows(JsonElement daily)
+    {
+        var rows = new List<UtilityDailyUsage>();
+        var seen = new HashSet<DateOnly>();
+        foreach (var row in JsonAccess.Items(daily, "result"))
+        {
+            var date = JsonAccess.Date(JsonAccess.Get(row, "date"));
+            var power = JsonAccess.Number(JsonAccess.Get(row, "power"));
+            if (date is not { } d || power is not { } used || !seen.Add(d)) continue;
+            var avgTemp = JsonAccess.Number(JsonAccess.Get(row, "averageTemperature"));
+            rows.Add(new UtilityDailyUsage(d, Math.Round(used, 2), null,
+                avgTemp is { } t ? Math.Round(t, 1) : null));
+        }
+        return rows.OrderBy(u => u.Date).ToList();
+    }
+
     public async Task<ProviderSnapshot> FetchAsync(UtilityAccount account, ProviderSession session,
         FetchScope scope, CancellationToken ct = default)
     {
         var (token, cust) = RequireCredentials(session);
         var bound = await _client.QueryBoundAccountsAsync(token, cust, ct).ConfigureAwait(false);
 
-        var binding = bound.FirstOrDefault(b =>
-            string.Equals(b.AccountNumber, account.AccountNo, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(b.CustomerId, account.AccountNo, StringComparison.OrdinalIgnoreCase));
+        var binding = FindBinding(account, bound);
         if (binding is null)
         {
             if (account.AccountNo.Length == 0 && bound.Count > 0) binding = bound[0];
@@ -474,6 +577,7 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
         var now = _clock();
         var today = DateOnly.FromDateTime(now.LocalDateTime);
         var readings = new List<MeterReading>();
+        var dailyUsages = new List<UtilityDailyUsage>();
         var bills = new List<UtilityBill>();
 
         // 余额 / 欠费
@@ -504,58 +608,54 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
             // 昨日用量是补充字段：接口这次没给不影响余额与账单
         }
 
-        // 当月逐日用电量与电费（含阶梯）
-        string? ladderNote = null;
-        double? monthCharge = null;
+        // 表计编号：逐日用电与缴费记录都要用它
+        var meteringPointId = "";
         try
         {
             var metering = await _client.QueryMeteringPointAsync(token, cust, binding.AreaCode, binding.CustomerId, ct)
                 .ConfigureAwait(false);
             var point = FirstRow(metering);
-            var meteringPointId = point is { } p ? JsonAccess.Text(JsonAccess.Get(p, "meteringPointId")) ?? "" : "";
-            if (meteringPointId.Length > 0 && scope.IncludeReadings)
-            {
-                var month = now.LocalDateTime.ToString("yyyyMM", CultureInfo.InvariantCulture);
-                var daily = await _client.QueryMonthDailyAsync(token, cust, binding.AreaCode, binding.CustomerId,
-                    month, meteringPointId, ct).ConfigureAwait(false);
-                monthCharge = JsonAccess.Number(JsonAccess.Get(daily, "totalPower"));
+            if (point is { } p) meteringPointId = JsonAccess.Text(JsonAccess.Get(p, "meteringPointId")) ?? "";
+        }
+        catch (UtilityProviderException)
+        {
+            // 表计查询失败不影响余额与年度账单
+        }
 
-                foreach (var row in JsonAccess.Items(daily, "result"))
+        // 逐日用电量（含气温）：拉上月 + 本月，月历可翻看上一月；更早的月份由按需补拉接口负责
+        if (meteringPointId.Length > 0 && scope.IncludeReadings)
+        {
+            var thisMonth = new DateOnly(now.LocalDateTime.Year, now.LocalDateTime.Month, 1);
+            var seenDays = new HashSet<DateOnly>();
+            foreach (var month in new[] { thisMonth.AddMonths(-1), thisMonth })
+            {
+                try
                 {
-                    var date = JsonAccess.Date(JsonAccess.Get(row, "date"));
-                    var power = JsonAccess.Number(JsonAccess.Get(row, "power"));
-                    if (date is { } d && power is { } used)
+                    var daily = await _client.QueryMonthDailyAsync(token, cust, binding.AreaCode, binding.CustomerId,
+                        month.ToString("yyyyMM", CultureInfo.InvariantCulture), meteringPointId, ct).ConfigureAwait(false);
+                    foreach (var usage in ParseDailyRows(daily))
                     {
+                        if (!seenDays.Add(usage.Date)) continue;
+                        dailyUsages.Add(usage);
                         readings.Add(new MeterReading(account.AccountNo + ":month-day",
-                            new DateTimeOffset(d.ToDateTime(TimeOnly.MinValue), now.Offset),
-                            Math.Round(used, 2), "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+                            new DateTimeOffset(usage.Date.ToDateTime(TimeOnly.MinValue), now.Offset),
+                            usage.Kwh, "kWh", ReadingKind.Energy, ReadingAggregation.Total));
                     }
                 }
-
-                var ladder = JsonAccess.Text(JsonAccess.Get(daily, "ladderEle"));
-                var ladderLeft = JsonAccess.Number(JsonAccess.Get(daily, "ladderEleSurplus"));
-                var ladderTariff = JsonAccess.Number(JsonAccess.Get(daily, "ladderEleTariff"));
-                if (!string.IsNullOrWhiteSpace(ladder) || ladderLeft is not null || ladderTariff is not null)
+                catch (UtilityProviderException)
                 {
-                    var parts = new List<string>();
-                    if (!string.IsNullOrWhiteSpace(ladder)) parts.Add($"阶梯 {ladder}");
-                    if (ladderLeft is not null) parts.Add($"剩余 {ladderLeft:0.##} kWh");
-                    if (ladderTariff is not null) parts.Add($"电价 {ladderTariff:0.###} 元/kWh");
-                    ladderNote = string.Join(" · ", parts);
+                    // 某一个月的逐日明细失败不拖累余额、另一月与年度账单
                 }
             }
-        }
-        catch (UtilityTransientException)
-        {
-            // 逐日明细较慢：网络抖动时保留其它数据
-        }
-        catch (UtilitySchemaException)
-        {
-            // 逐日接口结构变化不拖累余额 / 欠费
+            dailyUsages = dailyUsages.OrderBy(u => u.Date).ToList();
         }
 
         // 年度逐月账单
+        ElectricityTariff? tariff = null;
         double? currentBill = null;
+        string? currentBillPeriod = null;
+        var pricedPeriod = "";
+        double? pricedUnit = null;
         if (scope.IncludeBills)
         {
             try
@@ -564,7 +664,7 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
                     now.LocalDateTime.Year, ct).ConfigureAwait(false);
                 foreach (var row in JsonAccess.Items(year, "electricAndChargeList"))
                 {
-                    var period = NormalizePeriod(JsonAccess.Text(JsonAccess.Get(row, "yearMonth")));
+                    var period = NormalizePeriod(RowText(row, "yearMonth"));
                     var amount = JsonAccess.Number(JsonAccess.Get(row, "actualTotalAmount"));
                     if (period.Length == 0 || amount is null) continue;
                     var kwh = JsonAccess.Number(JsonAccess.Get(row, "billingElectricity"));
@@ -572,6 +672,13 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
                         $"{account.Id}:{period}", account.Id, period, Math.Round(amount.Value, 2),
                         null, false, null, null, null,
                         kwh is { } billed ? $"用电量 {billed:0.##} kWh" : null));
+
+                    // 官方逐日接口不返回阶梯字段，用最近一期账单的 实缴金额 / 计费电量 折出综合电价
+                    if (amount.Value > 0 && kwh is > 0 && string.CompareOrdinal(period, pricedPeriod) > 0)
+                    {
+                        pricedPeriod = period;
+                        pricedUnit = Math.Round(amount.Value / kwh.Value, 4);
+                    }
 
                     if (scope.IncludeReadings && kwh is { } usage)
                     {
@@ -581,7 +688,9 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
                     }
                 }
                 var latest = bills.OrderByDescending(b => b.Period, StringComparer.Ordinal).FirstOrDefault();
-                currentBill = latest?.Amount ?? monthCharge;
+                currentBill = latest?.Amount;
+                currentBillPeriod = latest?.Period;
+                if (pricedUnit is { } unit) tariff = new ElectricityTariff(AveragePrice: unit);
             }
             catch (UtilityTransientException)
             {
@@ -593,21 +702,85 @@ public sealed class CsgUtilityProvider : IUtilityProvider, IUtilitySmsLogin
             }
         }
 
-        // 没有月度账单时退回到当月接口返回的总电费
-        currentBill ??= monthCharge;
+        // 缴费流水：按账单年度查今年与去年，合并去重
+        var payments = new List<UtilityPayment>();
+        if (scope.IncludeBills && meteringPointId.Length > 0)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var payYear in new[] { now.LocalDateTime.Year, now.LocalDateTime.Year - 1 })
+            {
+                try
+                {
+                    var records = await _client.QueryPayRecordsAsync(token, cust, binding.AreaCode,
+                        binding.CustomerId, meteringPointId, payYear, ct: ct).ConfigureAwait(false);
+                    foreach (var row in JsonAccess.Items(records, "payRecordList"))
+                    {
+                        var paidOn = ParseDateOnly(RowText(row, "payTime", "actualDate", "paymentDate"));
+                        var amount = JsonAccess.Number(JsonAccess.Get(row, "actualElectricity"))
+                                     ?? JsonAccess.Number(JsonAccess.Get(row, "receieElectricity"));
+                        if (paidOn is null || amount is null) continue;
+                        var period = NormalizePeriod(RowText(row, "electricityBillYearMonth"));
+                        var serial = RowText(row, "receieAccountSerialNum", "actualAccountSerialNum", "orderNo");
+                        var id = $"{account.Id}:{(period.Length > 0 ? period : paidOn.Value.ToString("yyyyMMdd"))}:{serial}";
+                        if (!seen.Add(id)) continue;
+                        payments.Add(new UtilityPayment(
+                            id, account.Id, paidOn.Value, Math.Round(amount.Value, 2),
+                            period.Length > 0 ? period : null,
+                            NullIfEmpty(RowText(row, "tradeWayCode"))));
+                    }
+                }
+                catch (UtilityTransientException)
+                {
+                    // 某一年的缴费记录失败仍保留另一年
+                }
+                catch (UtilitySchemaException)
+                {
+                    // 缴费记录结构变化不拖累余额与账单
+                }
+            }
+            payments = payments.OrderByDescending(p => p.PaidOn).ToList();
+        }
+
+        var latestPayment = payments.FirstOrDefault();
 
         var noteParts = new List<string> { "南网在线官方接口" };
         if (binding.Address.Length > 0) noteParts.Add(binding.Address);
-        if (ladderNote is not null) noteParts.Add(ladderNote);
+        if (tariff?.AveragePrice is { } avgPrice) noteParts.Add($"综合电价约 {avgPrice:0.####} 元/度");
 
         return new ProviderSnapshot(
             account.Id, ProviderId, now,
             balance, arrears, currentBill,
             DueDate: null,
-            LastPaymentDate: null, LastPaymentAmount: null,
-            readings, bills, Array.Empty<UtilityPayment>(),
-            string.Join(" · ", noteParts));
+            LastPaymentDate: latestPayment?.PaidOn,
+            LastPaymentAmount: latestPayment?.Amount,
+            readings, bills, payments,
+            string.Join(" · ", noteParts),
+            dailyUsages,
+            currentBillPeriod,
+            tariff);
     }
+
+    private static DateOnly? ParseDateOnly(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)
+            ? DateOnly.FromDateTime(value)
+            : null;
+    }
+
+    private static string RowText(JsonElement row, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty(name, out var value)) continue;
+            var text = JsonAccess.Text(value);
+            if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+        }
+        return "";
+    }
+
+    private static string? NullIfEmpty(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private ProviderSession BuildSession(string accountId, string token, string custNumber)
     {

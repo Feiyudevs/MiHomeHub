@@ -208,6 +208,57 @@ public sealed class UtilitySyncService
         return runtime;
     }
 
+    /// <summary>
+    /// 月历翻到本地还没有数据的月份时，按需向供应商补拉该月逐日用电并并回快照。
+    /// 供应商不支持按月补拉、登录态不可用或该月官方也没有数据时返回 false。
+    /// </summary>
+    public async Task<bool> EnsureDailyMonthAsync(string accountId, DateOnly month, CancellationToken ct = default)
+    {
+        UtilityAccountRuntime runtime;
+        try
+        {
+            runtime = RequireRuntime(accountId);
+        }
+        catch (UtilityProviderException)
+        {
+            return false;
+        }
+
+        if (runtime.Snapshot?.DailyUsages?.Any(u => u.Date.Year == month.Year && u.Date.Month == month.Month) == true)
+            return true;
+        if (!_registry.TryFind(runtime.Account.ProviderId, out var provider)
+            || provider is not IUtilityDailyHistoryProvider history)
+            return false;
+        var session = _sessions.Get(accountId);
+        if (session is null || session.State is UtilityAuthState.NeedsReauth or UtilityAuthState.Blocked)
+            return false;
+        if (!await runtime.Gate.WaitAsync(0, ct)) return false;
+        try
+        {
+            var rows = await history.FetchDailyMonthAsync(runtime.Account, session, month, ct);
+            if (rows.Count == 0) return false;
+            var baseSnapshot = runtime.Snapshot;
+            if (baseSnapshot is null) return false;
+            var merged = MergeDailyHistory(baseSnapshot, baseSnapshot with { DailyUsages = rows });
+            runtime.Snapshot = merged;
+            _cache.Set(accountId, merged, runtime.Quality, runtime.LastError);
+            Changed?.Invoke();
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (UtilityProviderException)
+        {
+            return false;
+        }
+        finally
+        {
+            runtime.Gate.Release();
+        }
+    }
+
     public async Task RefreshAllAsync(bool force = true, CancellationToken ct = default)
     {
         foreach (var runtime in Runtimes)
@@ -289,6 +340,7 @@ public sealed class UtilitySyncService
         try
         {
             var snapshot = await provider.FetchAsync(account, session, new FetchScope(), ct);
+            snapshot = MergeDailyHistory(runtime.Snapshot, snapshot);
             runtime.Snapshot = snapshot;
             runtime.Quality = provider is ManualUtilityProvider ? UtilityDataQuality.Manual : UtilityDataQuality.Live;
             runtime.LastError = null;
@@ -320,6 +372,24 @@ public sealed class UtilitySyncService
             // 适配器里未预料的异常按临时故障处理，不能把整个同步拖挂
             Fail(runtime, "未知错误：" + ex.Message, now, isAuthFailure: false);
         }
+    }
+
+    /// <summary>
+    /// 逐日用电按日期合并新旧两份：新抓到的覆盖同一天，旧月份保留下来，
+    /// 这样月历能回看以前月份，供应商只返回近两月时也不丢历史。最多留 400 天。
+    /// </summary>
+    private static ProviderSnapshot MergeDailyHistory(ProviderSnapshot? previous, ProviderSnapshot latest)
+    {
+        if (previous?.DailyUsages is not { Count: > 0 } oldDaily) return latest;
+        var byDate = new Dictionary<DateOnly, UtilityDailyUsage>();
+        var cutoff = DateOnly.FromDateTime(DateTime.Today.AddDays(-400));
+        foreach (var item in oldDaily) byDate[item.Date] = item;
+        foreach (var item in latest.DailyUsages ?? Array.Empty<UtilityDailyUsage>()) byDate[item.Date] = item;
+        var merged = byDate.Values
+            .Where(u => u.Date >= cutoff)
+            .OrderBy(u => u.Date)
+            .ToList();
+        return latest with { DailyUsages = merged };
     }
 
     private void Fail(UtilityAccountRuntime runtime, string message, DateTimeOffset now, bool isAuthFailure)
@@ -358,6 +428,24 @@ public sealed class UtilitySyncService
                     : cached.Quality;
                 runtime.LastError = cached.Error;
                 runtime.LastAttemptAt = cached.StoredAt;
+            }
+            // 启动时按已落盘的会话恢复状态：不恢复会被默认值误标成「需要重新授权」
+            var session = _sessions.Get(account.Id);
+            if (session is not null)
+            {
+                runtime.SessionState = session.State;
+                if (session.State == UtilityAuthState.NeedsReauth && !string.IsNullOrWhiteSpace(session.Message))
+                    runtime.LastError ??= session.Message;
+            }
+            else if (_registry.TryFind(account.ProviderId, out var provider)
+                     && provider.Descriptor.AuthModes.Contains(UtilityAuthMode.None))
+            {
+                runtime.SessionState = UtilityAuthState.Valid;
+            }
+            else
+            {
+                runtime.SessionState = UtilityAuthState.NeedsReauth;
+                runtime.LastError ??= "尚未登录，请先完成登录";
             }
             _runtimes[account.Id] = runtime;
             _order.Add(account.Id);

@@ -405,8 +405,9 @@
                 </ctl:AspectRatioBox>
             </Border>
 
-            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 方向键 · 放大 · 分区菜单 ===== -->
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="5">
+            <!-- ===== 一行：身份行（多台时点它切换摄像头）+ 播放 / 停止 · 声音 · 对讲 · 方向键 · 双镜头 · 放大 · 分区菜单 =====
+                 对讲 / 云台 / 双镜头 三枚不常用键在卡片够宽时常驻，挤不下时由 DesktopCameraPanel 收进分区菜单 -->
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="5">
                 <Button Grid.Column="0" Classes="DskPick" Click="OnCameraPickClick"
                         ToolTip.Tip="{Binding CameraPickTip}"
                         HorizontalAlignment="Left" MaxWidth="220" VerticalAlignment="Center">
@@ -443,7 +444,9 @@
                     </Border>
                 </Button>
 
-                <Button Grid.Column="1" Classes="DskIcon CamIc" Width="24" Height="24"
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5"
+                            VerticalAlignment="Center" HorizontalAlignment="Right">
+                <Button Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Command="{Binding TogglePlayCommand}" ToolTip.Tip="播放 / 停止">
                     <!-- 图标与设备详情「实时画面」操作行同一套：圆角三角 9×11、停止方 10×10 -->
@@ -457,7 +460,7 @@
                     </Panel>
                 </Button>
 
-                <Button Grid.Column="2" Classes="DskIcon CamIc"
+                <Button Classes="DskIcon CamIc"
                         Width="24" Height="24" VerticalAlignment="Center"
                         Command="{Binding ToggleSoundCommand}"
                         IsEnabled="{Binding CanToggleSound}"
@@ -483,11 +486,11 @@
                     </Panel>
                 </Button>
 
-                <Button x:Name="TalkButton" Grid.Column="3" Classes="DskIcon CamIc" Width="24" Height="24"
+                <Button x:Name="TalkButton" Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Classes.on="{Binding IsTalking}"
                         Command="{Binding ToggleTalkCommand}"
-                        IsVisible="{Binding TalkSupported}"
+                        IsVisible="{Binding ShowTalkInline}"
                         IsEnabled="{Binding CanTalk}"
                         ToolTip.Tip="点击说话，再点结束（双向）">
                     <Path Data="M6,0.6 A2.4,2.4 0 0 1 8.4,3 V5.4 A2.4,2.4 0 0 1 3.6,5.4 V3 A2.4,2.4 0 0 1 6,0.6 M3,5.2 V6 A3,3 0 0 0 9,6 V5.2 M6,9 V11.4 M4.2,11.4 H7.8"
@@ -499,10 +502,10 @@
 
                 <!-- 云台开关：这一枚亮了，画面右下角才有方向盘。
                      和详情页标题行那枚是同一个开关（按 did 记本机），两边点哪个都同步 -->
-                <Button Grid.Column="4" Classes="DskIcon CamIc PtzToggle" Width="24" Height="24"
+                <Button Classes="DskIcon CamIc PtzToggle" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Classes.On="{Binding Ptz.Enabled}"
-                        IsVisible="{Binding CanTogglePtz}"
+                        IsVisible="{Binding ShowPtzInline}"
                         Command="{Binding Ptz.ToggleCommand}"
                         ToolTip.Tip="{Binding Ptz.ToggleLabel}">
                     <!-- 四向箭头只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
@@ -515,10 +518,10 @@
 
                 <!-- 双镜头开关：型号认不全，摄像头都先给这个入口；开了画面左上角才出现镜头 1 / 2 切换键。
                      和详情页、播放窗那枚是同一个选择（按 did 记本机），在哪开都同步 -->
-                <Button Grid.Column="5" Classes="DskIcon CamIc LensToggle" Width="24" Height="24"
+                <Button Classes="DskIcon CamIc LensToggle" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Classes.On="{Binding Lens.Enabled}"
-                        IsVisible="{Binding ShowLensToggle}"
+                        IsVisible="{Binding ShowLensInline}"
                         Command="{Binding Lens.ToggleCommand}"
                         ToolTip.Tip="双镜头：显示 / 隐藏镜头切换键">
                     <!-- 双镜头开关：和播放窗、详情页同一枚图标（机身 + 镜头），开了画面左上角才出现切换键 -->
@@ -528,7 +531,7 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <Button Grid.Column="6" Classes="DskIcon CamIc" Width="24" Height="24"
+                <Button Classes="DskIcon CamIc" Width="24" Height="24"
                         VerticalAlignment="Center"
                         Click="OnOpenClick" ToolTip.Tip="放大画面">
                     <!-- 放大：四角括号只有描边，Fill 显式清空——CamIc 会给 Path 补一层 Fill，
@@ -539,29 +542,27 @@
                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Button>
 
-                <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="4"
-                            VerticalAlignment="Center" HorizontalAlignment="Right">
-                    <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
-                             IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
-                        <Panel Width="24" Height="24">
-                            <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
-                                  Stroke="{DynamicResource DskText2Brush}"
-                                  Data="{StaticResource GeoLock}" />
-                        </Panel>
-                    </Viewbox>
-                    <Button Classes="DskIcon CamIc" Width="24" Height="24"
-                            VerticalAlignment="Center"
-                            Click="OnMoreClick" ToolTip.Tip="分区菜单">
-                        <StackPanel Orientation="Horizontal" Spacing="2.4"
-                                    HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                            <Ellipse Width="2.4" Height="2.4"
-                                     Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        </StackPanel>
-                    </Button>
+                <Viewbox Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center"
+                         IsVisible="{Binding IsLocked}" ToolTip.Tip="已锁定位置">
+                    <Panel Width="24" Height="24">
+                        <Path StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                              Stroke="{DynamicResource DskText2Brush}"
+                              Data="{StaticResource GeoLock}" />
+                    </Panel>
+                </Viewbox>
+                <Button Classes="DskIcon CamIc" Width="24" Height="24"
+                        VerticalAlignment="Center"
+                        Click="OnMoreClick" ToolTip.Tip="分区菜单">
+                    <StackPanel Orientation="Horizontal" Spacing="2.4"
+                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Ellipse Width="2.4" Height="2.4"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2.4" Height="2.4"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                        <Ellipse Width="2.4" Height="2.4"
+                                 Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                    </StackPanel>
+                </Button>
                 </StackPanel>
             </Grid>
         </Grid>

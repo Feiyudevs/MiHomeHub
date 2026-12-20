@@ -100,7 +100,11 @@ public sealed record UtilityAccount(
     string DisplayName,
     string AccountNo,
     string Region = "",
-    bool Enabled = true);
+    bool Enabled = true)
+{
+    /// <summary>该户号所属的登录账号（手机号 / 95598 账号）；旧数据为空时按平台唯一登录账号推断。</summary>
+    public string LoginAccount { get; init; } = "";
+}
 
 public sealed record MeterReading(
     string MeterId,
@@ -133,6 +137,20 @@ public sealed record UtilityPayment(
     string? Period,
     string? Method = null);
 
+/// <summary>某一天的用电明细（含当天电费 / 气温），用于设置页逐日列表展示。</summary>
+public sealed record UtilityDailyUsage(DateOnly Date, double Kwh, double? Charge = null, double? AvgTemperature = null);
+
+/// <summary>
+/// 电价与阶梯计费信息：只放供应商明确返回的字段，缺的保持 null，界面按有值的项展示。
+/// <see cref="Tier"/> 当前阶梯档位，<see cref="UnitPrice"/> 当前阶梯单价（元/度），
+/// <see cref="TierRemainingKwh"/> 本档剩余电量，<see cref="AveragePrice"/> 按账单金额 / 电量折算的综合电价。
+/// </summary>
+public sealed record ElectricityTariff(
+    int? Tier = null,
+    double? UnitPrice = null,
+    double? TierRemainingKwh = null,
+    double? AveragePrice = null);
+
 /// <summary>
 /// 所有通道的统一出口：不论数据来自抓包、商用接口、手动录入还是本地表计，都只产出这一种快照。
 /// 字段缺就是 null，调用方结合 <see cref="ProviderDescriptor.Capabilities"/> 判断。
@@ -150,7 +168,10 @@ public sealed record ProviderSnapshot(
     IReadOnlyList<MeterReading> Readings,
     IReadOnlyList<UtilityBill> Bills,
     IReadOnlyList<UtilityPayment> Payments,
-    string? Note = null);
+    string? Note = null,
+    IReadOnlyList<UtilityDailyUsage>? DailyUsages = null,
+    string? CurrentBillPeriod = null,
+    ElectricityTariff? Tariff = null);
 
 public sealed record FetchScope(bool IncludeReadings = true, bool IncludeBills = true);
 

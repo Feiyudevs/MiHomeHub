@@ -589,17 +589,17 @@
                     <!-- 首页统计卡不再单独配底色，直接跟 CardBrush；只留这一圈细描边收轮廓 -->
                     <SolidColorBrush x:Key="StatCardLineBrush" Color="#10FFFFFF"/>
                     <SolidColorBrush x:Key="StatCardLineHoverBrush" Color="#1EFFFFFF"/>
-                    <!-- 添加设备（选择器）里的设备卡：只在弹窗底（DrawerBgBrush #131519）上淡淡浮起一层，
-                         做成「可点的卡」但不抢镜 -->
-                    <SolidColorBrush x:Key="PickCardBrush" Color="#14161B"/>
-                    <SolidColorBrush x:Key="PickCardHoverBrush" Color="#1E2027"/>
+                    <!-- 添加设备（选择器）与设置页分区卡：弹窗底是 #131519，卡面提到和 CardSolidBrush 同一档，
+                         一眼能看出是一张有底色的卡，不再只剩 1px 描边 -->
+                    <SolidColorBrush x:Key="PickCardBrush" Color="#1F222B"/>
+                    <SolidColorBrush x:Key="PickCardHoverBrush" Color="#2A2D39"/>
                     <!-- 房间直达条的选中胶囊仍用实心主色（单选、只有一枚，不会铺满屏） -->
                     <SolidColorBrush x:Key="PickCardOnBrush" Color="#6A55D8"/>
                     <!-- 已选中的设备卡：整片铺主色在多选场景下会一屏紫底，压眼。
                          改成淡紫底 + 主色描边 + 主色文字，选中靠描边和字色认 -->
-                    <SolidColorBrush x:Key="PickCardOnFillBrush" Color="#171526"/>
-                    <SolidColorBrush x:Key="PickCardOnFillHoverBrush" Color="#1D1A30"/>
-                    <SolidColorBrush x:Key="PickCardOnLineBrush" Color="#544A8C"/>
+                    <SolidColorBrush x:Key="PickCardOnFillBrush" Color="#262242"/>
+                    <SolidColorBrush x:Key="PickCardOnFillHoverBrush" Color="#2E2950"/>
+                    <SolidColorBrush x:Key="PickCardOnLineBrush" Color="#6B60B0"/>
                     <SolidColorBrush x:Key="PickCardOnTextBrush" Color="#C7BFFF"/>
                     <!-- 桌面分区里的设备卡：开/关只用这一种半透明底，让窗口磨砂透上来
                          （主窗口列表里的 DevCard 用 CardBrush / DevOnBrush，不受影响）

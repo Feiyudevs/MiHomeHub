@@ -45,7 +45,7 @@ public sealed class CameraCloudClient : IDisposable
 
     public CameraCloudClient(MijiaAuth? auth = null)
     {
-        _auth = auth ?? MijiaAuth.LoadOrEmpty();
+        _auth = auth ?? MijiaAuth.LoadCurrent();
         _http = new HttpClient(new HttpClientHandler
         {
             AllowAutoRedirect = false,
@@ -114,7 +114,10 @@ public sealed class CameraCloudClient : IDisposable
         var cursorEnd = new DateTimeOffset(end).ToUnixTimeMilliseconds();
         var beginMs = new DateTimeOffset(begin).ToUnixTimeMilliseconds();
 
-        for (var page = 0; page < 40; page++)
+        // 服务端分页：只有 isContinue=true 且 nextTime 确实往前退才算还有下一页。
+        // 不能按「这一页不足 limit 条就停」判断——needMerge 合并或服务端限流时一页常常不到 50 条，
+        // 那样会在第一页就截断，当天后面的事件全丢。
+        for (var page = 0; page < 200; page++)
         {
             ct.ThrowIfCancellationRequested();
             var data = new Dictionary<string, string>
@@ -149,9 +152,6 @@ public sealed class CameraCloudClient : IDisposable
             var next = GetLong(body, "nextTime");
             if (next <= 0 || next >= cursorEnd) break;
             cursorEnd = next;
-
-            // 事件多的日子按 50 条一页翻，最多 40 页（2000 条）兜底
-            if (units.Value.GetArrayLength() < EventPageLimit) break;
         }
 
         // 去重（翻页边界可能重复）并按时间从新到旧

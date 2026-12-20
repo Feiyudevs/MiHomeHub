@@ -1956,6 +1956,23 @@ body[data-theme='night'] .preview-gate-kicker {
   gap: 5px;
 }
 
+/* 能塞进一行的选项组：标题靠左、选项靠右排在同一行；放不下时脚本会去掉 inline 回到上下排 */
+.quick-chips.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-chips.inline .quick-label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.quick-chips.inline .quick-chip-row {
+  flex: 1;
+  justify-content: flex-end;
+}
+
 .quick-chip-row {
   display: flex;
   flex-wrap: wrap;

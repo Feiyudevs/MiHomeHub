@@ -124,6 +124,8 @@ internal static class DesktopNative
     public const int MA_NOACTIVATE = 3;
     public const int SC_MASK = 0xFFF0;
     public const int SC_MINIMIZE = 0xF020;
+    /// <summary>最小化窗口被还原（任务栏点击 / 系统菜单「还原」/ Alt+Tab）。</summary>
+    public const int SC_RESTORE = 0xF120;
 
     // ---- WM_NCHITTEST 返回值 ----
     public const int HTTRANSPARENT = -1;
@@ -196,6 +198,9 @@ internal static class DesktopNative
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern nint FindWindowW(string? lpClassName, string? lpWindowName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern nint FindWindowExW(nint hWndParent, nint hWndChildAfter, string? lpszClass, string? lpszWindow);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern nint GetWindowLongPtr64(nint hWnd, int nIndex);

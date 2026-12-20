@@ -1095,9 +1095,26 @@ public class MijiaClient : IDisposable
             result.Add(item);
         }
 
-        // 分类以简化列表为准，详情用来补字段（详情对象本身带动作与触发条件）
-        foreach (var s in manual) Add(detail.TryGetValue(s.SceneId, out var d) ? d : s, false);
-        foreach (var s in autos) Add(detail.TryGetValue(s.SceneId, out var d) ? d : s, true);
+        // 分类以简化列表为准，详情用来补字段（详情对象本身带动作与触发条件）。
+        // icon_url 只在简化列表里有，详情替换前先把它带过去。
+        foreach (var s in manual)
+        {
+            if (detail.TryGetValue(s.SceneId, out var d))
+            {
+                if (string.IsNullOrEmpty(d.IconUrl)) d.IconUrl = s.IconUrl;
+                Add(d, false);
+            }
+            else Add(s, false);
+        }
+        foreach (var s in autos)
+        {
+            if (detail.TryGetValue(s.SceneId, out var d))
+            {
+                if (string.IsNullOrEmpty(d.IconUrl)) d.IconUrl = s.IconUrl;
+                Add(d, true);
+            }
+            else Add(s, true);
+        }
 
         // 详情里多出来的（简化列表没覆盖到的）按有无触发条件归类
         foreach (var d in detail.Values)

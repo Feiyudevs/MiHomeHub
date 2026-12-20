@@ -116,6 +116,7 @@ public partial class MainViewModel
         UpdateStats();
         RebuildHomeGroups();
         ApplyFilter();
+        LightMarksChanged?.Invoke();
         return true;
     }
 

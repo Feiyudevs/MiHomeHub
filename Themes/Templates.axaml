@@ -395,9 +395,7 @@
                         </StackPanel>
                         <!-- 右列：电源键固定垂直居中；
                              多路设备的卡片不再显示「N 路」角标（设备名里已看出是双开/多键），这一列对它们留空。
-                             离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。
-                             阀门这一类不画键、只写通断状态：开 / 关那枚键的亮灭是继电器状态，
-                             跟这户人家的阀是「关＝通」还是「开＝通」无关，一眼看错就全反了。 -->
+                             离线的开关类设备也不画这枚键：连指令都发不出去，留着只会让人以为能按。 -->
                         <Grid Grid.Column="2" MinWidth="32">
                             <ctl:DevicePowerButton Classes="Power" Classes.curtain="{Binding IsCurtain}"
                                           Classes.key="{Binding CardPowerIsKey}"
@@ -408,26 +406,6 @@
                                           ToolTip.Tip="{Binding CardPowerTip}"
                                           Command="{Binding $parent[Window].((vm:IDeviceCardHost)DataContext).ToggleSwitchCommand}"
                                           CommandParameter="{Binding}" />
-                            <Border Classes="MiniTag" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    IsVisible="{Binding IsValveDevice}"
-                                    ToolTip.Tip="{Binding ValveCardTip}">
-                                <TextBlock Text="{Binding ValveStateText}" FontSize="10.5" FontWeight="SemiBold"
-                                           Classes.valve-on="{Binding ValveWaterOn}"
-                                           Classes.valve-offline="{Binding !IsOnline}">
-                                    <TextBlock.Styles>
-                                        <!-- 断开是「家里不通」的状态，用琥珀色提醒；通了才是常态的强调色 -->
-                                        <Style Selector="TextBlock">
-                                            <Setter Property="Foreground" Value="{DynamicResource AmberBrush}" />
-                                        </Style>
-                                        <Style Selector="TextBlock.valve-on">
-                                            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
-                                        </Style>
-                                        <Style Selector="TextBlock.valve-offline">
-                                            <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />
-                                        </Style>
-                                    </TextBlock.Styles>
-                                </TextBlock>
-                            </Border>
                         </Grid>
                     </Grid>
                     </Panel>
@@ -548,6 +526,12 @@
                                               Opacity="{Binding DefaultIconOpacity}"
                                               Data="{Binding Icon}" />
                                     </Panel>
+                                    <!-- 米家模板图标（icon_url）：取到时盖住线稿 -->
+                                    <Image Source="{Binding MiIcon}" IsVisible="{Binding HasMiIcon}"
+                                           Width="26" Height="26" Stretch="Uniform"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           RenderOptions.BitmapInterpolationMode="MediumQuality" />
                                     <!-- 自定义图铺满整枚 38 圆角底，别在四周留出图标底色 -->
                                     <ctl:RoundedImage CornerRadius="13"
                                                       IsHitTestVisible="False"
@@ -555,14 +539,11 @@
                                                       Source="{Binding CustomIcon.Image}" />
                                 </Panel>
                             </Border>
-                            <!-- 中：名称 + 摘要，与设备卡的「名称 / 副标题」同构 -->
-                            <StackPanel Grid.Column="1" Margin="11,0,8,0" VerticalAlignment="Center" Spacing="4">
+                            <!-- 中：只显示名称，不再带摘要副标题 -->
+                            <StackPanel Grid.Column="1" Margin="11,0,8,0" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Normal"
                                            MaxLines="1" TextTrimming="CharacterEllipsis"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="{Binding Summary}" FontSize="10.5"
-                                           MaxLines="1" TextTrimming="CharacterEllipsis"
-                                           Foreground="{DynamicResource Text3Brush}" />
                             </StackPanel>
                             <!-- 右：运行中角标贴在播放钮左侧 -->
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
@@ -580,20 +561,39 @@
                     </Panel>
                 </Border>
             </DataTemplate>
+        <!-- 自动化图标链的一枚：有设备真机图 / 自定义图就画图，否则画米家风格的彩色圆角图标 -->
+        <DataTemplate x:Key="SceneChainTagTemplate" x:DataType="m:SceneIconTag">
+            <Panel Width="30" Height="30" ToolTip.Tip="{Binding Tip}">
+                <Border Width="30" Height="30" CornerRadius="9"
+                        Background="{Binding TileBrush}"
+                        IsVisible="{Binding !HasImage}">
+                    <Path Width="15" Height="15" Stretch="Uniform"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Stroke="#FFFFFF"
+                          StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"
+                          Data="{Binding Glyph}" />
+                </Border>
+                <Image Source="{Binding Image}" IsVisible="{Binding HasImage}"
+                       Stretch="Uniform"
+                       RenderOptions.BitmapInterpolationMode="MediumQuality" />
+            </Panel>
+        </DataTemplate>
         <!-- 场景 / 自动化卡：直接复用设备卡的控件与壳（ctl:DeviceCardButton + .DevCard 样式），
              所以圆角、内距、投影、悬停上浮、按下缩放手感与首页设备卡完全一致；
-             三列结构也照设备卡：左＝图标，中＝名称 + 一行摘要，右＝执行（场景）/ 启停（自动化）。
+             三列结构也照设备卡：左＝图标，中＝名称，右＝执行（场景）/ 启停（自动化）。
+             手动场景左块优先画米家模板图标；自动化不摆左块，名称下面用「触发设备 → 动作设备」图标链表达。
              整卡仍是按钮，点一下进编辑器（没有收藏 / 编辑小按钮）。 -->
         <DataTemplate x:Key="SceneBigTemplate" x:DataType="m:SceneCardItem">
-            <ctl:DeviceCardButton Classes="DevCard"
+            <ctl:DeviceCardButton Classes="DevCard SceneCard" Classes.auto="{Binding IsAutomation}"
                                   ctl:LazyContextMenu.MenuTemplate="{StaticResource SceneIconMenuTemplate}"
                                   Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).OpenSceneEditorCommand}"
                                   CommandParameter="{Binding}">
                 <Grid ColumnDefinitions="Auto,*,Auto">
                     <!-- 左：场景色图标（设备卡是裸线性图标，这里保留柔色底块，一眼区分类别；
-                         用户换过图就给自定义 SVG / PNG 让位） -->
+                         用户换过图就给自定义 SVG / PNG 让位；自动化不摆这一块） -->
                     <Border Width="46" Height="46" CornerRadius="16" Background="{Binding IconBgBrush}"
-                            VerticalAlignment="Center">
+                            VerticalAlignment="Center" Margin="0,0,12,0"
+                            IsVisible="{Binding !IsAutomation}">
                         <Panel>
                             <!-- 与迷你卡同一套居中：Path 先收到线稿实际大小，再由 18 方框居中；
                                  直接给 Path 定尺寸会让线稿贴自己的左上角 -->
@@ -606,6 +606,12 @@
                                       Opacity="{Binding DefaultIconOpacity}"
                                       Data="{Binding Icon}" />
                             </Panel>
+                            <!-- 米家模板图标（icon_url）：取到时盖住线稿 -->
+                            <Image Source="{Binding MiIcon}" IsVisible="{Binding HasMiIcon}"
+                                   Width="32" Height="32" Stretch="Uniform"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   IsHitTestVisible="False"
+                                   RenderOptions.BitmapInterpolationMode="MediumQuality" />
                             <!-- 自定义图铺满 46 圆角底 -->
                             <ctl:RoundedImage CornerRadius="15"
                                               IsHitTestVisible="False"
@@ -613,14 +619,36 @@
                                               Source="{Binding CustomIcon.Image}" />
                         </Panel>
                     </Border>
-                    <!-- 中：名称 + 摘要，与设备卡的「名称 / 副标题」同构；摘要小一号、与名称拉开 6px 呼吸 -->
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,10,0" Spacing="6">
+                    <!-- 中：只显示名称；自动化在名称下方加一排设备图标链（触发侧 ▶ 动作侧） -->
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0" Spacing="5">
                         <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Normal"
                                    MaxLines="1" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource TextBrush}" />
-                        <TextBlock Text="{Binding Summary}" FontSize="10.5"
-                                   MaxLines="1" TextTrimming="CharacterEllipsis"
-                                   Foreground="{DynamicResource Text3Brush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                    IsVisible="{Binding IsAutomation}">
+                            <ItemsControl ItemsSource="{Binding TriggerTags}"
+                                          ItemTemplate="{StaticResource SceneChainTagTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="2" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <Path Width="9" Height="9" Stretch="Uniform" VerticalAlignment="Center"
+                                  IsVisible="{Binding HasActionTags}"
+                                  Fill="{DynamicResource Text3Brush}" Data="{StaticResource GeoPlay}" />
+                            <ItemsControl ItemsSource="{Binding ActionTags}"
+                                          ItemTemplate="{StaticResource SceneChainTagTemplate}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="2" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                            </ItemsControl>
+                            <TextBlock Text="…" FontSize="12" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource Text3Brush}"
+                                       IsVisible="{Binding ActionMore}" />
+                        </StackPanel>
                     </StackPanel>
                     <!-- 右：与设备卡电源键同位；运行中角标贴在执行钮左侧 -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
@@ -805,6 +833,12 @@
                                       Opacity="{Binding DefaultIconOpacity}"
                                       Data="{Binding Icon}" />
                             </Panel>
+                            <!-- 米家模板图标（icon_url）：取到时盖住线稿 -->
+                            <Image Source="{Binding MiIcon}" IsVisible="{Binding HasMiIcon}"
+                                   Width="20" Height="20" Stretch="Uniform"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                   IsHitTestVisible="False"
+                                   RenderOptions.BitmapInterpolationMode="MediumQuality" />
                             <!-- 自定义图铺满 28 圆角底 -->
                             <ctl:RoundedImage CornerRadius="10"
                                               IsHitTestVisible="False"
@@ -816,9 +850,6 @@
                         <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Normal"
                                    TextTrimming="CharacterEllipsis" MaxLines="1"
                                    Foreground="{DynamicResource TextBrush}" />
-                        <TextBlock Text="{Binding Summary}" FontSize="11.5" Margin="0,3,0,0"
-                                   TextTrimming="CharacterEllipsis" MaxLines="1"
-                                   Foreground="{DynamicResource Text3Brush}" />
                     </StackPanel>
                     <Border Grid.Column="2" CornerRadius="10" Padding="7,2" Margin="0,0,8,0"
                             VerticalAlignment="Center"

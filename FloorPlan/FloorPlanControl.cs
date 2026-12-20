@@ -23,6 +23,10 @@ public sealed class FloorPlanDeviceControl
     /// <summary>电源开关当前态；null 表示这个品类不在这张面板上给总开关。</summary>
     public bool? Power { get; set; }
 
+    /// <summary>总开关对应的设备属性坐标（0 表示不走属性 / 动作型开关），用于自定义面板时判重。</summary>
+    public int PowerSiid { get; set; }
+    public int PowerPiid { get; set; }
+
     /// <summary>滑杆（亮度、色温、无级风速…），按键值 = Key。</summary>
     public List<FloorPlanControlSlider>? Sliders { get; set; }
 
@@ -51,6 +55,10 @@ public sealed class FloorPlanControlSlider
     public double Max { get; set; }
     public double Step { get; set; } = 1;
     public string? Unit { get; set; }
+
+    /// <summary>对应设备规格里的属性坐标（0 表示不对应具体属性），用于自定义面板时判重。</summary>
+    public int Siid { get; set; }
+    public int Piid { get; set; }
 }
 
 public sealed class FloorPlanControlChips
@@ -59,6 +67,10 @@ public sealed class FloorPlanControlChips
     public string Label { get; set; } = "";
     public int Value { get; set; }
     public List<FloorPlanControlOption> Options { get; set; } = new();
+
+    /// <summary>对应设备规格里的属性坐标（0 表示不对应具体属性），用于自定义面板时判重。</summary>
+    public int Siid { get; set; }
+    public int Piid { get; set; }
 }
 
 public sealed class FloorPlanControlOption
@@ -72,6 +84,10 @@ public sealed class FloorPlanControlFunction
     public string Key { get; set; } = "";
     public string Label { get; set; } = "";
     public bool On { get; set; }
+
+    /// <summary>对应设备规格里的属性坐标（0 表示不对应具体属性），用于自定义面板时判重。</summary>
+    public int Siid { get; set; }
+    public int Piid { get; set; }
 }
 
 public sealed class FloorPlanControlAction

@@ -132,6 +132,10 @@ public partial class CardMenuWindow : Window
                 Close();
                 DesktopHost.OpenAppearance();
                 break;
+            case "togglelock":
+                Close();
+                vm.ToggleLockCommand.Execute(null);
+                break;
             case "bulklock":
                 Close();
                 vm.BulkLockCommand.Execute(null);

@@ -23,6 +23,7 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 {
     private const int WM_TRAYICON = 0x8000 + 2;
 
+    private const uint WM_MOUSEMOVE = 0x0200;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_RBUTTONUP = 0x0205;
 
@@ -43,11 +44,16 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
     private readonly int _taskbarCreated;
     private readonly Win32Properties.CustomWndProcHookCallback _hook;
     private readonly IntPtr _icon;
+    private IntPtr _dotIcon;
+    private IntPtr _activeIcon;
+    private bool _hasDot;
 
     public event Action? LeftClicked;
     public event Action? RightClicked;
     /// <summary>用户点了气泡本体（不是托盘图标）。</summary>
     public event Action? BalloonClicked;
+    /// <summary>鼠标移入托盘图标：用来弹出告警消息列表。</summary>
+    public event Action? Hovered;
 
     public WindowsTrayIconBackend(TopLevel owner, string tooltip)
     {
@@ -63,6 +69,7 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         // 直接用 exe 里嵌的图标，避免为了托盘再解一份资源
         ExtractIconEx(Environment.ProcessPath!, 0, out _icon, out var smallIcon, 1);
         if (smallIcon != IntPtr.Zero) DestroyIcon(smallIcon);
+        _activeIcon = _icon;
         AddIcon();
     }
 
@@ -101,11 +108,111 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         uID = 1,
         uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage = WM_TRAYICON,
-        hIcon = _icon,
+        hIcon = _activeIcon,
         szTip = _tooltip,
         szInfo = "",
         szInfoTitle = ""
     };
+
+    /// <summary>有未读告警消息时在托盘图标右上角点一颗红点，没有就换回原图标。</summary>
+    public void SetAlertDot(bool on)
+    {
+        if (_hasDot == on) return;
+        _hasDot = on;
+        if (on && _dotIcon == IntPtr.Zero && _icon != IntPtr.Zero)
+            _dotIcon = CreateDotIcon(_icon);
+        _activeIcon = on && _dotIcon != IntPtr.Zero ? _dotIcon : _icon;
+        var data = CreateData();
+        Shell_NotifyIcon(NIM_MODIFY, ref data);
+    }
+
+    /// <summary>
+    /// 画带红点的托盘图标：把 exe 图标画进 32×32 的 DIB，再手动点右上角白圈 + 红点，
+    /// 最后 CreateIconIndirect 成 HICON。GDI 的 Ellipse 不会写 alpha 通道，所以圆点直接按像素写。
+    /// </summary>
+    private static IntPtr CreateDotIcon(IntPtr baseIcon)
+    {
+        const int size = 32;
+        IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, dib = IntPtr.Zero, mask = IntPtr.Zero, old = IntPtr.Zero;
+        try
+        {
+            screenDc = GetDC(IntPtr.Zero);
+            memDc = CreateCompatibleDC(screenDc);
+            var bmi = new BITMAPINFOHEADER
+            {
+                biSize = 40,
+                biWidth = size,
+                biHeight = -size,
+                biPlanes = 1,
+                biBitCount = 32
+            };
+            dib = CreateDIBSection(memDc, ref bmi, 0, out var bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) return IntPtr.Zero;
+
+            old = SelectObject(memDc, dib);
+            DrawIconEx(memDc, 0, 0, baseIcon, size, size, 0, IntPtr.Zero, 0x0003 /* DI_NORMAL */);
+            SelectObject(memDc, old);
+            old = IntPtr.Zero;
+
+            var pixels = new byte[size * size * 4];
+            Marshal.Copy(bits, pixels, 0, pixels.Length);
+
+            // 个别图标源画进 DIB 时不带 alpha：有颜色但 alpha 全 0 的像素补成不透明，免得整枚托盘图标消失
+            var anyAlpha = false;
+            for (var i = 3; i < pixels.Length; i += 4)
+                if (pixels[i] != 0) { anyAlpha = true; break; }
+            if (!anyAlpha)
+            {
+                for (var i = 0; i < pixels.Length; i += 4)
+                    if (pixels[i] != 0 || pixels[i + 1] != 0 || pixels[i + 2] != 0) pixels[i + 3] = 255;
+            }
+
+            const int cx = 24, cy = 8;
+            const int outerR2 = 7 * 7;
+            const int innerR2 = 30;
+            for (var y = 0; y < size; y++)
+            for (var x = 0; x < size; x++)
+            {
+                var dx = x - cx;
+                var dy = y - cy;
+                var d2 = dx * dx + dy * dy;
+                if (d2 > outerR2) continue;
+                var p = (y * size + x) * 4;
+                if (d2 <= innerR2)
+                {
+                    // #EF4444（BGRA）
+                    pixels[p] = 0x44;
+                    pixels[p + 1] = 0x44;
+                    pixels[p + 2] = 0xEF;
+                }
+                else
+                {
+                    pixels[p] = 255;
+                    pixels[p + 1] = 255;
+                    pixels[p + 2] = 255;
+                }
+                pixels[p + 3] = 255;
+            }
+            Marshal.Copy(pixels, 0, bits, pixels.Length);
+
+            mask = CreateBitmap(size, size, 1, 1, IntPtr.Zero);
+            var info = new ICONINFO { fIcon = true, hbmMask = mask, hbmColor = dib };
+            return CreateIconIndirect(ref info);
+        }
+        catch (Exception ex)
+        {
+            DesktopLog.Write($"托盘红点图标生成失败：{ex.GetType().Name}: {ex.Message}");
+            return IntPtr.Zero;
+        }
+        finally
+        {
+            if (old != IntPtr.Zero) SelectObject(memDc, old);
+            if (mask != IntPtr.Zero) DeleteObject(mask);
+            if (dib != IntPtr.Zero) DeleteObject(dib);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
 
     private IntPtr OnWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -118,7 +225,8 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
             var queued = unchecked((int)Environment.TickCount64 - GetMessageTime());
             if (queued < 0) queued = 0;   // 两个计数器都是开机毫秒数，按 32 位相减防 49 天后翻负
             // 在 WndProc 里直接弹窗会重入消息循环，推迟到本轮消息处理完
-            if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-left", queued, LeftClicked));
+            if (mouse == WM_MOUSEMOVE) Dispatcher.UIThread.Post(() => Run("tray-hover", queued, Hovered));
+            else if (mouse == WM_LBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-left", queued, LeftClicked));
             else if (mouse == WM_RBUTTONUP) Dispatcher.UIThread.Post(() => Run("tray-right", queued, RightClicked));
             else if (mouse == WM_BALLOONUSERCLICK) Dispatcher.UIThread.Post(() => Run("tray-balloon", queued, BalloonClicked));
             return IntPtr.Zero;
@@ -174,6 +282,33 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
         Shell_NotifyIcon(NIM_DELETE, ref data);
         Win32Properties.RemoveWndProcHookCallback(_owner, _hook);
         if (_icon != IntPtr.Zero) DestroyIcon(_icon);
+        if (_dotIcon != IntPtr.Zero) DestroyIcon(_dotIcon);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        [MarshalAs(UnmanagedType.Bool)] public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -231,4 +366,36 @@ internal sealed class WindowsTrayIconBackend : ITrayIconBackend
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr icon);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("user32.dll")]
+    private static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr hIcon, int cx, int cy,
+        int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CreateIconIndirect(ref ICONINFO piconinfo);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateBitmap(int nWidth, int nHeight, uint nPlanes, uint nBitCount, IntPtr lpBits);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint usage,
+        out IntPtr ppvBits, IntPtr hSection, uint offset);
 }

@@ -497,6 +497,38 @@ public static class CardMetricsCatalog
         };
     }
 
+    /// <summary>
+    /// 安全状态是否处于报警：漏水 / 漏气、烟雾报警、燃气泄漏报警才算，正常 / 预热 / 自检 / 寿命到期 / 故障不算。
+    /// <paramref name="alarmText"/> 给弹窗用的一句中文（检测到漏水 / 检测到烟雾 / 检测到燃气泄漏）。
+    /// </summary>
+    public static bool TryGetSafetyAlarm(string metricKey, SpecPropertyDef p, object? raw, out string alarmText)
+    {
+        alarmText = "";
+        if (raw == null) return false;
+        var on = raw is bool b ? b : ToNumber(raw) > 0;
+        switch (metricKey)
+        {
+            case "leak":
+                if (!on) return false;
+                alarmText = IsGasLike(p) ? "检测到漏气" : "检测到漏水";
+                return true;
+            case "smoke-state":
+                if (!on) return false;
+                alarmText = "检测到烟雾";
+                return true;
+            case "gas-status":
+                var text = GasStatusText(p, raw);
+                if (text.Contains("漏", StringComparison.Ordinal) || text == "报警")
+                {
+                    alarmText = "检测到燃气泄漏";
+                    return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
     /// <summary>这条状态是不是燃气类（靠服务名 / 中文描述认，避免把燃气报警写成漏水）。</summary>
     private static bool IsGasLike(SpecPropertyDef p) =>
         p.ServiceName.Contains("gas", StringComparison.OrdinalIgnoreCase) ||

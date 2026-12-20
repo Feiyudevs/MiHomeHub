@@ -1340,9 +1340,7 @@
             </StackPanel>
         </Border>
         <!-- 水阀 / 燃气阀这类阀门：规格里往往就是一个单路 switch（lemesh 水阀报的是 device:switch），
-             语义却是阀门通断，而且通断方向不一定对应「开＝通」。
-             不铺 240 的键帽，一张卡只用「通水 / 通气」这组词说话，方向按本机接线点一次记住；
-             名字里认不出是水还是气时退回「开启 / 关闭」 -->
+             照墙壁开关铺 240 的键帽会是一块空白按键。改用一张阀门卡，状态和操作都只说打开 / 关闭 -->
         <Border Classes="DrCard" Classes.ctl-off="{Binding !DrawerDevice.IsOnline}"
                 IsVisible="{Binding DrawerDevice.IsValveDevice}">
             <StackPanel Spacing="11">
@@ -1352,32 +1350,21 @@
                                Foreground="{DynamicResource TextBrush}" />
                     <TextBlock Grid.Column="1" Classes="DevStatus" FontSize="13" FontWeight="SemiBold"
                                VerticalAlignment="Center"
-                               Classes.is-on="{Binding DrawerDevice.ValveWaterOn}"
+                               Classes.is-on="{Binding DrawerDevice.IsOn}"
                                Text="{Binding DrawerDevice.ValveStateText}" />
                 </Grid>
                 <Border Classes="SegTrack">
                     <UniformGrid Columns="2">
-                        <Button Classes="SegBtn" Content="{Binding DrawerDevice.ValveOpenLabel}" VerticalAlignment="Center"
-                                Classes.is-on="{Binding DrawerDevice.ValveWaterOn}"
-                                Command="{Binding ValveWaterOnCommand}"
+                        <Button Classes="SegBtn" Content="打开" VerticalAlignment="Center"
+                                Classes.is-on="{Binding DrawerDevice.IsOn}"
+                                Command="{Binding ValveOpenCommand}"
                                 IsEnabled="{Binding !DrawerDevice.IsBusy}" />
-                        <Button Classes="SegBtn" Content="{Binding DrawerDevice.ValveCloseLabel}" VerticalAlignment="Center"
-                                Classes.is-on="{Binding !DrawerDevice.ValveWaterOn}"
-                                Command="{Binding ValveWaterOffCommand}"
+                        <Button Classes="SegBtn" Content="关闭" VerticalAlignment="Center"
+                                Classes.is-on="{Binding !DrawerDevice.IsOn}"
+                                Command="{Binding ValveCloseCommand}"
                                 IsEnabled="{Binding !DrawerDevice.IsBusy}" />
                     </UniformGrid>
                 </Border>
-                <!-- 接线方向：同一颗继电器的开 / 关对应到阀门通还是断，各家阀不一样，按设备记住。
-                     用一句话说清当前怎么接，只留一个「换一下」——两枚并排的选项太像动作按钮，点错就全反了 -->
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                    <TextBlock Classes="Hint" Text="接线方向" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Classes="DevMeta" FontSize="11.5" VerticalAlignment="Center"
-                               Text="{Binding DrawerDevice.ValveWiringText}" />
-                    <Button Grid.Column="2" Classes="BtnGhost" Height="24" Padding="9,0" FontSize="11.5"
-                            VerticalAlignment="Center" Content="不对？换一下"
-                            Command="{Binding SwitchValveDirectionCommand}"
-                            ToolTip.Tip="本机这只阀的接线方向；点一次按设备记住，状态跟着反过来" />
-                </Grid>
             </StackPanel>
         </Border>
         <!-- 多路开关：白色无缝按键墙直接铺在抽屉底上，不再套一层卡片底色和投影；

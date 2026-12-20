@@ -135,9 +135,10 @@ export class DeviceLayer {
     }
   }
 
-  /** 设备挂高：按层高归一化后，夹在离地 0.85m 到墙顶稍上方之间。 */
+  /** 设备挂高：用控制器自己的显示高度（类型默认或手动自定义），夹在地面到墙顶稍上方之间。 */
   private heightFor(device: PlanDevice): number {
-    return Math.max(0.85, Math.min(device.Z || 2.4, this.maxWall + 0.32));
+    const z = Number.isFinite(device.Z) ? device.Z : 2.4;
+    return Math.max(0.02, Math.min(z, this.maxWall + 0.32));
   }
 
   /** 每帧按屏幕尺寸校正按钮：远近缩放时圆点大小保持不变。 */

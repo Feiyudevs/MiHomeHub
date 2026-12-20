@@ -342,7 +342,7 @@
                                             GridBrush="{DynamicResource LineBrush}"
                                             LegendForeground="{DynamicResource Text2Brush}"
                                             UnitText="℃"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowTempChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding TempTrendPlaceholder}"
@@ -410,7 +410,7 @@
                                             GridBrush="{DynamicResource LineBrush}"
                                             LegendForeground="{DynamicResource Text2Brush}"
                                             UnitText="%"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowHumChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding HumTrendPlaceholder}"
@@ -508,7 +508,7 @@
                                             Fill="{DynamicResource TrendPowerFill}"
                                             GridBrush="{DynamicResource LineBrush}"
                                             UnitText="{Binding PowerChartUnit}"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowPowerChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding PowerTrendPlaceholder}"
@@ -596,7 +596,7 @@
                                             Fill="{DynamicResource TrendWaterFill}"
                                             GridBrush="{DynamicResource LineBrush}"
                                             UnitText="{Binding WaterChartUnit}"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowWaterChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding WaterTrendPlaceholder}"
@@ -685,7 +685,7 @@
                                             Fill="{DynamicResource TrendGasFill}"
                                             GridBrush="{DynamicResource LineBrush}"
                                             UnitText="{Binding GasChartUnit}"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowGasChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding GasTrendPlaceholder}"
@@ -747,7 +747,7 @@
                                             Fill="{DynamicResource TrendQualityFill}"
                                             GridBrush="{DynamicResource LineBrush}"
                                             UnitText="ppm"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowWaterQualityChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding WaterQualityPlaceholder}"
@@ -840,7 +840,7 @@
                                             Stroke="{DynamicResource TrendScaleBrush}"
                                             GridBrush="{DynamicResource LineBrush}"
                                             UnitText="kg"
-                                            TipBackground="{DynamicResource CardBrush}"
+                                            TipBackground="{DynamicResource PopupBgBrush}"
                                             TipForeground="{DynamicResource TextBrush}"
                                             IsVisible="{Binding ShowScaleChart}" />
                             <TextBlock Classes="TrendStub" Text="{Binding ScaleTrendPlaceholder}"
@@ -945,30 +945,10 @@
                     <TextBlock Text="{Binding DateText}" FontSize="13"
                                    Foreground="{DynamicResource Text2Brush}" />
                 </StackPanel>
-                <!-- 概览按钮区：全部场景 / 全部设备 / 刷新，移到时间日期行下方，左对齐 -->
+                <!-- 概览按钮区：全部场景 / 全部设备，左对齐（刷新移到标题栏搜索圆钮旁） -->
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left" Margin="0,12,0,0">
                     <Button Classes="BtnGhost" Content="全部场景" Click="OnGotoScenes" />
                     <Button Classes="BtnGhost" Content="全部设备" Click="OnGotoRooms" />
-                    <Button Classes="BtnGhost" Width="36" Padding="0"
-                        Command="{Binding LoadDevicesCommand}"
-                        IsEnabled="{Binding !IsLoading}"
-                        ToolTip.Tip="拉取最新状态">
-                        <Panel>
-                            <Path Classes="RefreshIc" Width="13" Height="13" Stretch="Uniform"
-                              HorizontalAlignment="Center" VerticalAlignment="Center"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.4"
-                              StrokeLineCap="Round" StrokeJoin="Round"
-                              Data="{StaticResource GeoRefresh}"
-                              IsVisible="{Binding !IsLoading}" />
-                            <Path Classes="Spinner" Width="14" Height="14" Stretch="Uniform"
-                              HorizontalAlignment="Center" VerticalAlignment="Center"
-                              Stroke="{DynamicResource Text2Brush}" StrokeThickness="1.6"
-                              StrokeLineCap="Round"
-                              Data="{StaticResource GeoSpinner}"
-                              Classes.run="{Binding IsLoading}"
-                              IsVisible="{Binding IsLoading}" />
-                        </Panel>
-                    </Button>
                 </StackPanel>
             </StackPanel>
             <!-- 统计：卡片色底 + 轻投影；与左侧问候顶部对齐；按钮区已移至左侧时间行下方 -->

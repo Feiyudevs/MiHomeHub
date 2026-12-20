@@ -219,8 +219,30 @@
                     </Grid>
                 </Button>
             </StackPanel>
-            <!-- 搜索：圆形按钮本身就地展开成输入框，点击时宽度从 32 长到 252 -->
-            <Border Grid.Column="3" x:Name="SearchBox" Classes="SearchBox" Margin="12,0,0,0"
+            <!-- 刷新 + 搜索：两枚 32px 圆钮并排；刷新放左侧，搜索圆钮在最右，点击后就地向右展开成输入框（宽 32 → 252），不会挡住刷新钮 -->
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8"
+                        Margin="12,0,0,0" VerticalAlignment="Center">
+            <!-- 刷新圆钮：与搜索圆钮同族（32px 正圆、同底同边）；加载中图标换成旋转半环，点过之后不能重复触发 -->
+            <Button x:Name="RefreshBtn" Classes="TitleRefresh"
+                    Command="{Binding LoadDevicesCommand}"
+                    IsEnabled="{Binding !IsLoading}"
+                    ToolTip.Tip="拉取最新状态">
+                <Panel>
+                    <Path Width="13" Height="13" Stretch="Uniform"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                          Data="{StaticResource GeoRefresh}"
+                          IsVisible="{Binding !IsLoading}" />
+                    <Path Classes="Spinner" Width="14" Height="14" Stretch="Uniform"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Stroke="{DynamicResource Accent2Brush}" StrokeThickness="1.6"
+                          StrokeLineCap="Round"
+                          Data="{StaticResource GeoSpinner}"
+                          Classes.run="{Binding IsLoading}"
+                          IsVisible="{Binding IsLoading}" />
+                </Panel>
+            </Button>
+            <Border x:Name="SearchBox" Classes="SearchBox"
                     Focusable="True" IsTabStop="False"
                     IsVisible="{Binding ShowSearchBox}"
                     PointerPressed="OnSearchBoxPressed">
@@ -252,6 +274,7 @@
                     </Button>
                 </Grid>
             </Border>
+            </StackPanel>
             <!-- 标题栏更新提示：检测到新版本时出现；「查看详情」跳设置-关于，X 掉后本次运行不再出现 -->
             <Border Grid.Column="4" Classes="UpdateBanner"
                     IsVisible="{Binding IsUpdateBannerVisible}"
@@ -280,6 +303,7 @@
                 <!-- 3D 户型入口：图标 + 「3D Home」文字胶囊，与音箱胶囊同族，
                      比纯图标钮更好认；主色只落在房子图标上，悬停再提亮文字 -->
                 <Button Classes="Home3DCapsule" Margin="0,0,6,0" Click="OnOpenFloorPlan"
+                        IsVisible="{Binding DeveloperEntriesVisible}"
                         ToolTip.Tip="3D 户型总览">
                     <Grid>
                         <Border Classes="CapTint Home3D" />
@@ -295,6 +319,20 @@
                             <TextBlock Text="3D Home" VerticalAlignment="Center" />
                         </StackPanel>
                     </Grid>
+                </Button>
+                <!-- 消息中心：告警消息留在这里，有未读时铃铛右上角亮红点；点击展开消息列表 -->
+                <Button x:Name="AlertInboxBtn" Classes="ThemeBtn" Margin="6,0,0,0"
+                        Command="{Binding ToggleAlertCenterCommand}"
+                        ToolTip.Tip="消息">
+                    <Panel>
+                        <Path Width="15" Height="15" Stretch="Uniform"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="{StaticResource GeoBell}" />
+                        <Ellipse Width="7" Height="7" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                 Margin="0,-3,-3,0" Fill="#EF4444"
+                                 IsVisible="{Binding HasUnreadAlerts}" />
+                    </Panel>
                 </Button>
                 <Button Classes="ThemeBtn" Margin="6,0,6,0" Command="{Binding ToggleThemeCommand}"
                         ToolTip.Tip="切换主题：深色 / 浅色 / 毛玻璃 (T)">
@@ -542,6 +580,11 @@
         <!-- ================= 我的家庭：标题栏家庭胶囊唤出的切换浮层 ================= -->
         <!-- 三个胶囊浮层同宽同位，左沿各自对齐唤出按钮，共用 OverlayReveal 的同一套开合动画 -->
         <views:HomePanelView x:Name="HomePanelView" Grid.Row="1" ZIndex="120" />
+        <!-- 消息中心：标题栏铃铛唤出的告警消息列表，右缘对齐铃铛附近 -->
+        <views:AlertCenterPanel x:Name="AlertCenterPanelView" Grid.Row="0" Grid.RowSpan="2" ZIndex="130"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="0,56,164,0"
+                                IsVisible="{Binding IsAlertCenterOpen}" />
         <!-- ================= 小爱语音：标题栏右侧胶囊唤出的指令浮层（仅检测到音箱时出现） ================= -->
         <!-- 浮层右缘对齐标题栏胶囊右缘（右侧栏钮宽度固定，所以用右对齐 + 固定右边距） -->
         <views:VoicePanelView x:Name="VoicePanelView" Grid.Row="1" ZIndex="120" />

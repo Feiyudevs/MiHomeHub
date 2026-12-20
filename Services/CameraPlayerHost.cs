@@ -220,6 +220,8 @@ public static class CameraPlayerHost
                 AppSettingsStore.CameraAlertScreen, AppSettingsStore.CameraAlertCorner,
                 AppSettingsStore.CameraAlertOffsetX, AppSettingsStore.CameraAlertOffsetY);
         }
+        // 已经上屏的窗按真实外框（含缩放边）夹离任务栏，避免置顶时吃掉任务栏点击
+        if (first.IsVisible) PopupPlacement.EnsureOffTaskbar(first);
 
         // 叠放边界按第一扇实际待的那块屏算：用户把它拖到另一块屏后，后面几扇也跟着过去排
         var (wa, scale) = PopupPlacement.WorkAreaAt(first, first.Position);
@@ -252,6 +254,8 @@ public static class CameraPlayerHost
             }
 
             window.Position = new PixelPoint(x, y);
+            if (window.IsVisible && PopupPlacement.EnsureOffTaskbar(window))
+                y = window.Position.Y;
             previousCardHeight = CardHeightPx(window, scale);
         }
     }

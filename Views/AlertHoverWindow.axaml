@@ -1,0 +1,23 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MiHomeHub.ViewModels"
+        xmlns:views="clr-namespace:MiHomeHub.Views"
+        x:Class="MiHomeHub.Views.AlertHoverWindow"
+        x:DataType="vm:MainViewModel"
+        Title="消息"
+        Width="380" SizeToContent="Height"
+        SystemDecorations="None"
+        CanResize="False"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Focusable="False"
+        Topmost="True"
+        WindowStartupLocation="Manual"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        RenderOptions.TextRenderingMode="Antialias">
+    <!-- 四周 12 透明边留给投影（与托盘菜单同一档） -->
+    <Grid Margin="12">
+        <views:AlertCenterPanel x:Name="Panel" />
+    </Grid>
+</Window>

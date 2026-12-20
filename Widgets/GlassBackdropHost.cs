@@ -262,14 +262,15 @@ internal sealed class GlassBackdropHost : IDisposable
         // 否则玻璃停在隐藏前的最后一帧（隐藏前可能正被别的窗口盖着 → 背景里是别人的画面）。
         var wasHidden = !_shown || (_hwnd != nint.Zero && !Win32.IsWindowVisible(_hwnd));
 
+        // 桌面层宿主挂在当前真正的桌面宿主（Progman 或承载图标的 WorkerW）名下，
+        // 不能写死 Progman：Win10 宿主切到 WorkerW 后，挂在空壳 Progman 下会把纯色底顶到壁纸上面
         var groupOwner = _desktopLayer
-            ? Win32.FindWindowW("Progman", null)
+            ? DesktopEmbed.FindDesktopHost()
             : Win32.GetWindowLongPtrW(owner, Win32.GWL_HWNDPARENT);
-        // 弹窗绝不能把宿主挂到桌面带（Progman）里：那样宿主会被系统按「桌面层」重排，
-        // Win+D 还原时直接排到弹窗上面，屏幕只剩一块模糊背景。弹窗继承到的 Progman owner
-        // 一律当「无 owner」处理（正常弹窗的 owner 是它的父弹窗，不会是 Progman）。
-        if (!_desktopLayer && groupOwner != nint.Zero
-            && groupOwner == Win32.FindWindowW("Progman", null))
+        // 弹窗绝不能把宿主挂到桌面带（Progman / WorkerW）里：那样宿主会被系统按「桌面层」重排，
+        // Win+D 还原时直接排到弹窗上面，屏幕只剩一块模糊背景。弹窗继承到的桌面壳 owner
+        // 一律当「无 owner」处理（正常弹窗的 owner 是它的父弹窗，不会是桌面壳）。
+        if (!_desktopLayer && DesktopEmbed.IsDesktopShellHandle(groupOwner))
             groupOwner = nint.Zero;
         // ⚠️ 不要退化成「owned by 弹窗」：owned 窗口被系统强制排在 owner **上方**，
         // 底板就会盖住弹窗内容（表现是「只剩一块模糊背景，内容没了」）。
@@ -1468,16 +1469,16 @@ internal sealed class GlassBackdropHost : IDisposable
     }
 
     /// <summary>
-    /// Explorer 重启后 Progman 换了句柄：桌面层宿主要重新挂到新 Progman，
+    /// Explorer 重启 / Win10 桌面宿主在 Progman 与 WorkerW 之间切换后：桌面层宿主要重新挂到当前宿主，
     /// 否则会掉出桌面带（跟着分区压在壁纸下面 / 翻到分区上面糊掉内容）。
     /// </summary>
     internal void ReattachDesktopOwner()
     {
         if (_unified) { DesktopGlassLayer.Instance.ReattachOwner(); return; }
         if (_hwnd == nint.Zero || !_desktopLayer) return;
-        var progman = Win32.FindWindowW("Progman", null);
-        if (progman == nint.Zero) return;
-        Win32.SetWindowLongPtrW(_hwnd, Win32.GWL_HWNDPARENT, progman);
+        var host = DesktopEmbed.FindDesktopHost();
+        if (host == nint.Zero) return;
+        Win32.SetWindowLongPtrW(_hwnd, Win32.GWL_HWNDPARENT, host);
     }
 
     private static void SetDwm(nint hwnd, int attribute, int value)

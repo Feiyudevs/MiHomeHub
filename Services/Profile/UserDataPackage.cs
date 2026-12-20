@@ -96,7 +96,7 @@ public static class UserDataPackage
         [UserDataCategory.Calibration] = new[]
         {
             "lightRanges", "curtainTravel", "cameraPtz", "cameraViewpoints", "cameraLens", "cameraWallMuted", "cameraWallStopped",
-            "cameraDualLens", "cameraWallSplit", "valveWaterWhenOff", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
+            "cameraDualLens", "cameraWallSplit", "cameraMuteOnOpen", "cameraViewScope", "cameraEventAlerts",
             "cameraAlertSound",
             "toastAutoDismiss", "cameraAlertDismiss", "cameraAlertDids", "cameraAlertEventTypes", "cameraAlertPollSeconds",
             "cameraAlertPauseFullscreen", "cameraAlertCardWidth", "voiceReplyMode",
@@ -109,7 +109,7 @@ public static class UserDataPackage
         "deviceNames", "roomOverrides", "channelNames", "channelRooms", "channelBinds", "lightMarks",
         "switchSplit", "cardMetrics", "trendSources", "trendCards",
         "lightRanges", "curtainTravel", "cameraPtz", "cameraViewpoints", "cameraLens", "cameraWallMuted", "cameraWallStopped",
-        "cameraDualLens", "cameraWallSplit", "valveWaterWhenOff",
+        "cameraDualLens", "cameraWallSplit",
     };
 
     /// <summary>对象里每个值是数组的字段：按房间分别做有序合并。</summary>
@@ -440,7 +440,8 @@ public static class UserDataPackage
 
         foreach (var key in new[]
                  {
-                     "Enabled", "MediaHidden", "AcHidden", "CameraHidden", "MediaSpot", "AcSpot", "CameraSpot",
+                     "Enabled", "MediaHidden", "AcHidden", "CameraHidden", "LightsHidden",
+                     "MediaSpot", "AcSpot", "CameraSpot", "LightsSpot",
                  })
         {
             if (!incoming.TryGetPropertyValue(key, out var value) || value is null) continue;

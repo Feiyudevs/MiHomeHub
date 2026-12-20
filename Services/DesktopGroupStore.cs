@@ -91,7 +91,7 @@ public static class DesktopGroupStore
     private const int CurrentAppearanceVersion = 2;
 
     /// <summary>
-    /// 媒体 / 空调 / 监控分区是专用卡面（音响播放 / 空调控制 / 实时画面），本来就不吃 Dids / SceneIds。
+    /// 媒体 / 空调 / 监控 / 灯光分区是专用卡面（音响播放 / 空调控制 / 实时画面 / 全屋灯光），本来就不吃 Dids / SceneIds。
     /// 老版本曾把设备写进这些分区的清单里（选择分区的弹窗因此把它们列成「N 台设备」），
     /// 读到就顺手清干净，改完直接落盘。
     /// </summary>
@@ -101,7 +101,7 @@ public static class DesktopGroupStore
         foreach (var g in layout.Groups)
         {
             // 数据卡也没有 Dids/SceneIds，不能按媒体/空调那套清（清内容是清空，不是删除）
-            if (g.IsData || (!g.IsMedia && !g.IsAc && !g.IsCamera)) continue;
+            if (g.IsData || (!g.IsMedia && !g.IsAc && !g.IsCamera && !g.IsLights)) continue;
             if (g.Dids.Count == 0 && g.SceneIds.Count == 0) continue;
             g.Dids.Clear();
             g.SceneIds.Clear();
@@ -144,7 +144,7 @@ public static class DesktopGroupStore
             }
 
             // 非紧凑数据卡也能切成小卡（SmallWidth×SmallHeight），下限必须放得下那一档，
-            // 否则 194×100 每次启动都会被夹成 200×150 再写回配置。
+            // 否则 214×100 每次启动都会被夹成 200×150 再写回配置。
             var minW = def.Compact ? DesktopCardSize.CompactMinWidth
                 : Math.Min(DesktopCardSize.CardMinWidth, DesktopCardSize.SmallWidth);
             var maxW = def.Compact ? DesktopCardSize.CompactMaxWidth : DesktopCardSize.CardMaxWidth;

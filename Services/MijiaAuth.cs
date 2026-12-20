@@ -64,6 +64,19 @@ public class MijiaAuth
     private static readonly string AuthPath = Path.Combine(AppPaths.DataDir, "auth.json");
 
     /// <summary>
+    /// 主界面当前持有的登录会话。临时登录（「仅本次生效」）的凭证只在内存里，
+    /// 启动时静默续期换到的新令牌也只写回内存实例，读盘的 <see cref="LoadOrEmpty"/>
+    /// 看不到这些；画面源等共用组件必须用 <see cref="LoadCurrent"/>，不能各自重新读盘。
+    /// </summary>
+    private static MijiaAuth? _live;
+
+    /// <summary>登记主界面的登录会话，之后 <see cref="LoadCurrent"/> 优先用它。</summary>
+    public static void SetLive(MijiaAuth auth) => _live = auth;
+
+    /// <summary>当前生效的登录会话：有主界面会话就用它，没有（探针 / 安装器等）才读盘。</summary>
+    public static MijiaAuth LoadCurrent() => _live ?? LoadOrEmpty();
+
+    /// <summary>
     /// 进程级开关：这次登录允不允许把账号数据写到本机。
     /// 公共电脑上勾「仅本次生效」时为 false，凭证只活在内存里，关掉应用就没了；
     /// 设备列表、小爱令牌这些能反推出家里有什么的缓存也跟着不落盘。
@@ -96,7 +109,7 @@ public class MijiaAuth
         }
         catch (Exception ex)
         {
-            DesktopLog.Write($"[auth] 删除本机凭证失败: {ex.GetType().Name}: {ex.Message}");
+            RuntimeDiagnostics.Note($"[auth] 删除本机凭证失败: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -115,7 +128,7 @@ public class MijiaAuth
             // 让用户重新扫码一次；钥匙串里那条旧条目留着也无害，新版永远不去读它。
             if (SecretStore.IsLegacyKeychain(text))
             {
-                DesktopLog.Write("[auth] 检测到旧版钥匙串凭证，按未登录处理（不再访问钥匙串）");
+                RuntimeDiagnostics.Note("[auth] 检测到旧版钥匙串凭证，按未登录处理（不再访问钥匙串）");
                 try { File.Delete(AuthPath); } catch { }
                 return a;
             }
@@ -144,7 +157,7 @@ public class MijiaAuth
         {
             // 读不回来就按未登录处理，但不能一声不响：登录态莫名消失时，
             // 要能看出是文件损坏、DPAPI 换账户，还是磁盘 IO 失败
-            DesktopLog.Write($"登录态读取失败，按未登录处理: {ex.GetType().Name}: {ex.Message}");
+            RuntimeDiagnostics.Note($"[auth] 登录态读取失败，按未登录处理: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -193,7 +206,11 @@ public class MijiaAuth
         // 当前账号先行：即使这次是临时登录不落盘，缓存分层也要认对账号
         AccountStore.ActiveUid = Auth.UserId;
         // 临时登录（仅本次生效）：凭证只留在内存，一个字节都不落盘
-        if (!PersistToDisk) return;
+        if (!PersistToDisk)
+        {
+            RuntimeDiagnostics.Note("[auth] 临时登录（仅本次生效）：凭证只留内存，不写 auth.json");
+            return;
+        }
 
         var dir = Path.GetDirectoryName(AuthPath)!;
         Directory.CreateDirectory(dir);
@@ -204,12 +221,22 @@ public class MijiaAuth
         var protectedText = SecretStore.Protect(json);
         if (protectedText is null)
         {
-            DesktopLog.Write("[auth] 加密存储不可用，本次不落盘（避免明文保存凭证）");
+            RuntimeDiagnostics.Note("[auth] 加密存储不可用，本次不落盘（避免明文保存凭证）");
             return;
         }
 
-        Directory.CreateDirectory(AppPaths.DataDir);
-        File.WriteAllText(AuthPath, protectedText);
+        try
+        {
+            Directory.CreateDirectory(AppPaths.DataDir);
+            File.WriteAllText(AuthPath, protectedText);
+            RuntimeDiagnostics.Note($"[auth] 凭证已写入 auth.json（{protectedText.Length} 字符）");
+        }
+        catch (Exception ex)
+        {
+            // 写盘失败不影响本次内存里的登录，但要留下原因，免得之后像“莫名未登录”
+            RuntimeDiagnostics.Note($"[auth] 凭证写入 auth.json 失败，本次不落盘: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
         if (OperatingSystem.IsMacOS())
         {
             // 凭证文件只给当前用户读写：同目录下别的账户、访达里其它用户都读不到。

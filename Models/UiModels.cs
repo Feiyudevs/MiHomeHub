@@ -4,9 +4,12 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MiHomeHub.Services;
 
@@ -348,18 +351,171 @@ public sealed partial class SceneCardItem : ObservableObject
 
     public required Geometry Icon { get; init; }
 
+    /// <summary>米家手动场景的模板图标（icon_url，204px PNG）；取到前 / 取不到时继续画本地线性图标。</summary>
+    [ObservableProperty] private Bitmap? _miIcon;
+
+    public bool HasMiIcon => MiIcon is not null;
+
+    partial void OnMiIconChanged(Bitmap? value)
+    {
+        OnPropertyChanged(nameof(HasMiIcon));
+        OnPropertyChanged(nameof(DefaultIconOpacity));
+    }
+
     /// <summary>用户给这条场景设的自定义图标；null = 用按名称匹配的默认线性图标。</summary>
     [ObservableProperty] private CustomIcon? _customIcon;
 
     public bool HasCustomIcon => CustomIcon is not null;
 
-    /// <summary>默认线性图标的不透明度：有自定义图标时隐到 0。</summary>
-    public double DefaultIconOpacity => HasCustomIcon ? 0 : 1;
+    /// <summary>默认线性图标的不透明度：有自定义图标或米家模板图时隐到 0。</summary>
+    public double DefaultIconOpacity => HasCustomIcon || HasMiIcon ? 0 : 1;
 
     partial void OnCustomIconChanged(CustomIcon? value)
     {
         OnPropertyChanged(nameof(HasCustomIcon));
         OnPropertyChanged(nameof(DefaultIconOpacity));
+    }
+
+    /// <summary>自动化卡片下方的图标链：左边触发设备，箭头右边动作设备（米家 App 同款表达）。</summary>
+    public ObservableCollection<SceneIconTag> TriggerTags { get; } = new();
+    public ObservableCollection<SceneIconTag> ActionTags { get; } = new();
+
+    /// <summary>动作图标超过上限时显示省略号。</summary>
+    [ObservableProperty] private bool _actionMore;
+
+    public bool HasActionTags => ActionTags.Count > 0;
+
+    /// <summary>
+    /// 按当前设备清单（含真机图）重建图标链。设备图是异步加载的，拿到图后调用方会再刷一次；
+    /// 找不到设备时按设备名匹配本地线性图标兜底。
+    /// </summary>
+    public void RebuildIconChain(Func<string?, string?, MijiaDevice?>? resolve = null)
+    {
+        TriggerTags.Clear();
+        ActionTags.Clear();
+        ActionMore = false;
+        if (!IsAutomation)
+        {
+            OnPropertyChanged(nameof(HasActionTags));
+            return;
+        }
+
+        resolve ??= (_, _) => null;
+
+        // 触发侧：设备触发用设备图，定时用时钟，其余按名称画线性图标；同设备只画一枚
+        var seenTriggerDids = new List<string>();
+        foreach (var t in Scene.Triggers)
+        {
+            if (TriggerTags.Count >= 2) break;
+            if (string.Equals(t.Src, "device", StringComparison.Ordinal))
+            {
+                var did = t.DeviceDid;
+                if (!string.IsNullOrWhiteSpace(did) && seenTriggerDids.Any(x => MijiaScene.SameDid(x, did))) continue;
+                if (!string.IsNullOrWhiteSpace(did)) seenTriggerDids.Add(did);
+                var name = string.IsNullOrWhiteSpace(t.Extra?.DeviceName) ? t.Name : t.Extra!.DeviceName!;
+                var device = resolve(did, name);
+                TriggerTags.Add(MakeTag(device, device?.Name ?? name, t.DisplayText));
+            }
+            else if (string.Equals(t.Src, "timer", StringComparison.Ordinal))
+            {
+                TriggerTags.Add(MakeGlyphTag(SceneIcons.TimerSpec, t.DisplayText));
+            }
+            else
+            {
+                TriggerTags.Add(MakeTag(t.Name, t.DisplayText));
+            }
+        }
+        if (TriggerTags.Count == 0)
+            TriggerTags.Add(MakeTag(Name, Name));
+
+        // 动作侧：同一台设备只画一枚，最多摆 3 枚，多出来的用省略号
+        const int maxActions = 3;
+        var allActions = new List<SceneIconTag>();
+        var seenActionDids = new List<string>();
+
+        void AddDeviceAction(string? did, string? name)
+        {
+            if (!string.IsNullOrWhiteSpace(did))
+            {
+                if (seenActionDids.Any(x => MijiaScene.SameDid(x, did))) return;
+                seenActionDids.Add(did);
+            }
+            var device = resolve(did, name);
+            var label = device?.Name is { Length: > 0 } dn ? dn : (string.IsNullOrWhiteSpace(name) ? "设备" : name!);
+            allActions.Add(MakeTag(device, label, label));
+        }
+
+        foreach (var a in Scene.Actions)
+        {
+            // 执行另一条场景
+            if (a.Type == 2 || !string.IsNullOrEmpty(a.Payload?.SceneId))
+            {
+                var nested = a.Nested?.SceneName;
+                allActions.Add(MakeTag(nested ?? "场景",
+                    string.IsNullOrEmpty(nested) ? "执行场景" : $"执行「{nested}」"));
+                continue;
+            }
+
+            var p = a.Payload;
+            if (a.Type == 4 && a.FilterDids.Count > 0)
+            {
+                foreach (var did in a.FilterDids) AddDeviceAction(did, null);
+                continue;
+            }
+
+            var targetDid = a.TargetDid ?? a.ActionRef?.Did ?? a.Writes.FirstOrDefault()?.Did;
+            if (!string.IsNullOrWhiteSpace(targetDid) || !string.IsNullOrWhiteSpace(p?.DeviceName))
+            {
+                AddDeviceAction(targetDid, p?.DeviceName);
+                continue;
+            }
+
+            // 手机通知 / 播报这类无设备动作：按动作名兜底画彩色图标
+            var label2 = string.IsNullOrWhiteSpace(a.Name) ? a.DisplayText : a.Name;
+            allActions.Add(MakeTag(label2, label2));
+        }
+
+        foreach (var tag in allActions.Take(maxActions)) ActionTags.Add(tag);
+        ActionMore = allActions.Count > maxActions;
+        OnPropertyChanged(nameof(HasActionTags));
+    }
+
+    private static SceneIconTag MakeTag(MijiaDevice? device, string? name, string tip)
+    {
+        IImage? image = device?.CustomIcon?.Image ?? (IImage?)device?.Icon;
+        // 真机图透明留白很大，裁紧后小图标才看得清、也居中
+        if (image is Bitmap bmp) image = SceneIconService.Tighten(bmp);
+        var spec = SceneIcons.SpecFor(name ?? tip);
+        return new SceneIconTag
+        {
+            Image = image,
+            Glyph = spec.Glyph,
+            TileBrush = new SolidColorBrush(spec.Accent),
+            Tip = tip
+        };
+    }
+
+    private static SceneIconTag MakeTag(string name, string tip) =>
+        MakeGlyphTag(SceneIcons.SpecFor(name), tip);
+
+    private static SceneIconTag MakeGlyphTag(SceneIcons.SceneIconSpec spec, string tip) => new()
+    {
+        Glyph = spec.Glyph,
+        TileBrush = new SolidColorBrush(spec.Accent),
+        Tip = tip
+    };
+
+    /// <summary>异步取米家模板图标，取到后贴到卡片上；取不到就保持本地线性图标。</summary>
+    private void LoadMiIcon()
+    {
+        var url = Scene.IconUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        _ = Task.Run(async () =>
+        {
+            var bmp = await SceneIconService.GetAsync(url);
+            if (bmp is null) return;
+            await Dispatcher.UIThread.InvokeAsync(() => MiIcon = bmp);
+        });
     }
 
     /// <summary>自定义图标变更后从存储重取；各列表持有的是同一批实例，一次刷新全局生效。</summary>
@@ -415,7 +571,7 @@ public sealed partial class SceneCardItem : ObservableObject
                 new GradientStop(Color.FromArgb(0, 0, 0, 0), 1)
             }
         };
-        return new SceneCardItem
+        var card = new SceneCardItem
         {
             Scene = scene,
             IsEnabled = scene.Enable,
@@ -425,11 +581,23 @@ public sealed partial class SceneCardItem : ObservableObject
             IconBgBrush = new SolidColorBrush(Alpha(color, 0x26)),
             IconFgBrush = new SolidColorBrush(color)
         };
+        card.LoadMiIcon();
+        return card;
     }
 
     // 默认线稿统一由 SceneIcons 出：列表卡片 / 首页快捷场景 / 桌面分区 / 编辑弹窗预览同源，
     // 换图、改名后两处画法仍然一致，不会出现「列表一种、弹窗另一种」。
     public static Geometry SceneIconFor(string name) => SceneIcons.For(name);
+}
+
+/// <summary>自动化卡片图标链上的一枚：有真机图 / 自定义图就画图，否则画米家风格的彩色圆角图标。</summary>
+public sealed class SceneIconTag
+{
+    public IImage? Image { get; init; }
+    public required Geometry Glyph { get; init; }
+    public IBrush TileBrush { get; init; } = Brushes.Gray;
+    public string Tip { get; init; } = "";
+    public bool HasImage => Image is not null;
 }
 
 /// <summary>

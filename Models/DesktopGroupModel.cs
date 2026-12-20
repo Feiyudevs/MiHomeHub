@@ -14,10 +14,10 @@ namespace MiHomeHub.Models;
 public sealed class DesktopGroupModel
 {
     /// <summary>
-    /// 分区默认宽度（DIP）：与数据大卡同一档（见 <see cref="DesktopCardSize.BigWidth"/>）。
+    /// 分区默认宽度（DIP）：与数据大卡同一档（见 <see cref="DesktopCardSize.BigWidth"/> = 440）。
     /// 这一档只是默认值：左右两条边与四个角都能拖，拖出来的宽度自己记住，
     /// 点「恢复默认大小」回到这一档。上下限保证宫格还有地方排：
-    /// 260 是一列卡加内距的底线，800 正好够两列大卡并排。
+    /// 260 是一列卡加内距的底线，800 最多能排下三列最小宽 200 的卡。
     /// </summary>
     public static double DefaultWidth => DesktopCardSize.BigWidth;
 
@@ -66,9 +66,13 @@ public sealed class DesktopGroupModel
 
     /// <summary>
     /// 分区内容形态：device = 设备宫格，media = 音响播放，ac = 空调控制卡，
-    /// camera = 摄像头实时画面，data = 数据看板里的单张指标卡。旧配置缺字段按设备分区处理。
+    /// camera = 摄像头实时画面，lights = 全屋灯光（顶部按房间筛选 + 灯光卡片），
+    /// data = 数据看板里的单张指标卡。旧配置缺字段按设备分区处理。
     /// </summary>
     public string Kind { get; set; } = ZoneDevice;
+
+    /// <summary>全屋灯光分区顶部选中的房间：「全部」或房间名；仅 <see cref="IsLights"/> 时有意义。</summary>
+    public string LightsRoom { get; set; } = "全部";
 
     /// <summary>数据卡的指标 key（temp/hum/power/.../co2）；只有 <see cref="IsData"/> 时有意义。</summary>
     public string Metric { get; set; } = "";
@@ -104,10 +108,15 @@ public sealed class DesktopGroupModel
     [JsonIgnore]
     public bool IsCamera => string.Equals(Kind, ZoneCamera, StringComparison.Ordinal);
 
+    /// <summary>全屋灯光分区：顶部房间页签（可换行）+ 灯光卡片宫格，不挂固定设备清单。</summary>
+    [JsonIgnore]
+    public bool IsLights => string.Equals(Kind, ZoneLights, StringComparison.Ordinal);
+
     public const string ZoneDevice = "device";
     public const string ZoneMedia = "media";
     public const string ZoneAc = "ac";
     public const string ZoneCamera = "camera";
+    public const string ZoneLights = "lights";
     public const string ZoneData = "data";
 }
 
@@ -172,6 +181,12 @@ public sealed class DesktopLayout
 
     public List<DesktopGroupModel> Groups { get; set; } = new();
 
+    /// <summary>
+    /// 数据卡默认投放跑过没有：只跑一次。
+    /// 首次进桌面组件时把常用的几张数据卡摆上桌；用户之后关掉或移除的不再自动补回。
+    /// </summary>
+    public bool DataCardsSeeded { get; set; }
+
     /// <summary>媒体分区被手动关闭过：为 true 时不再自动放回桌面，重新开启只走设置页开关。</summary>
     public bool MediaHidden { get; set; }
 
@@ -184,6 +199,9 @@ public sealed class DesktopLayout
     /// </summary>
     public bool CameraHidden { get; set; } = true;
 
+    /// <summary>全屋灯光分区被手动关闭过：为 true 时不再自动放回桌面，重新开启只走设置页开关。</summary>
+    public bool LightsHidden { get; set; }
+
     /// <summary>媒体分区最后一次落位。为 null 表示从没摆过，重新打开时才挑默认空位。</summary>
     public ZoneSpot? MediaSpot { get; set; }
 
@@ -192,6 +210,9 @@ public sealed class DesktopLayout
 
     /// <summary>监控分区最后一次落位。为 null 表示从没摆过，重新打开时才挑默认空位。</summary>
     public ZoneSpot? CameraSpot { get; set; }
+
+    /// <summary>全屋灯光分区最后一次落位。为 null 表示从没摆过，重新打开时才挑默认空位。</summary>
+    public ZoneSpot? LightsSpot { get; set; }
 
     /// <summary>
     /// 外观迁移版本。滑杆语义每次变档（下限/上限重映射）都要 +1：

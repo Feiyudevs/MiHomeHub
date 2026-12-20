@@ -471,6 +471,7 @@ public partial class MainViewModel : ObservableObject
         MediaTrack.ClearFor(null);
         // 退出登录时释放跨会话常驻缓存：Skia 原生像素不计入托管堆，不 Dispose 会一直占内存
         MijiaIconService.Reset();
+        SceneIconService.Reset();
         // 账号头像是账号级数据，跟凭证一起清：磁盘原图和内存里那张都不留；
         // 切换账号时保留（clearAvatarCaches=false），各账号头像按 uid 分文件，切回来不用重下
         AccountAvatar = null;

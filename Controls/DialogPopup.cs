@@ -81,6 +81,13 @@ public class DialogPopup : ContentControl
         AvaloniaProperty.Register<DialogPopup, object?>(nameof(HeaderActions));
 
     /// <summary>
+    /// 标题文字右侧的附加内容（设置页的顶部分栏页签）：和标题同一行、垂直居中，
+    /// 不跟正文滚；为空时整块不占位，不影响其他弹窗。
+    /// </summary>
+    public static readonly StyledProperty<object?> TitleAccessoryProperty =
+        AvaloniaProperty.Register<DialogPopup, object?>(nameof(TitleAccessory));
+
+    /// <summary>
     /// 标题与正文之间的常驻条（房间页签这类筛选）：不跟着正文滚，滚到哪都在。
     /// 为空时整行高度为 0，不影响其他弹窗。
     /// </summary>
@@ -181,6 +188,12 @@ public class DialogPopup : ContentControl
     {
         get => GetValue(HeaderActionsProperty);
         set => SetValue(HeaderActionsProperty, value);
+    }
+
+    public object? TitleAccessory
+    {
+        get => GetValue(TitleAccessoryProperty);
+        set => SetValue(TitleAccessoryProperty, value);
     }
 
     public object? SubHeader
@@ -450,6 +463,12 @@ public class DialogPopup : ContentControl
         _floatTransition = true;
         try
         {
+            // 搬窗前先把主窗挂起的布局队列冲干净：DeferredView 刚建好 / 内容刚变更时，
+            // 主窗的 LayoutManager 还排着这棵子树。直接摘走挂进新窗后，旧队列再到它时
+            // VisualRoot 已经换了窗，会抛 "wrong LayoutManager" 打断整轮布局，
+            // 窗口停在半排版的错位状态、按钮也点不动。
+            try { main.UpdateLayout(); } catch { /* 旧窗布局异常不能拦住搬窗 */ }
+
             var maxHeight = CardMaxHeight;
             try
             {
@@ -580,8 +599,14 @@ public class DialogPopup : ContentControl
         var parent = _floatParent;
         var contentOwner = _floatContentOwner;
         if (holder is null) return;
-        try { if (win is not null) win.SurfaceContent = null; }
-        catch { /* 小窗已先关闭 */ }
+        if (win is not null)
+        {
+            // 同理先把小窗挂起的布局队列冲干净，再把子树摘回主窗：
+            // 否则小窗旧 LayoutManager 里残留的节点换窗后会抛 "wrong LayoutManager"
+            try { win.UpdateLayout(); } catch { /* 小窗已关闭 / 未上屏 */ }
+            try { win.SurfaceContent = null; }
+            catch { /* 小窗已先关闭 */ }
+        }
         try
         {
             if (parent is not null && !parent.Children.Contains(holder))

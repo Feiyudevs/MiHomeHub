@@ -323,6 +323,12 @@ public partial class MainViewModel : ObservableObject
     /// <summary>摄像头云端告警来了播一声提示音；默认开，用户可自己关。</summary>
     [ObservableProperty] private bool _cameraAlertSound = AppSettingsStore.CameraAlertSound;
 
+    /// <summary>传感器告警来了播一声提示音；默认开，用户可自己关。</summary>
+    [ObservableProperty] private bool _sensorAlertSound = AppSettingsStore.SensorAlertSound;
+
+    /// <summary>水浸 / 烟雾 / 燃气传感器报警时弹提示；默认开，用户可自己关。</summary>
+    [ObservableProperty] private bool _sensorAlerts = AppSettingsStore.SensorAlerts;
+
     [ObservableProperty] private string _go2rtcBase = AppSettingsStore.Go2rtcBase;
 
     /// <summary>
@@ -600,6 +606,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     partial void OnCameraAlertSoundChanged(bool value) => AppSettingsStore.SetCameraAlertSound(value);
+    partial void OnSensorAlertsChanged(bool value) => AppSettingsStore.SetSensorAlerts(value);
+    partial void OnSensorAlertSoundChanged(bool value) => AppSettingsStore.SetSensorAlertSound(value);
 
     // ===== 自动化极客版：端口随设备类型走（独立网关 80，内置中枢的路由器 8086），只有 IP 需要确定 =====
 
@@ -853,8 +861,40 @@ public partial class MainViewModel : ObservableObject
         Log(on ? $"{device.Name} 已按每一路拆成独立卡片" : $"{device.Name} 已合并回一张设备卡");
     }
 
-    /// <summary>设置弹窗当前 Tab：0 通用 / 1 桌面组件 / 2 账户 / 3 关于。</summary>
+    /// <summary>设置弹窗当前 Tab：0 通用 / 1 设备 / 2 摄像头 / 3 外观 / 4 桌面组件 / 5 第三方 / 6 关于。</summary>
     [ObservableProperty] private int _settingsTab;
+
+    /// <summary>第三方与 3D Home 等开发入口是否可见：入口总开关关闭时一律显示，保持原来的行为。</summary>
+    [JsonIgnore]
+    public bool DeveloperEntriesVisible => !AppSettingsStore.DeveloperModeEntryEnabled || DeveloperMode;
+
+    /// <summary>关于页底部的「开发者」卡片：入口总开关打开且开发模式开启时才显示。</summary>
+    [JsonIgnore]
+    public bool ShowDeveloperCard => AppSettingsStore.DeveloperModeEntryEnabled && DeveloperMode;
+
+    /// <summary>设置页签在可见分栏里的位置：入口隐藏时「第三方」整栏一起隐藏，「关于」前移一格。</summary>
+    [JsonIgnore]
+    public int SettingsTabVisualIndex => SettingsTab == 6 && !DeveloperEntriesVisible ? 5 : SettingsTab;
+
+    partial void OnSettingsTabChanged(int value) => OnPropertyChanged(nameof(SettingsTabVisualIndex));
+
+    /// <summary>开发模式：关于页版本号连点 5 次开启，开启后才显示第三方、3D Home 等入口。</summary>
+    [ObservableProperty] private bool _developerMode = AppSettingsStore.DeveloperMode;
+
+    partial void OnDeveloperModeChanged(bool value)
+    {
+        AppSettingsStore.SetDeveloperMode(value);
+        // 关掉开发模式时如果正停在隐藏的「第三方」页，退回「关于」
+        if (!value && SettingsTab == 5 && !DeveloperEntriesVisible) SettingsTab = 6;
+        OnPropertyChanged(nameof(DeveloperEntriesVisible));
+        OnPropertyChanged(nameof(ShowDeveloperCard));
+        OnPropertyChanged(nameof(SettingsTabVisualIndex));
+        Log(value ? "已开启开发模式" : "已关闭开发模式");
+        HotkeyToast.Show(
+            "开发模式",
+            value ? "已显示第三方与 3D Home 入口" : "已隐藏第三方与 3D Home 入口",
+            value ? HotkeyToastKind.On : HotkeyToastKind.Off);
+    }
 
     /// <summary>写注册表失败回滚开关时置位，避免回滚本身又触发一次写入。</summary>
     private bool _revertingAutoStart;
@@ -1435,11 +1475,11 @@ public partial class MainViewModel : ObservableObject
     {
         var list = new List<OptionItem>
         {
-            new() { Label = "深色主题", Value = ThemeMode.Dark },
-            new() { Label = "浅色主题", Value = ThemeMode.Light },
+            new() { Label = "深色", Value = ThemeMode.Dark },
+            new() { Label = "浅色", Value = ThemeMode.Light },
         };
         if (GlassBrushScope.IsSupported)
-            list.Add(new OptionItem { Label = "毛玻璃主题", Value = ThemeMode.Glass });
+            list.Add(new OptionItem { Label = "毛玻璃", Value = ThemeMode.Glass });
         return list;
     }
 
@@ -1514,6 +1554,8 @@ public partial class MainViewModel : ObservableObject
         // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
         foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
         _auth = MijiaAuth.LoadOrEmpty();
+        // 画面源、云回看等共用组件统一使用这份内存会话，临时登录或未落盘的凭证也能用
+        MijiaAuth.SetLive(_auth);
         // 先把本机记住的账号铺进家庭浮层，再决定要不要自动登录
         ReloadAccounts();
         if (_auth.HasValidAuth())
@@ -1563,6 +1605,8 @@ public partial class MainViewModel : ObservableObject
         // 本机定时任务：装载 timers.json 并启动每秒调度（进程退出即停，界面有明示）
         RuntimeDiagnostics.Phase("vm.timers");
         InitTimers();
+        // 消息中心：订阅告警消息盒子，标题栏 / 托盘红点与列表跟着刷新
+        InitAlertInbox();
         // 水电燃气账单：装载账号与缓存快照，首次刷新由设置页按钮或用户手动触发
         RuntimeDiagnostics.Phase("vm.utilities");
         InitUtilities();
@@ -2929,6 +2973,9 @@ public partial class MainViewModel : ObservableObject
                 // 人体 / 人在传感器：有人无人的状态与照度，详情状态卡用
                 ApplySensorState(d, map);
 
+                // 水浸 / 烟雾 / 燃气：由正常转为报警时弹提醒
+                ApplySafetyAlerts(d, map);
+
                 // 瞬时功率：规格里有 electric-power 的设备（插座、空调、浴霸……）都回读，
                 // 首页用电卡按它求和；跟卡片副标题上勾没勾「功率」无关
                 if (ApplyPowerReading(d, map)) changed = true;
@@ -3684,6 +3731,8 @@ public partial class MainViewModel : ObservableObject
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
                         foreach (var d in g) d.Icon = bmp;
+                        // 自动化卡片的设备图标链跟着换成真机图
+                        RefreshAutomationIconChains();
                         // 编辑弹窗开着时同步刷新卡片图标（打开时可能还没取到产品图）
                         if (IsHotkeyEditorOpen) RefreshDraftStepDetails();
                     });
@@ -3773,6 +3822,41 @@ public partial class MainViewModel : ObservableObject
             AutomationItems.Add(SceneCardItem.Wrap(s, i++));
 
         RebuildAutomationMeta();
+        RefreshAutomationIconChains();
+    }
+
+    /// <summary>
+    /// 自动化卡片下方的设备图标链：触发设备 → 动作设备（米家同款表达）。
+    /// 设备真机图异步回填后再刷一遍，刚上屏时先用线性图标占位。
+    /// </summary>
+    private void RefreshAutomationIconChains()
+    {
+        var byDid = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+        var byName = new Dictionary<string, MijiaDevice>(StringComparer.Ordinal);
+        foreach (var device in _allDevices)
+        {
+            if (!string.IsNullOrEmpty(device.Did))
+            {
+                byDid[device.Did] = device;
+                var dot = device.Did.LastIndexOf(".s", StringComparison.Ordinal);
+                if (dot > 0) byDid.TryAdd(device.Did[..dot], device);
+            }
+            if (!string.IsNullOrEmpty(device.Name)) byName.TryAdd(device.Name, device);
+        }
+
+        MijiaDevice? Find(string? did, string? name)
+        {
+            if (!string.IsNullOrWhiteSpace(did))
+            {
+                if (byDid.TryGetValue(did, out var hit)) return hit;
+                var dot = did.LastIndexOf(".s", StringComparison.Ordinal);
+                if (dot > 0 && byDid.TryGetValue(did[..dot], out var parent)) return parent;
+            }
+            return !string.IsNullOrWhiteSpace(name) && byName.TryGetValue(name, out var byN) ? byN : null;
+        }
+
+        foreach (var card in AutomationItems) card.RebuildIconChain(Find);
+        foreach (var card in DrawerAutomations) card.RebuildIconChain(Find);
     }
 
     /// <summary>
@@ -3859,6 +3943,9 @@ public partial class MainViewModel : ObservableObject
                 (r.Scene.IsAutomation ? DrawerAutomations : DrawerScenes).Add(card);
             }
         }
+        // 图标链要在卡片都上屏之后再刷：DrawerAutomations 是刚刚才填的
+        RefreshAutomationIconChains();
+
         OnPropertyChanged(nameof(HasDrawerScenes));
         OnPropertyChanged(nameof(HasDrawerSceneGroup));
         OnPropertyChanged(nameof(HasDrawerAutomationGroup));
@@ -4891,6 +4978,19 @@ public partial class MainViewModel : ObservableObject
         && device.GroupMembers.Count > 0;
 
     /// <summary>
+    /// 桌面「全屋灯光分区」的灯光卡来源：与全屋灯光弹窗同一口径
+    /// （真灯 + 手动标成灯具的开关 + 绑灯的按键，再补上该露出来的灯组成员），亮着的排前面。
+    /// </summary>
+    public List<MijiaDevice> BuildLightZoneDevices()
+    {
+        var pool = _cardDevices.Where(d => !d.IsHidden);
+        var members = GroupMemberLightRows();
+        return OrderDevices(pool.Where(d => d.IsLightLike || d.IsBoundLightKey).Concat(members))
+            .OrderBy(d => d.IsOnline && d.LitLightUnits > 0 ? 0 : 1)
+            .ToList();
+    }
+
+    /// <summary>
     /// 同步统计卡弹窗的清单（弹窗开着时轮询与开关动作都会走到这里，设备状态变了列表跟着变）。
     /// 同实例同顺序时不重建：Clear+Add 会让每张卡重新绑定并重排文字，
     /// 而重排在字体缓存里只增不减，每轮刷新整批重建会把内存一直顶上去。
@@ -5368,25 +5468,48 @@ public partial class MainViewModel : ObservableObject
     /// </summary>
     private async Task SetStatDevicesAsync(IReadOnlyList<MijiaDevice> scope, bool on)
     {
-        var lights = _statListKind == StatListKind.Lights;
+        if (_statListKind == StatListKind.Lights)
+        {
+            await SetLightsBatchAsync(scope, on);
+            return;
+        }
+
         var targets = new List<MijiaDevice>();
         foreach (var device in scope)
         {
             if (!device.IsOnline) continue;
-            var wanted = lights
-                ? on ? device.IsLightLike && device.LightUnitCount > device.LitLightUnits : IsLitLightCard(device)
-                : on ? !device.IsOn : device.IsOn;
+            var wanted = on ? !device.IsOn : device.IsOn;
             if (wanted) targets.Add(device);
         }
 
         foreach (var device in targets)
         {
-            if (!lights)
-            {
-                if (on) await TurnOnDeviceAsync(device);
-                else await TurnOffDeviceAsync(device);
-            }
-            else if (on) await TurnOnLightAsync(device);
+            if (on) await TurnOnDeviceAsync(device);
+            else await TurnOffDeviceAsync(device);
+        }
+    }
+
+    /// <summary>桌面全屋灯光分区的「全开 / 全关」：与全屋灯光弹窗同一套判定与串行下发。</summary>
+    public Task SetZoneLightsAsync(IReadOnlyList<MijiaDevice> scope, bool on)
+        => SetLightsBatchAsync(scope, on);
+
+    /// <summary>
+    /// 灯光批量下发：只动在线且确实需要改的灯（悬停提示的盏数与这里同一口径），
+    /// 多键面板只开 / 关标了灯的键，绑了真实灯的按键按被绑定灯的状态走。
+    /// </summary>
+    private async Task SetLightsBatchAsync(IReadOnlyList<MijiaDevice> scope, bool on)
+    {
+        var targets = new List<MijiaDevice>();
+        foreach (var device in scope)
+        {
+            if (!device.IsOnline) continue;
+            var wanted = on ? device.IsLightLike && device.LightUnitCount > device.LitLightUnits : IsLitLightCard(device);
+            if (wanted) targets.Add(device);
+        }
+
+        foreach (var device in targets)
+        {
+            if (on) await TurnOnLightAsync(device);
             else await TurnOffLightAsync(device);
         }
     }

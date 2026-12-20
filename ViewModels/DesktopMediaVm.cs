@@ -35,7 +35,7 @@ public partial class DesktopMediaVm : DesktopZoneVm
 
     protected override string DangerConfirmText => "确认关闭？";
 
-    /// <summary>媒体分区与设备 / 空调 / 监控统一 400 宽（<see cref="DesktopCardSize.BigWidth"/>），高度按内容自适应。</summary>
+    /// <summary>媒体分区与设备 / 空调 / 监控统一 440 宽（<see cref="DesktopCardSize.BigWidth"/>），高度按内容自适应。</summary>
     public override double DefaultWidthDip => DesktopCardSize.BigWidth;
 
     public override string EmptyHint => "家里没有可控制的小爱音箱";

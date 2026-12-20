@@ -85,6 +85,13 @@
     <Style Selector="Button.MItem:pointerover Path.MIc">
         <Setter Property="Stroke" Value="#E0FFFFFF" />
     </Style>
+    <!-- 分组小标题：长菜单按类别分段，字号比菜单项小一档、颜色弱一档，只作分隔不抢视线 -->
+    <Style Selector="TextBlock.MenuSection">
+        <Setter Property="FontSize" Value="10" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="#7AFFFFFF" />
+        <Setter Property="Margin" Value="9,6,8,2" />
+    </Style>
     <!-- 行尾房间标注：弱一档的淡紫，悬停跟着整行走 -->
     <Style Selector="Button.MItem TextBlock.MItemRoom">
         <Setter Property="FontSize" Value="10.5" />

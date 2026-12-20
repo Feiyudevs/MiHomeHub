@@ -347,28 +347,46 @@ public sealed class StateGridWebChannel
 
         var digest = Md5HexUpper(password);
 
-        var plain = await PostEnvelopeAsync(LoginApi, BuildLoginBody(session.Account, digest, withAnswer: false),
-            session, wrap: true, ct).ConfigureAwait(false);
-        var code = StateGridFields.Text(plain, "code");
-        var biz = StateGridFields.Payload(plain);
-        if (string.IsNullOrWhiteSpace(StateGridFields.Text(biz, "token")))
+        JsonElement plain;
+        string code;
+        JsonElement? biz;
+        string token;
+        var retriedTimeout = false;
+        while (true)
         {
-            // 空手那一发可能回站点挑战（RK1003 等）：补上题目答案再发一次
-            if (code is "RK1003" or "RK007" or "RK008")
+            plain = await PostEnvelopeAsync(LoginApi, BuildLoginBody(session.Account, digest, withAnswer: false),
+                session, wrap: true, ct).ConfigureAwait(false);
+            code = StateGridFields.Text(plain, "code");
+            biz = StateGridFields.Payload(plain);
+            token = StateGridFields.Text(biz, "token");
+            if (string.IsNullOrWhiteSpace(token) && code is "RK1003" or "RK007" or "RK008")
             {
+                // 空手那一发可能回站点挑战（RK1003 等）：补上题目答案再发一次
                 plain = await PostEnvelopeAsync(LoginApi, BuildLoginBody(session.Account, digest, withAnswer: true),
                     session, wrap: true, ct).ConfigureAwait(false);
                 code = StateGridFields.Text(plain, "code");
                 biz = StateGridFields.Payload(plain);
+                token = StateGridFields.Text(biz, "token");
             }
+
+            // 95598 网关偶发上游连接超时（code=11401 / 网络连接超时 RK001），隔一下重发一次
+            if (string.IsNullOrWhiteSpace(token) && !retriedTimeout
+                && IsGatewayTimeout(code, StateGridFields.Message(plain)))
+            {
+                retriedTimeout = true;
+                await Task.Delay(TimeSpan.FromMilliseconds(900), ct).ConfigureAwait(false);
+                continue;
+            }
+            break;
         }
 
-        var token = StateGridFields.Text(biz, "token");
         if (string.IsNullOrWhiteSpace(token))
         {
             var message = StateGridFields.Message(plain);
             if (code == "RK001")
                 throw new UtilityAuthException("国家电网登录被限流（RK001），请稍后再试或明天再试");
+            if (IsGatewayTimeout(code, message))
+                throw new UtilityTransientException("国家电网登录服务响应超时，请稍后重试");
             if (code is "-200" or "-201")
                 throw new UtilityAuthException("国家电网登录已失效，请重新登录");
             throw new UtilityAuthException($"国家电网登录失败（code={code}）：{(message.Length > 0 ? message : "账号或密码不正确，或站点要求额外验证")}");
@@ -726,10 +744,20 @@ public sealed class StateGridWebChannel
         }
     }
 
+    /// <summary>95598 网关把上游超时包成 code=11401、message 带「网络连接超时 (RK001)」，属于临时故障可重试。</summary>
+    private static bool IsGatewayTimeout(string code, string message)
+    {
+        if (code == "11401") return true;
+        return message.Contains("网络连接超时", StringComparison.Ordinal)
+               || message.Contains("RK001", StringComparison.Ordinal);
+    }
+
     private static UtilityProviderException Classify(string code, string message, string fallback)
     {
         if (code == "RK001")
             return new UtilityAuthException("国家电网登录被限流（RK001），请稍后再试或明天再试");
+        if (IsGatewayTimeout(code, message))
+            return new UtilityTransientException("国家电网接口响应超时，请稍后重试");
         if (code is "-200" or "-201")
             return new UtilityAuthException($"国家电网登录已失效（code={code}），请重新登录");
         if (string.IsNullOrWhiteSpace(code))
@@ -1142,34 +1170,52 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
 
         var readings = new List<MeterReading>();
         var bills = new List<UtilityBill>();
+        var dailyUsages = new List<UtilityDailyUsage>();
         double? currentBill = null;
         double? yearUsage = null;
         var offset = TimeSpan.Zero;
 
-        // 近 30 天日用电量（接口给到约 40 天，我们只要最近 30 行）
+        // 上月 + 本月的日用电量：月历可翻看上一月，本机没记录的日子留空
         if (scope.IncludeReadings)
         {
-            try
+            var thisMonth = new DateOnly(today.Year, today.Month, 1);
+            var seenDays = new HashSet<DateOnly>();
+            var dailyByDate = new Dictionary<DateOnly, double>();
+            foreach (var month in new[] { thisMonth.AddMonths(-1), thisMonth })
             {
-                var end = today.AddDays(-1);
-                var start = end.AddDays(-29);
-                var dailyResp = await _channel.CallAsync(state, StateGridProtocol.DailyApi,
-                    StateGridProtocol.DailyPayload(state, user, end.Year, start, end), ct).ConfigureAwait(false);
-                foreach (var row in StateGridProtocol.ParseDailyUsage(dailyResp)
-                             .OrderByDescending(r => r.Date).Take(30))
+                var start = month;
+                var monthEnd = month.AddMonths(1).AddDays(-1);
+                var end = monthEnd >= today ? today.AddDays(-1) : monthEnd;
+                if (end < start) continue;
+                try
                 {
-                    readings.Add(new MeterReading(account.AccountNo + ":day",
-                        new DateTimeOffset(row.Date.ToDateTime(TimeOnly.MinValue), offset),
-                        Math.Round(row.Kwh, 2), "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+                    var dailyResp = await _channel.CallAsync(state, StateGridProtocol.DailyApi,
+                        StateGridProtocol.DailyPayload(state, user, start.Year, start, end), ct).ConfigureAwait(false);
+                    foreach (var row in StateGridProtocol.ParseDailyUsage(dailyResp))
+                    {
+                        if (!seenDays.Add(row.Date)) continue;
+                        var kwh = Math.Round(row.Kwh, 2);
+                        dailyByDate[row.Date] = kwh;
+                        readings.Add(new MeterReading(account.AccountNo + ":day",
+                            new DateTimeOffset(row.Date.ToDateTime(TimeOnly.MinValue), offset),
+                            kwh, "kWh", ReadingKind.Energy, ReadingAggregation.Total));
+                    }
+                }
+                catch (UtilityProviderException)
+                {
+                    // 日用电是补充字段：某个月失败不拖累余额、另一月与月度账单
                 }
             }
-            catch (UtilityProviderException)
-            {
-                // 日用电是补充字段：失败不拖累余额与月度账单
-            }
+            dailyUsages = dailyByDate.OrderBy(kv => kv.Key)
+                .Select(kv => new UtilityDailyUsage(kv.Key, kv.Value))
+                .ToList();
         }
 
         // 年度逐月账单
+        string? currentBillPeriod = null;
+        ElectricityTariff? tariff = null;
+        var pricedPeriod = "";
+        double? pricedUnit = null;
         if (scope.IncludeBills)
         {
             try
@@ -1188,6 +1234,13 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
                         null, false, null, null, null,
                         month.Usage is { } used ? $"用电量 {used:0.##} kWh" : null));
 
+                    if (month.Cost is { } cost && month.Usage is { } usedMonth && cost > 0 && usedMonth > 0
+                        && string.CompareOrdinal(period, pricedPeriod) > 0)
+                    {
+                        pricedPeriod = period;
+                        pricedUnit = Math.Round(cost / usedMonth, 4);
+                    }
+
                     if (scope.IncludeReadings && month.Usage is { } usage)
                     {
                         readings.Add(new MeterReading(account.AccountNo + ":month",
@@ -1197,8 +1250,10 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
                     }
                 }
 
-                currentBill = bills.OrderByDescending(b => b.Period, StringComparer.Ordinal)
-                    .Select(b => (double?)b.Amount).FirstOrDefault();
+                var latestBill = bills.OrderByDescending(b => b.Period, StringComparer.Ordinal).FirstOrDefault();
+                currentBill = latestBill?.Amount;
+                currentBillPeriod = latestBill?.Period;
+                if (pricedUnit is { } unit) tariff = new ElectricityTariff(AveragePrice: unit);
             }
             catch (UtilityProviderException)
             {
@@ -1209,6 +1264,7 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
         var noteParts = new List<string> { "国网 95598 网页接口" };
         if (user.Name.Length > 0) noteParts.Add(user.Name);
         if (yearUsage is { } total) noteParts.Add($"本年累计 {total:0.##} kWh");
+        if (tariff?.AveragePrice is { } avgPrice) noteParts.Add($"综合电价约 {avgPrice:0.####} 元/度");
 
         return new ProviderSnapshot(
             account.Id, ProviderId, now,
@@ -1216,6 +1272,9 @@ public sealed class StateGridUtilityProvider : IUtilityProvider
             DueDate: null,
             LastPaymentDate: null, LastPaymentAmount: null,
             readings, bills, Array.Empty<UtilityPayment>(),
-            string.Join(" · ", noteParts));
+            string.Join(" · ", noteParts),
+            dailyUsages,
+            currentBillPeriod,
+            tariff);
     }
 }

@@ -352,7 +352,7 @@ export class QuickPanel {
 
     // 多选功能键（浴霸）
     if (c.Functions && c.Functions.length > 0) {
-      const wrap = make('div', 'quick-chips quick-funcs');
+      const wrap = make('div', 'quick-chips quick-funcs inline');
       const label = make('span', 'quick-label');
       label.textContent = '功能';
       const row = make('div', 'quick-chip-row');
@@ -422,7 +422,7 @@ export class QuickPanel {
 
     // 选项 Chip：模式 / 风速档位
     for (const chips of c.Chips ?? []) {
-      const wrap = make('div', `quick-chips${off ? ' dim' : ''}`);
+      const wrap = make('div', `quick-chips inline${off ? ' dim' : ''}`);
       const label = make('span', 'quick-label');
       label.textContent = chips.Label;
       const row = make('div', 'quick-chip-row');
@@ -457,6 +457,19 @@ export class QuickPanel {
     }
 
     if (body.childElementCount > 0) this.el.appendChild(body);
+
+    // 选项组先按「标题左、选项右」同一行排；量一下发现选项换了行就退回上下排（标题占满一行宽度）
+    body.querySelectorAll<HTMLElement>('.quick-chips.inline').forEach((wrap) => {
+      const row = wrap.querySelector<HTMLElement>('.quick-chip-row');
+      if (!row || row.children.length < 2) return;
+      const top = row.children[0].getBoundingClientRect().top;
+      for (let i = 1; i < row.children.length; i++) {
+        if (Math.abs(row.children[i].getBoundingClientRect().top - top) > 1) {
+          wrap.classList.remove('inline');
+          break;
+        }
+      }
+    });
 
     const note = this.noteText(c);
     if (note) {

@@ -32,6 +32,8 @@ public class MijiaScene
     [JsonConverter(typeof(LenientStringConverter))]
     public string RoomId { get; set; } = "0";
 
+    /// <summary>米家给手动场景配的模板图标（GetSimpleSceneList 才有，204px PNG）；自动化一般不带。</summary>
+    [JsonPropertyName("icon_url")] public string IconUrl { get; set; } = "";
     [JsonPropertyName("create_time")] public string CreateTime { get; set; } = "";
     [JsonPropertyName("update_time")] public string UpdateTime { get; set; } = "";
 
