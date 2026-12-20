@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -43,6 +44,56 @@ internal static class VolcAsrProtocol
 
     /// <summary>每次会话换个 uid，避免服务端按 uid 判重。</summary>
     public static string FreshUid() => "mihomehub-" + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>
+    /// 握手头：资源 id、请求 / 连接 id，鉴权只走 X-Api-Key（Access Token）。
+    /// 豆包流式不认 AppID：多传 X-Api-App-Key / X-Api-Access-Key 反而会连不通。
+    /// </summary>
+    public static void ApplyHeaders(ClientWebSocket ws, SpeechConfig config)
+    {
+        var requestId = Guid.NewGuid().ToString();
+        var options = ws.Options;
+        options.SetRequestHeader("X-Api-Resource-Id", config.ResourceId);
+        options.SetRequestHeader("X-Api-Request-Id", requestId);
+        options.SetRequestHeader("X-Api-Connect-Id", requestId);
+        options.SetRequestHeader("X-Api-Sequence", "-1");
+        options.SetRequestHeader("X-Api-Key", config.Token);
+    }
+
+    /// <summary>会话首包：声明 16k / 16bit / 单声道 PCM，要整句与标点。</summary>
+    public static string BuildStartRequest() => new JsonObject
+    {
+        ["user"] = new JsonObject { ["uid"] = FreshUid() },
+        ["audio"] = new JsonObject
+        {
+            ["format"] = "pcm",
+            ["codec"] = "raw",
+            ["rate"] = 16000,
+            ["bits"] = 16,
+            ["channel"] = 1,
+        },
+        ["request"] = new JsonObject
+        {
+            ["model_name"] = "bigmodel",
+            ["enable_itn"] = true,
+            ["enable_punc"] = true,
+            ["enable_ddc"] = true,
+            ["show_utterances"] = true,
+            ["result_type"] = "full",
+            ["enable_nonstream"] = false,
+        },
+    }.ToJsonString();
+
+    /// <summary>错误码翻译成用户看得懂的一句话。</summary>
+    public static string FriendlyError(int code, string message) => code switch
+    {
+        45000001 => "识别参数有误（45000001）",
+        45000002 => "没有收到有效音频（45000002）",
+        45000081 => "音频包超时（45000081）",
+        55000031 => "云识别忙，稍后再试",
+        40000003 => "鉴权失败：检查 Access Token 是否正确",
+        _ => message.Length > 0 ? $"云识别错误 {code}：{message}" : $"云识别错误 {code}",
+    };
 
     public static byte[] FullClientRequest(string json) =>
         Frame(TypeFullClient, FlagNoSequence, SerializationJson, CompressionNone, null,

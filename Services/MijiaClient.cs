@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -970,14 +971,69 @@ public class MijiaClient : IDisposable
         Action<System.Text.Json.Nodes.JsonObject>? mutate = null,
         System.Text.Json.Nodes.JsonObject? before = null)
     {
-        var body = BuildEditPayload(scene);
-        mutate?.Invoke(body);
-        var previous = before ?? scene.Raw;
-        var id = await PostEditAsync(body, scene.SceneId);
+        // 同一条场景不允许并发写：连点保存 / 手动与 AI 同时改，第二次直接拦下，避免互相覆盖
+        var lockKey = $"{scene.HomeId}|{scene.SceneId}";
+        if (!SavingScenes.TryAdd(lockKey, 0))
+            throw new Exception("这条场景正在保存中，请稍候再试");
+        try
+        {
+            var body = BuildEditPayload(scene);
+            mutate?.Invoke(body);
+            var previous = before ?? scene.Raw;
+            var id = await PostEditAsync(body, scene.SceneId);
 
-        // 存成功才记：失败时场景没变，记下来反而会让「退回上一版」退回同一个内容
-        if (previous is not null) SceneVersionStore.Capture(scene, previous, body, "保存");
-        return id;
+            // 存成功才记：失败时场景没变，记下来反而会让「退回上一版」退回同一个内容
+            if (previous is not null) SceneVersionStore.Capture(scene, previous, body, "保存");
+            return id;
+        }
+        finally
+        {
+            SavingScenes.TryRemove(lockKey, out _);
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, byte> SavingScenes = new();
+
+    /// <summary>
+    /// 从云端重新读一条场景 / 自动化的原始报文（GetSceneList 为准，缺了再退回简化列表）。
+    /// 保存前做冲突检测、保存后做回读比对用；读不到返回 null。
+    /// </summary>
+    public async Task<System.Text.Json.Nodes.JsonObject?> GetSceneRawFromCloudAsync(string homeId, string sceneId)
+    {
+        if (string.IsNullOrEmpty(sceneId)) return null;
+        var home = _homes.FirstOrDefault(h => h.Id == homeId)
+                   ?? (await GetHomesAsync().ConfigureAwait(false)).FirstOrDefault(h => h.Id == homeId);
+        if (home is null) return null;
+
+        var full = await TryRawAsync(SceneFullListUri, new
+        {
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+        }).ConfigureAwait(false);
+        var hit = FindRawScene(full, "scene_info_list", sceneId);
+        if (hit is not null) return hit;
+
+        var simple = await TryRawAsync(SceneListUri, new
+        {
+            app_version = SceneAppVersion, get_type = 2, home_id = home.Id, owner_uid = home.Uid
+        }).ConfigureAwait(false);
+        return FindRawScene(simple, "manual_scene_info_list", sceneId)
+               ?? FindRawScene(simple, "auto_scene_info_list", sceneId);
+    }
+
+    private static System.Text.Json.Nodes.JsonObject? FindRawScene(JsonElement? raw, string arrayName, string sceneId)
+    {
+        var result = Unwrap(raw);
+        if (result is not { ValueKind: JsonValueKind.Object } obj) return null;
+        if (!obj.TryGetProperty(arrayName, out var arr) || arr.ValueKind != JsonValueKind.Array) return null;
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            if (!el.TryGetProperty("scene_id", out var sid)) continue;
+            if (!string.Equals(sid.ToString(), sceneId, StringComparison.Ordinal)) continue;
+            try { return System.Text.Json.Nodes.JsonNode.Parse(el.GetRawText()) as System.Text.Json.Nodes.JsonObject; }
+            catch { return null; }
+        }
+        return null;
     }
 
     /// <summary>
@@ -1060,8 +1116,15 @@ public class MijiaClient : IDisposable
     private async Task<string> PostEditAsync(System.Text.Json.Nodes.JsonObject body, string fallbackId)
     {
         var r = await RequestAsync(SceneEditUri, body);
-        if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("scene_id", out var sid))
-            return sid.ToString();
+        if (r.ValueKind == JsonValueKind.Object)
+        {
+            if (r.TryGetProperty("scene_id", out var sid) && !string.IsNullOrEmpty(sid.ToString()) && sid.ToString() != "0")
+                return sid.ToString();
+            // 部分网关把结果再包一层 data
+            if (r.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+                && data.TryGetProperty("scene_id", out var sid2) && !string.IsNullOrEmpty(sid2.ToString()))
+                return sid2.ToString();
+        }
         return fallbackId;
     }
 

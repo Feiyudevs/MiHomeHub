@@ -80,7 +80,7 @@ public sealed class VolcAsrSession : IDisposable
         if (!OperatingSystem.IsWindows())
             throw new SpeechException("语音输入目前只支持 Windows");
         if (!_config.IsConfigured)
-            throw new SpeechException("语音识别还没配：设置 → AI → 语音识别里填 AppID 与 Access Token");
+            throw new SpeechException("语音识别还没配：设置 → AI → 语音识别里填 Access Token");
         if (Interlocked.CompareExchange(ref _active, 1, 0) != 0)
             throw new SpeechException("麦克风正在被另一处使用，先结束上一段");
 
@@ -161,47 +161,9 @@ public sealed class VolcAsrSession : IDisposable
         _sendLock.Dispose();
     }
 
-    private void ApplyHeaders()
-    {
-        var requestId = Guid.NewGuid().ToString();
-        var options = _ws.Options;
-        options.SetRequestHeader("X-Api-Resource-Id", _config.ResourceId);
-        options.SetRequestHeader("X-Api-Request-Id", requestId);
-        options.SetRequestHeader("X-Api-Connect-Id", requestId);
-        options.SetRequestHeader("X-Api-Sequence", "-1");
-        if (_config.AppId.Length > 0)
-        {
-            options.SetRequestHeader("X-Api-App-Key", _config.AppId);
-            options.SetRequestHeader("X-Api-Access-Key", _config.Token);
-        }
-        else
-        {
-            options.SetRequestHeader("X-Api-Key", _config.Token);
-        }
-    }
+    private void ApplyHeaders() => VolcAsrProtocol.ApplyHeaders(_ws, _config);
 
-    private string BuildStartRequest() => new JsonObject
-    {
-        ["user"] = new JsonObject { ["uid"] = VolcAsrProtocol.FreshUid() },
-        ["audio"] = new JsonObject
-        {
-            ["format"] = "pcm",
-            ["codec"] = "raw",
-            ["rate"] = SampleRate,
-            ["bits"] = 16,
-            ["channel"] = 1,
-        },
-        ["request"] = new JsonObject
-        {
-            ["model_name"] = "bigmodel",
-            ["enable_itn"] = true,
-            ["enable_punc"] = true,
-            ["enable_ddc"] = true,
-            ["show_utterances"] = true,
-            ["result_type"] = "full",
-            ["enable_nonstream"] = false,
-        },
-    }.ToJsonString();
+    private string BuildStartRequest() => VolcAsrProtocol.BuildStartRequest();
 
     private void StartMicrophone()
     {
@@ -334,7 +296,7 @@ public sealed class VolcAsrSession : IDisposable
         if (frame.Type == VolcAsrProtocol.TypeError)
         {
             _done.TrySetResult(FullText());
-            Failed?.Invoke(FriendlyError(frame.ErrorCode, frame.ErrorMessage));
+            Failed?.Invoke(VolcAsrProtocol.FriendlyError(frame.ErrorCode, frame.ErrorMessage));
             _ = StopAfterErrorAsync();
             return;
         }
@@ -386,16 +348,6 @@ public sealed class VolcAsrSession : IDisposable
         if (Interlocked.Exchange(ref _completionRaised, 1) != 0) return;
         Completed?.Invoke(string.IsNullOrWhiteSpace(text) ? null : text);
     }
-
-    private static string FriendlyError(int code, string message) => code switch
-    {
-        45000001 => "识别参数有误（45000001）",
-        45000002 => "没有收到有效音频（45000002）",
-        45000081 => "音频包超时（45000081）",
-        55000031 => "云识别忙，稍后再试",
-        40000003 => "鉴权失败：检查 AppID 与 Access Token 是否匹配",
-        _ => message.Length > 0 ? $"云识别错误 {code}：{message}" : $"云识别错误 {code}",
-    };
 
     private async Task SendAsync(byte[] payload)
     {

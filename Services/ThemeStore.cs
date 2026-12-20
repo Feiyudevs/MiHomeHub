@@ -116,17 +116,6 @@ public static class ThemeStore
         };
         var payload = JsonSerializer.Serialize(new { theme, accent = AccentHex });
         // 写盘出 UI 线程；进程被强杀时可能丢最后一次偏好，可接受
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写入失败不影响本次运行
-            }
-        });
+        _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }
 }

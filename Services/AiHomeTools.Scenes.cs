@@ -22,7 +22,23 @@ namespace MiHomeHub.Services;
 public static partial class AiHomeTools
 {
     /// <summary>米家场景名的长度上限；再长在列表里也显示不全。</summary>
-    private const int MaxSceneNameLength = 24;
+    internal const int MaxSceneNameLength = 24;
+
+    /// <summary>
+    /// 确认卡上改过的方案名是否可用：空、超长、与已有场景 / 自动化重名、与同批创建的其它方案重名都拦下。
+    /// 可用返回空串；纯函数，确认卡每次输入变化都调。
+    /// </summary>
+    public static string ValidatePlanName(
+        string? name, IReadOnlyList<string> existingNames, IReadOnlyList<string> otherNewNames)
+    {
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length == 0) return "名称不能为空";
+        if (trimmed.Length > MaxSceneNameLength) return $"最多 {MaxSceneNameLength} 个字";
+        var key = Clean(trimmed);
+        if (existingNames.Any(n => Clean(n) == key)) return "已经有同名的场景 / 自动化了";
+        if (otherNewNames.Any(n => Clean(n) == key)) return "和其他要创建的方案重名";
+        return "";
+    }
 
     private static async Task<AiWritePlan> PlanSceneWriteAsync(
         AiToolCall call, JsonObject args, AiToolContext ctx, MijiaClient client)
@@ -64,69 +80,209 @@ public static partial class AiHomeTools
                 $"用户提到的「{string.Join("」「", dropped)}」没有出现在 actions 里。"
                 + "被点名的每台设备都必须各有一条动作，一台都不能漏；先用 get_device_controls 查清可写属性，补全后再调用。");
 
-        JsonObject? triggerNode = null;
+        JsonArray? triggerNodes = null;
+        var triggerTexts = new List<string>();
         var triggerText = automation ? "" : "手动触发";
         if (automation)
         {
-            var (node, text, error) = await BuildTriggerNodeAsync(args["trigger"] as JsonObject, ctx, client);
+            var (nodes, texts, error) = await BuildTriggerNodesAsync(args["trigger"], ctx, client).ConfigureAwait(false);
             if (error is not null) return AiWritePlan.Fail(call, $"自动化「{name}」", error);
-            triggerNode = node;
-            triggerText = text ?? "";
+            triggerNodes = new JsonArray(nodes.Select(n => (JsonNode?)n.DeepClone()).ToArray());
+            triggerTexts = texts;
+            triggerText = string.Join(" 或 ", texts);
         }
 
-        var title = $"{kind}「{name}」 · {string.Join("；", actionTexts)}";
-        if (automation) title = $"{kind}「{name}」 · {triggerText} → {string.Join("；", actionTexts)}";
+        // 状态条件 / 否则分支 / 生效时段：只有自动化有；手动场景传了直接拒绝，别悄悄丢掉
+        var conditionsArg = args["conditions"] as JsonArray;
+        var conditionModeRaw = ReadString(args, "condition_mode").Trim().ToLowerInvariant();
+        var elseArg = args["else_actions"] as JsonArray;
+        var activeWindowArg = args["active_window"];
+        if (!automation && (conditionsArg is { Count: > 0 } || elseArg is { Count: > 0 }
+                            || activeWindowArg is not null || conditionModeRaw.Length > 0))
+            return AiWritePlan.Fail(call, $"{kind}「{name}」",
+                "手动场景没有状态条件、否则分支和生效时段（这些只有自动化能用）；把这几个字段去掉再建");
+
+        if (conditionModeRaw.Length > 0 && !IsKnownConditionMode(conditionModeRaw))
+            return AiWritePlan.Fail(call, $"自动化「{name}」", "condition_mode 只支持 all（全部满足）或 any（任一满足）");
+        var anyMode = IsAnyConditionMode(conditionModeRaw);
+
+        var (condNodes, condTexts, condError) = await BuildConditionNodesAsync(conditionsArg, ctx, client).ConfigureAwait(false);
+        if (condError is not null) return AiWritePlan.Fail(call, $"自动化「{name}」", condError);
+        if ((elseArg is { Count: > 0 } || conditionModeRaw.Length > 0) && condNodes.Count == 0)
+            return AiWritePlan.Fail(call, $"自动化「{name}」", "要写否则分支或条件组合，conditions 至少给一条状态条件");
+
+        List<JsonObject> elseNodes = new();
+        List<string> elseTexts = new();
+        if (elseArg is { Count: > 0 })
+        {
+            var (en, et, ee) = await BuildActionNodesAsync(elseArg, ctx, client).ConfigureAwait(false);
+            if (ee is not null) return AiWritePlan.Fail(call, $"自动化「{name}」", "否则分支：" + ee);
+            elseNodes = en; elseTexts = et;
+        }
+
+        JsonObject? timeWindow = null;
+        var activeWindowText = "";
+        var clearWindow = false;
+        if (automation && activeWindowArg is not null)
+        {
+            if (IsFalseFlag(activeWindowArg)) clearWindow = true;
+            else
+            {
+                var (tw, twText, twError) = BuildActiveWindow(activeWindowArg);
+                if (twError is not null) return AiWritePlan.Fail(call, $"自动化「{name}」", twError);
+                timeWindow = tw; activeWindowText = twText ?? "";
+            }
+        }
+
+        SceneDraftFactory.ManualSceneSettings? manualSettings = null;
+        if (args["settings"] is not null)
+        {
+            if (automation)
+                return AiWritePlan.Fail(call, $"自动化「{name}」", "settings（别名 / 显示位置 / 通知 / 图标）只支持手动场景");
+            var homeForSettings = await ResolveHomeAsync(client, ctx.Snapshot.HomeId).ConfigureAwait(false);
+            var (parsed, settingsError) = ParseManualSettings(args["settings"], homeForSettings);
+            if (settingsError is not null) return AiWritePlan.Fail(call, $"{kind}「{name}」", settingsError);
+            manualSettings = parsed;
+        }
+
+        // 确认卡上用户可能改方案名：闭包里统一读 currentName，Rename 在点「创建」前把它换掉
+        var currentName = name;
+        var detailParts = new List<string>();
+        if (automation)
+        {
+            detailParts.Add(triggerText);
+            if (condTexts.Count > 0)
+                detailParts.Add((anyMode ? "任一条件：" : "并满足：") + string.Join("，", condTexts));
+            if (activeWindowText.Length > 0) detailParts.Add("生效时段 " + activeWindowText);
+        }
+        detailParts.Add(string.Join("；", actionTexts));
+        if (elseTexts.Count > 0) detailParts.Add("否则 " + string.Join("；", elseTexts));
+        if (manualSettings is not null) detailParts.Add("含手动场景设置");
+        var detail = string.Join(" → ", detailParts);
+        var title = $"{kind}「{name}」 · {detail}";
 
         return new AiWritePlan(call, title, null, async _ =>
         {
             try
             {
                 var home = await ResolveHomeAsync(client, ctx.Snapshot.HomeId);
-                var scene = SceneDraftFactory.CreateBlank(home, automation, name);
+                var scene = SceneDraftFactory.CreateBlank(home, automation, currentName);
                 if (scene.Raw is null) throw new Exception("空白骨架生成失败");
-
-                if (triggerNode is not null && scene.Raw["scene_trigger"] is JsonObject triggerGroup)
-                    triggerGroup["triggers"] = new JsonArray(triggerNode.DeepClone());
-
-                if (scene.Raw["scene_action"] is not JsonObject actionGroup)
-                    throw new Exception("空白骨架缺少 action 节点");
-                var arr = new JsonArray();
-                foreach (var node in actions) arr.Add(node.DeepClone());
-                actionGroup["actions"] = arr;
 
                 var enable = ReadBool(args, "enable") ?? true;
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-                var sceneId = await client.SaveSceneAsync(scene, body =>
+                Action<JsonObject> applyBody = body =>
                 {
-                    body["name"] = name;
+                    body["name"] = currentName;
                     body["enable"] = enable;
                     body["enable_push"] = false;
                     body["common_use"] = false;
                     body["create_time"] = now;
                     body["update_time"] = now;
+
+                    if (body["scene_action"] is JsonObject actionGroup)
+                        actionGroup["actions"] = new JsonArray(actions.Select(n => (JsonNode?)n.DeepClone()).ToArray());
+
+                    if (triggerNodes is not null && body["scene_trigger"] is JsonObject triggerGroup)
+                        triggerGroup["triggers"] = triggerNodes.DeepClone();
+
+                    if (automation)
+                    {
+                        if (body["scene_condition"] is JsonObject condGroup)
+                        {
+                            condGroup["express"] = anyMode ? 1 : 0;
+                            if (condNodes.Count > 0)
+                                condGroup["conditions"] = new JsonArray(condNodes.Select(n => (JsonNode?)n.DeepClone()).ToArray());
+                        }
+                        if (elseNodes.Count > 0)
+                            body["scene_else_action"] = new JsonObject
+                            {
+                                ["mode"] = 1,
+                                ["actions"] = new JsonArray(elseNodes.Select(n => (JsonNode?)n.DeepClone()).ToArray())
+                            };
+                        if (timeWindow is not null) body["timewindow"] = timeWindow.DeepClone();
+                        else if (clearWindow) body["timewindow"] = ResetTimeWindow(body["timewindow"] as JsonObject);
+                    }
+
+                    if (!automation && manualSettings is not null)
+                    {
+                        var err = SceneDraftFactory.ApplyManualSettings(body, home, manualSettings);
+                        if (err is not null) throw new Exception(err);
+                    }
+                };
+
+                // 先在预览报文上查行为重复，避免建出一条一模一样的自动化 / 场景
+                var previewBody = (JsonObject)scene.Raw.DeepClone();
+                applyBody(previewBody);
+                var duplicate = SceneWriteGuard.FindBehaviorDuplicate(ctx.Snapshot.Scenes, previewBody, automation);
+                if (duplicate is not null)
+                    return AiToolResult.Fail(call, $"{kind}「{currentName}」没建成："
+                        + $"已经有一条行为完全相同的{(automation ? "自动化" : "场景")}「{duplicate.Name}」，不用重复建；"
+                        + "要改它用 update_scene");
+
+                JsonObject? submitted = null;
+                var sceneId = await client.SaveSceneAsync(scene, body =>
+                {
+                    applyBody(body);
+                    submitted = (JsonObject)body.DeepClone();
                 });
 
                 // 列表刷新要回到 UI 线程，这里不能再 break 掉上下文
                 if (ctx.Refresh is { } refresh) await refresh();
 
+                // 新建时服务端偶尔不回 scene_id：从刚刷新的列表按名字认领，回读才能对得上号
+                if (string.IsNullOrEmpty(sceneId) || sceneId == "0")
+                {
+                    try
+                    {
+                        var freshScenes = await client.GetSceneBundleAsync().ConfigureAwait(false);
+                        var created = freshScenes.FirstOrDefault(s =>
+                            s.HomeId == home.Id && s.IsAutomation == automation && Clean(s.Name) == Clean(currentName));
+                        if (created is not null) sceneId = created.SceneId;
+                    }
+                    catch { }
+                }
+
                 var result = new JsonObject
                 {
                     ["ok"] = true,
-                    ["created"] = name,
+                    ["created"] = currentName,
                     ["kind"] = kind,
                     ["trigger"] = triggerText,
                     ["actions"] = new JsonArray(actionTexts.Select(t => (JsonNode?)t).ToArray()),
                     ["id"] = sceneId,
                 };
+                if (condTexts.Count > 0)
+                    result["conditions"] = new JsonArray(condTexts.Select((t, i) =>
+                        (JsonNode?)new JsonObject { ["text"] = t, ["express"] = anyMode ? 1 : 0 }).ToArray());
+                if (elseTexts.Count > 0)
+                    result["else_actions"] = new JsonArray(elseTexts.Select(t => (JsonNode?)t).ToArray());
+                if (activeWindowText.Length > 0) result["active_window"] = activeWindowText;
+                if (manualSettings is not null) result["settings"] = "已应用手动场景设置";
+
+                var diffs = string.IsNullOrEmpty(sceneId) || submitted is null
+                    ? null
+                    : await SceneWriteGuard.ReadBackDiffAsync(client, home.Id, sceneId, submitted).ConfigureAwait(false);
+                result["confirmed"] = diffs is { Count: 0 };
+                result["readback"] = diffs is null ? "云端暂时读不回，稍后刷新列表确认" : SceneWriteGuard.DescribeDiff(diffs);
+                if (diffs is { Count: > 0 })
+                    result["note"] = "云端已受理，但回读和提交的不一致，请打开这条检查一下（可能被米家服务端改写了字段）";
+
                 if (!automation)
-                    result["hint"] = $"这是手动场景：对小爱说「{name}」就能执行，也能在首页直接点";
+                    result["hint"] = $"这是手动场景：对小爱说「{currentName}」就能执行，也能在首页直接点";
                 return new AiToolResult(call.Id, call.Name, true, result.ToJsonString(Json));
             }
             catch (Exception ex)
             {
-                return AiToolResult.Fail(call, $"{kind}「{name}」没建成：{ex.Message}");
+                return AiToolResult.Fail(call, $"{kind}「{currentName}」没建成：{ex.Message}");
             }
-        });
+        })
+        {
+            Kind = kind,
+            EditableName = name,
+            Detail = detail,
+            Rename = final => currentName = final,
+        };
     }
 
     /// <summary>
@@ -252,7 +408,8 @@ public static partial class AiHomeTools
                         if (toggle is null)
                             return ([], [], $"{device.Name} · {propText} 没有「切换」动作，场景里只能固定写成开或关");
 
-                        node = SceneDraftFactory.BuildDeviceAction(device, toggle, order);
+                        var toggleSaId = await CardSaIdAsync(client, device, ctx, toggle.Siid, toggle.Aiid, isAction: true).ConfigureAwait(false);
+                        node = SceneDraftFactory.BuildDeviceAction(device, toggle, order, toggleSaId);
                         text = $"{device.Name} {propText} 切换（开→关 / 关→开）";
                         break;
                     }
@@ -267,7 +424,8 @@ public static partial class AiHomeTools
                         ["piid"] = prop.Piid,
                         ["value"] = value,
                     };
-                    node = SceneDraftFactory.BuildDevicePropAction(device, prop, write, order);
+                    var propSaId = await CardSaIdAsync(client, device, ctx, prop.Siid, prop.Piid, isAction: false).ConfigureAwait(false);
+                    node = SceneDraftFactory.BuildDevicePropAction(device, prop, write, order, propSaId);
                     text = $"{device.Name} {propText} {valueText}";
                     break;
                 }
@@ -317,8 +475,22 @@ public static partial class AiHomeTools
         if (toggle is null)
             return (null, null, $"{device.Name} · {prop.Desc} 没有「切换」动作，场景里只能固定写成开或关");
 
-        var node = SceneDraftFactory.BuildDeviceAction(device, toggle, order);
+        var node = SceneDraftFactory.BuildDeviceAction(device, toggle, order, await CardSaIdAsync(client, device, ctx, toggle.Siid, toggle.Aiid, isAction: true).ConfigureAwait(false));
         return (node, $"{device.Name} {prop.Desc} 切换（开→关 / 关→开）", null);
+    }
+
+    /// <summary>官方卡片里的真实 sa_id（拿不到返回 0，退回随机生成）。</summary>
+    private static async Task<int> CardSaIdAsync(
+        MijiaClient client, MijiaDevice device, AiToolContext ctx, int siid, int refId, bool isAction)
+    {
+        try
+        {
+            var cards = await SceneCardCatalog.TryGetAsync(client, device, ctx.Snapshot.HomeId).ConfigureAwait(false);
+            if (cards is null) return 0;
+            if (isAction) return cards.FindCommandAction(siid, refId)?.SaId ?? 0;
+            return cards.FindPropAction(siid, refId)?.SaId ?? 0;
+        }
+        catch { return 0; }
     }
 
     /// <summary>动作里的设备名 → 唯一设备；重名或不存在都直接说清楚。</summary>
@@ -510,7 +682,10 @@ public static partial class AiHomeTools
 
     // ===== 修改 =====
 
-    /// <summary>改一条已有的场景 / 自动化：改名、启停、换 / 追加动作、改触发。原报文为底，整条回传。</summary>
+    /// <summary>
+    /// 改一条已有的场景 / 自动化：改名、启停、换 / 追加动作、改触发、状态条件、否则分支、生效时段、手动场景设置。
+    /// 原报文为底整条回传；保存前核对云端有没有被别处改过，保存后回读比对。
+    /// </summary>
     private static async Task<AiWritePlan> PlanUpdateSceneAsync(
         AiToolCall call, JsonObject args, AiToolContext ctx, MijiaClient client)
     {
@@ -532,10 +707,30 @@ public static partial class AiHomeTools
         var newName = ReadString(args, "new_name");
         var enable = ReadBool(args, "enable");
         var actionsArg = args["actions"] as JsonArray;
-        var triggerArg = args["trigger"] as JsonObject;
+        var triggerArg = args["trigger"];
+        var conditionsArg = args["conditions"] as JsonArray;
+        var conditionModeRaw = ReadString(args, "condition_mode").Trim().ToLowerInvariant();
+        var elseArg = args["else_actions"] as JsonArray;
+        var activeWindowArg = args["active_window"];
+        var settingsArg = args["settings"];
 
-        if (newName.Length == 0 && enable is null && actionsArg is null && triggerArg is null)
-            return AiWritePlan.Fail(call, title, "没说改什么：给 new_name、enable、actions 或 trigger");
+        if (newName.Length == 0 && enable is null && actionsArg is null && triggerArg is null
+            && conditionsArg is null && conditionModeRaw.Length == 0 && elseArg is null
+            && activeWindowArg is null && settingsArg is null)
+            return AiWritePlan.Fail(call, title,
+                "没说改什么：给 new_name、enable、actions、trigger、conditions、condition_mode、else_actions、active_window 或 settings");
+
+        if (!scene.IsAutomation && (triggerArg is not null || conditionsArg is not null || conditionModeRaw.Length > 0
+                                    || elseArg is not null || activeWindowArg is not null))
+            return AiWritePlan.Fail(call, title, "手动场景没有触发条件、状态条件、否则分支和生效时段，只有自动化能改这些");
+        if (scene.IsAutomation && settingsArg is not null)
+            return AiWritePlan.Fail(call, title, "settings（别名 / 显示位置 / 通知 / 图标）只能改手动场景");
+        if (conditionModeRaw.Length > 0 && !IsKnownConditionMode(conditionModeRaw))
+            return AiWritePlan.Fail(call, title, "condition_mode 只支持 all（全部满足）或 any（任一满足）");
+        var anyMode = IsAnyConditionMode(conditionModeRaw);
+        // 没显式给 condition_mode 时沿用原报文的条件关系，别因为改别的字段把「任一满足」悄悄改成「全部满足」
+        if (conditionModeRaw.Length == 0 && ((int?)(scene.Raw["scene_condition"]?["express"]) is 1 or 2))
+            anyMode = true;
 
         var notes = new List<string>();
 
@@ -572,14 +767,76 @@ public static partial class AiHomeTools
             notes.Add(append ? $"追加 {nodes.Count} 个动作" : $"换成 {nodes.Count} 个动作");
         }
 
-        JsonObject? triggerNode = null;
+        JsonArray? triggerNodes = null;
         if (triggerArg is not null)
         {
-            if (!scene.IsAutomation) return AiWritePlan.Fail(call, title, "手动场景没有触发条件，只有自动化能改触发");
-            var (node, text, error) = await BuildTriggerNodeAsync(triggerArg, ctx, client).ConfigureAwait(false);
+            var (nodes, texts, error) = await BuildTriggerNodesAsync(triggerArg, ctx, client).ConfigureAwait(false);
             if (error is not null) return AiWritePlan.Fail(call, title, error);
-            triggerNode = node;
-            notes.Add($"触发改成 {text}");
+            triggerNodes = new JsonArray(nodes.Select(n => (JsonNode?)n.DeepClone()).ToArray());
+            notes.Add($"触发改成 {string.Join(" 或 ", texts)}");
+        }
+
+        var (condNodes, condTexts, condError) = await BuildConditionNodesAsync(conditionsArg, ctx, client).ConfigureAwait(false);
+        if (condError is not null) return AiWritePlan.Fail(call, title, condError);
+        if (condNodes.Count > 0) notes.Add($"状态条件 {(anyMode ? "任一" : "全部")}满足：{string.Join("，", condTexts)}");
+
+        // 只改「且 / 或」不改条件列表：直接改原报文里的 express
+        var existingConds = (scene.Raw["scene_condition"] as JsonObject)?["conditions"] as JsonArray;
+        var hasExistingConds = existingConds is { Count: > 0 };
+        if (conditionsArg is null && conditionModeRaw.Length > 0 && condNodes.Count == 0 && hasExistingConds)
+            notes.Add(anyMode ? "条件组合改成任一满足" : "条件组合改成全部满足");
+
+        var conditionTouched = conditionsArg is not null || conditionModeRaw.Length > 0;
+
+        if ((elseArg is not null || conditionModeRaw.Length > 0) && condNodes.Count == 0 && !hasExistingConds)
+            return AiWritePlan.Fail(call, title, "要写否则分支或条件组合，conditions 至少给一条状态条件");
+
+        List<JsonObject>? elseNodes = null;
+        if (elseArg is not null)
+        {
+            if (elseArg.Count == 0)
+            {
+                elseNodes = new List<JsonObject>();
+                notes.Add("清空否则分支");
+            }
+            else
+            {
+                var (en, et, ee) = await BuildActionNodesAsync(elseArg, ctx, client).ConfigureAwait(false);
+                if (ee is not null) return AiWritePlan.Fail(call, title, "否则分支：" + ee);
+                elseNodes = en;
+                notes.Add($"否则：{string.Join("；", et)}");
+            }
+        }
+
+        JsonObject? timeWindow = null;
+        var clearWindow = false;
+        var activeWindowText = "";
+        if (activeWindowArg is not null)
+        {
+            if (IsFalseFlag(activeWindowArg)) { clearWindow = true; notes.Add("生效时段改为全天"); }
+            else
+            {
+                var (tw, twText, twError) = BuildActiveWindow(activeWindowArg);
+                if (twError is not null) return AiWritePlan.Fail(call, title, twError);
+                timeWindow = tw; activeWindowText = twText ?? "";
+                notes.Add("生效时段 " + activeWindowText);
+            }
+        }
+
+        SceneDraftFactory.ManualSceneSettings? manualSettings = null;
+        if (settingsArg is not null)
+        {
+            var homeForSettings = await ResolveHomeAsync(client, ctx.Snapshot.HomeId).ConfigureAwait(false);
+            var (parsed, settingsError) = ParseManualSettings(settingsArg, homeForSettings);
+            if (settingsError is not null) return AiWritePlan.Fail(call, title, settingsError);
+            manualSettings = parsed;
+            var settingBits = new List<string>();
+            if (manualSettings.Aliases is not null) settingBits.Add("别名");
+            if (manualSettings.WholeHome is not null) settingBits.Add("全屋页显示");
+            if (manualSettings.RoomIds is not null) settingBits.Add("房间页显示");
+            if (manualSettings.EnablePush is not null) settingBits.Add("执行通知");
+            if (manualSettings.IconKey is not null) settingBits.Add($"图标 {manualSettings.IconKey}");
+            notes.Add("设置 " + (settingBits.Count > 0 ? string.Join("、", settingBits) : "未变化"));
         }
 
         var fullTitle = $"{title} · {string.Join("、", notes)}";
@@ -587,10 +844,14 @@ public static partial class AiHomeTools
         {
             try
             {
-                // 改之前先留一份：版本轨据此能退回这一版
-                var before = (JsonObject)scene.Raw.DeepClone();
+                // 保存前核对：云端如果已经被别处改过，拒绝覆盖
+                var conflict = await SceneWriteGuard.CheckConflictAsync(client, scene.HomeId, scene.SceneId, scene.Raw)
+                    .ConfigureAwait(false);
+                if (conflict is not null) return AiToolResult.Fail(call, $"{title} 没改成：{conflict}");
+
+                var home = await ResolveHomeAsync(client, ctx.Snapshot.HomeId).ConfigureAwait(false);
                 var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-                var sceneId = await client.SaveSceneAsync(scene, body =>
+                Action<JsonObject> applyBody = body =>
                 {
                     if (newName.Length > 0) body["name"] = newName;
                     if (enable is { } value) body["enable"] = value;
@@ -605,8 +866,60 @@ public static partial class AiHomeTools
                         group["actions"] = array;
                     }
 
-                    if (triggerNode is not null && body["scene_trigger"] is JsonObject triggerGroup)
-                        triggerGroup["triggers"] = new JsonArray(triggerNode.DeepClone());
+                    if (triggerNodes is not null && body["scene_trigger"] is JsonObject triggerGroup)
+                        triggerGroup["triggers"] = triggerNodes.DeepClone();
+
+                    if (conditionTouched && body["scene_trigger"] is JsonObject && scene.IsAutomation)
+                    {
+                        var condGroup = body["scene_condition"] as JsonObject;
+                        if (condGroup is null && condNodes.Count > 0)
+                        {
+                            condGroup = new JsonObject { ["express"] = anyMode ? 1 : 0, ["conditions"] = new JsonArray() };
+                            body["scene_condition"] = condGroup;
+                        }
+                        if (condGroup is not null)
+                        {
+                            condGroup["express"] = anyMode ? 1 : 0;
+                            if (condNodes.Count > 0)
+                                condGroup["conditions"] = new JsonArray(condNodes.Select(n => (JsonNode?)n.DeepClone()).ToArray());
+                        }
+                    }
+
+                    if (elseNodes is not null)
+                    {
+                        if (elseNodes.Count == 0) body["scene_else_action"] = null;
+                        else
+                            body["scene_else_action"] = new JsonObject
+                            {
+                                ["mode"] = 1,
+                                ["actions"] = new JsonArray(elseNodes.Select(n => (JsonNode?)n.DeepClone()).ToArray())
+                            };
+                    }
+
+                    if (timeWindow is not null) body["timewindow"] = timeWindow.DeepClone();
+                    else if (clearWindow) body["timewindow"] = ResetTimeWindow(body["timewindow"] as JsonObject);
+
+                    if (manualSettings is not null && !scene.IsAutomation)
+                    {
+                        var err = SceneDraftFactory.ApplyManualSettings(body, home, manualSettings);
+                        if (err is not null) throw new Exception(err);
+                    }
+                };
+
+                // 改完之后如果和别的场景行为完全一样，拦下来提示
+                var previewBody = (JsonObject)scene.Raw.DeepClone();
+                applyBody(previewBody);
+                var duplicate = SceneWriteGuard.FindBehaviorDuplicate(ctx.Snapshot.Scenes, previewBody, scene.IsAutomation, scene.SceneId);
+                if (duplicate is not null)
+                    return AiToolResult.Fail(call, $"{title} 没改成：改完会和已有的「{duplicate.Name}」行为完全相同，没必要保留两条一样的");
+
+                // 改之前先留一份：版本轨据此能退回这一版
+                var before = (JsonObject)scene.Raw.DeepClone();
+                JsonObject? submitted = null;
+                var sceneId = await client.SaveSceneAsync(scene, body =>
+                {
+                    applyBody(body);
+                    submitted = (JsonObject)body.DeepClone();
                 }, before).ConfigureAwait(false);
 
                 if (ctx.Refresh is { } refresh) await refresh();
@@ -620,6 +933,13 @@ public static partial class AiHomeTools
                     ["id"] = sceneId,
                     ["hint"] = "改坏了可以退回上一版：场景卡右键「退回上一版」，或编辑面板底部同名字按钮",
                 };
+                var diffs = string.IsNullOrEmpty(sceneId) || submitted is null
+                    ? null
+                    : await SceneWriteGuard.ReadBackDiffAsync(client, scene.HomeId, sceneId, submitted).ConfigureAwait(false);
+                result["confirmed"] = diffs is { Count: 0 };
+                result["readback"] = diffs is null ? "云端暂时读不回，稍后刷新列表确认" : SceneWriteGuard.DescribeDiff(diffs);
+                if (diffs is { Count: > 0 })
+                    result["note"] = "云端已受理，但回读和提交的不一致，请打开这条检查一下（可能被米家服务端改写了字段）";
                 return new AiToolResult(call.Id, call.Name, true, result.ToJsonString(Json));
             }
             catch (Exception ex)
@@ -636,7 +956,14 @@ public static partial class AiHomeTools
     {
         if (trigger is null) return (null, null, "自动化要给出 trigger（什么时候触发）");
 
-        var kind = ReadString(trigger, "kind");
+        var kind = ReadString(trigger, "kind").Trim().ToLowerInvariant();
+        if (kind.Length == 0)
+        {
+            // 模型偶尔漏掉 kind：给了 device 就是设备触发，只给了 at 就是定时
+            if (ReadString(trigger, "device").Length > 0) kind = "device";
+            else if (ReadString(trigger, "at").Length > 0) kind = "time";
+        }
+
         switch (kind)
         {
             case "time":
@@ -645,47 +972,27 @@ public static partial class AiHomeTools
                 if (!TryParseClock(at, out var hour, out var minute))
                     return (null, null, $"at 要是「HH:mm」，比如 07:30（收到的是「{at}」）");
 
-                var dow = ReadString(trigger, "repeat") switch
+                var repeatNode = trigger["repeat"] ?? trigger["days"];
+                List<int>? days = null;
+                if (repeatNode is not null)
                 {
-                    "工作日" => SceneTriggerCatalog.DowWorkday,
-                    "周末" => SceneTriggerCatalog.DowWeekend,
-                    "周一" => 1, "周二" => 2, "周三" => 3, "周四" => 4, "周五" => 5, "周六" => 6, "周日" => 7,
-                    _ => SceneTriggerCatalog.DowEveryDay,
-                };
-                var node = SceneTriggerCatalog.BuildTimerNode(hour, minute, dow, 1);
-                return (node, $"{SceneTriggerCatalog.DowLabelOf(dow)} {hour:00}:{minute:00}", null);
+                    days = SceneTriggerCatalog.ParseWeekDays(repeatNode);
+                    if (days is null)
+                        return (null, null,
+                            $"repeat 认不出来（收到「{repeatNode}」）。可用：每天 / 工作日 / 周末 / 周一…周日，或数组 [\"周一\",\"周三\"]");
+                }
+                var node = SceneTriggerCatalog.BuildTimerNodeForDays(hour, minute, days, 1);
+                return (node, $"{SceneTriggerCatalog.DowCronLabel(SceneTriggerCatalog.WeekDaysToCron(days))} {hour:00}:{minute:00}", null);
             }
 
-            case "device":
-            {
-                var deviceName = ReadString(trigger, "device");
-                var evt = ReadString(trigger, "event");
-                if (deviceName.Length == 0) return (null, null, "device 触发要给 device（哪台设备）");
-
-                var matches = ResolveDevices(ctx.Snapshot.Devices, deviceName, ctx.UserText);
-                if (matches.Count != 1)
-                    return (null, null, matches.Count == 0
-                        ? $"没找到设备「{deviceName}」"
-                        : $"「{deviceName}」匹配到 {matches.Count} 台，名字要更具体");
-
-                var device = matches[0];
-                var options = await SceneTriggerCatalog.BuildOptionsAsync(client, device).ConfigureAwait(false);
-                var events = options.Where(o => o.Axis == TriggerAxis.Event).ToList();
-                if (events.Count == 0) return (null, null, $"{device.Name} 没有能用的事件触发，换一台或改用 timer");
-
-                var option = events.FirstOrDefault(o => evt.Length > 0 && Clean(o.Title) == Clean(evt))
-                             ?? events.FirstOrDefault(o => evt.Length > 0 && Contains(o.Title, evt));
-                if (option is null)
-                    return (null, null,
-                        $"{device.Name} 没有「{evt}」这个事件，可选：{string.Join("、", events.Select(e => e.Title).Take(10))}");
-
-                var node = SceneTriggerCatalog.BuildNode(device, option, Array.Empty<TriggerArgGroup>(), 1);
-                return (node, $"{device.Name} · {option.Title}", null);
-            }
+            case "device" or "state" or "property":
+                return await BuildDeviceTriggerAsync(trigger, ctx, client).ConfigureAwait(false);
 
             default:
                 return (null, null,
-                    "trigger.kind 只支持 time（定时）和 device（设备事件）。"
+                    "trigger.kind 只支持 time（定时）和 device（设备状态或设备事件）。"
+                    + "设备有开关、模式这类状态就用 {kind:\"device\", device, property, value}，有事件就用 {kind:\"device\", device, event}；"
+                    + "不确定设备支持什么先调 get_device_triggers 查它的状态与事件。"
                     + "用户说的是「以后我说某某就把…」这种语音指令时，改用 create_scene 建一条同名手动场景，"
                     + "然后告诉他对小爱说这个名字就能执行");
         }
@@ -719,5 +1026,205 @@ public static partial class AiHomeTools
         var homes = client.Homes.Count > 0 ? client.Homes : await client.GetHomesAsync().ConfigureAwait(false);
         if (homeId.Length > 0 && homes.FirstOrDefault(h => h.Id == homeId) is { } selected) return selected;
         return homes.FirstOrDefault() ?? throw new Exception("先登录米家，读到家庭信息再建");
+    }
+
+    // ===== 多触发 / 状态条件 / 生效时段 / 手动场景设置 =====
+
+    /// <summary>trigger 可以是单个对象或数组（最多 4 条，关系为「任一触发」）。</summary>
+    private static async Task<(List<JsonObject> Nodes, List<string> Texts, string? Error)> BuildTriggerNodesAsync(
+        JsonNode? triggerArg, AiToolContext ctx, MijiaClient client)
+    {
+        if (triggerArg is null) return (new(), new(), "自动化要给出 trigger（什么时候触发）");
+        var items = new List<JsonObject>();
+        if (triggerArg is JsonArray arr)
+        {
+            foreach (var item in arr)
+                if (item is JsonObject o) items.Add(o);
+            if (items.Count == 0) return (new(), new(), "trigger 数组里没有有效对象");
+        }
+        else if (triggerArg is JsonObject single) items.Add(single);
+        else return (new(), new(), "trigger 要传对象或对象数组");
+
+        if (items.Count > 4) return (new(), new(), "触发条件最多 4 条，多了设备上不好管");
+        var nodes = new List<JsonObject>();
+        var texts = new List<string>();
+        for (var i = 0; i < items.Count; i++)
+        {
+            var (node, text, error) = await BuildTriggerNodeAsync(items[i], ctx, client).ConfigureAwait(false);
+            if (error is not null) return (new(), new(), items.Count > 1 ? $"第 {i + 1} 条触发：" + error : error);
+            if (node is not null)
+            {
+                node["order"] = i + 1;
+                nodes.Add(node);
+                texts.Add(text ?? "");
+            }
+        }
+        return (nodes, texts, null);
+    }
+
+    private static async Task<(List<JsonObject> Nodes, List<string> Texts, string? Error)> BuildConditionNodesAsync(
+        JsonArray? conditions, AiToolContext ctx, MijiaClient client)
+    {
+        if (conditions is null || conditions.Count == 0) return (new(), new(), null);
+        if (conditions.Count > 6) return (new(), new(), "状态条件最多 6 条，多了考虑拆成两条自动化");
+        var nodes = new List<JsonObject>();
+        var texts = new List<string>();
+        for (var i = 0; i < conditions.Count; i++)
+        {
+            if (conditions[i] is not JsonObject cond)
+                return (new(), new(), $"第 {i + 1} 条状态条件不是对象");
+            var (node, text, error) = await BuildConditionNodeAsync(cond, ctx, client, i + 1).ConfigureAwait(false);
+            if (error is not null) return (new(), new(), conditions.Count > 1 ? $"第 {i + 1} 条状态条件：" + error : error);
+            if (node is not null)
+            {
+                nodes.Add(node);
+                texts.Add(text ?? "");
+            }
+        }
+        return (nodes, texts, null);
+    }
+
+    private static bool IsKnownConditionMode(string raw) =>
+        raw is "all" or "and" or "全部" or "且" or "any" or "or" or "任一" or "或";
+
+    private static bool IsAnyConditionMode(string raw) => raw is "any" or "or" or "任一" or "或";
+
+    private static bool IsFalseFlag(JsonNode? node)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<bool>(out var b)) return !b;
+            if (v.TryGetValue<string>(out var s) && (s.Equals("false", StringComparison.OrdinalIgnoreCase)
+                || s is "0" or "off" or "none" or "无")) return true;
+        }
+        return false;
+    }
+
+    /// <summary>active_window {from:"22:00", to:"07:00", days?:[周一…] / 工作日 / 周末 / 每天} → timewindow。</summary>
+    private static (JsonObject? Window, string? Text, string? Error) BuildActiveWindow(JsonNode? node)
+    {
+        if (node is not JsonObject obj)
+            return (null, null, "active_window 要传对象，如 {\"from\":\"22:00\",\"to\":\"07:00\",\"days\":[\"周一\",\"周二\"]}；要取消时段传 false");
+        var from = ReadString(obj, "from");
+        var to = ReadString(obj, "to");
+        if (!TryParseClock(from, out var fh, out var fm))
+            return (null, null, $"active_window.from 要是「HH:mm」，比如 22:00（收到「{from}」）");
+        if (!TryParseClock(to, out var th, out var tm))
+            return (null, null, $"active_window.to 要是「HH:mm」，比如 07:00（收到「{to}」）");
+
+        List<int>? days = null;
+        var daysNode = obj["days"] ?? obj["weekdays"];
+        if (daysNode is not null)
+        {
+            days = SceneTriggerCatalog.ParseWeekDays(daysNode);
+            if (days is null)
+                return (null, null, "active_window.days 认不出来：传 [\"周一\",\"周三\"] 这样的数组，或 \"工作日\" / \"周末\" / \"每天\"");
+        }
+
+        var tw = SceneTriggerCatalog.BuildTimeWindow(fh, fm, th, tm, days, out var err);
+        if (tw is null) return (null, null, err ?? "生效时段不对");
+        return (tw, SceneTriggerCatalog.DescribeTimeWindow(tw), null);
+    }
+
+    private static JsonObject ResetTimeWindow(JsonObject? existing)
+    {
+        var tw = existing is null ? new JsonObject() : (JsonObject)existing.DeepClone();
+        tw["from"] = "0 0 0 * * * *";
+        tw["to"] = "0 0 0 * * * *";
+        tw["filter"] = "";
+        tw["extra"] = "";
+        if (tw["time_zone"] is null) tw["time_zone"] = "Asia/Shanghai";
+        return tw;
+    }
+
+    /// <summary>
+    /// 解析 AI 的 settings：aliases / whole_home / rooms（名字或 ID）/ enable_push / icon；
+    /// 也兼容米家线格式的嵌套 display:{wholeHome, roomIds}。只返回用户传了的字段（用于局部更新）。
+    /// </summary>
+    private static (SceneDraftFactory.ManualSceneSettings? Settings, string? Error) ParseManualSettings(JsonNode? arg, MijiaHome home)
+    {
+        if (arg is not JsonObject obj || obj.Count == 0)
+            return (null, "settings 要传对象，如 {\"aliases\":[\"睡觉\"],\"whole_home\":true,\"rooms\":[\"卧室\"],\"enable_push\":false,\"icon\":\"moon\"}");
+        var display = obj["display"] as JsonObject;
+
+        List<string>? aliases = null;
+        if (obj.ContainsKey("aliases"))
+        {
+            var items = new List<string>();
+            var raw = obj["aliases"];
+            if (raw is JsonArray arr)
+            {
+                foreach (var it in arr)
+                {
+                    var t = it?.ToString() ?? "";
+                    if (t.Trim().Length > 0) items.Add(t);
+                }
+            }
+            else if (raw is JsonValue sv && sv.TryGetValue<string>(out var s))
+            {
+                items.AddRange(s.Split(new[] { ',', '，', '、', ';', '；' }, StringSplitOptions.RemoveEmptyEntries));
+            }
+            else if (raw is not null)
+            {
+                return (null, "aliases 要给字符串数组，如 [\"睡觉\",\"晚安\"]");
+            }
+
+            aliases = new List<string>();
+            foreach (var item in items)
+            {
+                var norm = SceneDraftFactory.NormalizeAlias(item);
+                if (norm.Length == 0)
+                    return (null, $"语音别名「{item.Trim()}」在去掉「小爱同学」后是空的，要写对小爱说的完整短语");
+                if (!aliases.Contains(norm)) aliases.Add(norm);
+            }
+        }
+
+        bool? whole = ReadBool(obj, "whole_home") ?? ReadBool(obj, "wholeHome");
+        if (whole is null && display is not null)
+            whole = ReadBool(display, "wholeHome") ?? ReadBool(display, "whole_home");
+
+        bool? push = ReadBool(obj, "enable_push") ?? ReadBool(obj, "enablePush");
+        if (push is null && display is not null)
+            push = ReadBool(display, "enablePush") ?? ReadBool(display, "enable_push");
+
+        List<string>? roomIds = null;
+        var hasRooms = obj.ContainsKey("rooms") || obj.ContainsKey("room_ids") || obj.ContainsKey("roomIds")
+                       || display?.ContainsKey("roomIds") == true || display?.ContainsKey("rooms") == true;
+        if (hasRooms)
+        {
+            var roomsNode = obj["rooms"] ?? obj["room_ids"] ?? obj["roomIds"]
+                            ?? display?["roomIds"] ?? display?["rooms"];
+            if (roomsNode is not JsonArray rarr)
+                return (null, "rooms 要给房间名或房间 ID 的数组；空数组 [] 表示不显示在任何房间页");
+            roomIds = new List<string>();
+            foreach (var it in rarr)
+            {
+                var token = it is JsonValue v && v.TryGetValue<string>(out var rs) ? rs.Trim() : it?.ToString()?.Trim() ?? "";
+                if (token.Length == 0) continue;
+                var room = home.Rooms.FirstOrDefault(r => string.Equals(r.Id, token, StringComparison.Ordinal))
+                           ?? home.Rooms.FirstOrDefault(r => string.Equals((r.Name ?? "").Trim(), token, StringComparison.Ordinal));
+                if (room is null)
+                {
+                    var available = home.Rooms.Select(r => r.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Take(12).ToList();
+                    return (null, $"房间「{token}」不在当前家庭里，可选：{string.Join("、", available)}（也可以直接传房间 ID）");
+                }
+                if (!roomIds.Contains(room.Id)) roomIds.Add(room.Id);
+            }
+        }
+
+        string? iconKey = null;
+        var iconRaw = ReadString(obj, "icon");
+        if (iconRaw.Length == 0) iconRaw = ReadString(obj, "icon_key");
+        if (iconRaw.Length == 0) iconRaw = ReadString(obj, "iconKey");
+        if (iconRaw.Length > 0)
+        {
+            iconKey = SceneDraftFactory.NormalizeIconKey(iconRaw);
+            if (iconKey is null)
+                return (null, $"不认识的图标「{iconRaw}」，可选 key：{string.Join("、", SceneDraftFactory.PresetSceneIcons.Select(i => i.Key))}");
+        }
+
+        if (aliases is null && whole is null && roomIds is null && push is null && iconKey is null)
+            return (null, "settings 里没有可识别的字段：可用 aliases、whole_home、rooms、enable_push、icon");
+        return (new SceneDraftFactory.ManualSceneSettings(aliases, whole, roomIds, push, iconKey), null);
     }
 }

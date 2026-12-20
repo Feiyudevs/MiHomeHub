@@ -51,7 +51,7 @@ public sealed class AiProviderConfig
     public double Temperature { get; set; } = 0.7;
 
     /// <summary>单次回复的 token 上限。</summary>
-    public int MaxTokens { get; set; } = 1024;
+    public int MaxTokens { get; set; } = 4096;
 
     /// <summary>地址和模型都填了才算配好；缺一个就不发请求。</summary>
     [JsonIgnore]

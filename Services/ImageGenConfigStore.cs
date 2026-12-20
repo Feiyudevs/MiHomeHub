@@ -3,34 +3,26 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Threading;
+using Microsoft.Data.Sqlite;
 using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
 /// <summary>
-/// 绘图服务的配置落盘：<c>%APPDATA%\Feiyu\MiHomeHub\config\image.json</c>，与聊天的 ai.json 同目录。
+/// 绘图服务的配置持久化：统一落在 <c>%APPDATA%\Feiyu\MiHomeHub\data\ai.db</c>（见 <see cref="AiDatabase"/>）——
+/// 服务商在 image_providers 表，当前服务商与「生成后自动保存」在 meta 表。
 /// <para>
-/// 首次启动自动铺好常见几家预设（火山方舟 / 通义万相 / 硅基流动 / OpenAI / 自定义），
-/// 用户只要把自己常用的那家填上 Key 就能画图。密钥写盘走 <see cref="SecretStore"/>，
+/// 首次启动自动铺好常见几家预设（火山方舟 / 通义万相 / 硅基流动 / Google / OpenAI / Grsai / 自定义），
+/// 用户只要把自己常用的那家填上 Key 就能画图。密钥落库前走 <see cref="SecretStore"/>，
 /// 解不开时按「没配密钥」处理，不会把密文当 Key 发出去。
 /// </para>
 /// </summary>
 public static class ImageGenConfigStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.ConfigDir, "image.json");
-
-    /// <summary>跨进程写锁：调试版与发布版可能同时开着，写之前排队。</summary>
-    private static readonly string LockPath = FilePath + ".lock";
-
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        WriteIndented = true,
-    };
+    private const string MetaActiveId = "image.active_id";
+    private const string MetaAutoSave = "image.auto_save";
 
     private static readonly object Gate = new();
 
@@ -65,7 +57,7 @@ public static class ImageGenConfigStore
         return _providers.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
     }
 
-    /// <summary>保存一家（按 id 覆盖或新增）并切为当前使用；写盘失败抛给调用方。</summary>
+    /// <summary>保存一家（按 id 覆盖或新增）并切为当前使用；写库失败抛给调用方。</summary>
     public static void SaveProvider(ImageProviderConfig provider, bool activate = true)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -105,26 +97,28 @@ public static class ImageGenConfigStore
 
         lock (Gate)
         {
-            using var fileLock = AcquireFileLock();
-            var (list, active, _) = ReadDocument();
+            using var conn = AiDatabase.Open();
+            using var tx = conn.BeginTransaction();
+            var (list, active, _) = ReadDocument(conn, tx);
             ActiveId = active;
             AutoSave = autoSave;
             _providers.Clear();
             _providers.AddRange(list);
-            WriteDocument(list);
+            WriteDocument(conn, tx, list);
+            tx.Commit();
         }
 
         Changed?.Invoke();
     }
 
-    /// <summary>从磁盘重读（设置面板打开、发请求前调用），避免拿旧内存盖新写入。</summary>
+    /// <summary>从库里重读（设置面板打开、发请求前调用），避免拿旧内存盖新写入。</summary>
     public static void RefreshFromDisk()
     {
         bool changed;
         lock (Gate)
         {
-            using var fileLock = AcquireFileLock();
-            var (list, active, autoSave) = ReadDocument();
+            using var conn = AiDatabase.Open();
+            var (list, active, autoSave) = ReadDocument(conn);
             changed = autoSave != AutoSave
                       || !string.Equals(active, ActiveId, StringComparison.Ordinal)
                       || list.Count != _providers.Count;
@@ -156,14 +150,15 @@ public static class ImageGenConfigStore
         && a.IsCustom == b.IsCustom
         && a.Models.SequenceEqual(b.Models, StringComparer.Ordinal);
 
-    /// <summary>读磁盘 → 改这一处 → 原子写回；多开时后写的不会把别家的改动整份顶掉。</summary>
+    /// <summary>读库 → 改这一处 → 同一事务写回；多开时后写的不会把别家的改动整份顶掉。</summary>
     private static void Mutate(Action<List<ImageProviderConfig>> apply, string? activeId, bool activate)
     {
         lock (Gate)
         {
-            using var fileLock = AcquireFileLock();
+            using var conn = AiDatabase.Open();
+            using var tx = conn.BeginTransaction();
 
-            var (list, diskActive, autoSave) = ReadDocument();
+            var (list, diskActive, autoSave) = ReadDocument(conn, tx);
             apply(list);
 
             AutoSave = autoSave;
@@ -173,26 +168,11 @@ public static class ImageGenConfigStore
 
             _providers.Clear();
             _providers.AddRange(list);
-            WriteDocument(list);
+            WriteDocument(conn, tx, list);
+            tx.Commit();
         }
 
         Changed?.Invoke();
-    }
-
-    private static IDisposable AcquireFileLock()
-    {
-        Directory.CreateDirectory(AppPaths.ConfigDir);
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                return new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException) when (attempt < 80)
-            {
-                Thread.Sleep(25);
-            }
-        }
     }
 
     private static ImageProviderConfig? FindIn(List<ImageProviderConfig> list, string? id) =>
@@ -222,7 +202,7 @@ public static class ImageGenConfigStore
         };
     }
 
-    /// <summary>首次启动（或文件被清空）时铺一份预设：常见几家排好，用户只填 Key。</summary>
+    /// <summary>首次启动（或库里一家都没有）时铺一份预设：常见几家排好，用户只填 Key。</summary>
     private static List<ImageProviderConfig> CreateDefaults()
     {
         var list = new List<ImageProviderConfig>();
@@ -250,32 +230,74 @@ public static class ImageGenConfigStore
         {
             lock (Gate)
             {
-                using var fileLock = AcquireFileLock();
-                var (list, active, autoSave) = ReadDocument();
+                using var conn = AiDatabase.Open();
+                var empty = CountProviders(conn) == 0;
+                var (list, active, autoSave) = ReadDocument(conn);
                 _providers.AddRange(list);
                 ActiveId = active;
                 AutoSave = autoSave;
-                if (!File.Exists(FilePath)) WriteDocument(list);
+                if (empty)
+                {
+                    using var tx = conn.BeginTransaction();
+                    WriteDocument(conn, tx, list);
+                    tx.Commit();
+                }
             }
         }
         catch
         {
-            // 配置写坏了就当没配：面板里仍可重新填写，不影响启动
+            // 库打不开 / 写坏了就当没配：面板里仍可重新填写，不影响启动
         }
     }
 
-    private static (List<ImageProviderConfig> List, string ActiveId, bool AutoSave) ReadDocument()
+    private static long CountProviders(SqliteConnection conn, SqliteTransaction? tx = null)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT COUNT(*) FROM image_providers";
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    private static (List<ImageProviderConfig> List, string ActiveId, bool AutoSave) ReadDocument(
+        SqliteConnection conn, SqliteTransaction? tx = null)
+    {
+        var list = ReadProviders(conn, tx);
+        if (list.Count == 0) return (CreateDefaults(), "p:" + ImagePresets.Ark, true);
+
+        // 库里一家都没有（手改坏了）：回到预设，别让下拉空着
+        list = EnsurePresetProviders(list);
+
+        var active = AiDatabase.GetMeta(conn, tx, MetaActiveId) ?? "";
+        if (string.IsNullOrEmpty(active) || !list.Any(p => string.Equals(p.Id, active, StringComparison.Ordinal)))
+            active = list[0].Id;
+
+        var autoSave = AiDatabase.GetMeta(conn, tx, MetaAutoSave) != "0";
+        return (list, active, autoSave);
+    }
+
+    private static List<ImageProviderConfig> ReadProviders(SqliteConnection conn, SqliteTransaction? tx)
     {
         var list = new List<ImageProviderConfig>();
-        if (!File.Exists(FilePath)) return (CreateDefaults(), "p:" + ImagePresets.Ark, true);
-
-        var text = File.ReadAllText(FilePath);
-        if (string.IsNullOrWhiteSpace(text)) return (CreateDefaults(), "p:" + ImagePresets.Ark, true);
-
-        var document = JsonSerializer.Deserialize<ImageDocument>(text, Json);
-        foreach (var item in document?.Providers ?? new List<ImageProviderConfig>())
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            "SELECT id, name, is_custom, preset, base_url, api_key, model, models " +
+            "FROM image_providers ORDER BY sort_order, id";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
         {
-            var provider = Normalize(item);
+            var stored = reader.GetString(5);
+            var provider = Normalize(new ImageProviderConfig
+            {
+                Id = reader.GetString(0),
+                Name = reader.GetString(1),
+                IsCustom = reader.GetInt64(2) != 0,
+                Preset = reader.GetString(3),
+                BaseUrl = reader.GetString(4),
+                ApiKey = Decrypt(stored),
+                Model = reader.GetString(6),
+                Models = ParseModels(reader.GetString(7)),
+            });
             if (provider.Id.Length == 0) continue;
 
             // 预设目录更新后，旧型号顺手换成最新的：用户自己加的型号保留，已下线的旧型号清掉。
@@ -289,8 +311,6 @@ public static class ImageGenConfigStore
                     provider.Model = preset.Models.FirstOrDefault() ?? provider.Model;
             }
 
-            var stored = provider.ApiKey;
-            provider.ApiKey = Decrypt(stored);
             if (provider.ApiKey.Length == 0 && !string.IsNullOrEmpty(stored))
                 _unreadableKeys[provider.Id] = stored;
             else
@@ -298,19 +318,23 @@ public static class ImageGenConfigStore
             list.Add(provider);
         }
 
-        // 文件里一家都没有（手改坏了）：回到预设，别让下拉空着
-        if (list.Count == 0) list = CreateDefaults();
-        else list = EnsurePresetProviders(list);
+        return list;
+    }
 
-        var active = document?.ActiveId ?? "";
-        if (string.IsNullOrEmpty(active) || !list.Any(p => string.Equals(p.Id, active, StringComparison.Ordinal)))
-            active = list[0].Id;
-
-        return (list, active, document?.AutoSave ?? true);
+    private static List<string> ParseModels(string raw)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(raw) ?? new List<string>();
+        }
+        catch
+        {
+            return new List<string>();
+        }
     }
 
     /// <summary>
-    /// 旧 image.json 没有新加的预设（例如 Google）时补一家空配置，并按预设顺序排好；
+    /// 旧配置没有新加的预设（例如 Google）时补一家空配置，并按预设顺序排好；
     /// 用户自建的服务商原样留在末尾，Key 与地址都不动。
     /// </summary>
     private static List<ImageProviderConfig> EnsurePresetProviders(List<ImageProviderConfig> list)
@@ -324,6 +348,7 @@ public static class ImageGenConfigStore
             var existing = list.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
             if (existing is not null)
             {
+                if (!existing.IsCustom) existing.Name = preset.Name;
                 ordered.Add(existing);
                 used.Add(existing.Id);
                 continue;
@@ -349,31 +374,43 @@ public static class ImageGenConfigStore
         return ordered;
     }
 
-    private static void WriteDocument(List<ImageProviderConfig> providers)
+    private static void WriteDocument(SqliteConnection conn, SqliteTransaction tx, List<ImageProviderConfig> providers)
     {
-        Directory.CreateDirectory(AppPaths.ConfigDir);
-        var document = new ImageDocument
+        using (var clear = conn.CreateCommand())
         {
-            ActiveId = ActiveId,
-            AutoSave = AutoSave,
-            Providers = providers.Select(p => new ImageProviderConfig
-            {
-                Id = p.Id,
-                Name = p.Name,
-                IsCustom = p.IsCustom,
-                Preset = p.Preset,
-                BaseUrl = p.BaseUrl,
-                ApiKey = string.IsNullOrEmpty(p.ApiKey) && _unreadableKeys.TryGetValue(p.Id, out var raw)
-                    ? raw
-                    : Protect(p.ApiKey),
-                Model = p.Model,
-                Models = p.Models,
-            }).ToList(),
-        };
+            clear.Transaction = tx;
+            clear.CommandText = "DELETE FROM image_providers";
+            clear.ExecuteNonQuery();
+        }
 
-        var temp = FilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(document, Json));
-        File.Move(temp, FilePath, true);
+        var order = 0;
+        foreach (var p in providers)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO image_providers
+                    (id, name, is_custom, preset, base_url, api_key, model, models, sort_order)
+                VALUES
+                    ($id, $name, $is_custom, $preset, $base_url, $api_key, $model, $models, $sort_order)
+                """;
+            cmd.Parameters.AddWithValue("$id", p.Id);
+            cmd.Parameters.AddWithValue("$name", p.Name);
+            cmd.Parameters.AddWithValue("$is_custom", p.IsCustom ? 1 : 0);
+            cmd.Parameters.AddWithValue("$preset", p.Preset);
+            cmd.Parameters.AddWithValue("$base_url", p.BaseUrl);
+            cmd.Parameters.AddWithValue("$api_key",
+                string.IsNullOrEmpty(p.ApiKey) && _unreadableKeys.TryGetValue(p.Id, out var raw)
+                    ? raw
+                    : Protect(p.ApiKey));
+            cmd.Parameters.AddWithValue("$model", p.Model);
+            cmd.Parameters.AddWithValue("$models", JsonSerializer.Serialize(p.Models));
+            cmd.Parameters.AddWithValue("$sort_order", order++);
+            cmd.ExecuteNonQuery();
+        }
+
+        AiDatabase.SetMeta(conn, tx, MetaActiveId, ActiveId.Length == 0 ? null : ActiveId);
+        AiDatabase.SetMeta(conn, tx, MetaAutoSave, AutoSave ? "1" : "0");
     }
 
     private static string Protect(string plain)
@@ -387,12 +424,5 @@ public static class ImageGenConfigStore
         if (string.IsNullOrEmpty(stored)) return "";
         if (!SecretStore.IsProtected(stored)) return stored;
         return SecretStore.Unprotect(stored) ?? "";
-    }
-
-    private sealed class ImageDocument
-    {
-        public string ActiveId { get; set; } = "";
-        public bool AutoSave { get; set; } = true;
-        public List<ImageProviderConfig> Providers { get; set; } = new();
     }
 }

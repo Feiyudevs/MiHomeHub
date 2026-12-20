@@ -161,7 +161,7 @@ public class MijiaScene
         var text = string.Join(" 且 ", parts);
         var express = Trigger?.Express ?? 1;
         if (list.Count > 2) text += $" 等 {list.Count} 个条件";
-        else if (express == 2) text = text.Replace(" 且 ", " 或 ");
+        else if (express == 1) text = text.Replace(" 且 ", " 或 ");
         return text;
     }
 
@@ -434,7 +434,7 @@ public sealed class ScenePropWrite
     }
 }
 
-/// <summary>触发条件组。express：1=全部满足（且），2=任一满足（或）。</summary>
+/// <summary>触发 / 条件组。express：触发组 1 = 任一触发（或）；条件组 0 = 全部满足（且），1 = 任一满足（或），2 为旧写法按「或」兼容。</summary>
 public class SceneTriggerGroup
 {
     [JsonPropertyName("express")] public int Express { get; set; } = 1;

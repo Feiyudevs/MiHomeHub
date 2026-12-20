@@ -29,9 +29,12 @@ public sealed record AiToolResult(
 }
 
 /// <summary>模型一轮回复：正文 + 可能的工具调用；失败时 <see cref="Error"/> 是能直接展示的一句话。</summary>
-public sealed record AiModelReply(string Text, IReadOnlyList<AiToolCall> Calls, string? Error)
+public sealed record AiModelReply(string Text, IReadOnlyList<AiToolCall> Calls, string? Error, string Reasoning = "")
 {
     public bool Ok => Error is null;
+
+    /// <summary>推理模型单独下发的思考内容：只用于判断「只想了没答」，绝不进气泡也不回灌历史。</summary>
+    public bool HasReasoning => !string.IsNullOrWhiteSpace(Reasoning);
 
     public static AiModelReply Fail(string error) => new("", [], error);
 }

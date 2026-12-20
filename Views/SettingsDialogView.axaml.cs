@@ -29,14 +29,15 @@ public partial class SettingsDialogView : UserControl
         }
     }
 
-    /// <summary>AI 分栏里的二级切换：Tag 即二级页序号，切到语音时重读一次凭证。</summary>
+    /// <summary>AI 分栏里的二级切换：Tag 即二级页序号（0 对话 / 1 绘画 / 2 语音），切进去先重读对应配置。</summary>
     private void OnAiSubTabClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: string tag } && int.TryParse(tag, out var idx)
             && DataContext is MainViewModel vm)
         {
             vm.AiSettingsSection = idx;
-            if (idx == 1) vm.Speech.Reload();
+            if (idx == 1) vm.AiChat.Draw.ReloadConfig();
+            if (idx == 2) vm.Speech.Reload();
         }
     }
 

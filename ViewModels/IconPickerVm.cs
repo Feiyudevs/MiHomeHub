@@ -31,6 +31,7 @@ public partial class IconPickerVm : ObservableObject
     private BuiltinIcon? _selectedBuiltin;
     private byte[]? _builtinBytes;
     private string _builtinName = "";
+    private DownloadedIconItem? _selectedDownloaded;
 
     public IconPickerVm(CustomIconTarget target)
     {
@@ -92,20 +93,25 @@ public partial class IconPickerVm : ObservableObject
 
     [ObservableProperty] private int _modeIndex;
 
-    /// <summary>0 = 内置图标，1 = SVG，2 = PNG。</summary>
+    /// <summary>0 = 内置图标，1 = SVG，2 = PNG，3 = 已下载（小爱管家搜图换图标时下载到本地的图片）。</summary>
     public bool IsBuiltinMode => ModeIndex == 0;
 
     public bool IsSvgMode => ModeIndex == 1;
 
     public bool IsPngMode => ModeIndex == 2;
 
+    public bool IsDownloadedMode => ModeIndex == 3;
+
     partial void OnModeIndexChanged(int value)
     {
         OnPropertyChanged(nameof(IsBuiltinMode));
         OnPropertyChanged(nameof(IsSvgMode));
         OnPropertyChanged(nameof(IsPngMode));
+        OnPropertyChanged(nameof(IsDownloadedMode));
         OnPropertyChanged(nameof(ShowPngFileName));
         OnPropertyChanged(nameof(ShowBuiltinLabel));
+        OnPropertyChanged(nameof(ShowDownloadedLabel));
+        OnPropertyChanged(nameof(ShowDownloadedEmpty));
         UpdateCanApply();
     }
 
@@ -225,6 +231,82 @@ public partial class IconPickerVm : ObservableObject
 
     partial void OnPreviewChanged(IImage? value) => OnPropertyChanged(nameof(HasPreview));
 
+    // ===== 已下载（小爱管家搜图换图标时下载到本地的图片） =====
+
+    /// <summary>下载到本地图标库的图片，新的在前。</summary>
+    public ObservableCollection<DownloadedIconOption> DownloadedIcons { get; } = new();
+
+    public bool HasDownloadedIcons => DownloadedIcons.Count > 0;
+
+    /// <summary>「已下载」页没有内容时的空态提示。</summary>
+    public bool ShowDownloadedEmpty => IsDownloadedMode && !HasDownloadedIcons;
+
+    [ObservableProperty] private string _downloadedLabel = "";
+
+    public bool HasDownloadedLabel => DownloadedLabel.Length > 0;
+
+    partial void OnDownloadedLabelChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasDownloadedLabel));
+        OnPropertyChanged(nameof(ShowDownloadedLabel));
+    }
+
+    public bool ShowDownloadedLabel => IsDownloadedMode && HasDownloadedLabel;
+
+    [RelayCommand]
+    private void ShowDownloaded()
+    {
+        ModeIndex = 3;
+        ReloadDownloadedIcons();
+    }
+
+    private void ReloadDownloadedIcons()
+    {
+        var items = DownloadedIconStore.LoadAll();
+        DownloadedIcons.Clear();
+        foreach (var item in items)
+            DownloadedIcons.Add(new DownloadedIconOption(item));
+        OnPropertyChanged(nameof(HasDownloadedIcons));
+        OnPropertyChanged(nameof(ShowDownloadedEmpty));
+
+        // 换图标弹窗开着时又下载了新图，重新进本页仍把之前选中的那枚续上
+        if (_selectedDownloaded is not null)
+        {
+            var match = DownloadedIcons.FirstOrDefault(o =>
+                string.Equals(o.Item.FileName, _selectedDownloaded.FileName, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+            {
+                match.IsSelected = true;
+                _selectedDownloaded = match.Item;
+            }
+            else
+            {
+                ClearDownloadedSelection();
+            }
+        }
+        UpdateCanApply();
+    }
+
+    /// <summary>点「已下载」里的一枚格子：更新预览与高亮，应用时按 PNG / SVG 原样写入自定义图标。</summary>
+    public void SelectDownloaded(DownloadedIconOption option)
+    {
+        foreach (var item in DownloadedIcons) item.IsSelected = ReferenceEquals(item, option);
+        ClearBuiltinSelection();
+        _selectedDownloaded = option.Item;
+        DownloadedLabel = option.Item.Title;
+        Preview = option.Item.Preview;
+        Status = "";
+        UpdateCanApply();
+    }
+
+    private void ClearDownloadedSelection()
+    {
+        _selectedDownloaded = null;
+        DownloadedLabel = "";
+        foreach (var item in DownloadedIcons) item.IsSelected = false;
+        UpdateCanApply();
+    }
+
     // ===== 内置图库 =====
 
     /// <summary>米家「更换图标」里的通用设备图标；加载失败时为空，状态行给出原因。</summary>
@@ -277,6 +359,7 @@ public partial class IconPickerVm : ObservableObject
         _pngName = fileName;
         PngFileName = fileName;
         ClearBuiltinSelection();
+        ClearDownloadedSelection();
         Preview = image;
         Status = "";
         ModeIndex = 2;
@@ -288,6 +371,7 @@ public partial class IconPickerVm : ObservableObject
     {
         _svgDebounce.Stop();
         ClearBuiltinSelection();
+        ClearDownloadedSelection();
         ModeIndex = 1;
         SvgText = text.Trim();
         _svgDebounce.Stop();
@@ -336,6 +420,25 @@ public partial class IconPickerVm : ObservableObject
                 return;
             }
         }
+        else if (IsDownloadedMode)
+        {
+            if (_selectedDownloaded is null)
+            {
+                Status = "先选一张 AI 下载的图片";
+                return;
+            }
+
+            string? error;
+            var ok = _selectedDownloaded.IsSvg
+                ? CustomIconStore.SetSvg(_target.Scope, _target.Key, _selectedDownloaded.SvgText ?? "", "", out error)
+                : CustomIconStore.SetPng(_target.Scope, _target.Key, _selectedDownloaded.FileName,
+                    _selectedDownloaded.PngBytes ?? [], out error);
+            if (!ok)
+            {
+                Status = error ?? "图标保存失败";
+                return;
+            }
+        }
         else
         {
             if (_pngBytes is null)
@@ -372,6 +475,7 @@ public partial class IconPickerVm : ObservableObject
     public void SelectBuiltin(BuiltinIconOption option)
     {
         foreach (var item in BuiltinIcons) item.IsSelected = ReferenceEquals(item, option);
+        ClearDownloadedSelection();
 
         _selectedBuiltin = option.Icon;
         _builtinBytes = option.Icon.Bytes;
@@ -476,6 +580,8 @@ public partial class IconPickerVm : ObservableObject
         {
             0 => _selectedBuiltin is not null && _builtinBytes is { Length: > 0 },
             1 => !string.IsNullOrWhiteSpace(SvgText) && CustomIconStore.NormalizeColor(SvgColor) is not null,
+            3 => _selectedDownloaded is not null &&
+                 (_selectedDownloaded.IsSvg || _selectedDownloaded.PngBytes is { Length: > 0 }),
             _ => _pngBytes is not null,
         };
     }
@@ -495,6 +601,22 @@ public partial class BuiltinIconOption : ObservableObject
     public IImage Image => Icon.Image;
 
     public string ToolTip => Icon.Name;
+
+    [ObservableProperty] private bool _isSelected;
+}
+
+/// <summary>「已下载」页里的一枚格子：包住下载记录，额外带选中态给界面描边。</summary>
+public partial class DownloadedIconOption : ObservableObject
+{
+    public DownloadedIconOption(DownloadedIconItem item) => Item = item;
+
+    public DownloadedIconItem Item { get; }
+
+    public string Title => Item.Title;
+
+    public IImage? Image => Item.Preview;
+
+    public string ToolTip => Item.Title;
 
     [ObservableProperty] private bool _isSelected;
 }

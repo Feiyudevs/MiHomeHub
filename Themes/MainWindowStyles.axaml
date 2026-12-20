@@ -1224,6 +1224,25 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="Padding" Value="10,8" />
         </Style>
+        <!-- 停止方块录音中轻微呼吸：只在听的时候挂 .on，避免无限动画空转 -->
+        <Style Selector="Border.MicStop">
+            <Setter Property="Opacity" Value="1" />
+        </Style>
+        <Style Selector="Border.MicStop.on">
+            <Style.Animations>
+                <Animation Duration="0:0:1.2" IterationCount="Infinite" Easing="CubicEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                    <KeyFrame Cue="50%">
+                        <Setter Property="Opacity" Value="0.45" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
         <Style Selector="TextBlock.VoiceHint">
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{DynamicResource Text3Brush}" />

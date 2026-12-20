@@ -188,8 +188,7 @@ public class MijiaAuth
             return;
         }
 
-        Directory.CreateDirectory(AppPaths.DataDir);
-        File.WriteAllText(AuthPath, protectedText);
+        JsonFile.WriteAllText(AuthPath, protectedText);
         if (OperatingSystem.IsMacOS())
         {
             // 凭证文件只给当前用户读写：同目录下别的账户、访达里其它用户都读不到。

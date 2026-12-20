@@ -626,13 +626,7 @@ public static class UserDataPackage
         return buffer.ToArray();
     }
 
-    private static void WriteText(string path, string text)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, text, new UTF8Encoding(false));
-        File.Move(tmp, path, true);
-    }
+    private static void WriteText(string path, string text) => JsonFile.WriteAllText(path, text);
 
     private static byte[] Utf8(string text) => new UTF8Encoding(false).GetBytes(text);
 }

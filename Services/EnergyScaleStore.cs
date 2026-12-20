@@ -80,18 +80,7 @@ public static class EnergyScaleStore
     private static void Save()
     {
         var payload = JsonSerializer.Serialize(new Payload { Scales = new Dictionary<string, double>(ByDid) });
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(AppPaths.DataDir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写不进去就只在本次运行内生效
-            }
-        });
+        _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }
 
     /// <summary>文件格式：第一版存的是「相对 1 的系数」，现在改成绝对倍率，认版本号，旧文件直接当没配过。</summary>

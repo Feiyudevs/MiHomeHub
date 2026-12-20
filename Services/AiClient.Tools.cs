@@ -125,7 +125,7 @@ public static partial class AiClient
                 if (data == "[DONE]") break;
 
                 var finished = protocol == AiProtocols.Anthropic
-                    ? ApplyAnthropicChunk(data, text, calls, onDelta)
+                    ? ApplyAnthropicChunk(data, text, reasoning, calls, onDelta)
                     : ApplyOpenAiChunk(data, text, reasoning, calls, onDelta);
                 if (finished) break;
             }
@@ -143,8 +143,8 @@ public static partial class AiClient
             return AiModelReply.Fail("服务返回的不是标准 JSON，检查接口格式和接口地址");
         }
 
-        var body = text.Length > 0 ? text.ToString() : reasoning.ToString();
-        return new AiModelReply(body, CollectCalls(calls), null);
+        // 正文为空时绝不拿思考内容顶替：否则一轮「只想了没答」会把整段思维链当成回答贴进气泡
+        return new AiModelReply(text.ToString(), CollectCalls(calls), null, reasoning.ToString());
     }
 
     /// <summary>流里攒下来的一次工具调用：id / 名字可能只来一半，参数一定是碎片拼起来的。</summary>
@@ -190,8 +190,9 @@ public static partial class AiClient
                 onDelta(piece);
             }
 
-            // 推理模型把思考塞在 reasoning_content：只用来在正文为空时兜底，不往气泡里流
+            // 不同网关字段名不一样：reasoning_content / reasoning，只攒起来判断是否「只想了没答」
             var think = ReadText(delta, "reasoning_content");
+            if (think.Length == 0) think = ReadText(delta, "reasoning");
             if (think.Length > 0) reasoning.Append(think);
 
             if (delta.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
@@ -228,6 +229,7 @@ public static partial class AiClient
     private static bool ApplyAnthropicChunk(
         string data,
         StringBuilder text,
+        StringBuilder reasoning,
         Dictionary<int, StreamToolAcc> calls,
         Action<string> onDelta)
     {
@@ -254,6 +256,11 @@ public static partial class AiClient
                         onDelta(initial);
                     }
                 }
+                else if (kind == "thinking")
+                {
+                    var initial = ReadText(block, "thinking");
+                    if (initial.Length > 0) reasoning.Append(initial);
+                }
                 else if (kind == "tool_use")
                 {
                     calls[index] = new StreamToolAcc
@@ -277,6 +284,11 @@ public static partial class AiClient
                         text.Append(piece);
                         onDelta(piece);
                     }
+                }
+                else if (kind == "thinking_delta")
+                {
+                    var think = ReadText(delta, "thinking");
+                    if (think.Length > 0) reasoning.Append(think);
                 }
                 else if (kind == "input_json_delta")
                 {
@@ -377,7 +389,9 @@ public static partial class AiClient
             ["model"] = config.Model,
             ["messages"] = messages,
             ["temperature"] = Math.Clamp(config.Temperature, 0, 2),
-            ["max_tokens"] = Math.Max(1, config.MaxTokens),
+            // 带工具调用的对话常接推理模型：思考内容也吃 max_tokens，
+            // 1024 这种旧默认值很容易在思考阶段就被截断（只回思考、没有工具调用也没有正文）。
+            ["max_tokens"] = Math.Max(config.MaxTokens, 4096),
             ["stream"] = stream,
         };
 
@@ -419,7 +433,8 @@ public static partial class AiClient
         if (!choice.TryGetProperty("message", out var message)) return AiModelReply.Fail("服务返回里没有 message");
 
         var text = ReadText(message, "content");
-        if (string.IsNullOrWhiteSpace(text)) text = ReadText(message, "reasoning_content");
+        var reasoning = ReadText(message, "reasoning_content");
+        if (reasoning.Length == 0) reasoning = ReadText(message, "reasoning");
 
         var calls = new List<AiToolCall>();
         if (message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
@@ -439,7 +454,7 @@ public static partial class AiClient
             }
         }
 
-        return new AiModelReply(text, calls, null);
+        return new AiModelReply(text, calls, null, reasoning);
     }
 
     // ===== Anthropic =====
@@ -536,7 +551,8 @@ public static partial class AiClient
         var body = new JsonObject
         {
             ["model"] = config.Model,
-            ["max_tokens"] = Math.Max(1, config.MaxTokens),
+            // 同上：给推理型模型的思考留足额度，避免只吐思考就被截断
+            ["max_tokens"] = Math.Max(config.MaxTokens, 4096),
             ["temperature"] = Math.Clamp(config.Temperature, 0, 1),
             ["messages"] = messages,
             ["stream"] = stream,
@@ -570,6 +586,7 @@ public static partial class AiClient
             return AiModelReply.Fail(ReadErrorMessage(root) is { Length: > 0 } message ? message : "服务返回里没有 content");
 
         var text = new StringBuilder();
+        var reasoning = new StringBuilder();
         var calls = new List<AiToolCall>();
         foreach (var block in blocks.EnumerateArray())
         {
@@ -578,6 +595,11 @@ public static partial class AiClient
             if (type == "text")
             {
                 text.Append(ReadText(block, "text"));
+                continue;
+            }
+            if (type == "thinking")
+            {
+                reasoning.Append(ReadText(block, "thinking"));
                 continue;
             }
             if (type != "tool_use") continue;
@@ -589,7 +611,7 @@ public static partial class AiClient
             calls.Add(new AiToolCall(id.Length > 0 ? id : $"tool_{calls.Count}", name, input));
         }
 
-        return new AiModelReply(text.ToString(), calls, null);
+        return new AiModelReply(text.ToString(), calls, null, reasoning.ToString());
     }
 
     /// <summary>两家协议共用的收尾：补鉴权头。</summary>

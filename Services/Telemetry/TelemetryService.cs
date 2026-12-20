@@ -125,7 +125,7 @@ internal static class TelemetryService
             cfg.Enabled = enabled;
             cfg.ChoiceSaved = true;
             if (string.IsNullOrEmpty(cfg.DeviceId)) cfg.DeviceId = Guid.NewGuid().ToString("N");
-            File.WriteAllText(ConfigFile, JsonSerializer.Serialize(cfg, Json), new UTF8Encoding(false));
+            JsonFile.WriteAllText(ConfigFile, JsonSerializer.Serialize(cfg, Json));
             _loaded = false; // 让本进程后续读到刚写的值
             return true;
         }
@@ -556,8 +556,7 @@ internal static class TelemetryService
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.ConfigDir);
-            File.WriteAllText(ConfigFile, JsonSerializer.Serialize(_config, Json), new UTF8Encoding(false));
+            JsonFile.WriteAllText(ConfigFile, JsonSerializer.Serialize(_config, Json));
         }
         catch { /* 写不进去不影响本次运行 */ }
     }
@@ -570,7 +569,7 @@ internal static class TelemetryService
             var copy = _config;
             try
             {
-                File.WriteAllText(ConfigFile, JsonSerializer.Serialize(copy, Json), new UTF8Encoding(false));
+                JsonFile.WriteAllText(ConfigFile, JsonSerializer.Serialize(copy, Json));
             }
             catch { }
         }

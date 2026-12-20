@@ -49,7 +49,14 @@ public static class AiImageCodec
         var info = new FileInfo(path);
         if (info.Length > FileLimit) throw new AiImageException("图片太大，15MB 以内");
 
-        var bytes = File.ReadAllBytes(path);
+        return LoadBytes(File.ReadAllBytes(path));
+    }
+
+    /// <summary>读内存里的一张图（剪贴板粘进来的）：口径与读文件一致。</summary>
+    public static (AiImage Image, Bitmap Preview) LoadBytes(byte[] bytes)
+    {
+        if (bytes.Length > FileLimit) throw new AiImageException("图片太大，15MB 以内");
+
         Bitmap source;
         try
         {

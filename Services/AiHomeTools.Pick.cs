@@ -4,24 +4,29 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
-/// <summary>勾选卡里的一枚候选设备。</summary>
+/// <summary>勾选卡里的一枚候选：设备名或自定义选项，带一行补充说明。</summary>
 public sealed record AiPickOption(string Name, string Label, string Detail);
 
-/// <summary>一次「让用户选设备」的请求：标题、单选还是多选、候选列表。</summary>
-public sealed record AiPickRequest(string Title, bool Multi, IReadOnlyList<AiPickOption> Options);
+/// <summary>
+/// 一次「问用户」的请求：标题、单选还是多选、候选列表；
+/// AllowInput 为 true 时卡片带输入框，用户可以不打勾、直接填内容。
+/// </summary>
+public sealed record AiPickRequest(
+    string Title, bool Multi, IReadOnlyList<AiPickOption> Options, bool AllowInput = false, string InputHint = "");
 
 public static partial class AiHomeTools
 {
     /// <summary>
-    /// 把模型发来的 ask_user_select 参数翻成勾选卡内容。
-    /// <para>
-    /// 房间里的灯由本地设备清单直接列全（不靠模型逐台报名），这样「书房的灯」不会漏掉任何一盏。
+    /// 把模型发来的 ask_user_select 参数翻成选择卡内容。三种用法可混用：
+    /// ① 设备勾选：room + type 由本地设备清单直接列全（不靠模型逐台报名），或 devices 明确列出；
+    /// ② 自定义选项：options（字符串或 {label, detail}），用于让用户在几个方案 / 取值里选；
+    /// ③ 自由输入：input:true 带输入框，可单独用（只给 title）也可和选项并存。
     /// 解析失败返回 false，由调用方把原因按工具失败回给模型，让它换参数再来。
-    /// </para>
     /// </summary>
     public static bool TryBuildPickRequest(
         AiToolCall call, AiHomeSnapshot snapshot, out AiPickRequest? request, out string error)
@@ -32,10 +37,57 @@ public static partial class AiHomeTools
         var args = ParseArgs(call.ArgumentsJson);
         var title = ReadString(args, "title");
         var multi = ReadBool(args, "multi") ?? true;
+        var inputHint = ReadString(args, "input_hint");
+        var allowInput = (ReadBool(args, "input") ?? false) || inputHint.Length > 0;
+        var rawOptions = ParsePickOptions(args["options"]);
         var devices = ReadStringArray(args, "devices");
         var room = ReadString(args, "room");
         var type = ReadString(args, "type");
         if (type.Length == 0) type = "灯";
+
+        List<AiPickOption> options;
+        if (rawOptions.Count > 0)
+        {
+            if (title.Length == 0)
+            {
+                error = "ask_user_select 缺少 title（要问用户什么）";
+                return false;
+            }
+            options = rawOptions;
+        }
+        else if (devices.Count > 0 || room.Length > 0)
+        {
+            if (!TryBuildDeviceOptions(snapshot, devices, room, type, out options, out error)) return false;
+        }
+        else if (allowInput)
+        {
+            if (title.Length == 0)
+            {
+                error = "ask_user_select 缺少 title（要问用户什么）";
+                return false;
+            }
+            options = [];
+        }
+        else
+        {
+            error = "ask_user_select 要给 room / devices（列设备勾选）、options（自定义选项）或 input:true（让用户输入）";
+            return false;
+        }
+
+        if (title.Length == 0)
+            title = room.Length > 0 ? $"{room}里要控制哪些{type}？" : "要控制哪些设备？";
+        if (allowInput && inputHint.Length == 0) inputHint = "也可以直接输入…";
+        request = new AiPickRequest(title, multi, options, allowInput, inputHint);
+        return true;
+    }
+
+    /// <summary>按设备清单生成勾选候选：devices 优先，其次按 room + type 列出整个房间。</summary>
+    private static bool TryBuildDeviceOptions(
+        AiHomeSnapshot snapshot, List<string> devices, string room, string type,
+        out List<AiPickOption> options, out string error)
+    {
+        options = [];
+        error = "";
 
         var picked = new List<MijiaDevice>();
         if (devices.Count > 0)
@@ -56,14 +108,9 @@ public static partial class AiHomeTools
                 if (!picked.Contains(matches[0])) picked.Add(matches[0]);
             }
         }
-        else if (room.Length > 0)
-        {
-            picked = FindRoomDevices(snapshot.Devices, room, type);
-        }
         else
         {
-            error = "ask_user_select 要给 room（列出该房间全部灯）或 devices（明确列哪些设备）";
-            return false;
+            picked = FindRoomDevices(snapshot.Devices, room, type);
         }
 
         if (picked.Count == 0)
@@ -79,14 +126,36 @@ public static partial class AiHomeTools
             return false;
         }
 
-        var options = picked
+        options = picked
             .OrderBy(d => d.Name, StringComparer.CurrentCulture)
             .Select(d => new AiPickOption(d.Name, d.Name, PickDetail(d)))
             .ToList();
-        if (title.Length == 0)
-            title = room.Length > 0 ? $"{room}里要控制哪些{type}？" : "要控制哪些设备？";
-        request = new AiPickRequest(title, multi, options);
         return true;
+    }
+
+    /// <summary>自定义选项：字符串直接当标签；对象认 label / name / text 与可选的 detail / desc。</summary>
+    private static List<AiPickOption> ParsePickOptions(JsonNode? node)
+    {
+        var list = new List<AiPickOption>();
+        if (node is not JsonArray arr) return list;
+        foreach (var item in arr)
+        {
+            if (item is JsonValue v && v.TryGetValue<string>(out var text))
+            {
+                text = text.Trim();
+                if (text.Length > 0) list.Add(new AiPickOption(text, text, ""));
+                continue;
+            }
+            if (item is not JsonObject obj) continue;
+            var label = ReadString(obj, "label");
+            if (label.Length == 0) label = ReadString(obj, "name");
+            if (label.Length == 0) label = ReadString(obj, "text");
+            if (label.Length == 0) continue;
+            var detail = ReadString(obj, "detail");
+            if (detail.Length == 0) detail = ReadString(obj, "desc");
+            list.Add(new AiPickOption(label, label, detail));
+        }
+        return list;
     }
 
     /// <summary>按房间 + 类型筛候选：房间精确匹配优先，没有再按包含；「全屋」表示不限房间。</summary>

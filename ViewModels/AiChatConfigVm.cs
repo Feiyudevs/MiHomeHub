@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MiHomeHub.Models;
@@ -27,8 +28,10 @@ public sealed partial class AiChatConfigVm : ObservableObject
     private string _loadedId = "";
 
     public ObservableCollection<OptionItem> ProviderOptions { get; } = new();
+    public ObservableCollection<OptionItem> ModelOptions { get; } = new();
 
     [ObservableProperty] private string _selectedProviderKey = "";
+    [ObservableProperty] private string _selectedModelKey = "";
     [ObservableProperty] private string _name = "";
     [ObservableProperty] private string _baseUrl = "";
     [ObservableProperty] private string _apiKey = "";
@@ -36,10 +39,38 @@ public sealed partial class AiChatConfigVm : ObservableObject
     [ObservableProperty] private bool _isCustom;
     [ObservableProperty] private bool _isConfigOpen;
     [ObservableProperty] private string _errorText = "";
+    [ObservableProperty] private string _testText = "";
+    [ObservableProperty] private bool _testIsError;
+    [ObservableProperty] private bool _isTesting;
 
     public bool HasError => ErrorText.Length > 0;
 
+    public bool TestIsOk => !TestIsError && !string.IsNullOrEmpty(TestText);
+
     partial void OnErrorTextChanged(string value) => OnPropertyChanged(nameof(HasError));
+    partial void OnTestTextChanged(string value) => OnPropertyChanged(nameof(TestIsOk));
+    partial void OnTestIsErrorChanged(bool value) => OnPropertyChanged(nameof(TestIsOk));
+
+    partial void OnBaseUrlChanged(string value) => ResetTest();
+    partial void OnApiKeyChanged(string value) => ResetTest();
+    partial void OnModelChanged(string value) => ResetTest();
+
+    private void ResetTest()
+    {
+        if (TestText.Length == 0 && !TestIsError) return;
+        TestIsError = false;
+        TestText = "";
+    }
+
+    /// <summary>API Key 是否明文显示；小眼睛点一下切换，默认掩码。</summary>
+    [ObservableProperty] private bool _showApiKey;
+
+    public char ApiKeyMask => ShowApiKey ? '\0' : '●';
+
+    partial void OnShowApiKeyChanged(bool value) => OnPropertyChanged(nameof(ApiKeyMask));
+
+    [RelayCommand]
+    private void ToggleShowApiKey() => ShowApiKey = !ShowApiKey;
 
     /// <summary>保存成功后通知宿主刷新模型下拉与状态行。</summary>
     public event Action? Saved;
@@ -63,6 +94,36 @@ public sealed partial class AiChatConfigVm : ObservableObject
         IsConfigOpen = true;
     }
 
+    /// <summary>新建一家自定义厂商：先落一条空配置，随后填地址、Key 和模型再保存。</summary>
+    [RelayCommand]
+    private void NewCustomConfig()
+    {
+        try
+        {
+            AiConfigStore.SaveProvider(new AiProviderConfig
+            {
+                Name = NextCustomName(),
+                IsCustom = true,
+                Preset = AiPresets.Custom,
+                Protocol = AiProtocols.OpenAi,
+                BaseUrl = "",
+                ApiKey = "",
+                Model = "",
+                Models = [],
+            }, activate: false);
+        }
+        catch (Exception ex)
+        {
+            ErrorText = $"新建厂商失败：{ex.Message}";
+            return;
+        }
+
+        AiConfigStore.RefreshFromDisk();
+        RebuildOptions();
+        if (AiConfigStore.Providers.LastOrDefault(p => p.IsCustom) is { } added)
+            SelectedProviderKey = added.Id;
+    }
+
     [RelayCommand]
     private void CloseConfig() => IsConfigOpen = false;
 
@@ -75,6 +136,9 @@ public sealed partial class AiChatConfigVm : ObservableObject
     private void Load(string key)
     {
         ErrorText = "";
+        ResetTest();
+        ShowApiKey = false;
+        ModelOptions.Clear();
 
         if (string.Equals(key, NewKey, StringComparison.Ordinal))
         {
@@ -84,6 +148,7 @@ public sealed partial class AiChatConfigVm : ObservableObject
             BaseUrl = "";
             ApiKey = "";
             Model = "";
+            SelectedModelKey = "";
             return;
         }
 
@@ -96,6 +161,78 @@ public sealed partial class AiChatConfigVm : ObservableObject
         BaseUrl = provider.BaseUrl;
         ApiKey = provider.ApiKey;
         Model = provider.Model;
+
+        foreach (var model in provider.Models)
+        {
+            ModelOptions.Add(new OptionItem
+            {
+                Label = AiPresets.LabelFor(provider.Preset, model),
+                Value = model,
+            });
+        }
+        _loading = true;
+        SelectedModelKey = provider.Model;
+        _loading = false;
+    }
+
+    partial void OnSelectedModelKeyChanged(string value)
+    {
+        if (_loading || string.IsNullOrEmpty(value) || string.Equals(value, Model, StringComparison.Ordinal)) return;
+        Model = value;
+    }
+
+    /// <summary>用屏幕上的值发一次最小请求，验证接口地址 / 密钥 / 模型能不能连通。</summary>
+    [RelayCommand]
+    private async Task TestAsync()
+    {
+        if (IsTesting) return;
+
+        if (string.IsNullOrWhiteSpace(BaseUrl))
+        {
+            TestIsError = true;
+            TestText = "接口地址不能为空";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(Model))
+        {
+            TestIsError = true;
+            TestText = "模型名不能为空";
+            return;
+        }
+
+        var existing = AiConfigStore.Find(_loadedId);
+        var probe = new AiProviderConfig
+        {
+            Preset = existing?.Preset ?? "custom",
+            Protocol = existing?.Protocol ?? AiProtocols.OpenAi,
+            BaseUrl = BaseUrl.Trim(),
+            ApiKey = ApiKey.Trim(),
+            Model = Model.Trim(),
+            Temperature = 0,
+            MaxTokens = 64,
+        };
+
+        IsTesting = true;
+        TestIsError = false;
+        TestText = "正在测试…";
+        try
+        {
+            var result = await AiClient.TestAsync(probe);
+            TestIsError = !result.Ok;
+            TestText = result.Ok
+                ? (result.Reply.Length > 0 ? $"{result.Message} · {result.Reply}" : result.Message)
+                : result.Message;
+        }
+        catch (Exception ex)
+        {
+            TestIsError = true;
+            TestText = $"测试失败：{ex.Message}";
+        }
+        finally
+        {
+            IsTesting = false;
+        }
     }
 
     [RelayCommand]
@@ -164,7 +301,8 @@ public sealed partial class AiChatConfigVm : ObservableObject
             });
         }
 
-        ProviderOptions.Add(new OptionItem { Label = "＋ 新建厂商", Value = NewKey });
+        if (ProviderOptions.Count == 0)
+            ProviderOptions.Add(new OptionItem { Label = "＋ 新建厂商", Value = NewKey });
     }
 
     private static string NextCustomName()

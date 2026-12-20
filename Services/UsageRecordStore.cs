@@ -440,8 +440,7 @@ public static class UsageRecordStore
         try
         {
             var json = JsonSerializer.Serialize(_cache, new JsonSerializerOptions { WriteIndented = false });
-            Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(CachePath, json, new UTF8Encoding(false));
+            JsonFile.WriteAllText(CachePath, json);
         }
         catch
         {

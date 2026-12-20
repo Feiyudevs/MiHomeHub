@@ -168,6 +168,51 @@
             <Setter Property="Opacity" Value="0.5" />
         </Style>
 
+        <!-- 房间页多选芯片：圆角小胶囊，选中走强调色浅底 + 描边；
+             悬停只叠固定白覆盖层过渡 Opacity，不做深浅底色插值 -->
+        <Style Selector="ToggleButton.RoomChip">
+            <Setter Property="Background" Value="{DynamicResource CardSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource Text2Brush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="Height" Value="27" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="9">
+                        <Panel>
+                            <Border Name="Hov" CornerRadius="8" Background="{DynamicResource Surface5Brush}"
+                                    Opacity="0" IsHitTestVisible="False" Margin="1" />
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RoomChip /template/ Border#Hov">
+            <Setter Property="Transitions">
+                <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.14" />
+                </Transitions>
+            </Setter>
+        </Style>
+        <Style Selector="ToggleButton.RoomChip:pointerover /template/ Border#Hov">
+            <Setter Property="Opacity" Value="0.55" />
+        </Style>
+        <Style Selector="ToggleButton.RoomChip:checked">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+
     </UserControl.Styles>
 
     <ctl:DialogPopup CardWidth="672" CardMaxHeight="740"
@@ -255,6 +300,11 @@
                                                       IsHitTestVisible="False"
                                                       IsVisible="{Binding SceneEditHasCustomIcon}"
                                                       Source="{Binding SceneEditCustomIcon.Image}" />
+                                    <!-- 米家预设图标预览：下拉换一个这里就跟着换 -->
+                                    <ctl:RoundedImage CornerRadius="14"
+                                                      IsHitTestVisible="False"
+                                                      IsVisible="{Binding SceneEditHasMiIcon}"
+                                                      Source="{Binding SceneEditMiIcon}" />
                                     <!-- 右下角小铅笔：悬停图标才浮出（缓入缓出），告诉用户这枚图标可点；
                                          整枚收在 46 方框以内，圆角裁剪碰不到它；
                                          新建场景还没 scene_id 时按钮是禁用态，悬停不触发，角标自然不出现 -->
@@ -293,6 +343,62 @@
                     </Grid>
                 </Grid>
             </Border>
+
+            <!-- ===== 手动场景设置：统一标签列，右列控件对齐；房间页用紧凑选择芯片 ===== -->
+            <StackPanel Spacing="12" IsVisible="{Binding HasManualSettings}">
+                <Border Classes="SecDivider" />
+                <StackPanel Spacing="9">
+                    <TextBlock Classes="SecLabel" Text="场景设置" />
+
+                    <Grid ColumnDefinitions="92,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
+                        <!-- 语音别名 -->
+                        <TextBlock Grid.Row="0" Text="语音别名" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <TextBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+                                 Text="{Binding SceneEditAliases, Mode=TwoWay}" Height="36"
+                                 Watermark="对小爱说的短语，多个用逗号分隔" />
+
+                        <!-- 米家图标：和基础信息卡左上角的预览联动 -->
+                        <TextBlock Grid.Row="1" Text="米家图标" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ctl:OptionPicker Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                                          Width="160" HorizontalAlignment="Left"
+                                          Options="{Binding SceneEditIconOptions}"
+                                          SelectedValue="{Binding SceneEditPresetIconValue, Mode=TwoWay}" />
+
+                        <!-- 显示位置：全屋页 -->
+                        <TextBlock Grid.Row="2" Text="显示在全屋页" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ToggleButton Grid.Row="2" Grid.Column="2" Classes="Switch" HorizontalAlignment="Right"
+                                      IsChecked="{Binding SceneEditWholeHome, Mode=TwoWay}" />
+
+                        <!-- 执行结果通知 -->
+                        <TextBlock Grid.Row="3" Text="执行结果通知" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Text2Brush}" />
+                        <ToggleButton Grid.Row="3" Grid.Column="2" Classes="Switch" HorizontalAlignment="Right"
+                                      IsChecked="{Binding SceneEditEnablePush, Mode=TwoWay}" />
+
+                        <!-- 显示在房间页：多选芯片按内容自适应宽度换行 -->
+                        <TextBlock Grid.Row="4" Text="显示在房间页" FontSize="12.5" VerticalAlignment="Top"
+                                   Margin="0,5,0,0" Foreground="{DynamicResource Text2Brush}" />
+                        <ItemsControl Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2"
+                                      ItemsSource="{Binding SceneEditRoomPicks}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:SceneRoomPick">
+                                    <ToggleButton Classes="RoomChip" Content="{Binding Name}"
+                                                  IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  Margin="0,0,6,6" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
 
             <!-- ===== 触发条件：只有自动化才有；点开是一个只读下拉，列出这条自动化的全部条件 ===== -->
             <StackPanel Spacing="12" IsVisible="{Binding IsAutomationEditor}">
@@ -369,10 +475,35 @@
                     </ItemsControl>
 
                     <!-- 状态条件（scene_condition）：触发那一刻判断一次，成立走「执行」，不成立走「否则」 -->
-                    <TextBlock Text="触发条件按设备 MIoT 规格生成：定时与「手动触发」仍在米家 App 里改。"
+                    <TextBlock Text="触发条件来自设备规格与米家场景卡片；定时与手动触发也可在这里增删改。"
                                FontSize="11" TextWrapping="Wrap" Opacity="0.85"
                                Foreground="{DynamicResource Text3Brush}" />
                 </StackPanel>
+            </StackPanel>
+
+            <!-- ===== 生效时段（timewindow）：只在指定时段内生效；没有时就是全天 ===== -->
+            <StackPanel Spacing="9" IsVisible="{Binding IsAutomationEditor}">
+                <Border Classes="TrigRow">
+                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10">
+                        <Border Classes="TrigKind" VerticalAlignment="Center" Margin="0,0,9,0">
+                            <TextBlock Text="时段" FontSize="10.5"
+                                       Foreground="{DynamicResource Text3Brush}" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding SceneTimeWindowText}" FontSize="12.5"
+                                       TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="只在此时段内触发；其余时间不判断也不执行" FontSize="11"
+                                       TextWrapping="Wrap" Foreground="{DynamicResource Text3Brush}" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="AddChip" VerticalAlignment="Center"
+                                Margin="8,0,0,0"
+                                IsVisible="{Binding HasSceneTimeWindow}"
+                                Command="{Binding ClearSceneTimeWindowCommand}"
+                                ToolTip.Tip="去掉时段限制，恢复全天生效">
+                            <TextBlock Text="不限时段" FontSize="11.5" />
+                        </Button>
+                    </Grid>
+                </Border>
             </StackPanel>
 
             <!-- ===== 状态条件：触发那一刻判断一次；成立才执行主分支，不成立走「否则」 ===== -->

@@ -124,8 +124,7 @@ public static class MiotModelCatalog
                 }
                 try
                 {
-                    Directory.CreateDirectory(AppPaths.DataDir);
-                    await File.WriteAllTextAsync(CachePath, json, Encoding.UTF8).ConfigureAwait(false);
+                    JsonFile.WriteAllText(CachePath, json);
                 }
                 catch { /* 缓存写不进去不影响这次查询 */ }
                 return;

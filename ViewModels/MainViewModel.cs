@@ -650,7 +650,7 @@ public partial class MainViewModel : ObservableObject
     /// <summary>设置弹窗当前 Tab：0 通用 / 1 桌面组件 / 2 账户 / 3 关于。</summary>
     [ObservableProperty] private int _settingsTab;
 
-    /// <summary>AI 分栏内的二级页：0 对话模型（含控制权限）/ 1 语音识别。内容多，不铺成一长条。</summary>
+    /// <summary>AI 分栏内的二级页：0 对话模型（含控制权限）/ 1 绘画模型 / 2 语音识别。内容多，不铺成一长条。</summary>
     [ObservableProperty] private int _aiSettingsSection;
 
     /// <summary>写注册表失败回滚开关时置位，避免回滚本身又触发一次写入。</summary>
@@ -949,6 +949,11 @@ public partial class MainViewModel : ObservableObject
         else _collapsedRooms.Add(group.Name);
     }
     public ObservableCollection<SceneCardItem> SceneItems { get; } = new();
+
+    /// <summary>首页「快捷场景」：在手动场景上按米家「显示在全屋页」过滤，显式关掉的只留在智能页。</summary>
+    public IEnumerable<SceneCardItem> HomeSceneItems => SceneItems.Where(c => !c.HiddenFromHomeQuick);
+
+    public bool HasHomeScenes => SceneItems.Any(c => !c.HiddenFromHomeQuick);
 
     /// <summary>自动化（如果…就…）：和手动场景同一个接口返回，客户端按 IsAutomation 归类。</summary>
     public ObservableCollection<SceneCardItem> AutomationItems { get; } = new();
@@ -1286,6 +1291,11 @@ public partial class MainViewModel : ObservableObject
         }
         // 空气小卡的来源下拉：用户选了一台就写回配置（程序内回填不触发）
         foreach (var item in AirCardItems) item.PropertyChanged += OnAirCardItemChanged;
+        SceneItems.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HomeSceneItems));
+            OnPropertyChanged(nameof(HasHomeScenes));
+        };
         _auth = MijiaAuth.LoadOrEmpty();
         if (_auth.HasValidAuth())
         {
@@ -3596,7 +3606,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     private static bool MatchesScene(SceneCardItem c, string q) =>
-        HasKeyword(c.Name, q) || HasKeyword(c.Summary, q) || HasKeyword(c.Detail, q);
+        HasKeyword(c.Name, q) || HasKeyword(c.Summary, q) || HasKeyword(c.Detail, q)
+        || c.Aliases.Any(a => HasKeyword(a, q));
 
     private static bool HasKeyword(string? text, string q) =>
         !string.IsNullOrEmpty(text) && text.Contains(q, StringComparison.OrdinalIgnoreCase);
@@ -4922,19 +4933,8 @@ public partial class MainViewModel : ObservableObject
             Log($"「{chip.Name}」已恢复默认图标");
     }
 
-    /// <summary>
-    /// 设备图标存在哪：单键开关整台就这一路，图标和这一路共用同一个 key，
-    /// 改设备图等于改这一路，灯具归类行和设备卡不会各挂一张；其余设备仍按 did 存。
-    /// </summary>
-    private static (string Scope, string Key) DeviceIconTarget(MijiaDevice device)
-    {
-        // 单键开关整台就是这一路；拆出去的按键卡只换这一个键的图，整块面板的图不动
-        var channelKey = device.SingleKeyIconKey
-                         ?? (device.IsChannelCard ? device.ChannelCardChannel?.ChannelIconKey : null);
-        return channelKey is { Length: > 0 } key
-            ? (CustomIconStore.ChannelScope, key)
-            : (CustomIconStore.DeviceScope, device.Did);
-    }
+    /// <summary>设备图标存哪（单键开关按通道、其余按 did）统一由 <see cref="CustomIconStore.DeviceTarget"/> 决定。</summary>
+    private static (string Scope, string Key) DeviceIconTarget(MijiaDevice device) => CustomIconStore.DeviceTarget(device);
 
     /// <summary>设备详情抽屉里的图标入口：换完卡片、详情头和桌面组件一起更新。</summary>
     [RelayCommand]
@@ -5383,12 +5383,127 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private bool _sceneEditBusy;
     [ObservableProperty] private bool _sceneEditConfirmDelete;
 
-    /// <summary>编辑弹窗基础信息卡左上角的图标预览：有自定义图就用它，没有就跟随名称画默认线稿。</summary>
+    // ===== 手动场景设置（小爱别名 / 全屋页·房间页显示 / 执行通知 / 米家预设图标） =====
+
+    /// <summary>编辑面板里的「场景设置」块只对手动场景显示。</summary>
+    public bool HasManualSettings => !IsAutomationEditor;
+
+    /// <summary>语音别名：编辑框里用逗号分隔，保存时拆成数组写进 voice_alias.alias。</summary>
+    [ObservableProperty] private string _sceneEditAliases = "";
+    [ObservableProperty] private bool _sceneEditWholeHome;
+    [ObservableProperty] private bool _sceneEditEnablePush = true;
+
+    /// <summary>米家预设图标（key 见 SceneDraftFactory.PresetSceneIcons）；object? 与 OptionPicker 的 SelectedValue 对齐。</summary>
+    [ObservableProperty] private object? _sceneEditPresetIconValue = "default";
+
+    public ObservableCollection<OptionItem> SceneEditIconOptions { get; } = new();
+
+    /// <summary>房间页显示多选：来自当前家庭房间列表。</summary>
+    public ObservableCollection<SceneRoomPick> SceneEditRoomPicks { get; } = new();
+
+    private void LoadManualSettingsIntoEditor(MijiaScene scene, MijiaHome? home)
+    {
+        SceneEditRoomPicks.Clear();
+        SceneEditIconOptions.Clear();
+        foreach (var icon in SceneDraftFactory.PresetSceneIcons)
+            SceneEditIconOptions.Add(new OptionItem { Label = icon.Label, Value = icon.Key });
+
+        var settings = scene.IsAutomation || scene.Raw is null
+            ? new SceneDraftFactory.ManualSceneSettings()
+            : SceneDraftFactory.ReadManualSettings(scene.Raw);
+        // 原始报文里没有 icon_url 时按默认图标；带了不认识的图标就保留原样，不悄悄覆盖
+        SceneEditAliases = string.Join("，", settings.Aliases ?? Array.Empty<string>());
+        SceneEditWholeHome = settings.WholeHome ?? false;
+        SceneEditEnablePush = settings.EnablePush ?? true;
+        var iconKey = settings.IconKey;
+        var rawIconUrl = scene.Raw?["icon_url"]?.ToString() ?? "";
+        _sceneEditKeepIconUrl = !scene.IsAutomation ? rawIconUrl : "";
+        if (!scene.IsAutomation && rawIconUrl.Length > 0 && iconKey is null)
+        {
+            SceneEditIconOptions.Add(new OptionItem { Label = "原图标", Value = KeepSceneIconKey });
+            iconKey = KeepSceneIconKey;
+        }
+        SceneEditPresetIconValue = iconKey ?? "default";
+        RefreshSceneEditMiIconPreview();
+
+        if (home is not null)
+        {
+            var picked = new HashSet<string>(settings.RoomIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            foreach (var room in home.Rooms)
+            {
+                if (string.IsNullOrEmpty(room.Id)) continue;
+                SceneEditRoomPicks.Add(new SceneRoomPick
+                {
+                    Id = room.Id,
+                    Name = string.IsNullOrWhiteSpace(room.Name) ? $"房间 {room.Id}" : room.Name,
+                    IsSelected = picked.Contains(room.Id)
+                });
+            }
+        }
+        OnPropertyChanged(nameof(HasManualSettings));
+    }
+
+    /// <summary>把编辑框里的场景设置收成 ManualSceneSettings（别名按中英文逗号、顿号拆开）。</summary>
+    private SceneDraftFactory.ManualSceneSettings ReadEditorManualSettings()
+    {
+        var aliases = SceneEditAliases
+            .Split(new[] { ',', '，', '、', ';', '；', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(a => a.Trim())
+            .Where(a => a.Length > 0)
+            .ToList();
+        var iconKey = SceneEditPresetIconValue?.ToString();
+        if (iconKey is null or KeepSceneIconKey) iconKey = null;
+        return new SceneDraftFactory.ManualSceneSettings(
+            Aliases: aliases,
+            WholeHome: SceneEditWholeHome,
+            RoomIds: SceneEditRoomPicks.Count == 0
+                ? null
+                : SceneEditRoomPicks.Where(r => r.IsSelected).Select(r => r.Id).ToList(),
+            EnablePush: SceneEditEnablePush,
+            IconKey: iconKey);
+    }
+
+    /// <summary>编辑弹窗基础信息卡左上角的图标预览：自定义图 > 米家预设图标 > 跟随名称的默认线稿。</summary>
     [ObservableProperty] private CustomIcon? _sceneEditCustomIcon;
+
+    /// <summary>下拉里选中的米家预设图标解码后的预览；切换选项时异步换图。</summary>
+    [ObservableProperty] private Bitmap? _sceneEditMiIcon;
+
+    private int _sceneEditIconPreviewVersion;
+    private string _sceneEditKeepIconUrl = "";
+    private const string KeepSceneIconKey = "__keep__";
 
     public bool SceneEditHasCustomIcon => SceneEditCustomIcon is not null;
 
-    public double SceneEditDefaultIconOpacity => SceneEditCustomIcon is null ? 1 : 0;
+    public bool SceneEditHasMiIcon => SceneEditMiIcon is not null && SceneEditCustomIcon is null;
+
+    public double SceneEditDefaultIconOpacity => SceneEditCustomIcon is null && SceneEditMiIcon is null ? 1 : 0;
+
+    partial void OnSceneEditPresetIconValueChanged(object? value) => RefreshSceneEditMiIconPreview();
+
+    partial void OnSceneEditMiIconChanged(Bitmap? value)
+    {
+        OnPropertyChanged(nameof(SceneEditHasMiIcon));
+        OnPropertyChanged(nameof(SceneEditDefaultIconOpacity));
+    }
+
+    /// <summary>按当前选中的图标 key 换预览；「原图标」保留云端原地址，默认图标清空预览。</summary>
+    private async void RefreshSceneEditMiIconPreview()
+    {
+        if (_editingScene is null || _editingScene.IsAutomation)
+        {
+            SceneEditMiIcon = null;
+            return;
+        }
+        var key = SceneEditPresetIconValue?.ToString() ?? "default";
+        var url = key == KeepSceneIconKey ? _sceneEditKeepIconUrl : SceneDraftFactory.IconUrlOf(key);
+        var version = ++_sceneEditIconPreviewVersion;
+        SceneEditMiIcon = null;
+        if (string.IsNullOrEmpty(url)) return;
+        var bitmap = await ScenePresetIconCache.LoadAsync(url);
+        if (version != _sceneEditIconPreviewVersion) return;
+        SceneEditMiIcon = bitmap;
+    }
 
     public Geometry SceneEditIconGeometry => SceneCardItem.SceneIconFor(SceneEditName);
 
@@ -5403,6 +5518,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnSceneEditCustomIconChanged(CustomIcon? value)
     {
         OnPropertyChanged(nameof(SceneEditHasCustomIcon));
+        OnPropertyChanged(nameof(SceneEditHasMiIcon));
         OnPropertyChanged(nameof(SceneEditDefaultIconOpacity));
     }
 
@@ -5437,7 +5553,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnConditionMatchAllChanged(bool value)
     {
         if (_editingScene?.Raw?["scene_condition"] is JsonObject group)
-            group["express"] = value ? 1 : 2;
+            group["express"] = value ? 0 : 1;
         OnPropertyChanged(nameof(ConditionMatchText));
     }
 
@@ -5929,8 +6045,23 @@ public partial class MainViewModel : ObservableObject
             var option = _triggerOptions.FirstOrDefault(o => o.Key == key);
             if (option == null) { Log("请先选择触发条件"); return; }
 
+            // 优先用米家官方场景卡片里的真实 sc_id / 协议号；拿不到卡片再退回规格合成
+            SceneTriggerCard? card = null;
+            try
+            {
+                if (_client is not null)
+                {
+                    var cards = await SceneCardCatalog.TryGetAsync(_client, _triggerDevice, _editingScene.HomeId);
+                    card = _conditionEditing
+                        ? cards?.ConditionsFor(option.Key).Where(c => c.Operator is null)
+                            .Select(SceneCardSet.ToTriggerCard).FirstOrDefault()
+                        : cards?.FindTrigger(option.Key);
+                }
+            }
+            catch { }
+
             node = SceneTriggerCatalog.BuildNode(
-                _triggerDevice, option, TriggerArgGroups.ToList(), order);
+                _triggerDevice, option, TriggerArgGroups.ToList(), order, card);
         }
 
         if (_editingTriggerIndex >= 0 && _editingTriggerIndex < arr.Count)
@@ -5963,7 +6094,7 @@ public partial class MainViewModel : ObservableObject
 
         var fresh = new JsonObject
         {
-            ["express"] = ConditionMatchAll ? 1 : 2,
+            ["express"] = ConditionMatchAll ? 0 : 1,
             ["conditions"] = new JsonArray()
         };
         _editingScene.Raw["scene_condition"] = fresh;
@@ -5974,7 +6105,7 @@ public partial class MainViewModel : ObservableObject
     private void EnsureConditionContainer()
     {
         if (_editingScene?.Raw?["scene_condition"] is JsonObject group)
-            group["express"] = ConditionMatchAll ? 1 : 2;
+            group["express"] = ConditionMatchAll ? 0 : 1;
     }
 
     /// <summary>重建状态条件列表（编辑、删除后调用）。</summary>
@@ -5995,10 +6126,13 @@ public partial class MainViewModel : ObservableObject
                                  ?? SceneTriggerCatalog.Sub(node["extra_json"], "device_name")?.ToString()
                                  ?? "设备";
 
+                string condDesc;
+                try { condDesc = await SceneTriggerCatalog.DescribeAsync(_client, dev, node); }
+                catch { condDesc = name; }
                 SceneConditionRows.Add(new SceneTriggerRow
                 {
                     Index = i,
-                    Title = string.IsNullOrWhiteSpace(name) ? "状态条件" : name,
+                    Title = string.IsNullOrWhiteSpace(condDesc) ? (string.IsNullOrWhiteSpace(name) ? "状态条件" : name) : condDesc,
                     Subtitle = $"{deviceName} · 触发时判断一次",
                     KindLabel = "状态",
                     Editable = CanEditCondition,
@@ -6008,7 +6142,9 @@ public partial class MainViewModel : ObservableObject
         }
 
         SceneConditionCount = SceneConditionRows.Count == 0 ? "" : $"{SceneConditionRows.Count} 条";
-        ConditionMatchAll = (int?)(_editingScene?.Raw?["scene_condition"]?["express"]) != 2;
+        // 线上语义（与米家 App 当前写法一致）：0 = 全部满足（且），1 = 任一满足（或）；2 是本应用旧写法，按「或」兼容读
+        var existExpress = (int?)(_editingScene?.Raw?["scene_condition"]?["express"]);
+        ConditionMatchAll = existExpress is not (1 or 2);
         OnPropertyChanged(nameof(ConditionMatchText));
         OnPropertyChanged(nameof(HasConditionRows));
     }
@@ -6205,6 +6341,36 @@ public partial class MainViewModel : ObservableObject
     public bool HasSceneEditError => !string.IsNullOrEmpty(SceneEditError);
     partial void OnSceneEditErrorChanged(string value) => OnPropertyChanged(nameof(HasSceneEditError));
 
+    // 生效时段（timewindow）：AI 写出来的自动化常带这个，面板里必须看得见，否则用户不知道它只在某段时间生效
+    [ObservableProperty] private string _sceneTimeWindowText = "全天不限";
+    [ObservableProperty] private bool _hasSceneTimeWindow;
+
+    private void UpdateSceneTimeWindowUi()
+    {
+        var tw = _editingScene?.Raw?["timewindow"] as JsonObject;
+        var text = SceneTriggerCatalog.DescribeTimeWindow(tw);
+        HasSceneTimeWindow = !string.IsNullOrEmpty(text);
+        SceneTimeWindowText = HasSceneTimeWindow ? text : "全天不限";
+    }
+
+    [RelayCommand]
+    private void ClearSceneTimeWindow()
+    {
+        if (_editingScene?.Raw == null) return;
+        var oldTw = _editingScene.Raw["timewindow"] as JsonObject;
+        var tz = oldTw?["time_zone"]?.ToString();
+        if (string.IsNullOrWhiteSpace(tz)) tz = "Asia/Shanghai";
+        _editingScene.Raw["timewindow"] = new JsonObject
+        {
+            ["from"] = "0 0 0 * * * *",
+            ["to"] = "0 0 0 * * * *",
+            ["filter"] = "",
+            ["extra"] = "",
+            ["time_zone"] = tz
+        };
+        UpdateSceneTimeWindowUi();
+    }
+
     public bool IsSceneEditMode => !IsSceneNew;
 
     /// <summary>面板底部「退回上一版」：本地留过旧报文才显示；新建的对象没有上一版。</summary>
@@ -6334,10 +6500,14 @@ public partial class MainViewModel : ObservableObject
         SceneEditError = "";
         SceneEditName = scene.Name;
         SceneEditEnabled = scene.Enable;
+        var homeForSettings = _client?.Homes.FirstOrDefault(h => h.Id == scene.HomeId)
+                              ?? _client?.Homes.FirstOrDefault();
+        LoadManualSettingsIntoEditor(scene, homeForSettings);
         // 标题必须显式通知：IsSceneNew 常常前后两次都是 false（连续编辑同类型对象），
         // 光靠 OnIsSceneNewChanged 不会重算，标题就会停在上一对象上（比如手动场景显示「编辑自动化」）。
         OnPropertyChanged(nameof(SceneEditTitle));
         OnPropertyChanged(nameof(IsAutomationEditor));
+        OnPropertyChanged(nameof(HasManualSettings));
         OnPropertyChanged(nameof(SceneEditSubtitle));
         OnPropertyChanged(nameof(SceneEditNameWatermark));
         OnPropertyChanged(nameof(SceneEditEnableHint));
@@ -6356,6 +6526,7 @@ public partial class MainViewModel : ObservableObject
         SceneStateConditionText = "";
 
         SceneEditConfirmDelete = false;
+        UpdateSceneTimeWindowUi();
         IsSceneOrderExpanded = true;
         SceneEditRows.Clear();
         SceneEditNote = "";
@@ -7294,6 +7465,21 @@ public partial class MainViewModel : ObservableObject
         return name.Length == 0 ? "切换（开→关 / 关→开）" : $"{name} 切换";
     }
 
+    /// <summary>从米家官方场景卡片里取这张动作卡的真实 sa_id；拿不到返回 0（退回原来的随机生成）。</summary>
+    private async Task<int> FindCardSaIdAsync(MijiaDevice device, int siid, int refId)
+    {
+        if (_client is null || _editingScene is null) return 0;
+        try
+        {
+            var cards = await SceneCardCatalog.TryGetAsync(_client, device, _editingScene.HomeId);
+            if (cards is null) return 0;
+            var byAction = cards.FindCommandAction(siid, refId);
+            if (byAction is not null) return byAction.SaId;
+            return cards.FindPropAction(siid, refId)?.SaId ?? 0;
+        }
+        catch { return 0; }
+    }
+
     /// <summary>确认添加：按类型把草稿写进 scene_action.actions，并按当前顺序重排 order / group_id。</summary>
     [RelayCommand]
     private async Task ConfirmAddActionAsync()
@@ -7335,7 +7521,8 @@ public partial class MainViewModel : ObservableObject
         else if (_actionToggle is { } toggle && _actionDevice is { } toggleDevice)
         {
             // 设备自带切换动作：执行时按当前状态翻转，报错只写 siid/aiid，不写属性值
-            node = SceneDraftFactory.BuildDeviceAction(toggleDevice, toggle, arr.Count + 1);
+            var toggleSaId = await FindCardSaIdAsync(toggleDevice, toggle.Siid, toggle.Aiid);
+            node = SceneDraftFactory.BuildDeviceAction(toggleDevice, toggle, arr.Count + 1, toggleSaId);
             summary = $"{toggleDevice.Name} · 切换（开→关 / 关→开）";
         }
         else
@@ -7346,7 +7533,8 @@ public partial class MainViewModel : ObservableObject
                 return;
             }
 
-            node = SceneDraftFactory.BuildDevicePropAction(device, prop, draft.Node, arr.Count + 1);
+            var propSaId = await FindCardSaIdAsync(device, prop.Siid, prop.Piid);
+            node = SceneDraftFactory.BuildDevicePropAction(device, prop, draft.Node, arr.Count + 1, propSaId);
             summary = $"{device.Name} · {draft.ActionText}";
         }
 
@@ -7496,6 +7684,8 @@ public partial class MainViewModel : ObservableObject
         SceneConditionCount = "";
         SceneElseCount = "";
         HasElseBranch = false;
+        SceneTimeWindowText = "全天不限";
+        HasSceneTimeWindow = false;
         _conditionEditing = false;
 
         // 取消未保存的改动：把原始报文换回快照（动作行持有的是旧树的节点，随快照一起丢弃）
@@ -7549,20 +7739,55 @@ public partial class MainViewModel : ObservableObject
             var enable = SceneEditEnabled;
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
             ResequenceSceneActions();
+
+            // 保存前核对：打开面板后这条在别处（如米家 App）被改过就拒绝覆盖
+            if (!isNew && _editingSceneBackup is not null && !string.IsNullOrEmpty(scene.SceneId))
+            {
+                var conflict = await SceneWriteGuard.CheckConflictAsync(_client, scene.HomeId, scene.SceneId, _editingSceneBackup);
+                if (conflict is not null)
+                {
+                    SceneEditError = conflict;
+                    Log(conflict);
+                    return;
+                }
+            }
+
+            var manualSettings = scene.IsAutomation ? null : ReadEditorManualSettings();
+            var home = _client.Homes.FirstOrDefault(h => h.Id == scene.HomeId) ?? _client.Homes.FirstOrDefault();
+            if (home is null && !scene.IsAutomation)
+                home = (await _client.GetHomesAsync()).FirstOrDefault();
+
+            JsonObject? submitted = null;
             var sceneId = await _client.SaveSceneAsync(scene, body =>
             {
                 body["name"] = name;
                 body["enable"] = enable;
-                if (!isNew) return;
-
-                // 新建：scene_id=0 + 时间戳重写，其余字段沿用整条骨架
-                body["scene_id"] = "0";
-                body["enable_push"] = false;
-                body["common_use"] = false;
-                body["create_time"] = now;
+                if (isNew)
+                {
+                    // 新建：scene_id=0 + 时间戳重写，其余字段沿用整条骨架
+                    body["scene_id"] = "0";
+                    body["enable_push"] = false;
+                    body["common_use"] = false;
+                    body["create_time"] = now;
+                }
                 body["update_time"] = now;
+
+                if (manualSettings is not null && home is not null)
+                {
+                    var settingsError = SceneDraftFactory.ApplyManualSettings(body, home, manualSettings);
+                    if (settingsError is not null) throw new Exception(settingsError);
+                }
+                submitted = (JsonObject)body.DeepClone();
             }, _editingSceneBackup);
-            Log(isNew ? $"已新建「{name}」，id={sceneId}" : $"已保存「{name}」");
+
+            // 写后回读：服务端若悄悄改写了字段，如实写进日志
+            List<string>? diffs = null;
+            if (submitted is not null && !string.IsNullOrEmpty(sceneId))
+                diffs = await SceneWriteGuard.ReadBackDiffAsync(_client, scene.HomeId, sceneId, submitted);
+            if (diffs is { Count: > 0 })
+                Log($"已保存「{name}」，但{SceneWriteGuard.DescribeDiff(diffs)}（可能被米家服务端改写，请打开核对）");
+            else
+                Log(isNew ? $"已新建「{name}」，id={sceneId}" : $"已保存「{name}」");
             IsSceneEditorOpen = false;
             _editingScene = null;
             _editingSceneBackup = null;

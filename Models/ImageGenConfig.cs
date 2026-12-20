@@ -65,13 +65,14 @@ public static class ImagePresets
     public const string SiliconFlow = "siliconflow";
     public const string Google = "google";
     public const string OpenAi = "openai";
+    public const string Grsai = "grsai";
     public const string Custom = "custom";
 
     /// <summary>预设顺序即设置页的展示顺序：国内常用在前，自定义兜底。</summary>
     /// <remarks>2026-12 更新：Seedream 5.5 / Wan 2.7 / FLUX.2 / GPT-Image 2.6，旧的 3.0、DALL·E 3 已经下线。</remarks>
     public static IReadOnlyList<ImagePresetInfo> All { get; } =
     [
-        new(Ark, "火山方舟 · Seedream",
+        new(Ark, "Volcengine Ark",
             "https://ark.cn-beijing.volces.com/api/v3",
             ["doubao-seedream-5-5-261028", "doubao-seedream-5-0-pro-260628",
              "doubao-seedream-5-0-flash-260915", "doubao-seedream-4-0-20260415"],
@@ -82,7 +83,7 @@ public static class ImagePresets
                 ["doubao-seedream-5-0-flash-260915"] = "Seedream 5.0 Flash",
                 ["doubao-seedream-4-0-20260415"] = "Seedream 4.0",
             }),
-        new(DashScope, "通义万相",
+        new(DashScope, "Qwen Wan",
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
             ["wan2.7-image-pro", "wan2.7-image", "z-image-turbo", "wan2.6-t2i"],
             new Dictionary<string, string>
@@ -92,7 +93,7 @@ public static class ImagePresets
                 ["z-image-turbo"] = "Z-Image Turbo",
                 ["wan2.6-t2i"] = "Wan 2.6",
             }),
-        new(SiliconFlow, "硅基流动",
+        new(SiliconFlow, "SiliconFlow",
             "https://api.siliconflow.cn/v1",
             ["black-forest-labs/FLUX.2-pro", "black-forest-labs/FLUX.2-flex",
              "Tongyi-MAI/Z-Image-Turbo", "Qwen/Qwen-Image"],
@@ -103,7 +104,7 @@ public static class ImagePresets
                 ["Tongyi-MAI/Z-Image-Turbo"] = "Z-Image Turbo",
                 ["Qwen/Qwen-Image"] = "Qwen Image",
             }),
-        new(Google, "Google · Gemini",
+        new(Google, "Google Gemini",
             "https://generativelanguage.googleapis.com/v1beta",
             ["gemini-nano-banana-3", "gemini-nano-banana-2.1",
              "gemini-3-pro-image", "gemini-3.1-flash-image"],
@@ -125,7 +126,32 @@ public static class ImagePresets
                 ["gpt-image-2.5-sunburst"] = "GPT-2.5 Sunburst",
                 ["gpt-image-2.5-flare"] = "GPT-2.5 Flare",
             }),
-        new(Custom, "自定义接口",
+        new(Grsai, "Grsai",
+            "https://grsai.dakka.com.cn/v1",
+            ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.6",
+             "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5",
+             "gpt-image-2-vip", "gpt-image-2",
+             "nano-banana-3", "nano-banana-pro-vip", "nano-banana-pro",
+             "nano-banana-2.1", "nano-banana-2", "nano-banana", "nano-banana-fast"],
+            new Dictionary<string, string>
+            {
+                ["gpt-image-2.6-sunburst"] = "GPT-2.6 Sunburst",
+                ["gpt-image-2.6-flare"] = "GPT-2.6 Flare",
+                ["gpt-image-2.6"] = "GPT-2.6",
+                ["gpt-image-2.5-sunburst"] = "GPT-2.5 Sunburst",
+                ["gpt-image-2.5-flare"] = "GPT-2.5 Flare",
+                ["gpt-image-2.5"] = "GPT-2.5",
+                ["gpt-image-2-vip"] = "GPT-2 VIP",
+                ["gpt-image-2"] = "GPT-2",
+                ["nano-banana-3"] = "Nano Banana 3",
+                ["nano-banana-pro-vip"] = "Nano Banana Pro VIP",
+                ["nano-banana-pro"] = "Nano Banana Pro",
+                ["nano-banana-2.1"] = "Nano Banana 2.1",
+                ["nano-banana-2"] = "Nano Banana 2",
+                ["nano-banana"] = "Nano Banana",
+                ["nano-banana-fast"] = "Nano Banana Fast",
+            }),
+        new(Custom, "Custom",
             "",
             []),
     ];
@@ -163,70 +189,101 @@ public static class ImagePresets
     }
 }
 
+/// <summary>一次生图的可选参数：渲染质量、透明背景与输出格式；模型不支持时保持默认值即可。</summary>
+public sealed record ImageGenOptions(string Quality = "", bool Transparent = false, string Format = "png");
+
 /// <summary>
 /// 一档出图尺寸：标签给界面看，宽高交给服务端。
-/// 万相的兼容接口认「1024*1024」这种星号写法，其余几家都是 x。
+/// 万相的兼容接口认「1024*1024」这种星号写法，其余几家都是 x；画幅选 auto 时没有固定宽高。
 /// </summary>
 public sealed record ImageSizeOption(string Label, int Width, int Height, string Tier = "")
 {
-    public string Text => $"{Width}×{Height}";
+    public bool IsAuto => Width <= 0 || Height <= 0;
+
+    public string Text => IsAuto ? "自动" : $"{Width}×{Height}";
 
     /// <summary>交给服务端的 size 字面量。</summary>
     public string Format(string preset) =>
-        preset == ImagePresets.DashScope ? $"{Width}*{Height}" : $"{Width}x{Height}";
+        IsAuto ? "auto" : preset == ImagePresets.DashScope ? $"{Width}*{Height}" : $"{Width}x{Height}";
 }
 
 /// <summary>
 /// 尺寸目录：画幅与清晰度分开选。
 /// 画幅只决定比例（1:1 / 4:3 / 16:9…），清晰度按所选模型给 1K / 1.5K / 2K / 4K，
 /// 最终宽高由两者相乘并按模型上限收一道，避免把 4K 方图这种超规格尺寸发出去换回 400。
+/// Grsai 的 GPT Image 系列按文档里的像素表直出，不套通用放大规则。
 /// </summary>
 public static class ImageSizes
 {
-    /// <summary>画幅基准（1K 档）：比例即标签，宽高按这个比例等比放大。</summary>
-    private static readonly ImageSizeOption[] Aspects =
-    [
-        new("1:1", 1024, 1024),
-        new("4:3", 1152, 864),
-        new("3:4", 864, 1152),
-        new("16:9", 1280, 720),
-        new("9:16", 720, 1280),
-    ];
+    /// <summary>各画幅在 1K 档的基准像素：通用放大与展示用。</summary>
+    private static readonly Dictionary<string, (int Width, int Height)> AspectBase = new(StringComparer.Ordinal)
+    {
+        ["1:1"] = (1024, 1024),
+        ["4:3"] = (1152, 864),
+        ["3:4"] = (864, 1152),
+        ["16:9"] = (1280, 720),
+        ["9:16"] = (720, 1280),
+        ["3:2"] = (1536, 1024),
+        ["2:3"] = (1024, 1536),
+        ["5:4"] = (1120, 896),
+        ["4:5"] = (896, 1120),
+        ["21:9"] = (1456, 624),
+        ["9:21"] = (624, 1456),
+        ["2:1"] = (1536, 768),
+        ["1:2"] = (768, 1536),
+        ["1:3"] = (688, 2048),
+        ["3:1"] = (2048, 688),
+        ["1:4"] = (512, 2048),
+        ["4:1"] = (2048, 512),
+        ["1:8"] = (384, 3072),
+        ["8:1"] = (3072, 384),
+    };
 
-    public static IReadOnlyList<ImageSizeOption> AspectsFor(string preset, string model) => Aspects;
+    /// <summary>gpt-image-2 / 2.5 / 2.6 基础款的比例参考（1K 档，单档）。</summary>
+    private static readonly Dictionary<string, (int Width, int Height)> GptBaseSizes = new(StringComparer.Ordinal)
+    {
+        ["1:1"] = (1024, 1024),
+        ["16:9"] = (1672, 941),
+        ["9:16"] = (941, 1672),
+        ["4:3"] = (1443, 1090),
+        ["3:4"] = (1090, 1443),
+        ["3:2"] = (1536, 1024),
+        ["2:3"] = (1024, 1536),
+        ["5:4"] = (1408, 1120),
+        ["4:5"] = (1120, 1408),
+        ["21:9"] = (1920, 832),
+        ["9:21"] = (832, 1920),
+        ["1:2"] = (896, 1792),
+        ["2:1"] = (1792, 896),
+    };
+
+    /// <summary>gpt-image-vip / flare / sunburst 的 1K、2K、4K 像素表（文档原值）。</summary>
+    private static readonly Dictionary<string, (int Width, int Height)[]> GptProSizes = new(StringComparer.Ordinal)
+    {
+        ["1:1"] = [(1024, 1024), (2048, 2048), (2880, 2880)],
+        ["16:9"] = [(1280, 720), (2048, 1152), (3840, 2160)],
+        ["9:16"] = [(720, 1280), (1152, 2048), (2160, 3840)],
+        ["4:3"] = [(1152, 864), (2304, 1728), (3264, 2448)],
+        ["3:4"] = [(864, 1152), (1728, 2304), (2448, 3264)],
+        ["3:2"] = [(1536, 1024), (2048, 1360), (3504, 2336)],
+        ["2:3"] = [(1024, 1536), (1360, 2048), (2336, 3504)],
+        ["5:4"] = [(1120, 896), (2240, 1792), (3200, 2560)],
+        ["4:5"] = [(896, 1120), (1792, 2240), (2560, 3200)],
+        ["21:9"] = [(1456, 624), (2912, 1248), (3840, 1648)],
+        ["9:21"] = [(624, 1456), (1248, 2912), (1648, 3840)],
+        // 1:3 与 3:1 文档只给了两档，2K 沿用低档像素、4K 用第二档
+        ["1:3"] = [(688, 2048), (688, 2048), (1280, 3840)],
+        ["3:1"] = [(2048, 688), (2048, 688), (3840, 1280)],
+        ["2:1"] = [(1536, 768), (3072, 1536), (3840, 1920)],
+        ["1:2"] = [(768, 1536), (1536, 3072), (1920, 3840)],
+    };
+
+    public static IReadOnlyList<string> AspectsFor(string preset, string model) =>
+        ImageModelCatalog.For(preset, model).Aspects;
 
     /// <summary>这枚模型能出哪几档清晰度：旧模型只有 1K，新旗舰才给到 4K。</summary>
-    public static IReadOnlyList<string> ResolutionsFor(string preset, string model)
-    {
-        var name = (model ?? "").ToLowerInvariant();
-        preset = ImagePresets.Normalize(preset);
-
-        switch (preset)
-        {
-            case ImagePresets.Ark:
-                return ["1K", "1.5K", "2K", "4K"];
-
-            case ImagePresets.DashScope:
-                if (name.StartsWith("wan2.7-image-pro", StringComparison.Ordinal))
-                    return ["1K", "2K", "4K"];
-                if (name.StartsWith("wan2.7", StringComparison.Ordinal) || name.Contains("z-image", StringComparison.Ordinal))
-                    return ["1K", "2K"];
-                return ["1K"];
-
-            case ImagePresets.SiliconFlow:
-                if (name.Contains("flux.2", StringComparison.Ordinal) || name.Contains("z-image", StringComparison.Ordinal))
-                    return ["1K", "2K"];
-                return ["1K"];
-
-            case ImagePresets.OpenAi:
-            case ImagePresets.Google:
-            case ImagePresets.Custom:
-                return ["1K", "2K", "4K"];
-
-            default:
-                return ["1K"];
-        }
-    }
+    public static IReadOnlyList<string> ResolutionsFor(string preset, string model) =>
+        ImageModelCatalog.For(preset, model).Tiers;
 
     public static string DefaultTierFor(string preset, string model)
     {
@@ -237,10 +294,20 @@ public static class ImageSizes
     /// <summary>按画幅 + 清晰度算出最终宽高；模型不认识这一档时回落到它的默认档。</summary>
     public static ImageSizeOption SizeFor(string preset, string model, string? aspect, string? tier)
     {
-        var aspectOption = Aspects.FirstOrDefault(a => string.Equals(a.Label, aspect, StringComparison.Ordinal))
-                           ?? Aspects[0];
-        var tiers = ResolutionsFor(preset, model);
-        var quality = tiers.Contains(tier ?? "", StringComparer.Ordinal) ? tier! : DefaultTierFor(preset, model);
+        preset = ImagePresets.Normalize(preset);
+        var spec = ImageModelCatalog.For(preset, model);
+        var aspectKey = spec.Aspects.Contains(aspect ?? "", StringComparer.Ordinal) ? aspect! : spec.Aspects[0];
+        var quality = spec.Tiers.Contains(tier ?? "", StringComparer.Ordinal) ? tier! : DefaultTierFor(preset, model);
+
+        if (aspectKey == "auto")
+            return new ImageSizeOption("auto", 0, 0, quality);
+
+        if (preset == ImagePresets.Grsai && ImageModelCatalog.IsGptImage(model))
+            return GptSizeFor(model, aspectKey, quality);
+
+        var (baseWidth, baseHeight) = AspectBase.TryGetValue(aspectKey, out var baseSize)
+            ? baseSize
+            : AspectBase["1:1"];
         var factor = quality switch
         {
             "1.5K" => 1.5,
@@ -250,9 +317,9 @@ public static class ImageSizes
         };
 
         var (maxSide, maxPixels) = LimitsFor(preset, model);
-        var ratio = aspectOption.Width / (double)aspectOption.Height;
-        var width = aspectOption.Width * factor;
-        var height = aspectOption.Height * factor;
+        var ratio = baseWidth / (double)baseHeight;
+        var width = baseWidth * factor;
+        var height = baseHeight * factor;
 
         if (width > maxSide)
         {
@@ -275,7 +342,29 @@ public static class ImageSizes
             height = Math.Max(512, Math.Round(width / ratio / 8) * 8);
         }
 
-        return new ImageSizeOption(aspectOption.Label, (int)width, (int)height, quality);
+        return new ImageSizeOption(aspectKey, (int)width, (int)height, quality);
+    }
+
+    /// <summary>Grsai 的 GPT Image：基础款按比例表，像素款按 1K/2K/4K 像素表。</summary>
+    private static ImageSizeOption GptSizeFor(string model, string aspectKey, string tier)
+    {
+        if (!ImageModelCatalog.IsGptPro(model))
+        {
+            var (w, h) = GptBaseSizes.TryGetValue(aspectKey, out var baseSize)
+                ? baseSize
+                : AspectBase.TryGetValue(aspectKey, out var fallback) ? fallback : AspectBase["1:1"];
+            return new ImageSizeOption(aspectKey, w, h, tier);
+        }
+
+        if (!GptProSizes.TryGetValue(aspectKey, out var sizes))
+        {
+            var (fw, fh) = AspectBase.TryGetValue(aspectKey, out var fallback) ? fallback : AspectBase["1:1"];
+            return new ImageSizeOption(aspectKey, fw, fh, tier);
+        }
+
+        var index = tier switch { "2K" => 1, "4K" => 2, _ => 0 };
+        var picked = sizes[Math.Min(index, sizes.Length - 1)];
+        return new ImageSizeOption(aspectKey, picked.Width, picked.Height, tier);
     }
 
     /// <summary>模型的上限：先按最长边收，再按总像素收；4K 方图在 Seedream 上会被收成 2880。</summary>
@@ -303,6 +392,7 @@ public static class ImageSizes
                 return (1664, 1664 * 1664);
 
             case ImagePresets.OpenAi:
+            case ImagePresets.Grsai:
                 return (3840, 3840 * 3840);
 
             case ImagePresets.Google:
@@ -314,5 +404,5 @@ public static class ImageSizes
     }
 
     public static ImageSizeOption DefaultFor(string preset, string model) =>
-        SizeFor(preset, model, Aspects[0].Label, DefaultTierFor(preset, model));
+        SizeFor(preset, model, AspectsFor(preset, model)[0], DefaultTierFor(preset, model));
 }

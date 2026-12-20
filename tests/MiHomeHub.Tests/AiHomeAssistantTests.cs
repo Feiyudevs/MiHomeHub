@@ -151,6 +151,89 @@ public class AiHomeAssistantTests
     }
 
     [Fact]
+    public void PickRequest_CustomOptions_SupportSingleMultiAndInput()
+    {
+        var home = Home(Light("书房", "书房吸顶灯"));
+        var call = Call("ask_user_select",
+            """{"title":"书房吸顶灯每天几点自动关？","options":["22:00","23:00",{"label":"00:00","detail":"次日零点"}],"multi":false,"input":true,"input_hint":"其他时间，如 22:30"}""");
+
+        Assert.True(AiHomeTools.TryBuildPickRequest(call, home, out var request, out var error), error);
+        Assert.NotNull(request);
+        Assert.Equal("书房吸顶灯每天几点自动关？", request!.Title);
+        Assert.False(request.Multi);
+        Assert.True(request.AllowInput);
+        Assert.Equal("其他时间，如 22:30", request.InputHint);
+        Assert.Equal(["22:00", "23:00", "00:00"], request.Options.Select(o => o.Label).ToArray());
+        Assert.Equal("次日零点", request.Options[2].Detail);
+    }
+
+    [Fact]
+    public void PickRequest_InputOnlyQuestion_NeedsTitle()
+    {
+        var home = Home();
+
+        var ok = Call("ask_user_select", """{"title":"这条自动化叫什么名字？","input":true}""");
+        Assert.True(AiHomeTools.TryBuildPickRequest(ok, home, out var request, out var error), error);
+        Assert.Empty(request!.Options);
+        Assert.True(request.AllowInput);
+        Assert.NotEmpty(request.InputHint);
+
+        var hintOnly = Call("ask_user_select", """{"title":"几点关灯？","input_hint":"如 22:30"}""");
+        Assert.True(AiHomeTools.TryBuildPickRequest(hintOnly, home, out var hinted, out _));
+        Assert.True(hinted!.AllowInput);
+
+        var missingTitle = Call("ask_user_select", """{"input":true}""");
+        Assert.False(AiHomeTools.TryBuildPickRequest(missingTitle, home, out _, out var missingError));
+        Assert.Contains("title", missingError);
+
+        var nothing = Call("ask_user_select", """{"title":"怎么选？"}""");
+        Assert.False(AiHomeTools.TryBuildPickRequest(nothing, home, out _, out var nothingError));
+        Assert.Contains("options", nothingError);
+    }
+
+    [Fact]
+    public void PickBubble_AcceptsInputOrSelection_AndLabelsConfirm()
+    {
+        var bubble = new AiBubble { Kind = "pick" };
+        Assert.False(bubble.ShowPickInput);
+        Assert.False(bubble.CanPickConfirm);
+
+        bubble.PickAllowInput = true;
+        Assert.True(bubble.ShowPickInput);
+        Assert.False(bubble.CanPickConfirm);
+        Assert.Equal("确定", bubble.PickConfirmLabel);
+
+        bubble.PickInputText = "22:30";
+        Assert.True(bubble.CanPickConfirm);
+        bubble.PickInputText = "   ";
+        Assert.False(bubble.CanPickConfirm);
+
+        bubble.PickMulti = true;
+        bubble.PickOptions =
+        [
+            new MiHomeHub.ViewModels.AiPickOption { Name = "22:00", Label = "22:00", IsSelected = true },
+            new MiHomeHub.ViewModels.AiPickOption { Name = "23:00", Label = "23:00" },
+        ];
+        Assert.True(bubble.CanPickConfirm);
+        Assert.Equal("下一步", bubble.PickConfirmLabel);
+
+        bubble.PickMulti = false;
+        Assert.Equal("确定", bubble.PickConfirmLabel);
+    }
+
+    [Fact]
+    public void SystemPrompt_AsksUserWhenUnclear()
+    {
+        var home = Home(Light("书房", "书房吸顶灯"));
+        var prompt = AiChatVm.BuildSystemPrompt(home);
+
+        Assert.Contains("拿不准就问", prompt);
+        Assert.Contains("multi:false", prompt);
+        Assert.Contains("input:true", prompt);
+        Assert.Contains("options", prompt);
+    }
+
+    [Fact]
     public void DroppedDevice_IsDetectedWhenActionOnlyCoversOneLight()
     {
         var home = Home(Light("书房", "书房吸顶灯"), Light("书房", "书房追光灯"));

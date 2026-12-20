@@ -21,7 +21,7 @@ public partial class MainViewModel
     private void OpenAiChat()
     {
         AiChat.Attach(BuildAiSnapshot, () => _client, Log, () => OpenAiSettingsCommand.Execute(null),
-                      () => LoadScenesAsync(), () => OpenAiSpeechSettingsCommand.Execute(null),
+                      () => LoadScenesAsync(),
                       (camera, ct) => CameraFrameGrabber.CaptureAsync(this, camera, ct));
         AiChatHost.Open(AiChat);
     }
@@ -53,17 +53,6 @@ public partial class MainViewModel
         IsSettingsOpen = true;
         SettingsTab = 4;
         AiSettingsSection = 0;
-        Ai.SyncFromActive();
-        Speech.Reload();
-    }
-
-    /// <summary>语音没配时的「去设置」：落到 AI 分栏的语音识别页。</summary>
-    [RelayCommand]
-    private void OpenAiSpeechSettings()
-    {
-        IsSettingsOpen = true;
-        SettingsTab = 4;
-        AiSettingsSection = 1;
         Ai.SyncFromActive();
         Speech.Reload();
     }

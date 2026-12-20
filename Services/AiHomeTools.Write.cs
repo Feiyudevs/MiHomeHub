@@ -26,6 +26,24 @@ public sealed record AiWritePlan(
 {
     public bool Ok => Error is null && Run is not null;
 
+    /// <summary>确认卡上可改名的创建项：「手动场景」或「自动化」；其余写操作为空。</summary>
+    public string Kind { get; init; } = "";
+
+    /// <summary>可改名项的默认名称（AI 起好的方案名）。</summary>
+    public string EditableName { get; init; } = "";
+
+    /// <summary>可改名项的说明行（触发条件 → 动作 / 动作列表，不含名称）。</summary>
+    public string Detail { get; init; } = "";
+
+    /// <summary>确认卡上改名后回写到计划，点创建时按新名字落库（Run 里读的就是这个名字）。</summary>
+    public Action<string>? Rename { get; init; }
+
+    public bool CanRename => Ok && EditableName.Length > 0 && Rename is not null;
+
+    /// <summary>按确认卡上的最终名称拼出显示标题，用于执行后的工具行。</summary>
+    public string TitleWithName(string name)
+        => CanRename ? $"{Kind}「{name}」 · {Detail}" : Title;
+
     public static AiWritePlan Fail(AiToolCall call, string title, string error) =>
         new(call, title, error, null);
 }
@@ -71,22 +89,32 @@ public static partial class AiHomeTools
             + "actions 每项用 kind 区分：prop 改设备属性 {device,property,value}（先用 get_device_controls 看能写什么；开关类设备带切换动作时 value 传 \"toggle\"，"
             + "就能开→关、关→开，一条场景同时管开和关）、"
             + "toggle 单列一条切换 {device,property}、"
-            + "run_scene 执行另一个场景 {scene}、tts 让音箱播报 {device,text}、notify 发手机通知 {title,desc}、delay 延时 {seconds}（作用于后面那个动作）。",
+            + "run_scene 执行另一个场景 {scene}、tts 让音箱播报 {device,text}、notify 发手机通知 {title,desc}、delay 延时 {seconds}（作用于后面那个动作）。"
+            + "可选 settings 改手动场景的米家属性：语音别名 aliases、全屋页显示 whole_home、显示房间 rooms、执行通知 enable_push、预设图标 icon。",
             """
-            {"type":"object","properties":{"name":{"type":"string","description":"场景名，最多 24 字，也是语音执行时说的名字"},"actions":{"type":"array","description":"要执行的动作，按顺序","items":{"type":"object","properties":{"kind":{"type":"string","enum":["prop","toggle","run_scene","tts","notify","delay"],"description":"默认 prop；toggle 表示把开关翻转"},"device":{"type":"string","description":"kind=prop / toggle / tts 时的设备名"},"property":{"type":"string","description":"kind=prop / toggle 时要改的属性；toggle 省略时默认开关"},"value":{"description":"kind=prop 时改成什么；开关类可传 true / false，或传 \"toggle\" 表示开→关、关→开"},"scene":{"type":"string","description":"kind=run_scene 时执行的场景名"},"text":{"type":"string","description":"kind=tts 时播报的文字"},"title":{"type":"string","description":"kind=notify 的通知标题"},"desc":{"type":"string","description":"kind=notify 的通知内容"},"seconds":{"type":"number","description":"kind=delay 时等几秒，最多 3600"}}}},"enable":{"type":"boolean","description":"是否启用，默认 true"}},"required":["name","actions"]}
+            {"type":"object","properties":{"name":{"type":"string","description":"场景名，最多 24 字，也是语音执行时说的名字"},"actions":{"type":"array","description":"要执行的动作，按顺序","items":{"type":"object","properties":{"kind":{"type":"string","enum":["prop","toggle","run_scene","tts","notify","delay"],"description":"默认 prop；toggle 表示把开关翻转"},"device":{"type":"string","description":"kind=prop / toggle / tts 时的设备名"},"property":{"type":"string","description":"kind=prop / toggle 时要改的属性；toggle 省略时默认开关"},"value":{"description":"kind=prop 时改成什么；开关类可传 true / false，或传 \"toggle\" 表示开→关、关→开"},"scene":{"type":"string","description":"kind=run_scene 时执行的场景名"},"text":{"type":"string","description":"kind=tts 时播报的文字"},"title":{"type":"string","description":"kind=notify 的通知标题"},"desc":{"type":"string","description":"kind=notify 的通知内容"},"seconds":{"type":"number","description":"kind=delay 时等几秒，最多 3600"}}},"settings":{"type":"object","description":"可选：手动场景设置","properties":{"aliases":{"type":"array","items":{"type":"string"},"description":"小爱语音别名，如 [\"睡觉\",\"晚安\"]（不用带「小爱同学」）"},"whole_home":{"type":"boolean","description":"是否显示在全屋页"},"rooms":{"type":"array","items":{"type":"string"},"description":"显示在哪些房间页（房间名或 ID），空数组表示不显示在任何房间"},"enable_push":{"type":"boolean","description":"执行结果是否发手机通知"},"icon":{"type":"string","description":"米家预设图标 key：default/home/door/lighton/lightoff/sun/moon/night/video/rice/music/book/curtain/clouds/time/device/batch/automation"}}}},"enable":{"type":"boolean","description":"是否启用，默认 true"}},"required":["name","actions"]}
             """),
         new("create_automation",
-            "新建一条自动化。trigger.kind=time 用 {at:\"07:30\", repeat:\"每天|工作日|周末|周一…\"}；"
-            + "kind=device 用 {device, event}，event 是设备事件名（如 单击、双击、开锁）。语音指令不支持，改用 create_scene。"
-            + "actions 格式同 create_scene。",
+            "新建一条自动化。trigger 可以是单个对象或数组（多条之间是「任一触发」），每项 kind=time 用 {at:\"07:30\", repeat:\"每天|工作日|周末|周一…\" 或 [\"周一\",\"周三\"]}；"
+            + "kind=device 按设备自身能力三选一：设备状态 {device, property, value}（如电脑的开关变为开：{device:\"电脑\", property:\"开关\", value:\"开\"}，value 为开关的 开/关 或档位名）、"
+            + "设备事件 {device, event, filters?}（如 单击、开锁；filters 为可选出参筛选 {\"操作位置\":\"门外\"}）、"
+            + "数值阈值 {device, property, op:\">\"|\"<\"|\"=\", value:数值}（仅当 get_device_triggers 的 numbers 里列了该项；温度高于 28℃ 这类只能这样写）。"
+            + "不确定设备支持什么触发、或设备没有事件时，先调 get_device_triggers 查它的 states / events / numbers，有状态就按状态建，别因为没事件就放弃。"
+            + "可选 conditions 状态条件数组（[{device, property, value 或 op+value+[duration]}]，关系由 condition_mode 决定：all 全部满足 / any 任一满足），"
+            + "else_actions 否则执行的动作数组（格式同 actions，需有 conditions），"
+            + "active_window 生效时段 {from:\"22:00\", to:\"07:00\", days?:\"工作日\"|[\"周一\",\"周三\"]}（传 false 表示改回全天）。"
+            + "语音指令不支持，改用 create_scene。actions 格式同 create_scene。",
             """
-            {"type":"object","properties":{"name":{"type":"string","description":"自动化名，最多 24 字"},"trigger":{"type":"object","description":"触发条件","properties":{"kind":{"type":"string","enum":["time","device"]},"at":{"type":"string","description":"kind=time 时的时刻，HH:mm"},"repeat":{"type":"string","description":"kind=time 时的重复：每天 / 工作日 / 周末 / 周一…周日"},"device":{"type":"string","description":"kind=device 时的设备名"},"event":{"type":"string","description":"kind=device 时的事件名"}},"required":["kind"]},"actions":{"type":"array","description":"触发后执行的动作，格式同 create_scene","items":{"type":"object","properties":{"kind":{"type":"string"},"device":{"type":"string"},"property":{"type":"string"},"value":{},"scene":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"desc":{"type":"string"},"seconds":{"type":"number"}}}},"enable":{"type":"boolean","description":"是否启用，默认 true"}},"required":["name","trigger","actions"]}
+            {"type":"object","properties":{"name":{"type":"string","description":"自动化名，最多 24 字"},"trigger":{"description":"触发条件，单个对象或多条数组（任一触发）","oneOf":[{"type":"object"},{"type":"array","items":{"type":"object"}}],"properties":{"kind":{"type":"string","enum":["time","device"],"description":"time 定时；device 设备状态、设备事件或数值阈值"},"at":{"type":"string","description":"kind=time 时的时刻，HH:mm"},"repeat":{"description":"kind=time 时的重复：每天 / 工作日 / 周末 / 周一…周日，或数组 [\"周一\",\"周三\"]"},"device":{"type":"string","description":"kind=device 时的设备名"},"event":{"type":"string","description":"kind=device 设备事件触发时的事件名，如 单击、开锁"},"property":{"type":"string","description":"kind=device 设备状态 / 数值触发时的状态名，如 开关、模式、温度"},"op":{"type":"string","enum":[">","<","="],"description":"数值触发的比较符（温度高于 28 用 \">\"）"},"value":{"description":"状态触发时变为的值：开关传 开 / 关（或 true / false），枚举传档位名；数值触发传数值"},"filters":{"type":"object","description":"事件触发时的可选筛选，如 {\"操作位置\":\"门外\"}"}},"required":["kind"]},"conditions":{"type":"array","description":"可选：状态条件，全部满足/任一满足由 condition_mode 决定","items":{"type":"object","properties":{"device":{"type":"string"},"property":{"type":"string","description":"状态名，如 温度、开关、门磁"},"op":{"type":"string","enum":[">","<","=","in"],"description":"数值比较符；不填就是等值（开关/档位）"},"value":{"description":"数值、开关 true/false、档位名，或区间 [下界,上界]"},"duration":{"type":"number","description":"持续秒数（仅 get_device_triggers numbers 里 sustained=true 的项支持）"}}}},"condition_mode":{"type":"string","enum":["all","any"],"description":"多条状态条件的关系：all 全部满足（默认），any 任一满足"},"else_actions":{"type":"array","description":"可选：否则执行的动作，格式同 actions（需要 conditions）","items":{"type":"object"}},"active_window":{"description":"可选：生效时段 {from:\"HH:mm\", to:\"HH:mm\", days?:\"工作日\"|\"周末\"|[\"周一\",\"周三\"]}","oneOf":[{"type":"object"},{"type":"boolean"}]},"actions":{"type":"array","description":"触发后执行的动作，格式同 create_scene","items":{"type":"object","properties":{"kind":{"type":"string"},"device":{"type":"string"},"property":{"type":"string"},"value":{},"scene":{"type":"string"},"text":{"type":"string"},"title":{"type":"string"},"desc":{"type":"string"},"seconds":{"type":"number"}}}},"enable":{"type":"boolean","description":"是否启用，默认 true"}},"required":["name","trigger","actions"]}
             """),
         new("update_scene",
-            "改一条已有的场景或自动化：改名、启用 / 停用、换动作、改触发时间。只传要改的项。"
-            + "actions 默认替换全部动作，append=true 时接在末尾。不能改名成已有的同名对象，也不能删除。",
+            "改一条已有的场景或自动化：改名、启用 / 停用、换动作、改触发条件（单条或数组，格式同 create_automation）、"
+            + "改状态条件 conditions / 关系 condition_mode / 否则分支 else_actions / 生效时段 active_window（格式同 create_automation），"
+            + "手动场景还能改 settings（别名 / 显示位置 / 通知 / 图标，格式同 create_scene）。只传要改的项。"
+            + "actions 默认替换全部动作，append=true 时接在末尾。不能改名成已有的同名对象，也不能删除；"
+            + "如果这条场景在别处（如米家 App）被改过，会拒绝覆盖并提示先刷新列表。",
             """
-            {"type":"object","properties":{"name":{"type":"string","description":"要改的场景或自动化名"},"new_name":{"type":"string","description":"改叫这个新名字"},"enable":{"type":"boolean","description":"true 启用、false 停用"},"actions":{"type":"array","description":"动作，格式同 create_scene","items":{"type":"object"}},"append":{"type":"boolean","description":"true 追加到末尾，默认替换全部动作"},"trigger":{"type":"object","description":"自动化的新触发条件，格式同 create_automation"}},"required":["name"]}
+            {"type":"object","properties":{"name":{"type":"string","description":"要改的场景或自动化名"},"new_name":{"type":"string","description":"改叫这个新名字"},"enable":{"type":"boolean","description":"true 启用、false 停用"},"actions":{"type":"array","description":"动作，格式同 create_scene","items":{"type":"object"}},"append":{"type":"boolean","description":"true 追加到末尾，默认替换全部动作"},"trigger":{"description":"自动化的新触发条件，单个对象或数组，格式同 create_automation","oneOf":[{"type":"object"},{"type":"array","items":{"type":"object"}}]},"conditions":{"type":"array","description":"自动化的新状态条件列表，格式同 create_automation；空数组表示清空","items":{"type":"object"}},"condition_mode":{"type":"string","enum":["all","any"],"description":"状态条件关系：all 全部满足 / any 任一满足"},"else_actions":{"type":"array","description":"否则分支动作，格式同 actions；空数组表示清空","items":{"type":"object"}},"active_window":{"description":"生效时段，格式同 create_automation；传 false 表示改回全天","oneOf":[{"type":"object"},{"type":"boolean"}]},"settings":{"type":"object","description":"手动场景设置（仅手动场景可用），格式同 create_scene 的 settings"}},"required":["name"]}
             """),
         new("run_device_action",
             "触发设备自带的一个动作（不是开关），比如 开始预热、自清洁、开始烘干。先用 get_device_controls 看 actions 里有哪些动作名。",
@@ -103,12 +131,14 @@ public static partial class AiHomeTools
     public static IReadOnlyList<AiToolSpec> InteractiveSpecs { get; } =
     [
         new("ask_user_select",
-            "把一个房间里的灯（或点名的一组设备）列成勾选卡，让用户单选 / 多选，选完才继续。"
-            + "用户只说「书房的灯」「客厅的灯」而没点名具体哪几盏时，必须先调它让用户选，不要自己猜、也不要只挑一盏；"
-            + "只传 room + type 由系统列出该房间全部符合条件的设备（不会漏），也可用 devices 明确列出。"
-            + "用户选好后会返回 selected（选中的设备名列表）和 cancelled（用户是否取消），再按选中结果继续建场景或控制。",
+            "遇到信息不明确、要让用户拿主意时向他提问并等回答：单选（multi:false）、多选（multi:true，默认），可让用户自己输入（input:true）。"
+            + "三种用法可混用：① 设备勾选：传 room + type（默认灯）由系统列出该房间全部符合条件的设备，或 devices 明确列出；"
+            + "② 自定义选项：传 options（选项文字，或 {label, detail}），用于选方案 / 时间 / 取值；"
+            + "③ 自由输入：只传 title + input:true。"
+            + "用户已回答会返回 selected（选中的项）、input（用户自己输入的文字）、cancelled（是否取消），按结果继续；"
+            + "用户只说「书房的灯」没点名哪几盏时，先用它让用户选，不要自己猜。",
             """
-            {"type":"object","properties":{"title":{"type":"string","description":"卡片标题，如「书房里要控制哪些灯？」"},"room":{"type":"string","description":"房间名：列出这个房间里的全部灯；「全屋」表示不限房间"},"type":{"type":"string","description":"设备类型，默认「灯」"},"devices":{"type":"array","items":{"type":"string"},"description":"明确要列出的设备名；给了它就不看 room/type"},"multi":{"type":"boolean","description":"true 多选（默认），false 单选"}}}
+            {"type":"object","properties":{"title":{"type":"string","description":"给用户看的问题 / 卡片标题"},"room":{"type":"string","description":"设备勾选：房间名，列出这个房间里的全部符合类型的设备；「全屋」表示不限房间"},"type":{"type":"string","description":"设备勾选：设备类型，默认「灯」"},"devices":{"type":"array","items":{"type":"string"},"description":"设备勾选：明确要列出的设备名；给了它就不看 room/type"},"options":{"type":"array","description":"自定义选项：每条文字，或 {label, detail}；给了它就不看设备清单","items":{}},"multi":{"type":"boolean","description":"true 多选（默认），false 单选"},"input":{"type":"boolean","description":"true 时卡片带输入框，允许用户自己输入内容"},"input_hint":{"type":"string","description":"输入框提示文字，如「其他时间，如 22:30」"}}}
             """),
     ];
 

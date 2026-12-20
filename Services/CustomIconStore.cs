@@ -12,6 +12,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Avalonia.Media;
 using Avalonia.Svg.Skia;
+using MiHomeHub.Models;
 
 namespace MiHomeHub.Services;
 
@@ -90,6 +91,20 @@ public static class CustomIconStore
     }
 
     private static string KeyOf(string scope, string key) => scope + ":" + key;
+
+    /// <summary>
+    /// 设备图标存在哪：单键开关整台就这一路，图标和这一路共用同一个 key；
+    /// 多键开关拆出去的按键卡按「父 did:siid」记；其余设备按 did 存。
+    /// 右键换图标与 AI 搜图换图标共用这一处，避免两边各算一套。
+    /// </summary>
+    public static (string Scope, string Key) DeviceTarget(MijiaDevice device)
+    {
+        var channelKey = device.SingleKeyIconKey
+                         ?? (device.IsChannelCard ? device.ChannelCardChannel?.ChannelIconKey : null);
+        return channelKey is { Length: > 0 } key
+            ? (ChannelScope, key)
+            : (DeviceScope, device.Did);
+    }
 
     /// <summary>取某个房间 / 场景当前生效的自定义图标；没有或者文件读不出来返回 null（回落默认图标）。</summary>
     public static CustomIcon? Get(string scope, string key)
@@ -560,8 +575,7 @@ public static class CustomIconStore
     {
         try
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(ManifestPath, JsonSerializer.Serialize(Records, Json), Encoding.UTF8);
+            JsonFile.WriteAllText(ManifestPath, JsonSerializer.Serialize(Records, Json));
         }
         catch
         {

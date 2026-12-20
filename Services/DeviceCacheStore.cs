@@ -74,9 +74,8 @@ public static class DeviceCacheStore
         if (!MijiaAuth.PersistToDisk) return;
         try
         {
-            Directory.CreateDirectory(Dir);
             var payload = JsonSerializer.Serialize(new Payload { Devices = devices.ToList() }, Json);
-            File.WriteAllText(FilePath, payload);
+            JsonFile.WriteAllText(FilePath, payload);
         }
         catch
         {

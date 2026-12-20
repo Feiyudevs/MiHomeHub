@@ -193,12 +193,9 @@ public static class SceneVersionStore
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.ConfigDir);
-            var temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(new SceneVersionDocument { Items = items }, Json));
-            File.Move(temp, FilePath, true);
+            JsonFile.WriteAllText(FilePath, JsonSerializer.Serialize(new SceneVersionDocument { Items = items }, Json));
         }
-        catch (IOException)
+        catch (Exception)
         {
             // 写不进去就只在内存里留着，这次会话里仍能退回
         }

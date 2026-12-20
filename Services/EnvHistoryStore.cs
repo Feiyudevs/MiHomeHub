@@ -727,10 +727,8 @@ public sealed class EnvHistoryStore
                 }).ToList()
             };
             var json = JsonSerializer.Serialize(raw);
-            // 先写临时文件再替换：写到一半断电也不会留下半截 JSON
-            var tmp = _file + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, _file, overwrite: true);
+            // 临时文件 + 原子替换由 JsonFile 统一处理：写到一半断电也不会留下半截 JSON
+            JsonFile.WriteAllText(_file, json);
         }
         catch
         {

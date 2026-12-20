@@ -44,14 +44,14 @@ public partial class AiSettingsVm : ObservableObject
     public static readonly Preset[] Presets =
     [
         new("openai", "OpenAI", AiProtocols.OpenAi, "https://api.openai.com/v1", ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"]),
-        new("deepseek", "DeepSeek", AiProtocols.OpenAi, "https://api.deepseek.com/v1", ["deepseek-flash", "deepseek-v4-pro"]),
-        new("xiaomi", "小米", AiProtocols.OpenAi, "https://api.xiaomimimo.com/v1", ["mimo-v2.6-pro", "mimo-v2.6-flash"]),
+        new("deepseek", "DeepSeek", AiProtocols.OpenAi, "https://api.deepseek.com/v1", ["deepseek-v4.1-flash-1214", "deepseek-v4-pro"]),
+        new("xiaomi", "Xiaomi", AiProtocols.OpenAi, "https://api.xiaomimimo.com/v1", ["mimo-v2.6-pro", "mimo-v2.6-flash"]),
         new("anthropic", "Anthropic", AiProtocols.Anthropic, "https://api.anthropic.com", ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"]),
         new("kimi", "Kimi", AiProtocols.OpenAi, "https://api.moonshot.cn/v1", ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"]),
-        new("zhipu", "智谱 GLM", AiProtocols.OpenAi, "https://open.bigmodel.cn/api/paas/v4", ["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
-        new("qwen", "通义千问", AiProtocols.OpenAi, "https://dashscope.aliyuncs.com/compatible-mode/v1", ["qwen4-max", "qwen3.8-max", "qwen3.7-plus"]),
-        new("siliconflow", "硅基流动", AiProtocols.OpenAi, "https://api.siliconflow.cn/v1", ["deepseek-ai/DeepSeek-V4-Pro"]),
-        new("ollama", "Ollama 本地", AiProtocols.OpenAi, "http://localhost:11434/v1", ["qwen3:8b"]),
+        new("zhipu", "GLM", AiProtocols.OpenAi, "https://open.bigmodel.cn/api/paas/v4", ["glm-5.4", "glm-5.3", "glm-5.3-flash"]),
+        new("qwen", "Qwen", AiProtocols.OpenAi, "https://dashscope.aliyuncs.com/compatible-mode/v1", ["qwen4-max", "qwen3.8-max", "qwen3.7-plus"]),
+        new("siliconflow", "SiliconFlow", AiProtocols.OpenAi, "https://api.siliconflow.cn/v1", ["deepseek-ai/DeepSeek-V4-Pro"]),
+        new("ollama", "Ollama", AiProtocols.OpenAi, "http://localhost:11434/v1", ["qwen3:8b"]),
     ];
 
     /// <summary>服务商下拉：自定义厂商排前面，然后是预设，最后是「自定义」入口。</summary>
@@ -81,6 +81,16 @@ public partial class AiSettingsVm : ObservableObject
     [ObservableProperty] private string _baseUrl = "";
     [ObservableProperty] private string _apiKey = "";
     [ObservableProperty] private string _newModel = "";
+
+    /// <summary>API Key 是否明文显示；小眼睛点一下切换。</summary>
+    [ObservableProperty] private bool _showApiKey;
+
+    public char ApiKeyMask => ShowApiKey ? '\0' : '●';
+
+    partial void OnShowApiKeyChanged(bool value) => OnPropertyChanged(nameof(ApiKeyMask));
+
+    [RelayCommand]
+    private void ToggleShowApiKey() => ShowApiKey = !ShowApiKey;
 
     /// <summary>测试 / 保存的结果提示，空串时设置页不显示这一行。</summary>
     [ObservableProperty] private string _statusText = "";

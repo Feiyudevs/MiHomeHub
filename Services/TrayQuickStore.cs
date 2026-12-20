@@ -64,18 +64,7 @@ public static class TrayQuickStore
             var payload = JsonSerializer.Serialize(
                 new Payload { Devices = deviceKeys, Scenes = sceneIds }, Options);
             // 写盘出 UI 线程：勾选只改内存，落盘不卡界面
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    Directory.CreateDirectory(Dir);
-                    File.WriteAllText(FilePath, payload);
-                }
-                catch
-                {
-                    // 写失败不影响本次运行
-                }
-            });
+            _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
         }
         catch
         {

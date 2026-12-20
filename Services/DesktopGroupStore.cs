@@ -185,18 +185,7 @@ public static class DesktopGroupStore
         {
             var payload = JsonSerializer.Serialize(layout, Options);
             // 写盘出 UI 线程：拖动只改内存，松手才落盘
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    Directory.CreateDirectory(Dir);
-                    File.WriteAllText(FilePath, payload);
-                }
-                catch
-                {
-                    // 写失败不影响本次运行
-                }
-            });
+            _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
         }
         catch
         {

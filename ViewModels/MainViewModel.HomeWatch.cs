@@ -24,6 +24,8 @@ public partial class MainViewModel
 
     private void HomeWatchTick()
     {
+        // 功能开关：关掉「主动巡检提醒」后不做后台巡检、不弹托盘提醒（手动问体检仍然可用）
+        if (!AiConfigStore.IsFeatureEnabled(AiFeatures.ProactiveWatch)) return;
         if (!IsLoggedIn || NotifyUser is null || _pollTick < 2 || _allDevices.Count == 0) return;
 
         var now = DateTime.Now;

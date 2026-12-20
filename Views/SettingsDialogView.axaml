@@ -965,13 +965,15 @@
 
             <!-- AI：接哪家服务、管家能做什么；控制权限单独一张卡放在最上面 -->
             <StackPanel Spacing="14" IsVisible="{Binding SettingsTab, Converter={StaticResource IntEq}, ConverterParameter=4}">
-                <!-- 二级分类：对话模型 / 语音识别。语音卡片内容不少，铺成一长条会被顶出屏幕 -->
+                <!-- 二级分类：对话模型 / 绘画模型 / 语音识别。卡片内容不少，铺成一长条会被顶出屏幕 -->
                 <Border Classes="SubTabBar">
                     <ctl:SlidingTabPanel Classes="SlidingTab" SelectedIndex="{Binding AiSettingsSection}" Spacing="3">
                         <Button Classes="SubTab" Classes.on="{Binding AiSettingsSection, Converter={StaticResource IntEq}, ConverterParameter=0}"
                                 Tag="0" Click="OnAiSubTabClick" Content="对话模型" />
                         <Button Classes="SubTab" Classes.on="{Binding AiSettingsSection, Converter={StaticResource IntEq}, ConverterParameter=1}"
-                                Tag="1" Click="OnAiSubTabClick" Content="语音识别" />
+                                Tag="1" Click="OnAiSubTabClick" Content="绘画模型" />
+                        <Button Classes="SubTab" Classes.on="{Binding AiSettingsSection, Converter={StaticResource IntEq}, ConverterParameter=2}"
+                                Tag="2" Click="OnAiSubTabClick" Content="语音识别" />
                     </ctl:SlidingTabPanel>
                 </Border>
 
@@ -1084,8 +1086,27 @@
                                 </Border>
                                 <TextBlock Grid.Column="1" Text="API Key" Margin="12,0" FontSize="13"
                                            VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
-                                <TextBox Grid.Column="2" Height="34" Text="{Binding Ai.ApiKey, Mode=TwoWay}"
-                                         FontSize="12.5" PasswordChar="●" Watermark="sk-…" />
+                                <Grid Grid.Column="2">
+                                    <TextBox Height="34" Padding="10,0,36,0" Text="{Binding Ai.ApiKey, Mode=TwoWay}"
+                                             FontSize="12.5" PasswordChar="{Binding Ai.ApiKeyMask}" Watermark="sk-…" />
+                                    <Button Classes="ThemeBtn" Width="28" Height="28" Padding="0"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Margin="0,0,3,0" ToolTip.Tip="显示 / 隐藏密钥"
+                                            Command="{Binding Ai.ToggleShowApiKeyCommand}">
+                                        <Panel Width="14" Height="14">
+                                            <Path Stretch="Uniform"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoEye}"
+                                                  IsVisible="{Binding !Ai.ShowApiKey}" />
+                                            <Path Stretch="Uniform"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoEyeOff}"
+                                                  IsVisible="{Binding Ai.ShowApiKey}" />
+                                        </Panel>
+                                    </Button>
+                                </Grid>
                             </Grid>
                             <TextBlock Text="加密保存在本机，不上传" Classes="Hint Sub" Margin="46,0,0,0" />
                         </StackPanel>
@@ -1172,24 +1193,141 @@
 
                 </StackPanel>
 
-                <!-- 语音识别：AI 的耳朵。小爱同学与 AI 管家的麦克风都走这里，引擎下拉后续可加别家 -->
+                <!-- 绘画模型：和 AI 管家窗口里的绘图设置同一套表单，读写同一份配置，两边相通 -->
                 <Border Classes="Card"
                         IsVisible="{Binding AiSettingsSection, Converter={StaticResource IntEq}, ConverterParameter=1}">
+                    <StackPanel Spacing="16">
+                        <TextBlock Text="绘画模型" FontSize="14.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+
+                        <StackPanel Spacing="13">
+                            <!-- 服务商：下拉选要编辑哪一家，右边的「新建」再开一条自定义接口 -->
+                            <Grid ColumnDefinitions="82,*,Auto">
+                                <TextBlock Text="服务商" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <ctl:OptionPicker Grid.Column="1" Classes="wide"
+                                                  Options="{Binding AiChat.Draw.ConfigOptions}"
+                                                  SelectedValue="{Binding AiChat.Draw.ConfigProviderKey, Mode=TwoWay}"
+                                                  TopmostPopup="True" HorizontalAlignment="Stretch" />
+                                <Button Grid.Column="2" Classes="BtnGhost" Content="新建"
+                                        Height="32" Padding="12,0" Margin="8,0,0,0"
+                                        VerticalAlignment="Center"
+                                        ToolTip.Tip="再建一条自定义接口"
+                                        Command="{Binding AiChat.Draw.NewCustomConfigCommand}" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="82,*">
+                                <TextBlock Text="名称" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <TextBox Grid.Column="1" Text="{Binding AiChat.Draw.ConfigName, Mode=TwoWay}"
+                                         IsReadOnly="{Binding !AiChat.Draw.ConfigIsCustom}"
+                                         Height="34" FontSize="12"
+                                         Watermark="给这条接口起个名字，下拉里就显示它" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="82,*">
+                                <TextBlock Text="接口地址" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <TextBox Grid.Column="1" Text="{Binding AiChat.Draw.ConfigBaseUrl, Mode=TwoWay}"
+                                         IsReadOnly="{Binding !AiChat.Draw.ConfigIsCustom}"
+                                         Height="34" FontSize="12" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="82,*">
+                                <TextBlock Text="模型" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <TextBox Grid.Column="1" Text="{Binding AiChat.Draw.ConfigModel, Mode=TwoWay}"
+                                         Height="34" FontSize="12"
+                                         Watermark="如 doubao-seedream-4-0-250828" />
+                            </Grid>
+
+                            <Grid ColumnDefinitions="82,*">
+                                <TextBlock Text="API Key" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource Text2Brush}" />
+                                <Grid Grid.Column="1">
+                                    <TextBox Text="{Binding AiChat.Draw.ConfigApiKey, Mode=TwoWay}"
+                                             Padding="10,0,36,0" PasswordChar="{Binding AiChat.Draw.ConfigApiKeyMask}" Height="34" FontSize="12"
+                                             Watermark="粘贴服务商的密钥，只保存在本机" />
+                                    <Button Classes="ThemeBtn" Width="28" Height="28" Padding="0"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            Margin="0,0,3,0" ToolTip.Tip="显示 / 隐藏密钥"
+                                            Command="{Binding AiChat.Draw.ToggleConfigShowApiKeyCommand}">
+                                        <Panel Width="14" Height="14">
+                                            <Path Stretch="Uniform"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoEye}"
+                                                  IsVisible="{Binding !AiChat.Draw.ConfigShowApiKey}" />
+                                            <Path Stretch="Uniform"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                                  Data="{StaticResource GeoEyeOff}"
+                                                  IsVisible="{Binding AiChat.Draw.ConfigShowApiKey}" />
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+
+                            <Border IsVisible="{Binding AiChat.Draw.HasError}"
+                                    Background="{DynamicResource DangerSoftBrush}"
+                                    CornerRadius="8" Padding="10,5">
+                                <TextBlock Text="{Binding AiChat.Draw.ErrorText}" FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource DangerBrush}" />
+                            </Border>
+                            <TextBlock Text="{Binding AiChat.Draw.StatusText}" FontSize="11"
+                                       Foreground="{DynamicResource GreenBrush}"
+                                       IsVisible="{Binding AiChat.Draw.HasStatus}" />
+
+                            <Border IsVisible="{Binding AiChat.Draw.ConfigTestIsError}"
+                                    Background="{DynamicResource DangerSoftBrush}"
+                                    CornerRadius="8" Padding="10,5">
+                                <TextBlock Text="{Binding AiChat.Draw.ConfigTestText}" FontSize="11"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource DangerBrush}" />
+                            </Border>
+                            <TextBlock Text="{Binding AiChat.Draw.ConfigTestText}" FontSize="11"
+                                       Foreground="{DynamicResource GreenBrush}"
+                                       IsVisible="{Binding AiChat.Draw.ConfigTestIsOk}" />
+
+                            <Grid ColumnDefinitions="*,Auto,Auto,Auto" Margin="0,2,0,0">
+                                <TextBlock Text="密钥加密后只存在本机，保存后立即切到这家"
+                                           FontSize="10.5" Foreground="{DynamicResource Text3Brush}"
+                                           TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Classes="BtnGhost" Height="32" Padding="14,0"
+                                        Content="测试" Margin="12,0,0,0"
+                                        Command="{Binding AiChat.Draw.TestConfigCommand}"
+                                        IsEnabled="{Binding !AiChat.Draw.ConfigIsTesting}" />
+                                <Button Grid.Column="2" Classes="BtnDanger" Height="32" Padding="14,0"
+                                        Content="删除" Margin="8,0,0,0"
+                                        IsVisible="{Binding AiChat.Draw.ConfigIsCustom}"
+                                        ToolTip.Tip="删掉这条自定义接口"
+                                        Command="{Binding AiChat.Draw.DeleteConfigCommand}" />
+                                <Button Grid.Column="3" Classes="BtnPrimary" Height="32" Padding="14,0"
+                                        Content="保存配置" Margin="8,0,0,0"
+                                        Command="{Binding AiChat.Draw.SaveConfigCommand}" />
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 语音识别：AI 的耳朵。小爱同学与 AI 管家的麦克风都走这里，引擎下拉后续可加别家 -->
+                <Border Classes="Card"
+                        IsVisible="{Binding AiSettingsSection, Converter={StaticResource IntEq}, ConverterParameter=2}">
                     <StackPanel Spacing="16">
                         <Grid ColumnDefinitions="*,Auto">
                             <StackPanel Spacing="4">
                                 <TextBlock Text="语音识别" FontSize="14.5" FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="小爱同学和 AI 管家的麦克风都走这里；在火山引擎开通后把凭证填进来"
+                                <TextBlock Text="小爱同学和 AI 管家的麦克风都走这里；在火山引擎开通后把 Access Token 填进来"
                                            Classes="Hint Sub" TextWrapping="Wrap" />
                             </StackPanel>
-                            <!-- 直接打开当前引擎的控制台：创建应用后就能看到 AppID 与 Access Token -->
+                            <!-- 直接打开当前引擎的控制台：创建应用后就能看到 Access Token -->
                             <Button Grid.Column="1" Classes="BtnGhost" Height="28" Padding="12,0"
                                     VerticalAlignment="Center" Margin="12,0,0,0"
                                     Content="获取密钥"
-                                    ToolTip.Tip="打开引擎控制台，创建应用后能直接看到 AppID 与 Access Token"
-                                    Command="{Binding OpenUrlCommand}"
-                                    CommandParameter="{Binding Speech.ConsoleUrl}" />
+                                    ToolTip.Tip="打开引擎控制台，应用详情里能直接看到 Access Token"
+                                    Command="{Binding Speech.OpenConsoleCommand}" />
                         </Grid>
 
                         <StackPanel Spacing="4">
@@ -1215,21 +1353,6 @@
                         </StackPanel>
 
                         <Grid ColumnDefinitions="Auto,Auto,*">
-                            <Border Classes="SetIc" Background="{DynamicResource PurpleSoftBrush}"
-                                    VerticalAlignment="Center">
-                                <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <Panel Width="24" Height="24">
-                                        <Path Stroke="{DynamicResource PurpleBrush}" Data="{StaticResource GeoWifi}" />
-                                    </Panel>
-                                </Viewbox>
-                            </Border>
-                            <TextBlock Grid.Column="1" Text="AppID" Margin="12,0" FontSize="13"
-                                       VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
-                            <TextBox Grid.Column="2" Height="34" Text="{Binding Speech.AppId, Mode=TwoWay}"
-                                     FontSize="12.5" Watermark="控制台应用详情里的 App ID（可留空）" />
-                        </Grid>
-
-                        <Grid ColumnDefinitions="Auto,Auto,*">
                             <Border Classes="SetIc" Background="{DynamicResource GreenSoftBrush}"
                                     VerticalAlignment="Center">
                                 <Viewbox HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -1240,16 +1363,52 @@
                             </Border>
                             <TextBlock Grid.Column="1" Text="Access Token" Margin="12,0" FontSize="13"
                                        VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
-                            <TextBox Grid.Column="2" Height="34" Text="{Binding Speech.Token, Mode=TwoWay}"
-                                     FontSize="12.5" PasswordChar="●" Watermark="控制台里的 Access Token" />
+                            <Grid Grid.Column="2">
+                                <TextBox Height="34" Padding="12,0,38,0"
+                                         Text="{Binding Speech.Token, Mode=TwoWay}"
+                                         FontSize="12.5" PasswordChar="{Binding Speech.TokenMask}"
+                                         Watermark="控制台里的 Access Token" />
+                                <!-- 小眼睛：点一下在掩码与明文之间切换 -->
+                                <Button Classes="ThemeBtn" Width="30" Height="30" Padding="0"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,3,0"
+                                        ToolTip.Tip="显示 / 隐藏 Token"
+                                        Command="{Binding Speech.ToggleShowTokenCommand}">
+                                    <Panel Width="15" Height="15">
+                                        <Path Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoEye}"
+                                              IsVisible="{Binding !Speech.ShowToken}" />
+                                        <Path Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}"
+                                              StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Data="{StaticResource GeoEyeOff}"
+                                              IsVisible="{Binding Speech.ShowToken}" />
+                                    </Panel>
+                                </Button>
+                            </Grid>
                         </Grid>
 
-                        <TextBlock Text="{Binding Speech.StatusText}" Classes="Hint Sub" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource GreenBrush}"
-                                   IsVisible="{Binding Speech.StatusIsOk}" />
-                        <TextBlock Text="{Binding Speech.StatusText}" Classes="Hint Sub" TextWrapping="Wrap"
-                                   Foreground="{DynamicResource DangerBrush}"
-                                   IsVisible="{Binding Speech.StatusIsError}" />
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6"
+                                        VerticalAlignment="Center" IsVisible="{Binding Speech.StatusIsOk}">
+                                <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                         Fill="{DynamicResource GreenBrush}" />
+                                <TextBlock Text="{Binding Speech.StatusText}" FontSize="12"
+                                           VerticalAlignment="Center" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource GreenBrush}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6"
+                                        VerticalAlignment="Center" IsVisible="{Binding Speech.StatusIsError}">
+                                <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                                         Fill="{DynamicResource DangerBrush}" />
+                                <TextBlock Text="{Binding Speech.StatusText}" FontSize="12"
+                                           VerticalAlignment="Center" TextWrapping="Wrap"
+                                           Foreground="{DynamicResource DangerBrush}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="BtnGhost" Height="32" Padding="14,0"
+                                    Content="测试" Margin="12,0,0,0"
+                                    Command="{Binding Speech.TestCommand}"
+                                    IsEnabled="{Binding !Speech.IsTesting}" />
+                        </Grid>
                     </StackPanel>
                 </Border>
             </StackPanel>

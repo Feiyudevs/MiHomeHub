@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Nodes;
 using MiHomeHub.Models;
 
@@ -109,7 +111,7 @@ internal static class SceneDraftFactory
     /// 和本应用逐路下发（<see cref="MijiaClient.SetChannelAsync"/>）走同一套口径。
     /// </summary>
     public static JsonObject BuildDevicePropAction(
-        MijiaDevice device, SpecPropertyDef prop, JsonObject write, int order)
+        MijiaDevice device, SpecPropertyDef prop, JsonObject write, int order, int saId = 0)
     {
         // 通道子设备（Did = 父.sN）统一落到父 did：payload 和 value 两处都写同一个，
         // 云端按 value 里的 did 定位设备，只改一处会对不上
@@ -139,7 +141,7 @@ internal static class SceneDraftFactory
             // from=1 + 非零 sa_id 是云端唯一接受的组合（2026-11-08 --create-probe 实锤：
             // from=0/3 或 sa_id=0 都报 -101004004 "scene action sa_id or from invalid"）。
             // sa_id 是 int32 且不查重，给个随机大数避开真实报文里的 4–5 位小号。
-            ["sa_id"] = NextSaId(),
+            ["sa_id"] = saId > 0 ? saId : NextSaId(),
             ["from"] = 1,
             ["device_group_id"] = 0,
             ["nested_scene_info"] = null,
@@ -152,9 +154,9 @@ internal static class SceneDraftFactory
     /// <summary>
     /// 造一条设备动作（command=action）：不写属性，直接调设备规格里的 siid/aiid。
     /// 灯的「切换」就走这里——设备按当前状态翻转，开着就关、关着就开，
-    /// 所以一条手动场景也能同时管开和关。
+    /// 所以一条手动场景也能同时管开和关。传了 <paramref name="saId"/>（官方卡片）就用卡片的。
     /// </summary>
-    public static JsonObject BuildDeviceAction(MijiaDevice device, SpecActionDef action, int order)
+    public static JsonObject BuildDeviceAction(MijiaDevice device, SpecActionDef action, int order, int saId = 0)
     {
         var targetDid = string.IsNullOrEmpty(device.TargetDid) ? device.Did : device.TargetDid;
         var actionName = string.IsNullOrWhiteSpace(action.Desc) ? action.Name : action.Desc;
@@ -185,7 +187,7 @@ internal static class SceneDraftFactory
                 },
             },
             ["protocol_type"] = 2,
-            ["sa_id"] = NextSaId(),
+            ["sa_id"] = saId > 0 ? saId : NextSaId(),
             ["from"] = 1,
             ["device_group_id"] = 0,
             ["nested_scene_info"] = null,
@@ -339,4 +341,207 @@ internal static class SceneDraftFactory
         ["option_ids"] = new JsonArray(),
         ["data_ver"] = 0
     };
+
+    // ===================================================================
+    // 手动场景设置：小爱别名、全屋 / 房间页显示、执行结果通知、米家预设图标
+    // 字段与坑对齐 zzx-mijia-app-cli src/manual-settings.js：
+    //   必须带 app_version=19、edit_from=1、value_format=1，否则房间页会被服务端静默丢掉。
+    // ===================================================================
+
+    public sealed record ManualSceneSettings(
+        IReadOnlyList<string>? Aliases = null,
+        bool? WholeHome = null,
+        IReadOnlyList<string>? RoomIds = null,
+        bool? EnablePush = null,
+        string? IconKey = null);
+
+    private const string SceneIconBase = "https://cnbj1.fds.api.xiaomi.com/scenetemplate/user_scene/";
+
+    /// <summary>米家场景预设图标（与米家 App 场景页同一套文件名）。</summary>
+    public static IReadOnlyList<(string Key, string Label, string Url)> PresetSceneIcons { get; } = new[]
+    {
+        ("default", "默认", ""),
+        ("home", "首页", SceneIconBase + "b_home.png"),
+        ("door", "门", SceneIconBase + "e_door.png"),
+        ("lighton", "开灯", SceneIconBase + "q_lighton.png"),
+        ("lightoff", "关灯", SceneIconBase + "t_lightoff.png"),
+        ("sun", "太阳", SceneIconBase + "v_sun.png"),
+        ("moon", "月亮", SceneIconBase + "p_moon.png"),
+        ("night", "夜间", SceneIconBase + "s_moonover.png"),
+        ("video", "视频", SceneIconBase + "x_video.png"),
+        ("rice", "电饭煲", SceneIconBase + "j_rice.png"),
+        ("music", "音乐", SceneIconBase + "i_music.png"),
+        ("book", "阅读", SceneIconBase + "ze_book.png"),
+        ("curtain", "窗帘", SceneIconBase + "w_curtainclose.png"),
+        ("clouds", "云朵", SceneIconBase + "za_clouds.png"),
+        ("time", "时间", SceneIconBase + "r_time.png"),
+        ("device", "设备", SceneIconBase + "h_device.png"),
+        ("batch", "批量", SceneIconBase + "a_batch.png"),
+        ("automation", "自动化", SceneIconBase + "m_automation.png"),
+    };
+
+    /// <summary>图标 key / 中文标签 / 空串 → 规范 key；不认识的返回 null。</summary>
+    public static string? NormalizeIconKey(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0) return "default";
+        foreach (var icon in PresetSceneIcons)
+        {
+            if (string.Equals(icon.Key, text, StringComparison.OrdinalIgnoreCase)
+                || icon.Label == text)
+                return icon.Key;
+        }
+        return null;
+    }
+
+    public static string IconUrlOf(string key)
+    {
+        var norm = NormalizeIconKey(key) ?? "default";
+        return PresetSceneIcons.First(i => i.Key == norm).Url;
+    }
+
+    public static string? IconKeyOfUrl(string? url)
+    {
+        var target = (url ?? "").Trim();
+        if (target.Length == 0) return "default";
+        foreach (var icon in PresetSceneIcons)
+            if (icon.Url.Length > 0 && string.Equals(icon.Url, target, StringComparison.OrdinalIgnoreCase))
+                return icon.Key;
+        return null;
+    }
+
+    /// <summary>唤醒词后的短语：去掉开头的「小爱同学」与标点，空白返回空串。</summary>
+    public static string NormalizeAlias(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.StartsWith("小爱同学", StringComparison.Ordinal))
+            text = text["小爱同学".Length..].TrimStart('，', ',', '、', '。', '！', '!', ' ');
+        return text.Trim();
+    }
+
+    private static JsonObject? AsObj(JsonNode? node)
+    {
+        if (node is JsonObject obj) return obj;
+        if (node is JsonValue v && v.TryGetValue<string>(out var s) && s.TrimStart().StartsWith('{'))
+        {
+            try { return JsonNode.Parse(s) as JsonObject; } catch { }
+        }
+        return null;
+    }
+
+    /// <summary>从场景原始报文读出手动场景设置（图标不在预设里时 IconKey 为 null）。</summary>
+    public static ManualSceneSettings ReadManualSettings(JsonObject raw)
+    {
+        var aliases = new List<string>();
+        var group = raw["scene_trigger"] is JsonObject g ? g : AsObj(raw["scene_trigger"]);
+        var trigger = group?["triggers"] is JsonArray arr && arr.Count > 0 ? arr[0] as JsonObject : null;
+        if (trigger is not null)
+        {
+            var extra = AsObj(trigger["extra_json"]);
+            var voice = AsObj(extra?["voice_alias"]);
+            if (voice?["alias"] is JsonArray list)
+            {
+                foreach (var item in list)
+                {
+                    var text = item?.ToString() ?? "";
+                    if (text.Length > 0) aliases.Add(text);
+                }
+            }
+        }
+
+        var roomIds = new List<string>();
+        if (raw["common_used_roomIds"] is JsonArray rooms)
+            foreach (var item in rooms)
+            {
+                var id = item?.ToString() ?? "";
+                if (id.Length > 0) roomIds.Add(id);
+            }
+
+        var wholeHome = raw["common_use"] is JsonValue wh && wh.TryGetValue<bool>(out var whb) && whb;
+        var push = raw["enable_push"] is JsonValue ep && ep.TryGetValue<bool>(out var epb) && epb;
+        var iconKey = IconKeyOfUrl(raw["icon_url"]?.ToString());
+
+        return new ManualSceneSettings(aliases, wholeHome, roomIds, push, iconKey);
+    }
+
+    /// <summary>
+    /// 把手动场景设置写进编辑报文（就地修改 <paramref name="body"/>）。
+    /// 成功返回 null；参数有问题返回给用户 / 模型看的原因，且不改报文。
+    /// </summary>
+    public static string? ApplyManualSettings(JsonObject body, MijiaHome home, ManualSceneSettings settings)
+    {
+        // 先全部校验，再落字段，免得改了一半
+        var group = body["scene_trigger"] is JsonObject g ? g : AsObj(body["scene_trigger"]);
+        var triggers = group?["triggers"] as JsonArray;
+        var trigger = triggers is { Count: 1 } ? triggers[0] as JsonObject : null;
+        if (trigger is null || trigger["src"]?.ToString() != "user" || trigger["key"]?.ToString() != "user.click")
+            return "只有「手动点击」的手动场景才能设置语音别名与显示位置";
+
+        List<string>? aliases = null;
+        if (settings.Aliases is not null)
+        {
+            aliases = settings.Aliases
+                .Select(NormalizeAlias)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (settings.Aliases.Any(a => !string.IsNullOrEmpty(a))
+                && settings.Aliases.Any(a => !string.IsNullOrEmpty(a) && NormalizeAlias(a).Length == 0))
+                return "语音别名不能只填唤醒词或空字符串";
+            if (aliases.Any(a => a.Any(c => c < 0x20)))
+                return "语音别名里有控制字符";
+        }
+
+        List<string>? roomIds = null;
+        if (settings.RoomIds is not null)
+        {
+            roomIds = settings.RoomIds
+                .Select(r => (r ?? "").Trim())
+                .Where(r => r.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(r => r, StringComparer.Ordinal)
+                .ToList();
+            if (roomIds.Any(id => !long.TryParse(id, out var n) || n <= 0))
+                return "房间 ID 必须是正整数";
+            if (home.Rooms.Count > 0 && roomIds.Any(id => home.Rooms.All(r => r.Id != id)))
+                return "显示房间不在当前家庭里，请从现有房间中选";
+        }
+
+        string? iconUrl = null;
+        if (settings.IconKey is not null)
+        {
+            var key = NormalizeIconKey(settings.IconKey);
+            if (key is null)
+                return $"不认识的图标「{settings.IconKey}」，可选：{string.Join("、", PresetSceneIcons.Select(i => i.Key))}";
+            iconUrl = IconUrlOf(key);
+        }
+
+        if (settings.WholeHome is { } whole) body["common_use"] = whole;
+        if (roomIds is not null)
+        {
+            var arr = new JsonArray();
+            foreach (var id in roomIds) arr.Add(JsonValue.Create(id));
+            body["common_used_roomIds"] = arr;
+        }
+        if (settings.EnablePush is { } push) body["enable_push"] = push;
+        if (iconUrl is not null) body["icon_url"] = iconUrl;
+
+        if (aliases is not null)
+        {
+            var extra = AsObj(trigger["extra_json"]) ?? new JsonObject();
+            var voice = AsObj(extra["voice_alias"]) ?? new JsonObject { ["use_title"] = 1 };
+            var aliasArray = new JsonArray();
+            foreach (var a in aliases) aliasArray.Add(JsonValue.Create(a));
+            voice["alias"] = aliasArray;
+            if (!voice.ContainsKey("use_title")) voice["use_title"] = 1;
+            extra["voice_alias"] = voice;
+            trigger["extra_json"] = extra;
+        }
+
+        // 房间页显示依赖这组接口级字段，缺了会被服务端静默丢掉
+        body["app_version"] = 19;
+        body["edit_from"] = 1;
+        body["value_format"] = 1;
+        return null;
+    }
 }

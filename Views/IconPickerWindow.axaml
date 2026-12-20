@@ -74,6 +74,35 @@
             <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
         </Style>
 
+        <!-- 「已下载」页的图片格子：62 圆角方底，图片 56 裁圆角，选中描品牌紫 -->
+        <Style Selector="Button.DownloadedTile">
+            <Setter Property="Width" Value="62" />
+            <Setter Property="Height" Value="62" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" CornerRadius="14"
+                            Background="{DynamicResource Surface5Brush}"
+                            BorderBrush="Transparent" BorderThickness="2">
+                        <Border CornerRadius="10" ClipToBounds="True" Margin="3">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.DownloadedTile:pointerover /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent2Brush}" />
+        </Style>
+        <Style Selector="Button.DownloadedTile.on /template/ Border#Bd">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+        </Style>
+
         <!-- SVG 素材站：只做成可点的文字链接，放在导入按钮右侧，不额外占一行高度 -->
         <Style Selector="TextBlock.SiteLink">
             <Setter Property="FontSize" Value="10.5" />
@@ -142,6 +171,10 @@
                     <TextBlock Text="图标只保存在本机，随时可以改回来"
                                FontSize="11.5" TextWrapping="Wrap"
                                Foreground="{DynamicResource Text3Brush}" />
+                    <TextBlock Text="{Binding DownloadedLabel}" FontSize="11.5"
+                               Foreground="{DynamicResource Accent2Brush}"
+                               TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding ShowDownloadedLabel}" />
                     <TextBlock Text="{Binding PngFileName}" FontSize="11.5"
                                Foreground="{DynamicResource Accent2Brush}"
                                TextTrimming="CharacterEllipsis"
@@ -164,6 +197,9 @@
                     <Button Classes="Tab" Classes.on="{Binding IsPngMode}"
                             Command="{Binding ShowPngCommand}"
                             Content="PNG 图片" />
+                    <Button Classes="Tab" Classes.on="{Binding IsDownloadedMode}"
+                            Command="{Binding ShowDownloadedCommand}"
+                            Content="AI下载" />
                 </ctl:SlidingTabPanel>
             </Border>
 
@@ -295,6 +331,41 @@
                 <TextBlock Text="PNG / JPG / WebP · 建议正方形、透明底，尺寸至少 128×128"
                            FontSize="11" TextWrapping="Wrap"
                            Foreground="{DynamicResource Text3Brush}" />
+            </StackPanel>
+
+            <!-- AI下载：小爱管家搜图换图标时点「下载 / 确认替换」存进本地图标库的图片 -->
+            <StackPanel Spacing="10" MinHeight="240" IsVisible="{Binding IsDownloadedMode}">
+                <ScrollViewer MaxHeight="244" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              IsVisible="{Binding HasDownloadedIcons}">
+                    <ItemsControl ItemsSource="{Binding DownloadedIcons}">
+                        <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:DownloadedIconOption">
+                            <Button Classes="DownloadedTile"
+                                    Classes.on="{Binding IsSelected}"
+                                    ToolTip.Tip="{Binding ToolTip}"
+                                    Click="OnDownloadedClick">
+                                <Image Source="{Binding Image}" Width="52" Height="52"
+                                       Stretch="Uniform"
+                                       RenderOptions.BitmapInterpolationMode="MediumQuality" />
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                </ScrollViewer>
+                <TextBlock Text="还没有 AI 下载的图片"
+                           FontSize="12" Foreground="{DynamicResource Text2Brush}"
+                           IsVisible="{Binding ShowDownloadedEmpty}" />
+                <TextBlock Text="在小爱管家里让它从网上找图换图标，点「下载」或「确认替换」后图片会存到这里，可再给其它设备、房间或场景用。"
+                           FontSize="11" TextWrapping="Wrap" MaxWidth="420"
+                           HorizontalAlignment="Left"
+                           Foreground="{DynamicResource Text3Brush}"
+                           IsVisible="{Binding ShowDownloadedEmpty}" />
             </StackPanel>
 
             <TextBlock Text="{Binding Status}"

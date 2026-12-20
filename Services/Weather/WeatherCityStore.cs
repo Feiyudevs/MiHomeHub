@@ -74,18 +74,7 @@ public static class WeatherCityStore
             Lat = Math.Round(city.Lat, 4),
             Lon = Math.Round(city.Lon, 4),
         });
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                Directory.CreateDirectory(AppPaths.ConfigDir);
-                File.WriteAllText(FilePath, payload);
-            }
-            catch
-            {
-                // 写不进去就只在本次运行内生效
-            }
-        });
+        _ = Task.Run(() => JsonFile.TryWriteAllText(FilePath, payload));
     }
 
     /// <summary>格式化成界面用的坐标串（日志与提示里说明查的是哪个点）。</summary>

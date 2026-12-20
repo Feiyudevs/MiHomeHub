@@ -28,7 +28,7 @@ public sealed record AiHomeSnapshot(
 /// <summary>工具执行需要的东西：快照 + 云端客户端 + 日志出口。</summary>
 public sealed class AiToolContext
 {
-    public required AiHomeSnapshot Snapshot { get; init; }
+    public required AiHomeSnapshot Snapshot { get; set; }
     public required Func<MijiaClient?> Client { get; init; }
     public Action<string>? Log { get; init; }
 
@@ -99,6 +99,10 @@ public static partial class AiHomeTools
             """
             {"type":"object","properties":{"name":{"type":"string","description":"设备名"}},"required":["name"]}
             """),
+        new("get_device_triggers", "列出这台设备能做自动化触发/状态条件的项：状态变化（开关、模式、门磁…及可选值）、设备事件（单击、开锁…及可筛选的参数）和数值项 numbers（来自米家官方场景卡片：温度、湿度等，带 range 量程、operators 可用比较符、as_condition 能否当条件、sustained 能否带持续时长，可能为空）。建自动化的 trigger 或 conditions 前先查它，按设备实际有的项来：没有事件的设备往往有开关/模式状态可以用，数值阈值必须用 numbers 里列出的项。",
+            """
+            {"type":"object","properties":{"name":{"type":"string","description":"设备名"}},"required":["name"]}
+            """),
         new("get_device_states", "一次读多台设备的开关与读数，最多 12 台。问「哪些灯开着」「哪些在运行」时先用 list_devices 缩小候选，再调它批量读。",
             """
             {"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"description":"设备名列表，最多 12 个"}},"required":["names"]}
@@ -135,6 +139,7 @@ public static partial class AiHomeTools
                 "list_devices" => ListDevices(call, ctx),
                 "get_device_state" => await GetDeviceStateAsync(call, ctx, ct).ConfigureAwait(false),
                 "get_device_controls" => await GetDeviceControlsAsync(call, ctx, ct).ConfigureAwait(false),
+                "get_device_triggers" => await GetDeviceTriggersAsync(call, ctx, ct).ConfigureAwait(false),
                 "get_device_states" => await GetDeviceStatesAsync(call, ctx, ct).ConfigureAwait(false),
                 "list_scenes" => ListScenes(call, ctx),
                 "audit_home" => AuditHomeTool(call, ctx),

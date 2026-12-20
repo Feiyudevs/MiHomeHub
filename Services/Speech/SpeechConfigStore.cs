@@ -13,10 +13,7 @@ namespace MiHomeHub.Services.Speech;
 /// <summary>语音识别配置：当前引擎的凭证。换引擎只改 <see cref="Engine"/>，凭证沿用。</summary>
 public sealed class SpeechConfig
 {
-    /// <summary>火山控制台里应用的 AppID，可留空（只填 Token 时走 X-Api-Key）。</summary>
-    public string AppId { get; set; } = "";
-
-    /// <summary>Access Token；非空即视为已配置。</summary>
+    /// <summary>Access Token；非空即视为已配置。豆包流式只认它（X-Api-Key），不需要 AppID。</summary>
     public string Token { get; set; } = "";
 
     /// <summary>引擎 key，见 <see cref="SpeechEngines.All"/>。</summary>
@@ -49,14 +46,14 @@ public static class SpeechEngines
 
     public const string DefaultKey = DurationKey;
 
-    /// <summary>豆包语音控制台：创建应用后能直接看到 AppID 与 Access Token。</summary>
+    /// <summary>豆包语音控制台：创建应用后能直接看到 Access Token。</summary>
     private const string VolcConsole = "https://console.volcengine.com/speech/app";
 
     public static IReadOnlyList<SpeechEngine> All { get; } =
     [
-        new(DurationKey, "豆包流式 2.0 · 小时版", "volc.seedasr.sauc.duration",
+        new(DurationKey, "Doubao Stream 2.0 · Hourly", "volc.seedasr.sauc.duration",
             VolcAsrProtocol.UrlAsync, VolcConsole, "按小时计费，每月有免费额度，个人日常用这个"),
-        new(ConcurrentKey, "豆包流式 2.0 · 并发版", "volc.seedasr.sauc.concurrent",
+        new(ConcurrentKey, "Doubao Stream 2.0 · Concurrent", "volc.seedasr.sauc.concurrent",
             VolcAsrProtocol.UrlAsync, VolcConsole, "按并发路数计费，多人同时说话才需要"),
     ];
 
@@ -72,34 +69,35 @@ public static class SpeechEngines
 }
 
 /// <summary>
-/// <c>config/speech.json</c> 的读写。跟 AI 配置一样按「一份文件 + 静态当前值」用，
-/// 改完立刻落盘，两个入口（小爱同学、AI 管家）下一次说话就生效。
+/// 语音识别配置的读写：统一落在 <c>%APPDATA%\Feiyu\MiHomeHub\data\ai.db</c> 的 meta 表（见 <see cref="AiDatabase"/>）。
+/// 跟 AI 配置一样按「库 + 静态当前值」用，改完立刻落库，两个入口（小爱同学、AI 管家）下一次说话就生效。
 /// </summary>
 public static class SpeechConfigStore
 {
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private const string MetaToken = "speech.token";
+    private const string MetaEngine = "speech.engine";
 
     private static SpeechConfig? _current;
-
-    public static string FilePath => Path.Combine(AppPaths.ConfigDir, "speech.json");
 
     public static SpeechConfig Current => _current ??= Load();
 
     public static bool IsConfigured => Current.IsConfigured;
 
-    /// <summary>磁盘被别的实例改过时重新读一遍。</summary>
+    /// <summary>库被别的实例改过时重新读一遍。</summary>
     public static void RefreshFromDisk() => _current = null;
 
     public static void Save(SpeechConfig config)
     {
-        config.AppId = config.AppId?.Trim() ?? "";
         config.Token = config.Token?.Trim() ?? "";
         config.Engine = SpeechEngines.Find(config.Engine).Key;
 
-        Directory.CreateDirectory(AppPaths.ConfigDir);
-        var temp = FilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(config, Json));
-        File.Move(temp, FilePath, overwrite: true);
+        using (var conn = AiDatabase.Open())
+        using (var tx = conn.BeginTransaction())
+        {
+            AiDatabase.SetMeta(conn, tx, MetaToken, config.Token);
+            AiDatabase.SetMeta(conn, tx, MetaEngine, config.Engine);
+            tx.Commit();
+        }
         _current = config;
     }
 
@@ -107,13 +105,18 @@ public static class SpeechConfigStore
     {
         try
         {
-            if (!File.Exists(FilePath)) return new SpeechConfig();
-            var text = File.ReadAllText(FilePath);
-            return JsonSerializer.Deserialize<SpeechConfig>(text, Json) ?? new SpeechConfig();
+            using var conn = AiDatabase.Open();
+            var config = new SpeechConfig
+            {
+                Token = AiDatabase.GetMeta(conn, null, MetaToken) ?? "",
+                Engine = AiDatabase.GetMeta(conn, null, MetaEngine) ?? SpeechEngines.DefaultKey,
+            };
+            config.Engine = SpeechEngines.Find(config.Engine).Key;
+            return config;
         }
         catch
         {
-            // 配置坏了别拦启动：当成没填，用户重填一次即可
+            // 库打不开 / 读坏了别拦启动：当成没填，用户重填一次即可
             return new SpeechConfig();
         }
     }
